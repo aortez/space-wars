@@ -1,6 +1,6 @@
-//! Two trips to a pair of shelves. The top plank turns aside rain,
-//! the lower one carries the boots. Leave by walking off the lip so
-//! a jump never drives the helmet into the shelf overhead.
+//! The upper plank turns aside rain and the lower one carries the boots.
+//! Either can wait loose on a shelf while the pilot fetches the other.
+//! Fasten the roof first so the pilot can check the fit before moving in.
 use super::super::{
     SpacelingAssembly, SpacelingSnapshot, SpacelingSpec, grip::HandAction, jetpack,
     joinery::TimberPeg, right,
@@ -12,10 +12,16 @@ use crate::{
 use engine_core::Vec2;
 
 mod approach;
+mod clearance;
+mod crossing;
+mod departure;
 mod recovery;
 mod site;
+mod stock;
 use super::build::FLOORBOARD_HALF;
 use approach::ApproachView;
+use clearance::Stance;
+use crossing::Route;
 pub use recovery::BoardWork;
 pub use site::LoftSite;
 use site::top;
@@ -24,9 +30,15 @@ use site::top;
 /// forward as the pilot brakes.
 const SPEED: f32 = 2.6;
 const PICKUP: f32 = 0.41;
+/// Maximum walking effort while lining up a hand or stepping clear.
+const CAREFUL_WALK: f32 = 0.16;
 const LIP_CLEAR: f32 = 1.95;
 /// Extra room for the two supports to flex under load after fastening.
 const SWAY: f32 = 0.02;
+/// Let a load swing under the hand before accelerating sideways.
+const SWING_SECONDS: f32 = 0.53;
+/// Leave enough charge to reach cover from the bank or branch.
+const EXIT_CHARGE: f32 = 0.95;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Loft {
@@ -40,6 +52,15 @@ pub struct Loft {
 }
 
 impl Loft {
+    /// The waiting deck can use its own peg while it rests on the bank.
+    /// This joint cannot count as fastening it to the lower ledge.
+    pub fn stock_peg(self) -> TimberPeg {
+        TimberPeg {
+            support: self.ground,
+            ..self.deck
+        }
+    }
+
     pub fn intact(self, world: &PhysicsWorld) -> bool {
         self.roof.anchored(world) && self.deck.anchored(world)
     }
@@ -92,35 +113,108 @@ pub enum LoftStage {
     Slide,
     LiftBoots,
     StepAside,
+    /// Fasten the waiting deck while the roof still needs work.
+    SecureStock,
+    /// Jump from the temporary peg to the far end of a blocked roof.
+    CrossBank,
+    /// The deck is safe. The host can now start cutting a new roof.
+    NeedSpare,
+    /// Set a just-released board back down before leaving for cover.
+    SaveStock,
+    /// Walk to the end of the log covering the deck.
+    ReachLog,
+    /// Push until the deck has an exposed grip.
+    PushAside,
+    /// Cross to a clear patch with the board still in hand.
+    BankFlight,
+    /// Recharge on solid ground before the last leg.
+    BankRecharge,
 }
 
 use LoftStage::*;
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+enum Delivery {
+    #[default]
+    Roof,
+    /// Leave the loose deck on the lower shelf until the roof is pegged.
+    StoreDeck,
+    Deck,
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+enum Pull {
+    #[default]
+    Across,
+    Upwind,
+    Retry,
+    Centre,
+}
+
+impl Pull {
+    /// A board that landed on end can fall flat beyond the middle
+    /// of its support. Allow one last pull to bring it back across.
+    fn correction(self, offset: f32, height: f32) -> Option<Self> {
+        let off_centre = offset.abs() > FLOORBOARD_HALF.y;
+        match self {
+            Self::Across if off_centre || height > 0.20 => Some(Self::Retry),
+            Self::Retry if off_centre && height < 0.10 => Some(Self::Centre),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy, Debug)]
 pub struct LoftBuilder {
     stage: LoftStage,
-    deck: bool,
+    delivery: Delivery,
     elapsed: f32,
     goal: Option<NavigationGoal>,
     press: bool,
     correcting: bool,
     cruise: bool,
-    realigned: bool,
+    /// Landing offset along the branch, chosen once under the roof.
+    deck_shift: Option<f32>,
+    pull: Pull,
+    withdrawing: bool,
+    stance: Stance,
+    route: Route,
 }
 
 impl LoftBuilder {
+    /// Wait off site with no unfinished grip or press. Inspect the
+    /// surviving boards on return before resuming either delivery.
+    pub fn away() -> Self {
+        Self {
+            stage: Outside,
+            ..Self::default()
+        }
+    }
+
     /// A player may have stopped at either bearing or finished one
     /// delivery by hand. Resume from actual contacts and surviving pins.
     pub fn resume(loft: Loft, pilot: &SpacelingAssembly, world: &PhysicsWorld) -> Self {
-        let on = pilot
-            .snapshot(world)
-            .and_then(|s| s.support)
-            .map(|s| s.collider);
+        let suit = pilot.snapshot(world);
+        let on = suit.and_then(|s| s.support).map(|s| s.collider);
         let roof = loft.roof.anchored(world);
-        let deck = roof && on != Some(loft.roof.support);
-        let peg = if deck { loft.deck } else { loft.roof };
-        let stage = if pilot.grip(world).is_some() && on == Some(loft.ground) {
-            // The next decision checks the held piece before jumping.
+        let mut delivery = if roof && on != Some(loft.roof.support) {
+            Delivery::Deck
+        } else {
+            Delivery::Roof
+        };
+        let mut stance = Stance::Near;
+        let stage = if let Some(grip) = pilot.grip(world)
+            && on == Some(loft.ground)
+        {
+            // A player may hand over the lift with the deck already
+            // in hand. Keep the roof first if it still needs a flight.
+            if !roof
+                && grip.collider.entity == loft.deck.timber.body.entity
+                && world.joints_on(loft.roof.timber.body).next().is_none()
+                && suit.is_some_and(|s| loft.roof.floor_contact(world, s.up).is_some())
+            {
+                delivery = Delivery::StoreDeck;
+            }
             Grip
         } else if on == Some(loft.roof.support) && roof {
             Recharge
@@ -132,18 +226,54 @@ impl LoftBuilder {
             }
         } else if on == Some(loft.ground) {
             match loft.inspect(pilot, world) {
-                Some(BoardWork::Fasten) => Rejoin,
+                // The approach to the loose board can be blocked on
+                // landing. A pilot beside the tree can still go up.
+                Some(BoardWork::StoreDeck(mark))
+                    if suit.is_some_and(|s| {
+                        (s.motion.position - mark).dot(right(s.up)).abs() < LIP_CLEAR
+                    }) =>
+                {
+                    delivery = Delivery::StoreDeck;
+                    Approach
+                }
+                Some(BoardWork::Fasten | BoardWork::StoreDeck(_)) => Rejoin,
                 Some(BoardWork::PullFree(_)) => ReachAround,
+                Some(BoardWork::Uncover(_)) => ReachLog,
                 _ => Approach,
             }
-        } else if on == Some(peg.support) {
+        } else if !roof
+            && on == Some(loft.deck.support)
+            && suit.is_some_and(|s| loft.deck.floor_contact(world, s.up).is_some())
+            && loft.inspect(pilot, world) == Some(BoardWork::Fasten)
+        {
+            // A player left the deck loose and handed back control.
+            delivery = Delivery::StoreDeck;
+            Recharge
+        } else if on
+            == Some(if roof {
+                loft.deck.support
+            } else {
+                loft.roof.support
+            })
+        {
             Settle
+        } else if let Some(footing) = on
+            && let Some(BoardWork::FromLog {
+                support,
+                pull: true,
+                ..
+            }) = loft.inspect(pilot, world)
+            && footing == support
+        {
+            stance = Stance::OnLog(footing);
+            ReachAround
         } else {
             Approach
         };
         Self {
             stage,
-            deck,
+            delivery,
+            stance,
             ..Self::default()
         }
     }
@@ -161,20 +291,57 @@ impl LoftBuilder {
     }
 
     pub fn working_on_deck(self) -> bool {
-        self.deck
+        self.delivery != Delivery::Roof
     }
 
-    /// Stop the delivery when weather cuts it short. If the pilot
-    /// is already over the lip with little charge left, finish landing
-    /// empty-handed. A broken support still calls for immediate escape.
-    pub fn interrupt_delivery(&mut self) {
+    fn board(self, loft: Loft) -> TimberPeg {
+        if self.working_on_deck() {
+            loft.deck
+        } else {
+            loft.roof
+        }
+    }
+
+    /// This trip puts the deck somewhere safe without fastening it.
+    pub fn storing_deck(self) -> bool {
+        self.delivery == Delivery::StoreDeck
+    }
+
+    /// Break off a delivery for weather. The pilot may be able to
+    /// land with the deck under an anchored roof, or on a loose
+    /// shelf to recharge. A broken support calls for immediate escape.
+    pub fn interrupt_delivery(&mut self, needs_landing: bool) {
+        // Even on a short delivery the climb to cover can exceed the
+        // remaining charge. Use the faster approach to the branch.
+        if self.stage == Carry && needs_landing {
+            self.cruise = true;
+        }
         match self.stage {
+            SecureStock => self.begin(SaveStock),
+            Approach | Grip if self.withdrawing => self.begin(SaveStock),
+            Carry if self.delivery == Delivery::Deck && self.cruise => {
+                // Finish the swing if the gust caught takeoff. At the
+                // other end of the flight keep the chosen deck landing.
+                // Changing aim at release can trap the board underfoot.
+                self.stage = Divert;
+                self.elapsed = self.elapsed.min(SWING_SECONDS);
+            }
             Carry | Settle | Fasten | Recharge | Rejoin | Align | Slide | LiftBoots | StepAside => {
                 self.begin(Divert)
             }
-            Divert => {}
+            Divert | SaveStock => {}
             _ => self.evacuate(),
         }
+    }
+
+    /// A flood can cross the old high-water mark between releasing
+    /// the load and touching down. Keep aiming for the dry landing
+    /// until the pilot has enough charge to fly out again.
+    pub fn charging_for_exit(self, suit: SpacelingSnapshot) -> bool {
+        suit.energy < EXIT_CHARGE
+            && ((self.stage == Divert && suit.grounded())
+                || (self.delivery == Delivery::Deck
+                    && matches!(self.stage, Divert | Enter | Inside)))
     }
 
     pub fn evacuate(&mut self) {
@@ -187,18 +354,20 @@ impl LoftBuilder {
         if self.stage != Outside || !loft.intact(world) {
             return false;
         }
-        self.deck = true;
+        self.delivery = Delivery::Deck;
         self.begin(Return);
         true
     }
 
     fn begin(&mut self, stage: LoftStage) {
         self.stage = stage;
+        self.deck_shift = None;
         self.elapsed = 0.;
     }
 
     /// Call before the ordinary hand and suit controls. The host runs
     /// the same fastening action for a player or an automatic builder.
+    /// Use the same eligible handles as the host's grip button.
     pub fn decide(
         &mut self,
         loft: Loft,
@@ -206,6 +375,7 @@ impl LoftBuilder {
         world: &PhysicsWorld,
         facing: f32,
         dt: f32,
+        eligible: impl Fn(ColliderId) -> bool,
     ) -> HandAction {
         self.goal = None;
         self.press = false;
@@ -213,7 +383,7 @@ impl LoftBuilder {
             return HandAction::default();
         }
         self.elapsed += dt;
-        self.work(loft, pilot, world, facing, dt)
+        self.work(loft, pilot, world, facing, dt, eligible)
             .unwrap_or_else(|| {
                 self.begin(Stopped);
                 HandAction {
@@ -230,64 +400,48 @@ impl LoftBuilder {
         world: &PhysicsWorld,
         facing: f32,
         dt: f32,
+        eligible: impl Fn(ColliderId) -> bool,
     ) -> Option<HandAction> {
         let suit = pilot.snapshot(world)?;
         if suit.swimming || suit.needs_get_up() || (self.stage != Inside && self.elapsed > 8.) {
             return None;
         }
-        let peg = if self.deck { loft.deck } else { loft.roof };
+        let peg = self.board(loft);
         let grip = pilot.grip(world);
-        if self.deck && !loft.roof.anchored(world) {
+        if self.delivery == Delivery::Deck && !loft.roof.anchored(world) {
             self.evacuate();
+        }
+        // The launch command can precede actual liftoff. Under
+        // pressure, trust the boots before committing to the flight.
+        if self.stage == Divert
+            && self.withdrawing
+            && grip.is_some()
+            && suit.support.is_some_and(|s| s.collider == loft.ground)
+        {
+            self.begin(SaveStock);
         }
         let mut view = ApproachView::new(loft, peg, world, suit, pilot.jetpack()?, self, dt)?;
-        if self.stage == Divert {
-            // A dropped board can slide, or the boots can settle on a
-            // neighbouring limb. Any real foothold allows a recharge.
-            if suit.grounded() && suit.energy < 0.95 {
-                return Some(HandAction {
-                    toggle: grip.is_some(),
-                    ..Default::default()
-                });
-            }
-            // On a long return we may need a recharge well before
-            // the final approach. Once level with the ledge, the
-            // rest of the planned crossing costs less without cargo.
-            let near = view.x < 4.5;
-            if !suit.grounded() && view.y >= 0.35 && suit.energy < 0.75 && (near || self.cruise) {
-                let height = if view.x > 0.7 { 0.66 } else { 0.41 };
-                let speed = if near { 3. } else { recovery::CRUISE };
-                let mut action = view.fly(0.38, height, speed, 5.);
-                action.toggle = grip.is_some();
-                self.goal = view.goal;
-                return Some(action);
-            }
-            self.evacuate();
-        }
-        if matches!(self.stage, WalkOff | Evacuate) {
-            let a = view.leave();
+        if matches!(self.stage, ReachLog | PushAside) {
+            let action = self.uncover(loft, pilot, world, facing, eligible, &mut view)?;
             self.goal = view.goal;
-            if view.x >= LIP_CLEAR {
-                if self.stage == WalkOff {
-                    self.realigned = false;
-                    if loft.deck_on_ledge(world, suit.up) {
-                        self.deck = true;
-                        self.begin(Rejoin);
-                    } else {
-                        self.begin(Descend);
-                    }
-                } else {
-                    self.begin(Outside);
-                }
-            }
-            return Some(HandAction {
-                toggle: grip.is_some(),
-                ..a
-            });
+            return Some(action);
+        }
+        if matches!(self.stage, SecureStock | CrossBank | SaveStock) {
+            let action = self.tend_stock(loft, pilot, world, facing, &mut view)?;
+            self.goal = view.goal;
+            return Some(action);
+        }
+        if matches!(self.stage, Divert | WalkOff | Evacuate) {
+            let action = self.depart(loft, pilot, world, facing, &mut view)?;
+            self.goal = view.goal;
+            return Some(action);
         }
         let out = loft.side;
         let id = peg.timber.body;
-        let carrying = matches!(self.stage, Grip | Carry | PullFree | Slide);
+        let carrying = matches!(
+            self.stage,
+            Grip | Carry | PullFree | Slide | BankFlight | BankRecharge
+        );
         if grip.map(|g| g.collider.entity) != carrying.then_some(id.entity) {
             return None;
         }
@@ -301,18 +455,69 @@ impl LoftBuilder {
                 {
                     ground = support;
                 }
-                input = view.pickup(pilot, world, ground, peg, face, self.elapsed)?;
+                if self.delivery == Delivery::Deck && loft.stock_peg().anchored(world) {
+                    input = self.free_stock(loft, pilot, world, facing, &mut view)?;
+                } else if !self.withdrawing || recovery::rests(world, peg, ground, suit.up) {
+                    // The peg suppresses collisions with the bank. Wait for
+                    // the solver to restore the board's bearing after release.
+                    input = view.pickup(pilot, world, ground, peg, face, self)?;
+                }
                 if input.toggle {
-                    self.begin(Grip);
+                    if !loft.can_lift(world, peg, ground, suit.up) {
+                        return None;
+                    }
+                    loft.route(world, pilot, peg, suit.up)?;
+                    let (handle, _) = pilot.grip_target(world, facing, eligible)?;
+                    if handle.entity == id.entity {
+                        self.stance = Stance::Near;
+                        self.begin(Grip);
+                    } else {
+                        // A log on the far end can be nearer to the hand.
+                        // Try once from farther out on the bank.
+                        if ground != loft.ground {
+                            return None;
+                        }
+                        match self.stance {
+                            Stance::Near if view.can_step_back(pilot, world, ground, peg) => {
+                                self.stance = Stance::Wide;
+                            }
+                            Stance::Wide
+                                if loft.obstruction(pilot, world, suit.up)?.0 == handle =>
+                            {
+                                self.begin(ReachLog);
+                            }
+                            _ => return None,
+                        }
+                        input.toggle = false;
+                    }
                 }
             }
-            Grip => {
-                if self.elapsed >= 0.58 && suit.relative_speed.abs() < 0.12 {
+            Grip | BankRecharge => {
+                if self.stage == BankRecharge && suit.support?.collider != self.route.ground()? {
+                    return None;
+                }
+                // A player can hand over a load halfway through a
+                // recharge. Check the actual charge before either leg.
+                if self.elapsed >= 0.58
+                    && suit.grounded()
+                    && suit.energy >= 0.999
+                    && suit.relative_speed.abs() < 0.12
+                {
+                    self.route = loft.route(world, pilot, peg, suit.up)?;
                     self.cruise = view.x - PICKUP > recovery::LONG_HAUL;
-                    self.begin(Carry);
+                    if self.route == Route::Direct {
+                        self.begin(Carry);
+                    } else if self.stage == Grip {
+                        self.begin(BankFlight);
+                    } else {
+                        // The survey budgeted one stop. Don't chain
+                        // short hops if the last leg is no longer safe.
+                        return None;
+                    }
                     input.jump_held = true;
                 }
             }
+            BankFlight => input = self.fly_to_bank(pilot, world, &mut view)?,
             Carry => {
                 if suit.energy <= 0.01 {
                     return None;
@@ -329,10 +534,15 @@ impl LoftBuilder {
                 input = self.seat_board(loft, peg, pilot, world, face, &mut view)?;
             }
             Settle | Fasten | LiftBoots | StepAside => {
-                input = view.settle(self, pilot, world, loft, peg, facing)?;
+                input = view.settle(self, pilot, world, loft, facing, eligible)?;
             }
             Recharge => {
-                if !peg.anchored(world) {
+                let safe = if self.storing_deck() {
+                    loft.deck_on_ledge(world, suit.up)
+                } else {
+                    peg.anchored(world)
+                };
+                if !safe {
                     return None;
                 }
                 if suit.energy >= 0.989 {
@@ -341,33 +551,21 @@ impl LoftBuilder {
                     input.walk = -out * 0.025;
                 }
             }
+            Descend if self.route != Route::Direct => {
+                input = self.fly_to_bank(pilot, world, &mut view)?
+            }
             Descend => {
-                let next = world.motion(loft.deck.timber.body)?.position;
-                let x = view.across(next) + PICKUP;
-                let height = view.height(next) + 0.38;
                 if suit.grounded() {
-                    self.deck = true;
+                    self.delivery = Delivery::Deck;
                     self.begin(Approach);
                 } else {
-                    input = view.fly(
-                        x,
-                        if (x - view.x).abs() > 0.10 {
-                            height + 1.22
-                        } else {
-                            height
-                        },
-                        if (x - view.x).abs() > 8. {
-                            recovery::CRUISE
-                        } else {
-                            4.
-                        },
-                        5.,
-                    );
+                    input = view.descend(loft, world)?;
                 }
             }
             Enter | Inside | Return => {
                 input = self.occupy(loft, pilot.spec(), world, &mut view);
             }
+            NeedSpare => return None,
             _ => unreachable!(),
         }
         self.goal = view.goal;

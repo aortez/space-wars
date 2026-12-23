@@ -358,9 +358,29 @@ up where you left off.
 Try leaving the first board loose. Take over while the pilot is
 driving the roof peg. Walk off the open end of the rail and use
 short bursts of the pack to land on the bank. If the roof stayed
-on the rail and the deck is still on the ground, tap **J**. The
-pilot climbs past the edge of the rack, lands beside the same
-board and finishes the fastening before collecting the deck.
+on the rail, try handing back control with **J** in two places.
+
+- Beside the rack, the pilot climbs back to the roof and finishes
+  the fastening before collecting the deck.
+- Beside the loose deck, the pilot can
+  store it on the middle rail.
+  It leaves the deck loose there, climbs for the roof and comes
+  back down to drive the last peg.
+
+You can also secure the waiting deck to the bank yourself. Stand
+beside the flat board nearer the rack, face it with an empty hand
+and hold **I** for a second. Look for the gold peg. Release **I**
+and hold it again for a full second to pull the peg. Alternatively,
+leave it in and hand back control. With the roof on its rail, the
+pilot can fasten the roof first, come back for the peg and fly
+the original deck up to the middle rail.
+
+Try handing back control with **J** while standing on the bank
+with the roof board in hand and a partly spent pack. The pilot
+keeps its grip and waits for a full charge before jumping. The
+rails here are close enough for one flight. On a longer bank the
+same builder can land and recharge
+partway across.
 
 The boards can also trade jobs. If the roof board comes to rest
 on the middle rail while the other board is still on the bank,

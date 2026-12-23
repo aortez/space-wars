@@ -609,7 +609,18 @@ fn a_floor_pin_needs_a_clear_reach_and_a_board_supported_at_both_ends() {
         let pin = world.connection(FOOT).unwrap().connection.beam();
         assert!((pin.thickness - 0.20).abs() < 1e-6);
         assert!(!board.fasten_floor(&pilot, &mut world, 1.));
-        assert!(world.remove_connection(FOOT));
+        assert!(!board.unpin_floor(&pilot, &mut world, -1.));
+        let other = TimberPeg {
+            foot: SEAM,
+            ..board
+        };
+        assert!(!other.unpin_floor(&pilot, &mut world, 1.));
+        assert!(board.anchored(&world));
+        let head = board.floor_unpin_point(&pilot, &world, 1.).unwrap();
+        assert!(head.distance_to(hand) < 0.01);
+        assert!(board.unpin_floor(&pilot, &mut world, 1.));
+        assert_eq!(world.motion(timber.body).unwrap(), before);
         assert!(!board.anchored(&world));
+        assert!(!board.unpin_floor(&pilot, &mut world, 1.));
     }
 }

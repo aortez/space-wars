@@ -185,7 +185,14 @@ impl SpacelingLabState {
                 }
             }
             Builder::Loft(b) => {
-                let action = b.decide(trial.loft?, &self.spaceling, &self.physics, self.facing, dt);
+                let action = b.decide(
+                    trial.loft?,
+                    &self.spaceling,
+                    &self.physics,
+                    self.facing,
+                    dt,
+                    Self::handles(&self.ground),
+                );
                 SpacelingLabAction {
                     walk: action.walk,
                     jump_held: action.jump_held,

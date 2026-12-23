@@ -746,18 +746,8 @@ impl Scenario for SpacelingLabScenario {
                     trial.cut(&state.spaceling, &mut state.physics, state.facing);
                 }
             } else if let Some(loft) = trial.loft {
-                let peg = if state
-                    .spaceling
-                    .snapshot(&state.physics)
-                    .and_then(|s| s.support)
-                    .is_some_and(|s| s.collider == loft.deck.support)
-                {
-                    loft.deck
-                } else {
-                    loft.roof
-                };
-                state.fastening.plank(
-                    peg,
+                state.fastening.loft(
+                    loft,
                     &state.spaceling,
                     &mut state.physics,
                     state.facing,

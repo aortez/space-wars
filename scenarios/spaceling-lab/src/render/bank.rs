@@ -41,20 +41,35 @@ pub(super) fn hint(
         if let Some(crate::shelter::Builder::Loft(b)) = state.builder {
             let piece = if b.working_on_deck() { "deck" } else { "roof" };
             return match b.stage() {
+                SecureStock | SaveStock => "Peg the waiting board to the bank".into(),
+                CrossBank => "Clear the log and land beside the roof".into(),
+                NeedSpare => "The roof needs another board".into(),
+                Approach if b.fasten_held() => "Pull the temporary peg".into(),
+                Approach | Grip | Carry | Settle if b.storing_deck() => {
+                    "Rest the deck on the lower rail".into()
+                }
+                Recharge | WalkOff if b.storing_deck() => {
+                    "Leave the deck loose and climb up to the roof".into()
+                }
                 ReachAround | PullFree => format!("Pull the {piece} clear"),
+                ReachLog => "Reach the end of the log over the deck".into(),
+                PushAside => "Push the log clear of the deck".into(),
                 ChangeSides => "Move around the board for takeoff".into(),
                 LiftBoots => format!("Hop clear of the {piece}"),
                 StepAside => format!("Step clear of the {piece}"),
                 Align | Slide => format!("Centre the {piece} on its rail"),
                 Rejoin => format!("Fly back to the {piece}"),
                 Approach | Grip => format!("Pick up the {piece} board"),
+                BankFlight => format!("Land on the bank with the {piece}"),
+                BankRecharge => format!("Hold the {piece} and recharge"),
                 Carry | Settle => format!("Land the {piece} on its rail"),
                 Fasten => format!(
                     "Fasten the {piece}    {:.0}%",
                     state.fastening.progress() * 100.
                 ),
-                Recharge => "Recharge for the second trip".into(),
-                WalkOff | Descend => "Walk clear and fly back to the stock".into(),
+                Recharge => "Recharge before leaving the roof".into(),
+                WalkOff => "Walk clear before descending".into(),
+                Descend => "Fly back to the stock".into(),
                 Enter | Return => "Step onto the deck".into(),
                 Inside => "At home above the flood mark".into(),
                 Divert => "Set down the load and recharge".into(),

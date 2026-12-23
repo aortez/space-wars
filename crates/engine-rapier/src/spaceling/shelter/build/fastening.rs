@@ -3,7 +3,7 @@
 use super::*;
 use crate::spaceling::joinery::GAP;
 use crate::{
-    spaceling::shelter::mill::MillView,
+    spaceling::shelter::{loft::Loft, mill::MillView},
     world::{AnchorSpec, BodyId},
 };
 
@@ -11,6 +11,8 @@ use crate::{
 enum Job {
     Pin(JointId),
     Board(JointId, BodyId, ColliderId),
+    Withdraw(JointId, BodyId, ColliderId),
+    WaitForRelease,
     Brace(JointId, BraceHole),
     Cut(BodyId),
 }
@@ -27,6 +29,8 @@ pub struct Fastening {
 }
 
 impl Fastening {
+    pub(in crate::spaceling::shelter) const PRESS_SECONDS: f32 = 1.;
+
     pub fn hand(&self) -> Option<Vec2> {
         self.hand
     }
@@ -48,7 +52,7 @@ impl Fastening {
         self.hand = Some(hand);
         self.elapsed += f64::from(dt);
         // The caller's step can be rounded to the nearest nanosecond.
-        self.elapsed >= 1. - f64::from(f32::EPSILON)
+        self.elapsed >= f64::from(Self::PRESS_SECONDS - f32::EPSILON)
     }
 
     /// Fit a plank directly to a bearing face. A change of ledge or
@@ -74,6 +78,61 @@ impl Fastening {
             peg.fasten_floor(pilot, world, facing);
         }
         *self = Self::default();
+    }
+
+    /// On a ledge the tool fits that ledge's board. On the bank it
+    /// can also pull the waiting deck's temporary peg. One sustained
+    /// press performs one operation, even when the head stays in reach.
+    pub fn loft(
+        &mut self,
+        loft: Loft,
+        pilot: &SpacelingAssembly,
+        world: &mut PhysicsWorld,
+        facing: f32,
+        held: bool,
+        dt: f32,
+    ) {
+        if !held || !dt.is_finite() || dt <= 0. {
+            *self = Self::default();
+            return;
+        }
+        if self.job == Some(Job::WaitForRelease) {
+            return;
+        }
+        let underfoot = pilot
+            .snapshot(world)
+            .and_then(|s| s.support)
+            .map(|s| s.collider);
+        if underfoot != Some(loft.ground) {
+            let peg = if underfoot == Some(loft.deck.support) {
+                loft.deck
+            } else {
+                loft.roof
+            };
+            self.plank(peg, pilot, world, facing, held, dt);
+            return;
+        }
+        let peg = loft.stock_peg();
+        if peg.anchored(world) {
+            let Some(head) = peg.floor_unpin_point(pilot, world, facing) else {
+                *self = Self::default();
+                return;
+            };
+            self.start(Job::Withdraw(peg.foot, peg.timber.body, peg.support));
+            if !self.press(head, dt) {
+                return;
+            }
+            peg.unpin_floor(pilot, world, facing);
+        } else {
+            self.plank(peg, pilot, world, facing, held, dt);
+            if !peg.anchored(world) {
+                return;
+            }
+        }
+        *self = Self {
+            job: Some(Job::WaitForRelease),
+            ..Self::default()
+        };
     }
 
     /// Signal one completed saw stroke. The host owns the new deck's
@@ -231,7 +290,7 @@ impl Fastening {
                 if !stack.fasten(pilot, world, facing, seam) && self.seat.is_some() {
                     // Hold the fit for a quiet instant. Any loss of
                     // contact, reach or alignment still cancels it.
-                    self.elapsed = 1.;
+                    self.elapsed = f64::from(Self::PRESS_SECONDS);
                     return;
                 }
             } else {

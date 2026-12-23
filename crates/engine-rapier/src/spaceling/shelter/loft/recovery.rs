@@ -2,6 +2,9 @@
 //! the real peg and board identities even when the bank has shifted.
 use super::*;
 
+/// Room beyond the board for the pilot to jump over it and turn.
+const TURN_ROOM: f32 = 0.84;
+
 /// What the next delivery needs, in the frame of the current bank.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BoardWork {
@@ -9,15 +12,24 @@ pub enum BoardWork {
     Fasten,
     /// Approach from the stock side. The mark is at boot height.
     Fetch(Vec2),
+    /// Bring the exposed deck up to its shelf before fixing a loose roof.
+    StoreDeck(Vec2),
     /// Grip the other end first to make room for the launch.
     PullFree(Vec2),
-    /// Land directly beside the board on a grounded log.
-    FromLog { support: ColliderId, feet: Vec2 },
+    /// Stand at the end of a loose log covering the deck.
+    Uncover(Vec2),
+    /// Land beside the board on a grounded log. From the near end
+    /// the pilot must pull it down to the bank before changing ends.
+    FromLog {
+        support: ColliderId,
+        feet: Vec2,
+        pull: bool,
+    },
     /// The original board no longer has a usable pickup.
     Replace,
 }
 
-fn rests(world: &PhysicsWorld, peg: TimberPeg, support: ColliderId, up: Vec2) -> bool {
+pub(super) fn rests(world: &PhysicsWorld, peg: TimberPeg, support: ColliderId, up: Vec2) -> bool {
     let solid = ColliderId::new(peg.timber.body.entity, ColliderRole::PRIMARY, 0);
     world
         .surface_contacts(solid)
@@ -49,6 +61,28 @@ impl Loft {
         rests(world, self.deck, self.deck.support, up)
     }
 
+    // The flood can stack the roof on the deck. With both boards
+    // settled the pilot can reach the upper one from the bank.
+    pub(super) fn can_lift(
+        self,
+        world: &PhysicsWorld,
+        peg: TimberPeg,
+        ground: ColliderId,
+        up: Vec2,
+    ) -> bool {
+        rests(world, peg, ground, up)
+            || (ground == self.ground
+                && peg.timber.body == self.roof.timber.body
+                && self.stock_peg().floor_contact(world, up).is_some()
+                && TimberPeg {
+                    support: self.floor(),
+                    ..peg
+                }
+                .balanced_contact(world, up)
+                .is_some())
+    }
+
+    /// The next board to fasten. A storage trip leaves both pegs free.
     pub fn next_board(self, world: &PhysicsWorld) -> TimberPeg {
         if self.roof.anchored(world) {
             self.deck
@@ -57,9 +91,9 @@ impl Loft {
         }
     }
 
-    /// Read the current contacts after the water recedes. A roof
-    /// delivery commits the pilot to descending to the deck stock.
-    /// Check that leg too, even if the roof is already on the ledge.
+    /// Inspect both loads before committing to the next trip.
+    /// When the roof is already aloft, a flight to distant stock
+    /// can save a whole crossing and keep the deck out of the water.
     pub fn inspect(self, pilot: &SpacelingAssembly, world: &PhysicsWorld) -> Option<BoardWork> {
         let up = pilot.snapshot(world)?.up;
         let out = right(up) * self.side;
@@ -67,31 +101,47 @@ impl Loft {
             let at = world.motion(peg.timber.body)?.position;
             let delta = top(world, peg.support, up)? - at;
             let span = -delta.dot(out);
-            (span >= 1.5
-                && can_deliver(
-                    world,
-                    pilot,
-                    delta.dot(up),
-                    span,
-                    world.body_mass(peg.timber.body)?,
-                ))
-            .then_some(())
+            if span < 1.5 {
+                return None;
+            }
+            self.route(world, pilot, peg, up)
         };
-        if !self.roof.anchored(world) {
-            if world.joints_on(self.deck.timber.body).next().is_some() {
-                return None;
-            }
-            if rests(world, self.deck, self.ground, up) {
-                ready(self.deck)?;
-            } else if !self.deck_on_ledge(world, up) {
-                return None;
-            }
-        }
+        let roof_fixed = self.roof.anchored(world);
+        let stored = self.stock_peg().anchored(world)
+            && world.joints_on(self.deck.timber.body).eq([self.deck.foot]);
+        // After fastening the roof the empty descent to the waiting
+        // deck still has to fit in one flight.
+        let on_return = || ready(self.deck).filter(|flight| *flight == Route::Direct);
+        let deck_on_bank = if roof_fixed {
+            false
+        } else if stored {
+            on_return()?;
+            false
+        } else if world.joints_on(self.deck.timber.body).next().is_some() {
+            return None;
+        } else if rests(world, self.deck, self.ground, up) {
+            on_return()?;
+            true
+        } else if self.deck_on_ledge(world, up) {
+            false
+        } else {
+            return None;
+        };
+        // Enough room for a landing beside a board and a step to the grip.
+        let room = FLOORBOARD_HALF.y + 2. * pilot.spec().radius + 0.25;
         let peg = self.next_board(world);
         let seat = top(world, peg.support, up)?;
         let Some(wood) = world.motion(peg.timber.body) else {
             return Some(BoardWork::Replace);
         };
+        // A peg holds the board without a contact manifold. A return
+        // still needs a clear stance on the correct side for the lift.
+        if roof_fixed && stored {
+            ready(peg)?;
+            let feet = world.nearest_boundary_point(self.ground, wood.position)?.0;
+            return space(world, pilot, peg, feet, up, out, room)
+                .then_some(BoardWork::Fetch(feet + out * PICKUP));
+        }
         if world.joints_on(peg.timber.body).next().is_some() {
             return None;
         }
@@ -106,9 +156,18 @@ impl Loft {
                 .surface_contacts(solid)
                 .any(|c| c.normal.dot(up) > 0.99);
         if rests(world, peg, peg.support, up) || alongside {
-            return (across < 0.86).then_some(BoardWork::Fasten);
+            if across >= 0.86 {
+                return None;
+            }
+            if deck_on_bank
+                && let Some(at) = self.stock_peg().floor_contact(world, up)
+                && space(world, pilot, self.deck, at, up, out, room)
+            {
+                return Some(BoardWork::StoreDeck(at + out * PICKUP));
+            }
+            return Some(BoardWork::Fasten);
         }
-        if !rests(world, peg, self.ground, up) {
+        if !self.can_lift(world, peg, self.ground, up) {
             if let Some(pickup) = self.log_pickup(world, pilot, peg, up)
                 && ready(peg).is_some()
             {
@@ -118,13 +177,13 @@ impl Loft {
         }
         ready(peg)?;
         let feet = world.nearest_boundary_point(self.ground, wood.position)?.0;
-        // Allow a landing beside the board and a short step into
-        // position. A backwards pull also needs space for the heel.
-        let room = FLOORBOARD_HALF.y + 2. * pilot.spec().radius + 0.25;
+        // A backwards pull also needs space for the heel.
         if space(world, pilot, peg, feet, up, out, room) {
             Some(BoardWork::Fetch(feet + out * PICKUP))
         } else if space(world, pilot, peg, feet, up, -out, room + 0.10) {
             Some(BoardWork::PullFree(feet - out * PICKUP))
+        } else if let Some((_, stance)) = self.obstruction(pilot, world, up) {
+            Some(BoardWork::Uncover(stance))
         } else {
             Some(BoardWork::Replace)
         }
@@ -155,30 +214,73 @@ impl Loft {
             if !settled || contact.normal.dot(up) < 0.99 {
                 return None;
             }
-            let at = TimberPeg { support, ..peg }.floor_contact(world, up)?;
-            let feet = at + out * PICKUP;
+            let plank = TimberPeg { support, ..peg };
             let sole = 0.10;
-            let heel = feet + out * sole;
-            let (edge, _) = world.nearest_boundary_point(support, heel)?;
-            // Another log level with this one can catch a boot on
-            // landing. Require a single footing below the suit too.
-            (edge.distance_to(heel) < crate::spaceling::joinery::GAP
-                && world.current_cuboid_is_clear(
+            // A boot brushing the edge on landing can tip an overhanging
+            // board. Land one extra half-sole away, then walk to the grip.
+            let (at, setback) = match plank.floor_contact(world, up) {
+                Some(at) => (at, PICKUP),
+                None => (plank.balanced_contact(world, up)?, PICKUP + sole),
+            };
+            let stand = |side: Vec2, pull| {
+                let feet = at + side * setback;
+                let heel = feet + side * sole;
+                let (edge, _) = world.nearest_boundary_point(support, heel)?;
+                // A neighbouring log can catch a boot during landing.
+                // Both boots must fit on this one.
+                (edge.distance_to(heel) < crate::spaceling::joinery::GAP
+                    && world.current_cuboid_is_clear(
+                        feet,
+                        -side.angle_radians(),
+                        Vec2::new(sole, 0.03),
+                        spec.collision_groups,
+                        &[pilot.body().entity, log.entity],
+                    )
+                    && space(
+                        world,
+                        pilot,
+                        peg,
+                        at,
+                        up,
+                        side,
+                        setback + spec.radius + 0.05,
+                    ))
+                .then_some(BoardWork::FromLog {
+                    support,
                     feet,
+                    pull,
+                })
+            };
+            if let Some(lift) = stand(out, false) {
+                return Some(lift);
+            }
+            let pull = stand(-out, true)?;
+            // On the other end the load would trail the pilot on the
+            // way to the branch. Survey the step down and the room to
+            // put it down and get round to the usual grip.
+            let lip = world.nearest_boundary_point(support, at - out * 2.)?.0;
+            let run = TURN_ROOM + PICKUP + spec.radius;
+            let heel = lip - out * run;
+            let floor = world.nearest_boundary_point(self.ground, heel)?.0;
+            let drop = (heel - floor).dot(up);
+            let half = spec.half_height() + drop * 0.5;
+            ((0.0..=2. * spec.half_height()).contains(&drop)
+                && (floor - heel).dot(out).abs() < 0.02
+                && world.current_cuboid_is_clear(
+                    floor + out * (run * 0.5) + up * half,
                     -out.angle_radians(),
-                    Vec2::new(sole, 0.03),
+                    Vec2::new(run * 0.5, half - 0.03),
                     spec.collision_groups,
-                    &[pilot.body().entity, log.entity],
-                )
-                && space(world, pilot, peg, at, up, out, PICKUP + spec.radius + 0.05))
-            .then_some(BoardWork::FromLog { support, feet })
+                    &[pilot.body().entity, log.entity, peg.timber.body.entity],
+                ))
+            .then_some(pull)
         })
     }
 }
 
 // Check the full width of the stance beside the board. Ignore
 // just the load and the suit when measuring the gap.
-fn space(
+pub(super) fn space(
     world: &PhysicsWorld,
     pilot: &SpacelingAssembly,
     peg: TimberPeg,
@@ -213,16 +315,18 @@ impl LoftBuilder {
         let suit = view.suit;
         let support = suit.support.map(|s| s.collider);
         let mut input = HandAction::default();
-        // A long pull across branches needs time for the swing to
-        // settle. For a small correction on the same bearing, let go
-        // while the lower end is still swinging across the middle.
-        // Waiting for it to hang straight down can stand it on end.
-        let (mark, wait) = if self.realigned {
-            (0.32, 0.32)
-        } else {
-            (0.35, 2.)
+        let exposed = || {
+            // If the rain blows past the upwind edge of the deck,
+            // move the roof even when there is room to stand inside.
+            let axis = right(suit.up);
+            let wind = loft.drift.dot(axis);
+            !self.working_on_deck()
+                && wind.abs() > SWAY
+                && loft
+                    .deck
+                    .floor_contact(world, suit.up)
+                    .is_some_and(|deck| (at + loft.drift - deck).dot(axis) * wind > 0.)
         };
-        let stance = -face * mark;
         if self.stage == Rejoin {
             // Leave space for the boots on the longer side of the ledge.
             let to = x + if x > 0.07 { -0.398 } else { 0.398 };
@@ -233,13 +337,13 @@ impl LoftBuilder {
             } else if !suit.grounded() {
                 // Coming down from the roof, clear the edge overhead
                 // before turning in toward the lower board.
-                input = if self.deck && view.x > 0.85 && view.y > 1.2 {
+                input = if self.working_on_deck() && view.x > 0.85 && view.y > 1.2 {
                     view.fly(1., 0.8, 3., 5.)
                 } else {
                     view.climb_empty(to, 0.41)
                 };
             } else {
-                self.begin(if x.abs() > 0.10 || view.height(at) > 0.20 {
+                self.begin(if x.abs() > 0.10 || view.height(at) > 0.20 || exposed() {
                     Align
                 } else {
                     Settle
@@ -251,25 +355,43 @@ impl LoftBuilder {
             let stance = (view.x - x).signum();
             if let Some(walk) = view.line_up(x, stance, face) {
                 input.walk = walk;
-            } else if self.deck
-                && loft.berth(world, suit.up, pilot.spec(), SWAY).is_some()
-                && peg.floor_point(pilot, world, face * loft.side).is_some()
-            {
-                // A deck off the centre of its branch can be right
-                // under the roof. Leave that fit alone.
-                self.begin(Settle);
             } else {
+                let flat = peg.floor_point(pilot, world, face * loft.side).is_some();
+                if flat && exposed() {
+                    self.pull = Pull::Upwind;
+                } else if flat
+                    && (self.working_on_deck() || loft.deck_on_ledge(world, suit.up))
+                    && loft.berth(world, suit.up, pilot.spec(), SWAY).is_some()
+                {
+                    // Either board can be off centre and still fit.
+                    self.begin(Settle);
+                    return Some(input);
+                }
                 input.toggle = true;
                 self.begin(Slide);
             }
-        } else if self.elapsed > wait
-            && (view.x - stance).abs() < 0.015
-            && suit.relative_speed.abs() < 0.1
-        {
-            input.toggle = true;
-            self.begin(Settle);
         } else {
-            input.walk = view.walk(stance);
+            // Let a long pull settle. On the same shelf, release during
+            // the first swing or the board can land upright. On the
+            // exposed side let go before backing off the edge.
+            let (mark, wait) = match self.pull {
+                Pull::Across => (0.35, 2.),
+                Pull::Retry => (0.32, 0.32),
+                Pull::Upwind | Pull::Centre => (0.38, 0.32),
+            };
+            let stance = -face * mark;
+            let distance = (view.x - stance).abs();
+            let ready = if self.pull == Pull::Upwind {
+                distance < 0.05 || self.elapsed > 0.36
+            } else {
+                distance < 0.015 && suit.relative_speed.abs() < 0.1
+            };
+            if self.elapsed > wait && ready {
+                input.toggle = true;
+                self.begin(Settle);
+            } else {
+                input.walk = view.walk(stance);
+            }
         }
         Some(input)
     }
@@ -287,9 +409,11 @@ impl LoftBuilder {
         let at = world.motion(peg.timber.body)?.position;
         let x = view.across(at);
         let mut input = HandAction::default();
-        let ground = suit.support.is_some_and(|s| s.collider == loft.ground);
+        let support = suit.support.map(|s| s.collider);
+        let ground = support == Some(loft.ground);
+        let on_log = matches!(self.stance, Stance::OnLog(log) if support == Some(log));
         match self.stage {
-            ReachAround if ground => {
+            ReachAround if ground || on_log => {
                 if let Some(walk) = view.line_up(x, -1., face) {
                     input.walk = walk;
                 } else {
@@ -297,12 +421,21 @@ impl LoftBuilder {
                     self.begin(PullFree);
                 }
             }
+            PullFree if !ground && matches!(self.stance, Stance::OnLog(_)) => {
+                // Keep the grip through the short step off the log.
+                // A different landing is outside the surveyed path.
+                if (support.is_some() && !on_log) || self.elapsed > 1.5 {
+                    return None;
+                }
+                input.walk = -loft.side * 0.18;
+            }
             PullFree if ground => {
+                self.stance = Stance::Near;
                 let out = right(suit.up) * loft.side;
                 // Check for the low nozzle at boot height, even when
                 // the hand has lifted the board over it.
                 let feet = world.nearest_boundary_point(loft.ground, at)?.0;
-                if self.elapsed > 0.24 && space(world, pilot, peg, feet, suit.up, out, 0.84) {
+                if self.elapsed > 0.24 && space(world, pilot, peg, feet, suit.up, out, TURN_ROOM) {
                     input.toggle = true;
                     self.begin(ChangeSides);
                 } else {
@@ -347,6 +480,12 @@ pub(super) const LONG_HAUL: f32 = 11.;
 pub(super) const CRUISE: f32 = 9.;
 pub(super) const FINAL: f32 = 2.;
 
+pub(super) fn crossing_time(span: f32) -> f32 {
+    (span - FINAL).max(0.) / CRUISE
+        + span.clamp(0., FINAL) / SPEED
+        + CRUISE / jetpack::AIR_ACCELERATION
+}
+
 pub(super) fn can_deliver(
     world: &PhysicsWorld,
     pilot: &SpacelingAssembly,
@@ -357,7 +496,5 @@ pub(super) fn can_deliver(
     if span <= LONG_HAUL {
         return site::within_charge(world, pilot, rise, span, load);
     }
-    let crossing =
-        (span - FINAL).max(0.) / CRUISE + FINAL / SPEED + CRUISE / jetpack::AIR_ACCELERATION;
-    site::can_fly(world, pilot, rise, crossing, load)
+    site::can_fly(world, pilot, rise, crossing_time(span), load)
 }

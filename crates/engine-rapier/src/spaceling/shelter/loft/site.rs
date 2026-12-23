@@ -40,15 +40,22 @@ pub(super) fn can_fly(
     crossing: f32,
     load: f32,
 ) -> bool {
-    let Some(mass) = world.body_mass(pilot.body()) else {
-        return false;
-    };
+    let seconds = SWING_SECONDS + crossing.max((rise + 1.) / jetpack::RISE_SPEED) + 0.65;
+    burn(world, pilot, seconds, load).is_some_and(|burn| burn + JUMP_TAKEOFF_ENERGY <= 0.94)
+}
+
+pub(super) fn burn(
+    world: &PhysicsWorld,
+    pilot: &SpacelingAssembly,
+    seconds: f32,
+    load: f32,
+) -> Option<f32> {
     // A rotating planet can apply its own gravity to the suit while
     // the world's uniform acceleration is zero. Budget a surface g.
     let gravity = crate::SURFACE_GRAVITY;
-    let seconds = 0.53 + crossing.max((rise + 1.) / jetpack::RISE_SPEED) + 0.65;
-    let burn = seconds * gravity * (1. + load / mass) / (jetpack::THRUST * jetpack::BURN_SECONDS);
-    jetpack::Carry::can_lift(load, gravity) && burn + JUMP_TAKEOFF_ENERGY <= 0.94
+    let mass = world.body_mass(pilot.body())?;
+    jetpack::Carry::can_lift(load, gravity)
+        .then(|| seconds * gravity * (1. + load / mass) / (jetpack::THRUST * jetpack::BURN_SECONDS))
 }
 
 /// Project a point above the centre onto the current bearing surface.

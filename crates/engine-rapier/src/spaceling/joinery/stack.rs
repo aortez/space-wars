@@ -186,32 +186,66 @@ impl TimberPeg {
         })
     }
 
-    fn floor_board(self, world: &PhysicsWorld, up: Vec2) -> Option<(Board, Vec2)> {
+    fn resting_plank(self, world: &PhysicsWorld, up: Vec2) -> Option<(Board, Vec2)> {
         let board = Board::resting(world, self.timber, self.support, up)?;
         if board.half_width < PIN_WIDTH || board.half_height * 2. > PIN_WIDTH {
             return None;
         }
         let bottom = board.center - up * board.half_height;
-        // A board balanced over an edge can have a resting contact
-        // and still lack a bearing face.
-        for sign in [-1., 1.] {
-            let end = bottom + right(up) * (sign * board.half_width);
-            let (foot, _) = world.nearest_boundary_point(self.support, end)?;
-            if foot.distance_to(end) > GAP {
-                return None;
-            }
-        }
         Some((board, bottom))
     }
 
-    /// The same two-end check also tells a pilot whether a loose
-    /// board lies flat on a single piece of timber before pickup.
+    fn bears_span(self, world: &PhysicsWorld, bottom: Vec2, up: Vec2, half: f32) -> bool {
+        [-1., 1.].into_iter().all(|sign| {
+            let end = bottom + right(up) * (sign * half);
+            world
+                .nearest_boundary_point(self.support, end)
+                .is_some_and(|(foot, _)| foot.distance_to(end) <= GAP)
+        })
+    }
+
+    fn floor_board(self, world: &PhysicsWorld, up: Vec2) -> Option<(Board, Vec2)> {
+        let (board, bottom) = self.resting_plank(world, up)?;
+        self.bears_span(world, bottom, up, board.half_width)
+            .then_some((board, bottom))
+    }
+
+    /// A loose plank can be lifted even with one end in the air.
+    /// Keep its centre over one support with a contact gap to spare
+    /// after allowing for the solver's tolerance. Two logs can roll
+    /// independently under the board.
+    pub(in crate::spaceling) fn balanced_contact(
+        self,
+        world: &PhysicsWorld,
+        up: Vec2,
+    ) -> Option<Vec2> {
+        let (_, bottom) = self.resting_plank(world, up)?;
+        if world
+            .surface_contacts(solid(self.timber))
+            .any(|c| c.collider != self.support && c.normal.dot(up) > 0.)
+        {
+            return None;
+        }
+        self.bears_span(world, bottom, up, 2. * GAP)
+            .then_some(bottom)
+    }
+
+    /// Fastening a plank still needs a bearing under both ends.
     pub(in crate::spaceling) fn floor_contact(
         self,
         world: &PhysicsWorld,
         up: Vec2,
     ) -> Option<Vec2> {
         self.floor_board(world, up).map(|(_, bottom)| bottom)
+    }
+
+    fn stance(self, pilot: &SpacelingAssembly, world: &PhysicsWorld) -> Option<Vec2> {
+        let suit = pilot.snapshot(world)?;
+        let footing = suit.support?;
+        (footing.collider == self.support
+            && footing.normal.dot(suit.up) > 0.99
+            && suit.relative_speed.abs() <= 0.12)
+            .then_some(footing.normal)
     }
 
     /// Join a floorboard through its broad face. The whole face bears
@@ -223,25 +257,19 @@ impl TimberPeg {
         world: &PhysicsWorld,
         facing: f32,
     ) -> Option<(Vec2, ConnectionSpec)> {
-        let suit = pilot.snapshot(world)?;
-        let footing = suit.support?;
-        if footing.collider != self.support
-            || footing.normal.dot(suit.up) <= 0.99
-            || suit.relative_speed.abs() > 0.12
-            || world.joints_on(self.timber.body).next().is_some()
-        {
+        if world.joints_on(self.timber.body).next().is_some() {
             return None;
         }
         // A loaded branch can sag. Measure both ends and drill
         // perpendicular to the bearing face under the boots.
-        let up = footing.normal;
+        let up = self.stance(pilot, world)?;
         let (board, bottom) = self.floor_board(world, up)?;
         let top = board.center + up * board.half_height;
         let hand = pilot.reachable_surface(world, solid(self.timber), facing, Some(top))?;
         let (root, _) = world.nearest_boundary_point(self.support, bottom)?;
         if hand.distance_to(top) > GAP
             || root.distance_to(bottom) > GAP
-            || suit.motion.position.distance_to(root) > REACH
+            || world.motion(pilot.body())?.position.distance_to(root) > REACH
         {
             return None;
         }
@@ -277,6 +305,48 @@ impl TimberPeg {
     ) -> bool {
         self.floor_fit(pilot, world, facing)
             .is_some_and(|(_, spec)| world.insert_connection(self.foot, spec).is_ok())
+    }
+
+    /// Pull a single peg from the broad face. While pinned, the
+    /// board and its support may have no solver contacts. Check the
+    /// actual joint and the visible head instead.
+    pub fn floor_unpin_point(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        facing: f32,
+    ) -> Option<Vec2> {
+        if !self.anchored(world) || !world.joints_on(self.timber.body).eq([self.foot]) {
+            return None;
+        }
+        let up = self.stance(pilot, world)?;
+        let board = Board::level(world, self.timber, up)?;
+        let (root, angle) = world.connection_pose(self.foot)?;
+        let axis = Vec2::from_radians(angle);
+        let head = root + axis * world.connection(self.foot)?.connection.beam().length;
+        if board.half_height * 2. > PIN_WIDTH
+            || board.half_width < PIN_WIDTH
+            || axis.dot(up) < 0.99
+            || head.distance_to(board.center + up * board.half_height) > GAP
+            || world
+                .nearest_boundary_point(self.support, root)?
+                .0
+                .distance_to(root)
+                > GAP
+        {
+            return None;
+        }
+        let hand = pilot.reachable_surface(world, solid(self.timber), facing, Some(head))?;
+        (hand.distance_to(head) <= GAP).then_some(hand)
+    }
+
+    pub fn unpin_floor(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &mut PhysicsWorld,
+        facing: f32,
+    ) -> bool {
+        self.floor_unpin_point(pilot, world, facing).is_some() && world.remove_connection(self.foot)
     }
 }
 
