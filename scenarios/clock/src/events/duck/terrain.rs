@@ -367,6 +367,7 @@ impl ArenaTerrain {
                                     end: pair[1],
                                     height,
                                     bottom: surface.bottom,
+                                    digit: surface.digit,
                                 });
                                 owners.push(owner);
                             }

@@ -347,7 +347,7 @@ fn clock_pattern(value: &str) -> Result<ClockDuckCoursePattern, String> {
     match pattern(value)? {
         CoursePattern::ClockDuck(p) => Ok(p),
         _ => Err(format!(
-            "'{value}' is not a Clock duck pattern (choose steps, overhangs, forks, parkour-2d, dense-2d, etc.)"
+            "'{value}' is not a Clock duck pattern (choose steps, overhangs, forks, parkour-2d, dense-2d, digits, etc.)"
         )),
     }
 }
@@ -372,7 +372,7 @@ impl Recipe {
 fn pattern(value: &str) -> Result<CoursePattern, String> {
     CoursePattern::parse_slug(value).ok_or_else(|| {
         format!(
-            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, flat-gaps, steps-boulders, platforms-jetpack, rough-shove, planet-loop, planet-ridges, planet-jetpack or planet-shove."
+            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, digits, flat-gaps, steps-boulders, platforms-jetpack, rough-shove, planet-loop, planet-ridges, planet-jetpack or planet-shove."
         )
     })
 }
@@ -435,7 +435,7 @@ pub(super) struct Settings {
     /// Comma-separated course patterns.
     #[arg(long, value_delimiter = ',', value_parser = pattern)]
     case_mix: Option<Vec<CoursePattern>>,
-    /// Automatically graduate through 2D tiers (steps -> dense-2d) at >= 75% exits.
+    /// Automatically graduate through 2D tiers (steps -> digits) at >= 75% exits.
     #[arg(long)]
     auto_curriculum: Option<bool>,
     /// Soft machine CPU target (%) when running with automatic workers (`workers = 0`).
@@ -1240,7 +1240,7 @@ mod tests {
             "train",
             "duck-clock",
             "--case-mix",
-            "steps,overhangs,forks,parkour-2d,dense-2d",
+            "steps,overhangs,forks,parkour-2d,dense-2d,digits",
             "--auto-curriculum",
             "true",
             "--out",

@@ -208,6 +208,7 @@ pub(crate) struct DuckEvent {
 }
 
 impl DuckEvent {
+    #[cfg(test)]
     pub fn new_player(
         layout: Layout,
         seed: u64,
@@ -215,7 +216,22 @@ impl DuckEvent {
         session_id: u64,
         seat: u8,
     ) -> Self {
-        Self::with_player(Self::new_course(layout, seed, pattern), session_id, seat)
+        Self::new_player_with_display(layout, seed, pattern, None, session_id, seat)
+    }
+
+    pub(crate) fn new_player_with_display(
+        layout: Layout,
+        seed: u64,
+        pattern: Option<engine_common::ClockDuckCoursePattern>,
+        display: Option<crate::digits::DisplaySnapshot>,
+        session_id: u64,
+        seat: u8,
+    ) -> Self {
+        Self::with_player(
+            Self::new_course_with_display(layout, seed, pattern, display),
+            session_id,
+            seat,
+        )
     }
 
     fn with_player(mut scene: Self, session_id: u64, seat: u8) -> Self {
@@ -459,13 +475,30 @@ impl DuckEvent {
         seed: u64,
         pattern: Option<engine_common::ClockDuckCoursePattern>,
     ) -> Self {
+        Self::new_course_with_display(layout, seed, pattern, None)
+    }
+
+    pub(crate) fn new_course_with_display(
+        layout: Layout,
+        seed: u64,
+        pattern: Option<engine_common::ClockDuckCoursePattern>,
+        display: Option<crate::digits::DisplaySnapshot>,
+    ) -> Self {
         let mut event = Self::new(layout, seed);
-        event.terrain.course = Some(planner::Course::varied(
+        let course = planner::Course::varied_for_layout(
+            layout,
             event.width,
             event.radius,
             seed,
             pattern,
-        ));
+            display,
+        );
+        if course.pattern == engine_common::ClockDuckCoursePattern::Digits {
+            // Physical digit colliders must always stay un-mirrored so they match
+            // the rendered left-to-right clock face.
+            event.face(1.0);
+        }
+        event.terrain.course = Some(course);
         event
     }
 

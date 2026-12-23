@@ -377,10 +377,11 @@ impl ClockState {
             }
             duck
         } else {
-            let mut duck = DuckEvent::new_player(
+            let mut duck = DuckEvent::new_player_with_display(
                 layout,
                 seed,
                 self.config.duck_course_pattern,
+                Some(self.display),
                 self.player_duck_sequence,
                 player,
             );

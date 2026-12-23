@@ -2412,6 +2412,8 @@ pub enum ClockDuckCoursePattern {
     /// Tier 4: dense digit-scale bars and multi-story corridors.
     #[serde(rename = "dense-2d")]
     Dense2d,
+    /// Tier 5: physical Clock digits as climbable 2D slabs/walls with minimal access steps.
+    Digits,
 }
 
 impl ClockDuckCoursePattern {
@@ -2423,15 +2425,16 @@ impl ClockDuckCoursePattern {
         Self::Parkour,
     ];
 
-    pub const CURRICULUM_2D: [Self; 5] = [
+    pub const CURRICULUM_2D: [Self; 6] = [
         Self::Steps,
         Self::Overhangs,
         Self::Forks,
         Self::Parkour2d,
         Self::Dense2d,
+        Self::Digits,
     ];
 
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Platforms,
         Self::Terraces,
         Self::TwoJump,
@@ -2442,6 +2445,7 @@ impl ClockDuckCoursePattern {
         Self::Forks,
         Self::Parkour2d,
         Self::Dense2d,
+        Self::Digits,
     ];
 
     pub const fn is_2d(self) -> bool {
@@ -2455,6 +2459,7 @@ impl ClockDuckCoursePattern {
             Self::Forks => Some(2),
             Self::Parkour2d => Some(3),
             Self::Dense2d => Some(4),
+            Self::Digits => Some(5),
             _ => None,
         }
     }
@@ -2466,6 +2471,7 @@ impl ClockDuckCoursePattern {
             2 => Some(Self::Forks),
             3 => Some(Self::Parkour2d),
             4 => Some(Self::Dense2d),
+            5 => Some(Self::Digits),
             _ => None,
         }
     }
@@ -2482,6 +2488,7 @@ impl ClockDuckCoursePattern {
             Self::Forks => "forks",
             Self::Parkour2d => "parkour-2d",
             Self::Dense2d => "dense-2d",
+            Self::Digits => "digits",
         }
     }
 
@@ -2497,6 +2504,7 @@ impl ClockDuckCoursePattern {
             Self::Forks => "Forks (2D T2)",
             Self::Parkour2d => "Parkour 2D (T3)",
             Self::Dense2d => "Dense 2D (T4)",
+            Self::Digits => "Digits (T5)",
         }
     }
 
@@ -2512,6 +2520,7 @@ impl ClockDuckCoursePattern {
             "forks" | "tier2" | "t2" => Some(Self::Forks),
             "parkour-2d" | "parkour_2d" | "parkour2d" | "tier3" | "t3" => Some(Self::Parkour2d),
             "dense-2d" | "dense_2d" | "dense2d" | "tier4" | "t4" => Some(Self::Dense2d),
+            "digits" | "clock-digits" | "clock_digits" | "tier5" | "t5" => Some(Self::Digits),
             _ => None,
         }
     }

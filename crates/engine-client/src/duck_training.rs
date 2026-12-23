@@ -2639,7 +2639,8 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
             1 => "Overhangs",
             2 => "Forks",
             3 => "Parkour 2D",
-            _ => "Dense 2D",
+            4 => "Dense 2D",
+            _ => "Digits",
         },
         CreatureTask::SpacelingFlat => match tier {
             0 => "Flat Gaps",
@@ -3470,7 +3471,11 @@ mod tests {
         );
         assert_eq!(
             curriculum_badge(&auto_2d, Some(4), Some((4, 6, 6))),
-            "2D Auto · T4 Dense 2D (max)"
+            "2D Auto · T4 Dense 2D (5/5→T5)"
+        );
+        assert_eq!(
+            curriculum_badge(&auto_2d, Some(5), Some((5, 6, 6))),
+            "2D Auto · T5 Digits (max)"
         );
     }
 

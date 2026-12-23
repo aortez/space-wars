@@ -63,7 +63,8 @@ use std::{cmp::Ordering, ops::Add};
 /// and downward wall-slide damping while pushing into a vertical wall.
 pub const RECIPE: &str = "clock_duck_arrival_v18";
 pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
-pub const PATTERNS: [ClockDuckCoursePattern; 10] = ClockDuckCoursePattern::ALL;
+pub const PATTERNS: [ClockDuckCoursePattern; ClockDuckCoursePattern::ALL.len()] =
+    ClockDuckCoursePattern::ALL;
 
 /// A visit's score, compared term by term in field order. The first four
 /// terms count what the duck achieved, and the last two measure how far it got
@@ -339,7 +340,7 @@ fn courses(
         .collect())
 }
 
-/// Curriculum training courses at 2D tier `tier` (0..=4). For `tier > 0` and
+/// Curriculum training courses at 2D tier `tier` (0..=5). For `tier > 0` and
 /// `count >= 2`, mixes ~75% courses at `tier` with ~25% deterministic review
 /// courses drawn from earlier tiers `0..tier` so foundational skills stay sharp.
 pub fn curriculum_training_cases(

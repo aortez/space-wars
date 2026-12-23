@@ -700,3 +700,190 @@ fn low_ceiling_pit_requires_short_hop_in_graph_and_scripted_duck_clears_both_way
         );
     }
 }
+
+#[test]
+fn digits_courses_align_with_face_handle_all_times_and_scripted_duck_clears_both_ways() {
+    use crate::events::duck::episode::{DuckCase, DuckDriver, DuckEpisode, VISIT_TICKS};
+    use crate::events::duck::planner::courses_2d::{generate_digits, validate_2d_bidirectional};
+    use crate::{ClockReading, digits};
+
+    let layout = Layout::new(800.0 / 480.0);
+    let width = layout.bounds_max.x - layout.bounds_min.x;
+    let r = 15.0 / 11.0;
+    let caps = conservative_2d(width, r);
+
+    // Tricky readings spanning all-1s (zero horizontal bars), sealed boxes (00:00, 18:08),
+    // open switchbacks (12:34, 23:58), and sparse upper digits (07:17, 04:44).
+    let readings = [
+        (12, 34, true),
+        (23, 58, true),
+        (0, 0, true),
+        (18, 8, true),
+        (7, 17, true),
+        (4, 44, true),
+        (15, 29, true),
+        (11, 11, false),
+    ];
+
+    for (h, m, expect_digit_wp) in readings {
+        let reading = ClockReading::new(h, m, 0).unwrap();
+        let display = digits::snapshot(reading, engine_common::ClockTimeFormat::TwentyFourHour);
+        let course = generate_digits(
+            layout,
+            width,
+            r,
+            u64::from(h) * 60 + u64::from(m),
+            Some(display),
+            16,
+        );
+        let digit_surfaces: Vec<_> = course
+            .surfaces
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.digit)
+            .collect();
+        let wp_on_digit = course
+            .waypoints
+            .iter()
+            .any(|wp| course.surfaces[wp.surface].digit)
+            || course
+                .portals
+                .is_some_and(|p| course.surfaces[p.exit.surface].digit);
+        assert!(
+            !course.fallback,
+            "{h:02}:{m:02} should generate without fallback"
+        );
+        assert!(
+            validate_2d_bidirectional(&course, width, r, caps),
+            "{h:02}:{m:02} must pass bidirectional validation"
+        );
+        if expect_digit_wp {
+            assert!(
+                wp_on_digit,
+                "{h:02}:{m:02} should place at least one waypoint or exit on a lit physical digit bar"
+            );
+        }
+        // Verify exact collider alignment with `layout.slot_cell_center` for every lit bar.
+        let half = crate::digit_surfaces::CELL_HALF * layout.pitch;
+        for (slot, maybe_d) in display.digits.into_iter().enumerate() {
+            let Some(d) = maybe_d else { continue };
+            let mask = digits::digit_mask(d);
+            for kind in digits::SegmentKind::ALL {
+                if mask & (1 << kind as u8) == 0 {
+                    continue;
+                }
+                let cells = digits::cells(kind);
+                let c0 = layout.slot_cell_center(slot, cells[0]);
+                let c1 = layout.slot_cell_center(slot, *cells.last().unwrap());
+                let exp_start = c0.x.min(c1.x) - half + width * 0.5;
+                let exp_end = c0.x.max(c1.x) + half + width * 0.5;
+                let exp_bot = c0.y.min(c1.y) - half - layout.floor_y;
+                let exp_top = c0.y.max(c1.y) + half - layout.floor_y;
+                assert!(
+                    digit_surfaces.iter().any(|(_, s)| {
+                        (s.start - exp_start).abs() < 1e-3
+                            && (s.end - exp_end).abs() < 1e-3
+                            && (s.bottom.unwrap() - exp_bot).abs() < 1e-3
+                            && (s.height - exp_top).abs() < 1e-3
+                    }),
+                    "{h:02}:{m:02} slot {slot} {kind:?} missing exact digit collider"
+                );
+            }
+        }
+    }
+
+    // Also verify 12-hour format with blank leading slot (` 3:45`) and alternate aspect ratios.
+    let twelve_hr = digits::snapshot(
+        ClockReading::new(3, 45, 0).unwrap(),
+        engine_common::ClockTimeFormat::TwelveHour,
+    );
+    assert!(twelve_hr.digits[0].is_none());
+    for aspect in [4.0 / 3.0, 800.0 / 480.0, 16.0 / 9.0] {
+        let l = Layout::new(aspect);
+        let w = l.bounds_max.x - l.bounds_min.x;
+        let c = conservative_2d(w, r);
+        let course = generate_digits(l, w, r, 345, Some(twelve_hr), 16);
+        assert!(
+            !course.fallback && validate_2d_bidirectional(&course, w, r, c),
+            "12-hour 3:45 on aspect {aspect:.2} should validate bidirectionally without fallback"
+        );
+    }
+
+    // Verify rendered `LABEL_LAYER` wood slabs never paint over physical `digit` bars,
+    // and scripted duck completes real `DuckEpisode` visits on physical Digits from BOTH
+    // `entrance_right = false` (forward) and `entrance_right = true` (reversed, un-mirrored).
+    for (h, m) in [(12u32, 34u32), (23, 58), (11, 11)] {
+        for entrance_right in [false, true] {
+            let case = DuckCase {
+                seed: u64::from(h * 100 + m),
+                pattern: ClockDuckCoursePattern::Digits,
+                entrance_right,
+                clock_second: h * 3600 + m * 60,
+                width: 800,
+                height: 480,
+            };
+            let mut ep = DuckEpisode::new(case, DuckDriver::Scripted).unwrap();
+            if h == 12 && m == 34 && !entrance_right {
+                // Advance past door fade-in so wooden scaffolding renders at full opacity.
+                for _ in 0..40 {
+                    ep.step(Default::default());
+                }
+                let frame = ep.render();
+                let visit = ep.state.duck_visit.as_ref().unwrap();
+                let course = visit.terrain.course.as_ref().unwrap();
+                assert_eq!(visit.terrain.direction, 1.0);
+                for surf in course.surfaces.iter().filter(|s| s.digit) {
+                    let cx = (surf.start + surf.end) * 0.5 - visit.width * 0.5;
+                    let cy = visit.layout.floor_y + (surf.bottom.unwrap() + surf.height) * 0.5;
+                    let covered_by_wood = frame
+                        .layers
+                        .iter()
+                        .filter(|layer| layer.z == crate::render::LABEL_LAYER)
+                        .flat_map(|layer| &layer.primitives)
+                        .any(|primitive| match primitive {
+                            engine_common::RenderPrimitive::Polygon(poly) => {
+                                let min_x = poly
+                                    .points
+                                    .iter()
+                                    .map(|pt| pt.x)
+                                    .fold(f32::INFINITY, f32::min);
+                                let max_x = poly
+                                    .points
+                                    .iter()
+                                    .map(|pt| pt.x)
+                                    .fold(f32::NEG_INFINITY, f32::max);
+                                let min_y = poly
+                                    .points
+                                    .iter()
+                                    .map(|pt| pt.y)
+                                    .fold(f32::INFINITY, f32::min);
+                                let max_y = poly
+                                    .points
+                                    .iter()
+                                    .map(|pt| pt.y)
+                                    .fold(f32::NEG_INFINITY, f32::max);
+                                cx >= min_x && cx <= max_x && cy >= min_y && cy <= max_y
+                            }
+                            _ => false,
+                        });
+                    assert!(
+                        !covered_by_wood,
+                        "wooden slab on LABEL_LAYER must not cover physical digit bar at ({cx:.1}, {cy:.1})"
+                    );
+                }
+            }
+            for _ in 0..VISIT_TICKS {
+                let p = ep.step(Default::default());
+                if p.outcome.is_some() {
+                    break;
+                }
+            }
+            assert_eq!(
+                ep.progress().outcome,
+                Some(ClockDuckOutcome::Exited),
+                "scripted duck should exit Digits {h:02}:{m:02} entrance_right={entrance_right}: {:?}",
+                ep.progress()
+            );
+        }
+    }
+}

@@ -3049,8 +3049,12 @@ impl ClockState {
             return;
         }
         if kind == ClockEventKind::Duck {
-            let mut duck =
-                events::duck::DuckEvent::new_course(layout, seed, self.config.duck_course_pattern);
+            let mut duck = events::duck::DuckEvent::new_course_with_display(
+                layout,
+                seed,
+                self.config.duck_course_pattern,
+                Some(self.display),
+            );
             duck.select_jump_profile(self.config.duck_jump_profile);
             duck.select_direct_flap_landing(self.config.duck_direct_flap_landing);
             assert!(

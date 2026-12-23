@@ -64,9 +64,11 @@ remain unchanged: each `Surface` has `bottom: None` and extrudes down to
   passage and rays while automatically failing `Surface::inside(radius)` and
   `ledge::edges`'s `3.0r` minimum width, so they never register as climbable
   ledges or landing surfaces.
-- `MAX_SURFACES` expands from `7` to `24` (with `MAX_EDGES = 50` and updated
+- `MAX_SURFACES` expands from `7` to `48` (with `MAX_EDGES = 98` and updated
   `Owner::Visit` / canonical `COURSE` and `ARENA_FLOOR` ID budgets in
-  `scenarios/clock/src/arena.rs`).
+  `scenarios/clock/src/arena.rs`) so full physical clock faces (up to 28 lit
+  7-segment bars plus minimal wooden access scaffolding) fit cleanly inside
+  the existing collider and ledge budgets.
 - 2D portal courses keep physical left and right room boundary walls (`x = 0`
   and `x = width`) so neither brains nor players leave the room outside an open
   portal.
@@ -154,8 +156,8 @@ both legacy 1D and new 2D courses:
 
 ## Progressive difficulty curriculum
 
-Five 2D patterns scale verticality, routing complexity, and pit hazard cleanly
-without altering duck physics:
+Six 2D patterns scale verticality, routing complexity, pit hazard, and live
+clock-face traversal cleanly without altering duck physics:
 
 | Tier | Pattern | Geometry & Verticality | Pits | Waypoints → Exit |
 | --- | --- | --- | --- | --- |
@@ -164,6 +166,32 @@ without altering duck physics:
 | 2 | `forks` | 2 stories, high/low branches (~50% vertical divider wall, ~50% low-headroom `3.9–4.4r` bridge over a `5.5–8r` floor pit favoring short hops) | ~50% (short) | 2 → portal exit |
 | 3 | `parkour-2d` | 2–3 stories + overhangs + forks + sprint long gaps + tighter island landings & drops over pits | Common | 2 → portal exit |
 | 4 | `dense-2d` | Staggered `7–13.5r` bar/pillar grid across 4 stories (`~24–28r` tall) | Mixed | 3 → portal exit |
+| 5 | `digits` | Exact physical Classic 7-segment colliders for the live `clock_second` reading + minimal wooden approach steps, staggered colon elevator, and crown stepping stones (`~38r` top bar on 5:3) | None | 2 climbing to elevated digit portal (or reversed descending on paired `entrance_right: true`) |
+
+### Stage 2A physical clock digits (`digits`, Tier 5)
+
+`ClockDuckCoursePattern::Digits` promotes the lit clock face itself into
+physical `Surface::digit_slab` colliders (omitting brown wooden fill in
+`render_arena` / `shared_course` so the glowing face reads directly as solid
+terrain):
+
+- **Exact geometry.** Horizontal bars (`Bottom`, `Middle`, `Top`, `11.15r × 2.35r`)
+  are walkable, ledge-grabbable, and eligible portal/waypoint hosts; vertical
+  bars (`2.35r × 8.21r`, `< 3.0r` wide) act as solid walls and `3.52r`
+  inter-digit wall-jump chimneys without registering as ledges.
+- **Reachability for every reading (`00:00`–`23:59`).** `floor_connected_surfaces`
+  excludes sealed interiors (`0`, `8`, bottom of `6`, top of `9`), while
+  minimal non-overlapping wooden access steps (below-digits steps, a staggered
+  central colon elevator, and crown stepping stones over inter-digit gaps) keep
+  every reading—including `11:11`, `00:00`, `04:44`, and 12-hour single-digit
+  hours—solvable by human players, brains, and the scripted baseline.
+- **Un-mirrored paired evaluation.** Physical digits always keep `direction = +1.0`
+  so rendered left-to-right digits match colliders 1-to-1. Paired visits with
+  `entrance_right: true` call `Course::reverse_route()` (swapping `entrance <-> exit`
+  and reversing `waypoints`) instead of horizontally mirroring the clock, and
+  `validate_2d_bidirectional` verifies both directions during generation. Stage 2A
+  holds `clock_second` static per visit; live mid-visit minute transitions are
+  deferred to Stage 2B.
 
 ### Auto-curriculum progression
 

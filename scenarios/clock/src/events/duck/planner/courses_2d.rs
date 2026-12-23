@@ -1,4 +1,4 @@
-//! Procedural 2D multi-tier Clock courses (Tiers 0–4) with flexible magic
+//! Procedural 2D multi-tier Clock courses (Tiers 0–5) with flexible magic
 //! door portals and reachable 2D waypoints.
 //!
 //! Every generated course is validated by `Graph::build` under conservative
@@ -10,6 +10,11 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use super::graph::{Graph, headroom_clear, valid_surface, walk_clear};
 use super::{Capabilities, Course, MAX_SURFACES, Portal, Portals, Surface, Waypoint};
+use crate::{
+    digit_surfaces::CELL_HALF,
+    digits::{self, DIGIT_SLOT_COUNT, DisplaySnapshot, SegmentKind},
+    layout::Layout,
+};
 
 /// Slab thickness for floating platforms, in duck radii.
 const SLAB_THICKNESS_RADII: f32 = 1.4;
@@ -43,6 +48,10 @@ pub fn generate(
     pattern: ClockDuckCoursePattern,
     budget: u32,
 ) -> Course {
+    if pattern == ClockDuckCoursePattern::Digits {
+        let layout = Layout::new(800.0 / 480.0);
+        return generate_digits(layout, width, radius, seed, None, budget);
+    }
     let mut rng = StdRng::seed_from_u64(seed ^ 0x3244_434f_5552_5345);
     let caps = conservative_2d(width, radius);
     let max_attempts = budget.clamp(1, 24);
@@ -68,6 +77,52 @@ pub fn generate(
         }
     }
     let mut fallback = authored_2d(width, radius, pattern);
+    fallback.attempts = max_attempts;
+    fallback.fallback = true;
+    fallback
+}
+
+/// Generates a Tier 5 physical Clock-digits course directly from `layout` and
+/// the current `display` snapshot, pairing exact lit 7-segment colliders with
+/// minimal wooden access scaffolding and verifying both forward and reversed
+/// routes so paired visits never mirror the clock face backwards.
+pub(crate) fn generate_digits(
+    layout: Layout,
+    width: f32,
+    radius: f32,
+    seed: u64,
+    display: Option<DisplaySnapshot>,
+    budget: u32,
+) -> Course {
+    let mut rng = StdRng::seed_from_u64(seed ^ 0x4449_4749_5453_3244);
+    // Use a height envelope strictly below a real duck's ~4.455r measured jump
+    // (preserving real SURFACE_GRAVITY via consistent flight time) so every
+    // validated digit hop remains available after live calibration.
+    let mut caps = conservative_2d(width, radius);
+    caps.height = radius * 4.30;
+    caps.flight = 2.0 * (2.0 * caps.height / engine_rapier::SURFACE_GRAVITY).sqrt();
+    let max_attempts = budget.clamp(1, 24);
+    let digit_slots = display
+        .map(|d| d.digits)
+        .unwrap_or([Some(1), Some(2), Some(3), Some(4)]);
+    for attempt in 1..=max_attempts {
+        if let Some(candidate) =
+            build_tier5_digits(layout, width, radius, digit_slots, caps, &mut rng)
+        {
+            let course = Course {
+                surfaces: candidate.surfaces,
+                pattern: ClockDuckCoursePattern::Digits,
+                attempts: attempt,
+                fallback: false,
+                portals: Some(candidate.portals),
+                waypoints: candidate.waypoints,
+            };
+            if validate_2d_bidirectional(&course, width, radius, caps) {
+                return course;
+            }
+        }
+    }
+    let mut fallback = authored_digits(layout, width, radius, digit_slots, caps);
     fallback.attempts = max_attempts;
     fallback.fallback = true;
     fallback
@@ -204,7 +259,7 @@ pub fn authored_2d(width: f32, radius: f32, pattern: ClockDuckCoursePattern) -> 
             ];
             (surfaces, portals, waypoints)
         }
-        ClockDuckCoursePattern::Dense2d => {
+        ClockDuckCoursePattern::Dense2d | ClockDuckCoursePattern::Digits => {
             let h1 = 5.6 * r;
             let h2 = 11.2 * r;
             let h3 = 16.8 * r;
@@ -260,6 +315,9 @@ pub fn validate_2d(course: &Course, width: f32, radius: f32, capabilities: Capab
     let Some(portals) = course.portals else {
         return false;
     };
+    let is_digits = course.pattern == ClockDuckCoursePattern::Digits;
+    let max_height = if is_digits { f32::MAX } else { radius * 30.0 };
+    let max_hops = if is_digits { 16 } else { 12 };
     if course.surfaces.is_empty()
         || course.surfaces.len() > MAX_SURFACES
         || course.waypoints.is_empty()
@@ -267,7 +325,7 @@ pub fn validate_2d(course: &Course, width: f32, radius: f32, capabilities: Capab
             !valid_surface(s)
                 || s.start < -radius * 8.0
                 || s.end > width + radius * 8.0
-                || s.height > radius * 30.0
+                || s.height > max_height
         })
     {
         return false;
@@ -335,7 +393,7 @@ pub fn validate_2d(course: &Course, width: f32, radius: f32, capabilities: Capab
         return false;
     }
     total_hops = total_hops.saturating_add(exit_step.hops);
-    if total_hops > 12 {
+    if total_hops > max_hops {
         return false;
     }
     // Also verify entrance and exit aren't sitting directly on top of each other.
@@ -346,6 +404,23 @@ pub fn validate_2d(course: &Course, width: f32, radius: f32, capabilities: Capab
     let x_pos = (portals.exit.x, course.surfaces[portals.exit.surface].height);
     let sep = ((e_pos.0 - x_pos.0).powi(2) + (e_pos.1 - x_pos.1).powi(2)).sqrt();
     sep >= radius * 6.0
+}
+
+/// Validates that both the forward route (`entrance -> wp[0..] -> exit`) and
+/// the reversed route (`exit -> wp[..0].rev() -> entrance`) are traversable on
+/// the same un-mirrored geometry.
+pub fn validate_2d_bidirectional(
+    course: &Course,
+    width: f32,
+    radius: f32,
+    capabilities: Capabilities,
+) -> bool {
+    if !validate_2d(course, width, radius, capabilities) {
+        return false;
+    }
+    let mut reversed = course.clone();
+    reversed.reverse_route();
+    validate_2d(&reversed, width, radius, capabilities)
 }
 
 struct Candidate {
@@ -1020,4 +1095,513 @@ fn build_tier4_dense_2d(width: f32, radius: f32, rng: &mut StdRng) -> Candidate 
         portals: Portals { entrance, exit },
         waypoints,
     }
+}
+
+/// Converts every lit Classic 7-segment bar in `digit_slots` into exact
+/// physical `Surface::digit_slab` rectangles aligned with `layout` in
+/// un-mirrored course coordinates (`direction = +1.0`).
+fn physical_digit_surfaces(
+    layout: Layout,
+    width: f32,
+    digit_slots: [Option<u8>; DIGIT_SLOT_COUNT],
+) -> Vec<(usize, SegmentKind, Surface)> {
+    let half = CELL_HALF * layout.pitch;
+    let mut out = Vec::with_capacity(DIGIT_SLOT_COUNT * SegmentKind::ALL.len());
+    for (slot, maybe_digit) in digit_slots.into_iter().enumerate() {
+        let Some(digit) = maybe_digit.filter(|&d| d < 10) else {
+            continue;
+        };
+        let mask = digits::digit_mask(digit);
+        let origin = layout.digit_origin(slot);
+        for kind in SegmentKind::ALL {
+            if mask & (1 << kind as u8) == 0 {
+                continue;
+            }
+            let cells = digits::cells(kind);
+            let (mut min_cx, mut max_cx) = (i8::MAX, i8::MIN);
+            let (mut min_cy, mut max_cy) = (i8::MAX, i8::MIN);
+            for c in cells {
+                min_cx = min_cx.min(c.x);
+                max_cx = max_cx.max(c.x);
+                min_cy = min_cy.min(c.y);
+                max_cy = max_cy.max(c.y);
+            }
+            let wx0 = origin.x + (f32::from(min_cx) + 0.5) * layout.pitch - half;
+            let wx1 = origin.x + (f32::from(max_cx) + 0.5) * layout.pitch + half;
+            let wy0 = origin.y + (f32::from(min_cy) + 0.5) * layout.pitch - half;
+            let wy1 = origin.y + (f32::from(max_cy) + 0.5) * layout.pitch + half;
+            let start = wx0 + width * 0.5;
+            let end = wx1 + width * 0.5;
+            let bottom = wy0 - layout.floor_y;
+            let top = wy1 - layout.floor_y;
+            if bottom >= 0.0 && top > bottom && start >= 0.0 && end <= width {
+                out.push((slot, kind, Surface::digit_slab(start, end, bottom, top)));
+            }
+        }
+    }
+    out
+}
+
+/// Builds the solid floor, exact physical digit bars, and minimal wooden access
+/// scaffolding (below-digits stairs, staggered central colon elevator, and
+/// outer flank steps) without overlapping any digit bar.
+fn build_digit_geometry(
+    layout: Layout,
+    width: f32,
+    radius: f32,
+    digit_slots: [Option<u8>; DIGIT_SLOT_COUNT],
+) -> (Vec<Surface>, Vec<(usize, usize, SegmentKind)>) {
+    let r = radius;
+    let t = r * SLAB_THICKNESS_RADII;
+    let mut surfaces = Vec::with_capacity(MAX_SURFACES);
+    surfaces.push(Surface::column(0.0, width, 0.0));
+
+    let digit_bars = physical_digit_surfaces(layout, width, digit_slots);
+    let mut digit_meta = Vec::with_capacity(digit_bars.len());
+    for (slot, kind, surf) in digit_bars {
+        if surfaces.len() < MAX_SURFACES {
+            let idx = surfaces.len();
+            surfaces.push(surf);
+            digit_meta.push((idx, slot, kind));
+        }
+    }
+
+    let half = CELL_HALF * layout.pitch;
+    let bottom_top = (layout.face_origin.y + 0.5 * layout.pitch + half) - layout.floor_y;
+    let middle_top = (layout.face_origin.y + 4.5 * layout.pitch + half) - layout.floor_y;
+    let top_top = (layout.face_origin.y + 8.5 * layout.pitch + half) - layout.floor_y;
+    let bottom_bot = bottom_top - 2.0 * half;
+
+    // Digit horizontal bounds in course coordinates (direction = +1.0).
+    let slot_left =
+        |slot: usize| layout.digit_origin(slot).x + 0.5 * layout.pitch - half + width * 0.5;
+    let slot_right =
+        |slot: usize| layout.digit_origin(slot).x + 5.5 * layout.pitch + half + width * 0.5;
+    let colon_lo = slot_right(1) + r * 0.5;
+    let colon_hi = slot_left(2) - r * 0.5;
+
+    let mut push_wood = |start: f32, end: f32, top: f32| {
+        let s = start.max(r * 0.4);
+        let e = end.min(width - r * 0.4);
+        let b = top - t;
+        if surfaces.len() >= MAX_SURFACES || e - s < r * 3.4 || b < r * 1.4 {
+            return;
+        }
+        // Never overlap any existing digit or wooden slab (skip floor column 0).
+        let overlaps_existing = surfaces.iter().skip(1).any(|other| {
+            let ob = other.bottom.unwrap_or(0.0);
+            e > other.start - r * 0.15
+                && s < other.end + r * 0.15
+                && top > ob - r * 0.15
+                && b < other.height + r * 0.15
+        });
+        if !overlaps_existing {
+            surfaces.push(Surface::slab(s, e, b, top));
+        }
+    };
+
+    // 1. Central colon staggered elevator from floor up to `top_top`:
+    //    `colon_hi - colon_lo` is ~11.3r wide and digit-free from floor to canopy.
+    //    Using strictly disjoint left-half / right-half slabs (~5.2r wide, 0.8r gap)
+    //    gives every rung unobstructed vertical headroom for Climb/Jump/Drop across
+    //    Bottom, Middle, and Top stories on every clock reading.
+    let colon_span = colon_hi - colon_lo;
+    let colon_w = ((colon_span - r * 0.8) * 0.5).max(r * 3.6);
+    let mut colon_heights = Vec::with_capacity(8);
+    if bottom_top > r * 3.5 && bottom_top <= r * 32.0 {
+        let n_below = ((bottom_top / (r * 5.0)).ceil() as usize).clamp(2, 5);
+        for k in 1..n_below {
+            colon_heights.push(bottom_top * (k as f32 / n_below as f32));
+        }
+        colon_heights.push(bottom_top);
+        colon_heights.push(0.5 * (bottom_top + middle_top));
+        colon_heights.push(middle_top);
+        // Uniform half-story rhythm all the way to `top_top`, giving identical
+        // clearance for up-climbs and down-jumps and level jumps onto both
+        // Hours and Minutes `Top` bars.
+        colon_heights.push(0.5 * (middle_top + top_top));
+        colon_heights.push(top_top);
+    }
+    for (idx, h) in colon_heights.into_iter().enumerate() {
+        let (s, e) = if idx % 2 == 0 {
+            (colon_lo, (colon_lo + colon_w).min(colon_hi))
+        } else {
+            ((colon_hi - colon_w).max(colon_lo), colon_hi)
+        };
+        push_wood(s, e, h);
+    }
+
+    // 2. Left and right below-digits approach steps (strictly disjoint horizontally
+    //    from the outer flanks so every step has clean upward headroom).
+    if bottom_top > r * 4.5 && bottom_top <= r * 24.0 {
+        let step1 = (bottom_top * 0.36).clamp(r * 3.6, r * 5.2);
+        let step2 = (bottom_top - r * 4.8)
+            .max(step1 + r * 3.6)
+            .min(bottom_bot - r * 2.2);
+        let left_margin = slot_left(0) - r * 0.4;
+        let right_margin_start = slot_right(3) + r * 0.4;
+        push_wood(slot_left(0) + r * 1.5, slot_left(0) + r * 10.5, step1);
+        push_wood(slot_right(3) - r * 10.5, slot_right(3) - r * 1.5, step1);
+        if left_margin >= r * 4.2 && step2 > step1 + r * 1.8 {
+            push_wood(r * 0.5, left_margin, step2);
+        }
+        if width - right_margin_start >= r * 4.2 && step2 > step1 + r * 1.8 {
+            push_wood(right_margin_start, width - r * 0.5, step2);
+        }
+    }
+
+    // 3. Crown connectors above the vertical bars (`35.17r` top) so outer digits
+    //    (`0` or `3`) with lit `Top` bars connect reliably across the `9.39r`
+    //    inter-digit span under measured jump heights, and across topless inner
+    //    digits (`1` or `4`, e.g. `04:44`, `07:17`).
+    let has_top = |slot: usize| {
+        digit_meta
+            .iter()
+            .any(|&(_, s, k)| s == slot && k == SegmentKind::Top)
+    };
+    if has_top(0) {
+        let gap01 = (slot_right(0) + slot_left(1)) * 0.5;
+        push_wood(gap01 - r * 2.2, gap01 + r * 2.2, top_top - r * 0.4);
+        if !has_top(1) {
+            let mid1 = (slot_left(1) + slot_right(1)) * 0.5;
+            push_wood(mid1 - r * 5.5, mid1 + r * 5.5, top_top);
+        }
+    }
+    if has_top(3) {
+        let gap23 = (slot_right(2) + slot_left(3)) * 0.5;
+        push_wood(gap23 - r * 2.2, gap23 + r * 2.2, top_top - r * 0.4);
+        if !has_top(2) {
+            let mid2 = (slot_left(2) + slot_right(2)) * 0.5;
+            push_wood(mid2 - r * 5.5, mid2 + r * 5.5, top_top);
+        }
+    }
+
+    (surfaces, digit_meta)
+}
+
+/// Computes the set of walkable surfaces mutually reachable with the floor
+/// (surface 0) under `graph`, automatically excluding sealed interiors inside
+/// digits such as `0`, `8`, bottom of `6`, and top of `9`.
+fn floor_connected_surfaces(course: &Course, graph: &Graph, radius: f32) -> Vec<usize> {
+    let n = course.surfaces.len();
+    let mut from_floor = vec![false; n];
+    let mut queue = std::collections::VecDeque::new();
+    from_floor[0] = true;
+    queue.push_back(0usize);
+    while let Some(u) = queue.pop_front() {
+        for &ei in &graph.outgoing[u] {
+            let v = graph.edges[ei].to;
+            if !from_floor[v] {
+                from_floor[v] = true;
+                queue.push_back(v);
+            }
+        }
+    }
+    let mut rev_adj = vec![Vec::new(); n];
+    for e in &graph.edges {
+        rev_adj[e.to].push(e.from);
+    }
+    let mut to_floor = vec![false; n];
+    to_floor[0] = true;
+    queue.push_back(0usize);
+    while let Some(u) = queue.pop_front() {
+        for &v in &rev_adj[u] {
+            if !to_floor[v] {
+                to_floor[v] = true;
+                queue.push_back(v);
+            }
+        }
+    }
+    (0..n)
+        .filter(|&i| from_floor[i] && to_floor[i] && course.surfaces[i].inside(radius).is_some())
+        .collect()
+}
+
+fn clear_anchor_x(
+    course: &Course,
+    surface: usize,
+    width: f32,
+    radius: f32,
+    headroom: f32,
+    rng: &mut StdRng,
+) -> Option<f32> {
+    let s = *course.surfaces.get(surface)?;
+    let (lo, hi) = s.inside(radius)?;
+    let min_x = lo.max(radius * 2.4);
+    let max_x = hi.min(width - radius * 2.4);
+    if max_x < min_x {
+        return None;
+    }
+    let mid = (min_x + max_x) * 0.5;
+    let candidates = [
+        if max_x > min_x + 0.05 {
+            rng.random_range(min_x..max_x)
+        } else {
+            mid
+        },
+        mid,
+        min_x + (max_x - min_x) * 0.25,
+        min_x + (max_x - min_x) * 0.75,
+        min_x,
+        max_x,
+    ];
+    candidates.into_iter().find(|&x| {
+        walk_clear(course, surface, x, x, radius)
+            && headroom_clear(course, surface, x, radius, headroom)
+    })
+}
+
+fn clear_floor_portal_x(
+    course: &Course,
+    x_min: f32,
+    x_max: f32,
+    radius: f32,
+    rng: &mut StdRng,
+) -> Option<f32> {
+    let mut xs = Vec::with_capacity(16);
+    if x_max > x_min + 0.1 {
+        xs.push(rng.random_range(x_min..x_max));
+    }
+    for i in 0..=12 {
+        let f = i as f32 / 12.0;
+        xs.push(x_min + (x_max - x_min) * f);
+    }
+    xs.into_iter().find(|&x| {
+        walk_clear(course, 0, x, x, radius)
+            && headroom_clear(course, 0, x, radius, PORTAL_HEADROOM_RADII)
+    })
+}
+
+fn build_tier5_digits(
+    layout: Layout,
+    width: f32,
+    radius: f32,
+    digit_slots: [Option<u8>; DIGIT_SLOT_COUNT],
+    caps: Capabilities,
+    rng: &mut StdRng,
+) -> Option<Candidate> {
+    let (surfaces, digit_meta) = build_digit_geometry(layout, width, radius, digit_slots);
+    let probe = Course {
+        surfaces: surfaces.clone(),
+        pattern: ClockDuckCoursePattern::Digits,
+        attempts: 0,
+        fallback: false,
+        portals: None,
+        waypoints: Vec::new(),
+    };
+    let graph = Graph::build(&probe, radius, caps);
+    let connected = floor_connected_surfaces(&probe, &graph, radius);
+
+    // Separate reachable horizontal digit bars (preferred waypoint hosts) from
+    // reachable elevated wooden steps (fallback when digits have no horizontal bars, e.g. 11:11).
+    let mut digit_hosts: Vec<(usize, usize, f32)> = Vec::new();
+    let mut wood_hosts: Vec<(usize, f32)> = Vec::new();
+    for &idx in &connected {
+        if idx == 0 {
+            continue;
+        }
+        let Some(x) = clear_anchor_x(&probe, idx, width, radius, WAYPOINT_HEADROOM_RADII, rng)
+        else {
+            continue;
+        };
+        if probe.surfaces[idx].digit {
+            let slot = digit_meta
+                .iter()
+                .find_map(|&(di, s, _)| (di == idx).then_some(s))
+                .unwrap_or(0);
+            digit_hosts.push((idx, slot, x));
+        } else {
+            wood_hosts.push((idx, x));
+        }
+    }
+
+    // Place one portal on the floor and the second portal perched directly on an
+    // elevated physical Clock digit bar (or highest wooden rung on `11:11`), so
+    // forward visits climb UP into the clock face and reversed visits descend
+    // cleanly back to the floor within the 67.5 s visit horizon.
+    let floor_left = rng.random_bool(0.5);
+    let ent_x = if floor_left {
+        clear_floor_portal_x(&probe, radius * 3.0, width * 0.42, radius, rng)?
+    } else {
+        clear_floor_portal_x(&probe, width * 0.58, width - radius * 3.0, radius, rng)?
+    };
+
+    let mut portal_digit_hosts: Vec<(usize, usize, f32)> = Vec::new();
+    for &(idx, slot, _) in &digit_hosts {
+        if let Some(px) = clear_anchor_x(&probe, idx, width, radius, PORTAL_HEADROOM_RADII, rng) {
+            portal_digit_hosts.push((idx, slot, px));
+        }
+    }
+    let exit_portal = if !portal_digit_hosts.is_empty() {
+        // Prefer an upper digit bar on the opposite half from the floor portal.
+        let opposite: Vec<_> = portal_digit_hosts
+            .iter()
+            .copied()
+            .filter(|&(_, slot, _)| if floor_left { slot >= 2 } else { slot <= 1 })
+            .collect();
+        let pool = if !opposite.is_empty() {
+            &opposite
+        } else {
+            &portal_digit_hosts
+        };
+        let (idx, _, x) = pool[rng.random_range(0..pool.len())];
+        Portal { surface: idx, x }
+    } else {
+        // All-1s reading (`11:11`) with no walkable horizontal digit bars: place
+        // the elevated exit portal on a high wooden colon rung.
+        let mut wood_portals: Vec<(usize, f32)> = wood_hosts
+            .iter()
+            .filter_map(|&(idx, _)| {
+                let px = clear_anchor_x(&probe, idx, width, radius, PORTAL_HEADROOM_RADII, rng)?;
+                Some((idx, px))
+            })
+            .collect();
+        wood_portals.sort_by(|a, b| {
+            probe.surfaces[b.0]
+                .height
+                .total_cmp(&probe.surfaces[a.0].height)
+        });
+        let &(idx, x) = wood_portals.first()?;
+        Portal { surface: idx, x }
+    };
+
+    // Pick 2 waypoints on distinct surfaces along the climb (prioritizing lit
+    // digit bars on the opposite/other slots from the exit portal, then wooden
+    // mid-steps when few digit bars exist).
+    let mut waypoints = Vec::with_capacity(2);
+    let mut used_surfaces = vec![0usize, exit_portal.surface];
+    let other_digits: Vec<_> = digit_hosts
+        .iter()
+        .copied()
+        .filter(|&(idx, _, _)| !used_surfaces.contains(&idx))
+        .collect();
+    if !other_digits.is_empty() {
+        // Prefer an entrance-side digit bar first so the path ascends naturally.
+        let near_side: Vec<_> = other_digits
+            .iter()
+            .copied()
+            .filter(|&(_, slot, _)| if floor_left { slot <= 1 } else { slot >= 2 })
+            .collect();
+        if !near_side.is_empty() {
+            let (idx, _, x) = near_side[rng.random_range(0..near_side.len())];
+            waypoints.push(Waypoint { surface: idx, x });
+            used_surfaces.push(idx);
+        }
+        let rem: Vec<_> = other_digits
+            .iter()
+            .copied()
+            .filter(|&(idx, _, _)| !used_surfaces.contains(&idx))
+            .collect();
+        if waypoints.len() < 2 && !rem.is_empty() {
+            let (idx, _, x) = rem[rng.random_range(0..rem.len())];
+            waypoints.push(Waypoint { surface: idx, x });
+            used_surfaces.push(idx);
+        }
+    }
+    if waypoints.len() < 2 && !wood_hosts.is_empty() {
+        wood_hosts.sort_by(|a, b| {
+            probe.surfaces[b.0]
+                .height
+                .total_cmp(&probe.surfaces[a.0].height)
+        });
+        let pool_len = wood_hosts.len().min(6);
+        for _ in 0..8 {
+            if waypoints.len() >= 2 {
+                break;
+            }
+            let (idx, x) = wood_hosts[rng.random_range(0..pool_len)];
+            if !used_surfaces.contains(&idx) {
+                waypoints.push(Waypoint { surface: idx, x });
+                used_surfaces.push(idx);
+            }
+        }
+    }
+    if waypoints.is_empty() {
+        return None;
+    }
+    // Order waypoints from lower to higher so the climb from floor -> elevated exit
+    // flows smoothly upward (and `reverse_route` flows smoothly downward!).
+    waypoints.sort_by(|a, b| {
+        probe.surfaces[a.surface]
+            .height
+            .total_cmp(&probe.surfaces[b.surface].height)
+    });
+
+    Some(Candidate {
+        surfaces,
+        portals: Portals {
+            entrance: Portal {
+                surface: 0,
+                x: ent_x,
+            },
+            exit: exit_portal,
+        },
+        waypoints,
+    })
+}
+
+/// Deterministic fallback for `Digits` that still retains the real physical
+/// digit bars for `digit_slots` whenever possible, falling back to `authored_2d`
+/// only on extreme aspect ratios where the clock face sits beyond jump reach.
+fn authored_digits(
+    layout: Layout,
+    width: f32,
+    radius: f32,
+    digit_slots: [Option<u8>; DIGIT_SLOT_COUNT],
+    caps: Capabilities,
+) -> Course {
+    let (surfaces, _) = build_digit_geometry(layout, width, radius, digit_slots);
+    let probe = Course {
+        surfaces: surfaces.clone(),
+        pattern: ClockDuckCoursePattern::Digits,
+        attempts: 0,
+        fallback: false,
+        portals: None,
+        waypoints: Vec::new(),
+    };
+    let graph = Graph::build(&probe, radius, caps);
+    let connected = floor_connected_surfaces(&probe, &graph, radius);
+    let mut rng = StdRng::seed_from_u64(0xD161_75FA_11BA_C001);
+    let host = connected
+        .iter()
+        .copied()
+        .filter(|&i| i != 0)
+        .filter_map(|i| {
+            let x = clear_anchor_x(&probe, i, width, radius, WAYPOINT_HEADROOM_RADII, &mut rng)?;
+            Some((i, probe.surfaces[i].digit, probe.surfaces[i].height, x))
+        })
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)));
+    if let Some((wp_s, _, _, wp_x)) = host
+        && let Some(ent_x) =
+            clear_floor_portal_x(&probe, radius * 3.0, width * 0.42, radius, &mut rng)
+        && let Some(exit_x) =
+            clear_floor_portal_x(&probe, width * 0.58, width - radius * 3.0, radius, &mut rng)
+    {
+        let candidate = Course {
+            surfaces,
+            pattern: ClockDuckCoursePattern::Digits,
+            attempts: 0,
+            fallback: false,
+            portals: Some(Portals {
+                entrance: Portal {
+                    surface: 0,
+                    x: ent_x,
+                },
+                exit: Portal {
+                    surface: 0,
+                    x: exit_x,
+                },
+            }),
+            waypoints: vec![Waypoint {
+                surface: wp_s,
+                x: wp_x,
+            }],
+        };
+        if validate_2d_bidirectional(&candidate, width, radius, caps) {
+            return candidate;
+        }
+    }
+    let mut fallback = authored_2d(width, radius, ClockDuckCoursePattern::Digits);
+    fallback.pattern = ClockDuckCoursePattern::Digits;
+    fallback
 }

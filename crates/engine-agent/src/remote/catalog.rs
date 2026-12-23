@@ -347,7 +347,8 @@ fn short_mix_label(
                 1 => "Overhangs",
                 2 => "Forks",
                 3 => "Parkour 2D",
-                _ => "Dense 2D",
+                4 => "Dense 2D",
+                _ => "Digits",
             },
             CreatureTask::SpacelingFlat => SpacelingCoursePattern::from_tier(tier)
                 .unwrap_or(SpacelingCoursePattern::RoughShove)
@@ -376,6 +377,7 @@ fn short_mix_label(
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Forks) => "Forks",
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Parkour2d) => "Parkour 2D",
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Dense2d) => "Dense 2D",
+            CoursePattern::ClockDuck(ClockDuckCoursePattern::Digits) => "Digits",
             CoursePattern::SpacelingFlat(p) => p.short_label(),
             CoursePattern::SpacelingPlanet(p) => p.short_label(),
         }

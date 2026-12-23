@@ -58,20 +58,24 @@ pub(super) fn render_arena(frame: &mut RenderFrame, terrain: &ArenaTerrain, opac
         } else {
             ARENA_LAYER
         };
-        let spans = course.surfaces.iter().map(|surface| {
-            let a = terrain
-                .render_position(Vec2::new(surface.start.max(0.0), 0.0))
-                .x;
-            let b = terrain
-                .render_position(Vec2::new(surface.end.min(terrain.width), 0.0))
-                .x;
-            (
-                a.min(b),
-                a.max(b),
-                surface.bottom_y(layout.floor_y, layout.bounds_min.y),
-                layout.floor_y + surface.height,
-            )
-        });
+        let spans = course
+            .surfaces
+            .iter()
+            .filter(|surface| !surface.digit)
+            .map(|surface| {
+                let a = terrain
+                    .render_position(Vec2::new(surface.start.max(0.0), 0.0))
+                    .x;
+                let b = terrain
+                    .render_position(Vec2::new(surface.end.min(terrain.width), 0.0))
+                    .x;
+                (
+                    a.min(b),
+                    a.max(b),
+                    surface.bottom_y(layout.floor_y, layout.bounds_min.y),
+                    layout.floor_y + surface.height,
+                )
+            });
         course_slabs_on_layer(frame, layout, opacity, layer, spans);
     } else {
         let pit = terrain.obstacles[1];
@@ -680,20 +684,25 @@ pub(super) fn shared_course(
     opacity: f32,
 ) {
     let layout = geometry.layout;
-    let spans = geometry.course.surfaces.iter().map(|surface| {
-        let a = geometry
-            .screen_position(Vec2::new(surface.start.max(0.0), 0.0))
-            .x;
-        let b = geometry
-            .screen_position(Vec2::new(surface.end.min(geometry.width), 0.0))
-            .x;
-        (
-            a.min(b),
-            a.max(b),
-            surface.bottom_y(layout.floor_y, layout.bounds_min.y),
-            layout.floor_y + surface.height,
-        )
-    });
+    let spans = geometry
+        .course
+        .surfaces
+        .iter()
+        .filter(|surface| !surface.digit)
+        .map(|surface| {
+            let a = geometry
+                .screen_position(Vec2::new(surface.start.max(0.0), 0.0))
+                .x;
+            let b = geometry
+                .screen_position(Vec2::new(surface.end.min(geometry.width), 0.0))
+                .x;
+            (
+                a.min(b),
+                a.max(b),
+                surface.bottom_y(layout.floor_y, layout.bounds_min.y),
+                layout.floor_y + surface.height,
+            )
+        });
     course_slabs_on_layer(frame, layout, opacity, ARENA_LAYER, spans);
 }
 

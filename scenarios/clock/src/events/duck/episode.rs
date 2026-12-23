@@ -182,7 +182,16 @@ impl DuckEpisode {
             Duration::ZERO,
         );
         let visit = state.duck_visit.as_mut().ok_or("duck visit unavailable")?;
-        visit.face(if case.entrance_right { -1. } else { 1. });
+        if case.pattern == ClockDuckCoursePattern::Digits {
+            visit.face(1.0);
+            if case.entrance_right
+                && let Some(course) = visit.terrain.course.as_mut()
+            {
+                course.reverse_route();
+            }
+        } else {
+            visit.face(if case.entrance_right { -1. } else { 1. });
+        }
         if driver == DuckDriver::External {
             // A brain's exit has no timer. `step` opens it after a lap (1D) or
             // once all waypoints are claimed (2D portal courses).

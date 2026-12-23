@@ -194,7 +194,7 @@ impl Default for TrainerConfig {
 
 impl TrainerConfig {
     /// Preset starting a progressive 2D curriculum run at Tier 0 (`Steps`),
-    /// advancing automatically through Tier 4 (`Dense2d`) as exits reach 75%.
+    /// advancing automatically through Tier 5 (`Digits`) as exits reach 75%.
     /// Uses six mirrored course pairs per generation so Tier 2+ always pairs
     /// four primary courses with two stratified review slots (`tier - 1` plus
     /// an earlier tier) while reducing single-generation selection noise.
