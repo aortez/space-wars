@@ -35,7 +35,36 @@ pub(super) fn hint(
 ) -> String {
     if trial.layout.is_build() {
         use engine_rapier::spaceling::shelter::build::BuildStage::*;
+        if let Some(crate::shelter::Builder::Mill(sawyer)) = state.builder {
+            use engine_rapier::spaceling::shelter::mill::SawStage::*;
+            let cue = match sawyer.stage() {
+                Saw => {
+                    return format!(
+                        "Saw a roof plank    {:.0}%",
+                        state.fastening.progress() * 100.
+                    );
+                }
+                Pull => return format!("Pull the plank off the sled    {label}"),
+                Clear => "Leave room for the plank to settle",
+                Return => "Fly back to the saw",
+                Ready => "Roof planks ready",
+                Stopped => "Saw interrupted    J / RB for manual control",
+            };
+            return cue.into();
+        }
         let Some(builder) = state.construction() else {
+            if let Some(grip) = held {
+                return format!(
+                    "{label}    {:.2} / {MAX_FORCE:.1} kN    S / Down to release",
+                    grip.force
+                );
+            }
+            if trial.mill.as_ref().is_some_and(|mill| !mill.full()) {
+                return format!(
+                    "Hold I / Y to saw    {:.0}%    J / RB to build",
+                    state.fastening.progress() * 100.
+                );
+            }
             if state.fastening.hand().is_some() {
                 return format!("Fitting pin    {:.0}%", state.fastening.progress() * 100.);
             }
@@ -43,16 +72,21 @@ pub(super) fn hint(
         };
         let roof = builder.building_roof();
         let cue = match builder.stage() {
+            CrossBase => "Fly over the planks to the base",
             Peg => "Pin the base to the ground",
             CrossFloor => "Jump past the floorboard",
             PushFloor => "Push the floorboard and leave a gap for runoff",
             PinFloor => "Pin the floorboard to the ground",
+            CrossStock => "Jump past the loose planks",
+            PushStock => "Slide the planks end to end",
+            Mount => "Jump onto the middle plank",
+            Splice => "Join the planks into a beam",
             Cross if roof => "Jump over the wall to fetch the roof",
             Cross => "Jump to the far side of the second block",
             Approach if state.spaceling_snapshot().energy < 0.999 => "Recharge for the lift",
-            Approach | Grip if roof => "Take the end of the branch",
+            Approach | Grip if roof => "Take the end of the beam",
             Approach | Grip => "Grip the second block",
-            Lift if roof => "Lift the branch clear of the wall",
+            Lift if roof => "Lift the beam clear of the wall",
             Lift => "Fly the block onto the base",
             Lower => "Lower the far end onto the wall",
             Land if roof => "Land beside the wall",
@@ -64,13 +98,15 @@ pub(super) fn hint(
             Fit => "Join the blocks",
             Leave => "Walk out to check the opening",
             Return => "Return under the roof",
+            Brace => "Pin the inside foot of the wall",
             Inside => "Under cover    Compare the gauges",
             Evacuate => "Roof giving way    Get clear",
+            SeekAir => "Swim clear    Wait for dry footing",
             Outside => "Outside    Check the damaged shelter",
             Stopped => "Build interrupted    J / RB for manual control",
         };
         return match held {
-            Some(grip) => format!("{cue}    {:.2} / {MAX_FORCE:.1} kN", grip.force),
+            Some(grip) => format!("{cue}    {label}    {:.2} / {MAX_FORCE:.1} kN", grip.force),
             None => cue.into(),
         };
     }
@@ -354,7 +390,16 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
         }
         text(f, focus + Vec2::Y * 3., reading, LIGHT, 15.);
     }
-    let place = if let Some(site) = trial.layout.site() {
+    let place = if let Some(mill) = &trial.mill
+        && !mill.full()
+    {
+        let mass = state.physics.body_mass(mill.stand.timber.body).unwrap();
+        format!(
+            "{}/3 planks    Wood left {:.1} kg",
+            mill.planks.len(),
+            mass * 1000.
+        )
+    } else if let Some(site) = trial.site() {
         let total = site.pins().count();
         let count = site
             .pins()
@@ -405,11 +450,12 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
 pub(super) fn controls(frame: &mut RenderFrame, prompt: String, layout: Layout, building: bool) {
     let center = Vec2::new(frame.camera.center.x, frame.camera.center.y);
     let title = match (layout, building) {
-        (Layout::Scavenge, _) => "MISSING COUNTERWEIGHT    1 / 5",
-        (Layout::OutOfSight, _) => "MISSING COUNTERWEIGHT    2 / 5",
-        (Layout::BlockedPath, _) => "MISSING COUNTERWEIGHT    3 / 5",
-        (Layout::Construction, _) => "BUILD A SHELTER    4 / 5",
-        (Layout::Raised, _) => "RAISED FLOOR    5 / 5",
+        (Layout::Scavenge, _) => "MISSING COUNTERWEIGHT    1 / 6",
+        (Layout::OutOfSight, _) => "MISSING COUNTERWEIGHT    2 / 6",
+        (Layout::BlockedPath, _) => "MISSING COUNTERWEIGHT    3 / 6",
+        (Layout::Construction, _) => "BUILD A SHELTER    4 / 6",
+        (Layout::Raised, _) => "RAISED FLOOR    5 / 6",
+        (Layout::Spliced, _) => "SPLICED ROOF    6 / 6",
         (Layout::Counterweight, true) => "COUNTERWEIGHT BUILDER",
         (Layout::Counterweight, false) => "COUNTERWEIGHT",
         (Layout::Bough, true) => "SHELTER BUILDER",
@@ -427,7 +473,8 @@ pub(super) fn controls(frame: &mut RenderFrame, prompt: String, layout: Layout, 
         | Layout::OutOfSight
         | Layout::BlockedPath
         | Layout::Construction
-        | Layout::Raised => "U / LB  next",
+        | Layout::Raised
+        | Layout::Spliced => "U / LB  next",
     };
     // Leave room for the centers above the first visible raindrops.
     let top = if layout.weighted() { 3.75 } else { 3.53 };

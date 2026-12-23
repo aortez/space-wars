@@ -37,17 +37,17 @@ fn check_the_height_of_the_load_before_dismantling_the_stand() {
     }
 }
 
-fn laden(
+fn saw(
     angle: f32,
     speed: f32,
     side: f32,
+    product: PlankCut,
 ) -> (
     PhysicsWorld,
     SpacelingAssembly,
     TestStand,
     Thruster,
     LooseWood,
-    SledRun,
 ) {
     let (mut world, mut pilot, mut rig, jet, _) = ready_to_launch(angle, speed, side);
     let forward = Vec2::X.rotate_radians(angle) * side;
@@ -69,7 +69,7 @@ fn laden(
         world.step(DT);
     };
     assert!(
-        rig.saw_plank(&pilot, &mut world, &jet, side, deck)
+        rig.saw_plank(&pilot, &mut world, &jet, side, product, deck)
             .is_none()
     );
     for _ in 0..135 {
@@ -81,15 +81,17 @@ fn laden(
     let mass = world.body_mass(original).unwrap();
     let motor = world.motion(jet.body());
     assert!(
-        rig.saw_plank(&pilot, &mut world, &jet, -side, deck)
+        rig.saw_plank(&pilot, &mut world, &jet, -side, product, deck)
             .is_none()
     );
     assert!(
-        rig.saw_plank(&pilot, &mut world, &jet, side, jet.body())
+        rig.saw_plank(&pilot, &mut world, &jet, side, product, jet.body())
             .is_none()
     );
     assert_eq!(world.motion(original).unwrap(), before);
-    let plank = rig.saw_plank(&pilot, &mut world, &jet, side, deck).unwrap();
+    let plank = rig
+        .saw_plank(&pilot, &mut world, &jet, side, product, deck)
+        .unwrap();
     assert_eq!(plank.body, original);
     assert_eq!(rig.timber.body, deck);
     assert_eq!(world.motion(jet.body()), motor);
@@ -105,7 +107,11 @@ fn laden(
     let mut total = 0.;
     let mut inertia = 0.;
     let mut center = Vec2::ZERO;
-    for (id, kg) in [(plank.body, 30.), (deck, 45.)] {
+    let kg = match product {
+        PlankCut::Tread => 30.,
+        PlankCut::Floor => 11.25,
+    };
+    for (id, kg) in [(plank.body, kg), (deck, 75. - kg)] {
         let pose = world.motion(id).unwrap();
         let m = world.body_mass(id).unwrap();
         assert!((1000. * m - kg).abs() < 0.001);
@@ -124,6 +130,45 @@ fn laden(
     for _ in 0..135 {
         walk(&mut world, &mut pilot, 2.75);
     }
+    (world, pilot, rig, jet, plank)
+}
+
+#[test]
+fn a_floorboard_keeps_the_depth_of_the_block_on_either_bank() {
+    use crate::spaceling::shelter::build::FLOORBOARD_HALF;
+
+    for (angle, speed) in [(0., 0.), (0.7, 2.)] {
+        for side in [-1., 1.] {
+            let (world, pilot, rig, jet, board) = saw(angle, speed, side, PlankCut::Floor);
+            let up = Vec2::Y.rotate_radians(angle);
+            let size = crate::spaceling::joinery::TimberPeg {
+                timber: board,
+                support: rig.support,
+                foot: rig.foot,
+            }
+            .size(&world, up)
+            .unwrap();
+            assert!((size.x - 2. * FLOORBOARD_HALF.y).abs() < 1e-6);
+            assert!((size.y - 2. * FLOORBOARD_HALF.x).abs() < 1e-6);
+            // The freight driver expects a full tread on a lower deck.
+            assert!(rig.staged(&pilot, &world, &jet, board).is_none());
+        }
+    }
+}
+
+fn laden(
+    angle: f32,
+    speed: f32,
+    side: f32,
+) -> (
+    PhysicsWorld,
+    SpacelingAssembly,
+    TestStand,
+    Thruster,
+    LooseWood,
+    SledRun,
+) {
+    let (world, pilot, rig, jet, plank) = saw(angle, speed, side, PlankCut::Tread);
     let staged = rig.staged(&pilot, &world, &jet, plank).unwrap();
     assert!(staged.at_start(&world, &jet));
     assert!(!staged.parked(&world, &jet));

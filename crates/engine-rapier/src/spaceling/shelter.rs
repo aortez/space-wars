@@ -3,6 +3,16 @@
 //! A flight plan or an unobstructed view alone earns no credit.
 
 pub mod build;
+pub mod mill;
+
+/// Both builders brake for a landing with half of gravity in reserve.
+fn climb_speed(rise: f32) -> f32 {
+    if rise >= 0. {
+        (20. * rise).sqrt()
+    } else {
+        -(-crate::SURFACE_GRAVITY * rise).sqrt()
+    }
+}
 
 /// Compare only sites that the pilot can reach and use safely right now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]

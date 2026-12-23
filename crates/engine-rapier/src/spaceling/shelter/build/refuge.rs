@@ -2,7 +2,48 @@
 //! same route but keep going beyond the reach of the falling timber.
 use super::*;
 
+// A draining pool can keep a film on the soles for a long time.
+// Two percent of the upright capsule is below the boot rim.
+const WADING_FRACTION: f32 = 0.02;
+
 impl ShelterSite {
+    /// After working at the post, wait nearer the exit. Keep at least
+    /// half a boot radius on the board and the whole helmet under
+    /// cover, with half a plank's thickness to spare for sway.
+    fn by_door(self, v: &SiteView, world: &PhysicsWorld, radius: f32) -> Option<f32> {
+        let board = self.floor?;
+        if !self.reinforced(world) {
+            return None;
+        }
+        let center = world.motion(board.timber.body)?.position;
+        let lip = (center - v.origin).dot(v.out) - 0.5 * board.size(world, v.up)?.x;
+        let eave = v.load.x - v.half_length;
+        Some((lip + 0.5 * radius).max(eave + radius + 0.5 * v.thickness))
+    }
+
+    /// Test the actual silhouettes along the gravity tangent. An
+    /// unpinned end can still be floating over the swimmer's head.
+    fn kick_clear(
+        self,
+        world: &PhysicsWorld,
+        suit: &SpacelingSnapshot,
+        spec: SpacelingSpec,
+    ) -> bool {
+        let along = right(suit.up);
+        let tilt = Vec2::Y.rotate_radians(suit.motion.angle).dot(along).abs();
+        let radius = spec.radius + spec.half_segment * tilt;
+        self.roof.pieces().all(|piece| {
+            let Some(board) = world.motion(piece.body) else {
+                return true;
+            };
+            let offset = board.position - suit.motion.position;
+            let tangent = along.rotate_radians(-board.angle);
+            let width = tangent.x.abs() * piece.half.x + tangent.y.abs() * piece.half.y;
+            let height = tangent.y.abs() * piece.half.x + tangent.x.abs() * piece.half.y;
+            offset.dot(suit.up) < -height || offset.dot(along).abs() > radius + width
+        })
+    }
+
     /// Floodwater can throw wood past the edge of the collapse. Only
     /// step away from a visible piece descending over the suit.
     pub(super) fn falling_timber(self, pilot: &SpacelingAssembly, world: &PhysicsWorld) -> bool {
@@ -10,8 +51,9 @@ impl ShelterSite {
             return false;
         };
         let pieces = || {
-            [self.base.timber.body, self.block.body, self.branch.body]
+            [self.base.timber.body, self.block.body]
                 .into_iter()
+                .chain(self.roof.pieces().map(|wood| wood.body))
                 .chain(self.floor.map(|board| board.timber.body))
         };
         pilot
@@ -33,6 +75,44 @@ impl ShelterSite {
 }
 
 impl ShelterBuilder {
+    pub(super) fn brace(
+        &mut self,
+        v: &SiteView,
+        site: ShelterSite,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        facing: f32,
+    ) -> HandAction {
+        // Leave time for a full second at each hole after stepping in.
+        const APPROACH: f32 = 0.4;
+        let mut input = HandAction::default();
+        let height = pilot.spec().half_height() + v.deck_height;
+        if site.reinforced(world) || self.elapsed >= APPROACH + 2. {
+            // A poor fit still leaves the original pin in service.
+            self.begin(Inside);
+        } else if facing * v.side < 0. {
+            self.aim(v, v.wall.x, height);
+            input.walk = v.side * 0.015;
+        } else if self.elapsed <= APPROACH
+            && let Some(board) = site.floor
+            && site
+                .base
+                .inside_fit(board, pilot, world, facing, BraceHole::Wide)
+                .is_none()
+            && let Some(base) = world.motion(site.base.timber.body)
+        {
+            // Take a short step to reach farther under the post. Leave
+            // 2.5 cm between the suit and the wall before pressing.
+            let clearance = 0.5 * v.base_size.x + pilot.spec().radius + 0.025;
+            let target = (base.position - v.origin).dot(v.out) - clearance;
+            if v.here.x < target {
+                self.aim(v, target, height);
+                input.walk = v.side * ((target - v.here.x) * 2.2).clamp(0.015, 0.075);
+            }
+        }
+        input
+    }
+
     pub(super) fn unsafe_roof(
         &mut self,
         site: ShelterSite,
@@ -48,7 +128,7 @@ impl ShelterBuilder {
         let floor = world
             .collider_body(site.base.support)
             .and_then(|b| world.motion(b));
-        let Some((ground, roof)) = floor.zip(world.motion(site.branch.body)) else {
+        let Some((ground, roof)) = floor.zip(world.motion(site.roof.handle().body)) else {
             return true;
         };
         let Some(suit) = pilot.snapshot(world) else {
@@ -73,9 +153,14 @@ impl ShelterBuilder {
         let Some((foot, _)) = world.connection_pose(site.base.foot) else {
             return true;
         };
-        let span = site.branch.half.x;
-        let axis = Vec2::from_radians(roof.angle);
-        let end = roof.position - foot - axis * (axis.dot(right(suit.up) * side).signum() * span);
+        let span = site.roof.half_span();
+        let axis = super::roof::along(site.roof.handle(), roof.angle);
+        let end = roof.position
+            - foot
+            - axis
+                * (axis.dot(right(suit.up) * side).signum()
+                    * super::roof::length(site.roof.handle())
+                    * 0.5);
         let height = end.dot(suit.up);
         let swing = height - *self.eave_height.get_or_insert(height);
         // Also leave if the moving eave could close the gap in the
@@ -88,14 +173,18 @@ impl ShelterBuilder {
     pub(super) fn check_door(
         &mut self,
         v: &SiteView,
-        overhang: f32,
+        site: ShelterSite,
+        world: &PhysicsWorld,
         inside: f32,
-        floor: f32,
+        spec: SpacelingSpec,
     ) -> HandAction {
-        let target = if self.stage == Leave {
-            v.load.x - overhang - 0.3
-        } else {
-            inside
+        let floor = spec.half_height();
+        let (target, tolerance) = match self.stage {
+            Leave => (v.load.x - site.roof.half_span() - 0.3, 0.),
+            _ => match site.by_door(v, world, spec.radius) {
+                Some(wait) => (wait.min(inside), 0.01),
+                None => (inside, 0.08),
+            },
         };
         self.aim(
             v,
@@ -112,7 +201,7 @@ impl ShelterBuilder {
             .suit
             .support
             .is_some_and(|s| s.collider == v.deck.unwrap_or(v.support));
-        if self.stage == Inside && standing && (target - v.here.x).abs() < 0.08 {
+        if self.stage == Inside && standing && (target - v.here.x).abs() < tolerance {
             return HandAction::default();
         }
         if !v.there(target) {
@@ -127,7 +216,11 @@ impl ShelterBuilder {
         if self.stage == Leave && self.elapsed > 1.5 {
             self.begin(Return);
         } else if self.stage == Return && standing {
-            self.begin(Inside);
+            self.begin(if site.inside_foot.is_some() && !site.reinforced(world) {
+                Brace
+            } else {
+                Inside
+            });
         } else if self.stage != Leave && !standing {
             self.goal = None;
             self.begin(Evacuate);
@@ -137,47 +230,110 @@ impl ShelterBuilder {
 
     /// The escape route belongs to the footing. It stays useful even
     /// after a piece breaks free, drifts or disappears from the world.
+    fn landing(
+        &self,
+        site: ShelterSite,
+        world: &PhysicsWorld,
+        spec: SpacelingSpec,
+        up: Vec2,
+    ) -> Option<NavigationGoal> {
+        let (point, side) = self.start?;
+        let support = site.base.support;
+        let floor = world.collider_body(support)?;
+        let origin = world.body_point_to_world(floor, point)?;
+        let out = right(up) * -side;
+        let radius = spec.radius;
+        // Aim beyond the whole fallen wall and roof. On a short ledge
+        // still clear the full roof length, leaving a boot's radius
+        // for braking beyond the outer boot. A second move away from
+        // drifting timber must buy the extra distance too.
+        let clear = 2. * site.roof.half_span() + radius + self.setback;
+        let reach = clear + 2. * (site.base.timber.half.y + site.block.half.y);
+        // Probe far enough to keep the full retreat on open ground.
+        // Allow an extra suit width for drift while treading water.
+        let drift = if self.stage == SeekAir {
+            2. * radius
+        } else {
+            0.
+        };
+        let edge = origin + out * (reach + 2. * radius + drift);
+        let (limit, _) = world.nearest_boundary_point(support, edge)?;
+        let room = (limit - origin).dot(out) - 2. * radius;
+        if room < clear || (limit - origin).dot(up).abs() > 0.05 {
+            return None;
+        }
+        let feet = origin + out * (room - drift).clamp(clear, reach);
+        let (ground, _) = world.nearest_boundary_point(support, feet)?;
+        if ground.distance_to(feet) > 0.05 {
+            return None;
+        }
+        let goal = feet + up * spec.half_height();
+        Some(NavigationGoal::target(
+            self.stage as u64 + 32,
+            goal,
+            world.velocity_at_point(floor, goal)?,
+        ))
+    }
+
     pub(super) fn retreat(
         &mut self,
         site: ShelterSite,
         pilot: &SpacelingAssembly,
         world: &PhysicsWorld,
+        dt: f32,
     ) -> Option<HandAction> {
-        let (point, side) = self.start?;
         let suit = pilot.snapshot(world)?;
-        if self.elapsed > 3. || suit.needs_get_up() || suit.swimming || pilot.grip(world).is_some()
-        {
+        let flood = self.stage == SeekAir;
+        if (!flood && self.elapsed > 3.) || suit.needs_get_up() || pilot.grip(world).is_some() {
             return None;
         }
-        let support = site.base.support;
-        let floor = world.collider_body(support)?;
-        let origin = world.body_point_to_world(floor, point)?;
+        let goal = self.landing(site, world, pilot.spec(), suit.up)?;
+        self.goal = Some(goal);
         let along = right(suit.up);
-        let reach = 2. * (site.base.timber.half.y + site.block.half.y + site.branch.half.x)
-            + pilot.spec().radius
-            + self.setback;
-        let feet = origin - along * (side * reach);
-        // Leave the outer boot a margin at the edge of the floor.
-        let edge = feet - along * (side * pilot.spec().radius);
-        let (ground, _) = world.nearest_boundary_point(support, edge)?;
-        if ground.distance_to(edge) > 0.05 {
-            return None;
+        let dx = (goal.position - suit.motion.position).dot(along);
+        if suit.swimming {
+            self.steady = 0.;
+            // A kick from the bottom is also a jump. Paddle out from
+            // under the live eave first, even as the roof moves.
+            let floor = world.collider_body(site.base.support)?;
+            let drift = suit.motion.linear_velocity
+                - world.velocity_at_point(floor, suit.motion.position)?;
+            return Some(HandAction {
+                walk: ((dx - 0.25 * drift.dot(along)) * 3.).clamp(-1., 1.),
+                jump_held: pilot.swim.visor_submerged
+                    && !suit.grounded()
+                    && site.kick_clear(world, &suit, pilot.spec()),
+                ..Default::default()
+            });
         }
-        let goal = feet + suit.up * pilot.spec().half_height();
-        self.goal = Some(NavigationGoal::target(
-            self.stage as u64 + 32,
-            goal,
-            world.velocity_at_point(floor, goal)?,
-        ));
-        let dx = (goal - suit.motion.position).dot(along);
-        if dx.abs() < 0.03
+        let settled = dx.abs() < 0.03
             && suit.relative_speed.abs() < 0.1
-            && suit.support.is_some_and(|s| s.collider == support)
-        {
-            self.begin(Outside);
+            && suit
+                .support
+                .is_some_and(|s| s.collider == site.base.support);
+        if flood && !suit.grounded() {
+            self.steady = 0.;
+            return Some(HandAction {
+                walk: (dx * 3.5).clamp(-3., 3.) / jetpack::AIR_SPEED,
+                ..Default::default()
+            });
+        }
+        if settled && (!flood || pilot.swim.submerged_fraction <= WADING_FRACTION) {
+            self.steady += dt;
+            if flood && self.steady < 0.5 {
+                return Some(HandAction::default());
+            }
+            // The same job remembers the doorway and the original
+            // eave height. Never walk back into a collapsed shelter.
+            if flood && !self.unsafe_roof(site, pilot, world) {
+                self.begin(Return);
+            } else {
+                self.begin(Outside);
+            }
             self.goal = None;
             return Some(HandAction::default());
         }
+        self.steady = 0.;
         Some(HandAction {
             walk: (dx * 2.8).clamp(-1., 1.),
             ..Default::default()

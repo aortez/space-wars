@@ -55,6 +55,7 @@ pub(super) enum Layout {
     BlockedPath,
     Construction,
     Raised,
+    Spliced,
 }
 
 // The planet's 1.6 m branch and half of its 1 m log. Neither piece has
@@ -143,6 +144,7 @@ impl Layout {
             Self::BlockedPath => &BLOCKED,
             Self::Construction => &construction::STOCK,
             Self::Raised => &construction::RAISED,
+            Self::Spliced => &construction::mill::STARTING_STOCK,
         }
     }
 
@@ -154,6 +156,7 @@ impl Layout {
             Self::OutOfSight => Vec2::new(-1.73, HEIGHT + 0.48 + RISE),
             Self::BlockedPath => Vec2::new(-5.25, HEIGHT + 0.48 + RISE),
             Self::Construction | Self::Raised => construction::START,
+            Self::Spliced => construction::mill::OPERATOR,
         }
     }
 
@@ -168,6 +171,8 @@ impl Layout {
 
 pub(super) struct Trial {
     pub layout: Layout,
+    pub mill: Option<engine_rapier::spaceling::shelter::mill::RoofMill>,
+    pub samples: Vec<wood::Sample>,
     solids: Vec<SolidBox>,
     rain: SpacewarsRng,
     pub water: WaterWorld,
@@ -245,7 +250,12 @@ impl Trial {
         let height = if layout.is_build() { 0. } else { HEIGHT };
         for (i, sample) in layout.wood().iter().enumerate() {
             let raised = layout.weighted() && i > 0;
-            let (angle, half_height) = if layout == Layout::Raised && matches!(i, 0 | 3) {
+            let turned = match layout {
+                Layout::Raised => matches!(i, 0 | 3),
+                Layout::Spliced => i != 1,
+                _ => false,
+            };
+            let (angle, half_height) = if turned {
                 (std::f32::consts::FRAC_PI_2, sample.half.x)
             } else {
                 (0., sample.half.y)
@@ -308,6 +318,8 @@ impl Trial {
         .unwrap();
         Self {
             layout,
+            mill: (layout == Layout::Spliced).then(|| construction::mill::insert(physics)),
+            samples: layout.wood().to_vec(),
             solids,
             rain: seeded_rng(0),
             water,
@@ -406,7 +418,7 @@ impl Trial {
         let suit = SpacelingSpec::default();
         let x = self.layout.foot() + WIDTH * 0.5;
         let mut y = 0.;
-        if let Some(board) = self.layout.site().and_then(|site| site.floor)
+        if let Some(board) = self.site().and_then(|site| site.floor)
             && board.anchored(physics)
         {
             let Some((left, right)) = physics.body_solid_bounds(board.timber.body) else {
@@ -442,7 +454,12 @@ impl Trial {
             self.contact_ticks = 0;
         }
         let rocks = self.solids.len();
-        self.solids.extend(self.layout.wood().iter().map(|piece| {
+        if let Some(mill) = &self.mill {
+            let m = physics.motion(mill.jet.body()).unwrap();
+            self.solids
+                .push(SolidBox::new(m.position, engine_rapier::thruster::HALF, m.angle).unwrap());
+        }
+        self.solids.extend(self.samples.iter().map(|piece| {
             let m = physics.motion(piece.body).unwrap();
             SolidBox::new(m.position, piece.half, m.angle).unwrap()
         }));

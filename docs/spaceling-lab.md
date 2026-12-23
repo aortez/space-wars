@@ -27,8 +27,10 @@ backend. Text diagnostics are a Slint overlay in either mode.
 - Press **W**, **↑** or D-pad up to start or reset
   [Counterweight](#counterweight). **K** returns to the planet.
 - Press **U** or the left bumper to start [Missing Counterweight](#missing-counterweight).
-  Cycle through three searches, [Build a shelter](#build-a-shelter)
-  and [Raised floor](#raised-floor).
+  Cycle through three searches, [Build a shelter](#build-a-shelter),
+  [Raised floor](#raised-floor) and [Spliced roof](#spliced-roof).
+- In the building trials, face the work with an empty hand. Hold **I**
+  or the **top face button** for a second to saw or fasten.
 - At any bank, tap **J** or the right bumper to toggle the builder.
   Walking, jumping, gripping or fastening also returns control to you.
 - Gamepad B: apply a repeatable off-center test shove; release before repeating.
@@ -288,10 +290,47 @@ edge of the board so drops can fall clear of the floor. The pilot
 walks out, steps back up onto the board about 29 seconds in and
 stays dry through the next two showers.
 
-The manual controls work in both builds. To pin the floor, face the
-board from the open side with both boots on the ground. Leave both
-ends of the board supported and hold **I** or the **top face button**
-for one uninterrupted second.
+To pin the floor, face the board from the open side with both boots
+on the ground. Leave both ends of the board supported and hold **I**
+or the **top face button** for one uninterrupted second.
+
+### Spliced roof
+
+Press **U** or the **left bumper** six times from a fresh Lab. Watch
+the motor on the left. The pilot has a 75 kg half log on that sled
+and needs a roof three times as long. The two blocks for the wall
+and a spare floorboard are already lying in the yard.
+
+1. The pilot saws three boards from the top of the log. Each one
+   weighs 11.25 kg. The first pull is the longest to leave room for
+   the others. The remaining 41.25 kg of wood stays on the motor.
+2. The pilot crosses the yard, builds the wall and pins the spare
+   floorboard. At about 31 seconds it comes back to the three cuts.
+3. Look for the two gaps closing under a push from the boots. The
+   pilot jumps onto the middle board and pins an end on each side.
+4. At about 40 seconds the pilot takes one end and flies the whole
+   33.75 kg beam to the wall. The sixth pin goes through the middle
+   board. The other two boards still hang from their own joints.
+5. The pilot walks out and back in. Standing on the floorboard, it
+   pins the base again from inside. Look for two pins 30 cm apart
+   at the foot of the wall. The pilot steps back toward the open
+   end of the floorboard, keeping its helmet under cover.
+6. Watch the gauges reset at 50 seconds. During each of the next
+   two showers **Open** catches 94 drops, **Inside** catches none
+   and the suit stays dry.
+
+To try the join yourself, tap **J** or the **right bumper** when the
+pilot lands on the middle board. Face one end and hold **I** or
+the **top face button** for a second. Turn in place with a short
+tap and repeat for the other end. Each pin needs a fresh second
+in reach. A slip off the middle board interrupts the work.
+
+To brace the wall yourself, stand on the floorboard facing the
+post and hold **I** again. The hand tries the wider spacing first.
+If the post rocks away, the hand can start over at a spot closer
+to the middle. Watch the progress indicator reset when it moves.
+
+Lab rain drains away. The braces hold the wall against a sideways push.
 
 Press **U** again to return to the first search, or **K** to return
 to the planet.
@@ -452,17 +491,21 @@ collision and crawling, held input, unsupported/zero-gravity requests, and
 interruption of an active lift. Version 1 walking and jumping actions remain
 readable. Version 2 adds held shove input, version 3 adds the grip button,
 version 4 adds the scene switch, version 5 adds the builder toggle,
-version 6 adds the counterweight button and version 7 adds the search
-button. Observation version 9 includes the search layout, selected piece,
+version 6 adds the counterweight button, version 7 adds the search
+button and version 8 adds the fastening control. Observation version 9
+includes the search layout, selected piece,
 last sightings and failed attempts alongside the version 8 hand, scene,
-wood, pilot and bank readings. During a live visit, `spacewars-cli status`
-reports the layout and builder stage. During retrieval it also reports
+wood, pilot and bank readings. Version 10 includes construction. During
+a live visit, `spacewars-cli status` reports the layout and builder stage.
+In Spliced roof, watch `shelter_planks` rise to three, then
+`shelter_beam` and finally `shelter_roof` turn true.
+During retrieval it also reports
 the search step and how many pieces the pilot saw and rejected.
 
 Shelter tests use the ordinary controls to build, enter, leave and dismantle
 a shelter. They also check a collapse, the water budget across showers, and
 replay after switching scenes with a grip active. A second lab replays
-the builder's walk, jump and grip inputs with the builder off. The test
+the builder's walk, jump, grip and fastening inputs with the builder off. The test
 compares the pilot, grip, wood and contact readings at every tick.
 
 The real-client functional workflow covers launcher selection, both renderers,

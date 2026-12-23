@@ -52,7 +52,7 @@ impl Builder {
         Self {
             stage: match layout {
                 Layout::Bough => Stage::Enter,
-                Layout::Construction | Layout::Raised => {
+                Layout::Construction | Layout::Raised | Layout::Spliced => {
                     unreachable!("separate construction pilot")
                 }
                 Layout::Counterweight

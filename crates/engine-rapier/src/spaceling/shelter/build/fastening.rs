@@ -1,13 +1,26 @@
 //! A held, interruptible action. Only this part of the build writes
 //! to the physics world. A player and a scripted pilot use it alike.
 use super::*;
+use crate::spaceling::joinery::GAP;
+use crate::{
+    spaceling::shelter::mill::RoofMill,
+    world::{AnchorSpec, BodyId},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Job {
+    Pin(JointId),
+    Brace(JointId, BraceHole),
+    Cut(BodyId),
+}
 
 /// Time on one joint does not count toward any other joint. Releasing
 /// the control, losing the bearing face or taking a grip resets the fit.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fastening {
-    joint: Option<JointId>,
+    job: Option<Job>,
     hand: Option<Vec2>,
+    seat: Option<[Vec2; 2]>,
     // Accumulating 60 steps of 1/60 in f32 can cost a whole extra tick.
     elapsed: f64,
 }
@@ -21,6 +34,100 @@ impl Fastening {
         self.elapsed as f32
     }
 
+    fn start(&mut self, job: Job) {
+        if self.job != Some(job) {
+            *self = Self {
+                job: Some(job),
+                ..Self::default()
+            };
+        }
+    }
+
+    fn press(&mut self, hand: Vec2, dt: f32) -> bool {
+        self.hand = Some(hand);
+        self.elapsed += f64::from(dt);
+        // The caller's step can be rounded to the nearest nanosecond.
+        self.elapsed >= 1. - f64::from(f32::EPSILON)
+    }
+
+    /// Signal one completed saw stroke. The host owns the new deck's
+    /// identity and records both pieces when it makes the actual cut.
+    pub fn saw(
+        &mut self,
+        mill: &RoofMill,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        facing: f32,
+        held: bool,
+        dt: f32,
+    ) -> bool {
+        if held
+            && dt.is_finite()
+            && dt > 0.
+            && !mill.full()
+            && let Some(point) =
+                mill.stand
+                    .sawing_point(pilot, world, &mill.jet, facing, PlankCut::Floor)
+        {
+            self.start(Job::Cut(mill.stand.timber.body));
+            if !self.press(point, dt) {
+                return false;
+            }
+            *self = Self::default();
+            return true;
+        }
+        *self = Self::default();
+        false
+    }
+
+    /// Both ends of the centre plank must stay put relative to the
+    /// post for the whole press, including on moving ground.
+    fn steady_seat(&mut self, stack: TimberStack, world: &PhysicsWorld) -> bool {
+        let plank = stack.upper.middle;
+        let Some(pose) = world.motion(plank.body) else {
+            return false;
+        };
+        let dx = roof::along(plank, pose.angle) * (roof::length(plank) * 0.5);
+        let [Some(a), Some(b)] = [pose.position - dx, pose.position + dx]
+            .map(|p| world.world_point_to_body(stack.lower.body, p))
+        else {
+            return false;
+        };
+        let [start, end] = *self.seat.get_or_insert([a, b]);
+        a.distance_to(start) <= GAP && b.distance_to(end) <= GAP
+    }
+
+    /// The floor carries the pilot while it braces the other side of
+    /// the post. Never drill a second time at this end.
+    fn brace_point(
+        &self,
+        site: ShelterSite,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        facing: f32,
+    ) -> Option<(JointId, BraceHole, Vec2, AnchorSpec)> {
+        let id = site.inside_foot?;
+        let floor = site.floor?;
+        if world.connection(id).is_some()
+            || world
+                .joints_on(site.base.timber.body)
+                .any(|j| j != site.base.foot && j != site.wall_joint)
+        {
+            return None;
+        }
+        // Keep the current hole while it fits. If the post rocks away,
+        // a different hole is a fresh job with its own full second.
+        use BraceHole::{Inset, Wide};
+        let order = match self.job {
+            Some(Job::Brace(pin, Inset)) if pin == id => [Inset, Wide],
+            _ => [Wide, Inset],
+        };
+        order.into_iter().find_map(|hole| {
+            let (hand, anchor) = site.base.inside_fit(floor, pilot, world, facing, hole)?;
+            Some((id, hole, hand, anchor))
+        })
+    }
+
     pub fn apply(
         &mut self,
         site: ShelterSite,
@@ -30,7 +137,18 @@ impl Fastening {
         held: bool,
         dt: f32,
     ) {
-        if !held || dt <= 0. || !dt.is_finite() || site.intact(world) {
+        if !held || dt <= 0. || !dt.is_finite() {
+            *self = Self::default();
+            return;
+        }
+        if site.intact(world) {
+            if let Some((id, hole, hand, anchor)) = self.brace_point(site, pilot, world, facing) {
+                self.start(Job::Brace(id, hole));
+                if !self.press(hand, dt) {
+                    return;
+                }
+                let _ = world.insert_anchor(id, anchor);
+            }
             *self = Self::default();
             return;
         }
@@ -38,7 +156,17 @@ impl Fastening {
         let wall = site.wall_up(world);
         let (stack, seam) = site.layer(wall);
         let floor = site.floor.filter(|_| wall && !site.floor_down(world));
-        let (joint, hand) = if let Some(board) = floor {
+        let end = site
+            .roof
+            .next_end(world)
+            .filter(|_| wall && site.floor_down(world));
+        let (joint, hand) = if let Some(end) = end {
+            (
+                end.seam,
+                site.roof
+                    .splicing_point(pilot, world, site.base.support, facing),
+            )
+        } else if let Some(board) = floor {
             (board.foot, site.floor_point(board, pilot, world, facing))
         } else if anchored {
             (seam, stack.fitting_point(pilot, world, facing))
@@ -52,18 +180,23 @@ impl Fastening {
             *self = Self::default();
             return;
         };
-        if self.joint != Some(joint) {
-            self.elapsed = 0.;
-            self.joint = Some(joint);
+        self.start(Job::Pin(joint));
+        if joint == site.roof_joint && site.roof.ends.is_some() && !self.steady_seat(stack, world) {
+            *self = Self::default();
+            return;
         }
-        self.hand = Some(hand);
-        self.elapsed += f64::from(dt);
-        // The caller's step can be rounded to the nearest nanosecond.
-        if self.elapsed >= 1. - f64::from(f32::EPSILON) {
-            if let Some(board) = floor {
+        if self.press(hand, dt) {
+            if end.is_some() {
+                site.roof.splice(pilot, world, site.base.support, facing);
+            } else if let Some(board) = floor {
                 board.fasten_floor(pilot, world, facing);
             } else if anchored {
-                stack.fasten(pilot, world, facing, seam);
+                if !stack.fasten(pilot, world, facing, seam) && self.seat.is_some() {
+                    // Hold the fit for a quiet instant. Any loss of
+                    // contact, reach or alignment still cancels it.
+                    self.elapsed = 1.;
+                    return;
+                }
             } else {
                 site.base.fasten(pilot, world, facing);
             }

@@ -1,9 +1,16 @@
 use super::*;
 use crate::{
-    spaceling::joinery::{TimberPeg, TimberStack},
+    spaceling::{
+        grip::HandAction,
+        joinery::{TimberPeg, TimberStack},
+        shelter::build::{BuildStage, Fastening, ShelterBuilder, ShelterSite},
+        swimming::SwimSample,
+    },
     tree::LooseWood,
     world::{JointId, JointRole},
 };
+
+mod splice;
 
 const FOOT: JointId = JointId::new(PhysicsId::new(3), JointRole::PRIMARY);
 const SEAM: JointId = JointId::new(PhysicsId::new(4), JointRole::PRIMARY);
@@ -17,10 +24,19 @@ fn advance(world: &mut PhysicsWorld, pilot: &mut SpacelingAssembly, steps: usize
 }
 
 fn moving_floor(angle: f32, velocity: Vec2, span: f32) -> (PhysicsWorld, ColliderId) {
+    moving_floor_with(angle, velocity, span, PhysicsWorldConfig::default())
+}
+
+fn moving_floor_with(
+    angle: f32,
+    velocity: Vec2,
+    span: f32,
+    config: PhysicsWorldConfig,
+) -> (PhysicsWorld, ColliderId) {
     let up = Vec2::Y.rotate_radians(angle);
     let mut world = PhysicsWorld::new(PhysicsWorldConfig {
         gravity: GRAVITY.rotate_radians(angle),
-        ..Default::default()
+        ..config
     });
     let support = ColliderId::new(FLOOR, ColliderRole::PRIMARY, 0);
     assert!(world.insert_body(
@@ -93,7 +109,7 @@ fn stack(
         pilot,
         TimberStack {
             lower,
-            upper,
+            upper: upper.into(),
             support: FOOT,
         },
     )
@@ -101,127 +117,319 @@ fn stack(
 
 #[test]
 fn the_builder_compensates_for_drag_in_both_directions_on_moving_ground() {
-    use crate::spaceling::shelter::build::{
-        BuildStage, FLOORBOARD_HALF, Fastening, RAISED_BASE_HALF, ShelterBuilder, ShelterSite,
-    };
+    // Carry the roof into the drag, mirror the job, then reverse travel.
+    for (angle, speed, side) in [(0.8, 1.5, 1.), (2.7, -3., -1.), (-2.4, -2.5, 1.)] {
+        for (raised, splice) in [(false, false), (true, false), (true, true)] {
+            build_on_moving_floor(angle, speed, side, raised, splice, Default::default());
+        }
+    }
+}
+
+#[test]
+fn brake_as_the_wall_block_swings_back_under_the_boots() {
+    // The tighter grip constraint transfers enough torque to tip the
+    // pilot past 45° on the way back to the raised base.
+    build_on_moving_floor(0., -3., 1., true, true, tighter_solver());
+}
+
+fn tighter_solver() -> PhysicsWorldConfig {
+    PhysicsWorldConfig {
+        solver_iterations: 8,
+        internal_stabilization_iterations: 2,
+        max_ccd_substeps: 2,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn moving_to_the_inset_hole_needs_a_fresh_second_even_with_the_button_held() {
+    use crate::spaceling::joinery::BraceHole;
+
+    // A slow drift lets the wider hole fit briefly before the post
+    // rocks out of contact. The suit can still reach the inner hole.
+    let (mut world, mut pilot, site) = yard(0., 0.05, 1., true, true, tighter_solver());
+    let mut facing = -1.;
+    let mut builder = ShelterBuilder::default();
+    let mut work = Fastening::default();
+    let mut switched = None;
+    for tick in 0..45 * 60 {
+        let previous = work.progress();
+        let change = builder.stage() == BuildStage::Brace && previous > DT && {
+            let fits = |hole| {
+                site.base
+                    .inside_fit(site.floor.unwrap(), &pilot, &world, facing, hole)
+                    .is_some()
+            };
+            !fits(BraceHole::Wide) && fits(BraceHole::Inset)
+        };
+        drive(
+            &mut world,
+            &mut pilot,
+            site,
+            &mut builder,
+            &mut work,
+            &mut facing,
+        );
+        if change && switched.is_none() && builder.fasten_held() {
+            assert_eq!(work.progress(), DT);
+            switched = Some(tick);
+        }
+        if site.reinforced(&world) {
+            assert_eq!(tick + 1 - switched.expect("the pilot changed holes"), 60);
+            let [a, b] = [site.base.foot, site.inside_foot.unwrap()]
+                .map(|pin| world.connection_pose(pin).unwrap().0);
+            assert!((a.distance_to(b) - 0.2375).abs() < 0.005);
+            return;
+        }
+    }
+    panic!("the builder never braced the wall");
+}
+
+fn yard(
+    angle: f32,
+    speed: f32,
+    side: f32,
+    raised: bool,
+    splice: bool,
+    config: PhysicsWorldConfig,
+) -> (PhysicsWorld, SpacelingAssembly, ShelterSite) {
+    use crate::spaceling::joinery::{TimberBeam, TimberEnd};
+    use crate::spaceling::shelter::build::{FLOORBOARD_HALF, RAISED_BASE_HALF};
     use crate::tree::DRAG;
 
-    // Carry the roof into the drag, mirror the entire job, then
-    // reverse the direction of travel. Repeat with a raised floor.
-    for (angle, speed, side, raised) in [
-        (0.8, 1.5, 1., false),
-        (2.7, -3., -1., false),
-        (-2.4, -2.5, 1., false),
-        (0.8, 1.5, 1., true),
-        (2.7, -3., -1., true),
-        (-2.4, -2.5, 1., true),
-    ] {
-        let up = Vec2::Y.rotate_radians(angle);
-        let out = right(up) * side;
-        let velocity = right(up) * speed;
-        let (mut world, support) = moving_floor(angle, velocity, 12.);
-        let mut stock = |joint: JointId, offset: f32, half: Vec2, turned: bool| {
-            let wood = LooseWood {
-                body: BodyId::new(joint.entity, BodyRole::PRIMARY),
-                half,
-                rounded: false,
-            };
-            assert!(wood.insert(
-                &mut world,
-                BodySpec {
-                    position: out * offset + up * if turned { half.x } else { half.y },
-                    angle: if turned {
-                        angle + std::f32::consts::FRAC_PI_2
-                    } else {
-                        angle
-                    },
-                    linear_velocity: velocity,
-                    linear_damping: DRAG,
-                    angular_damping: DRAG,
-                    can_sleep: false,
-                    ccd_enabled: true,
-                    ..Default::default()
-                }
-            ));
-            wood
+    let up = Vec2::Y.rotate_radians(angle);
+    let out = right(up) * side;
+    let velocity = right(up) * speed;
+    let (mut world, support) = moving_floor_with(angle, velocity, 12., config);
+    let mut stock = |joint: JointId, offset: f32, half: Vec2, turned: bool| {
+        let wood = LooseWood {
+            body: BodyId::new(joint.entity, BodyRole::PRIMARY),
+            half,
+            rounded: false,
         };
-        let half = Vec2::new(0.25, 0.25);
-        let roof_joint = JointId::new(PhysicsId::new(5), JointRole::PRIMARY);
-        let base = if raised { RAISED_BASE_HALF } else { half };
-        let site = ShelterSite {
-            base: TimberPeg {
-                timber: stock(FOOT, 0., base, raised),
-                support,
-                foot: FOOT,
-            },
-            block: stock(SEAM, 1.70, half, false),
-            branch: stock(
+        assert!(wood.insert(
+            &mut world,
+            BodySpec {
+                position: out * offset + up * if turned { half.x } else { half.y },
+                angle: if turned {
+                    angle + std::f32::consts::FRAC_PI_2
+                } else {
+                    angle
+                },
+                linear_velocity: velocity,
+                linear_damping: DRAG,
+                angular_damping: DRAG,
+                can_sleep: false,
+                ccd_enabled: true,
+                ..Default::default()
+            }
+        ));
+        wood
+    };
+    let half = Vec2::new(0.25, 0.25);
+    let roof_joint = JointId::new(PhysicsId::new(5), JointRole::PRIMARY);
+    let base = if raised { RAISED_BASE_HALF } else { half };
+    let site = ShelterSite {
+        base: TimberPeg {
+            timber: stock(FOOT, 0., base, raised),
+            support,
+            foot: FOOT,
+        },
+        block: stock(SEAM, 1.70, half, false),
+        roof: if splice {
+            TimberBeam {
+                middle: stock(roof_joint, -2.75, FLOORBOARD_HALF, true),
+                ends: Some([(7, -2.13), (8, -3.37)].map(|(id, x)| {
+                    let seam = JointId::new(PhysicsId::new(id), JointRole::PRIMARY);
+                    TimberEnd {
+                        plank: stock(seam, x, FLOORBOARD_HALF, true),
+                        seam,
+                    }
+                })),
+            }
+        } else {
+            stock(
                 roof_joint,
                 if raised { -2.75 } else { -2.15 },
                 Vec2::new(0.8, 0.125),
                 false,
-            ),
-            floor: raised.then(|| {
-                let foot = JointId::new(PhysicsId::new(6), JointRole::PRIMARY);
-                TimberPeg {
-                    timber: stock(foot, -1.12, FLOORBOARD_HALF, true),
-                    support,
-                    foot,
-                }
-            }),
-            wall_joint: SEAM,
-            roof_joint,
-        };
-        let spec = SpacelingSpec::default();
-        let mut pilot = SpacelingAssembly::insert(
-            &mut world,
-            SPACELING,
-            out * 0.63 + up * spec.half_height(),
-            angle,
-            spec,
-        )
-        .unwrap();
-        assert!(world.set_velocity(pilot.body(), velocity, 0., true));
-        assert!(pilot.equip_jetpack(1.));
-        let mut facing = -side;
-        let mut builder = ShelterBuilder::default();
-        let mut work = Fastening::default();
-        let gravity = world.gravity();
-        let seconds = if raised { 38 } else { 30 };
-        for _ in 0..seconds * 60 {
-            let action = builder.decide(site, &pilot, &world, facing, DT);
-            pilot.control_grip(&mut world, &mut facing, action.walk, action.toggle, |id| {
-                id != support
-            });
-            if builder.fasten_held() {
-                assert_eq!(action.walk, 0.);
-                assert!(!action.jump_held && !action.toggle);
+            )
+            .into()
+        },
+        floor: raised.then(|| {
+            let foot = JointId::new(PhysicsId::new(6), JointRole::PRIMARY);
+            TimberPeg {
+                timber: stock(foot, -1.12, FLOORBOARD_HALF, true),
+                support,
+                foot,
             }
-            work.apply(site, &pilot, &mut world, facing, builder.fasten_held(), DT);
-            let control = SpacelingControl {
-                walk: action.walk,
-                jump_held: action.jump_held,
-            };
-            pilot.apply_control(&mut world, control, gravity, DT);
-            world.step(DT);
+        }),
+        wall_joint: SEAM,
+        roof_joint,
+        inside_foot: splice.then(|| JointId::new(FOOT.entity, JointRole::new(1))),
+    };
+    let spec = SpacelingSpec::default();
+    let mut pilot = SpacelingAssembly::insert(
+        &mut world,
+        SPACELING,
+        out * 0.63 + up * spec.half_height(),
+        angle,
+        spec,
+    )
+    .unwrap();
+    assert!(world.set_velocity(pilot.body(), velocity, 0., true));
+    assert!(pilot.equip_jetpack(1.));
+    (world, pilot, site)
+}
+
+fn build_on_moving_floor(
+    angle: f32,
+    speed: f32,
+    side: f32,
+    raised: bool,
+    splice: bool,
+    config: PhysicsWorldConfig,
+) {
+    let (mut world, mut pilot, site) = yard(angle, speed, side, raised, splice, config);
+    let velocity = right(Vec2::Y.rotate_radians(angle)) * speed;
+    let mut facing = -side;
+    let mut builder = ShelterBuilder::default();
+    let mut work = Fastening::default();
+    let seconds = if splice {
+        45
+    } else if raised {
+        38
+    } else {
+        30
+    };
+    for _ in 0..seconds * 60 {
+        drive(
+            &mut world,
+            &mut pilot,
+            site,
+            &mut builder,
+            &mut work,
+            &mut facing,
+        );
+        for end in site.roof.ends.into_iter().flatten() {
+            if let Some(seam) = world.connection(end.seam) {
+                assert!(
+                    seam.load.utilization < 1.,
+                    "overloaded {:?} during {:?} at {speed} m/s",
+                    end.seam,
+                    builder.stage()
+                );
+            }
         }
-        assert_eq!(builder.stage(), BuildStage::Inside, "speed {speed}");
-        assert!(site.intact(&world));
-        if let Some(board) = site.floor {
-            assert_eq!(
-                pilot
-                    .snapshot(&world)
-                    .unwrap()
-                    .support
-                    .unwrap()
-                    .collider
-                    .entity,
-                board.timber.body.entity
-            );
-        }
-        assert!(pilot.grip(&world).is_none());
-        assert_eq!(pilot.snapshot(&world).unwrap().knockdowns, 0);
     }
+    assert_eq!(builder.stage(), BuildStage::Inside, "speed {speed}");
+    assert!(site.intact(&world));
+    if let Some(board) = site.floor {
+        assert_eq!(
+            pilot
+                .snapshot(&world)
+                .unwrap()
+                .support
+                .unwrap()
+                .collider
+                .entity,
+            board.timber.body.entity
+        );
+    }
+    assert!(pilot.grip(&world).is_none());
+    assert_eq!(pilot.snapshot(&world).unwrap().knockdowns, 0);
+    if splice {
+        check_wave(
+            &mut world, &mut pilot, site, builder, facing, side, velocity,
+        );
+    }
+}
+
+fn drive(
+    world: &mut PhysicsWorld,
+    pilot: &mut SpacelingAssembly,
+    site: ShelterSite,
+    builder: &mut ShelterBuilder,
+    work: &mut Fastening,
+    facing: &mut f32,
+) -> HandAction {
+    let action = builder.decide(site, pilot, world, *facing, DT);
+    pilot.control_grip(world, facing, action.walk, action.toggle, |id| {
+        id != site.base.support
+    });
+    if builder.fasten_held() {
+        assert_eq!(action.walk, 0.);
+        assert!(!action.jump_held && !action.toggle);
+    }
+    work.apply(site, pilot, world, *facing, builder.fasten_held(), DT);
+    let control = SpacelingControl {
+        walk: action.walk,
+        jump_held: action.jump_held,
+    };
+    let gravity = world.gravity();
+    world.clear_body_forces(pilot.body());
+    pilot.apply_swim_forces(world, control);
+    pilot.apply_control(world, control, gravity, DT);
+    world.step(DT);
+    action
+}
+
+// A single wave at the visor. The escape target must travel with
+// the floor in both directions, even when gravity is tilted.
+fn check_wave(
+    world: &mut PhysicsWorld,
+    pilot: &mut SpacelingAssembly,
+    site: ShelterSite,
+    mut builder: ShelterBuilder,
+    mut facing: f32,
+    side: f32,
+    velocity: Vec2,
+) {
+    let up = pilot.snapshot(world).unwrap().up;
+    let out = right(up) * side;
+    let mut work = Fastening::default();
+    // With drag pulling the post away from the second hole, the
+    // base can lean too far to seat the optional pin. The exit
+    // works with either footing.
+    if !site.reinforced(world) {
+        let base = world.motion(site.base.timber.body).unwrap();
+        let normal = Vec2::from_radians(base.angle);
+        let at = base.position
+            - normal * site.base.timber.half.x
+            - right(normal) * side * site.base.timber.half.y * 0.5;
+        let (under, _) = world.nearest_boundary_point(site.base.support, at).unwrap();
+        assert!(at.distance_to(under) > crate::spaceling::joinery::GAP);
+    }
+    pilot.update_water_immersion(
+        Some(SwimSample {
+            up,
+            submerged_fraction: 1.,
+            visor_submerged: true,
+            water_velocity: velocity,
+        }),
+        DT,
+    );
+    let post = world.motion(site.base.timber.body).unwrap();
+    let paddle = drive(world, pilot, site, &mut builder, &mut work, &mut facing);
+    assert_eq!(builder.stage(), BuildStage::SeekAir);
+    assert!(paddle.walk * side < 0. && !paddle.jump_held && !paddle.toggle);
+    let goal = builder.goal().unwrap();
+    assert!((post.position - goal.position).dot(out) > 2.5);
+    assert!(goal.velocity.distance_to(velocity) < 0.01);
+
+    pilot.update_water_immersion(None, DT);
+    let mut returning = false;
+    for _ in 0..8 * 60 {
+        drive(world, pilot, site, &mut builder, &mut work, &mut facing);
+        returning |= builder.stage() == BuildStage::Return;
+    }
+    assert!(returning);
+    assert_eq!(builder.stage(), BuildStage::Inside);
+    let boots = pilot.snapshot(world).unwrap().support.unwrap();
+    assert_eq!(
+        boots.collider.entity,
+        site.floor.unwrap().timber.body.entity
+    );
 }
 
 #[test]
@@ -231,7 +439,8 @@ fn join_from_either_side_on_moving_ground_without_repositioning() {
         assert!(pair.fitting_point(&pilot, &world, -side).is_some());
         assert!(!pair.fasten(&pilot, &mut world, side, SEAM));
         assert!(!pair.fasten(&pilot, &mut world, -side, FOOT));
-        let poses = |w: &PhysicsWorld| [pair.lower, pair.upper].map(|p| w.motion(p.body).unwrap());
+        let poses =
+            |w: &PhysicsWorld| [pair.lower, pair.upper.middle].map(|p| w.motion(p.body).unwrap());
         let before = poses(&world);
         assert!(pair.fasten(&pilot, &mut world, -side, SEAM));
         assert_eq!(before, poses(&world));
@@ -254,7 +463,7 @@ fn join_from_either_side_on_moving_ground_without_repositioning() {
 fn a_slipping_block_an_occupied_hand_or_a_lost_peg_interrupt_the_fit() {
     let (mut world, mut pilot, pair) = stack(0., 0., 1., 0.045);
     assert!(pair.fitting_point(&pilot, &world, -1.).is_some());
-    let upper = pair.upper.body;
+    let upper = pair.upper.middle.body;
     let id = ColliderId::new(upper.entity, ColliderRole::PRIMARY, 0);
     assert!(pilot.try_grip(&mut world, id, -1.));
     assert!(!pair.fasten(&pilot, &mut world, -1., SEAM));
@@ -282,7 +491,7 @@ fn require_a_bearing_face_and_room_around_the_pin() {
     );
     assert!(!pair.fasten(&pilot, &mut world, -1., SEAM));
     let (mut world, pilot, pair) = stack(0., 0., 1., 0.045);
-    let upper = pair.upper.body;
+    let upper = pair.upper.middle.body;
     let pose = world.motion(upper).unwrap();
     for (gap, angle) in [(0.08, 0.), (0., 0.2)] {
         assert!(world.set_pose(upper, pose.position + Vec2::Y * gap, angle, true));
@@ -293,11 +502,17 @@ fn require_a_bearing_face_and_room_around_the_pin() {
 
 #[test]
 fn a_floor_pin_needs_a_clear_reach_and_a_board_supported_at_both_ends() {
-    for x in [0.0, 0.4] {
+    for (x, turned) in [(0., true), (0., false), (0.4, true)] {
         let (mut world, support) = moving_floor(0., Vec2::ZERO, 1.);
+        // The same 40 cm stock after a cut along either axis.
+        let (half, angle) = if turned {
+            (Vec2::new(0.04, 0.20), std::f32::consts::FRAC_PI_2)
+        } else {
+            (Vec2::new(0.20, 0.04), 0.)
+        };
         let timber = LooseWood {
             body: BodyId::new(FOOT.entity, BodyRole::PRIMARY),
-            half: Vec2::new(0.04, 0.20),
+            half,
             rounded: false,
         };
         let board = TimberPeg {
@@ -313,18 +528,21 @@ fn a_floor_pin_needs_a_clear_reach_and_a_board_supported_at_both_ends() {
             SpacelingSpec::default(),
         )
         .unwrap();
-        assert!(timber.insert(
-            &mut world,
+        let handle = ColliderId::new(timber.body.entity, ColliderRole::PRIMARY, 0);
+        let mut shape = ColliderSpec::cuboid(handle, half.x, half.y);
+        shape.density = engine_material::WOOD.density * 0.4;
+        assert!(world.insert_body(
+            timber.body,
             BodySpec {
                 position: Vec2::new(x, 0.04),
-                angle: std::f32::consts::FRAC_PI_2,
+                angle,
                 ..Default::default()
-            }
+            },
+            &[shape]
         ));
         advance(&mut world, &mut pilot, 30);
         assert!(!board.fasten(&pilot, &mut world, 1.));
         assert!(!board.fasten_floor(&pilot, &mut world, -1.));
-        let handle = ColliderId::new(timber.body.entity, ColliderRole::PRIMARY, 0);
         assert!(pilot.try_grip(&mut world, handle, 1.));
         assert!(!board.fasten_floor(&pilot, &mut world, 1.));
         assert!(pilot.release_grip(&mut world));
@@ -338,6 +556,8 @@ fn a_floor_pin_needs_a_clear_reach_and_a_board_supported_at_both_ends() {
         assert!(board.fasten_floor(&pilot, &mut world, 1.));
         assert_eq!(world.motion(timber.body).unwrap(), before);
         assert!(board.anchored(&world));
+        let pin = world.connection(FOOT).unwrap().connection.beam();
+        assert!((pin.thickness - 0.20).abs() < 1e-6);
         assert!(!board.fasten_floor(&pilot, &mut world, 1.));
         assert!(world.remove_connection(FOOT));
         assert!(!board.anchored(&world));

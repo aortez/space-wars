@@ -7,22 +7,28 @@ use super::{
 };
 use crate::{
     tree::LooseWood,
-    world::{AnchorSpec, BodyId, ColliderId, ColliderRole, ConnectionSpec, JointId, PhysicsWorld},
+    world::{
+        AnchorSpec, BodyId, ColliderId, ColliderRole, ConnectionSpec, JointId, PhysicsWorld,
+        SurfaceContact,
+    },
 };
 use engine_core::Vec2;
 use engine_material::{Beam, Connection, WOOD};
 
 mod freight;
 mod sled;
+mod splice;
 mod stack;
 mod stand;
-pub use freight::PLANK_THICKNESS;
+pub use freight::{PLANK_THICKNESS, PlankCut};
 pub use sled::{RUNOUT, SledRun};
+pub use splice::{TimberBeam, TimberEnd};
+pub(super) use stack::BraceHole;
 pub use stack::{TimberPeg, TimberStack};
 pub use stand::TestStand;
 
 /// Allow for solver contact slop, never pull the pieces into position.
-const GAP: f32 = 0.01;
+pub(super) const GAP: f32 = 0.01;
 
 #[derive(Clone, Copy)]
 pub struct Cleat {
@@ -49,16 +55,45 @@ impl Board {
         support: ColliderId,
         up: Vec2,
     ) -> Option<Self> {
+        Self::bearing(world, piece, support, up, GAP)
+    }
+
+    fn contact(
+        world: &PhysicsWorld,
+        piece: LooseWood,
+        support: ColliderId,
+        up: Vec2,
+        sink: f32,
+    ) -> Option<SurfaceContact> {
+        world.surface_contacts(solid(piece)).find(|c| {
+            c.collider == support
+                && c.normal.dot(up) > 0.99
+                && (-sink..=GAP).contains(&c.separation)
+        })
+    }
+
+    fn bearing(
+        world: &PhysicsWorld,
+        piece: LooseWood,
+        support: ColliderId,
+        up: Vec2,
+        sink: f32,
+    ) -> Option<Self> {
         let pose = world.motion(piece.body)?;
-        let contact = world.surface_contacts(solid(piece)).find(|c| {
-            c.collider == support && c.normal.dot(up) > 0.99 && c.separation.abs() <= GAP
-        })?;
+        let contact = Self::contact(world, piece, support, up, sink)?;
         let speed = world.velocity_at_point(piece.body, contact.position)? - contact.velocity;
         if speed.length() > 0.12 || (pose.angular_velocity - contact.angular_velocity).abs() > 0.25
         {
             return None;
         }
         Self::level(world, piece, up)
+    }
+
+    // The saw can trim either local axis. The depth of the original
+    // stock survives both cuts.
+    fn depth(&self, world: &PhysicsWorld, piece: LooseWood) -> Option<f32> {
+        let area = 4. * self.half_width * self.half_height;
+        Some(world.body_mass(piece.body)? / (WOOD.density * area))
     }
 
     fn level(world: &PhysicsWorld, piece: LooseWood, up: Vec2) -> Option<Self> {

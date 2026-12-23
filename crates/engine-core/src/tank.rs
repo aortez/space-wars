@@ -2,10 +2,12 @@
 //! Use the actual hull, wheel poses and barrel endpoints. A wheel can
 //! travel on its spring and the turret can pan while the hull reverses.
 
-use crate::Vec2;
-use engine_common::{
-    RenderCircle, RenderColor, RenderFrame, RenderPoint, RenderPolygon, RenderPrimitive,
+pub use crate::canvas::Canvas;
+use crate::{
+    Vec2,
+    canvas::{Layer, strip},
 };
+use engine_common::{RenderColor, RenderFrame};
 use std::f32::consts::TAU;
 
 pub const TURRET_RADIUS: f32 = 0.65;
@@ -22,35 +24,6 @@ pub const HULL_OUTLINE: [Vec2; 6] = [
     Vec2::new(-0.76, 1.0),
     Vec2::new(-1.0, -0.05),
 ];
-
-/// A host can clip these two shapes to the part of the room the tank occupies.
-pub trait Canvas {
-    fn polygon(&mut self, vertices: &[Vec2], color: RenderColor);
-    fn disc(&mut self, center: Vec2, radius: f32, color: RenderColor);
-}
-
-struct Layer<'a>(&'a mut RenderFrame, i32);
-
-fn point(p: Vec2) -> RenderPoint {
-    RenderPoint::new(p.x, p.y)
-}
-
-impl Canvas for Layer<'_> {
-    fn polygon(&mut self, vertices: &[Vec2], color: RenderColor) {
-        let points = vertices.iter().copied().map(point).collect();
-        self.0.push_primitive(
-            self.1,
-            RenderPrimitive::Polygon(RenderPolygon::filled(points, color)),
-        );
-    }
-
-    fn disc(&mut self, center: Vec2, radius: f32, color: RenderColor) {
-        self.0.push_primitive(
-            self.1,
-            RenderPrimitive::Circle(RenderCircle::filled(point(center), radius, color)),
-        );
-    }
-}
 
 /// Positions in the host's world, angles in radians.
 pub struct Drawing {
@@ -190,15 +163,11 @@ pub fn wheel(
     canvas.disc(center, radius * 0.3, color);
 }
 
-fn strip(canvas: &mut impl Canvas, a: Vec2, b: Vec2, width: f32, color: RenderColor) {
-    let direction = (b - a).normalized();
-    let side = Vec2::new(-direction.y, direction.x) * (0.5 * width);
-    canvas.polygon(&[a - side, b - side, b + side, a + side], color);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::point;
+    use engine_common::RenderPrimitive;
 
     #[test]
     fn a_tipped_hull_keeps_the_wheel_positions_and_independent_aim() {

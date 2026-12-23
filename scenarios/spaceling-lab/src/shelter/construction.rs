@@ -1,8 +1,10 @@
 //! Loose timbers on level ground. The dry gauge is just inside
 //! the future eave. The other gauge stays outside the work site.
 use super::*;
+pub(super) mod mill;
+use engine_rapier::spaceling::shelter::mill::{SawStage, Sawyer};
 use engine_rapier::spaceling::{
-    joinery::TimberPeg,
+    joinery::{TimberBeam, TimberEnd, TimberPeg},
     shelter::build::{FLOORBOARD_HALF, RAISED_BASE_HALF, ShelterBuilder, ShelterSite},
 };
 
@@ -45,14 +47,30 @@ pub(super) const RAISED: [wood::Sample; 4] = [
 
 impl Layout {
     pub(crate) fn is_build(self) -> bool {
-        matches!(self, Self::Construction | Self::Raised)
+        matches!(self, Self::Construction | Self::Raised | Self::Spliced)
     }
+}
 
-    pub(crate) fn site(self) -> Option<ShelterSite> {
-        if !self.is_build() {
+impl Trial {
+    pub(crate) fn site(&self) -> Option<ShelterSite> {
+        if !self.layout.is_build() {
             return None;
         }
-        let stock = self.wood();
+        let stock = &self.samples;
+        let roof = if let Some(mill) = &self.mill {
+            let &[far, middle, near] = mill.planks.as_slice() else {
+                return None;
+            };
+            TimberBeam {
+                middle,
+                ends: Some([far, near].map(|plank| TimberEnd {
+                    plank,
+                    seam: JointId::new(plank.body.entity, JointRole::PRIMARY),
+                })),
+            }
+        } else {
+            stock[2].timber().into()
+        };
         let peg = |piece: &wood::Sample| TimberPeg {
             timber: piece.timber(),
             support: ColliderId::new(PLANET_ID, ColliderRole::PRIMARY, 0),
@@ -61,10 +79,14 @@ impl Layout {
         Some(ShelterSite {
             base: peg(&stock[0]),
             block: stock[1].timber(),
-            branch: stock[2].timber(),
+            roof,
             floor: stock.get(3).map(peg),
             wall_joint: JointId::new(stock[1].body.entity, JointRole::PRIMARY),
-            roof_joint: JointId::new(stock[2].body.entity, JointRole::PRIMARY),
+            roof_joint: JointId::new(roof.middle.body.entity, JointRole::PRIMARY),
+            inside_foot: self
+                .mill
+                .as_ref()
+                .map(|_| JointId::new(stock[0].body.entity, JointRole::new(1))),
         })
     }
 }
@@ -72,15 +94,23 @@ impl Layout {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Builder {
     Bank(builder::Builder),
+    Mill(Sawyer),
     Construction(ShelterBuilder),
 }
 
 impl Builder {
-    pub(crate) fn new(tick: u64, layout: Layout) -> Self {
-        if layout.is_build() {
+    pub(crate) fn new(state: &SpacelingLabState, trial: &Trial) -> Self {
+        let layout = trial.layout;
+        if let Some(mill) = &trial.mill
+            && !trial
+                .site()
+                .is_some_and(|site| site.base.anchored(&state.physics))
+        {
+            Self::Mill(Sawyer::resume(mill, &state.spaceling, &state.physics))
+        } else if layout.is_build() {
             Self::Construction(ShelterBuilder::default())
         } else {
-            Self::Bank(builder::Builder::new(tick, layout))
+            Self::Bank(builder::Builder::new(state.tick, layout))
         }
     }
 }
@@ -88,7 +118,7 @@ impl Builder {
 impl SpacelingLabState {
     pub(crate) fn site(&self) -> Option<ShelterSite> {
         match &self.ground {
-            Ground::Bank(trial) => trial.layout.site(),
+            Ground::Bank(trial) => trial.site(),
             Ground::Planet(_) => None,
         }
     }
@@ -114,9 +144,30 @@ impl SpacelingLabState {
         let mut builder = self.builder?;
         let action = match &mut builder {
             Builder::Bank(b) => b.decide(self, trial),
+            Builder::Mill(sawyer) => {
+                let action = sawyer.decide(
+                    trial.mill.as_ref()?,
+                    &self.spaceling,
+                    &self.physics,
+                    self.facing,
+                    dt,
+                );
+                let stage = sawyer.stage();
+                let fasten_held = sawyer.saw_held();
+                if stage == SawStage::Ready {
+                    builder = Builder::Construction(ShelterBuilder::from_mill());
+                }
+                SpacelingLabAction {
+                    walk: action.walk,
+                    jump_held: action.jump_held,
+                    grip_held: action.toggle,
+                    fasten_held,
+                    ..Default::default()
+                }
+            }
             Builder::Construction(b) => {
                 let action = b.decide(
-                    trial.layout.site()?,
+                    trial.site()?,
                     &self.spaceling,
                     &self.physics,
                     self.facing,

@@ -1,6 +1,7 @@
 //! The original tissue and everything growing on it stay on the tip.
 //! A bare piece belongs to the grove even after the visitor leaves.
 use super::*;
+use engine_rapier::spaceling::joinery::PlankCut;
 use std::f32::consts::FRAC_PI_2;
 
 #[derive(Clone, Copy)]
@@ -47,7 +48,7 @@ impl Evergreen {
             .offcuts
             .iter_mut()
             .find(|p| p.body == stand.timber.body)?;
-        let plank = stand.saw_plank(pilot, world, jet, facing, deck)?;
+        let plank = stand.saw_plank(pilot, world, jet, facing, PlankCut::Tread, deck)?;
         *wood = plank;
         self.offcuts.push(stand.timber);
         Some(plank)

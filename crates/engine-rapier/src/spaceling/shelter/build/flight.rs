@@ -30,13 +30,19 @@ impl ShelterBuilder {
         }
         let rise = delta.dot(v.up);
         let climb = (v.suit.motion.linear_velocity - goal.velocity).dot(v.up);
-        // Leave half the gravitational acceleration in reserve on
-        // descent so the loaded pack can brake before touchdown.
-        let vertical = if rise >= 0. {
-            (20. * rise).sqrt()
-        } else {
-            -(-crate::SURFACE_GRAVITY * rise).sqrt()
-        };
+        let mut vertical = super::super::climb_speed(rise);
+        if v.spliced {
+            match self.stage {
+                // The beam can swing back into the boots hard enough
+                // to snap the splice at the hand.
+                Lift => vertical = vertical.min(2.25),
+                // When the post moves toward us, drag carries the far
+                // seam past its edge. Ease it over the corner. In the
+                // other direction a slow descent falls short of the post.
+                Pull if v.velocity.dot(v.out) < -0.1 => vertical = vertical.max(-1.65),
+                _ => {}
+            }
+        }
         HandAction {
             walk: v.side * ((along + frame) / jetpack::AIR_SPEED).clamp(-1., 1.),
             jump_held: !v.suit.grounded() && climb < vertical,
@@ -49,8 +55,11 @@ impl ShelterBuilder {
         if v.suit.grounded() {
             if self.steady > 0. {
                 self.begin(match self.stage {
+                    CrossBase => Peg,
                     GoAround => Align,
                     CrossFloor => PushFloor,
+                    CrossStock => PushStock,
+                    Mount => Splice,
                     _ => Approach,
                 });
             } else if v.suit.energy >= 0.99 && v.suit.relative_speed.abs() < 0.1 {
@@ -82,7 +91,10 @@ impl ShelterBuilder {
             if self.elapsed < if self.roof { 0.08 } else { 0.10 } {
                 input.jump_held = false;
             }
-            if self.elapsed < 0.47 {
+            // Let the spliced beam swing past the boots before
+            // accelerating sideways with its weight on one seam.
+            let clearance = if v.spliced { 0.60 } else { 0.47 };
+            if self.elapsed < clearance {
                 // Move toward the heavy block as the line tightens.
                 // Pulling straight up by a corner can topple the suit.
                 input.walk = if self.roof {
@@ -129,13 +141,19 @@ impl ShelterBuilder {
         }
         // A block swinging under the boots can tip the suit past
         // its recovery angle. Ease off before the final approach.
-        let lean = Vec2::from_radians(v.suit.motion.angle).dot(v.up).abs();
-        let speed = if lean > 0.60 && v.here.x > descent {
+        let lean = v.side * Vec2::from_radians(v.suit.motion.angle).dot(v.up);
+        let speed = if lean.abs() > 0.60 && v.here.x > descent {
             0.9
         } else {
             1.2
         };
-        self.loaded(v, Vec2::new(x, y), speed, 2.5)
+        let mut input = self.loaded(v, Vec2::new(x, y), speed, 2.5);
+        // At about 40° toward the block the suit has only 5° left
+        // before it loses balance. Brake by 1 m/s, even on descent.
+        if lean > 0.64 {
+            input.walk = (input.walk + v.side / jetpack::AIR_SPEED).clamp(-1., 1.);
+        }
+        input
     }
 
     /// Approach with the branch hanging. Lower its far end onto the
@@ -144,6 +162,7 @@ impl ShelterBuilder {
         // Lead the wall with the hand until the free end is above it.
         // As the end lands, pivot about the real wall again.
         let aim = v.wall.x - 0.35 + 2. * v.trail();
+        let span = 2. * v.half_length;
         let dx = aim - v.here.x;
         let speed = (v.suit.motion.linear_velocity - v.velocity).dot(v.out);
         if self.stage == Lift && dx.abs() < 0.18 && speed.abs() < 1.2 && tip.x.abs() < 0.65 {
@@ -155,25 +174,34 @@ impl ShelterBuilder {
             self.begin(Pull);
         }
         match self.stage {
-            Lift => self.loaded(v, Vec2::new(aim, 3.05 + v.rise()), 2.15, 2.5),
+            Lift => self.loaded(
+                v,
+                Vec2::new(aim, 3.05 + v.rise() + (span - 1.60)),
+                2.15,
+                2.5,
+            ),
             Lower => {
                 // On a short approach the branch hangs almost upright.
                 // Ease it down until the tip swings past the far edge of
                 // the post so it cannot drive straight into the seam.
-                let mut height = 2.60 + v.rise();
+                let mut height = 2.60 + v.rise() + (span - 1.60);
                 if tip.x < v.wall.x + v.base_size.x * 0.5 {
                     height += (v.here.y - height).max(0.) * 0.5;
                 }
                 self.loaded(v, Vec2::new(v.wall.x - 0.34, height), 1.2, 4.)
             }
             Pull => {
-                let target = Vec2::new(v.wall.x - 1.20 - v.eave(), 1.21 + v.rise());
+                // Keep the open end over the same spot on the ground
+                // even when the assembled roof is shorter than a branch.
+                let resting = 1. + 0.5 * v.thickness + v.rise();
+                let target = Vec2::new(v.wall.x - 1.20 - v.eave(), resting + 0.085);
+                let margin = if v.spliced { v.thickness } else { 0.125 };
                 let climb = (v.suit.motion.linear_velocity - v.velocity).dot(v.up);
                 if (v.here.x - target.x).abs() < 0.04
                     && (v.here.y - target.y).abs() < 0.13
                     && climb.abs() < 0.8
-                    && (v.load.x - v.wall.x).abs() < 0.125
-                    && (v.load.y - (1.125 + v.rise())).abs() < 0.06
+                    && (v.load.x - v.wall.x).abs() < v.base_size.x * 0.5 - margin
+                    && (v.load.y - resting).abs() < 0.06
                 {
                     return self.release(v);
                 }

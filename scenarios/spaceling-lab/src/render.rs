@@ -38,16 +38,40 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     let held = state.grip();
     // A candidate grip is for the player. During construction the
     // builder's hand and the installed pins already mark the work.
-    let target =
-        if held.is_none() && state.construction().is_none() && state.fastening.hand().is_none() {
-            state.target()
-        } else {
-            None
-        };
+    let target = if held.is_none()
+        && !(state.builder.is_some() && state.is_construction_trial())
+        && state.fastening.hand().is_none()
+    {
+        state.target()
+    } else {
+        None
+    };
     let selected = held
         .map(|grip| grip.collider)
         .or_else(|| target.map(|(id, _)| id));
     let label = draw_wood(&mut frame, state, selected);
+    if let Ground::Bank(trial) = &state.ground
+        && let Some(mill) = &trial.mill
+    {
+        use engine_core::{canvas::Layer, workshop};
+        use engine_rapier::thruster::HALF;
+        let jet = state.physics.motion(mill.jet.body()).unwrap();
+        let mut layer = Layer(&mut frame, -2);
+        workshop::engine(&mut layer, jet.position, jet.angle, HALF.x, false);
+        if let Some((root, angle)) = state.physics.connection_pose(mill.stand.clamp) {
+            workshop::clamp(&mut layer, root, angle, jet.angle, HALF);
+        }
+        if !mill.full()
+            && let Some(entry) = state.fastening.hand()
+        {
+            workshop::saw(
+                &mut layer,
+                entry,
+                Vec2::X * state.facing,
+                state.fastening.progress(),
+            );
+        }
+    }
     if let Some(site) = state.site() {
         for id in site.pins() {
             if let Some((at, angle)) = state.physics.connection_pose(id)
@@ -376,22 +400,45 @@ fn draw_wood(
         let motion = state.physics.motion(sample.body).unwrap();
         let highlight = selected.is_some_and(|id| id.entity == sample.body.entity);
         if highlight {
-            let mass = if state.physics.contains_joint(crate::shelter::HINGE) {
-                state
+            let (name, mass) = if let Some(site) = state.site()
+                && site.roof.ends.is_some()
+                && site.roof.pieces().any(|piece| piece.body == sample.body)
+                && site.roof.intact(&state.physics)
+            {
+                let mass = site
+                    .roof
+                    .pieces()
+                    .map(|p| state.physics.body_mass(p.body).unwrap())
+                    .sum();
+                ("Roof beam", mass)
+            } else if state.physics.contains_joint(crate::shelter::HINGE) {
+                let mass = state
                     .wood()
                     .iter()
                     .map(|s| state.physics.body_mass(s.body).unwrap())
-                    .sum()
+                    .sum();
+                (sample.name, mass)
             } else {
-                state.physics.body_mass(sample.body).unwrap()
+                (sample.name, state.physics.body_mass(sample.body).unwrap())
             };
-            label = format!("{}  {:.1} kg", sample.name, mass * 1000.);
+            let precision = if state.is_construction_trial() { 2 } else { 1 };
+            label = format!("{name}  {:.precision$} kg", mass * 1000.);
         }
+        // The cutter leaves the grain on local Y. The renderer expects
+        // local X, including when the pilot turns a plank on end.
+        let (angle, half) = if sample.half.y > sample.half.x && !sample.rounded {
+            (
+                motion.angle + std::f32::consts::FRAC_PI_2,
+                Vec2::new(sample.half.y, sample.half.x),
+            )
+        } else {
+            (motion.angle, sample.half)
+        };
         engine_common::draw_loose_wood(
             frame,
             point(motion.position),
-            motion.angle,
-            point(sample.half),
+            angle,
+            point(half),
             sample.rounded,
             if highlight {
                 Stroke::new(YELLOW, 2.0)

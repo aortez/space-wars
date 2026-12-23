@@ -47,7 +47,7 @@ impl ShelterBuilder {
         let board = site.floor?;
         let mut input = HandAction::default();
         if site.floor_down(world) {
-            self.begin(Cross);
+            self.begin(site.roof_stage(world));
             return Some(input);
         }
         if board.support != site.base.support || world.connection(board.foot).is_some() {

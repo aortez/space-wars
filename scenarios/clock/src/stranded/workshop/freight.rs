@@ -7,7 +7,7 @@ use crate::evergreen::Evergreen;
 use engine_common::{ClockPlankDelivery, ClockPlankRoute as Route};
 use engine_rapier::{
     navigation::{ArrivalCriteria, GoalOutcome, GoalProgress, NavigationGoal, NavigationSample},
-    spaceling::joinery::PLANK_THICKNESS,
+    spaceling::joinery::{PLANK_THICKNESS, PlankCut},
     tree::LooseWood,
 };
 
@@ -322,7 +322,8 @@ impl Workshop {
             if pilot.phase != Phase::Standing {
                 pilot.enter(Phase::Standing);
             }
-            self.hand = bench.sawing_point(&pilot.spaceling, world, &self.jet, side);
+            self.hand =
+                bench.sawing_point(&pilot.spaceling, world, &self.jet, side, PlankCut::Tread);
             self.ready(self.hand.is_some(), SECOND);
         }
     }
