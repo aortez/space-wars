@@ -533,6 +533,25 @@ pub(super) fn silhouette_on_layer(
     layer: i32,
     place: &impl Fn(Vec2) -> Vec2,
 ) {
+    draw(frame, pose, layer, place, |_, _, cell| color(cell));
+}
+
+pub(super) fn color(cell: u8) -> Option<RenderColor> {
+    match cell {
+        b'Y' => Some(YELLOW),
+        b'O' => Some(ORANGE),
+        b'K' => Some(BACKGROUND_COLOR),
+        _ => None,
+    }
+}
+
+pub(super) fn draw(
+    frame: &mut RenderFrame,
+    pose: &Pose,
+    layer: i32,
+    place: &impl Fn(Vec2) -> Vec2,
+    pixel_color: impl Fn(usize, usize, u8) -> Option<RenderColor>,
+) {
     let (position, radius) = (pose.position, pose.radius);
     let pixel = radius * PIXEL;
     let rise = pose.hop * pixel;
@@ -540,11 +559,8 @@ pub(super) fn silhouette_on_layer(
         let lean = pose.lean * LEAN[row] * pixel;
         let dip = pose.lean * DIP[row] * pixel;
         for (column, cell) in cells.bytes().enumerate() {
-            let color = match cell {
-                b'Y' => YELLOW,
-                b'O' => ORANGE,
-                b'K' => BACKGROUND_COLOR,
-                _ => continue,
+            let Some(color) = pixel_color(row, column, cell) else {
+                continue;
             };
             let offset_x = (column as f32 - MIDDLE) * pixel + lean;
             let min = position

@@ -102,16 +102,48 @@ class PackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             stage = root / 'payload'
-            (stage / 'assets').mkdir(parents=True)
-            for name in ('engine-client.exe', 'run-software.cmd', 'build-info.json', 'assets/runtime.dll'):
+            files = {'engine-client.exe', 'run-software.cmd', 'build-info.json', 'assets/runtime.dll',
+                     'clock-art.cmd', 'Clock Art/duck.png'}
+            for name in files:
+                (stage / name).parent.mkdir(parents=True, exist_ok=True)
                 (stage / name).write_bytes(name.encode())
             result = self.invoke("Write-Checksums (Join-Path $env:TEST_DIRECTORY 'payload')", root)
             self.assertEqual(result.returncode, 0, result.stderr)
             lines = (stage / 'SHA256SUMS').read_text(encoding='utf-8-sig').splitlines()
             entries = dict(line.split('  ', 1)[::-1] for line in lines)
-            self.assertEqual(set(entries), {'engine-client.exe', 'run-software.cmd', 'build-info.json', 'assets/runtime.dll'})
+            self.assertEqual(set(entries), files)
             for name, digest in entries.items():
                 self.assertEqual(digest, hashlib.sha256((stage / name).read_bytes()).hexdigest())
+
+    def test_extracted_client_requires_the_packaged_drawings_before_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage = root / 'stage'
+            extracted = root / 'extracted client'
+            (stage / 'Clock Art').mkdir(parents=True)
+            for name in ('engine-client.exe', 'run-software.cmd', 'clock-art.cmd'):
+                (stage / name).write_bytes(name.encode())
+            for pose in ('duck', 'crow', 'crow-peck', 'magpie', 'magpie-peck'):
+                (stage / 'Clock Art' / f'{pose}.png').write_bytes(pose.encode())
+            validate = ("Assert-ExtractedClient (Join-Path $env:TEST_DIRECTORY 'stage') "
+                        "(Join-Path $env:TEST_DIRECTORY 'extracted client')")
+            result = self.invoke("""
+                Compress-Archive "$env:TEST_DIRECTORY/stage/*" "$env:TEST_DIRECTORY/windows-client.zip"
+                Expand-Archive "$env:TEST_DIRECTORY/windows-client.zip" "$env:TEST_DIRECTORY/extracted client"
+            """ + validate, root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for name, data in [('Clock Art/crow-peck.png', None), ('Clock Art/duck.png', b''),
+                               ('clock-art.cmd', b'changed')]:
+                with self.subTest(name=name):
+                    path = extracted / name
+                    if data is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(data)
+                    result = self.invoke(validate, root)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(name, result.stderr)
+                    shutil.copyfile(stage / name, path)
 
     def test_reviewed_software_wrapper_bytes(self):
         expected = ('@echo off\nsetlocal\ncd /d "%~dp0"\n'

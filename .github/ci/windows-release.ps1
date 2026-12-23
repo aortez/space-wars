@@ -31,6 +31,22 @@ exit /b %errorlevel%
 function Assert-NativeExit([int]$Code, [string]$Operation) {
     if ($Code -ne 0) { throw "$Operation failed with exit $Code." }
 }
+function Assert-ExtractedClient([string]$Stage, [string]$Extracted) {
+    # Check the drawings before the studio can silently recreate missing files.
+    $required = @(
+        'engine-client.exe', 'run-software.cmd', 'clock-art.cmd',
+        'Clock Art/duck.png', 'Clock Art/crow.png', 'Clock Art/crow-peck.png',
+        'Clock Art/magpie.png', 'Clock Art/magpie-peck.png'
+    )
+    foreach ($name in $required) {
+        $file = Join-Path $Extracted $name
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or
+            (Get-Item -LiteralPath $file).Length -eq 0 -or
+            (Get-Sha256 $file) -ne (Get-Sha256 (Join-Path $Stage $name))) {
+            throw "Missing or changed file in windows-client.zip: $name"
+        }
+    }
+}
 function Write-Json($Value, [string]$Path) {
     $Value | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $Path -Encoding utf8
 }
@@ -105,6 +121,10 @@ try {
     Assert-NativeExit $buildExit 'Cargo release build'
     Copy-Item 'target/x86_64-pc-windows-msvc/release/engine-client.exe' "$stage/engine-client.exe"
     Write-SoftwareLauncher "$stage/run-software.cmd"
+    $studio = Get-Content -Raw 'tools/clock-art.cmd'
+    $studio.Replace("`r`n", "`n").Replace("`n", "`r`n") | Set-Content "$stage/clock-art.cmd" -Encoding ascii -NoNewline
+    & "$stage/engine-client.exe" --export-clock-art "$stage/Clock Art"
+    Assert-NativeExit $LASTEXITCODE 'Export Clock bird PNGs'
     # Conservative supported baseline, including dynamic MSVC and Windows UCRT.
     # Loaded modules are audited below; never infer clean-machine support from CI.
     $minimumRuntime = [version]'14.44.35211'
@@ -140,8 +160,18 @@ try {
     Write-Json $info "$stage/build-info.json"
     @"
 Space Wars Windows x64 nightly — source $head
-Extract all files, then double-click engine-client.exe to open the launcher.
-If default OpenGL startup fails, double-click run-software.cmd for software rendering.
+Use Extract All into a new folder for each build to protect your artwork.
+Double-click engine-client.exe to open the game launcher.
+If the game closes on startup, double-click run-software.cmd for software rendering.
+
+Clock bird studio
+Open the Clock Art folder for five editable PNGs. Try painting duck.png first.
+Double-click clock-art.cmd (shown as clock-art if extensions are hidden) to
+preview your edits beside the originals. Save a PNG to update the preview.
+Keep the filenames and canvas sizes. Use fully opaque or transparent pixels.
+The studio restores missing drawings on startup and keeps your edits.
+Send back just the PNGs you changed. Regular play uses the original art.
+
 From a terminal: run-software.cmd --scenario falling
 No Rust toolchain or source checkout is needed. CLI/agent are not included.
 $vcInstructions
@@ -155,8 +185,8 @@ SHA256SUMS covers every bundled file except itself. build-info.json records prov
     Write-Checksums $stage
     Compress-Archive -Path "$stage/*" -DestinationPath "$OutputDirectory/windows-client.zip"
     Expand-Archive -LiteralPath "$OutputDirectory/windows-client.zip" -DestinationPath $extract
+    Assert-ExtractedClient $stage $extract
     $exe = Join-Path $extract 'engine-client.exe'
-    if ((Get-Sha256 $exe) -ne (Get-Sha256 "$stage/engine-client.exe")) { throw 'Extracted executable mismatch.' }
     $record.package = @{ file = 'windows-client.zip'; sha256 = Get-Sha256 "$OutputDirectory/windows-client.zip"; size_bytes = (Get-Item "$OutputDirectory/windows-client.zip").Length; executable_sha256 = Get-Sha256 $exe }
     $env:SLINT_BACKEND = $null
     $help = Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/c', ('""' + $extract + '\run-software.cmd" --help"')) -WorkingDirectory $extract -PassThru -NoNewWindow -RedirectStandardOutput "$OutputDirectory/software-launch-help.txt" -RedirectStandardError "$OutputDirectory/software-launch-help-stderr.txt"

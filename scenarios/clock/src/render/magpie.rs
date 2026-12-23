@@ -16,10 +16,11 @@ const SHEEN: RenderColor = RenderColor::rgb(0.13, 0.32, 0.40);
 const WHITE: RenderColor = RenderColor::rgb(0.93, 0.94, 0.96);
 const HORN: RenderColor = RenderColor::rgb(0.36, 0.37, 0.42);
 const GLINT: RenderColor = RenderColor::rgb(0.55, 0.58, 0.66);
+pub(super) const PIXEL: f32 = 0.105;
 
 /// Standing, facing right: the tail back and a little down, the head up.
 /// Column 9 is over the feet, and the beak's tip is at the right edge.
-const STANDING: [&str; 12] = [
+pub(super) const STANDING: [&str; 12] = [
     "            OOOO  ",
     "           OBBBBO ",
     "           OBEBBKK",
@@ -35,7 +36,7 @@ const STANDING: [&str; 12] = [
 ];
 
 /// The head down at the coin in front of the feet.
-const PECKING: [&str; 12] = [
+pub(super) const PECKING: [&str; 12] = [
     "                  ",
     "                  ",
     "     OO           ",
@@ -55,9 +56,49 @@ const BEAK_UP: (f32, f32) = (9.0, 9.5);
 const BEAK_DOWN: (f32, f32) = (9.0, 1.0);
 
 pub(super) fn render(frame: &mut RenderFrame, magpie: &Magpie, layout: Layout) {
-    let pixel = layout.pitch * 0.105;
+    let pose = Pose {
+        position: magpie.position,
+        facing_right: magpie.facing_right,
+        head_down: magpie.phase == Phase::Taking && HEAD_DOWN.contains(&magpie.phase_tick),
+        wing: matches!(
+            magpie.phase,
+            Phase::Entering | Phase::Flying | Phase::Leaving
+        )
+        .then_some(magpie.flight.wing),
+        carrying: magpie.carrying,
+    };
+    draw(frame, &pose, layout, |_, _, ink| color(ink));
+}
+
+pub(super) struct Pose {
+    pub position: Vec2,
+    pub facing_right: bool,
+    pub head_down: bool,
+    pub wing: Option<f32>,
+    pub carrying: Option<f32>,
+}
+
+pub(super) fn color(ink: u8) -> Option<RenderColor> {
+    match ink {
+        b'O' => Some(OUTLINE),
+        b'B' => Some(BLACK),
+        b'G' => Some(SHEEN),
+        b'W' => Some(WHITE),
+        b'K' => Some(HORN),
+        b'E' => Some(GLINT),
+        _ => None,
+    }
+}
+
+pub(super) fn draw(
+    frame: &mut RenderFrame,
+    magpie: &Pose,
+    layout: Layout,
+    pixel_color: impl Fn(usize, usize, u8) -> Option<RenderColor>,
+) {
+    let pixel = layout.pitch * PIXEL;
     let mirror = if magpie.facing_right { 1.0 } else { -1.0 };
-    let head_down = magpie.phase == Phase::Taking && HEAD_DOWN.contains(&magpie.phase_tick);
+    let head_down = magpie.head_down;
     let rows = if head_down { PECKING } else { STANDING };
     let transform = |x: f32, y: f32| {
         RenderPoint::new(
@@ -65,11 +106,7 @@ pub(super) fn render(frame: &mut RenderFrame, magpie: &Magpie, layout: Layout) {
             magpie.position.y + y * pixel,
         )
     };
-    if matches!(
-        magpie.phase,
-        Phase::Entering | Phase::Flying | Phase::Leaving
-    ) {
-        let flap = magpie.flight.wing;
+    if let Some(flap) = magpie.wing {
         frame.push_primitive(
             CREATURE_LAYER,
             RenderPrimitive::Polygon(RenderPolygon {
@@ -100,14 +137,8 @@ pub(super) fn render(frame: &mut RenderFrame, magpie: &Magpie, layout: Layout) {
     }
     for (row, pattern) in rows.into_iter().enumerate() {
         for (column, ink) in pattern.bytes().enumerate() {
-            let color = match ink {
-                b'O' => OUTLINE,
-                b'B' => BLACK,
-                b'G' => SHEEN,
-                b'W' => WHITE,
-                b'K' => HORN,
-                b'E' => GLINT,
-                _ => continue,
+            let Some(color) = pixel_color(row, column, ink) else {
+                continue;
             };
             let a = transform(column as f32 - 9.0, (rows.len() - row - 1) as f32);
             let b = transform(column as f32 - 8.0, (rows.len() - row) as f32);
