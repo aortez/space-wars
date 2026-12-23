@@ -17,6 +17,13 @@ pub(crate) struct ArenaTerrain {
     pub direction: f32,
     pub obstacles: [Obstacle; 3],
     pub course: Option<planner::Course>,
+    /// Last Clock face `(font, digits)` synchronized into a physical `Digits`
+    /// course. Stored on `ArenaTerrain` so vacant leased arenas and rejoined
+    /// player visits keep their face identity across shared events.
+    pub(super) digits_face: Option<(
+        engine_common::ClockFont,
+        [Option<u8>; crate::digits::DIGIT_SLOT_COUNT],
+    )>,
     /// Incremented whenever a live `Digits` course updates on minute rollover
     /// or font switch so `DuckEpisode` can rebuild its geodesic route fields.
     pub(super) course_revision: u64,
@@ -67,6 +74,7 @@ impl ArenaTerrain {
             direction,
             obstacles: [first, pit, last],
             course: None,
+            digits_face: None,
             course_revision: 0,
             soil_course: None,
             soil_supports: Vec::new(),
@@ -197,13 +205,70 @@ impl ArenaTerrain {
         }
     }
 
-    /// Replaces the `canonical::COURSE` fixed bodies in `world` after a live
-    /// `Digits` course swaps its physical digit bars on minute rollover or font change.
-    pub(super) fn replace_course_bodies(&self, world: &mut PhysicsWorld, old_count: usize) {
-        for index in 0..old_count {
-            world.remove_entity(canonical::course_surface(index));
+    fn insert_course_surface_body(
+        &self,
+        world: &mut PhysicsWorld,
+        index: usize,
+        surface: planner::Surface,
+    ) {
+        let floor = self.layout.floor_y;
+        let start = surface.start;
+        let end = surface.end;
+        let bottom = surface.bottom_y(floor, self.layout.bounds_min.y);
+        let top = floor + surface.height;
+        let entity = canonical::course_surface(index);
+        let mut collider = ColliderSpec::cuboid(
+            ColliderId::new(entity, ColliderRole::PRIMARY, 0),
+            (end - start) * 0.5,
+            (top - bottom) * 0.5,
+        );
+        collider.friction = 0.0;
+        collider.restitution = 0.0;
+        assert!(world.insert_body(
+            BodyId::new(entity, BodyRole::PRIMARY),
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position:
+                    self.render_position(Vec2::new((start + end) * 0.5, (bottom + top) * 0.5)),
+                ..BodySpec::default()
+            },
+            &[collider],
+        ));
+    }
+
+    /// Synchronizes `canonical::COURSE` fixed bodies in `world` after a live
+    /// `Digits` course updates, leaving unchanged bodies untouched at their
+    /// existing indices so Rapier keeps live support contacts intact.
+    pub(super) fn replace_course_bodies(
+        &self,
+        world: &mut PhysicsWorld,
+        old_surfaces: &[planner::Surface],
+    ) {
+        let Some(course) = &self.course else {
+            for index in 0..old_surfaces.len() {
+                world.remove_entity(canonical::course_surface(index));
+            }
+            return;
+        };
+        let new_surfaces = &course.surfaces;
+        let max_len = old_surfaces.len().max(new_surfaces.len());
+        for index in 0..max_len {
+            match (old_surfaces.get(index), new_surfaces.get(index)) {
+                (Some(&old_s), Some(&new_s)) if planner::courses_2d::same_surface(old_s, new_s) => {
+                }
+                (Some(_), Some(&new_s)) => {
+                    world.remove_entity(canonical::course_surface(index));
+                    self.insert_course_surface_body(world, index, new_s);
+                }
+                (Some(_), None) => {
+                    world.remove_entity(canonical::course_surface(index));
+                }
+                (None, Some(&new_s)) => {
+                    self.insert_course_surface_body(world, index, new_s);
+                }
+                (None, None) => {}
+            }
         }
-        self.insert_bodies(world);
     }
 
     pub(super) fn panel_spawn_y(&self, x: f32) -> f32 {

@@ -51,6 +51,57 @@ pub(crate) fn leased_terrain<'a>(
     }
 }
 
+/// Synchronizes a vacant leased arena's physical `Digits` terrain with a new
+/// Clock `display` so a player who later rejoins lands on current digit
+/// colliders with an up-to-date face identity and revision.
+pub(crate) fn synchronize_vacant_digits(
+    display: crate::digits::DisplaySnapshot,
+    arena: &mut ClockArena,
+    soil: Option<&mut crate::grass::SoilHabitat>,
+) -> bool {
+    let Some((terrain, world)) = arena.vacant_with_world() else {
+        return false;
+    };
+    let Some(prev_face) = terrain.digits_face else {
+        return false;
+    };
+    let next_face = (display.font, display.digits);
+    if prev_face == next_face || terrain.responsive_floor.is_some() || terrain.drain_floor.is_some()
+    {
+        return false;
+    }
+    let Some(old_course) = terrain.course.as_ref() else {
+        return false;
+    };
+    if old_course.pattern != engine_common::ClockDuckCoursePattern::Digits {
+        return false;
+    }
+    terrain.digits_face = Some(next_face);
+    let seed = terrain.seed.wrapping_add(
+        terrain
+            .course_revision
+            .wrapping_add(1)
+            .wrapping_mul(0x9E37_79B9),
+    );
+    let new_course = planner::courses_2d::update_digits_course(
+        old_course,
+        terrain.layout,
+        terrain.width,
+        terrain.radius,
+        display,
+        0,
+        false,
+        None,
+        seed,
+    );
+    let old_surfaces = old_course.surfaces.clone();
+    terrain.course = Some(new_course);
+    terrain.course_revision = terrain.course_revision.wrapping_add(1);
+    terrain.synchronize_soil(soil);
+    terrain.replace_course_bodies(world, &old_surfaces);
+    true
+}
+
 /// The terrain a leased arena's character left, before the arena's step.
 pub(crate) fn prepare_vacant(
     arena: &mut ClockArena,

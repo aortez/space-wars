@@ -1259,8 +1259,49 @@ impl ClockState {
     }
 
     fn synchronize_duck_digits(&mut self) {
-        if let Some(duck) = &mut self.duck_visit {
-            duck.synchronize_digits(self.display, &mut self.arena, self.soil.as_mut());
+        // Defer only while an event physically detaches or destroys lit digits;
+        // Snow, Rain, Aquarium, and Coins display live readings directly.
+        if self.active_event.as_ref().is_some_and(|event| {
+            matches!(
+                event.phase(),
+                EventPhase::Falling
+                    | EventPhase::Melting
+                    | EventPhase::Draining
+                    | EventPhase::Warning
+                    | EventPhase::Exploding
+                    | EventPhase::Minting
+                    | EventPhase::Cascading
+                    | EventPhase::Gathering
+            )
+        }) {
+            return;
+        }
+        let updated = if let Some(duck) = &mut self.duck_visit {
+            duck.synchronize_digits(self.display, &mut self.arena, self.soil.as_mut())
+        } else {
+            events::duck::synchronize_vacant_digits(
+                self.display,
+                &mut self.arena,
+                self.soil.as_mut(),
+            )
+        };
+        if !updated {
+            return;
+        }
+        let terrain = self
+            .duck_visit
+            .as_deref()
+            .map(|d| &d.terrain)
+            .or(self.arena.vacant.as_ref());
+        if let Some(terrain) = terrain {
+            if let Some(ActiveEvent::Rain(rain)) = &mut self.active_event
+                && terrain.course.is_some()
+            {
+                rain.sync_course(events::duck::arena::CourseGeometry::from_terrain(terrain));
+            }
+            if let Some(ActiveEvent::Aquarium(aquarium)) = &mut self.active_event {
+                aquarium.sync_course(terrain, self.display, &mut self.segments);
+            }
         }
     }
 
@@ -3277,6 +3318,9 @@ impl ClockState {
                 self.duck_visit.is_some() || !self.arena.holds(arena::Owner::Visit),
                 "the terrain the event kept after its visit left went with its lease"
             );
+            // Reconcile any Digits rollover deferred while a segment-holding
+            // event (Falling, Explosion, Meltdown, Tanks) owned the display.
+            self.synchronize_duck_digits();
             self.schedule.finish(kind);
             self.floor.release(kind);
             if kind == ClockEventKind::Tanks {
@@ -3515,6 +3559,10 @@ impl ClockState {
             self.take_strand(layout);
             if finished {
                 self.finish_event();
+            } else {
+                // Reconcile immediately when a shared event (e.g. Coins or
+                // Explosion) transitions into Reforming and restores lit digits.
+                self.synchronize_duck_digits();
             }
         }
         if visit_finished {

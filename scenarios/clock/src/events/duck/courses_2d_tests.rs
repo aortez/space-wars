@@ -1463,3 +1463,678 @@ fn digits_live_minute_rollover_and_font_rotation_sync_colliders_and_scripted_duc
         }
     }
 }
+
+#[test]
+fn digits_sync_review_regressions_preserve_pose_clearance_inputs_routes_and_shared_events() {
+    use crate::events::duck::episode::VISIT_TICKS;
+    use crate::{ClockAction, ClockConfig, ClockReading, ClockScenario};
+    use engine_common::{ClockEventKind, ClockEventProfile, ClockFont, ClockFontSettings};
+    use std::time::Duration;
+
+    let dt = Duration::from_nanos(16_666_667);
+
+    // B1: Clear airborne duck above a thin vertical digit bar (`11:11 -> 11:12`,
+    //     Classic, seed 42, world `(-38, 17)`) must NOT be teleported.
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            42,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(11, 11, 59).unwrap()),
+                ClockAction::preview_event(ClockEventKind::Duck),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        let target = Vec2::new(-38.0, 17.0);
+        {
+            let world = state.arena.held_mut(Owner::Visit).unwrap();
+            assert!(world.set_pose(DUCK_BODY, target, 0.0, true));
+            world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true);
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(11, 12, 0).unwrap(),
+            )],
+            Duration::ZERO,
+        );
+        let after = state
+            .arena
+            .held(Owner::Visit)
+            .unwrap()
+            .motion(DUCK_BODY)
+            .unwrap()
+            .position;
+        assert!(
+            (after - target).length() < 1e-3,
+            "B1: clear airborne duck must not be teleported on 11:11->11:12 (before={target:?}, after={after:?})"
+        );
+    }
+    // B1 (surviving ledge hang): rolling `11:12 -> 11:22` while hanging on a
+    //     surviving digit bar must preserve the hang without teleporting or
+    //     dropping to Disrupted on the next tick.
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            42,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(11, 12, 59).unwrap()),
+                ClockAction::toggle_player_duck(1),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        let (session_id, player) = state.player_duck_session().expect("player duck active");
+        // Find slot 3's (`2`) surviving Top bar (`11:12 -> 11:22` keeps slot 3 = `2`).
+        let hang_target = {
+            let v = state.duck_visit.as_ref().unwrap();
+            let c = v.terrain.course.as_ref().unwrap();
+            let s = c
+                .surfaces
+                .iter()
+                .filter(|s| s.digit && s.start > v.width * 0.65 && s.inside(v.radius).is_some())
+                .max_by(|a, b| a.height.total_cmp(&b.height))
+                .expect("slot 3 top bar");
+            v.physics_position(Vec2::new(
+                s.start - v.radius * 1.12,
+                v.layout.floor_y + s.height - v.radius * 0.85,
+            ))
+        };
+        {
+            let world = state.arena.held_mut(Owner::Visit).unwrap();
+            assert!(world.set_pose(DUCK_BODY, hang_target, 0.0, true));
+            world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true);
+        }
+        let hold_jump = ClockAction::player_duck_input(crate::ClockDuckInput {
+            session_id,
+            player,
+            move_milli: 0,
+            jump: true,
+            run: false,
+            dive: false,
+        });
+        for _ in 0..8 {
+            ClockScenario::step(&mut state, std::slice::from_ref(&hold_jump), dt);
+            if state.duck_visit.as_ref().unwrap().ledge_facing().is_some() {
+                break;
+            }
+        }
+        assert!(
+            state.duck_visit.as_ref().unwrap().ledge_facing().is_some(),
+            "B1 setup: duck should catch surviving slot-3 ledge before rollover"
+        );
+        let pos_before = state
+            .arena
+            .held(Owner::Visit)
+            .unwrap()
+            .motion(DUCK_BODY)
+            .unwrap()
+            .position;
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(11, 22, 0).unwrap(),
+            )],
+            Duration::ZERO,
+        );
+        let pos_after = state
+            .arena
+            .held(Owner::Visit)
+            .unwrap()
+            .motion(DUCK_BODY)
+            .unwrap()
+            .position;
+        assert!(
+            (pos_after - pos_before).length() < 1e-3,
+            "B1: surviving ledge hang must not be relocated on 11:12->11:22"
+        );
+        ClockScenario::step(&mut state, std::slice::from_ref(&hold_jump), dt);
+        assert!(
+            state.duck_visit.as_ref().unwrap().ledge_facing().is_some(),
+            "B1: surviving ledge hang must stay attached on the tick after rollover (state={:?})",
+            state.duck_visit.as_ref().unwrap().ledge_state()
+        );
+    }
+
+    // B2: Newly added wooden scaffolding (`12:59 -> 13:00`, Classic, seed 0,
+    //     world `(-3.686, 16.645)`) must also trigger clear-pose un-embedding.
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            0,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(12, 59, 59).unwrap()),
+                ClockAction::preview_event(ClockEventKind::Duck),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        {
+            let world = state.arena.held_mut(Owner::Visit).unwrap();
+            assert!(world.set_pose(DUCK_BODY, Vec2::new(-3.686, 16.645), 0.0, true));
+            world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true);
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(13, 0, 0).unwrap(),
+            )],
+            Duration::ZERO,
+        );
+        let visit = state.duck_visit.as_ref().unwrap();
+        let world = state.arena.held(Owner::Visit).unwrap();
+        let pos = visit.position(world).unwrap();
+        let ly = pos.y - visit.layout.floor_y;
+        let r = visit.radius;
+        for s in visit
+            .terrain
+            .course
+            .as_ref()
+            .unwrap()
+            .surfaces
+            .iter()
+            .skip(1)
+        {
+            let bot = s.bottom.unwrap_or(-100.0);
+            let cx = pos.x.clamp(s.start, s.end);
+            let cy = ly.clamp(bot, s.height);
+            let dist = ((pos.x - cx).powi(2) + (ly - cy).powi(2)).sqrt();
+            assert!(
+                dist >= r * 0.95,
+                "B2: duck must be clear of ALL slabs including new wood (dist={dist:.3}, r={r:.3}, digit={})",
+                s.digit
+            );
+        }
+    }
+
+    // B3: Rollover during Opening (`--:-- -> 18:48`, Classic, seed 2) must keep
+    //     the entrance floor-connected so the scripted duck exits cleanly.
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            2,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_time_unknown(),
+                ClockAction::preview_event(ClockEventKind::Duck),
+            ],
+            Duration::ZERO,
+        );
+        // Step inside Opening (before duck spawns), then roll to 18:48.
+        for _ in 0..5 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(18, 48, 0).unwrap(),
+            )],
+            dt,
+        );
+        let mut outcome = None;
+        for _ in 0..VISIT_TICKS {
+            ClockScenario::step(&mut state, &[], dt);
+            if let Some(v) = state.duck_visit.as_ref()
+                && let Some(o) = v.outcome
+            {
+                outcome = Some(o);
+                break;
+            }
+        }
+        assert_eq!(
+            outcome,
+            Some(ClockDuckOutcome::Exited),
+            "B3: scripted duck must not spawn trapped after Opening --:--->18:48 rollover"
+        );
+    }
+
+    // B4: Shared events (Snow, Aquarium, Coins, Rain) keep physical & rendered
+    //     courses synchronized, including across Coins Reforming and Snow leave/rejoin.
+    for event_kind in [
+        ClockEventKind::Snow,
+        ClockEventKind::Aquarium,
+        ClockEventKind::Coins,
+    ] {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            42,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(18, 47, 59).unwrap()),
+                ClockAction::toggle_player_duck(1),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        ClockScenario::step(&mut state, &[ClockAction::preview_event(event_kind)], dt);
+        for _ in 0..10 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        let rev0 = state.duck_visit.as_ref().unwrap().terrain.course_revision;
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(18, 48, 0).unwrap(),
+            )],
+            dt,
+        );
+        if event_kind == ClockEventKind::Coins {
+            // Coins holds old segments while Minting/Cascading/Gathering, then
+            // applies the new reading on Reforming (before Coins finishes).
+            for _ in 0..(crate::events::explosion::COINS_TICKS + 10) {
+                if state.event_phase() == Some(crate::EventPhase::Reforming)
+                    || state.active_event.is_none()
+                {
+                    break;
+                }
+                ClockScenario::step(&mut state, &[], dt);
+            }
+        }
+        let rev1 = state.duck_visit.as_ref().unwrap().terrain.course_revision;
+        assert_eq!(
+            rev1,
+            rev0 + 1,
+            "B4: {event_kind:?} must synchronize physical Digits course on 18:47->18:48"
+        );
+    }
+    // B4 (Rain): Rain's cached CourseGeometry stays identical to duck's terrain course.
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            0,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(12, 59, 59).unwrap()),
+                ClockAction::preview_event(ClockEventKind::Duck),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::Rain)],
+            dt,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(13, 0, 0).unwrap(),
+            )],
+            dt,
+        );
+        let duck_len = state
+            .duck_visit
+            .as_ref()
+            .unwrap()
+            .terrain
+            .course
+            .as_ref()
+            .unwrap()
+            .surfaces
+            .len();
+        let rain_len = match &state.active_event {
+            Some(crate::events::ActiveEvent::Rain(rain)) => {
+                rain.course().expect("rain course").course.surfaces.len()
+            }
+            _ => panic!("expected active Rain"),
+        };
+        assert_eq!(
+            duck_len, rain_len,
+            "B4: Rain rendered CourseGeometry must match updated duck physics course"
+        );
+    }
+    // B4 (Snow dismiss + rejoin): dismissing and rejoining during Snow must
+    //     keep digits_face on the shared terrain and sync subsequent rollovers.
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            42,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(18, 47, 50).unwrap()),
+                ClockAction::toggle_player_duck(1),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::Snow)],
+            dt,
+        );
+        for _ in 0..10 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        // Dismiss player duck while Snow holds the arena (terrain moves to arena.vacant).
+        ClockScenario::step(&mut state, &[ClockAction::toggle_player_duck(1)], dt);
+        for _ in 0..120 {
+            ClockScenario::step(&mut state, &[], dt);
+            if state.duck_visit.is_none() {
+                break;
+            }
+        }
+        assert!(
+            state.duck_visit.is_none() && state.arena.vacant.is_some(),
+            "B4: dismissed duck should leave terrain in arena.vacant during Snow"
+        );
+        // Rollover while vacant: vacant terrain must sync immediately.
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(18, 48, 0).unwrap(),
+            )],
+            dt,
+        );
+        assert_eq!(
+            state.arena.vacant.as_ref().unwrap().course_revision,
+            1,
+            "B4: vacant terrain during Snow must sync 18:47->18:48"
+        );
+        // Rejoin during Snow and roll again: rejoined duck keeps digits_face.
+        ClockScenario::step(&mut state, &[ClockAction::toggle_player_duck(1)], dt);
+        assert!(state.duck_visit.is_some());
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(18, 49, 0).unwrap(),
+            )],
+            dt,
+        );
+        assert_eq!(
+            state.duck_visit.as_ref().unwrap().terrain.course_revision,
+            2,
+            "B4: rejoined duck during Snow must keep syncing Digits rollovers"
+        );
+    }
+
+    // B5: Serif 16:03 (seeds 0, 1, 3) and Matrix 13:54 (seed 102) must pass BOTH
+    //     `conservative_2d` graph validation AND live scripted duck completion.
+    let layout = Layout::new(800.0 / 480.0);
+    let width = layout.bounds_max.x - layout.bounds_min.x;
+    let radius = 15.0 / 11.0;
+    let nom_caps = planner::courses_2d::conservative_2d(width, radius);
+    let b5_cases: &[(ClockFont, u8, u8, u64)] = &[
+        (ClockFont::Serif, 16, 3, 0),
+        (ClockFont::Serif, 16, 3, 1),
+        (ClockFont::Serif, 16, 3, 3),
+        (ClockFont::Matrix, 13, 54, 102),
+    ];
+    for &(font, h, m, seed) in b5_cases {
+        let reading = ClockReading::new(h, m, 0).unwrap();
+        let display = crate::digits::DisplaySnapshot {
+            font,
+            digits: [Some(h / 10), Some(h % 10), Some(m / 10), Some(m % 10)],
+            colon_lit: true,
+            meridiem: None,
+        };
+        let course =
+            planner::courses_2d::generate_digits(layout, width, radius, seed, Some(display), 16);
+        assert!(
+            planner::courses_2d::validate_2d_bidirectional(&course, width, radius, nom_caps),
+            "B5: {font:?} {h:02}:{m:02} seed={seed} must validate under nominal conservative_2d"
+        );
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                fonts: ClockFontSettings {
+                    selected: font,
+                    rotate: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            seed,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(reading),
+                ClockAction::preview_event(ClockEventKind::Duck),
+            ],
+            Duration::ZERO,
+        );
+        let mut outcome = None;
+        for _ in 0..VISIT_TICKS {
+            ClockScenario::step(&mut state, &[], dt);
+            if let Some(v) = state.duck_visit.as_ref()
+                && let Some(o) = v.outcome
+            {
+                outcome = Some(o);
+                break;
+            }
+        }
+        assert_eq!(
+            outcome,
+            Some(ClockDuckOutcome::Exited),
+            "B5: live scripted duck must exit {font:?} {h:02}:{m:02} seed={seed}"
+        );
+    }
+
+    // B6: Same-tick minute rollover + player jump input on unchanged floor must
+    //     preserve floor support contact and execute the jump.
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            42,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(11, 11, 59).unwrap()),
+                ClockAction::preview_event(ClockEventKind::Duck),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        // Take player control and settle grounded on the floor at x = -40.
+        ClockScenario::step(&mut state, &[ClockAction::toggle_player_duck(1)], dt);
+        let (session_id, player) = state.player_duck_session().expect("player duck active");
+        {
+            let visit = state.duck_visit.as_ref().unwrap();
+            let floor_y = visit.layout.floor_y + visit.radius;
+            let world = state.arena.held_mut(Owner::Visit).unwrap();
+            assert!(world.set_pose(DUCK_BODY, Vec2::new(-40.0, floor_y), 0.0, true));
+            world.set_velocity(DUCK_BODY, Vec2::ZERO, 0.0, true);
+        }
+        for _ in 0..6 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        let jumps_before = state.duck_visit.as_ref().unwrap().jumps;
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(11, 12, 0).unwrap()),
+                ClockAction::player_duck_input(crate::ClockDuckInput {
+                    session_id,
+                    player,
+                    move_milli: 0,
+                    jump: true,
+                    run: false,
+                    dive: false,
+                }),
+            ],
+            dt,
+        );
+        let jumps_after = state.duck_visit.as_ref().unwrap().jumps;
+        assert_eq!(
+            jumps_after,
+            jumps_before + 1,
+            "B6: same-tick minute rollover must not drop valid jump input on unchanged floor"
+        );
+    }
+
+    // N1: Classic seed 4, `11:09 -> 11:10` keeps final waypoint separated from exit.
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            4,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(11, 9, 59).unwrap()),
+                ClockAction::preview_event(ClockEventKind::Duck),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(11, 10, 0).unwrap(),
+            )],
+            dt,
+        );
+        let visit = state.duck_visit.as_ref().unwrap();
+        let course = visit.terrain.course.as_ref().unwrap();
+        let exit = course.portals.unwrap().exit;
+        let exit_y = course.surfaces[exit.surface].height;
+        for wp in course.waypoints.iter().skip(visit.active_waypoint()) {
+            let wp_y = course.surfaces[wp.surface].height;
+            let sep = ((wp.x - exit.x).powi(2) + (wp_y - exit_y).powi(2)).sqrt();
+            assert!(
+                sep >= visit.radius * 3.4,
+                "N1: rehomed waypoint too close to exit (sep={sep:.3}m, min={:.3}m)",
+                visit.radius * 3.4
+            );
+        }
+    }
+
+    // N2: Portrait 480x800 (`aspect = 0.60`), seed 42, `12:34 -> 12:35` must
+    //     never produce overlapping ground columns (`bottom.is_none()`).
+    {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 480.0 / 800.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            42,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(12, 34, 59).unwrap()),
+                ClockAction::preview_event(ClockEventKind::Duck),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(12, 35, 0).unwrap(),
+            )],
+            dt,
+        );
+        let course = state
+            .duck_visit
+            .as_ref()
+            .unwrap()
+            .terrain
+            .course
+            .as_ref()
+            .unwrap();
+        let ground_cols: Vec<Surface> = course
+            .surfaces
+            .iter()
+            .copied()
+            .filter(|s| s.bottom.is_none())
+            .collect();
+        for i in 0..ground_cols.len() {
+            for j in (i + 1)..ground_cols.len() {
+                let a = ground_cols[i];
+                let b = ground_cols[j];
+                let overlap = a.end.min(b.end) - a.start.max(b.start);
+                assert!(
+                    overlap <= 1e-3,
+                    "N2: portrait rollover created overlapping ground columns: {a:?} vs {b:?}"
+                );
+            }
+        }
+    }
+}

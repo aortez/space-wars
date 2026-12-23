@@ -279,6 +279,12 @@ impl RainEvent {
         }
     }
 
+    pub fn sync_course(&mut self, geometry: CourseGeometry) {
+        if let RainArena::Course(course) = &mut self.arena {
+            *course = geometry;
+        }
+    }
+
     pub fn responsive_floor(&self) -> Option<&ResponsiveFloor> {
         match &self.arena {
             RainArena::Responsive(floor) => Some(floor),

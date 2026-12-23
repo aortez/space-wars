@@ -97,6 +97,21 @@ fn digits_calibration_caps(width: f32, radius: f32) -> Capabilities {
     caps
 }
 
+/// Validates a Tier 5 `Digits` course under BOTH the reduced live-calibration
+/// capability envelope AND the nominal `conservative_2d` graph used by
+/// `DuckEpisode` and the live scripted controller.
+fn validate_digits_bidirectional_hops(
+    course: &Course,
+    width: f32,
+    radius: f32,
+) -> Option<(u32, u32)> {
+    let cal_caps = digits_calibration_caps(width, radius);
+    let nom_caps = conservative_2d(width, radius);
+    let (cal_fwd, cal_rev) = validate_2d_bidirectional_hops(course, width, radius, cal_caps)?;
+    let (nom_fwd, nom_rev) = validate_2d_bidirectional_hops(course, width, radius, nom_caps)?;
+    Some((cal_fwd.max(nom_fwd), cal_rev.max(nom_rev)))
+}
+
 /// Generates a Tier 5 physical Clock-digits course directly from `layout` and
 /// the current `display` snapshot, pairing exact lit glyph colliders with
 /// minimal wooden access scaffolding and verifying both forward and reversed
@@ -129,9 +144,8 @@ pub(crate) fn generate_digits(
                 portals: Some(candidate.portals),
                 waypoints: candidate.waypoints,
             };
-            if validate_2d_bidirectional(&course, width, radius, caps) {
-                let mut course =
-                    prune_redundant_wood(course, layout, width, radius, caps, &mut rng);
+            if validate_digits_bidirectional_hops(&course, width, radius).is_some() {
+                let mut course = prune_redundant_wood(course, layout, width, radius, &mut rng);
                 // Randomize climb-up vs descend-down on the base orientation so
                 // paired `entrance_right` visits stay 1 climb + 1 descent without
                 // biasing left/right door telemetry toward climb vs descend.
@@ -445,6 +459,7 @@ fn validate_2d_bidirectional_hops(
 /// Validates that both the forward route (`entrance -> wp[0..] -> exit`) and
 /// the reversed route (`exit -> wp[..0].rev() -> entrance`) are traversable on
 /// the same un-mirrored geometry.
+#[cfg(test)]
 pub fn validate_2d_bidirectional(
     course: &Course,
     width: f32,
@@ -1917,10 +1932,9 @@ fn prune_redundant_wood(
     layout: Layout,
     width: f32,
     radius: f32,
-    caps: Capabilities,
     rng: &mut StdRng,
 ) -> Course {
-    let Some((base_fwd, base_rev)) = validate_2d_bidirectional_hops(&course, width, radius, caps)
+    let Some((base_fwd, base_rev)) = validate_digits_bidirectional_hops(&course, width, radius)
     else {
         return course;
     };
@@ -1957,7 +1971,7 @@ fn prune_redundant_wood(
         let Some(trimmed) = remove_surface(&course, drop_idx) else {
             continue;
         };
-        if let Some((fwd, rev)) = validate_2d_bidirectional_hops(&trimmed, width, radius, caps)
+        if let Some((fwd, rev)) = validate_digits_bidirectional_hops(&trimmed, width, radius)
             && fwd <= max_fwd
             && rev <= max_rev
         {
@@ -2029,7 +2043,7 @@ fn authored_digits(
                 x: wp_x,
             }],
         };
-        if validate_2d_bidirectional(&candidate, width, radius, caps) {
+        if validate_digits_bidirectional_hops(&candidate, width, radius).is_some() {
             return candidate;
         }
     }
@@ -2043,59 +2057,153 @@ fn authored_digits(
 /// rollovers and font switches.
 pub(crate) fn same_surface(a: Surface, b: Surface) -> bool {
     a.digit == b.digit
+        && a.bottom.is_some() == b.bottom.is_some()
         && (a.start - b.start).abs() < 1e-2
         && (a.end - b.end).abs() < 1e-2
         && (a.height - b.height).abs() < 1e-2
         && (a.bottom.unwrap_or(0.0) - b.bottom.unwrap_or(0.0)).abs() < 1e-2
 }
 
-/// If `(local_x, local_y)` lies inside a newly sealed digit interior (e.g. `5`
-/// morphing into `0` or `3` into `8` during a live minute rollover) such that
-/// the highest digit slab beneath the duck is no longer mutually reachable with
-/// the floor, returns a safe clear `(x, y_above_floor)` perch atop the digit's
-/// roof (or nearest reachable surface) so the duck is never entombed.
+/// Returns a safe clear `(x, y_above_floor)` perch atop the nearest reachable
+/// surface ONLY when `(local_x, local_y)` is genuinely enclosed inside a
+/// sealed pocket of slabs (such as `5` morphing into `0` or `3` into `8`) with
+/// no hull-clear 2D path to open sky above the digits. Clear airborne space
+/// above thin vertical bars or open ledges always returns `None`.
 pub(crate) fn sealed_digit_escape(
     course: &Course,
+    layout: Layout,
     width: f32,
     radius: f32,
     local_x: f32,
     local_y: f32,
 ) -> Option<(f32, f32)> {
     let r = radius;
-    let beneath = course
-        .surfaces
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| {
-            local_x >= s.start - r * 0.4
-                && local_x <= s.end + r * 0.4
-                && s.height <= local_y + r * 0.6
-        })
-        .max_by(|(_, a), (_, b)| a.height.total_cmp(&b.height))
-        .map(|(idx, _)| idx)?;
-    if !course.surfaces[beneath].digit {
+    let non_floor = course.surfaces.get(1..)?;
+    if non_floor.is_empty() {
         return None;
     }
+    let max_slab_top = non_floor.iter().map(|s| s.height).fold(0.0_f32, f32::max);
+    let max_room_y = (layout.canopy_y - layout.floor_y) - r * 1.05;
+    let sky_y = (max_slab_top + r * 1.4).min(max_room_y);
+    if local_y >= sky_y {
+        return None;
+    }
+
+    // Local 2D flood-fill at 0.45r resolution over a ±14r window: if a circle
+    // of radius 0.92r can reach open sky above the digits or escape past the
+    // open horizontal window without intersecting any non-floor slab, the duck
+    // is in open space and must not be relocated.
+    let step = r * 0.45;
+    let wall_lo = layout.frame_width + r;
+    let wall_hi = width - layout.frame_width - r;
+    let min_x = (local_x - r * 14.0).max(wall_lo);
+    let max_x = (local_x + r * 14.0).min(wall_hi);
+    let min_y = r * 0.95;
+    let max_y = (sky_y + step).min(max_room_y);
+    if max_x <= min_x || max_y <= min_y {
+        return None;
+    }
+    let nx = (((max_x - min_x) / step).ceil() as usize + 1).clamp(3, 128);
+    let ny = (((max_y - min_y) / step).ceil() as usize + 1).clamp(3, 128);
+    // A 1-cell 7-segment seam spans `(1 + 2*(0.5 - CELL_HALF)) * pitch` (~1.20 * pitch,
+    // half-width ~0.60 * pitch), whereas real 2-cell digit openings span ~2.20 * pitch
+    // (half-width ~1.10 * pitch). Using `0.68 * pitch` keeps 1-cell seams sealed across
+    // aspect ratios while open digit mouths and open air stay passable.
+    let rad = (r * 1.18).max(layout.pitch * 0.68);
+    let cell_clear = |ix: usize, iy: usize| -> bool {
+        let cx = min_x + ix as f32 * step;
+        let cy = min_y + iy as f32 * step;
+        non_floor.iter().all(|s| {
+            let bot = s.bottom.unwrap_or(-100.0);
+            let near_x = cx.clamp(s.start, s.end);
+            let near_y = cy.clamp(bot, s.height);
+            let dx = cx - near_x;
+            let dy = cy - near_y;
+            dx * dx + dy * dy >= rad * rad
+        })
+    };
+    let sx = ((local_x - min_x) / step)
+        .round()
+        .clamp(0.0, (nx - 1) as f32) as usize;
+    let sy = ((local_y - min_y) / step)
+        .round()
+        .clamp(0.0, (ny - 1) as f32) as usize;
+
+    let mut visited = vec![false; nx * ny];
+    let mut queue = std::collections::VecDeque::new();
+    let start_idx = sy * nx + sx;
+    if cell_clear(sx, sy) {
+        visited[start_idx] = true;
+        queue.push_back((sx, sy));
+    } else {
+        for dy in -1_isize..=1 {
+            for dx in -1_isize..=1 {
+                let nix = sx as isize + dx;
+                let niy = sy as isize + dy;
+                if nix >= 0 && nix < nx as isize && niy >= 0 && niy < ny as isize {
+                    let ux = nix as usize;
+                    let uy = niy as usize;
+                    let idx = uy * nx + ux;
+                    if !visited[idx] && cell_clear(ux, uy) {
+                        visited[idx] = true;
+                        queue.push_back((ux, uy));
+                    }
+                }
+            }
+        }
+    }
+
+    let sky_iy = ((sky_y - min_y) / step).floor().clamp(0.0, (ny - 1) as f32) as usize;
+    let open_left = min_x > wall_lo + step;
+    let open_right = max_x < wall_hi - step;
+    while let Some((ix, iy)) = queue.pop_front() {
+        if iy >= sky_iy || (open_left && ix == 0) || (open_right && ix + 1 == nx) {
+            return None;
+        }
+        for (dx, dy) in [(-1_isize, 0), (1, 0), (0, -1), (0, 1)] {
+            let nix = ix as isize + dx;
+            let niy = iy as isize + dy;
+            if nix >= 0 && nix < nx as isize && niy >= 0 && niy < ny as isize {
+                let ux = nix as usize;
+                let uy = niy as usize;
+                let idx = uy * nx + ux;
+                if !visited[idx] && cell_clear(ux, uy) {
+                    visited[idx] = true;
+                    queue.push_back((ux, uy));
+                }
+            }
+        }
+    }
+
+    // Genuinely enclosed: pick a clear, reachable roof perch directly above or nearest.
     let caps = digits_calibration_caps(width, radius);
     let graph = Graph::build(course, radius, caps);
     let connected = floor_connected_surfaces(course, &graph, radius);
-    if connected.contains(&beneath) {
-        return None;
-    }
-    // Prefer a reachable roof slab directly above / near `local_x`, else nearest reachable slab.
     let mut best: Option<(f32, f32, f32)> = None;
     for &idx in &connected {
         let s = course.surfaces[idx];
         let Some((lo, hi)) = s.inside(r) else {
             continue;
         };
-        let min_x = lo.max(r * 2.2);
-        let max_x = hi.min(width - r * 2.2);
-        if max_x < min_x {
+        let s_min_x = lo.max(r * 2.2);
+        let s_max_x = hi.min(width - r * 2.2);
+        if s_max_x < s_min_x {
             continue;
         }
-        let ex = local_x.clamp(min_x, max_x);
+        let ex = local_x.clamp(s_min_x, s_max_x);
         if !walk_clear(course, idx, ex, ex, r) {
+            continue;
+        }
+        let ey = s.height + r * 1.12;
+        let clear = non_floor.iter().all(|other| {
+            let bot = other.bottom.unwrap_or(-100.0);
+            let near_x = ex.clamp(other.start, other.end);
+            let near_y = ey.clamp(bot, other.height);
+            let dx = ex - near_x;
+            let dy = ey - near_y;
+            dx * dx + dy * dy >= (r * 0.98) * (r * 0.98)
+        });
+        if !clear {
             continue;
         }
         let dx = (ex - local_x).abs();
@@ -2107,10 +2215,63 @@ pub(crate) fn sealed_digit_escape(
             dx * 2.0 + dy + r * 20.0
         };
         if best.is_none_or(|(bs, _, _)| score < bs) {
-            best = Some((score, ex, s.height + r * 1.12));
+            best = Some((score, ex, ey));
         }
     }
     best.map(|(_, ex, ey)| (ex, ey))
+}
+
+/// Reorders `course.surfaces` (leaving index `0` fixed) so every surface that
+/// matches an entry in `old_surfaces` keeps its exact previous slot index when
+/// `old_idx < new_len`, preserving Rapier body IDs and live support contacts
+/// across minute rollovers and font switches.
+fn preserve_surface_slots(course: &mut Course, old_surfaces: &[Surface]) {
+    let n = course.surfaces.len();
+    if n <= 1 || old_surfaces.len() <= 1 {
+        return;
+    }
+    let mut placed: Vec<Option<(usize, Surface)>> = vec![None; n];
+    let mut leftovers: Vec<(usize, Surface)> = Vec::new();
+    placed[0] = Some((0, course.surfaces[0]));
+    let mut used_old = vec![false; old_surfaces.len()];
+    used_old[0] = true;
+
+    for (orig_idx, &surf) in course.surfaces.iter().enumerate().skip(1) {
+        let matched = old_surfaces
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|&(oi, &os)| oi < n && !used_old[oi] && same_surface(os, surf));
+        if let Some((oi, _)) = matched {
+            used_old[oi] = true;
+            placed[oi] = Some((orig_idx, surf));
+        } else {
+            leftovers.push((orig_idx, surf));
+        }
+    }
+    let mut left_iter = leftovers.into_iter();
+    for slot in placed.iter_mut().skip(1) {
+        if slot.is_none() {
+            *slot = left_iter.next();
+        }
+    }
+    debug_assert!(left_iter.next().is_none());
+
+    let mut remap = vec![0usize; n];
+    let mut new_surfaces = Vec::with_capacity(n);
+    for (new_idx, entry) in placed.into_iter().enumerate() {
+        let (orig_idx, surf) = entry.expect("slot filled");
+        remap[orig_idx] = new_idx;
+        new_surfaces.push(surf);
+    }
+    course.surfaces = new_surfaces;
+    if let Some(portals) = &mut course.portals {
+        portals.entrance.surface = remap[portals.entrance.surface];
+        portals.exit.surface = remap[portals.exit.surface];
+    }
+    for wp in &mut course.waypoints {
+        wp.surface = remap[wp.surface];
+    }
 }
 
 /// Updates an active physical `Digits` course in place when the live Clock
@@ -2136,8 +2297,22 @@ pub(crate) fn update_digits_course(
     let Some(old_portals) = old.portals else {
         return generate_digits(layout, width, radius, seed, Some(display), 16);
     };
+    let old_has_digits = old.surfaces.iter().any(|s| s.digit);
+    if old.fallback || !old_has_digits {
+        // Portrait / extreme-aspect fallbacks use split ground columns (`authored_2d`)
+        // with zero digit slabs; never mix a full-width floor with a fallback ground
+        // column. If the new reading still falls back, preserve the coherent fallback
+        // layout unchanged; otherwise transition cleanly to physical digits.
+        let fresh = generate_digits(layout, width, radius, seed, Some(display), 16);
+        if fresh.fallback || !fresh.surfaces.iter().any(|s| s.digit) {
+            return old.clone();
+        }
+        return fresh;
+    }
+
     let r = radius;
-    let caps = digits_calibration_caps(width, radius);
+    let cal_caps = digits_calibration_caps(width, radius);
+    let nom_caps = conservative_2d(width, radius);
     let mut rng = StdRng::seed_from_u64(seed ^ 0x5359_4E43_4449_4754);
 
     // 1. Floor + exact new physical digit slabs.
@@ -2160,9 +2335,14 @@ pub(crate) fn update_digits_course(
         })
     };
 
-    // 2. Keep every existing wooden plank that does not overlap the new digits.
+    // 2. Keep every existing floating wooden plank (`bottom.is_some()`, never a
+    //    ground column) that does not overlap the new digits.
     for &s in old.surfaces.iter().skip(1) {
-        if !s.digit && surfaces.len() < MAX_SURFACES && !overlaps_non_floor(&surfaces, s) {
+        if !s.digit
+            && s.bottom.is_some()
+            && surfaces.len() < MAX_SURFACES
+            && !overlaps_non_floor(&surfaces, s)
+        {
             surfaces.push(s);
         }
     }
@@ -2207,37 +2387,41 @@ pub(crate) fn update_digits_course(
             .map_or(0, |(idx, _)| idx)
     };
 
-    let route_reachable = |course: &Course, start_surface: usize, start_x: f32| -> bool {
-        let Some(portals) = course.portals else {
-            return false;
-        };
-        let graph = Graph::build(course, r, caps);
-        let check_chain = |mut cur_s: usize, mut cur_x: f32| -> bool {
-            for wp in course.waypoints.iter().skip(active_waypoint) {
-                let field = graph.route_to(course, wp.surface, wp.x, r);
-                if field.query(course, &graph, cur_s, cur_x, r).is_none() {
-                    return false;
+    let route_reachable_with =
+        |course: &Course, start_surface: usize, start_x: f32, caps: Capabilities| -> bool {
+            let Some(portals) = course.portals else {
+                return false;
+            };
+            let graph = Graph::build(course, r, caps);
+            let check_chain = |mut cur_s: usize, mut cur_x: f32| -> bool {
+                for wp in course.waypoints.iter().skip(active_waypoint) {
+                    let field = graph.route_to(course, wp.surface, wp.x, r);
+                    if field.query(course, &graph, cur_s, cur_x, r).is_none() {
+                        return false;
+                    }
+                    cur_s = wp.surface;
+                    cur_x = wp.x;
                 }
-                cur_s = wp.surface;
-                cur_x = wp.x;
-            }
-            let exit_field = graph.route_to(course, portals.exit.surface, portals.exit.x, r);
-            exit_field.query(course, &graph, cur_s, cur_x, r).is_some()
+                let exit_field = graph.route_to(course, portals.exit.surface, portals.exit.x, r);
+                exit_field.query(course, &graph, cur_s, cur_x, r).is_some()
+            };
+            let floor_ok = check_chain(0, width * 0.5);
+            let start_ok = if start_surface == 0 {
+                floor_ok
+            } else {
+                check_chain(start_surface, start_x)
+            };
+            floor_ok && start_ok
         };
-        // Ensure reachability from the floor (always recoverable via drop) and
-        // from the active start surface (duck's current perch or entrance).
-        let floor_ok = check_chain(0, width * 0.5);
-        let start_ok = if start_surface == 0 {
-            floor_ok
-        } else {
-            check_chain(start_surface, start_x)
-        };
-        floor_ok && start_ok
+
+    let route_reachable = |course: &Course, start_surface: usize, start_x: f32| -> bool {
+        route_reachable_with(course, start_surface, start_x, cal_caps)
+            && route_reachable_with(course, start_surface, start_x, nom_caps)
     };
 
     // 3. Fast path: if every unclaimed waypoint + exit (and entrance if not yet
-    //    spawned) survived intact and remains reachable on the kept wood, keep
-    //    the layout 100% flicker-free.
+    //    spawned) survived intact and remains reachable on the kept wood under
+    //    both calibration and nominal graphs, keep the layout flicker-free.
     let mut probe = Course {
         surfaces: surfaces.clone(),
         pattern: ClockDuckCoursePattern::Digits,
@@ -2292,7 +2476,7 @@ pub(crate) fn update_digits_course(
                 });
             }
         }
-        let candidate = Course {
+        let mut candidate = Course {
             surfaces: probe.surfaces.clone(),
             pattern: ClockDuckCoursePattern::Digits,
             attempts: old.attempts,
@@ -2313,7 +2497,12 @@ pub(crate) fn update_digits_course(
         } else {
             (ent.surface, ent.x)
         };
-        route_reachable(&candidate, start_s, start_x).then_some(candidate)
+        if route_reachable(&candidate, start_s, start_x) {
+            preserve_surface_slots(&mut candidate, &old.surfaces);
+            Some(candidate)
+        } else {
+            None
+        }
     };
 
     if let Some(stable) = try_fast_path(&probe) {
@@ -2322,29 +2511,86 @@ pub(crate) fn update_digits_course(
 
     // 4. Slow path: a digit bar supporting a target or bridge changed. Augment
     //    with non-overlapping candidate wooden scaffolding from the new reading,
-    //    re-home vanished targets to nearest reachable digit bars, and prune
-    //    only the newly augmented planks that aren't needed.
+    //    re-home vanished targets to nearest reachable digit bars while keeping
+    //    strict separation from surviving anchors, and prune only newly added wood.
     let (candidate_geo, _) = build_digit_geometry(layout, width, radius, display);
     for s in candidate_geo.into_iter().skip(1) {
-        if !s.digit && surfaces.len() < MAX_SURFACES && !overlaps_non_floor(&surfaces, s) {
+        if !s.digit
+            && s.bottom.is_some()
+            && surfaces.len() < MAX_SURFACES
+            && !overlaps_non_floor(&surfaces, s)
+        {
             surfaces.push(s);
         }
     }
     probe.surfaces = surfaces;
 
-    let graph = Graph::build(&probe, r, caps);
-    let connected = floor_connected_surfaces(&probe, &graph, r);
+    let cal_graph = Graph::build(&probe, r, cal_caps);
+    let nom_graph = Graph::build(&probe, r, nom_caps);
+    let cal_conn = floor_connected_surfaces(&probe, &cal_graph, r);
+    let nom_conn = floor_connected_surfaces(&probe, &nom_graph, r);
+    let connected: Vec<usize> = cal_conn
+        .into_iter()
+        .filter(|idx| nom_conn.contains(idx))
+        .collect();
+
+    // Pre-identify surviving remaining anchors so rehoming never collapses a
+    // vanished waypoint onto an already-surviving exit or sibling waypoint.
+    let kept_entrance = find_matching(&probe.surfaces, old_portals.entrance.surface).filter(|&i| {
+        spawned
+            || (connected.contains(&i)
+                && anchor_clear(&probe, i, old_portals.entrance.x, PORTAL_HEADROOM_RADII))
+    });
+    let kept_exit = find_matching(&probe.surfaces, old_portals.exit.surface).filter(|&i| {
+        connected.contains(&i) && anchor_clear(&probe, i, old_portals.exit.x, PORTAL_HEADROOM_RADII)
+    });
+    let kept_wps: Vec<Option<usize>> = old
+        .waypoints
+        .iter()
+        .enumerate()
+        .map(|(i, wp)| {
+            if i < active_waypoint {
+                None
+            } else {
+                find_matching(&probe.surfaces, wp.surface).filter(|&idx| {
+                    connected.contains(&idx)
+                        && anchor_clear(&probe, idx, wp.x, WAYPOINT_HEADROOM_RADII)
+                })
+            }
+        })
+        .collect();
+
+    let mut reserved_surfaces: Vec<usize> = Vec::new();
+    let mut reserved_points: Vec<(f32, f32)> = Vec::new();
+    if !spawned && let Some(idx) = kept_entrance {
+        reserved_surfaces.push(idx);
+        reserved_points.push((old_portals.entrance.x, probe.surfaces[idx].height));
+    }
+    if let Some(idx) = kept_exit {
+        reserved_surfaces.push(idx);
+        reserved_points.push((old_portals.exit.x, probe.surfaces[idx].height));
+    }
+    for (wp, kept) in old.waypoints.iter().zip(&kept_wps) {
+        if let Some(idx) = *kept {
+            reserved_surfaces.push(idx);
+            reserved_points.push((wp.x, probe.surfaces[idx].height));
+        }
+    }
 
     let rehome_anchor = |old_surface: usize,
                          old_x: f32,
                          headroom: f32,
-                         avoid: &[usize],
+                         avoid_surfaces: &[usize],
+                         avoid_points: &[(f32, f32)],
                          rng: &mut StdRng|
      -> (usize, f32) {
         let old_h = old.surfaces.get(old_surface).map_or(0.0, |s| s.height);
-        // Prefer reachable lit digit bars closest to the vanished anchor; fall
-        // back to reachable wooden steps (e.g. `11:11`), then floor `0`.
-        let pick_best = |digit_only: bool, respect_avoid: bool, rng: &mut StdRng| {
+        let far_enough = |x: f32, y: f32, min_sep: f32| -> bool {
+            avoid_points
+                .iter()
+                .all(|&(px, py)| ((x - px).powi(2) + (y - py).powi(2)).sqrt() >= min_sep)
+        };
+        let pick_best = |digit_only: bool, respect_avoid: bool, min_sep: f32, rng: &mut StdRng| {
             let mut best: Option<(f32, usize, f32)> = None;
             for &idx in &connected {
                 if idx == 0 {
@@ -2353,33 +2599,46 @@ pub(crate) fn update_digits_course(
                 if digit_only && !probe.surfaces[idx].digit {
                     continue;
                 }
-                if respect_avoid && avoid.contains(&idx) {
+                if respect_avoid && avoid_surfaces.contains(&idx) {
                     continue;
                 }
                 let Some(ax) = clear_anchor_x(&probe, idx, width, r, headroom, rng) else {
                     continue;
                 };
-                let d =
-                    ((ax - old_x).powi(2) + (probe.surfaces[idx].height - old_h).powi(2)).sqrt();
+                let sy = probe.surfaces[idx].height;
+                if !far_enough(ax, sy, min_sep) {
+                    continue;
+                }
+                let d = ((ax - old_x).powi(2) + (sy - old_h).powi(2)).sqrt();
                 if best.is_none_or(|(bd, _, _)| d < bd) {
                     best = Some((d, idx, ax));
                 }
             }
             best.map(|(_, idx, x)| (idx, x))
         };
-        pick_best(true, true, rng)
-            .or_else(|| pick_best(true, false, rng))
-            .or_else(|| pick_best(false, true, rng))
-            .or_else(|| pick_best(false, false, rng))
+        let sep_strict = r * 6.0;
+        let sep_min = r * 3.5;
+        pick_best(true, true, sep_strict, rng)
+            .or_else(|| pick_best(false, true, sep_strict, rng))
+            .or_else(|| pick_best(true, true, sep_min, rng))
+            .or_else(|| pick_best(true, false, sep_strict, rng))
+            .or_else(|| pick_best(false, true, sep_min, rng))
+            .or_else(|| pick_best(false, false, sep_min, rng))
             .or_else(|| {
+                // Distinct floor spot separated from reserved anchors.
+                for _ in 0..8 {
+                    if let Some(x) = clear_floor_portal_x(&probe, r * 3.0, width - r * 3.0, r, rng)
+                        && far_enough(x, 0.0, sep_strict)
+                    {
+                        return Some((0, x));
+                    }
+                }
                 clear_floor_portal_x(&probe, r * 3.0, width - r * 3.0, r, rng).map(|x| (0, x))
             })
             .unwrap_or((0, (width * 0.5).clamp(r * 2.4, width - r * 2.4)))
     };
 
-    let entrance = if let Some(idx) = find_matching(&probe.surfaces, old_portals.entrance.surface)
-        && (spawned || anchor_clear(&probe, idx, old_portals.entrance.x, PORTAL_HEADROOM_RADII))
-    {
+    let entrance = if let Some(idx) = kept_entrance {
         Portal {
             surface: idx,
             x: old_portals.entrance.x,
@@ -2394,18 +2653,16 @@ pub(crate) fn update_digits_course(
             old_portals.entrance.surface,
             old_portals.entrance.x,
             PORTAL_HEADROOM_RADII,
-            &[],
+            &reserved_surfaces,
+            &reserved_points,
             &mut rng,
         );
+        reserved_surfaces.push(idx);
+        reserved_points.push((x, probe.surfaces[idx].height));
         Portal { surface: idx, x }
     };
 
-    let mut used = Vec::new();
-    let exit = if let Some(idx) = find_matching(&probe.surfaces, old_portals.exit.surface)
-        && connected.contains(&idx)
-        && anchor_clear(&probe, idx, old_portals.exit.x, PORTAL_HEADROOM_RADII)
-    {
-        used.push(idx);
+    let exit = if let Some(idx) = kept_exit {
         Portal {
             surface: idx,
             x: old_portals.exit.x,
@@ -2415,10 +2672,12 @@ pub(crate) fn update_digits_course(
             old_portals.exit.surface,
             old_portals.exit.x,
             PORTAL_HEADROOM_RADII,
-            &used,
+            &reserved_surfaces,
+            &reserved_points,
             &mut rng,
         );
-        used.push(idx);
+        reserved_surfaces.push(idx);
+        reserved_points.push((x, probe.surfaces[idx].height));
         Portal { surface: idx, x }
     };
 
@@ -2430,19 +2689,22 @@ pub(crate) fn update_digits_course(
                 surface: idx,
                 x: wp.x.clamp(r * 2.4, width - r * 2.4),
             });
-        } else if let Some(idx) = find_matching(&probe.surfaces, wp.surface)
-            && connected.contains(&idx)
-            && anchor_clear(&probe, idx, wp.x, WAYPOINT_HEADROOM_RADII)
-        {
-            used.push(idx);
+        } else if let Some(idx) = kept_wps[i] {
             waypoints.push(Waypoint {
                 surface: idx,
                 x: wp.x,
             });
         } else {
-            let (idx, x) =
-                rehome_anchor(wp.surface, wp.x, WAYPOINT_HEADROOM_RADII, &used, &mut rng);
-            used.push(idx);
+            let (idx, x) = rehome_anchor(
+                wp.surface,
+                wp.x,
+                WAYPOINT_HEADROOM_RADII,
+                &reserved_surfaces,
+                &reserved_points,
+                &mut rng,
+            );
+            reserved_surfaces.push(idx);
+            reserved_points.push((x, probe.surfaces[idx].height));
             waypoints.push(Waypoint { surface: idx, x });
         }
     }
@@ -2454,6 +2716,20 @@ pub(crate) fn update_digits_course(
         fallback: false,
         portals: Some(Portals { entrance, exit }),
         waypoints,
+    };
+
+    let start_anchor = |course: &Course| -> (usize, f32) {
+        if spawned {
+            let s = locate_duck_surface(course);
+            let x = duck_local
+                .map(|(dx, _)| dx)
+                .unwrap_or(width * 0.5)
+                .clamp(r * 2.4, width - r * 2.4);
+            (s, x)
+        } else {
+            let ent = course.portals.unwrap().entrance;
+            (ent.surface, ent.x)
+        }
     };
 
     // Prune only newly augmented wooden planks (`>= kept_wood_end`) so
@@ -2468,17 +2744,7 @@ pub(crate) fn update_digits_course(
             let Some(trimmed) = remove_surface(&updated, drop_idx) else {
                 continue;
             };
-            let (start_s, start_x) = if spawned {
-                let s = locate_duck_surface(&trimmed);
-                let x = duck_local
-                    .map(|(dx, _)| dx)
-                    .unwrap_or(width * 0.5)
-                    .clamp(r * 2.4, width - r * 2.4);
-                (s, x)
-            } else {
-                let ent = trimmed.portals.unwrap().entrance;
-                (ent.surface, ent.x)
-            };
+            let (start_s, start_x) = start_anchor(&trimmed);
             if route_reachable(&trimmed, start_s, start_x) {
                 updated = trimmed;
                 for idx in &mut aug[pos..] {
@@ -2490,5 +2756,15 @@ pub(crate) fn update_digits_course(
         }
     }
 
+    let (start_s, start_x) = start_anchor(&updated);
+    if !route_reachable(&updated, start_s, start_x) {
+        // Deterministic fallback if rehoming still failed validation (e.g. an
+        // extreme digit transition while unspawned).
+        let mut fresh = generate_digits(layout, width, radius, seed, Some(display), 16);
+        preserve_surface_slots(&mut fresh, &old.surfaces);
+        return fresh;
+    }
+
+    preserve_surface_slots(&mut updated, &old.surfaces);
     updated
 }

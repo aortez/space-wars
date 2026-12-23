@@ -29,7 +29,7 @@ fn set_speed(w: &MainWindow, index: i32) {
     w.set_training_preview_speed_label(["1×", "2×", "4×", "Still"][index as usize].into());
 }
 
-fn splitmix64(mut x: u64) -> u64 {
+pub(super) fn splitmix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -833,11 +833,12 @@ impl View {
         self.random_seq = self.random_seq.wrapping_add(1);
         let seed = splitmix64(self.random_salt ^ self.random_seq);
         let entrance_right = self.random_seq.is_multiple_of(2);
-        // On swim-enabled runs, showcase 2/3 dry active-tier courses and 1/3 wet
-        // lessons using the run's configured lesson distribution. Across every
-        // 6-visit cycle, both dry (2L/2R) and swim (1L/1R) stay mirrored.
-        let course = if self.has_swim() && self.random_seq.is_multiple_of(3) {
-            let active_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
+        // On runs with swimming actively enabled in the committed configuration,
+        // showcase 2/3 dry active-tier courses and 1/3 wet lessons using the
+        // run's configured lesson distribution. Across every 6-visit cycle,
+        // both dry (2L/2R) and swim (1L/1R) stay mirrored.
+        let active_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
+        let course = if active_cfg.swim_lesson && self.random_seq.is_multiple_of(3) {
             let pair = DuckSwimCase::pair_for_seed_with_bank_lessons(
                 seed,
                 active_cfg.swim_bank_exit_fraction,

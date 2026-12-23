@@ -424,7 +424,9 @@ fn try_drop(
     // Try gentle roll-off speeds first, then faster drops across gaps.
     // Under `push_delta`, holding `target = cruise` after stepping off at
     // `v0 = cruise` maintains constant horizontal speed `cruise` throughout.
-    for speed_frac in [0.24_f32, 0.33, 0.44, 0.66, 0.85] {
+    // Include denser slow fractions so increasing nominal speed never loses
+    // tighter shaft drops validated at a lower calibration speed.
+    for speed_frac in [0.18_f32, 0.24, 0.29, 0.33, 0.44, 0.55, 0.66, 0.85] {
         let cruise = capabilities.speed * speed_frac;
         let need_run = push_run_up(cruise, radius, capabilities);
         let run_start = approach_x - dir * need_run;
@@ -507,9 +509,18 @@ fn try_jump(
         }
     }
     // Try full jump first; only try early-release short hops when a valid full
-    // jump candidate actually failed overhead/wall arc clearance.
+    // jump candidate actually failed overhead/wall arc clearance. Intermediate
+    // cut fractions keep lower-apex clearances viable even as max jump height
+    // rises from calibration caps to nominal live capabilities.
     let mut full_arc_blocked = false;
-    for cut_time in [None, Some(t_up * 0.18), Some(t_up * 0.08)] {
+    for cut_time in [
+        None,
+        Some(t_up * 0.65),
+        Some(t_up * 0.45),
+        Some(t_up * 0.30),
+        Some(t_up * 0.18),
+        Some(t_up * 0.08),
+    ] {
         let Some(flight) = jump_flight(rise, launch, gravity, cut_time) else {
             continue;
         };
@@ -609,9 +620,18 @@ fn try_edge_jump(
         }
     }
     // Try full jump first; only try early-release short hops when a valid full
-    // jump candidate actually failed overhead/wall arc clearance.
+    // jump candidate actually failed overhead/wall arc clearance. Intermediate
+    // cut fractions keep lower-apex clearances viable even as max jump height
+    // rises from calibration caps to nominal live capabilities.
     let mut full_arc_blocked = false;
-    for cut_time in [None, Some(t_up * 0.18), Some(t_up * 0.08)] {
+    for cut_time in [
+        None,
+        Some(t_up * 0.65),
+        Some(t_up * 0.45),
+        Some(t_up * 0.30),
+        Some(t_up * 0.18),
+        Some(t_up * 0.08),
+    ] {
         let Some(flight) = jump_flight(rise, launch, gravity, cut_time) else {
             continue;
         };

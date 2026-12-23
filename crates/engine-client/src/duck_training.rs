@@ -5210,14 +5210,17 @@ mod tests {
         view.publish(&w);
 
         view.best_lens = inspector::BestLens::Random;
+        view.random_salt = 1;
         let mut dry_count = 0usize;
         let mut swim_count = 0usize;
         let mut dry_doors = [0usize; 2];
         let mut swim_banks = [0usize; 2];
         let mut saw_bank_exit = false;
         let mut saw_bank_return = false;
-        for _ in 0..42 {
+        for step in 1_u64..=42 {
             let rolled = view.roll_random_course();
+            let expected_seed = inspector::splitmix64(1_u64 ^ step);
+            let expected_right = step.is_multiple_of(2);
             view.playing[1] = None;
             view.sync_compare_properties(&w);
             view.play(&w);
@@ -5226,6 +5229,7 @@ mod tests {
                 inspector::RandomCourse::Dry(case) => {
                     dry_count += 1;
                     dry_doors[usize::from(case.entrance_right())] += 1;
+                    assert_eq!(case.entrance_right(), expected_right);
                     assert_eq!(w.get_duck_right_heading(), "Random · Steps");
                     match player.target() {
                         playback::PlaybackTarget::LiveGenome { genome, .. } => {
@@ -5235,6 +5239,13 @@ mod tests {
                     }
                 }
                 inspector::RandomCourse::Swim(case) => {
+                    let expected_pair =
+                        scenario_clock::duck_swim::DuckSwimCase::pair_for_seed_with_bank_lessons(
+                            expected_seed,
+                            0.25,
+                            0.25,
+                        );
+                    assert_eq!(case, expected_pair[usize::from(expected_right)]);
                     swim_count += 1;
                     swim_banks[usize::from(case.entrance_right)] += 1;
                     if case.kind == DuckSwimKind::BankExit {
@@ -5275,5 +5286,19 @@ mod tests {
             saw_bank_exit && saw_bank_return,
             "expected Random wet draws to use configured swim_bank_exit_fraction and swim_bank_return_fraction"
         );
+
+        // Once a committed edit disables swimming, Random returns to dry-only
+        // draws while historical swim telemetry keeps `has_swim()` available
+        // for charts and the dedicated Swim lens.
+        if let Some(scored) = view.scored_config.as_mut() {
+            scored.swim_lesson = false;
+        }
+        assert!(view.has_swim(), "historical swim chart remains available");
+        for _ in 0..12 {
+            assert!(
+                matches!(view.roll_random_course(), inspector::RandomCourse::Dry(_)),
+                "Random must stop drawing wet lessons once committed swim_lesson=false"
+            );
+        }
     }
 }
