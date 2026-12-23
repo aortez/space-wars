@@ -3,13 +3,14 @@
 use super::*;
 use crate::spaceling::joinery::GAP;
 use crate::{
-    spaceling::shelter::mill::RoofMill,
+    spaceling::shelter::mill::MillView,
     world::{AnchorSpec, BodyId},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Job {
     Pin(JointId),
+    Board(JointId, BodyId, ColliderId),
     Brace(JointId, BraceHole),
     Cut(BodyId),
 }
@@ -50,11 +51,36 @@ impl Fastening {
         self.elapsed >= 1. - f64::from(f32::EPSILON)
     }
 
+    /// Fit a plank directly to a bearing face. A change of ledge or
+    /// board starts a fresh press, even if the button stays down.
+    pub fn plank(
+        &mut self,
+        peg: TimberPeg,
+        pilot: &SpacelingAssembly,
+        world: &mut PhysicsWorld,
+        facing: f32,
+        held: bool,
+        dt: f32,
+    ) {
+        if held
+            && dt.is_finite()
+            && dt > 0.
+            && let Some(point) = peg.floor_point(pilot, world, facing)
+        {
+            self.start(Job::Board(peg.foot, peg.timber.body, peg.support));
+            if !self.press(point, dt) {
+                return;
+            }
+            peg.fasten_floor(pilot, world, facing);
+        }
+        *self = Self::default();
+    }
+
     /// Signal one completed saw stroke. The host owns the new deck's
     /// identity and records both pieces when it makes the actual cut.
     pub fn saw(
         &mut self,
-        mill: &RoofMill,
+        mill: MillView<'_>,
         pilot: &SpacelingAssembly,
         world: &PhysicsWorld,
         facing: f32,
@@ -67,7 +93,7 @@ impl Fastening {
             && !mill.full()
             && let Some(point) =
                 mill.stand
-                    .sawing_point(pilot, world, &mill.jet, facing, PlankCut::Floor)
+                    .sawing_point(pilot, world, mill.jet, facing, PlankCut::Floor)
         {
             self.start(Job::Cut(mill.stand.timber.body));
             if !self.press(point, dt) {
@@ -153,6 +179,17 @@ impl Fastening {
             return;
         }
         let anchored = site.base.anchored(world);
+        if !anchored && site.standing_roof(world) {
+            if let Some((hand, spec)) = site.base.refit(pilot, world, facing, site.wall_joint) {
+                self.start(Job::Pin(site.base.foot));
+                if !self.press(hand, dt) {
+                    return;
+                }
+                let _ = world.insert_anchor(site.base.foot, spec);
+            }
+            *self = Self::default();
+            return;
+        }
         let wall = site.wall_up(world);
         let (stack, seam) = site.layer(wall);
         let floor = site.floor.filter(|_| wall && !site.floor_down(world));

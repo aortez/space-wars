@@ -5,12 +5,13 @@ mod mill;
 
 use engine_rapier::spaceling::shelter::build::BuildStage;
 
-fn yard(layout: Layout) -> SpacelingLabState {
+pub(super) fn yard(layout: Layout) -> SpacelingLabState {
     let mut state = SpacelingLabScenario::init(Default::default(), 0);
     let presses = match layout {
         Layout::Construction => 4,
         Layout::Raised => 5,
         Layout::Spliced => 6,
+        Layout::Loft => 7,
         _ => unreachable!(),
     };
     for _ in 0..presses {

@@ -28,7 +28,8 @@ backend. Text diagnostics are a Slint overlay in either mode.
   [Counterweight](#counterweight). **K** returns to the planet.
 - Press **U** or the left bumper to start [Missing Counterweight](#missing-counterweight).
   Cycle through three searches, [Build a shelter](#build-a-shelter),
-  [Raised floor](#raised-floor) and [Spliced roof](#spliced-roof).
+  [Raised floor](#raised-floor), [Spliced roof](#spliced-roof) and
+  [High ground](#high-ground).
 - In the building trials, face the work with an empty hand. Hold **I**
   or the **top face button** for a second to saw or fasten.
 - At any bank, tap **J** or the right bumper to toggle the builder.
@@ -332,6 +333,41 @@ to the middle. Watch the progress indicator reset when it moves.
 
 Lab rain drains away. The braces hold the wall against a sideways push.
 
+## High ground
+
+Press **U** or the **left bumper** seven times from a fresh Lab.
+The pilot has two short boards and three open rails. The blue mark
+shows where a previous flood reached, 1.35 metres above the bank.
+The Lab supplies that mark and drains the rain between showers.
+
+1. Watch the pilot skip the lowest rail. It would put the floor
+   under water. The pilot carries the roof to the top rail first
+   and sets it a little upwind. Drops pass through the open rails.
+2. The pilot lets go, drives a peg with an empty hand, recharges
+   and flies back for the second board. Each load is 11.25 kg.
+3. The second peg secures the floor to the middle rail. Look for
+   the pilot to step onto the board. Compare **Below** and **Open**
+   during the next two showers. The gauges measure runoff at the
+   ground. The suit has its own check for direct hits.
+
+To finish a fastening yourself, tap **J** or the **right bumper**
+while the percentage is climbing. Hold **I** or the **top face
+button** for a full second. Tap **J** again to let the pilot pick
+up where you left off.
+
+Try leaving the first board loose. Take over while the pilot is
+driving the roof peg. Walk off the open end of the rail and use
+short bursts of the pack to land on the bank. If the roof stayed
+on the rail and the deck is still on the ground, tap **J**. The
+pilot climbs past the edge of the rack, lands beside the same
+board and finishes the fastening before collecting the deck.
+
+The boards can also trade jobs. If the roof board comes to rest
+on the middle rail while the other board is still on the bank,
+let go and hand the pilot control from the bank. It carries the
+second board to the top rail and comes down to fit the first as
+the floor.
+
 Press **U** again to return to the first search, or **K** to return
 to the planet.
 
@@ -499,6 +535,9 @@ wood, pilot and bank readings. Version 10 includes construction. During
 a live visit, `spacewars-cli status` reports the layout and builder stage.
 In Spliced roof, watch `shelter_planks` rise to three, then
 `shelter_beam` and finally `shelter_roof` turn true.
+In High ground, check `shelter_roof`, then `shelter_deck`, then
+`shelter_stage=Inside`. Watch `shelter_wet_ticks` for contact
+with rain in the current cycle.
 During retrieval it also reports
 the search step and how many pieces the pilot saw and rejected.
 

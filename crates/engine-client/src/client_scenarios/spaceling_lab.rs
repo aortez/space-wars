@@ -504,13 +504,14 @@ mod tests {
         let mut input = ClientInput::new(Rc::clone(&pads));
         let dt = Duration::from_secs_f64(1. / 60.);
         for (keyboard, title) in [
-            (true, "1 / 6"),
-            (false, "2 / 6"),
-            (true, "3 / 6"),
-            (false, "4 / 6"),
-            (true, "5 / 6"),
-            (false, "6 / 6"),
-            (true, "1 / 6"),
+            (true, "1 / 7"),
+            (false, "2 / 7"),
+            (true, "3 / 7"),
+            (false, "4 / 7"),
+            (true, "5 / 7"),
+            (false, "6 / 7"),
+            (true, "7 / 7"),
+            (false, "1 / 7"),
         ] {
             if keyboard {
                 input.press(GameKey::P1ZoomIn);
@@ -528,11 +529,13 @@ mod tests {
                 lab.step(&lab.map_input(&mut input, false), dt);
             }
             assert_eq!(lab.state.tick, 35);
-            let (heading, stage, gauge) = if title == "6 / 6" {
+            let (heading, stage, gauge) = if title == "7 / 7" {
+                ("HIGH GROUND", "shelter_stage=Approach", "BELOW")
+            } else if title == "6 / 7" {
                 ("SPLICED ROOF", "shelter_stage=Saw", "INSIDE")
-            } else if title == "5 / 6" {
+            } else if title == "5 / 7" {
                 ("RAISED FLOOR", "shelter_stage=Peg", "INSIDE")
-            } else if title == "4 / 6" {
+            } else if title == "4 / 7" {
                 ("BUILD A SHELTER", "shelter_stage=Peg", "INSIDE")
             } else {
                 ("MISSING COUNTERWEIGHT", "shelter_stage=Fetch", "BANK")

@@ -72,8 +72,17 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
             );
         }
     }
-    if let Some(site) = state.site() {
-        for id in site.pins() {
+    if let Ground::Bank(trial) = &state.ground {
+        let pins = trial
+            .loft
+            .into_iter()
+            .flat_map(|l| [l.roof.foot, l.deck.foot]);
+        for id in state
+            .site()
+            .into_iter()
+            .flat_map(|site| site.pins())
+            .chain(pins)
+        {
             if let Some((at, angle)) = state.physics.connection_pose(id)
                 && state
                     .physics

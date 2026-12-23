@@ -15,6 +15,15 @@ pub struct RoofMill {
     pub planks: Vec<LooseWood>,
 }
 
+/// A working mill may share the stand and motor with another job.
+/// The host retains ownership, including charge and earlier cuts.
+#[derive(Clone, Copy)]
+pub struct MillView<'a> {
+    pub stand: TestStand,
+    pub jet: &'a Thruster,
+    pub planks: &'a [LooseWood],
+}
+
 impl RoofMill {
     pub fn new(stand: TestStand, jet: Thruster) -> Self {
         Self {
@@ -24,6 +33,20 @@ impl RoofMill {
         }
     }
 
+    pub fn view(&self) -> MillView<'_> {
+        MillView {
+            stand: self.stand,
+            jet: &self.jet,
+            planks: &self.planks,
+        }
+    }
+
+    pub fn full(&self) -> bool {
+        self.view().full()
+    }
+}
+
+impl MillView<'_> {
     pub fn full(&self) -> bool {
         self.planks.len() >= 3
     }
@@ -39,11 +62,12 @@ impl RoofMill {
 
     // Pull hardest on the first board to leave room for the next two.
     // (Walking input, release distance past the centre of the motor.)
-    fn pull(&self) -> Option<(f32, f32)> {
-        match self.planks.len() {
-            1 => Some((1., 1.15)),
-            2 => Some((0.55, 0.82)),
-            3 => Some((0.20, 0.65)),
+    fn pull(&self, single: bool) -> Option<(f32, f32)> {
+        // A single replacement only needs the short final pull.
+        match (self.planks.len(), single) {
+            (1, false) => Some((1., 1.15)),
+            (2, _) => Some((0.55, 0.82)),
+            (3, _) | (1, true) => Some((0.20, 0.65)),
             _ => None,
         }
     }
@@ -67,11 +91,22 @@ const BACK_AWAY: f32 = 0.23;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Sawyer {
     stage: SawStage,
+    single: bool,
     elapsed: f32,
     goal: Option<NavigationGoal>,
 }
 
 impl Sawyer {
+    /// Approach an existing mill from the nozzle side and take up
+    /// the same stance as after clearing the previous cut.
+    pub fn replacement() -> Self {
+        Self {
+            stage: Return,
+            single: true,
+            ..Self::default()
+        }
+    }
+
     /// A player may have left a fresh cut on the deck, in the hand,
     /// or on the ground. Resume from what the pilot can still handle.
     pub fn resume(mill: &RoofMill, pilot: &SpacelingAssembly, world: &PhysicsWorld) -> Self {
@@ -83,7 +118,7 @@ impl Sawyer {
             // Pull verifies that the grip belongs to the last cut.
             job.stage = Pull;
         } else if let Some(suit) = pilot.snapshot(world)
-            && mill.on_ground(world, suit.up)
+            && mill.view().on_ground(world, suit.up)
         {
             job.stage = Clear;
             job.elapsed = BACK_AWAY;
@@ -110,7 +145,7 @@ impl Sawyer {
 
     pub fn decide(
         &mut self,
-        mill: &RoofMill,
+        mill: MillView<'_>,
         pilot: &SpacelingAssembly,
         world: &PhysicsWorld,
         facing: f32,
@@ -132,7 +167,7 @@ impl Sawyer {
 
     fn work(
         &mut self,
-        mill: &RoofMill,
+        mill: MillView<'_>,
         pilot: &SpacelingAssembly,
         world: &PhysicsWorld,
         facing: f32,
@@ -148,7 +183,7 @@ impl Sawyer {
         if self.elapsed > 6.
             || suit.needs_get_up()
             || suit.swimming
-            || !stand.clamped(world, &mill.jet)
+            || !stand.clamped(world, mill.jet)
             || (self.stage == Pull) != grip.is_some()
         {
             return None;
@@ -175,7 +210,7 @@ impl Sawyer {
                     return None;
                 }
                 let at = world.motion(plank.body)?.position;
-                let (pace, clearance) = mill.pull()?;
+                let (pace, clearance) = mill.pull(self.single)?;
                 input.walk = side * pace;
                 if (at - jet).dot(out) >= clearance {
                     self.begin(Clear);
@@ -185,7 +220,7 @@ impl Sawyer {
             Clear => {
                 // Keep backing away until the trailing end falls clear.
                 if self.elapsed < BACK_AWAY {
-                    let (pace, _) = mill.pull()?;
+                    let (pace, _) = mill.pull(self.single)?;
                     input.walk = side * pace;
                 } else if self.elapsed >= 0.75
                     && suit.grounded()

@@ -17,6 +17,36 @@ impl SiteView {
     }
 }
 
+// A short jump, then pulse the pack once the boots clear the stock.
+// Wait until overhead before descending to the landing.
+pub(super) fn crossing_height(across: f32, floor: f32) -> f32 {
+    if across < 0.10 { floor - 0.03 } else { 2.05 }
+}
+
+pub(super) fn cross_empty(
+    suit: SpacelingSnapshot,
+    pack: JetpackSnapshot,
+    goal: NavigationGoal,
+    height: f32,
+    airborne: f32,
+) -> HandAction {
+    let up = suit.up;
+    let delta = goal.position - suit.motion.position;
+    let across = delta.dot(right(up));
+    let frame = (goal.velocity - pack.reference_velocity).dot(right(up));
+    let speed = (across * 6.).clamp(-3.3, 3.3);
+    let climb = (suit.motion.linear_velocity - goal.velocity).dot(up);
+    HandAction {
+        walk: if height < 1.8 && across.abs() > 0.1 {
+            0.
+        } else {
+            ((speed + frame) / jetpack::AIR_SPEED).clamp(-1., 1.)
+        },
+        jump_held: airborne >= 0.08 && climb < super::super::climb_speed(delta.dot(up)),
+        toggle: false,
+    }
+}
+
 impl ShelterBuilder {
     fn steer(&mut self, v: &SiteView, target: Vec2, speed: f32, gain: f32) -> HandAction {
         let goal = self.aim(v, target.x, target.y);
@@ -71,16 +101,9 @@ impl ShelterBuilder {
             }
             return HandAction::default();
         }
-        let across = (x - v.here.x).abs();
-        let y = if across < 0.10 { floor - 0.03 } else { 2.05 };
-        let mut input = self.steer(v, Vec2::new(x, y), 3.3, 6.);
-        if v.here.y < 1.8 && across > 0.1 {
-            input.walk = 0.;
-        }
-        if self.elapsed - self.steady < 0.08 {
-            input.jump_held = false;
-        }
-        input
+        let y = crossing_height((x - v.here.x).abs(), floor);
+        let goal = self.aim(v, x, y);
+        cross_empty(v.suit, v.pack, goal, v.here.y, self.elapsed - self.steady)
     }
 
     fn loaded(&mut self, v: &SiteView, target: Vec2, speed: f32, gain: f32) -> HandAction {

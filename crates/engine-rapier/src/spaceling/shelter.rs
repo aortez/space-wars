@@ -3,6 +3,7 @@
 //! A flight plan or an unobstructed view alone earns no credit.
 
 pub mod build;
+pub mod loft;
 pub mod mill;
 
 /// Both builders brake for a landing with half of gravity in reserve.

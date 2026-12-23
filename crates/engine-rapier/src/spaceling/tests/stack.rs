@@ -10,6 +10,7 @@ use crate::{
     world::{JointId, JointRole},
 };
 
+mod loft;
 mod splice;
 
 const FOOT: JointId = JointId::new(PhysicsId::new(3), JointRole::PRIMARY);
@@ -498,6 +499,55 @@ fn require_a_bearing_face_and_room_around_the_pin() {
         assert!(!pair.fasten(&pilot, &mut world, -1., SEAM));
     }
     assert_eq!(world.joint_count(), 1);
+}
+
+#[test]
+fn drill_square_to_a_sagging_ledge_only_while_the_whole_board_bears() {
+    for (slope, x, fits) in [
+        (0.04, 0., true),
+        (-0.04, 0., true),
+        (0.04, 0.32, false),
+        (0.18, 0., false),
+    ] {
+        let (mut world, support) = moving_floor(slope, Vec2::ZERO, 1.);
+        assert!(world.set_gravity(GRAVITY));
+        let timber = LooseWood {
+            body: BodyId::new(FOOT.entity, BodyRole::PRIMARY),
+            half: Vec2::new(0.25, 0.0375),
+            rounded: false,
+        };
+        assert!(timber.insert(
+            &mut world,
+            BodySpec {
+                position: Vec2::new(x, timber.half.y).rotate_radians(slope),
+                angle: slope,
+                ..Default::default()
+            }
+        ));
+        let mut pilot = SpacelingAssembly::insert(
+            &mut world,
+            SPACELING,
+            Vec2::new(x - 0.41, 0.45).rotate_radians(slope),
+            0.,
+            SpacelingSpec::default(),
+        )
+        .unwrap();
+        advance(&mut world, &mut pilot, 30);
+        let board = TimberPeg {
+            timber,
+            support,
+            foot: FOOT,
+        };
+        assert_eq!(
+            board.fasten_floor(&pilot, &mut world, 1.),
+            fits,
+            "slope {slope}, x {x}"
+        );
+        if fits {
+            let (_, axis) = world.connection_pose(FOOT).unwrap();
+            assert!(Vec2::from_radians(axis).dot(Vec2::Y.rotate_radians(slope)) > 0.9999);
+        }
+    }
 }
 
 #[test]

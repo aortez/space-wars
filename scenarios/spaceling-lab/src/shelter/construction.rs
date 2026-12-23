@@ -1,6 +1,7 @@
 //! Loose timbers on level ground. The dry gauge is just inside
 //! the future eave. The other gauge stays outside the work site.
 use super::*;
+use engine_rapier::spaceling::shelter::loft::LoftBuilder;
 pub(super) mod mill;
 use engine_rapier::spaceling::shelter::mill::{SawStage, Sawyer};
 use engine_rapier::spaceling::{
@@ -47,13 +48,16 @@ pub(super) const RAISED: [wood::Sample; 4] = [
 
 impl Layout {
     pub(crate) fn is_build(self) -> bool {
-        matches!(self, Self::Construction | Self::Raised | Self::Spliced)
+        matches!(
+            self,
+            Self::Construction | Self::Raised | Self::Spliced | Self::Loft
+        )
     }
 }
 
 impl Trial {
     pub(crate) fn site(&self) -> Option<ShelterSite> {
-        if !self.layout.is_build() {
+        if !self.layout.is_build() || self.layout == Layout::Loft {
             return None;
         }
         let stock = &self.samples;
@@ -96,22 +100,37 @@ pub(crate) enum Builder {
     Bank(builder::Builder),
     Mill(Sawyer),
     Construction(ShelterBuilder),
+    Loft(LoftBuilder),
 }
 
 impl Builder {
-    pub(crate) fn new(state: &SpacelingLabState, trial: &Trial) -> Self {
+    pub(crate) fn resume(state: &mut SpacelingLabState) -> Option<Self> {
+        let Ground::Bank(trial) = &mut state.ground else {
+            return None;
+        };
         let layout = trial.layout;
-        if let Some(mill) = &trial.mill
+        let builder = if let Some(mill) = &trial.mill
             && !trial
                 .site()
                 .is_some_and(|site| site.base.anchored(&state.physics))
         {
             Self::Mill(Sawyer::resume(mill, &state.spaceling, &state.physics))
+        } else if layout == Layout::Loft {
+            if let Some(loft) = &mut trial.loft {
+                loft.reassign(&state.spaceling, &state.physics);
+            }
+            Self::Loft(
+                trial
+                    .loft
+                    .map(|loft| LoftBuilder::resume(loft, &state.spaceling, &state.physics))
+                    .unwrap_or_default(),
+            )
         } else if layout.is_build() {
             Self::Construction(ShelterBuilder::default())
         } else {
             Self::Bank(builder::Builder::new(state.tick, layout))
-        }
+        };
+        Some(builder)
     }
 }
 
@@ -146,7 +165,7 @@ impl SpacelingLabState {
             Builder::Bank(b) => b.decide(self, trial),
             Builder::Mill(sawyer) => {
                 let action = sawyer.decide(
-                    trial.mill.as_ref()?,
+                    trial.mill.as_ref()?.view(),
                     &self.spaceling,
                     &self.physics,
                     self.facing,
@@ -162,6 +181,16 @@ impl SpacelingLabState {
                     jump_held: action.jump_held,
                     grip_held: action.toggle,
                     fasten_held,
+                    ..Default::default()
+                }
+            }
+            Builder::Loft(b) => {
+                let action = b.decide(trial.loft?, &self.spaceling, &self.physics, self.facing, dt);
+                SpacelingLabAction {
+                    walk: action.walk,
+                    jump_held: action.jump_held,
+                    grip_held: action.toggle,
+                    fasten_held: b.fasten_held(),
                     ..Default::default()
                 }
             }

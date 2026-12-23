@@ -20,6 +20,7 @@ mod flight;
 mod floor;
 mod refuge;
 mod roof;
+pub mod stock;
 pub use fastening::Fastening;
 
 /// Half extents in the timber frame, before standing the base upright
@@ -79,9 +80,13 @@ impl ShelterSite {
         self.base.anchored(world) && wall.secured(world, id)
     }
 
-    pub fn intact(self, world: &PhysicsWorld) -> bool {
+    fn roof_up(self, world: &PhysicsWorld) -> bool {
         let (roof, id) = self.layer(true);
-        self.wall_up(world) && self.floor_down(world) && roof.secured(world, id)
+        roof.secured(world, id)
+    }
+
+    pub fn intact(self, world: &PhysicsWorld) -> bool {
+        self.wall_up(world) && self.floor_down(world) && self.roof_up(world)
     }
 
     pub fn reinforced(self, world: &PhysicsWorld) -> bool {
@@ -129,6 +134,7 @@ pub enum BuildStage {
     CrossBase,
     Brace,
     SeekAir,
+    Reanchor,
 }
 
 use BuildStage::*;
@@ -218,6 +224,17 @@ impl ShelterBuilder {
         }
     }
 
+    /// A floor may change physical frames under an intact footing.
+    /// Keep the door direction and the measured eave height.
+    pub fn follow_support(&mut self, base: TimberPeg, world: &PhysicsWorld) -> Option<()> {
+        let (_, side) = self.start?;
+        let floor = world.collider_body(base.support)?;
+        let post = world.motion(base.timber.body)?.position;
+        let (foot, _) = world.nearest_boundary_point(base.support, post)?;
+        self.start = Some((world.world_point_to_body(floor, foot)?, side));
+        Some(())
+    }
+
     pub fn stage(self) -> BuildStage {
         self.stage
     }
@@ -229,7 +246,8 @@ impl ShelterBuilder {
     /// Hold the same fastening control available to a player. Walk to
     /// the seam first if the current hand cannot reach it.
     pub fn fasten_held(&self) -> bool {
-        matches!(self.stage, Peg | Fit | PinFloor | Splice | Brace) && self.goal.is_none()
+        matches!(self.stage, Peg | Fit | PinFloor | Splice | Brace | Reanchor)
+            && self.goal.is_none()
     }
 
     pub fn goal(self) -> Option<NavigationGoal> {
@@ -260,9 +278,14 @@ impl ShelterBuilder {
             Some(start) => start,
             None => {
                 let (at, _) = world.nearest_boundary_point(support, base)?;
-                // A restarted job can find both logs on top of one another.
-                // The base peg is on the original pickup side of the post.
-                let marker = if site.base.anchored(world) {
+                // A yard can be pegged from inside, opposite the pickup.
+                // Once the wall is up the roof stock marks the inside.
+                // For a partially seated block fall back to the original peg.
+                let marker = if site.wall_up(world) {
+                    base + (base - branch)
+                } else if site.base.anchored(world)
+                    && (block - base).dot(right(up)).abs() < site.base.size(world, up)?.x
+                {
                     world.connection_pose(site.base.foot)?.0
                 } else {
                     block
@@ -371,11 +394,11 @@ impl ShelterBuilder {
         };
         if matches!(
             self.stage,
-            Leave | Return | Brace | Inside | Evacuate | Outside
+            Leave | Return | Brace | Inside | Evacuate | Outside | Reanchor
         ) && pilot.is_swimming()
         {
             self.begin(SeekAir);
-        } else if matches!(self.stage, Leave | Return | Brace | Inside)
+        } else if matches!(self.stage, Leave | Return | Brace | Inside | Reanchor)
             && self.unsafe_roof(site, pilot, world)
         {
             self.begin(Evacuate);
@@ -398,8 +421,8 @@ impl ShelterBuilder {
         if v.suit.needs_get_up()
             || v.suit.swimming
             || (self.stage != Inside && self.elapsed > 8.)
-            || (!matches!(self.stage, Peg | CrossBase) && !site.base.anchored(world))
-            || (self.roof && !site.wall_up(world))
+            || (!matches!(self.stage, Peg | CrossBase | Reanchor) && !site.base.anchored(world))
+            || (self.roof && self.stage != Reanchor && !site.wall_up(world))
         {
             return stop(self);
         }
@@ -438,6 +461,24 @@ impl ShelterBuilder {
         let pickup = v.load.x + back * (v.half_length + reach);
         let inside = v.wall.x - 0.46;
         match self.stage {
+            Reanchor => {
+                if site.intact(world) {
+                    self.begin(Return);
+                } else if !v.floor() {
+                    return stop(self);
+                } else if site
+                    .base
+                    .refit(pilot, world, facing, site.wall_joint)
+                    .is_none()
+                {
+                    self.aim(&v, inside, floor);
+                    if facing * v.side < 0. && v.there(inside) {
+                        input.walk = 0.02 * v.side;
+                    } else {
+                        return v.walk(inside);
+                    }
+                }
+            }
             CrossBase => return self.cross(&v, v.base_size.x * 0.5 + 0.38, floor),
             Peg => {
                 if site.base.anchored(world) {

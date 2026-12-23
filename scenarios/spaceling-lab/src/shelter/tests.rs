@@ -2,6 +2,7 @@ use super::*;
 
 mod construction;
 mod counterweight;
+mod loft;
 mod scavenge;
 
 // Drive the same held controls as the client. Never set a pose or a grip.

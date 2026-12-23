@@ -38,11 +38,47 @@ impl TimberPeg {
         facing: f32,
         min_height: f32,
     ) -> Option<(Vec2, AnchorSpec)> {
+        if world.joints_on(self.timber.body).next().is_some() {
+            return None;
+        }
+        self.footing(pilot, world, facing, min_height)
+    }
+
+    /// A standing wall can lose the ground beneath it and settle on
+    /// a new bearing face. Only its own upper seam may still be fitted.
+    pub(in crate::spaceling) fn standing(
+        self,
+        world: &PhysicsWorld,
+        up: Vec2,
+        wall: JointId,
+    ) -> bool {
+        world.connection(self.foot).is_none()
+            && world.joints_on(self.timber.body).eq([wall])
+            && Board::resting(world, self.timber, self.support, up).is_some()
+    }
+
+    pub(in crate::spaceling) fn refit(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        facing: f32,
+        wall: JointId,
+    ) -> Option<(Vec2, AnchorSpec)> {
+        if !self.standing(world, pilot.snapshot(world)?.up, wall) {
+            return None;
+        }
+        self.footing(pilot, world, facing, 0.)
+    }
+
+    fn footing(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        facing: f32,
+        min_height: f32,
+    ) -> Option<(Vec2, AnchorSpec)> {
         let suit = pilot.snapshot(world)?;
-        if suit.support?.collider != self.support
-            || suit.relative_speed.abs() > 0.12
-            || world.joints_on(self.timber.body).next().is_some()
-        {
+        if suit.support?.collider != self.support || suit.relative_speed.abs() > 0.12 {
             return None;
         }
         let hand = pilot.grip_point(world, solid(self.timber), facing)?;
@@ -150,6 +186,34 @@ impl TimberPeg {
         })
     }
 
+    fn floor_board(self, world: &PhysicsWorld, up: Vec2) -> Option<(Board, Vec2)> {
+        let board = Board::resting(world, self.timber, self.support, up)?;
+        if board.half_width < PIN_WIDTH || board.half_height * 2. > PIN_WIDTH {
+            return None;
+        }
+        let bottom = board.center - up * board.half_height;
+        // A board balanced over an edge can have a resting contact
+        // and still lack a bearing face.
+        for sign in [-1., 1.] {
+            let end = bottom + right(up) * (sign * board.half_width);
+            let (foot, _) = world.nearest_boundary_point(self.support, end)?;
+            if foot.distance_to(end) > GAP {
+                return None;
+            }
+        }
+        Some((board, bottom))
+    }
+
+    /// The same two-end check also tells a pilot whether a loose
+    /// board lies flat on a single piece of timber before pickup.
+    pub(in crate::spaceling) fn floor_contact(
+        self,
+        world: &PhysicsWorld,
+        up: Vec2,
+    ) -> Option<Vec2> {
+        self.floor_board(world, up).map(|(_, bottom)| bottom)
+    }
+
     /// Join a floorboard through its broad face. The whole face bears
     /// on the support, as in a timber stack. A block standing on end
     /// still needs the deep peg at its foot.
@@ -160,29 +224,20 @@ impl TimberPeg {
         facing: f32,
     ) -> Option<(Vec2, ConnectionSpec)> {
         let suit = pilot.snapshot(world)?;
-        if suit.support?.collider != self.support
+        let footing = suit.support?;
+        if footing.collider != self.support
+            || footing.normal.dot(suit.up) <= 0.99
             || suit.relative_speed.abs() > 0.12
             || world.joints_on(self.timber.body).next().is_some()
         {
             return None;
         }
-        let up = suit.up;
-        let board = Board::resting(world, self.timber, self.support, up)?;
-        if board.half_width < PIN_WIDTH || board.half_height * 2. > PIN_WIDTH {
-            return None;
-        }
+        // A loaded branch can sag. Measure both ends and drill
+        // perpendicular to the bearing face under the boots.
+        let up = footing.normal;
+        let (board, bottom) = self.floor_board(world, up)?;
         let top = board.center + up * board.half_height;
-        let bottom = board.center - up * board.half_height;
         let hand = pilot.reachable_surface(world, solid(self.timber), facing, Some(top))?;
-        // Test both ends. A board balanced over an edge can have
-        // a resting contact and still lack a bearing face.
-        for sign in [-1., 1.] {
-            let end = bottom + right(up) * (sign * board.half_width);
-            let (foot, _) = world.nearest_boundary_point(self.support, end)?;
-            if foot.distance_to(end) > GAP {
-                return None;
-            }
-        }
         let (root, _) = world.nearest_boundary_point(self.support, bottom)?;
         if hand.distance_to(top) > GAP
             || root.distance_to(bottom) > GAP

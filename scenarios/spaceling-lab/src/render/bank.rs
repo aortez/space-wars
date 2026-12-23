@@ -33,6 +33,37 @@ pub(super) fn hint(
     held: Option<GripSnapshot>,
     label: &str,
 ) -> String {
+    if trial.layout == Layout::Loft {
+        use engine_rapier::spaceling::shelter::loft::LoftStage::*;
+        if trial.loft.is_none() {
+            return "No clear pair of rails above the flood mark".into();
+        }
+        if let Some(crate::shelter::Builder::Loft(b)) = state.builder {
+            let piece = if b.working_on_deck() { "deck" } else { "roof" };
+            return match b.stage() {
+                ReachAround | PullFree => format!("Pull the {piece} clear"),
+                ChangeSides => "Move around the board for takeoff".into(),
+                LiftBoots => format!("Hop clear of the {piece}"),
+                StepAside => format!("Step clear of the {piece}"),
+                Align | Slide => format!("Centre the {piece} on its rail"),
+                Rejoin => format!("Fly back to the {piece}"),
+                Approach | Grip => format!("Pick up the {piece} board"),
+                Carry | Settle => format!("Land the {piece} on its rail"),
+                Fasten => format!(
+                    "Fasten the {piece}    {:.0}%",
+                    state.fastening.progress() * 100.
+                ),
+                Recharge => "Recharge for the second trip".into(),
+                WalkOff | Descend => "Walk clear and fly back to the stock".into(),
+                Enter | Return => "Step onto the deck".into(),
+                Inside => "At home above the flood mark".into(),
+                Divert => "Set down the load and recharge".into(),
+                Evacuate | Outside => "Move clear of the rack".into(),
+                Stopped => "Delivery interrupted    J / RB for manual control".into(),
+            };
+        }
+        return "Fit the roof and deck above the flood mark    J / RB for the builder".into();
+    }
     if trial.layout.is_build() {
         use engine_rapier::spaceling::shelter::build::BuildStage::*;
         if let Some(crate::shelter::Builder::Mill(sawyer)) = state.builder {
@@ -99,6 +130,7 @@ pub(super) fn hint(
             Leave => "Walk out to check the opening",
             Return => "Return under the roof",
             Brace => "Pin the inside foot of the wall",
+            Reanchor => "Pin the standing wall to the ground",
             Inside => "Under cover    Compare the gauges",
             Evacuate => "Roof giving way    Get clear",
             SeekAir => "Swim clear    Wait for dry footing",
@@ -191,8 +223,13 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
         0.
     };
     let center = Vec2::new(rest.clamp(pilot.x - 3.6, pilot.x + 3.6), REST_Y);
-    let focus = Vec2::new(center.x, REST_Y.max(pilot.y - 2.4));
-    let mut frame = RenderFrame::new(Camera2::new(point(focus), VIEW_HEIGHT));
+    let (focus, height) = if trial.layout == Layout::Loft {
+        // Keep the approach above the top rail and the two gauges in view.
+        (Vec2::new(0.35, 2.8), 10.5)
+    } else {
+        (Vec2::new(center.x, REST_Y.max(pilot.y - 2.4)), VIEW_HEIGHT)
+    };
+    let mut frame = RenderFrame::new(Camera2::new(point(focus), height));
     let f = &mut frame;
     polygon(
         f,
@@ -296,7 +333,7 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
             ROCK,
         );
     }
-    if focus.y + VIEW_HEIGHT * 0.5 >= CEILING {
+    if focus.y + height * 0.5 >= CEILING {
         polygon(
             f,
             -18,
@@ -340,6 +377,67 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
             2.,
         );
     }
+    if trial.layout == Layout::Loft {
+        use crate::shelter::loft::{HALF, HIGH_WATER, RAILS, X};
+        // The rails bolt to an open frame behind the playing plane.
+        let brace = RenderColor::rgb(0.13, 0.24, 0.30);
+        for sign in [-1., 1.] {
+            let x = X + sign * (HALF.x - 0.1);
+            line(
+                f,
+                -17,
+                Vec2::new(x, 0.),
+                Vec2::new(x, RAILS[2] - HALF.y),
+                brace,
+                5.,
+            );
+            for span in RAILS.windows(2) {
+                line(
+                    f,
+                    -17,
+                    Vec2::new(x, span[0] - HALF.y),
+                    Vec2::new(2. * X - x, span[1] - HALF.y),
+                    brace,
+                    1.6,
+                );
+            }
+        }
+        // A mark from the previous flood, well above the bottom rail.
+        for i in 0..13 {
+            let x = X - 1.45 + i as f32 * 0.24;
+            line(
+                f,
+                -12,
+                Vec2::new(x, HIGH_WATER),
+                Vec2::new(x + 0.15, HIGH_WATER),
+                RAIN,
+                2.,
+            );
+        }
+        text(
+            f,
+            Vec2::new(X - 1.42, HIGH_WATER + 0.27),
+            format!("High water   {HIGH_WATER:.2} m"),
+            RAIN,
+            14.,
+        );
+        for (i, y) in RAILS.into_iter().enumerate() {
+            let color = if i == 0 { OUTLINE } else { CYAN };
+            let left = X - HALF.x;
+            let right = X + HALF.x;
+            let low = y - 2. * HALF.y;
+            polygon(
+                f,
+                -15,
+                [(left, low), (right, low), (right, y), (left, y)],
+                ROCK,
+            );
+            line(f, -13, Vec2::new(left, y), Vec2::new(right, y), color, 2.);
+            for edge in [left + 0.1, right - 0.1] {
+                circle(f, -12, Vec2::new(edge, low + 0.14), 0.043, OUTLINE);
+            }
+        }
+    }
     for drop in trial.water.parcels() {
         let head = drop.position;
         if head.y < 0. {
@@ -353,7 +451,13 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
     }
 
     let catches = trial.catches();
-    let location = if building { "INSIDE" } else { "BANK" };
+    let location = if trial.layout == Layout::Loft {
+        "BELOW"
+    } else if building {
+        "INSIDE"
+    } else {
+        "BANK"
+    };
     for (i, (name, color)) in [(location, CYAN), ("OPEN", RAIN)].into_iter().enumerate() {
         let at = Vec2::new(trial.layout.gauges()[i] + WIDTH / 2., 0.);
         let end = Vec2::new(WIDTH / 2., 0.);
@@ -390,7 +494,16 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
         }
         text(f, focus + Vec2::Y * 3., reading, LIGHT, 15.);
     }
-    let place = if let Some(mill) = &trial.mill
+    let place = if let Some(loft) = trial.loft {
+        let count = [loft.deck, loft.roof]
+            .into_iter()
+            .filter(|p| p.anchored(&state.physics))
+            .count();
+        format!(
+            "{count}/2 pins    Charge {:.0}%",
+            state.spaceling.energy() * 100.
+        )
+    } else if let Some(mill) = &trial.mill
         && !mill.full()
     {
         let mass = state.physics.body_mass(mill.stand.timber.body).unwrap();
@@ -424,7 +537,7 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
         ("Next shower", CYCLE - phase)
     };
     let seconds = |ticks: u64| ticks as f32 / FIXED_HZ as f32;
-    let status = center - Vec2::Y * 2.78;
+    let status = Vec2::new(focus.x, REST_Y - 2.78);
     text(
         f,
         status - Vec2::new(2.6, 0.),
@@ -450,12 +563,13 @@ pub(super) fn landscape(state: &SpacelingLabState, trial: &Trial, pilot: Vec2) -
 pub(super) fn controls(frame: &mut RenderFrame, prompt: String, layout: Layout, building: bool) {
     let center = Vec2::new(frame.camera.center.x, frame.camera.center.y);
     let title = match (layout, building) {
-        (Layout::Scavenge, _) => "MISSING COUNTERWEIGHT    1 / 6",
-        (Layout::OutOfSight, _) => "MISSING COUNTERWEIGHT    2 / 6",
-        (Layout::BlockedPath, _) => "MISSING COUNTERWEIGHT    3 / 6",
-        (Layout::Construction, _) => "BUILD A SHELTER    4 / 6",
-        (Layout::Raised, _) => "RAISED FLOOR    5 / 6",
-        (Layout::Spliced, _) => "SPLICED ROOF    6 / 6",
+        (Layout::Scavenge, _) => "MISSING COUNTERWEIGHT    1 / 7",
+        (Layout::OutOfSight, _) => "MISSING COUNTERWEIGHT    2 / 7",
+        (Layout::BlockedPath, _) => "MISSING COUNTERWEIGHT    3 / 7",
+        (Layout::Construction, _) => "BUILD A SHELTER    4 / 7",
+        (Layout::Raised, _) => "RAISED FLOOR    5 / 7",
+        (Layout::Spliced, _) => "SPLICED ROOF    6 / 7",
+        (Layout::Loft, _) => "HIGH GROUND    7 / 7",
         (Layout::Counterweight, true) => "COUNTERWEIGHT BUILDER",
         (Layout::Counterweight, false) => "COUNTERWEIGHT",
         (Layout::Bough, true) => "SHELTER BUILDER",
@@ -474,10 +588,17 @@ pub(super) fn controls(frame: &mut RenderFrame, prompt: String, layout: Layout, 
         | Layout::BlockedPath
         | Layout::Construction
         | Layout::Raised
-        | Layout::Spliced => "U / LB  next",
+        | Layout::Spliced
+        | Layout::Loft => "U / LB  next",
     };
     // Leave room for the centers above the first visible raindrops.
-    let top = if layout.weighted() { 3.75 } else { 3.53 };
+    let top = if layout == Layout::Loft {
+        4.75
+    } else if layout.weighted() {
+        3.75
+    } else {
+        3.53
+    };
     text(frame, center + Vec2::Y * top, title, LIGHT, 21.);
     text(frame, center + Vec2::Y * (top - 0.4), prompt, YELLOW, 16.);
     for (x, control) in [

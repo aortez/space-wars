@@ -7,6 +7,24 @@ use super::*;
 const WADING_FRACTION: f32 = 0.02;
 
 impl ShelterSite {
+    /// A missing ground peg is repairable if the wall and beam still
+    /// form one assembly, level and at rest on the new ground. Never
+    /// walk under a loose beam or overwrite a failed connection.
+    fn can_reanchor(self, world: &PhysicsWorld, up: Vec2) -> bool {
+        self.standing_roof(world) && self.base.standing(world, up, self.wall_joint)
+    }
+
+    /// The wall and beam of a ground-level shelter are still joined.
+    /// A pilot must inspect the footing separately before entering.
+    pub fn standing_roof(self, world: &PhysicsWorld) -> bool {
+        self.floor.is_none()
+            && self.inside_foot.is_none()
+            && world
+                .connection(self.wall_joint)
+                .is_some_and(|j| j.root_body == self.base.timber.body)
+            && self.roof_up(world)
+    }
+
     /// After working at the post, wait nearer the exit. Keep at least
     /// half a boot radius on the board and the whole helmet under
     /// cover, with half a plank's thickness to spare for sway.
@@ -75,6 +93,34 @@ impl ShelterSite {
 }
 
 impl ShelterBuilder {
+    /// Once the pilot sets down the beam, even an unfinished roof can
+    /// be directly overhead. Clear it on foot before lighting the pack.
+    pub fn in_doorway(&self) -> bool {
+        matches!(
+            self.stage,
+            Leave | Return | Brace | Inside | Reanchor | Evacuate | SeekAir
+        ) || (self.roof && matches!(self.stage, Land | Fit))
+    }
+
+    pub fn evacuate(&mut self) {
+        if !matches!(self.stage, Evacuate | SeekAir) && self.in_doorway() {
+            self.begin(Evacuate);
+        }
+    }
+
+    /// A returning pilot starts outside the door after checking the
+    /// standing timbers. Keep the original measure of a safe eave.
+    pub fn revisit(&mut self, site: ShelterSite, world: &PhysicsWorld, up: Vec2) -> bool {
+        if self.stage != Outside
+            || (!site.intact(world) && !site.can_reanchor(world, up))
+            || self.follow_support(site.base, world).is_none()
+        {
+            return false;
+        }
+        self.begin(if site.intact(world) { Return } else { Reanchor });
+        true
+    }
+
     pub(super) fn brace(
         &mut self,
         v: &SiteView,
@@ -119,10 +165,7 @@ impl ShelterBuilder {
         pilot: &SpacelingAssembly,
         world: &PhysicsWorld,
     ) -> bool {
-        if !site.intact(world) {
-            return true;
-        }
-        let Some((_, side)) = self.start else {
+        let Some((start, side)) = self.start else {
             return true;
         };
         let floor = world
@@ -150,7 +193,18 @@ impl ShelterBuilder {
         // A swaying wall can pause at the top of a swing. Remember
         // the height of the open end above the foot of the post. An
         // excursion larger than the headroom is dangerous on rebound.
-        let Some((foot, _)) = world.connection_pose(site.base.foot) else {
+        let foot = if site.intact(world) {
+            world.connection_pose(site.base.foot).map(|p| p.0)
+        } else if self.stage == Reanchor && site.can_reanchor(world, suit.up) {
+            // The repair has no ground pin yet. Check the same clearance
+            // against the landing before taking even one step under it.
+            world
+                .collider_body(site.base.support)
+                .and_then(|b| world.body_point_to_world(b, start))
+        } else {
+            None
+        };
+        let Some(foot) = foot else {
             return true;
         };
         let span = site.roof.half_span();
