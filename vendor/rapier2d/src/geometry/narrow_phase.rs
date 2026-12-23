@@ -75,9 +75,15 @@ pub struct NarrowPhase {
     // Derived from the contact graph. A restored snapshot needs one lazy rebuild.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     contact_slots: Option<PairBits>,
-    // When true, separated ball-ball pairs with no existing manifold or
-    // workspace skip allocating an empty manifold, matching custom dispatchers
-    // that only allocate a ball-ball manifold when a contact point exists.
+    // Opt-in flag for Spacewars' specialized 2D narrow-phase paths (direct
+    // ball-ball, convex-polygon-ball, polyline clear-disk, and stateless
+    // compound traversal). Default false and reset by `set_query_dispatcher`
+    // so custom dispatchers are never bypassed.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    fast_2d_narrow_phase: bool,
+    // When true (with `fast_2d_narrow_phase`), separated ball-ball pairs with
+    // no existing manifold or workspace skip allocating an empty manifold,
+    // matching dispatchers that only allocate when a contact point exists.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     skip_empty_ball_manifolds: bool,
 }
@@ -107,6 +113,7 @@ impl NarrowPhase {
             intersection_graph: InteractionGraph::new(),
             graph_indices: Coarena::new(),
             contact_slots: Some(PairBits::default()),
+            fast_2d_narrow_phase: false,
             skip_empty_ball_manifolds: false,
         }
     }
@@ -126,7 +133,14 @@ impl NarrowPhase {
         D: 'static + PersistentQueryDispatcher<ContactManifoldData, ContactData>,
     {
         self.query_dispatcher = Arc::new(dispatcher);
+        self.fast_2d_narrow_phase = false;
         self.skip_empty_ball_manifolds = false;
+    }
+
+    /// Opt into specialized 2D narrow-phase fast paths compatible with
+    /// `DefaultQueryDispatcher`. Reset automatically by `set_query_dispatcher`.
+    pub fn set_fast_2d_narrow_phase(&mut self, enabled: bool) {
+        self.fast_2d_narrow_phase = enabled;
     }
 
     /// Opt into skipping empty manifold allocation for separated ball-ball
@@ -910,7 +924,12 @@ impl NarrowPhase {
     ) {
         let query_dispatcher = &*self.query_dispatcher;
         #[cfg(feature = "dim2")]
-        let skip_empty_ball_manifolds = self.skip_empty_ball_manifolds;
+        let fast_2d_narrow_phase = self.fast_2d_narrow_phase;
+        #[cfg(feature = "dim2")]
+        let skip_empty_ball_manifolds = fast_2d_narrow_phase && self.skip_empty_ball_manifolds;
+        #[cfg(feature = "dim2")]
+        let any_soft_ccd = skip_empty_ball_manifolds
+            && bodies.iter().any(|(_, rb)| rb.soft_ccd_prediction() > 0.0);
         let has_impulse_joints = !impulse_joints.is_empty();
         let has_multibody_joints = !multibody_joints.multibodies.is_empty();
         #[cfg(all(feature = "dim2", not(feature = "parallel")))]
@@ -922,19 +941,50 @@ impl NarrowPhase {
         // TODO PERF: don't iterate on all the edges.
         par_iter_mut!(&mut self.contact_graph.graph.edges).for_each(|edge| {
             let pair = &mut edge.weight;
-            let had_any_active_contact = pair.has_any_active_contact();
             let co1 = &colliders[pair.collider1];
             let co2 = &colliders[pair.collider2];
+
+            if !co1.changes.needs_narrow_phase_update()
+                && !co2.changes.needs_narrow_phase_update()
+            {
+                // No update needed for these colliders.
+                return;
+            }
+
+            // Early reject for separated Ball-Ball pairs that carry no
+            // manifold or workspace yet. When no body uses soft CCD and no
+            // pair filter hook is attached, all downstream branches leave the
+            // pair empty with no events or island transitions.
+            #[cfg(feature = "dim2")]
+            if skip_empty_ball_manifolds
+                && !any_soft_ccd
+                && pair.manifolds.is_empty()
+                && pair.workspace.is_none()
+                && co1.shape.shape_type() == parry::shape::ShapeType::Ball
+                && co2.shape.shape_type() == parry::shape::ShapeType::Ball
+                && !(co1.flags.active_hooks | co2.flags.active_hooks)
+                    .contains(ActiveHooks::FILTER_CONTACT_PAIRS)
+            {
+                let ball1 = co1.shape.as_ball().unwrap();
+                let ball2 = co2.shape.as_ball().unwrap();
+                let d = co2.pos.translation - co1.pos.translation;
+                let max_dist = ball1.radius
+                    + ball2.radius
+                    + prediction_distance
+                    + co1.contact_skin()
+                    + co2.contact_skin();
+                let coord_scale = co1.pos.translation.x.abs() + co1.pos.translation.y.abs();
+                let safe = max_dist * 1.001 + 1.0e-4 + coord_scale * 4.0e-6;
+                if d.length_squared() > safe * safe {
+                    return;
+                }
+            }
+
+            let had_any_active_contact = pair.has_any_active_contact();
             let rb_handle1 = co1.parent.map(|p| p.handle);
             let rb_handle2 = co2.parent.map(|p| p.handle);
 
             'emit_events: {
-                if !co1.changes.needs_narrow_phase_update()
-                    && !co2.changes.needs_narrow_phase_update()
-                {
-                    // No update needed for these colliders.
-                    return;
-                }
 
                 if rb_handle1 == rb_handle2 && co1.parent.is_some() {
                     // Same parents. Ignore collisions.
@@ -1042,8 +1092,10 @@ impl NarrowPhase {
                     // manifolds when reset, so clearing them here preserves
                     // identical behavior for stateless composite fast paths.
                     pair.workspace = None;
-                    if co1.shape.as_composite_shape().is_some()
-                        || co2.shape.as_composite_shape().is_some()
+                    #[cfg(feature = "dim2")]
+                    if fast_2d_narrow_phase
+                        && (co1.shape.as_composite_shape().is_some()
+                            || co2.shape.as_composite_shape().is_some())
                     {
                         pair.manifolds.clear();
                     }
@@ -1079,227 +1131,265 @@ impl NarrowPhase {
                 };
 
                 #[cfg(feature = "dim2")]
-                let (ty1, ty2) = (co1.shape.shape_type(), co2.shape.shape_type());
+                if fast_2d_narrow_phase {
+                    let (ty1, ty2) = (co1.shape.shape_type(), co2.shape.shape_type());
 
-                // Fast path for ball-ball pairs before relative pose inversion
-                // and virtual query dispatch. Preserves existing empty-manifold
-                // counts (and MODIFY_SOLVER_CONTACTS hook calls) identically.
-                #[cfg(feature = "dim2")]
-                if ty1 == parry::shape::ShapeType::Ball && ty2 == parry::shape::ShapeType::Ball {
-                    let ball1 = co1.shape.as_ball().unwrap();
-                    let ball2 = co2.shape.as_ball().unwrap();
-                    let d = co2.pos.translation - co1.pos.translation;
-                    let max_dist = ball1.radius + ball2.radius + effective_prediction_distance;
-                    // Account for f32 rotation cancellation inside `co1.pos.inv_mul(&co2.pos)`
-                    // at large world coordinates so this prefilter never rejects a pair whose
-                    // `pos12.translation` would fall inside `max_dist`.
-                    let coord_scale = co1.pos.translation.x.abs() + co1.pos.translation.y.abs();
-                    let safe = max_dist * 1.001 + 1.0e-4 + coord_scale * 4.0e-6;
-                    if d.length_squared() > safe * safe {
-                        if pair.manifolds.is_empty() {
-                            if skip_empty_ball_manifolds && pair.workspace.is_none() {
-                                if !had_any_active_contact {
-                                    return;
+                    // Fast path for ball-ball pairs before relative pose inversion
+                    // and virtual query dispatch. Preserves existing empty-manifold
+                    // counts (and MODIFY_SOLVER_CONTACTS hook calls) identically.
+                    if ty1 == parry::shape::ShapeType::Ball && ty2 == parry::shape::ShapeType::Ball
+                    {
+                        let ball1 = co1.shape.as_ball().unwrap();
+                        let ball2 = co2.shape.as_ball().unwrap();
+                        let d = co2.pos.translation - co1.pos.translation;
+                        let max_dist = ball1.radius + ball2.radius + effective_prediction_distance;
+                        // Account for f32 rotation cancellation inside `co1.pos.inv_mul(&co2.pos)`
+                        // at large world coordinates so this prefilter never rejects a pair whose
+                        // `pos12.translation` would fall inside `max_dist`.
+                        let coord_scale =
+                            co1.pos.translation.x.abs() + co1.pos.translation.y.abs();
+                        let safe = max_dist * 1.001 + 1.0e-4 + coord_scale * 4.0e-6;
+                        if d.length_squared() > safe * safe {
+                            if pair.manifolds.is_empty() {
+                                if skip_empty_ball_manifolds && pair.workspace.is_none() {
+                                    if !had_any_active_contact {
+                                        return;
+                                    }
+                                    break 'emit_events;
                                 }
+                            } else if !active_hooks.contains(ActiveHooks::MODIFY_SOLVER_CONTACTS) {
+                                pair.manifolds[0].points.clear();
+                                pair.manifolds[0].data.solver_contacts.clear();
                                 break 'emit_events;
                             }
-                        } else if !active_hooks.contains(ActiveHooks::MODIFY_SOLVER_CONTACTS) {
-                            pair.manifolds[0].points.clear();
-                            pair.manifolds[0].data.solver_contacts.clear();
+                        }
+
+                        let pos12 = co1.pos.inv_mul(&co2.pos);
+                        if pair.manifolds.is_empty()
+                            && pair.workspace.is_none()
+                            && skip_empty_ball_manifolds
+                        {
+                            let mut candidate = ContactManifold::new();
+                            parry::query::details::contact_manifold_ball_ball(
+                                &pos12,
+                                ball1,
+                                ball2,
+                                effective_prediction_distance,
+                                &mut candidate,
+                            );
+                            if !candidate.points.is_empty() {
+                                pair.manifolds.push(candidate);
+                            }
+                        } else {
+                            if pair.manifolds.is_empty() {
+                                pair.manifolds.push(ContactManifold::new());
+                            }
+                            parry::query::details::contact_manifold_ball_ball(
+                                &pos12,
+                                ball1,
+                                ball2,
+                                effective_prediction_distance,
+                                &mut pair.manifolds[0],
+                            );
+                        }
+                        if pair.manifolds.is_empty() {
+                            break 'emit_events;
+                        }
+                    } else {
+                        // Fast conservative rejection for shapes strictly inside a
+                        // polyline boundary's clear interior disk (e.g. world bounds).
+                        // Parry's polyline narrow phase produces 0 manifolds when no
+                        // segment intersects, so `pair.clear()` preserves exact state.
+                        #[cfg(not(feature = "parallel"))]
+                        {
+                            let poly_pair = if ty2 == parry::shape::ShapeType::Polyline {
+                                co2.shape
+                                    .as_polyline()
+                                    .map(|line| (pair.collider2, co2, line, co1))
+                            } else if ty1 == parry::shape::ShapeType::Polyline {
+                                co1.shape
+                                    .as_polyline()
+                                    .map(|line| (pair.collider1, co1, line, co2))
+                            } else {
+                                None
+                            };
+                            if let Some((poly_handle, poly_co, line, other_co)) = poly_pair {
+                                let disk = match cached_polyline_disk {
+                                    Some((h, d)) if h == poly_handle => d,
+                                    _ => {
+                                        let d = crate::dynamics::static_polyline_clear_disk(
+                                            line,
+                                            &poly_co.pos.0,
+                                            poly_co.compute_aabb(),
+                                        );
+                                        if cached_polyline_disk.is_none() {
+                                            cached_polyline_disk = Some((poly_handle, d));
+                                        }
+                                        d
+                                    }
+                                };
+                                if let Some((center, r_in)) = disk {
+                                    let far_inside = if let Some(ball) = other_co.shape.as_ball() {
+                                        let limit =
+                                            r_in - ball.radius - effective_prediction_distance;
+                                        limit > 0.0
+                                            && (other_co.pos.translation - center).length_squared()
+                                                < limit * limit
+                                    } else {
+                                        let aabb = other_co
+                                            .compute_aabb()
+                                            .loosened(effective_prediction_distance + 1.0e-3);
+                                        let dx = (aabb.mins.x - center.x)
+                                            .abs()
+                                            .max((aabb.maxs.x - center.x).abs());
+                                        let dy = (aabb.mins.y - center.y)
+                                            .abs()
+                                            .max((aabb.maxs.y - center.y).abs());
+                                        dx * dx + dy * dy < r_in * r_in
+                                    };
+                                    if far_inside {
+                                        if pair.manifolds.is_empty() && !had_any_active_contact {
+                                            return;
+                                        }
+                                        pair.clear();
+                                        break 'emit_events;
+                                    }
+                                }
+                            }
+                        }
+
+                        let pos12 = co1.pos.inv_mul(&co2.pos);
+                        use parry::shape::ShapeType;
+                        match (ty1, ty2) {
+                            (ShapeType::Compound, b_ty) if is_simple_convex(b_ty) => {
+                                contact_manifolds_compound_convex(
+                                    query_dispatcher,
+                                    &pos12,
+                                    co1.shape.as_compound().unwrap(),
+                                    &*co2.shape,
+                                    effective_prediction_distance,
+                                    &mut pair.manifolds,
+                                    &mut pair.workspace,
+                                    false,
+                                );
+                            }
+                            (a_ty, ShapeType::Compound) if is_simple_convex(a_ty) => {
+                                contact_manifolds_compound_convex(
+                                    query_dispatcher,
+                                    &pos12,
+                                    co2.shape.as_compound().unwrap(),
+                                    &*co1.shape,
+                                    effective_prediction_distance,
+                                    &mut pair.manifolds,
+                                    &mut pair.workspace,
+                                    true,
+                                );
+                            }
+                            (ShapeType::Compound, ShapeType::Compound) => {
+                                contact_manifolds_compound_compound(
+                                    query_dispatcher,
+                                    &pos12,
+                                    co1.shape.as_compound().unwrap(),
+                                    co2.shape.as_compound().unwrap(),
+                                    effective_prediction_distance,
+                                    &mut pair.manifolds,
+                                    &mut pair.workspace,
+                                );
+                            }
+                            (ShapeType::ConvexPolygon, ShapeType::Ball) => {
+                                if pair.manifolds.is_empty() {
+                                    pair.manifolds.push(ContactManifold::new());
+                                }
+                                contact_manifold_convex_polygon_ball(
+                                    &pos12,
+                                    co1.shape.as_convex_polygon().unwrap(),
+                                    co2.shape.as_ball().unwrap(),
+                                    effective_prediction_distance,
+                                    &mut pair.manifolds[0],
+                                    false,
+                                );
+                            }
+                            (ShapeType::Ball, ShapeType::ConvexPolygon) => {
+                                if pair.manifolds.is_empty() {
+                                    pair.manifolds.push(ContactManifold::new());
+                                }
+                                contact_manifold_convex_polygon_ball(
+                                    &pos12.inverse(),
+                                    co2.shape.as_convex_polygon().unwrap(),
+                                    co1.shape.as_ball().unwrap(),
+                                    effective_prediction_distance,
+                                    &mut pair.manifolds[0],
+                                    true,
+                                );
+                            }
+                            (ShapeType::Polyline, b_ty) if is_simple_convex(b_ty) => {
+                                let line = co1.shape.as_polyline().unwrap();
+                                let ls_aabb = co2
+                                    .shape
+                                    .compute_aabb(&pos12)
+                                    .loosened(effective_prediction_distance);
+                                if line.bvh().intersect_aabb(&ls_aabb).next().is_none() {
+                                    pair.manifolds.clear();
+                                    pair.workspace = None;
+                                } else {
+                                    let _ = query_dispatcher.contact_manifolds(
+                                        &pos12,
+                                        &*co1.shape,
+                                        &*co2.shape,
+                                        effective_prediction_distance,
+                                        &mut pair.manifolds,
+                                        &mut pair.workspace,
+                                    );
+                                }
+                            }
+                            (a_ty, ShapeType::Polyline) if is_simple_convex(a_ty) => {
+                                let line = co2.shape.as_polyline().unwrap();
+                                let ls_aabb = co1
+                                    .shape
+                                    .compute_aabb(&pos12.inverse())
+                                    .loosened(effective_prediction_distance);
+                                if line.bvh().intersect_aabb(&ls_aabb).next().is_none() {
+                                    pair.manifolds.clear();
+                                    pair.workspace = None;
+                                } else {
+                                    let _ = query_dispatcher.contact_manifolds(
+                                        &pos12,
+                                        &*co1.shape,
+                                        &*co2.shape,
+                                        effective_prediction_distance,
+                                        &mut pair.manifolds,
+                                        &mut pair.workspace,
+                                    );
+                                }
+                            }
+                            _ => {
+                                let _ = query_dispatcher.contact_manifolds(
+                                    &pos12,
+                                    &*co1.shape,
+                                    &*co2.shape,
+                                    effective_prediction_distance,
+                                    &mut pair.manifolds,
+                                    &mut pair.workspace,
+                                );
+                            }
+                        }
+                        if pair.manifolds.is_empty() {
                             break 'emit_events;
                         }
                     }
-
+                } else {
                     let pos12 = co1.pos.inv_mul(&co2.pos);
-                    if pair.manifolds.is_empty()
-                        && pair.workspace.is_none()
-                        && skip_empty_ball_manifolds
-                    {
-                        let mut candidate = ContactManifold::new();
-                        parry::query::details::contact_manifold_ball_ball(
-                            &pos12,
-                            ball1,
-                            ball2,
-                            effective_prediction_distance,
-                            &mut candidate,
-                        );
-                        if !candidate.points.is_empty() {
-                            pair.manifolds.push(candidate);
-                        }
-                    } else {
-                        if pair.manifolds.is_empty() {
-                            pair.manifolds.push(ContactManifold::new());
-                        }
-                        parry::query::details::contact_manifold_ball_ball(
-                            &pos12,
-                            ball1,
-                            ball2,
-                            effective_prediction_distance,
-                            &mut pair.manifolds[0],
-                        );
-                    }
+                    let _ = query_dispatcher.contact_manifolds(
+                        &pos12,
+                        &*co1.shape,
+                        &*co2.shape,
+                        effective_prediction_distance,
+                        &mut pair.manifolds,
+                        &mut pair.workspace,
+                    );
                     if pair.manifolds.is_empty() {
                         break 'emit_events;
                     }
-                } else {
-
-                // Fast conservative rejection for shapes strictly inside a
-                // polyline boundary's clear interior disk (e.g. world bounds).
-                // Parry's polyline narrow phase produces 0 manifolds when no
-                // segment intersects, so `pair.clear()` preserves exact state.
-                #[cfg(all(feature = "dim2", not(feature = "parallel")))]
-                {
-                    let poly_pair = if ty2 == parry::shape::ShapeType::Polyline {
-                        co2.shape
-                            .as_polyline()
-                            .map(|line| (pair.collider2, co2, line, co1))
-                    } else if ty1 == parry::shape::ShapeType::Polyline {
-                        co1.shape
-                            .as_polyline()
-                            .map(|line| (pair.collider1, co1, line, co2))
-                    } else {
-                        None
-                    };
-                    if let Some((poly_handle, poly_co, line, other_co)) = poly_pair {
-                        let disk = match cached_polyline_disk {
-                            Some((h, d)) if h == poly_handle => d,
-                            _ => {
-                                let d = crate::dynamics::static_polyline_clear_disk(
-                                    line,
-                                    &poly_co.pos.0,
-                                    poly_co.compute_aabb(),
-                                );
-                                if cached_polyline_disk.is_none() {
-                                    cached_polyline_disk = Some((poly_handle, d));
-                                }
-                                d
-                            }
-                        };
-                        if let Some((center, r_in)) = disk {
-                            let far_inside = if let Some(ball) = other_co.shape.as_ball() {
-                                let limit = r_in - ball.radius - effective_prediction_distance;
-                                limit > 0.0
-                                    && (other_co.pos.translation - center).length_squared()
-                                        < limit * limit
-                            } else {
-                                let aabb = other_co
-                                    .compute_aabb()
-                                    .loosened(effective_prediction_distance + 1.0e-3);
-                                let dx = (aabb.mins.x - center.x)
-                                    .abs()
-                                    .max((aabb.maxs.x - center.x).abs());
-                                let dy = (aabb.mins.y - center.y)
-                                    .abs()
-                                    .max((aabb.maxs.y - center.y).abs());
-                                dx * dx + dy * dy < r_in * r_in
-                            };
-                            if far_inside {
-                                if pair.manifolds.is_empty() && !had_any_active_contact {
-                                    return;
-                                }
-                                pair.clear();
-                                break 'emit_events;
-                            }
-                        }
-                    }
-                }
-
-                let pos12 = co1.pos.inv_mul(&co2.pos);
-
-                #[cfg(feature = "dim2")]
-                {
-                    use parry::shape::ShapeType;
-                    match (ty1, ty2) {
-                        (ShapeType::Compound, b_ty) if is_simple_convex(b_ty) => {
-                            contact_manifolds_compound_convex(
-                                query_dispatcher,
-                                &pos12,
-                                co1.shape.as_compound().unwrap(),
-                                &*co2.shape,
-                                effective_prediction_distance,
-                                &mut pair.manifolds,
-                                &mut pair.workspace,
-                                false,
-                            );
-                        }
-                        (a_ty, ShapeType::Compound) if is_simple_convex(a_ty) => {
-                            contact_manifolds_compound_convex(
-                                query_dispatcher,
-                                &pos12,
-                                co2.shape.as_compound().unwrap(),
-                                &*co1.shape,
-                                effective_prediction_distance,
-                                &mut pair.manifolds,
-                                &mut pair.workspace,
-                                true,
-                            );
-                        }
-                        (ShapeType::Compound, ShapeType::Compound) => {
-                            contact_manifolds_compound_compound(
-                                query_dispatcher,
-                                &pos12,
-                                co1.shape.as_compound().unwrap(),
-                                co2.shape.as_compound().unwrap(),
-                                effective_prediction_distance,
-                                &mut pair.manifolds,
-                                &mut pair.workspace,
-                            );
-                        }
-                        (ShapeType::Polyline, b_ty) if is_simple_convex(b_ty) => {
-                            let line = co1.shape.as_polyline().unwrap();
-                            let ls_aabb = co2
-                                .shape
-                                .compute_aabb(&pos12)
-                                .loosened(effective_prediction_distance);
-                            if line.bvh().intersect_aabb(&ls_aabb).next().is_none() {
-                                pair.manifolds.clear();
-                                pair.workspace = None;
-                            } else {
-                                let _ = query_dispatcher.contact_manifolds(
-                                    &pos12,
-                                    &*co1.shape,
-                                    &*co2.shape,
-                                    effective_prediction_distance,
-                                    &mut pair.manifolds,
-                                    &mut pair.workspace,
-                                );
-                            }
-                        }
-                        (a_ty, ShapeType::Polyline) if is_simple_convex(a_ty) => {
-                            let line = co2.shape.as_polyline().unwrap();
-                            let ls_aabb = co1
-                                .shape
-                                .compute_aabb(&pos12.inverse())
-                                .loosened(effective_prediction_distance);
-                            if line.bvh().intersect_aabb(&ls_aabb).next().is_none() {
-                                pair.manifolds.clear();
-                                pair.workspace = None;
-                            } else {
-                                let _ = query_dispatcher.contact_manifolds(
-                                    &pos12,
-                                    &*co1.shape,
-                                    &*co2.shape,
-                                    effective_prediction_distance,
-                                    &mut pair.manifolds,
-                                    &mut pair.workspace,
-                                );
-                            }
-                        }
-                        _ => {
-                            let _ = query_dispatcher.contact_manifolds(
-                                &pos12,
-                                &*co1.shape,
-                                &*co2.shape,
-                                effective_prediction_distance,
-                                &mut pair.manifolds,
-                                &mut pair.workspace,
-                            );
-                        }
-                    }
-                }
-                if pair.manifolds.is_empty() {
-                    break 'emit_events;
-                }
                 }
                 #[cfg(not(feature = "dim2"))]
                 {
@@ -1964,19 +2054,24 @@ fn contact_manifolds_compound_convex(
         if flipped {
             let part_pose = pos_2c * *part_pos;
             if let Some(ball) = other_ball {
-                if let Some(part_ball) = part_ref.as_ball() {
-                    contact_manifold_ball_ball(&part_pose, ball, part_ball, prediction, manifold);
-                } else {
-                    let ball_pose = part_pose.inverse();
-                    if let Some(poly) = part_ref.as_convex_polygon()
-                        && convex_polygon_ball_separated(poly, ball_pose.translation, ball.radius + prediction)
-                    {
-                        manifold.clear();
-                        continue;
+                match part_ref.as_typed_shape() {
+                    parry::shape::TypedShape::Ball(part_ball) => {
+                        contact_manifold_ball_ball(
+                            &part_pose, ball, part_ball, prediction, manifold,
+                        );
                     }
-                    contact_manifold_convex_ball(
-                        &ball_pose, part_ref, ball, None, None, prediction, manifold, true,
-                    );
+                    parry::shape::TypedShape::ConvexPolygon(poly) => {
+                        let ball_pose = part_pose.inverse();
+                        contact_manifold_convex_polygon_ball(
+                            &ball_pose, poly, ball, prediction, manifold, true,
+                        );
+                    }
+                    _ => {
+                        let ball_pose = part_pose.inverse();
+                        contact_manifold_convex_ball(
+                            &ball_pose, part_ref, ball, None, None, prediction, manifold, true,
+                        );
+                    }
                 }
             } else {
                 let _ = dispatcher.contact_manifold_convex_convex(
@@ -1986,18 +2081,22 @@ fn contact_manifolds_compound_convex(
         } else {
             let part_pose = part_pos.inv_mul(&pos_c2);
             if let Some(ball) = other_ball {
-                if let Some(part_ball) = part_ref.as_ball() {
-                    contact_manifold_ball_ball(&part_pose, part_ball, ball, prediction, manifold);
-                } else {
-                    if let Some(poly) = part_ref.as_convex_polygon()
-                        && convex_polygon_ball_separated(poly, part_pose.translation, ball.radius + prediction)
-                    {
-                        manifold.clear();
-                        continue;
+                match part_ref.as_typed_shape() {
+                    parry::shape::TypedShape::Ball(part_ball) => {
+                        contact_manifold_ball_ball(
+                            &part_pose, part_ball, ball, prediction, manifold,
+                        );
                     }
-                    contact_manifold_convex_ball(
-                        &part_pose, part_ref, ball, None, None, prediction, manifold, false,
-                    );
+                    parry::shape::TypedShape::ConvexPolygon(poly) => {
+                        contact_manifold_convex_polygon_ball(
+                            &part_pose, poly, ball, prediction, manifold, false,
+                        );
+                    }
+                    _ => {
+                        contact_manifold_convex_ball(
+                            &part_pose, part_ref, ball, None, None, prediction, manifold, false,
+                        );
+                    }
                 }
             } else {
                 let _ = dispatcher.contact_manifold_convex_convex(
@@ -2010,27 +2109,327 @@ fn contact_manifolds_compound_convex(
     manifolds.truncate(leaves.len());
 }
 
-/// Conservative separating-axis check between a 2D `ConvexPolygon` and a point
-/// (ball center) at `local_pt`. Every polygon point satisfies
-/// `(q - v_i) · n_i <= 0`, so any edge with `(local_pt - v_i) · n_i > max_dist`
-/// proves Euclidean distance strictly exceeds `max_dist`, avoiding Parry's
-/// GJK projection on separated compound leaves.
+/// Fast 2D `(ConvexPolygon, Ball)` contact manifold: rejects edge- and
+/// corner-separated pairs before GJK, and runs an inlined, zero-`Pose` /
+/// zero-`sincosf` specialization of Parry's exterior GJK point projection for
+/// contacting leaves, producing bit-identical results to
+/// `contact_manifold_convex_ball`.
 #[cfg(feature = "dim2")]
 #[inline]
-fn convex_polygon_ball_separated(
+fn contact_manifold_convex_polygon_ball(
+    pos12: &crate::math::Pose,
     poly: &parry::shape::ConvexPolygon,
-    local_pt: crate::math::Vector,
-    max_dist: Real,
-) -> bool {
+    ball: &parry::shape::Ball,
+    prediction: Real,
+    manifold: &mut ContactManifold,
+    flipped: bool,
+) {
+    use parry::query::TrackedContact;
+    use parry::query::details::contact_manifold_convex_ball;
+    use parry::shape::{FeatureId, PackedFeatureId};
+
+    // Match `ConvexPolygon::support_feature_id_toward`'s `cos(pi / 180.0)` threshold
+    // without calling `libm::cosf` on every contact.
+    #[cfg(feature = "f32")]
+    const FACE_COS_EPS: Real = 0.999_847_7;
+    #[cfg(feature = "f64")]
+    const FACE_COS_EPS: Real = 0.999_847_695_156_391_3;
+    #[cfg(feature = "f32")]
+    debug_assert_eq!(FACE_COS_EPS, (core::f32::consts::PI / 180.0).cos());
+
+    let local_p2_1 = pos12.translation;
+    let max_dist = ball.radius + prediction;
     let safe_dist = max_dist * 1.0001 + 1.0e-5;
     let pts = poly.points();
     let normals = poly.normals();
-    for (pt, n) in pts.iter().zip(normals.iter()) {
-        if (local_pt - *pt).dot(*n) > safe_dist {
-            return true;
+    let n = pts.len();
+
+    let mut outside = false;
+    let mut has_edge = false;
+    let mut best_d2 = Real::MAX;
+
+    for i in 0..n {
+        let a = pts[i];
+        let ap = local_p2_1 - a;
+        let signed = ap.dot(normals[i]);
+        if signed > safe_dist {
+            manifold.clear();
+            return;
+        }
+        if signed > 0.0 {
+            outside = true;
+            let next = if i + 1 == n { 0 } else { i + 1 };
+            let b = pts[next];
+            let ab = b - a;
+            let ab_ap = ab.dot(ap);
+            let sqnab = ab.length_squared();
+            if ab_ap > 0.0 && ab_ap < sqnab {
+                // Strictly inside edge `i`'s Voronoi region with `signed <= safe_dist`.
+                has_edge = true;
+                break;
+            } else if ab_ap <= 0.0 {
+                let d2 = ap.length_squared();
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                }
+            } else {
+                let d2 = (local_p2_1 - b).length_squared();
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                }
+            }
         }
     }
-    false
+
+    if !outside {
+        contact_manifold_convex_ball(pos12, poly, ball, None, None, prediction, manifold, flipped);
+        return;
+    }
+    if !has_edge && best_d2 > safe_dist * safe_dist {
+        manifold.clear();
+        return;
+    }
+
+    let Some(local_p1) = project_point_convex_polygon_exterior(pts, local_p2_1) else {
+        contact_manifold_convex_ball(pos12, poly, ball, None, None, prediction, manifold, flipped);
+        return;
+    };
+
+    let dpos = local_p2_1 - local_p1;
+    let dist = dpos.length();
+    if dist > max_dist {
+        manifold.clear();
+        return;
+    }
+
+    let local_n1 = if dist == 0.0 {
+        local_p2_1.normalize_or(crate::math::Vector::Y)
+    } else {
+        dpos / dist
+    };
+
+    let fid1 = if let Some(local_dir) = dpos.try_normalize() {
+        let mut found = None;
+        for (i, normal) in normals.iter().enumerate() {
+            if normal.dot(local_dir) >= FACE_COS_EPS {
+                found = Some(FeatureId::Face(i as u32));
+                break;
+            }
+        }
+        found.unwrap_or_else(|| {
+            FeatureId::Vertex(point_cloud_support_id_2d(local_dir, pts) as u32)
+        })
+    } else {
+        FeatureId::Unknown
+    };
+
+    let local_n2 = pos12.rotation.inverse() * -local_n1;
+    let local_p2 = local_n2 * ball.radius;
+
+    let contact_point = TrackedContact::flipped(
+        local_p1,
+        local_p2,
+        fid1.into(),
+        PackedFeatureId::face(0),
+        dist - ball.radius,
+        flipped,
+    );
+
+    if manifold.points.len() != 1 {
+        manifold.clear();
+        manifold.points.push(contact_point);
+    } else {
+        manifold.points[0].copy_geometry_from(contact_point);
+    }
+
+    if flipped {
+        manifold.local_n1 = local_n2;
+        manifold.local_n2 = local_n1;
+    } else {
+        manifold.local_n1 = local_n1;
+        manifold.local_n2 = local_n2;
+    }
+}
+
+#[cfg(feature = "dim2")]
+#[inline(always)]
+fn point_cloud_support_id_2d(dir: crate::math::Vector, pts: &[crate::math::Vector]) -> usize {
+    let mut best_pt = 0;
+    let mut best_dot = pts[0].dot(dir);
+    for (i, &p) in pts.iter().enumerate().skip(1) {
+        let dot = p.dot(dir);
+        if dot > best_dot {
+            best_dot = dot;
+            best_pt = i;
+        }
+    }
+    best_pt
+}
+
+/// Bit-exact specialization of Parry's `local_point_projection_on_support_map`
+/// for an exterior 2D `ConvexPolygon` point, avoiding `Pose::new(..., 0.0)`
+/// (`sincosf`), virtual dispatch, and redundant `ConstantOrigin` transforms.
+#[cfg(feature = "dim2")]
+#[inline]
+fn project_point_convex_polygon_exterior(
+    pts: &[crate::math::Vector],
+    point: crate::math::Vector,
+) -> Option<crate::math::Vector> {
+    use crate::math::Vector;
+    use parry::query::PointQueryWithLocation;
+    use parry::shape::{Triangle, TrianglePointLocation};
+
+    let eps_tol: Real = parry::query::gjk::eps_tol();
+    let eps_rel: Real = eps_tol.sqrt();
+
+    let dir0 = point.try_normalize().unwrap_or(Vector::X);
+    let sp0 = pts[point_cloud_support_id_2d(dir0, pts)];
+
+    let mut orig1 = [Vector::ZERO; 3];
+    let mut cso = [Vector::ZERO; 3];
+    orig1[0] = sp0;
+    cso[0] = sp0 - point;
+
+    let mut proj_coords = [1.0 as Real, 0.0];
+    let mut dim: usize = 0;
+    let mut prev_vertices = [0usize, 1, 2];
+    let mut prev_dim: usize = 0;
+    let mut prev_proj = [0.0 as Real; 2];
+
+    let mut proj = cso[0];
+    if proj.try_normalize().is_none() {
+        return None;
+    }
+
+    let mut max_bound = Real::MAX;
+    let mut niter = 0u32;
+
+    loop {
+        let old_max_bound = max_bound;
+        let (dir, dist) = (-proj).normalize_and_length();
+        if dist <= eps_tol {
+            return None;
+        }
+        max_bound = dist;
+
+        if max_bound >= old_max_bound {
+            let mut res = Vector::ZERO;
+            for i in 0..=prev_dim {
+                res += orig1[prev_vertices[i]] * prev_proj[i];
+            }
+            return Some(res);
+        }
+
+        let sp = pts[point_cloud_support_id_2d(dir, pts)];
+        let cso_pt = sp - point;
+        let min_bound = -dir.dot(cso_pt);
+
+        if max_bound - min_bound <= eps_rel * max_bound {
+            let mut res = Vector::ZERO;
+            for i in 0..=dim {
+                res += orig1[i] * proj_coords[i];
+            }
+            return Some(res);
+        }
+
+        prev_dim = dim;
+        prev_proj = proj_coords;
+        prev_vertices = [0, 1, 2];
+        let mut duplicate = false;
+        for i in 0..=dim {
+            if (cso[i] - cso_pt).length_squared() < eps_tol {
+                duplicate = true;
+                break;
+            }
+        }
+        if duplicate {
+            let mut res = Vector::ZERO;
+            for i in 0..=dim {
+                res += orig1[i] * proj_coords[i];
+            }
+            return Some(res);
+        }
+
+        dim += 1;
+        orig1[dim] = sp;
+        cso[dim] = cso_pt;
+
+        proj = if dim == 1 {
+            let a = cso[0];
+            let b = cso[1];
+            let ab = b - a;
+            let ap = Vector::ZERO - a;
+            let ab_ap = ab.dot(ap);
+            let sqnab = ab.length_squared();
+            if ab_ap <= 0.0 {
+                proj_coords[0] = 1.0;
+                dim = 0;
+                a
+            } else if ab_ap >= sqnab {
+                proj_coords[0] = 1.0;
+                orig1.swap(0, 1);
+                cso.swap(0, 1);
+                prev_vertices.swap(0, 1);
+                dim = 0;
+                b
+            } else {
+                let u = ab_ap / sqnab;
+                proj_coords = [1.0 - u, u];
+                a + ab * u
+            }
+        } else {
+            let (tri_proj, location) = Triangle::new(cso[0], cso[1], cso[2])
+                .project_local_point_and_get_location(Vector::ZERO, true);
+            match location {
+                TrianglePointLocation::OnVertex(i) => {
+                    let idx = i as usize;
+                    orig1.swap(0, idx);
+                    cso.swap(0, idx);
+                    prev_vertices.swap(0, idx);
+                    proj_coords[0] = 1.0;
+                    dim = 0;
+                }
+                TrianglePointLocation::OnEdge(0, coords) => {
+                    proj_coords = coords;
+                    dim = 1;
+                }
+                TrianglePointLocation::OnEdge(1, coords) => {
+                    orig1.swap(0, 2);
+                    cso.swap(0, 2);
+                    prev_vertices.swap(0, 2);
+                    proj_coords[0] = coords[1];
+                    proj_coords[1] = coords[0];
+                    dim = 1;
+                }
+                TrianglePointLocation::OnEdge(2, coords) => {
+                    orig1.swap(1, 2);
+                    cso.swap(1, 2);
+                    prev_vertices.swap(1, 2);
+                    proj_coords = coords;
+                    dim = 1;
+                }
+                _ => {}
+            }
+            tri_proj.point
+        };
+
+        if dim == 2 {
+            if min_bound >= eps_tol {
+                let mut res = Vector::ZERO;
+                for i in 0..=prev_dim {
+                    res += orig1[prev_vertices[i]] * prev_proj[i];
+                }
+                return Some(res);
+            } else {
+                return None;
+            }
+        }
+
+        niter += 1;
+        if niter == 100 {
+            return None;
+        }
+    }
 }
 
 #[cfg(feature = "dim2")]

@@ -187,6 +187,7 @@ pub struct Dust {
     pub deposits: BTreeSet<(i32, i32)>,
     cursor: usize,
     frame: Frame,
+    kinematics_scratch: Vec<(Vec2, Vec2, f32)>,
 }
 
 impl Dust {
@@ -202,6 +203,7 @@ impl Dust {
             deposits: BTreeSet::new(),
             cursor: 0,
             frame: Frame::default(),
+            kinematics_scratch: Vec::new(),
         }
     }
 
@@ -524,6 +526,45 @@ impl Dust {
         }
     }
 
+    fn constrain_on_cached(
+        &mut self,
+        world: &mut PhysicsWorld,
+        body: BodyId,
+        field: &Terrain,
+        geometry: &TerrainGeometry,
+        frame: CachedFrame,
+    ) {
+        let pose = world.motion(body).unwrap();
+        let inv_sc = self.rotation.sin_cos(-pose.angle);
+        let fwd_sc = self.rotation.sin_cos(pose.angle);
+        self.kinematics_scratch.clear();
+        self.kinematics_scratch.reserve(self.packets.len());
+        for p in &self.packets {
+            let id = p.grain.body();
+            let (mut position, mut linear_velocity, angular_velocity) =
+                world.kinematics(id).unwrap();
+            let point = GrainRotation::rotate_with(position - pose.position, inv_sc);
+            if let Some(cell) = geometry.source_cell(field, point)
+                && let Some((outside, normal)) =
+                    self.clearance(field, geometry, point, cell, p.grain.radius())
+            {
+                let angle = world.motion(id).unwrap().angle;
+                let outside = pose.position + GrainRotation::rotate_with(outside, fwd_sc);
+                let normal = GrainRotation::rotate_with(normal, fwd_sc);
+                let into = (linear_velocity - frame.velocity(outside))
+                    .dot(normal)
+                    .min(0.);
+                let new_vel = linear_velocity - normal * into;
+                world.set_pose(id, outside, angle, true);
+                world.set_velocity(id, new_vel, angular_velocity, true);
+                position = outside;
+                linear_velocity = new_vel;
+            }
+            self.kinematics_scratch
+                .push((position, linear_velocity, angular_velocity));
+        }
+    }
+
     // Interpolated planet surfaces partition a slope among nearby
     // samples. In a narrow groove the owner of a penetrating point can
     // have no exposed edge. Only accept a real exterior face, within
@@ -583,27 +624,26 @@ impl Dust {
         if self.packets.is_empty() {
             return None;
         }
-        self.constrain_on(
+        let frame = self.frame.cache(world);
+        self.constrain_on_cached(
             world,
             ground.assembly.body(),
             ground.terrain,
             ground.geometry,
+            frame,
         );
         let spin = world.kinematics(ground.assembly.body()).unwrap().2;
-        let frame = self.frame.cache(world);
-        for p in &mut self.packets {
-            let (position, linear_velocity, angular_velocity) =
-                world.kinematics(p.grain.body()).unwrap();
+        let has_planet = frame.body.is_some();
+        for (p, &(position, linear_velocity, angular_velocity)) in
+            self.packets.iter_mut().zip(self.kinematics_scratch.iter())
+        {
             let up = frame.up(position);
             let relative = linear_velocity - frame.velocity(position);
             let still = relative.length_squared() < 0.22 * 0.22
                 && (angular_velocity - spin).abs() * WIDTH < 0.35
-                && world.visit_active_contacts(
-                    p.grain.collider(),
-                    |_, pos, normal, sep, other_vel| {
-                        frame.supports_contact(pos, normal, sep, up, other_vel)
-                    },
-                );
+                && world.has_supporting_contact(p.grain.collider(), up, has_planet, |pos| {
+                    frame.velocity(pos)
+                });
             if still {
                 p.quiet = p.quiet.saturating_add(1).min(WAIT);
                 if p.resting() {

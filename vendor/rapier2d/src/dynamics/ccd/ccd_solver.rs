@@ -1146,6 +1146,10 @@ impl CCDSolver {
                         }
                     };
 
+                    // `aabb1` integrates `rb1.forces` while `TOIEntry` sweeps
+                    // unforced `rb1.ccd_vels`; include the force margin so a
+                    // decelerating body whose forced AABB shrinks inside `r_in`
+                    // cannot skip a boundary impact.
                     #[cfg(feature = "dim2")]
                     if let Some(outliers) = comoving_outliers {
                         let margin1 = comoving_margin.unwrap();
@@ -1154,7 +1158,7 @@ impl CCDSolver {
                                 continue;
                             }
                             if let Some((center, r_in)) = outlier.clear_disk
-                                && aabb_inside_clear_disk(&aabb1, rb1, dt, false, center, r_in)
+                                && aabb_inside_clear_disk(&aabb1, rb1, dt, true, center, r_in)
                             {
                                 continue;
                             }
@@ -1170,7 +1174,7 @@ impl CCDSolver {
                         .as_ref()
                         .and_then(|p| p.polyline_disk)
                         .filter(|&(_, center, r_in)| {
-                            aabb_inside_clear_disk(&aabb1, rb1, dt, false, center, r_in)
+                            aabb_inside_clear_disk(&aabb1, rb1, dt, true, center, r_in)
                         })
                         .map(|(h, _, _)| h);
 

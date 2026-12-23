@@ -552,6 +552,7 @@ fn compound_sweep_pruning_preserves_physics_and_snapshot_continuation() {
                 },
                 &[ColliderSpec::ball(ball_collider, 0.15)]
             ));
+            let mut restored = filtered.clone();
             let mut reference = filtered.clone();
             reference
                 .raw
@@ -559,7 +560,7 @@ fn compound_sweep_pruning_preserves_physics_and_snapshot_continuation() {
                 .set_query_dispatcher(DefaultQueryDispatcher);
             let mut impacted = false;
             for tick in 1..=180 {
-                for world in [&mut filtered, &mut reference] {
+                for world in [&mut filtered, &mut restored, &mut reference] {
                     if kind == BodyKind::KinematicPosition {
                         let t = tick as f32 / 60.0;
                         world.set_next_kinematic_pose(ground, Vec2::new(t * 0.5, 0.0), t * 0.02);
@@ -574,13 +575,25 @@ fn compound_sweep_pruning_preserves_physics_and_snapshot_continuation() {
                     reference.contact_events(),
                     "kind={kind:?}, substeps={substeps}, tick={tick}"
                 );
+                for body in [ground, clump, ball] {
+                    assert_eq!(
+                        filtered.motion(body),
+                        reference.motion(body),
+                        "kind={kind:?}, substeps={substeps}, tick={tick}, body={body:?}"
+                    );
+                }
+                assert_eq!(
+                    filtered.contact_events(),
+                    restored.contact_events(),
+                    "kind={kind:?}, substeps={substeps}, tick={tick}"
+                );
                 assert_eq!(
                     filtered.snapshot_bytes().unwrap(),
-                    reference.snapshot_bytes().unwrap(),
+                    restored.snapshot_bytes().unwrap(),
                     "kind={kind:?}, substeps={substeps}, tick={tick}"
                 );
                 if tick == 90 {
-                    filtered =
+                    restored =
                         PhysicsWorld::from_snapshot_bytes(&filtered.snapshot_bytes().unwrap())
                             .unwrap();
                     reference =
@@ -1062,4 +1075,403 @@ fn invalid_compound_replacements_are_atomic() {
         ));
         assert_eq!(world.snapshot_bytes().unwrap(), before);
     }
+}
+
+#[test]
+fn ccd_decelerating_fast_bodies_do_not_escape_polyline_boundary() {
+    let radius = 200.0_f32;
+    let segments = 192usize;
+    let mut ring: Vec<Vec2> = (0..segments)
+        .map(|i| {
+            let theta = std::f32::consts::TAU * (i as f32) / (segments as f32);
+            Vec2::new(radius * theta.cos(), radius * theta.sin())
+        })
+        .collect();
+    ring.push(ring[0]);
+
+    for substeps in [1, 4] {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            length_unit: 10.0,
+            max_ccd_substeps: substeps,
+            ..Default::default()
+        });
+        let (_, wall_body, wall_collider) = ball_ids(1);
+        assert!(world.insert_body(
+            wall_body,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                ..Default::default()
+            },
+            &[ColliderSpec {
+                shape: ColliderShape::Polyline {
+                    vertices: ring.clone(),
+                },
+                ..ColliderSpec::ball(wall_collider, 1.0)
+            }]
+        ));
+
+        // 18 co-moving fast cuboids heading toward +X under strong inward
+        // deceleration (exercises ComovingPartition's outlier clear-disk check),
+        // plus 1 opposite-direction fast cuboid heading toward -X (outlier,
+        // exercises the non-comoving skip_polyline check).
+        let mut tracked = Vec::new();
+        for i in 0..18u64 {
+            let (_, body, collider) = ball_ids(10 + i);
+            let y = (i as f32 - 8.5) * 1.2;
+            assert!(world.insert_body(
+                body,
+                BodySpec {
+                    position: Vec2::new(190.0, y),
+                    linear_velocity: Vec2::ZERO,
+                    ccd_enabled: true,
+                    can_sleep: false,
+                    ..Default::default()
+                },
+                &[ColliderSpec {
+                    shape: ColliderShape::Cuboid {
+                        half_width: 0.5,
+                        half_height: 0.5,
+                    },
+                    ..ColliderSpec::ball(collider, 0.5)
+                }]
+            ));
+            tracked.push((
+                body,
+                Vec2::new(196.7, y),
+                Vec2::new(300.0, 0.0),
+                Vec2::new(-6000.0, 0.0),
+            ));
+        }
+
+        let (_, outlier_body, outlier_collider) = ball_ids(100);
+        assert!(world.insert_body(
+            outlier_body,
+            BodySpec {
+                position: Vec2::new(-190.0, 0.0),
+                linear_velocity: Vec2::ZERO,
+                ccd_enabled: true,
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[ColliderSpec {
+                shape: ColliderShape::Cuboid {
+                    half_width: 0.5,
+                    half_height: 0.5,
+                },
+                ..ColliderSpec::ball(outlier_collider, 0.5)
+            }]
+        ));
+        tracked.push((
+            outlier_body,
+            Vec2::new(-196.7, 0.0),
+            Vec2::new(-300.0, 0.0),
+            Vec2::new(6000.0, 0.0),
+        ));
+
+        // First step computes collider mass properties so `apply_acceleration`
+        // uses non-zero mass and establishes live broad-phase entries.
+        world.step(1.0 / 60.0);
+        for &(body, pos, vel, acc) in &tracked {
+            assert!(world.set_pose(body, pos, 0.0, true));
+            assert!(world.set_velocity(body, vel, 0.0, true));
+            assert!(world.apply_acceleration(body, acc, true));
+        }
+
+        world.step(1.0 / 60.0);
+        for &(body, _, _, _) in &tracked {
+            let pos = world.motion(body).unwrap().position;
+            assert!(
+                pos.length() < radius,
+                "substeps={substeps}: fast decelerating body {body:?} escaped circular boundary at {pos:?} (r={})",
+                pos.length()
+            );
+        }
+        // Verify exact motion equivalence against an unpartitioned single-body
+        // reference for both a co-moving member (entity 18) and the outlier (100).
+        for (probe_body, pos0, vel0, acc0) in [
+            (
+                ball_ids(18).1,
+                Vec2::new(196.7, (8.0 - 8.5) * 1.2),
+                Vec2::new(300.0, 0.0),
+                Vec2::new(-6000.0, 0.0),
+            ),
+            (
+                outlier_body,
+                Vec2::new(-196.7, 0.0),
+                Vec2::new(-300.0, 0.0),
+                Vec2::new(6000.0, 0.0),
+            ),
+        ] {
+            let mut single = PhysicsWorld::new(PhysicsWorldConfig {
+                gravity: Vec2::ZERO,
+                length_unit: 10.0,
+                max_ccd_substeps: substeps,
+                ..Default::default()
+            });
+            assert!(single.insert_body(
+                wall_body,
+                BodySpec {
+                    kind: BodyKind::Fixed,
+                    ..Default::default()
+                },
+                &[ColliderSpec {
+                    shape: ColliderShape::Polyline {
+                        vertices: ring.clone(),
+                    },
+                    ..ColliderSpec::ball(wall_collider, 1.0)
+                }]
+            ));
+            let (_, sb, sc) = ball_ids(probe_body.entity.value());
+            assert!(single.insert_body(
+                sb,
+                BodySpec {
+                    position: Vec2::new(pos0.x.signum() * 190.0, pos0.y),
+                    linear_velocity: Vec2::ZERO,
+                    ccd_enabled: true,
+                    can_sleep: false,
+                    ..Default::default()
+                },
+                &[ColliderSpec {
+                    shape: ColliderShape::Cuboid {
+                        half_width: 0.5,
+                        half_height: 0.5,
+                    },
+                    ..ColliderSpec::ball(sc, 0.5)
+                }]
+            ));
+            single.step(1.0 / 60.0);
+            assert!(single.set_pose(sb, pos0, 0.0, true));
+            assert!(single.set_velocity(sb, vel0, 0.0, true));
+            assert!(single.apply_acceleration(sb, acc0, true));
+            single.step(1.0 / 60.0);
+            assert_eq!(
+                world.motion(probe_body),
+                single.motion(sb),
+                "substeps={substeps}: partitioned motion differed from unpartitioned reference for {probe_body:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn custom_query_dispatcher_is_not_bypassed_by_narrow_phase_fast_paths() {
+    use rapier2d::parry::{
+        math::{Pose, Real, Vector},
+        query::{
+            ClosestPoints, Contact, ContactManifold, ContactManifoldsWorkspace,
+            NonlinearRigidMotion, PersistentQueryDispatcher, QueryDispatcher, ShapeCastHit,
+            ShapeCastOptions, Unsupported, details::NormalConstraints,
+        },
+        shape::Shape,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Clone)]
+    struct RejectAllDispatcher {
+        contact_manifold_calls: Arc<AtomicUsize>,
+    }
+
+    impl QueryDispatcher for RejectAllDispatcher {
+        fn intersection_test(
+            &self,
+            _: &Pose,
+            _: &dyn Shape,
+            _: &dyn Shape,
+        ) -> Result<bool, Unsupported> {
+            Ok(false)
+        }
+        fn distance(&self, _: &Pose, _: &dyn Shape, _: &dyn Shape) -> Result<Real, Unsupported> {
+            Ok(Real::MAX)
+        }
+        fn contact(
+            &self,
+            _: &Pose,
+            _: &dyn Shape,
+            _: &dyn Shape,
+            _: Real,
+        ) -> Result<Option<Contact>, Unsupported> {
+            Ok(None)
+        }
+        fn closest_points(
+            &self,
+            _: &Pose,
+            _: &dyn Shape,
+            _: &dyn Shape,
+            _: Real,
+        ) -> Result<ClosestPoints, Unsupported> {
+            Ok(ClosestPoints::Disjoint)
+        }
+        fn cast_shapes(
+            &self,
+            _: &Pose,
+            _: Vector,
+            _: &dyn Shape,
+            _: &dyn Shape,
+            _: ShapeCastOptions,
+        ) -> Result<Option<ShapeCastHit>, Unsupported> {
+            Ok(None)
+        }
+        fn cast_shapes_nonlinear(
+            &self,
+            _: &NonlinearRigidMotion,
+            _: &dyn Shape,
+            _: &NonlinearRigidMotion,
+            _: &dyn Shape,
+            _: Real,
+            _: Real,
+            _: bool,
+        ) -> Result<Option<ShapeCastHit>, Unsupported> {
+            Ok(None)
+        }
+    }
+
+    impl<ManifoldData: Default + Clone, ContactData: Default + Copy>
+        PersistentQueryDispatcher<ManifoldData, ContactData> for RejectAllDispatcher
+    {
+        fn contact_manifolds(
+            &self,
+            _: &Pose,
+            _: &dyn Shape,
+            _: &dyn Shape,
+            _: Real,
+            manifolds: &mut Vec<ContactManifold<ManifoldData, ContactData>>,
+            workspace: &mut Option<ContactManifoldsWorkspace>,
+        ) -> Result<(), Unsupported> {
+            self.contact_manifold_calls.fetch_add(1, Ordering::Relaxed);
+            manifolds.clear();
+            *workspace = None;
+            Ok(())
+        }
+        fn contact_manifold_convex_convex(
+            &self,
+            _: &Pose,
+            _: &dyn Shape,
+            _: &dyn Shape,
+            _: Option<&dyn NormalConstraints>,
+            _: Option<&dyn NormalConstraints>,
+            _: Real,
+            manifold: &mut ContactManifold<ManifoldData, ContactData>,
+        ) -> Result<(), Unsupported> {
+            self.contact_manifold_calls.fetch_add(1, Ordering::Relaxed);
+            manifold.clear();
+            Ok(())
+        }
+    }
+
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::ZERO,
+        ..Default::default()
+    });
+    let calls = Arc::new(AtomicUsize::new(0));
+    world
+        .raw
+        .narrow_phase
+        .set_query_dispatcher(RejectAllDispatcher {
+            contact_manifold_calls: Arc::clone(&calls),
+        });
+
+    let poly_shape = ColliderShape::ConvexPolygon {
+        vertices: vec![
+            Vec2::new(-1.0, -1.0),
+            Vec2::new(1.0, -1.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(-1.0, 1.0),
+        ],
+    };
+    let compound_shape = ColliderShape::Compound {
+        children: vec![CompoundChild {
+            shape: poly_shape.clone(),
+            position: Vec2::ZERO,
+            angle: 0.0,
+        }],
+    };
+    let polyline_shape = ColliderShape::Polyline {
+        vertices: vec![
+            Vec2::new(-10.0, -10.0),
+            Vec2::new(10.0, -10.0),
+            Vec2::new(10.0, 10.0),
+            Vec2::new(-10.0, 10.0),
+            Vec2::new(-10.0, -10.0),
+        ],
+    };
+
+    // Overlapping pairs covering (Ball, Ball), (ConvexPolygon, Ball),
+    // (Compound, Ball), (Compound, Compound), and (Polyline, Ball).
+    let pairs: [(u64, Vec2, ColliderShape, ColliderShape); 5] = [
+        (
+            10,
+            Vec2::new(0.0, 0.0),
+            ColliderShape::Ball { radius: 0.5 },
+            ColliderShape::Ball { radius: 0.5 },
+        ),
+        (
+            20,
+            Vec2::new(50.0, 0.0),
+            poly_shape.clone(),
+            ColliderShape::Ball { radius: 0.5 },
+        ),
+        (
+            30,
+            Vec2::new(100.0, 0.0),
+            compound_shape.clone(),
+            ColliderShape::Ball { radius: 0.5 },
+        ),
+        (
+            40,
+            Vec2::new(150.0, 0.0),
+            compound_shape.clone(),
+            compound_shape,
+        ),
+        (
+            50,
+            Vec2::new(200.0, 0.0),
+            polyline_shape,
+            ColliderShape::Ball { radius: 0.5 },
+        ),
+    ];
+    for (base_id, center, shape_a, shape_b) in pairs {
+        let (_, body_a, col_a) = ball_ids(base_id);
+        let (_, body_b, col_b) = ball_ids(base_id + 1);
+        assert!(world.insert_body(
+            body_a,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: center,
+                ..Default::default()
+            },
+            &[ColliderSpec {
+                shape: shape_a,
+                ..ColliderSpec::ball(col_a, 0.5)
+            }]
+        ));
+        assert!(world.insert_body(
+            body_b,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: center + Vec2::new(0.25, 0.0),
+                linear_velocity: Vec2::new(-5.0, 0.0),
+                ..Default::default()
+            },
+            &[ColliderSpec {
+                shape: shape_b,
+                ..ColliderSpec::ball(col_b, 0.5)
+            }]
+        ));
+    }
+
+    world.step(1.0 / 60.0);
+    assert!(
+        world.contact_events().is_empty(),
+        "RejectAllDispatcher must suppress all contacts, got {:?}",
+        world.contact_events()
+    );
+    assert!(
+        calls.load(Ordering::Relaxed) >= 5,
+        "custom dispatcher must be invoked for every overlapping pair, got {} calls",
+        calls.load(Ordering::Relaxed)
+    );
 }

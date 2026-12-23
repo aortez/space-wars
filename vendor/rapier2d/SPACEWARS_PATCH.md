@@ -233,33 +233,49 @@ that preserve contact pairs, cast ordering, solver impulses and snapshot bytes:
   thickness threshold; co-moving bodies test only against outliers and skip
   force integration and swept-AABB computation for centered balls strictly
   inside a static polyline's conservative clear interior disk
-  (`static_polyline_clear_disk`, cached per step in `ThicknessCache`). Setup
-  also computes ball swept AABBs directly without rotating around the center.
-  `ccd_comoving_cluster_skips_bvh_and_preserves_outlier_hits` in
-  `world/tests/compound.rs` exercises the partition and outlier hits.
-- `src/geometry/narrow_phase.rs` hoists empty-joint-set checks outside the
-  contact-graph loop, rejects shapes strictly inside a polyline's clear
-  interior disk, handles `(Ball, Ball)` directly before pose inversion and
-  virtual dispatch (with an opt-in non-serialized `set_skip_empty_ball_manifolds`
-  flag reset by `set_query_dispatcher` and coordinate-scaled separation margin
-  to preserve exact `inv_mul` boundary behavior), clears composite manifolds
-  alongside `pair.workspace` on `ColliderChanges::SHAPE`, rejects separated
-  `(ConvexPolygon, Ball)` compound leaves by conservative edge-normal
-  separating axis before Parry's GJK projection, and matches
-  `(Compound, Convex)` and `(Compound, Compound)` manifolds in place on
+  (`static_polyline_clear_disk`, cached per step in `ThicknessCache`). Both
+  first-impact and motion-clamping clear-disk AABB checks include the body's
+  force margin so a decelerating body whose forced AABB shrinks inside the
+  clear disk cannot skip a boundary impact swept along `ccd_vels`. Setup also
+  computes ball swept AABBs directly without rotating around the center.
+  `ccd_comoving_cluster_skips_bvh_and_preserves_outlier_hits` and
+  `ccd_decelerating_fast_bodies_do_not_escape_polyline_boundary` in
+  `world/tests/compound.rs` exercise the partition, outlier hits and
+  decelerating boundary clamping.
+- `src/geometry/narrow_phase.rs` hoists empty-joint-set and soft-CCD checks
+  outside the contact-graph loop and provides opt-in non-serialized flags
+  `set_fast_2d_narrow_phase` and `set_skip_empty_ball_manifolds` (both false by
+  default and reset by `set_query_dispatcher`, so custom dispatchers and
+  reference `DefaultQueryDispatcher` comparisons are never bypassed). When
+  opted in, `compute_contacts` rejects empty separated `(Ball, Ball)` pairs
+  before body/joint/group lookups when no soft-CCD body or pair filter hook is
+  active, rejects shapes strictly inside a polyline's clear interior disk,
+  handles `(Ball, Ball)` directly before pose inversion and virtual dispatch
+  (with a coordinate-scaled separation margin to preserve exact `inv_mul`
+  boundary behavior), clears composite manifolds alongside `pair.workspace` on
+  `ColliderChanges::SHAPE`, dispatches compound leaves via `TypedShape` without
+  `Any::type_id`, handles `(ConvexPolygon, Ball)` directly by rejecting edge-
+  and corner-separated leaves before an inlined zero-`Pose`/zero-`sincosf`/
+  zero-`cosf` specialization of Parry's exterior 2D polygon GJK projection
+  (falling back to `contact_manifold_convex_ball` for interior points), and
+  matches `(Compound, Convex)` and `(Compound, Compound)` manifolds in place on
   `pair.manifolds` without allocating per-pair `HashMap` workspaces or
   reallocating the manifold vector each step. Empty `(Polyline, Convex)` BVH
   queries also avoid workspace allocation, empty manifold lists skip
   material/dominance setup, and `contact_pairs_with` /
   `try_for_each_contact_pair_with` iterate contact edges directly without
   unused endpoint lookups.
+  `custom_query_dispatcher_is_not_bypassed_by_narrow_phase_fast_paths` in
+  `world/tests/compound.rs` verifies custom dispatchers are respected across
+  all shape combinations.
 - `src/dynamics/solver/` hoists step-constant `IntegrationParameters` scalars
   out of the 2D contact constraint loop, reserves a trailing zeroed dummy slot
   in `SolverBodies` so single-contact isotropic-mass 2D constraints
   (`Contact2dOne`, 100 bytes hot / `Contact2dOneCold` cold, with precomputed
   `dir1 * im` and hoisted `cfm_factor`) solve and warmstart branchlessly,
-  fuses `update` and `warmstart` into a single pass per substep, and
-  specializes 1-contact and 1-body 2D Coulomb-friction PGS loops directly
+  fuses `update` and `warmstart` into a single pass per substep, hoists the
+  `poses`/`vels` slices across `ContactConstraintsSet` loops, and specializes
+  1-contact and 2-contact (block MLCP) 2D Coulomb-friction PGS loops directly
   without enum dispatch, keeping identical floating-point arithmetic, PGS order
   and warmstart writes.
 
