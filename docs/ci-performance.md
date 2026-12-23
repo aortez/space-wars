@@ -208,7 +208,7 @@ Open the Actions run's summary for:
 - the 20 slowest executed tests, with their binary, name, status, and duration.
 
 Download `linux-build-timings` for Cargo timelines and cache statistics,
-`linux-test-timings` / `ui-test-timings` (suffixed per partition in full runs) for JUnit
+`linux-test-timings-1..3` / `ui-test-timings` (suffixed per UI partition in full runs) for JUnit
 and execution timings, and the
 renderer, physics and extended-job artifacts for their evidence. Diagnostics are
 retained for 14 days; binary archives for one day and Windows release evidence
