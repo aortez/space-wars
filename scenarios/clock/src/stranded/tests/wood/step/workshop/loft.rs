@@ -4,6 +4,8 @@ use super::*;
 use engine_rapier::spaceling::shelter::loft::Loft;
 use freight::wait_for;
 
+mod recovery;
+
 fn yard() -> ClockState {
     Bank::West.timber()
 }
