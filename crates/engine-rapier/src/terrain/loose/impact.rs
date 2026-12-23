@@ -360,21 +360,25 @@ impl LooseTerrain {
             write(u64::from(mass.to_bits()));
         }
         write(u64::MAX);
-        for (id, incoming) in &self.impact.incoming {
-            write(id.entity.value());
-            write(u64::from(id.role.value()));
-            let m = incoming.motion;
-            for v in [
-                m.position.x,
-                m.position.y,
-                m.angle,
-                m.linear_velocity.x,
-                m.linear_velocity.y,
-                m.angular_velocity,
-                incoming.center.x,
-                incoming.center.y,
-            ] {
-                write(u64::from(v.to_bits()));
+        if !self.impact.incoming.is_empty() {
+            let mut incoming: Vec<_> = self.impact.incoming.iter().collect();
+            incoming.sort_unstable_by_key(|(id, _)| *id);
+            for (id, incoming) in incoming {
+                write(id.entity.value());
+                write(u64::from(id.role.value()));
+                let m = incoming.motion;
+                for v in [
+                    m.position.x,
+                    m.position.y,
+                    m.angle,
+                    m.linear_velocity.x,
+                    m.linear_velocity.y,
+                    m.angular_velocity,
+                    incoming.center.x,
+                    incoming.center.y,
+                ] {
+                    write(u64::from(v.to_bits()));
+                }
             }
         }
     }

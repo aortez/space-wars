@@ -164,6 +164,11 @@ impl PulseScratch {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_INJECT_PULSE_PANIC: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
 std::thread_local! {
     static PULSE_SCRATCH: std::cell::RefCell<PulseScratch> =
         std::cell::RefCell::new(PulseScratch::new());
@@ -703,7 +708,7 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
     let mut nodes = Vec::with_capacity(cells_cap);
 
     let grid_len = (SIDE + 2) * STRIDE;
-    PULSE_SCRATCH.with(|cell| {
+    let work = PULSE_SCRATCH.with(|cell| {
         let mut scratch = cell.borrow_mut();
         scratch.reset(grid_len);
         let PulseScratch {
@@ -923,6 +928,14 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                     self.0.store(usize::MAX, Ordering::Release);
                 }
             }
+            struct WorkerAbortGuard<'a>(&'a AtomicUsize, bool);
+            impl Drop for WorkerAbortGuard<'_> {
+                fn drop(&mut self) {
+                    if !self.1 {
+                        self.0.store(usize::MAX, Ordering::Release);
+                    }
+                }
+            }
 
             let go = AtomicUsize::new(0);
             let done = AtomicUsize::new(0);
@@ -936,6 +949,8 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
             let row_bed_ref = &row_has_bed;
             let row_sup_ref = &row_has_support;
             let mut par_wave = wave.as_deref_mut();
+            #[cfg(test)]
+            let inject_panic = TEST_INJECT_PULSE_PANIC.with(std::cell::Cell::get);
 
             let joined = engine_core::parallel::try_join(
                 || {
@@ -1106,8 +1121,22 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                                 }
                             }
 
-                            while done.load(Ordering::Acquire) != seq {
+                            #[cfg(test)]
+                            if inject_panic == 1 {
+                                panic!("injected pulse caller panic");
+                            }
+
+                            let d = loop {
+                                let v = done.load(Ordering::Acquire);
+                                if v >= seq {
+                                    break v;
+                                }
                                 std::hint::spin_loop();
+                            };
+                            if d == usize::MAX {
+                                // Helper panicked; abort immediately so `try_join`
+                                // propagates the helper panic instead of hanging.
+                                break;
                             }
 
                             // Merge the seam row `y_mid` in exact sequential order,
@@ -1219,6 +1248,7 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                 || {
                     let grid = grid;
                     let shared = &shared;
+                    let mut abort_guard = WorkerAbortGuard(&done, false);
                     let mut w_prev_ix = [0.0_f32; STRIDE];
                     let mut w_prev_iy = [0.0_f32; STRIDE];
                     let mut w_cur_ix = [0.0_f32; STRIDE];
@@ -1233,7 +1263,12 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                             std::hint::spin_loop();
                         };
                         if g == usize::MAX {
+                            abort_guard.1 = true;
                             break;
+                        }
+                        #[cfg(test)]
+                        if inject_panic == 2 {
+                            panic!("injected pulse helper panic");
                         }
                         unsafe {
                             let p = *shared.params();
@@ -1491,88 +1526,89 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
             node.strain_sq = strain_sq[slot];
             node.opening_sq = opening_sq[slot];
         }
+        work
+    });
 
-        let mut response = Response {
-            edits: Vec::new(),
-            kicks: Vec::new(),
-            fracture: 0.,
-            limited: 0,
-        };
-        // A packet exchanged momentum during the solve. Debit that delivery
-        // once, before competing peaks can spend work on cuts and ejection.
-        let lifted = lifts.iter().map(dust::Lift::energy).sum::<f32>();
-        if lifted > work {
-            let scale = (work / lifted).sqrt();
-            for lift in lifts {
-                lift.speed *= scale;
-            }
-            return response;
+    let mut response = Response {
+        edits: Vec::new(),
+        kicks: Vec::new(),
+        fracture: 0.,
+        limited: 0,
+    };
+    // A packet exchanged momentum during the solve. Debit that delivery
+    // once, before competing peaks can spend work on cuts and ejection.
+    let lifted = lifts.iter().map(dust::Lift::energy).sum::<f32>();
+    if lifted > work {
+        let scale = (work / lifted).sqrt();
+        for lift in lifts {
+            lift.speed *= scale;
         }
-        let work = work - lifted;
-        let limit_sq = ROCK.strength.powi(2) / (ROCK.stiffness * ROCK.density);
-        let cost = ROCK.toughness * width * width * DEPTH / f32::from(HARDNESS);
-        // Stress below the elastic limit leaves no damage. Peaks occur at
-        // different instants, so their sum can exceed the whole incoming budget.
-        let price = |n: &Node| if n.bed { cost * BED_TOUGHNESS } else { cost };
-        let load = |node: &Node| {
-            let excess = (node.strain_sq - limit_sq).max(0.);
-            0.5 * mass
-                * if node.bed {
-                    excess.max(node.opening_sq - limit_sq * BED_STRENGTH.powi(2))
-                } else {
-                    excess
-                }
-        };
-        let demand = |node: &Node| load(node).min(price(node) * node.durability as f32);
-        let total: f32 = nodes.iter().map(demand).sum();
-        let fraction = if total > work { work / total } else { 1. };
-        for node in nodes {
-            record(node.cell, 0.5 * mass * node.strain_sq);
-            let cost = price(&node);
-            let spent = (demand(&node) * fraction / cost + 1e-5).floor() as u8;
-            if spent == 0 {
-                continue;
+        return response;
+    }
+    let work = work - lifted;
+    let limit_sq = ROCK.strength.powi(2) / (ROCK.stiffness * ROCK.density);
+    let cost = ROCK.toughness * width * width * DEPTH / f32::from(HARDNESS);
+    // Stress below the elastic limit leaves no damage. Peaks occur at
+    // different instants, so their sum can exceed the whole incoming budget.
+    let price = |n: &Node| if n.bed { cost * BED_TOUGHNESS } else { cost };
+    let load = |node: &Node| {
+        let excess = (node.strain_sq - limit_sq).max(0.);
+        0.5 * mass
+            * if node.bed {
+                excess.max(node.opening_sq - limit_sq * BED_STRENGTH.powi(2))
+            } else {
+                excess
             }
-            response.fracture += spent as f32 * cost;
-            response.edits.push(TerrainEdit {
-                brush: Brush::Circle {
-                    center: node.cell,
-                    radius: 0,
-                },
-                mode: EditMode::Damage(spent),
+    };
+    let demand = |node: &Node| load(node).min(price(node) * node.durability as f32);
+    let total: f32 = nodes.iter().map(demand).sum();
+    let fraction = if total > work { work / total } else { 1. };
+    for node in nodes {
+        record(node.cell, 0.5 * mass * node.strain_sq);
+        let cost = price(&node);
+        let spent = (demand(&node) * fraction / cost + 1e-5).floor() as u8;
+        if spent == 0 {
+            continue;
+        }
+        response.fracture += spent as f32 * cost;
+        response.edits.push(TerrainEdit {
+            brush: Brush::Circle {
+                center: node.cell,
+                radius: 0,
+            },
+            mode: EditMode::Damage(spent),
+        });
+        if spent >= node.durability {
+            if node.bed {
+                wave.as_mut().unwrap().failures.push(node.cell);
+            }
+            response.kicks.push(Kick {
+                edit: response.edits.len() - 1,
+                cell: node.cell,
+                velocity: node.peak,
+                excess: (load(&node) * fraction - spent as f32 * cost).max(0.),
+                fine: false,
             });
-            if spent >= node.durability {
-                if node.bed {
-                    wave.as_mut().unwrap().failures.push(node.cell);
-                }
-                response.kicks.push(Kick {
-                    edit: response.edits.len() - 1,
-                    cell: node.cell,
-                    velocity: node.peak,
-                    excess: (load(&node) * fraction - spent as f32 * cost).max(0.),
-                    fine: false,
-                });
-            }
         }
-        if let Some(room) = fine_room {
-            response.subdivide(room, work, cost * f32::from(HARDNESS));
+    }
+    if let Some(room) = fine_room {
+        response.subdivide(room, work, cost * f32::from(HARDNESS));
+    }
+    let kinetic: f32 = response
+        .kicks
+        .iter()
+        .map(|k| 0.5 * mass * k.velocity.length_squared())
+        .sum();
+    if kinetic > 0. {
+        // The peaks are not simultaneous. Cap their combined launch energy
+        // at the unspent work surviving half a reference cycle.
+        let recovered = (work - response.fracture).max(0.) * (1. - ROCK.damping).sqrt();
+        let scale = (recovered / kinetic).min(1.).sqrt();
+        for k in &mut response.kicks {
+            k.velocity *= scale;
         }
-        let kinetic: f32 = response
-            .kicks
-            .iter()
-            .map(|k| 0.5 * mass * k.velocity.length_squared())
-            .sum();
-        if kinetic > 0. {
-            // The peaks are not simultaneous. Cap their combined launch energy
-            // at the unspent work surviving half a reference cycle.
-            let recovered = (work - response.fracture).max(0.) * (1. - ROCK.damping).sqrt();
-            let scale = (recovered / kinetic).min(1.).sqrt();
-            for k in &mut response.kicks {
-                k.velocity *= scale;
-            }
-        }
-        response
-    })
+    }
+    response
 }
 
 impl Response {

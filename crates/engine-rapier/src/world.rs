@@ -3512,6 +3512,16 @@ impl PhysicsWorld {
         let ray_start = to_rapier(origin);
         let mut bounds = Aabb::new(ray_start.min(ray_end), ray_start.max(ray_end));
         bounds.merge(&capsule.compute_aabb(&capsule_pose));
+        let bounds_scale = bounds
+            .mins
+            .x
+            .abs()
+            .max(bounds.mins.y.abs())
+            .max(bounds.maxs.x.abs())
+            .max(bounds.maxs.y.abs());
+        // Coordinate-aware outward margin covering f32 rounding in both
+        // transforms and AABB construction at arbitrary world coordinates.
+        let bounds_pad = 1.0e-3_f32.max(bounds_scale * (32.0 * f32::EPSILON));
         let mut nearest: Option<RayHit> = None;
         let mut clear = true;
         let spend = |remaining: &mut usize| -> Result<(), ()> {
@@ -3571,23 +3581,33 @@ impl PhysicsWorld {
                 }
                 let ty = shape.shape_type();
                 let simple = is_simple_convex(ty);
-                if simple {
+                if simple && bounds_pad.is_finite() {
                     if let Some(ball) = shape.as_ball() {
-                        let r = ball.radius + 1.0e-4;
                         let c = pose.translation;
-                        if c.x + r < bounds.mins.x
-                            || c.x - r > bounds.maxs.x
-                            || c.y + r < bounds.mins.y
-                            || c.y - r > bounds.maxs.y
+                        let local_scale = c.x.abs().max(c.y.abs()).max(ball.radius);
+                        let pad = bounds_pad.max(local_scale * (32.0 * f32::EPSILON));
+                        let r = ball.radius + pad;
+                        if r.is_finite()
+                            && (c.x + r < bounds.mins.x
+                                || c.x - r > bounds.maxs.x
+                                || c.y + r < bounds.mins.y
+                                || c.y - r > bounds.maxs.y)
                         {
                             return Ok(());
                         }
-                    } else if !shape
-                        .compute_aabb(&pose)
-                        .loosened(1.0e-4)
-                        .intersects(&bounds)
-                    {
-                        return Ok(());
+                    } else {
+                        let aabb = shape.compute_aabb(&pose);
+                        let shape_scale = aabb
+                            .mins
+                            .x
+                            .abs()
+                            .max(aabb.mins.y.abs())
+                            .max(aabb.maxs.x.abs())
+                            .max(aabb.maxs.y.abs());
+                        let pad = bounds_pad.max(shape_scale * (32.0 * f32::EPSILON));
+                        if pad.is_finite() && !aabb.loosened(pad).intersects(&bounds) {
+                            return Ok(());
+                        }
                     }
                 }
                 if ground {
@@ -4524,6 +4544,8 @@ impl PhysicsWorld {
         // Rapier intentionally emits no force callback for a zero-impulse
         // resting contact, so retain active final contacts as a fallback for
         // pairs where at least one collider collects events.
+        let skip_emitted = from_step && !self.contact_event_collector.compression.private();
+        let inv_dt = self.raw.integration_parameters.inv_dt();
         let mut candidate_pairs = 0;
         let mut contact_pairs = 0;
         let mut contacts = 0;
@@ -4533,21 +4555,32 @@ impl PhysicsWorld {
                 continue;
             }
             let mut pair_contacts = 0usize;
-            let mut pair_impulse = 0.0f32;
-            let mut rb1 = None;
-            let mut rb2 = None;
+            let mut solved_in_final_substep = false;
             for manifold in &pair.manifolds {
                 let sc = manifold.data.solver_contacts.len();
-                if sc > 0 {
-                    if pair_contacts == 0 {
-                        rb1 = manifold.data.rigid_body1;
-                        rb2 = manifold.data.rigid_body2;
-                    }
-                    pair_contacts += sc;
+                if sc == 0 {
+                    continue;
                 }
-                if from_step && pair_impulse <= 0.0 {
-                    for pt in &manifold.points {
-                        pair_impulse += pt.data.impulse;
+                pair_contacts += sc;
+                if skip_emitted
+                    && !solved_in_final_substep
+                    && manifold
+                        .data
+                        .solver_flags
+                        .contains(rapier2d::prelude::SolverFlags::COMPUTE_IMPULSES)
+                {
+                    let (dyn1, sleep1) = manifold
+                        .data
+                        .rigid_body1
+                        .and_then(|h| self.raw.bodies.get(h))
+                        .map_or((false, true), |rb| (rb.is_dynamic(), rb.is_sleeping()));
+                    let (dyn2, sleep2) = manifold
+                        .data
+                        .rigid_body2
+                        .and_then(|h| self.raw.bodies.get(h))
+                        .map_or((false, true), |rb| (rb.is_dynamic(), rb.is_sleeping()));
+                    if (dyn1 || dyn2) && (!dyn1 || !sleep1) && (!dyn2 || !sleep2) {
+                        solved_in_final_substep = true;
                     }
                 }
             }
@@ -4556,19 +4589,6 @@ impl PhysicsWorld {
             }
             contact_pairs += 1;
             contacts += pair_contacts;
-            // After a step, every active-island pair with positive total
-            // impulse was already emitted by `handle_contact_force_event` at
-            // the end of the final substep (threshold 0.0). Skip rebuilding
-            // and re-sorting those duplicates before looking up colliders.
-            if from_step && pair_impulse > 0.0 {
-                let active_dynamic_rb = |h: Option<RigidBodyHandle>| {
-                    h.and_then(|h| self.raw.bodies.get(h))
-                        .is_some_and(|rb| rb.is_dynamic() && !rb.is_sleeping())
-                };
-                if active_dynamic_rb(rb1) || active_dynamic_rb(rb2) {
-                    continue;
-                }
-            }
             let (Some(a), Some(b)) = (
                 self.raw.colliders.get(pair.collider1),
                 self.raw.colliders.get(pair.collider2),
@@ -4579,13 +4599,25 @@ impl PhysicsWorld {
             {
                 continue;
             }
-            if from_step && pair_impulse > 0.0 {
-                let active_dynamic = |co: &Collider| {
-                    co.parent()
-                        .and_then(|h| self.raw.bodies.get(h))
-                        .is_some_and(|rb| rb.is_dynamic() && !rb.is_sleeping())
+            // After a step, any pair that entered the final substep's solver
+            // (has an active COMPUTE_IMPULSES manifold on an awake dynamic
+            // island) and exceeded its contact-force threshold was already
+            // emitted by `handle_contact_force_event` with this exact `pair`.
+            // Pairs excluded by solver groups keep `solved_in_final_substep ==
+            // false` and still reconstruct from the final contact graph.
+            if skip_emitted && solved_in_final_substep {
+                let effective_threshold = |co: &Collider| {
+                    if co
+                        .active_events()
+                        .contains(ActiveEvents::CONTACT_FORCE_EVENTS)
+                    {
+                        co.contact_force_event_threshold()
+                    } else {
+                        f32::MAX
+                    }
                 };
-                if active_dynamic(a) || active_dynamic(b) {
+                let threshold = effective_threshold(a).min(effective_threshold(b));
+                if threshold < f32::MAX && pair.total_impulse_magnitude() * inv_dt > threshold {
                     continue;
                 }
             }
@@ -4679,6 +4711,7 @@ impl PhysicsWorld {
                         .then_with(|| left.collider_b.cmp(&right.collider_b))
                         .then_with(|| left.subshape_b.cmp(&right.subshape_b))
                         .then_with(|| right.impulse_magnitude.total_cmp(&left.impulse_magnitude))
+                        .then_with(|| x.idx.cmp(&y.idx))
                 });
                 self.contact_events_scratch.clear();
                 self.contact_events_scratch

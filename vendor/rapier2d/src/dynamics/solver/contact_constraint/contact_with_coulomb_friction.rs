@@ -990,13 +990,22 @@ impl ContactWithCoulombFriction<SimdReal> {
 }
 
 /// Branchless symmetric clamp `[-limit, limit]` for non-negative friction cones.
-/// Avoids `Real::clamp`'s panic check (`min <= max`) in the inner PGS loop;
-/// identical to `val.clamp(-limit, limit)` for all `limit >= 0.0`.
+/// Avoids `Real::clamp`'s panic check (`min <= max`) in the inner PGS loop while
+/// preserving exact `f32::clamp` signed-zero (`-0.0`) and NaN semantics across
+/// x86_64, ARM64, and Wasm for all `limit >= 0.0`.
 #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
 #[inline(always)]
 fn clamp_sym(val: Real, limit: Real) -> Real {
     if limit >= 0.0 {
-        val.max(-limit).min(limit)
+        let lo = -limit;
+        let mut out = val;
+        if out < lo {
+            out = lo;
+        }
+        if out > limit {
+            out = limit;
+        }
+        out
     } else {
         val.clamp(-limit, limit)
     }
@@ -1315,9 +1324,6 @@ impl Contact2dOne {
             cfm_factor * raw_impulse
         };
         let dlambda = new_impulse - self.n_impulse;
-        if dlambda == 0.0 && new_impulse == 0.0 && self.t_impulse == 0.0 {
-            return;
-        }
         self.n_impulse = new_impulse;
         sv1.linear += self.dir1_im1 * dlambda;
         sv1.angular += self.n_ii_torque_dir1 * dlambda;
@@ -1330,7 +1336,7 @@ impl Contact2dOne {
             + self.t_torque_dir2 * sv2.angular
             + t_rhs;
         // `self.limit >= 0.0` (verified in `try_generate`) and `new_impulse >= 0.0`.
-        let new_timp = (self.t_impulse - self.t_r * tdvel).max(-limit).min(limit);
+        let new_timp = clamp_sym(self.t_impulse - self.t_r * tdvel, limit);
         let tdlambda = new_timp - self.t_impulse;
         self.t_impulse = new_timp;
         sv1.linear += self.dir1_im1.orthonormal_vector() * tdlambda;

@@ -644,3 +644,46 @@ fn a_pinch_takes_two_pair_slots_and_ignores_common_translation() {
     let moving = squeeze(Vec2::new(23., -8.));
     assert!((moving - loss).abs() < 0.001 * loss, "{moving} vs {loss}");
 }
+
+#[test]
+fn settling_hash_after_capture_impact_motion_is_independent_of_insertion_order() {
+    let hash_for_order = |order: [u64; 2]| {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let terrain = Terrain::generate(
+            4,
+            4,
+            0.5,
+            vec![Material {
+                id: MaterialId(1),
+                hardness: 100,
+            }],
+            |_| MaterialId(1),
+        )
+        .unwrap();
+        let mut bodies = Vec::new();
+        for id_num in order {
+            let entity = PhysicsId::new(id_num);
+            let body = BodyId::new(entity, BodyRole::PRIMARY);
+            let col = ColliderId::new(entity, ColliderRole::PRIMARY, 0);
+            assert!(world.insert_body(
+                body,
+                BodySpec {
+                    kind: BodyKind::Dynamic,
+                    position: Vec2::new(id_num as f32 * 5.0, 0.0),
+                    linear_velocity: Vec2::new(id_num as f32, -1.0),
+                    ..Default::default()
+                },
+                &[ColliderSpec::ball(col, 0.5)],
+            ));
+            bodies.push(body);
+        }
+        let mut pool = LooseTerrain::new(config()).unwrap();
+        pool.capture_impact_motion(&world, bodies.iter().map(|&b| (b, &terrain)), DT);
+        pool.settling_hash()
+    };
+
+    assert_eq!(hash_for_order([1, 3]), hash_for_order([3, 1]));
+}

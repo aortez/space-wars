@@ -1475,3 +1475,330 @@ fn custom_query_dispatcher_is_not_bypassed_by_narrow_phase_fast_paths() {
         calls.load(Ordering::Relaxed)
     );
 }
+
+#[test]
+fn ccd_moving_dynamic_polyline_blocks_balls_at_and_above_partition_threshold() {
+    for substeps in [1, 4] {
+        let mut results = Vec::new();
+        for ball_count in [1usize, 15, 16, 18] {
+            let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+                gravity: Vec2::ZERO,
+                max_ccd_substeps: substeps,
+                ..Default::default()
+            });
+            let (_, box_body, box_col) = ball_ids(1);
+            // Dynamic non-CCD square polyline moving left at 180 m/s: its right
+            // edge moves from x=10 to x=7 over 1/60 s.
+            let polyline = ColliderShape::Polyline {
+                vertices: vec![
+                    Vec2::new(-10.0, -10.0),
+                    Vec2::new(10.0, -10.0),
+                    Vec2::new(10.0, 10.0),
+                    Vec2::new(-10.0, 10.0),
+                    Vec2::new(-10.0, -10.0),
+                ],
+            };
+            assert!(world.insert_body(
+                box_body,
+                BodySpec {
+                    kind: BodyKind::Dynamic,
+                    position: Vec2::ZERO,
+                    linear_velocity: Vec2::new(-180.0, 0.0),
+                    ccd_enabled: false,
+                    ..Default::default()
+                },
+                &[ColliderSpec {
+                    shape: polyline,
+                    ..ColliderSpec::ball(box_col, 0.1)
+                }],
+            ));
+            let mut probe_body = None;
+            for i in 0..ball_count {
+                let (_, b, c) = ball_ids(100 + i as u64);
+                let y = if i == 0 { 0.0 } else { (i as f32 - 8.0) * 0.4 };
+                if i == 0 {
+                    probe_body = Some(b);
+                }
+                assert!(world.insert_body(
+                    b,
+                    BodySpec {
+                        kind: BodyKind::Dynamic,
+                        position: Vec2::new(6.0, y),
+                        linear_velocity: Vec2::new(120.0, 0.0),
+                        ccd_enabled: true,
+                        ..Default::default()
+                    },
+                    &[ColliderSpec::ball(c, 0.1)],
+                ));
+            }
+            world.step(1.0 / 60.0);
+            let final_x = world.motion(probe_body.unwrap()).unwrap().position.x;
+            assert!(
+                final_x < 7.0,
+                "ball tunneled past moving polyline edge at x=7 (substeps={substeps}, count={ball_count}, x={final_x})"
+            );
+            results.push((ball_count, final_x));
+        }
+        // Threshold transition 15 -> 16 must not alter collision behavior.
+        assert!(
+            (results[1].1 - results[2].1).abs() < 1.0e-3,
+            "15 vs 16 CCD balls diverged: {results:?}"
+        );
+    }
+}
+
+#[test]
+fn contact_events_survive_solver_group_exclusion_and_match_clone() {
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::new(0.0, -20.0),
+        ..Default::default()
+    });
+    let (_, floor_body, floor_col) = ball_ids(1);
+    assert!(world.insert_body(
+        floor_body,
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: Vec2::new(0.0, -0.5),
+            ..Default::default()
+        },
+        &[ColliderSpec {
+            shape: ColliderShape::Cuboid {
+                half_width: 10.0,
+                half_height: 0.5,
+            },
+            ..ColliderSpec::ball(floor_col, 0.5)
+        }],
+    ));
+    let (_, ball_body, ball_col) = ball_ids(2);
+    assert!(world.insert_body(
+        ball_body,
+        BodySpec {
+            kind: BodyKind::Dynamic,
+            position: Vec2::new(0.0, 0.5),
+            ..Default::default()
+        },
+        &[ColliderSpec::ball(ball_col, 0.5)],
+    ));
+
+    world.step(1.0 / 60.0);
+    assert_eq!(world.contact_events().len(), 1);
+    assert!(world.contact_events()[0].impulse_magnitude > 0.0);
+
+    let changed = world.replace_solver_groups(CollisionGroups::ALL, CollisionGroups::NONE);
+    assert_eq!(changed, 2);
+
+    for step in 1..=3 {
+        world.step(1.0 / 60.0);
+        let cloned = world.clone();
+        assert_eq!(
+            world.contact_events().len(),
+            1,
+            "step {step}: persistent contact excluded by solver groups must still report an event"
+        );
+        assert_eq!(
+            world.contact_events(),
+            cloned.contact_events(),
+            "step {step}: live and cloned worlds must report identical contact events"
+        );
+    }
+}
+
+#[test]
+fn tank_route_query_detects_tiny_overlaps_at_large_world_coordinates() {
+    let check_obstacle = |label: &str, pos: Vec2, shape: ColliderShape| {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let (_, body, col) = ball_ids(1);
+        assert!(world.insert_body(
+            body,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: pos,
+                ..Default::default()
+            },
+            &[ColliderSpec {
+                shape,
+                ..ColliderSpec::ball(col, 0.5)
+            }],
+        ));
+        let clear_options = RayCastOptions {
+            max_distance: 0.0,
+            collision_groups: CollisionGroups::NONE,
+            ..Default::default()
+        };
+        let mut budget = 1024;
+        let res = world
+            .tank_route_query(
+                Vec2::new(2200.0, 0.0),
+                -Vec2::Y,
+                clear_options,
+                Vec2::new(2200.0, 0.0),
+                std::f32::consts::FRAC_PI_2,
+                1.2,
+                0.4,
+                CollisionGroups::ALL,
+                &mut budget,
+            )
+            .unwrap();
+        assert!(
+            !res.1,
+            "tiny {label} overlap at x=2200 must not be pruned as clear"
+        );
+    };
+
+    check_obstacle(
+        "cuboid",
+        Vec2::new(2200.0_f32 + 1.8501, 0.0),
+        ColliderShape::Cuboid {
+            half_width: 0.25011,
+            half_height: 1.0,
+        },
+    );
+    check_obstacle(
+        "ball",
+        Vec2::new(2200.0_f32 - 1.8501, 0.0),
+        ColliderShape::Ball { radius: 0.25011 },
+    );
+}
+
+#[test]
+fn contact_event_sort_packed_and_fallback_match_on_equal_impulse_ties() {
+    let run = |extra_role: u32| {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::new(0.0, -20.0),
+            max_ccd_substeps: 2,
+            ..Default::default()
+        });
+        let (_, floor_body, floor_col) = ball_ids(1);
+        assert!(world.insert_body(
+            floor_body,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(0.0, -0.5),
+                ..Default::default()
+            },
+            &[ColliderSpec {
+                shape: ColliderShape::Cuboid {
+                    half_width: 200.0,
+                    half_height: 0.5,
+                },
+                ..ColliderSpec::ball(floor_col, 0.5)
+            }],
+        ));
+        for i in 0..16u64 {
+            let entity = PhysicsId::new(10 + i);
+            let role = if i == 15 {
+                ColliderRole::new(extra_role)
+            } else {
+                ColliderRole::PRIMARY
+            };
+            let body = BodyId::new(entity, BodyRole::PRIMARY);
+            let col = ColliderId::new(entity, role, 0);
+            assert!(world.insert_body(
+                body,
+                BodySpec {
+                    kind: BodyKind::Dynamic,
+                    position: Vec2::new(i as f32 * 2.0, 0.5),
+                    linear_velocity: Vec2::new(6.0, 0.0),
+                    ccd_enabled: true,
+                    ..Default::default()
+                },
+                &[ColliderSpec::ball(col, 0.5)],
+            ));
+        }
+        world.step(1.0 / 60.0);
+        world
+            .contact_events()
+            .iter()
+            .filter(|e| e.collider_a.entity.value() < 25 && e.collider_b.entity.value() < 25)
+            .copied()
+            .collect::<Vec<_>>()
+    };
+
+    let packed = run(0);
+    let fallback = run(65_536);
+    assert!(!packed.is_empty());
+    assert_eq!(packed, fallback);
+}
+
+#[test]
+fn speculative_sliding_ball_preserves_signed_zero_warmstart_tangent_bits() {
+    use rapier2d::parry::query::DefaultQueryDispatcher;
+
+    let build = |vx: f32| {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let (_, floor_body, floor_col) = ball_ids(1);
+        assert!(world.insert_body(
+            floor_body,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(0.0, -0.5),
+                ..Default::default()
+            },
+            &[ColliderSpec {
+                shape: ColliderShape::Cuboid {
+                    half_width: 10.0,
+                    half_height: 0.5,
+                },
+                ..ColliderSpec::ball(floor_col, 0.5)
+            }],
+        ));
+        let (_, ball_body, ball_col) = ball_ids(2);
+        assert!(world.insert_body(
+            ball_body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new(0.0, 0.5 + 0.001),
+                linear_velocity: Vec2::new(vx, 0.0),
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(ball_col, 0.5)],
+        ));
+        world
+    };
+
+    let mut saw_neg_zero = false;
+    let mut saw_pos_zero = false;
+    for vx in [-1.0_f32, 1.0_f32] {
+        let mut fast = build(vx);
+        let mut reference = build(vx);
+        reference
+            .raw
+            .narrow_phase
+            .set_query_dispatcher(DefaultQueryDispatcher);
+        fast.step(1.0 / 60.0);
+        reference.step(1.0 / 60.0);
+
+        let fast_bits: Vec<u32> = fast
+            .raw
+            .contact_pairs()
+            .flat_map(|p| p.manifolds.iter())
+            .flat_map(|m| m.points.iter())
+            .map(|pt| pt.data.warmstart_tangent_impulse[0].to_bits())
+            .collect();
+        let ref_bits: Vec<u32> = reference
+            .raw
+            .contact_pairs()
+            .flat_map(|p| p.manifolds.iter())
+            .flat_map(|m| m.points.iter())
+            .map(|pt| pt.data.warmstart_tangent_impulse[0].to_bits())
+            .collect();
+        assert!(!fast_bits.is_empty());
+        saw_neg_zero |= fast_bits.contains(&(-0.0_f32).to_bits());
+        saw_pos_zero |= fast_bits.contains(&0.0_f32.to_bits());
+        assert_eq!(fast_bits, ref_bits);
+        assert_eq!(
+            fast.snapshot_bytes().unwrap(),
+            reference.snapshot_bytes().unwrap()
+        );
+    }
+    assert!(
+        saw_neg_zero && saw_pos_zero,
+        "opposite sliding directions must exercise both -0.0 and +0.0 warm-start tangent bits"
+    );
+}

@@ -7,6 +7,11 @@ use wide::f32x4 as Four;
 const FLAG_OPEN: u8 = 0x40;
 const FLAG_SPECIAL: u8 = 0x80;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_INJECT_WAVE_PANIC: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
 const Z: f32 = 0.0;
 const M: f32 = f32::from_bits(!0u32);
 const LANE_MASKS: [[f32; 4]; 16] = [
@@ -651,11 +656,21 @@ impl Wave {
             let seam_slice: &[usize] = seam;
             let fracture = burst.fracture;
             let work = burst.work;
+            #[cfg(test)]
+            let inject_panic = TEST_INJECT_WAVE_PANIC.with(std::cell::Cell::get);
 
             struct FinishGuard<'a>(&'a AtomicUsize);
             impl Drop for FinishGuard<'_> {
                 fn drop(&mut self) {
                     self.0.store(usize::MAX, Ordering::Release);
+                }
+            }
+            struct WorkerAbortGuard<'a>(&'a AtomicUsize, bool);
+            impl Drop for WorkerAbortGuard<'_> {
+                fn drop(&mut self) {
+                    if !self.1 {
+                        self.0.store(usize::MAX, Ordering::Release);
+                    }
                 }
             }
 
@@ -744,8 +759,21 @@ impl Wave {
                                 )
                             }
                         };
-                        while done.load(Ordering::Acquire) != seq {
+                        #[cfg(test)]
+                        if inject_panic == 1 {
+                            panic!("injected shatter wave caller panic");
+                        }
+                        let d = loop {
+                            let v = done.load(Ordering::Acquire);
+                            if v >= seq {
+                                break v;
+                            }
                             std::hint::spin_loop();
+                        };
+                        if d == usize::MAX {
+                            // Helper panicked; exit without consuming partial
+                            // output so `try_join` propagates the helper panic.
+                            break;
                         }
                         let hit_r = worker_hit.load(Ordering::Relaxed);
                         if hit_l || hit_r {
@@ -759,6 +787,7 @@ impl Wave {
                 },
                 || {
                     let ptrs = ptrs;
+                    let mut abort_guard = WorkerAbortGuard(&done, false);
                     let mut expected = 1usize;
                     loop {
                         let g = loop {
@@ -769,7 +798,12 @@ impl Wave {
                             std::hint::spin_loop();
                         };
                         if g == usize::MAX {
+                            abort_guard.1 = true;
                             break;
+                        }
+                        #[cfg(test)]
+                        if inject_panic == 2 {
+                            panic!("injected shatter wave helper panic");
                         }
                         let flags = step_flags.load(Ordering::Relaxed);
                         let src_idx = (flags & 1) as usize;

@@ -567,3 +567,90 @@ fn parallel_wave_matches_sequential_bit_for_bit_including_fractures() {
     assert!(!par.2.is_empty(), "test should trigger real fractures");
     assert_eq!(par, seq);
 }
+
+#[test]
+fn parallel_wave_propagates_helper_and_caller_panics_without_hanging() {
+    if !engine_core::parallel::enabled() {
+        return;
+    }
+    let cells: Vec<_> = (0..18)
+        .flat_map(|x| (0..20).map(move |y| CellCoord::new(x, y)))
+        .collect();
+    let index: BTreeMap<_, _> = cells
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| ((c.x, c.y), i))
+        .collect();
+    let mut links = Vec::new();
+    let mut nodes = Vec::new();
+    for (a, &c) in cells.iter().enumerate() {
+        nodes.push(Node {
+            u: Motion {
+                v: Vec2::new(0.01, -0.02),
+                spin: 0.0,
+            },
+            rate: Motion {
+                v: Vec2::new(0.1, 0.2),
+                spin: 0.0,
+            },
+        });
+        for (dx, dy, up) in [(1, 0, false), (0, 1, true)] {
+            if let Some(&b) = index.get(&(c.x + dx, c.y + dy)) {
+                let mut j = joint(a, b, c, up);
+                j.face.price = 100.0;
+                links.push(j);
+            }
+        }
+    }
+    let contact = wave::ContactProjection {
+        entry: index[&(9, 0)],
+        normal: Vec2::Y,
+        arm: 0.0,
+        local_mass: STEP.mass,
+        mass: STEP.mass,
+        inertia: STEP.inertia,
+    };
+    let links = std::sync::Arc::new(links);
+    for mode in [1u8, 2u8] {
+        let cells_c = cells.clone();
+        let nodes_c = nodes.clone();
+        let links_c = std::sync::Arc::clone(&links);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let mut panicked = false;
+            for _ in 0..1_000 {
+                wave::TEST_INJECT_WAVE_PANIC.with(|c| c.set(mode));
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut w = wave::Wave::new(&cells_c, &nodes_c, &links_c);
+                    let mut burst = Burst {
+                        work: 1.0,
+                        ..Default::default()
+                    };
+                    let mut open = BTreeSet::new();
+                    w.run_steps(&links_c, STEP, contact, 1, 4, 4, &mut burst, &mut open);
+                }));
+                wave::TEST_INJECT_WAVE_PANIC.with(|c| c.set(0));
+                if res.is_err() {
+                    panicked = true;
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            let _ = tx.send(panicked);
+        });
+        let panicked = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("shatter wave panic must not hang caller or helper");
+        handle.join().unwrap();
+        assert!(panicked, "expected injected panic mode {mode} to propagate");
+    }
+    // Verify the shared helper remains healthy for normal runs afterward.
+    let mut w = wave::Wave::new(&cells, &nodes, &links);
+    let mut burst = Burst {
+        work: 1.0,
+        ..Default::default()
+    };
+    let mut open = BTreeSet::new();
+    w.run_steps(&links, STEP, contact, 1, 4, 4, &mut burst, &mut open);
+    assert!(w.get(0).rate.v.x.is_finite());
+}

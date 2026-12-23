@@ -318,7 +318,13 @@ impl ComovingPartition {
                 .map(|node| node.aabb())
                 .unwrap_or_else(|| co.compute_aabb());
 
+            // Dynamic bodies without CCD have `ccd_vels` zeroed while `TOIEntry`
+            // still tests them at `next_position`, so only parentless colliders
+            // and stationary fixed bodies can certify a static clear disk.
+            let is_stationary_body =
+                rb.is_none_or(|b| b.is_fixed() && b.pos.position == b.pos.next_position);
             let clear_disk = if !co.is_sensor()
+                && is_stationary_body
                 && linvel == Vector::ZERO
                 && angvel == 0.0
                 && let Some(line) = co.shape.as_polyline()
