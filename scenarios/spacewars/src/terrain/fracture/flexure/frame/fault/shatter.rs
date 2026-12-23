@@ -162,41 +162,38 @@ fn propagate(
         mass,
         inertia,
     };
+    let contact_proj = wave::ContactProjection {
+        entry,
+        normal,
+        arm,
+        local_mass,
+        mass,
+        inertia,
+    };
+    const INTERVAL: usize = STEPS / 24;
     wave.drift(dt);
-    for step in 1..=STEPS {
-        // Only the measured face is supported. Project out closing motion at
-        // the contact, including the moment about its cell centre. Let it lift.
-        let mut n = wave.get(entry);
-        let penetration = n.u.v.dot(normal) + arm * n.u.spin;
-        if penetration > 0. {
-            let correction = local_mass * penetration;
-            n.u.v -= normal * (correction / mass);
-            n.u.spin -= arm * correction / inertia;
-            let approach = local_mass * (n.rate.v.dot(normal) + arm * n.rate.spin).max(0.);
-            n.rate.v -= normal * (approach / mass);
-            n.rate.spin -= arm * approach / inertia;
-        }
-        wave.set(entry, n);
-        wave.transmit_and_drift(
+    for frame_idx in 0..24 {
+        let first_step = frame_idx * INTERVAL + 1;
+        wave.run_steps(
             &links,
             integration,
-            step as f32 * dt * 1000.,
+            contact_proj,
+            first_step,
+            INTERVAL,
+            STEPS,
             burst,
             open,
-            step < STEPS,
         );
-        if step.is_multiple_of(STEPS / 24) {
-            burst.frames.push(
-                mesh.cells
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, &c)| {
-                        let load = wave.take_peak(i);
-                        (load.abs() > 0.0001).then(|| (field.cell_center(c), load))
-                    })
-                    .collect(),
-            );
-        }
+        burst.frames.push(
+            mesh.cells
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &c)| {
+                    let load = wave.take_peak(i);
+                    (load.abs() > 0.0001).then(|| (field.cell_center(c), load))
+                })
+                .collect(),
+        );
     }
     for (i, n) in nodes.iter_mut().enumerate() {
         *n = wave.get(i);

@@ -90,7 +90,7 @@ pub fn solve_traced(
     lifts: &mut [dust::Lift],
     record: impl FnMut(CellCoord, f32),
 ) -> Response {
-    run::<SIDE>(
+    run::<SIDE, false>(
         field,
         Source {
             entry,
@@ -108,7 +108,136 @@ pub fn solve_traced(
 mod wave;
 pub use wave::{Sample, Wave};
 
-fn run<const SIDE: usize>(
+const MAX_STRIDE: usize = 68;
+const MAX_GRID_LEN: usize = (LONG_SIDE + 2) * MAX_STRIDE;
+
+struct PulseScratch {
+    solid: Vec<bool>,
+    ox: Vec<f32>,
+    oy: Vec<f32>,
+    vx: Vec<f32>,
+    vy: Vec<f32>,
+    peak_x: Vec<f32>,
+    peak_y: Vec<f32>,
+    strain_sq: Vec<f32>,
+    opening_sq: Vec<f32>,
+    signed_peak: Vec<f32>,
+    mask_h: Vec<f32>,
+    mask_v: Vec<f32>,
+    mask_d: Vec<f32>,
+}
+
+impl PulseScratch {
+    fn new() -> Self {
+        Self {
+            solid: vec![false; MAX_GRID_LEN],
+            ox: vec![0.0; MAX_GRID_LEN],
+            oy: vec![0.0; MAX_GRID_LEN],
+            vx: vec![0.0; MAX_GRID_LEN],
+            vy: vec![0.0; MAX_GRID_LEN],
+            peak_x: vec![0.0; MAX_GRID_LEN],
+            peak_y: vec![0.0; MAX_GRID_LEN],
+            strain_sq: vec![0.0; MAX_GRID_LEN],
+            opening_sq: vec![0.0; MAX_GRID_LEN],
+            signed_peak: vec![0.0; MAX_GRID_LEN],
+            mask_h: vec![0.0; MAX_GRID_LEN],
+            mask_v: vec![0.0; MAX_GRID_LEN],
+            mask_d: vec![0.0; MAX_GRID_LEN],
+        }
+    }
+
+    fn reset(&mut self, len: usize) {
+        self.solid[..len].fill(false);
+        self.ox[..len].fill(0.0);
+        self.oy[..len].fill(0.0);
+        self.vx[..len].fill(0.0);
+        self.vy[..len].fill(0.0);
+        self.peak_x[..len].fill(0.0);
+        self.peak_y[..len].fill(0.0);
+        self.strain_sq[..len].fill(0.0);
+        self.opening_sq[..len].fill(0.0);
+        self.signed_peak[..len].fill(0.0);
+        self.mask_h[..len].fill(0.0);
+        self.mask_v[..len].fill(0.0);
+        self.mask_d[..len].fill(0.0);
+    }
+}
+
+std::thread_local! {
+    static PULSE_SCRATCH: std::cell::RefCell<PulseScratch> =
+        std::cell::RefCell::new(PulseScratch::new());
+}
+
+#[inline(always)]
+fn above_1(a: wide::f32x4, b: wide::f32x4) -> wide::f32x4 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use core::arch::aarch64::{float32x4_t, vextq_f32};
+        // SAFETY: `[f32; 4]` and `float32x4_t` have identical 16-byte layout.
+        unsafe {
+            let va: float32x4_t = core::mem::transmute(a.to_array());
+            let vb: float32x4_t = core::mem::transmute(b.to_array());
+            let out: [f32; 4] = core::mem::transmute(vextq_f32::<1>(va, vb));
+            wide::f32x4::from_array(out)
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::{__m128, _mm_shuffle_ps};
+        // SAFETY: SSE2 is baseline on x86_64; `[f32; 4]` and `__m128` share layout.
+        unsafe {
+            let va: __m128 = core::mem::transmute(a.to_array());
+            let vb: __m128 = core::mem::transmute(b.to_array());
+            let hi = _mm_shuffle_ps::<0b00_00_11_10>(va, vb);
+            let res = _mm_shuffle_ps::<0b10_01_10_01>(va, hi);
+            let out: [f32; 4] = core::mem::transmute(res);
+            wide::f32x4::from_array(out)
+        }
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        let [_, x, y, z] = a.to_array();
+        wide::f32x4::from_array([x, y, z, b.as_array()[0]])
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn emit_frame_row(
+    frame: &mut Vec<Sample>,
+    base: usize,
+    r_lo: usize,
+    r_hi: usize,
+    cy: i32,
+    base_cell_x: i32,
+    half_mass: f32,
+    vx: &[f32],
+    vy: &[f32],
+    strain_sq: &mut [f32],
+    signed_peak: &mut [f32],
+) {
+    for gx in r_lo..=r_hi {
+        let slot = base + gx;
+        let sp = signed_peak[slot];
+        if sp != 0.0 {
+            let sp_abs = sp.abs();
+            if sp_abs > strain_sq[slot] {
+                strain_sq[slot] = sp_abs;
+            }
+            let signed_work = half_mass * sp;
+            if signed_work.abs() > 0.0001 {
+                frame.push(Sample {
+                    cell: CellCoord::new(base_cell_x + gx as i32, cy),
+                    signed_work,
+                    velocity: Vec2::new(vx[slot], vy[slot]),
+                });
+            }
+            signed_peak[slot] = 0.0;
+        }
+    }
+}
+
+fn run<const SIDE: usize, const EXTENDED: bool>(
     field: &Terrain,
     first: Source,
     second: Option<Source>,
@@ -122,11 +251,12 @@ fn run<const SIDE: usize>(
     // Padded regular grid: columns 1..=SIDE, rows 1..=SIDE, with a 1-cell zero
     // border on all sides and a 4-lane-aligned row stride so 4-wide SIMD loads
     // at x-1, x, and x+1 never cross bounds.
-    const STRIDE: usize = 68;
+    const STRIDE: usize = MAX_STRIDE;
     debug_assert!(SIDE + 4 <= STRIDE);
+    debug_assert_eq!(EXTENDED, wave.is_some());
 
-    let extended = wave.is_some();
-    let steps = if extended { LONG_STEPS } else { STEPS };
+    let extended = EXTENDED;
+    let steps = if EXTENDED { LONG_STEPS } else { STEPS };
     let radius = (SIDE / 2) as i32;
     let entry = second.map_or(first.entry, |b| {
         CellCoord::new(
@@ -142,569 +272,670 @@ fn run<const SIDE: usize>(
     let mut nodes = Vec::with_capacity(cells_cap);
 
     let grid_len = (SIDE + 2) * STRIDE;
-    let mut solid = vec![false; grid_len];
-    let mut ox = vec![0.0_f32; grid_len];
-    let mut oy = vec![0.0_f32; grid_len];
-    let mut vx = vec![0.0_f32; grid_len];
-    let mut vy = vec![0.0_f32; grid_len];
-    let mut ix = vec![0.0_f32; grid_len];
-    let mut iy = vec![0.0_f32; grid_len];
-    let mut peak_x = vec![0.0_f32; grid_len];
-    let mut peak_y = vec![0.0_f32; grid_len];
-    let mut strain_sq = vec![0.0_f32; grid_len];
-    let mut opening_sq = vec![0.0_f32; grid_len];
-    let mut signed_peak = vec![0.0_f32; grid_len];
-    let mut mask_h = vec![0.0_f32; grid_len];
-    let mut mask_v = vec![0.0_f32; grid_len];
-    let mut mask_d = vec![0.0_f32; grid_len];
+    PULSE_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        scratch.reset(grid_len);
+        let PulseScratch {
+            solid,
+            ox,
+            oy,
+            vx,
+            vy,
+            peak_x,
+            peak_y,
+            strain_sq,
+            opening_sq,
+            signed_peak,
+            mask_h,
+            mask_v,
+            mask_d,
+        } = &mut *scratch;
+        let all_bits = f32::from_bits(!0u32);
 
-    // Remember grid slot per occupied node in exact original scan order, plus
-    // occupied bounds per row so empty sky above a surface is skipped.
-    let mut node_slots = Vec::with_capacity(cells_cap);
-    let mut row_min_x = [SIDE + 1; STRIDE];
-    let mut row_max_x = [0usize; STRIDE];
-    let mut min_occ_y = SIDE + 1;
-    let mut max_occ_y = 0usize;
-    let mut weight = 0.0_f32;
-    for y in -radius..=radius {
-        if !y_range.contains(&y) {
-            continue;
-        }
-        let gy = (y + radius) as usize + 1;
-        for x in x_range.clone() {
-            let at = CellCoord::new(entry.x + x, entry.y + y);
-            let Some(cell) = field.cell(at).filter(|c| c.material != MaterialId::VOID) else {
-                continue;
-            };
-            let gx = (x + radius) as usize + 1;
-            let slot = gy * STRIDE + gx;
-            solid[slot] = true;
-            row_min_x[gy] = row_min_x[gy].min(gx);
-            row_max_x[gy] = row_max_x[gy].max(gx);
-            min_occ_y = min_occ_y.min(gy);
-            max_occ_y = max_occ_y.max(gy);
-            if solid[slot - 1] {
-                mask_h[slot] = 1.0;
-            }
-            if solid[slot - STRIDE] {
-                mask_v[slot] = 1.0;
-            }
-            if solid[slot - 1] && solid[slot - STRIDE] && solid[slot - STRIDE - 1] {
-                mask_d[slot] = 1.0;
-            }
-            let velocity = first.expansion(at);
-            weight += velocity.length_squared();
-            vx[slot] = velocity.x;
-            vy[slot] = velocity.y;
-            node_slots.push(slot);
-            nodes.push(Node {
-                cell: at,
-                durability: cell.durability,
-                peak: Vec2::ZERO,
-                strain_sq: 0.,
-                opening_sq: 0.,
-                bed: wave.as_ref().is_some_and(|w| w.bed == cell.material),
-            });
-        }
-    }
-
-    // Follow the actual supporting cells. Only the outward half of
-    // their motion can launch dirt resting on the surface.
-    let mut supports: Vec<_> = lifts
-        .iter_mut()
-        .filter_map(|lift| {
-            let x = lift.cell.x - entry.x + radius;
-            let y = lift.cell.y - entry.y + radius;
-            if !(0..SIDE as i32).contains(&x) || !(0..SIDE as i32).contains(&y) {
-                return None;
-            }
-            let slot = (y as usize + 1) * STRIDE + (x as usize + 1);
-            solid[slot].then_some((slot, lift))
-        })
-        .collect();
-
-    let speed = (2. * first.work / (mass * weight)).sqrt();
-    let mut work = first.work;
-    if let Some(other) = second {
-        let weight: f32 = nodes
-            .iter()
-            .map(|n| other.expansion(n.cell).length_squared())
-            .sum();
-        let speed_b = (2. * other.work / (mass * weight)).sqrt();
-        let mut energy = 0.;
-        for (n, &slot) in nodes.iter_mut().zip(&node_slots) {
-            let v = Vec2::new(vx[slot], vy[slot]) * speed + other.expansion(n.cell) * speed_b;
-            vx[slot] = v.x;
-            vy[slot] = v.y;
-            energy += 0.5 * mass * v.length_squared();
-        }
-        work += other.work;
-        let scale = if energy > work {
-            (work / energy).sqrt()
-        } else {
-            1.
-        };
-        work = work.min(energy);
-        for &slot in &node_slots {
-            vx[slot] *= scale;
-            vy[slot] *= scale;
-        }
-    } else {
-        for &slot in &node_slots {
-            vx[slot] *= speed;
-            vy[slot] *= speed;
-        }
-    }
-    for &slot in &node_slots {
-        peak_x[slot] = vx[slot];
-        peak_y[slot] = vy[slot];
-    }
-
-    let loss = -(1. - ROCK.damping).ln() / std::f32::consts::TAU;
-    let mut reach_y = second.map_or(0, |b| {
-        first.entry.y.abs_diff(b.entry.y).div_ceil(2) as usize
-    });
-    let mut reach_x = second.map_or(0, |b| {
-        first.entry.x.abs_diff(b.entry.x).div_ceil(2) as usize
-    });
-    for (_, lift) in &supports {
-        reach_y = reach_y.max(lift.cell.y.abs_diff(entry.y) as usize);
-        reach_x = reach_x.max(lift.cell.x.abs_diff(entry.x) as usize);
-    }
-
-    #[inline(always)]
-    fn load4(buf: &[f32], idx: usize) -> Four {
-        let arr: [f32; 4] = buf[idx..idx + 4].try_into().unwrap();
-        Four::from(arr)
-    }
-    #[inline(always)]
-    fn store4(buf: &mut [f32], idx: usize, v: Four) {
-        buf[idx..idx + 4].copy_from_slice(&v.to_array());
-    }
-
-    let v_courant = Four::splat(COURANT);
-    let v_loss = Four::splat(loss);
-    let v_k_ortho = Four::splat(2.0 / 3.0);
-    let v_k_diag = Four::splat(1.0 / 3.0);
-    let v_u = Four::splat(std::f32::consts::FRAC_1_SQRT_2);
-    let v_neg_u = Four::splat(-std::f32::consts::FRAC_1_SQRT_2);
-    let v_one_five = Four::splat(1.5);
-    let v_zero = Four::ZERO;
-
-    // Per-row scratch buffers for exact-order 4-wide SIMD bond evaluation.
-    let mut h_imp = [0.0_f32; STRIDE];
-    let mut h_str = [0.0_f32; STRIDE];
-    let mut h_sgn = [0.0_f32; STRIDE];
-    let mut v_imp = [0.0_f32; STRIDE];
-    let mut v_str = [0.0_f32; STRIDE];
-    let mut v_sgn = [0.0_f32; STRIDE];
-    let mut d1_ix = [0.0_f32; STRIDE];
-    let mut d1_iy = [0.0_f32; STRIDE];
-    let mut d1_str = [0.0_f32; STRIDE];
-    let mut d1_sgn = [0.0_f32; STRIDE];
-    let mut d2_ix = [0.0_f32; STRIDE];
-    let mut d2_iy = [0.0_f32; STRIDE];
-    let mut d2_str = [0.0_f32; STRIDE];
-    let mut d2_sgn = [0.0_f32; STRIDE];
-
-    let center = SIDE / 2 + 1;
-
-    for step in 0..steps {
-        for (slot, lift) in &mut supports {
-            let mut vel = Vec2::new(vx[*slot], vy[*slot]);
-            lift.press(&mut vel, mass);
-            vx[*slot] = vel.x;
-            vy[*slot] = vel.y;
-        }
-
-        // Exact advancing bounding box intersected with occupied terrain rows.
-        let span_y = reach_y + 1 + step;
-        let span_x = reach_x + 1 + step;
-        let y_lo = center.saturating_sub(span_y).max(min_occ_y);
-        let y_hi = (center + span_y + 1).min(max_occ_y);
-        if y_lo > y_hi {
-            if (step + 1).is_multiple_of(INTERVAL)
-                && let Some(w) = wave.as_mut()
-            {
-                w.frames.push(vec![]);
-            }
-            continue;
-        }
-        let x_lo = center.saturating_sub(span_x).max(1);
-        let x_hi = (center + span_x + 1).min(SIDE);
-        let x_simd_start = x_lo.saturating_sub(1).max(1);
-        let x_simd_end = (x_hi + 1).min(SIDE);
-        let row_y_lo = y_lo.saturating_sub(1).max(min_occ_y);
-
-        // Drift offsets and clear impulses inside occupied cells of the active window.
-        for gy in row_y_lo..=y_hi {
-            if row_max_x[gy] == 0 {
+        // Remember grid slot per occupied node in exact original scan order, plus
+        // occupied bounds per row so empty sky above a surface is skipped.
+        let mut node_slots = Vec::with_capacity(cells_cap);
+        let mut row_min_x = [SIDE + 1; STRIDE];
+        let mut row_max_x = [0usize; STRIDE];
+        let mut row_has_bed = [false; STRIDE];
+        let mut min_occ_y = SIDE + 1;
+        let mut max_occ_y = 0usize;
+        let mut weight = 0.0_f32;
+        for y in -radius..=radius {
+            if !y_range.contains(&y) {
                 continue;
             }
-            let r_lo = x_simd_start.max(row_min_x[gy]);
-            let r_hi = x_simd_end.min(row_max_x[gy]);
-            if r_lo > r_hi {
-                continue;
-            }
-            let base = gy * STRIDE;
-            let mut gx = r_lo;
-            while gx <= r_hi {
-                let idx = base + gx;
-                let nox = load4(&ox, idx) + load4(&vx, idx) * v_courant;
-                let noy = load4(&oy, idx) + load4(&vy, idx) * v_courant;
-                store4(&mut ox, idx, nox);
-                store4(&mut oy, idx, noy);
-                store4(&mut ix, idx, v_zero);
-                store4(&mut iy, idx, v_zero);
-                gx += 4;
+            let gy = (y + radius) as usize + 1;
+            for x in x_range.clone() {
+                let at = CellCoord::new(entry.x + x, entry.y + y);
+                let Some(cell) = field.cell(at).filter(|c| c.material != MaterialId::VOID) else {
+                    continue;
+                };
+                let gx = (x + radius) as usize + 1;
+                let slot = gy * STRIDE + gx;
+                solid[slot] = true;
+                row_min_x[gy] = row_min_x[gy].min(gx);
+                row_max_x[gy] = row_max_x[gy].max(gx);
+                min_occ_y = min_occ_y.min(gy);
+                max_occ_y = max_occ_y.max(gy);
+                if solid[slot - 1] {
+                    mask_h[slot] = all_bits;
+                }
+                if solid[slot - STRIDE] {
+                    mask_v[slot] = all_bits;
+                }
+                if solid[slot - 1] && solid[slot - STRIDE] && solid[slot - STRIDE - 1] {
+                    mask_d[slot] = all_bits;
+                }
+                let velocity = first.expansion(at);
+                weight += velocity.length_squared();
+                vx[slot] = velocity.x;
+                vy[slot] = velocity.y;
+                let is_bed = wave.as_ref().is_some_and(|w| w.bed == cell.material);
+                if is_bed {
+                    row_has_bed[gy] = true;
+                }
+                node_slots.push(slot);
+                nodes.push(Node {
+                    cell: at,
+                    durability: cell.durability,
+                    peak: Vec2::ZERO,
+                    strain_sq: 0.,
+                    opening_sq: 0.,
+                    bed: is_bed,
+                });
             }
         }
 
-        // Evaluate all four bond families per active row in 4-wide SIMD, then
-        // scatter into row gy and gy-1 in the exact original scan order.
-        for gy in y_lo..=y_hi {
-            if row_max_x[gy] == 0 {
-                continue;
-            }
-            let b_lo = x_simd_start.max(row_min_x[gy]);
-            let b_hi = x_simd_end.min(row_max_x[gy]);
-            if b_lo > b_hi {
-                continue;
-            }
-            // Scattering updates gx-1 (via H(gx), D2(gx), D1(gx)) so include b_lo-1.
-            let s_lo = b_lo.saturating_sub(1).max(1);
-            let s_hi = b_hi;
-            let base = gy * STRIDE;
-            let below = (gy - 1) * STRIDE;
-
-            // Zero sentinels just outside [b_lo..=b_hi] for gx and gx+1 reads.
-            if s_lo < b_lo {
-                h_imp[s_lo] = 0.0;
-                h_str[s_lo] = 0.0;
-                h_sgn[s_lo] = 0.0;
-                v_imp[s_lo] = 0.0;
-                v_str[s_lo] = 0.0;
-                v_sgn[s_lo] = 0.0;
-                d1_ix[s_lo] = 0.0;
-                d1_iy[s_lo] = 0.0;
-                d1_str[s_lo] = 0.0;
-                d1_sgn[s_lo] = 0.0;
-                d2_ix[s_lo] = 0.0;
-                d2_iy[s_lo] = 0.0;
-                d2_str[s_lo] = 0.0;
-                d2_sgn[s_lo] = 0.0;
-            }
-            let sentinel = (b_hi + 4).min(STRIDE - 1);
-            for gx in b_hi + 1..=sentinel {
-                h_imp[gx] = 0.0;
-                h_str[gx] = 0.0;
-                h_sgn[gx] = 0.0;
-                v_imp[gx] = 0.0;
-                v_str[gx] = 0.0;
-                v_sgn[gx] = 0.0;
-                d1_ix[gx] = 0.0;
-                d1_iy[gx] = 0.0;
-                d1_str[gx] = 0.0;
-                d1_sgn[gx] = 0.0;
-                d2_ix[gx] = 0.0;
-                d2_iy[gx] = 0.0;
-                d2_str[gx] = 0.0;
-                d2_sgn[gx] = 0.0;
-            }
-
-            let mut gx = b_lo;
-            while gx <= b_hi {
-                let cur = base + gx;
-                let left = cur - 1;
-                let down = below + gx;
-                let dl = down - 1;
-
-                let ox_c = load4(&ox, cur);
-                let oy_c = load4(&oy, cur);
-                let vx_c = load4(&vx, cur);
-                let vy_c = load4(&vy, cur);
-                let ox_l = load4(&ox, left);
-                let oy_l = load4(&oy, left);
-                let vx_l = load4(&vx, left);
-                let vy_l = load4(&vy, left);
-                let ox_d = load4(&ox, down);
-                let oy_d = load4(&oy, down);
-                let vx_d = load4(&vx, down);
-                let vy_d = load4(&vy, down);
-                let ox_dl = load4(&ox, dl);
-                let oy_dl = load4(&oy, dl);
-                let vx_dl = load4(&vx, dl);
-                let vy_dl = load4(&vy, dl);
-
-                // Horizontal bond: (left -> cur), axis = (1, 0), k = 2/3.
-                let mh = load4(&mask_h, cur);
-                let mh_on = mh.simd_gt(v_zero);
-                let sh = ox_c - ox_l;
-                let rh = vx_c - vx_l;
-                let ih = mh_on.select(v_k_ortho * (sh + rh * v_loss) * v_courant, v_zero);
-                let sth = mh_on.select(sh * sh * v_k_ortho * v_one_five, v_zero);
-                let sgh = sh.simd_lt(v_zero).select(-sth, sth);
-                store4(&mut h_imp, gx, ih);
-                store4(&mut h_str, gx, sth);
-                store4(&mut h_sgn, gx, sgh);
-
-                // Vertical bond: (down -> cur), axis = (0, 1), k = 2/3.
-                let mv = load4(&mask_v, cur);
-                let mv_on = mv.simd_gt(v_zero);
-                let sv = oy_c - oy_d;
-                let rv = vy_c - vy_d;
-                let iv = mv_on.select(v_k_ortho * (sv + rv * v_loss) * v_courant, v_zero);
-                let stv = mv_on.select(sv * sv * v_k_ortho * v_one_five, v_zero);
-                let sgv = sv.simd_lt(v_zero).select(-stv, stv);
-                store4(&mut v_imp, gx, iv);
-                store4(&mut v_str, gx, stv);
-                store4(&mut v_sgn, gx, sgv);
-
-                // Diagonal 1: (dl -> cur), axis = (+u, +u), k = 1/3.
-                let md = load4(&mask_d, cur);
-                let md_on = md.simd_gt(v_zero);
-                let sd1 = (ox_c - ox_dl) * v_u + (oy_c - oy_dl) * v_u;
-                let rd1 = (vx_c - vx_dl) * v_u + (vy_c - vy_dl) * v_u;
-                let sc1 = v_k_diag * (sd1 + rd1 * v_loss) * v_courant;
-                let id1x = md_on.select(v_u * sc1, v_zero);
-                let std1 = md_on.select(sd1 * sd1 * v_k_diag * v_one_five, v_zero);
-                let sgd1 = sd1.simd_lt(v_zero).select(-std1, std1);
-                store4(&mut d1_ix, gx, id1x);
-                store4(&mut d1_iy, gx, id1x);
-                store4(&mut d1_str, gx, std1);
-                store4(&mut d1_sgn, gx, sgd1);
-
-                // Diagonal 2: (down -> left), axis = (-u, +u), k = 1/3.
-                let sd2 = (ox_l - ox_d) * v_neg_u + (oy_l - oy_d) * v_u;
-                let rd2 = (vx_l - vx_d) * v_neg_u + (vy_l - vy_d) * v_u;
-                let sc2 = v_k_diag * (sd2 + rd2 * v_loss) * v_courant;
-                let id2x = md_on.select(v_neg_u * sc2, v_zero);
-                let id2y = md_on.select(v_u * sc2, v_zero);
-                let std2 = md_on.select(sd2 * sd2 * v_k_diag * v_one_five, v_zero);
-                let sgd2 = sd2.simd_lt(v_zero).select(-std2, std2);
-                store4(&mut d2_ix, gx, id2x);
-                store4(&mut d2_iy, gx, id2y);
-                store4(&mut d2_str, gx, std2);
-                store4(&mut d2_sgn, gx, sgd2);
-
-                gx += 4;
-            }
-
-            // Apply row gy's contributions to row gy-1 (terms 6, 7, 8) and
-            // row gy (terms 1..5) in exact original bond order.
-            let mut gx = s_lo;
-            while gx <= s_hi {
-                let cur = base + gx;
-                let down = below + gx;
-
-                // Contributions to row gy-1: +V(gx), +D2(gx), +D1(gx+1).
-                let mut ix_d = load4(&ix, down);
-                let mut iy_d = load4(&iy, down);
-                iy_d += load4(&v_imp, gx);
-                ix_d += load4(&d2_ix, gx);
-                iy_d += load4(&d2_iy, gx);
-                ix_d += load4(&d1_ix, gx + 1);
-                iy_d += load4(&d1_iy, gx + 1);
-                store4(&mut ix, down, ix_d);
-                store4(&mut iy, down, iy_d);
-
-                // Contributions to row gy: -H(gx), -V(gx), -D1(gx), +H(gx+1), -D2(gx+1).
-                let mut ix_c = load4(&ix, cur);
-                let mut iy_c = load4(&iy, cur);
-                ix_c -= load4(&h_imp, gx);
-                iy_c -= load4(&v_imp, gx);
-                ix_c -= load4(&d1_ix, gx);
-                iy_c -= load4(&d1_iy, gx);
-                ix_c += load4(&h_imp, gx + 1);
-                ix_c -= load4(&d2_ix, gx + 1);
-                iy_c -= load4(&d2_iy, gx + 1);
-                store4(&mut ix, cur, ix_c);
-                store4(&mut iy, cur, iy_c);
-
-                if extended {
-                    let mut op_d = load4(&opening_sq, down);
-                    let mut sp_d = load4(&signed_peak, down);
-                    for (st, sg) in [
-                        (load4(&v_str, gx), load4(&v_sgn, gx)),
-                        (load4(&d2_str, gx), load4(&d2_sgn, gx)),
-                        (load4(&d1_str, gx + 1), load4(&d1_sgn, gx + 1)),
-                    ] {
-                        op_d = op_d.fast_max(sg);
-                        sp_d = st.simd_gt(sp_d.abs()).select(sg, sp_d);
-                    }
-                    store4(&mut opening_sq, down, op_d);
-                    store4(&mut signed_peak, down, sp_d);
-
-                    let mut op_c = load4(&opening_sq, cur);
-                    let mut sp_c = load4(&signed_peak, cur);
-                    for (st, sg) in [
-                        (load4(&h_str, gx), load4(&h_sgn, gx)),
-                        (load4(&v_str, gx), load4(&v_sgn, gx)),
-                        (load4(&d1_str, gx), load4(&d1_sgn, gx)),
-                        (load4(&h_str, gx + 1), load4(&h_sgn, gx + 1)),
-                        (load4(&d2_str, gx + 1), load4(&d2_sgn, gx + 1)),
-                    ] {
-                        op_c = op_c.fast_max(sg);
-                        sp_c = st.simd_gt(sp_c.abs()).select(sg, sp_c);
-                    }
-                    store4(&mut opening_sq, cur, op_c);
-                    store4(&mut signed_peak, cur, sp_c);
+        // Follow the actual supporting cells. Only the outward half of
+        // their motion can launch dirt resting on the surface.
+        let mut row_has_support = [false; STRIDE];
+        let mut supports: Vec<_> = lifts
+            .iter_mut()
+            .filter_map(|lift| {
+                let x = lift.cell.x - entry.x + radius;
+                let y = lift.cell.y - entry.y + radius;
+                if !(0..SIDE as i32).contains(&x) || !(0..SIDE as i32).contains(&y) {
+                    return None;
+                }
+                let gy = y as usize + 1;
+                let slot = gy * STRIDE + (x as usize + 1);
+                if solid[slot] {
+                    row_has_support[gy] = true;
+                    Some((slot, lift))
                 } else {
-                    let mut st_d = load4(&strain_sq, down);
-                    st_d = st_d
-                        .fast_max(load4(&v_str, gx))
-                        .fast_max(load4(&d2_str, gx))
-                        .fast_max(load4(&d1_str, gx + 1));
-                    store4(&mut strain_sq, down, st_d);
-
-                    let mut st_c = load4(&strain_sq, cur);
-                    st_c = st_c
-                        .fast_max(load4(&h_str, gx))
-                        .fast_max(load4(&v_str, gx))
-                        .fast_max(load4(&d1_str, gx))
-                        .fast_max(load4(&h_str, gx + 1))
-                        .fast_max(load4(&d2_str, gx + 1));
-                    store4(&mut strain_sq, cur, st_c);
+                    None
                 }
+            })
+            .collect();
 
+        let speed = (2. * first.work / (mass * weight)).sqrt();
+        let mut work = first.work;
+        if let Some(other) = second {
+            let weight: f32 = nodes
+                .iter()
+                .map(|n| other.expansion(n.cell).length_squared())
+                .sum();
+            let speed_b = (2. * other.work / (mass * weight)).sqrt();
+            let mut energy = 0.;
+            for (n, &slot) in nodes.iter_mut().zip(&node_slots) {
+                let v = Vec2::new(vx[slot], vy[slot]) * speed + other.expansion(n.cell) * speed_b;
+                vx[slot] = v.x;
+                vy[slot] = v.y;
+                energy += 0.5 * mass * v.length_squared();
+            }
+            work += other.work;
+            let scale = if energy > work {
+                (work / energy).sqrt()
+            } else {
+                1.
+            };
+            work = work.min(energy);
+            for &slot in &node_slots {
+                vx[slot] *= scale;
+                vy[slot] *= scale;
+            }
+        } else {
+            for &slot in &node_slots {
+                vx[slot] *= speed;
+                vy[slot] *= speed;
+            }
+        }
+        for &slot in &node_slots {
+            peak_x[slot] = vx[slot];
+            peak_y[slot] = vy[slot];
+        }
+
+        let loss = -(1. - ROCK.damping).ln() / std::f32::consts::TAU;
+        let mut reach_y = second.map_or(0, |b| {
+            first.entry.y.abs_diff(b.entry.y).div_ceil(2) as usize
+        });
+        let mut reach_x = second.map_or(0, |b| {
+            first.entry.x.abs_diff(b.entry.x).div_ceil(2) as usize
+        });
+        for (_, lift) in &supports {
+            reach_y = reach_y.max(lift.cell.y.abs_diff(entry.y) as usize);
+            reach_x = reach_x.max(lift.cell.x.abs_diff(entry.x) as usize);
+        }
+
+        #[inline(always)]
+        fn load4(buf: &[f32], idx: usize) -> Four {
+            debug_assert!(idx + 4 <= buf.len());
+            // SAFETY: padded grid has stride `STRIDE >= SIDE + 4` and all
+            // active `gx <= SIDE` so `idx + 4 <= buf.len()` always holds.
+            let arr =
+                unsafe { core::ptr::read_unaligned(buf.as_ptr().add(idx) as *const [f32; 4]) };
+            Four::from_array(arr)
+        }
+        #[inline(always)]
+        fn store4(buf: &mut [f32], idx: usize, v: Four) {
+            debug_assert!(idx + 4 <= buf.len());
+            // SAFETY: padded grid has stride `STRIDE >= SIDE + 4` and all
+            // active `gx <= SIDE` so `idx + 4 <= buf.len()` always holds.
+            unsafe {
+                core::ptr::write_unaligned(
+                    buf.as_mut_ptr().add(idx) as *mut [f32; 4],
+                    v.to_array(),
+                );
+            }
+        }
+        #[inline(always)]
+        fn zero_range(buf: &mut [f32; STRIDE], lo: usize, hi: usize) {
+            let mut gx = lo;
+            while gx <= hi {
+                store4(buf, gx, Four::ZERO);
                 gx += 4;
             }
         }
 
-        if (step + 1).is_multiple_of(INTERVAL)
-            && let Some(w) = wave.as_mut()
-        {
-            let mut frame = vec![];
-            for (node, &slot) in nodes.iter().zip(&node_slots) {
-                let sp = signed_peak[slot];
-                strain_sq[slot] = strain_sq[slot].max(sp.abs());
-                let signed_work = 0.5 * mass * sp;
-                if signed_work.abs() > 0.0001 {
-                    frame.push(Sample {
-                        cell: node.cell,
-                        signed_work,
-                        velocity: Vec2::new(vx[slot], vy[slot]),
-                    });
-                }
-                signed_peak[slot] = 0.0;
-            }
-            w.frames.push(frame);
-        }
+        let v_courant = Four::splat(COURANT);
+        let v_loss = Four::splat(loss);
+        let v_k_ortho = Four::splat(2.0 / 3.0);
+        let v_k_diag = Four::splat(1.0 / 3.0);
+        let v_u = Four::splat(std::f32::consts::FRAC_1_SQRT_2);
+        let v_neg_u = Four::splat(-std::f32::consts::FRAC_1_SQRT_2);
+        let v_one_five = Four::splat(1.5);
+        let v_zero = Four::ZERO;
 
-        // Update velocities and peak velocities inside occupied cells of the active window.
-        for gy in row_y_lo..=y_hi {
+        let mut prev_ix = [0.0_f32; STRIDE];
+        let mut prev_iy = [0.0_f32; STRIDE];
+        let mut cur_ix = [0.0_f32; STRIDE];
+        let mut cur_iy = [0.0_f32; STRIDE];
+        let mut row_drifted = [false; STRIDE];
+
+        let center = SIDE / 2 + 1;
+        let half_mass = 0.5 * mass;
+        let base_cell_x = entry.x - radius - 1;
+        let base_cell_y = entry.y - radius - 1;
+
+        #[allow(clippy::too_many_arguments)]
+        #[inline(always)]
+        fn finalize_row(
+            gy: usize,
+            x_simd_start: usize,
+            x_simd_end: usize,
+            row_min_x: &[usize; STRIDE],
+            row_max_x: &[usize; STRIDE],
+            row_has_support: &[bool; STRIDE],
+            row_drifted: &mut [bool; STRIDE],
+            row_ix: &[f32; STRIDE],
+            row_iy: &[f32; STRIDE],
+            ox: &mut [f32],
+            oy: &mut [f32],
+            vx: &mut [f32],
+            vy: &mut [f32],
+            peak_x: &mut [f32],
+            peak_y: &mut [f32],
+            strain_sq: &mut [f32],
+            signed_peak: &mut [f32],
+            v_courant: Four,
+            drift_next: bool,
+            frame: Option<&mut Vec<Sample>>,
+            half_mass: f32,
+            base_cell_x: i32,
+            base_cell_y: i32,
+        ) {
             if row_max_x[gy] == 0 {
-                continue;
+                return;
             }
             let r_lo = x_simd_start.max(row_min_x[gy]);
             let r_hi = x_simd_end.min(row_max_x[gy]);
             if r_lo > r_hi {
-                continue;
+                return;
             }
             let base = gy * STRIDE;
+            if let Some(frame) = frame {
+                emit_frame_row(
+                    frame,
+                    base,
+                    r_lo,
+                    r_hi,
+                    base_cell_y + gy as i32,
+                    base_cell_x,
+                    half_mass,
+                    vx,
+                    vy,
+                    strain_sq,
+                    signed_peak,
+                );
+            }
+            let do_drift = drift_next && !row_has_support[gy];
             let mut gx = r_lo;
             while gx <= r_hi {
                 let idx = base + gx;
-                let nvx = load4(&vx, idx) + load4(&ix, idx);
-                let nvy = load4(&vy, idx) + load4(&iy, idx);
-                store4(&mut vx, idx, nvx);
-                store4(&mut vy, idx, nvy);
-                let px = load4(&peak_x, idx);
-                let py = load4(&peak_y, idx);
+                let nvx = load4(vx, idx) + load4(row_ix, gx);
+                let nvy = load4(vy, idx) + load4(row_iy, gx);
+                store4(vx, idx, nvx);
+                store4(vy, idx, nvy);
+                let px = load4(peak_x, idx);
+                let py = load4(peak_y, idx);
                 let better = (nvx * nvx + nvy * nvy).simd_gt(px * px + py * py);
-                store4(&mut peak_x, idx, better.select(nvx, px));
-                store4(&mut peak_y, idx, better.select(nvy, py));
+                store4(peak_x, idx, better.select(nvx, px));
+                store4(peak_y, idx, better.select(nvy, py));
+                if do_drift {
+                    let nox = load4(ox, idx) + nvx * v_courant;
+                    let noy = load4(oy, idx) + nvy * v_courant;
+                    store4(ox, idx, nox);
+                    store4(oy, idx, noy);
+                }
                 gx += 4;
             }
+            row_drifted[gy] = do_drift;
         }
-    }
 
-    for (node, &slot) in nodes.iter_mut().zip(&node_slots) {
-        node.peak = Vec2::new(peak_x[slot], peak_y[slot]);
-        node.strain_sq = strain_sq[slot];
-        node.opening_sq = opening_sq[slot];
-    }
+        for step in 0..steps {
+            for (slot, lift) in &mut supports {
+                let mut vel = Vec2::new(vx[*slot], vy[*slot]);
+                lift.press(&mut vel, mass);
+                vx[*slot] = vel.x;
+                vy[*slot] = vel.y;
+            }
 
-    let mut response = Response {
-        edits: Vec::new(),
-        kicks: Vec::new(),
-        fracture: 0.,
-        limited: 0,
-    };
-    // A packet exchanged momentum during the solve. Debit that delivery
-    // once, before competing peaks can spend work on cuts and ejection.
-    let lifted = lifts.iter().map(dust::Lift::energy).sum::<f32>();
-    if lifted > work {
-        let scale = (work / lifted).sqrt();
-        for lift in lifts {
-            lift.speed *= scale;
-        }
-        return response;
-    }
-    let work = work - lifted;
-    let limit_sq = ROCK.strength.powi(2) / (ROCK.stiffness * ROCK.density);
-    let cost = ROCK.toughness * width * width * DEPTH / f32::from(HARDNESS);
-    // Stress below the elastic limit leaves no damage. Peaks occur at
-    // different instants, so their sum can exceed the whole incoming budget.
-    let price = |n: &Node| if n.bed { cost * BED_TOUGHNESS } else { cost };
-    let load = |node: &Node| {
-        let excess = (node.strain_sq - limit_sq).max(0.);
-        0.5 * mass
-            * if node.bed {
-                excess.max(node.opening_sq - limit_sq * BED_STRENGTH.powi(2))
-            } else {
-                excess
+            // Exact advancing bounding box intersected with occupied terrain rows.
+            let span_y = reach_y + 1 + step;
+            let span_x = reach_x + 1 + step;
+            let y_lo = center.saturating_sub(span_y).max(min_occ_y);
+            let y_hi = (center + span_y + 1).min(max_occ_y);
+            if y_lo > y_hi {
+                if (step + 1).is_multiple_of(INTERVAL)
+                    && let Some(w) = wave.as_mut()
+                {
+                    w.frames.push(vec![]);
+                }
+                continue;
             }
-    };
-    let demand = |node: &Node| load(node).min(price(node) * node.durability as f32);
-    let total: f32 = nodes.iter().map(demand).sum();
-    let fraction = if total > work { work / total } else { 1. };
-    for node in nodes {
-        record(node.cell, 0.5 * mass * node.strain_sq);
-        let cost = price(&node);
-        let spent = (demand(&node) * fraction / cost + 1e-5).floor() as u8;
-        if spent == 0 {
-            continue;
-        }
-        response.fracture += spent as f32 * cost;
-        response.edits.push(TerrainEdit {
-            brush: Brush::Circle {
-                center: node.cell,
-                radius: 0,
-            },
-            mode: EditMode::Damage(spent),
-        });
-        if spent >= node.durability {
-            if node.bed {
-                wave.as_mut().unwrap().failures.push(node.cell);
+            assert!(y_lo >= 1 && y_hi < STRIDE);
+            let x_lo = center.saturating_sub(span_x).max(1);
+            let x_hi = (center + span_x + 1).min(SIDE);
+            let x_simd_start = x_lo.saturating_sub(1).max(1);
+            let x_simd_end = (x_hi + 1).min(SIDE);
+            let row_y_lo = y_lo.saturating_sub(1).max(min_occ_y);
+
+            // Drift only rows not already pre-drifted by the previous step
+            // (step 0, newly entered frontier rows, and rows with surface lifts).
+            for gy in row_y_lo..=y_hi {
+                if row_drifted[gy] || row_max_x[gy] == 0 {
+                    continue;
+                }
+                let r_lo = x_simd_start.max(row_min_x[gy]);
+                let r_hi = x_simd_end.min(row_max_x[gy]);
+                if r_lo <= r_hi {
+                    let base = gy * STRIDE;
+                    let mut gx = r_lo;
+                    while gx <= r_hi {
+                        let idx = base + gx;
+                        let nox = load4(ox, idx) + load4(vx, idx) * v_courant;
+                        let noy = load4(oy, idx) + load4(vy, idx) * v_courant;
+                        store4(ox, idx, nox);
+                        store4(oy, idx, noy);
+                        gx += 4;
+                    }
+                }
+                row_drifted[gy] = true;
             }
-            response.kicks.push(Kick {
-                edit: response.edits.len() - 1,
-                cell: node.cell,
-                velocity: node.peak,
-                excess: (load(&node) * fraction - spent as f32 * cost).max(0.),
-                fine: false,
+
+            let emit_frame = extended && (step + 1).is_multiple_of(INTERVAL);
+            let mut frame = if emit_frame { Some(Vec::new()) } else { None };
+            let drift_next = step + 1 < steps;
+
+            let clear_lo = x_simd_start.saturating_sub(1).max(1);
+            let clear_hi = x_simd_end;
+            zero_range(&mut prev_ix, clear_lo, clear_hi);
+            zero_range(&mut prev_iy, clear_lo, clear_hi);
+
+            // Single streaming row pass scanning chunks right-to-left: each
+            // chunk needs only lane 0 of the right neighbor (6 carry regs),
+            // eliminating both per-row bond arrays and duplicate eval_chunk.
+            for gy in y_lo..=y_hi {
+                let mut cur_touched = false;
+                if row_max_x[gy] != 0 {
+                    let b_lo = x_simd_start.max(row_min_x[gy]);
+                    let b_hi = x_simd_end.min(row_max_x[gy]);
+                    if b_lo <= b_hi {
+                        cur_touched = true;
+                        let s_lo = b_lo.saturating_sub(1).max(1);
+                        let s_hi = b_hi;
+                        let base = gy * STRIDE;
+                        let below = (gy - 1) * STRIDE;
+
+                        if clear_lo < s_lo {
+                            zero_range(&mut cur_ix, clear_lo, s_lo - 1);
+                            zero_range(&mut cur_iy, clear_lo, s_lo - 1);
+                        }
+                        if s_hi < clear_hi {
+                            zero_range(&mut cur_ix, s_hi + 1, clear_hi);
+                            zero_range(&mut cur_iy, s_hi + 1, clear_hi);
+                        }
+
+                        let down_bed = extended && row_has_bed[gy - 1];
+                        let cur_bed = extended && row_has_bed[gy];
+
+                        let mut next_h_imp = Four::ZERO;
+                        let mut next_h_sgn = Four::ZERO;
+                        let mut next_d1_ix = Four::ZERO;
+                        let mut next_d1_sgn = Four::ZERO;
+                        let mut next_d2_iy = Four::ZERO;
+                        let mut next_d2_sgn = Four::ZERO;
+
+                        let mut gx = s_lo + ((s_hi - s_lo) / 4) * 4;
+                        loop {
+                            let cur = base + gx;
+                            let down = below + gx;
+
+                            let ox_c = load4(ox, cur);
+                            let oy_c = load4(oy, cur);
+                            let vx_c = load4(vx, cur);
+                            let vy_c = load4(vy, cur);
+                            let ox_d = load4(ox, down);
+                            let oy_d = load4(oy, down);
+                            let vx_d = load4(vx, down);
+                            let vy_d = load4(vy, down);
+
+                            // Vertical bond: (down -> cur), axis = (0, 1), k = 2/3.
+                            let mv = load4(mask_v, cur);
+                            let sv = oy_c - oy_d;
+                            let rv = vy_c - vy_d;
+                            let v_imp = (v_k_ortho * (sv + rv * v_loss) * v_courant) & mv;
+                            let stv = (sv * sv * v_k_ortho * v_one_five) & mv;
+                            let v_sgn = sv.simd_lt(v_zero).select(-stv, stv);
+
+                            // Horizontal bond: (left -> cur), axis = (1, 0), k = 2/3.
+                            let ox_l = load4(ox, cur - 1);
+                            let vx_l = load4(vx, cur - 1);
+                            let mh = load4(mask_h, cur);
+                            let sh = ox_c - ox_l;
+                            let rh = vx_c - vx_l;
+                            let h_imp = (v_k_ortho * (sh + rh * v_loss) * v_courant) & mh;
+                            let sth = (sh * sh * v_k_ortho * v_one_five) & mh;
+                            let h_sgn = sh.simd_lt(v_zero).select(-sth, sth);
+
+                            // Diagonal 2: (down -> left), axis = (-u, +u), k = 1/3 (ix == -iy).
+                            let oy_l = load4(oy, cur - 1);
+                            let vy_l = load4(vy, cur - 1);
+                            let md = load4(mask_d, cur);
+                            let sd2 = (ox_l - ox_d) * v_neg_u + (oy_l - oy_d) * v_u;
+                            let rd2 = (vx_l - vx_d) * v_neg_u + (vy_l - vy_d) * v_u;
+                            let sc2 = v_k_diag * (sd2 + rd2 * v_loss) * v_courant;
+                            let d2_iy = (v_u * sc2) & md;
+                            let std2 = (sd2 * sd2 * v_k_diag * v_one_five) & md;
+                            let d2_sgn = sd2.simd_lt(v_zero).select(-std2, std2);
+
+                            // Diagonal 1: (dl -> cur), axis = (+u, +u), k = 1/3 (iy == ix).
+                            let ox_dl = load4(ox, down - 1);
+                            let oy_dl = load4(oy, down - 1);
+                            let vx_dl = load4(vx, down - 1);
+                            let vy_dl = load4(vy, down - 1);
+                            let sd1 = (ox_c - ox_dl) * v_u + (oy_c - oy_dl) * v_u;
+                            let rd1 = (vx_c - vx_dl) * v_u + (vy_c - vy_dl) * v_u;
+                            let sc1 = v_k_diag * (sd1 + rd1 * v_loss) * v_courant;
+                            let d1_ix = (v_u * sc1) & md;
+                            let std1 = (sd1 * sd1 * v_k_diag * v_one_five) & md;
+                            let d1_sgn = sd1.simd_lt(v_zero).select(-std1, std1);
+
+                            let h_p = above_1(h_imp, next_h_imp);
+                            let d1_p = above_1(d1_ix, next_d1_ix);
+                            let d2_p = above_1(d2_iy, next_d2_iy);
+                            next_h_imp = h_imp;
+                            next_d1_ix = d1_ix;
+                            next_d2_iy = d2_iy;
+
+                            let ix_d = load4(&prev_ix, gx) - d2_iy + d1_p;
+                            let iy_d = load4(&prev_iy, gx) + v_imp + d2_iy + d1_p;
+                            store4(&mut prev_ix, gx, ix_d);
+                            store4(&mut prev_iy, gx, iy_d);
+
+                            let ix_c = ((v_zero - h_imp) - d1_ix) + h_p + d2_p;
+                            let iy_c = ((v_zero - v_imp) - d1_ix) - d2_p;
+                            store4(&mut cur_ix, gx, ix_c);
+                            store4(&mut cur_iy, gx, iy_c);
+
+                            let h_sgn_p = above_1(h_sgn, next_h_sgn);
+                            let d1_sgn_p = above_1(d1_sgn, next_d1_sgn);
+                            let d2_sgn_p = above_1(d2_sgn, next_d2_sgn);
+                            next_h_sgn = h_sgn;
+                            next_d1_sgn = d1_sgn;
+                            next_d2_sgn = d2_sgn;
+
+                            if EXTENDED {
+                                if down_bed {
+                                    let op_d = load4(opening_sq, down)
+                                        .fast_max(v_sgn)
+                                        .fast_max(d2_sgn)
+                                        .fast_max(d1_sgn_p);
+                                    store4(opening_sq, down, op_d);
+                                }
+                                let mut sp_d = load4(signed_peak, down);
+                                let mut sp_d_abs = sp_d.abs();
+                                for (sg, st) in
+                                    [(v_sgn, stv), (d2_sgn, std2), (d1_sgn_p, d1_sgn_p.abs())]
+                                {
+                                    sp_d = st.simd_gt(sp_d_abs).select(sg, sp_d);
+                                    sp_d_abs = sp_d_abs.fast_max(st);
+                                }
+                                store4(signed_peak, down, sp_d);
+
+                                if cur_bed {
+                                    let op_c = load4(opening_sq, cur)
+                                        .fast_max(h_sgn)
+                                        .fast_max(v_sgn)
+                                        .fast_max(d1_sgn)
+                                        .fast_max(h_sgn_p)
+                                        .fast_max(d2_sgn_p);
+                                    store4(opening_sq, cur, op_c);
+                                }
+                                let mut sp_c = load4(signed_peak, cur);
+                                let mut sp_c_abs = sp_c.abs();
+                                for (sg, st) in [
+                                    (h_sgn, sth),
+                                    (v_sgn, stv),
+                                    (d1_sgn, std1),
+                                    (h_sgn_p, h_sgn_p.abs()),
+                                    (d2_sgn_p, d2_sgn_p.abs()),
+                                ] {
+                                    sp_c = st.simd_gt(sp_c_abs).select(sg, sp_c);
+                                    sp_c_abs = sp_c_abs.fast_max(st);
+                                }
+                                store4(signed_peak, cur, sp_c);
+                            } else {
+                                let st_d = load4(strain_sq, down)
+                                    .fast_max(stv)
+                                    .fast_max(std2)
+                                    .fast_max(d1_sgn_p.abs());
+                                store4(strain_sq, down, st_d);
+
+                                let st_c = load4(strain_sq, cur)
+                                    .fast_max(sth)
+                                    .fast_max(stv)
+                                    .fast_max(std1)
+                                    .fast_max(h_sgn_p.abs())
+                                    .fast_max(d2_sgn_p.abs());
+                                store4(strain_sq, cur, st_c);
+                            }
+
+                            if gx == s_lo {
+                                break;
+                            }
+                            gx -= 4;
+                        }
+                    }
+                }
+
+                // Row `gy - 1` will not be touched again this step; finalize it now.
+                if gy > row_y_lo {
+                    finalize_row(
+                        gy - 1,
+                        x_simd_start,
+                        x_simd_end,
+                        &row_min_x,
+                        &row_max_x,
+                        &row_has_support,
+                        &mut row_drifted,
+                        &prev_ix,
+                        &prev_iy,
+                        ox,
+                        oy,
+                        vx,
+                        vy,
+                        peak_x,
+                        peak_y,
+                        strain_sq,
+                        signed_peak,
+                        v_courant,
+                        drift_next,
+                        frame.as_mut(),
+                        half_mass,
+                        base_cell_x,
+                        base_cell_y,
+                    );
+                }
+                if cur_touched {
+                    std::mem::swap(&mut prev_ix, &mut cur_ix);
+                    std::mem::swap(&mut prev_iy, &mut cur_iy);
+                } else {
+                    zero_range(&mut prev_ix, clear_lo, clear_hi);
+                    zero_range(&mut prev_iy, clear_lo, clear_hi);
+                }
+            }
+
+            // Finalize the top active row `y_hi`.
+            finalize_row(
+                y_hi,
+                x_simd_start,
+                x_simd_end,
+                &row_min_x,
+                &row_max_x,
+                &row_has_support,
+                &mut row_drifted,
+                &prev_ix,
+                &prev_iy,
+                ox,
+                oy,
+                vx,
+                vy,
+                peak_x,
+                peak_y,
+                strain_sq,
+                signed_peak,
+                v_courant,
+                drift_next,
+                frame.as_mut(),
+                half_mass,
+                base_cell_x,
+                base_cell_y,
+            );
+
+            if let (Some(frame), Some(w)) = (frame, wave.as_mut()) {
+                w.frames.push(frame);
+            }
+        }
+
+        for (node, &slot) in nodes.iter_mut().zip(&node_slots) {
+            node.peak = Vec2::new(peak_x[slot], peak_y[slot]);
+            node.strain_sq = strain_sq[slot];
+            node.opening_sq = opening_sq[slot];
+        }
+
+        let mut response = Response {
+            edits: Vec::new(),
+            kicks: Vec::new(),
+            fracture: 0.,
+            limited: 0,
+        };
+        // A packet exchanged momentum during the solve. Debit that delivery
+        // once, before competing peaks can spend work on cuts and ejection.
+        let lifted = lifts.iter().map(dust::Lift::energy).sum::<f32>();
+        if lifted > work {
+            let scale = (work / lifted).sqrt();
+            for lift in lifts {
+                lift.speed *= scale;
+            }
+            return response;
+        }
+        let work = work - lifted;
+        let limit_sq = ROCK.strength.powi(2) / (ROCK.stiffness * ROCK.density);
+        let cost = ROCK.toughness * width * width * DEPTH / f32::from(HARDNESS);
+        // Stress below the elastic limit leaves no damage. Peaks occur at
+        // different instants, so their sum can exceed the whole incoming budget.
+        let price = |n: &Node| if n.bed { cost * BED_TOUGHNESS } else { cost };
+        let load = |node: &Node| {
+            let excess = (node.strain_sq - limit_sq).max(0.);
+            0.5 * mass
+                * if node.bed {
+                    excess.max(node.opening_sq - limit_sq * BED_STRENGTH.powi(2))
+                } else {
+                    excess
+                }
+        };
+        let demand = |node: &Node| load(node).min(price(node) * node.durability as f32);
+        let total: f32 = nodes.iter().map(demand).sum();
+        let fraction = if total > work { work / total } else { 1. };
+        for node in nodes {
+            record(node.cell, 0.5 * mass * node.strain_sq);
+            let cost = price(&node);
+            let spent = (demand(&node) * fraction / cost + 1e-5).floor() as u8;
+            if spent == 0 {
+                continue;
+            }
+            response.fracture += spent as f32 * cost;
+            response.edits.push(TerrainEdit {
+                brush: Brush::Circle {
+                    center: node.cell,
+                    radius: 0,
+                },
+                mode: EditMode::Damage(spent),
             });
+            if spent >= node.durability {
+                if node.bed {
+                    wave.as_mut().unwrap().failures.push(node.cell);
+                }
+                response.kicks.push(Kick {
+                    edit: response.edits.len() - 1,
+                    cell: node.cell,
+                    velocity: node.peak,
+                    excess: (load(&node) * fraction - spent as f32 * cost).max(0.),
+                    fine: false,
+                });
+            }
         }
-    }
-    if let Some(room) = fine_room {
-        response.subdivide(room, work, cost * f32::from(HARDNESS));
-    }
-    let kinetic: f32 = response
-        .kicks
-        .iter()
-        .map(|k| 0.5 * mass * k.velocity.length_squared())
-        .sum();
-    if kinetic > 0. {
-        // The peaks are not simultaneous. Cap their combined launch energy
-        // at the unspent work surviving half a reference cycle.
-        let recovered = (work - response.fracture).max(0.) * (1. - ROCK.damping).sqrt();
-        let scale = (recovered / kinetic).min(1.).sqrt();
-        for k in &mut response.kicks {
-            k.velocity *= scale;
+        if let Some(room) = fine_room {
+            response.subdivide(room, work, cost * f32::from(HARDNESS));
         }
-    }
-    response
+        let kinetic: f32 = response
+            .kicks
+            .iter()
+            .map(|k| 0.5 * mass * k.velocity.length_squared())
+            .sum();
+        if kinetic > 0. {
+            // The peaks are not simultaneous. Cap their combined launch energy
+            // at the unspent work surviving half a reference cycle.
+            let recovered = (work - response.fracture).max(0.) * (1. - ROCK.damping).sqrt();
+            let scale = (recovered / kinetic).min(1.).sqrt();
+            for k in &mut response.kicks {
+                k.velocity *= scale;
+            }
+        }
+        response
+    })
 }
 
 impl Response {

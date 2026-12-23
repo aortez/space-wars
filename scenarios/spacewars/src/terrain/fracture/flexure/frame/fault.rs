@@ -274,8 +274,12 @@ impl Mesh {
 
         #[cfg(feature = "ccd-diagnostics")]
         let trace_assemble2 = crate::step_diagnostics::Scope::new("hill.assemble");
+        let reuse_vals = support
+            .take()
+            .and_then(|prev| Arc::try_unwrap(prev).ok())
+            .map(|prev| prev.factor.into_vals());
         let raw_links: Vec<_> = links.iter().map(|m| m.link).collect();
-        let mut k = sparse::SparseFactor::new(&self.cells, &raw_links);
+        let mut k = sparse::SparseFactor::new_with_buf(&self.cells, &raw_links, reuse_vals);
         for m in &links {
             k.add_link(m.link, f64::from(w), m.stiffness);
         }

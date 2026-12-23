@@ -340,3 +340,117 @@ fn a_new_impact_can_split_a_survivor() {
     assert!(next.pieces.len() > 1);
     assert_eq!((s.stale, s.refused), (0, 0));
 }
+
+#[test]
+fn run_steps_matches_step_by_step_transmit_bit_for_bit() {
+    // Exercise holes, partial columns, an interior contact cell, intact
+    // uniform faces, open faces, and mid-block cracks that force fallback.
+    for entry_idx in [0usize, 17, 52] {
+        let cells: Vec<_> = (0..12)
+            .flat_map(|x| {
+                (0..14)
+                    .filter(move |&y| !(x == 5 && (4..8).contains(&y)))
+                    .map(move |y| CellCoord::new(x, y))
+            })
+            .collect();
+        let entry = entry_idx.min(cells.len() - 1);
+        let mut links = Vec::new();
+        let mut nodes = Vec::new();
+        for (a, &c) in cells.iter().enumerate() {
+            let val = |i: usize| ((a * 19 + i * 7) % 37) as f32 * 0.02 - 0.35;
+            nodes.push(Node {
+                u: Motion {
+                    v: Vec2::new(val(0), val(1)),
+                    spin: val(2),
+                },
+                rate: Motion {
+                    v: Vec2::new(val(3), val(4)),
+                    spin: val(5),
+                },
+            });
+            for (dx, dy) in [(1, 0), (0, 1)] {
+                let other = CellCoord::new(c.x + dx, c.y + dy);
+                if let Some(b) = cells.iter().position(|&cell| cell == other) {
+                    let mut link = joint(a, b, c, dy == 1);
+                    if a == entry && dy == 0 {
+                        link.face.price = 0.25;
+                    } else {
+                        link.face.price = 100.0;
+                    }
+                    links.push(link);
+                }
+            }
+        }
+        let contact = wave::ContactProjection {
+            entry,
+            normal: Vec2::new(0.6, -0.8),
+            arm: 0.12,
+            local_mass: 0.2,
+            mass: STEP.mass,
+            inertia: STEP.inertia,
+        };
+        let mut wf = wave::Wave::new(&cells, &nodes, &links);
+        let mut seq = wave::Wave::new(&cells, &nodes, &links);
+        wf.drift(STEP.dt);
+        seq.drift(STEP.dt);
+        let mut burst_wf = Burst {
+            work: 5.0,
+            ..Default::default()
+        };
+        let mut burst_seq = burst_wf.clone();
+        let mut open_wf = BTreeSet::new();
+        let mut open_seq = BTreeSet::new();
+
+        const TOTAL: usize = 32;
+        wf.run_steps(
+            &links,
+            STEP,
+            contact,
+            1,
+            TOTAL,
+            TOTAL,
+            &mut burst_wf,
+            &mut open_wf,
+        );
+        for s in 1..=TOTAL {
+            let mut n = seq.get(entry);
+            let pen = n.u.v.dot(contact.normal) + contact.arm * n.u.spin;
+            if pen > 0. {
+                let corr = contact.local_mass * pen;
+                n.u.v -= contact.normal * (corr / contact.mass);
+                n.u.spin -= contact.arm * corr / contact.inertia;
+                let app = contact.local_mass
+                    * (n.rate.v.dot(contact.normal) + contact.arm * n.rate.spin).max(0.);
+                n.rate.v -= contact.normal * (app / contact.mass);
+                n.rate.spin -= contact.arm * app / contact.inertia;
+            }
+            seq.set(entry, n);
+            seq.transmit(
+                &links,
+                STEP,
+                s as f32 * STEP.dt * 1000.,
+                &mut burst_seq,
+                &mut open_seq,
+            );
+            if s < TOTAL {
+                seq.drift(STEP.dt);
+            }
+        }
+
+        assert_eq!(open_wf, open_seq);
+        assert_eq!(burst_wf.fracture.to_bits(), burst_seq.fracture.to_bits());
+        assert_eq!(burst_wf.breaks.len(), burst_seq.breaks.len());
+        for (a, b) in burst_wf.breaks.iter().zip(&burst_seq.breaks) {
+            assert_eq!(a.ms.to_bits(), b.ms.to_bits());
+            assert_eq!(a.face.energy.to_bits(), b.face.energy.to_bits());
+        }
+        let bits = |m: Motion| [m.v.x, m.v.y, m.spin].map(f32::to_bits);
+        for i in 0..cells.len() {
+            let a = wf.get(i);
+            let b = seq.get(i);
+            assert_eq!(bits(a.u), bits(b.u), "u mismatch at cell {i}");
+            assert_eq!(bits(a.rate), bits(b.rate), "rate mismatch at cell {i}");
+            assert_eq!(wf.take_peak(i).to_bits(), seq.take_peak(i).to_bits());
+        }
+    }
+}

@@ -42,7 +42,7 @@ impl Wave {
         lifts: &mut [dust::Lift],
     ) -> Response {
         self.begin(field, entry);
-        run::<LONG_SIDE>(
+        run::<LONG_SIDE, true>(
             field,
             Source {
                 entry,
@@ -83,7 +83,7 @@ impl Wave {
         {
             return None;
         }
-        Some(run::<LONG_SIDE>(
+        Some(run::<LONG_SIDE, true>(
             field,
             a,
             Some(b),
