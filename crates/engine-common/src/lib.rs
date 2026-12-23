@@ -160,6 +160,8 @@ pub struct Settings {
     pub launch: LaunchSettings,
     pub launcher: LauncherSettings,
     pub clock: ClockSettings,
+    /// Local presentation preference. PNGs never enter the simulated Clock.
+    pub local_clock_art: bool,
     pub chess: ChessSettings,
     pub nes: NesSettings,
     pub spacewars: SpacewarsSettings,

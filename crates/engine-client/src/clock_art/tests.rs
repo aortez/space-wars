@@ -101,3 +101,243 @@ fn drawing_outside_the_original_mask_is_visible_and_flagged() {
         }
     }
 }
+
+#[test]
+fn animated_pecks_begin_with_the_selected_png() {
+    for selected in [2, 4] {
+        let options = ArtOptions {
+            selected,
+            playing: true,
+            ..Default::default()
+        };
+        assert_eq!(options.sample(0).0, selected as usize);
+        assert_eq!(options.sample(10).0, selected as usize - 1);
+        assert_eq!(options.sample(20).0, selected as usize);
+    }
+}
+
+#[test]
+fn playable_duck_uses_new_art_only_for_the_requested_frame() {
+    use engine_common::Scenario;
+    use scenario_clock::{
+        ClockAction, ClockConfig, ClockReading, ClockScenario, creature_art::Pack,
+    };
+    use std::time::Duration;
+    let mut state = ClockScenario::init(ClockConfig::default(), 42);
+    ClockScenario::step(
+        &mut state,
+        &[
+            ClockAction::set_reading(ClockReading::new(12, 34, 0).unwrap()),
+            ClockAction::toggle_player_duck(1),
+        ],
+        Duration::ZERO,
+    );
+    for _ in 0..120 {
+        ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+    }
+    let render = || ClockScenario::render_frame(&state);
+    let original = render();
+    let mut pack = Pack::new(Sprite::ALL.map(Sprite::original).into());
+    assert_eq!(pack.draw_frame(render), original);
+    for pixel in pack.drawings[0].pixels_mut().iter_mut().flatten() {
+        *pixel = RenderColor::rgb(0.0, 1.0, 0.25);
+    }
+    assert_ne!(pack.draw_frame(render), original);
+    assert_eq!(render(), original);
+}
+
+#[test]
+fn the_new_templates_animate_and_mirror_without_touching_the_png() {
+    for sprite in [
+        Sprite::NeonTetra,
+        Sprite::ZebraDanio,
+        Sprite::Corydoras,
+        Sprite::Spider,
+        Sprite::Spaceling,
+    ] {
+        let drawing = sprite.original();
+        let options = ArtOptions {
+            selected: sprite as i32,
+            playing: true,
+            ..Default::default()
+        };
+        assert_eq!(options.sprite(), sprite);
+        let still = drawing.preview(options.sample(0).1);
+        let moving = options.sample(4).1;
+        assert_ne!(still, drawing.preview(moving));
+        assert_ne!(
+            still,
+            drawing.preview(Pose {
+                left: true,
+                ..Pose::default()
+            })
+        );
+        assert_ne!(
+            drawing.preview(moving),
+            drawing.preview(Pose {
+                accessory: true,
+                ..moving
+            })
+        );
+        assert_eq!(drawing, sprite.original());
+    }
+}
+
+#[test]
+fn aquarium_and_spider_apply_only_the_loaded_drawing_and_restore_the_native_frame() {
+    use engine_common::Scenario;
+    use scenario_clock::{
+        ClockAction, ClockConfig, ClockReading, ClockScenario, creature_art::Pack,
+    };
+    use std::time::Duration;
+    for (event, ticks, sprites) in [
+        (
+            ClockEventKind::Aquarium,
+            20 * 60,
+            &[Sprite::NeonTetra, Sprite::ZebraDanio, Sprite::Corydoras][..],
+        ),
+        (ClockEventKind::Spider, 120, &[Sprite::Spider][..]),
+    ] {
+        let mut state = ClockScenario::init(ClockConfig::default(), 42);
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(12, 34, 0).unwrap()),
+                ClockAction::trigger_event(event),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..ticks {
+            ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+        }
+        let render = || ClockScenario::render_frame(&state);
+        let original = render();
+        assert_eq!(Pack::new(vec![]).draw_frame(render), original);
+        for &sprite in sprites {
+            // Compare the same scene before and after repainting the dark eyes.
+            // Spotlights can tint every pixel, even a unique test color.
+            let template = Pack::new(vec![sprite.original()]).draw_frame(render);
+            assert_ne!(template, original, "{sprite:?}");
+            let mut custom = sprite.original();
+            for pixel in custom.pixels_mut().iter_mut().flatten() {
+                if pixel.r < 0.1 && pixel.g < 0.1 {
+                    *pixel = RenderColor::RED;
+                }
+            }
+            let changed = Pack::new(vec![custom]).draw_frame(render);
+            assert_ne!(changed, template, "{sprite:?}");
+            assert_eq!(render(), original);
+        }
+    }
+}
+
+#[test]
+fn spaceling_png_follows_the_pilot_without_replacing_the_original() {
+    use engine_common::Scenario;
+    use scenario_clock::{
+        ActivityOutcome, ActivityRequest, ClockAction, ClockConfig, ClockReading, ClockScenario,
+        creature_art::Pack,
+    };
+    use std::time::Duration;
+    let mut state = ClockScenario::init(ClockConfig::default(), 42);
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_reading(
+            ClockReading::new(12, 34, 0).unwrap(),
+        )],
+        Duration::ZERO,
+    );
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::activity(ActivityRequest {
+            serial: 1,
+            activity: ClockActivity::PreviewSpaceling,
+            expected: Some(ActivityOutcome::Start),
+        })],
+        Duration::ZERO,
+    );
+    let mut suit = Sprite::Spaceling.original();
+    let template = Pack::new(vec![suit.clone()]);
+    for pixel in suit.pixels_mut().iter_mut().flatten() {
+        *pixel = RenderColor::RED;
+    }
+    let mut edited = Pack::new(vec![suit]);
+    for ticks in [0, 45, 180] {
+        for _ in 0..ticks {
+            ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+        }
+        let pilot = state.stranded_state().unwrap();
+        assert!(pilot.spaceling.is_some());
+        let render = || ClockScenario::render_frame(&state);
+        let built_in = render();
+        let original = template.draw_frame(render);
+        assert_ne!(built_in, original);
+        let room = edited.draw_frame(render);
+        assert_ne!(original, room);
+        assert_eq!(room.camera, built_in.camera);
+        edited.follow_pilot = true;
+        let mut close = edited.draw_frame(render);
+        assert!(close.camera.height < room.camera.height);
+        close.camera = room.camera;
+        assert_eq!(
+            close, room,
+            "the camera must not resize the pilot or the scene"
+        );
+        edited.follow_pilot = false;
+        assert_eq!(render(), built_in);
+        assert_eq!(state.stranded_state().unwrap(), pilot);
+    }
+    state.set_aspect_ratio(1.0);
+    edited.follow_pilot = true;
+    let render = || ClockScenario::render_frame(&state);
+    assert_eq!(edited.draw_frame(render).camera, render().camera);
+}
+
+#[test]
+fn a_bird_folder_keeps_its_edits_and_adds_the_missing_creatures() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path();
+    let duck = indexed_duck(255);
+    fs::write(folder.join("duck.png"), &duck).unwrap();
+    let mut spider = Drawing::new(Sprite::Spider);
+    spider.refresh(folder);
+    assert!(spider.loaded().is_none());
+    export(folder).unwrap();
+    assert_eq!(fs::read(folder.join("duck.png")).unwrap(), duck);
+    let file = folder.join("spider.png");
+    let good = fs::read(&file).unwrap();
+    assert!(spider.refresh(folder));
+    assert_eq!(spider.loaded().as_ref(), Some(&spider.original));
+    fs::write(&file, b"partial").unwrap();
+    assert!(spider.refresh(folder));
+    assert!(spider.error.is_some());
+    assert_eq!(spider.loaded().as_ref(), Some(&spider.original));
+    fs::write(file, good).unwrap();
+    assert!(spider.refresh(folder));
+    assert_eq!(spider.error, None);
+}
+
+#[test]
+fn opening_a_nine_png_library_only_adds_the_suit() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path();
+    export(path).unwrap();
+    fs::remove_file(path.join("spaceling.png")).unwrap();
+    let custom = indexed_duck(255);
+    fs::write(path.join("duck.png"), &custom).unwrap();
+    let originals: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| {
+            let file = entry.unwrap().path();
+            (file.clone(), fs::read(file).unwrap())
+        })
+        .collect();
+    assert_eq!(originals.len(), 9);
+    export(path).unwrap();
+    for (file, contents) in originals {
+        assert_eq!(fs::read(file).unwrap(), contents);
+    }
+    let mut pilot = Drawing::new(Sprite::Spaceling);
+    assert!(pilot.refresh(path));
+    assert_eq!(pilot.loaded(), Some(pilot.original));
+}

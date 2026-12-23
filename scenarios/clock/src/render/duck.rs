@@ -533,7 +533,7 @@ pub(super) fn silhouette_on_layer(
     layer: i32,
     place: &impl Fn(Vec2) -> Vec2,
 ) {
-    draw(frame, pose, layer, place, |_, _, cell| color(cell));
+    super::creature_art::Sprite::Duck.with_ink(color, |ink| draw(frame, pose, layer, place, ink));
 }
 
 pub(super) fn color(cell: u8) -> Option<RenderColor> {

@@ -112,7 +112,13 @@ pub(super) fn render(frame: &mut RenderFrame, crow: &Crow, layout: Layout, chris
 /// Draws a crow as `pose` has it. Code-native pixel silhouette, shared by
 /// raster and vector adapters.
 pub(super) fn silhouette(frame: &mut RenderFrame, pose: &Pose) {
-    draw(frame, pose, |_, _, ink| color(ink));
+    use super::creature_art::Sprite;
+    let sprite = if pose.pecking {
+        Sprite::CrowPeck
+    } else {
+        Sprite::Crow
+    };
+    sprite.with_ink(color, |ink| draw(frame, pose, ink));
 }
 
 pub(super) fn color(ink: u8) -> Option<RenderColor> {

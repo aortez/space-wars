@@ -15,6 +15,7 @@ pub(crate) struct ScreenVisibility {
     pub(crate) launcher: bool,
     pub(crate) training: bool,
     pub(crate) genomes: bool,
+    pub(crate) art_studio: bool,
     pub(crate) launcher_controls: bool,
     pub(crate) launcher_settings: bool,
     pub(crate) touch_test: bool,
@@ -37,6 +38,12 @@ pub(crate) fn classify_screen(visibility: ScreenVisibility) -> UiScreen {
         }
     } else if visibility.launcher_busy {
         UiScreen::LauncherBusy
+    } else if visibility.art_studio {
+        if visibility.launcher {
+            UiScreen::LauncherArtStudio
+        } else {
+            UiScreen::PauseArtStudio
+        }
     } else if visibility.touch_test {
         UiScreen::LauncherTouchTest
     } else if visibility.launcher {
@@ -97,6 +104,8 @@ pub(crate) fn classify_screen(visibility: ScreenVisibility) -> UiScreen {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct UiInventoryContext {
+    pub(crate) art_focus: i32,
+    pub(crate) art_controls: Vec<UiControl>,
     pub(crate) updates_controls: Vec<UiControl>,
     pub(crate) updates_selected: Option<String>,
     pub(crate) updates_message: String,
@@ -241,6 +250,15 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
             error: None,
         },
         UiScreen::LauncherMain => launcher_main_inventory(context),
+        UiScreen::LauncherArtStudio | UiScreen::PauseArtStudio => UiInventory {
+            selected_control: context
+                .art_controls
+                .get(context.art_focus as usize)
+                .map(|c| c.id.clone()),
+            controls: context.art_controls.clone(),
+            actions: UiAction::ALL.to_vec(),
+            error: None,
+        },
         UiScreen::LauncherGenomes => UiInventory {
             selected_control: Some(context.genome_selected.clone()),
             controls: context.genome_controls.clone(),
@@ -350,9 +368,9 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
         UiScreen::LauncherSettings if context.selected_scenario == "clock" => {
             launcher_clock_inventory(context)
         }
-        UiScreen::LauncherClockLook | UiScreen::LauncherClockEvents => {
-            launcher_clock_inventory(context)
-        }
+        UiScreen::LauncherClockLook
+        | UiScreen::LauncherClockArtwork
+        | UiScreen::LauncherClockEvents => launcher_clock_inventory(context),
         UiScreen::LauncherSettings => launcher_settings_inventory(context),
         UiScreen::LauncherControls => launcher_controls_inventory(context),
         UiScreen::LauncherTouchTest => UiInventory {
@@ -390,6 +408,7 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
         | UiScreen::PauseMore
         | UiScreen::PauseClock
         | UiScreen::PauseClockLook
+        | UiScreen::PauseClockArtwork
         | UiScreen::PauseClockEvents => pause_clock_inventory(context),
         UiScreen::LauncherClockFonts | UiScreen::PauseClockFonts => UiInventory {
             selected_control: context
@@ -529,6 +548,7 @@ fn launcher_main_inventory(context: &UiInventoryContext) -> UiInventory {
             UiControl::new("launcher.sound", "System", true),
             UiControl::new("launcher.quit", "Quit", true),
             UiControl::new("launcher.genomes", "Genomes", true),
+            UiControl::new("launcher.art-studio", "Art Studio", true),
             UiControl::new(
                 "launcher.training",
                 if context.training_launcher_label.is_empty() {
@@ -560,6 +580,9 @@ fn launcher_main_inventory(context: &UiInventoryContext) -> UiInventory {
         if context.launcher_focus_index == 6 {
             inventory.selected_control = Some("launcher.new-match".into());
         }
+    }
+    if context.launcher_focus_index == 11 {
+        inventory.selected_control = Some("launcher.art-studio".into());
     }
     if context.launcher_focus_index == 10 {
         inventory.selected_control = Some("launcher.multiplayer".into());
@@ -1277,6 +1300,7 @@ mod tests {
                 clock_fonts: false,
                 training: false,
                 genomes: false,
+                art_studio: false,
             }),
             UiScreen::LauncherTouchTest
         );
@@ -1344,6 +1368,7 @@ mod tests {
                 "launcher.sound",
                 "launcher.quit",
                 "launcher.genomes",
+                "launcher.art-studio",
                 "launcher.training",
             ]
         );

@@ -1542,16 +1542,14 @@ fn the_theme_control_and_what_auto_does_show_on_both_settings_pages() {
             inked.last().unwrap() - inked.first().unwrap()
         };
         // The Look page's help line says what Auto does while Theme is
-        // selected, and what Lamps do while they are. Each menu's panel fits
-        // Look's five rows: 412 px in the pause menu, where the line's box
-        // starts 108 px above the panel's foot, and 420 px in Scenario
-        // Settings, where it starts 106 px above it. The panels are 600 and
-        // 760 px wide, or 32 px narrower than the view, and the box leaves
-        // 24 px each side.
+        // selected, and what Lamps do while they are. The six rows plus
+        // each menu's chrome fit up to the available height. The panels
+        // leave at least 16 px each side and 12 px at the top and bottom.
         for (index, menu, panel_height, above_foot, widest, page) in [
-            (0, Menu::Pause, 412, 108, 600, "live"),
-            (1, Menu::Launcher, 420, 106, 760, "launcher"),
+            (0, Menu::Pause, 460, 108, 600, "live"),
+            (1, Menu::Launcher, 468, 106, 760, "launcher"),
         ] {
+            let panel_height = panel_height.min(height - 24);
             let theme = shoot(menu, 2);
             let status = (height - panel_height) / 2 + panel_height - above_foot + 8;
             assert_ne!(

@@ -5330,6 +5330,7 @@ dependencies = [
  "libm",
  "rand 0.9.5",
  "scenario-scorched-earth",
+ "scoped-tls",
  "serde",
  "serde_json",
 ]

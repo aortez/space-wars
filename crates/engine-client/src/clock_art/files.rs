@@ -2,7 +2,7 @@
 //! file, truncate it briefly or preserve its timestamp, so compare the bytes.
 
 use engine_common::RenderColor;
-use scenario_clock::bird_art::{Artwork, Sprite};
+use scenario_clock::creature_art::{Artwork, Sprite};
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read};
 use std::path::Path;
@@ -108,7 +108,7 @@ fn decode(sprite: Sprite, bytes: &[u8]) -> Result<Artwork, Error> {
         };
     }
     if filled == 0 || filled == w * h {
-        return Err("Draw the bird on a transparent background.".into());
+        return Err("Draw the creature on a transparent background.".into());
     }
     Ok(draft)
 }
@@ -130,6 +130,7 @@ pub(super) struct Drawing {
     pub draft: Artwork,
     pub error: Option<String>,
     previous: Option<Vec<u8>>,
+    loaded: bool,
 }
 
 impl Drawing {
@@ -140,6 +141,7 @@ impl Drawing {
             draft: original.clone(),
             original,
             previous: None,
+            loaded: false,
             error: None,
         }
     }
@@ -165,6 +167,7 @@ impl Drawing {
         match result {
             Ok(draft) => {
                 self.draft = draft;
+                self.loaded = true;
                 true
             }
             Err(e) => {
@@ -172,6 +175,12 @@ impl Drawing {
                 self.error != old_error
             }
         }
+    }
+
+    /// A previously saved pack might lack a newer creature. Keep its
+    /// native appearance until the first successful load.
+    pub fn loaded(&self) -> Option<Artwork> {
+        self.loaded.then(|| self.draft.clone())
     }
 
     /// Counts recolored cells and changes to the occupied cells separately.

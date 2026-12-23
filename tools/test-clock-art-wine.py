@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 
 from PIL import Image, ImageChops
-from Xlib import X, display, protocol
+from Xlib import X, display, error, protocol
 from Xlib.ext import xtest
 
 POSES = {
@@ -21,6 +21,11 @@ POSES = {
     "crow-peck.png": (14, 11),
     "magpie.png": (18, 12),
     "magpie-peck.png": (18, 12),
+    "neon-tetra.png": (20, 10),
+    "zebra-danio.png": (20, 10),
+    "corydoras.png": (20, 10),
+    "spider.png": (14, 12),
+    "spaceling.png": (12, 20),
 }
 
 
@@ -38,7 +43,7 @@ def unpack(package, destination):
         poses = {f"Clock Art/{name}" for name in POSES}
         check(
             {n for n in members if n.endswith(".png") and n.startswith("Clock Art/")} == poses,
-            "Expected the five Clock Art PNGs in the ZIP",
+            f"Expected all {len(POSES)} Clock Art PNGs in the ZIP",
         )
         for name in ("clock-art.cmd", "engine-client.exe", *poses):
             check(name in members, f"Missing {name} in the ZIP")
@@ -66,10 +71,14 @@ def wait_for(probe, description, timeout=10):
 def find_window(desktop, process):
     check(process.poll() is None, "Launcher exited before the studio opened")
     for window in desktop.screen().root.query_tree().children:
-        if window.get_attributes().map_state != X.IsViewable:
+        try:
+            if window.get_attributes().map_state != X.IsViewable:
+                continue
+            title = window.get_full_property(desktop.intern_atom("_NET_WM_NAME"), X.AnyPropertyType)
+        except error.BadWindow:
+            # Wine can close a transient window between the two X requests.
             continue
-        title = window.get_full_property(desktop.intern_atom("_NET_WM_NAME"), X.AnyPropertyType)
-        if title and b"Clock bird studio" in title.value:
+        if title and b"Art Studio" in title.value:
             return window
 
 
@@ -97,14 +106,24 @@ def close_window(desktop, window, process):
     desktop.flush()
     check(process.wait(timeout=12) == 0, "Studio did not exit cleanly")
 
+    # Wine can return from cmd before X11 retires the old window. Don't let
+    # the next launch attach to it while it still has the Art Studio title.
+    def closed():
+        try:
+            return window.get_attributes().map_state != X.IsViewable
+        except error.BadWindow:
+            return True
 
-def capture(window, output, name, matches):
+    wait_for(closed, "the previous Art Studio window to close")
+
+
+def capture(window, output, name, matches, timeout=10):
     def probe():
         shot = grab(window)
         return shot if matches(shot) else None
 
     try:
-        shot = wait_for(probe, name)
+        shot = wait_for(probe, name, timeout)
     except RuntimeError:
         grab(window).save(output / "failure.png")
         raise
@@ -130,7 +149,7 @@ def exercise(desktop, folder, output, log):
         process = subprocess.Popen(
             ["wine", "cmd", "/c", "clock-art.cmd"], cwd=folder, stdout=log, stderr=log
         )
-        window = wait_for(lambda: find_window(desktop, process), "Clock bird studio", 35)
+        window = wait_for(lambda: find_window(desktop, process), "Art Studio", 35)
         return process, window
 
     process, window = launch()
@@ -138,9 +157,9 @@ def exercise(desktop, folder, output, log):
     # window to avoid relying on another machine's fonts.
     original = capture(window, output, "original", ready)
     w, h = original.size
-    left = (25, 134, w // 2 - 8, h - 155)
-    right = (w // 2 + 8, 134, w - 25, h - 155)
-    status = (25, h - 102, w - 25, h - 26)
+    left = (25, 200, w // 2 - 8, h - 152)
+    right = (w // 2 + 8, 200, w - 25, h - 152)
+    status = (25, h - 91, w - 25, h - 23)
     drawings = folder / "Clock Art"
     check({p.name for p in drawings.glob("*.png")} == POSES.keys(), "Unexpected drawing set")
     duck = drawings / "duck.png"
@@ -163,12 +182,12 @@ def exercise(desktop, folder, output, log):
     )
 
     previous = edited
-    for index, name in enumerate(list(POSES)[1:], 1):
-        click(desktop, window, int(22 + (w - 44) * (index + 0.5) / 5), 98)
+    for index, name in enumerate(("crow", "crow-peck", "magpie", "magpie-peck"), 1):
+        click(desktop, window, int(18 + (w - 36) * (index + 0.5) / 5), 170)
         previous = capture(
             window,
             output,
-            name[:-4],
+            name,
             lambda im, old=previous: all(changes(old, im, area) for area in (left, right, status)),
         )
     # Animate alternates between the standing and pecking magpie.
@@ -181,6 +200,32 @@ def exercise(desktop, folder, output, log):
     )
     wait_for(lambda: not changes(previous, grab(window), left), "return to the pecking pose")
     check(not changes(previous, standing, status), "Animating selected a different file")
+    click(desktop, window, 32, h - 125)  # Stop the peck animation.
+    previous = grab(window)
+    groups = {"neon-tetra": w * 3 // 8, "spider": w * 5 // 8, "spaceling": w * 7 // 8}
+    for index, name in enumerate(("neon-tetra", "zebra-danio", "corydoras", "spider", "spaceling")):
+        if name in groups:
+            click(desktop, window, groups[name], 118)
+        else:
+            click(desktop, window, int(18 + (w - 36) * (index + 0.5) / 3), 170)
+        previous = capture(
+            window, output, name,
+            lambda im, old=previous: all(changes(old, im, area) for area in (left, right, status)),
+        )
+        if name in groups:
+            click(desktop, window, w * 5 // 8, h - 125)  # Turn, hang or fly.
+            alternate = capture(
+                window, output, name + "-alternate",
+                lambda im: changes(previous, im, left) and changes(previous, im, right),
+            )
+            click(desktop, window, 32, h - 125)
+            capture(
+                window, output, name + "-moving",
+                lambda im: changes(alternate, im, left) and changes(alternate, im, right),
+            )
+            click(desktop, window, 32, h - 125)
+            click(desktop, window, w * 5 // 8, h - 125)
+            wait_for(lambda: not changes(previous, grab(window), left), "neutral pose")
     close_window(desktop, window, process)
 
     missing = drawings / "crow.png"
@@ -190,7 +235,62 @@ def exercise(desktop, folder, output, log):
     capture(window, output, "reopened", lambda im: not changes(edited, im, right))
     check(duck.read_bytes() == good, "Reopening replaced the edited PNG")
     check(missing.read_bytes() == crow, "Reopening did not recreate the missing pose")
+
+    # The shortcut and the launcher share one game window. Look near the
+    # floor for the custom body, away from the comparison pane and tabs.
+    def duck_color(im, color):
+        floor = im.crop((0, h * 3 // 4, w, h))
+        return sum(n for n, rgb in floor.getcolors(w * h) if rgb == color) > 30
+
+    click(desktop, window, w - 190, 44)
+    capture(window, output, "in-clock", lambda im: duck_color(im, (60, 200, 165)))
+    live = Image.new("RGBA", sample.size, (240, 40, 190, 255))
+    live.putalpha(sample.getchannel("A"))
+    live.save(duck)
+    capture(window, output, "live-edit", lambda im: duck_color(im, (240, 40, 190)))
     close_window(desktop, window, process)
+
+    # Keep the original silhouettes and use test colors absent from the room.
+    # A spotlight warms the spider, so allow a range of saturated pinks.
+    def colored(im, pink, minimum=56):
+        def match(rgb):
+            r, g, b = rgb
+            if pink:
+                return r >= 235 and g < 130 and b > 200
+            return r < 145 and g >= 238 and 40 <= b <= 132
+        return sum(n for n, rgb in im.getcolors(w * h) if match(rgb)) >= minimum
+
+    for name, x in groups.items():
+        path = drawings / (name + ".png")
+        with Image.open(path) as source:
+            alpha = source.getchannel("A")
+
+        def repaint(rgb):
+            fixture = Image.new("RGBA", alpha.size, (*rgb, 255))
+            fixture.putalpha(alpha)
+            fixture.save(path)
+
+        repaint((240, 12, 225))
+        process, window = launch()
+        wait_for(lambda: ready(grab(window)), "Studio")
+        click(desktop, window, x, 118)
+        capture(window, output, name + "-edited", lambda im: colored(im.crop(right), True))
+        click(desktop, window, w - 190, 40)
+        # Wait for the actual game window and, for Aquarium, rising water.
+        def in_clock(im, pink):
+            # Keep the multicolor string lights and the hatch out of the
+            # sample. A reload must also remove the previous body color.
+            field = im.crop((5, 108, w - 5, h - 8))
+            # Following the pilot should reveal much more than the few
+            # pixels the full room would show at the same resolution.
+            minimum = 500 if name == "spaceling" else 56
+            return (im.getpixel((18, 28)) != original.getpixel((18, 28))
+                    and colored(field, pink, minimum)
+                    and (pink or not colored(field, True, minimum)))
+        capture(window, output, name + "-playing", lambda im: in_clock(im, True), 45)
+        repaint((22, 248, 45))
+        capture(window, output, name + "-reloaded", lambda im: in_clock(im, False))
+        close_window(desktop, window, process)
 
 
 def run(package, output):
@@ -203,7 +303,7 @@ def run(package, output):
         None,
     )
     check(server, "Missing wineserver")
-    folder = Path(os.environ["WINEPREFIX"]) / "drive_c" / "Bird Studio"
+    folder = Path(os.environ["WINEPREFIX"]) / "drive_c" / "Art Studio"
     desktop = display.Display()
     with (output / "wine.log").open("wb") as log:
         try:
@@ -261,7 +361,7 @@ def main():
             WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=",
         )
         run(args.zip, output)
-    print("PASS: packaged PNGs, reload, bad save, recovery, all poses, animation and reopen")
+    print("PASS: packaged PNGs, reload, bad save, recovery, all poses, animation, reopen and live Clock edits")
 
 
 if __name__ == "__main__":

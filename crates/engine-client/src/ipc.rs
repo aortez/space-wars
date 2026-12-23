@@ -1649,6 +1649,7 @@ fn ui_state(
         launcher: window.get_launcher_visible(),
         training: window.get_training_visible(),
         genomes: window.get_genomes_visible(),
+        art_studio: window.get_art_visible(),
         launcher_controls: window.get_launcher_controls_visible(),
         launcher_settings: window.get_launcher_settings_visible(),
         touch_test: window.get_touch_test_visible(),
@@ -1683,6 +1684,12 @@ fn ui_state(
             updates_progress_percent: {
                 let fraction = window.get_updates_progress();
                 (fraction >= 0.0).then(|| (fraction * 100.0).round() as u32)
+            },
+            art_focus: window.get_art_focus(),
+            art_controls: if window.get_art_visible() {
+                crate::clock_art::inventory(window)
+            } else {
+                Vec::new()
             },
             genome_controls: if window.get_genomes_visible() {
                 crate::genome_controls::inventory(window)
@@ -3201,6 +3208,13 @@ mod tests {
         let log = Rc::clone(&pressed);
         window.on_clock_fonts_open(move || log.borrow_mut().push("fonts".to_owned()));
         let log = Rc::clone(&pressed);
+        window.on_art_open(move || log.borrow_mut().push("art-studio".to_owned()));
+        let log = Rc::clone(&pressed);
+        window.on_art_select(move |local| {
+            assert!(!local);
+            log.borrow_mut().push("restore-art".to_owned());
+        });
+        let log = Rc::clone(&pressed);
         window.on_launcher_start_game(move || log.borrow_mut().push("start".to_owned()));
         let log = Rc::clone(&pressed);
         window.on_ingame_resume(move || log.borrow_mut().push("resume".to_owned()));
@@ -3237,9 +3251,10 @@ mod tests {
                     Page::More,
                     Page::Top,
                     Page::Look,
+                    Page::Artwork,
                     Page::Events,
                 ][..],
-                Menu::Launcher => &[Page::Top, Page::Look, Page::Events],
+                Menu::Launcher => &[Page::Top, Page::Look, Page::Artwork, Page::Events],
             };
             for &page in pages {
                 open(menu, page);
@@ -3315,6 +3330,7 @@ mod tests {
                             }
                             (Menu::Pause, Page::Start) => (Page::Activities, "pause.events".into()),
                             (Menu::Pause, Page::More) => (Page::Activities, "pause.more".into()),
+                            (_, Page::Artwork) => (Page::Look, format!("{prefix}artwork")),
                             _ => (Page::Top, format!("{prefix}{}", page.name())),
                         };
                         assert_eq!(clock_menu::page(&window), parent, "{id}");

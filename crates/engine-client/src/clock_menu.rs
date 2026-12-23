@@ -129,6 +129,7 @@ pub(crate) enum Page {
     #[default]
     Top,
     Look,
+    Artwork,
     Events,
 }
 
@@ -143,6 +144,7 @@ impl Page {
             Self::More => "more",
             Self::Top => "top",
             Self::Look => "look",
+            Self::Artwork => "artwork",
             Self::Events => "events",
         }
     }
@@ -156,6 +158,7 @@ impl Page {
             "start" => Self::Start,
             "more" => Self::More,
             "look" => Self::Look,
+            "artwork" => Self::Artwork,
             "events" => Self::Events,
             _ => Self::Top,
         }
@@ -172,12 +175,14 @@ impl Page {
             (Menu::Pause, Self::More) => UiScreen::PauseMore,
             (Menu::Pause, Self::Top) => UiScreen::PauseClock,
             (Menu::Pause, Self::Look) => UiScreen::PauseClockLook,
+            (Menu::Pause, Self::Artwork) => UiScreen::PauseClockArtwork,
             (Menu::Pause, Self::Events) => UiScreen::PauseClockEvents,
             (
                 Menu::Launcher,
                 Self::Activities | Self::Play | Self::Invite | Self::Start | Self::More | Self::Top,
             ) => UiScreen::LauncherSettings,
             (Menu::Launcher, Self::Look) => UiScreen::LauncherClockLook,
+            (Menu::Launcher, Self::Artwork) => UiScreen::LauncherClockArtwork,
             (Menu::Launcher, Self::Events) => UiScreen::LauncherClockEvents,
         }
     }
@@ -190,6 +195,7 @@ impl Page {
             (Menu::Pause, Self::Start) => Some((Self::Activities, "events")),
             (Menu::Pause, Self::More) => Some((Self::Activities, "more")),
             (Menu::Pause, Self::Top) => Some((Self::Activities, "settings")),
+            (_, Self::Artwork) => Some((Self::Look, "artwork")),
             (_, Self::Look) => Some((Self::Top, "look")),
             (_, Self::Events) => Some((Self::Top, "events")),
             (
@@ -217,12 +223,20 @@ pub(crate) fn publish(window: &MainWindow, settings: &ClockSettings) {
             rows: VecModel::from(rows),
         })
     };
+    let pack = if window.get_art_local() {
+        "Local PNGs"
+    } else if window.get_art_trial() {
+        "Trial PNGs"
+    } else {
+        "Original"
+    };
     let pages = |menu, activities| ClockMenuPages {
-        activities: model(rows(menu, Page::Activities, settings)),
-        more: model(rows(menu, Page::More, settings)),
-        top: model(rows(menu, Page::Top, settings)),
-        look: model(rows(menu, Page::Look, settings)),
-        events: model(rows(menu, Page::Events, settings)),
+        activities: model(rows(menu, Page::Activities, settings, pack)),
+        more: model(rows(menu, Page::More, settings, pack)),
+        top: model(rows(menu, Page::Top, settings, pack)),
+        look: model(rows(menu, Page::Look, settings, pack)),
+        artwork: model(rows(menu, Page::Artwork, settings, pack)),
+        events: model(rows(menu, Page::Events, settings, pack)),
         ..activities
     };
     window.set_clock_menu_pause(pages(Menu::Pause, window.get_clock_menu_pause()));
@@ -318,7 +332,12 @@ pub(crate) fn activity(window: &MainWindow, id: &str) -> Option<ClockActivity> {
 /// The pause menu's first page and More have no rows in the launcher, and the
 /// activity pages' rows come from the activities, through
 /// [`publish_activities`].
-pub(crate) fn rows(menu: Menu, page: Page, settings: &ClockSettings) -> Vec<SettingsListRow> {
+pub(crate) fn rows(
+    menu: Menu,
+    page: Page,
+    settings: &ClockSettings,
+    pack: &str,
+) -> Vec<SettingsListRow> {
     let mut rows = Rows {
         playable: menu == Menu::Pause,
         ..Rows::default()
@@ -382,7 +401,7 @@ pub(crate) fn rows(menu: Menu, page: Page, settings: &ClockSettings) -> Vec<Sett
                 "look",
                 "Look",
                 &look_summary(settings),
-                "Time, date, theme, lamps and fonts.",
+                "Time, date, theme, lamps, fonts and artwork.",
             );
             rows.page(
                 "events",
@@ -405,6 +424,36 @@ pub(crate) fn rows(menu: Menu, page: Page, settings: &ClockSettings) -> Vec<Sett
                 "Fonts",
                 &fonts_summary(settings),
                 "The digits' font, or a different one each minute.",
+            );
+            rows.page(
+                "artwork",
+                "Artwork",
+                pack,
+                "Choose creature artwork or open Art Studio.",
+            );
+        }
+        Page::Artwork => {
+            rows.push(
+                "art-pack",
+                "Active art pack",
+                pack,
+                if pack == "Trial PNGs" {
+                    "Right keeps the local PNGs. Left returns to the originals."
+                } else {
+                    "Local PNGs update as you save them. This choice is saved on this device."
+                },
+                SettingsRowKind::Choice,
+                false,
+            );
+            rows.action(
+                "art-studio",
+                "Open Art Studio",
+                "Compare your PNGs with the originals and try them in Clock.",
+            );
+            rows.action(
+                "restore-art",
+                "Restore defaults",
+                "Use original artwork. Your PNG files stay in their folder.",
             );
         }
         Page::Events => {
@@ -450,6 +499,7 @@ pub(crate) fn page_rows(window: &MainWindow, menu: Menu) -> ModelRc<SettingsList
         Page::More => pages.more,
         Page::Top => pages.top,
         Page::Look => pages.look,
+        Page::Artwork => pages.artwork,
         Page::Events => pages.events,
     }
 }
@@ -488,7 +538,7 @@ pub(crate) fn reset(window: &MainWindow, menu: Menu) {
 /// closes, so that Settings reopen there, even after Restart.
 pub(crate) fn leave_settings(window: &MainWindow) {
     let page = page(window);
-    if matches!(page, Page::Top | Page::Look | Page::Events) {
+    if matches!(page, Page::Top | Page::Look | Page::Artwork | Page::Events) {
         window.set_clock_settings_left_page(page.name().into());
         window.set_clock_settings_left_focus(Menu::Pause.focus(window));
     }
@@ -522,15 +572,16 @@ pub(crate) fn open_row(window: &MainWindow, menu: Menu, index: i32) {
         (_, "more") => show(window, menu, Page::More, None),
         (_, "look") => show(window, menu, Page::Look, None),
         (_, "events") => show(window, menu, Page::Events, None),
+        (Page::Look, "artwork") => show(window, menu, Page::Artwork, None),
         (_, "fonts") => window.invoke_clock_fonts_open(),
         _ => {}
     }
 }
 
-/// Presses the pause menu's action row at `index`. An activity's row asks the
+/// Presses the menu's action row at `index`. An activity's row asks the
 /// Clock to make its choice, as Play does, and the others do what they name.
-pub(crate) fn press(window: &MainWindow, index: i32) {
-    let Some(row) = row(window, Menu::Pause, index) else {
+pub(crate) fn press(window: &MainWindow, menu: Menu, index: i32) {
+    let Some(row) = row(window, menu, index) else {
         return;
     };
     if activity(window, &row.id).is_some() {
@@ -538,6 +589,8 @@ pub(crate) fn press(window: &MainWindow, index: i32) {
         return;
     }
     match row.id.as_str() {
+        "art-studio" => window.invoke_art_open(),
+        "restore-art" => window.invoke_art_select(false),
         "resume" => window.invoke_ingame_resume(),
         "controls" => window.set_ingame_controls_visible(true),
         "restart" => window.invoke_ingame_restart(),
@@ -739,6 +792,7 @@ fn choice_rows(page: Page, shown: &Choices) -> Vec<SettingsListRow> {
             ClockActivity::PlayDuck(_) => "duck",
             ClockActivity::StopPlaying(_) => "stop",
             ClockActivity::Event(kind) => kind.as_str(),
+            ClockActivity::PreviewSpaceling => continue,
         };
         let (value, help) = outlook_text(*choice, group);
         rows.push(
@@ -799,6 +853,7 @@ fn outlook_text(choice: ActivityChoice, group: ActivityGroup) -> (String, String
             ("Invite".into(), "Comes in now.".into())
         }
         (ClockActivity::Event(_), _) => ("Start".into(), "Starts now.".into()),
+        (ClockActivity::PreviewSpaceling, _) => unreachable!("only shown in Art Studio"),
     };
     (value, help)
 }
@@ -817,7 +872,7 @@ fn group_summary(group: ActivityGroup) -> String {
     }
     match group {
         ActivityGroup::Events => format!("{} events", labels.len()),
-        ActivityGroup::Play | ActivityGroup::Invite => labels.join(" · "),
+        ActivityGroup::Play | ActivityGroup::Invite | ActivityGroup::Studio => labels.join(" · "),
     }
 }
 

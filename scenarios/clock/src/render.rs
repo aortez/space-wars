@@ -9,12 +9,12 @@ use crate::{
 use engine_core::Vec2;
 
 mod aquarium;
-pub mod bird_art;
 pub(crate) mod ceiling;
 mod cell_swap;
 mod chess;
 mod cocoa;
 mod coins;
+pub mod creature_art;
 mod crow;
 mod digit_slide;
 mod duck;
@@ -120,6 +120,7 @@ pub fn render_frame(state: &ClockState) -> RenderFrame {
     lamp::illuminate(&mut frame, state, Layout::new(state.aspect_ratio()));
     // A lightning flash lights the room, the spotlights' pools with it.
     lightning::flash(&mut frame, flash_level(state));
+    creature_art::trial_camera(state, &mut frame);
     frame
 }
 

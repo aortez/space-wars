@@ -852,9 +852,10 @@ any artwork you edited. This link serves the latest successful nightly.
 
 - **Play** by double-clicking `engine-client.exe`. If the game closes on
   startup, try `run-software.cmd` for software rendering.
-- **Paint Clock's birds** using the five PNGs in `Clock Art`. Double-click
-  `clock-art.cmd` to [preview your edits](docs/clock-bird-studio.md) alongside
-  the originals. The studio updates when you save a PNG.
+- **Paint Clock's birds, fish, spider and spaceling** using the PNGs in `Clock Art`. Open
+  [Art Studio](docs/clock-bird-studio.md) from the launcher or double-click
+  `clock-art.cmd`. Select **Try in Clock** to see edits as you play. Choose
+  **Local PNGs** under **Look → Artwork** to use them in future games.
 
 For diagnostic evidence, open [Windows nightly in Actions](https://github.com/aortez/space-wars/actions/workflows/windows-nightly.yml)
 and select the latest **successful** run. Sign into GitHub to download its

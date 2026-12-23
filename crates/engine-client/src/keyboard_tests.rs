@@ -601,6 +601,26 @@ fn simulated_controller_uses_shared_clock_routing_and_bounded_single_edges() {
     assert!(!gamepads.borrow().has_simulated());
 }
 
+#[test]
+fn art_studio_repeats_navigation_but_never_activations_over_settings() {
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let window = MainWindow::new().unwrap();
+    for launcher in [false, true] {
+        window.set_launcher_visible(launcher);
+        window.set_launcher_settings_visible(launcher);
+        window.set_ingame_clock_visible(!launcher);
+        window.set_art_visible(true);
+        for code in 0..=3 {
+            assert!(may_repeat(&window, code));
+        }
+        assert!(!may_repeat(&window, UiAction::Confirm.code()));
+        assert!(!may_repeat(&window, UiAction::Start.code()));
+        window.set_art_visible(false);
+        assert!(!may_repeat(&window, UiAction::Left.code()));
+        assert!(!may_repeat(&window, UiAction::Right.code()));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_held_controller_direction_changes_a_clock_setting_once_but_still_moves_through_rows() {

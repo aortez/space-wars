@@ -117,7 +117,12 @@ fn requests_round_trip_and_malformed_ones_are_refused() {
     assert_eq!(decode(&|bytes| bytes[2..10].fill(0)), None, "number 0");
     assert_eq!(decode(&|bytes| bytes[11] = 0), None, "seat 0");
     assert_eq!(decode(&|bytes| bytes[11] = 3), None, "seat 3");
-    assert_eq!(decode(&|bytes| bytes[10] = 4), None, "no such activity");
+    assert_eq!(
+        decode(&|bytes| bytes[10] = 4),
+        None,
+        "a preview takes no seat"
+    );
+    assert_eq!(decode(&|bytes| bytes[10] = 5), None, "no such activity");
     assert_eq!(
         decode(&|bytes| bytes[10..12].copy_from_slice(&[3, Kind::ALL.len() as u8])),
         None,
@@ -137,6 +142,52 @@ fn requests_round_trip_and_malformed_ones_are_refused() {
         None,
         "too short"
     );
+}
+
+#[test]
+fn art_studio_invites_a_single_live_spaceling_without_a_duel() {
+    use ClockActivity::PreviewSpaceling;
+    let mut state = ready(7);
+    let event_id = state.event_id();
+    let next = state.next_event_tick();
+    assert_eq!(choose_now(&mut state, 1, PreviewSpaceling), Outcome::Start);
+    let first = state.stranded_state().unwrap().spaceling.unwrap();
+    for _ in 0..180 {
+        ClockScenario::step(&mut state, &[], TICK);
+    }
+    let visit = state.stranded_state().unwrap();
+    assert_ne!(
+        visit.spaceling.as_ref().unwrap().position_milli,
+        first.position_milli
+    );
+    assert_eq!(
+        choose_now(&mut state, 2, PreviewSpaceling),
+        Outcome::Current
+    );
+    assert_eq!(state.stranded_state(), Some(visit));
+    assert_eq!(state.event_id(), event_id);
+    assert_eq!(state.event_kind(), None);
+    assert_eq!(state.next_event_tick(), next);
+    state.set_aspect_ratio(1.0);
+    assert!(state.stranded_state().unwrap().spaceling.is_none());
+    assert_eq!(choose_now(&mut state, 3, PreviewSpaceling), Outcome::Start);
+}
+
+#[test]
+fn a_spaceling_preview_leaves_an_occupied_room_alone() {
+    let mut state = ready(3);
+    choose_now(&mut state, 1, Event(Kind::Aquarium));
+    assert_eq!(
+        choose(
+            &mut state,
+            2,
+            ClockActivity::PreviewSpaceling,
+            Outcome::Start
+        ),
+        ActivityResult::Busy(Refusal::SpacelingWaits)
+    );
+    assert_eq!(state.event_kind(), Some(Kind::Aquarium));
+    assert!(state.stranded_state().is_none());
 }
 
 #[test]
