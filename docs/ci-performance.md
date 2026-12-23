@@ -3,7 +3,7 @@
 The normal `CI` workflow runs on pull requests and pushes to `main`. It retains
 platform checks, rendering checks, physics diagnostics and non-ignored workspace
 tests, with three exhaustive OTA sweeps deferred only for verified unrelated PRs
-as described below. PR UI execution uses **51 representative smoke workflows**, budgeted
+as described below. PR UI execution uses **67 representative smoke workflows**, budgeted
 at **3–5 minutes**. Every workspace test target still compiles on every PR.
 
 Linux compilation produces nextest archives once. Independent runners execute
@@ -66,10 +66,11 @@ exhaustive OTA sweeps to the required OTA job. The `ui-pr`
 profile runs a reviewed selection of ignored `ui_control_functional` cases under
 Xvfb. The `ui` profile runs every eligible UI case, including the smoke cases,
 except those that run only on demand. Fail-fast and retries remain disabled.
-Headless cases can run in parallel; UI cases remain serial within each runner
-because they share a display. Full nightly uses four nextest slice partitions
-with separate runners/displays; PRs use one partition. Xvfb does not accelerate
-application time.
+Full validation splits the headless tests into two nextest `count` partitions.
+Each runner downloads the same workspace archive, so the second runner costs
+one extra download and setup. The four UI slice partitions each have their
+own display and run serially. Xvfb does not accelerate application time.
+Ordinary CI uses one headless runner and one UI runner.
 
 The PR selection covers:
 
@@ -83,25 +84,20 @@ The PR selection covers:
   Clock launch/disable, and planetary tank driving/pause/rendering, alongside the
   existing shorter Clock event cases.
 
-The **43 full-only cases** retain all their original assertions. They cover all
-of Garden Lab and Material Lab, launcher extras used for development: their
-short smoke workflows, Garden Lab's long physiology sequence and moss surfaces,
-and Material Lab's free-pair collisions, collapses, region split, welded branch
-and shell. Both labs' headless scenario and client tests still run on PRs; see
+The **46 full-only cases** include Garden Lab and Material Lab smoke workflows,
+Garden Lab's tree bed and moss surfaces, and Material Lab's free-pair collisions,
+collapses, region split, welded branch and shell. Both labs' headless scenario
+and client tests still run on PRs. See
 [the 2026-11-14 change](#labs-leave-the-pr-selection-2026-11-14). The others
 cover repeated marquee recipes, complete tank fixture/player-choice matrices,
 the tank firing fixtures, autostart repetition/relaunch, complete
 rain/duck/Demo/match lifecycles, Clock chess's player join and schedule
 workflows, and additional variants of shared scenario lifecycle tests.
-The two full-only Clock ceiling workflows retain the 300-second sunlight hold,
-slow closing and five-minute aftermath in vector and raster modes; the existing
-Grass smoke cases retain bounded admission and ownership controls. Two additional
-full-only ceiling cases retain moving-solid vector/raster captures paired with
-same-pose fresh optical queries; they do not expand the PR smoke filter.
-The four Clock grass growth/shortage cases retain their full normal-speed
-sequences in both renderers. Two short grass smoke cases exercise actual
-admission, early shoots under default room light, disable/pause persistence
-and restart cleanup, retaining normal-view screenshots even on success.
+The nightly Clock raster cases exercise a moving blocker with same-pose optical
+queries, normal-speed growth and shortage through retirement.
+The grass smoke test exercises admission, early shoots under default room
+light, disable/pause persistence and restart cleanup. It retains normal-view
+screenshots even on success.
 Functional clients ignore physical controllers per process while retaining
 intentional API input; this does not disable actor physics. These additions
 have not yet supplied a new measured CI runtime.
@@ -109,10 +105,13 @@ See [the classification manifest](../.github/ci/ui-tests.json) for exact names a
 individual deferral reasons. Fast replacement checks add coverage; they do not
 shorten the exhaustive workflows or alter the application.
 
-**One on-demand case** is too long for any scheduled run: it follows a Clock
-chess match over five visits, a return to the launcher and an app restart, in
-about 105 seconds. No CI run includes it; it runs
-[locally](#reproduce-locally), when someone asks for it.
+**Three on-demand cases** run through the manual UI workflow with
+`on_demand=true` or [locally](#reproduce-locally). The Clock ceiling walkthrough
+covers a five-minute sunlight hold, closing, five minutes of aftermath and
+reseeding. Garden Lab follows growth, shade, cutting and physiology through
+both renderers. Headless tests check growth and succession without waiting
+for those sequences in real time. The third case follows a Clock chess match
+over five visits, a return to the launcher and an app restart.
 
 OTA selection is separate from UI selection. Verified scenario/documentation/
 render-test-only PRs defer three exact file-replacement, root-installation and
@@ -149,21 +148,19 @@ or disappear from the full suite.
 
 `windows-nightly.yml` is now **Comprehensive nightly**, scheduled daily at
 **08:23 UTC**. It calls `ci.yml` with one immutable source SHA and `full=true`,
-running every normal PR check plus:
+running all normal PR checks and the following extended coverage.
 
-- the full suite's **91 UI workflows**, every one but the on-demand case,
-  partitioned across four isolated runners, with tests serial within each
-  runner/display;
-- Clock's **240-visit mixed-event sweep**;
-- all three extended duck sweeps: jumping profiles, authored patterns and platform seeds;
-- the extended normal Spacewars match versus deterministic arena parity test.
+- **113 UI workflows** on four isolated runners
+- Clock's **240-visit mixed-event sweep**
+- Extended duck sweeps for jumping profiles, authored patterns and platform seeds
+- The extended normal Spacewars match versus deterministic arena parity test
 
 Normal checks include the dedicated OTA updater/publisher fixtures merged in
-#494. The OTA admission policy requires all fourteen ordinary CI jobs to pass;
-only the two explicitly named full-only jobs may be skipped in that configuration.
+#494. The OTA admission policy requires all fifteen ordinary CI jobs to pass.
+Only the two explicitly named full-only jobs may be skipped in that configuration.
 Full nightly enables them and still requires every result before publishing.
-The required `Linux workspace` check aggregates all five split Linux jobs; a
-failure, skip or cancellation in any of them prevents it from passing.
+The required `Linux workspace` check aggregates six Linux jobs. A failure,
+skip or cancellation in any partition prevents it from passing.
 
 Each extended job fails normally, uses `--no-tests fail`, retains diagnostics and
 has no automatic retries. Windows publication waits for the reusable workflow's
@@ -192,6 +189,7 @@ gh workflow run windows-nightly.yml --ref BRANCH -f publish=false
 gh workflow run ci.yml --ref BRANCH -f full=false -f compiler-cache=true
 # UI-only or mixed-event-only investigation:
 gh workflow run ui-functional.yml --ref BRANCH
+gh workflow run ui-functional.yml --ref BRANCH -f on_demand=true
 gh workflow run clock-regression.yml --ref BRANCH
 ```
 
@@ -210,7 +208,7 @@ Open the Actions run's summary for:
 - the 20 slowest executed tests, with their binary, name, status, and duration.
 
 Download `linux-build-timings` for Cargo timelines and cache statistics,
-`linux-test-timings` / `ui-test-timings` (suffixed per full-UI shard) for JUnit
+`linux-test-timings` / `ui-test-timings` (suffixed per partition in full runs) for JUnit
 and execution timings, and the
 renderer, physics and extended-job artifacts for their evidence. Diagnostics are
 retained for 14 days; binary archives for one day and Windows release evidence
@@ -236,14 +234,14 @@ The usual native client dependencies and Xvfb/xauth are also required.
 export RUST_MIN_STACK=16777216
 mkdir -p target/ci-timings
 /usr/bin/time -f '%e' -o target/ci-timings/build.seconds \
-  cargo +1.89.0 test --locked --workspace --all-targets --profile ci --no-run --timings
-cargo +1.89.0 test --locked --workspace --all-targets --profile ci --no-run --message-format=json | \
+  cargo test --locked --workspace --all-targets --profile ci --no-run --timings
+cargo test --locked --workspace --all-targets --profile ci --no-run --message-format=json | \
   python3 .github/ci/assert_fresh_build.py
 /usr/bin/time -f '%e' -o target/ci-timings/workspace.seconds \
-  cargo +1.89.0 nextest run --locked --workspace --all-targets --cargo-profile ci --profile ci --no-tests fail
+  cargo nextest run --locked --workspace --all-targets --cargo-profile ci --profile ci --no-tests fail
 # Validate actual discovery against the reviewed coverage manifest:
 for profile in ui ui-pr; do
-  cargo +1.89.0 nextest list --locked --workspace --all-targets --cargo-profile ci --profile "$profile" \
+  cargo nextest list --locked --workspace --all-targets --cargo-profile ci --profile "$profile" \
     -E 'package(=engine-client) & binary(=ui_control_functional)' --run-ignored only --message-format json \
     > "target/ci-timings/$profile-list.json"
 done
@@ -252,7 +250,7 @@ python3 .github/ci/assert_ui_selection.py \
 # PR UI smoke coverage:
 /usr/bin/time -f '%e' -o target/ci-timings/ui.seconds \
   xvfb-run -a -s "-screen 0 1280x1024x24" \
-  cargo +1.89.0 nextest run --locked --workspace --all-targets --cargo-profile ci --profile ui-pr \
+  cargo nextest run --locked --workspace --all-targets --cargo-profile ci --profile ui-pr \
     -E 'package(=engine-client) & binary(=ui_control_functional)' --run-ignored only --no-tests fail
 python3 .github/ci/test_report.py --timings-dir target/ci-timings --ui-budget-seconds 300 \
   target/nextest/ci/junit.xml target/nextest/ui-pr/junit.xml

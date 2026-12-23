@@ -24,7 +24,9 @@ retries = 0
 test-threads = 1
 default-filter = '''
     not (
-        test(=clock::chess_a_match_over_visits_ends_with_its_run_and_saves_nothing_through_the_real_client)
+        test(=clock::ceiling_opening_raster_normal_speed_and_aftermath)
+        | test(=clock::chess_a_match_over_visits_ends_with_its_run_and_saves_nothing_through_the_real_client)
+        | test(=garden_lab::garden_lab_controls_lifecycle_and_both_renderers)
     )
 '''
 
@@ -56,7 +58,6 @@ default-filter = '''
         | test(=clock::explosion_controls_pause_recovery_and_restart_preserve_settings)
         | test(=clock::falling_digits_recover_and_survive_pause_restart_and_relaunch)
         | test(=clock::grass_raster_admission_controls_smoke)
-        | test(=clock::grass_vector_admission_controls_smoke)
         | test(=clock::live_clock_controls_preserve_events_preview_and_persist_across_restart_and_relaunch)
         | test(=clock::marquee_message_guards_validation_and_save_failure_retry)
         | test(=clock::marquee_preview_settings_and_recovery_smoke)

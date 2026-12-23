@@ -213,7 +213,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('github.run_attempt', upload['with']['name'])
         self.assertEqual(job['outputs']['artifact'], '${{ steps.evidence.outputs.artifact-id }}')
         diagnostics = [s for j in ci['jobs'].values() for s in j['steps']
-                       if s.get('with', {}).get('name') == 'linux-test-timings'
+                       if 'linux-test-timings' in s.get('with', {}).get('name', '')
                        or 'ui-functional-test-artifacts' in s.get('with', {}).get('name', '')]
         self.assertEqual(len(diagnostics), 2)
         self.assertTrue(all(s['with']['retention-days'] == '14' for s in diagnostics))
@@ -266,6 +266,20 @@ class WorkflowTests(unittest.TestCase):
             'mixed_event_sweep', 'jumping_profile_stress', 'authored_pattern_stress', 'platform_seed_stress',
         })
         self.assertNotIn('schedule', self.load('ui-functional.yml')['on'])
+
+    def test_full_validation_partitions_workspace_tests_and_keeps_both_reports(self):
+        headless = self.load('ci.yml')['jobs']['linux-headless']
+        self.assertEqual(headless['strategy']['fail-fast'], 'false')
+        self.assertEqual(headless['strategy']['matrix']['shard'],
+                         "${{ fromJSON(inputs.full && '[1,2]' || '[1]') }}")
+        steps = {s.get('name'): s for s in headless['steps']}
+        run = steps['Run workspace tests without compiling']
+        self.assertEqual(run['env']['WORKSPACE_PARTITION'], 'count:${{ matrix.shard }}/${{ inputs.full && 2 || 1 }}')
+        self.assertIn('--partition "$WORKSPACE_PARTITION" --no-tests fail', run['run'])
+        upload = steps['Upload timing and diagnostic evidence']
+        self.assertEqual(upload['if'], 'always()')
+        self.assertEqual(upload['with']['name'],
+                         "${{ inputs.full && format('linux-test-timings-{0}', matrix.shard) || 'linux-test-timings' }}")
 
     def test_required_linux_check_rejects_failures_skips_and_cancellation(self):
         job = self.load('ci.yml')['jobs']['linux-validation']
