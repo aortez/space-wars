@@ -454,3 +454,116 @@ fn run_steps_matches_step_by_step_transmit_bit_for_bit() {
         }
     }
 }
+
+#[test]
+fn parallel_wave_matches_sequential_bit_for_bit_including_fractures() {
+    // 18x20 slab with holes (> 64 strips) and fractures crossing the split seam.
+    let cells: Vec<_> = (0..18)
+        .flat_map(|x| {
+            (0..20)
+                .filter(move |&y| !((x == 5 || x == 12) && (7..11).contains(&y)))
+                .map(move |y| CellCoord::new(x, y))
+        })
+        .collect();
+    let index: BTreeMap<_, _> = cells
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| ((c.x, c.y), i))
+        .collect();
+    let mut links = Vec::new();
+    let mut nodes = Vec::new();
+    for (a, &c) in cells.iter().enumerate() {
+        let val = |k: usize| ((a * 13 + k * 19) % 37) as f32 * 0.025 - 0.45;
+        nodes.push(Node {
+            u: Motion {
+                v: Vec2::new(val(0), val(1)),
+                spin: val(2),
+            },
+            rate: Motion {
+                v: Vec2::new(val(3), val(4)),
+                spin: val(5),
+            },
+        });
+        for (dx, dy, up) in [(1, 0, false), (0, 1, true)] {
+            if let Some(&b) = index.get(&(c.x + dx, c.y + dy)) {
+                let mut j = joint(a, b, c, up);
+                j.face.price = 0.05 + ((a + b) % 7) as f32 * 0.04;
+                links.push(j);
+            }
+        }
+    }
+    let contact = wave::ContactProjection {
+        entry: index[&(9, 0)],
+        normal: Vec2::Y,
+        arm: 0.12,
+        local_mass: 0.2,
+        mass: STEP.mass,
+        inertia: STEP.inertia,
+    };
+    let run_with = |seq_only: bool| {
+        let mut w = wave::Wave::new(&cells, &nodes, &links);
+        let mut burst = Burst {
+            work: 2.5,
+            ..Default::default()
+        };
+        let mut open = BTreeSet::new();
+        w.drift(STEP.dt);
+        for frame in 0..4 {
+            let first = frame * 16 + 1;
+            if seq_only {
+                for s in 0..16 {
+                    let cur = first + s;
+                    let mut n = w.get(contact.entry);
+                    let pen = n.u.v.dot(contact.normal) + contact.arm * n.u.spin;
+                    if pen > 0. {
+                        let corr = contact.local_mass * pen;
+                        n.u.v -= contact.normal * (corr / contact.mass);
+                        n.u.spin -= contact.arm * corr / contact.inertia;
+                        let app = contact.local_mass
+                            * (n.rate.v.dot(contact.normal) + contact.arm * n.rate.spin).max(0.);
+                        n.rate.v -= contact.normal * (app / contact.mass);
+                        n.rate.spin -= contact.arm * app / contact.inertia;
+                    }
+                    w.set(contact.entry, n);
+                    w.transmit(
+                        &links,
+                        STEP,
+                        cur as f32 * STEP.dt * 1000.,
+                        &mut burst,
+                        &mut open,
+                    );
+                    if cur < 64 {
+                        w.drift(STEP.dt);
+                    }
+                }
+            } else {
+                w.run_steps(&links, STEP, contact, first, 16, 64, &mut burst, &mut open);
+            }
+        }
+        let peaks: Vec<u32> = (0..cells.len()).map(|i| w.take_peak(i).to_bits()).collect();
+        let states: Vec<[u32; 6]> = (0..cells.len())
+            .map(|i| {
+                let n = w.get(i);
+                [
+                    n.u.v.x,
+                    n.u.v.y,
+                    n.u.spin,
+                    n.rate.v.x,
+                    n.rate.v.y,
+                    n.rate.spin,
+                ]
+                .map(f32::to_bits)
+            })
+            .collect();
+        let breaks: Vec<(u32, u32)> = burst
+            .breaks
+            .iter()
+            .map(|b| (b.ms.to_bits(), b.face.energy.to_bits()))
+            .collect();
+        (open, burst.fracture.to_bits(), breaks, peaks, states)
+    };
+    let par = run_with(false);
+    let seq = run_with(true);
+    assert!(!par.2.is_empty(), "test should trigger real fractures");
+    assert_eq!(par, seq);
+}

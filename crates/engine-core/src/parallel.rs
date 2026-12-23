@@ -161,6 +161,33 @@ pub fn enabled() -> bool {
     max_threads() >= 2 && !THREAD_DISABLED.with(Cell::get)
 }
 
+/// Run `a` on the calling thread and `b` on the bounded helper thread ONLY when
+/// the helper thread was actually claimed to execute `b` concurrently.
+///
+/// Returns `Err((a, b))` without running either closure if single-threaded or
+/// if the helper is currently occupied. Use this for lock-step barrier loops
+/// that must fall back to a sequential path rather than deadlocking inline.
+pub fn try_join<A, B, RA, RB>(a: A, b: B) -> Result<(RA, RB), (A, B)>
+where
+    A: FnOnce() -> RA + Send,
+    B: FnOnce() -> RB + Send,
+    RA: Send,
+    RB: Send,
+{
+    if !enabled() {
+        return Err((a, b));
+    }
+    let worker = WORKER.get_or_init(Worker::spawn);
+    if worker
+        .busy
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        return Err((a, b));
+    }
+    Ok(run_on_claimed_worker(worker, a, b))
+}
+
 /// Run `a` on the calling thread and `b` on the bounded helper thread (or both
 /// sequentially if single-threaded or the helper is already occupied).
 pub fn join<A, B, RA, RB>(a: A, b: B) -> (RA, RB)
@@ -170,18 +197,19 @@ where
     RA: Send,
     RB: Send,
 {
-    if !enabled() {
-        return (a(), b());
+    match try_join(a, b) {
+        Ok(res) => res,
+        Err((a, b)) => (a(), b()),
     }
-    let worker = WORKER.get_or_init(Worker::spawn);
-    if worker
-        .busy
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        return (a(), b());
-    }
+}
 
+fn run_on_claimed_worker<A, B, RA, RB>(worker: &Worker, a: A, b: B) -> (RA, RB)
+where
+    A: FnOnce() -> RA + Send,
+    B: FnOnce() -> RB + Send,
+    RA: Send,
+    RB: Send,
+{
     struct Slot<F, R> {
         func: Option<F>,
         result: Option<R>,
@@ -350,5 +378,30 @@ mod tests {
         .join()
         .unwrap();
         assert_eq!(enabled(), outer_enabled);
+    }
+
+    #[test]
+    fn try_join_rejects_nested_call_without_deadlock() {
+        let mut claimed = None;
+        for _ in 0..10_000 {
+            match try_join(
+                || {
+                    let nested = try_join(|| 1u32, || 2u32);
+                    assert!(nested.is_err());
+                    10u32
+                },
+                || 20u32,
+            ) {
+                Ok(pair) => {
+                    claimed = Some(pair);
+                    break;
+                }
+                Err(_) if !enabled() => break,
+                Err(_) => std::thread::yield_now(),
+            }
+        }
+        if enabled() {
+            assert_eq!(claimed, Some((10, 20)));
+        }
     }
 }

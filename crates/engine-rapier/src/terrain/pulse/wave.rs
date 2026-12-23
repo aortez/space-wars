@@ -342,4 +342,79 @@ mod tests {
             assert_eq!(strip(true, start, other), strip(false, start, other));
         }
     }
+
+    #[test]
+    fn extended_wave_parallel_matches_single_threaded_bit_for_bit() {
+        let field = Terrain::generate(
+            64,
+            64,
+            0.5,
+            vec![
+                Material {
+                    id: MaterialId(1),
+                    hardness: HARDNESS,
+                },
+                Material {
+                    id: MaterialId(2),
+                    hardness: HARDNESS,
+                },
+            ],
+            |c| {
+                if (2..=61).contains(&c.x) && (2..=48).contains(&c.y) {
+                    if c.y == 24 {
+                        MaterialId(2)
+                    } else {
+                        MaterialId(1)
+                    }
+                } else {
+                    MaterialId::VOID
+                }
+            },
+        )
+        .unwrap();
+        let entry = CellCoord::new(32, 48);
+        let run_once = move || {
+            let mut wave = Wave::new(MaterialId(2));
+            let res = wave.solve(&field, entry, -Vec2::Y, 180., Some(64), &mut []);
+            let frames: Vec<Vec<(i32, i32, u32, u32, u32)>> = wave
+                .frames
+                .iter()
+                .map(|f| {
+                    f.iter()
+                        .map(|s| {
+                            (
+                                s.cell.x,
+                                s.cell.y,
+                                s.signed_work.to_bits(),
+                                s.velocity.x.to_bits(),
+                                s.velocity.y.to_bits(),
+                            )
+                        })
+                        .collect()
+                })
+                .collect();
+            let kicks: Vec<(i32, i32, u32, u32, bool)> = res
+                .kicks
+                .iter()
+                .map(|k| {
+                    (
+                        k.cell.x,
+                        k.cell.y,
+                        k.velocity.x.to_bits(),
+                        k.velocity.y.to_bits(),
+                        k.fine,
+                    )
+                })
+                .collect();
+            (frames, wave.failures, res.fracture.to_bits(), kicks)
+        };
+        let par = run_once();
+        let seq = std::thread::spawn(move || {
+            engine_core::parallel::disable_on_current_thread();
+            run_once()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(par, seq);
+    }
 }

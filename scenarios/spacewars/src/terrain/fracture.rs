@@ -365,95 +365,56 @@ fn corner_contact(field: &Terrain, geometry: &TerrainGeometry, point: Vec2) -> O
         .find_map(|axis| geometry.source_cell(field, point + axis * 0.025))
 }
 
-pub(super) struct PreparedDisplace {
-    id: PhysicsId,
-    hit: Strike,
-    pose: engine_rapier::world::BodyMotion,
-    lifts: Vec<engine_rapier::terrain::fines::Lift>,
-    cut: Option<Cut>,
-}
-
-pub(super) fn prepare_displace_wave<'a>(
-    state: &'a SpacewarsState,
-    dust: &Dust,
-    hit: Strike,
-    work: f32,
-) -> Option<(
-    PhysicsId,
-    &'a Terrain,
-    CellCoord,
-    engine_rapier::world::BodyMotion,
-    Vec<engine_rapier::terrain::fines::Lift>,
-    Option<usize>,
-    Strike,
-    f32,
-)> {
-    let id = hit.body;
-    let (field, geometry) = source(&state.terrain, id)?;
-    let is_planet = id == physics::planet_entity(0);
-    let entry = geometry
-        .contact_cell(field, hit.local.position, hit.local.normal)
-        .or_else(|| {
-            is_planet.then_some(())?;
-            corner_contact(field, geometry, hit.local.position)
-        })?;
-    let world = &state.physics.world;
-    let body = physics::primary_body(id);
-    let pose = world.motion(body).unwrap();
-    let lifts = dust.supported_by(world, id, field, geometry);
-    Some((id, field, entry, pose, lifts, dust.room(), hit, work))
-}
-
-pub(super) fn run_displace_wave(
-    id: PhysicsId,
-    field: &Terrain,
-    entry: CellCoord,
-    pose: engine_rapier::world::BodyMotion,
-    mut lifts: Vec<engine_rapier::terrain::fines::Lift>,
-    room: Option<usize>,
-    hit: Strike,
-    work: f32,
-    wave: Option<&mut pulse::Wave>,
-) -> PreparedDisplace {
-    #[cfg(feature = "ccd-diagnostics")]
-    let trace_pressure = crate::step_diagnostics::Scope::new("release.pressure");
-    let result = if let Some(wave) = wave {
-        wave.solve(field, entry, hit.local.normal, work, room, &mut lifts)
-    } else {
-        pulse::solve(field, entry, hit.local.normal, work, room, &mut lifts)
-    };
-    #[cfg(feature = "ccd-diagnostics")]
-    drop(trace_pressure);
-    let cut = Cut::prepare(id, field, result);
-    PreparedDisplace {
-        id,
-        hit,
-        pose,
-        lifts,
-        cut,
-    }
-}
-
-pub(super) fn commit_displace(
+fn displace(
     state: &mut SpacewarsState,
     dust: &mut Dust,
     wave: Option<&mut pulse::Wave>,
-    prepared: PreparedDisplace,
+    hit: Strike,
     landing: Option<engine_rapier::terrain::Landing>,
     r: &mut Impact,
 ) {
-    let PreparedDisplace {
-        id,
-        hit,
-        pose,
-        lifts,
-        cut,
-    } = prepared;
-    let planet_wave = wave.filter(|_| id == physics::planet_entity(0));
-    if let Some(cut) = cut {
-        let Some((field, _)) = source(&state.terrain, id) else {
-            return;
-        };
+    #[cfg(feature = "ccd-diagnostics")]
+    let _trace_displace = crate::step_diagnostics::Scope::new("release.displace");
+    let id = hit.body;
+    let Some((field, geometry)) = source(&state.terrain, id) else {
+        return;
+    };
+    let mut planet_wave = wave.filter(|_| id == physics::planet_entity(0));
+    let entry = geometry
+        .contact_cell(field, hit.local.position, hit.local.normal)
+        .or_else(|| {
+            planet_wave.as_ref()?;
+            corner_contact(field, geometry, hit.local.position)
+        });
+    let Some(entry) = entry else { return };
+    let world = &state.physics.world;
+    let body = physics::primary_body(id);
+    let pose = world.motion(body).unwrap();
+    let mut lifts = dust.supported_by(world, id, field, geometry);
+    #[cfg(feature = "ccd-diagnostics")]
+    let trace_pressure = crate::step_diagnostics::Scope::new("release.pressure");
+    let result = if let Some(wave) = planet_wave.as_deref_mut() {
+        wave.solve(
+            field,
+            entry,
+            hit.local.normal,
+            r.work,
+            dust.room(),
+            &mut lifts,
+        )
+    } else {
+        pulse::solve(
+            field,
+            entry,
+            hit.local.normal,
+            r.work,
+            dust.room(),
+            &mut lifts,
+        )
+    };
+    #[cfg(feature = "ccd-diagnostics")]
+    drop(trace_pressure);
+    if let Some(cut) = Cut::prepare(id, field, result) {
         let first_piece = state.terrain.next_fragment;
         let fill = bank::Excavated::sample(id, field, &cut.result);
         // Sample the original sites before terrain changes. Publish only
@@ -534,50 +495,6 @@ pub(super) fn commit_displace(
             r.kinetic += lift.energy();
         }
     }
-}
-
-fn displace(
-    state: &mut SpacewarsState,
-    dust: &mut Dust,
-    mut wave: Option<&mut pulse::Wave>,
-    hit: Strike,
-    landing: Option<engine_rapier::terrain::Landing>,
-    r: &mut Impact,
-) {
-    #[cfg(feature = "ccd-diagnostics")]
-    let _trace_displace = crate::step_diagnostics::Scope::new("release.displace");
-    let id = hit.body;
-    let Some((field, geometry)) = source(&state.terrain, id) else {
-        return;
-    };
-    let is_planet_wave = wave.is_some() && id == physics::planet_entity(0);
-    let entry = geometry
-        .contact_cell(field, hit.local.position, hit.local.normal)
-        .or_else(|| {
-            is_planet_wave.then_some(())?;
-            corner_contact(field, geometry, hit.local.position)
-        });
-    let Some(entry) = entry else { return };
-    let world = &state.physics.world;
-    let body = physics::primary_body(id);
-    let pose = world.motion(body).unwrap();
-    let lifts = dust.supported_by(world, id, field, geometry);
-    let prepared = run_displace_wave(
-        id,
-        field,
-        entry,
-        pose,
-        lifts,
-        dust.room(),
-        hit,
-        r.work,
-        if is_planet_wave {
-            wave.as_deref_mut()
-        } else {
-            None
-        },
-    );
-    commit_displace(state, dust, wave, prepared, landing, r);
 }
 
 // Keep the full release plan unpublished until every participating

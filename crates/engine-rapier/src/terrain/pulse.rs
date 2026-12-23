@@ -3,6 +3,7 @@
 use super::{Terrain, Vec2, fines as dust};
 use engine_material::ROCK;
 use engine_terrain::{Brush, CellCoord, EditMode, MaterialId, TerrainEdit};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// One unit of intact reference rock strength, in damage points.
 pub const HARDNESS: u8 = 100;
@@ -203,7 +204,7 @@ fn above_1(a: wide::f32x4, b: wide::f32x4) -> wide::f32x4 {
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-fn emit_frame_row(
+unsafe fn emit_frame_row_ptr(
     frame: &mut Vec<Sample>,
     base: usize,
     r_lo: usize,
@@ -211,28 +212,458 @@ fn emit_frame_row(
     cy: i32,
     base_cell_x: i32,
     half_mass: f32,
-    vx: &[f32],
-    vy: &[f32],
-    strain_sq: &mut [f32],
-    signed_peak: &mut [f32],
+    grid: PulseGridPtrs,
 ) {
-    for gx in r_lo..=r_hi {
-        let slot = base + gx;
-        let sp = signed_peak[slot];
-        if sp != 0.0 {
-            let sp_abs = sp.abs();
-            if sp_abs > strain_sq[slot] {
-                strain_sq[slot] = sp_abs;
+    unsafe {
+        for gx in r_lo..=r_hi {
+            let slot = base + gx;
+            let sp = *grid.signed_peak.add(slot);
+            if sp != 0.0 {
+                let sp_abs = sp.abs();
+                let st_slot = grid.strain_sq.add(slot);
+                if sp_abs > *st_slot {
+                    *st_slot = sp_abs;
+                }
+                let signed_work = half_mass * sp;
+                if signed_work.abs() > 0.0001 {
+                    frame.push(Sample {
+                        cell: CellCoord::new(base_cell_x + gx as i32, cy),
+                        signed_work,
+                        velocity: Vec2::new(*grid.vx.add(slot), *grid.vy.add(slot)),
+                    });
+                }
+                *grid.signed_peak.add(slot) = 0.0;
             }
-            let signed_work = half_mass * sp;
-            if signed_work.abs() > 0.0001 {
-                frame.push(Sample {
-                    cell: CellCoord::new(base_cell_x + gx as i32, cy),
-                    signed_work,
-                    velocity: Vec2::new(vx[slot], vy[slot]),
-                });
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn load4_ptr(buf: *const f32, idx: usize) -> wide::f32x4 {
+    // SAFETY: padded grid has stride `MAX_STRIDE >= SIDE + 4` and active
+    // `gx <= SIDE` so `idx + 4` stays within the allocation.
+    let arr = unsafe { core::ptr::read_unaligned(buf.add(idx) as *const [f32; 4]) };
+    wide::f32x4::from_array(arr)
+}
+
+#[inline(always)]
+unsafe fn store4_ptr(buf: *mut f32, idx: usize, v: wide::f32x4) {
+    // SAFETY: padded grid has stride `MAX_STRIDE >= SIDE + 4` and active
+    // `gx <= SIDE` so `idx + 4` stays within the allocation.
+    unsafe {
+        core::ptr::write_unaligned(buf.add(idx) as *mut [f32; 4], v.to_array());
+    }
+}
+
+#[inline(always)]
+fn zero_range_stride(buf: &mut [f32; MAX_STRIDE], lo: usize, hi: usize) {
+    let mut gx = lo;
+    while gx <= hi {
+        // SAFETY: `hi <= SIDE` and `MAX_STRIDE >= SIDE + 4`.
+        unsafe { store4_ptr(buf.as_mut_ptr(), gx, wide::f32x4::ZERO) };
+        gx += 4;
+    }
+}
+
+struct SeamDown {
+    touched: bool,
+    s_lo: usize,
+    s_hi: usize,
+    v_imp: [f32; MAX_STRIDE],
+    d2_iy: [f32; MAX_STRIDE],
+    d1_p: [f32; MAX_STRIDE],
+    v_sgn: [f32; MAX_STRIDE],
+    stv: [f32; MAX_STRIDE],
+    d2_sgn: [f32; MAX_STRIDE],
+    std2: [f32; MAX_STRIDE],
+    d1_sgn_p: [f32; MAX_STRIDE],
+}
+
+impl Default for SeamDown {
+    fn default() -> Self {
+        Self {
+            touched: false,
+            s_lo: 0,
+            s_hi: 0,
+            v_imp: [0.0; MAX_STRIDE],
+            d2_iy: [0.0; MAX_STRIDE],
+            d1_p: [0.0; MAX_STRIDE],
+            v_sgn: [0.0; MAX_STRIDE],
+            stv: [0.0; MAX_STRIDE],
+            d2_sgn: [0.0; MAX_STRIDE],
+            std2: [0.0; MAX_STRIDE],
+            d1_sgn_p: [0.0; MAX_STRIDE],
+        }
+    }
+}
+
+#[derive(Copy, Clone)]
+struct PulseGridPtrs {
+    ox: *mut f32,
+    oy: *mut f32,
+    vx: *mut f32,
+    vy: *mut f32,
+    peak_x: *mut f32,
+    peak_y: *mut f32,
+    strain_sq: *mut f32,
+    opening_sq: *mut f32,
+    signed_peak: *mut f32,
+    mask_h: *const f32,
+    mask_v: *const f32,
+    mask_d: *const f32,
+    row_drifted: *mut bool,
+}
+
+// SAFETY: During the parallel extended-pulse region, Thread 0 writes only rows
+// `< y_mid` (plus `opening_sq`/`signed_peak` on row `y_mid`) while Thread 1
+// writes only rows `> y_mid` and reads `ox/oy/vx/vy` on row `y_mid` without
+// mutating row `y_mid`. Both synchronize via `Acquire`/`Release` step handshakes.
+unsafe impl Send for PulseGridPtrs {}
+unsafe impl Sync for PulseGridPtrs {}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+unsafe fn finalize_row_ptr(
+    gy: usize,
+    x_simd_start: usize,
+    x_simd_end: usize,
+    row_min_x: &[usize; MAX_STRIDE],
+    row_max_x: &[usize; MAX_STRIDE],
+    row_has_support: &[bool; MAX_STRIDE],
+    grid: PulseGridPtrs,
+    row_ix: &[f32; MAX_STRIDE],
+    row_iy: &[f32; MAX_STRIDE],
+    v_courant: wide::f32x4,
+    drift_next: bool,
+    frame: Option<&mut Vec<Sample>>,
+    half_mass: f32,
+    base_cell_x: i32,
+    base_cell_y: i32,
+) {
+    if row_max_x[gy] == 0 {
+        return;
+    }
+    let r_lo = x_simd_start.max(row_min_x[gy]);
+    let r_hi = x_simd_end.min(row_max_x[gy]);
+    if r_lo > r_hi {
+        return;
+    }
+    let base = gy * MAX_STRIDE;
+    unsafe {
+        if let Some(frame) = frame {
+            emit_frame_row_ptr(
+                frame,
+                base,
+                r_lo,
+                r_hi,
+                base_cell_y + gy as i32,
+                base_cell_x,
+                half_mass,
+                grid,
+            );
+        }
+        let do_drift = drift_next && !row_has_support[gy];
+        let mut gx = r_lo;
+        while gx <= r_hi {
+            let idx = base + gx;
+            let nvx = load4_ptr(grid.vx, idx) + load4_ptr(row_ix.as_ptr(), gx);
+            let nvy = load4_ptr(grid.vy, idx) + load4_ptr(row_iy.as_ptr(), gx);
+            store4_ptr(grid.vx, idx, nvx);
+            store4_ptr(grid.vy, idx, nvy);
+            let px = load4_ptr(grid.peak_x, idx);
+            let py = load4_ptr(grid.peak_y, idx);
+            let better = (nvx * nvx + nvy * nvy).simd_gt(px * px + py * py);
+            store4_ptr(grid.peak_x, idx, better.select(nvx, px));
+            store4_ptr(grid.peak_y, idx, better.select(nvy, py));
+            if do_drift {
+                let nox = load4_ptr(grid.ox, idx) + nvx * v_courant;
+                let noy = load4_ptr(grid.oy, idx) + nvy * v_courant;
+                store4_ptr(grid.ox, idx, nox);
+                store4_ptr(grid.oy, idx, noy);
             }
-            signed_peak[slot] = 0.0;
+            gx += 4;
+        }
+        *grid.row_drifted.add(gy) = do_drift;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+unsafe fn sweep_pulse_row<const EXTENDED: bool, const CAPTURE_SEAM: bool>(
+    gy: usize,
+    x_simd_start: usize,
+    x_simd_end: usize,
+    clear_lo: usize,
+    clear_hi: usize,
+    row_min_x: &[usize; MAX_STRIDE],
+    row_max_x: &[usize; MAX_STRIDE],
+    row_has_bed: &[bool; MAX_STRIDE],
+    grid: PulseGridPtrs,
+    prev_ix: &mut [f32; MAX_STRIDE],
+    prev_iy: &mut [f32; MAX_STRIDE],
+    cur_ix: &mut [f32; MAX_STRIDE],
+    cur_iy: &mut [f32; MAX_STRIDE],
+    mut seam: Option<&mut SeamDown>,
+    v_courant: wide::f32x4,
+    v_loss: wide::f32x4,
+) -> bool {
+    use wide::f32x4 as Four;
+    if CAPTURE_SEAM && let Some(s) = seam.as_deref_mut() {
+        s.touched = false;
+    }
+    if row_max_x[gy] == 0 {
+        return false;
+    }
+    let b_lo = x_simd_start.max(row_min_x[gy]);
+    let b_hi = x_simd_end.min(row_max_x[gy]);
+    if b_lo > b_hi {
+        return false;
+    }
+    let s_lo = b_lo.saturating_sub(1).max(1);
+    let s_hi = b_hi;
+    let base = gy * MAX_STRIDE;
+    let below = (gy - 1) * MAX_STRIDE;
+
+    if clear_lo < s_lo {
+        zero_range_stride(cur_ix, clear_lo, s_lo - 1);
+        zero_range_stride(cur_iy, clear_lo, s_lo - 1);
+    }
+    if s_hi < clear_hi {
+        zero_range_stride(cur_ix, s_hi + 1, clear_hi);
+        zero_range_stride(cur_iy, s_hi + 1, clear_hi);
+    }
+
+    let down_bed = EXTENDED && row_has_bed[gy - 1];
+    let cur_bed = EXTENDED && row_has_bed[gy];
+
+    let v_k_ortho = Four::splat(2.0 / 3.0);
+    let v_k_diag = Four::splat(1.0 / 3.0);
+    let v_u = Four::splat(std::f32::consts::FRAC_1_SQRT_2);
+    let v_neg_u = Four::splat(-std::f32::consts::FRAC_1_SQRT_2);
+    let v_one_five = Four::splat(1.5);
+    let v_zero = Four::ZERO;
+
+    let mut next_h_imp = Four::ZERO;
+    let mut next_h_sgn = Four::ZERO;
+    let mut next_d1_ix = Four::ZERO;
+    let mut next_d1_sgn = Four::ZERO;
+    let mut next_d2_iy = Four::ZERO;
+    let mut next_d2_sgn = Four::ZERO;
+
+    if CAPTURE_SEAM && let Some(s) = seam.as_deref_mut() {
+        s.touched = true;
+        s.s_lo = s_lo;
+        s.s_hi = s_hi;
+    }
+
+    let mut gx = s_lo + ((s_hi - s_lo) / 4) * 4;
+    unsafe {
+        loop {
+            let cur = base + gx;
+            let down = below + gx;
+
+            let ox_c = load4_ptr(grid.ox, cur);
+            let oy_c = load4_ptr(grid.oy, cur);
+            let vx_c = load4_ptr(grid.vx, cur);
+            let vy_c = load4_ptr(grid.vy, cur);
+            let ox_d = load4_ptr(grid.ox, down);
+            let oy_d = load4_ptr(grid.oy, down);
+            let vx_d = load4_ptr(grid.vx, down);
+            let vy_d = load4_ptr(grid.vy, down);
+
+            // Vertical bond: (down -> cur), axis = (0, 1), k = 2/3.
+            let mv = load4_ptr(grid.mask_v, cur);
+            let sv = oy_c - oy_d;
+            let rv = vy_c - vy_d;
+            let v_imp = (v_k_ortho * (sv + rv * v_loss) * v_courant) & mv;
+            let stv = (sv * sv * v_k_ortho * v_one_five) & mv;
+            let v_sgn = sv.simd_lt(v_zero).select(-stv, stv);
+
+            // Horizontal bond: (left -> cur), axis = (1, 0), k = 2/3.
+            let ox_l = load4_ptr(grid.ox, cur - 1);
+            let vx_l = load4_ptr(grid.vx, cur - 1);
+            let mh = load4_ptr(grid.mask_h, cur);
+            let sh = ox_c - ox_l;
+            let rh = vx_c - vx_l;
+            let h_imp = (v_k_ortho * (sh + rh * v_loss) * v_courant) & mh;
+            let sth = (sh * sh * v_k_ortho * v_one_five) & mh;
+            let h_sgn = sh.simd_lt(v_zero).select(-sth, sth);
+
+            // Diagonal 2: (down -> left), axis = (-u, +u), k = 1/3 (ix == -iy).
+            let oy_l = load4_ptr(grid.oy, cur - 1);
+            let vy_l = load4_ptr(grid.vy, cur - 1);
+            let md = load4_ptr(grid.mask_d, cur);
+            let sd2 = (ox_l - ox_d) * v_neg_u + (oy_l - oy_d) * v_u;
+            let rd2 = (vx_l - vx_d) * v_neg_u + (vy_l - vy_d) * v_u;
+            let sc2 = v_k_diag * (sd2 + rd2 * v_loss) * v_courant;
+            let d2_iy = (v_u * sc2) & md;
+            let std2 = (sd2 * sd2 * v_k_diag * v_one_five) & md;
+            let d2_sgn = sd2.simd_lt(v_zero).select(-std2, std2);
+
+            // Diagonal 1: (dl -> cur), axis = (+u, +u), k = 1/3 (iy == ix).
+            let ox_dl = load4_ptr(grid.ox, down - 1);
+            let oy_dl = load4_ptr(grid.oy, down - 1);
+            let vx_dl = load4_ptr(grid.vx, down - 1);
+            let vy_dl = load4_ptr(grid.vy, down - 1);
+            let sd1 = (ox_c - ox_dl) * v_u + (oy_c - oy_dl) * v_u;
+            let rd1 = (vx_c - vx_dl) * v_u + (vy_c - vy_dl) * v_u;
+            let sc1 = v_k_diag * (sd1 + rd1 * v_loss) * v_courant;
+            let d1_ix = (v_u * sc1) & md;
+            let std1 = (sd1 * sd1 * v_k_diag * v_one_five) & md;
+            let d1_sgn = sd1.simd_lt(v_zero).select(-std1, std1);
+
+            let h_p = above_1(h_imp, next_h_imp);
+            let d1_p = above_1(d1_ix, next_d1_ix);
+            let d2_p = above_1(d2_iy, next_d2_iy);
+            next_h_imp = h_imp;
+            next_d1_ix = d1_ix;
+            next_d2_iy = d2_iy;
+
+            let ix_c = ((v_zero - h_imp) - d1_ix) + h_p + d2_p;
+            let iy_c = ((v_zero - v_imp) - d1_ix) - d2_p;
+            store4_ptr(cur_ix.as_mut_ptr(), gx, ix_c);
+            store4_ptr(cur_iy.as_mut_ptr(), gx, iy_c);
+
+            let h_sgn_p = above_1(h_sgn, next_h_sgn);
+            let d1_sgn_p = above_1(d1_sgn, next_d1_sgn);
+            let d2_sgn_p = above_1(d2_sgn, next_d2_sgn);
+            next_h_sgn = h_sgn;
+            next_d1_sgn = d1_sgn;
+            next_d2_sgn = d2_sgn;
+
+            if CAPTURE_SEAM {
+                let s = seam.as_deref_mut().expect("seam capture buffer");
+                store4_ptr(s.v_imp.as_mut_ptr(), gx, v_imp);
+                store4_ptr(s.d2_iy.as_mut_ptr(), gx, d2_iy);
+                store4_ptr(s.d1_p.as_mut_ptr(), gx, d1_p);
+                store4_ptr(s.v_sgn.as_mut_ptr(), gx, v_sgn);
+                store4_ptr(s.stv.as_mut_ptr(), gx, stv);
+                store4_ptr(s.d2_sgn.as_mut_ptr(), gx, d2_sgn);
+                store4_ptr(s.std2.as_mut_ptr(), gx, std2);
+                store4_ptr(s.d1_sgn_p.as_mut_ptr(), gx, d1_sgn_p);
+            } else {
+                let ix_d = load4_ptr(prev_ix.as_ptr(), gx) - d2_iy + d1_p;
+                let iy_d = load4_ptr(prev_iy.as_ptr(), gx) + v_imp + d2_iy + d1_p;
+                store4_ptr(prev_ix.as_mut_ptr(), gx, ix_d);
+                store4_ptr(prev_iy.as_mut_ptr(), gx, iy_d);
+            }
+
+            if EXTENDED {
+                if !CAPTURE_SEAM {
+                    if down_bed {
+                        let op_d = load4_ptr(grid.opening_sq, down)
+                            .fast_max(v_sgn)
+                            .fast_max(d2_sgn)
+                            .fast_max(d1_sgn_p);
+                        store4_ptr(grid.opening_sq, down, op_d);
+                    }
+                    let mut sp_d = load4_ptr(grid.signed_peak, down);
+                    let mut sp_d_abs = sp_d.abs();
+                    for (sg, st) in [(v_sgn, stv), (d2_sgn, std2), (d1_sgn_p, d1_sgn_p.abs())] {
+                        sp_d = st.simd_gt(sp_d_abs).select(sg, sp_d);
+                        sp_d_abs = sp_d_abs.fast_max(st);
+                    }
+                    store4_ptr(grid.signed_peak, down, sp_d);
+                }
+
+                if cur_bed {
+                    let op_c = load4_ptr(grid.opening_sq, cur)
+                        .fast_max(h_sgn)
+                        .fast_max(v_sgn)
+                        .fast_max(d1_sgn)
+                        .fast_max(h_sgn_p)
+                        .fast_max(d2_sgn_p);
+                    store4_ptr(grid.opening_sq, cur, op_c);
+                }
+                let mut sp_c = load4_ptr(grid.signed_peak, cur);
+                let mut sp_c_abs = sp_c.abs();
+                for (sg, st) in [
+                    (h_sgn, sth),
+                    (v_sgn, stv),
+                    (d1_sgn, std1),
+                    (h_sgn_p, h_sgn_p.abs()),
+                    (d2_sgn_p, d2_sgn_p.abs()),
+                ] {
+                    sp_c = st.simd_gt(sp_c_abs).select(sg, sp_c);
+                    sp_c_abs = sp_c_abs.fast_max(st);
+                }
+                store4_ptr(grid.signed_peak, cur, sp_c);
+            } else {
+                let st_d = load4_ptr(grid.strain_sq, down)
+                    .fast_max(stv)
+                    .fast_max(std2)
+                    .fast_max(d1_sgn_p.abs());
+                store4_ptr(grid.strain_sq, down, st_d);
+
+                let st_c = load4_ptr(grid.strain_sq, cur)
+                    .fast_max(sth)
+                    .fast_max(stv)
+                    .fast_max(std1)
+                    .fast_max(h_sgn_p.abs())
+                    .fast_max(d2_sgn_p.abs());
+                store4_ptr(grid.strain_sq, cur, st_c);
+            }
+
+            if gx == s_lo {
+                break;
+            }
+            gx -= 4;
+        }
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+unsafe fn apply_seam_down_extended(
+    y_mid: usize,
+    seam: &SeamDown,
+    row_has_bed: &[bool; MAX_STRIDE],
+    grid: PulseGridPtrs,
+    prev_ix: &mut [f32; MAX_STRIDE],
+    prev_iy: &mut [f32; MAX_STRIDE],
+) {
+    if !seam.touched {
+        return;
+    }
+    let down_base = y_mid * MAX_STRIDE;
+    let down_bed = row_has_bed[y_mid];
+    let mut gx = seam.s_lo + ((seam.s_hi - seam.s_lo) / 4) * 4;
+    unsafe {
+        loop {
+            let down = down_base + gx;
+            let v_imp = load4_ptr(seam.v_imp.as_ptr(), gx);
+            let d2_iy = load4_ptr(seam.d2_iy.as_ptr(), gx);
+            let d1_p = load4_ptr(seam.d1_p.as_ptr(), gx);
+            let ix_d = load4_ptr(prev_ix.as_ptr(), gx) - d2_iy + d1_p;
+            let iy_d = load4_ptr(prev_iy.as_ptr(), gx) + v_imp + d2_iy + d1_p;
+            store4_ptr(prev_ix.as_mut_ptr(), gx, ix_d);
+            store4_ptr(prev_iy.as_mut_ptr(), gx, iy_d);
+
+            let v_sgn = load4_ptr(seam.v_sgn.as_ptr(), gx);
+            let stv = load4_ptr(seam.stv.as_ptr(), gx);
+            let d2_sgn = load4_ptr(seam.d2_sgn.as_ptr(), gx);
+            let std2 = load4_ptr(seam.std2.as_ptr(), gx);
+            let d1_sgn_p = load4_ptr(seam.d1_sgn_p.as_ptr(), gx);
+            if down_bed {
+                let op_d = load4_ptr(grid.opening_sq, down)
+                    .fast_max(v_sgn)
+                    .fast_max(d2_sgn)
+                    .fast_max(d1_sgn_p);
+                store4_ptr(grid.opening_sq, down, op_d);
+            }
+            let mut sp_d = load4_ptr(grid.signed_peak, down);
+            let mut sp_d_abs = sp_d.abs();
+            for (sg, st) in [(v_sgn, stv), (d2_sgn, std2), (d1_sgn_p, d1_sgn_p.abs())] {
+                sp_d = st.simd_gt(sp_d_abs).select(sg, sp_d);
+                sp_d_abs = sp_d_abs.fast_max(st);
+            }
+            store4_ptr(grid.signed_peak, down, sp_d);
+
+            if gx == seam.s_lo {
+                break;
+            }
+            gx -= 4;
         }
     }
 }
@@ -418,44 +849,8 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
             reach_x = reach_x.max(lift.cell.x.abs_diff(entry.x) as usize);
         }
 
-        #[inline(always)]
-        fn load4(buf: &[f32], idx: usize) -> Four {
-            debug_assert!(idx + 4 <= buf.len());
-            // SAFETY: padded grid has stride `STRIDE >= SIDE + 4` and all
-            // active `gx <= SIDE` so `idx + 4 <= buf.len()` always holds.
-            let arr =
-                unsafe { core::ptr::read_unaligned(buf.as_ptr().add(idx) as *const [f32; 4]) };
-            Four::from_array(arr)
-        }
-        #[inline(always)]
-        fn store4(buf: &mut [f32], idx: usize, v: Four) {
-            debug_assert!(idx + 4 <= buf.len());
-            // SAFETY: padded grid has stride `STRIDE >= SIDE + 4` and all
-            // active `gx <= SIDE` so `idx + 4 <= buf.len()` always holds.
-            unsafe {
-                core::ptr::write_unaligned(
-                    buf.as_mut_ptr().add(idx) as *mut [f32; 4],
-                    v.to_array(),
-                );
-            }
-        }
-        #[inline(always)]
-        fn zero_range(buf: &mut [f32; STRIDE], lo: usize, hi: usize) {
-            let mut gx = lo;
-            while gx <= hi {
-                store4(buf, gx, Four::ZERO);
-                gx += 4;
-            }
-        }
-
         let v_courant = Four::splat(COURANT);
         let v_loss = Four::splat(loss);
-        let v_k_ortho = Four::splat(2.0 / 3.0);
-        let v_k_diag = Four::splat(1.0 / 3.0);
-        let v_u = Four::splat(std::f32::consts::FRAC_1_SQRT_2);
-        let v_neg_u = Four::splat(-std::f32::consts::FRAC_1_SQRT_2);
-        let v_one_five = Four::splat(1.5);
-        let v_zero = Four::ZERO;
 
         let mut prev_ix = [0.0_f32; STRIDE];
         let mut prev_iy = [0.0_f32; STRIDE];
@@ -468,338 +863,614 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
         let base_cell_x = entry.x - radius - 1;
         let base_cell_y = entry.y - radius - 1;
 
-        #[allow(clippy::too_many_arguments)]
-        #[inline(always)]
-        fn finalize_row(
-            gy: usize,
-            x_simd_start: usize,
-            x_simd_end: usize,
-            row_min_x: &[usize; STRIDE],
-            row_max_x: &[usize; STRIDE],
-            row_has_support: &[bool; STRIDE],
-            row_drifted: &mut [bool; STRIDE],
-            row_ix: &[f32; STRIDE],
-            row_iy: &[f32; STRIDE],
-            ox: &mut [f32],
-            oy: &mut [f32],
-            vx: &mut [f32],
-            vy: &mut [f32],
-            peak_x: &mut [f32],
-            peak_y: &mut [f32],
-            strain_sq: &mut [f32],
-            signed_peak: &mut [f32],
-            v_courant: Four,
-            drift_next: bool,
-            frame: Option<&mut Vec<Sample>>,
-            half_mass: f32,
-            base_cell_x: i32,
-            base_cell_y: i32,
-        ) {
-            if row_max_x[gy] == 0 {
-                return;
+        let grid = PulseGridPtrs {
+            ox: ox.as_mut_ptr(),
+            oy: oy.as_mut_ptr(),
+            vx: vx.as_mut_ptr(),
+            vy: vy.as_mut_ptr(),
+            peak_x: peak_x.as_mut_ptr(),
+            peak_y: peak_y.as_mut_ptr(),
+            strain_sq: strain_sq.as_mut_ptr(),
+            opening_sq: opening_sq.as_mut_ptr(),
+            signed_peak: signed_peak.as_mut_ptr(),
+            mask_h: mask_h.as_ptr(),
+            mask_v: mask_v.as_ptr(),
+            mask_d: mask_d.as_ptr(),
+            row_drifted: row_drifted.as_mut_ptr(),
+        };
+
+        let mut ran_parallel = false;
+        if EXTENDED && engine_core::parallel::enabled() {
+            #[derive(Copy, Clone, Default)]
+            struct ParStepParams {
+                y_mid: usize,
+                y_hi: usize,
+                x_simd_start: usize,
+                x_simd_end: usize,
+                clear_lo: usize,
+                clear_hi: usize,
+                drift_next: bool,
+                emit_frame: bool,
             }
-            let r_lo = x_simd_start.max(row_min_x[gy]);
-            let r_hi = x_simd_end.min(row_max_x[gy]);
-            if r_lo > r_hi {
-                return;
+            struct SharedSeam {
+                params: std::cell::UnsafeCell<ParStepParams>,
+                seam: std::cell::UnsafeCell<SeamDown>,
+                frame_hi: std::cell::UnsafeCell<Vec<Sample>>,
             }
-            let base = gy * STRIDE;
-            if let Some(frame) = frame {
-                emit_frame_row(
-                    frame,
-                    base,
-                    r_lo,
-                    r_hi,
-                    base_cell_y + gy as i32,
-                    base_cell_x,
-                    half_mass,
-                    vx,
-                    vy,
-                    strain_sq,
-                    signed_peak,
-                );
-            }
-            let do_drift = drift_next && !row_has_support[gy];
-            let mut gx = r_lo;
-            while gx <= r_hi {
-                let idx = base + gx;
-                let nvx = load4(vx, idx) + load4(row_ix, gx);
-                let nvy = load4(vy, idx) + load4(row_iy, gx);
-                store4(vx, idx, nvx);
-                store4(vy, idx, nvy);
-                let px = load4(peak_x, idx);
-                let py = load4(peak_y, idx);
-                let better = (nvx * nvx + nvy * nvy).simd_gt(px * px + py * py);
-                store4(peak_x, idx, better.select(nvx, px));
-                store4(peak_y, idx, better.select(nvy, py));
-                if do_drift {
-                    let nox = load4(ox, idx) + nvx * v_courant;
-                    let noy = load4(oy, idx) + nvy * v_courant;
-                    store4(ox, idx, nox);
-                    store4(oy, idx, noy);
+            impl SharedSeam {
+                #[inline(always)]
+                fn params(&self) -> *mut ParStepParams {
+                    self.params.get()
                 }
-                gx += 4;
+                #[inline(always)]
+                fn seam(&self) -> *mut SeamDown {
+                    self.seam.get()
+                }
+                #[inline(always)]
+                fn frame_hi(&self) -> *mut Vec<Sample> {
+                    self.frame_hi.get()
+                }
             }
-            row_drifted[gy] = do_drift;
+            // SAFETY: Thread 0 writes `params` strictly before `go.store(seq, Release)`
+            // and reads `seam`/`frame_hi` strictly after `done.load(Acquire) == seq`.
+            // Thread 1 reads `params` strictly after `go.load(Acquire) == seq` and
+            // writes `seam`/`frame_hi` strictly before `done.store(seq, Release)`.
+            unsafe impl Sync for SharedSeam {}
+
+            struct FinishGuard<'a>(&'a AtomicUsize);
+            impl Drop for FinishGuard<'_> {
+                fn drop(&mut self) {
+                    self.0.store(usize::MAX, Ordering::Release);
+                }
+            }
+
+            let go = AtomicUsize::new(0);
+            let done = AtomicUsize::new(0);
+            let shared = SharedSeam {
+                params: std::cell::UnsafeCell::new(ParStepParams::default()),
+                seam: std::cell::UnsafeCell::new(SeamDown::default()),
+                frame_hi: std::cell::UnsafeCell::new(Vec::new()),
+            };
+            let row_min_ref = &row_min_x;
+            let row_max_ref = &row_max_x;
+            let row_bed_ref = &row_has_bed;
+            let row_sup_ref = &row_has_support;
+            let mut par_wave = wave.as_deref_mut();
+
+            let joined = engine_core::parallel::try_join(
+                || {
+                    let grid = grid;
+                    let shared = &shared;
+                    let _finish = FinishGuard(&go);
+                    let mut seq = 0usize;
+                    for step in 0..steps {
+                        for (slot, lift) in &mut supports {
+                            let s = *slot;
+                            // SAFETY: Thread 1 is parked at `go`; exclusive access to `vx`/`vy`.
+                            unsafe {
+                                let mut vel = Vec2::new(*grid.vx.add(s), *grid.vy.add(s));
+                                lift.press(&mut vel, mass);
+                                *grid.vx.add(s) = vel.x;
+                                *grid.vy.add(s) = vel.y;
+                            }
+                        }
+
+                        let span_y = reach_y + 1 + step;
+                        let span_x = reach_x + 1 + step;
+                        let y_lo = center.saturating_sub(span_y).max(min_occ_y);
+                        let y_hi = (center + span_y + 1).min(max_occ_y);
+                        if y_lo > y_hi {
+                            if (step + 1).is_multiple_of(INTERVAL)
+                                && let Some(w) = par_wave.as_mut()
+                            {
+                                w.frames.push(vec![]);
+                            }
+                            continue;
+                        }
+                        assert!(y_lo >= 1 && y_hi < STRIDE);
+                        let x_lo = center.saturating_sub(span_x).max(1);
+                        let x_hi = (center + span_x + 1).min(SIDE);
+                        let x_simd_start = x_lo.saturating_sub(1).max(1);
+                        let x_simd_end = (x_hi + 1).min(SIDE);
+                        let row_y_lo = y_lo.saturating_sub(1).max(min_occ_y);
+
+                        // SAFETY: Thread 1 is parked at `go`; exclusive access to grid.
+                        unsafe {
+                            for gy in row_y_lo..=y_hi {
+                                if *grid.row_drifted.add(gy) || row_max_ref[gy] == 0 {
+                                    continue;
+                                }
+                                let r_lo = x_simd_start.max(row_min_ref[gy]);
+                                let r_hi = x_simd_end.min(row_max_ref[gy]);
+                                if r_lo <= r_hi {
+                                    let base = gy * STRIDE;
+                                    let mut gx = r_lo;
+                                    while gx <= r_hi {
+                                        let idx = base + gx;
+                                        let nox = load4_ptr(grid.ox, idx)
+                                            + load4_ptr(grid.vx, idx) * v_courant;
+                                        let noy = load4_ptr(grid.oy, idx)
+                                            + load4_ptr(grid.vy, idx) * v_courant;
+                                        store4_ptr(grid.ox, idx, nox);
+                                        store4_ptr(grid.oy, idx, noy);
+                                        gx += 4;
+                                    }
+                                }
+                                *grid.row_drifted.add(gy) = true;
+                            }
+                        }
+
+                        let emit_frame = (step + 1).is_multiple_of(INTERVAL);
+                        let mut frame = if emit_frame { Some(Vec::new()) } else { None };
+                        let drift_next = step + 1 < steps;
+                        let clear_lo = x_simd_start.saturating_sub(1).max(1);
+                        let clear_hi = x_simd_end;
+                        zero_range_stride(&mut prev_ix, clear_lo, clear_hi);
+                        zero_range_stride(&mut prev_iy, clear_lo, clear_hi);
+
+                        // Balance work by active cell count across the two halves.
+                        let mut total_cells = 0usize;
+                        for gy in y_lo..=y_hi {
+                            if row_max_ref[gy] != 0 {
+                                let lo = x_simd_start.max(row_min_ref[gy]);
+                                let hi = x_simd_end.min(row_max_ref[gy]);
+                                if lo <= hi {
+                                    total_cells += hi - lo + 1;
+                                }
+                            }
+                        }
+                        let split_mid = if y_hi >= y_lo + 3 && total_cells >= 900 {
+                            let half = total_cells / 2;
+                            let mut acc = 0usize;
+                            let mut chosen = None;
+                            for gy in y_lo..y_hi {
+                                if row_max_ref[gy] != 0 {
+                                    let lo = x_simd_start.max(row_min_ref[gy]);
+                                    let hi = x_simd_end.min(row_max_ref[gy]);
+                                    if lo <= hi {
+                                        acc += hi - lo + 1;
+                                    }
+                                }
+                                if acc >= half {
+                                    chosen = Some(gy);
+                                    break;
+                                }
+                            }
+                            chosen
+                        } else {
+                            None
+                        };
+
+                        if let Some(y_mid) = split_mid {
+                            seq += 1;
+                            unsafe {
+                                *shared.params() = ParStepParams {
+                                    y_mid,
+                                    y_hi,
+                                    x_simd_start,
+                                    x_simd_end,
+                                    clear_lo,
+                                    clear_hi,
+                                    drift_next,
+                                    emit_frame,
+                                };
+                            }
+                            go.store(seq, Ordering::Release);
+
+                            unsafe {
+                                for gy in y_lo..=y_mid {
+                                    let cur_touched = sweep_pulse_row::<true, false>(
+                                        gy,
+                                        x_simd_start,
+                                        x_simd_end,
+                                        clear_lo,
+                                        clear_hi,
+                                        row_min_ref,
+                                        row_max_ref,
+                                        row_bed_ref,
+                                        grid,
+                                        &mut prev_ix,
+                                        &mut prev_iy,
+                                        &mut cur_ix,
+                                        &mut cur_iy,
+                                        None,
+                                        v_courant,
+                                        v_loss,
+                                    );
+                                    if gy > row_y_lo {
+                                        finalize_row_ptr(
+                                            gy - 1,
+                                            x_simd_start,
+                                            x_simd_end,
+                                            row_min_ref,
+                                            row_max_ref,
+                                            row_sup_ref,
+                                            grid,
+                                            &prev_ix,
+                                            &prev_iy,
+                                            v_courant,
+                                            drift_next,
+                                            frame.as_mut(),
+                                            half_mass,
+                                            base_cell_x,
+                                            base_cell_y,
+                                        );
+                                    }
+                                    if cur_touched {
+                                        std::mem::swap(&mut prev_ix, &mut cur_ix);
+                                        std::mem::swap(&mut prev_iy, &mut cur_iy);
+                                    } else {
+                                        zero_range_stride(&mut prev_ix, clear_lo, clear_hi);
+                                        zero_range_stride(&mut prev_iy, clear_lo, clear_hi);
+                                    }
+                                }
+                            }
+
+                            while done.load(Ordering::Acquire) != seq {
+                                std::hint::spin_loop();
+                            }
+
+                            // Merge the seam row `y_mid` in exact sequential order,
+                            // finalize it, and append upper-half frame samples.
+                            unsafe {
+                                let seam = &*shared.seam();
+                                apply_seam_down_extended(
+                                    y_mid,
+                                    seam,
+                                    row_bed_ref,
+                                    grid,
+                                    &mut prev_ix,
+                                    &mut prev_iy,
+                                );
+                                finalize_row_ptr(
+                                    y_mid,
+                                    x_simd_start,
+                                    x_simd_end,
+                                    row_min_ref,
+                                    row_max_ref,
+                                    row_sup_ref,
+                                    grid,
+                                    &prev_ix,
+                                    &prev_iy,
+                                    v_courant,
+                                    drift_next,
+                                    frame.as_mut(),
+                                    half_mass,
+                                    base_cell_x,
+                                    base_cell_y,
+                                );
+                                if let Some(f) = frame.as_mut() {
+                                    f.extend((*shared.frame_hi()).drain(..));
+                                }
+                            }
+                        } else {
+                            unsafe {
+                                for gy in y_lo..=y_hi {
+                                    let cur_touched = sweep_pulse_row::<true, false>(
+                                        gy,
+                                        x_simd_start,
+                                        x_simd_end,
+                                        clear_lo,
+                                        clear_hi,
+                                        row_min_ref,
+                                        row_max_ref,
+                                        row_bed_ref,
+                                        grid,
+                                        &mut prev_ix,
+                                        &mut prev_iy,
+                                        &mut cur_ix,
+                                        &mut cur_iy,
+                                        None,
+                                        v_courant,
+                                        v_loss,
+                                    );
+                                    if gy > row_y_lo {
+                                        finalize_row_ptr(
+                                            gy - 1,
+                                            x_simd_start,
+                                            x_simd_end,
+                                            row_min_ref,
+                                            row_max_ref,
+                                            row_sup_ref,
+                                            grid,
+                                            &prev_ix,
+                                            &prev_iy,
+                                            v_courant,
+                                            drift_next,
+                                            frame.as_mut(),
+                                            half_mass,
+                                            base_cell_x,
+                                            base_cell_y,
+                                        );
+                                    }
+                                    if cur_touched {
+                                        std::mem::swap(&mut prev_ix, &mut cur_ix);
+                                        std::mem::swap(&mut prev_iy, &mut cur_iy);
+                                    } else {
+                                        zero_range_stride(&mut prev_ix, clear_lo, clear_hi);
+                                        zero_range_stride(&mut prev_iy, clear_lo, clear_hi);
+                                    }
+                                }
+                                finalize_row_ptr(
+                                    y_hi,
+                                    x_simd_start,
+                                    x_simd_end,
+                                    row_min_ref,
+                                    row_max_ref,
+                                    row_sup_ref,
+                                    grid,
+                                    &prev_ix,
+                                    &prev_iy,
+                                    v_courant,
+                                    drift_next,
+                                    frame.as_mut(),
+                                    half_mass,
+                                    base_cell_x,
+                                    base_cell_y,
+                                );
+                            }
+                        }
+
+                        if let (Some(frame), Some(w)) = (frame, par_wave.as_mut()) {
+                            w.frames.push(frame);
+                        }
+                    }
+                },
+                || {
+                    let grid = grid;
+                    let shared = &shared;
+                    let mut w_prev_ix = [0.0_f32; STRIDE];
+                    let mut w_prev_iy = [0.0_f32; STRIDE];
+                    let mut w_cur_ix = [0.0_f32; STRIDE];
+                    let mut w_cur_iy = [0.0_f32; STRIDE];
+                    let mut expected = 1usize;
+                    loop {
+                        let g = loop {
+                            let v = go.load(Ordering::Acquire);
+                            if v >= expected {
+                                break v;
+                            }
+                            std::hint::spin_loop();
+                        };
+                        if g == usize::MAX {
+                            break;
+                        }
+                        unsafe {
+                            let p = *shared.params();
+                            let seam = &mut *shared.seam();
+                            let frame_hi = &mut *shared.frame_hi();
+                            frame_hi.clear();
+                            let mut f_opt = if p.emit_frame { Some(frame_hi) } else { None };
+
+                            // Row `y_mid + 1`: capture down contributions into `seam`
+                            // without touching row `y_mid` outputs.
+                            let first_gy = p.y_mid + 1;
+                            let first_touched = sweep_pulse_row::<true, true>(
+                                first_gy,
+                                p.x_simd_start,
+                                p.x_simd_end,
+                                p.clear_lo,
+                                p.clear_hi,
+                                row_min_ref,
+                                row_max_ref,
+                                row_bed_ref,
+                                grid,
+                                &mut w_prev_ix,
+                                &mut w_prev_iy,
+                                &mut w_cur_ix,
+                                &mut w_cur_iy,
+                                Some(seam),
+                                v_courant,
+                                v_loss,
+                            );
+                            if first_touched {
+                                std::mem::swap(&mut w_prev_ix, &mut w_cur_ix);
+                                std::mem::swap(&mut w_prev_iy, &mut w_cur_iy);
+                            } else {
+                                zero_range_stride(&mut w_prev_ix, p.clear_lo, p.clear_hi);
+                                zero_range_stride(&mut w_prev_iy, p.clear_lo, p.clear_hi);
+                            }
+
+                            for gy in (first_gy + 1)..=p.y_hi {
+                                let cur_touched = sweep_pulse_row::<true, false>(
+                                    gy,
+                                    p.x_simd_start,
+                                    p.x_simd_end,
+                                    p.clear_lo,
+                                    p.clear_hi,
+                                    row_min_ref,
+                                    row_max_ref,
+                                    row_bed_ref,
+                                    grid,
+                                    &mut w_prev_ix,
+                                    &mut w_prev_iy,
+                                    &mut w_cur_ix,
+                                    &mut w_cur_iy,
+                                    None,
+                                    v_courant,
+                                    v_loss,
+                                );
+                                finalize_row_ptr(
+                                    gy - 1,
+                                    p.x_simd_start,
+                                    p.x_simd_end,
+                                    row_min_ref,
+                                    row_max_ref,
+                                    row_sup_ref,
+                                    grid,
+                                    &w_prev_ix,
+                                    &w_prev_iy,
+                                    v_courant,
+                                    p.drift_next,
+                                    f_opt.as_deref_mut(),
+                                    half_mass,
+                                    base_cell_x,
+                                    base_cell_y,
+                                );
+                                if cur_touched {
+                                    std::mem::swap(&mut w_prev_ix, &mut w_cur_ix);
+                                    std::mem::swap(&mut w_prev_iy, &mut w_cur_iy);
+                                } else {
+                                    zero_range_stride(&mut w_prev_ix, p.clear_lo, p.clear_hi);
+                                    zero_range_stride(&mut w_prev_iy, p.clear_lo, p.clear_hi);
+                                }
+                            }
+                            finalize_row_ptr(
+                                p.y_hi,
+                                p.x_simd_start,
+                                p.x_simd_end,
+                                row_min_ref,
+                                row_max_ref,
+                                row_sup_ref,
+                                grid,
+                                &w_prev_ix,
+                                &w_prev_iy,
+                                v_courant,
+                                p.drift_next,
+                                f_opt.as_deref_mut(),
+                                half_mass,
+                                base_cell_x,
+                                base_cell_y,
+                            );
+                        }
+                        done.store(expected, Ordering::Release);
+                        expected += 1;
+                    }
+                },
+            );
+            ran_parallel = joined.is_ok();
         }
 
-        for step in 0..steps {
-            for (slot, lift) in &mut supports {
-                let mut vel = Vec2::new(vx[*slot], vy[*slot]);
-                lift.press(&mut vel, mass);
-                vx[*slot] = vel.x;
-                vy[*slot] = vel.y;
-            }
-
-            // Exact advancing bounding box intersected with occupied terrain rows.
-            let span_y = reach_y + 1 + step;
-            let span_x = reach_x + 1 + step;
-            let y_lo = center.saturating_sub(span_y).max(min_occ_y);
-            let y_hi = (center + span_y + 1).min(max_occ_y);
-            if y_lo > y_hi {
-                if (step + 1).is_multiple_of(INTERVAL)
-                    && let Some(w) = wave.as_mut()
-                {
-                    w.frames.push(vec![]);
+        if !ran_parallel {
+            for step in 0..steps {
+                for (slot, lift) in &mut supports {
+                    let s = *slot;
+                    unsafe {
+                        let mut vel = Vec2::new(*grid.vx.add(s), *grid.vy.add(s));
+                        lift.press(&mut vel, mass);
+                        *grid.vx.add(s) = vel.x;
+                        *grid.vy.add(s) = vel.y;
+                    }
                 }
-                continue;
-            }
-            assert!(y_lo >= 1 && y_hi < STRIDE);
-            let x_lo = center.saturating_sub(span_x).max(1);
-            let x_hi = (center + span_x + 1).min(SIDE);
-            let x_simd_start = x_lo.saturating_sub(1).max(1);
-            let x_simd_end = (x_hi + 1).min(SIDE);
-            let row_y_lo = y_lo.saturating_sub(1).max(min_occ_y);
 
-            // Drift only rows not already pre-drifted by the previous step
-            // (step 0, newly entered frontier rows, and rows with surface lifts).
-            for gy in row_y_lo..=y_hi {
-                if row_drifted[gy] || row_max_x[gy] == 0 {
+                // Exact advancing bounding box intersected with occupied terrain rows.
+                let span_y = reach_y + 1 + step;
+                let span_x = reach_x + 1 + step;
+                let y_lo = center.saturating_sub(span_y).max(min_occ_y);
+                let y_hi = (center + span_y + 1).min(max_occ_y);
+                if y_lo > y_hi {
+                    if (step + 1).is_multiple_of(INTERVAL)
+                        && let Some(w) = wave.as_mut()
+                    {
+                        w.frames.push(vec![]);
+                    }
                     continue;
                 }
-                let r_lo = x_simd_start.max(row_min_x[gy]);
-                let r_hi = x_simd_end.min(row_max_x[gy]);
-                if r_lo <= r_hi {
-                    let base = gy * STRIDE;
-                    let mut gx = r_lo;
-                    while gx <= r_hi {
-                        let idx = base + gx;
-                        let nox = load4(ox, idx) + load4(vx, idx) * v_courant;
-                        let noy = load4(oy, idx) + load4(vy, idx) * v_courant;
-                        store4(ox, idx, nox);
-                        store4(oy, idx, noy);
-                        gx += 4;
-                    }
-                }
-                row_drifted[gy] = true;
-            }
+                assert!(y_lo >= 1 && y_hi < STRIDE);
+                let x_lo = center.saturating_sub(span_x).max(1);
+                let x_hi = (center + span_x + 1).min(SIDE);
+                let x_simd_start = x_lo.saturating_sub(1).max(1);
+                let x_simd_end = (x_hi + 1).min(SIDE);
+                let row_y_lo = y_lo.saturating_sub(1).max(min_occ_y);
 
-            let emit_frame = extended && (step + 1).is_multiple_of(INTERVAL);
-            let mut frame = if emit_frame { Some(Vec::new()) } else { None };
-            let drift_next = step + 1 < steps;
-
-            let clear_lo = x_simd_start.saturating_sub(1).max(1);
-            let clear_hi = x_simd_end;
-            zero_range(&mut prev_ix, clear_lo, clear_hi);
-            zero_range(&mut prev_iy, clear_lo, clear_hi);
-
-            // Single streaming row pass scanning chunks right-to-left: each
-            // chunk needs only lane 0 of the right neighbor (6 carry regs),
-            // eliminating both per-row bond arrays and duplicate eval_chunk.
-            for gy in y_lo..=y_hi {
-                let mut cur_touched = false;
-                if row_max_x[gy] != 0 {
-                    let b_lo = x_simd_start.max(row_min_x[gy]);
-                    let b_hi = x_simd_end.min(row_max_x[gy]);
-                    if b_lo <= b_hi {
-                        cur_touched = true;
-                        let s_lo = b_lo.saturating_sub(1).max(1);
-                        let s_hi = b_hi;
-                        let base = gy * STRIDE;
-                        let below = (gy - 1) * STRIDE;
-
-                        if clear_lo < s_lo {
-                            zero_range(&mut cur_ix, clear_lo, s_lo - 1);
-                            zero_range(&mut cur_iy, clear_lo, s_lo - 1);
+                // Drift only rows not already pre-drifted by the previous step
+                // (step 0, newly entered frontier rows, and rows with surface lifts).
+                unsafe {
+                    for gy in row_y_lo..=y_hi {
+                        if *grid.row_drifted.add(gy) || row_max_x[gy] == 0 {
+                            continue;
                         }
-                        if s_hi < clear_hi {
-                            zero_range(&mut cur_ix, s_hi + 1, clear_hi);
-                            zero_range(&mut cur_iy, s_hi + 1, clear_hi);
-                        }
-
-                        let down_bed = extended && row_has_bed[gy - 1];
-                        let cur_bed = extended && row_has_bed[gy];
-
-                        let mut next_h_imp = Four::ZERO;
-                        let mut next_h_sgn = Four::ZERO;
-                        let mut next_d1_ix = Four::ZERO;
-                        let mut next_d1_sgn = Four::ZERO;
-                        let mut next_d2_iy = Four::ZERO;
-                        let mut next_d2_sgn = Four::ZERO;
-
-                        let mut gx = s_lo + ((s_hi - s_lo) / 4) * 4;
-                        loop {
-                            let cur = base + gx;
-                            let down = below + gx;
-
-                            let ox_c = load4(ox, cur);
-                            let oy_c = load4(oy, cur);
-                            let vx_c = load4(vx, cur);
-                            let vy_c = load4(vy, cur);
-                            let ox_d = load4(ox, down);
-                            let oy_d = load4(oy, down);
-                            let vx_d = load4(vx, down);
-                            let vy_d = load4(vy, down);
-
-                            // Vertical bond: (down -> cur), axis = (0, 1), k = 2/3.
-                            let mv = load4(mask_v, cur);
-                            let sv = oy_c - oy_d;
-                            let rv = vy_c - vy_d;
-                            let v_imp = (v_k_ortho * (sv + rv * v_loss) * v_courant) & mv;
-                            let stv = (sv * sv * v_k_ortho * v_one_five) & mv;
-                            let v_sgn = sv.simd_lt(v_zero).select(-stv, stv);
-
-                            // Horizontal bond: (left -> cur), axis = (1, 0), k = 2/3.
-                            let ox_l = load4(ox, cur - 1);
-                            let vx_l = load4(vx, cur - 1);
-                            let mh = load4(mask_h, cur);
-                            let sh = ox_c - ox_l;
-                            let rh = vx_c - vx_l;
-                            let h_imp = (v_k_ortho * (sh + rh * v_loss) * v_courant) & mh;
-                            let sth = (sh * sh * v_k_ortho * v_one_five) & mh;
-                            let h_sgn = sh.simd_lt(v_zero).select(-sth, sth);
-
-                            // Diagonal 2: (down -> left), axis = (-u, +u), k = 1/3 (ix == -iy).
-                            let oy_l = load4(oy, cur - 1);
-                            let vy_l = load4(vy, cur - 1);
-                            let md = load4(mask_d, cur);
-                            let sd2 = (ox_l - ox_d) * v_neg_u + (oy_l - oy_d) * v_u;
-                            let rd2 = (vx_l - vx_d) * v_neg_u + (vy_l - vy_d) * v_u;
-                            let sc2 = v_k_diag * (sd2 + rd2 * v_loss) * v_courant;
-                            let d2_iy = (v_u * sc2) & md;
-                            let std2 = (sd2 * sd2 * v_k_diag * v_one_five) & md;
-                            let d2_sgn = sd2.simd_lt(v_zero).select(-std2, std2);
-
-                            // Diagonal 1: (dl -> cur), axis = (+u, +u), k = 1/3 (iy == ix).
-                            let ox_dl = load4(ox, down - 1);
-                            let oy_dl = load4(oy, down - 1);
-                            let vx_dl = load4(vx, down - 1);
-                            let vy_dl = load4(vy, down - 1);
-                            let sd1 = (ox_c - ox_dl) * v_u + (oy_c - oy_dl) * v_u;
-                            let rd1 = (vx_c - vx_dl) * v_u + (vy_c - vy_dl) * v_u;
-                            let sc1 = v_k_diag * (sd1 + rd1 * v_loss) * v_courant;
-                            let d1_ix = (v_u * sc1) & md;
-                            let std1 = (sd1 * sd1 * v_k_diag * v_one_five) & md;
-                            let d1_sgn = sd1.simd_lt(v_zero).select(-std1, std1);
-
-                            let h_p = above_1(h_imp, next_h_imp);
-                            let d1_p = above_1(d1_ix, next_d1_ix);
-                            let d2_p = above_1(d2_iy, next_d2_iy);
-                            next_h_imp = h_imp;
-                            next_d1_ix = d1_ix;
-                            next_d2_iy = d2_iy;
-
-                            let ix_d = load4(&prev_ix, gx) - d2_iy + d1_p;
-                            let iy_d = load4(&prev_iy, gx) + v_imp + d2_iy + d1_p;
-                            store4(&mut prev_ix, gx, ix_d);
-                            store4(&mut prev_iy, gx, iy_d);
-
-                            let ix_c = ((v_zero - h_imp) - d1_ix) + h_p + d2_p;
-                            let iy_c = ((v_zero - v_imp) - d1_ix) - d2_p;
-                            store4(&mut cur_ix, gx, ix_c);
-                            store4(&mut cur_iy, gx, iy_c);
-
-                            let h_sgn_p = above_1(h_sgn, next_h_sgn);
-                            let d1_sgn_p = above_1(d1_sgn, next_d1_sgn);
-                            let d2_sgn_p = above_1(d2_sgn, next_d2_sgn);
-                            next_h_sgn = h_sgn;
-                            next_d1_sgn = d1_sgn;
-                            next_d2_sgn = d2_sgn;
-
-                            if EXTENDED {
-                                if down_bed {
-                                    let op_d = load4(opening_sq, down)
-                                        .fast_max(v_sgn)
-                                        .fast_max(d2_sgn)
-                                        .fast_max(d1_sgn_p);
-                                    store4(opening_sq, down, op_d);
-                                }
-                                let mut sp_d = load4(signed_peak, down);
-                                let mut sp_d_abs = sp_d.abs();
-                                for (sg, st) in
-                                    [(v_sgn, stv), (d2_sgn, std2), (d1_sgn_p, d1_sgn_p.abs())]
-                                {
-                                    sp_d = st.simd_gt(sp_d_abs).select(sg, sp_d);
-                                    sp_d_abs = sp_d_abs.fast_max(st);
-                                }
-                                store4(signed_peak, down, sp_d);
-
-                                if cur_bed {
-                                    let op_c = load4(opening_sq, cur)
-                                        .fast_max(h_sgn)
-                                        .fast_max(v_sgn)
-                                        .fast_max(d1_sgn)
-                                        .fast_max(h_sgn_p)
-                                        .fast_max(d2_sgn_p);
-                                    store4(opening_sq, cur, op_c);
-                                }
-                                let mut sp_c = load4(signed_peak, cur);
-                                let mut sp_c_abs = sp_c.abs();
-                                for (sg, st) in [
-                                    (h_sgn, sth),
-                                    (v_sgn, stv),
-                                    (d1_sgn, std1),
-                                    (h_sgn_p, h_sgn_p.abs()),
-                                    (d2_sgn_p, d2_sgn_p.abs()),
-                                ] {
-                                    sp_c = st.simd_gt(sp_c_abs).select(sg, sp_c);
-                                    sp_c_abs = sp_c_abs.fast_max(st);
-                                }
-                                store4(signed_peak, cur, sp_c);
-                            } else {
-                                let st_d = load4(strain_sq, down)
-                                    .fast_max(stv)
-                                    .fast_max(std2)
-                                    .fast_max(d1_sgn_p.abs());
-                                store4(strain_sq, down, st_d);
-
-                                let st_c = load4(strain_sq, cur)
-                                    .fast_max(sth)
-                                    .fast_max(stv)
-                                    .fast_max(std1)
-                                    .fast_max(h_sgn_p.abs())
-                                    .fast_max(d2_sgn_p.abs());
-                                store4(strain_sq, cur, st_c);
+                        let r_lo = x_simd_start.max(row_min_x[gy]);
+                        let r_hi = x_simd_end.min(row_max_x[gy]);
+                        if r_lo <= r_hi {
+                            let base = gy * STRIDE;
+                            let mut gx = r_lo;
+                            while gx <= r_hi {
+                                let idx = base + gx;
+                                let nox =
+                                    load4_ptr(grid.ox, idx) + load4_ptr(grid.vx, idx) * v_courant;
+                                let noy =
+                                    load4_ptr(grid.oy, idx) + load4_ptr(grid.vy, idx) * v_courant;
+                                store4_ptr(grid.ox, idx, nox);
+                                store4_ptr(grid.oy, idx, noy);
+                                gx += 4;
                             }
-
-                            if gx == s_lo {
-                                break;
-                            }
-                            gx -= 4;
                         }
+                        *grid.row_drifted.add(gy) = true;
                     }
                 }
 
-                // Row `gy - 1` will not be touched again this step; finalize it now.
-                if gy > row_y_lo {
-                    finalize_row(
-                        gy - 1,
+                let emit_frame = extended && (step + 1).is_multiple_of(INTERVAL);
+                let mut frame = if emit_frame { Some(Vec::new()) } else { None };
+                let drift_next = step + 1 < steps;
+
+                let clear_lo = x_simd_start.saturating_sub(1).max(1);
+                let clear_hi = x_simd_end;
+                zero_range_stride(&mut prev_ix, clear_lo, clear_hi);
+                zero_range_stride(&mut prev_iy, clear_lo, clear_hi);
+
+                // Single streaming row pass scanning chunks right-to-left: each
+                // chunk needs only lane 0 of the right neighbor (6 carry regs),
+                // eliminating both per-row bond arrays and duplicate eval_chunk.
+                unsafe {
+                    for gy in y_lo..=y_hi {
+                        let cur_touched = sweep_pulse_row::<EXTENDED, false>(
+                            gy,
+                            x_simd_start,
+                            x_simd_end,
+                            clear_lo,
+                            clear_hi,
+                            &row_min_x,
+                            &row_max_x,
+                            &row_has_bed,
+                            grid,
+                            &mut prev_ix,
+                            &mut prev_iy,
+                            &mut cur_ix,
+                            &mut cur_iy,
+                            None,
+                            v_courant,
+                            v_loss,
+                        );
+                        if gy > row_y_lo {
+                            finalize_row_ptr(
+                                gy - 1,
+                                x_simd_start,
+                                x_simd_end,
+                                &row_min_x,
+                                &row_max_x,
+                                &row_has_support,
+                                grid,
+                                &prev_ix,
+                                &prev_iy,
+                                v_courant,
+                                drift_next,
+                                frame.as_mut(),
+                                half_mass,
+                                base_cell_x,
+                                base_cell_y,
+                            );
+                        }
+                        if cur_touched {
+                            std::mem::swap(&mut prev_ix, &mut cur_ix);
+                            std::mem::swap(&mut prev_iy, &mut cur_iy);
+                        } else {
+                            zero_range_stride(&mut prev_ix, clear_lo, clear_hi);
+                            zero_range_stride(&mut prev_iy, clear_lo, clear_hi);
+                        }
+                    }
+
+                    // Finalize the top active row `y_hi`.
+                    finalize_row_ptr(
+                        y_hi,
                         x_simd_start,
                         x_simd_end,
                         &row_min_x,
                         &row_max_x,
                         &row_has_support,
-                        &mut row_drifted,
+                        grid,
                         &prev_ix,
                         &prev_iy,
-                        ox,
-                        oy,
-                        vx,
-                        vy,
-                        peak_x,
-                        peak_y,
-                        strain_sq,
-                        signed_peak,
                         v_courant,
                         drift_next,
                         frame.as_mut(),
@@ -808,44 +1479,10 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                         base_cell_y,
                     );
                 }
-                if cur_touched {
-                    std::mem::swap(&mut prev_ix, &mut cur_ix);
-                    std::mem::swap(&mut prev_iy, &mut cur_iy);
-                } else {
-                    zero_range(&mut prev_ix, clear_lo, clear_hi);
-                    zero_range(&mut prev_iy, clear_lo, clear_hi);
+
+                if let (Some(frame), Some(w)) = (frame, wave.as_mut()) {
+                    w.frames.push(frame);
                 }
-            }
-
-            // Finalize the top active row `y_hi`.
-            finalize_row(
-                y_hi,
-                x_simd_start,
-                x_simd_end,
-                &row_min_x,
-                &row_max_x,
-                &row_has_support,
-                &mut row_drifted,
-                &prev_ix,
-                &prev_iy,
-                ox,
-                oy,
-                vx,
-                vy,
-                peak_x,
-                peak_y,
-                strain_sq,
-                signed_peak,
-                v_courant,
-                drift_next,
-                frame.as_mut(),
-                half_mass,
-                base_cell_x,
-                base_cell_y,
-            );
-
-            if let (Some(frame), Some(w)) = (frame, wave.as_mut()) {
-                w.frames.push(frame);
             }
         }
 
