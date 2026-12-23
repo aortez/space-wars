@@ -837,12 +837,12 @@ impl View {
         // lessons using the run's configured lesson distribution. Across every
         // 6-visit cycle, both dry (2L/2R) and swim (1L/1R) stay mirrored.
         let course = if self.has_swim() && self.random_seq.is_multiple_of(3) {
-            let bank_exit_frac = self
-                .scored_config
-                .as_ref()
-                .unwrap_or(&self.config)
-                .swim_bank_exit_fraction;
-            let pair = DuckSwimCase::pair_for_seed_with_bank_exit(seed, bank_exit_frac);
+            let active_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
+            let pair = DuckSwimCase::pair_for_seed_with_bank_lessons(
+                seed,
+                active_cfg.swim_bank_exit_fraction,
+                active_cfg.swim_bank_return_fraction,
+            );
             RandomCourse::Swim(pair[usize::from(entrance_right)])
         } else {
             RandomCourse::Dry(creature_task::seeded_case(
@@ -858,12 +858,12 @@ impl View {
     pub(super) fn roll_swim_course(&mut self) -> DuckSwimCase {
         self.swim_seq = self.swim_seq.wrapping_add(1);
         let seed = splitmix64(self.random_salt ^ 0x5357_494D_0000_0000 ^ self.swim_seq);
-        let bank_exit_frac = self
-            .scored_config
-            .as_ref()
-            .unwrap_or(&self.config)
-            .swim_bank_exit_fraction;
-        let pair = DuckSwimCase::pair_for_seed_with_bank_exit(seed, bank_exit_frac);
+        let active_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
+        let pair = DuckSwimCase::pair_for_seed_with_bank_lessons(
+            seed,
+            active_cfg.swim_bank_exit_fraction,
+            active_cfg.swim_bank_return_fraction,
+        );
         let case = pair[usize::from(self.swim_seq.is_multiple_of(2))];
         self.swim_course = Some(case);
         case

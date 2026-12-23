@@ -5153,7 +5153,8 @@ mod tests {
                 seed: 41,
                 case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
                 swim_lesson: true,
-                swim_bank_exit_fraction: 0.30,
+                swim_bank_exit_fraction: 0.25,
+                swim_bank_return_fraction: 0.25,
                 mask_water_map: true,
                 ..Default::default()
             },
@@ -5214,7 +5215,8 @@ mod tests {
         let mut dry_doors = [0usize; 2];
         let mut swim_banks = [0usize; 2];
         let mut saw_bank_exit = false;
-        for _ in 0..30 {
+        let mut saw_bank_return = false;
+        for _ in 0..42 {
             let rolled = view.roll_random_course();
             view.playing[1] = None;
             view.sync_compare_properties(&w);
@@ -5237,6 +5239,9 @@ mod tests {
                     swim_banks[usize::from(case.entrance_right)] += 1;
                     if case.kind == DuckSwimKind::BankExit {
                         saw_bank_exit = true;
+                    }
+                    if case.kind == DuckSwimKind::BankReturn {
+                        saw_bank_return = true;
                     }
                     assert_eq!(
                         w.get_duck_right_heading(),
@@ -5262,13 +5267,13 @@ mod tests {
                 }
             }
         }
-        assert_eq!(dry_count, 20, "expected exact 2/3 dry showcase ratio");
-        assert_eq!(swim_count, 10, "expected exact 1/3 wet showcase ratio");
-        assert_eq!(dry_doors, [10, 10], "expected mirrored dry entrances");
-        assert_eq!(swim_banks, [5, 5], "expected mirrored swim banks");
+        assert_eq!(dry_count, 28, "expected exact 2/3 dry showcase ratio");
+        assert_eq!(swim_count, 14, "expected exact 1/3 wet showcase ratio");
+        assert_eq!(dry_doors, [14, 14], "expected mirrored dry entrances");
+        assert_eq!(swim_banks, [7, 7], "expected mirrored swim banks");
         assert!(
-            saw_bank_exit,
-            "expected Random wet draws to use configured swim_bank_exit_fraction"
+            saw_bank_exit && saw_bank_return,
+            "expected Random wet draws to use configured swim_bank_exit_fraction and swim_bank_return_fraction"
         );
     }
 }

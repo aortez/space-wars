@@ -40,6 +40,8 @@ pub enum DuckSwimKind {
     Surface,
     /// In-water spawn at varied depth, speed, and distance -> climb out onto the far bank.
     BankExit,
+    /// Near-bank in-water spawn -> swim back to a pool waypoint -> climb out onto the far bank.
+    BankReturn,
 }
 
 impl DuckSwimKind {
@@ -48,13 +50,14 @@ impl DuckSwimKind {
             Self::Submerged => "Dive",
             Self::Surface => "Surface",
             Self::BankExit => "Bank Exit",
+            Self::BankReturn => "Bank Return",
         }
     }
 
     pub const fn visit_ticks(self) -> u64 {
         match self {
             Self::Submerged | Self::Surface => SWIM_VISIT_TICKS,
-            Self::BankExit => BANK_EXIT_VISIT_TICKS,
+            Self::BankExit | Self::BankReturn => BANK_EXIT_VISIT_TICKS,
         }
     }
 }
@@ -80,11 +83,32 @@ impl DuckSwimCase {
     /// of draws with mirrored in-water [`DuckSwimKind::BankExit`] exercises while
     /// preserving the exact 3:1 `Submerged`:`Surface` draw on all remaining seeds.
     pub fn pair_for_seed_with_bank_exit(seed: u64, bank_exit_fraction: f32) -> [Self; 2] {
+        Self::pair_for_seed_with_bank_lessons(seed, bank_exit_fraction, 0.0)
+    }
+
+    /// Deterministic seeded swim pair that replaces `bank_exit_fraction +
+    /// bank_return_fraction` (`<= 0.5`) of draws with mirrored in-water
+    /// [`DuckSwimKind::BankExit`] and [`DuckSwimKind::BankReturn`] exercises
+    /// while preserving the exact 3:1 `Submerged`:`Surface` draw on all
+    /// remaining seeds (and keeping `Submerged`/`Surface` draws matched across
+    /// equal total bank fractions such as `(0.30, 0.0)` vs `(0.15, 0.15)`).
+    pub fn pair_for_seed_with_bank_lessons(
+        seed: u64,
+        bank_exit_fraction: f32,
+        bank_return_fraction: f32,
+    ) -> [Self; 2] {
         let mut rng = StdRng::seed_from_u64(seed ^ 0x5741_5445_5238_0001);
         let base_surface = rng.random_range(0_u8..4) == 0;
-        let bank_exit_p = bank_exit_fraction.clamp(0.0, 0.5);
-        let kind = if bank_exit_p > 0.0 && rng.random::<f32>() < bank_exit_p {
-            DuckSwimKind::BankExit
+        let exit_p = bank_exit_fraction.clamp(0.0, 0.5);
+        let return_p = bank_return_fraction.clamp(0.0, (0.5 - exit_p).max(0.0));
+        let bank_total_p = (exit_p + return_p).min(0.5);
+        let bank_draw = rng.random::<f32>();
+        let kind = if bank_total_p > 0.0 && bank_draw < bank_total_p {
+            if bank_draw < exit_p {
+                DuckSwimKind::BankExit
+            } else {
+                DuckSwimKind::BankReturn
+            }
         } else if base_surface {
             DuckSwimKind::Surface
         } else {
@@ -104,6 +128,15 @@ impl DuckSwimCase {
                 ..base
             },
         ]
+    }
+
+    /// True when `seed`'s ordinary [`DuckSwimKind::BankExit`] spawn falls in
+    /// the near-bank band (`2.5..=6.5r` from the far bank), so `BankExit` and
+    /// `BankReturn` share bit-identical pool geometry, spawn position, and
+    /// launch velocity differing only in the initial navigation target.
+    pub fn is_near_bank_start(seed: u64) -> bool {
+        let mut exit_rng = StdRng::seed_from_u64(seed ^ 0x4241_4E4B_4558_4954);
+        exit_rng.random_range(2.5_f32..=10.5_f32) <= 6.5_f32
     }
 
     pub const fn is_submerged(self) -> bool {
@@ -160,6 +193,10 @@ pub struct DuckSwimProgress {
     /// on the far bank (`0..=FAR_BANK_GROUNDED_TICKS`).
     #[serde(default)]
     pub max_far_bank_streak: u32,
+    /// First simulation tick where the duck made dry grounded contact on either
+    /// bank (`grounded && submerged < SWIM_MIN_IMMERSION`).
+    #[serde(default)]
+    pub first_dry_contact_tick: Option<u64>,
 }
 
 /// Exact open-water swim score for one visit:
@@ -303,6 +340,8 @@ pub struct DuckSwimEpisode {
     pub(super) state: ClockState,
     case: DuckSwimCase,
     pool_end: f32,
+    far_bank_height_r: f32,
+    paired_return_waypoint: Option<Vec2>,
     surface_goal_x: Option<f32>,
     stages: Vec<SwimStage>,
     stage_idx: usize,
@@ -336,7 +375,17 @@ impl DuckSwimEpisode {
             ],
             Duration::ZERO,
         );
-        let (spec, radius, floor_y, world_pool_center_x, surface_goal_x, initial_vel, stages) = {
+        let (
+            spec,
+            far_bank_height_r,
+            paired_return_waypoint,
+            radius,
+            floor_y,
+            world_pool_center_x,
+            surface_goal_x,
+            initial_vel,
+            stages,
+        ) = {
             let visit = state.duck_visit.as_mut().ok_or("duck visit unavailable")?;
             let r = visit.radius;
             let width = visit.width;
@@ -346,7 +395,8 @@ impl DuckSwimEpisode {
             let pool_width = rng.random_range(14.0_f32..=18.0_f32) * r;
             let pool_depth = rng.random_range(10.0_f32..=11.0_f32) * r;
             let start_bank_height = rng.random_range(0.5_f32..=1.5_f32) * r;
-            let far_bank_height = rng.random_range(0.5_f32..=1.5_f32) * r;
+            let far_bank_height_r = rng.random_range(0.5_f32..=1.5_f32);
+            let far_bank_height = far_bank_height_r * r;
             let start_inland = rng.random_range(4.0_f32..=6.0_f32) * r;
             let target_frac = rng.random_range(0.28_f32..=0.72_f32);
             // Keep submerged targets >= 2.25r deep so Dive is strictly required.
@@ -395,7 +445,7 @@ impl DuckSwimEpisode {
 
             visit.face(if case.entrance_right { -1.0 } else { 1.0 });
             visit.player = Some(PlayerControl::new(None, 1.0, u64::MAX, &visit.movement));
-            let (spawn_course, initial_vel) = match case.kind {
+            let (spawn_course, initial_vel, paired_return_waypoint) = match case.kind {
                 DuckSwimKind::Submerged | DuckSwimKind::Surface => {
                     // Start on the dry bank so support can be established before control
                     // and water_coverage sees the pool from dry land before immersion rises.
@@ -405,15 +455,25 @@ impl DuckSwimEpisode {
                             floor_y + spec.start_bank_top + r,
                         ),
                         None,
+                        None,
                     )
                 }
-                DuckSwimKind::BankExit => {
+                DuckSwimKind::BankExit | DuckSwimKind::BankReturn => {
                     // Spawn directly in the pool at varied distance, depth, and mirrored
                     // approach velocity so the duck practices surfacing and climbing out
-                    // under its own control from open water.
+                    // under its own control from open water. `BankReturn` keeps the start
+                    // in the near-bank band (`2.5..=6.5r`) and places its first target
+                    // back in open water (`3.0..=6.0r` behind spawn) so seeds where
+                    // `BankExit` also spawns within `6.5r` share bit-identical starts.
                     let mut exit_rng = StdRng::seed_from_u64(case.seed ^ 0x4241_4E4B_4558_4954);
-                    let dist_from_far = exit_rng.random_range(2.5_f32..=10.5_f32) * r;
-                    let spawn_x = (spec.pool_end - dist_from_far)
+                    let raw_dist_from_far_r = exit_rng.random_range(2.5_f32..=10.5_f32);
+                    let dist_from_far_r =
+                        if case.kind == DuckSwimKind::BankReturn && raw_dist_from_far_r > 6.5_f32 {
+                            raw_dist_from_far_r - 4.0_f32
+                        } else {
+                            raw_dist_from_far_r
+                        };
+                    let spawn_x = (spec.pool_end - dist_from_far_r * r)
                         .clamp(spec.pool_start + 2.0 * r, spec.pool_end - 2.0 * r);
                     // Half near-surface (post-resurface bobbing, still strictly wet)
                     // and half deep underwater (mid-ascent from a dive).
@@ -426,9 +486,20 @@ impl DuckSwimEpisode {
                     let vx_course =
                         exit_rng.random_range(-4.0_f32..=6.0_f32) * r * visit.movement.pace;
                     let vy = exit_rng.random_range(-2.0_f32..=3.0_f32) * r * visit.movement.pace;
+                    let max_offset_r = ((spawn_x - (spec.pool_start + 2.0 * r)) / r).min(6.0_f32);
+                    let return_offset_r = if max_offset_r > 3.0_f32 {
+                        exit_rng.random_range(3.0_f32..=max_offset_r)
+                    } else {
+                        max_offset_r.max(0.0_f32)
+                    };
+                    let return_wp_x =
+                        (spawn_x - return_offset_r * r).max(spec.pool_start + 2.0 * r);
+                    let return_wp =
+                        visit.render_position(Vec2::new(return_wp_x, floor_y + spec.water_level));
                     (
                         Vec2::new(spawn_x, spawn_y),
                         Some(Vec2::new(vx_course * visit.direction, vy)),
+                        Some(return_wp),
                     )
                 }
             };
@@ -467,6 +538,14 @@ impl DuckSwimEpisode {
                     Some(surface_goal.x)
                 }
                 DuckSwimKind::BankExit => None,
+                DuckSwimKind::BankReturn => {
+                    let wp = paired_return_waypoint.ok_or("bank return waypoint unavailable")?;
+                    stages.push(SwimStage {
+                        kind: StageKind::Surface,
+                        goal_world: wp,
+                    });
+                    Some(wp.x)
+                }
             };
             stages.push(SwimStage {
                 kind: StageKind::FarBank,
@@ -474,6 +553,8 @@ impl DuckSwimEpisode {
             });
             (
                 spec,
+                far_bank_height_r,
+                paired_return_waypoint,
                 r,
                 floor_y,
                 pool_mid_world.x,
@@ -548,6 +629,8 @@ impl DuckSwimEpisode {
             state,
             case,
             pool_end: spec.pool_end,
+            far_bank_height_r,
+            paired_return_waypoint,
             surface_goal_x,
             stages,
             stage_idx: 0,
@@ -560,6 +643,33 @@ impl DuckSwimEpisode {
 
     pub fn case(&self) -> DuckSwimCase {
         self.case
+    }
+
+    /// Far bank height above the still waterline in duck radii (`0.5..=1.5`).
+    pub const fn far_bank_height_r(&self) -> f32 {
+        self.far_bank_height_r
+    }
+
+    /// World-space pool return waypoint associated with `BankExit` and
+    /// `BankReturn` starts (used as stage 0 on `BankReturn` and as the
+    /// incidental-touch reference in paired goal-contrast diagnostics).
+    pub const fn paired_return_waypoint(&self) -> Option<Vec2> {
+        self.paired_return_waypoint
+    }
+
+    /// True when the duck is currently within `1r` of `paired_return_waypoint`
+    /// while immersed in swimmable water at `<= 80%` immersion (the exact
+    /// hit condition used by [`StageKind::Surface`]).
+    pub fn at_return_waypoint(&self) -> bool {
+        let Some(wp) = self.paired_return_waypoint else {
+            return false;
+        };
+        let Some((pos, _, r, sub, _)) = self.kinematics() else {
+            return false;
+        };
+        pos.distance_to(wp) <= r
+            && f64::from(sub) >= player_control::SWIM_MIN_IMMERSION
+            && sub <= 0.80
     }
 
     pub fn progress(&self) -> DuckSwimProgress {
@@ -721,6 +831,13 @@ impl DuckSwimEpisode {
         let radius = duck.radius;
         let grounded = duck.grounded(world);
         let course_pos = duck.position(world).unwrap_or(Vec2::ZERO);
+
+        if self.progress.first_dry_contact_tick.is_none()
+            && grounded
+            && f64::from(submerged) < player_control::SWIM_MIN_IMMERSION
+        {
+            self.progress.first_dry_contact_tick = Some(self.progress.tick);
+        }
 
         if self.progress.underwater_reached
             && self.progress.first_ascent_near_surface_tick.is_none()
@@ -1304,13 +1421,138 @@ mod tests {
     }
 
     #[test]
+    fn bank_return_matches_near_bank_start_and_scripted_solves_paired_goal_contrast() {
+        let mut return_completed = 0usize;
+        let mut return_clean = 0usize;
+        let mut both_routes_clean = 0usize;
+        let mut starts = 0usize;
+        let mut offsets_r = Vec::new();
+
+        let mut seed = 1_u64;
+        let mut layouts = 0usize;
+        while layouts < 16 {
+            if !DuckSwimCase::is_near_bank_start(seed) {
+                seed += 1;
+                continue;
+            }
+            layouts += 1;
+            for entrance_right in [false, true] {
+                let exit_case = DuckSwimCase {
+                    seed,
+                    entrance_right,
+                    width: 800,
+                    height: 480,
+                    kind: DuckSwimKind::BankExit,
+                };
+                let return_case = DuckSwimCase {
+                    kind: DuckSwimKind::BankReturn,
+                    ..exit_case
+                };
+                let mut exit_ep = DuckSwimEpisode::new(exit_case).unwrap();
+                let mut ret_ep = DuckSwimEpisode::new(return_case).unwrap();
+
+                let (ep, ev, er, esub, eground) = exit_ep.kinematics().unwrap();
+                let (rp, rv, rr, rsub, rground) = ret_ep.kinematics().unwrap();
+                assert!(!eground && !rground);
+                assert!((er - rr).abs() < 1e-6);
+                assert!((ep.x - rp.x).abs() < 1e-5 && (ep.y - rp.y).abs() < 1e-5);
+                assert!((ev.x - rv.x).abs() < 1e-5 && (ev.y - rv.y).abs() < 1e-5);
+                assert!((esub - rsub).abs() < 1e-5);
+                assert!((exit_ep.far_bank_height_r() - ret_ep.far_bank_height_r()).abs() < 1e-6);
+                assert_eq!(
+                    exit_ep.paired_return_waypoint(),
+                    ret_ep.paired_return_waypoint()
+                );
+                let wp = ret_ep.paired_return_waypoint().unwrap();
+                let offset = (rp.x - wp.x).abs() / rr;
+                assert!(
+                    (2.9..=6.1).contains(&offset),
+                    "expected varied pool return offset 3..=6r, got {offset:.2}r on seed={seed}"
+                );
+                offsets_r.push(offset);
+
+                // Initial goal must oppose the far bank on BankReturn and match it on BankExit.
+                let exit_goal = exit_ep.navigation_goal().unwrap().position;
+                let ret_goal = ret_ep.navigation_goal().unwrap().position;
+                assert!(
+                    (exit_goal.x - ep.x).signum() != (ret_goal.x - rp.x).signum(),
+                    "paired goals must point opposite ways on seed={seed} right={entrance_right}"
+                );
+
+                // Run ordinary BankExit with scripted controller, checking incidental pool hits.
+                let mut ordinary_touched_pool_before_dry = false;
+                for tick in 0..exit_ep.visit_ticks() {
+                    let ctrl = scripted_swim_controls(&exit_ep, tick, true, true);
+                    exit_ep.step(ctrl);
+                    if exit_ep.progress().first_dry_contact_tick.is_none()
+                        && exit_ep.at_return_waypoint()
+                    {
+                        ordinary_touched_pool_before_dry = true;
+                    }
+                    if exit_ep.done() {
+                        break;
+                    }
+                }
+                let ep_prog = exit_ep.progress();
+                let ordinary_clean = ep_prog.completed && !ordinary_touched_pool_before_dry;
+
+                // Run paired BankReturn with the same scripted controller.
+                for tick in 0..ret_ep.visit_ticks() {
+                    let ctrl = scripted_swim_controls(&ret_ep, tick, true, true);
+                    ret_ep.step(ctrl);
+                    if ret_ep.done() {
+                        break;
+                    }
+                }
+                let ret_prog = ret_ep.progress();
+                assert_eq!(ret_prog.total_stages, 2);
+                starts += 1;
+                if ret_prog.completed {
+                    return_completed += 1;
+                }
+                let ret_before_dry = ret_prog
+                    .surface_tick
+                    .is_some_and(|st| ret_prog.first_dry_contact_tick.is_none_or(|dt| st < dt));
+                let ret_clean = ret_prog.completed && ret_before_dry;
+                if ret_clean {
+                    return_clean += 1;
+                }
+                if ordinary_clean && ret_clean {
+                    both_routes_clean += 1;
+                }
+            }
+            seed += 1;
+        }
+        let min_off = offsets_r.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_off = offsets_r.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_off - min_off > 1.5,
+            "expected varied return waypoint offsets, got range {min_off:.2}..{max_off:.2}r"
+        );
+        assert!(
+            return_completed * 4 >= starts * 3,
+            "expected strong scripted BankReturn completion: {return_completed}/{starts}"
+        );
+        assert!(
+            return_clean * 4 >= starts * 3,
+            "expected scripted BankReturn to tag pool before dry contact: {return_clean}/{starts}"
+        );
+        assert!(
+            both_routes_clean * 2 >= starts,
+            "expected scripted reference to solve both routes cleanly on same start: {both_routes_clean}/{starts}"
+        );
+    }
+
+    #[test]
     fn pair_for_seed_with_bank_exit_preserves_baseline_and_draws_all_kinds() {
         let mut counts = [0usize; 3];
+        let mut split_counts = [0usize; 4];
         for seed in 1_u64..=200 {
             let base = DuckSwimCase::pair_for_seed(seed);
             let zero = DuckSwimCase::pair_for_seed_with_bank_exit(seed, 0.0);
             assert_eq!(base, zero);
             assert_ne!(base[0].kind, DuckSwimKind::BankExit);
+            assert_ne!(base[0].kind, DuckSwimKind::BankReturn);
 
             let mixed = DuckSwimCase::pair_for_seed_with_bank_exit(seed, 0.30);
             assert_eq!(mixed[0].kind, mixed[1].kind);
@@ -1319,10 +1561,45 @@ mod tests {
                 DuckSwimKind::Submerged => counts[0] += 1,
                 DuckSwimKind::Surface => counts[1] += 1,
                 DuckSwimKind::BankExit => counts[2] += 1,
+                DuckSwimKind::BankReturn => {
+                    panic!("0.0 return fraction must never draw BankReturn")
+                }
+            }
+
+            let split = DuckSwimCase::pair_for_seed_with_bank_lessons(seed, 0.15, 0.15);
+            assert_eq!(split[0].kind, split[1].kind);
+            // Non-bank draws stay identical between (0.30, 0.0) and (0.15, 0.15).
+            if matches!(
+                mixed[0].kind,
+                DuckSwimKind::Submerged | DuckSwimKind::Surface
+            ) {
+                assert_eq!(split[0].kind, mixed[0].kind);
+            } else {
+                assert!(matches!(
+                    split[0].kind,
+                    DuckSwimKind::BankExit | DuckSwimKind::BankReturn
+                ));
+            }
+            match split[0].kind {
+                DuckSwimKind::Submerged => split_counts[0] += 1,
+                DuckSwimKind::Surface => split_counts[1] += 1,
+                DuckSwimKind::BankExit => split_counts[2] += 1,
+                DuckSwimKind::BankReturn => split_counts[3] += 1,
             }
         }
         assert!(counts[0] >= 70, "expected majority Submerged: {counts:?}");
         assert!(counts[1] >= 15, "expected Surface draws: {counts:?}");
         assert!(counts[2] >= 35, "expected ~30% BankExit draws: {counts:?}");
+        assert_eq!(split_counts[0], counts[0]);
+        assert_eq!(split_counts[1], counts[1]);
+        assert_eq!(split_counts[2] + split_counts[3], counts[2]);
+        assert!(
+            split_counts[2] >= 15,
+            "expected ~15% BankExit: {split_counts:?}"
+        );
+        assert!(
+            split_counts[3] >= 15,
+            "expected ~15% BankReturn: {split_counts:?}"
+        );
     }
 }

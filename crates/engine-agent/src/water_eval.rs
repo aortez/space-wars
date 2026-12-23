@@ -16,7 +16,7 @@ use engine_common::{
     brain_controls::{BodyProfile, CreatureControls},
 };
 use scenario_clock::{
-    duck_swim::{DuckSwimCase, DuckSwimKind, DuckSwimProgress},
+    duck_swim::{DuckSwimCase, DuckSwimEpisode, DuckSwimKind, DuckSwimProgress},
     duck_training::DuckCase,
     duck_water_transfer::{
         ClockWeatherKind, DuckWeatherCase, DuckWeatherEpisode, DuckWeatherProgress, TwinBasinCase,
@@ -35,8 +35,10 @@ const TWIN_SEED_MIX: u64 = 0x5457_494E_4556_414C;
 const UNDERPASS_SEED_MIX: u64 = 0x554E_4445_5245_5641;
 const SWIM_SEED_MIX: u64 = 0x5357_494D_4556_414C;
 const BANK_EXIT_SEED_MIX: u64 = 0x4241_4E4B_4556_414C;
+const GOAL_CONTRAST_SEED_MIX: u64 = 0x474F_414C_434F_4E54;
 const WEATHER_SEED_MIX: u64 = 0x5745_4154_4845_5245;
 const PRE_CONTACT_CAP_TICKS: u64 = 180;
+const HIGH_BANK_THRESHOLD_R: f32 = 0.75;
 
 /// Which genome to select from a saved training run directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +238,22 @@ pub struct BankExitReport {
     pub visits: usize,
     pub completed: usize,
     pub both_ways_pairs: usize,
+    #[serde(default)]
+    pub left_completed: usize,
+    #[serde(default)]
+    pub right_completed: usize,
+    #[serde(default)]
+    pub low_bank_visits: usize,
+    #[serde(default)]
+    pub low_bank_completed: usize,
+    #[serde(default)]
+    pub low_bank_both_ways_pairs: usize,
+    #[serde(default)]
+    pub high_bank_visits: usize,
+    #[serde(default)]
+    pub high_bank_completed: usize,
+    #[serde(default)]
+    pub high_bank_both_ways_pairs: usize,
     pub far_bank_contacts: usize,
     pub mean_max_far_bank_streak: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,6 +261,35 @@ pub struct BankExitReport {
     pub mean_dive_ticks: f32,
     pub mean_swim_strokes: f32,
     pub mean_suppressed_dive_ticks: f32,
+}
+
+/// Held-out paired goal-contrast suite: identical near-bank starts (`2.5..=6.5r`)
+/// evaluated under both an inland far-bank target (`BankExit`) and a back-in-pool
+/// waypoint followed by the same far-bank exit (`BankReturn`), checking event order
+/// against first dry contact.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BankGoalContrastReport {
+    pub pairs: usize,
+    pub starts: usize,
+    pub ordinary_completed: usize,
+    pub ordinary_clean: usize,
+    pub ordinary_incidental_pool_hits: usize,
+    pub ordinary_both_ways_pairs: usize,
+    pub return_pool_hits: usize,
+    pub return_pool_hits_before_dry: usize,
+    pub return_completed: usize,
+    pub return_clean: usize,
+    pub return_both_ways_pairs: usize,
+    pub return_clean_both_ways_pairs: usize,
+    pub both_routes_clean_starts: usize,
+    pub both_routes_clean_both_ways_pairs: usize,
+    pub low_bank_starts: usize,
+    pub low_bank_return_clean: usize,
+    pub low_bank_both_routes_clean: usize,
+    pub high_bank_starts: usize,
+    pub high_bank_return_clean: usize,
+    pub high_bank_both_routes_clean: usize,
+    pub mean_return_max_far_bank_streak: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -292,6 +339,8 @@ pub struct CandidateWaterEval {
     pub underpass: UnderpassReport,
     pub swim: SwimReport,
     pub bank_exit: BankExitReport,
+    #[serde(default)]
+    pub bank_goal_contrast: BankGoalContrastReport,
     pub weather: Vec<WeatherReport>,
     pub dry_retention: Vec<DryRetentionReport>,
 }
@@ -645,6 +694,133 @@ fn run_weather_visit(
     Ok(ep.progress())
 }
 
+fn run_bank_exit_visit(
+    case: DuckSwimCase,
+    genome: &C3Genome,
+    mask_water_map: bool,
+) -> Result<(DuckSwimProgress, bool), String> {
+    let body = BodyProfile::duck();
+    let mut ep = DuckSwimEpisode::new(case).map_err(str::to_owned)?;
+    let is_high_bank = ep.far_bank_height_r() >= HIGH_BANK_THRESHOLD_R;
+    let sensor = ep.shared_sensor().map_err(str::to_owned)?;
+    let mut obs = CreatureObservation::default();
+    let mut state = C3State::default();
+    let mut ctrl = CreatureControls::default();
+    while !ep.done() {
+        if ep.progress().tick.is_multiple_of(u64::from(DECISION_TICKS)) {
+            ep.observation_with_water_map_into(&sensor, !mask_water_map, &mut obs)
+                .map_err(str::to_owned)?;
+            let out = genome.infer(&obs, &mut state).map_err(|e| e.to_string())?;
+            ctrl = CreatureControls::decode(&out, &body).controls;
+        }
+        ep.step(ctrl);
+    }
+    Ok((ep.progress(), is_high_bank))
+}
+
+struct BankGoalContrastStartResult {
+    is_high_bank: bool,
+    ordinary_completed: bool,
+    ordinary_clean: bool,
+    ordinary_incidental_pool_hit: bool,
+    return_pool_hit: bool,
+    return_pool_before_dry: bool,
+    return_completed: bool,
+    return_clean: bool,
+    both_routes_clean: bool,
+    return_max_far_bank_streak: u32,
+}
+
+fn run_bank_goal_contrast_start(
+    seed: u64,
+    entrance_right: bool,
+    genome: &C3Genome,
+    mask_water_map: bool,
+) -> Result<BankGoalContrastStartResult, String> {
+    let body = BodyProfile::duck();
+    let exit_case = DuckSwimCase {
+        seed,
+        entrance_right,
+        width: 800,
+        height: 480,
+        kind: DuckSwimKind::BankExit,
+    };
+    let return_case = DuckSwimCase {
+        kind: DuckSwimKind::BankReturn,
+        ..exit_case
+    };
+
+    // Ordinary BankExit from the exact near-bank start.
+    let mut ep_exit = DuckSwimEpisode::new(exit_case).map_err(str::to_owned)?;
+    let is_high_bank = ep_exit.far_bank_height_r() >= HIGH_BANK_THRESHOLD_R;
+    let sensor = ep_exit.shared_sensor().map_err(str::to_owned)?;
+    let mut obs = CreatureObservation::default();
+    let mut state = C3State::default();
+    let mut ctrl = CreatureControls::default();
+    let mut ordinary_incidental_pool_hit = false;
+    while !ep_exit.done() {
+        if ep_exit
+            .progress()
+            .tick
+            .is_multiple_of(u64::from(DECISION_TICKS))
+        {
+            ep_exit
+                .observation_with_water_map_into(&sensor, !mask_water_map, &mut obs)
+                .map_err(str::to_owned)?;
+            let out = genome.infer(&obs, &mut state).map_err(|e| e.to_string())?;
+            ctrl = CreatureControls::decode(&out, &body).controls;
+        }
+        ep_exit.step(ctrl);
+        if ep_exit.progress().first_dry_contact_tick.is_none() && ep_exit.at_return_waypoint() {
+            ordinary_incidental_pool_hit = true;
+        }
+    }
+    let exit_prog = ep_exit.progress();
+    let ordinary_completed = exit_prog.completed;
+    let ordinary_clean = ordinary_completed && !ordinary_incidental_pool_hit;
+
+    // Paired BankReturn from the bit-identical start with the initial target in the pool.
+    let mut ep_ret = DuckSwimEpisode::new(return_case).map_err(str::to_owned)?;
+    let mut state_ret = C3State::default();
+    let mut ctrl_ret = CreatureControls::default();
+    while !ep_ret.done() {
+        if ep_ret
+            .progress()
+            .tick
+            .is_multiple_of(u64::from(DECISION_TICKS))
+        {
+            ep_ret
+                .observation_with_water_map_into(&sensor, !mask_water_map, &mut obs)
+                .map_err(str::to_owned)?;
+            let out = genome
+                .infer(&obs, &mut state_ret)
+                .map_err(|e| e.to_string())?;
+            ctrl_ret = CreatureControls::decode(&out, &body).controls;
+        }
+        ep_ret.step(ctrl_ret);
+    }
+    let ret_prog = ep_ret.progress();
+    let return_pool_hit = ret_prog.surface_reached;
+    let return_pool_before_dry = ret_prog
+        .surface_tick
+        .is_some_and(|st| ret_prog.first_dry_contact_tick.is_none_or(|dt| st < dt));
+    let return_completed = ret_prog.completed;
+    let return_clean = return_completed && return_pool_before_dry;
+
+    Ok(BankGoalContrastStartResult {
+        is_high_bank,
+        ordinary_completed,
+        ordinary_clean,
+        ordinary_incidental_pool_hit,
+        return_pool_hit,
+        return_pool_before_dry,
+        return_completed,
+        return_clean,
+        both_routes_clean: ordinary_clean && return_clean,
+        return_max_far_bank_streak: ret_prog.max_far_bank_streak,
+    })
+}
+
 fn mix_seed(base: u64, domain: u64, index: usize) -> u64 {
     base.wrapping_mul(0x9E37_79B9_7F4A_7C15)
         .wrapping_add((index as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))
@@ -946,7 +1122,7 @@ fn evaluate_single(
         mean_suppressed_dive_ticks: (supp_sum / swim_denom) as f32,
     };
 
-    // 3b. Held-out mirrored in-water bank-exit lessons
+    // 3b. Held-out mirrored in-water bank-exit lessons (split by bank height & entrance)
     let mut bank_exit_cases = Vec::with_capacity(config.pairs * 2);
     for i in 0..config.pairs {
         let s = mix_seed(config.seed, BANK_EXIT_SEED_MIX, i);
@@ -955,27 +1131,57 @@ fn evaluate_single(
         pair[1].kind = DuckSwimKind::BankExit;
         bank_exit_cases.extend(pair);
     }
-    let bank_exit_prog: Vec<DuckSwimProgress> = pool
+    let bank_exit_runs: Vec<(DuckSwimProgress, bool)> = pool
         .map(&bank_exit_cases, |&case| {
-            duck_recipe::run_swim_model(case, &genome, evaluated_mask).map_err(|e| e.to_string())
+            run_bank_exit_visit(case, &genome, evaluated_mask)
         })
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
     let mut be_completed = 0usize;
     let mut be_both_ways = 0usize;
+    let mut be_left_completed = 0usize;
+    let mut be_right_completed = 0usize;
+    let mut be_low_visits = 0usize;
+    let mut be_low_completed = 0usize;
+    let mut be_low_both_ways = 0usize;
+    let mut be_high_visits = 0usize;
+    let mut be_high_completed = 0usize;
+    let mut be_high_both_ways = 0usize;
     let mut be_contacts = 0usize;
     let mut be_streak_sum = 0.0_f64;
     let mut be_comp_tick_sum = 0.0_f64;
     let mut be_dive_sum = 0.0_f64;
     let mut be_strokes_sum = 0.0_f64;
     let mut be_supp_sum = 0.0_f64;
-    for [p0, p1] in bank_exit_prog.as_chunks::<2>().0 {
+    for [(p0, hi0), (p1, _hi1)] in bank_exit_runs.as_chunks::<2>().0 {
+        let is_high = *hi0;
+        if is_high {
+            be_high_visits += 2;
+        } else {
+            be_low_visits += 2;
+        }
+        if p0.completed {
+            be_left_completed += 1;
+        }
+        if p1.completed {
+            be_right_completed += 1;
+        }
         if p0.completed && p1.completed {
             be_both_ways += 1;
+            if is_high {
+                be_high_both_ways += 1;
+            } else {
+                be_low_both_ways += 1;
+            }
         }
         for p in [p0, p1] {
             if p.completed {
                 be_completed += 1;
+                if is_high {
+                    be_high_completed += 1;
+                } else {
+                    be_low_completed += 1;
+                }
                 be_comp_tick_sum += p.tick as f64;
             }
             if p.far_bank_contact {
@@ -987,13 +1193,21 @@ fn evaluate_single(
             be_supp_sum += f64::from(p.suppressed_dive_ticks);
         }
     }
-    let be_visits = bank_exit_prog.len();
+    let be_visits = bank_exit_runs.len();
     let be_denom = be_visits.max(1) as f64;
     let bank_exit = BankExitReport {
         pairs: config.pairs,
         visits: be_visits,
         completed: be_completed,
         both_ways_pairs: be_both_ways,
+        left_completed: be_left_completed,
+        right_completed: be_right_completed,
+        low_bank_visits: be_low_visits,
+        low_bank_completed: be_low_completed,
+        low_bank_both_ways_pairs: be_low_both_ways,
+        high_bank_visits: be_high_visits,
+        high_bank_completed: be_high_completed,
+        high_bank_both_ways_pairs: be_high_both_ways,
         far_bank_contacts: be_contacts,
         mean_max_far_bank_streak: (be_streak_sum / be_denom) as f32,
         mean_completion_ticks: (be_completed > 0)
@@ -1002,6 +1216,91 @@ fn evaluate_single(
         mean_swim_strokes: (be_strokes_sum / be_denom) as f32,
         mean_suppressed_dive_ticks: (be_supp_sum / be_denom) as f32,
     };
+
+    // 3c. Held-out paired goal-contrast suite (identical near-bank starts:
+    // ordinary BankExit vs BankReturn, both entrances)
+    let mut contrast_tasks = Vec::with_capacity(config.pairs * 2);
+    let mut contrast_idx = 0usize;
+    while contrast_tasks.len() < config.pairs * 2 {
+        let s = mix_seed(config.seed, GOAL_CONTRAST_SEED_MIX, contrast_idx);
+        contrast_idx += 1;
+        if DuckSwimCase::is_near_bank_start(s) {
+            contrast_tasks.push((s, false));
+            contrast_tasks.push((s, true));
+        }
+    }
+    let contrast_runs: Vec<BankGoalContrastStartResult> = pool
+        .map(&contrast_tasks, |&(seed, right)| {
+            run_bank_goal_contrast_start(seed, right, &genome, evaluated_mask)
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut gc = BankGoalContrastReport {
+        pairs: config.pairs,
+        starts: contrast_runs.len(),
+        ..BankGoalContrastReport::default()
+    };
+    let mut gc_streak_sum = 0.0_f64;
+    for [l, r] in contrast_runs.as_chunks::<2>().0 {
+        if l.ordinary_completed && r.ordinary_completed {
+            gc.ordinary_both_ways_pairs += 1;
+        }
+        if l.return_completed && r.return_completed {
+            gc.return_both_ways_pairs += 1;
+        }
+        if l.return_clean && r.return_clean {
+            gc.return_clean_both_ways_pairs += 1;
+        }
+        if l.both_routes_clean && r.both_routes_clean {
+            gc.both_routes_clean_both_ways_pairs += 1;
+        }
+        for s in [l, r] {
+            if s.is_high_bank {
+                gc.high_bank_starts += 1;
+                if s.return_clean {
+                    gc.high_bank_return_clean += 1;
+                }
+                if s.both_routes_clean {
+                    gc.high_bank_both_routes_clean += 1;
+                }
+            } else {
+                gc.low_bank_starts += 1;
+                if s.return_clean {
+                    gc.low_bank_return_clean += 1;
+                }
+                if s.both_routes_clean {
+                    gc.low_bank_both_routes_clean += 1;
+                }
+            }
+            if s.ordinary_completed {
+                gc.ordinary_completed += 1;
+            }
+            if s.ordinary_clean {
+                gc.ordinary_clean += 1;
+            }
+            if s.ordinary_incidental_pool_hit {
+                gc.ordinary_incidental_pool_hits += 1;
+            }
+            if s.return_pool_hit {
+                gc.return_pool_hits += 1;
+            }
+            if s.return_pool_before_dry {
+                gc.return_pool_hits_before_dry += 1;
+            }
+            if s.return_completed {
+                gc.return_completed += 1;
+            }
+            if s.return_clean {
+                gc.return_clean += 1;
+            }
+            if s.both_routes_clean {
+                gc.both_routes_clean_starts += 1;
+            }
+            gc_streak_sum += f64::from(s.return_max_far_bank_streak);
+        }
+    }
+    gc.mean_return_max_far_bank_streak = (gc_streak_sum / gc.starts.max(1) as f64) as f32;
+    let bank_goal_contrast = gc;
 
     // 4. Held-out live Clock weather visits (shared Steps layout seeds across weather conditions)
     let mut weather_reports = Vec::with_capacity(config.weathers.len());
@@ -1167,6 +1466,7 @@ fn evaluate_single(
         underpass,
         swim,
         bank_exit,
+        bank_goal_contrast,
         weather: weather_reports,
         dry_retention,
     })
@@ -1341,11 +1641,11 @@ pub fn render_markdown(report: &WaterEvalReport) -> String {
 
     let _ = writeln!(
         out,
-        "\n## 3b. Held-Out Bank-Exit Lessons (In-Water Spawn)\n\n| Entry (Mode) | Completed | Both Ways | Bank Contact | Mean Streak | Mean Comp Ticks | Dive / Supp | Strokes |"
+        "\n## 3b. Held-Out Bank-Exit Lessons (In-Water Spawn)\n\n| Entry (Mode) | Completed (L / R) | Both Ways | Low <0.75r (2w) | High >=0.75r (2w) | Bank Contact | Mean Streak | Mean Comp Ticks | Dive / Supp |"
     );
     let _ = writeln!(
         out,
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
     );
     for e in &report.entries {
         let b = &e.bank_exit;
@@ -1354,20 +1654,60 @@ pub fn render_markdown(report: &WaterEvalReport) -> String {
             .map_or_else(|| "-".into(), |v| format!("{v:.0}"));
         let _ = writeln!(
             out,
-            "| {} ({}) | {}/{} | {}/{} | {}/{} | {:.1} | {} | {:.1} / {:.1} | {:.1} |",
+            "| {} ({}) | {}/{} ({} / {}) | {}/{} | {}/{} ({}/{}) | {}/{} ({}/{}) | {}/{} | {:.1} | {} | {:.1} / {:.1} |",
             e.label,
             e.intervention,
             b.completed,
             b.visits,
+            b.left_completed,
+            b.right_completed,
             b.both_ways_pairs,
             b.pairs,
+            b.low_bank_completed,
+            b.low_bank_visits,
+            b.low_bank_both_ways_pairs,
+            b.low_bank_visits / 2,
+            b.high_bank_completed,
+            b.high_bank_visits,
+            b.high_bank_both_ways_pairs,
+            b.high_bank_visits / 2,
             b.far_bank_contacts,
             b.visits,
             b.mean_max_far_bank_streak,
             comp_t,
             b.mean_dive_ticks,
             b.mean_suppressed_dive_ticks,
-            b.mean_swim_strokes,
+        );
+    }
+
+    let _ = writeln!(
+        out,
+        "\n## 3c. Held-Out Paired Goal Contrast (Same Near-Bank Start: Exit vs Return)\n\n| Entry (Mode) | Ord Clean / Comp (IncHit) | Ret Pool <Dry / Hit | Ret Clean / Comp (2w) | Both Routes Clean (2w) | High >=0.75r Ret / Both |"
+    );
+    let _ = writeln!(out, "| --- | ---: | ---: | ---: | ---: | ---: |");
+    for e in &report.entries {
+        let g = &e.bank_goal_contrast;
+        let _ = writeln!(
+            out,
+            "| {} ({}) | {} / {} ({}) | {} / {} | {} / {} ({}/{}) | {}/{} ({}/{}) | {} / {} of {} |",
+            e.label,
+            e.intervention,
+            g.ordinary_clean,
+            g.ordinary_completed,
+            g.ordinary_incidental_pool_hits,
+            g.return_pool_hits_before_dry,
+            g.return_pool_hits,
+            g.return_clean,
+            g.return_completed,
+            g.return_clean_both_ways_pairs,
+            g.pairs,
+            g.both_routes_clean_starts,
+            g.starts,
+            g.both_routes_clean_both_ways_pairs,
+            g.pairs,
+            g.high_bank_return_clean,
+            g.high_bank_both_routes_clean,
+            g.high_bank_starts,
         );
     }
 
@@ -1745,7 +2085,18 @@ mod tests {
         let md = render_markdown(&report);
         assert!(md.contains("TwinBasinChoice"));
         assert!(md.contains("UnderpassFillSwitch"));
+        assert!(md.contains("Paired Goal Contrast"));
         assert!(md.contains("lesion_no_water_map"));
         assert!(md.contains("exposed_water_map"));
+        assert_eq!(vis_matched.bank_goal_contrast.starts, cfg.pairs * 2);
+        assert_eq!(
+            vis_matched.bank_exit.low_bank_visits + vis_matched.bank_exit.high_bank_visits,
+            vis_matched.bank_exit.visits
+        );
+        assert_eq!(
+            vis_matched.bank_goal_contrast.low_bank_starts
+                + vis_matched.bank_goal_contrast.high_bank_starts,
+            vis_matched.bank_goal_contrast.starts
+        );
     }
 }
