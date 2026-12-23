@@ -7,8 +7,13 @@
 //! inline on the calling thread rather than blocking or spawning extra threads.
 //!
 //! Set `SPACEWARS_PARALLEL_WORKERS=1` to disable the helper thread completely.
+//! Multi-sim processes (such as `engine-agent`) can call
+//! [`set_default_single_threaded`] at startup or [`disable_on_current_thread`]
+//! on worker-pool threads so independent simulations never spawn or contend for
+//! the per-simulation helper thread.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
@@ -106,29 +111,54 @@ impl Worker {
     }
 }
 
+static DEFAULT_SINGLE_THREADED: AtomicBool = AtomicBool::new(false);
 static MAX_THREADS: OnceLock<usize> = OnceLock::new();
 static WORKER: OnceLock<Arc<Worker>> = OnceLock::new();
 
+thread_local! {
+    static THREAD_DISABLED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Default this process to 1 thread per simulation when
+/// `SPACEWARS_PARALLEL_WORKERS` is not explicitly set. Call early in startup
+/// for headless multi-sim binaries (such as `engine-agent`).
+pub fn set_default_single_threaded() {
+    DEFAULT_SINGLE_THREADED.store(true, Ordering::Relaxed);
+}
+
+/// Keep all simulation work on the current thread strictly single-threaded
+/// without spawning or contending for the shared helper thread.
+pub fn disable_on_current_thread() {
+    THREAD_DISABLED.with(|flag| flag.set(true));
+}
+
 /// Configured thread cap (`1` or `2`). Defaults to `2` when the host reports at
-/// least two hardware threads; `SPACEWARS_PARALLEL_WORKERS=1` forces 1 thread.
+/// least two hardware threads (unless [`set_default_single_threaded`] was
+/// called before first use); `SPACEWARS_PARALLEL_WORKERS=1` forces 1 thread.
 #[inline]
 pub fn max_threads() -> usize {
     *MAX_THREADS.get_or_init(|| {
         let host = std::thread::available_parallelism()
             .map(usize::from)
             .unwrap_or(1);
+        let default = if DEFAULT_SINGLE_THREADED.load(Ordering::Relaxed) {
+            1
+        } else {
+            2
+        };
         let requested = std::env::var("SPACEWARS_PARALLEL_WORKERS")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
-            .unwrap_or(2);
+            .unwrap_or(default);
         requested.clamp(1, host.clamp(1, 2))
     })
 }
 
-/// Returns `true` when bounded 2-thread execution is enabled.
+/// Returns `true` when bounded 2-thread execution is enabled for the current
+/// thread.
 #[inline]
 pub fn enabled() -> bool {
-    max_threads() >= 2
+    max_threads() >= 2 && !THREAD_DISABLED.with(Cell::get)
 }
 
 /// Run `a` on the calling thread and `b` on the bounded helper thread (or both
@@ -140,7 +170,7 @@ where
     RA: Send,
     RB: Send,
 {
-    if max_threads() < 2 {
+    if !enabled() {
         return (a(), b());
     }
     let worker = WORKER.get_or_init(Worker::spawn);
@@ -301,5 +331,24 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn disable_on_current_thread_runs_inline_without_affecting_other_threads() {
+        let outer_enabled = enabled();
+        std::thread::spawn(|| {
+            disable_on_current_thread();
+            assert!(!enabled());
+            let caller_id = std::thread::current().id();
+            let (id_a, id_b) = join(
+                || std::thread::current().id(),
+                || std::thread::current().id(),
+            );
+            assert_eq!(id_a, caller_id);
+            assert_eq!(id_b, caller_id);
+        })
+        .join()
+        .unwrap();
+        assert_eq!(enabled(), outer_enabled);
     }
 }

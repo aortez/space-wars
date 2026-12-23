@@ -968,9 +968,13 @@ impl NarrowPhase {
         }
         let has_multibody_joints = !multibody_joints.multibodies.is_empty();
 
+        // Only wake the helper thread once contact-graph density enters heavy
+        // rubble; ordinary scenes (< 3,000 edges) finish well under frame
+        // budget on a single core without thread-wakeup overhead.
+        const PARALLEL_MIN_EDGES: usize = 3_000;
         #[cfg(not(feature = "parallel"))]
         if let Some(join_fn) = self.parallel_join
-            && self.contact_graph.graph.edges.len() >= 256
+            && self.contact_graph.graph.edges.len() >= PARALLEL_MIN_EDGES
         {
             use core::sync::atomic::{AtomicUsize, Ordering};
 
