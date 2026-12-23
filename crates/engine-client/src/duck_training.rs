@@ -393,7 +393,7 @@ struct View {
     brain_lesion: C3Lesion,
     brain_save_notice: Option<String>,
     best_lens: inspector::BestLens,
-    random_course: Option<CreatureCase>,
+    random_course: Option<inspector::RandomCourse>,
     random_seq: u64,
     swim_course: Option<scenario_clock::duck_swim::DuckSwimCase>,
     swim_seq: u64,
@@ -883,10 +883,12 @@ impl Client {
                 match view.best_lens {
                     inspector::BestLens::Challenge => view.refresh_challenge_case(),
                     inspector::BestLens::Random => {
-                        if view
-                            .random_course
-                            .is_none_or(|c| c.pattern() != view.active_pattern())
-                        {
+                        if view.random_course.is_none_or(|c| match c {
+                            inspector::RandomCourse::Dry(case) => {
+                                case.pattern() != view.active_pattern()
+                            }
+                            inspector::RandomCourse::Swim(_) => !view.has_swim(),
+                        }) {
                             view.roll_random_course();
                         }
                     }
@@ -4832,12 +4834,12 @@ mod tests {
         view.sync_compare_properties(&w);
         view.play(&w);
         assert_eq!(w.get_duck_best_lens_label(), "Random");
-        assert_eq!(w.get_duck_right_heading(), "Random course");
+        assert_eq!(w.get_duck_right_heading(), "Random · Steps");
         let first_case = view.random_course.expect("first random course");
-        assert_eq!(
-            first_case.pattern(),
-            CoursePattern::ClockDuck(Pattern::Steps)
-        );
+        assert!(matches!(
+            first_case,
+            inspector::RandomCourse::Dry(c) if c.pattern() == CoursePattern::ClockDuck(Pattern::Steps)
+        ));
 
         // Drive playback until terminal and trigger 2s post-visit dwell -> rolls a new course.
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -4947,8 +4949,11 @@ mod tests {
         view.sync_compare_properties(&w);
         view.play(&w);
         assert_eq!(w.get_duck_best_lens_label(), "Swim");
-        assert_eq!(w.get_duck_right_heading(), "Swim lesson");
         let first_swim = view.swim_course.expect("first swim case");
+        assert_eq!(
+            w.get_duck_right_heading(),
+            format!("Swim · {}", first_swim.kind.label())
+        );
         view.advance_random_course(&w);
         assert_eq!(view.best_lens, inspector::BestLens::Swim);
         let second_swim = view.swim_course.expect("second swim case");
@@ -5121,5 +5126,144 @@ mod tests {
             }
             _ => panic!("expected LiveSwim after closing inspector"),
         }
+    }
+
+    #[test]
+    fn random_lens_mixes_dry_and_swim_with_same_champion_and_water_mask() {
+        use engine_agent::trainer::{
+            CurriculumReviewMode, LiveChampion, LiveChampionContext, MirrorAggregation,
+        };
+        use scenario_clock::duck_swim::{DuckSwimKind, DuckSwimPairFitness};
+
+        let root = tempfile::tempdir().unwrap();
+        let run_dir = root.path().join("duck-runs").join("run-random-mix");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let mut trainer = Trainer::new(
+            TrainerConfig {
+                population: 4,
+                islands: 1,
+                migration_interval: 0,
+                cases_per_generation: 1,
+                generations: 2,
+                seed: 41,
+                case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
+                swim_lesson: true,
+                swim_bank_exit_fraction: 0.30,
+                mask_water_map: true,
+                ..Default::default()
+            },
+            run_dir.clone(),
+        )
+        .unwrap();
+        let g1 = trainer.run_generation().unwrap();
+        let dry_champ_id = g1.champion.genome.clone();
+        let snapshot = Trainer::read_snapshot(&run_dir).unwrap();
+        let distinct_live_id = snapshot
+            .population
+            .iter()
+            .map(|m| m.genome.id().to_owned())
+            .find(|id| id != &dry_champ_id)
+            .expect("distinct live champion candidate");
+
+        let (w, mut view) = make_test_view();
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.set_training_preview_mode(2);
+        w.set_training_preview_speed(0);
+        w.set_training_preview_follow(true);
+        view.source = Some(RunSource::Local(run_dir));
+        view.event(&w, Event::Finished(Box::new(g1)));
+        // Attach a distinct LiveChampion AND edit config mask to false to verify Random:
+        // (1) stays on the SAME dry champion for both dry and wet visits (never swapping
+        //     to LiveChampion on wet visits), and
+        // (2) preserves the committed scored_config mask_water_map=true.
+        if let Some(swim) = view.last_swim.as_mut() {
+            swim.live_champion = Some(LiveChampion {
+                genome: distinct_live_id,
+                generation: 1,
+                context: LiveChampionContext {
+                    tier: Some(0),
+                    case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
+                    cases_per_generation: 1,
+                    curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
+                    mirror_aggregation: MirrorAggregation::ByDoor,
+                    mask_water_map: false,
+                },
+                dry_fitness: Default::default(),
+                swim_both_ways: 2,
+                swim_completed: 6,
+                swim_visits: 8,
+                swim_median: DuckSwimPairFitness::default(),
+            });
+        }
+        view.config.mask_water_map = false;
+        view.state = State::Running;
+        view.publish(&w);
+
+        view.best_lens = inspector::BestLens::Random;
+        let mut dry_count = 0usize;
+        let mut swim_count = 0usize;
+        let mut dry_doors = [0usize; 2];
+        let mut swim_banks = [0usize; 2];
+        let mut saw_bank_exit = false;
+        for _ in 0..30 {
+            let rolled = view.roll_random_course();
+            view.playing[1] = None;
+            view.sync_compare_properties(&w);
+            view.play(&w);
+            let player = view.playing[1].as_ref().expect("random playback active");
+            match rolled {
+                inspector::RandomCourse::Dry(case) => {
+                    dry_count += 1;
+                    dry_doors[usize::from(case.entrance_right())] += 1;
+                    assert_eq!(w.get_duck_right_heading(), "Random · Steps");
+                    match player.target() {
+                        playback::PlaybackTarget::LiveGenome { genome, .. } => {
+                            assert_eq!(genome.id(), dry_champ_id);
+                        }
+                        _ => panic!("expected LiveGenome for dry Random draw"),
+                    }
+                }
+                inspector::RandomCourse::Swim(case) => {
+                    swim_count += 1;
+                    swim_banks[usize::from(case.entrance_right)] += 1;
+                    if case.kind == DuckSwimKind::BankExit {
+                        saw_bank_exit = true;
+                    }
+                    assert_eq!(
+                        w.get_duck_right_heading(),
+                        format!("Random · {}", case.kind.label())
+                    );
+                    match player.target() {
+                        playback::PlaybackTarget::LiveSwim {
+                            genome_id,
+                            mask_water_map,
+                            ..
+                        } => {
+                            assert_eq!(
+                                genome_id, &dry_champ_id,
+                                "Random wet draw must showcase the same dry champion as dry draws"
+                            );
+                            assert!(
+                                *mask_water_map,
+                                "Random wet draw must preserve committed mask_water_map=true"
+                            );
+                        }
+                        _ => panic!("expected LiveSwim for wet Random draw"),
+                    }
+                }
+            }
+        }
+        assert_eq!(dry_count, 20, "expected exact 2/3 dry showcase ratio");
+        assert_eq!(swim_count, 10, "expected exact 1/3 wet showcase ratio");
+        assert_eq!(dry_doors, [10, 10], "expected mirrored dry entrances");
+        assert_eq!(swim_banks, [5, 5], "expected mirrored swim banks");
+        assert!(
+            saw_bank_exit,
+            "expected Random wet draws to use configured swim_bank_exit_fraction"
+        );
     }
 }

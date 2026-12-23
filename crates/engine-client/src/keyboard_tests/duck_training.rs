@@ -762,7 +762,7 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
     assert_eq!(viewer.get_duck_best_lens_label(), "Challenge");
     activate("training.duck.lens");
     assert_eq!(viewer.get_duck_best_lens_label(), "Random");
-    assert_eq!(viewer.get_duck_right_heading(), "Random course");
+    assert_eq!(viewer.get_duck_right_heading(), "Random · Steps");
     wait(&|| viewer.get_duck_best_id().starts_with("Random "));
     let first_random_details = viewer.get_duck_best_details().to_string();
     assert!(

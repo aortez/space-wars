@@ -47,7 +47,7 @@ impl DuckSwimKind {
         match self {
             Self::Submerged => "Dive",
             Self::Surface => "Surface",
-            Self::BankExit => "Bank exit",
+            Self::BankExit => "Bank Exit",
         }
     }
 
