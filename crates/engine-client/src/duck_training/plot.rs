@@ -819,6 +819,12 @@ pub(super) fn build_view_with_swim(
                             chunk_avg_opt(c, |g| {
                                 g.swim
                                     .as_ref()
+                                    .filter(|s| {
+                                        s.lesson_kind
+                                            != Some(
+                                                scenario_clock::duck_swim::DuckSwimKind::BankExit,
+                                            )
+                                    })
                                     .map(|s| f64::from(s.surface_fraction) * 100.0)
                             })
                         })
@@ -2487,11 +2493,22 @@ mod tests {
                 let submerged_case = g != 2;
                 t.swim = Some(SwimSummary {
                     submerged_case,
+                    lesson_kind: Some(if submerged_case {
+                        scenario_clock::duck_swim::DuckSwimKind::Submerged
+                    } else {
+                        scenario_clock::duck_swim::DuckSwimKind::Surface
+                    }),
                     completion_fraction: 0.1 * g as f32,
                     both_ways_fraction: 0.05 * g as f32,
                     underwater_fraction: submerged_case.then_some(0.12 * g as f32),
                     surface_fraction: 0.15 * g as f32,
                     far_bank_fraction: 0.1 * g as f32,
+                    far_bank_contact_fraction: Some(0.12 * g as f32),
+                    mean_max_far_bank_streak: Some(1.5 * g as f32),
+                    mean_underwater_tick: submerged_case.then_some(220.0),
+                    mean_surface_tick: Some(340.0),
+                    mean_ascent_lateral_error_r: submerged_case.then_some(0.85),
+                    mean_surface_remaining_ticks: Some(560.0),
                     mean_stages: 0.5 * g as f32,
                     mean_leg_progress: 0.4,
                     mean_max_submerged: 0.6,

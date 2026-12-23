@@ -459,6 +459,9 @@ pub(super) struct Settings {
     /// Weight assigned to global swim percentile rank when `swim_lesson` is enabled (`0.0..=0.5`, default `0.20`).
     #[arg(long)]
     swim_weight: Option<f32>,
+    /// Fraction of training swim pairs replaced with mirrored in-water bank-exit exercises (`0.0..=0.5`, default `0.0`).
+    #[arg(long)]
+    swim_bank_exit_fraction: Option<f32>,
     /// Mask polar `water_coverage` to empty while keeping immersion/reserve body inputs (v8 A/B control).
     #[arg(long)]
     mask_water_map: Option<bool>,
@@ -551,6 +554,9 @@ impl Settings {
         }
         if let Some(weight) = self.swim_weight {
             config.swim_weight = weight;
+        }
+        if let Some(frac) = self.swim_bank_exit_fraction {
+            config.swim_bank_exit_fraction = frac;
         }
         if let Some(mask) = self.mask_water_map {
             config.mask_water_map = mask;

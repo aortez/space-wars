@@ -1301,7 +1301,7 @@ mod tests {
                 entrance_right: false,
                 width: 800,
                 height: 480,
-                submerged_target: true,
+                kind: scenario_clock::duck_swim::DuckSwimKind::Submerged,
             },
         )
         .unwrap();

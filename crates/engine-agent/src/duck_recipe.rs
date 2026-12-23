@@ -10,8 +10,8 @@ use engine_common::{
     brain_controls::{CreatureControls, CreatureDecision},
 };
 pub use scenario_clock::duck_swim::{
-    DuckSwimCase, DuckSwimEpisode, DuckSwimPairFitness, DuckSwimProgress, DuckSwimScore,
-    SWIM_VISIT_TICKS,
+    BANK_EXIT_VISIT_TICKS, DuckSwimCase, DuckSwimEpisode, DuckSwimKind, DuckSwimPairFitness,
+    DuckSwimProgress, DuckSwimScore, SWIM_VISIT_TICKS,
 };
 pub use scenario_clock::duck_training::{DuckCase, DuckControls};
 use scenario_clock::duck_training::{DuckDriver, DuckProgress, VISIT_TICKS};

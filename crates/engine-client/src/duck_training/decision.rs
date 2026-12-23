@@ -884,14 +884,16 @@ mod tests {
 
     #[test]
     fn swim_decision_renders_water_from_dry_bank_and_distinguishes_map_vs_all_water_lesions() {
-        use scenario_clock::duck_swim::{DuckControls, DuckSwimCase, DuckSwimEpisode};
+        use scenario_clock::duck_swim::{
+            DuckControls, DuckSwimCase, DuckSwimEpisode, DuckSwimKind,
+        };
 
         let case = DuckSwimCase {
             seed: 42,
             entrance_right: false,
             width: 800,
             height: 480,
-            submerged_target: true,
+            kind: DuckSwimKind::Submerged,
         };
         let mut ep = DuckSwimEpisode::new(case).unwrap();
         let sensor = ep.shared_sensor().unwrap();

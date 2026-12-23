@@ -757,7 +757,8 @@ impl View {
     pub(super) fn roll_swim_course(&mut self) -> DuckSwimCase {
         self.swim_seq = self.swim_seq.wrapping_add(1);
         let seed = splitmix64(self.random_salt ^ 0x5357_494D_0000_0000 ^ self.swim_seq);
-        let pair = DuckSwimCase::pair_for_seed(seed);
+        let pair =
+            DuckSwimCase::pair_for_seed_with_bank_exit(seed, self.config.swim_bank_exit_fraction);
         let case = pair[usize::from(self.swim_seq.is_multiple_of(2))];
         self.swim_course = Some(case);
         case

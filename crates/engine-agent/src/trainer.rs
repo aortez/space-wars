@@ -3,8 +3,8 @@
 use crate::{
     creature_task::{self, CreatureCase},
     duck_recipe::{
-        self, DuckControls, DuckSwimCase, DuckSwimPairFitness, DuckSwimProgress, DuckSwimScore,
-        Fitness, Score, Visit,
+        self, DuckControls, DuckSwimCase, DuckSwimKind, DuckSwimPairFitness, DuckSwimProgress,
+        DuckSwimScore, Fitness, Score, Visit,
     },
     evolution::runtime_id,
     training_workers::{EpisodePool, WorkerConfig, WorkerControl},
@@ -124,6 +124,11 @@ pub struct TrainerConfig {
     /// breeding (`0.0..=0.5`, default `0.20`) when `swim_lesson` is enabled.
     #[serde(default = "default_swim_weight")]
     pub swim_weight: f32,
+    /// Fraction of training swim pairs replaced with mirrored in-water
+    /// [`DuckSwimKind::BankExit`] exercises (`0.0..=0.5`, default `0.0`).
+    /// Live qualification remains purely full composite courses regardless.
+    #[serde(default)]
+    pub swim_bank_exit_fraction: f32,
     /// Mask polar `water_coverage` to empty while preserving immersion, dive
     /// reserve, and recharge body state (matched-shape A/B water-vision control).
     #[serde(default)]
@@ -181,6 +186,7 @@ impl Default for TrainerConfig {
             mirror_aggregation: MirrorAggregation::default(),
             swim_lesson: false,
             swim_weight: default_swim_weight(),
+            swim_bank_exit_fraction: 0.0,
             mask_water_map: false,
         }
     }
@@ -273,6 +279,11 @@ impl TrainerConfig {
         }
         if !self.swim_weight.is_finite() || !(0.0..=0.5).contains(&self.swim_weight) {
             return Err("Choose a swim_weight between 0.0 and 0.5".into());
+        }
+        if !self.swim_bank_exit_fraction.is_finite()
+            || !(0.0..=0.5).contains(&self.swim_bank_exit_fraction)
+        {
+            return Err("Choose a swim_bank_exit_fraction between 0.0 and 0.5".into());
         }
         creature_task::training_cases(self.task, self.seed, 0, &self.case_mix, 1)
             .map_err(reason)?;
@@ -549,13 +560,36 @@ pub struct LiveChampion {
 #[serde(deny_unknown_fields)]
 pub struct SwimSummary {
     pub submerged_case: bool,
+    /// Explicit lesson kind (`submerged`, `surface`, `bank_exit`). `None` only on
+    /// pre-v8.1 records where `submerged_case` selects `Submerged` vs `Surface`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lesson_kind: Option<DuckSwimKind>,
     pub completion_fraction: f32,
     pub both_ways_fraction: f32,
-    /// Fraction of visits reaching the underwater target (`None` on surface-only draws).
+    /// Fraction of visits reaching the underwater target (`None` on non-submerged draws).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub underwater_fraction: Option<f32>,
     pub surface_fraction: f32,
     pub far_bank_fraction: f32,
+    /// Fraction of visits making any dry grounded contact past the far bank edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub far_bank_contact_fraction: Option<f32>,
+    /// Mean peak consecutive inland grounded streak (`0..=FAR_BANK_GROUNDED_TICKS`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_max_far_bank_streak: Option<f32>,
+    /// Mean tick of `StageKind::Underwater` hit among submerged visits that reached it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_underwater_tick: Option<f32>,
+    /// Mean tick of `StageKind::Surface` hit among visits that reached it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_surface_tick: Option<f32>,
+    /// Mean horizontal error (in duck radii) from the surface waypoint on first ascent
+    /// back to `<= 80%` immersion after tagging underwater.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_ascent_lateral_error_r: Option<f32>,
+    /// Mean remaining ticks at `StageKind::Surface` hit among visits that reached it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_surface_remaining_ticks: Option<f32>,
     pub mean_stages: f32,
     pub mean_leg_progress: f32,
     pub mean_max_submerged: f32,
@@ -1507,6 +1541,8 @@ impl Trainer {
             && (config.swim_lesson != prev_effective.swim_lesson
                 || (config.swim_lesson
                     && (config.swim_weight.to_bits() != prev_effective.swim_weight.to_bits()
+                        || config.swim_bank_exit_fraction.to_bits()
+                            != prev_effective.swim_bank_exit_fraction.to_bits()
                         || config.mask_water_map != prev_effective.mask_water_map)));
         let islands_changed = self.latest.is_some() && {
             let parent_count = self.population.len();
@@ -1622,7 +1658,10 @@ impl Trainer {
             .collect();
         let swim_eval = if config.swim_lesson {
             let swim_seed = swim_gen_seed(config.seed, generation);
-            let swim_pair = DuckSwimCase::pair_for_seed(swim_seed);
+            let swim_pair = DuckSwimCase::pair_for_seed_with_bank_exit(
+                swim_seed,
+                config.swim_bank_exit_fraction,
+            );
             let swim_tasks: Vec<(usize, usize)> = (0..population.len())
                 .flat_map(|slot| [(slot, 0), (slot, 1)])
                 .collect();
@@ -1650,7 +1689,7 @@ impl Trainer {
             let selection_keys =
                 selection::blended_selection_keys(&fitness, &swim_fitness, config.swim_weight);
             Some((
-                swim_pair[0].submerged_target,
+                swim_pair[0].kind,
                 swim_progress,
                 swim_fitness,
                 selection_keys,
@@ -2251,9 +2290,9 @@ impl Trainer {
         );
         let swim = swim_eval
             .as_ref()
-            .map(|(submerged_case, progress, swim_fit, _)| {
+            .map(|(lesson_kind, progress, swim_fit, _)| {
                 summarize_swim_generation(
-                    *submerged_case,
+                    *lesson_kind,
                     progress,
                     swim_fit,
                     nes_pair_count,
@@ -2626,9 +2665,13 @@ impl Trainer {
         for pair_idx in 0_u64..4 {
             let s = base_seed.wrapping_add(pair_idx.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let mut pair = DuckSwimCase::pair_for_seed(s);
-            let submerged = pair_idx < 3;
-            pair[0].submerged_target = submerged;
-            pair[1].submerged_target = submerged;
+            let kind = if pair_idx < 3 {
+                DuckSwimKind::Submerged
+            } else {
+                DuckSwimKind::Surface
+            };
+            pair[0].kind = kind;
+            pair[1].kind = kind;
             swim_cases.extend(pair);
         }
         let swim_progress: Vec<DuckSwimProgress> = self
@@ -3084,7 +3127,7 @@ fn live_champion_key(c: &LiveChampion) -> (bool, Fitness, u32, u32, DuckSwimPair
 
 #[allow(clippy::too_many_arguments)]
 fn summarize_swim_generation(
-    submerged_case: bool,
+    lesson_kind: DuckSwimKind,
     progress: &[DuckSwimProgress],
     pair_fitness: &[DuckSwimPairFitness],
     nes_pairs: u32,
@@ -3093,6 +3136,7 @@ fn summarize_swim_generation(
     nes_wet_decided: u32,
     live_champion: Option<LiveChampion>,
 ) -> SwimSummary {
+    let submerged_case = lesson_kind == DuckSwimKind::Submerged;
     let visits = progress.len().max(1) as f32;
     let pairs = pair_fitness.len().max(1) as f32;
     let completed = progress.iter().filter(|p| p.completed).count() as f32;
@@ -3100,6 +3144,31 @@ fn summarize_swim_generation(
     let underwater = progress.iter().filter(|p| p.underwater_reached).count() as f32;
     let surface = progress.iter().filter(|p| p.surface_reached).count() as f32;
     let far_bank = progress.iter().filter(|p| p.far_bank_landed).count() as f32;
+    let far_bank_contacts = progress.iter().filter(|p| p.far_bank_contact).count() as f32;
+    let max_streak_sum: f32 = progress.iter().map(|p| p.max_far_bank_streak as f32).sum();
+    let mean_opt = |iter: &mut dyn Iterator<Item = f64>| -> Option<f32> {
+        let (sum, count) = iter.fold((0.0_f64, 0usize), |(s, c), v| (s + v, c + 1));
+        (count > 0).then(|| (sum / count as f64) as f32)
+    };
+    let mean_underwater_tick = mean_opt(
+        &mut progress
+            .iter()
+            .filter_map(|p| p.underwater_tick.map(|t| t as f64)),
+    );
+    let mean_surface_tick = mean_opt(
+        &mut progress
+            .iter()
+            .filter_map(|p| p.surface_tick.map(|t| t as f64)),
+    );
+    let mean_ascent_lateral_error_r = mean_opt(&mut progress.iter().filter_map(|p| {
+        p.ascent_lateral_error_milli_r
+            .map(|e| f64::from(e) / 1000.0)
+    }));
+    let mean_surface_remaining_ticks = mean_opt(
+        &mut progress
+            .iter()
+            .filter_map(|p| p.surface_remaining_ticks.map(|t| t as f64)),
+    );
     let stages_sum: f32 = progress.iter().map(|p| f32::from(p.stages_reached)).sum();
     let leg_sum: f32 = progress
         .iter()
@@ -3118,11 +3187,18 @@ fn summarize_swim_generation(
     let best_swim = pair_fitness.iter().copied().max().unwrap_or_default();
     SwimSummary {
         submerged_case,
+        lesson_kind: Some(lesson_kind),
         completion_fraction: completed / visits,
         both_ways_fraction: both_ways / pairs,
         underwater_fraction: submerged_case.then_some(underwater / visits),
         surface_fraction: surface / visits,
         far_bank_fraction: far_bank / visits,
+        far_bank_contact_fraction: Some(far_bank_contacts / visits),
+        mean_max_far_bank_streak: Some(max_streak_sum / visits),
+        mean_underwater_tick,
+        mean_surface_tick,
+        mean_ascent_lateral_error_r,
+        mean_surface_remaining_ticks,
         mean_stages: stages_sum / visits,
         mean_leg_progress: leg_sum / visits,
         mean_max_submerged: max_submerged_sum / visits,

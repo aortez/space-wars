@@ -224,6 +224,8 @@ pub struct EditPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swim_weight: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swim_bank_exit_fraction: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask_water_map: Option<bool>,
 }
 
@@ -282,6 +284,9 @@ impl EditPatch {
         }
         if let Some(v) = self.swim_weight {
             config.swim_weight = v;
+        }
+        if let Some(v) = self.swim_bank_exit_fraction {
+            config.swim_bank_exit_fraction = v;
         }
         if let Some(v) = self.mask_water_map {
             config.mask_water_map = v;

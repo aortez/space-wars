@@ -16,7 +16,7 @@ use engine_common::{
     brain_controls::{BodyProfile, CreatureControls},
 };
 use scenario_clock::{
-    duck_swim::{DuckSwimCase, DuckSwimProgress},
+    duck_swim::{DuckSwimCase, DuckSwimKind, DuckSwimProgress},
     duck_training::DuckCase,
     duck_water_transfer::{
         ClockWeatherKind, DuckWeatherCase, DuckWeatherEpisode, DuckWeatherProgress, TwinBasinCase,
@@ -34,6 +34,7 @@ use std::{
 const TWIN_SEED_MIX: u64 = 0x5457_494E_4556_414C;
 const UNDERPASS_SEED_MIX: u64 = 0x554E_4445_5245_5641;
 const SWIM_SEED_MIX: u64 = 0x5357_494D_4556_414C;
+const BANK_EXIT_SEED_MIX: u64 = 0x4241_4E4B_4556_414C;
 const WEATHER_SEED_MIX: u64 = 0x5745_4154_4845_5245;
 const PRE_CONTACT_CAP_TICKS: u64 = 180;
 
@@ -199,13 +200,46 @@ pub struct SwimReport {
     pub submerged_visits: usize,
     pub submerged_completed: usize,
     pub submerged_underwater_hits: usize,
+    #[serde(default)]
+    pub submerged_near_surface_hits: usize,
+    #[serde(default)]
+    pub submerged_both_ways_pairs: usize,
     pub surface_visits: usize,
     pub surface_completed: usize,
+    #[serde(default)]
+    pub surface_both_ways_pairs: usize,
     pub both_ways_pairs: usize,
     pub surface_hits: usize,
+    #[serde(default)]
+    pub far_bank_contacts: usize,
     pub far_bank_landings: usize,
+    #[serde(default)]
+    pub mean_max_far_bank_streak: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_underwater_tick: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_surface_tick: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_ascent_lateral_error_r: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_surface_remaining_ticks: Option<f32>,
     pub mean_stages: f32,
     pub mean_max_submerged: f32,
+    pub mean_dive_ticks: f32,
+    pub mean_swim_strokes: f32,
+    pub mean_suppressed_dive_ticks: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BankExitReport {
+    pub pairs: usize,
+    pub visits: usize,
+    pub completed: usize,
+    pub both_ways_pairs: usize,
+    pub far_bank_contacts: usize,
+    pub mean_max_far_bank_streak: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_completion_ticks: Option<f32>,
     pub mean_dive_ticks: f32,
     pub mean_swim_strokes: f32,
     pub mean_suppressed_dive_ticks: f32,
@@ -257,6 +291,7 @@ pub struct CandidateWaterEval {
     pub twin_basin: TwinBasinReport,
     pub underpass: UnderpassReport,
     pub swim: SwimReport,
+    pub bank_exit: BankExitReport,
     pub weather: Vec<WeatherReport>,
     pub dry_retention: Vec<DryRetentionReport>,
 }
@@ -774,9 +809,13 @@ fn evaluate_single(
     for i in 0..config.pairs {
         let s = mix_seed(config.seed, SWIM_SEED_MIX, i);
         let mut pair = DuckSwimCase::pair_for_seed(s);
-        let submerged = (i % 4) != 3;
-        pair[0].submerged_target = submerged;
-        pair[1].submerged_target = submerged;
+        let kind = if (i % 4) != 3 {
+            DuckSwimKind::Submerged
+        } else {
+            DuckSwimKind::Surface
+        };
+        pair[0].kind = kind;
+        pair[1].kind = kind;
         swim_cases.extend(pair);
     }
     let swim_prog: Vec<DuckSwimProgress> = pool
@@ -788,11 +827,24 @@ fn evaluate_single(
     let mut submerged_visits = 0usize;
     let mut submerged_completed = 0usize;
     let mut submerged_underwater_hits = 0usize;
+    let mut submerged_near_surface_hits = 0usize;
+    let mut submerged_both_ways_pairs = 0usize;
     let mut surface_visits = 0usize;
     let mut surface_completed = 0usize;
+    let mut surface_both_ways_pairs = 0usize;
     let mut surface_hits = 0usize;
+    let mut far_bank_contacts = 0usize;
     let mut far_bank_landings = 0usize;
     let mut both_ways_pairs = 0usize;
+    let mut streak_sum = 0.0_f64;
+    let mut uw_tick_sum = 0.0_f64;
+    let mut uw_tick_count = 0usize;
+    let mut surf_tick_sum = 0.0_f64;
+    let mut surf_tick_count = 0usize;
+    let mut lat_err_sum = 0.0_f64;
+    let mut lat_err_count = 0usize;
+    let mut surf_rem_sum = 0.0_f64;
+    let mut surf_rem_count = 0usize;
     let mut stages_sum = 0.0_f64;
     let mut max_sub_sum = 0.0_f64;
     let mut dive_sum = 0.0_f64;
@@ -804,15 +856,23 @@ fn evaluate_single(
         };
         if p0.completed && p1.completed {
             both_ways_pairs += 1;
+            if c0.is_submerged() {
+                submerged_both_ways_pairs += 1;
+            } else {
+                surface_both_ways_pairs += 1;
+            }
         }
         for (c, p) in [(c0, p0), (c1, p1)] {
-            if c.submerged_target {
+            if c.is_submerged() {
                 submerged_visits += 1;
                 if p.completed {
                     submerged_completed += 1;
                 }
                 if p.underwater_reached {
                     submerged_underwater_hits += 1;
+                }
+                if p.first_ascent_near_surface_tick.is_some() {
+                    submerged_near_surface_hits += 1;
                 }
             } else {
                 surface_visits += 1;
@@ -823,9 +883,29 @@ fn evaluate_single(
             if p.surface_reached {
                 surface_hits += 1;
             }
+            if p.far_bank_contact {
+                far_bank_contacts += 1;
+            }
             if p.far_bank_landed {
                 far_bank_landings += 1;
             }
+            if let Some(t) = p.underwater_tick {
+                uw_tick_sum += t as f64;
+                uw_tick_count += 1;
+            }
+            if let Some(t) = p.surface_tick {
+                surf_tick_sum += t as f64;
+                surf_tick_count += 1;
+            }
+            if let Some(err) = p.ascent_lateral_error_milli_r {
+                lat_err_sum += f64::from(err) / 1000.0;
+                lat_err_count += 1;
+            }
+            if let Some(rem) = p.surface_remaining_ticks {
+                surf_rem_sum += rem as f64;
+                surf_rem_count += 1;
+            }
+            streak_sum += f64::from(p.max_far_bank_streak);
             stages_sum += f64::from(p.stages_reached);
             max_sub_sum += f64::from(p.max_submerged_milli) / 1000.0;
             dive_sum += f64::from(p.dive_ticks);
@@ -841,16 +921,86 @@ fn evaluate_single(
         submerged_visits,
         submerged_completed,
         submerged_underwater_hits,
+        submerged_near_surface_hits,
+        submerged_both_ways_pairs,
         surface_visits,
         surface_completed,
+        surface_both_ways_pairs,
         both_ways_pairs,
         surface_hits,
+        far_bank_contacts,
         far_bank_landings,
+        mean_max_far_bank_streak: (streak_sum / swim_denom) as f32,
+        mean_underwater_tick: (uw_tick_count > 0)
+            .then(|| (uw_tick_sum / uw_tick_count as f64) as f32),
+        mean_surface_tick: (surf_tick_count > 0)
+            .then(|| (surf_tick_sum / surf_tick_count as f64) as f32),
+        mean_ascent_lateral_error_r: (lat_err_count > 0)
+            .then(|| (lat_err_sum / lat_err_count as f64) as f32),
+        mean_surface_remaining_ticks: (surf_rem_count > 0)
+            .then(|| (surf_rem_sum / surf_rem_count as f64) as f32),
         mean_stages: (stages_sum / swim_denom) as f32,
         mean_max_submerged: (max_sub_sum / swim_denom) as f32,
         mean_dive_ticks: (dive_sum / swim_denom) as f32,
         mean_swim_strokes: (strokes_sum / swim_denom) as f32,
         mean_suppressed_dive_ticks: (supp_sum / swim_denom) as f32,
+    };
+
+    // 3b. Held-out mirrored in-water bank-exit lessons
+    let mut bank_exit_cases = Vec::with_capacity(config.pairs * 2);
+    for i in 0..config.pairs {
+        let s = mix_seed(config.seed, BANK_EXIT_SEED_MIX, i);
+        let mut pair = DuckSwimCase::pair_for_seed(s);
+        pair[0].kind = DuckSwimKind::BankExit;
+        pair[1].kind = DuckSwimKind::BankExit;
+        bank_exit_cases.extend(pair);
+    }
+    let bank_exit_prog: Vec<DuckSwimProgress> = pool
+        .map(&bank_exit_cases, |&case| {
+            duck_recipe::run_swim_model(case, &genome, evaluated_mask).map_err(|e| e.to_string())
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut be_completed = 0usize;
+    let mut be_both_ways = 0usize;
+    let mut be_contacts = 0usize;
+    let mut be_streak_sum = 0.0_f64;
+    let mut be_comp_tick_sum = 0.0_f64;
+    let mut be_dive_sum = 0.0_f64;
+    let mut be_strokes_sum = 0.0_f64;
+    let mut be_supp_sum = 0.0_f64;
+    for [p0, p1] in bank_exit_prog.as_chunks::<2>().0 {
+        if p0.completed && p1.completed {
+            be_both_ways += 1;
+        }
+        for p in [p0, p1] {
+            if p.completed {
+                be_completed += 1;
+                be_comp_tick_sum += p.tick as f64;
+            }
+            if p.far_bank_contact {
+                be_contacts += 1;
+            }
+            be_streak_sum += f64::from(p.max_far_bank_streak);
+            be_dive_sum += f64::from(p.dive_ticks);
+            be_strokes_sum += f64::from(p.swim_strokes);
+            be_supp_sum += f64::from(p.suppressed_dive_ticks);
+        }
+    }
+    let be_visits = bank_exit_prog.len();
+    let be_denom = be_visits.max(1) as f64;
+    let bank_exit = BankExitReport {
+        pairs: config.pairs,
+        visits: be_visits,
+        completed: be_completed,
+        both_ways_pairs: be_both_ways,
+        far_bank_contacts: be_contacts,
+        mean_max_far_bank_streak: (be_streak_sum / be_denom) as f32,
+        mean_completion_ticks: (be_completed > 0)
+            .then(|| (be_comp_tick_sum / be_completed as f64) as f32),
+        mean_dive_ticks: (be_dive_sum / be_denom) as f32,
+        mean_swim_strokes: (be_strokes_sum / be_denom) as f32,
+        mean_suppressed_dive_ticks: (be_supp_sum / be_denom) as f32,
     };
 
     // 4. Held-out live Clock weather visits (shared Steps layout seeds across weather conditions)
@@ -1016,6 +1166,7 @@ fn evaluate_single(
         twin_basin,
         underpass,
         swim,
+        bank_exit,
         weather: weather_reports,
         dry_retention,
     })
@@ -1149,32 +1300,74 @@ pub fn render_markdown(report: &WaterEvalReport) -> String {
 
     let _ = writeln!(
         out,
-        "\n## 3. Held-Out Composite Swim Lessons\n\n| Entry (Mode) | Sub Comp | Sub Hit | Surf Comp | Both Ways | Far Bank | Mean Stages | Dive / Supp |"
+        "\n## 3. Held-Out Composite Swim Lessons\n\n| Entry (Mode) | Sub Comp (2w) | Sub Hit / NearSurf | Ascent Δx (r) | Surf Comp (2w) | Bank Contact / Land | Mean Streak | Surf Rem Ticks | Dive / Supp |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    );
+    for e in &report.entries {
+        let s = &e.swim;
+        let lat_err = s
+            .mean_ascent_lateral_error_r
+            .map_or_else(|| "-".into(), |v| format!("{v:.2}"));
+        let surf_rem = s
+            .mean_surface_remaining_ticks
+            .map_or_else(|| "-".into(), |v| format!("{v:.0}"));
+        let _ = writeln!(
+            out,
+            "| {} ({}) | {}/{} ({}/{}) | {} / {} | {} | {}/{} ({}/{}) | {} / {} | {:.1} | {} | {:.1} / {:.1} |",
+            e.label,
+            e.intervention,
+            s.submerged_completed,
+            s.submerged_visits,
+            s.submerged_both_ways_pairs,
+            s.submerged_visits / 2,
+            s.submerged_underwater_hits,
+            s.submerged_near_surface_hits,
+            lat_err,
+            s.surface_completed,
+            s.surface_visits,
+            s.surface_both_ways_pairs,
+            s.surface_visits / 2,
+            s.far_bank_contacts,
+            s.far_bank_landings,
+            s.mean_max_far_bank_streak,
+            surf_rem,
+            s.mean_dive_ticks,
+            s.mean_suppressed_dive_ticks,
+        );
+    }
+
+    let _ = writeln!(
+        out,
+        "\n## 3b. Held-Out Bank-Exit Lessons (In-Water Spawn)\n\n| Entry (Mode) | Completed | Both Ways | Bank Contact | Mean Streak | Mean Comp Ticks | Dive / Supp | Strokes |"
     );
     let _ = writeln!(
         out,
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
     );
     for e in &report.entries {
-        let s = &e.swim;
+        let b = &e.bank_exit;
+        let comp_t = b
+            .mean_completion_ticks
+            .map_or_else(|| "-".into(), |v| format!("{v:.0}"));
         let _ = writeln!(
             out,
-            "| {} ({}) | {}/{} | {}/{} | {}/{} | {}/{} | {}/{} | {:.2} | {:.1} / {:.1} |",
+            "| {} ({}) | {}/{} | {}/{} | {}/{} | {:.1} | {} | {:.1} / {:.1} | {:.1} |",
             e.label,
             e.intervention,
-            s.submerged_completed,
-            s.submerged_visits,
-            s.submerged_underwater_hits,
-            s.submerged_visits,
-            s.surface_completed,
-            s.surface_visits,
-            s.both_ways_pairs,
-            s.pairs,
-            s.far_bank_landings,
-            s.visits,
-            s.mean_stages,
-            s.mean_dive_ticks,
-            s.mean_suppressed_dive_ticks,
+            b.completed,
+            b.visits,
+            b.both_ways_pairs,
+            b.pairs,
+            b.far_bank_contacts,
+            b.visits,
+            b.mean_max_far_bank_streak,
+            comp_t,
+            b.mean_dive_ticks,
+            b.mean_suppressed_dive_ticks,
+            b.mean_swim_strokes,
         );
     }
 

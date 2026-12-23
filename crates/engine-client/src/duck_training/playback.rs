@@ -12,7 +12,7 @@ use engine_agent::{
     trainer::Replay,
 };
 use engine_common::{ClockDuckOutcome, CreatureTask, RenderFrame};
-use scenario_clock::duck_swim::{DuckSwimCase, DuckSwimEpisode, SWIM_VISIT_TICKS};
+use scenario_clock::duck_swim::{DuckSwimCase, DuckSwimEpisode};
 use spacewars_ai::c3::{C3Genome, C3Lesion, C3State, DECISION_TICKS};
 use std::{
     sync::{
@@ -210,7 +210,7 @@ fn trace_swim_genome(
         {
             return Ok(());
         }
-        if done.completed || done.fell || done.tick >= SWIM_VISIT_TICKS {
+        if done.completed || done.fell || done.tick >= case.visit_ticks() {
             return Ok(());
         }
     }
@@ -351,7 +351,7 @@ impl PlaybackEpisode {
     fn max_total_ticks(&self) -> u64 {
         match self {
             Self::Creature { case, .. } => case.max_total_ticks(),
-            Self::Swim { .. } => SWIM_VISIT_TICKS,
+            Self::Swim { case, .. } => case.visit_ticks(),
         }
     }
 
@@ -1517,8 +1517,8 @@ impl Playback {
             format!("{tick} / {}", src.ticks())
         } else if let Some((term, _)) = self.terminal_outcome {
             format!("{tick} / {term}")
-        } else if matches!(self.episode, PlaybackEpisode::Swim { .. }) {
-            format!("{tick} / {SWIM_VISIT_TICKS}")
+        } else if let PlaybackEpisode::Swim { case, .. } = &self.episode {
+            format!("{tick} / {}", case.visit_ticks())
         } else {
             tick.to_string()
         };
@@ -1562,11 +1562,7 @@ impl Playback {
                 episode,
             } => {
                 let p = episode.progress();
-                let kind = if case.submerged_target {
-                    "Dive"
-                } else {
-                    "Surface"
-                };
+                let kind = case.kind.label();
                 let mask_tag = if *mask_water_map { " · Masked" } else { "" };
                 let terminal = if p.completed {
                     " · Completed"
@@ -2274,7 +2270,7 @@ mod tests {
             entrance_right: false,
             width: 800,
             height: 480,
-            submerged_target: true,
+            kind: scenario_clock::duck_swim::DuckSwimKind::Submerged,
         };
         let mut unmasked = Playback::new_swim(
             "Swim".into(),
