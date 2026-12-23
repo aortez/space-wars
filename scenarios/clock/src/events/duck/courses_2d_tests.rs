@@ -1670,24 +1670,40 @@ fn digits_sync_review_regressions_preserve_pose_clearance_inputs_routes_and_shar
             ClockScenario::step(&mut state, &[], dt);
         }
         let (session_id, player) = state.player_duck_session().expect("player duck active");
-        let (hang_target, mid_bar_height) = {
+        let (hang_target, expected_body, roof_height) = {
             let v = state.duck_visit.as_ref().unwrap();
             let c = v.terrain.course.as_ref().unwrap();
-            let mut slot3_bars: Vec<Surface> = c
+            let mid_cell = v.layout.slot_cell_center(3, crate::GridCell { x: 3, y: 4 });
+            let mid_x = mid_cell.x + v.width * 0.5;
+            let mid_y = mid_cell.y - v.layout.floor_y;
+            let (mid_idx, mid) = c
                 .surfaces
                 .iter()
-                .copied()
-                .filter(|s| s.digit && s.start > v.width * 0.65 && s.inside(v.radius).is_some())
-                .collect();
-            slot3_bars.sort_by(|a, b| a.height.total_cmp(&b.height));
-            // Middle bar of Matrix `9` (strictly below the top bar).
-            let mid = slot3_bars[slot3_bars.len() / 2];
+                .enumerate()
+                .filter(|(_, s)| {
+                    s.digit && s.start > v.width * 0.65 && s.inside(v.radius).is_some()
+                })
+                .min_by(|(_, a), (_, b)| {
+                    let da = (mid_x - mid_x.clamp(a.start, a.end)).powi(2)
+                        + (mid_y - mid_y.clamp(a.bottom.unwrap_or(0.0), a.height)).powi(2);
+                    let db = (mid_x - mid_x.clamp(b.start, b.end)).powi(2)
+                        + (mid_y - mid_y.clamp(b.bottom.unwrap_or(0.0), b.height)).powi(2);
+                    da.total_cmp(&db)
+                })
+                .expect("Matrix 9 middle bar");
+            let top = c
+                .surfaces
+                .iter()
+                .filter(|s| s.digit && s.start > v.width * 0.65)
+                .map(|s| s.height)
+                .fold(0.0_f32, f32::max);
             (
                 v.physics_position(Vec2::new(
                     mid.start - v.radius * 1.12,
                     v.layout.floor_y + mid.height - v.radius * 0.85,
                 )),
-                mid.height,
+                v.terrain.course_surface_entity(mid_idx).value(),
+                top,
             )
         };
         {
@@ -1709,9 +1725,15 @@ fn digits_sync_review_regressions_preserve_pose_clearance_inputs_routes_and_shar
                 break;
             }
         }
-        assert!(
-            state.duck_visit.as_ref().unwrap().ledge_facing().is_some(),
-            "recycled-slot setup: duck should hang on Matrix 9 middle bar before 11:20"
+        assert_eq!(
+            state
+                .duck_visit
+                .as_ref()
+                .unwrap()
+                .ledge_state()
+                .support_body,
+            Some(expected_body),
+            "recycled-slot setup: duck must attach specifically to Matrix 9 middle bar"
         );
         ClockScenario::step(
             &mut state,
@@ -1727,20 +1749,29 @@ fn digits_sync_review_regressions_preserve_pose_clearance_inputs_routes_and_shar
         );
         let world = state.arena.held(Owner::Visit).unwrap();
         let pos = visit.position(world).unwrap();
+        let local_y = pos.y - visit.layout.floor_y;
         assert!(
-            planner::courses_2d::sealed_digit_escape(
-                visit.terrain.course.as_ref().unwrap(),
-                visit.layout,
-                visit.width,
-                visit.radius,
-                pos.x,
-                pos.y - visit.layout.floor_y,
-            )
-            .is_none(),
-            "duck must not remain sealed inside Matrix 0 after vanishing-bar hang release (y_local={:.2}, mid={:.2})",
-            pos.y - visit.layout.floor_y,
-            mid_bar_height
+            local_y >= roof_height + visit.radius * 0.95,
+            "duck trapped by Matrix 9->0 rollover must be rescued onto 0's roof (local_y={local_y:.2}, roof={roof_height:.2})"
         );
+        for s in visit
+            .terrain
+            .course
+            .as_ref()
+            .unwrap()
+            .surfaces
+            .iter()
+            .skip(1)
+        {
+            let bot = s.bottom.unwrap_or(-100.0);
+            let cx = pos.x.clamp(s.start, s.end);
+            let cy = local_y.clamp(bot, s.height);
+            let dist = ((pos.x - cx).powi(2) + (local_y - cy).powi(2)).sqrt();
+            assert!(
+                dist >= visit.radius * 0.95,
+                "rescued roof pose must stay clear of all slabs (dist={dist:.3})"
+            );
+        }
     }
 
     // B2: Newly added wooden scaffolding (`12:59 -> 13:00`, Classic, seed 0,
@@ -2092,6 +2123,108 @@ fn digits_sync_review_regressions_preserve_pose_clearance_inputs_routes_and_shar
             Some((ClockFont::Classic, [Some(1), Some(8), Some(4), Some(8)])),
             "Rain retained CourseGeometry must sync to 18:48 once dismissal finishes"
         );
+    }
+    // Rain Draining phase (ticks >= 1200): BOTH an active player AND a
+    // dismissed player must keep physical digit colliders synchronized on
+    // `18:47 -> 18:48` during Draining.
+    for dismiss_before_drain in [false, true] {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 800.0 / 480.0,
+                event_profile: ClockEventProfile::Off,
+                duck_course_pattern: Some(ClockDuckCoursePattern::Digits),
+                ..Default::default()
+            },
+            42,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(18, 47, 50).unwrap()),
+                ClockAction::toggle_player_duck(1),
+            ],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::Rain)],
+            dt,
+        );
+        // Advance Rain right up to the Draining boundary (tick 1200).
+        for _ in 0..1202 {
+            ClockScenario::step(&mut state, &[], dt);
+        }
+        assert_eq!(
+            state.event_phase(),
+            Some(crate::EventPhase::Draining),
+            "Rain should be in Draining phase by tick 1202"
+        );
+        if dismiss_before_drain {
+            ClockScenario::step(&mut state, &[ClockAction::toggle_player_duck(1)], dt);
+            for _ in 0..5 {
+                ClockScenario::step(&mut state, &[], dt);
+            }
+            ClockScenario::step(
+                &mut state,
+                &[ClockAction::set_reading(
+                    ClockReading::new(18, 48, 0).unwrap(),
+                )],
+                dt,
+            );
+            for _ in 0..60 {
+                ClockScenario::step(&mut state, &[], dt);
+                if state.duck_visit.is_none() {
+                    break;
+                }
+            }
+            let rain_face = match &state.active_event {
+                Some(crate::events::ActiveEvent::Rain(rain)) => rain.course().unwrap().digits_face,
+                _ => panic!("expected active Rain in Draining"),
+            };
+            assert_eq!(
+                rain_face,
+                Some((ClockFont::Classic, [Some(1), Some(8), Some(4), Some(8)])),
+                "Rain Draining dismissal must sync retained CourseGeometry to 18:48"
+            );
+        } else {
+            ClockScenario::step(
+                &mut state,
+                &[ClockAction::set_reading(
+                    ClockReading::new(18, 48, 0).unwrap(),
+                )],
+                dt,
+            );
+            let visit = state
+                .duck_visit
+                .as_ref()
+                .expect("active duck during Rain Draining");
+            let course = visit.terrain.course.as_ref().unwrap();
+            let expected_slot3 = crate::fonts::glyph(ClockFont::Classic, Some(8));
+            let mut covered = 0u64;
+            for y in 0..9i8 {
+                for x in 0..6i8 {
+                    let c = visit.layout.slot_cell_center(3, crate::GridCell { x, y });
+                    let cx = c.x + visit.width * 0.5;
+                    let cy = c.y - visit.layout.floor_y;
+                    if course.surfaces.iter().any(|s| {
+                        s.digit
+                            && cx >= s.start - 1e-3
+                            && cx <= s.end + 1e-3
+                            && cy >= s.bottom.unwrap() - 1e-3
+                            && cy <= s.height + 1e-3
+                    }) {
+                        covered |= 1u64 << (y * 6 + x);
+                    }
+                }
+            }
+            assert_eq!(
+                covered, expected_slot3.0,
+                "active player during Rain Draining must get 18:48 physical digit colliders"
+            );
+        }
     }
     // B4 (Snow dismiss + rejoin): dismissing and rejoining during Snow must
     //     keep digits_face on the shared terrain and sync subsequent rollovers.

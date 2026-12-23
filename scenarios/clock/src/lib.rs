@@ -1260,9 +1260,13 @@ impl ClockState {
 
     fn synchronize_duck_digits(&mut self) {
         // Defer only while an event physically detaches or destroys lit digits;
-        // Snow, Rain, Aquarium, and Coins display live readings directly.
+        // Snow, Rain, and Aquarium display live readings directly across all of
+        // their phases (including Rain/Aquarium Draining).
         if self.active_event.as_ref().is_some_and(|event| {
-            matches!(
+            !matches!(
+                event,
+                ActiveEvent::Snow(_) | ActiveEvent::Rain(_) | ActiveEvent::Aquarium(_)
+            ) && matches!(
                 event.phase(),
                 EventPhase::Falling
                     | EventPhase::Melting
