@@ -1143,6 +1143,11 @@ pub fn start_scenario_loop(
             window.set_scenario_error_text(SharedString::from(error_text));
         }
         if step_result.scenario_replaced {
+            // A trial belongs to one visit. Restart and benchmark replace
+            // the scenario without returning through the launcher.
+            if window.get_art_trial() {
+                window.invoke_art_end_trial();
+            }
             if let Some(new_seed) = step_result.new_seed {
                 seed = new_seed;
                 window.set_launcher_seed_text(SharedString::from(seed.to_string()));
@@ -2058,9 +2063,10 @@ fn set_ingame_menu(window: &MainWindow, paused: bool) {
         }
         window.set_ingame_clock_visible(false);
         window.set_clock_activity_refusal("".into());
-        // Launcher Sound is independent of the paused-scenario menu.
+        // Sound and Art Studio also open independently from the launcher.
         if !window.get_launcher_visible() {
             window.set_sound_visible(false);
+            window.set_art_visible(false);
         }
     }
 }
@@ -3607,6 +3613,24 @@ mod tests {
         }
         slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
         MainWindow::new().unwrap()
+    }
+
+    #[test]
+    fn art_studio_closes_with_pause_but_stays_open_in_the_launcher() {
+        let window = render_test_window();
+        window.set_launcher_scenario("clock".into());
+        window.set_launcher_visible(false);
+        set_ingame_menu(&window, true);
+        window.set_art_trial(true);
+        window.set_art_visible(true);
+        set_ingame_menu(&window, false);
+        assert!(!window.get_art_visible());
+        assert!(window.get_art_trial(), "resuming keeps the current trial");
+
+        window.set_launcher_visible(true);
+        window.set_art_visible(true);
+        set_ingame_menu(&window, false);
+        assert!(window.get_art_visible());
     }
 
     #[test]

@@ -1456,6 +1456,10 @@ fn install_ingame_menu_callbacks(
 /// Left and Right change the selected setting, so they don't repeat there
 /// either. The keyboard and the gamepad both ask.
 pub(crate) fn may_repeat(window: &MainWindow, code: i32) -> bool {
+    // Arrow keys move through Studio even when a settings page is underneath.
+    if window.get_art_visible() {
+        return matches!(code, 0..=3);
+    }
     let adjusts_setting = matches!(code, 2 | 3)
         && (window.get_launcher_settings_visible()
             || window.get_stations_visible()

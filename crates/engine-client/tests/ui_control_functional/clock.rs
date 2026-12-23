@@ -104,6 +104,27 @@ fn art_studio_brings_the_spaceling_straight_to_the_digits() {
         let same = h.clock_state().stranded.unwrap();
         assert_eq!(same.accounting.stranded, 1);
         assert!(same.spaceling.is_some());
+
+        // Restart keeps the last settings page but retires the trial pack.
+        h.pause_guarded(&resumed);
+        let menu = h.wait_clock_screen(UiScreen::PauseMain, resumed.revision);
+        h.clock_more("pause.restart", &menu);
+        let fresh = h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+        assert_ne!(fresh.scenario_revision, resumed.scenario_revision);
+        let art = h.open_clock_settings(&fresh, UiScreen::PauseClockArtwork);
+        assert_eq!(
+            control_value(&art, "pause.clock.art-pack.next"),
+            Some("Original")
+        );
+
+        // A host benchmark can replace Clock without going through Back.
+        // The game must not run underneath a stale pause overlay.
+        let studio = h.activate_guarded("pause.clock.art-studio", &art);
+        h.client
+            .request_before("host clock-benchmark\nidle\n", request_deadline())
+            .unwrap();
+        let benchmark = h.wait_clock_screen(UiScreen::Gameplay, studio.revision);
+        assert_ne!(benchmark.scenario_revision, fresh.scenario_revision);
     });
 }
 
