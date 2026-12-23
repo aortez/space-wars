@@ -17,49 +17,10 @@ use engine_water::{
 const PIECES: usize = MAX_SOLID_BOXES - 2;
 const CONTACT_GAP: f32 = 0.01;
 
-/// Fastening replaces the contact between a pair of timbers. Follow
-/// the live joints down to a support. A loose grip, a severed seam and
-/// a whole assembly in free fall do not qualify. Bound the walk even
-/// if the stock contains a cycle.
-fn supported(world: &PhysicsWorld, mut body: BodyId) -> bool {
-    // A board can reach the ground through a whole tree. Only the
-    // board consumes a drop collider, regardless of the path length.
-    for _ in 0..world.body_count() {
-        let solid = ColliderId::new(body.entity, ColliderRole::PRIMARY, 0);
-        if world.surface_contacts(solid).any(|c| c.normal.y > 0.8) {
-            return true;
-        }
-        let Some(parent) = world
-            .joints_on(body)
-            .filter_map(|id| world.connection(id))
-            .find(|joint| joint.body == body && joint.failure.is_none())
-        else {
-            return false;
-        };
-        body = parent.root_body;
-        if matches!(
-            world.body_kind(body),
-            Some(BodyKind::Fixed | BodyKind::KinematicPosition | BodyKind::KinematicVelocity)
-        ) {
-            return true;
-        }
-    }
-    false
-}
-
 /// Spend spare drop colliders on supported timber with standing room
 /// above the nearest collecting surface. Keep the dry timber out
 /// of the pool's displacement budget until runoff reaches it.
-fn roof_over(
-    world: &PhysicsWorld,
-    piece: LooseWood,
-    pools: &[Pool],
-    low: Vec2,
-    high: Vec2,
-) -> Option<usize> {
-    if !supported(world, piece.body) {
-        return None;
-    }
+fn roof_over(pools: &[Pool], low: Vec2, high: Vec2) -> Option<usize> {
     let (pool, bed, surface) = pools
         .iter()
         .enumerate()
@@ -79,6 +40,7 @@ pub(super) struct LedgeWood {
     next: Vec<(usize, DisplacementBox)>,
     roofs: Vec<(usize, SolidBox)>,
     next_roofs: Vec<(usize, SolidBox)>,
+    support_queue: Vec<BodyId>,
 }
 
 impl LedgeWood {
@@ -94,6 +56,42 @@ impl LedgeWood {
         self.roofs
             .retain(|&(pool, _)| water.pools()[pool].enabled());
         self.pieces.len() + self.roofs.len() != count
+    }
+
+    /// A plank and counterweight can fall together while still touching.
+    /// Follow load-bearing contacts and intact fastenings to solid ground.
+    /// A tree can be much longer than the drop collider budget. Visit each
+    /// body at most once even when a joint closes a loop through a contact.
+    fn supported(&mut self, world: &PhysicsWorld, timber: BodyId) -> bool {
+        let queue = &mut self.support_queue;
+        queue.clear();
+        queue.push(timber);
+        let mut next = 0;
+        while let Some(&body) = queue.get(next) {
+            next += 1;
+            let solid = ColliderId::new(body.entity, ColliderRole::PRIMARY, 0);
+            let contacts = world
+                .surface_contacts(solid)
+                .filter(|c| c.impulses_enabled && c.normal.y > 0.8 && c.separation <= CONTACT_GAP)
+                .filter_map(|c| world.collider_body(c.collider));
+            let anchors = world
+                .joints_on(body)
+                .filter_map(|id| world.connection(id))
+                .filter(|joint| joint.body == body && joint.failure.is_none())
+                .map(|joint| joint.root_body);
+            for parent in contacts.chain(anchors) {
+                match world.body_kind(parent) {
+                    Some(BodyKind::Dynamic) => {
+                        if !queue.contains(&parent) {
+                            queue.push(parent);
+                        }
+                    }
+                    Some(_) => return true,
+                    None => {}
+                }
+            }
+        }
+        false
     }
 
     fn sync(
@@ -137,7 +135,8 @@ impl LedgeWood {
                         break;
                     }
                 } else if self.next_roofs.len() < PIECES
-                    && let Some(pool) = roof_over(world, piece, pools, low, high)
+                    && self.supported(world, piece.body)
+                    && let Some(pool) = roof_over(pools, low, high)
                 {
                     let roof = SolidBox::new(pose.position, piece.half, pose.angle).unwrap();
                     self.next_roofs.push((pool, roof));

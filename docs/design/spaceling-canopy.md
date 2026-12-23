@@ -788,8 +788,13 @@ The [house order](spaceling-house.md) uses all three boards at the site.
 [Clock rain](../../scenarios/clock/src/rain/wood.rs) now lets supported
 dry timber intercept falling drops when there is at least one upright
 suit of clearance over the nearest collecting surface. It follows
-the live pose. A free-falling board has no support. The two floor
-panels keep their slots. Wood at the waterline gets first use of
+the live pose. To check support, follow upward contacts that can
+carry a load and intact fastenings back to a fixed or kinematic
+body. This works through a loose wall or a rooted tree. Remove
+the wall and a [plank and counterweight](../../scenarios/clock/src/rain/wood/canopy.rs)
+can fall together, still touching. Both lose their drop colliders.
+
+The two floor panels keep their slots. Wood at the waterline gets first use of
 the six remaining slots, and only pieces in the pool displace water.
 This is a limit on which objects the drop solver can see. A physical
 ceiling alone does not establish a safe route or a dry floor.

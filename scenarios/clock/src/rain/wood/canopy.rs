@@ -523,6 +523,28 @@ fn five_loose_pieces_make_a_walk_in_shelter_on_a_flat_ledge() {
 }
 
 #[test]
+fn a_counterweight_falling_with_its_plank_stops_intercepting_rain() {
+    let mut bank = Bank::new(Setup::Roof, -0.05);
+    bank.pull();
+    bank.check_roof();
+    bank.sync();
+    assert_eq!(bank.rain.ledge_wood.roofs.len(), 2);
+
+    // Removing the wall leaves the two pieces in contact. Neither
+    // has a path to the ground until the plank lands.
+    assert!(bank.world.remove_entity(WALL));
+    bank.tick(0., false);
+    bank.rests_on(WEIGHT, PLANK);
+    for piece in &bank.stock {
+        assert!(bank.world.motion(piece.body).unwrap().linear_velocity.y < 0.);
+    }
+    bank.sync();
+    assert!(bank.rain.ledge_wood.roofs.is_empty());
+    assert!(bank.rain.ledge_wood.pieces.is_empty());
+    assert_eq!(bank.rain.water.solid_boxes().len(), 2);
+}
+
+#[test]
 fn dry_roofs_yield_their_drop_slots_to_displacing_timber() {
     let mut bank = Bank::new(Setup::Roof, -0.05);
     bank.pull();
