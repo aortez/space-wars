@@ -1,5 +1,9 @@
 # From test stand to rocket sled
 
+The original 12:28:06 example below used earlier tank physics.
+For a working opening after the tank changes, see the
+[Clock visits](spaceling-visits.md).
+
 A stranded pilot can recover the auxiliary engine from its escape
 pod, fasten it to a block cut from a tree and fire it. The test
 succeeds when the same engine and block stay joined to the floor
@@ -9,7 +13,10 @@ both sides of the block before fetching the motor. If a covered
 ledge offers a useful [place for a plank](spaceling-freight.md),
 the pilot can refit the stand, cut a step and lift it from the bank.
 A blocked lift can justify [sending the sled](#turning-the-stand-into-a-sled)
-to a better pickup. Without a job the stand stays anchored.
+to a better pickup. If neither route works, the pilot can look for
+[two branches above the flood line](spaceling-loft.md) or timber
+to [build a home on the bank](spaceling-house.md).
+Without a job the stand stays anchored.
 
 ## Watch the nozzle
 
@@ -17,8 +24,9 @@ Start Clock at 12:28:06 in 24-hour mode at 4:3, seed 3268, with
 automatic events off. Advance the reading once every 60 physics ticks.
 Preview Tanks and wait for it to finish. After 540 more ticks, preview
 light rain. Let the shower drain, preview Evergreen, then preview
-Falling after 600 ticks of growth. The [running visit](../../scenarios/clock/src/stranded/tests/wood/step/workshop.rs)
-uses only these inputs. The pilot chooses the wood and does the work.
+Falling after 600 ticks of growth. The [running proof burn](../../scenarios/clock/src/stranded/tests/wood/step/workshop.rs)
+now uses seed 12775 with this schedule. The pilot chooses the wood
+and does the work.
 
 With the tank physics from [a67bfa12](https://github.com/aortez/space-wars/commit/a67bfa1203b489c25615e7ee6647a1bcf980281f),
 the engine lands near the middle of the floor's right half. Rain shifts
@@ -57,7 +65,8 @@ and clearance over the tip. If it can reach the engine from a
 suitable landing, it goes back for the block. If the wood has rolled
 too far, it gives up. Here the block lands four meters past the tip. The
 pilot pegs it down, retrieves the engine on its third trip and
-fires. The tip stays where the pilot put it.
+fires. The tip stays where the pilot put it until the pilot has a
+use for it. In this opening it becomes the foot of the wall.
 
 The same problem comes up on #1089 with seed 41647 and a wait of
 900 ticks. This time the peg lies just beyond arm's reach. The

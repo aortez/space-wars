@@ -1,6 +1,8 @@
 //! A lit block can shed water straight onto the ledge below it.
 //! Remember where runoff collected, even after it drips away.
 mod gauge;
+mod levels;
+mod tide;
 
 use super::*;
 use crate::{
@@ -54,6 +56,7 @@ pub(super) enum Refuge {
 
 #[derive(Default)]
 pub(super) struct Shelter {
+    pub(super) bank: tide::FloodLine,
     visits: BTreeMap<Footing, ShelterHistory>,
     /// Count observed changes even after the old surfaces are gone.
     changes: [u8; DIGIT_SLOT_COUNT],
@@ -63,6 +66,7 @@ pub(super) struct Shelter {
     high_water: BTreeMap<[u8; 3], WaterMark>,
     steps: BTreeMap<BodyId, Step>,
     wet_ticks: u64,
+    hop: levels::Hop,
     pub(super) moved: bool,
 }
 
@@ -99,6 +103,7 @@ impl Block {
 
 impl Shelter {
     fn begin_shower(&mut self) {
+        self.hop = levels::Hop::default();
         self.runoff.fill(CellMask::default());
         self.high_water.clear();
         for step in self.steps.values_mut() {
@@ -373,6 +378,7 @@ impl Stranded {
         if rain.tick == 1 {
             self.shelter.begin_shower();
         }
+        self.shelter.bank.observe(rain);
         let (Some(site), Some(contact)) = (self.perch, suit.support) else {
             return;
         };
@@ -406,6 +412,9 @@ impl Stranded {
             && !self.shelter.knows_step(piece, site)
         {
             self.shelter.remember_step(piece, site, None);
+            if let Some(trip) = &mut self.trip {
+                trip.confirm_shelter(piece, site);
+            }
         }
     }
 

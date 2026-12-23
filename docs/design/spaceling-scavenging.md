@@ -746,6 +746,22 @@ or trap the builder. Judge each event by what reaches the spaceling and
 whether it still has a way out. Before adding more building actions,
 look for a case where shelter actually changes the outcome.
 
+### Building from loose timber
+
+In [Build a Shelter](../spaceling-lab.md#build-a-shelter) the pilot
+starts with two half logs and a branch on level ground. It raises a
+wall, draws the branch across the top, pins it from underneath and
+walks out and back in. The [Clock rain trials](spaceling-canopy.md#three-pins)
+compare the same build with the pins removed and follow the escape
+when the roof gives way. The running Clock visitor uses the same
+joint on its [higher step](spaceling-freight.md#pinning-the-higher-tread).
+
+In [Raised floor](../spaceling-lab.md#raised-floor) the pilot makes
+another trip between raising the wall and lifting the roof. It
+pushes a thin board into place, pins it down and leaves a gap at
+the wall. The [paired showers](spaceling-canopy.md#raised-floor)
+measure wet boots, falling drops and overhead contact separately.
+
 ## Can the pilot move it?
 
 A peak force reading can mean the hand just took up the weight of a

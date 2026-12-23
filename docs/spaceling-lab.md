@@ -263,7 +263,8 @@ apart. Watch the gold pins appear as the builder works.
 The doorway test finishes about 24 seconds in. The pilot gets wet
 while it works. Watch the gauges reset at 30 seconds. Over the next
 full shower **Inside** and **Suit contact** should stay at zero as
-**Open** fills. Lab drops drain away before they can pool on the bank.
+**Open** fills. Lab drops drain away. [Runoff in the Clock](design/spaceling-canopy.md#three-pins)
+can still flood the floor and break the joints.
 
 To try it yourself, tap **J** or the **right bumper** to take over.
 Use the grip as on the planet. Tap jump for a short hop or hold it
@@ -289,7 +290,8 @@ through the board. Only then does the pilot fetch the roof.
 Look at the open side of the shelter. The roof projects past the
 edge of the board so drops can fall clear of the floor. The pilot
 walks out, steps back up onto the board about 29 seconds in and
-stays dry through the next two showers.
+stays dry through the next two showers. The [Clock trials](design/spaceling-canopy.md#raised-floor)
+measure how long the same design keeps the boots above pooled water.
 
 To pin the floor, face the board from the open side with both boots
 on the ground. Leave both ends of the board supported and hold **I**
@@ -340,7 +342,14 @@ post and hold **I** again. The hand tries the wider spacing first.
 If the post rocks away, the hand can start over at a spot closer
 to the middle. Watch the progress indicator reset when it moves.
 
-Lab rain drains away. The braces hold the wall against a sideways push.
+The Lab drains the runoff. In the
+[Clock flood tests](design/spaceling-canopy.md#back-through-the-door)
+the same builder has to swim clear, wait for the water to drain
+and decide whether it can use the shelter in the next shower.
+In a [running Clock visit](design/spaceling-house.md) the pilot
+can also choose the site, gather the wall blocks and build beside
+the motor. On that bank it leaves for a digit before the water
+gets deep and returns to replace the ground peg.
 
 ## High ground
 
@@ -348,6 +357,8 @@ Press **U** or the **left bumper** seven times from a fresh Lab.
 The pilot has two short boards and three open rails. The blue mark
 shows where a previous flood reached, 1.35 metres above the bank.
 The Lab supplies that mark and drains the rain between showers.
+In the [Clock treehouse](design/spaceling-loft.md) the pilot has
+to see a flood and find two branches that can carry the load.
 
 1. Watch the pilot skip the lowest rail. It would put the floor
    under water. The pilot carries the roof to the top rail first
@@ -372,7 +383,7 @@ on the rail, try handing back control with **J** in two places.
 - Beside the rack, the pilot climbs back to the roof and finishes
   the fastening before collecting the deck.
 - Beside the loose deck, the pilot can
-  store it on the middle rail.
+  [store it on the middle rail](design/spaceling-loft-storage.md).
   It leaves the deck loose there, climbs for the roof and comes
   back down to drive the last peg.
 
@@ -388,14 +399,15 @@ Try handing back control with **J** while standing on the bank
 with the roof board in hand and a partly spent pack. The pilot
 keeps its grip and waits for a full charge before jumping. The
 rails here are close enough for one flight. On a longer bank the
-same builder can land and recharge
+[same builder](design/spaceling-crossing.md) can land and recharge
 partway across.
 
 The boards can also trade jobs. If the roof board comes to rest
 on the middle rail while the other board is still on the bank,
 let go and hand the pilot control from the bank. It carries the
 second board to the top rail and comes down to fit the first as
-the floor.
+the floor. The [Clock builder](design/spaceling-loft.md#where-the-board-lands)
+makes the same choice when rain interrupts the first flight.
 
 Press **U** again to return to the first search, or **K** to return
 to the planet.

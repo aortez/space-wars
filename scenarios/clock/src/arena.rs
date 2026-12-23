@@ -505,7 +505,7 @@ enum KeptFloor {
     #[default]
     None,
     Slabs(Vec<(Vec2, Vec2)>),
-    Panels,
+    Panels(u64),
 }
 
 /// Who moves the arena's responsive panels this tick. It is decided once per
@@ -603,6 +603,115 @@ pub(crate) const SNOW_CATCH_COLLISION: CollisionGroups = CollisionGroups::new(SN
 pub(crate) const DUCK_CLEARANCE_GROUPS: CollisionGroups =
     CollisionGroups::new(u32::MAX, !SNOW_CATCH);
 
+/// Exchange a closed bank for its drain panels, or back again. The
+/// house pegs stay with the ground while there is still a bearing face.
+/// Short-lived fixtures such as the test stand end with the old slab.
+fn replace_floor(
+    world: &mut PhysicsWorld,
+    old: &KeptFloor,
+    support: Option<Support<'_>>,
+) -> KeptFloor {
+    let slab = ids::canonical::ARENA_FLOOR.start;
+    let panels = ids::canonical::ARENA_FLOOR.end - 2;
+    let body = |id| BodyId::new(PhysicsId::new(id), BodyRole::PRIMARY);
+    let collect_pins = |world: &PhysicsWorld, range: std::ops::Range<u64>| {
+        let mut pins = Vec::new();
+        for old in range.map(body) {
+            for pin in world.joints_on(old) {
+                if let Some(joint) = world.connection(pin)
+                    && joint.root_body == old
+                    && ids::canonical::EVERGREEN.contains(&joint.body.entity.value())
+                    && pin == crate::evergreen::house_pin(joint.body)
+                    && let Some((at, _)) = world.connection_pose(pin)
+                {
+                    pins.push((pin, at, old));
+                }
+            }
+        }
+        pins
+    };
+    let rebind_pins = |world: &mut PhysicsWorld,
+                       pins: &[(engine_rapier::world::JointId, Vec2, BodyId)],
+                       after: std::ops::Range<u64>| {
+        let mut rebound = Vec::new();
+        for &(pin, at, old) in pins {
+            for new in after.clone().map(body) {
+                let collider = ColliderId::new(new.entity, ColliderRole::PRIMARY, 0);
+                if world
+                    .nearest_boundary_point(collider, at)
+                    .is_some_and(|(p, _)| p.distance_to(at) < 0.01)
+                    && world
+                        .motion(new)
+                        .zip(world.motion(old))
+                        .is_some_and(|(a, b)| (a.angle - b.angle).abs() < 0.01)
+                    && world.rebind_connection(pin, new).is_ok()
+                {
+                    rebound.push((pin, at, new));
+                    break;
+                }
+            }
+        }
+        rebound
+    };
+    match (old, support) {
+        (KeptFloor::Slabs(slabs), Some(Support::Panels(_))) if slabs.len() == 1 => {
+            let pins = collect_pins(world, slab..slab + 1);
+            if !pins.is_empty() {
+                // The spare IDs let us rebind a live joint without losing
+                // its frames, damage or load. No step sees both floors.
+                let floor = insert_floor(world, support, panels);
+                rebind_pins(world, &pins, panels..panels + 2);
+                world.remove_entity(PhysicsId::new(slab));
+                return floor;
+            }
+        }
+        (KeptFloor::Panels(start), Some(Support::Slabs(slabs))) if slabs.len() == 1 => {
+            let before = *start..*start + 2;
+            let pins = collect_pins(world, before.clone());
+            if !pins.is_empty() {
+                if *start == panels {
+                    let floor = insert_floor(world, support, panels);
+                    rebind_pins(world, &pins, slab..slab + 1);
+                    for old in before.map(body) {
+                        world.remove_entity(old.entity);
+                    }
+                    return floor;
+                }
+                // Panels used the primary slab IDs (because no bank pins existed
+                // when the event began). Stage the closing slab on a disjoint spare
+                // ID first so live pins driven during rain survive the swap.
+                let (min, max) = slabs[0];
+                let stage = PhysicsId::new(panels);
+                assert!(world.insert_body(
+                    BodyId::new(stage, BodyRole::PRIMARY),
+                    BodySpec {
+                        kind: BodyKind::Fixed,
+                        position: (min + max) * 0.5,
+                        ..BodySpec::default()
+                    },
+                    &[ColliderSpec::cuboid(
+                        ColliderId::new(stage, ColliderRole::PRIMARY, 0),
+                        (max.x - min.x) * 0.5,
+                        (max.y - min.y) * 0.5,
+                    )],
+                ));
+                let staged = rebind_pins(world, &pins, panels..panels + 1);
+                for old in before.map(body) {
+                    world.remove_entity(old.entity);
+                }
+                let floor = insert_floor(world, support, slab);
+                rebind_pins(world, &staged, slab..slab + 1);
+                world.remove_entity(stage);
+                return floor;
+            }
+        }
+        _ => {}
+    }
+    // Keep the ordinary removal and insertion order in every other visit.
+    remove_floor(world);
+    insert_floor(world, support, slab)
+}
+
 fn remove_floor(world: &mut PhysicsWorld) {
     for id in ids::canonical::ARENA_FLOOR {
         world.remove_entity(PhysicsId::new(id));
@@ -611,7 +720,11 @@ fn remove_floor(world: &mut PhysicsWorld) {
 
 /// The arena's own floor as `support` shapes it: fixed slabs, as Falling's
 /// banks are, or moving panels.
-fn insert_floor(world: &mut PhysicsWorld, support: Option<Support<'_>>) -> KeptFloor {
+fn insert_floor(
+    world: &mut PhysicsWorld,
+    support: Option<Support<'_>>,
+    first_panel: u64,
+) -> KeptFloor {
     match support {
         None => KeptFloor::None,
         Some(Support::Slabs(slabs)) => {
@@ -635,8 +748,8 @@ fn insert_floor(world: &mut PhysicsWorld, support: Option<Support<'_>>) -> KeptF
             KeptFloor::Slabs(slabs.to_vec())
         }
         Some(Support::Panels(floor)) => {
-            floor.insert_panels_at(world, ids::canonical::ARENA_FLOOR.start);
-            KeptFloor::Panels
+            floor.insert_panels_at(world, first_panel);
+            KeptFloor::Panels(first_panel)
         }
     }
 }
@@ -1071,16 +1184,14 @@ impl ClockArena {
         };
         let world = self.world.as_mut().expect("a held arena");
         match (support, &self.floor) {
-            (None, KeptFloor::None) | (Some(Support::Panels(_)), KeptFloor::Panels) => {}
+            (None, KeptFloor::None) => {}
+            (Some(Support::Panels(floor)), KeptFloor::Panels(start)) => {
+                floor.move_panels_at(world, *start);
+            }
             (Some(Support::Slabs(slabs)), KeptFloor::Slabs(kept)) if slabs == kept.as_slice() => {}
             _ => {
-                remove_floor(world);
-                self.floor = insert_floor(world, support);
-                return;
+                self.floor = replace_floor(world, &self.floor, support);
             }
-        }
-        if let Some(Support::Panels(floor)) = support {
-            floor.move_panels_at(world, ids::canonical::ARENA_FLOOR.start);
         }
     }
 
@@ -1289,6 +1400,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replace_floor_preserves_house_pin_driven_onto_primary_panels() {
+        use engine_material::{Beam, Connection, WOOD};
+        use engine_rapier::world::{AnchorSpec, PhysicsWorldConfig};
+
+        let layout = Layout::new(4. / 3.);
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::new(0., -engine_rapier::SURFACE_GRAVITY),
+            ..Default::default()
+        });
+        let slabs = [(
+            Vec2::new(layout.bounds_min.x, layout.floor_y - 2.),
+            Vec2::new(layout.bounds_max.x, layout.floor_y),
+        )];
+        let kept = replace_floor(&mut world, &KeptFloor::None, Some(Support::Slabs(&slabs)));
+        let panels = ResponsiveFloor::new(crate::floor::responsive::FloorShape::clock(layout), 0.0);
+        // No pins yet: panels reuse the primary ARENA_FLOOR.start IDs.
+        let kept = replace_floor(&mut world, &kept, Some(Support::Panels(&panels)));
+        assert!(matches!(
+            kept,
+            KeptFloor::Panels(start) if start == ids::canonical::ARENA_FLOOR.start
+        ));
+
+        // Drive a grove-owned house_pin onto the left panel during the event.
+        let panel_body = BodyId::new(
+            PhysicsId::new(ids::canonical::ARENA_FLOOR.start),
+            BodyRole::PRIMARY,
+        );
+        let wood_entity = PhysicsId::new(ids::canonical::EVERGREEN.start + 1);
+        let wood = BodyId::new(wood_entity, BodyRole::PRIMARY);
+        let x = layout.bounds_min.x + 2.0;
+        assert!(world.insert_body(
+            wood,
+            BodySpec {
+                position: Vec2::new(x, layout.floor_y + 0.25),
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(wood_entity, ColliderRole::PRIMARY, 0),
+                0.25,
+                0.25,
+            )],
+        ));
+        let pin = crate::evergreen::house_pin(wood);
+        assert!(
+            world
+                .insert_anchor(
+                    pin,
+                    AnchorSpec {
+                        support: panel_body,
+                        body: wood,
+                        at: Vec2::new(x, layout.floor_y),
+                        axis: Vec2::Y,
+                        connection: Connection::new(WOOD, Beam::new(0.1, 0.1, 0.5)).unwrap(),
+                    },
+                )
+                .is_ok()
+        );
+
+        // Closing back to the single slab must preserve and rebind the house_pin.
+        let kept = replace_floor(&mut world, &kept, Some(Support::Slabs(&slabs)));
+        assert!(matches!(kept, KeptFloor::Slabs(_)));
+        let joint = world
+            .connection(pin)
+            .expect("house_pin must survive panel->slab transition");
+        assert!(joint.failure.is_none());
+        assert_eq!(
+            joint.root_body,
+            BodyId::new(
+                PhysicsId::new(ids::canonical::ARENA_FLOOR.start),
+                BodyRole::PRIMARY,
+            )
+        );
+        assert_eq!(joint.body, wood);
+    }
+
+    #[test]
     fn the_arena_takes_everything_clock_ships_beside_soil_and_one_fixture() {
         for kind in ClockEventKind::ALL {
             if kind == ClockEventKind::Tanks {
@@ -1431,6 +1618,91 @@ mod tests {
             )],
         ));
         body
+    }
+
+    #[test]
+    fn pins_follow_both_halves_of_the_floor_only_at_the_same_height() {
+        use crate::floor::responsive::FloorShape;
+        use engine_material::{Beam, Connection, WOOD};
+        use engine_rapier::world::{AnchorSpec, JointId, JointRole};
+
+        let layout = Layout::new(4. / 3.);
+        let mut arena = ClockArena::default();
+        arena.claim_resident(Owner::Evergreen, layout);
+        let plain = FloorGeometry::closed(layout);
+        arena.bind_floor(None, plain);
+        let slab = BodyId::new(
+            PhysicsId::new(ids::canonical::ARENA_FLOOR.start),
+            BodyRole::PRIMARY,
+        );
+        let points = [-4., 4., 8.].map(|x| Vec2::new(x, layout.floor_y));
+        let [left, right, temporary] = std::array::from_fn(|i| {
+            let at = points[i];
+            let entity = PhysicsId::new(ids::canonical::EVERGREEN.start + i as u64);
+            let body = BodyId::new(entity, BodyRole::PRIMARY);
+            let timber = engine_rapier::tree::LooseWood {
+                body,
+                half: Vec2::new(0.25, 0.25),
+                rounded: false,
+            };
+            assert!(timber.insert(
+                arena.world_mut().unwrap(),
+                BodySpec {
+                    position: at + Vec2::Y * 0.25,
+                    ..BodySpec::default()
+                }
+            ));
+            let pin = if i < 2 {
+                crate::evergreen::house_pin(body)
+            } else {
+                JointId::new(body.entity, JointRole::new(1))
+            };
+            let spec = AnchorSpec {
+                support: slab,
+                body,
+                at,
+                axis: Vec2::Y,
+                connection: Connection::new(WOOD, Beam::new(0.15, 0.15, 0.5)).unwrap(),
+            };
+            arena.world_mut().unwrap().insert_anchor(pin, spec).unwrap();
+            pin
+        });
+        let original = std::mem::take(&mut arena.floor);
+        let world = arena.world_mut().unwrap();
+        world.step(1. / 60.);
+        let pins = [left, right];
+        let before = pins.map(|pin| world.connection(pin).unwrap());
+        let shape = FloorShape::clock(layout);
+        let panels = ResponsiveFloor::new(shape, 0.);
+        let moving = replace_floor(world, &original, Some(Support::Panels(&panels)));
+        let KeptFloor::Panels(first) = moving else {
+            panic!("missing panels")
+        };
+        assert!(!world.contains_body(slab));
+        assert!(world.connection(temporary).is_none());
+        for (i, pin) in pins.into_iter().enumerate() {
+            let now = world.connection(pin).unwrap();
+            assert_eq!(now.root_body.entity.value(), first + i as u64);
+            assert_eq!(before[i].load, now.load);
+            assert_eq!(before[i].connection, now.connection);
+            assert!(world.connection_pose(pin).unwrap().0.distance_to(points[i]) < 1e-4);
+        }
+        let slabs: Vec<_> = plain.support().collect();
+        let fixed = replace_floor(world, &moving, Some(Support::Slabs(&slabs)));
+        for pin in pins {
+            assert_eq!(world.connection(pin).unwrap().root_body, slab);
+        }
+        let lower = ResponsiveFloor::new(
+            FloorShape {
+                floor_y: shape.floor_y - 0.07,
+                ..shape
+            },
+            0.,
+        );
+        replace_floor(world, &fixed, Some(Support::Panels(&lower)));
+        for pin in pins {
+            assert!(world.connection(pin).is_none());
+        }
     }
 
     #[test]

@@ -140,9 +140,14 @@ impl Flight {
                 return SpacelingControl::default();
             }
             // Finish a landing underfoot, without another launch press.
+            // A short surveyed crossing can still have a board
+            // or a tool between two spots on the very same floor.
             if self.on_target(pilot, suit)
                 && rise.abs() < 0.2
                 && across.abs() < pilot.layout.pitch * CELL_HALF
+                && (self.launched
+                    || self.overflight.is_none()
+                    || pilot.clear_crossing(world, pilot.place.feet()))
             {
                 return SpacelingControl {
                     walk: (across * 3.0 / spec.walk_speed).clamp(-1., 1.),
@@ -166,7 +171,7 @@ impl Flight {
                 && suit.support.is_some_and(|s| s.collider.entity == perch())
                 && pilot.perch.is_some_and(|block| block.covered)
             {
-                let both = charge + pilot.flight_charge(-offset, Vec2::ZERO);
+                let both = charge + pilot.flight_charge(-offset, None);
                 if both <= 1. {
                     charge = both;
                 }
@@ -174,7 +179,7 @@ impl Flight {
             if let Some((_, refuge)) = pilot.boarding() {
                 // The floor can flood mid-hop. Allow a diversion to
                 // shelter without another chance to charge on the wood.
-                charge += pilot.flight_charge(refuge.feet - pilot.place.feet(), Vec2::ZERO);
+                charge += pilot.flight_charge(refuge.feet - pilot.place.feet(), None);
             }
             if suit.energy < charge.min(1.) || pilot.control.jump_held {
                 return SpacelingControl::default();
@@ -208,7 +213,15 @@ impl Flight {
             }
         }
         let speed = (2. * BRAKING * jetpack::AIR_ACCELERATION * lateral.abs()).sqrt();
-        let desired = (lateral * 4.).clamp(-speed, speed);
+        // Cross the board before dropping onto the narrow end of
+        // its log. A slow last metre can put a boot on the load.
+        let over_log = self.overflight.is_some()
+            && pilot
+                .workshop
+                .as_ref()
+                .is_some_and(|s| s.landing_log().is_some());
+        let response = if over_log { 6. } else { 4. };
+        let desired = (lateral * response).clamp(-speed, speed);
         let frame = (self.goal.velocity - pack.reference_velocity).dot(right);
         let walk = ((desired + frame) / jetpack::AIR_SPEED).clamp(-1., 1.);
 
@@ -256,20 +269,8 @@ impl Flight {
                 }
             }
         }
-        let burn = if !above
-            && !matches!(pilot.place, Place::Air(_))
-            && rise.abs() < 0.08
-            && climbing > -2.0
-        {
-            false
-        } else if height > 0. {
-            // Stop thrust when the remaining rise can be coasted under gravity.
-            climbing < (2. * pilot.fall * height).sqrt()
-        } else {
-            // The pack has to overcome gravity before it can slow a descent.
-            let brake = (jetpack::THRUST - pilot.fall) * BRAKING;
-            climbing < -(2. * brake * -height).sqrt()
-        };
+        let landing = !above && !matches!(pilot.place, Place::Air(_));
+        let burn = pilot.vertical_burn(height, climbing, landing.then_some(rise));
         // When the bars break loose, climb clear of the ones beside
         // the takeoff block before dropping toward a bank.
         let escape = pilot
@@ -285,9 +286,28 @@ impl Flight {
 }
 
 impl Stranded {
+    /// Coast the last few centimetres of a soft landing. A fast
+    /// descent still needs thrust all the way down.
+    pub(super) fn vertical_burn(&self, height: f32, climbing: f32, landing: Option<f32>) -> bool {
+        if landing.is_some_and(|rise| rise.abs() < 0.08) && climbing > -2.0 {
+            return false;
+        }
+        if height > 0. {
+            // Stop thrust when the remaining rise can be coasted under gravity.
+            climbing < (2. * self.fall * height).sqrt()
+        } else {
+            // The pack has to overcome gravity before it can slow a descent.
+            let brake = (jetpack::THRUST - self.fall) * BRAKING;
+            climbing < -(2. * brake * -height).sqrt()
+        }
+    }
+
     /// Fraction of a full pack needed after launch. Horizontal steering
     /// and braking can overlap, so budget for the larger upward impulse.
-    fn flight_charge(&self, offset: Vec2, velocity: Vec2) -> f32 {
+    /// A fresh departure gets a jump. An airborne diversion has only
+    /// the velocity the suit already has.
+    fn flight_charge(&self, offset: Vec2, airborne: Option<Vec2>) -> f32 {
+        let velocity = airborne.unwrap_or(Vec2::ZERO);
         // Cancel any drift away from the destination before crossing
         // the original gap plus the distance covered during the turn.
         let away = if velocity.x * offset.x < 0. {
@@ -309,8 +329,16 @@ impl Stranded {
         let brake = down / (jetpack::THRUST - self.fall);
         let rise = offset.y + 0.5 * down * brake;
         let vertical = if rise > 0. {
-            let ascent = (rise + CLEARANCE) / jetpack::RISE_SPEED;
-            self.fall * ascent + jetpack::THRUST * brake
+            let height = rise + CLEARANCE;
+            let cruise = self.fall * (height / jetpack::RISE_SPEED);
+            let climb = if airborne.is_some() {
+                // A dive ends at rest. A hovering suit can also have
+                // much less upward speed than a takeoff jump provides.
+                cruise.max(self.climb_impulse(height, velocity.y.max(0.)))
+            } else {
+                cruise
+            };
+            climb + jetpack::THRUST * brake
         } else {
             // Coast, then brake to rest at the landing. Starting
             // with downward speed takes more impulse than starting
@@ -321,19 +349,77 @@ impl Stranded {
         across.max(vertical) / (jetpack::THRUST * jetpack::BURN_SECONDS)
     }
 
+    /// Allow for gaining speed, cruising and coasting back to rest.
+    /// On a short rise the two arcs meet below the pack's speed cap.
+    fn climb_impulse(&self, height: f32, rising: f32) -> f32 {
+        let net = jetpack::THRUST - self.fall;
+        // Extend the powered arc back to zero speed. Then deduct the
+        // impulse needed to reach the speed the pilot already has.
+        let elapsed = rising / net;
+        let rise = height + 0.5 * rising * elapsed;
+        let ramp = net.recip() + self.fall.recip();
+        let peak = jetpack::RISE_SPEED.min((2. * rise / ramp).sqrt());
+        let duration = rise / peak + 0.5 * peak * ramp;
+        (self.fall * duration - jetpack::THRUST * elapsed).max(0.)
+    }
+
     pub(super) fn departure_energy(&self, offset: Vec2) -> f32 {
-        JUMP_TAKEOFF_ENERGY + RESERVE + self.flight_charge(offset, Vec2::ZERO)
+        JUMP_TAKEOFF_ENERGY + RESERVE + self.flight_charge(offset, None)
+    }
+
+    /// Finish a low crossing from the bank, or the last braking
+    /// manoeuvre from a digit. A turn up to cover can empty the pack.
+    /// Keep checking the landing through the first tick on the bank.
+    pub(super) fn dry_landing(&self, around: Surroundings<'_>) -> Option<Vec2> {
+        let Place::Floor(at) = self.place else {
+            return None;
+        };
+        let close = (self.feet.x - at.x).abs() <= STOPPING_DISTANCE;
+        let committed = match self.flight {
+            Some(f) => f.launched && f.carry.is_none() && (f.overflight.is_some() || close),
+            None => self.phase == Phase::Standing && close,
+        };
+        (around.rain_panels && committed && self.feet.y >= at.y - 0.05 && !around.wet(at))
+            .then_some(at)
+    }
+
+    /// Check the actual log for rolling and flooding on every step.
+    pub(super) fn landing_on_log(&self, world: &PhysicsWorld, around: Surroundings<'_>) -> bool {
+        let Some(at) = self.dry_landing(around).filter(|_| self.flight.is_some()) else {
+            return false;
+        };
+        let Some(log) = self.workshop.as_ref().and_then(|shop| shop.landing_log()) else {
+            return false;
+        };
+        let Some(body) = world.collider_body(log) else {
+            return false;
+        };
+        world
+            .nearest_boundary_point(log, at)
+            .is_some_and(|(p, _)| p.distance_to(at) < 0.05)
+            && world.surface_contacts(log).any(|s| {
+                around.floor_surface(s.collider)
+                    && s.normal.y > 0.99
+                    && world
+                        .velocity_at_point(body, at)
+                        .is_some_and(|v| (v - s.velocity).length() < 0.1)
+            })
     }
 
     pub(super) fn reachable(&self, world: &PhysicsWorld, feet: Vec2) -> bool {
-        let offset = feet - self.feet;
         if self.age > 0
             && self.phase != Phase::Swimming
             && !self.flight.is_some_and(|flight| flight.launched)
         {
-            return self.departure_energy(offset) <= 1.;
+            return self.departure_energy(feet - self.feet) <= 1.;
         }
-        // No takeoff jump or chance to recharge on a midair diversion.
+        self.can_divert_to(world, feet)
+    }
+
+    /// A builder can already be airborne before handing the suit
+    /// back to Clock. Budget the turn with the actual charge and speed.
+    pub(super) fn can_divert_to(&self, world: &PhysicsWorld, feet: Vec2) -> bool {
+        let offset = feet - self.feet;
         let velocity = world
             .motion(self.spaceling.body())
             .expect("visitor")
@@ -350,7 +436,7 @@ impl Stranded {
                 return false;
             }
         }
-        RESERVE + self.flight_charge(offset, velocity) <= self.spaceling.energy()
+        RESERVE + self.flight_charge(offset, Some(velocity)) <= self.spaceling.energy()
     }
 
     /// A bough can occupy a digit even when the face is at rest. Check

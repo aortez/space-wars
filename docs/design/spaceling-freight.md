@@ -1,11 +1,23 @@
 # A plank for the rain
 
+The original 12:28:06 example below used earlier tank physics.
+For a working opening after the tank changes, see the
+[Clock visits](spaceling-visits.md).
+
 The pilot wants a step on a sheltered digit. It surveys the climb
 before fetching the motor and checks it again after the proof burn.
 A clear path means it can pick up the plank right where it cuts it.
 A low obstruction can justify spending the rest of the charge to
 slide the plank to a better launch point. Without a useful trip the
-pilot leaves the tested stand pegged to the bank.
+pilot looks for a place to build [in a tree](spaceling-loft.md) or
+[beside the stand](spaceling-house.md). Without a job the stand
+stays pegged to the bank.
+
+The shared saw can also cut a
+[floorboard for a shelter](spaceling-canopy.md#a-floorboard-from-the-workshop)
+or [three boards for a roof](spaceling-canopy.md#a-roof-from-three-cuts).
+These orders leave the motor on the remaining wood. The live freight
+planner and the sled's clearance checks still require the 20 cm tread.
 
 ## Watch one delivery
 
@@ -28,9 +40,8 @@ above the ledge. At 12:33 the ledge disappears, the pilot flies
 clear and the plank falls.
 
 The [running tests](../../scenarios/clock/src/stranded/tests/wood/step/workshop/freight.rs)
-use a 150-tick wait for the open lift, 240 for a low gate and a
-220-tick opening for the alternate tank landing in
-[#1089](https://github.com/aortez/space-wars/pull/1089/commits/d39309275f9bf5853c9c82b3e3bb6d5b62ab889b).
+use 12:28:10 with seed 12249 and no delay before rain for the
+direct lift. The gate visit starts at 12:27:45 with seed 41362.
 The gate is a test obstacle. The pilot receives no instructions about
 the route, destination, burn or minute changes.
 
@@ -56,8 +67,8 @@ the route, destination, burn or minute changes.
 3. **Make the load.** The [saw](../../crates/engine-rapier/src/spaceling/joinery/freight.rs)
    must stay in reach above the casing for one second. The 75 kg
    block becomes a 50 × 20 cm plank and a 45 kg deck measuring 50 × 30 cm.
-   The plank keeps the original body ID. The deck uses the tree's
-   spare cut, which could otherwise make a cleat. Both pieces inherit
+   The plank keeps the original body ID. The deck has its own slot,
+   leaving the rest of the log available later. Both pieces inherit
    the original velocity field. The clamp stays in place on the lower
    piece, holding the 37.5 kg engine. Friction carries the loose plank.
 4. **Decide whether to fire.** The pilot checks the actual plank
@@ -194,6 +205,424 @@ gate. Keeping the plank helped in all 57 pairs under both recharge
 rules. The mean time saved was 8.58 seconds before walking recovery
 and 8.62 seconds after. All 19 visits also appear in the earlier
 comparison. Their wet times matched on both tank revisions.
+
+## Finding the plank again
+
+At 12:33 the 2 turns into a 3 and the plank falls. In the 110-tick
+opening it comes to rest 4.39 m left of the old step. The pilot walks
+far enough to see it, but the search only covers 4 m on each side.
+There is no useful lift yet. The pilot leaves, explores other digits
+and returns at 12:35 when the 5 offers a fresh ledge. Rain catches
+it with the plank already over the mark. It sets the wood down and
+jumps on. When the 5 goes, the whole process can happen again on the 8.
+Across those two later showers, time with wet boots fell from 22.30 s
+to 0.67 s.
+
+The [pilot](../../scenarios/clock/src/stranded/scavenging/repair/memory.rs)
+can remember one loose step from the search or a later stroll. It uses
+the suit's ordinary 2 m line of sight. The piece has to settle on the
+floor. Seeing it move or finding the spot flooded invalidates the mark.
+The pilot remembers the position, mass and height so it can estimate
+a loaded flight from there. It checks for a new covered surface in
+the old recess, a feasible lift, room to land and enough charge for
+the trip. After landing it has to see the same piece again and recheck
+the lift. An empty spot ends the attempt. The next search after a
+successful return starts toward the bank where the plank was found.
+
+In `e9f5e2ab`, try the 150-tick opening with medium rain first.
+At 12:35 the plank rolls 46 cm off target. The job still counts as
+abandoned. Once the pilot has stood dry on that plank in the rain,
+it considers the piece worth looking for again.
+
+The [memory tests](../../scenarios/clock/src/stranded/tests/wood/step/workshop/memory.rs)
+use the east bank landing. A medium shower dislodges the plank.
+The pilot sees it again while roaming and has to update its mark.
+In another test the plank rolls more than 8 m from the last
+sighting before the pilot returns.
+
+### Three showers on the running clock
+
+Repeat [the opening](#watch-one-delivery) with the pilot from
+[`39479be4`](https://github.com/aortez/space-wars/commit/39479be42bddc49bea7436936416286936f09ddd)
+and with memory. At 12:28:06 wait 110, 150, 210, 240, 250, 360, 380,
+410, 540 or 680 ticks after the duel. Also try 150 at 12:28:09 and
+240 at 12:26:06 and 12:28:08. These are selected deliveries from
+one duel seed. Start rain one second after delivery, then twice more
+at three-minute intervals between starts. Vary the first of these
+three showers and keep the other two light.
+
+Each pair matched on delivery tick, plank, position, destination and
+all three rain starts. First-shower support and wet times matched too.
+Count reuse when the original plank supports the suit under cover.
+For wet time, count runoff reaching 5 cm above the boots on any perch
+through the drain. The last two columns give the mean **sum** across
+showers two and three per visit.
+
+| First rain after delivery | Visits | Reuse in second | Reuse in both later showers | Wet before | Wet with memory |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Light | 13 | 2 | 2 | 13.47 s | 10.13 s |
+| Medium | 13 | 6 | 4 | 8.73 s | 6.51 s |
+| Heavy | 13 | 4 | 4 | 9.58 s | 8.00 s |
+| All amounts | 39 | 12 | 10 | 10.59 s | 8.21 s |
+
+The earlier pilot never stood on the plank again. All 12 returns
+improved the second shower. In the third, nine pilots had over ten
+seconds of support and one had just 3.87 s. Four visits got drier
+and six got wetter in that shower alone.
+
+For the 110, 250 and 540 waits at 12:28:06, try nine more schedules
+apiece. Keep the timing and use light then two medium, light then
+two heavy, all medium or all heavy. With all light rain, vary the
+interval to 165, 185 or 190 seconds, or keep three minutes and start
+the first shower three or ten seconds after delivery.
+
+Across all 66 pairs, 24 pilots reused the plank in the second shower
+and 12 in both. Combined wet time improved in 23, tied in 42 and
+increased in one. In that last visit, the 540-tick opening with three
+medium showers, recovery saved 11.57 s in the second storm. The plank
+then washed almost 13 m from the mark. The pilot missed it and chose a
+wetter roof for the third storm, losing 13.92 s there. The net loss was
+2.35 s. Across all 66 visits the third storm alone averaged 7.84 s
+wet before and 7.85 s with memory. Most of the benefit came on the
+first return.
+
+## A higher ledge
+
+Try the 540-tick opening at 12:28:06 with three medium showers.
+When the 2 disappears at 12:33, the current carries the plank 13 m
+to the left. The search below the old ledge misses it. On a later
+walk the pilot spots it near the base of the other minute digit.
+That 3 has stayed put. One side of its upper ledge saw just 11 cm of
+water in the first storm. The plank is 20 cm thick lying flat.
+
+The suit cannot lift 30 kg all the way there in one flight. The pilot
+sets the plank down 28.55 m above the floor, climbs on and recharges.
+Six seconds later it steps off, turns around, takes a fresh grip and
+lifts the plank another 16 m. It stands on the wood throughout the
+second shower and drain, then leaves it behind for over a minute
+while exploring. When the third shower starts, it gets back in 2.12 s.
+Its wet time across both later showers falls from 28.20 s to 4.95 s.
+
+The [pilot](../../scenarios/clock/src/stranded/scavenging/step/storage.rs)
+looks for storage when it comes to rest after spotting the missing
+piece. The old site must have suffered repeated losses or digit
+changes. For a lone step it compares sheltered landings on other,
+steadier digits with a full shower of readings. It favors the driest
+half that would have kept the top clear, then the lower total flight
+cost. It tries a direct lift first. A stop on the same digit as the
+destination works only if each loaded flight leaves a landing reserve.
+
+The pilot checks the route again at pickup. If the jump rolls the
+wood at the stop, the pilot can still rest on it with steady contact
+and room for its boots. The second lift needs a full pack, a clear
+landing and a workable stance beside the actual piece. An obstruction
+can leave a usable step on the lower shelf. The final placement still
+has to meet the usual tolerance.
+
+An empty plank can float in water that never reached the boots. If
+the last shower could have floated the stored plank even on the drier
+half, the pilot explores the tops in fair weather when it has a choice.
+In the 540-tick visit, a trial with the same lifts and an outing to
+the floor left the pilot still climbing when the wood floated. It
+spent 22.75 s wet in the third shower. Exploring above the step cut
+that to 3.75 s. Nothing anchors the wood. A changing glyph, a flood
+or an impact can still dislodge it.
+
+### Storage compared with recovery alone
+
+Repeat the [same 66 selected visits](#three-showers-on-the-running-clock)
+against `e9f5e2ab`. All pairs matched on the original delivery, the
+three rain starts and the first shower's support and wet times.
+The pilot moved the plank to another digit in 19 visits. It made two
+lifts in 18 and reached the new site directly in one. The other 47
+visits had the same measured outcomes.
+
+| Across the 66 visits | Recovery alone | With storage |
+| --- | ---: | ---: |
+| Original plank underfoot in storm two | 24 | 30 |
+| Original plank underfoot in storm three | 12 | 23 |
+| Original plank underfoot in both | 12 | 22 |
+| Mean support on that plank, storms two and three | 24.25 s | 45.40 s |
+| Mean wet time, storms two and three | 13.83 s | 10.90 s |
+| Mean dry time under cover, storms two and three | 109.43 s | 112.99 s |
+
+Wet time fell in 17 visits and tied in 49. No previously observed
+return to the plank was lost. Flying in the rain can still cost time
+under cover. In the 150-tick opening at 12:28:06 with medium rain
+then two light showers, the pilot had 47 fewer ticks of dry support
+even though its boots stayed dry in both later storms. These are
+selected successful deliveries from one duel seed. They do not
+measure how often a random visitor can build or keep a shelter.
+
+## Securing the stored plank
+
+Use the [same opening](#watch-one-delivery) with a 110-tick wait after
+the duel. Start a light shower one second after the first plank delivery,
+another light shower 167 seconds later and a medium shower 237 seconds
+after that. Keep the face running. The pilot loses the plank when the 2
+changes, finds it again and puts it on the bottom ledge of the other 3.
+The plank lies flat. Six centimetres of water can float it without the
+pilot aboard. Even the drier half of the ledge saw ten.
+
+The [pilot](../../scenarios/clock/src/stranded/scavenging/step/brace.rs)
+stays for the full 75-second watch. Its weight already holds the plank
+down. Before leaving to explore, it looks for the remainder of the log
+that supplied this step. The sled keeps its deck. A quarter of the
+remaining half log supplies an 18.75 kg cleat. The shorter tip cannot
+supply another cleat. It can still supply a
+[loose step](#two-heights-on-one-ledge).
+
+A bough hangs over the far end. The pilot checks the exposed face and
+the walk back to the landing spot, cuts the block, then pulls it about
+1.5 m clear. It checks the loaded flight and fuel reserve again and
+takes off without releasing the grip. On the ledge it tips the block
+over the edge of the plank and jumps onto it to reach both pieces.
+The [same two joints](spaceling-joinery.md) peg the cleat to the digit
+and join it to the plank. The trip through fastening takes 15 seconds.
+The pilot is back on the original plank before the next shower.
+
+### What the joints hold
+
+Repeat that visit and start the pilot's departure four seconds before
+the third storm. Leave the build alone in one replay. In the other,
+release both joints when the rain starts. Measure the greatest movement
+of the plank's centre from its position before departure, through the
+drain. Vary only the third shower.
+
+| Third shower | Fastened | Both joints released |
+| --- | ---: | ---: |
+| Light | 0.6 cm | 7.3 cm |
+| Medium | 4.2 cm | Washed away |
+| Heavy | 3.8 cm | Washed away |
+
+In medium rain, releasing either joint alone also lost the plank.
+The peg depends on that digit cell. A change of glyph can still drop
+the assembly.
+
+### What the pilot gains
+
+With the pilot free to stay or leave, compare against `aa105a44`.
+Repeat the opening above with 167, 210, 237, 240 or 260 seconds between
+the last two starts, each with light, medium and heavy final rain.
+All 15 pairs matched through the second drain. The first two intervals
+bring rain during the watch. All six outcomes there were unchanged.
+The pilot fitted the cleat in the other nine.
+
+| Mean over all 15 final showers | Loose plank | With the option to secure it |
+| --- | ---: | ---: |
+| On the original plank under cover | 58.52 s | 59.78 s |
+| Dry footing under any roof | 57.05 s | 58.36 s |
+| Wet boots on any perch | 5.62 s | 5.56 s |
+
+Dry footing improved in eight visits and tied in seven. In the
+237-second medium case the pilot stayed on the plank for the full
+65.4 seconds and gained 3.95 seconds of dry footing. More time on a
+perch can also mean more time in runoff. Wet time fell in four visits
+and rose in two, by 0.10 s in the 237-second heavy shower and 2.25 s
+in the 240-second medium shower.
+
+The [previous 66 visits](#storage-compared-with-recovery-alone)
+matched on support, wet time and dry footing in all three showers.
+None produced this build. The pilot needs a flat step at its final
+site, a complete shower of depth readings, a surviving matching log
+with a clear approach, and time to work. In many visits the drain
+took the log before the pilot recovered the plank.
+
+## Two heights on one ledge
+
+Repeat the [110-tick opening](#securing-the-stored-plank) and start
+the third shower 260 seconds after the second one. The pilot has
+fastened the recovered plank and climbed back onto it. The sled deck
+and motor are out of reach. The same log still has a short exposed end.
+
+The [pilot](../../scenarios/clock/src/stranded/scavenging/step/riser.rs)
+uses the higher of the two water marks from the last complete shower.
+On this ledge they were 10 and 23 cm. The plank is 20 cm tall. The
+pilot will only spend the remaining stock if water reached plank
+height somewhere on the ledge and the proposed step would clear it.
+The pilot needs a full charge, a clear approach and a flat cleat on
+the approach side. Losing either joint before the cut cancels the job.
+
+The hand can reach under a branch that the suit cannot walk under.
+The pilot checks clearance for the wood from the exposed face and
+standing room from the near side of the suit. The [last cut](../../scenarios/clock/src/evergreen/crosscut.rs)
+splits the remaining 37.5 cm of timber in half. The tip keeps its
+foliage. The pilot pulls the 28.125 kg board into the open and flies
+it up with the same grip. Fuel falls to about 16% on landing.
+
+Standing on the plank, the pilot opens the hand over the edge. The
+board tips onto the 12.5 cm cleat. The pilot waits for a stable,
+flat contact before jumping and checks both contacts again after
+landing. The boots are about 10 cm higher. In the first version the
+trip from departure to stable footing took 14.15 seconds. The board
+could slide away. The pilot now tries to [pin it](#pinning-the-higher-tread).
+The pilot keeps its landing and repair records for
+the original plank and gives it no credit for dry time on the board.
+
+In the medium shower the pilot stood on the new board for 2,562 ticks
+(42.7 seconds), until the 3 changed to a 4 at 12:40. The shelf
+vanished, the wood fell and the pilot flew to another roof.
+Recovering the whole three-piece assembly after a fall remains open.
+
+### Did the extra height help?
+
+Compare the first version of the higher step (`1c6d19e3`) with
+`a34fa805`, where the pilot can fasten the plank and then leave
+to explore. Start the last shower after 167, 210, 237,
+240, 242, 245, 248.5, 251, 253, 254, 255, 260, 265 or 270 seconds,
+once each in light, medium and heavy rain. All 42 pairs matched
+through the second drain. The [earlier 66 visits](#storage-compared-with-recovery-alone)
+also matched on original plank support, dry footing and wet time in
+all three showers.
+
+Count the final shower through the drain, including time after
+a change of roof. The upper step counts only while the pilot stands
+on the board, the board rests on the cleat and both joints hold.
+At 254 seconds rain interrupted the final balance check. The job
+read as abandoned, but those contacts held for 48.7 seconds.
+
+| Mean over 42 final showers | Secured plank | With the option to add a board |
+| --- | ---: | ---: |
+| Standing on the original plank under cover | 51.02 s | 37.21 s |
+| Standing on the loose board under cover | 0 s | 14.96 s |
+| Dry footing under any roof | 56.68 s | 57.82 s |
+| Wet boots on any perch | 4.87 s | 4.91 s |
+
+Dry footing improved in 24 pairs and tied in 12. The six losses
+came at 242 and 245 seconds, during the trip down. Getting back
+cost up to 2.30 seconds of dry footing. When rain arrived during
+the ascent at 248.5 seconds the pilot dropped the board and spent
+about 52 seconds back on the plank.
+
+For the 12 starts after a completed build (255 through 270 seconds),
+run a third control. Extend the pilot's watch on the original plank
+by 75 seconds just before it would head out. This keeps it at home
+when the shower starts. Leave the weather and the response to rain
+alone.
+
+| Mean over those 12 final showers | Free to explore | Longer watch on plank | Built and climbed |
+| --- | ---: | ---: | ---: |
+| Dry footing under any roof | 56.07 s | 58.42 s | 58.73 s |
+| Wet boots on any perch | 4.23 s | 4.66 s | 4.41 s |
+
+Most of the gain came from being home when it rained. Compared with
+staying on the plank, the higher step saved an average of 0.75 seconds
+of wet boots in the four heavy showers. It cost up to 1.75 seconds
+of extra wet boots in medium rain. The board also shifts the pilot
+sideways and displaces water. These are alternate builds on one
+running clock. They do not isolate height or estimate the odds of
+finishing a build on a random visit.
+
+## The first splash
+
+Start the third shower at 253 seconds in the same visit. The pilot
+has released the board. Rain interrupts the job before it can climb.
+The lower plank is dry at first. When runoff reaches 5 cm up the
+suit, the pilot has a short window to use the board before it floats.
+
+The [shelter decision](../../scenarios/clock/src/stranded/shelter/levels.rs)
+allows one attempt per shower. The boots must be steady on the
+remembered plank. The [landing check](../../scenarios/clock/src/stranded/scavenging/step/riser.rs)
+looks up the loose board from the last lift and checks the peg,
+the seam, the contact with the cleat and both edges. It rules out a
+wet, tilted or overhanging tread, a blocked jump and a trip that would
+spend the escape reserve. A tap on jump starts the climb. The pilot
+steers toward the centre and uses the usual jetpack brake to land,
+tracking the high corner if the water tips the board during the hop.
+The interrupted job stays abandoned. The pilot still remembers the
+original plank for a return or repair.
+
+In medium rain this gave the pilot 41.67 seconds on the upper board.
+Wet time on any perch fell from 8.88 to 5.97 seconds. Dry footing
+under cover rose from 54.17 to 56.83 seconds. These counts include
+the drain and the move to another roof at 12:40. Time in the air
+counts toward neither. Of the 42 starts above, only this shower and
+the heavy one at 253 seconds changed. Both improved.
+
+### How much does timing matter?
+
+Compare with `1c6d19e3` every quarter second from 250.5 through 254
+seconds, plus ticks 15100, 15160 and 15200 after the second shower
+started. Run light, medium and heavy rain at each of those 18 times.
+The opening and both earlier showers matched through the second
+drain. Count support on the upper board only with both joints intact
+and the board bearing on the cleat.
+
+| Mean per final shower | Before | With a climb on wet boots |
+| --- | ---: | ---: |
+| Dry footing under cover, all 54 | 57.99 s | 58.46 s |
+| Wet boots, all 54 | 4.93 s | 4.37 s |
+| Dry footing under cover, 16 new climbs | 54.79 s | 56.37 s |
+| Wet boots, 16 new climbs | 8.23 s | 6.32 s |
+| Supported on the higher board, 16 new climbs | 0 s | 40.33 s |
+
+Dry footing improved 15 times and tied 38 times. Heavy rain at
+252.5 seconds cost 40 dry ticks (0.67 s) and added 12 wet ticks
+(0.20 s). Moving costs time off the wood. The board also changes
+the flow. The pilot stays up if the lower step briefly clears.
+Walking down in a separate trial cost an average of 0.50 seconds
+of dry footing across 14 medium and heavy showers. The usual escape
+to another roof is still available.
+
+The timing sweep measures a small window on one clock where the
+pilot already found the material and did the work. It says little
+about how often a visitor can get this far.
+
+## Pinning the higher tread
+
+When the board comes to rest on the cleat, the pilot can reach the
+seam from the lower plank. It works for one second with an empty
+hand. The [same joint](../../crates/engine-rapier/src/spaceling/joinery/stack.rs)
+secures the wall and roof in [Build a Shelter](spaceling-canopy.md#three-pins).
+It takes the load where the pilot left the timber.
+
+Rain interrupts the work. If the board is still loose the pilot can
+use the [first splash](#the-first-splash) to judge a later climb.
+A storm that catches the pilot in midair over a pinned board leaves
+the pilot in control of its landing. A broken peg or missing board
+still costs the pilot the higher step.
+
+### What happens when the pilot leaves?
+
+Use the [110-tick opening](#securing-the-stored-plank). After the
+second shower starts, wait 257 seconds, by which time the pilot is
+on the new tread. End the visit early, wait three more seconds and
+start the next shower. For the paired control, remove only the upper
+joint just before the pilot leaves. Count time supported on the
+cleat until the digit changes at 12:40.
+
+| Weather | Loose tread | Pinned tread |
+| --- | ---: | ---: |
+| Dry | 42.68 s | 42.68 s |
+| Light | 42.68 s | 42.68 s |
+| Medium | 7.88 s | 42.68 s |
+| Heavy | 16.90 s | 42.68 s |
+
+With the pilot standing on it, both versions stayed up for the
+whole interval in all four replays. The pin replaces the pilot's
+weight when it leaves. This is one timing on a single ledge.
+
+### What happens if the pilot stays?
+
+Compare with `48c3ca6a` at 25 starts from 253 to 295 seconds after
+the second shower, including both sides of the last tick of work.
+Replay each with light, medium and heavy rain. The delivery and the
+first two showers matched in all 75 pairs. Count the last shower
+through the drain, including the move when the digit changes.
+
+| Mean per last shower | Loose tread | Attempt the pin |
+| --- | ---: | ---: |
+| Wet boots | 4.59 s | 4.42 s |
+| Dry footing under cover | 58.44 s | 58.52 s |
+| Supported on either piece | 43.71 s | 43.60 s |
+
+The pilot finished the pin in 45 visits. Those averaged 0.32 seconds
+less with wet boots. In the other 30 it lost time to the interruption
+and averaged 0.05 seconds more. Across all 75, wet time fell in 20,
+matched in 36 and rose in 19. The largest gain and loss both came in
+medium rain. Starting at 255 seconds saved 2.75 seconds of wet boots.
+Starting 100 ticks earlier cost 3.45 seconds. A stronger joint protects
+the unattended stock more reliably than it keeps the pilot dry.
 
 ## Earlier experiments with a powered delivery
 
@@ -416,7 +845,19 @@ cargo test --locked --profile ci -p scenario-clock --lib step::workshop
 
 The tests cover the cut and clamp, a displaced load, a change of
 route before ignition, a lost and restored roof, an intact stand
-without a delivery, and pickup after a digit change.
+without a delivery, pickup after a digit change and the return for a
+washed-away plank. The [storage tests](../../scenarios/clock/src/stranded/tests/wood/step/workshop/memory/storage.rs)
+follow both grips, an off-center stop, a blocked destination and the
+return to the unattended plank.
+The [cleat tests](../../scenarios/clock/src/stranded/tests/wood/step/workshop/memory/cleat.rs)
+follow the second cut, a walk and flight with one grip, a rain
+interruption and the paired unattended medium shower.
+The [riser tests](../../scenarios/clock/src/stranded/tests/wood/step/workshop/memory/cleat/riser.rs)
+check timber mass, a broken peg before cutting, storms during lifting,
+fitting and climbing, and a paired unattended medium shower.
+The [two-level tests](../../scenarios/clock/src/stranded/tests/wood/step/workshop/memory/cleat/riser/levels.rs)
+follow the jump, braking and landing after an interruption. They
+also check a light shower, a low ceiling and a missing peg.
 The Clock gate test uses a 60 cm opening with a 1.40 m top and checks
 the sled crossing. The paired rain test checks the first 20 seconds
 of the light shower. The larger comparisons were separate replay runs.

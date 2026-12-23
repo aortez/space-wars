@@ -2036,6 +2036,20 @@ pub enum ClockWorkshopStage {
     Retreating,
     Firing,
     Tested,
+    /// Saw boards for a bank shelter or treehouse, including replacements.
+    Milling,
+    /// Make room at the post and bring the second block back.
+    Gathering,
+    /// Pull a snag free and pin it to stop other logs sliding into the wall.
+    Securing,
+    Building,
+    /// The pilot has entered the bank shelter or reached the treehouse deck.
+    /// Water can still reach the pilot in either shelter.
+    Inside,
+    Evacuating,
+    /// Shelter work is on hold until the pilot can return safely.
+    Away,
+    Returning,
     Unclamping,
     Turning,
     Seating,

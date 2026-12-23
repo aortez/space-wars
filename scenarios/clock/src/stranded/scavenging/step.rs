@@ -2,6 +2,8 @@
 mod backup;
 mod brace;
 mod relocate;
+mod riser;
+mod storage;
 
 use super::*;
 use engine_rapier::spaceling::{jetpack, shelter::Protection};
@@ -147,7 +149,9 @@ impl Trip {
         }
         // The pilot can pick up an existing piece below the lip.
         let way = match self.plan {
-            Plan::Salvage { .. } | Plan::Brace { lip: Some(_), .. } => self.way(),
+            Plan::Salvage { .. } | Plan::Brace { lip: Some(_), .. } | Plan::Riser { .. } => {
+                self.way()
+            }
             _ => (self.goal - self.at).signum(),
         };
         let approach = edge(site, way, pilot.layout.pitch);
@@ -172,16 +176,27 @@ impl Trip {
     }
 
     pub(super) fn supported(&self, world: &PhysicsWorld, motion: BodyMotion) -> bool {
-        (self.at - self.goal).abs() < TOLERANCE
-            && if self.site.is_some() {
-                still(motion) && ledges::supports(world, perch(), self.wood)
-            } else {
-                resting(world, self.wood, motion)
+        if (self.at - self.goal).abs() >= TOLERANCE {
+            return false;
+        }
+        if self.site.is_none() {
+            return resting(world, self.wood, motion);
+        }
+        still(motion)
+            && match self.plan {
+                Plan::Riser { cleat, lip, .. } => {
+                    self.on_cleat(world, motion, cleat, lip).is_some()
+                }
+                _ => ledges::supports(world, perch(), self.wood),
             }
     }
 }
 
 impl Stranded {
+    pub(in crate::stranded) fn steer_climb(&mut self, dx: f32, drift: f32) {
+        self.control.walk = (drift + 8. * dx).clamp(-CLIMB_SPEED, CLIMB_SPEED) / jetpack::AIR_SPEED;
+    }
+
     pub(in crate::stranded) fn plank_edge(&self, site: Block, way: f32) -> f32 {
         edge(site, way, self.layout.pitch)
     }
@@ -295,14 +310,22 @@ impl Stranded {
         let Some(site) = trip.site else {
             return false;
         };
+        if let Plan::Riser { step, cleat, .. } = trip.plan
+            && site.bracing_cleat(world, step) != Some(cleat)
+        {
+            return true;
+        }
         if !blocks.contains(&site) {
             return true;
         }
         // Don't spend a cut or take off for a step that has shifted
         // since the survey. Once in flight, the perch can take over
         // the support. Check the fit again after setting the block down.
-        if let Plan::Brace { step, center, .. } = trip.plan
-            && matches!(trip.stage, Stage::Approaching | Stage::Cutting)
+        if let Plan::Brace { step, center, .. } | Plan::Riser { step, center, .. } = trip.plan
+            && matches!(
+                trip.stage,
+                Stage::Approaching | Stage::Cutting | Stage::Pulling
+            )
         {
             return !ledges::supports(
                 world,
@@ -518,6 +541,16 @@ impl Stranded {
         }
     }
 
+    pub(super) fn start_climb(&mut self) {
+        let trip = self.trip.as_mut().expect("a step to board");
+        trip.resting = 0;
+        trip.hand = None;
+        trip.first_foothold = Some(trip.at);
+        trip.stage = Stage::Climbing;
+        self.enter(Phase::Standing);
+        self.control.jump_held = true;
+    }
+
     pub(super) fn climb_step(
         &mut self,
         world: &mut PhysicsWorld,
@@ -527,7 +560,16 @@ impl Stranded {
     ) {
         let trip = self.trip.as_mut().expect("climbing with a trip");
         let aboard = suit.support.is_some_and(|s| s.collider == solid(trip.wood));
-        if trip.rested(aboard && self.still > 0 && trip.supported(world, motion)) {
+        // A stopover only needs secure footing. The jump can roll the
+        // piece off the mark. Recheck the next lift from its actual top.
+        let staged = trip.storage_above().is_some()
+            && trip.site.is_some_and(|site| {
+                (trip.at - site.feet.x).abs() + self.spaceling.spec().radius
+                    <= self.layout.pitch * CELL_HALF
+            })
+            && still(motion)
+            && ledges::supports(world, perch(), trip.wood);
+        if trip.rested(aboard && self.still > 0 && (staged || trip.supported(world, motion))) {
             if matches!(trip.plan, Plan::Brace { .. }) {
                 trip.stage = Stage::Fitting;
                 self.enter(Phase::Standing);
@@ -535,22 +577,29 @@ impl Stranded {
             }
             trip.stage = Stage::Delivered;
             let site = trip.site.expect("climbing onto a ledge");
-            let top = level_top(world, trip.wood, motion);
-            if let Plan::MoveStep { log, .. } = trip.plan {
-                // This is still the original step. Keep the water marks
-                // from the shower it was built for.
-                trip.plan = Plan::FlyBase { log };
-            } else {
-                self.shelter
-                    .remember_step(trip.wood, site, top.map(|point| point.y - site.feet.y));
+            // Keep the proven landing and repair record on the anchored
+            // plank, even when the extra tread has been pinned.
+            if !matches!(trip.plan, Plan::Riser { .. }) {
+                let top = level_top(world, trip.wood, motion);
+                if let Plan::MoveStep { log, .. } = trip.plan {
+                    // This is still the original step. Keep the water marks
+                    // from the shower it was built for.
+                    trip.plan = Plan::FlyBase { log };
+                } else {
+                    self.shelter.remember_step(
+                        trip.wood,
+                        site,
+                        top.map(|point| point.y - site.feet.y),
+                    );
+                }
+                // The pilot remembers where it left the loose block for
+                // the follow-up trip. The step itself is an ordinary delivery.
+                let mut delivery = *trip;
+                if let Plan::Salvage { log, .. } = trip.plan {
+                    delivery.plan = Plan::FlyBase { log };
+                }
+                self.shelter.delivered(trip.wood, site, delivery, top);
             }
-            // The pilot remembers where it left the loose block for
-            // the follow-up trip. The step itself is an ordinary delivery.
-            let mut delivery = *trip;
-            if let Plan::Salvage { log, .. } = trip.plan {
-                delivery.plan = Plan::FlyBase { log };
-            }
-            self.shelter.delivered(trip.wood, site, delivery, top);
             self.settle(false, false);
             self.until = self.age + WATCH_TICKS;
         } else if self.age - self.since > SETTLE_TICKS {
@@ -564,8 +613,15 @@ impl Stranded {
             } else {
                 0.
             };
-            self.control.walk =
-                (drift + 8. * dx).clamp(-CLIMB_SPEED, CLIMB_SPEED) / jetpack::AIR_SPEED;
+            if matches!(trip.plan, Plan::Riser { .. })
+                && let Some((_, high)) = world.body_solid_bounds(trip.wood)
+            {
+                let rise = high.y - self.feet.y;
+                let climbing = suit.motion.linear_velocity.y;
+                self.control.jump_held =
+                    climbing < 0. && self.vertical_burn(rise.min(0.), climbing, Some(rise));
+            }
+            self.steer_climb(dx, drift);
         } else if self.still >= STAND_TICKS
             && self.age - self.since <= SETTLE_TICKS - SECOND
             && self.age - trip.started <= LIMIT - SECOND
