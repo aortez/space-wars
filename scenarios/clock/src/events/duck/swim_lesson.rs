@@ -42,6 +42,8 @@ pub enum DuckSwimKind {
     BankExit,
     /// Near-bank in-water spawn -> swim back to a pool waypoint -> climb out onto the far bank.
     BankReturn,
+    /// Mid-pool in-water spawn near the surface above the target -> dive -> surface -> far bank.
+    PoolDive,
 }
 
 impl DuckSwimKind {
@@ -51,12 +53,13 @@ impl DuckSwimKind {
             Self::Surface => "Surface",
             Self::BankExit => "Bank Exit",
             Self::BankReturn => "Bank Return",
+            Self::PoolDive => "Pool Dive",
         }
     }
 
     pub const fn visit_ticks(self) -> u64 {
         match self {
-            Self::Submerged | Self::Surface => SWIM_VISIT_TICKS,
+            Self::Submerged | Self::Surface | Self::PoolDive => SWIM_VISIT_TICKS,
             Self::BankExit | Self::BankReturn => BANK_EXIT_VISIT_TICKS,
         }
     }
@@ -97,6 +100,21 @@ impl DuckSwimCase {
         bank_exit_fraction: f32,
         bank_return_fraction: f32,
     ) -> [Self; 2] {
+        Self::pair_for_seed_with_lessons(seed, bank_exit_fraction, bank_return_fraction, 0.0)
+    }
+
+    /// Deterministic seeded swim pair supporting all training lesson variants:
+    /// `bank_exit_fraction + bank_return_fraction <= 0.5` replaces bank-lesson
+    /// draws, and `pool_dive_fraction` replaces a deterministic slice of the
+    /// remaining `Submerged` draws with in-water [`DuckSwimKind::PoolDive`]
+    /// starts while keeping every `BankExit`, `BankReturn`, and `Surface` draw
+    /// bit-identical to `pool_dive_fraction == 0.0`.
+    pub fn pair_for_seed_with_lessons(
+        seed: u64,
+        bank_exit_fraction: f32,
+        bank_return_fraction: f32,
+        pool_dive_fraction: f32,
+    ) -> [Self; 2] {
         let mut rng = StdRng::seed_from_u64(seed ^ 0x5741_5445_5238_0001);
         let base_surface = rng.random_range(0_u8..4) == 0;
         let exit_p = bank_exit_fraction.clamp(0.0, 0.5);
@@ -112,7 +130,13 @@ impl DuckSwimCase {
         } else if base_surface {
             DuckSwimKind::Surface
         } else {
-            DuckSwimKind::Submerged
+            let submerged_budget = (1.0 - bank_total_p) * 0.75;
+            let pool_p = pool_dive_fraction.clamp(0.0, submerged_budget);
+            if pool_p > 0.0 && rng.random::<f32>() * submerged_budget < pool_p {
+                DuckSwimKind::PoolDive
+            } else {
+                DuckSwimKind::Submerged
+            }
         };
         let base = Self {
             seed,
@@ -140,7 +164,7 @@ impl DuckSwimCase {
     }
 
     pub const fn is_submerged(self) -> bool {
-        matches!(self.kind, DuckSwimKind::Submerged)
+        matches!(self.kind, DuckSwimKind::Submerged | DuckSwimKind::PoolDive)
     }
 
     pub const fn visit_ticks(self) -> u64 {
@@ -502,6 +526,27 @@ impl DuckSwimEpisode {
                         Some(return_wp),
                     )
                 }
+                DuckSwimKind::PoolDive => {
+                    // Spawn directly in the pool near the surface slightly upstream
+                    // of `target_x` so diving down toward the underwater waypoint gives
+                    // an immediate vertical gradient without the dry-bank horizontal
+                    // skimming ceiling, while preserving the full 3-stage composite
+                    // sequence (`Underwater -> Surface -> FarBank`).
+                    let mut dive_rng = StdRng::seed_from_u64(case.seed ^ 0x504F_4F4C_4449_5645);
+                    let offset_r = dive_rng.random_range(0.5_f32..=3.5_f32);
+                    let spawn_x = (spec.target_x - offset_r * r)
+                        .clamp(spec.pool_start + 2.0 * r, spec.pool_end - 2.0 * r);
+                    let spawn_depth = dive_rng.random_range(0.15_f32..=0.65_f32) * r;
+                    let spawn_y = floor_y + (spec.water_level - spawn_depth).max(2.0 * r);
+                    let vx_course =
+                        dive_rng.random_range(-1.5_f32..=3.5_f32) * r * visit.movement.pace;
+                    let vy = dive_rng.random_range(-0.5_f32..=0.5_f32) * r * visit.movement.pace;
+                    (
+                        Vec2::new(spawn_x, spawn_y),
+                        Some(Vec2::new(vx_course * visit.direction, vy)),
+                        None,
+                    )
+                }
             };
             visit.spawn_motion = Some((visit.physics_position(spawn_course), Vec2::ZERO));
 
@@ -515,7 +560,7 @@ impl DuckSwimEpisode {
             ));
             let mut stages = Vec::with_capacity(3);
             let surface_goal_x = match case.kind {
-                DuckSwimKind::Submerged => {
+                DuckSwimKind::Submerged | DuckSwimKind::PoolDive => {
                     let sub_goal = visit.render_position(Vec2::new(
                         spec.target_x,
                         floor_y + spec.water_level - spec.target_depth,
@@ -1561,8 +1606,8 @@ mod tests {
                 DuckSwimKind::Submerged => counts[0] += 1,
                 DuckSwimKind::Surface => counts[1] += 1,
                 DuckSwimKind::BankExit => counts[2] += 1,
-                DuckSwimKind::BankReturn => {
-                    panic!("0.0 return fraction must never draw BankReturn")
+                DuckSwimKind::BankReturn | DuckSwimKind::PoolDive => {
+                    panic!("0.0 return/pool_dive fraction must never draw BankReturn or PoolDive")
                 }
             }
 
@@ -1585,6 +1630,7 @@ mod tests {
                 DuckSwimKind::Surface => split_counts[1] += 1,
                 DuckSwimKind::BankExit => split_counts[2] += 1,
                 DuckSwimKind::BankReturn => split_counts[3] += 1,
+                DuckSwimKind::PoolDive => panic!("0.0 pool_dive fraction must never draw PoolDive"),
             }
         }
         assert!(counts[0] >= 70, "expected majority Submerged: {counts:?}");
@@ -1600,6 +1646,144 @@ mod tests {
         assert!(
             split_counts[3] >= 15,
             "expected ~15% BankReturn: {split_counts:?}"
+        );
+
+        // PoolDive splits only the Submerged branch while keeping BankExit and Surface identical.
+        let mut dive_counts = [0usize; 4];
+        for seed in 1_u64..=400 {
+            let ctrl = DuckSwimCase::pair_for_seed_with_lessons(seed, 0.30, 0.0, 0.0);
+            let with_dive = DuckSwimCase::pair_for_seed_with_lessons(seed, 0.30, 0.0, 0.20);
+            assert_eq!(with_dive[0].kind, with_dive[1].kind);
+            if matches!(ctrl[0].kind, DuckSwimKind::BankExit | DuckSwimKind::Surface) {
+                assert_eq!(with_dive[0].kind, ctrl[0].kind);
+            } else {
+                assert_eq!(ctrl[0].kind, DuckSwimKind::Submerged);
+                assert!(matches!(
+                    with_dive[0].kind,
+                    DuckSwimKind::Submerged | DuckSwimKind::PoolDive
+                ));
+            }
+            match with_dive[0].kind {
+                DuckSwimKind::Submerged => dive_counts[0] += 1,
+                DuckSwimKind::PoolDive => dive_counts[1] += 1,
+                DuckSwimKind::Surface => dive_counts[2] += 1,
+                DuckSwimKind::BankExit => dive_counts[3] += 1,
+                DuckSwimKind::BankReturn => {
+                    panic!("0.0 return fraction must never draw BankReturn")
+                }
+            }
+        }
+        assert!(
+            dive_counts[0] >= 90,
+            "expected ~32.5% Submerged: {dive_counts:?}"
+        );
+        assert!(
+            dive_counts[1] >= 50,
+            "expected ~20% PoolDive: {dive_counts:?}"
+        );
+        assert!(
+            dive_counts[2] >= 45,
+            "expected ~17.5% Surface: {dive_counts:?}"
+        );
+        assert!(
+            dive_counts[3] >= 90,
+            "expected ~30% BankExit: {dive_counts:?}"
+        );
+    }
+
+    #[test]
+    fn pool_dive_spawns_wet_above_target_requires_dive_and_completes_both_ways() {
+        let mut both_way_completed = 0usize;
+        let mut total_pairs = 0usize;
+        let mut no_dive_max_leg_sum = 0u64;
+        let mut no_dive_visits = 0u64;
+        for seed in 1_u64..=12 {
+            total_pairs += 1;
+            let [left_case, right_case] = DuckSwimCase::pair_for_seed(seed).map(|c| DuckSwimCase {
+                kind: DuckSwimKind::PoolDive,
+                ..c
+            });
+            let left_ep = DuckSwimEpisode::new(left_case).unwrap();
+            let right_ep = DuckSwimEpisode::new(right_case).unwrap();
+            let (lpos, lvel, lr, lsub, lground) = left_ep.kinematics().unwrap();
+            let (rpos, rvel, rr, rsub, rground) = right_ep.kinematics().unwrap();
+            let lgoal = left_ep.navigation_goal().unwrap().position;
+            let rgoal = right_ep.navigation_goal().unwrap().position;
+            assert!(!lground && !rground);
+            assert!(
+                f64::from(lsub) >= player_control::SWIM_MIN_IMMERSION
+                    && f64::from(rsub) >= player_control::SWIM_MIN_IMMERSION,
+                "PoolDive must start strictly wet on seed={seed}: lsub={lsub} rsub={rsub}"
+            );
+            assert!((lpos.x + rpos.x).abs() < 1.0e-3);
+            assert!((lpos.y - rpos.y).abs() < 1.0e-3);
+            assert!((lvel.x + rvel.x).abs() < 1.0e-3);
+            assert!((lvel.y - rvel.y).abs() < 1.0e-3);
+            assert!(
+                lpos.distance_to(lgoal) > lr * 1.5 && rpos.distance_to(rgoal) > rr * 1.5,
+                "PoolDive start must remain well above underwater target on seed={seed}"
+            );
+
+            let mut pair_done = true;
+            for case in [left_case, right_case] {
+                let mut ep = DuckSwimEpisode::new(case).unwrap();
+                for tick in 0..case.visit_ticks() {
+                    let ctrl = scripted_swim_controls(&ep, tick, true, true);
+                    ep.step(ctrl);
+                    if ep.done() {
+                        break;
+                    }
+                }
+                let p = ep.progress();
+                assert!(
+                    p.underwater_reached && p.surface_reached,
+                    "scripted must dive and resurface on PoolDive seed={seed} right={}: {p:?}",
+                    case.entrance_right
+                );
+                pair_done &= p.completed;
+
+                let mut no_dive = DuckSwimEpisode::new(case).unwrap();
+                for tick in 0..case.visit_ticks() {
+                    let ctrl = scripted_swim_controls(&no_dive, tick, true, false);
+                    no_dive.step(ctrl);
+                    if no_dive.done() {
+                        break;
+                    }
+                }
+                let np = no_dive.progress();
+                assert!(
+                    !np.underwater_reached,
+                    "without Dive, PoolDive underwater target must be unreachable on seed={seed}: {np:?}"
+                );
+                no_dive_max_leg_sum += u64::from(np.leg_progress_milli);
+                no_dive_visits += 1;
+
+                let mut no_jump = DuckSwimEpisode::new(case).unwrap();
+                for tick in 0..case.visit_ticks() {
+                    let ctrl = scripted_swim_controls(&no_jump, tick, false, true);
+                    no_jump.step(ctrl);
+                    if no_jump.done() {
+                        break;
+                    }
+                }
+                let jp = no_jump.progress();
+                assert!(
+                    jp.underwater_reached && !jp.far_bank_landed,
+                    "without Jump, PoolDive dives but cannot land on far bank on seed={seed}: {jp:?}"
+                );
+            }
+            if pair_done {
+                both_way_completed += 1;
+            }
+        }
+        assert!(
+            both_way_completed * 2 >= total_pairs,
+            "expected strong two-way scripted PoolDive completions: {both_way_completed}/{total_pairs}"
+        );
+        let mean_no_dive_leg = no_dive_max_leg_sum as f64 / no_dive_visits as f64;
+        assert!(
+            mean_no_dive_leg < 450.0,
+            "expected non-diving surface skimming to score far below dry-start Submerged ceiling: mean={mean_no_dive_leg:.1}"
         );
     }
 }

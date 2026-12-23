@@ -465,6 +465,9 @@ pub(super) struct Settings {
     /// Fraction of training swim pairs replaced with mirrored near-bank return-to-pool-then-exit exercises (`0.0..=0.5`, combined with bank-exit `<= 0.5`, default `0.0`).
     #[arg(long)]
     swim_bank_return_fraction: Option<f32>,
+    /// Fraction of total training swim pairs drawn as in-water pool-dive starts from the Submerged budget (`0.0..=0.5`, default `0.0`).
+    #[arg(long)]
+    swim_pool_dive_fraction: Option<f32>,
     /// Mask polar `water_coverage` to empty while keeping immersion/reserve body inputs (v8 A/B control).
     #[arg(long)]
     mask_water_map: Option<bool>,
@@ -563,6 +566,9 @@ impl Settings {
         }
         if let Some(frac) = self.swim_bank_return_fraction {
             config.swim_bank_return_fraction = frac;
+        }
+        if let Some(frac) = self.swim_pool_dive_fraction {
+            config.swim_pool_dive_fraction = frac;
         }
         if let Some(mask) = self.mask_water_map {
             config.mask_water_map = mask;

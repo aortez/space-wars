@@ -2146,32 +2146,43 @@ fn swim_lesson_trains_resumes_deterministically_logs_nes_diagnostics_and_respect
     bad_sum.swim_bank_exit_fraction = 0.30;
     bad_sum.swim_bank_return_fraction = 0.25;
     assert!(bad_sum.validate().is_err());
+    let mut bad_pool_dive = make_cfg(false);
+    bad_pool_dive.swim_bank_exit_fraction = 0.50;
+    bad_pool_dive.swim_pool_dive_fraction = 0.40;
+    assert!(bad_pool_dive.validate().is_err());
 
-    let bank_seed = (1_u64..1000)
+    let bank_seed = (1_u64..10000)
         .find(|&s| {
-            let g1 = DuckSwimCase::pair_for_seed_with_bank_lessons(swim_gen_seed(s, 1), 0.25, 0.25)
-                [0]
-            .kind;
-            let g2 = DuckSwimCase::pair_for_seed_with_bank_lessons(swim_gen_seed(s, 2), 0.25, 0.25)
-                [0]
-            .kind;
-            let g3 = DuckSwimCase::pair_for_seed_with_bank_lessons(swim_gen_seed(s, 3), 0.25, 0.25)
-                [0]
-            .kind;
+            let g1 =
+                DuckSwimCase::pair_for_seed_with_lessons(swim_gen_seed(s, 1), 0.25, 0.25, 0.20)[0]
+                    .kind;
+            let g2 =
+                DuckSwimCase::pair_for_seed_with_lessons(swim_gen_seed(s, 2), 0.25, 0.25, 0.20)[0]
+                    .kind;
+            let g3 =
+                DuckSwimCase::pair_for_seed_with_lessons(swim_gen_seed(s, 3), 0.25, 0.25, 0.20)[0]
+                    .kind;
+            let g4 =
+                DuckSwimCase::pair_for_seed_with_lessons(swim_gen_seed(s, 4), 0.25, 0.25, 0.20)[0]
+                    .kind;
             g1 == crate::duck_recipe::DuckSwimKind::BankExit
                 && g2 == crate::duck_recipe::DuckSwimKind::BankReturn
-                && g3 == crate::duck_recipe::DuckSwimKind::Submerged
+                && g3 == crate::duck_recipe::DuckSwimKind::PoolDive
+                && g4 == crate::duck_recipe::DuckSwimKind::Submerged
         })
-        .expect("seed producing BankExit on gen 1, BankReturn on gen 2, and Submerged on gen 3");
+        .expect(
+            "seed producing BankExit on gen 1, BankReturn on gen 2, PoolDive on gen 3, and Submerged on gen 4",
+        );
     let bank_dir = tempfile::tempdir().unwrap();
     let mut bank_cfg = make_cfg(false);
     bank_cfg.seed = bank_seed;
     bank_cfg.population = 2;
     bank_cfg.islands = 1;
     bank_cfg.tournament = 1;
-    bank_cfg.generations = 3;
+    bank_cfg.generations = 4;
     bank_cfg.swim_bank_exit_fraction = 0.25;
     bank_cfg.swim_bank_return_fraction = 0.25;
+    bank_cfg.swim_pool_dive_fraction = 0.20;
     let mut bank_trainer = Trainer::new(bank_cfg, bank_dir.path().to_path_buf()).unwrap();
     let g1 = bank_trainer.run_generation().unwrap();
     let s1 = g1.swim.as_ref().expect("gen 1 swim summary present");
@@ -2199,10 +2210,19 @@ fn swim_lesson_trains_resumes_deterministically_logs_nes_diagnostics_and_respect
     let s3 = g3.swim.as_ref().expect("gen 3 swim summary present");
     assert_eq!(
         s3.lesson_kind,
-        Some(crate::duck_recipe::DuckSwimKind::Submerged)
+        Some(crate::duck_recipe::DuckSwimKind::PoolDive)
     );
     assert!(s3.submerged_case);
     assert!(s3.underwater_fraction.is_some());
+
+    let g4 = bank_trainer.run_generation().unwrap();
+    let s4 = g4.swim.as_ref().expect("gen 4 swim summary present");
+    assert_eq!(
+        s4.lesson_kind,
+        Some(crate::duck_recipe::DuckSwimKind::Submerged)
+    );
+    assert!(s4.submerged_case);
+    assert!(s4.underwater_fraction.is_some());
 }
 
 #[test]

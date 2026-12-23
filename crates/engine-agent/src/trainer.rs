@@ -135,6 +135,12 @@ pub struct TrainerConfig {
     /// swim_bank_return_fraction <= 0.5`, default `0.0`).
     #[serde(default)]
     pub swim_bank_return_fraction: f32,
+    /// Fraction of total training swim pairs drawn as in-water
+    /// [`DuckSwimKind::PoolDive`] starts carved strictly from the `Submerged`
+    /// budget (`0.0..=0.5` and `<= (1 - bank_exit - bank_return) * 0.75`,
+    /// default `0.0`).
+    #[serde(default)]
+    pub swim_pool_dive_fraction: f32,
     /// Mask polar `water_coverage` to empty while preserving immersion, dive
     /// reserve, and recharge body state (matched-shape A/B water-vision control).
     #[serde(default)]
@@ -194,6 +200,7 @@ impl Default for TrainerConfig {
             swim_weight: default_swim_weight(),
             swim_bank_exit_fraction: 0.0,
             swim_bank_return_fraction: 0.0,
+            swim_pool_dive_fraction: 0.0,
             mask_water_map: false,
         }
     }
@@ -302,6 +309,21 @@ impl TrainerConfig {
         {
             return Err(
                 "swim_bank_exit_fraction + swim_bank_return_fraction must be at most 0.5".into(),
+            );
+        }
+        if !self.swim_pool_dive_fraction.is_finite()
+            || !(0.0..=0.5).contains(&self.swim_pool_dive_fraction)
+        {
+            return Err("Choose a swim_pool_dive_fraction between 0.0 and 0.5".into());
+        }
+        let submerged_budget = (1.0
+            - f64::from(self.swim_bank_exit_fraction)
+            - f64::from(self.swim_bank_return_fraction))
+            * 0.75;
+        if f64::from(self.swim_pool_dive_fraction) > submerged_budget + 1e-6 {
+            return Err(
+                "swim_pool_dive_fraction must fit within the remaining Submerged budget ((1 - bank_exit - bank_return) * 0.75)"
+                    .into(),
             );
         }
         creature_task::training_cases(self.task, self.seed, 0, &self.case_mix, 1)
@@ -579,7 +601,7 @@ pub struct LiveChampion {
 #[serde(deny_unknown_fields)]
 pub struct SwimSummary {
     pub submerged_case: bool,
-    /// Explicit lesson kind (`submerged`, `surface`, `bank_exit`, `bank_return`).
+    /// Explicit lesson kind (`submerged`, `surface`, `bank_exit`, `bank_return`, `pool_dive`).
     /// `None` only on pre-v8.1 records where `submerged_case` selects `Submerged` vs `Surface`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lesson_kind: Option<DuckSwimKind>,
@@ -1564,6 +1586,8 @@ impl Trainer {
                             != prev_effective.swim_bank_exit_fraction.to_bits()
                         || config.swim_bank_return_fraction.to_bits()
                             != prev_effective.swim_bank_return_fraction.to_bits()
+                        || config.swim_pool_dive_fraction.to_bits()
+                            != prev_effective.swim_pool_dive_fraction.to_bits()
                         || config.mask_water_map != prev_effective.mask_water_map)));
         let islands_changed = self.latest.is_some() && {
             let parent_count = self.population.len();
@@ -1679,10 +1703,11 @@ impl Trainer {
             .collect();
         let swim_eval = if config.swim_lesson {
             let swim_seed = swim_gen_seed(config.seed, generation);
-            let swim_pair = DuckSwimCase::pair_for_seed_with_bank_lessons(
+            let swim_pair = DuckSwimCase::pair_for_seed_with_lessons(
                 swim_seed,
                 config.swim_bank_exit_fraction,
                 config.swim_bank_return_fraction,
+                config.swim_pool_dive_fraction,
             );
             let swim_tasks: Vec<(usize, usize)> = (0..population.len())
                 .flat_map(|slot| [(slot, 0), (slot, 1)])
@@ -3158,7 +3183,10 @@ fn summarize_swim_generation(
     nes_wet_decided: u32,
     live_champion: Option<LiveChampion>,
 ) -> SwimSummary {
-    let submerged_case = lesson_kind == DuckSwimKind::Submerged;
+    let submerged_case = matches!(
+        lesson_kind,
+        DuckSwimKind::Submerged | DuckSwimKind::PoolDive
+    );
     let visits = progress.len().max(1) as f32;
     let pairs = pair_fitness.len().max(1) as f32;
     let completed = progress.iter().filter(|p| p.completed).count() as f32;
