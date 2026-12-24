@@ -3,7 +3,7 @@
 //! the same values in the same order wherever it is shown.
 
 use engine_common::{
-    ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventProfile, ClockLampMode,
+    ClockAfterglow, ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventProfile, ClockLampMode,
     ClockMarqueePreset, ClockRainAmount, ClockSettings, ClockSnowAmount, ClockThemeChoice,
     ClockTimeFormat,
 };
@@ -87,7 +87,7 @@ impl Section {
 /// The settings in the order the pages list them: the Look page's, then the
 /// Events page's, how often first and then the events by group, alphabetical
 /// within each.
-pub(crate) static SETTINGS: [&dyn ClockSetting; 25] = [
+pub(crate) static SETTINGS: [&dyn ClockSetting; 26] = [
     &Choice::<ClockTimeFormat> {
         about: about("time-format", "Time", Look, "24-hour or 12-hour digits."),
         value: |settings| &mut settings.time_format,
@@ -118,6 +118,15 @@ pub(crate) static SETTINGS: [&dyn ClockSetting; 25] = [
             "Lively lamps follow what goes on; Steady lamps stay at rest.",
         ),
         value: |settings| &mut settings.lamps,
+    },
+    &Choice::<ClockAfterglow> {
+        about: about(
+            "afterglow",
+            "Afterglow",
+            Look,
+            "Keep time visible. Random gives stars a 5% chance per event.",
+        ),
+        value: |settings| &mut settings.afterglow,
     },
     &Choice::<ClockEventProfile> {
         about: about(
@@ -468,6 +477,21 @@ impl Choices for ClockDuckBrainMode {
     }
 }
 
+impl Choices for ClockAfterglow {
+    // Left from the default turns the effect off. Right tries each style.
+    const ALL: &'static [Self] = &[
+        Self::Off,
+        Self::Random,
+        Self::Pinpoints,
+        Self::Embers,
+        Self::GhostDigits,
+        Self::Constellations,
+    ];
+    fn label(self) -> &'static str {
+        ClockAfterglow::label(self)
+    }
+}
+
 impl Choices for ClockLampMode {
     const ALL: &'static [Self] = &ClockLampMode::ALL;
     fn label(self) -> &'static str {
@@ -564,6 +588,17 @@ mod tests {
         assert_eq!(labels("event-profile"), ["Off", "Calm", "Demo"]);
         assert_eq!(labels("theme"), ["Auto", "Normal", "Christmas"]);
         assert_eq!(labels("lamps"), ["Steady", "Lively"]);
+        assert_eq!(
+            labels("afterglow"),
+            [
+                "Off",
+                "Random",
+                "Pinpoints",
+                "Embers",
+                "Ghost digits",
+                "Constellations"
+            ]
+        );
         assert_eq!(
             labels("rain"),
             ["Off", "Varied", "Light", "Medium", "Heavy"]
@@ -696,6 +731,7 @@ mod tests {
                         "show-date" => rest.show_date = start.show_date,
                         "theme" => rest.theme = start.theme,
                         "lamps" => rest.lamps = start.lamps,
+                        "afterglow" => rest.afterglow = start.afterglow,
                         "event-profile" => rest.event_profile = start.event_profile,
                         "marquee" => rest.marquee_preset = start.marquee_preset,
                         "rain" => rest.rain_amount = start.rain_amount,

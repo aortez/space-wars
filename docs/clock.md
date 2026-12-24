@@ -321,7 +321,7 @@ Controls, is Lively by default. Steady keeps both lamps at rest whatever goes
 on, and an outage under way skips to its warm-up. Lively lamps act under every
 event profile, Off included, where they follow a player's duck. The setting is
 saved with the others. In both it is on the Look page, between Theme and
-Fonts, and Left and Right switch it, as they change every setting there.
+Afterglow. Left and Right switch it.
 
 | Pause menu | Scenario Settings | Portrait |
 | --- | --- | --- |
@@ -5918,7 +5918,7 @@ and a request for any other reports that the spider is visiting; another
 Spider admission waits for its visit to end, and the spider itself waits for a
 duck, a crow or an event it would not keep live. While the birds are at the
 chess board, Next has them pack up and starts nothing until they have gone
-([When the birds come](#when-the-birds-come)). Preferences are unchanged. The Clock action protocol is version 18; `NextEvent`
+([When the birds come](#when-the-birds-come)). Preferences are unchanged. The Clock action protocol is version 19. `NextEvent`
 (kind 6) has no payload after the version prefix.
 Physical cabinet mappings are documented in [Picade controls](picade.md).
 
@@ -6662,13 +6662,38 @@ Clock's pause menu, over the paused Clock, and the launcher's **Scenario
 Settings** for Clock. Each opens on a short top page: **Look** and **Events**,
 each with a summary of what it holds, then **Back**. Scenario Settings add
 **Renderer** and **Raster Scale** after Events, as every scenario's settings
-have them, and **Start Game** beside Back. **Look** holds Time, Date, Theme and Lamps, then **Fonts**,
-which opens the font picker. **Events** holds How often, then the events under
+have them, and **Start Game** beside Back. **Look** holds Time, Date, Theme,
+Lamps, Afterglow, Fonts and Artwork. **Events** holds How often, then the events under
 **Digits**, **Visitors** and **Room**. Each event's row has its switch, or for
 Crow, Marquee and Rain a choice of Off or one of their values, and in the
 pause menu a **Play** button. The line under the rows says what the focused row
 does. The rows come from the client's Clock settings table, so a setting added
 there appears on its page in both menus.
+
+**Afterglow** keeps a faint reading on the wall during Falling, Explosion,
+Coins and Meltdown. It follows the current time, font and colors, even when
+the pieces still spell the previous minute. It fades away as the pieces
+return. The light adds no physical surfaces or shadows.
+
+**Random** is the default. Each event has a 5% chance of **Constellations**.
+**Pinpoints**, **Embers** and **Ghost digits** split the remaining 95%
+equally. The choice lasts for the whole event, even across a minute change
+or a visitor's arrival. Switching back to Random during an event restores
+its original choice.
+
+Choose **Look → Afterglow** and step left or right to compare styles on
+the same 12:34 sample. You can keep any style for every event. **Pinpoints**
+marks each lit cell with a small dot. **Embers** adds softly pulsing halos.
+**Ghost digits** shades the full squares. **Constellations** alternates fine
+points with twinkling diamonds. **Off** leaves the usual dark guides and
+blinking colon.
+
+![Pinpoints, Embers, Ghost digits and Constellations during the same Falling event](screenshots/clock/afterglow.png)
+
+To compare them in motion, pause Clock and choose **Events → Falling**.
+Once the digits drop, pause again and open **Settings → Look → Afterglow**.
+Changing the style keeps the pieces in place until you resume. The launcher
+saves its choice when you start Clock.
 
 Pause menu:
 
@@ -8023,7 +8048,7 @@ reading older payloads. Use matching client and CLI builds. Version 38
 adds the Fireside Cocoa event, the `snow_amount` setting, and deep snowpack
 diagnostics (`deep_drift` and `peak_drift_milli`).
 Clock requests and replies must use the current schema. The internal
-Clock action payload is version 18.
+Clock action payload is version 19.
 Event ordinals 0–9 are unchanged. Cell Swap is 10, Snow is 17, Evergreen is
 18, and Cocoa is 19. Configure contains a little-endian u32 switch mask
 (bits 0–19, one per event, with unknown bits rejected),
@@ -8031,7 +8056,9 @@ validated recipe and rain-amount bytes, a `show_date` byte (0/1),
 font ID, rotation (0/1) and nonempty four-bit font-pool bytes, a crow-water-tolerance
 byte (0 Varied, 1 Shy, 2 Hardy), a lamps byte (0 Steady, 1 Lively), a theme byte
 (0 Auto, 1 Normal, 2 Christmas), a duck-brains byte (0 Mix, 1 Neural, 2 Scripted),
-a snow-amount byte (0 Varied, 1 Flurry, 2 Deep), and 1–32 message bytes. Kind 10 carried a theme
+a snow-amount byte (0 Varied, 1 Flurry, 2 Deep), an afterglow byte (0 Off,
+1 Pinpoints, 2 Embers, 3 Ghost digits, 4 Constellations, 5 Random), and 1–32 message
+bytes. Kind 10 carried a theme
 on its own in version 14 and is not reused. Reading actions contain either three time bytes or those
 same bytes followed by a little-endian u16 year and u8 month/day. Actions of
 any other version are rejected. Observation version 2 appends `show_date`, year/month/day

@@ -2476,7 +2476,17 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             Some("Lively")
         );
         page = harness.change_clock_setting("pause.clock.lamps.next", "Steady", &page);
+        assert_eq!(
+            control_value(&page, "pause.clock.afterglow.next"),
+            Some("Random")
+        );
+        page = harness.change_clock_setting("pause.clock.afterglow.next", "Pinpoints", &page);
+        page = harness.change_clock_setting("pause.clock.afterglow.next", "Embers", &page);
         let configured = harness.clock_settings_settled();
+        assert_eq!(
+            configured.settings.afterglow,
+            engine_common::ClockAfterglow::Embers
+        );
         assert_eq!(configured.settings_error, None);
         let saved: engine_common::Settings =
             toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -2585,6 +2595,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             ("launcher.settings.clock.time-format.next", "12-hour"),
             ("launcher.settings.clock.show-date", "On"),
             ("launcher.settings.clock.lamps.next", "Steady"),
+            ("launcher.settings.clock.afterglow.next", "Embers"),
             ("launcher.settings.clock.theme.next", "Christmas"),
         ] {
             assert_eq!(control_value(&look, id), Some(value), "{id}");

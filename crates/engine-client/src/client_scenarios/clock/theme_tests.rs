@@ -101,6 +101,75 @@ fn christmas_dresses_the_face_and_lights_its_bulbs_in_the_rasters_pixels() {
 }
 
 #[test]
+fn afterglow_styles_change_the_visible_reading_in_each_event() {
+    use ClockEventKind::{Coins, Explosion, Falling, Meltdown};
+    use engine_common::{ClockAfterglow, ClockEventKind};
+
+    for (event, viewport, ticks) in [
+        (Falling, VIEWPORTS[0], 240),
+        (Explosion, VIEWPORTS[0], 130),
+        (Coins, VIEWPORTS[1], 220),
+        (Meltdown, VIEWPORTS[2], 540),
+    ] {
+        let (theme, format) = if event == Meltdown {
+            (ClockThemeChoice::Christmas, ClockTimeFormat::TwelveHour)
+        } else {
+            (ClockThemeChoice::Normal, ClockTimeFormat::TwentyFourHour)
+        };
+        let mut clock = face(viewport, theme, format);
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::preview_event(event)],
+            Duration::ZERO,
+        );
+        for _ in 0..ticks {
+            ClockScenario::step(&mut clock.state, &[], Duration::from_secs_f64(1.0 / 60.0));
+        }
+        // Compare the same instant without advancing the pieces or the lamps.
+        let mut seen = Vec::new();
+        let mut random = None;
+        for style in ClockAfterglow::ALL {
+            let mut settings = clock.state.settings();
+            settings.afterglow = style;
+            ClockScenario::step(
+                &mut clock.state,
+                &[ClockAction::configure(settings)],
+                Duration::ZERO,
+            );
+            let (_, pixels) = render(&clock, viewport);
+            save(
+                &pixels,
+                &format!("afterglow-{}-{style:?}.png", event.as_str()),
+            );
+            if style == ClockAfterglow::Random {
+                random = Some(pixels);
+                continue;
+            }
+            for (_, previous) in &seen {
+                let changed = pixels
+                    .as_slice()
+                    .iter()
+                    .zip(previous)
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert!(
+                    changed > 100,
+                    "{event:?} {style:?} differs by only {changed} pixels"
+                );
+            }
+            seen.push((style, pixels.as_slice().to_vec()));
+        }
+        let random = random.unwrap();
+        assert!(
+            seen.iter().any(|(style, pixels)| {
+                *style != ClockAfterglow::Off && pixels == random.as_slice()
+            }),
+            "{event:?} must draw one of the four styles"
+        );
+    }
+}
+
+#[test]
 fn christmas_lights_reach_each_crown_on_a_december_night() {
     use engine_common::ClockEventKind;
 

@@ -654,6 +654,35 @@ component ChoiceRow inherits Rectangle {
     }
 }
 
+// Shared footer for the Clock pages in the launcher and pause menu.
+component ClockPageHelp inherits Rectangle {
+    in property <string> message;
+    in property <bool> error;
+    in property <bool> preview;
+    in property <image> sample;
+
+    height: 40px;
+    if root.preview && !root.error: Image {
+        x: 0px;
+        y: 0px;
+        width: 136px;
+        height: parent.height;
+        source: root.sample;
+        image-fit: contain;
+    }
+    Text {
+        x: root.preview && !root.error ? 148px : 0px;
+        width: parent.width - self.x;
+        height: parent.height;
+        text: root.message;
+        color: root.error ? #ffb0a0 : #80d8ff;
+        font-size: 13px;
+        wrap: word-wrap;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+}
+
 // One row of a SettingsList: a choice between ‹ and ›, a switch, a page that
 // opens with ›, or an action, and on a playable row a Play button at the end.
 // A tap on the row itself goes to `activated`.
@@ -1396,6 +1425,7 @@ export component MainWindow inherits Window {
     in property <[string]> clock-font-labels;
     in property <[string]> clock-font-sources;
     in property <[image]> clock-font-previews;
+    in property <image> clock-afterglow-preview;
     callback clock-fonts-open();
     callback clock-font-activate(int);
     in-out property <string> launcher-nes-rom-id: "";
@@ -2118,23 +2148,20 @@ export component MainWindow inherits Window {
                     activated(index) => { root.clock-menu-activate(index); }
                     play(index) => { root.clock-menu-play(index); }
                 }
-                Text {
+                ClockPageHelp {
                     x: 0px;
-                    y: parent.height - clock-page.footer + 6px;
+                    y: parent.height - clock-page.footer + 4px;
                     width: parent.width;
-                    height: 36px;
-                    text: root.clock-controls-pending ? "Applying…"
+                    preview: clock-page.focused < clock-page.rows && root.clock-menu-rows[clock-page.focused].id == "afterglow";
+                    sample: root.clock-afterglow-preview;
+                    error: root.clock-settings-error != "" || root.clock-activity-refusal != "";
+                    message: root.clock-controls-pending ? "Applying…"
                         : root.settings-save-pending ? "Saving settings…"
                         : root.clock-settings-error != "" ? root.clock-settings-error
                         : root.clock-activity-refusal != "" ? root.clock-activity-refusal
                         : clock-page.focused < clock-page.rows ? root.clock-menu-rows[clock-page.focused].help
                         : root.clock-menu-page == "artwork" ? "Back to Look."
                         : clock-page.under-settings ? "Back to Settings." : "Back to the Clock's menu.";
-                    color: root.clock-settings-error != "" || root.clock-activity-refusal != "" ? #ffb0a0 : #80d8ff;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                    overflow: elide;
-                    vertical-alignment: center;
                 }
                 if !clock-page.first: MenuButton {
                     x: 0px;
@@ -3163,18 +3190,14 @@ export component MainWindow inherits Window {
                             next(index) => { root.clock-menu-adjust(index, 1); }
                             activated(index) => { root.clock-menu-activate(index); }
                         }
-                        Text {
+                        ClockPageHelp {
                             x: 0px;
-                            y: parent.height - 90px;
+                            y: parent.height - 92px;
                             width: parent.width;
-                            height: 36px;
-                            text: clock-settings-page.focused < clock-settings-page.rows ? root.clock-menu-rows[clock-settings-page.focused].help
+                            preview: clock-settings-page.focused < clock-settings-page.rows && root.clock-menu-rows[clock-settings-page.focused].id == "afterglow";
+                            sample: root.clock-afterglow-preview;
+                            message: clock-settings-page.focused < clock-settings-page.rows ? root.clock-menu-rows[clock-settings-page.focused].help
                                 : root.clock-menu-page == "top" ? "Back to the launcher." : root.clock-menu-page == "artwork" ? "Back to Look." : "Back to Options.";
-                            color: #80d8ff;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                            overflow: elide;
-                            vertical-alignment: center;
                         }
                     }
 

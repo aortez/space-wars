@@ -775,6 +775,19 @@ enabled = true
     }
 
     #[test]
+    fn afterglow_defaults_to_random_and_round_trips_each_style() {
+        use engine_common::ClockAfterglow;
+        let mut settings: Settings = toml::from_str("[clock]\nshow_date = true\n").unwrap();
+        assert_eq!(settings.clock.afterglow, ClockAfterglow::Random);
+        for style in ClockAfterglow::ALL {
+            settings.clock.afterglow = style;
+            let saved = toml::to_string(&settings).unwrap();
+            let loaded: Settings = toml::from_str(&saved).unwrap();
+            assert_eq!(loaded.clock, settings.clock);
+        }
+    }
+
+    #[test]
     fn theme_is_auto_in_old_settings_and_round_trips_every_choice() {
         use engine_common::ClockThemeChoice;
         let mut settings: Settings =
