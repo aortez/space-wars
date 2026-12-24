@@ -471,6 +471,9 @@ pub(super) struct Settings {
     /// Fraction of total training swim pairs drawn as in-water pool-dive starts from the Submerged budget (`0.0..=0.5`, default `0.0`).
     #[arg(long)]
     swim_pool_dive_fraction: Option<f32>,
+    /// Evaluate a paired mirrored BankExit lesson alongside the primary Submerged/PoolDive/Surface lesson every generation.
+    #[arg(long)]
+    swim_paired_bank_exit: Option<bool>,
     /// Mask polar `water_coverage` to empty while keeping immersion/reserve body inputs (v8 A/B control).
     #[arg(long)]
     mask_water_map: Option<bool>,
@@ -575,6 +578,9 @@ impl Settings {
         }
         if let Some(frac) = self.swim_pool_dive_fraction {
             config.swim_pool_dive_fraction = frac;
+        }
+        if let Some(paired) = self.swim_paired_bank_exit {
+            config.swim_paired_bank_exit = paired;
         }
         if let Some(mask) = self.mask_water_map {
             config.mask_water_map = mask;

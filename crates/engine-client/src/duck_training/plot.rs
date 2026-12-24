@@ -2523,6 +2523,10 @@ mod tests {
                         worse: DuckSwimScore::default(),
                         better: DuckSwimScore::default(),
                     },
+                    paired_bank_exit_completion_fraction: None,
+                    paired_bank_exit_both_ways_fraction: None,
+                    paired_bank_exit_contact_fraction: None,
+                    paired_bank_exit_mean_max_streak: None,
                     live_champion: (g >= 4).then(|| {
                         let mut c = live.clone();
                         if g >= 6 {

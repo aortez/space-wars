@@ -74,16 +74,29 @@ pub(super) fn blended_selection_key(
 }
 
 /// Builds blended breeding keys using global tie-averaged dry/swim percentiles
-/// and a per-slot `swim_weight` callback (supporting per-island specialization),
-/// returning `(dry_pct, swim_pct, keys)`.
-pub(super) fn blended_selection_keys_by_slot(
+/// and a per-slot `swim_weight` callback (supporting per-island specialization
+/// and optional paired `BankExit` percentile averaging), returning
+/// `(dry_pct, swim_pct, keys)`.
+pub(super) fn blended_selection_keys_with_paired_swim(
     dry: &[Fitness],
     swim: &[DuckSwimPairFitness],
+    paired_bank_exit: Option<&[DuckSwimPairFitness]>,
     weight_for_slot: impl Fn(usize) -> f32,
 ) -> (Vec<f64>, Vec<f64>, Vec<SelectionKey>) {
     debug_assert_eq!(dry.len(), swim.len());
     let dry_pct = tie_averaged_percentiles(dry);
-    let swim_pct = tie_averaged_percentiles(swim);
+    let primary_swim_pct = tie_averaged_percentiles(swim);
+    let swim_pct = if let Some(bank_exit) = paired_bank_exit {
+        debug_assert_eq!(dry.len(), bank_exit.len());
+        let bank_pct = tie_averaged_percentiles(bank_exit);
+        primary_swim_pct
+            .into_iter()
+            .zip(bank_pct)
+            .map(|(p, b)| 0.5 * (p + b))
+            .collect()
+    } else {
+        primary_swim_pct
+    };
     let keys = dry
         .iter()
         .zip(swim)
@@ -93,6 +106,15 @@ pub(super) fn blended_selection_keys_by_slot(
         })
         .collect();
     (dry_pct, swim_pct, keys)
+}
+
+#[cfg(test)]
+pub(super) fn blended_selection_keys_by_slot(
+    dry: &[Fitness],
+    swim: &[DuckSwimPairFitness],
+    weight_for_slot: impl Fn(usize) -> f32,
+) -> (Vec<f64>, Vec<f64>, Vec<SelectionKey>) {
+    blended_selection_keys_with_paired_swim(dry, swim, None, weight_for_slot)
 }
 
 /// Builds global tie-averaged blended breeding keys (`(1 - w) * dry_pct + w * swim_pct`)
@@ -1458,5 +1480,25 @@ mod tests {
         let expected_on_dry = blended_selection_key(dry[0], swim[0], dp[0], sp[0], weights[1]);
         assert_eq!(migrant_on_dry, expected_on_dry);
         assert!(migrant_on_dry < het_islands[1][0].1.1);
+
+        // Paired primary + BankExit swim blending rewards a genome strong on BOTH
+        // over a one-trick diver or one-trick bank climber on the same generation.
+        let flat_dry = vec![dry[0]; 3];
+        let primary_sw = vec![
+            mk_swim(2, 500), // pure diver (primary #1, bank #3)
+            mk_swim(0, 100), // pure climber (primary #3, bank #1)
+            mk_swim(1, 800), // generalist (primary #2, ties bank #1)
+        ];
+        let paired_be = vec![mk_swim(0, 100), mk_swim(1, 900), mk_swim(1, 900)];
+        let (_, paired_sp, paired_keys) = blended_selection_keys_with_paired_swim(
+            &flat_dry,
+            &primary_sw,
+            Some(&paired_be),
+            |_| 0.75,
+        );
+        assert!(paired_sp[2] > paired_sp[0]);
+        assert!(paired_sp[2] > paired_sp[1]);
+        assert!(paired_keys[2] > paired_keys[0]);
+        assert!(paired_keys[2] > paired_keys[1]);
     }
 }

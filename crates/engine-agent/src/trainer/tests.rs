@@ -2158,8 +2158,12 @@ fn swim_lesson_trains_resumes_deterministically_logs_nes_diagnostics_and_respect
     bad_isl_val.islands = 2;
     bad_isl_val.swim_island_weights = vec![0.15, 1.25];
     assert!(bad_isl_val.validate().is_err());
+    let mut bad_paired = make_cfg(false);
+    bad_paired.swim_paired_bank_exit = true;
+    bad_paired.swim_bank_exit_fraction = 0.30;
+    assert!(bad_paired.validate().is_err());
 
-    // Per-island swim weights run deterministically across migration boundaries and resume cleanly.
+    // Per-island swim weights + paired BankExit run deterministically across migration and resume.
     let het_dir = tempfile::tempdir().unwrap();
     let mut het_cfg = make_cfg(false);
     het_cfg.population = 4;
@@ -2168,18 +2172,34 @@ fn swim_lesson_trains_resumes_deterministically_logs_nes_diagnostics_and_respect
     het_cfg.tournament = 2;
     het_cfg.generations = 2;
     het_cfg.swim_island_weights = vec![0.75, 0.15];
+    het_cfg.swim_paired_bank_exit = true;
+    het_cfg.swim_pool_dive_fraction = 0.25;
     assert!(het_cfg.validate().is_ok());
     assert!(het_cfg.uses_swim_selection());
     assert_eq!(het_cfg.island_swim_weight(0), 0.75);
     assert_eq!(het_cfg.island_swim_weight(1), 0.15);
     let mut het_trainer = Trainer::new(het_cfg, het_dir.path().to_path_buf()).unwrap();
     let hg1 = het_trainer.run_generation().unwrap();
-    assert!(hg1.swim.is_some());
+    let hs1 = hg1.swim.as_ref().expect("gen 1 swim summary present");
+    assert_ne!(
+        hs1.lesson_kind,
+        Some(crate::duck_recipe::DuckSwimKind::BankExit)
+    );
+    assert!(hs1.paired_bank_exit_completion_fraction.is_some());
+    assert!(hs1.paired_bank_exit_both_ways_fraction.is_some());
+    assert!(hs1.paired_bank_exit_contact_fraction.is_some());
+    assert!(hs1.paired_bank_exit_mean_max_streak.is_some());
     drop(het_trainer);
     let mut het_resumed = Trainer::resume(het_dir.path().to_path_buf()).unwrap();
     let hg2 = het_resumed.run_generation().unwrap();
-    assert!(hg2.swim.is_some());
+    let hs2 = hg2.swim.as_ref().expect("gen 2 swim summary present");
+    assert_ne!(
+        hs2.lesson_kind,
+        Some(crate::duck_recipe::DuckSwimKind::BankExit)
+    );
+    assert!(hs2.paired_bank_exit_completion_fraction.is_some());
     assert_eq!(het_resumed.config().swim_island_weights, vec![0.75, 0.15]);
+    assert!(het_resumed.config().swim_paired_bank_exit);
 
     let bank_seed = (1_u64..10000)
         .find(|&s| {
