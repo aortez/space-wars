@@ -8203,18 +8203,23 @@ The presents follow a staged Christmas Day lifecycle:
 | --- | --- |
 | ![Santa Duck with hat, gift sack, and presents](screenshots/clock/santa-duck.png) | ![Wrapped physical presents beneath the lit evergreen](screenshots/clock/santa-presents.png) |
 
-### New Year's Eve countdown and fireworks
+### New Year's Eve countdown, allied tank demolition, and fireworks
 
 On December 31 (`23:59:30–49` hush, starting at `23:59:50` with a catch-up
 window on `Jan 1 00:00:00–05:59`, once per year; always previewable from
 **Events → New Year** or `spacewars-cli clock trigger new-year`), the face
 switches to a centered, font-native 10-second countdown (`10..1`) with
 expanding champagne shockwave rings and anticipatory floor spark fountains on
-`3..1`. At midnight, the four digit slots flash the new year (for example
-`2027`) in shimmering champagne gold while an opening triple-salvo fan launches
-from the floor, then cross-fade smoothly back to live `00:00` time across a
-40-second multi-salvo fireworks show (Chrysanthemum, Double Ring, Golden
-Willow, Palm, Crackle Peony, and a 5-rocket grand finale).
+`3..1` while two allied Clock tanks beam down onto the floor flanks and aim
+upward. At midnight, the outgoing year (for example `2026`) lights up across
+the face and both tanks team up to blow it apart in mid-air with arcing shells,
+fireballs, shockwaves, and vaporizing cell shards. While the tanks keep hunting
+down and blasting the drifting fragments of the old year, the new year (`2027`)
+glides smoothly into place in shimmering champagne gold as an opening
+triple-salvo fireworks fan erupts overhead. After a twin skyward salute, the
+tanks beam back out and `2027` cross-fades cleanly back to live `00:00` time
+across a 42-second multi-salvo fireworks show (Chrysanthemum, Double Ring,
+Golden Willow, Palm, Crackle Peony, and a 5-rocket grand finale).
 
 | 10-second countdown (`3`) | Midnight year reveal (`2027`) | Grand finale over live `00:00` |
 | --- | --- | --- |
