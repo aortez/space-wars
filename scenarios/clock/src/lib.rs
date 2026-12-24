@@ -65,6 +65,7 @@ mod player;
 #[cfg(test)]
 mod player_tests;
 mod presentation;
+mod presents;
 mod rain;
 mod render;
 pub use render::creature_art;
@@ -189,7 +190,7 @@ pub fn chess_uses_compact_face(aspect_ratio: f32) -> bool {
     Layout::new(aspect_ratio).compact_chess_face().is_some()
 }
 
-pub const CLOCK_ACTION_VERSION: u16 = 20;
+pub const CLOCK_ACTION_VERSION: u16 = 21;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
 pub const CLOCK_ACTION_CONFIGURE: u32 = 4;
@@ -431,6 +432,7 @@ impl ClockAction {
                         evergreen: on(ClockEventKind::Evergreen),
                         cocoa: on(ClockEventKind::Cocoa),
                         life: on(ClockEventKind::Life),
+                        santa: on(ClockEventKind::Santa),
                     },
                     marquee_preset: *ClockMarqueePreset::ALL.get(usize::from(payload[8]))?,
                     rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[9]))?,
@@ -714,6 +716,8 @@ pub struct ClockState {
     // request.
     arena_fixtures: Vec<arena_fixture::ArenaFixture>,
     grove: Vec<evergreen::Evergreen>,
+    presents: presents::Presents,
+    santa_visited_year: Option<u16>,
     // The spider in the arena, admitted only on request, and what became of
     // the spiders the run has had.
     spider: Option<spider::SpiderFixture>,
@@ -1509,6 +1513,11 @@ impl ClockState {
         state
     }
 
+    /// Number of wrapped Christmas presents currently resting in the arena.
+    pub fn presents_count(&self) -> usize {
+        self.presents.len()
+    }
+
     /// Timings and populations from this tick's arena step, or none on a
     /// tick that did not step the arena.
     pub fn last_arena_step_metrics(&self) -> engine_rapier::world::PhysicsStepMetrics {
@@ -2106,6 +2115,7 @@ impl ClockState {
             ClockEventKind::Crow => vec![arena::Owner::Crow],
             ClockEventKind::Chess => vec![arena::Owner::Chess],
             ClockEventKind::Tanks | ClockEventKind::Cocoa => vec![arena::Owner::Event(kind)],
+            ClockEventKind::Santa => vec![arena::Owner::Event(kind), arena::Owner::Presents],
             ClockEventKind::Evergreen if self.grove.is_empty() => vec![
                 arena::Owner::Visit,
                 arena::Owner::Event(kind),
@@ -2408,9 +2418,14 @@ impl ClockState {
                 | ClockEventKind::Tanks
                 | ClockEventKind::Chess
                 | ClockEventKind::Cocoa
+                | ClockEventKind::Santa
                 | ClockEventKind::Life
         ) && self.crow_visit.is_some())
-            || (kind == ClockEventKind::Crow && self.event_kind() == Some(ClockEventKind::Cocoa))
+            || (kind == ClockEventKind::Crow
+                && matches!(
+                    self.event_kind(),
+                    Some(ClockEventKind::Cocoa | ClockEventKind::Santa)
+                ))
     }
 
     pub fn event_blocked_by_tanks(&self, kind: ClockEventKind) -> bool {
@@ -2421,6 +2436,7 @@ impl ClockState {
                 | ClockEventKind::Spider
                 | ClockEventKind::Chess
                 | ClockEventKind::Cocoa
+                | ClockEventKind::Santa
         ) && self.event_kind() == Some(ClockEventKind::Tanks)
     }
 
@@ -3189,6 +3205,34 @@ impl ClockState {
             )));
             return;
         }
+        if kind == ClockEventKind::Santa {
+            self.presents.clear(&mut self.arena);
+            let evergreens: Vec<(f32, usize)> = self
+                .arena
+                .world()
+                .map(|world| {
+                    self.grove
+                        .iter()
+                        .filter_map(|tree| {
+                            let x = world.motion(tree.ball())?.position.x;
+                            Some((x, tree.summary().live_wood))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let placed_on = self.reading.and_then(ClockReading::date);
+            self.floor.acquire(kind);
+            self.active_event = Some(ActiveEvent::Santa(Box::new(
+                events::santa::SantaVisit::new(
+                    &mut self.arena,
+                    layout,
+                    seed,
+                    &evergreens,
+                    placed_on,
+                ),
+            )));
+            return;
+        }
         if kind == ClockEventKind::Rain
             && let Some(duck) = &self.duck_visit
         {
@@ -3387,7 +3431,27 @@ impl ClockState {
         let stepping = if self.active_event.is_some() {
             true
         } else {
-            if self.chess_invite_pending_until.is_none()
+            let santa_year = self
+                .reading
+                .and_then(events::santa::midnight_window_year)
+                .filter(|&year| {
+                    self.heard_the_time()
+                        && self.config.event_profile != ClockEventProfile::Off
+                        && self.config.events.santa
+                        && self.chess_invite_pending_until.is_none()
+                        && self.santa_visited_year != Some(year)
+                        && !self.event_blocked(ClockEventKind::Santa)
+                });
+            let santa_hush = self.config.events.santa
+                && self.config.event_profile != ClockEventProfile::Off
+                && self
+                    .reading
+                    .is_some_and(events::santa::in_pre_midnight_hush);
+            if let Some(year) = santa_year {
+                self.santa_visited_year = Some(year);
+                self.start_event(ClockEventKind::Santa);
+            } else if !santa_hush
+                && self.chess_invite_pending_until.is_none()
                 && let Some(kind) = self.schedule.due_event_at(
                     self.heard_the_time(),
                     self.reading,
@@ -3537,6 +3601,7 @@ impl ClockState {
         // The arena's one rigid step this tick, whoever holds it.
         self.arena.step(events::duck::DT);
         let trees = self.grove.len();
+        let presents_before = self.presents.len();
         if let Some(world) = self.arena.held_mut(arena::Owner::Evergreen) {
             self.grove.retain_mut(|tree| {
                 if tree.observe(world, layout) {
@@ -3550,6 +3615,7 @@ impl ClockState {
                 self.arena.release(arena::Owner::Evergreen);
             }
         }
+        self.presents.step(&mut self.arena, layout);
         if let Some(spider) = &mut self.spider {
             spider.observe();
         }
@@ -3584,7 +3650,7 @@ impl ClockState {
         if self.spider_visit.as_ref().is_some_and(|visit| visit.done()) {
             self.finish_spider_visit();
         }
-        if fixture_left || self.grove.len() < trees {
+        if fixture_left || self.grove.len() < trees || self.presents.len() < presents_before {
             self.sync_event_schedule();
         }
         self.update_crow(true);
@@ -3823,6 +3889,10 @@ impl ClockState {
     /// so far.
     fn step_active_event(&mut self, layout: Layout) -> Option<bool> {
         self.synchronize_soil();
+        if let Some(ActiveEvent::Santa(visit)) = &mut self.active_event {
+            let finished = visit.step(&mut self.arena, &mut self.presents);
+            return Some(finished);
+        }
         let event = self.active_event.as_mut().expect("active event");
         let shared = event.shares_visit_arena();
         let context = EventContext {
@@ -3887,6 +3957,13 @@ impl ClockState {
             });
         if self.reading.and_then(ClockReading::date) != reading.date {
             self.date_label = reading.date.map(ClockDate::label);
+            if let Some(date) = reading.date
+                && self.presents.should_expire(date)
+                && !matches!(self.active_event, Some(ActiveEvent::Santa(_)))
+            {
+                self.presents.clear(&mut self.arena);
+                self.sync_event_schedule();
+            }
         }
         self.reading = Some(reading);
         self.lamp_reading = Some(reading);
@@ -4060,6 +4137,8 @@ impl Scenario for ClockScenario {
             arena: arena::ClockArena::default(),
             arena_fixtures: Vec::new(),
             grove: Vec::new(),
+            presents: presents::Presents::default(),
+            santa_visited_year: None,
             spider: None,
             spider_visit: None,
             spider_accounting: spider::SpiderAccounting::default(),

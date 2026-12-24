@@ -637,6 +637,80 @@ pub(super) fn draw(
     }
 }
 
+/// Draws a pixel-art red-and-white Santa hat perched snugly on the duck's
+/// crown, tracking `pose.facing`, `pose.lean`, and `pose.hop` on the same
+/// pixel grid as [`silhouette_on_layer`].
+pub(super) fn render_santa_hat(
+    frame: &mut RenderFrame,
+    pose: &Pose,
+    layer: i32,
+    place: &impl Fn(Vec2) -> Vec2,
+) {
+    let (position, radius) = (pose.position, pose.radius);
+    let pixel = radius * PIXEL;
+    let rise = pose.hop * pixel;
+    let lean = pose.lean * LEAN[0] * pixel;
+    let dip = pose.lean * DIP[0] * pixel;
+
+    let trim = RenderColor::rgb(0.97, 0.97, 0.99);
+    let red = RenderColor::rgb(0.88, 0.13, 0.16);
+    let red_hi = RenderColor::rgb(0.97, 0.25, 0.24);
+    let red_dark = RenderColor::rgb(0.68, 0.09, 0.12);
+
+    // Coordinates are `(row_above_body_bottom, column, color)`.
+    // Duck head top (`ART[0]`) sits at `y_row = 8`, cols `7..=10`.
+    let pixels: [(i32, i32, RenderColor); 21] = [
+        // White fluffy fur brim along the crown (`y_row = 9`).
+        (9, 6, trim),
+        (9, 7, trim),
+        (9, 8, trim),
+        (9, 9, trim),
+        (9, 10, trim),
+        (9, 11, trim),
+        // Red cap lower tier (`y_row = 10`).
+        (10, 6, red_dark),
+        (10, 7, red),
+        (10, 8, red),
+        (10, 9, red_hi),
+        (10, 10, red),
+        // Red cap upper tier (`y_row = 11`).
+        (11, 6, red),
+        (11, 7, red),
+        (11, 8, red_hi),
+        (11, 9, red),
+        // Crown peak & playful backward droop (`y_row = 12` & trailing tail).
+        (12, 6, red),
+        (12, 7, red_hi),
+        (11, 5, red_dark),
+        (10, 4, red_dark),
+        // Fluffy dangling white pom-pom behind the head.
+        (9, 3, trim),
+        (9, 4, trim),
+    ];
+
+    for (y_row, column, color) in pixels {
+        let offset_x = (column as f32 - MIDDLE) * pixel + lean;
+        let min = position
+            + Vec2::new(
+                if pose.facing > 0.0 {
+                    offset_x
+                } else {
+                    -offset_x - pixel
+                },
+                -radius + y_row as f32 * pixel + rise - dip,
+            );
+        rect(
+            frame,
+            place,
+            min,
+            min + Vec2::new(pixel, pixel),
+            color,
+            layer,
+            1.0,
+        );
+    }
+}
+
 /// Exact world-space `(min, max)` rectangles of every rendered duck pixel for
 /// silhouette clearance tests.
 #[cfg(test)]

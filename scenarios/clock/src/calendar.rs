@@ -18,8 +18,16 @@ impl ClockDate {
         [self.year, self.month as u16, self.day as u16]
     }
 
+    pub const fn year(self) -> u16 {
+        self.year
+    }
+
     pub const fn month(self) -> u8 {
         self.month
+    }
+
+    pub const fn day(self) -> u8 {
+        self.day
     }
 
     /// The day before, across months and years, or None before the first.

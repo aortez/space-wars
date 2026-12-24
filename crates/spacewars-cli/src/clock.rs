@@ -951,6 +951,7 @@ fn print_arena(arena: &ClockArenaState) {
                 ClockArenaOwner::Visit => "visit".into(),
                 ClockArenaOwner::Event { event } => format!("event {}", event.as_str()),
                 ClockArenaOwner::Evergreen => "evergreen".into(),
+                ClockArenaOwner::Presents => "presents".into(),
                 ClockArenaOwner::Soil => "soil".into(),
                 ClockArenaOwner::Fixture { index } => format!("fixture {index}"),
                 ClockArenaOwner::Spider => "spider".into(),

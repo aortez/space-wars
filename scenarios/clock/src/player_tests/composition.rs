@@ -88,6 +88,7 @@ fn next_event_cycles_compatible_events_and_blocked_previews_do_not_evict_anythin
                         | ClockEventKind::Chess
                         | ClockEventKind::Cocoa
                         | ClockEventKind::Life
+                        | ClockEventKind::Santa
                 )
             })
             .filter(|k| cycle == 0 || *k != ClockEventKind::Crow)

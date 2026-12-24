@@ -30,6 +30,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
         .and_then(|visit| visit.duck().door())
         .or_else(|| match &state.active_event {
             Some(crate::events::ActiveEvent::Cocoa(visit)) => visit.door(),
+            Some(crate::events::ActiveEvent::Santa(visit)) => visit.door(),
             Some(crate::events::ActiveEvent::Snow(snow)) => snow.door(),
             _ => None,
         });

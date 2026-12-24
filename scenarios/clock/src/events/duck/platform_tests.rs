@@ -752,6 +752,7 @@ fn mixed_spawns_replay_both_personalities_without_changing_courses_or_schedules(
                     evergreen: false,
                     cocoa: false,
                     life: false,
+                    santa: false,
                 },
                 ..ClockConfig::default()
             },

@@ -1170,7 +1170,7 @@ restart and a relaunch.
 
 Choose **Clock → Settings → Event Profile** using touch, keyboard, or gamepad.
 The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, **Snow**, **Evergreen**, **Cocoa** and **Game of Life** controls select the periodic event mix.
-**Digit Slide** enables minute-change transitions. All switches
+**Digit Slide** enables minute-change transitions, and **Santa** enables the calendar-triggered Christmas Eve midnight visit. All switches
 default to On and are saved with the other Clock settings. These values
 can also be changed live through **Pause → Settings → Events**, without relaunching.
 
@@ -8103,10 +8103,10 @@ reading older payloads. Use matching client and CLI builds. Version 39 adds Game
 adds the Fireside Cocoa event, the `snow_amount` setting, and deep snowpack
 diagnostics (`deep_drift` and `peak_drift_milli`).
 Clock requests and replies must use the current schema. The internal
-Clock action payload is version 20.
+Clock action payload is version 21.
 Event ordinals 0–9 are unchanged. Cell Swap is 10, Snow is 17, Evergreen is
-18, Cocoa is 19 and Game of Life is 20. Configure contains a little-endian u32 switch mask
-(bits 0–20, one per event, with unknown bits rejected),
+18, Cocoa is 19, Game of Life is 20 and Santa is 21. Configure contains a little-endian u32 switch mask
+(bits 0–21, one per event, with unknown bits rejected),
 validated recipe and rain-amount bytes, a `show_date` byte (0/1),
 font ID, rotation (0/1) and nonempty four-bit font-pool bytes, a crow-water-tolerance
 byte (0 Varied, 1 Shy, 2 Hardy), a lamps byte (0 Steady, 1 Lively), a theme byte
@@ -8167,8 +8167,25 @@ Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
 tick. A raw `clock trigger` request must include schema version 39, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`,
 `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`,
-`tanks`, `chess`, `snow`, `evergreen`, `cocoa` or `life`), `expected_scenario_revision`, and
+`tanks`, `chess`, `snow`, `evergreen`, `cocoa`, `life` or `santa`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
+
+### Santa Duck and Christmas presents
+
+Around midnight on Christmas Eve (`Dec 24 23:59:15–59` hush, arriving at
+`Dec 25 00:00:00` with a catch-up window through `00:30:59`, once per year;
+always previewable from **Events → Santa** or `spacewars-cli clock trigger santa`),
+Santa Duck enters through the room's hinged wooden door wearing a pixel-art
+red-and-white Santa hat and carrying a velvet gift sack. Santa sets three to
+four physical wrapped gift boxes beside the tallest resident evergreen (or on a
+clear stretch of the wooden floor), gives two celebratory hops, and leaves
+through the doorway while the presents stay behind in `ClockArena`
+(`Owner::Presents`) through December 25, bumpable by passing visitors and
+clearing automatically on December 26.
+
+| Santa Duck admiring the wrapped pile under the tree | Presents remaining on Christmas morning |
+| --- | --- |
+| ![Santa Duck with hat, gift sack, and presents](screenshots/clock/santa-duck.png) | ![Wrapped physical presents beneath the lit evergreen](screenshots/clock/santa-presents.png) |
 
 ## Verification
 

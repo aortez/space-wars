@@ -97,6 +97,7 @@ impl ClockState {
                     | ClockEventKind::Tanks
                     | ClockEventKind::Chess
                     | ClockEventKind::Cocoa
+                    | ClockEventKind::Santa
                     | ClockEventKind::Life
             ) || (kind == ClockEventKind::Meltdown
                 && self.config.water_lab != ClockWaterLab::Off))
@@ -127,6 +128,7 @@ impl ClockState {
             evergreen: enabled(ClockEventKind::Evergreen),
             cocoa: enabled(ClockEventKind::Cocoa),
             life: enabled(ClockEventKind::Life),
+            santa: enabled(ClockEventKind::Santa),
         };
         self.schedule
             .configure(self.config.event_profile, effective);

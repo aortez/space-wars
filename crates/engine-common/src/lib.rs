@@ -908,6 +908,7 @@ pub struct ClockMarqueeState {
 pub enum ClockEventTrigger {
     Periodic,
     TimeChange,
+    Calendar,
 }
 
 impl ClockEventTrigger {
@@ -915,6 +916,7 @@ impl ClockEventTrigger {
         match self {
             Self::Periodic => "periodic",
             Self::TimeChange => "time-change",
+            Self::Calendar => "calendar",
         }
     }
 }
@@ -1014,10 +1016,11 @@ pub enum ClockEventKind {
     Evergreen = 18,
     Cocoa = 19,
     Life = 20,
+    Santa = 21,
 }
 
 impl ClockEventKind {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Falling,
         Self::ColorCycle,
         Self::Meltdown,
@@ -1039,6 +1042,7 @@ impl ClockEventKind {
         Self::Evergreen,
         Self::Cocoa,
         Self::Life,
+        Self::Santa,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1064,6 +1068,7 @@ impl ClockEventKind {
             Self::Evergreen => "evergreen",
             Self::Cocoa => "cocoa",
             Self::Life => "life",
+            Self::Santa => "santa",
         }
     }
 
@@ -1090,6 +1095,7 @@ impl ClockEventKind {
             Self::Evergreen => "Evergreen",
             Self::Cocoa => "Cocoa",
             Self::Life => "Game of Life",
+            Self::Santa => "Santa",
         }
     }
 }
@@ -1157,6 +1163,7 @@ pub struct ClockEvents {
     pub evergreen: bool,
     pub cocoa: bool,
     pub life: bool,
+    pub santa: bool,
 }
 
 impl Default for ClockEvents {
@@ -1183,6 +1190,7 @@ impl Default for ClockEvents {
             evergreen: true,
             cocoa: true,
             life: true,
+            santa: true,
         }
     }
 }
@@ -1211,6 +1219,7 @@ impl ClockEvents {
             ClockEventKind::Evergreen => self.evergreen,
             ClockEventKind::Cocoa => self.cocoa,
             ClockEventKind::Life => self.life,
+            ClockEventKind::Santa => self.santa,
         }
     }
 }
