@@ -172,29 +172,18 @@ fn propagate(
     };
     const INTERVAL: usize = STEPS / 24;
     wave.drift(dt);
-    for frame_idx in 0..24 {
-        let first_step = frame_idx * INTERVAL + 1;
-        wave.run_steps(
-            &links,
-            integration,
-            contact_proj,
-            first_step,
-            INTERVAL,
-            STEPS,
-            burst,
-            open,
-        );
-        burst.frames.push(
-            mesh.cells
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &c)| {
-                    let load = wave.take_peak(i);
-                    (load.abs() > 0.0001).then(|| (field.cell_center(c), load))
-                })
-                .collect(),
-        );
-    }
+    wave.run_all_frames(
+        &mesh.cells,
+        field,
+        &links,
+        integration,
+        contact_proj,
+        INTERVAL,
+        24,
+        STEPS,
+        burst,
+        open,
+    );
     for (i, n) in nodes.iter_mut().enumerate() {
         *n = wave.get(i);
     }

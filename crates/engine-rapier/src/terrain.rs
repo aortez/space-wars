@@ -174,20 +174,25 @@ impl TerrainAssembly {
         {
             return None;
         }
-        let mut rebuilt = 0;
         let motion = world.motion(self.body)?;
         let old_center = world.center_of_mass(self.body)?;
+        let mut dirty_indices = Vec::new();
         for chunk in geometry.chunks() {
-            if self.revisions[chunk.id.0 as usize] == Some(chunk.generation) {
+            let index = chunk.id.0 as usize;
+            if self.revisions[index] == Some(chunk.generation) {
                 continue;
             }
-            let index = chunk.id.0 as usize;
             // Durability is material state, not a collider change. Keep existing
             // handles and solver contacts when the derived shapes are unchanged.
             if self.shapes[index].0 == chunk.rectangles && self.shapes[index].1 == chunk.polygons {
                 self.revisions[index] = Some(chunk.generation);
                 continue;
             }
+            dirty_indices.push(index);
+        }
+
+        let collect_events = world.collects_events();
+        let build_chunk_colliders = |chunk: &ChunkGeometry| {
             let role = ColliderRole::new(self.spec.first_chunk_role + chunk.id.0);
             let mut colliders: Vec<_> = chunk
                 .rectangles
@@ -266,10 +271,50 @@ impl TerrainAssembly {
                 };
                 colliders = vec![compound];
             }
-            if !world.replace_colliders(self.body, role, &colliders) {
+            let builders = PhysicsWorld::build_role_colliders(
+                self.body.entity,
+                role,
+                &colliders,
+                collect_events,
+            )?;
+            Some((role, builders))
+        };
+
+        let chunks = geometry.chunks();
+        let built: Vec<_> = if dirty_indices.len() >= 2 && engine_core::parallel::enabled() {
+            let mid = dirty_indices.len() / 2;
+            let (left_idx, right_idx) = dirty_indices.split_at(mid);
+            let (mut left, right) = engine_core::parallel::join(
+                || {
+                    left_idx
+                        .iter()
+                        .map(|&index| (index, build_chunk_colliders(&chunks[index])))
+                        .collect::<Vec<_>>()
+                },
+                || {
+                    right_idx
+                        .iter()
+                        .map(|&index| (index, build_chunk_colliders(&chunks[index])))
+                        .collect::<Vec<_>>()
+                },
+            );
+            left.extend(right);
+            left
+        } else {
+            dirty_indices
+                .iter()
+                .map(|&index| (index, build_chunk_colliders(&chunks[index])))
+                .collect()
+        };
+
+        let mut rebuilt = 0;
+        for (index, built_chunk) in built {
+            let (role, builders) = built_chunk?;
+            let chunk = &chunks[index];
+            if !world.replace_built_colliders(self.body, role, builders) {
                 return None;
             }
-            self.revisions[chunk.id.0 as usize] = Some(chunk.generation);
+            self.revisions[index] = Some(chunk.generation);
             let shapes = &mut Arc::make_mut(&mut self.shapes)[index];
             shapes.0.clone_from(&chunk.rectangles);
             shapes.1.clone_from(&chunk.polygons);

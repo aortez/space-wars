@@ -353,6 +353,9 @@ pub(super) struct ContactProjection {
     pub inertia: f32,
 }
 
+#[repr(align(64))]
+struct CachePadded<T>(T);
+
 pub(super) struct Wave {
     slots: Vec<(usize, usize)>,
     cells: Vec<Cells>,
@@ -371,6 +374,8 @@ pub(super) struct Wave {
     cells_next: Vec<Cells>,
     peaks_next: Vec<Four>,
     from_left_r: Vec<Incoming>,
+    seam_pos: Vec<u16>,
+    seam_right: Vec<Response>,
     par_split: Option<(usize, Vec<usize>)>,
 }
 
@@ -441,6 +446,15 @@ impl Wave {
         }
         let ring_len = (max_delta + 1).next_power_of_two();
         let par_split = find_parallel_split(&compact);
+        let (seam_pos, seam_right) = if let Some((mid, ref seam)) = par_split {
+            let mut pos = vec![u16::MAX; mid];
+            for (k, &strip) in seam.iter().enumerate() {
+                pos[strip] = k as u16;
+            }
+            (pos, vec![Response::default(); seam.len()])
+        } else {
+            (Vec::new(), Vec::new())
+        };
         Self {
             slots,
             cells,
@@ -454,6 +468,8 @@ impl Wave {
             cells_next: Vec::new(),
             peaks_next: Vec::new(),
             from_left_r: Vec::new(),
+            seam_pos,
+            seam_right,
             par_split,
         }
     }
@@ -478,6 +494,7 @@ impl Wave {
         self.cells[i].set(lane, node);
     }
 
+    #[cfg(test)]
     pub fn take_peak(&mut self, index: usize) -> f32 {
         let (i, lane) = self.slots[index];
         std::mem::take(&mut self.peaks[i].as_mut_array()[lane])
@@ -515,6 +532,7 @@ impl Wave {
         }
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn run_steps(
         &mut self,
@@ -527,60 +545,143 @@ impl Wave {
         burst: &mut Burst,
         open: &mut BTreeSet<Edge>,
     ) {
-        let pow2_mass = is_exact_pow2(step.mass);
-        if count > 0 && self.par_split.is_some() && engine_core::parallel::enabled() {
-            if pow2_mass {
-                self.run_steps_parallel::<true>(
-                    links,
-                    step,
-                    contact,
-                    first_step,
-                    count,
-                    total_steps,
-                    burst,
-                    open,
-                );
-            } else {
-                self.run_steps_parallel::<false>(
-                    links,
-                    step,
-                    contact,
-                    first_step,
-                    count,
-                    total_steps,
-                    burst,
-                    open,
-                );
-            }
-            return;
-        }
-        self.run_steps_seq(
+        self.run_frames_inner(
             links,
             step,
             contact,
             first_step,
             count,
+            1,
             total_steps,
-            pow2_mass,
             burst,
             open,
+            |_, _| {},
         );
     }
 
+    /// Run all `frames` intervals of `interval` steps inside a single parallel
+    /// region so the helper thread stays hot across frame boundaries without
+    /// repeated condvar wakeups, falling back sequentially only on fracturing
+    /// steps.
     #[allow(clippy::too_many_arguments)]
-    fn run_steps_seq(
+    pub fn run_all_frames(
+        &mut self,
+        cells: &[CellCoord],
+        field: &Terrain,
+        links: &[Joint],
+        step: Step,
+        contact: ContactProjection,
+        interval: usize,
+        frames: usize,
+        total_steps: usize,
+        burst: &mut Burst,
+        open: &mut BTreeSet<Edge>,
+    ) {
+        let mut frame_bufs: Vec<Vec<(Vec2, f32)>> = Vec::with_capacity(frames);
+        self.run_frames_inner(
+            links,
+            step,
+            contact,
+            1,
+            interval,
+            frames,
+            total_steps,
+            burst,
+            open,
+            |peaks, slots| {
+                frame_bufs.push(
+                    cells
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, &c)| {
+                            let (strip, lane) = slots[i];
+                            let load = std::mem::take(&mut peaks[strip].as_mut_array()[lane]);
+                            (load.abs() > 0.0001).then(|| (field.cell_center(c), load))
+                        })
+                        .collect(),
+                );
+            },
+        );
+        burst.frames.extend(frame_bufs);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_frames_inner(
         &mut self,
         links: &[Joint],
         step: Step,
         contact: ContactProjection,
         first_step: usize,
-        count: usize,
+        interval: usize,
+        frames: usize,
+        total_steps: usize,
+        burst: &mut Burst,
+        open: &mut BTreeSet<Edge>,
+        mut on_frame: impl FnMut(&mut [Four], &[(usize, usize)]) + Send,
+    ) {
+        let pow2_mass = is_exact_pow2(step.mass);
+        let total_count = interval * frames;
+        if total_count > 0 && self.par_split.is_some() && engine_core::parallel::enabled() {
+            if pow2_mass {
+                self.run_frames_parallel::<true>(
+                    links,
+                    step,
+                    contact,
+                    first_step,
+                    interval,
+                    total_count,
+                    total_steps,
+                    burst,
+                    open,
+                    &mut on_frame,
+                );
+            } else {
+                self.run_frames_parallel::<false>(
+                    links,
+                    step,
+                    contact,
+                    first_step,
+                    interval,
+                    total_count,
+                    total_steps,
+                    burst,
+                    open,
+                    &mut on_frame,
+                );
+            }
+            return;
+        }
+        self.run_frames_seq(
+            links,
+            step,
+            contact,
+            first_step,
+            interval,
+            total_count,
+            total_steps,
+            pow2_mass,
+            burst,
+            open,
+            &mut on_frame,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_frames_seq(
+        &mut self,
+        links: &[Joint],
+        step: Step,
+        contact: ContactProjection,
+        first_step: usize,
+        interval: usize,
+        total_count: usize,
         total_steps: usize,
         pow2_mass: bool,
         burst: &mut Burst,
         open: &mut BTreeSet<Edge>,
+        on_frame: &mut (impl FnMut(&mut [Four], &[(usize, usize)]) + Send),
     ) {
-        for s in 0..count {
+        for s in 0..total_count {
             let cur_step = first_step + s;
             let ms = cur_step as f32 * step.dt * 1000.;
             self.apply_contact(contact);
@@ -591,20 +692,25 @@ impl Wave {
                 (true, false) => self.transmit_step::<true, false>(links, step, ms, burst, open),
                 (false, false) => self.transmit_step::<false, false>(links, step, ms, burst, open),
             }
+            if interval > 0 && (s + 1).is_multiple_of(interval) {
+                on_frame(&mut self.peaks, &self.slots);
+            }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_steps_parallel<const POW2_MASS: bool>(
+    fn run_frames_parallel<const POW2_MASS: bool>(
         &mut self,
         links: &[Joint],
         step: Step,
         contact: ContactProjection,
         first_step: usize,
-        count: usize,
+        interval: usize,
+        total_count: usize,
         total_steps: usize,
         burst: &mut Burst,
         open: &mut BTreeSet<Edge>,
+        on_frame: &mut (impl FnMut(&mut [Four], &[(usize, usize)]) + Send),
     ) {
         let n = self.compact.len();
         if self.cells_next.len() != n {
@@ -614,15 +720,15 @@ impl Wave {
                 .resize(self.ring_mask + 1, Incoming::default());
         }
         let mut s = 0usize;
-        while s < count {
+        while s < total_count {
             let Some((mid, seam)) = self.par_split.as_ref() else {
                 break;
             };
             let mid = *mid;
-            let go = AtomicUsize::new(0);
-            let done = AtomicUsize::new(0);
-            let step_flags = AtomicU8::new(0);
-            let worker_hit = AtomicBool::new(false);
+            // Separate Thread 0 and Thread 1 atomics onto distinct 64-byte
+            // cache lines to eliminate false sharing across step barriers.
+            let go = CachePadded((AtomicUsize::new(0), AtomicU8::new(0)));
+            let done = CachePadded((AtomicUsize::new(0), AtomicBool::new(false)));
 
             #[derive(Copy, Clone)]
             struct WavePtrs {
@@ -632,13 +738,16 @@ impl Wave {
                 fl_r: *mut Incoming,
                 compact: *const CompactStrip,
                 full: *const [Faces; 2],
+                seam_pos: *const u16,
+                seam_right: *mut Response,
             }
-            // SAFETY: Thread 0 exclusively writes `dst[1..mid]` and `fl_l`,
-            // while Thread 1 exclusively writes `dst[mid..n]` and `fl_r`. Both
-            // only read `src[0..n]`, `compact`, and `full` during the parallel
-            // region; Thread 0 updates `src` (contact) and `fl_r` (seam) only
-            // before `go.store(seq, Release)` and inspects results only after
-            // `done.load(Acquire) == seq`.
+            // SAFETY: Thread 0 exclusively writes `dst[1..mid]`, `fl_l`, and
+            // `seam_right`, while Thread 1 exclusively writes `dst[mid..n]` and
+            // `fl_r`. Both only read `src[0..n]`, `compact`, and `full` during
+            // the parallel region; Thread 0 updates `src` (contact), `fl_r`
+            // (seam), and `peaks` (on frame boundaries) only while Thread 1 is
+            // parked before `go.0.0.store(seq, Release)` and inspects results
+            // only after `done.0.0.load(Acquire) == seq`.
             unsafe impl Send for WavePtrs {}
             unsafe impl Sync for WavePtrs {}
 
@@ -649,6 +758,8 @@ impl Wave {
                 fl_r: self.from_left_r.as_mut_ptr(),
                 compact: self.compact.as_ptr(),
                 full: self.full_faces.as_ptr(),
+                seam_pos: self.seam_pos.as_ptr(),
+                seam_right: self.seam_right.as_mut_ptr(),
             };
             let ring_mask = self.ring_mask;
             let base_k = self.base_k;
@@ -677,17 +788,17 @@ impl Wave {
             let joined = engine_core::parallel::try_join(
                 || {
                     let ptrs = ptrs;
-                    let _finish = FinishGuard(&go);
+                    let _finish = FinishGuard(&go.0.0);
                     let mut src_idx = 0usize;
                     let mut seq = 0usize;
                     let mut cur_s = s;
                     let mut broke = false;
-                    while cur_s < count {
+                    while cur_s < total_count {
                         let cur_step = first_step + cur_s;
                         let drift_next = cur_step < total_steps;
                         let dst_idx = src_idx ^ 1;
-                        // SAFETY: `Thread 1` is parked at the `go` barrier and
-                        // does not read `src_idx` or `fl_r` until `go` advances.
+                        // SAFETY: Thread 1 is parked at `go` and does not read
+                        // `src_idx`, `fl_r`, or `seam_right` until `go` advances.
                         unsafe {
                             apply_contact_ptr(ptrs.cells[src_idx], slots, contact);
                             if seed_seam(
@@ -696,6 +807,7 @@ impl Wave {
                                 ptrs.compact,
                                 ptrs.full,
                                 ptrs.fl_r,
+                                ptrs.seam_right,
                                 ring_mask,
                                 base_k,
                                 step,
@@ -707,14 +819,14 @@ impl Wave {
                             }
                         }
                         seq += 1;
-                        step_flags.store(
+                        go.0.1.store(
                             (src_idx as u8) | ((drift_next as u8) << 1),
                             Ordering::Relaxed,
                         );
-                        go.store(seq, Ordering::Release);
+                        go.0.0.store(seq, Ordering::Release);
                         let hit_l = unsafe {
                             if drift_next {
-                                sweep_range_double_buf::<true, POW2_MASS>(
+                                sweep_range_double_buf::<true, POW2_MASS, true>(
                                     1,
                                     mid,
                                     mid,
@@ -734,9 +846,11 @@ impl Wave {
                                     step,
                                     fracture,
                                     work,
+                                    ptrs.seam_pos,
+                                    ptrs.seam_right,
                                 )
                             } else {
-                                sweep_range_double_buf::<false, POW2_MASS>(
+                                sweep_range_double_buf::<false, POW2_MASS, true>(
                                     1,
                                     mid,
                                     mid,
@@ -756,6 +870,8 @@ impl Wave {
                                     step,
                                     fracture,
                                     work,
+                                    ptrs.seam_pos,
+                                    ptrs.seam_right,
                                 )
                             }
                         };
@@ -764,7 +880,7 @@ impl Wave {
                             panic!("injected shatter wave caller panic");
                         }
                         let d = loop {
-                            let v = done.load(Ordering::Acquire);
+                            let v = done.0.0.load(Ordering::Acquire);
                             if v >= seq {
                                 break v;
                             }
@@ -775,23 +891,31 @@ impl Wave {
                             // output so `try_join` propagates the helper panic.
                             break;
                         }
-                        let hit_r = worker_hit.load(Ordering::Relaxed);
+                        let hit_r = done.0.1.load(Ordering::Relaxed);
                         if hit_l || hit_r {
                             broke = true;
                             break;
                         }
                         src_idx = dst_idx;
                         cur_s += 1;
+                        if interval > 0 && cur_s.is_multiple_of(interval) {
+                            // SAFETY: Thread 1 has signalled `done == seq` and is
+                            // parked at `go`; Thread 0 has exclusive access to
+                            // `peaks[src_idx]`.
+                            let peaks_slice =
+                                unsafe { std::slice::from_raw_parts_mut(ptrs.peaks[src_idx], n) };
+                            on_frame(peaks_slice, slots);
+                        }
                     }
                     (cur_s, src_idx, broke)
                 },
                 || {
                     let ptrs = ptrs;
-                    let mut abort_guard = WorkerAbortGuard(&done, false);
+                    let mut abort_guard = WorkerAbortGuard(&done.0.0, false);
                     let mut expected = 1usize;
                     loop {
                         let g = loop {
-                            let v = go.load(Ordering::Acquire);
+                            let v = go.0.0.load(Ordering::Acquire);
                             if v >= expected {
                                 break v;
                             }
@@ -805,13 +929,13 @@ impl Wave {
                         if inject_panic == 2 {
                             panic!("injected shatter wave helper panic");
                         }
-                        let flags = step_flags.load(Ordering::Relaxed);
+                        let flags = go.0.1.load(Ordering::Relaxed);
                         let src_idx = (flags & 1) as usize;
                         let dst_idx = src_idx ^ 1;
                         let drift_next = (flags & 2) != 0;
                         let hit_r = unsafe {
                             if drift_next {
-                                sweep_range_double_buf::<true, POW2_MASS>(
+                                sweep_range_double_buf::<true, POW2_MASS, false>(
                                     mid,
                                     n,
                                     n,
@@ -831,9 +955,11 @@ impl Wave {
                                     step,
                                     fracture,
                                     work,
+                                    core::ptr::null(),
+                                    core::ptr::null(),
                                 )
                             } else {
-                                sweep_range_double_buf::<false, POW2_MASS>(
+                                sweep_range_double_buf::<false, POW2_MASS, false>(
                                     mid,
                                     n,
                                     n,
@@ -853,27 +979,31 @@ impl Wave {
                                     step,
                                     fracture,
                                     work,
+                                    core::ptr::null(),
+                                    core::ptr::null(),
                                 )
                             }
                         };
-                        worker_hit.store(hit_r, Ordering::Relaxed);
-                        done.store(expected, Ordering::Release);
+                        done.0.1.store(hit_r, Ordering::Relaxed);
+                        done.0.0.store(expected, Ordering::Release);
                         expected += 1;
                     }
                 },
             );
 
             let Ok(((cur_s, src_idx, broke), ())) = joined else {
-                self.run_steps_seq(
+                self.run_frames_seq(
                     links,
                     step,
                     contact,
                     first_step + s,
-                    count - s,
+                    interval,
+                    total_count - s,
                     total_steps,
                     POW2_MASS,
                     burst,
                     open,
+                    on_frame,
                 );
                 return;
             };
@@ -895,6 +1025,9 @@ impl Wave {
                     self.transmit_step::<false, POW2_MASS>(links, step, ms, burst, open);
                 }
                 s = cur_s + 1;
+                if interval > 0 && s.is_multiple_of(interval) {
+                    on_frame(&mut self.peaks, &self.slots);
+                }
             } else {
                 s = cur_s;
             }
@@ -1347,11 +1480,11 @@ unsafe fn apply_contact_ptr(cells_ptr: *mut Cells, slots: &[(usize, usize)], c: 
 
 #[cold]
 #[inline(never)]
-fn seam_actually_breaks(face: &Faces, right_energy: Four, fracture: f32, work: f32) -> bool {
-    if !right_energy.simd_ge(face.price).any() {
+fn face_actually_breaks(face: &Faces, energy: Four, fracture: f32, work: f32) -> bool {
+    if !energy.simd_ge(face.price).any() {
         return false;
     }
-    let e = right_energy.as_array();
+    let e = energy.as_array();
     let p = face.price.as_array();
     for lane in 0..4 {
         if e[lane] >= p[lane] && fracture + p[lane] <= work {
@@ -1394,6 +1527,7 @@ unsafe fn seed_seam(
     compact_ptr: *const CompactStrip,
     full_ptr: *const [Faces; 2],
     fl_r_ptr: *mut Incoming,
+    seam_right_ptr: *mut Response,
     ring_mask: usize,
     base_k: [f32; 3],
     step: Step,
@@ -1406,7 +1540,7 @@ unsafe fn seed_seam(
     let v_kx = Four::splat(base_k[0]);
     let v_ky = Four::splat(base_k[1]);
     let v_kt = Four::splat(base_k[2]);
-    for &i in seam {
+    for (k, &i) in seam.iter().enumerate() {
         let cs = unsafe { *compact_ptr.add(i) };
         let right_idx = cs.right as usize;
         let min_p = Four::splat(cs.min_price);
@@ -1426,7 +1560,7 @@ unsafe fn seed_seam(
             eval_response::<false>(hkx, hky, hkt, h_open, a, b, h, damp, dt)
         };
         if right.energy.simd_ge(min_p).any()
-            && seam_actually_breaks(
+            && face_actually_breaks(
                 unsafe { &(*full_ptr.add(i))[0] },
                 right.energy,
                 fracture,
@@ -1441,6 +1575,7 @@ unsafe fn seed_seam(
         }
         let h_right_shear = h * right.shear;
         unsafe {
+            *seam_right_ptr.add(k) = right;
             *fl_r_ptr.add(right_idx & ring_mask) = Incoming {
                 fx: -right.axial,
                 fy: -right.shear,
@@ -1454,7 +1589,11 @@ unsafe fn seed_seam(
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-unsafe fn sweep_range_double_buf<const DRIFT_NEXT: bool, const POW2_MASS: bool>(
+unsafe fn sweep_range_double_buf<
+    const DRIFT_NEXT: bool,
+    const POW2_MASS: bool,
+    const HAS_SEAM: bool,
+>(
     lo: usize,
     hi: usize,
     right_limit: usize,
@@ -1474,6 +1613,8 @@ unsafe fn sweep_range_double_buf<const DRIFT_NEXT: bool, const POW2_MASS: bool>(
     step: Step,
     fracture: f32,
     work: f32,
+    seam_pos_ptr: *const u16,
+    seam_right_ptr: *const Response,
 ) -> bool {
     let dt = Four::splat(step.dt);
     let damp = Four::splat(step.damping);
@@ -1495,66 +1636,103 @@ unsafe fn sweep_range_double_buf<const DRIFT_NEXT: bool, const POW2_MASS: bool>(
             let above_idx = cs.above as usize;
             let min_p = Four::splat(cs.min_price);
             let mut a = *src_cells.add(i);
-            let b = *src_cells.add(right_idx);
             let c = a.upper(*src_cells.add(above_idx));
+            let is_seam = HAS_SEAM && right_idx >= right_limit;
 
-            let (right, top) = if cs.is_all_intact() {
-                let right = eval_response_intact::<false>(v_kx, v_ky, v_kt, a, b, h, damp, dt);
-                let top = eval_response_intact::<true>(v_kx, v_ky, v_kt, a, c, h, damp, dt);
-                if (right.energy.simd_ge(min_p) | top.energy.simd_ge(min_p)).any()
-                    && strip_actually_breaks(
-                        &*full_ptr.add(i),
-                        right.energy,
-                        top.energy,
-                        fracture,
-                        work,
-                    )
-                {
-                    return true;
-                }
-                (right, top)
-            } else {
-                let h_open = Four::from_array(LANE_MASKS[(!cs.closed_h & 0x0F) as usize]);
-                let (hkx, hky, hkt) = if (cs.h_meta & FLAG_SPECIAL) == 0 {
-                    let mask = Four::from_array(LANE_MASKS[(cs.h_meta & 0x0F) as usize]);
-                    (v_kx & mask, v_ky & mask, v_kt & mask)
+            let (right, top) = if is_seam {
+                // `seed_seam` already evaluated, fracture-checked, and released
+                // the horizontal seam response; reuse it directly.
+                let right = *seam_right_ptr.add(*seam_pos_ptr.add(i) as usize);
+                let top = if cs.is_all_intact() {
+                    let top = eval_response_intact::<true>(v_kx, v_ky, v_kt, a, c, h, damp, dt);
+                    if top.energy.simd_ge(min_p).any()
+                        && face_actually_breaks(&(*full_ptr.add(i))[1], top.energy, fracture, work)
+                    {
+                        return true;
+                    }
+                    top
                 } else {
-                    let f = &(*full_ptr.add(i))[0];
-                    (f.k[0], f.k[1], f.k[2])
-                };
-                let mut right = eval_response::<false>(hkx, hky, hkt, h_open, a, b, h, damp, dt);
-
-                let v_open = Four::from_array(LANE_MASKS[(!cs.closed_v & 0x0F) as usize]);
-                let (vkx, vky, vkt) = if (cs.v_meta & FLAG_SPECIAL) == 0 {
-                    let mask = Four::from_array(LANE_MASKS[(cs.v_meta & 0x0F) as usize]);
-                    (v_kx & mask, v_ky & mask, v_kt & mask)
-                } else {
-                    let f = &(*full_ptr.add(i))[1];
-                    (f.k[0], f.k[1], f.k[2])
-                };
-                let mut top = eval_response::<true>(vkx, vky, vkt, v_open, a, c, h, damp, dt);
-
-                if (right.energy.simd_ge(min_p) | top.energy.simd_ge(min_p)).any()
-                    && strip_actually_breaks(
-                        &*full_ptr.add(i),
-                        right.energy,
-                        top.energy,
-                        fracture,
-                        work,
-                    )
-                {
-                    return true;
-                }
-
-                if ((cs.h_meta | cs.v_meta) & FLAG_OPEN) != 0 {
-                    if (cs.h_meta & FLAG_OPEN) != 0 {
-                        release_with_mask(&mut right, h_open, b.u[0] - a.u[0]);
+                    let v_open = Four::from_array(LANE_MASKS[(!cs.closed_v & 0x0F) as usize]);
+                    let (vkx, vky, vkt) = if (cs.v_meta & FLAG_SPECIAL) == 0 {
+                        let mask = Four::from_array(LANE_MASKS[(cs.v_meta & 0x0F) as usize]);
+                        (v_kx & mask, v_ky & mask, v_kt & mask)
+                    } else {
+                        let f = &(*full_ptr.add(i))[1];
+                        (f.k[0], f.k[1], f.k[2])
+                    };
+                    let mut top = eval_response::<true>(vkx, vky, vkt, v_open, a, c, h, damp, dt);
+                    if top.energy.simd_ge(min_p).any()
+                        && face_actually_breaks(&(*full_ptr.add(i))[1], top.energy, fracture, work)
+                    {
+                        return true;
                     }
                     if (cs.v_meta & FLAG_OPEN) != 0 {
                         release_with_mask(&mut top, v_open, c.u[1] - a.u[1]);
                     }
-                }
+                    top
+                };
                 (right, top)
+            } else {
+                let b = *src_cells.add(right_idx);
+                if cs.is_all_intact() {
+                    let right = eval_response_intact::<false>(v_kx, v_ky, v_kt, a, b, h, damp, dt);
+                    let top = eval_response_intact::<true>(v_kx, v_ky, v_kt, a, c, h, damp, dt);
+                    if (right.energy.simd_ge(min_p) | top.energy.simd_ge(min_p)).any()
+                        && strip_actually_breaks(
+                            &*full_ptr.add(i),
+                            right.energy,
+                            top.energy,
+                            fracture,
+                            work,
+                        )
+                    {
+                        return true;
+                    }
+                    (right, top)
+                } else {
+                    let h_open = Four::from_array(LANE_MASKS[(!cs.closed_h & 0x0F) as usize]);
+                    let (hkx, hky, hkt) = if (cs.h_meta & FLAG_SPECIAL) == 0 {
+                        let mask = Four::from_array(LANE_MASKS[(cs.h_meta & 0x0F) as usize]);
+                        (v_kx & mask, v_ky & mask, v_kt & mask)
+                    } else {
+                        let f = &(*full_ptr.add(i))[0];
+                        (f.k[0], f.k[1], f.k[2])
+                    };
+                    let mut right =
+                        eval_response::<false>(hkx, hky, hkt, h_open, a, b, h, damp, dt);
+
+                    let v_open = Four::from_array(LANE_MASKS[(!cs.closed_v & 0x0F) as usize]);
+                    let (vkx, vky, vkt) = if (cs.v_meta & FLAG_SPECIAL) == 0 {
+                        let mask = Four::from_array(LANE_MASKS[(cs.v_meta & 0x0F) as usize]);
+                        (v_kx & mask, v_ky & mask, v_kt & mask)
+                    } else {
+                        let f = &(*full_ptr.add(i))[1];
+                        (f.k[0], f.k[1], f.k[2])
+                    };
+                    let mut top = eval_response::<true>(vkx, vky, vkt, v_open, a, c, h, damp, dt);
+
+                    if (right.energy.simd_ge(min_p) | top.energy.simd_ge(min_p)).any()
+                        && strip_actually_breaks(
+                            &*full_ptr.add(i),
+                            right.energy,
+                            top.energy,
+                            fracture,
+                            work,
+                        )
+                    {
+                        return true;
+                    }
+
+                    if ((cs.h_meta | cs.v_meta) & FLAG_OPEN) != 0 {
+                        if (cs.h_meta & FLAG_OPEN) != 0 {
+                            release_with_mask(&mut right, h_open, b.u[0] - a.u[0]);
+                        }
+                        if (cs.v_meta & FLAG_OPEN) != 0 {
+                            release_with_mask(&mut top, v_open, c.u[1] - a.u[1]);
+                        }
+                    }
+                    (right, top)
+                }
             };
 
             let fl_slot = fl_ptr.add(i & ring_mask);
@@ -1575,7 +1753,7 @@ unsafe fn sweep_range_double_buf<const DRIFT_NEXT: bool, const POW2_MASS: bool>(
             b_sample = n_sample;
 
             let h_right_shear = h * right.shear;
-            if right_idx != 0 && right_idx < right_limit {
+            if right_idx != 0 && !is_seam {
                 *fl_ptr.add(right_idx & ring_mask) = Incoming {
                     fx: -right.axial,
                     fy: -right.shear,

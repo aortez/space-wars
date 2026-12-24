@@ -1397,27 +1397,39 @@ impl PhysicsWorld {
     /// Atomically validate and replace one collider role on an existing body.
     /// Call at the lifecycle boundary, outside contact iteration. Motion, joints,
     /// sensors in other roles, and unrelated bodies retain their identities.
-    /// Step the world before querying the new geometry through the broad phase.
-    pub fn replace_colliders(
+    #[inline]
+    pub(crate) fn collects_events(&self) -> bool {
+        self.collect_events
+    }
+
+    pub(crate) fn build_role_colliders(
+        entity: PhysicsId,
+        role: ColliderRole,
+        specs: &[ColliderSpec],
+        collect_events: bool,
+    ) -> Option<Vec<(ColliderId, Collider)>> {
+        let mut ids = BTreeSet::new();
+        let mut builders = Vec::with_capacity(specs.len());
+        for spec in specs {
+            if spec.id.entity != entity || spec.id.role != role || !ids.insert(spec.id) {
+                return None;
+            }
+            let collider = build_collider(spec, collect_events)?;
+            builders.push((spec.id, collider));
+        }
+        builders.sort_by_key(|(id, _)| *id);
+        Some(builders)
+    }
+
+    pub(crate) fn replace_built_colliders(
         &mut self,
         parent: BodyId,
         role: ColliderRole,
-        specs: &[ColliderSpec],
+        builders: Vec<(ColliderId, Collider)>,
     ) -> bool {
         let Some(parent_handle) = self.body_handle(parent) else {
             return false;
         };
-        let mut ids = BTreeSet::new();
-        let mut builders = Vec::with_capacity(specs.len());
-        for spec in specs {
-            if spec.id.entity != parent.entity || spec.id.role != role || !ids.insert(spec.id) {
-                return false;
-            }
-            let Some(collider) = build_collider(spec, self.collect_events) else {
-                return false;
-            };
-            builders.push((spec.id, collider));
-        }
         let old: Vec<_> = self
             .colliders
             .iter()
@@ -1427,7 +1439,6 @@ impl PhysicsWorld {
         if old.iter().any(|entry| entry.parent != parent) {
             return false;
         }
-        builders.sort_by_key(|(id, _)| *id);
         let removed: BTreeSet<_> = old.iter().map(|entry| entry.id).collect();
         if !old.is_empty() || !builders.is_empty() {
             self.invalidate_gravity(GravityInvalidation::ExternalEdit);
@@ -1450,6 +1461,24 @@ impl PhysicsWorld {
             self.register_collider(id, parent, handle);
         }
         true
+    }
+
+    /// Step the world before querying the new geometry through the broad phase.
+    pub fn replace_colliders(
+        &mut self,
+        parent: BodyId,
+        role: ColliderRole,
+        specs: &[ColliderSpec],
+    ) -> bool {
+        if self.body_handle(parent).is_none() {
+            return false;
+        }
+        let Some(builders) =
+            Self::build_role_colliders(parent.entity, role, specs, self.collect_events)
+        else {
+            return false;
+        };
+        self.replace_built_colliders(parent, role, builders)
     }
 
     /// Reshape a cuboid collider where it is: `half` becomes its half extents

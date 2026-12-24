@@ -520,12 +520,14 @@ impl Terrain {
     /// Versioned FNV-1a over canonical little-endian configuration and cell data.
     /// Deliberately excludes revisions and derived caches: this identifies content.
     pub fn hash(&self) -> u64 {
+        const PRIME: u64 = 0x100000001b3;
         let mut hash = 0xcbf29ce484222325u64;
-        let mut write = |bytes: &[u8]| {
-            for byte in bytes {
-                hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
+        #[inline(always)]
+        fn write_bytes(hash: &mut u64, bytes: &[u8]) {
+            for &byte in bytes {
+                *hash = (*hash ^ u64::from(byte)).wrapping_mul(PRIME);
             }
-        };
+        }
         for value in [
             self.version,
             self.width,
@@ -533,17 +535,52 @@ impl Terrain {
             self.cell_size.to_bits(),
             self.materials.len() as u32,
         ] {
-            write(&value.to_le_bytes());
+            write_bytes(&mut hash, &value.to_le_bytes());
         }
         for material in &self.materials {
-            write(&[material.id.0, material.hardness]);
+            hash = (hash ^ u64::from(material.id.0)).wrapping_mul(PRIME);
+            hash = (hash ^ u64::from(material.hardness)).wrapping_mul(PRIME);
         }
-        for cell in &self.cells {
-            write(&[cell.material.0, cell.durability]);
+        // Zero bytes satisfy `(h ^ 0) * P == h * P`, so runs of `Cell::VOID`
+        // collapse into a single `wrapping_pow` multiplication with bit-exact
+        // FNV-1a output.
+        let mut i = 0;
+        let cells = &self.cells;
+        while i < cells.len() {
+            let cell = cells[i];
+            if cell.material.0 == 0 && cell.durability == 0 {
+                let start = i;
+                i += 1;
+                while i < cells.len() && cells[i].material.0 == 0 && cells[i].durability == 0 {
+                    i += 1;
+                }
+                let zero_bytes = (i - start) * 2;
+                hash = hash.wrapping_mul(PRIME.wrapping_pow(zero_bytes as u32));
+            } else {
+                hash = (hash ^ u64::from(cell.material.0)).wrapping_mul(PRIME);
+                hash = (hash ^ u64::from(cell.durability)).wrapping_mul(PRIME);
+                i += 1;
+            }
         }
         if let Some(distances) = &self.distances {
-            for value in distances {
-                write(&value.to_bits().to_le_bytes());
+            let mut j = 0;
+            while j < distances.len() {
+                let bits = distances[j].to_bits();
+                if bits == 0 {
+                    let start = j;
+                    j += 1;
+                    while j < distances.len() && distances[j].to_bits() == 0 {
+                        j += 1;
+                    }
+                    let zero_bytes = (j - start) * 4;
+                    hash = hash.wrapping_mul(PRIME.wrapping_pow(zero_bytes as u32));
+                } else {
+                    hash = (hash ^ u64::from(bits & 0xff)).wrapping_mul(PRIME);
+                    hash = (hash ^ u64::from((bits >> 8) & 0xff)).wrapping_mul(PRIME);
+                    hash = (hash ^ u64::from((bits >> 16) & 0xff)).wrapping_mul(PRIME);
+                    hash = (hash ^ u64::from(bits >> 24)).wrapping_mul(PRIME);
+                    j += 1;
+                }
             }
         }
         hash
@@ -710,12 +747,31 @@ impl TerrainGeometry {
     }
 
     pub fn with_surface(terrain: &Terrain, surface: TerrainSurface) -> Self {
-        Self {
-            chunks: Arc::new(
-                (0..terrain.chunk_count())
+        let count = terrain.chunk_count();
+        let chunks =
+            if count >= 2 && surface != TerrainSurface::Blocks && engine_core::parallel::enabled() {
+                let mid = count / 2;
+                let (mut left, right) = engine_core::parallel::join(
+                    || {
+                        (0..mid)
+                            .map(|i| Self::build_chunk(terrain, ChunkId(i as u32), surface))
+                            .collect::<Vec<_>>()
+                    },
+                    || {
+                        (mid..count)
+                            .map(|i| Self::build_chunk(terrain, ChunkId(i as u32), surface))
+                            .collect::<Vec<_>>()
+                    },
+                );
+                left.extend(right);
+                left
+            } else {
+                (0..count)
                     .map(|i| Self::build_chunk(terrain, ChunkId(i as u32), surface))
-                    .collect(),
-            ),
+                    .collect()
+            };
+        Self {
+            chunks: Arc::new(chunks),
             surface,
         }
     }
@@ -841,7 +897,7 @@ impl TerrainGeometry {
             terrain.chunk_count(),
             "cache belongs to a different terrain"
         );
-        let mut changed = Vec::new();
+        let mut to_rebuild = Vec::new();
         for index in 0..self.chunks.len() {
             let chunk = &self.chunks[index];
             if chunk
@@ -861,10 +917,46 @@ impl TerrainGeometry {
                     }
                     continue;
                 }
-                let rebuilt = Self::build_chunk(terrain, id, self.surface);
-                Arc::make_mut(&mut self.chunks)[index] = rebuilt;
-                changed.push(id);
+                to_rebuild.push((index, id));
             }
+        }
+        if to_rebuild.is_empty() {
+            return Vec::new();
+        }
+        let surface = self.surface;
+        let rebuilt_chunks: Vec<(usize, ChunkGeometry)> = if to_rebuild.len() >= 2
+            && surface != TerrainSurface::Blocks
+            && engine_core::parallel::enabled()
+        {
+            let mid = to_rebuild.len() / 2;
+            let (left_ids, right_ids) = to_rebuild.split_at(mid);
+            let (mut left, right) = engine_core::parallel::join(
+                || {
+                    left_ids
+                        .iter()
+                        .map(|&(idx, id)| (idx, Self::build_chunk(terrain, id, surface)))
+                        .collect::<Vec<_>>()
+                },
+                || {
+                    right_ids
+                        .iter()
+                        .map(|&(idx, id)| (idx, Self::build_chunk(terrain, id, surface)))
+                        .collect::<Vec<_>>()
+                },
+            );
+            left.extend(right);
+            left
+        } else {
+            to_rebuild
+                .iter()
+                .map(|&(idx, id)| (idx, Self::build_chunk(terrain, id, surface)))
+                .collect()
+        };
+        let chunks = Arc::make_mut(&mut self.chunks);
+        let mut changed = Vec::with_capacity(rebuilt_chunks.len());
+        for (index, rebuilt) in rebuilt_chunks {
+            changed.push(rebuilt.id);
+            chunks[index] = rebuilt;
         }
         changed
     }
