@@ -9,6 +9,10 @@ pub const CROW_PROFILE: &str = "crow_controls_v1";
 pub const CROW_SENSES: &str = "crow_polar_v1";
 pub const CROW_SLOTS: [&str; 4] = ["move_x", "flap_y", "flap", "peck"];
 
+pub const TANK_PROFILE: &str = "tank_controls_v1";
+pub const TANK_SENSES: &str = "tank_polar_v1";
+pub const TANK_SLOTS: [&str; 4] = ["drive", "aim", "power", "fire"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrainBinding {
@@ -48,6 +52,14 @@ impl BodyProfile<'static> {
             controls: &CROW_SLOTS,
         }
     }
+
+    pub const fn tank() -> Self {
+        Self {
+            profile: TANK_PROFILE,
+            senses: TANK_SENSES,
+            controls: &TANK_SLOTS,
+        }
+    }
 }
 
 impl BrainBinding {
@@ -64,6 +76,14 @@ impl BrainBinding {
             profile: CROW_PROFILE.into(),
             senses: CROW_SENSES.into(),
             required_controls: CROW_SLOTS.iter().map(|slot| (*slot).into()).collect(),
+        }
+    }
+
+    pub fn tank() -> Self {
+        Self {
+            profile: TANK_PROFILE.into(),
+            senses: TANK_SENSES.into(),
+            required_controls: TANK_SLOTS.iter().map(|slot| (*slot).into()).collect(),
         }
     }
 
@@ -164,6 +184,51 @@ impl CrowControls {
                 flap_y_milli: (output[1] * 1000.0).round() as i16,
                 flap: output[2] > 0.0 && body.controls.contains(&"flap"),
                 peck: output[3] > 0.0 && body.controls.contains(&"peck"),
+            },
+            invalid: false,
+        }
+    }
+}
+
+/// Continuous hill throttle, continuous turret elevation & muzzle power slew
+/// rates, and fire trigger matching `scenario_scorched_earth::SeatControls`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TankControls {
+    /// Continuous drive throttle in -1000..=1000 (+1000 right, -1000 left).
+    pub drive_milli: i16,
+    /// Continuous turret elevation slew rate in -1000..=1000 (±40°/s).
+    pub aim_milli: i16,
+    /// Continuous muzzle power slew rate in -1000..=1000 (±12 m/s²).
+    pub power_milli: i16,
+    /// Held above zero; fires when `cannon::may_fire` permits.
+    pub fire: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TankDecision {
+    pub controls: TankControls,
+    pub invalid: bool,
+}
+
+impl TankControls {
+    /// The four signed outputs are post-activation in [-1, 1]. Zero is neutral
+    /// for every slot. Reject the entire decision on any malformed slot.
+    pub fn decode(output: &[f32], body: &BodyProfile<'_>) -> TankDecision {
+        if body.profile != TANK_PROFILE
+            || output.len() != TANK_SLOTS.len()
+            || output.iter().any(|value| !(-1.0..=1.0).contains(value))
+        {
+            return TankDecision {
+                invalid: true,
+                ..Default::default()
+            };
+        }
+        TankDecision {
+            controls: Self {
+                drive_milli: (output[0] * 1000.0).round() as i16,
+                aim_milli: (output[1] * 1000.0).round() as i16,
+                power_milli: (output[2] * 1000.0).round() as i16,
+                fire: output[3] > 0.0 && body.controls.contains(&"fire"),
             },
             invalid: false,
         }
@@ -282,5 +347,41 @@ mod tests {
         let binding = BrainBinding::crow();
         assert!(binding.bind(&crow).is_ok());
         assert!(binding.bind(&BodyProfile::duck()).is_err());
+    }
+
+    #[test]
+    fn tank_decode_and_binding_validate_all_four_slots() {
+        let tank = BodyProfile::tank();
+        assert_eq!(
+            TankControls::decode(&[0.0; 4], &tank),
+            TankDecision::default()
+        );
+        let decoded = TankControls::decode(&[-0.5, 0.75, -0.25, 0.4], &tank);
+        assert!(!decoded.invalid);
+        assert_eq!(
+            decoded.controls,
+            TankControls {
+                drive_milli: -500,
+                aim_milli: 750,
+                power_milli: -250,
+                fire: true,
+            }
+        );
+        for invalid in [
+            &[0.0, 0.0, f32::NAN, 0.0][..],
+            &[0.0, f32::INFINITY, 0.0, 0.0],
+            &[-1.01, 0.0, 0.0, 0.0],
+            &[0.0, 0.0, 1.0],
+        ] {
+            let decision = TankControls::decode(invalid, &tank);
+            assert!(decision.invalid);
+            assert_eq!(decision.controls, TankControls::default());
+        }
+        assert!(TankControls::decode(&[0.0; 4], &BodyProfile::duck()).invalid);
+        assert!(TankControls::decode(&[0.0; 4], &BodyProfile::crow()).invalid);
+        let binding = BrainBinding::tank();
+        assert!(binding.bind(&tank).is_ok());
+        assert!(binding.bind(&BodyProfile::duck()).is_err());
+        assert!(binding.bind(&BodyProfile::crow()).is_err());
     }
 }

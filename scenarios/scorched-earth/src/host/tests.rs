@@ -2146,3 +2146,171 @@ fn human_and_scripted_interceptions_do_not_delay_cpu_reload_or_bias_aim() {
         }
     }
 }
+
+#[test]
+fn external_seat_controls_drive_aim_power_fire_and_preserve_cpu_on_other_slot() {
+    let mut world = world();
+    capture_contacts(&mut world);
+    let mut cfg = ScorchedConfig::default();
+    cfg.demo = true;
+    cfg.cpu_driving = true;
+    cfg.cpu_policy = [CpuPolicy::Reactive; 2];
+    let mut duel = HostedDuel::attach(
+        &mut world,
+        cfg,
+        17,
+        Placement::new(100..2000, Budget::for_limits(cfg.max_grains)),
+    )
+    .unwrap();
+    // Let sprung wheels settle onto the hill before opening fire.
+    duel.set_driving(false);
+    duel.set_firing(false);
+    for _ in 0..45 {
+        let drives = duel.prepare_step(&mut world).unwrap();
+        world.step_with_surface_drives(DT, &drives);
+        duel.finish_step(&mut world).unwrap();
+    }
+    duel.set_driving(true);
+    duel.set_firing(true);
+    duel.reset_reload(0);
+
+    let before0 = duel.tank_control_state(0);
+    let pos0_before = duel.tanks(&world)[0].motion.position.x;
+
+    // Bind external controls only to slot 0; slot 1 stays on its Reactive CPU.
+    let sc0 = SeatControls {
+        drive: 1.0,
+        aim: 1.0,
+        power: 1.0,
+        fire: true,
+    };
+    duel.set_external_seat(0, Some(sc0));
+    duel.set_seat_label(0, Some("BRAIN-0".into()));
+    assert!(!duel.duel.is_cpu_controlled(0));
+    assert!(duel.duel.is_cpu_controlled(1));
+
+    for _ in 0..45 {
+        let drives = duel.prepare_step(&mut world).unwrap();
+        world.step_with_surface_drives(DT, &drives);
+        duel.finish_step(&mut world).unwrap();
+    }
+
+    let after0 = duel.tank_control_state(0);
+    let pos0_after = duel.tanks(&world)[0].motion.position.x;
+    assert!(
+        after0.elevation > before0.elevation + 0.35,
+        "expected continuous aim slew"
+    );
+    assert!(
+        after0.speed > before0.speed + 6.0,
+        "expected continuous power slew"
+    );
+    assert!(
+        pos0_after > pos0_before + 0.5,
+        "expected external drive to move tank (before={pos0_before}, after={pos0_after})"
+    );
+    assert_eq!(
+        after0.shots, 1,
+        "reload gate must allow exactly 1 shot in 45 ticks (< 75)"
+    );
+    assert!(!after0.reload_ready);
+
+    // Binding slot 1 too enables neural-vs-neural (both non-CPU).
+    duel.set_external_seat(
+        1,
+        Some(SeatControls {
+            drive: -1.0,
+            aim: -1.0,
+            power: -1.0,
+            fire: true,
+        }),
+    );
+    duel.reset_reload(1);
+    assert!(!duel.duel.is_cpu_controlled(1));
+    let before1 = duel.tank_control_state(1);
+    for _ in 0..10 {
+        let drives = duel.prepare_step(&mut world).unwrap();
+        world.step_with_surface_drives(DT, &drives);
+        duel.finish_step(&mut world).unwrap();
+    }
+    let after1 = duel.tank_control_state(1);
+    assert!(after1.elevation < before1.elevation);
+    assert!(after1.speed < before1.speed);
+    assert_eq!(after1.shots, 1);
+
+    // Releasing slot 0 returns it cleanly to CPU control.
+    duel.set_external_seat(0, None);
+    assert!(duel.duel.is_cpu_controlled(0));
+}
+
+#[test]
+fn clock_scale_combat_duel_throughput_benchmark() {
+    // Benchmark 4 combat-only 20-second Clock-scale duels (1,200 ticks each)
+    // to establish real single-core simulation cost for Slice 2 curriculum sizing.
+    let episodes = 4_usize;
+    let ticks_per_ep = 20 * 60_u64;
+    let mut total_ticks = 0_u64;
+    let mut total_shots = 0_u64;
+    let started = std::time::Instant::now();
+    for seed in 1..=(episodes as u64) {
+        let mut world = world();
+        capture_contacts(&mut world);
+        let mut cfg = ScorchedConfig {
+            shape: GrainShape::Hexagon,
+            max_grains: 192,
+            demo: true,
+            cpu_dodging: [false, true],
+            cpu_driving: true,
+            cpu_policy: [CpuPolicy::Reactive, CpuPolicy::Reactive],
+            cpu_range: FiringRange {
+                near: 72.0,
+                far: 88.0,
+            },
+            first_to_fire: 0,
+            slumping: true,
+            cohesion: BankStrength::Weak,
+            ..Default::default()
+        };
+        let width = 264_u32; // ~132 m Clock cabinet width at 0.5 m cells
+        let mut place = Placement::new(100..2000, Budget::for_terrain(cfg.max_grains, width));
+        place.terrain_width = width;
+        place.spawn_x = [-40.0, 40.0];
+        let edge = width as f32 * 0.25 + 5.0;
+        place.bounds = Bounds {
+            min: Vec2::new(-edge, -40.0),
+            max: Vec2::new(edge, 80.0),
+        };
+        cfg.cpu_policy[0] = CpuPolicy::Sweep;
+        let mut duel = HostedDuel::attach(&mut world, cfg, seed, place).unwrap();
+        duel.set_firing(true);
+        duel.reset_reload(0);
+        duel.set_external_seat(
+            0,
+            Some(SeatControls {
+                drive: 0.25,
+                aim: 0.1,
+                power: 0.2,
+                fire: true,
+            }),
+        );
+        for _ in 0..ticks_per_ep {
+            let drives = duel.prepare_step(&mut world).unwrap();
+            world.step_with_surface_drives(DT, &drives);
+            duel.finish_step(&mut world).unwrap();
+            total_ticks += 1;
+            if duel.winner().is_some() {
+                break;
+            }
+        }
+        total_shots += duel.shots();
+    }
+    let elapsed = started.elapsed().as_secs_f64();
+    let ticks_per_sec = total_ticks as f64 / elapsed.max(1e-6);
+    let ms_per_ep = elapsed * 1000.0 / episodes as f64;
+    eprintln!(
+        "Clock-scale Tanks combat bench: {episodes} eps, {total_ticks} ticks, {total_shots} shots in {elapsed:.3}s ({ms_per_ep:.1} ms/ep, {ticks_per_sec:.0} ticks/s, {:.1}x realtime)",
+        ticks_per_sec / 60.0
+    );
+    assert!(total_ticks >= episodes as u64 * 120);
+    assert!(total_shots >= episodes as u64);
+}

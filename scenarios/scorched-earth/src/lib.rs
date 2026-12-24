@@ -236,6 +236,10 @@ pub struct Duel {
     flashes: Vec<(Vec2, u64)>,
     status: &'static str,
     seat_labels: [Option<String>; 2],
+    /// Per-slot external controls (e.g. a learned `tank_controls_v1` brain or
+    /// host-routed human player). When `Some`, that slot bypasses CPU logic
+    /// and uses the exact same continuous `SeatControls` actuators as a human.
+    external_seats: [Option<SeatControls>; 2],
     terrain_art: std::cell::RefCell<render::TerrainArtCache>,
 }
 

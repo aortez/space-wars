@@ -408,7 +408,7 @@ impl Duel {
                 }
             } else if playable && !is_cpu {
                 self.driving[player].diagnostics.mode = "manual";
-                if self.config.two_player {
+                if self.config.two_player || self.external_seats[player].is_some() {
                     manual[player]
                 } else {
                     manual[0]

@@ -351,10 +351,14 @@ impl Duel {
             flashes: Vec::new(),
             status: "Drive into position, aim and fire. Demo controls both tanks.",
             seat_labels: [None, None],
+            external_seats: [None, None],
             terrain_art: std::cell::RefCell::new(render::TerrainArtCache::default()),
         }
     }
     pub(crate) fn is_cpu_controlled(&self, player: usize) -> bool {
+        if self.external_seats[player].is_some() {
+            return false;
+        }
         self.config.demo || (!self.config.two_player && player != self.selected)
     }
     /// Inserts the sprung tank assembly numbered `index`, upright and at rest
@@ -737,9 +741,18 @@ impl Duel {
         self.step_water(physics);
         self.impact_events.clear();
         self.contact_events.clear();
+        let drives_effective = std::array::from_fn(|player| {
+            self.external_seats[player].map_or(drives_in[player], |sc| {
+                if self.config.cpu_driving || !self.config.demo {
+                    sc.drive.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                }
+            })
+        });
         let drives = self.prepare_driving(
             physics,
-            drives_in,
+            drives_effective,
             override_axis,
             ground_checks,
             support_checks,
@@ -784,6 +797,20 @@ impl Duel {
             && self.fighting()
         {
             for (player, support_check) in support_checks.into_iter().enumerate() {
+                if let Some(sc) = self.external_seats[player] {
+                    if self.playable(player) {
+                        self.adjust_aim(
+                            player,
+                            sc.aim.clamp(-1.0, 1.0) * DT * 40.0_f32.to_radians(),
+                        );
+                        self.tanks[player].speed += sc.power.clamp(-1.0, 1.0) * DT * 12.0;
+                        self.clamp_aim_for(player);
+                        if sc.fire {
+                            self.fire(physics, player);
+                        }
+                    }
+                    continue;
+                }
                 self.advance_plot(physics, player);
                 if self.is_cpu_controlled(player)
                     && self.tick >= self.tanks[player].next_shot

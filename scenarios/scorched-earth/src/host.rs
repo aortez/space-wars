@@ -313,6 +313,23 @@ pub struct ContactTimes {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TankControlState {
+    pub elevation: f32,
+    pub facing: f32,
+    pub speed: f32,
+    pub min_power: f32,
+    pub max_power: f32,
+    pub power_fraction: f32,
+    pub reload_ready: bool,
+    pub reload_progress: f32,
+    pub health_fraction: f32,
+    pub frame_integrity: f32,
+    pub shots: u64,
+    pub own_shells_in_flight: usize,
+    pub enemy_shells_in_flight: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TankState {
     pub body: BodyId,
     pub motion: BodyMotion,
@@ -487,6 +504,76 @@ impl HostedDuel {
     pub fn set_driving(&mut self, enabled: bool) {
         self.duel.config.cpu_driving = enabled;
         self.duel.clear_driving_input();
+    }
+
+    /// Binds or releases external `SeatControls` for tank `slot` (`0` or `1`).
+    /// When `Some`, that slot bypasses CPU logic and uses the exact same
+    /// continuous driving, turret slew (`±40°/s`), power slew (`±12 m/s²`),
+    /// and reload-gated firing path as human two-player controls.
+    pub fn set_external_seat(&mut self, slot: usize, controls: Option<SeatControls>) {
+        if slot < 2 {
+            self.duel.external_seats[slot] = controls;
+        }
+    }
+
+    pub fn external_seat(&self, slot: usize) -> Option<SeatControls> {
+        self.duel.external_seats.get(slot).copied().flatten()
+    }
+
+    pub fn set_seat_label(&mut self, slot: usize, label: Option<String>) {
+        if slot < 2 {
+            self.duel.seat_labels[slot] = label;
+        }
+    }
+
+    /// Clears any initial `first_to_fire` stagger on `slot` so combat-only
+    /// training episodes can open fire immediately when ready.
+    pub fn reset_reload(&mut self, slot: usize) {
+        if slot < 2 {
+            self.duel.tanks[slot].next_shot = self.duel.tick;
+        }
+    }
+
+    /// Reads turret, power, reload, and shell-count telemetry for tank `slot`,
+    /// used to construct `tank_polar_v1` observations without ballistic solvers.
+    pub fn tank_control_state(&self, slot: usize) -> TankControlState {
+        let tank = self.duel.tanks[slot];
+        let min_power = cannon::MIN_POWER;
+        let max_power = self.duel.placement.max_power();
+        let span = (max_power - min_power).max(1e-3);
+        let power_fraction = ((tank.speed - min_power) / span).clamp(0.0, 1.0);
+        let own_shells_in_flight = self.duel.shells_of(slot);
+        let enemy_shells_in_flight = self.duel.shells_of(1 - slot);
+        let reload_ready = self.duel.firing
+            && self.duel.playable(slot)
+            && cannon::may_fire(
+                self.duel.tick,
+                tank.next_shot,
+                own_shells_in_flight,
+                self.duel.shells.len(),
+            )
+            .is_ok();
+        let remaining_reload = tank.next_shot.saturating_sub(self.duel.tick);
+        let reload_progress = if remaining_reload == 0 {
+            1.0
+        } else {
+            (1.0 - remaining_reload as f32 / cannon::RELOAD_TICKS as f32).clamp(0.0, 1.0)
+        };
+        TankControlState {
+            elevation: tank.elevation,
+            facing: tank.facing,
+            speed: tank.speed,
+            min_power,
+            max_power,
+            power_fraction,
+            reload_ready,
+            reload_progress,
+            health_fraction: (tank.health / engine_rapier::tank::FULL_HEALTH).clamp(0.0, 1.0),
+            frame_integrity: tank.frame.integrity(),
+            shots: tank.shots,
+            own_shells_in_flight,
+            enemy_shells_in_flight,
+        }
     }
 
     pub fn prepare_step(

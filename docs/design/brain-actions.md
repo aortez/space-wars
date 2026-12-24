@@ -87,6 +87,25 @@ that interval, non-finite, or the vector has the wrong length.
 Zero is neutral for every slot. Every crow brain requires `move_x`, `flap_y`,
 `flap`, and `peck`.
 
+### Tank controls v1
+
+A Clock Tanks / Scorched Earth brain records `tank_controls_v1` and four
+post-activation values in [−1, 1] (see [Clock Tanks design](clock-tanks-brain.md)),
+matching human `SeatControls` directly. The decoder releases every slot and
+records an invalid decision if any value is outside that interval, non-finite,
+or the vector has the wrong length.
+
+| Slot | Meaning |
+| --- | --- |
+| 0 · drive | Continuous sprung-wheel throttle along local +x (right), rounded to thousandths. |
+| 1 · aim | Continuous turret elevation slew rate (`±40°/s`), rounded to thousandths. |
+| 2 · power | Continuous muzzle speed slew rate (`±12 m/s²`), rounded to thousandths. |
+| 3 · fire | Held above zero; fires a cannon round whenever `cannon::may_fire` permits (standard 75-tick reload, no queued retries). |
+
+Zero is neutral for every slot. Every tank v1 brain requires `drive`, `aim`,
+`power`, and `fire`. Future munitions and utility tools will ship under a new
+versioned profile (`tank_controls_v2`) appending optional slots after `0..4`.
+
 ## Goals and final controls
 
 The complete brain is accountable for the controls applied to its actor. A
