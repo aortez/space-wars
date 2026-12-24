@@ -49,7 +49,7 @@ pub struct Ceiling {
 pub(crate) fn compatible_event(kind: engine_common::ClockEventKind) -> bool {
     use engine_common::ClockEventKind::*;
     match kind {
-        Meltdown | Aquarium | Tanks | Chess => false,
+        Meltdown | Aquarium | Tanks | Chess | Life => false,
         Falling | ColorCycle | Explosion | Duck | Marquee | DigitSlide | Rain | Crow | CellSwap
         | Grass | SlotMachine | Spider | Coins | Snow | Evergreen | Cocoa => true,
     }

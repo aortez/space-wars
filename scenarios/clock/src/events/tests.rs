@@ -24,6 +24,7 @@ fn catalog_covers_every_kind_once_and_has_bounded_timing() {
             ClockEventKind::Coins => 45 * 60,
             ClockEventKind::Chess => 10 * 60 * 60,
             ClockEventKind::Cocoa => cocoa::VISIT_TICKS,
+            ClockEventKind::Life => life::MAX_TICKS,
             _ => 12 * 60,
         };
         assert!(definition.duration_ticks > 0 && definition.duration_ticks <= max_duration);
@@ -81,6 +82,7 @@ fn automatic_selection_respects_enablement_and_each_events_reuse_delay() {
             snow: kind == ClockEventKind::Snow,
             evergreen: kind == ClockEventKind::Evergreen,
             cocoa: kind == ClockEventKind::Cocoa,
+            life: kind == ClockEventKind::Life,
         };
         let mut schedule = EventSchedule::new(ClockEventProfile::Demo, enabled, 2);
         let wait = schedule.next_event_tick.unwrap();
@@ -130,6 +132,7 @@ fn off_and_an_empty_enabled_set_never_schedule_automatic_events() {
                 snow: false,
                 evergreen: false,
                 cocoa: false,
+                life: false,
             },
         ),
     ] {
@@ -187,6 +190,7 @@ fn slide_only_configuration_never_schedules_periodic_work() {
         snow: false,
         evergreen: false,
         cocoa: false,
+        life: false,
     };
     let mut schedule = EventSchedule::new(ClockEventProfile::Calm, events, 4);
     assert_eq!(schedule.next_event_tick, None);
@@ -254,6 +258,7 @@ fn demo_smoke_seed_resident_id_does_not_imply_active_lifecycle() {
     enabled.snow = false;
     enabled.evergreen = false;
     enabled.cocoa = false;
+    enabled.life = false;
     let mut schedule = EventSchedule::new(ClockEventProfile::Demo, enabled, 4242);
     advance(&mut schedule, 420);
     assert_eq!(schedule.due_event(true), Some(ClockEventKind::ColorCycle));

@@ -501,6 +501,7 @@ fn changes_of_theme_leave_the_world_as_it_would_have_been() {
             evergreen: false,
             snow: false,
             cocoa: false,
+            life: false,
             ..Default::default()
         },
         show_date: true,

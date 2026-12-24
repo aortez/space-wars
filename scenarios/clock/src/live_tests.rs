@@ -26,7 +26,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
             ClockEventProfile::Calm,
             ClockEventProfile::Demo,
         ] {
-            for bits in (0..2048).chain([1 << 17, 1 << 18, (1 << 19) - 1]) {
+            for bits in (0..2048).chain([1 << 17, 1 << 18, 1 << 19, 1 << 20, (1 << 21) - 1]) {
                 for marquee_preset in ClockMarqueePreset::ALL {
                     let settings = ClockSettings {
                         fonts: Default::default(),
@@ -42,6 +42,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
                             [(bits >> 2) % ClockDuckBrainMode::ALL.len()],
                         lamps: ClockLampMode::ALL[(bits >> 3) % ClockLampMode::ALL.len()],
                         afterglow: ClockAfterglow::ALL[bits % ClockAfterglow::ALL.len()],
+                        life_preset: ClockLifePreset::ALL[bits % ClockLifePreset::ALL.len()],
                         theme: ClockThemeChoice::ALL[(bits >> 4) % ClockThemeChoice::ALL.len()],
                         marquee_message: "Hi, it's 12:34!".parse().unwrap(),
                         events: ClockEvents {
@@ -65,6 +66,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
                             snow: bits & 131072 != 0,
                             evergreen: bits & 262144 != 0,
                             cocoa: bits & 524288 != 0,
+                            life: bits & 1048576 != 0,
                         },
                     };
                     assert_eq!(
@@ -134,7 +136,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
     for (offset, invalid) in [
         (2, 13),
         (3, 3),
-        (6, 16),
+        (6, 32),
         (7, 0x80),
         (8, 255),
         (9, 4),
@@ -145,6 +147,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
         (16, 3),
         (18, 3),
         (19, ClockAfterglow::ALL.len() as u8),
+        (20, ClockLifePreset::ALL.len() as u8),
     ] {
         let mut bytes = payload.clone();
         bytes[offset] = invalid;
@@ -203,6 +206,7 @@ fn live_settings_preserve_falling_physics_and_reform_to_the_new_format() {
             snow: false,
             evergreen: false,
             cocoa: false,
+            life: false,
         },
         marquee_preset: ClockMarqueePreset::default(),
         rain_amount: ClockRainAmount::Varied,
@@ -211,6 +215,7 @@ fn live_settings_preserve_falling_physics_and_reform_to_the_new_format() {
         duck_brains: ClockDuckBrainMode::Scripted,
         lamps: ClockLampMode::Steady,
         afterglow: ClockAfterglow::GhostDigits,
+        life_preset: ClockLifePreset::Rewind,
         theme: ClockThemeChoice::Christmas,
         marquee_message: ClockMarqueeMessage::default(),
     };
@@ -280,6 +285,7 @@ fn live_cadence_changes_reschedule_only_when_needed_and_preserve_cooldowns() {
     settings.events.snow = false;
     settings.events.evergreen = false;
     settings.events.cocoa = false;
+    settings.events.life = false;
     ClockScenario::step(
         &mut state,
         &[ClockAction::configure(settings)],

@@ -39,6 +39,7 @@ fn strength(event: &ActiveEvent) -> f32 {
     let returning =
         |tick: u64, duration: u64| smoothstep((1.0 - tick as f32 / duration as f32) * 2.0);
     match event {
+        ActiveEvent::Life(life) => life.strength(),
         ActiveEvent::Falling(fall) => match fall.phase() {
             EventPhase::Reforming => returning(fall.phase_tick(), fall.reforming_ticks()),
             _ => rise(fall.phase_tick()),

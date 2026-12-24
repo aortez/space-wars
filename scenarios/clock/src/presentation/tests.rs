@@ -459,6 +459,7 @@ fn resize_and_preview_replacement_release_content_and_restore_latest_time() {
                     | ClockEventKind::Crow
                     | ClockEventKind::Spider
                     | ClockEventKind::Chess
+                    | ClockEventKind::Life
             )
         );
         state.set_aspect_ratio(0.75);

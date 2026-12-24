@@ -82,6 +82,7 @@ impl Rival {
                 | ClockEventKind::SlotMachine
                 | ClockEventKind::Coins
                 | ClockEventKind::Tanks
+                | ClockEventKind::Life
                 | ClockEventKind::Cocoa => under_way(kind),
             },
             Self::Flock => state.crow_states().len() == MAX_CROWS,
@@ -112,6 +113,7 @@ impl Rival {
                 | ClockEventKind::SlotMachine
                 | ClockEventKind::Coins
                 | ClockEventKind::Tanks
+                | ClockEventKind::Life
                 | ClockEventKind::Cocoa => Refusal::Event,
             },
             Self::Flock => Refusal::Crow,

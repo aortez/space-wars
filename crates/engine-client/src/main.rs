@@ -4856,6 +4856,7 @@ mod tests {
                     snow: false,
                     evergreen: false,
                     cocoa: false,
+                    life: false,
                 },
                 marquee_preset: engine_common::ClockMarqueePreset::TextRibbon,
                 marquee_message: "CUSTOM TEXT".parse().unwrap(),
@@ -4865,6 +4866,7 @@ mod tests {
                 duck_brains: engine_common::ClockDuckBrainMode::Neural,
                 lamps: engine_common::ClockLampMode::Steady,
                 afterglow: engine_common::ClockAfterglow::Embers,
+                life_preset: engine_common::ClockLifePreset::Rewind,
                 theme: engine_common::ClockThemeChoice::Christmas,
             },
             spacewars: SpacewarsSettings {

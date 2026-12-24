@@ -4,8 +4,8 @@
 
 use engine_common::{
     ClockAfterglow, ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventProfile, ClockLampMode,
-    ClockMarqueePreset, ClockRainAmount, ClockSettings, ClockSnowAmount, ClockThemeChoice,
-    ClockTimeFormat,
+    ClockLifePreset, ClockMarqueePreset, ClockRainAmount, ClockSettings, ClockSnowAmount,
+    ClockThemeChoice, ClockTimeFormat,
 };
 
 use crate::ui_navigation;
@@ -87,7 +87,7 @@ impl Section {
 /// The settings in the order the pages list them: the Look page's, then the
 /// Events page's, how often first and then the events by group, alphabetical
 /// within each.
-pub(crate) static SETTINGS: [&dyn ClockSetting; 26] = [
+pub(crate) static SETTINGS: [&dyn ClockSetting; 27] = [
     &Choice::<ClockTimeFormat> {
         about: about("time-format", "Time", Look, "24-hour or 12-hour digits."),
         value: |settings| &mut settings.time_format,
@@ -292,6 +292,16 @@ pub(crate) static SETTINGS: [&dyn ClockSetting; 26] = [
             "Soil settles on the floor and grass grows in it.",
         ),
         on: |settings| &mut settings.events.grass,
+    },
+    &OffOr::<ClockLifePreset> {
+        about: about(
+            "life",
+            "Game of Life",
+            Room,
+            "The digits and garden become living cells. Bloom and Quick dissolve back into the time. Rewind plays them backwards first.",
+        ),
+        on: |settings| &mut settings.events.life,
+        value: |settings| &mut settings.life_preset,
     },
     &OffOr::<ClockRainAmount> {
         about: about(
@@ -517,6 +527,13 @@ impl Choices for ClockMarqueePreset {
     }
 }
 
+impl Choices for ClockLifePreset {
+    const ALL: &'static [Self] = &ClockLifePreset::ALL;
+    fn label(self) -> &'static str {
+        ClockLifePreset::label(self)
+    }
+}
+
 impl Choices for ClockRainAmount {
     const ALL: &'static [Self] = &ClockRainAmount::ALL;
     fn label(self) -> &'static str {
@@ -602,6 +619,10 @@ mod tests {
         assert_eq!(
             labels("rain"),
             ["Off", "Varied", "Light", "Medium", "Heavy"]
+        );
+        assert_eq!(
+            labels("life"),
+            ["Off", "Random", "Bloom", "Quick", "Rewind", "Long rewind"]
         );
         assert_eq!(labels("crow"), ["Off", "Varied", "Shy", "Hardy"]);
         assert_eq!(labels("duck"), ["Off", "Mix", "Neural", "Scripted"]);
@@ -735,6 +756,7 @@ mod tests {
                         "event-profile" => rest.event_profile = start.event_profile,
                         "marquee" => rest.marquee_preset = start.marquee_preset,
                         "rain" => rest.rain_amount = start.rain_amount,
+                        "life" => rest.life_preset = start.life_preset,
                         "snow" => rest.snow_amount = start.snow_amount,
                         "crow" => rest.crow_water_tolerance = start.crow_water_tolerance,
                         "duck" => rest.duck_brains = start.duck_brains,
