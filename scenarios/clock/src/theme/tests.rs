@@ -503,6 +503,7 @@ fn changes_of_theme_leave_the_world_as_it_would_have_been() {
             cocoa: false,
             life: false,
             santa: false,
+            new_year: false,
             ..Default::default()
         },
         show_date: true,

@@ -617,6 +617,7 @@ enabled = true
                 cocoa: false,
                 life: false,
                 santa: false,
+                new_year: false,
             };
             save_settings(&loaded.settings, &path).unwrap();
             assert_eq!(
@@ -851,6 +852,7 @@ enabled = true
                         | engine_common::ClockEventKind::Cocoa
                         | engine_common::ClockEventKind::Life
                         | engine_common::ClockEventKind::Santa
+                        | engine_common::ClockEventKind::NewYear
                 )
             );
         }
@@ -887,6 +889,7 @@ enabled = true
                         | engine_common::ClockEventKind::Cocoa
                         | engine_common::ClockEventKind::Life
                         | engine_common::ClockEventKind::Santa
+                        | engine_common::ClockEventKind::NewYear
                 )
             );
         }

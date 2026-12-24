@@ -1017,10 +1017,11 @@ pub enum ClockEventKind {
     Cocoa = 19,
     Life = 20,
     Santa = 21,
+    NewYear = 22,
 }
 
 impl ClockEventKind {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Falling,
         Self::ColorCycle,
         Self::Meltdown,
@@ -1043,6 +1044,7 @@ impl ClockEventKind {
         Self::Cocoa,
         Self::Life,
         Self::Santa,
+        Self::NewYear,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1069,6 +1071,7 @@ impl ClockEventKind {
             Self::Cocoa => "cocoa",
             Self::Life => "life",
             Self::Santa => "santa",
+            Self::NewYear => "new-year",
         }
     }
 
@@ -1096,6 +1099,7 @@ impl ClockEventKind {
             Self::Cocoa => "Cocoa",
             Self::Life => "Game of Life",
             Self::Santa => "Santa",
+            Self::NewYear => "New Year",
         }
     }
 }
@@ -1164,6 +1168,7 @@ pub struct ClockEvents {
     pub cocoa: bool,
     pub life: bool,
     pub santa: bool,
+    pub new_year: bool,
 }
 
 impl Default for ClockEvents {
@@ -1191,6 +1196,7 @@ impl Default for ClockEvents {
             cocoa: true,
             life: true,
             santa: true,
+            new_year: true,
         }
     }
 }
@@ -1220,6 +1226,7 @@ impl ClockEvents {
             ClockEventKind::Cocoa => self.cocoa,
             ClockEventKind::Life => self.life,
             ClockEventKind::Santa => self.santa,
+            ClockEventKind::NewYear => self.new_year,
         }
     }
 }

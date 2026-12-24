@@ -263,6 +263,7 @@ fn a_bulb_goes_out_after_long_bright_work_and_the_lamps_never_move_the_scene() {
                 cocoa: false,
                 life: false,
                 santa: false,
+                new_year: false,
                 ..Default::default()
             },
         )

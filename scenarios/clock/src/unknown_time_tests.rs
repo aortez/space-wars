@@ -30,6 +30,7 @@ fn events(enabled: impl Fn(ClockEventKind) -> bool) -> ClockEvents {
         cocoa: enabled(ClockEventKind::Cocoa),
         life: enabled(ClockEventKind::Life),
         santa: enabled(ClockEventKind::Santa),
+        new_year: enabled(ClockEventKind::NewYear),
     }
 }
 
@@ -299,6 +300,7 @@ fn the_events_on_the_digits_are_the_ones_that_move_or_replace_them() {
             ClockEventKind::SlotMachine,
             ClockEventKind::Coins,
             ClockEventKind::Life,
+            ClockEventKind::NewYear,
         ]
     );
 }

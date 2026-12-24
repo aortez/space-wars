@@ -3059,7 +3059,8 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                 | ClockEventKind::Chess
                 | ClockEventKind::Evergreen
                 | ClockEventKind::Grass
-                | ClockEventKind::Santa => {
+                | ClockEventKind::Santa
+                | ClockEventKind::NewYear => {
                     panic!("a kind this smoke switches off was admitted: {kind:?}");
                 }
             }
@@ -4509,6 +4510,7 @@ fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
         cocoa: false,
         life: false,
         santa: false,
+        new_year: false,
     };
     run_functional_test_with_settings(
         "clock-chess-schedule",

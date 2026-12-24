@@ -36,6 +36,7 @@ mod magpie;
 mod marquee;
 mod meltdown;
 mod meridiem;
+mod new_year;
 mod presents;
 mod rain;
 mod santa;
@@ -314,6 +315,9 @@ fn compose(state: &ClockState) -> RenderFrame {
     }
     if let Some(crate::events::ActiveEvent::Santa(visit)) = &state.active_event {
         santa::render(&mut frame, visit);
+    }
+    if let Some(crate::events::ActiveEvent::NewYear(event)) = &state.active_event {
+        new_year::render_fireworks(&mut frame, event, layout);
     }
     if !colon_behind {
         render_colon(&mut frame, state, face);
@@ -924,6 +928,12 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
         slot_machine::render(frame, event, layout, state.palette());
         return;
     }
+    if let Some(crate::events::ActiveEvent::NewYear(event)) = &state.active_event
+        && event.owns_face()
+    {
+        new_year::render_face(frame, state, event, layout);
+        return;
+    }
     if matches!(&state.active_event, Some(crate::events::ActiveEvent::Meltdown(event))
         if !event.lab && event.phase() == crate::events::EventPhase::Reforming)
     {
@@ -1037,6 +1047,11 @@ pub(crate) fn colon_centers(layout: Layout) -> [Vec2; 2] {
 }
 
 fn render_colon(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
+    if let Some(crate::events::ActiveEvent::NewYear(event)) = &state.active_event
+        && event.owns_face()
+    {
+        return;
+    }
     let palette = afterglow::colon_palette(state);
     for center in colon_centers(layout) {
         render_square(
@@ -1052,6 +1067,11 @@ fn render_colon(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
 }
 
 fn render_meridiem(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
+    if let Some(crate::events::ActiveEvent::NewYear(event)) = &state.active_event
+        && event.owns_face()
+    {
+        return;
+    }
     meridiem::render(frame, state, layout);
 }
 

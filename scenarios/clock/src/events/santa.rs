@@ -974,6 +974,7 @@ mod tests {
                 cocoa: false,
                 life: false,
                 santa: true,
+                new_year: false,
             }
         };
         ClockScenario::step(
