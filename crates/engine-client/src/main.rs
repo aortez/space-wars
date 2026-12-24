@@ -4864,6 +4864,7 @@ mod tests {
                 crow_water_tolerance: engine_common::ClockCrowWaterTolerance::Hardy,
                 duck_brains: engine_common::ClockDuckBrainMode::Neural,
                 lamps: engine_common::ClockLampMode::Steady,
+                afterglow: engine_common::ClockAfterglow::Embers,
                 theme: engine_common::ClockThemeChoice::Christmas,
             },
             spacewars: SpacewarsSettings {

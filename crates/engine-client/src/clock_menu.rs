@@ -401,7 +401,7 @@ pub(crate) fn rows(
                 "look",
                 "Look",
                 &look_summary(settings),
-                "Time, date, theme, lamps, fonts and artwork.",
+                "Time, date, theme, lamps, afterglow, fonts and artwork.",
             );
             rows.page(
                 "events",

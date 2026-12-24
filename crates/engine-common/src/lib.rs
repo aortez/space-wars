@@ -401,8 +401,42 @@ pub struct ClockSettings {
     /// Whether the corner lamps act on what they see, whatever the event
     /// profile; lively in old settings.
     pub lamps: ClockLampMode,
+    /// A faint reading while an event carries the digit cells away.
+    pub afterglow: ClockAfterglow,
     /// The look the Clock wears (#458); Auto in old settings.
     pub theme: ClockThemeChoice,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum ClockAfterglow {
+    Off,
+    #[default]
+    Pinpoints,
+    Embers,
+    GhostDigits,
+    Constellations,
+}
+
+impl ClockAfterglow {
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Pinpoints,
+        Self::Embers,
+        Self::GhostDigits,
+        Self::Constellations,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Pinpoints => "Pinpoints",
+            Self::Embers => "Embers",
+            Self::GhostDigits => "Ghost digits",
+            Self::Constellations => "Constellations",
+        }
+    }
 }
 
 /// How the corner lamps behave, apart from the events.

@@ -1199,7 +1199,7 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     let fonts_opened = Rc::new(Cell::new(false));
     let opened = Rc::clone(&fonts_opened);
     window.on_clock_fonts_open(move || opened.set(true));
-    window.set_ingame_clock_focus_index(4);
+    clock_menu::show(&window, Menu::Pause, Page::Look, Some("fonts"));
     key(&window, Key::Return);
     assert!(fonts_opened.get());
     key(&window, Key::Escape);

@@ -1184,6 +1184,7 @@ fn clock_settings_pages_render_at_each_size() {
     // The longest values, and an event Off, so the summaries and rows show
     // what they do with them. Crow and Rain have the least room, beside Play.
     let settings = ClockSettings {
+        afterglow: engine_common::ClockAfterglow::Constellations,
         time_format: ClockTimeFormat::TwelveHour,
         show_date: true,
         theme: ClockThemeChoice::Christmas,
@@ -1241,6 +1242,7 @@ fn clock_settings_pages_render_at_each_size() {
                 [
                     (Page::Top, "events", "top"),
                     (Page::Look, "theme", "look"),
+                    (Page::Look, "afterglow", "afterglow"),
                     (Page::Events, "cell-swap", "events"),
                     (Page::Events, "crow", "events-visitors"),
                     (Page::Events, "rain", "events-room"),

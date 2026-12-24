@@ -16,6 +16,21 @@ use crate::{MainWindow, SettingsRowKind, clock_settings_table, host};
 
 /// Shows `settings` on the pages of both menus, and in the fonts picker.
 pub(crate) fn publish_settings(window: &MainWindow, settings: ClockSettings) {
+    use crate::raster::{RasterOptions, RasterRenderer};
+    use crate::render::{FrameLayout, Viewport};
+    if clock_menu::settings(window).is_none_or(|old| {
+        old.afterglow != settings.afterglow
+            || old.fonts.selected != settings.fonts.selected
+            || old.theme != settings.theme
+    }) {
+        let sample = scenario_clock::ClockScenario::afterglow_preview(&settings);
+        window.set_clock_afterglow_preview(RasterRenderer::new().image_from_frames_with_layout(
+            &[sample],
+            Viewport::new(136.0, 40.0),
+            FrameLayout::EqualHorizontal,
+            RasterOptions::default(),
+        ));
+    }
     crate::clock_fonts::publish(window, settings.fonts);
     clock_menu::publish(window, &settings);
 }
@@ -178,6 +193,7 @@ pub(crate) fn log_settings_change(previous: ClockSettings, next: ClockSettings, 
         old_crow_water = ?previous.crow_water_tolerance, new_crow_water = ?next.crow_water_tolerance,
         old_duck_brains = ?previous.duck_brains, new_duck_brains = ?next.duck_brains,
         old_lamps = ?previous.lamps, new_lamps = ?next.lamps,
+        old_afterglow = ?previous.afterglow, new_afterglow = ?next.afterglow,
         old_theme = ?previous.theme, new_theme = ?next.theme,
         old_format = ?previous.time_format, new_format = ?next.time_format,
         old_show_date = previous.show_date, new_show_date = next.show_date,

@@ -8,6 +8,7 @@ use crate::{
 };
 use engine_core::Vec2;
 
+mod afterglow;
 mod aquarium;
 pub(crate) mod ceiling;
 mod cell_swap;
@@ -419,6 +420,7 @@ fn compose(state: &ClockState) -> RenderFrame {
     }
     render_colon(&mut frame, state, face);
     render_meridiem(&mut frame, state, face);
+    afterglow::render(&mut frame, state, face);
     if let Some(crate::events::ActiveEvent::Aquarium(event)) = &state.active_event {
         aquarium::residents(&mut frame, event);
     }
@@ -976,43 +978,32 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
     }
 }
 
+fn colon_centers(layout: Layout) -> [Vec2; 2] {
+    COLON_Y_UNITS.map(|y| {
+        Vec2::new(
+            layout.face_origin.x + (COLON_X_UNITS + 0.5) * layout.pitch,
+            layout.face_origin.y + (y + 0.5) * layout.pitch,
+        )
+    })
+}
+
 fn render_colon(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
-    for y in COLON_Y_UNITS {
-        render_cell(
+    let palette = afterglow::colon_palette(state);
+    for center in colon_centers(layout) {
+        render_square(
             frame,
             layout.room_unit(),
-            RenderPoint::new(
-                layout.face_origin.x + COLON_X_UNITS * layout.pitch,
-                layout.face_origin.y + y * layout.pitch,
-            ),
+            center,
             layout.pitch,
-            state.display().colon_lit,
-            state.palette(),
+            0.0,
+            f32::from(state.display().colon_lit),
+            palette,
         );
     }
 }
 
 fn render_meridiem(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
     meridiem::render(frame, state, layout);
-}
-
-fn render_cell(
-    frame: &mut RenderFrame,
-    unit: f32,
-    lower_left: RenderPoint,
-    pitch: f32,
-    lit: bool,
-    palette: DigitPalette,
-) {
-    render_square(
-        frame,
-        unit,
-        Vec2::new(lower_left.x + pitch * 0.5, lower_left.y + pitch * 0.5),
-        pitch,
-        0.0,
-        f32::from(lit),
-        palette,
-    );
 }
 
 fn render_square(

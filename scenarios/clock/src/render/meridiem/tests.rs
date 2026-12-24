@@ -226,7 +226,7 @@ fn noon_midnight_and_format_changes_recover_the_latest_meridiem_without_advancin
                 let mut state = ready(800.0 / 480.0, from_hour, from_format);
                 preview(&mut state, kind);
                 ticks(&mut state, change_tick);
-                let before = ClockScenario::render_frame(&state);
+                let mut before = ClockScenario::render_frame(&state);
                 let simulation_tick = state.simulation_tick();
                 let mut settings = state.settings();
                 settings.time_format = to_format;
@@ -241,8 +241,20 @@ fn noon_midnight_and_format_changes_recover_the_latest_meridiem_without_advancin
                 assert_eq!(state.simulation_tick(), simulation_tick);
                 let corrected = ClockScenario::render_frame(&state);
                 if change_tick < recovery {
+                    // The light follows the correction immediately. Everything
+                    // else, including the loose AM/PM pixels, stays put.
+                    let mut released = corrected.clone();
+                    let remove_light = |frame: &mut RenderFrame| {
+                        let index = frame
+                            .layers
+                            .iter()
+                            .position(|l| l.z == afterglow::LAYER)
+                            .unwrap();
+                        frame.layers.remove(index)
+                    };
+                    assert_ne!(remove_light(&mut released), remove_light(&mut before));
                     assert_eq!(
-                        corrected, before,
+                        released, before,
                         "released geometry stays latched until recovery"
                     );
                 }

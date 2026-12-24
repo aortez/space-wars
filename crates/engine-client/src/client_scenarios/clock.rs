@@ -1011,6 +1011,7 @@ fn live(
             crow_water_tolerance: settings.clock.crow_water_tolerance,
             duck_brains: settings.clock.duck_brains,
             lamps: settings.clock.lamps,
+            afterglow: settings.clock.afterglow,
             theme: settings.clock.theme,
         },
         seed,
