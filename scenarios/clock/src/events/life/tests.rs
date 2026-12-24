@@ -134,6 +134,40 @@ fn seed_tracks_the_actual_digits_in_each_font_format_and_layout() {
 }
 
 #[test]
+fn random_draws_one_performance_and_keeps_it_until_the_return() {
+    let mut rng = StdRng::seed_from_u64(448);
+    let mut counts = [0_i32; 4];
+    for _ in 0..20_000 {
+        let profile = Profile::choose(Preset::Random, &mut rng);
+        assert!(profile.tick_limit() <= MAX_TICKS);
+        match profile.preset {
+            Preset::Bloom => counts[0] += 1,
+            Preset::Quick => counts[1] += 1,
+            Preset::Rewind => counts[2] += 1,
+            Preset::LongRewind => counts[3] += 1,
+            Preset::Random => panic!("Random must resolve to a performance"),
+        }
+    }
+    for (draws, expected) in counts.into_iter().zip([7000, 5000, 7000, 1000]) {
+        assert!((draws - expected).abs() < 300, "{counts:?}");
+    }
+
+    let mut state = clock(Preset::Random);
+    play(&mut state);
+    let chosen = state.life_state().unwrap();
+    let mut settings = state.settings();
+    for preset in Preset::ALL {
+        settings.life_preset = preset;
+        state.configure(settings.clone());
+        advance(&mut state, SECOND);
+        let live = state.life_state().unwrap();
+        assert_eq!(live.preset, chosen.preset);
+        assert_eq!(live.tick_limit, chosen.tick_limit);
+        assert_eq!(live.seed, chosen.seed);
+    }
+}
+
+#[test]
 fn presets_bound_the_visit_and_rewind_the_actual_generation_sequence() {
     for (preset, limit) in [
         (Preset::Bloom, 30),
@@ -298,6 +332,43 @@ fn afterglow_follows_the_minute_but_supports_change_only_once_at_the_end() {
     assert_eq!(state.segments(), control.segments());
     assert_eq!(state.digit_surfaces(), control.digit_surfaces());
     assert_eq!(state.surface_accounting(), control.surface_accounting());
+}
+
+#[test]
+fn losing_then_regaining_time_retargets_the_return_without_extending_it() {
+    let mut state = clock(Preset::LongRewind);
+    play(&mut state);
+    advance(&mut state, TRANSITION + SECOND);
+    let held = state.digit_surfaces();
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::set_time_unknown()],
+        Duration::ZERO,
+    );
+    assert!(state.display().is_unknown());
+    assert_eq!(state.event_phase(), Some(EventPhase::Reforming));
+    assert_eq!(
+        state.life_state().unwrap().ending,
+        Some(Ending::TimeUnknown)
+    );
+    advance(&mut state, TRANSITION - 6);
+    let mut settings = state.settings();
+    settings.fonts.selected = ClockFont::Serif;
+    settings.time_format = ClockTimeFormat::TwelveHour;
+    state.configure(settings.clone());
+    read(&mut state, 13, 0);
+    advance(&mut state, 5);
+    assert_eq!(state.digit_surfaces(), held);
+    assert_eq!(state.phase_tick(), TRANSITION - 1);
+    let _ = ClockScenario::render_frame(&state);
+    advance(&mut state, 1);
+    assert!(!state.life_active());
+    let mut expected = clock(Preset::LongRewind);
+    expected.configure(settings);
+    read(&mut expected, 13, 0);
+    assert_eq!(state.display(), expected.display());
+    assert_eq!(state.segments(), expected.segments());
+    assert_eq!(state.active_font(), ClockFont::Serif);
 }
 
 #[test]

@@ -1118,8 +1118,10 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     assert!(input.borrow_mut().take_controls_requested());
 
     use crate::clock_menu::{self, Menu, Page};
+    use slint::Model;
     let page = || clock_menu::page(&window);
     let focus = || window.get_ingame_clock_focus_index();
+    let back = || clock_menu::page_rows(&window, Menu::Pause).row_count() as i32;
     clock_menu::publish(&window, &engine_common::ClockSettings::default());
     // The host opens the Clock's pause menu on its first page: Resume, Play
     // as, Invite, Events, Settings and More, with no Back, and around from
@@ -1184,9 +1186,9 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     window.set_ingame_clock_focus_index(12);
     key(&window, Key::UpArrow);
     assert_eq!(focus(), 10);
-    window.set_ingame_clock_focus_index(24);
+    window.set_ingame_clock_focus_index(back() - 1);
     key(&window, Key::DownArrow);
-    assert_eq!(focus(), 25);
+    assert_eq!(focus(), back());
     key(&window, Key::DownArrow);
     assert_eq!(focus(), 0);
     // Back returns to the top page on Events. A on Look opens it, and A on
@@ -1247,7 +1249,7 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     key(&window, Key::Return);
     assert_eq!((page(), focus()), (Page::Start, 0));
     key(&window, Key::UpArrow);
-    assert_eq!(focus(), 16);
+    assert_eq!(focus(), back());
     key(&window, Key::Return);
     assert_eq!((page(), focus()), (Page::Activities, 3));
     // More holds Controls, Restart, Return to Launcher and App Settings, then

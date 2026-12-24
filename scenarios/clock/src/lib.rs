@@ -3346,20 +3346,7 @@ impl ClockState {
 
     fn advance_tick(&mut self) {
         self.schedule.advance_tick();
-        if let Some(ActiveEvent::Life(event)) = &mut self.active_event {
-            if event.step(Layout::new(self.config.aspect_ratio), self.display) {
-                self.finish_event();
-                self.surfaces.set_tick(self.schedule.tick);
-                self.settle_surfaces();
-            }
-            return;
-        }
         self.look.advance();
-        // Resident motion can open or close a placement without changing owners.
-        if self.active_event.is_none() && self.schedule.tick.is_multiple_of(FIXED_HZ as u64) {
-            self.sync_event_schedule();
-        }
-        self.surfaces.set_tick(self.schedule.tick);
         if self
             .event_notice
             .is_some_and(|(_, until)| self.schedule.tick >= until)
@@ -3379,6 +3366,19 @@ impl ClockState {
         {
             self.chess_invite_pending_until = None;
         }
+        if let Some(ActiveEvent::Life(event)) = &mut self.active_event {
+            if event.step(Layout::new(self.config.aspect_ratio), self.display) {
+                self.finish_event();
+                self.surfaces.set_tick(self.schedule.tick);
+                self.settle_surfaces();
+            }
+            return;
+        }
+        // Resident motion can open or close a placement without changing owners.
+        if self.active_event.is_none() && self.schedule.tick.is_multiple_of(FIXED_HZ as u64) {
+            self.sync_event_schedule();
+        }
+        self.surfaces.set_tick(self.schedule.tick);
         let layout = Layout::new(self.aspect_ratio());
         let hull = self.duck_scene().and_then(|duck| duck.clearance_hull());
         if let Some(ActiveEvent::Rain(rain)) = &mut self.active_event {

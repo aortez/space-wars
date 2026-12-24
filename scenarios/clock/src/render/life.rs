@@ -38,7 +38,6 @@ pub(super) fn render(
         RenderColor::rgb(1.0, 0.85, 0.44)
     };
     let mix = event.generation_mix();
-    let mut layer = engine_common::RenderLayer::new(ACTIVE_CELL_LAYER);
     for (i, alive, was_alive) in event.cells() {
         let target = if returning {
             event.target.ink(i, event.phase_tick)
@@ -78,15 +77,15 @@ pub(super) fn render(
             continue;
         }
         let half = event.grid.pitch * 0.365 * size;
-        layer.primitives.push(rectangle(
-            RenderPoint::new(center.x - half, center.y - half),
-            RenderPoint::new(center.x + half, center.y + half),
-            color,
-            None,
-        ));
-    }
-    if !layer.primitives.is_empty() {
-        frame.layers.push(layer);
+        frame.push_primitive(
+            ACTIVE_CELL_LAYER,
+            rectangle(
+                RenderPoint::new(center.x - half, center.y - half),
+                RenderPoint::new(center.x + half, center.y + half),
+                color,
+                None,
+            ),
+        );
     }
 }
 
