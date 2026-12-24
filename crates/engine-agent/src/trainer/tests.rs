@@ -2150,6 +2150,36 @@ fn swim_lesson_trains_resumes_deterministically_logs_nes_diagnostics_and_respect
     bad_pool_dive.swim_bank_exit_fraction = 0.50;
     bad_pool_dive.swim_pool_dive_fraction = 0.40;
     assert!(bad_pool_dive.validate().is_err());
+    let mut bad_isl_len = make_cfg(false);
+    bad_isl_len.islands = 2;
+    bad_isl_len.swim_island_weights = vec![0.15, 0.35, 0.75];
+    assert!(bad_isl_len.validate().is_err());
+    let mut bad_isl_val = make_cfg(false);
+    bad_isl_val.islands = 2;
+    bad_isl_val.swim_island_weights = vec![0.15, 1.25];
+    assert!(bad_isl_val.validate().is_err());
+
+    // Per-island swim weights run deterministically across migration boundaries and resume cleanly.
+    let het_dir = tempfile::tempdir().unwrap();
+    let mut het_cfg = make_cfg(false);
+    het_cfg.population = 4;
+    het_cfg.islands = 2;
+    het_cfg.migration_interval = 1;
+    het_cfg.tournament = 2;
+    het_cfg.generations = 2;
+    het_cfg.swim_island_weights = vec![0.75, 0.15];
+    assert!(het_cfg.validate().is_ok());
+    assert!(het_cfg.uses_swim_selection());
+    assert_eq!(het_cfg.island_swim_weight(0), 0.75);
+    assert_eq!(het_cfg.island_swim_weight(1), 0.15);
+    let mut het_trainer = Trainer::new(het_cfg, het_dir.path().to_path_buf()).unwrap();
+    let hg1 = het_trainer.run_generation().unwrap();
+    assert!(hg1.swim.is_some());
+    drop(het_trainer);
+    let mut het_resumed = Trainer::resume(het_dir.path().to_path_buf()).unwrap();
+    let hg2 = het_resumed.run_generation().unwrap();
+    assert!(hg2.swim.is_some());
+    assert_eq!(het_resumed.config().swim_island_weights, vec![0.75, 0.15]);
 
     let bank_seed = (1_u64..10000)
         .find(|&s| {

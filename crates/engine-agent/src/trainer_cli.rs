@@ -459,6 +459,9 @@ pub(super) struct Settings {
     /// Weight assigned to global swim percentile rank when `swim_lesson` is enabled (`0.0..=0.5`, default `0.20`).
     #[arg(long)]
     swim_weight: Option<f32>,
+    /// Optional comma-separated per-island swim percentile weights (`0.0..=1.0`, one per island).
+    #[arg(long, value_delimiter = ',')]
+    swim_island_weights: Option<Vec<f32>>,
     /// Fraction of training swim pairs replaced with mirrored in-water bank-exit exercises (`0.0..=0.5`, default `0.0`).
     #[arg(long)]
     swim_bank_exit_fraction: Option<f32>,
@@ -560,6 +563,9 @@ impl Settings {
         }
         if let Some(weight) = self.swim_weight {
             config.swim_weight = weight;
+        }
+        if let Some(weights) = self.swim_island_weights {
+            config.swim_island_weights = weights;
         }
         if let Some(frac) = self.swim_bank_exit_fraction {
             config.swim_bank_exit_fraction = frac;

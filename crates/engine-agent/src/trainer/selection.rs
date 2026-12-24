@@ -48,36 +48,62 @@ pub(super) fn tie_averaged_percentiles<K: Ord>(keys: &[K]) -> Vec<f64> {
     out
 }
 
+/// Builds a single candidate's blended selection key from global dry/swim
+/// percentiles and the owning island's `swim_weight`.
+pub(super) fn blended_selection_key(
+    dry: Fitness,
+    swim: DuckSwimPairFitness,
+    dry_pct: f64,
+    swim_pct: f64,
+    swim_weight: f32,
+) -> SelectionKey {
+    let w = f64::from(swim_weight.clamp(0.0, 1.0));
+    let combined = (1.0 - w) * dry_pct + w * swim_pct;
+    let blended_rank = (combined.clamp(0.0, 1.0) * 1_000_000_000.0).round() as u64;
+    SelectionKey {
+        blended_rank,
+        dry,
+        // At zero weight, record wet telemetry separately and preserve
+        // exact dry ties for selection and antithetic NES pairs.
+        swim: if w == 0.0 {
+            DuckSwimPairFitness::default()
+        } else {
+            swim
+        },
+    }
+}
+
+/// Builds blended breeding keys using global tie-averaged dry/swim percentiles
+/// and a per-slot `swim_weight` callback (supporting per-island specialization),
+/// returning `(dry_pct, swim_pct, keys)`.
+pub(super) fn blended_selection_keys_by_slot(
+    dry: &[Fitness],
+    swim: &[DuckSwimPairFitness],
+    weight_for_slot: impl Fn(usize) -> f32,
+) -> (Vec<f64>, Vec<f64>, Vec<SelectionKey>) {
+    debug_assert_eq!(dry.len(), swim.len());
+    let dry_pct = tie_averaged_percentiles(dry);
+    let swim_pct = tie_averaged_percentiles(swim);
+    let keys = dry
+        .iter()
+        .zip(swim)
+        .enumerate()
+        .map(|(i, (&d, &s))| {
+            blended_selection_key(d, s, dry_pct[i], swim_pct[i], weight_for_slot(i))
+        })
+        .collect();
+    (dry_pct, swim_pct, keys)
+}
+
 /// Builds global tie-averaged blended breeding keys (`(1 - w) * dry_pct + w * swim_pct`)
 /// across all candidates evaluated on the same generation's dry and swim courses.
+#[cfg(test)]
 pub(super) fn blended_selection_keys(
     dry: &[Fitness],
     swim: &[DuckSwimPairFitness],
     swim_weight: f32,
 ) -> Vec<SelectionKey> {
-    debug_assert_eq!(dry.len(), swim.len());
-    let w = f64::from(swim_weight.clamp(0.0, 1.0));
-    let dry_pct = tie_averaged_percentiles(dry);
-    let swim_pct = tie_averaged_percentiles(swim);
-    dry.iter()
-        .zip(swim)
-        .enumerate()
-        .map(|(i, (&d, &s))| {
-            let combined = (1.0 - w) * dry_pct[i] + w * swim_pct[i];
-            let blended_rank = (combined.clamp(0.0, 1.0) * 1_000_000_000.0).round() as u64;
-            SelectionKey {
-                blended_rank,
-                dry: d,
-                // At zero weight, record wet telemetry separately and preserve
-                // exact dry ties for selection and antithetic NES pairs.
-                swim: if w == 0.0 {
-                    DuckSwimPairFitness::default()
-                } else {
-                    s
-                },
-            }
-        })
-        .collect()
+    blended_selection_keys_by_slot(dry, swim, |_| swim_weight).2
 }
 
 /// Generations without improvement before a plateau. Twice as many is stuck.
@@ -221,11 +247,27 @@ pub(super) fn keep_subset<K: Ord>(
 /// lowest-ranked non-leader, non-pinned slot when distinct.
 /// Setting `interval == 0` disables migration. Returns `true` if at least one
 /// migrant moved.
+#[cfg(test)]
 pub(super) fn migrate_ring<T: Clone>(
     islands: &mut [Vec<(Arc<C3Genome>, T)>],
     generation: u32,
     interval: u32,
     pinned_champion: &str,
+) -> bool {
+    migrate_ring_mapped(islands, generation, interval, pinned_champion, |_, _, p| {
+        p.clone()
+    })
+}
+
+/// Like [`migrate_ring`], but lets callers adapt each migrating leader's
+/// payload for `(src_island, dst_island)` (for example, rescoring a migrant's
+/// [`SelectionKey`] under the recipient island's swim weight).
+pub(super) fn migrate_ring_mapped<T: Clone>(
+    islands: &mut [Vec<(Arc<C3Genome>, T)>],
+    generation: u32,
+    interval: u32,
+    pinned_champion: &str,
+    mut adapt: impl FnMut(usize, usize, &T) -> T,
 ) -> bool {
     let count = islands.len();
     if interval == 0 || count <= 1 || generation == 0 || !generation.is_multiple_of(interval) {
@@ -248,7 +290,7 @@ pub(super) fn migrate_ring<T: Clone>(
             .rev()
             .find(|&pos| target[pos].0.id() != pinned_champion)
         {
-            target[replace_pos] = (genome, payload);
+            target[replace_pos] = (genome, adapt(src, dst, &payload));
             moved = true;
         }
     }
@@ -1389,5 +1431,32 @@ mod tests {
         // so it outranks Island 1's local leader on the next generation's tournament/NES base.
         assert_eq!(islands[1][1].1.1, keys[3]);
         assert!(islands[1][1].1.1 > islands[1][0].1.1);
+
+        // Heterogeneous per-island swim weights rescore migrants under the recipient island's
+        // weight so a wet-only specialist cannot forge a dry-island rank upon migration.
+        let weights = [0.75_f32, 0.15_f32];
+        let (dp, sp, het) =
+            blended_selection_keys_by_slot(&dry, &swim, |slot| weights[usize::from(slot >= 2)]);
+        // Slot 0 (dry=1/6, swim=1.0) scores high on wet Island 0 (0.75), while Slot 3
+        // (dry=1.0, swim=2/3) scores high on dry Island 1 (0.15).
+        assert!(het[0].blended_rank > 750_000_000);
+        let mut het_islands = vec![
+            vec![(g(10), (0usize, het[0])), (g(11), (1usize, het[1]))],
+            vec![(g(12), (3usize, het[3])), (g(13), (2usize, het[2]))],
+        ];
+        assert!(migrate_ring_mapped(
+            &mut het_islands,
+            250,
+            250,
+            "none",
+            |_src, dst, &(idx, _)| (
+                idx,
+                blended_selection_key(dry[idx], swim[idx], dp[idx], sp[idx], weights[dst])
+            )
+        ));
+        let migrant_on_dry = het_islands[1][1].1.1;
+        let expected_on_dry = blended_selection_key(dry[0], swim[0], dp[0], sp[0], weights[1]);
+        assert_eq!(migrant_on_dry, expected_on_dry);
+        assert!(migrant_on_dry < het_islands[1][0].1.1);
     }
 }

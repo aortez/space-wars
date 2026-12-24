@@ -224,6 +224,8 @@ pub struct EditPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swim_weight: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swim_island_weights: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swim_bank_exit_fraction: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swim_bank_return_fraction: Option<f32>,
@@ -288,6 +290,9 @@ impl EditPatch {
         }
         if let Some(v) = self.swim_weight {
             config.swim_weight = v;
+        }
+        if let Some(v) = &self.swim_island_weights {
+            config.swim_island_weights = v.clone();
         }
         if let Some(v) = self.swim_bank_exit_fraction {
             config.swim_bank_exit_fraction = v;

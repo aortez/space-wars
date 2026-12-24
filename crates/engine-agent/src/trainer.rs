@@ -124,6 +124,12 @@ pub struct TrainerConfig {
     /// breeding (`0.0..=0.5`, default `0.20`) when `swim_lesson` is enabled.
     #[serde(default = "default_swim_weight")]
     pub swim_weight: f32,
+    /// Optional per-island swim percentile weights (`0.0..=1.0`, one entry per
+    /// effective island) enabling multi-objective island specialization (e.g.
+    /// wet diving nursery -> balanced bridge -> dry specialist). Empty uses
+    /// `swim_weight` uniformly across all islands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub swim_island_weights: Vec<f32>,
     /// Fraction of training swim pairs replaced with mirrored in-water
     /// [`DuckSwimKind::BankExit`] exercises (`0.0..=0.5`, default `0.0`).
     /// Live qualification remains purely full composite courses regardless.
@@ -198,6 +204,7 @@ impl Default for TrainerConfig {
             mirror_aggregation: MirrorAggregation::default(),
             swim_lesson: false,
             swim_weight: default_swim_weight(),
+            swim_island_weights: Vec::new(),
             swim_bank_exit_fraction: 0.0,
             swim_bank_return_fraction: 0.0,
             swim_pool_dive_fraction: 0.0,
@@ -254,6 +261,25 @@ impl TrainerConfig {
         self.islands.clamp(1, (self.population / 2).max(1))
     }
 
+    /// Swim percentile weight applied to `island` (`swim_weight` when
+    /// `swim_island_weights` is empty).
+    pub fn island_swim_weight(&self, island: usize) -> f32 {
+        self.swim_island_weights
+            .get(island)
+            .copied()
+            .unwrap_or(self.swim_weight)
+    }
+
+    /// True when swimming participates in breeding selection on at least one island.
+    pub fn uses_swim_selection(&self) -> bool {
+        self.swim_lesson
+            && if self.swim_island_weights.is_empty() {
+                self.swim_weight > 0.0
+            } else {
+                self.swim_island_weights.iter().any(|&w| w > 0.0)
+            }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !(2..=256).contains(&self.population)
             || !(1..=self.population).contains(&self.tournament)
@@ -293,6 +319,22 @@ impl TrainerConfig {
         }
         if !self.swim_weight.is_finite() || !(0.0..=0.5).contains(&self.swim_weight) {
             return Err("Choose a swim_weight between 0.0 and 0.5".into());
+        }
+        if !self.swim_island_weights.is_empty() {
+            if self.swim_island_weights.len() != self.effective_islands() {
+                return Err(format!(
+                    "swim_island_weights must have one entry per island ({}, got {})",
+                    self.effective_islands(),
+                    self.swim_island_weights.len()
+                ));
+            }
+            if self
+                .swim_island_weights
+                .iter()
+                .any(|w| !w.is_finite() || !(0.0..=1.0).contains(w))
+            {
+                return Err("Choose every swim_island_weights entry between 0.0 and 1.0".into());
+            }
         }
         if !self.swim_bank_exit_fraction.is_finite()
             || !(0.0..=0.5).contains(&self.swim_bank_exit_fraction)
@@ -1578,10 +1620,18 @@ impl Trainer {
                 || config.case_mix != prev_effective.case_mix
                 || config.curriculum_review != prev_effective.curriculum_review
                 || config.mirror_aggregation != prev_effective.mirror_aggregation);
+        let swim_island_weights_changed = config.swim_island_weights.len()
+            != prev_effective.swim_island_weights.len()
+            || config
+                .swim_island_weights
+                .iter()
+                .zip(&prev_effective.swim_island_weights)
+                .any(|(a, b)| a.to_bits() != b.to_bits());
         let swim_breeding_changed = self.latest.is_some()
             && (config.swim_lesson != prev_effective.swim_lesson
                 || (config.swim_lesson
                     && (config.swim_weight.to_bits() != prev_effective.swim_weight.to_bits()
+                        || swim_island_weights_changed
                         || config.swim_bank_exit_fraction.to_bits()
                             != prev_effective.swim_bank_exit_fraction.to_bits()
                         || config.swim_bank_return_fraction.to_bits()
@@ -1701,6 +1751,13 @@ impl Trainer {
                 )
             })
             .collect();
+        let slot_island = |slot: usize| -> usize {
+            if slot < first_child {
+                selection::island_of(&plan.parent_ranges, slot)
+            } else {
+                plan.children[slot - first_child].island
+            }
+        };
         let swim_eval = if config.swim_lesson {
             let swim_seed = swim_gen_seed(config.seed, generation);
             let swim_pair = DuckSwimCase::pair_for_seed_with_lessons(
@@ -1733,19 +1790,25 @@ impl Trainer {
                     )
                 })
                 .collect();
-            let selection_keys =
-                selection::blended_selection_keys(&fitness, &swim_fitness, config.swim_weight);
+            let (dry_pct, swim_pct, selection_keys) =
+                selection::blended_selection_keys_by_slot(&fitness, &swim_fitness, |slot| {
+                    config.island_swim_weight(slot_island(slot))
+                });
             Some((
                 swim_pair[0].kind,
                 swim_progress,
                 swim_fitness,
                 selection_keys,
+                dry_pct,
+                swim_pct,
             ))
         } else {
             None
         };
-        let swim_visit_count = swim_eval.as_ref().map_or(0, |(_, prog, _, _)| prog.len());
-        let use_swim_selection = config.swim_lesson && config.swim_weight > 0.0;
+        let swim_visit_count = swim_eval
+            .as_ref()
+            .map_or(0, |(_, prog, _, _, _, _)| prog.len());
+        let use_swim_selection = config.uses_swim_selection();
         let ranked = selection::rank(&fitness, first_child);
         let leader = ranked[0];
         let (leader_island, dry_leader_arm) = if leader < first_child {
@@ -1754,14 +1817,30 @@ impl Trainer {
             let meta = &plan.children[leader - first_child];
             (meta.island, Some(meta.arm))
         };
-        let (blended_leader, leader_arm) =
-            if use_swim_selection && let Some((_, _, _, sel_keys)) = &swim_eval {
-                let bl = selection::rank(sel_keys, first_child)[0];
-                let arm = (bl >= first_child).then(|| plan.children[bl - first_child].arm);
-                (bl, arm)
+        let (blended_leader, leader_arm) = if use_swim_selection
+            && let Some((_, _, swim_fit, sel_keys, dry_pct, swim_pct)) = &swim_eval
+        {
+            let bl = if config.swim_island_weights.is_empty() {
+                selection::rank(sel_keys, first_child)[0]
             } else {
-                (leader, dry_leader_arm)
+                let global_keys: Vec<SelectionKey> = (0..fitness.len())
+                    .map(|i| {
+                        selection::blended_selection_key(
+                            fitness[i],
+                            swim_fit[i],
+                            dry_pct[i],
+                            swim_pct[i],
+                            config.swim_weight,
+                        )
+                    })
+                    .collect();
+                selection::rank(&global_keys, first_child)[0]
             };
+            let arm = (bl >= first_child).then(|| plan.children[bl - first_child].arm);
+            (bl, arm)
+        } else {
+            (leader, dry_leader_arm)
+        };
         let mut phase = self.state.phase.clone();
         let mut checked = 0usize;
         let mut effective_override = self.state.champion_override;
@@ -1938,7 +2017,7 @@ impl Trainer {
             None
         };
         let mut live_champion_genome: Option<Arc<C3Genome>> = None;
-        if let Some((_, _, swim_fitness, _)) = &swim_eval {
+        if let Some((_, _, swim_fitness, sel_keys, _, _)) = &swim_eval {
             let live_context = LiveChampionContext::from_config(&config, next_tier);
             let live_dry_cfg = live_dry_config(&config, next_tier);
             let same_tier_as_robust = curriculum_graduation.is_none();
@@ -2014,14 +2093,43 @@ impl Trainer {
                 }
             }
 
-            // Consider the blended leader (or dry leader if it completed both swim doors).
-            let challenger_slot = if swim_fitness[blended_leader].worse.completed {
-                Some(blended_leader)
-            } else if blended_leader != leader && swim_fitness[leader].worse.completed {
-                Some(leader)
-            } else {
-                None
-            };
+            // Consider the blended leader, dry leader, and each island's local leader
+            // whenever any completed both swim doors, preferring the strongest dry+swim
+            // challenger so specialized islands can promote a dual-qualified swimmer.
+            let mut candidate_slots = vec![blended_leader];
+            if leader != blended_leader {
+                candidate_slots.push(leader);
+            }
+            if !config.swim_island_weights.is_empty() {
+                for island_idx in 0..plan.parent_ranges.len() {
+                    let mut cands: Vec<usize> = plan.parent_ranges[island_idx].clone().collect();
+                    if let Some(c_range) = plan.child_ranges.get(island_idx) {
+                        cands.extend((first_child + c_range.start)..(first_child + c_range.end));
+                    }
+                    let isl_best = if config.island_swim_weight(island_idx) > 0.0 {
+                        selection::rank_subset(&cands, sel_keys, first_child)
+                            .first()
+                            .copied()
+                    } else {
+                        selection::rank_subset(&cands, &fitness, first_child)
+                            .first()
+                            .copied()
+                    };
+                    if let Some(slot) = isl_best
+                        && !candidate_slots.contains(&slot)
+                    {
+                        candidate_slots.push(slot);
+                    }
+                }
+            }
+            let challenger_slot = candidate_slots
+                .into_iter()
+                .filter(|&slot| swim_fitness[slot].worse.completed)
+                .max_by(|&a, &b| {
+                    fitness[a]
+                        .cmp(&fitness[b])
+                        .then_with(|| swim_fitness[a].cmp(&swim_fitness[b]))
+                });
             if let Some(slot) = challenger_slot {
                 let cand_id = population[slot].id();
                 let incumbent_id = next_live_champion.as_ref().map(|c| c.genome.as_str());
@@ -2081,8 +2189,11 @@ impl Trainer {
         }
         let num_islands = plan.parent_ranges.len();
         let mut survived_mask = vec![false; population.len()];
-        let mut island_survivors: Vec<Vec<(Arc<C3Genome>, (Fitness, Option<SelectionKey>))>> =
-            Vec::with_capacity(num_islands);
+        type SurvivorEntry = (
+            Arc<C3Genome>,
+            (Fitness, Option<SelectionKey>, Option<usize>),
+        );
+        let mut island_survivors: Vec<Vec<SurvivorEntry>> = Vec::with_capacity(num_islands);
         for island_idx in 0..num_islands {
             let mut candidates: Vec<usize> = plan.parent_ranges[island_idx].clone().collect();
             if let Some(c_range) = plan.child_ranges.get(island_idx) {
@@ -2092,7 +2203,8 @@ impl Trainer {
                 .child_ranges
                 .get(island_idx)
                 .map_or_else(|| plan.parent_ranges[island_idx].len(), |r| r.len());
-            let kept_idx = if use_swim_selection && let Some((_, _, _, sel_keys)) = &swim_eval {
+            let use_island_swim = use_swim_selection && config.island_swim_weight(island_idx) > 0.0;
+            let kept_idx = if use_island_swim && let Some((_, _, _, sel_keys, _, _)) = &swim_eval {
                 selection::keep_subset(&candidates, sel_keys, &population, first_child, target_len)
             } else {
                 selection::keep_subset(&candidates, &fitness, &population, first_child, target_len)
@@ -2105,11 +2217,11 @@ impl Trainer {
                     .into_iter()
                     .map(|idx| {
                         let sel = if use_swim_selection {
-                            swim_eval.as_ref().map(|(_, _, _, sk)| sk[idx])
+                            swim_eval.as_ref().map(|(_, _, _, sk, _, _)| sk[idx])
                         } else {
                             None
                         };
-                        (population[idx].clone(), (fitness[idx], sel))
+                        (population[idx].clone(), (fitness[idx], sel, Some(idx)))
                     })
                     .collect(),
             );
@@ -2129,17 +2241,24 @@ impl Trainer {
         {
             (isl, false)
         } else {
-            let (champ_genome, champ_fitness, champ_sel) =
+            let (champ_genome, champ_fitness, champ_sel, champ_slot) =
                 if let Some(idx) = population.iter().position(|g| g.id() == champion.genome) {
-                    (
-                        population[idx].clone(),
-                        fitness[idx],
-                        if use_swim_selection {
-                            swim_eval.as_ref().map(|(_, _, _, sk)| sk[idx])
-                        } else {
-                            None
-                        },
-                    )
+                    let sel = if use_swim_selection {
+                        swim_eval
+                            .as_ref()
+                            .map(|(_, _, swim_fit, _, dry_pct, swim_pct)| {
+                                selection::blended_selection_key(
+                                    fitness[idx],
+                                    swim_fit[idx],
+                                    dry_pct[idx],
+                                    swim_pct[idx],
+                                    config.island_swim_weight(target_champion_island),
+                                )
+                            })
+                    } else {
+                        None
+                    };
+                    (population[idx].clone(), fitness[idx], sel, Some(idx))
                 } else {
                     (
                         Arc::new(store::load_genome(&self.dir, &champion.genome)?),
@@ -2153,21 +2272,41 @@ impl Trainer {
                         } else {
                             None
                         },
+                        None,
                     )
                 };
             if let Some(slot) = island_survivors[target_champion_island].last_mut() {
-                *slot = (champ_genome, (champ_fitness, champ_sel));
+                *slot = (champ_genome, (champ_fitness, champ_sel, champ_slot));
             }
             (target_champion_island, true)
         };
 
         // Periodic fixed one-way ring migration shares island leaders without
         // overwriting any island's local leader or the pinned champion.
-        let migrated = selection::migrate_ring(
+        // When islands use distinct swim weights, rescore each migrant under its
+        // recipient island's weight so it competes honestly on the next generation.
+        let migrated = selection::migrate_ring_mapped(
             &mut island_survivors,
             generation,
             config.migration_interval,
             &champion.genome,
+            |_src, dst, &(fit, sel, opt_idx)| {
+                let next_sel = if use_swim_selection
+                    && let Some(idx) = opt_idx
+                    && let Some((_, _, swim_fit, _, dry_pct, swim_pct)) = &swim_eval
+                {
+                    Some(selection::blended_selection_key(
+                        fit,
+                        swim_fit[idx],
+                        dry_pct[idx],
+                        swim_pct[idx],
+                        config.island_swim_weight(dst),
+                    ))
+                } else {
+                    sel
+                };
+                (fit, next_sel, opt_idx)
+            },
         );
         let diversity = summarize_diversity(&island_survivors);
 
@@ -2179,7 +2318,7 @@ impl Trainer {
             Vec::new()
         };
         for island in island_survivors {
-            for (genome, (fit, sel)) in island {
+            for (genome, (fit, sel, _)) in island {
                 survivors.push(genome);
                 survivor_fitness.push(fit);
                 if let Some(key) = sel {
@@ -2202,7 +2341,8 @@ impl Trainer {
             let slot = first_child + c_idx;
             let entry = &mut arm_stats[meta.arm.index()];
             entry.children += 1;
-            let beat = if use_swim_selection && let Some((_, _, _, sel_keys)) = &swim_eval {
+            let use_isl_swim = use_swim_selection && config.island_swim_weight(meta.island) > 0.0;
+            let beat = if use_isl_swim && let Some((_, _, _, sel_keys, _, _)) = &swim_eval {
                 sel_keys[slot] > sel_keys[meta.parent_slot]
             } else {
                 fitness[slot] > fitness[meta.parent_slot]
@@ -2273,7 +2413,7 @@ impl Trainer {
                 {
                     next_nes.clear_island(island_idx);
                 }
-                let grad = if let Some((_, _, swim_fit, sel_keys)) = &swim_eval {
+                let grad = if let Some((_, _, swim_fit, sel_keys, _, _)) = &swim_eval {
                     let pairs: Vec<(SelectionKey, SelectionKey, &[f32])> = plan
                         .nes_pairs
                         .iter()
@@ -2337,7 +2477,7 @@ impl Trainer {
         );
         let swim = swim_eval
             .as_ref()
-            .map(|(lesson_kind, progress, swim_fit, _)| {
+            .map(|(lesson_kind, progress, swim_fit, _, _, _)| {
                 summarize_swim_generation(
                     *lesson_kind,
                     progress,
@@ -2890,17 +3030,17 @@ impl Trainer {
         let mut nes_pairs = Vec::new();
         let mut nes_bases = Vec::with_capacity(num_islands);
         let mut nes_invalidated = Vec::with_capacity(num_islands);
-        let use_selection_keys = config.swim_lesson
-            && config.swim_weight > 0.0
+        let use_selection_keys = config.uses_swim_selection()
             && self.state.selection_keys.len() == self.population.len();
         for (island_idx, (p_range, c_range)) in parent_ranges.iter().zip(&child_ranges).enumerate()
         {
+            let use_island_sel = use_selection_keys && config.island_swim_weight(island_idx) > 0.0;
             let p_fit = &self.state.fitness[p_range.clone()];
-            let p_sel = use_selection_keys.then(|| &self.state.selection_keys[p_range.clone()]);
+            let p_sel = use_island_sel.then(|| &self.state.selection_keys[p_range.clone()]);
             let leader_slot = p_range
                 .clone()
                 .max_by(|&a, &b| {
-                    if use_selection_keys {
+                    if use_island_sel {
                         self.state.selection_keys[a]
                             .cmp(&self.state.selection_keys[b])
                             .then(b.cmp(&a))
