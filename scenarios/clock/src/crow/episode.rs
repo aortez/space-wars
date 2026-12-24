@@ -10,23 +10,11 @@ use engine_common::{
     Scenario, Stroke, brain_controls::CrowControls,
 };
 use engine_core::Vec2;
-use engine_rapier::{
-    navigation::NavigationGoal,
-    world::polar::{
-        PolarSensor,
-        policy::{
-            CreatureBody, CreatureContext, CreatureLandmark, CreatureObservation, ObjectKind,
-        },
-    },
-};
+use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    Perch,
-    body::RADIUS_PITCH,
-    joust::{JUMP_HEIGHT_PITCHES, MAX_FLAP_IMPULSE_PITCHES},
-};
+use super::{Perch, body::RADIUS_PITCH, joust::MAX_FLAP_IMPULSE_PITCHES};
 use crate::{
     ClockAction, ClockConfig, ClockCrowInput, ClockReading, ClockScenario, ClockState,
     arena::Owner, events::duck::episode::DuckProgress, layout::Layout,
@@ -274,81 +262,20 @@ impl CrowEpisode {
             .arena
             .held(Owner::Crow)
             .ok_or("crow arena unavailable")?;
-        let radius = self.layout.pitch * RADIUS_PITCH;
-        let diameter = 2.0 * radius;
         let stage = self.current_stage();
-        let goal_point = match stage.kind {
-            StageKind::Perch => stage.target + Vec2::new(0.0, radius),
-            StageKind::Peck | StageKind::Exit => stage.target,
-        };
-        let body = CreatureBody {
-            id: crow.body().body_id(),
-            body_length: diameter,
-            width: diameter,
-            height: diameter,
-            top_speed: 6.5 * self.layout.pitch,
-            jump_height: JUMP_HEIGHT_PITCHES * self.layout.pitch,
-            gravity: Vec2::new(0.0, -crate::arena::gravity(self.layout)),
-            health_fraction: 1.0,
-            support: crow.support_contact(world),
-            energy_fraction: crow.energy,
-            can_run: false,
-            can_dive: true,
-        };
-        let context = CreatureContext {
-            goal: NavigationGoal::target(self.stage_index as u64, goal_point, Vec2::ZERO),
-            remaining_seconds: VISIT_TICKS.saturating_sub(self.tick) as f32 / 60.0,
-            previous_move: f32::from(self.prev_controls.move_x_milli) / 1000.0,
-            previous_jump: self.prev_controls.flap,
-            previous_run: false,
-            previous_dive: self.prev_controls.peck,
-        };
-        let landmark = CreatureLandmark {
-            kind: match stage.kind {
-                StageKind::Exit => ObjectKind::ClockExit,
-                StageKind::Perch | StageKind::Peck => ObjectKind::ClockEntrance,
-            },
-            position: goal_point,
-            velocity: Vec2::ZERO,
-            radius: radius * 1.6,
-        };
-        body.observe_with_landmarks_into(
+        let remaining_seconds = VISIT_TICKS.saturating_sub(self.tick) as f32 / 60.0;
+        super::polar::observe_joust_crow_into(
+            self.layout,
             world,
+            crow,
+            stage.kind,
+            self.stage_index,
+            stage.target,
+            remaining_seconds,
+            self.prev_controls,
             sensor,
-            context,
-            &[landmark],
-            |_| ObjectKind::OtherSolid,
             out,
-        )?;
-        // Store previous controls in exact `crow_controls_v1` slot order:
-        // [27] move_x, [28] flap_y, [29] flap, [30] peck.
-        out.self_goal[27] = f32::from(self.prev_controls.move_x_milli) / 1000.0;
-        out.self_goal[28] = f32::from(self.prev_controls.flap_y_milli) / 1000.0;
-        out.self_goal[29] = if self.prev_controls.flap { 1.0 } else { 0.0 };
-        out.self_goal[30] = if self.prev_controls.peck { 1.0 } else { 0.0 };
-        // Populate `crow_polar_v1` extra readiness + goal-kind channels.
-        out.crow_extras = [
-            if crow.stroke_ready() { 1.0 } else { 0.0 },
-            crow.stroke_progress(),
-            if crow.wings_open() { 1.0 } else { 0.0 },
-            if crow.peck_ready() { 1.0 } else { 0.0 },
-            if stage.kind == StageKind::Perch {
-                1.0
-            } else {
-                0.0
-            },
-            if stage.kind == StageKind::Peck {
-                1.0
-            } else {
-                0.0
-            },
-            if stage.kind == StageKind::Exit {
-                1.0
-            } else {
-                0.0
-            },
-        ];
-        Ok(())
+        )
     }
 
     pub fn step(&mut self, external_controls: CrowControls) -> DuckProgress {

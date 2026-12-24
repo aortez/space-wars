@@ -104,11 +104,11 @@ pub use digits::{
 pub use chess::RemoteRole as ClockChessRemoteRole;
 pub use crow::episode as crow_training;
 use engine_common::{
-    Action, ClockAfterglow, ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventKind,
-    ClockEventProfile, ClockEvents, ClockFont, ClockFontPool, ClockFontSettings, ClockLampMode,
-    ClockLifePreset, ClockMarqueeMessage, ClockMarqueePreset, ClockRainAmount, ClockSettings,
-    ClockSnowAmount, ClockTheme, ClockThemeChoice, ClockTimeFormat, Observation, RenderFrame,
-    Scenario, StepResult, TickModel,
+    Action, ClockAfterglow, ClockCrowBrainMode, ClockCrowWaterTolerance, ClockDuckBrainMode,
+    ClockEventKind, ClockEventProfile, ClockEvents, ClockFont, ClockFontPool, ClockFontSettings,
+    ClockLampMode, ClockLifePreset, ClockMarqueeMessage, ClockMarqueePreset, ClockRainAmount,
+    ClockSettings, ClockSnowAmount, ClockTheme, ClockThemeChoice, ClockTimeFormat, Observation,
+    RenderFrame, Scenario, StepResult, TickModel,
 };
 pub use events::cell_swap::{CELL_SWAP_FADE_TICKS, CELL_SWAP_MAX_TICKS, CELL_SWAP_TICKS};
 pub use events::digit_slide::DIGIT_SLIDE_TICKS;
@@ -190,7 +190,7 @@ pub fn chess_uses_compact_face(aspect_ratio: f32) -> bool {
     Layout::new(aspect_ratio).compact_chess_face().is_some()
 }
 
-pub const CLOCK_ACTION_VERSION: u16 = 20;
+pub const CLOCK_ACTION_VERSION: u16 = 21;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
 pub const CLOCK_ACTION_CONFIGURE: u32 = 4;
@@ -210,7 +210,7 @@ pub const CLOCK_OBSERVATION_VERSION: u16 = 2;
 const DEFAULT_ASPECT_RATIO: f32 = 800.0 / 480.0;
 const MIN_ASPECT_RATIO: f32 = 0.25;
 const MAX_ASPECT_RATIO: f32 = 4.0;
-const CONFIGURE_HEADER: usize = 21;
+const CONFIGURE_HEADER: usize = 22;
 const MIN_CONFIGURE_BYTES: usize = CONFIGURE_HEADER + 1;
 const MAX_CONFIGURE_BYTES: usize = CONFIGURE_HEADER + engine_common::MAX_CLOCK_MESSAGE_BYTES;
 
@@ -314,6 +314,7 @@ impl ClockAction {
         payload.push(settings.snow_amount as u8);
         payload.push(settings.afterglow as u8);
         payload.push(settings.life_preset as u8);
+        payload.push(settings.crow_brains as u8);
         debug_assert_eq!(payload.len(), CONFIGURE_HEADER);
         payload.extend_from_slice(settings.marquee_message.as_str().as_bytes());
         Action::scenario(CLOCK_ACTION_CONFIGURE, payload)
@@ -448,6 +449,7 @@ impl ClockAction {
                     snow_amount: *ClockSnowAmount::ALL.get(usize::from(payload[18]))?,
                     crow_water_tolerance: *ClockCrowWaterTolerance::ALL
                         .get(usize::from(payload[14]))?,
+                    crow_brains: *ClockCrowBrainMode::ALL.get(usize::from(payload[21]))?,
                     duck_brains: *ClockDuckBrainMode::ALL.get(usize::from(payload[17]))?,
                     lamps: *ClockLampMode::ALL.get(usize::from(payload[15]))?,
                     afterglow: *ClockAfterglow::ALL.get(usize::from(payload[19]))?,
@@ -591,6 +593,7 @@ pub struct ClockConfig {
     pub rain_amount: ClockRainAmount,
     pub snow_amount: ClockSnowAmount,
     pub crow_water_tolerance: ClockCrowWaterTolerance,
+    pub crow_brains: ClockCrowBrainMode,
     pub duck_brains: ClockDuckBrainMode,
     pub lamps: ClockLampMode,
     pub afterglow: ClockAfterglow,
@@ -627,6 +630,7 @@ impl Default for ClockConfig {
             rain_amount: ClockRainAmount::default(),
             snow_amount: ClockSnowAmount::default(),
             crow_water_tolerance: ClockCrowWaterTolerance::default(),
+            crow_brains: ClockCrowBrainMode::default(),
             duck_brains: ClockDuckBrainMode::default(),
             lamps: ClockLampMode::default(),
             afterglow: ClockAfterglow::default(),
@@ -663,6 +667,7 @@ impl ClockConfig {
             rain_amount: self.rain_amount,
             snow_amount: self.snow_amount,
             crow_water_tolerance: self.crow_water_tolerance,
+            crow_brains: self.crow_brains,
             duck_brains: self.duck_brains,
             lamps: self.lamps,
             afterglow: self.afterglow,
@@ -1183,6 +1188,7 @@ impl ClockState {
             rain_amount: self.config.rain_amount,
             snow_amount: self.config.snow_amount,
             crow_water_tolerance: self.config.crow_water_tolerance,
+            crow_brains: self.config.crow_brains,
             duck_brains: self.config.duck_brains,
             lamps: self.config.lamps,
             afterglow: self.config.afterglow,
@@ -1222,6 +1228,7 @@ impl ClockState {
         self.config.rain_amount = settings.rain_amount;
         self.config.snow_amount = settings.snow_amount;
         self.config.crow_water_tolerance = settings.crow_water_tolerance;
+        self.config.crow_brains = settings.crow_brains;
         self.config.duck_brains = settings.duck_brains;
         self.config.lamps = settings.lamps;
         self.config.afterglow = settings.afterglow;
@@ -3800,6 +3807,21 @@ impl ClockState {
         }
     }
 
+    pub(crate) fn crow_ground_available(&self) -> bool {
+        self.duck_visit.is_none()
+            && (self.floor.mode() == engine_common::ClockFloorMode::Closed
+                || (matches!(self.active_event, Some(ActiveEvent::Snow(_)))
+                    && self
+                        .arena
+                        .vacant
+                        .as_ref()
+                        .and_then(events::duck::ArenaTerrain::responsive_floor)
+                        .is_some_and(|floor| floor.opening <= 1e-6))
+                || matches!(&self.active_event, Some(ActiveEvent::Aquarium(event)) if event.floor.opening <= 1e-6)
+                || matches!(&self.active_event, Some(ActiveEvent::Rain(rain))
+                    if rain.responsive_floor().is_some_and(|floor| floor.opening <= 1e-6)))
+    }
+
     fn update_crow(&mut self, advance: bool) {
         let kind = self.event_kind();
         if let Some(player_crow) = &mut self.player_crow {
@@ -3814,6 +3836,7 @@ impl ClockState {
             }
             return;
         }
+        let ground_available = self.crow_ground_available();
         let Some(crow) = &mut self.crow_visit else {
             return;
         };
@@ -3822,31 +3845,20 @@ impl ClockState {
             treetops: std::array::from_fn(|i| self.grove.get(i)?.treetop(self.arena.world()?)),
             // A course or moving panel is not the ordinary level ground. The
             // crow yields immediately instead of standing on imaginary support.
-            ground_available: self.duck_visit.is_none()
-                && (self.floor.mode() == engine_common::ClockFloorMode::Closed
-                    || (matches!(self.active_event, Some(ActiveEvent::Snow(_)))
-                        && self
-                            .arena
-                            .vacant
-                            .as_ref()
-                            .and_then(events::duck::ArenaTerrain::responsive_floor)
-                            .is_some_and(|floor| floor.opening <= 1e-6))
-                    || matches!(&self.active_event, Some(ActiveEvent::Aquarium(event)) if event.floor.opening <= 1e-6)
-                    || matches!(&self.active_event, Some(ActiveEvent::Rain(rain))
-                        if rain.responsive_floor().is_some_and(|floor| floor.opening <= 1e-6))),
+            ground_available,
             // The visit adds what each crow's companions have claimed.
             claimed: crow::Claimed::default(),
         };
+        let world = self
+            .arena
+            .held_mut(arena::Owner::Crow)
+            .expect("the crow's claim keeps a world");
         if advance {
-            let world = self
-                .arena
-                .held_mut(arena::Owner::Crow)
-                .expect("the crow's claim keeps a world");
             if crow.step(&self.segments, kind, environment, world) {
                 self.finish_crow_visit();
             }
         } else {
-            crow.synchronize(&self.segments, kind, environment);
+            crow.synchronize(&self.segments, kind, environment, world);
         }
     }
 

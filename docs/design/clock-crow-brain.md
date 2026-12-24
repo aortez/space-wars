@@ -221,11 +221,33 @@ physical, not just one-way top perches:
      saving all support `CreatureTask::ClockCrow` (`Move X`, `Flap Y`, `Flap`,
      `Peck`).
 
-### Slice 3 — Live Autonomous Clock Crows & Roommates (next)
+### Slice 3a — Live Autonomous Neural Clock Crows (implemented)
 
-1. Wire saved/trained `ClockCrow` brains into live Clock ambient visits
-   (mirroring `ClockDuckBrainMode`), allowing multiple trained island lineages
-   to bring distinct flight styles into the live Clock flock.
+1. **Settings & Brain Library (`ClockCrowBrainMode`):**
+   - `ClockSettings::crow_brains` (`Mix` default, `Neural`, `Scripted`) exposed
+     as **Crow Brains** under Clock Settings → Visitors (both Pause and
+     Launcher menus), plus `CreatureBrainSettings::clock_crow_brain` and the
+     `SPACEWARS_CLOCK_CROW_BRAIN` override.
+   - `LiveCreatureDriver::decide_crow()` decodes `crow_controls_v1` directly
+     from saved `ClockCrow` brains in the creature brain library.
+2. **Live Neural Flocks (`scenarios/clock/src/crow/polar.rs` + `ClockCrowBrainHost`):**
+   - `CrowEpisode` and live Clock visits share `observe_joust_crow_into`
+     (`crow_polar_v1`, 38 self features + 120 m polar map).
+   - When a neural visit is selected, `ClockState::claim_crow_visit_for_brain()`
+     converts the whole 1–4 bird `CrowVisit` onto Joust physics sharing a
+     single solid `CrowDigits` compound face, assigning each flockmate its own
+     independent `LiveCreatureDriver` / `C3State` (cycling across installed
+     island brains in multi-bird flocks so distinct lineages fly together).
+   - Ambient neural crows follow seeded digit-perch / optional floor-peck /
+     upper-exit itineraries, respect `DEADLINE` / `CROW_TICKS`, hide the human
+     energy meter, yield immediately to human `K` takeover (`TogglePlayerCrow`),
+     and defer live `crow_brains` mode changes until the active visit ends.
+
+### Slice 3b — Weather, Flock & Roommates Curriculum (next)
+
+1. Train initial T0–T2 `ClockCrow` brains on `framework.local`
+   (`engine-agent --recipe crow-clock`) and promote distinct island lineages to
+   the creature brain library.
 2. Expand to **T3 · Weather, Flock & Roommates** (rain/puddles, snow piles,
    flockmates, and curious visits near the Duck) once base T0–T2 task mastery
-   is trained on `framework.local`.
+   is established.

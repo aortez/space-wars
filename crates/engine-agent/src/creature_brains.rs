@@ -12,7 +12,7 @@ use crate::{
 };
 use engine_common::{
     CreatureTask,
-    brain_controls::{BodyProfile, BrainBinding, CreatureControls},
+    brain_controls::{BodyProfile, BrainBinding, CROW_PROFILE, CreatureControls, CrowControls},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -757,11 +757,16 @@ pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, Evolutio
             .or_else(|| path.file_stem().and_then(|s| s.to_str()))
             .unwrap_or("brain");
         let slug = slug_from_name(stem).unwrap_or_else(|_| "brain".into());
+        let task = if genome.binding().profile == CROW_PROFILE {
+            CreatureTask::ClockCrow
+        } else {
+            CreatureTask::ClockDuck
+        };
         return CreatureBrainEntry::new(
             slug,
             CreatureBrainOrigin {
                 name: stem.to_owned(),
-                task: CreatureTask::ClockDuck,
+                task,
                 source_run_id: None,
                 generation: None,
                 recipe: None,
@@ -829,6 +834,7 @@ pub struct LiveCreatureDriver {
     body: BodyProfile<'static>,
     state: C3State,
     last_controls: CreatureControls,
+    last_crow_controls: CrowControls,
     invalid_decisions: u64,
 }
 
@@ -845,6 +851,7 @@ impl LiveCreatureDriver {
             body,
             state: C3State::default(),
             last_controls: CreatureControls::default(),
+            last_crow_controls: CrowControls::default(),
             invalid_decisions: 0,
         })
     }
@@ -863,6 +870,7 @@ impl LiveCreatureDriver {
             body,
             state: C3State::default(),
             last_controls: CreatureControls::default(),
+            last_crow_controls: CrowControls::default(),
             invalid_decisions: 0,
         })
     }
@@ -883,16 +891,21 @@ impl LiveCreatureDriver {
         self.last_controls
     }
 
+    pub fn last_crow_controls(&self) -> CrowControls {
+        self.last_crow_controls
+    }
+
     pub fn invalid_decisions(&self) -> u64 {
         self.invalid_decisions
     }
 
     /// Resets recurrent working memory and held control history (call when a
-    /// new Clock duck visit starts, a scenario resets, or a human hands control
-    /// back to the brain).
+    /// new Clock duck/crow visit starts, a scenario resets, or a human hands
+    /// control back to the brain).
     pub fn reset(&mut self) {
         self.state = C3State::default();
         self.last_controls = CreatureControls::default();
+        self.last_crow_controls = CrowControls::default();
     }
 
     /// Runs one forward step through the C3 network and decodes ordinary
@@ -912,6 +925,26 @@ impl LiveCreatureDriver {
             }
         };
         self.last_controls = controls;
+        controls
+    }
+
+    /// Runs one forward step through the C3 network and decodes ordinary
+    /// [`CrowControls`] for a bound `crow_controls_v1` body profile.
+    pub fn decide_crow(&mut self, observation: &CreatureObservation) -> CrowControls {
+        let controls = match self.genome.infer(observation, &mut self.state) {
+            Ok(raw) => {
+                let decoded = CrowControls::decode(&raw, &self.body);
+                if decoded.invalid {
+                    self.invalid_decisions += 1;
+                }
+                decoded.controls
+            }
+            Err(_) => {
+                self.invalid_decisions += 1;
+                CrowControls::default()
+            }
+        };
+        self.last_crow_controls = controls;
         controls
     }
 }
@@ -1152,5 +1185,75 @@ mod tests {
             assert_eq!(entry.slug, builtin.slug);
             assert_eq!(entry.origin.task, builtin.task);
         }
+    }
+
+    #[test]
+    fn crow_brain_entry_saves_filters_roster_and_decodes_crow_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        let crow_genome = C3Genome::random_for_binding(77, 0, BrainBinding::crow());
+        let duck_genome = sample_genome(78);
+
+        let crow_entry = CreatureBrainEntry::new(
+            "crow-island-0",
+            CreatureBrainOrigin {
+                name: "Crow Island 0".into(),
+                task: CreatureTask::ClockCrow,
+                source_run_id: Some("crow-run".into()),
+                generation: Some(25),
+                recipe: Some(crate::creature_task::recipe_id(CreatureTask::ClockCrow).into()),
+                notes: None,
+            },
+            crow_genome,
+        )
+        .unwrap();
+        let duck_entry = CreatureBrainEntry::new(
+            "duck-island-0",
+            CreatureBrainOrigin {
+                name: "Duck Island 0".into(),
+                task: CreatureTask::ClockDuck,
+                source_run_id: Some("duck-run".into()),
+                generation: Some(25),
+                recipe: Some(crate::creature_task::recipe_id(CreatureTask::ClockDuck).into()),
+                notes: None,
+            },
+            duck_genome,
+        )
+        .unwrap();
+
+        save(dir.path(), &crow_entry, false).unwrap();
+        save(dir.path(), &duck_entry, false).unwrap();
+
+        let crow_roster = load_roster(
+            Some(dir.path()),
+            Some(CreatureTask::ClockCrow),
+            BodyProfile::crow(),
+        );
+        assert_eq!(crow_roster.len(), 1);
+        assert_eq!(crow_roster[0].slug(), "crow-island-0");
+
+        let duck_roster = load_roster(
+            Some(dir.path()),
+            Some(CreatureTask::ClockDuck),
+            BodyProfile::duck(),
+        );
+        assert_eq!(duck_roster.len(), 1);
+        assert_eq!(duck_roster[0].slug(), "duck-island-0");
+
+        // Crow brain binds only to crow body, and decides valid CrowControls.
+        assert!(crow_entry.bind_for(&BodyProfile::duck()).is_err());
+        let mut driver = crow_roster.into_iter().next().unwrap();
+        let mut obs = CreatureObservation::default();
+        obs.geometry.cells = vec![[0.0; 2]; 64 * 23];
+        obs.geometry.rays = vec![[0.0; 4]; 128];
+        obs.self_goal[0] = 0.75;
+        obs.crow_extras[0] = 1.0;
+        obs.crow_extras[4] = 1.0;
+        let controls = driver.decide_crow(&obs);
+        assert_eq!(driver.last_crow_controls(), controls);
+        assert_eq!(driver.invalid_decisions(), 0);
+        assert!((-1000..=1000).contains(&controls.move_x_milli));
+        assert!((-1000..=1000).contains(&controls.flap_y_milli));
+        driver.reset();
+        assert_eq!(driver.last_crow_controls(), CrowControls::default());
     }
 }

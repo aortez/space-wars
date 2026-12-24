@@ -181,6 +181,8 @@ pub struct Settings {
 pub struct CreatureBrainSettings {
     /// C3 brain slug (or JSON path) driving automatic Clock duck visits.
     pub clock_duck_brain: Option<String>,
+    /// C3 brain slug (or JSON path) driving automatic Clock crow visits.
+    pub clock_crow_brain: Option<String>,
     /// C3 brain slug (or JSON path) driving Spaceling Lab in autonomous mode.
     pub spaceling_lab_brain: Option<String>,
     /// C3 brain slug (or JSON path) driving on-foot pilots in Spacewars surface scenarios.
@@ -396,6 +398,8 @@ pub struct ClockSettings {
     pub snow_amount: ClockSnowAmount,
     /// Chosen once at admission; live setting changes affect the next crow.
     pub crow_water_tolerance: ClockCrowWaterTolerance,
+    /// Chosen once per visit; live setting changes affect the next crow.
+    pub crow_brains: ClockCrowBrainMode,
     /// Chosen once per visit; live setting changes affect the next duck.
     pub duck_brains: ClockDuckBrainMode,
     /// Whether the corner lamps act on what they see, whatever the event
@@ -609,6 +613,39 @@ pub enum ClockDuckBrainMode {
 }
 
 impl ClockDuckBrainMode {
+    pub const ALL: [Self; 3] = [Self::Mix, Self::Neural, Self::Scripted];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mix => "Mix",
+            Self::Neural => "Neural",
+            Self::Scripted => "Scripted",
+        }
+    }
+
+    pub const fn roster_spec(self) -> Option<&'static str> {
+        match self {
+            Self::Mix => Some("mix"),
+            Self::Neural => Some("neural"),
+            Self::Scripted => None,
+        }
+    }
+}
+
+/// How Clock crow visits choose between trained neural Joust brains and
+/// scripted crows. `Mix` blends all installed crow brains with scripted visits
+/// and falls back cleanly to scripted when no crow brains exist.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum ClockCrowBrainMode {
+    #[default]
+    Mix = 0,
+    Neural = 1,
+    Scripted = 2,
+}
+
+impl ClockCrowBrainMode {
     pub const ALL: [Self; 3] = [Self::Mix, Self::Neural, Self::Scripted];
 
     pub const fn label(self) -> &'static str {

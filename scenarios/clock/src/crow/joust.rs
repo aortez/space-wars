@@ -250,6 +250,17 @@ impl CrowDigits {
         event: Option<ClockEventKind>,
         crow_body: Bird,
     ) {
+        self.synchronize_many(world, layout, segments, event, &[crow_body]);
+    }
+
+    pub fn synchronize_many(
+        &mut self,
+        world: &mut PhysicsWorld,
+        layout: Layout,
+        segments: &[SegmentState],
+        event: Option<ClockEventKind>,
+        crow_bodies: &[Bird],
+    ) {
         let next = Self::collect_cells(layout, segments, event, world);
         if self.cells == next {
             return;
@@ -293,7 +304,9 @@ impl CrowDigits {
             ));
         }
         self.cells = next;
-        self.clear_overlap(world, layout, crow_body);
+        for &crow_body in crow_bodies {
+            self.clear_overlap(world, layout, crow_body);
+        }
     }
 
     /// If a clock reading rollover lights a cell over the crow's disc, shift
@@ -461,6 +474,57 @@ impl PlayerCrow {
         }
     }
 
+    pub(crate) fn new_member_at(
+        layout: Layout,
+        member: usize,
+        position: Vec2,
+        velocity: Vec2,
+        grounded: bool,
+        facing_right: bool,
+    ) -> Self {
+        let gravity = crate::arena::gravity(layout);
+        Self {
+            layout,
+            session_id: 0,
+            player: 0,
+            body: body::joust_crow_member(member),
+            digits: CrowDigits::default(),
+            phase: if grounded {
+                Phase::Perched
+            } else {
+                Phase::Flying
+            },
+            phase_tick: 0,
+            age: 0,
+            position,
+            velocity: if grounded {
+                Vec2::new(velocity.x, -gravity * DT)
+            } else {
+                velocity
+            },
+            facing_right,
+            grounded,
+            energy: 1.0,
+            controls: CrowControls::default(),
+            flap_prev: false,
+            flap_pending: false,
+            jump_cut_armed: false,
+            wings_open: !grounded,
+            peck_prev: false,
+            peck_pending: false,
+            stroke: None,
+            peck_ticks_left: 0,
+            peck_cooldown_left: 0,
+            midair_peck: false,
+            wing: 0.0,
+            jumps: 0,
+            flaps: 0,
+            pecks: 0,
+            bounces: 0,
+            on_snow: false,
+        }
+    }
+
     pub fn session(&self) -> (u64, u8) {
         (self.session_id, self.player)
     }
@@ -544,6 +608,26 @@ impl PlayerCrow {
         self.flap_prev = controls.flap;
         self.peck_prev = controls.peck;
         self.controls = controls;
+    }
+
+    pub(crate) fn enter_body(&mut self, world: &mut PhysicsWorld) {
+        self.body
+            .insert(world, self.position, self.velocity, self.layout);
+    }
+
+    pub(crate) fn exit_body(&mut self, world: &mut PhysicsWorld) {
+        self.body.remove(world);
+    }
+
+    pub(crate) fn drive_body(&mut self, world: &mut PhysicsWorld) {
+        self.body.drive(world, self.velocity);
+    }
+
+    pub(crate) fn synchronize_body(&mut self, world: &PhysicsWorld) {
+        if let Some((position, velocity)) = self.body.motion(world) {
+            self.position = position;
+            self.velocity = velocity;
+        }
     }
 
     pub fn enter(

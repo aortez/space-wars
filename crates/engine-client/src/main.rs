@@ -4867,6 +4867,7 @@ mod tests {
                 rain_amount: engine_common::ClockRainAmount::Heavy,
                 snow_amount: engine_common::ClockSnowAmount::Deep,
                 crow_water_tolerance: engine_common::ClockCrowWaterTolerance::Hardy,
+                crow_brains: engine_common::ClockCrowBrainMode::Neural,
                 duck_brains: engine_common::ClockDuckBrainMode::Neural,
                 lamps: engine_common::ClockLampMode::Steady,
                 afterglow: engine_common::ClockAfterglow::Embers,

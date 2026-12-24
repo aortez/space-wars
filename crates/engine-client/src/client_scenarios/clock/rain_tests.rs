@@ -81,6 +81,7 @@ fn rain_is_visible_in_both_render_paths_and_leaves_the_clock_face_readable() {
             benchmark: None,
             stations: Default::default(),
             duck_brain: None,
+            crow_brain: None,
         };
         let mut renderer = crate::raster::RasterRenderer::new();
         let normal_pixels = renderer

@@ -109,13 +109,33 @@ pub(super) fn render(frame: &mut RenderFrame, crow: &Crow, layout: Layout, chris
     );
 }
 
-/// A player-controlled (or learned Joust) crow, with its overhead energy bar
-/// shown only while below full stamina (matching the Duck's meter).
+/// Renders a live crow visit, whether driven by scripted flight or neural
+/// Joust brains (ambient neural crows hide the player energy meter).
+pub(super) fn render_visit(
+    frame: &mut RenderFrame,
+    visit: &crate::crow::CrowVisit,
+    layout: Layout,
+    christmas_lights: f32,
+) {
+    if let Some(neural) = visit.neural_crows() {
+        for crow in neural {
+            render_player(frame, crow, layout, christmas_lights, false);
+        }
+    } else {
+        for crow in visit.crows() {
+            render(frame, crow, layout, christmas_lights);
+        }
+    }
+}
+
+/// A player-controlled (or learned Joust) crow, optionally showing its overhead
+/// energy bar while below full stamina (matching the Duck's meter).
 pub(super) fn render_player(
     frame: &mut RenderFrame,
     crow: &crate::crow::PlayerCrow,
     layout: Layout,
     christmas_lights: f32,
+    show_energy_meter: bool,
 ) {
     silhouette(
         frame,
@@ -130,7 +150,7 @@ pub(super) fn render_player(
             scarf: christmas_scarf(christmas_lights),
         },
     );
-    if let Some(remaining) = crow.energy_meter() {
+    if show_energy_meter && let Some(remaining) = crow.energy_meter() {
         let pixel = layout.pitch * PIXEL;
         let width = layout.pitch * 1.2;
         let min = crow.position + Vec2::new(-width * 0.5, layout.pitch * 1.35);
