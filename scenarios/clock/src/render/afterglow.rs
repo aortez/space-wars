@@ -58,7 +58,7 @@ fn strength(event: &ActiveEvent) -> f32 {
     }
 }
 
-fn opacity(state: &ClockState) -> f32 {
+pub(super) fn opacity(state: &ClockState) -> f32 {
     if state.config.afterglow == ClockAfterglow::Off {
         return 0.0;
     }

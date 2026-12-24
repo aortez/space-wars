@@ -406,6 +406,12 @@ fn compose(state: &ClockState) -> RenderFrame {
         return frame;
     }
     let face = state.face_layout(layout);
+    // A dimmed colon belongs on the wall. Even on its lit beat it must
+    // stay behind a moving cell that crosses it on the same layer.
+    let colon_behind = state.display().colon_lit && afterglow::opacity(state) > 0.0;
+    if colon_behind {
+        render_colon(&mut frame, state, face);
+    }
     render_segments(&mut frame, state, face);
     if let Some(crate::events::ActiveEvent::Rain(event)) = &state.active_event {
         rain::render(&mut frame, event);
@@ -419,7 +425,9 @@ fn compose(state: &ClockState) -> RenderFrame {
     if let Some(crate::events::ActiveEvent::Cocoa(visit)) = &state.active_event {
         cocoa::render(&mut frame, visit);
     }
-    render_colon(&mut frame, state, face);
+    if !colon_behind {
+        render_colon(&mut frame, state, face);
+    }
     render_meridiem(&mut frame, state, face);
     afterglow::render(&mut frame, state, face);
     if let Some(crate::events::ActiveEvent::Aquarium(event)) = &state.active_event {

@@ -1452,6 +1452,7 @@ fn the_theme_control_and_what_auto_does_show_on_both_settings_pages() {
         ClockEventProfile, ClockLampMode, ClockSettings, ClockThemeChoice, Scenario,
     };
     use scenario_clock::{ClockAction, ClockConfig, ClockDate, ClockReading, ClockScenario};
+    use slint::Model;
     use std::time::Duration;
     let windows = Rc::new(RefCell::new(Vec::new()));
     slint::platform::set_platform(Box::new(TestPlatform(windows.clone()))).unwrap();
@@ -1544,15 +1545,20 @@ fn the_theme_control_and_what_auto_does_show_on_both_settings_pages() {
             inked.last().unwrap() - inked.first().unwrap()
         };
         // The Look page's help line says what Auto does while Theme is
-        // selected, and what Lamps do while they are. The six rows plus
-        // each menu's chrome fit up to the available height. The panels
-        // leave at least 16 px each side and 12 px at the top and bottom.
-        for (index, menu, panel_height, above_foot, widest, page) in [
-            (0, Menu::Pause, 460, 108, 600, "live"),
-            (1, Menu::Launcher, 468, 106, 760, "launcher"),
+        // selected, and what Lamps do while they are. Follow the Look
+        // list's actual height with a 4 px gap between adjacent rows.
+        for (index, menu, chrome, above_foot, widest, page) in [
+            (0, Menu::Pause, 176, 108, 600, "live"),
+            (1, Menu::Launcher, 184, 106, 760, "launcher"),
         ] {
-            let panel_height = panel_height.min(height - 24);
             let theme = shoot(menu, 2);
+            let rows = crate::clock_menu::page_rows(&ui, menu).row_count() as u32;
+            let available = if height > width {
+                height - 24
+            } else {
+                (height - 24).min(520)
+            };
+            let panel_height = (chrome + rows * 48 - 4).min(available);
             let status = (height - panel_height) / 2 + panel_height - above_foot + 8;
             assert_ne!(
                 band(&theme, status, 20),
