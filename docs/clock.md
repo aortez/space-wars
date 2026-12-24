@@ -6688,6 +6688,8 @@ marks each lit cell with a small dot. **Embers** adds softly pulsing halos.
 points with twinkling diamonds. **Off** leaves the usual dark guides and
 blinking colon.
 
+![Pinpoints, Embers, Ghost digits and Constellations during the same Falling event](screenshots/clock/afterglow.png)
+
 To compare them in motion, pause Clock and choose **Events → Falling**.
 Once the digits drop, pause again and open **Settings → Look → Afterglow**.
 Changing the style keeps the pieces in place until you resume. The launcher
