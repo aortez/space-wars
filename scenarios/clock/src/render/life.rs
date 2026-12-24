@@ -32,12 +32,13 @@ pub(super) fn render(
     }
 
     let palette = state.palette();
-    let flash = if event.phase == EventPhase::Rewinding {
+    let rewinding = event.phase == EventPhase::Rewinding;
+    let flash = if rewinding {
         RenderColor::rgb(0.81, 0.64, 1.0)
     } else {
         RenderColor::rgb(1.0, 0.85, 0.44)
     };
-    let mix = event.generation_mix();
+    let progress = event.generation_mix();
     for (i, alive, was_alive) in event.cells() {
         let target = if returning {
             event.target.ink(i, event.phase_tick)
@@ -48,12 +49,19 @@ pub(super) fn render(
             continue;
         }
         let center = event.grid.center(i);
-        // A wave travels out from the colon. A stable, small offset per cell
-        // breaks up the edge without influencing occupancy or playback.
-        let delay =
-            0.22 * center.x.abs() / layout.bounds_max.x + 0.09 * ((i * 73) % 101) as f32 / 100.0;
+        // The old reading fills in from the edges toward the colon. Let it
+        // settle briefly before the current reading spreads back out.
+        let distance = 0.22 * center.x.abs() / layout.bounds_max.x;
+        let jitter = 0.09 * ((i * 73) % 101) as f32 / 100.0;
+        let delay = distance + jitter;
+        let mix = if event.restoring_seed() {
+            smoothstep((progress - (0.22 - distance + jitter)) * 2.0)
+        } else {
+            progress
+        };
         let (mut size, mut color) = match (alive, was_alive) {
             (true, true) => (1.0, palette.fill),
+            (true, false) if rewinding => (mix, blend(flash, palette.fill, mix)),
             (true, false) => (0.68 + 0.32 * mix, blend(flash, palette.edge, mix)),
             (false, true) => (1.0 - mix, blend(palette.fill, palette.unlit, mix)),
             (false, false) => (0.0, palette.fill),

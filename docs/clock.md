@@ -1249,9 +1249,10 @@ leaves a faint live reading over the cells, including during a rewind.
 
 **Random** picks once per visit. All four include two seconds to enter and
 two seconds to reform. Bloom and Quick dissolve directly into the new face.
-Rewind fits 195 forward generations and up to 6.5 seconds of playback into
-the visit. Long rewind allows 360 forward generations and 12 seconds back.
-Playback runs at 30 generations per second.
+Rewind allows 183 forward generations and Long rewind allows 348. Playback
+starts at 30 generations per second and slows over the last seven generations.
+In the last second the original digits fill in from the edges toward the
+colon. They hold briefly before the current time spreads back out.
 
 The board fits between the rails, canopy and floor, with at most 160 cells
 on either axis. Clock samples the active font and the shapes it draws for
@@ -1275,7 +1276,8 @@ From an idle Clock, run `spacewars-cli clock trigger life`. During the
 visit, `spacewars-cli clock state --json` reports the current reading,
 `phase` and `phase_tick`. The `life` object reports the chosen preset, seed,
 grid, digit and scenery counts, active ticks and limit, generation, live
-population and reason evolution ended. It disappears when the room resumes.
+population and reason evolution ended. During playback, `generation_ticks`
+tracks the slowing pace. The object disappears when the room resumes.
 The event catalog reports `blocked_by_life` for a conflict with this visit.
 Use `spacewars-cli clock wait --event life --phase evolving` to catch the first
 generations. On a rewind, `--phase rewinding --timeout 45s` waits for playback.

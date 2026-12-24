@@ -16,6 +16,16 @@ const SECOND: u64 = FIXED_HZ as u64;
 pub(crate) const TRANSITION: u64 = 2 * SECOND;
 pub(crate) const MAX_TICKS: u64 = 52 * SECOND;
 const REPLAY_TICKS: u64 = 2;
+// Indexed from the last step (generation 1 back to the captured digits).
+// Spend the last second growing those cells, with a short rest at the end.
+const REWIND_FINISH: [u64; 7] = [SECOND, 18, 12, 8, 5, 4, 3];
+
+fn rewind_ticks(generation: usize) -> u64 {
+    REWIND_FINISH
+        .get(generation - 1)
+        .copied()
+        .unwrap_or(REPLAY_TICKS)
+}
 
 #[derive(Clone, Copy)]
 struct Profile {
@@ -41,8 +51,10 @@ impl Profile {
         let (subdivisions, keep_percent, generation_ticks, generations, rewind) = match preset {
             Preset::Bloom => (3, 87, 6, 260, false),
             Preset::Quick => (2, 95, 4, 180, false),
-            Preset::Rewind => (4, 78, 6, 195, true),
-            Preset::LongRewind => (4, 86, 6, 360, true),
+            // The slower finish takes 96 extra ticks, the time previously
+            // spent on twelve more generations forward and back.
+            Preset::Rewind => (4, 78, 6, 183, true),
+            Preset::LongRewind => (4, 86, 6, 348, true),
             Preset::Random => unreachable!(),
         };
         Self {
@@ -56,9 +68,12 @@ impl Profile {
     }
 
     fn tick_limit(self) -> u64 {
-        2 * TRANSITION
-            + self.generations as u64
-                * (self.generation_ticks + if self.rewind { REPLAY_TICKS } else { 0 })
+        let mut ticks = 2 * TRANSITION + self.generations as u64 * self.generation_ticks;
+        if self.rewind {
+            ticks += self.generations.saturating_sub(REWIND_FINISH.len()) as u64 * REPLAY_TICKS
+                + REWIND_FINISH.iter().take(self.generations).sum::<u64>();
+        }
+        ticks
     }
 }
 
@@ -71,6 +86,7 @@ pub(crate) struct LifeEvent {
     scenery_cells: usize,
     pub phase: EventPhase,
     pub phase_tick: u64,
+    rewind_tick: u64,
     ticks: u64,
     ending: Option<Ending>,
     // Keep the original reading on the transforming face. The live reading
@@ -114,10 +130,19 @@ impl LifeEvent {
             scenery_cells,
             phase: EventPhase::Opening,
             phase_tick: 0,
+            rewind_tick: 0,
             ticks: 0,
             ending: None,
             original,
             target: mask::Target::new(scenery, original),
+        }
+    }
+
+    fn generation_ticks(&self) -> u64 {
+        if self.phase == EventPhase::Rewinding {
+            rewind_ticks(self.board.generation)
+        } else {
+            self.profile.generation_ticks
         }
     }
 
@@ -127,7 +152,7 @@ impl LifeEvent {
             seed: self.seed,
             ticks: self.ticks,
             tick_limit: self.profile.tick_limit(),
-            generation_ticks: self.profile.generation_ticks,
+            generation_ticks: self.generation_ticks(),
             grid: self.grid.size,
             digit_cells: self.digit_cells,
             scenery_cells: self.scenery_cells,
@@ -184,10 +209,14 @@ impl LifeEvent {
                     }
                 }
             }
-            EventPhase::Rewinding if self.phase_tick.is_multiple_of(REPLAY_TICKS) => {
-                self.board.generation -= 1;
-                if self.board.generation == 0 {
-                    self.reform(layout, display);
+            EventPhase::Rewinding => {
+                self.rewind_tick += 1;
+                if self.rewind_tick == self.generation_ticks() {
+                    self.rewind_tick = 0;
+                    self.board.generation -= 1;
+                    if self.board.generation == 0 {
+                        self.reform(layout, display);
+                    }
                 }
             }
             EventPhase::Reforming => return self.phase_tick == TRANSITION,
@@ -209,26 +238,31 @@ impl LifeEvent {
         }
     }
 
-    /// Occupied cells and their immediately preceding state in the current
-    /// direction of play. A newly born cell flashes, a dying cell shrinks.
+    pub fn restoring_seed(&self) -> bool {
+        self.phase == EventPhase::Rewinding && self.board.generation == 1
+    }
+
+    /// Rewind can look ahead at the recorded board. Interpolate toward it
+    /// before advancing, so even the step into generation zero is visible.
     pub fn cells(&self) -> impl Iterator<Item = (usize, bool, bool)> + '_ {
         let g = self.board.generation;
-        let prev = match self.phase {
-            EventPhase::Rewinding if self.phase_tick >= REPLAY_TICKS => g + 1,
-            EventPhase::Evolving => g.saturating_sub(1),
-            _ => g,
+        let (to, from) = match self.phase {
+            EventPhase::Rewinding => (g - 1, g),
+            EventPhase::Evolving => (g, g.saturating_sub(1)),
+            _ => (g, g),
         };
-        let now = self.board.frame(g);
-        let before = self.board.frame(prev);
+        let now = self.board.frame(to);
+        let before = self.board.frame(from);
         (0..self.grid.len()).map(move |i| (i, Board::occupied(now, i), Board::occupied(before, i)))
     }
 
     pub fn generation_mix(&self) -> f32 {
-        let duration = match self.phase {
-            EventPhase::Rewinding => REPLAY_TICKS,
-            EventPhase::Evolving => self.profile.generation_ticks,
+        let duration = self.generation_ticks();
+        let tick = match self.phase {
+            EventPhase::Rewinding => self.rewind_tick,
+            EventPhase::Evolving => self.phase_tick % duration,
             _ => return 1.0,
         };
-        (self.phase_tick % duration) as f32 / duration as f32
+        tick as f32 / duration as f32
     }
 }

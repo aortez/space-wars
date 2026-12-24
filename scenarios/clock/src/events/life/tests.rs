@@ -197,7 +197,8 @@ fn presets_bound_the_visit_and_rewind_the_actual_generation_sequence() {
                 event.board.frame(event.board.generation),
                 history.pop().unwrap()
             );
-            advance(&mut state, REPLAY_TICKS);
+            let ticks = event.diagnostics().generation_ticks;
+            advance(&mut state, ticks);
         }
         if profile.rewind {
             assert_eq!(history.len(), 1);
@@ -213,6 +214,65 @@ fn presets_bound_the_visit_and_rewind_the_actual_generation_sequence() {
             state.simulation_tick() + 120 * SECOND
         );
     }
+}
+
+#[test]
+fn rewind_fills_in_the_original_digits_before_the_current_time_takes_over() {
+    use crate::render::{ACTIVE_CELL_LAYER, filled_polygons_with_alpha};
+    let cells = |state: &ClockState| {
+        filled_polygons_with_alpha(&ClockScenario::render_frame(state), ACTIVE_CELL_LAYER)
+    };
+    for preset in [Preset::Rewind, Preset::LongRewind] {
+        let mut state = clock(preset);
+        play(&mut state);
+        advance(&mut state, TRANSITION);
+        let seed = cells(&state);
+        read(&mut state, 13, 0);
+        while !life(&state).restoring_seed() {
+            assert!(state.simulation_tick() < MAX_TICKS);
+            advance(&mut state, 1);
+        }
+        let start = cells(&state);
+        advance(&mut state, SECOND / 2);
+        let midway = cells(&state);
+        assert!(midway != start && midway != seed);
+        assert_eq!(state.life_state().unwrap().generation, 1);
+        ClockScenario::step(&mut state, &[], Duration::ZERO);
+        assert!(cells(&state) == midway);
+
+        // At least the last tenth of a second shows the complete old face.
+        advance(&mut state, SECOND / 2 - SECOND / 10);
+        assert!(cells(&state) == seed);
+        advance(&mut state, SECOND / 10);
+        assert_eq!(state.event_phase(), Some(EventPhase::Reforming));
+        assert!(cells(&state) == seed);
+        advance(&mut state, TRANSITION / 2);
+        assert!(cells(&state) != seed);
+        advance(&mut state, TRANSITION / 2);
+        assert!(!state.life_active());
+        assert_eq!(state.reading(), ClockReading::new(13, 0, 0));
+    }
+}
+
+#[test]
+fn a_first_generation_extinction_still_gently_restores_the_seed() {
+    let mut state = clock(Preset::Rewind);
+    play(&mut state);
+    let Some(ActiveEvent::Life(event)) = &mut state.active_event else {
+        unreachable!()
+    };
+    event.board = board(event.grid.size, &[(3, 3)]);
+    let first = event.profile.generation_ticks;
+    advance(&mut state, TRANSITION + first);
+    let playback = state.life_state().unwrap();
+    assert_eq!(playback.ending, Some(Ending::Extinction));
+    assert_eq!(playback.generation_ticks, SECOND);
+    assert_eq!(playback.live, 0);
+    advance(&mut state, SECOND - 1);
+    assert!(life(&state).restoring_seed());
+    advance(&mut state, 1);
+    assert_eq!(state.event_phase(), Some(EventPhase::Reforming));
+    assert_eq!(state.life_state().unwrap().live, 1);
 }
 
 #[test]
