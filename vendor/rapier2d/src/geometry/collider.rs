@@ -18,6 +18,20 @@ use parry::transformation::voxelization::FillMode;
 #[cfg(feature = "dim3")]
 use parry::utils::Array2;
 
+#[cfg(target_has_atomic = "64")]
+#[inline]
+fn next_shape_version() -> u64 {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(not(target_has_atomic = "64"))]
+#[inline]
+fn next_shape_version() -> u64 {
+    0
+}
+
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
 #[derive(Clone, Debug)]
 /// The collision shape attached to a rigid body that defines what it can collide with.
@@ -51,6 +65,11 @@ use parry::utils::Array2;
 pub struct Collider {
     pub(crate) coll_type: ColliderType,
     pub(crate) shape: ColliderShape,
+    /// Monotonic process-local shape version bumped on every shape assignment,
+    /// in-place mutable borrow, copy, or deserialization so CCD thickness
+    /// caches cannot observe stale measurements across pipelines or worlds.
+    #[cfg_attr(feature = "serde-serialize", serde(skip, default = "next_shape_version"))]
+    pub(crate) shape_version: u64,
     pub(crate) mprops: ColliderMassProps,
     pub(crate) changes: ColliderChanges,
     pub(crate) parent: Option<ColliderParent>,
@@ -121,6 +140,7 @@ impl Collider {
         let Collider {
             coll_type,
             shape,
+            shape_version: _shape_version,
             mprops,
             changes: _changes, // Will be set to ALL.
             parent: _parent,   // This function cannot be used to reparent the collider.
@@ -138,6 +158,7 @@ impl Collider {
 
         self.coll_type = *coll_type;
         self.shape = shape.clone();
+        self.shape_version = next_shape_version();
         self.mprops = mprops.clone();
         self.material = *material;
         self.contact_force_event_threshold = *contact_force_event_threshold;
@@ -523,12 +544,14 @@ impl Collider {
     /// shape that you can modify.
     pub fn shape_mut(&mut self) -> &mut dyn Shape {
         self.changes.insert(ColliderChanges::SHAPE);
+        self.shape_version = next_shape_version();
         self.shape.make_mut()
     }
 
     /// Sets the shape of this collider.
     pub fn set_shape(&mut self, shape: SharedShape) {
         self.changes.insert(ColliderChanges::SHAPE);
+        self.shape_version = next_shape_version();
         self.shape = shape;
     }
 
@@ -1424,6 +1447,7 @@ impl ColliderBuilder {
 
         Collider {
             shape,
+            shape_version: next_shape_version(),
             mprops: self.mass_properties.clone(),
             material,
             parent: None,

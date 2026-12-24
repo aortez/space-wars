@@ -10,6 +10,8 @@ const FLAG_SPECIAL: u8 = 0x80;
 #[cfg(test)]
 thread_local! {
     pub(super) static TEST_INJECT_WAVE_PANIC: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    pub(super) static TEST_FORCE_FALLBACK_AFTER_STEP: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(usize::MAX) };
 }
 
 const Z: f32 = 0.0;
@@ -656,6 +658,7 @@ impl Wave {
             step,
             contact,
             first_step,
+            0,
             interval,
             total_count,
             total_steps,
@@ -673,6 +676,7 @@ impl Wave {
         step: Step,
         contact: ContactProjection,
         first_step: usize,
+        step_offset: usize,
         interval: usize,
         total_count: usize,
         total_steps: usize,
@@ -681,8 +685,8 @@ impl Wave {
         open: &mut BTreeSet<Edge>,
         on_frame: &mut (impl FnMut(&mut [Four], &[(usize, usize)]) + Send),
     ) {
-        for s in 0..total_count {
-            let cur_step = first_step + s;
+        for k in 0..total_count {
+            let cur_step = first_step + k;
             let ms = cur_step as f32 * step.dt * 1000.;
             self.apply_contact(contact);
             let drift_next = cur_step < total_steps;
@@ -692,7 +696,7 @@ impl Wave {
                 (true, false) => self.transmit_step::<true, false>(links, step, ms, burst, open),
                 (false, false) => self.transmit_step::<false, false>(links, step, ms, burst, open),
             }
-            if interval > 0 && (s + 1).is_multiple_of(interval) {
+            if interval > 0 && (step_offset + k + 1).is_multiple_of(interval) {
                 on_frame(&mut self.peaks, &self.slots);
             }
         }
@@ -785,218 +789,229 @@ impl Wave {
                 }
             }
 
-            let joined = engine_core::parallel::try_join(
-                || {
-                    let ptrs = ptrs;
-                    let _finish = FinishGuard(&go.0.0);
-                    let mut src_idx = 0usize;
-                    let mut seq = 0usize;
-                    let mut cur_s = s;
-                    let mut broke = false;
-                    while cur_s < total_count {
-                        let cur_step = first_step + cur_s;
-                        let drift_next = cur_step < total_steps;
-                        let dst_idx = src_idx ^ 1;
-                        // SAFETY: Thread 1 is parked at `go` and does not read
-                        // `src_idx`, `fl_r`, or `seam_right` until `go` advances.
-                        unsafe {
-                            apply_contact_ptr(ptrs.cells[src_idx], slots, contact);
-                            if seed_seam(
-                                seam_slice,
-                                ptrs.cells[src_idx],
-                                ptrs.compact,
-                                ptrs.full,
-                                ptrs.fl_r,
-                                ptrs.seam_right,
-                                ring_mask,
-                                base_k,
-                                step,
-                                fracture,
-                                work,
-                            ) {
+            #[cfg(test)]
+            let force_fallback = s >= TEST_FORCE_FALLBACK_AFTER_STEP.with(std::cell::Cell::get);
+            #[cfg(not(test))]
+            let force_fallback = false;
+            let joined = if force_fallback {
+                None
+            } else {
+                engine_core::parallel::try_join(
+                    || {
+                        let ptrs = ptrs;
+                        let _finish = FinishGuard(&go.0.0);
+                        let mut src_idx = 0usize;
+                        let mut seq = 0usize;
+                        let mut cur_s = s;
+                        let mut broke = false;
+                        while cur_s < total_count {
+                            let cur_step = first_step + cur_s;
+                            let drift_next = cur_step < total_steps;
+                            let dst_idx = src_idx ^ 1;
+                            // SAFETY: Thread 1 is parked at `go` and does not read
+                            // `src_idx`, `fl_r`, or `seam_right` until `go` advances.
+                            unsafe {
+                                apply_contact_ptr(ptrs.cells[src_idx], slots, contact);
+                                if seed_seam(
+                                    seam_slice,
+                                    ptrs.cells[src_idx],
+                                    ptrs.compact,
+                                    ptrs.full,
+                                    ptrs.fl_r,
+                                    ptrs.seam_right,
+                                    ring_mask,
+                                    base_k,
+                                    step,
+                                    fracture,
+                                    work,
+                                ) {
+                                    broke = true;
+                                    break;
+                                }
+                            }
+                            seq += 1;
+                            go.0.1.store(
+                                (src_idx as u8) | ((drift_next as u8) << 1),
+                                Ordering::Relaxed,
+                            );
+                            go.0.0.store(seq, Ordering::Release);
+                            let hit_l = unsafe {
+                                if drift_next {
+                                    sweep_range_double_buf::<true, POW2_MASS, true>(
+                                        1,
+                                        mid,
+                                        mid,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        ptrs.cells[src_idx],
+                                        ptrs.cells[dst_idx],
+                                        ptrs.peaks[src_idx],
+                                        ptrs.peaks[dst_idx],
+                                        ptrs.compact,
+                                        ptrs.full,
+                                        ptrs.fl_l,
+                                        ring_mask,
+                                        base_k,
+                                        step,
+                                        fracture,
+                                        work,
+                                        ptrs.seam_pos,
+                                        ptrs.seam_right,
+                                    )
+                                } else {
+                                    sweep_range_double_buf::<false, POW2_MASS, true>(
+                                        1,
+                                        mid,
+                                        mid,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        ptrs.cells[src_idx],
+                                        ptrs.cells[dst_idx],
+                                        ptrs.peaks[src_idx],
+                                        ptrs.peaks[dst_idx],
+                                        ptrs.compact,
+                                        ptrs.full,
+                                        ptrs.fl_l,
+                                        ring_mask,
+                                        base_k,
+                                        step,
+                                        fracture,
+                                        work,
+                                        ptrs.seam_pos,
+                                        ptrs.seam_right,
+                                    )
+                                }
+                            };
+                            #[cfg(test)]
+                            if inject_panic == 1 {
+                                panic!("injected shatter wave caller panic");
+                            }
+                            let d = loop {
+                                let v = done.0.0.load(Ordering::Acquire);
+                                if v >= seq {
+                                    break v;
+                                }
+                                std::hint::spin_loop();
+                            };
+                            if d == usize::MAX {
+                                // Helper panicked; exit without consuming partial
+                                // output so `try_join` propagates the helper panic.
+                                break;
+                            }
+                            let hit_r = done.0.1.load(Ordering::Relaxed);
+                            if hit_l || hit_r {
                                 broke = true;
                                 break;
                             }
-                        }
-                        seq += 1;
-                        go.0.1.store(
-                            (src_idx as u8) | ((drift_next as u8) << 1),
-                            Ordering::Relaxed,
-                        );
-                        go.0.0.store(seq, Ordering::Release);
-                        let hit_l = unsafe {
-                            if drift_next {
-                                sweep_range_double_buf::<true, POW2_MASS, true>(
-                                    1,
-                                    mid,
-                                    mid,
-                                    Four::ZERO,
-                                    Four::ZERO,
-                                    Four::ZERO,
-                                    Four::ZERO,
-                                    ptrs.cells[src_idx],
-                                    ptrs.cells[dst_idx],
-                                    ptrs.peaks[src_idx],
-                                    ptrs.peaks[dst_idx],
-                                    ptrs.compact,
-                                    ptrs.full,
-                                    ptrs.fl_l,
-                                    ring_mask,
-                                    base_k,
-                                    step,
-                                    fracture,
-                                    work,
-                                    ptrs.seam_pos,
-                                    ptrs.seam_right,
-                                )
-                            } else {
-                                sweep_range_double_buf::<false, POW2_MASS, true>(
-                                    1,
-                                    mid,
-                                    mid,
-                                    Four::ZERO,
-                                    Four::ZERO,
-                                    Four::ZERO,
-                                    Four::ZERO,
-                                    ptrs.cells[src_idx],
-                                    ptrs.cells[dst_idx],
-                                    ptrs.peaks[src_idx],
-                                    ptrs.peaks[dst_idx],
-                                    ptrs.compact,
-                                    ptrs.full,
-                                    ptrs.fl_l,
-                                    ring_mask,
-                                    base_k,
-                                    step,
-                                    fracture,
-                                    work,
-                                    ptrs.seam_pos,
-                                    ptrs.seam_right,
-                                )
+                            src_idx = dst_idx;
+                            cur_s += 1;
+                            if interval > 0 && cur_s.is_multiple_of(interval) {
+                                // SAFETY: Thread 1 has signalled `done == seq` and is
+                                // parked at `go`; Thread 0 has exclusive access to
+                                // `peaks[src_idx]`.
+                                let peaks_slice = unsafe {
+                                    std::slice::from_raw_parts_mut(ptrs.peaks[src_idx], n)
+                                };
+                                on_frame(peaks_slice, slots);
                             }
-                        };
-                        #[cfg(test)]
-                        if inject_panic == 1 {
-                            panic!("injected shatter wave caller panic");
                         }
-                        let d = loop {
-                            let v = done.0.0.load(Ordering::Acquire);
-                            if v >= seq {
-                                break v;
+                        (cur_s, src_idx, broke)
+                    },
+                    || {
+                        let ptrs = ptrs;
+                        let mut abort_guard = WorkerAbortGuard(&done.0.0, false);
+                        let mut expected = 1usize;
+                        loop {
+                            let g = loop {
+                                let v = go.0.0.load(Ordering::Acquire);
+                                if v >= expected {
+                                    break v;
+                                }
+                                std::hint::spin_loop();
+                            };
+                            if g == usize::MAX {
+                                abort_guard.1 = true;
+                                break;
                             }
-                            std::hint::spin_loop();
-                        };
-                        if d == usize::MAX {
-                            // Helper panicked; exit without consuming partial
-                            // output so `try_join` propagates the helper panic.
-                            break;
-                        }
-                        let hit_r = done.0.1.load(Ordering::Relaxed);
-                        if hit_l || hit_r {
-                            broke = true;
-                            break;
-                        }
-                        src_idx = dst_idx;
-                        cur_s += 1;
-                        if interval > 0 && cur_s.is_multiple_of(interval) {
-                            // SAFETY: Thread 1 has signalled `done == seq` and is
-                            // parked at `go`; Thread 0 has exclusive access to
-                            // `peaks[src_idx]`.
-                            let peaks_slice =
-                                unsafe { std::slice::from_raw_parts_mut(ptrs.peaks[src_idx], n) };
-                            on_frame(peaks_slice, slots);
-                        }
-                    }
-                    (cur_s, src_idx, broke)
-                },
-                || {
-                    let ptrs = ptrs;
-                    let mut abort_guard = WorkerAbortGuard(&done.0.0, false);
-                    let mut expected = 1usize;
-                    loop {
-                        let g = loop {
-                            let v = go.0.0.load(Ordering::Acquire);
-                            if v >= expected {
-                                break v;
+                            #[cfg(test)]
+                            if inject_panic == 2 {
+                                panic!("injected shatter wave helper panic");
                             }
-                            std::hint::spin_loop();
-                        };
-                        if g == usize::MAX {
-                            abort_guard.1 = true;
-                            break;
+                            let flags = go.0.1.load(Ordering::Relaxed);
+                            let src_idx = (flags & 1) as usize;
+                            let dst_idx = src_idx ^ 1;
+                            let drift_next = (flags & 2) != 0;
+                            let hit_r = unsafe {
+                                if drift_next {
+                                    sweep_range_double_buf::<true, POW2_MASS, false>(
+                                        mid,
+                                        n,
+                                        n,
+                                        Four::ZERO,
+                                        Four::splat(-0.0),
+                                        Four::ZERO,
+                                        Four::splat(-0.0),
+                                        ptrs.cells[src_idx],
+                                        ptrs.cells[dst_idx],
+                                        ptrs.peaks[src_idx],
+                                        ptrs.peaks[dst_idx],
+                                        ptrs.compact,
+                                        ptrs.full,
+                                        ptrs.fl_r,
+                                        ring_mask,
+                                        base_k,
+                                        step,
+                                        fracture,
+                                        work,
+                                        core::ptr::null(),
+                                        core::ptr::null(),
+                                    )
+                                } else {
+                                    sweep_range_double_buf::<false, POW2_MASS, false>(
+                                        mid,
+                                        n,
+                                        n,
+                                        Four::ZERO,
+                                        Four::splat(-0.0),
+                                        Four::ZERO,
+                                        Four::splat(-0.0),
+                                        ptrs.cells[src_idx],
+                                        ptrs.cells[dst_idx],
+                                        ptrs.peaks[src_idx],
+                                        ptrs.peaks[dst_idx],
+                                        ptrs.compact,
+                                        ptrs.full,
+                                        ptrs.fl_r,
+                                        ring_mask,
+                                        base_k,
+                                        step,
+                                        fracture,
+                                        work,
+                                        core::ptr::null(),
+                                        core::ptr::null(),
+                                    )
+                                }
+                            };
+                            done.0.1.store(hit_r, Ordering::Relaxed);
+                            done.0.0.store(expected, Ordering::Release);
+                            expected += 1;
                         }
-                        #[cfg(test)]
-                        if inject_panic == 2 {
-                            panic!("injected shatter wave helper panic");
-                        }
-                        let flags = go.0.1.load(Ordering::Relaxed);
-                        let src_idx = (flags & 1) as usize;
-                        let dst_idx = src_idx ^ 1;
-                        let drift_next = (flags & 2) != 0;
-                        let hit_r = unsafe {
-                            if drift_next {
-                                sweep_range_double_buf::<true, POW2_MASS, false>(
-                                    mid,
-                                    n,
-                                    n,
-                                    Four::ZERO,
-                                    Four::splat(-0.0),
-                                    Four::ZERO,
-                                    Four::splat(-0.0),
-                                    ptrs.cells[src_idx],
-                                    ptrs.cells[dst_idx],
-                                    ptrs.peaks[src_idx],
-                                    ptrs.peaks[dst_idx],
-                                    ptrs.compact,
-                                    ptrs.full,
-                                    ptrs.fl_r,
-                                    ring_mask,
-                                    base_k,
-                                    step,
-                                    fracture,
-                                    work,
-                                    core::ptr::null(),
-                                    core::ptr::null(),
-                                )
-                            } else {
-                                sweep_range_double_buf::<false, POW2_MASS, false>(
-                                    mid,
-                                    n,
-                                    n,
-                                    Four::ZERO,
-                                    Four::splat(-0.0),
-                                    Four::ZERO,
-                                    Four::splat(-0.0),
-                                    ptrs.cells[src_idx],
-                                    ptrs.cells[dst_idx],
-                                    ptrs.peaks[src_idx],
-                                    ptrs.peaks[dst_idx],
-                                    ptrs.compact,
-                                    ptrs.full,
-                                    ptrs.fl_r,
-                                    ring_mask,
-                                    base_k,
-                                    step,
-                                    fracture,
-                                    work,
-                                    core::ptr::null(),
-                                    core::ptr::null(),
-                                )
-                            }
-                        };
-                        done.0.1.store(hit_r, Ordering::Relaxed);
-                        done.0.0.store(expected, Ordering::Release);
-                        expected += 1;
-                    }
-                },
-            );
+                    },
+                )
+                .ok()
+            };
 
-            let Ok(((cur_s, src_idx, broke), ())) = joined else {
+            let Some(((cur_s, src_idx, broke), ())) = joined else {
                 self.run_frames_seq(
                     links,
                     step,
                     contact,
                     first_step + s,
+                    s,
                     interval,
                     total_count - s,
                     total_steps,

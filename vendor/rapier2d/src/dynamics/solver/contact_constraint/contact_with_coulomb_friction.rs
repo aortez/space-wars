@@ -1019,12 +1019,19 @@ fn clamp_sym_nonneg(val: Real, limit: Real) -> Real {
 }
 
 #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+#[cold]
+#[inline(never)]
+fn clamp_sym_fallback(val: Real, limit: Real) -> Real {
+    val.clamp(-limit, limit)
+}
+
+#[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
 #[inline(always)]
 fn clamp_sym(val: Real, limit: Real) -> Real {
     if limit >= 0.0 {
         clamp_sym_nonneg(val, limit)
     } else {
-        val.clamp(-limit, limit)
+        clamp_sym_fallback(val, limit)
     }
 }
 
@@ -1379,6 +1386,8 @@ impl Contact2dOne {
                 + n_rhs;
             let candidate = self.n_impulse - self.n_r * dvel;
             if NONNEG_CFM && candidate <= 0.0 && self.n_impulse == 0.0 && self.t_impulse == 0.0 {
+                let new_impulse = if REMOVE_BIAS { 0.0 } else { cfm_factor * 0.0 };
+                let limit = self.limit * new_impulse;
                 let t_rhs = if REMOVE_BIAS {
                     self.t_rhs_wo_bias
                 } else {
@@ -1389,8 +1398,8 @@ impl Contact2dOne {
                     - (tang1.x * v2a[0] + tang1.y * v2a[1])
                     + self.t_torque_dir2 * v2a[2]
                     + t_rhs;
-                self.n_impulse = 0.0;
-                self.t_impulse = clamp_sym_nonneg(self.t_impulse - self.t_r * tdvel, 0.0);
+                self.n_impulse = new_impulse;
+                self.t_impulse = clamp_sym_nonneg(self.t_impulse - self.t_r * tdvel, limit);
                 return;
             }
             let raw_impulse = candidate.max(0.0);
@@ -1421,11 +1430,7 @@ impl Contact2dOne {
                 - (tang1.x * v2b[0] + tang1.y * v2b[1])
                 + self.t_torque_dir2 * v2b[2]
                 + t_rhs;
-            let new_timp = if NONNEG_CFM {
-                clamp_sym_nonneg(self.t_impulse - self.t_r * tdvel, limit)
-            } else {
-                clamp_sym(self.t_impulse - self.t_r * tdvel, limit)
-            };
+            let new_timp = clamp_sym(self.t_impulse - self.t_r * tdvel, limit);
             let tdlambda = new_timp - self.t_impulse;
             self.t_impulse = new_timp;
 
@@ -1452,6 +1457,8 @@ impl Contact2dOne {
                 + n_rhs;
             let candidate = self.n_impulse - self.n_r * dvel;
             if NONNEG_CFM && candidate <= 0.0 && self.n_impulse == 0.0 && self.t_impulse == 0.0 {
+                let new_impulse = if REMOVE_BIAS { 0.0 } else { cfm_factor * 0.0 };
+                let limit = self.limit * new_impulse;
                 let t_rhs = if REMOVE_BIAS {
                     self.t_rhs_wo_bias
                 } else {
@@ -1462,8 +1469,8 @@ impl Contact2dOne {
                     - tang1.gdot(sv2.linear)
                     + self.t_torque_dir2 * sv2.angular
                     + t_rhs;
-                self.n_impulse = 0.0;
-                self.t_impulse = clamp_sym_nonneg(self.t_impulse - self.t_r * tdvel, 0.0);
+                self.n_impulse = new_impulse;
+                self.t_impulse = clamp_sym_nonneg(self.t_impulse - self.t_r * tdvel, limit);
                 return;
             }
             let raw_impulse = candidate.max(0.0);
@@ -1492,11 +1499,7 @@ impl Contact2dOne {
                 - tang1.gdot(sv2.linear)
                 + self.t_torque_dir2 * sv2.angular
                 + t_rhs;
-            let new_timp = if NONNEG_CFM {
-                clamp_sym_nonneg(self.t_impulse - self.t_r * tdvel, limit)
-            } else {
-                clamp_sym(self.t_impulse - self.t_r * tdvel, limit)
-            };
+            let new_timp = clamp_sym(self.t_impulse - self.t_r * tdvel, limit);
             let tdlambda = new_timp - self.t_impulse;
             self.t_impulse = new_timp;
             sv1.linear.x += -self.n_vec1[1] * tdlambda;

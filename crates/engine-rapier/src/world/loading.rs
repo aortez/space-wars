@@ -308,14 +308,16 @@ impl LoadingState {
         // a contact pair in Rapier, every valid bound-bound pair touches at
         // least one collider outside `skip_body`.
         let mut body_counts: Vec<(BodyId, usize)> = Vec::new();
+        let mut body_index: super::FastMap<BodyId, usize> = super::FastMap::default();
         for id in self.bindings.keys() {
             let Some(&index) = collider_indices.get(id) else {
                 continue;
             };
             let parent = colliders[index].parent;
-            if let Some(entry) = body_counts.iter_mut().find(|(b, _)| *b == parent) {
-                entry.1 += 1;
+            if let Some(&pos) = body_index.get(&parent) {
+                body_counts[pos].1 += 1;
             } else {
+                body_index.insert(parent, body_counts.len());
                 body_counts.push((parent, 1));
             }
         }

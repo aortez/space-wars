@@ -4941,12 +4941,11 @@ impl PhysicsWorld {
                         last.subshape_b,
                     ) == (ev.collider_a, ev.subshape_a, ev.collider_b, ev.subshape_b)
                 {
-                    // When two distinct occurrences share the winning impulse
-                    // magnitude, fall back to sorting `ContactEvent` directly
-                    // so unstable tie-breaking matches the unindexed path.
-                    if last.impulse_magnitude.to_bits() == ev.impulse_magnitude.to_bits()
-                        && *last != ev
-                    {
+                    // When two occurrences share the winning impulse magnitude
+                    // (including signed-zero payload differences), fall back to
+                    // sorting `ContactEvent` directly so unstable tie-breaking
+                    // matches the unindexed path bit-for-bit.
+                    if last.impulse_magnitude.to_bits() == ev.impulse_magnitude.to_bits() {
                         has_equal_impulse_tie = true;
                         break;
                     }

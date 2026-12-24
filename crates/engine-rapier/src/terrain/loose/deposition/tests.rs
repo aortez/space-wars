@@ -721,3 +721,21 @@ fn compact_groups_keep_every_cells_damage_across_all_surfaces_and_shapes() {
         }
     }
 }
+
+#[test]
+fn settle_and_capture_handle_grain_with_removed_primary_collider() {
+    let (mut world, mut field, mut pool) = fixture(TerrainSurface::Blocks, GrainShape::Round);
+    release(&mut world, &mut field, &mut pool, &mut 2);
+    let grain = pool.iter().next().unwrap();
+    assert!(world.replace_colliders(grain.body(), grain.collider().role, &[]));
+    world.step(DT);
+
+    let commits = pool.settle(&mut world, [view(&mut field)], DT).unwrap();
+    assert!(commits.is_empty());
+    assert_eq!(pool.settling_diagnostics().unsupported, 1);
+
+    let snapshots = pool
+        .capture_packing_with_gravity(&world, [view(&mut field)], |_, _| world.gravity())
+        .unwrap();
+    assert!(snapshots.is_empty());
+}

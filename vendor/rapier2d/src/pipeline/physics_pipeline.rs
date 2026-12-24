@@ -609,8 +609,7 @@ impl PhysicsPipeline {
         );
 
         self.counters.stages.user_changes.resume();
-        self.ccd_thicknesses
-            .begin_step(&modified_colliders, &removed_colliders, colliders);
+        self.ccd_thicknesses.begin_step(&removed_colliders);
         self.clear_modified_colliders(colliders, &mut modified_colliders);
         self.clear_modified_bodies(bodies, &mut modified_bodies);
         removed_colliders.clear();

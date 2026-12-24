@@ -2103,3 +2103,349 @@ fn frictionless_box_two_point_tangents_preserve_signed_zero_bits() {
         .collect();
     assert_eq!(bits, [(-0.0_f32).to_bits(); 2]);
 }
+
+#[test]
+fn ccd_thickness_cache_invalidates_after_inplace_shape_mut_and_collision_pipeline() {
+    use rapier2d::prelude::CollisionPipeline;
+
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::ZERO,
+        max_ccd_substeps: 4,
+        ..Default::default()
+    });
+    let (_, wall_body, wall_col) = ball_ids(1);
+    assert!(world.insert_body(
+        wall_body,
+        BodySpec {
+            kind: BodyKind::Fixed,
+            ..Default::default()
+        },
+        &[ColliderSpec::ball(wall_col, 5.0)],
+    ));
+    let (_, mover_body, mover_col) = ball_ids(2);
+    assert!(world.insert_body(
+        mover_body,
+        BodySpec {
+            kind: BodyKind::Dynamic,
+            position: Vec2::new(-8.0, 0.0),
+            linear_velocity: Vec2::new(120.0, 0.0),
+            ccd_enabled: true,
+            can_sleep: false,
+            ..Default::default()
+        },
+        &[ColliderSpec::ball(mover_col, 0.1)],
+    ));
+    let dt = 1.0 / 60.0;
+    // Populate persistent thickness cache with wall radius 5.0.
+    world.step(dt);
+
+    // Shrink the wall in place via `shape_mut()` (same Arc address) and let an
+    // intervening `CollisionPipeline::step` consume `modified_colliders`.
+    let wall_h = world.collider_handle(wall_col).unwrap();
+    world.raw.colliders[wall_h]
+        .shape_mut()
+        .as_ball_mut()
+        .unwrap()
+        .radius = 0.2;
+    let mut col_pipeline = CollisionPipeline::new();
+    col_pipeline.step(
+        world.raw.integration_parameters.prediction_distance(),
+        &mut world.raw.islands,
+        &mut world.raw.broad_phase,
+        &mut world.raw.narrow_phase,
+        &mut world.raw.bodies,
+        &mut world.raw.colliders,
+        &(),
+        &(),
+    );
+
+    assert!(world.set_pose(mover_body, Vec2::new(-1.0, 0.0), 0.0, true));
+    assert!(world.set_velocity(mover_body, Vec2::new(120.0, 0.0), 0.0, true));
+    world.step(dt);
+
+    let final_x = world.motion(mover_body).unwrap().position.x;
+    assert!(
+        final_x < 0.0,
+        "CCD mover tunneled past shrunk ball after intervening CollisionPipeline::step (x={final_x})"
+    );
+}
+
+#[test]
+fn ccd_thickness_cache_invalidates_across_worlds_and_overflow_compounds() {
+    use rapier2d::prelude::{
+        BroadPhaseBvh, CCDSolver, ColliderBuilder, ColliderSet, CollisionPipeline, ImpulseJointSet,
+        IntegrationParameters, IslandManager, MultibodyJointSet, NarrowPhase, PhysicsPipeline,
+        RigidBodyBuilder, RigidBodySet, SharedShape, Vector,
+    };
+
+    let mut pipeline = PhysicsPipeline::new();
+    let params = IntegrationParameters {
+        dt: 1.0 / 60.0,
+        max_ccd_substeps: 4,
+        ..Default::default()
+    };
+
+    // World 1 caches slot 0 at radius 5.0, then drops its allocation.
+    {
+        let mut bodies = RigidBodySet::new();
+        let mut colliders = ColliderSet::new();
+        let mut bp = BroadPhaseBvh::new();
+        let mut np = NarrowPhase::new();
+        let mut islands = IslandManager::new();
+        let mut joints = ImpulseJointSet::new();
+        let mut mb = MultibodyJointSet::new();
+        let mut ccd = CCDSolver::new();
+
+        let wall = bodies.insert(RigidBodyBuilder::fixed().build());
+        colliders.insert_with_parent(ColliderBuilder::ball(5.0).build(), wall, &mut bodies);
+        let mover = bodies.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(Vector::new(-8.0, 0.0))
+                .linvel(Vector::new(120.0, 0.0))
+                .ccd_enabled(true)
+                .can_sleep(false)
+                .build(),
+        );
+        colliders.insert_with_parent(ColliderBuilder::ball(0.1).build(), mover, &mut bodies);
+        pipeline.step(
+            Vector::ZERO,
+            &params,
+            &mut islands,
+            &mut bp,
+            &mut np,
+            &mut bodies,
+            &mut colliders,
+            &mut joints,
+            &mut mb,
+            &mut ccd,
+            &(),
+            &(),
+        );
+    }
+
+    // World 2 reuses the same `PhysicsPipeline` with slot 0 at radius 0.2 and
+    // an overflow compound at slot >= 1024 edited in place across CollisionPipeline.
+    let mut bodies = RigidBodySet::new();
+    let mut colliders = ColliderSet::new();
+    let mut bp = BroadPhaseBvh::new();
+    let mut np = NarrowPhase::new();
+    let mut islands = IslandManager::new();
+    let mut joints = ImpulseJointSet::new();
+    let mut mb = MultibodyJointSet::new();
+    let mut ccd = CCDSolver::new();
+
+    let wall = bodies.insert(RigidBodyBuilder::fixed().build());
+    colliders.insert_with_parent(ColliderBuilder::ball(0.2).build(), wall, &mut bodies);
+    let mover = bodies.insert(
+        RigidBodyBuilder::dynamic()
+            .translation(Vector::new(-1.0, 0.0))
+            .linvel(Vector::new(120.0, 0.0))
+            .ccd_enabled(true)
+            .can_sleep(false)
+            .build(),
+    );
+    colliders.insert_with_parent(ColliderBuilder::ball(0.1).build(), mover, &mut bodies);
+    let mut col_pipeline = CollisionPipeline::new();
+    col_pipeline.step(
+        params.prediction_distance(),
+        &mut islands,
+        &mut bp,
+        &mut np,
+        &mut bodies,
+        &mut colliders,
+        &(),
+        &(),
+    );
+    pipeline.step(
+        Vector::ZERO,
+        &params,
+        &mut islands,
+        &mut bp,
+        &mut np,
+        &mut bodies,
+        &mut colliders,
+        &mut joints,
+        &mut mb,
+        &mut ccd,
+        &(),
+        &(),
+    );
+    let x_slot0 = bodies[mover].translation().x;
+    assert!(
+        x_slot0 < 0.0,
+        "CCD mover tunneled past World 2 slot-0 ball (x={x_slot0})"
+    );
+
+    // Push past the 1,024-slot fast table into `overflow_compounds`.
+    for i in 0..1030 {
+        colliders.insert(
+            ColliderBuilder::ball(0.05)
+                .translation(Vector::new(500.0 + i as f32, 500.0))
+                .build(),
+        );
+    }
+    let ov_wall = bodies.insert(
+        RigidBodyBuilder::fixed()
+            .translation(Vector::new(0.0, 20.0))
+            .build(),
+    );
+    let ov_col = colliders.insert_with_parent(
+        ColliderBuilder::compound(vec![(
+            rapier2d::math::Pose::IDENTITY,
+            SharedShape::ball(5.0),
+        )])
+        .build(),
+        ov_wall,
+        &mut bodies,
+    );
+    assert!(ov_col.into_raw_parts().0 >= 1024);
+    bodies[mover].set_translation(Vector::new(-8.0, 20.0), true);
+    bodies[mover].set_linvel(Vector::new(120.0, 0.0), true);
+    pipeline.step(
+        Vector::ZERO,
+        &params,
+        &mut islands,
+        &mut bp,
+        &mut np,
+        &mut bodies,
+        &mut colliders,
+        &mut joints,
+        &mut mb,
+        &mut ccd,
+        &(),
+        &(),
+    );
+
+    // Replace the overflow compound shape with radius 0.2 and consume modified_colliders.
+    colliders[ov_col].set_shape(SharedShape::compound(vec![(
+        rapier2d::math::Pose::IDENTITY,
+        SharedShape::ball(0.2),
+    )]));
+    col_pipeline.step(
+        params.prediction_distance(),
+        &mut islands,
+        &mut bp,
+        &mut np,
+        &mut bodies,
+        &mut colliders,
+        &(),
+        &(),
+    );
+    bodies[mover].set_translation(Vector::new(-1.0, 20.0), true);
+    bodies[mover].set_linvel(Vector::new(120.0, 0.0), true);
+    pipeline.step(
+        Vector::ZERO,
+        &params,
+        &mut islands,
+        &mut bp,
+        &mut np,
+        &mut bodies,
+        &mut colliders,
+        &mut joints,
+        &mut mb,
+        &mut ccd,
+        &(),
+        &(),
+    );
+    let x_overflow = bodies[mover].translation().x;
+    assert!(
+        x_overflow < 0.0,
+        "CCD mover tunneled past shrunk overflow compound (x={x_overflow})"
+    );
+}
+
+#[test]
+fn separating_contact_with_negative_zero_friction_preserves_signed_zero_tangent_bits() {
+    let run = |friction: f32| {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let (_, b1, c1) = ball_ids(1);
+        let (_, b2, c2) = ball_ids(2);
+        let mut s1 = ColliderSpec::ball(c1, 0.5);
+        s1.friction = friction;
+        let mut s2 = ColliderSpec::ball(c2, 0.5);
+        s2.friction = friction;
+        assert!(world.insert_body(
+            b1,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                ..Default::default()
+            },
+            &[s1],
+        ));
+        assert!(world.insert_body(
+            b2,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new(1.0, 0.0),
+                linear_velocity: Vec2::new(1.0, 1.0),
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[s2],
+        ));
+        world.step(1.0 / 60.0);
+        let bits: Vec<u32> = world
+            .raw
+            .contact_pairs()
+            .flat_map(|p| p.manifolds.iter())
+            .flat_map(|m| m.points.iter())
+            .map(|pt| pt.data.warmstart_tangent_impulse[0].to_bits())
+            .collect();
+        assert_eq!(bits.len(), 1);
+        bits[0]
+    };
+
+    // `-0.0 * +0.0 == -0.0`, whose symmetric clamp interval `[+0.0, -0.0]`
+    // clamps negative candidate tangent impulses to `+0.0`, whereas `+0.0`
+    // friction clamps to `-0.0`.
+    assert_eq!(run(-0.0_f32), 0.0_f32.to_bits());
+    assert_eq!(run(0.0_f32), (-0.0_f32).to_bits());
+}
+
+#[test]
+fn overflowing_normal_impulse_with_zero_friction_panics_like_checked_clamp() {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let (_, floor_b, floor_c) = ball_ids(1);
+        let mut floor_spec = ColliderSpec::ball(floor_c, 0.5);
+        floor_spec.friction = 0.0;
+        assert!(world.insert_body(
+            floor_b,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                ..Default::default()
+            },
+            &[floor_spec],
+        ));
+        let (_, ball_b, ball_c) = ball_ids(2);
+        let mut ball_spec = ColliderSpec::ball(ball_c, 0.5);
+        ball_spec.friction = 0.0;
+        ball_spec.mass_properties = Some(ColliderMassProperties {
+            center: Vec2::ZERO,
+            mass: 1.0e18,
+            inertia: 1.0e18,
+        });
+        assert!(world.insert_body(
+            ball_b,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new(0.0, 1.0),
+                linear_velocity: Vec2::new(0.0, -1.0e21),
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[ball_spec],
+        ));
+        world.step(1.0 / 60.0);
+    }));
+    assert!(
+        res.is_err(),
+        "0.0 * inf friction limit must hit checked clamp panic instead of propagating NaN"
+    );
+}

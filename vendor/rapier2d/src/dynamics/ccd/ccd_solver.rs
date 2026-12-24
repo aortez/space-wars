@@ -16,14 +16,15 @@ use crate::prelude::{ActiveEvents, CollisionEventFlags};
 use alloc::collections::BinaryHeap;
 use parry::utils::hashmap::HashMap;
 
-/// Collider slots and local shapes stay fixed throughout one physics step,
-/// and persist across steps until invalidated by collider removals or shape
-/// edits. `shape_ptr` guards against out-of-band shape replacement or
-/// cross-world reuse of a pipeline.
+/// Collider local-shape thickness cache persisted across physics steps.
+/// Entries are keyed by each collider's monotonic `shape_version`, so shape
+/// edits (including in-place `shape_mut`), intervening collision pipelines,
+/// deserialization, and cross-world pipeline reuse can never read a stale
+/// measurement.
 #[derive(Default)]
 pub(crate) struct ThicknessCache {
-    slots: Vec<(u32, usize, Real)>,
-    overflow_compounds: HashMap<ColliderHandle, (usize, Real)>,
+    slots: Vec<(u64, Real)>,
+    overflow_compounds: HashMap<ColliderHandle, (u64, Real)>,
     /// Cached inner clear disk `(center, r_in)` for one static polyline per step.
     #[cfg(feature = "dim2")]
     polyline_disk: Option<(ColliderHandle, Option<(Vector, Real)>)>,
@@ -40,42 +41,20 @@ impl ThicknessCache {
     // the original compound cache and direct primitive queries.
     const SLOT_LIMIT: usize = 1024;
 
-    pub(crate) fn begin_step(
-        &mut self,
-        modified_colliders: &[ColliderHandle],
-        removed_colliders: &[ColliderHandle],
-        colliders: &ColliderSet,
-    ) {
+    pub(crate) fn begin_step(&mut self, removed_colliders: &[ColliderHandle]) {
         #[cfg(feature = "dim2")]
         {
             self.polyline_disk = None;
         }
-        for &handle in removed_colliders {
-            let slot = handle.into_raw_parts().0 as usize;
-            if slot < self.slots.len() {
-                self.slots[slot] = (u32::MAX, 0, 0.0);
-            } else {
-                self.overflow_compounds.swap_remove(&handle);
-            }
-        }
-        for &handle in modified_colliders {
-            if colliders
-                .get(handle)
-                .is_none_or(|c| c.changes.contains(crate::geometry::ColliderChanges::SHAPE))
-            {
-                let slot = handle.into_raw_parts().0 as usize;
-                if slot < self.slots.len() {
-                    self.slots[slot] = (u32::MAX, 0, 0.0);
-                } else {
+        // Drop removed overflow entries so long runs cannot accumulate stale
+        // map keys; in-range slots self-invalidate via `shape_version`.
+        if !self.overflow_compounds.is_empty() {
+            for &handle in removed_colliders {
+                if handle.into_raw_parts().0 as usize >= Self::SLOT_LIMIT {
                     self.overflow_compounds.swap_remove(&handle);
                 }
             }
         }
-    }
-
-    #[inline]
-    fn shape_key(collider: &Collider) -> usize {
-        collider.shape.0.as_ref() as *const dyn parry::shape::Shape as *const () as usize
     }
 
     #[inline]
@@ -85,33 +64,35 @@ impl ThicknessCache {
             ccd_probe::compound_lookup();
         }
 
-        let (slot_u32, generation) = handle.into_raw_parts();
-        let slot = slot_u32 as usize;
-        let key = Self::shape_key(collider);
+        let version = collider.shape_version;
+        if version == 0 {
+            return Self::measure(collider);
+        }
+
+        let slot = handle.into_raw_parts().0 as usize;
         if slot >= Self::SLOT_LIMIT {
             if collider.shape.as_compound().is_some() {
-                if let Some(&(cached_key, val)) = self.overflow_compounds.get(&handle)
-                    && cached_key == key
+                if let Some(&(cached_ver, val)) = self.overflow_compounds.get(&handle)
+                    && cached_ver == version
                 {
                     return val;
                 }
                 let val = Self::measure(collider);
-                self.overflow_compounds.insert(handle, (key, val));
+                self.overflow_compounds.insert(handle, (version, val));
                 return val;
             }
             return Self::measure(collider);
         }
 
         if slot >= self.slots.len() {
-            self.slots
-                .resize((slot + 1).next_power_of_two(), (u32::MAX, 0, 0.0));
+            self.slots.resize((slot + 1).next_power_of_two(), (0, 0.0));
         }
         let entry = &mut self.slots[slot];
-        if entry.0 == generation && entry.1 == key {
-            return entry.2;
+        if entry.0 == version {
+            return entry.1;
         }
         let val = Self::measure(collider);
-        *entry = (generation, key, val);
+        *entry = (version, val);
         val
     }
 
