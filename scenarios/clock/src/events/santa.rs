@@ -1171,4 +1171,39 @@ mod tests {
         assert_eq!(state.presents_count(), 0);
         assert!(state.grass_state().soil_added > soil_before);
     }
+
+    #[test]
+    fn visiting_duck_actually_opens_presents_in_world_coordinates_after_9am() {
+        let xmas = ClockDate::new(2026, 12, 25).unwrap();
+        let mut state = dated_clock(
+            ClockReading::new(10, 0, 0).unwrap().with_date(xmas),
+            ClockEventProfile::Calm,
+            16.0 / 9.0,
+            4242,
+        );
+        // Dec 25 at 10:00 AM restores 4 wrapped presents and enables morning unwrapping.
+        assert_eq!(state.presents_state().unwrap().wrapped, 4);
+        assert!(state.presents_state().unwrap().unwrap_ready);
+
+        // Trigger a real visiting Duck and run until it touches & unwraps presents!
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::Duck)],
+            Duration::ZERO,
+        );
+        let mut saw_unwrapped = false;
+        for _ in 0..1800 {
+            ClockScenario::step(&mut state, &[], DT);
+            if let Some(summary) = state.presents_state()
+                && (summary.opening > 0 || summary.opened > 0)
+            {
+                saw_unwrapped = true;
+                break;
+            }
+        }
+        assert!(
+            saw_unwrapped,
+            "a real visiting Duck crossing the room on Christmas morning must open presents on contact"
+        );
+    }
 }

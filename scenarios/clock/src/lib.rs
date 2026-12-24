@@ -3782,7 +3782,7 @@ impl ClockState {
         let mut present_visitors = Vec::new();
         if let Some(duck) = &self.duck_visit
             && let Some(world) = self.arena.world()
-            && let Some(pos) = duck.position(world)
+            && let Some(pos) = duck.world_position(world)
         {
             present_visitors.push((pos, events::santa::DUCK_RADIUS + 0.45));
         }
