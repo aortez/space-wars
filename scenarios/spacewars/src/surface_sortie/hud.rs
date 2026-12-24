@@ -499,6 +499,14 @@ impl SurfaceSortieState {
     }
 
     fn hand_prompt(&self, player: usize, o: &SurfaceSortieObservation) -> Option<HudPrompt> {
+        if let Some(pad) = o.launch
+            && (pad.airborne
+                || pad.burning
+                || pad.hand.is_some()
+                || !matches!(o.hand, Some(SurfaceHand::Holding { .. })))
+        {
+            return Some(launch_prompt(pad));
+        }
         if let Some(shop) = o.workshop
             && (shop.carrying_motor
                 || shop.hand.is_some()
@@ -670,6 +678,77 @@ fn workshop_prompt(shop: WorkshopObservation) -> HudPrompt {
             format!("{} / 3 boards", shop.cuts),
             "Saw from the nozzle end · hold RB / J",
         ),
+    }
+}
+
+fn launch_prompt(pad: LaunchObservation) -> HudPrompt {
+    if pad.broken {
+        return HudPrompt::warning("Pad failed", "Stay clear · R restarts");
+    }
+    if pad.airborne {
+        if pad.burning {
+            return HudPrompt::new(
+                format!("Launch  {:.1} m", pad.height.max(0.)),
+                format!("{:.2} s left · release X / K to cut", pad.remaining),
+            )
+            .progress(pad.remaining / engine_rapier::thruster::BURN_SECONDS);
+        }
+        return HudPrompt::new(
+            format!("Apogee  {:.1} m", pad.apogee),
+            format!("Now {:.1} m · R restarts", pad.height.max(0.)),
+        );
+    }
+    if pad.hand.is_some() {
+        let title = if pad.withdrawing {
+            "Pulling proof pin"
+        } else if pad.mounted {
+            "Pinning proof"
+        } else if pad.guides.iter().all(Option::is_some) {
+            "Clamping nose"
+        } else {
+            "Driving guide pin"
+        };
+        return HudPrompt::new(title, "Keep holding RB / J").progress(pad.progress);
+    }
+    if pad.burning {
+        return HudPrompt::new(
+            "Proof burn",
+            format!("{:.2} s left · release X / K to stop", pad.remaining),
+        )
+        .progress(pad.remaining / engine_rapier::thruster::BURN_SECONDS);
+    }
+    if pad.sills.iter().any(Option::is_none) {
+        return HudPrompt::warning("Sill footing lost", "Valve closed · R restarts");
+    }
+    if !pad.exhaust_clear {
+        return HudPrompt::warning("Exhaust blocked", "Clear the pit beneath the nozzle");
+    }
+    if pad.proof_ready {
+        return HudPrompt::new("Proof ready", "Hold pad X / K for a 0.5 s proof burn");
+    }
+    if pad.ready {
+        return HudPrompt::new(
+            "Pad ready",
+            format!("Hold pad X / K to launch ({:.2} s)", pad.remaining),
+        );
+    }
+    match (
+        pad.guides[1].is_some(),
+        pad.guides[0].is_some(),
+        pad.mounted,
+    ) {
+        (false, _, _) => HudPrompt::new("Peg the stop", "Face it and hold RB / J for 1 s"),
+        (true, false, _) => HudPrompt::new("Peg the table", "Hop the vent · hold RB / J for 1 s"),
+        (true, true, false) => HudPrompt::new(
+            "Fit the nose board",
+            "Down / S slides board to stop · RB / J clamps",
+        ),
+        (true, true, true) if pad.restrained => {
+            HudPrompt::new("Proof pinned", "Back 2 m to proof, or RB / J to pull pin")
+        }
+        (true, true, true) => {
+            HudPrompt::new("Nose clamped", "Back 2 m onto bank · hold X / K to launch")
+        }
     }
 }
 

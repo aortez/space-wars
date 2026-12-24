@@ -336,4 +336,4 @@ impl SurfaceSortieState {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

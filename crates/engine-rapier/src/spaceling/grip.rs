@@ -280,17 +280,20 @@ impl SpacelingAssembly {
             return None;
         }
         // Requiring a hit also rejects sensors and incompatible groups.
+        // Cast out to REACH so broad-phase AABBs on moving bodies at 1 m
+        // length_unit and shallow grazing rays at planetary coordinates still
+        // reach narrow-phase without losing sightline or reach bounds.
         let hit = world.cast_ray(
             motion.position,
             offset,
             RayCastOptions {
                 exclude_entity: Some(self.body.entity),
                 collision_groups: self.spec.collision_groups,
-                max_distance: distance + 0.001,
+                max_distance: REACH,
                 ..Default::default()
             },
         )?;
-        (hit.collider == collider).then_some(hit.point)
+        (hit.collider == collider && hit.distance <= REACH).then_some(hit.point)
     }
 
     /// Close once on a reachable surface. The shoulder follows the body,

@@ -37,7 +37,14 @@ pub(super) fn target(
     let (center, height) = if let Some(snapshot) = snapshot {
         let pilot = snapshot.motion.position;
         let ship_center = ship.position + physics::ship_pivot(ship.form);
-        if state.is_field_build_trial() || state.is_workshop_trial() {
+        if let Some(pad) = state.launch(player) {
+            if pad.airborne {
+                let height = (8.0 + pad.height.max(0.0) * 0.65).clamp(8.0, 48.0);
+                (pad.motor, height)
+            } else {
+                (pilot + snapshot.up * 0.6, 8.0)
+            }
+        } else if state.is_field_build_trial() || state.is_workshop_trial() {
             (pilot + snapshot.up * 0.6, 8.0)
         } else if state.is_grip_trial()
             && !snapshot.grounded()
@@ -137,13 +144,20 @@ pub(super) fn target(
             )
         }
     };
-    CameraTarget {
-        camera: Camera2::new(render_point(center), height),
-        anchor: render_point(match (snapshot, tank) {
+    let anchor = if let Some(pad) = state.launch(player)
+        && pad.airborne
+    {
+        render_point(pad.motor)
+    } else {
+        render_point(match (snapshot, tank) {
             (Some(s), _) => s.motion.position,
             (None, Some(chassis)) => chassis.position,
             (None, None) => ship.position,
-        }),
+        })
+    };
+    CameraTarget {
+        camera: Camera2::new(render_point(center), height),
+        anchor,
         focus: if snapshot.is_some() {
             CameraFocus::Spaceling
         } else {

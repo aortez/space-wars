@@ -1624,6 +1624,10 @@ impl SpacewarsScenario {
         if let Some(shop) = &mut state.terrain.workshop {
             shop.proof_burn(surface_pilots.first(), &mut state.physics.world, dt);
         }
+        if let Some(pad) = &mut state.terrain.launch {
+            let center = state.planets[0].position;
+            pad.burn(surface_pilots.first(), &mut state.physics.world, center, dt);
+        }
 
         let mut thruster_outputs = [thrusters::ThrusterOutput::default(); MAX_SPACEWARS_SEATS];
         for pilot in surface_pilots.iter_mut().filter(|_| !passive_pilots) {
@@ -1651,6 +1655,10 @@ impl SpacewarsScenario {
         let rapier = state.physics.step(dt);
         if let Some(shop) = &state.terrain.workshop {
             state.physics.world.clear_body_forces(shop.mill.jet.body());
+        }
+        if let Some(pad) = &mut state.terrain.launch {
+            state.physics.world.clear_body_forces(pad.jet.body());
+            pad.record_flight(&state.physics.world, state.planets[0].position);
         }
         planetary_water::live::advance_after_physics(state, dt);
         terrain::loose::sample_impacts(state, dt);
@@ -3014,6 +3022,7 @@ fn apply_world_gravity_with_pilots(
         .map(|fragment| fragment.assembly.body())
         .chain(terrain.wood.values().map(|wood| wood.body))
         .chain(terrain.workshop.iter().map(|shop| shop.mill.jet.body()))
+        .chain(terrain.launch.iter().map(|pad| pad.jet.body()))
         .chain(
             terrain
                 .fracture
