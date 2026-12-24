@@ -1,0 +1,706 @@
+//! A rotating, destructible Tier-2 crewed heavy launch complex: an excavated
+//! exhaust trench bridged by pegged timber rails, a cantilevered gantry service
+//! deck, a 130 kg steel `CrawlerSled` carrying an unliftable 135 kg heavy
+//! booster, a 45 kg refillable heavy propellant tank, two 75 kg workshop timber
+//! blocks, and a real structural crew harness so the 250.7 kg armored spaceling
+//! itself rides off Spacewars' rotating 60 m planet into space.
+use super::*;
+use engine_material::{Beam, Connection, HULL};
+use engine_rapier::{
+    spaceling::{
+        joinery::{
+            CrawlerSled, CrewedFlight, HeavyLaunchPad, TimberPeg,
+            heavy_launch::{
+                GANTRY_DECK_EDGE_X, SLED_DECK_HEIGHT, SLED_OUTER_HALF, SLED_SKID_HALF_Y,
+            },
+        },
+        shelter::{
+            build::Fastening,
+            crew_launch::{CrewLaunchView, CrewLauncher},
+        },
+    },
+    thruster::{PropellantTank, TankSpec, Thruster, ThrusterSpec},
+    tree::{DRAG, LooseWood},
+    world::{
+        BodyMotion, BodySpec, ColliderId, ColliderRole, ConnectionSpec, JointId, JointRole,
+        PhysicsWorld,
+    },
+};
+use engine_terrain::{Brush, EditMode, TerrainEdit};
+
+pub(crate) const LEFT_SILL: PhysicsId = PhysicsId::new(44_000);
+pub(crate) const RIGHT_SILL: PhysicsId = PhysicsId::new(44_001);
+pub(crate) const GANTRY_PIER: PhysicsId = PhysicsId::new(44_002);
+pub(crate) const GANTRY_DECK: PhysicsId = PhysicsId::new(44_003);
+pub(crate) const SLED: PhysicsId = PhysicsId::new(44_004);
+pub(crate) const BOOSTER: PhysicsId = PhysicsId::new(44_005);
+pub(crate) const HEAVY_TANK: PhysicsId = PhysicsId::new(44_006);
+pub(crate) const FEEDSTOCK: [PhysicsId; 2] = [PhysicsId::new(44_007), PhysicsId::new(44_008)];
+
+const SILL_HALF_Y: f32 = 0.10;
+const SILL_TOP: f32 = 2.0 * SILL_HALF_Y;
+const VENT_HALF: f32 = 0.21;
+const GANTRY_PIER_HEIGHT: f32 = 0.56;
+const STEP: Duration = Duration::from_nanos(16_666_667);
+
+#[derive(Debug, Clone)]
+pub(crate) struct HeavyLaunch {
+    pub(crate) sills: [TimberPeg; 2],
+    pub(crate) pier: TimberPeg,
+    pub(crate) deck_joint: JointId,
+    pub(crate) pad: HeavyLaunchPad,
+    pub(crate) booster: Thruster,
+    pub(crate) tank: PropellantTank,
+    pub(crate) feedstock: Vec<LooseWood>,
+    pub(crate) flight: Option<CrewedFlight>,
+    tool: Fastening,
+    trigger: bool,
+    steer: f32,
+    burning: bool,
+    origin_radius: f32,
+    apogee: f32,
+    speed: f32,
+    escape_speed: f32,
+    specific_energy: f32,
+    escaped: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct HeavyLaunchObservation {
+    pub sled: Vec2,
+    pub sled_angle: f32,
+    pub booster: Vec2,
+    pub booster_angle: f32,
+    pub gimbal: f32,
+    pub tank: TankObservation,
+    pub remaining: f32,
+    pub burning: bool,
+    pub airborne: bool,
+    pub sled_locked: bool,
+    pub mounted: bool,
+    pub harnessed: bool,
+    pub ready: bool,
+    pub exhaust_clear: bool,
+    pub broken: bool,
+    pub sills: [Option<Vec2>; 2],
+    pub lock_pin: Option<Vec2>,
+    pub clamp: Option<(Vec2, f32)>,
+    pub harness_pin: Option<(Vec2, f32)>,
+    pub hand: Option<Vec2>,
+    pub progress: f32,
+    pub locking_sled: bool,
+    pub pressing_fuel: bool,
+    pub harnessing: bool,
+    pub feedstock_count: usize,
+    pub height: f32,
+    pub apogee: f32,
+    pub speed: f32,
+    pub escape_speed: f32,
+    pub specific_energy: f32,
+    pub escaped: bool,
+}
+
+fn solid(wood: LooseWood) -> ColliderId {
+    ColliderId::new(wood.body.entity, ColliderRole::PRIMARY, 0)
+}
+
+fn insert_wood_at(
+    state: &mut SurfaceSortieState,
+    id: PhysicsId,
+    half: Vec2,
+    position: Vec2,
+    angle: f32,
+    frame: motion::SurfaceFrame,
+) -> Option<LooseWood> {
+    let wood = LooseWood {
+        body: physics::primary_body(id),
+        half,
+        rounded: false,
+    };
+    let body = BodySpec {
+        position,
+        angle,
+        linear_velocity: motion::point_velocity(frame, position),
+        angular_velocity: frame.angular_velocity,
+        ccd_enabled: true,
+        ..Default::default()
+    };
+    if !wood.insert(&mut state.world.physics.world, body) {
+        return None;
+    }
+    state.world.terrain.wood.insert(id, wood);
+    Some(wood)
+}
+
+impl SurfaceSortieScenario {
+    /// Start the opt-in Tier-2 crewed planetary escape trial on the rotating,
+    /// destructible 60 m planet with an excavated exhaust trench, pegged timber
+    /// rails, a cantilevered gantry loading deck, a 130 kg steel `CrawlerSled`
+    /// carrying a 135 kg heavy booster (too heavy to lift by hand), a dry
+    /// 45 kg heavy tank, two 75 kg workshop blocks, and a real structural crew
+    /// harness so the 250.7 kg armored spaceling rides off the planet itself.
+    pub fn init_crewed_escape_trial(seed: u64) -> Option<SurfaceSortieState> {
+        let mut s =
+            Self::init_material_surface(seed, 1, engine_terrain::TerrainSurface::Interpolated);
+        s.world.physics.world.set_length_unit(1.0);
+        s.claims.clear();
+        s.enable_loose_terrain();
+        s.pilots[0].recovery = None;
+        s.world.ships[0].dead = true;
+        s.world.ships[0].life = 0.;
+        Self::step(&mut s, &[], STEP);
+
+        // Excavate a real rock exhaust trench + deep blast chamber so the
+        // 2.0 m heavy exhaust plume is clear once the crawler sled rolls over it.
+        let frame = s.planet_motion(0);
+        let up = Vec2::new(0.8, 0.6);
+        let center_hit = s.world.physics.material_ground_ray(
+            0,
+            frame.position + up * (SURFACE_RADIUS + 2.),
+            -up,
+            5.,
+        )?;
+        let local_surface = (center_hit.point - frame.position).rotate_radians(-frame.angle);
+        let local_up = up.rotate_radians(-frame.angle);
+        let edits: Vec<_> = {
+            let field = &s.world.terrain.planets.get(&0)?.field;
+            [(0.45, 0), (1.35, 0), (2.05, 1), (2.75, 1)]
+                .into_iter()
+                .filter_map(|(depth, radius)| {
+                    Some((
+                        field.local_to_cell(local_surface - local_up * depth)?,
+                        radius,
+                    ))
+                })
+                .collect()
+        };
+        for (cell, radius) in edits {
+            s.world
+                .queue_planet_edit(
+                    0,
+                    TerrainEdit {
+                        brush: Brush::Circle {
+                            center: cell,
+                            radius,
+                        },
+                        mode: EditMode::Remove,
+                    },
+                )
+                .ok()?;
+        }
+        for _ in 0..3 {
+            Self::step(&mut s, &[], STEP);
+        }
+
+        let frame = s.planet_motion(0);
+        let pad_up = local_up.rotate_radians(frame.angle);
+        let right = Vec2::new(pad_up.y, -pad_up.x);
+        let left_sill_half = Vec2::new(1.90, SILL_HALF_Y);
+        let right_sill_half = Vec2::new(1.25, SILL_HALF_Y);
+        let sill_xs = [-VENT_HALF - left_sill_half.x, VENT_HALF + right_sill_half.x];
+        // Sample surviving rock banks outside the excavated trench: left anchor
+        // sits directly beneath the gantry center of mass so 0/1/2 blocks keep
+        // the cantilevered deck level; right anchor sits beneath the rail sill.
+        let sample_xs = [-1.85_f32, -1.05, 1.05, 1.50];
+        let hits: Vec<_> = sample_xs
+            .into_iter()
+            .filter_map(|x| {
+                s.world.physics.material_ground_ray(
+                    0,
+                    frame.position + pad_up * (SURFACE_RADIUS + 3.) + right * x,
+                    -pad_up,
+                    6.,
+                )
+            })
+            .collect();
+        if hits.len() != sample_xs.len() {
+            return None;
+        }
+        let left_hit = hits[0];
+        let right_hit = hits[2];
+        let base_r = hits
+            .iter()
+            .map(|h| (h.point - frame.position).dot(pad_up))
+            .fold(f32::NEG_INFINITY, f32::max);
+        let pad_origin = frame.position + pad_up * base_r;
+        let pad_angle = rotation_for_direction(pad_up);
+        let upright_angle = libm::atan2f(pad_up.y, pad_up.x);
+        let ground = s.world.terrain.planets.get(&0)?.assembly.body();
+
+        let left_sill = insert_wood_at(
+            &mut s,
+            LEFT_SILL,
+            left_sill_half,
+            pad_origin + right * sill_xs[0] + pad_up * SILL_HALF_Y,
+            pad_angle,
+            frame,
+        )?;
+        let right_sill = insert_wood_at(
+            &mut s,
+            RIGHT_SILL,
+            right_sill_half,
+            pad_origin + right * sill_xs[1] + pad_up * SILL_HALF_Y,
+            pad_angle,
+            frame,
+        )?;
+        for sill in [left_sill, right_sill] {
+            s.world.physics.world.set_damping(sill.body, DRAG, DRAG);
+        }
+        let sill_pegs = [(left_sill, left_hit), (right_sill, right_hit)].map(|(piece, hit)| {
+            let foot = JointId::new(piece.body.entity, JointRole::PRIMARY);
+            s.world
+                .physics
+                .world
+                .insert_connection(
+                    foot,
+                    ConnectionSpec {
+                        root_body: ground,
+                        body: piece.body,
+                        root: hit.point,
+                        axis: pad_up,
+                        connection: Connection::new(HULL, Beam::new(0.45, 0.45, SILL_TOP))
+                            .expect("valid heavy sill beam"),
+                        bends: false,
+                    },
+                )
+                .ok()?;
+            Some(TimberPeg {
+                timber: piece,
+                support: hit.collider,
+                foot,
+            })
+        });
+        let [Some(left_peg), Some(right_peg)] = sill_pegs else {
+            return None;
+        };
+
+        // Gantry service platform: lower pier stops the ±0.62 m crawler sled
+        // cleanly at x = 0.0; cantilevered upper deck sits flush with the heavy
+        // booster nose with symmetric ±0.284 m tank clearance.
+        let gantry_top = SILL_TOP + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002;
+        let pier_half = Vec2::new(1.25, GANTRY_PIER_HEIGHT * 0.5);
+        let pier_x = -(SLED_OUTER_HALF + 0.004) - pier_half.x;
+        let pier = insert_wood_at(
+            &mut s,
+            GANTRY_PIER,
+            pier_half,
+            pad_origin + right * pier_x + pad_up * (SILL_TOP + pier_half.y),
+            pad_angle,
+            frame,
+        )?;
+        let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
+        let deck_half = Vec2::new(1.55, deck_h);
+        let deck_x = -GANTRY_DECK_EDGE_X - deck_half.x;
+        let gantry_deck = insert_wood_at(
+            &mut s,
+            GANTRY_DECK,
+            deck_half,
+            pad_origin + right * deck_x + pad_up * (gantry_top - deck_h),
+            pad_angle,
+            frame,
+        )?;
+        for part in [pier, gantry_deck] {
+            s.world.physics.world.set_damping(part.body, DRAG, DRAG);
+        }
+        let pier_foot = JointId::new(GANTRY_PIER, JointRole::PRIMARY);
+        s.world
+            .physics
+            .world
+            .insert_connection(
+                pier_foot,
+                ConnectionSpec {
+                    root_body: left_sill.body,
+                    body: pier.body,
+                    root: pad_origin + right * pier_x + pad_up * SILL_TOP,
+                    axis: pad_up,
+                    connection: Connection::new(HULL, Beam::new(0.45, 0.45, GANTRY_PIER_HEIGHT))
+                        .expect("valid pier beam"),
+                    bends: false,
+                },
+            )
+            .ok()?;
+        let pier_peg = TimberPeg {
+            timber: pier,
+            support: solid(left_sill),
+            foot: pier_foot,
+        };
+        let deck_joint = JointId::new(GANTRY_DECK, JointRole::PRIMARY);
+        s.world
+            .physics
+            .world
+            .insert_connection(
+                deck_joint,
+                ConnectionSpec {
+                    root_body: pier.body,
+                    body: gantry_deck.body,
+                    root: pad_origin + right * pier_x + pad_up * (SILL_TOP + GANTRY_PIER_HEIGHT),
+                    axis: pad_up,
+                    connection: Connection::new(HULL, Beam::new(0.45, 0.45, deck_h * 2.0))
+                        .expect("valid gantry deck beam"),
+                    bends: false,
+                },
+            )
+            .ok()?;
+
+        // Stage the 130 kg steel crawler sled + 135 kg heavy booster on the
+        // right rail (off the pit -> exhaust blocked until rolled to x = 0.0).
+        let sled_start_x = 0.95_f32;
+        let sled_pos = pad_origin + right * sled_start_x + pad_up * (SILL_TOP + SLED_SKID_HALF_Y);
+        let sled = CrawlerSled::insert(
+            &mut s.world.physics.world,
+            SLED,
+            BodyMotion {
+                position: sled_pos,
+                angle: pad_angle,
+                linear_velocity: motion::point_velocity(frame, sled_pos),
+                angular_velocity: frame.angular_velocity,
+            },
+        )?;
+        let booster_pos = pad_origin
+            + right * sled_start_x
+            + pad_up * (SILL_TOP + SLED_DECK_HEIGHT + ThrusterSpec::HEAVY.half.x);
+        let booster = Thruster::insert_with_spec(
+            &mut s.world.physics.world,
+            BOOSTER,
+            BodyMotion {
+                position: booster_pos,
+                angle: upright_angle,
+                linear_velocity: motion::point_velocity(frame, booster_pos),
+                angular_velocity: frame.angular_velocity,
+            },
+            ThrusterSpec::HEAVY,
+            0.0,
+        )?;
+
+        // Stage the dry 45 kg heavy propellant tank and two 75 kg workshop
+        // timber blocks on the cantilevered gantry loading deck.
+        let tank_pos = pad_origin + right * -0.86 + pad_up * (gantry_top + TankSpec::HEAVY.half.x);
+        let tank = PropellantTank::insert_with_spec(
+            &mut s.world.physics.world,
+            HEAVY_TANK,
+            BodyMotion {
+                position: tank_pos,
+                angle: upright_angle,
+                linear_velocity: motion::point_velocity(frame, tank_pos),
+                angular_velocity: frame.angular_velocity,
+            },
+            TankSpec::HEAVY,
+            0.0,
+        )?;
+        let mut feedstock = Vec::with_capacity(FEEDSTOCK.len());
+        for (id, x) in FEEDSTOCK.into_iter().zip([-2.05_f32, -2.75]) {
+            let block = insert_wood_at(
+                &mut s,
+                id,
+                Vec2::splat(0.25),
+                pad_origin + right * x + pad_up * (gantry_top + 0.25),
+                pad_angle,
+                frame,
+            )?;
+            feedstock.push(block);
+        }
+
+        let spec = SurfaceSortieState::spec();
+        let pilot_id = pilot_physics_id(PlayerId::PLAYER_1);
+        let pilot_pos = pad_origin + right * 1.88 + pad_up * (SILL_TOP + spec.half_height() + 0.02);
+        let body = SpacelingAssembly::insert(
+            &mut s.world.physics.world,
+            pilot_id,
+            pilot_pos,
+            pad_angle,
+            spec,
+        )?;
+        s.world.physics.world.set_velocity(
+            body.body(),
+            motion::point_velocity(frame, pilot_pos),
+            frame.angular_velocity,
+            true,
+        );
+        s.pilots[0].set_on_foot(body);
+        s.pilots[0].facing = -1.0;
+        s.enable_jetpacks();
+
+        let pad = HeavyLaunchPad {
+            sled,
+            sled_support: solid(right_sill),
+            sled_lock: JointId::new(SLED, JointRole::PRIMARY),
+            gantry_deck,
+            clamp: JointId::new(BOOSTER, JointRole::PRIMARY),
+            harness: JointId::new(pilot_id, JointRole::new(31)),
+        };
+        let origin_radius = booster_pos.distance_to(frame.position);
+        s.world.terrain.heavy_launch = Some(Box::new(HeavyLaunch {
+            sills: [left_peg, right_peg],
+            pier: pier_peg,
+            deck_joint,
+            pad,
+            booster,
+            tank,
+            feedstock,
+            flight: None,
+            tool: Fastening::default(),
+            trigger: false,
+            steer: 0.0,
+            burning: false,
+            origin_radius,
+            apogee: 0.0,
+            speed: 0.0,
+            escape_speed: 0.0,
+            specific_energy: 0.0,
+            escaped: false,
+        }));
+
+        s.world.physics.material_queries_dirty = true;
+        for _ in 0..45 {
+            Self::step(&mut s, &[], STEP);
+        }
+        Some(s)
+    }
+}
+
+impl HeavyLaunch {
+    pub(crate) fn height(&self, world: &PhysicsWorld, planet_center: Vec2) -> f32 {
+        world.motion(self.booster.body()).map_or(0.0, |pose| {
+            pose.position.distance_to(planet_center) - self.origin_radius
+        })
+    }
+
+    pub(crate) fn burn(
+        &mut self,
+        pilot: Option<&SurfacePilot>,
+        world: &mut PhysicsWorld,
+        planet_center: Vec2,
+        dt: f32,
+    ) {
+        let held = std::mem::take(&mut self.trigger);
+        let steer = std::mem::take(&mut self.steer);
+        self.burning = if !held {
+            false
+        } else if let Some(flight) = &self.flight {
+            // Releasing the valve or unlatching the harness in flight closes
+            // the engine valve immediately without spending remaining fuel.
+            self.burning && flight.fire(world, &mut self.booster, &mut self.tank, steer, dt) > 0.0
+        } else if let Some(body) = pilot.and_then(SurfacePilot::body) {
+            self.flight =
+                self.pad
+                    .ignite(body, world, &mut self.booster, &mut self.tank, steer, dt);
+            if self.flight.is_some()
+                && let Some(pose) = world.motion(self.booster.body())
+            {
+                self.origin_radius = pose.position.distance_to(planet_center);
+                self.apogee = 0.0;
+                self.escaped = false;
+            }
+            self.flight.is_some()
+        } else {
+            false
+        };
+    }
+
+    pub(crate) fn record_flight(
+        &mut self,
+        world: &PhysicsWorld,
+        planet: &PlanetState,
+        planet_vel: Vec2,
+        dt: f32,
+    ) {
+        let Some(pose) = world.motion(self.booster.body()) else {
+            return;
+        };
+        let rel_pos = pose.position - planet.position;
+        let radius = rel_pos.length();
+        if radius > 1e-4 && dt > 0.0 {
+            let mu = crate::GRAVITY * planet.mass / dt;
+            let rel_vel = pose.linear_velocity - planet_vel;
+            self.speed = rel_vel.length();
+            self.escape_speed = libm::sqrtf(2.0 * mu / radius);
+            self.specific_energy = 0.5 * self.speed * self.speed - mu / radius;
+            let outward = rel_vel.dot(rel_pos / radius);
+            self.escaped = self.flight.is_some() && self.specific_energy > 0.0 && outward > 0.0;
+        }
+        if self.flight.is_some() {
+            let h = radius - self.origin_radius;
+            if h > self.apogee {
+                self.apogee = h;
+            }
+        }
+    }
+}
+
+impl SurfaceSortieState {
+    pub fn is_crewed_escape_trial(&self) -> bool {
+        self.world.terrain.heavy_launch.is_some()
+    }
+
+    fn crew_launch_view(&self) -> Option<CrewLaunchView<'_>> {
+        let heavy = self.world.terrain.heavy_launch.as_ref()?;
+        Some(CrewLaunchView {
+            pad: heavy.pad,
+            booster: &heavy.booster,
+            tank: &heavy.tank,
+            feedstock: &heavy.feedstock,
+            airborne: heavy.flight.is_some(),
+        })
+    }
+
+    /// Hand off the crewed heavy launch complex to the canonical autonomous
+    /// `CrewLauncher` controller without altering the pilot or physics world.
+    pub fn crew_launch_controller(&self) -> Option<CrewLauncher> {
+        let view = self.crew_launch_view()?;
+        Some(CrewLauncher::resume(
+            view,
+            self.pilots.first()?.body()?,
+            &self.world.physics.world,
+        ))
+    }
+
+    /// Compute one 60 Hz action packet from the canonical `CrewLauncher` using
+    /// only ordinary on-foot hand, tool, and valve controls.
+    pub fn crew_launcher_actions(&self, launcher: &mut CrewLauncher) -> Option<[Action; 3]> {
+        let view = self.crew_launch_view()?;
+        let pilot = self.pilots.first()?;
+        let input = launcher.decide(
+            view,
+            pilot.body()?,
+            &self.world.physics.world,
+            pilot.facing,
+            STEP.as_secs_f32(),
+        );
+        Some(SurfaceSortieAction::from_hand(input).with_launch(
+            pilot.owner,
+            launcher.tool_held(),
+            launcher.fire_held(),
+        ))
+    }
+
+    pub fn heavy_launch(&self, player: usize) -> Option<HeavyLaunchObservation> {
+        let heavy = self.world.terrain.heavy_launch.as_ref()?;
+        let world = &self.world.physics.world;
+        let sled_pose = world.motion(heavy.pad.sled.body())?;
+        let booster_pose = world.motion(heavy.booster.body())?;
+        let tank_pose = world.motion(heavy.tank.body())?;
+        let pilot = self.pilots.get(player)?.body()?;
+        let planet_center = self.world.planets[0].position;
+        let queries_ok = !self.world.physics.material_queries_dirty;
+        let sled_locked = heavy.pad.sled_locked(world);
+        let mounted = heavy.pad.mounted(world, &heavy.booster, &heavy.tank);
+        let harnessed = heavy.pad.harnessed(pilot, world, &heavy.tank);
+        let all_joints = [
+            heavy.sills[0].foot,
+            heavy.sills[1].foot,
+            heavy.pier.foot,
+            heavy.deck_joint,
+            heavy.pad.sled_lock,
+            heavy.pad.clamp,
+            heavy.pad.harness,
+        ];
+        let tank = TankObservation {
+            position: tank_pose.position,
+            angle: tank_pose.angle,
+            fuel: heavy.tank.fuel(),
+            capacity: heavy.tank.capacity(),
+            mass: heavy.tank.mass(),
+            burn_seconds: heavy.tank.burn_seconds(),
+        };
+        let remaining = heavy.booster.remaining() + heavy.tank.burn_seconds();
+        Some(HeavyLaunchObservation {
+            sled: sled_pose.position,
+            sled_angle: sled_pose.angle,
+            booster: booster_pose.position,
+            booster_angle: booster_pose.angle,
+            gimbal: if heavy.burning {
+                heavy.booster.last_gimbal()
+            } else {
+                0.0
+            },
+            tank,
+            remaining,
+            burning: heavy.burning,
+            airborne: heavy.flight.is_some(),
+            sled_locked,
+            mounted,
+            harnessed,
+            ready: queries_ok
+                && heavy.flight.is_none()
+                && heavy.pad.ready(pilot, world, &heavy.booster, &heavy.tank),
+            exhaust_clear: queries_ok && heavy.booster.exhaust_clear(world),
+            broken: all_joints
+                .into_iter()
+                .any(|id| world.connection(id).is_some_and(|c| c.failure.is_some())),
+            sills: heavy
+                .sills
+                .map(|sill| world.connection_pose(sill.foot).map(|p| p.0)),
+            lock_pin: world.connection_pose(heavy.pad.sled_lock).map(|p| p.0),
+            clamp: world.connection_pose(heavy.pad.clamp),
+            harness_pin: world.connection_pose(heavy.pad.harness),
+            hand: heavy.tool.hand(),
+            progress: heavy.tool.progress(),
+            locking_sled: heavy.tool.locking_sled(),
+            pressing_fuel: heavy.tool.pressing_fuel(),
+            harnessing: heavy.tool.harnessing(),
+            feedstock_count: heavy.feedstock.len(),
+            height: heavy.height(world, planet_center),
+            apogee: heavy.apogee,
+            speed: heavy.speed,
+            escape_speed: heavy.escape_speed,
+            specific_energy: heavy.specific_energy,
+            escaped: heavy.escaped,
+        })
+    }
+
+    pub(super) fn control_heavy_launch(&mut self, player: usize, dt: f32) {
+        let mining = self.mining_observation(player).is_some_and(|m| m.held);
+        let pilot = &mut self.pilots[player];
+        let physics = &mut self.world.physics;
+        let terrain = &mut self.world.terrain;
+        let Some(heavy) = terrain.heavy_launch.as_mut() else {
+            return;
+        };
+        let world = &mut physics.world;
+        let input = pilot.input;
+        let tool = pilot.wing_input;
+        let fire = self.damage.held[player];
+        let Occupancy::OnFoot(body) = &mut pilot.occupancy else {
+            heavy.tool.interrupt(tool);
+            return;
+        };
+        if !pilot.controls_armed
+            || physics.material_queries_dirty
+            || mining
+            || input.interact_held
+            || tool == fire
+        {
+            heavy.tool.interrupt(tool);
+            return;
+        }
+        if fire {
+            heavy.tool.interrupt(false);
+            if body.harness(world).is_some() {
+                heavy.trigger = true;
+                heavy.steer = input.horizontal;
+            }
+            return;
+        }
+        if heavy.flight.is_some() || input.brake_held || input.primary_held {
+            heavy.tool.interrupt(tool);
+            return;
+        }
+        if let Some(consumed) = heavy.tool.work_heavy_launch(
+            heavy.pad,
+            &heavy.booster,
+            &mut heavy.tank,
+            &heavy.feedstock,
+            body,
+            world,
+            pilot.facing,
+            true,
+            dt,
+        ) {
+            heavy.feedstock.retain(|p| p.body.entity != consumed);
+            terrain.wood.remove(&consumed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
