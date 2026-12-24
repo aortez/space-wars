@@ -600,6 +600,39 @@ fn static_polyline_clear_disk(
     (r_in.is_finite() && r_in > 0.0).then_some((center, r_in))
 }
 
+#[inline(always)]
+fn compute_swept_aabb_fast(co: &Collider, pos1: &crate::math::Pose) -> Aabb {
+    if let Some(ball) = co.shape.as_ball() {
+        let r = Vector::splat(ball.radius);
+        let p0 = co.pos.translation;
+        let p1 = pos1.translation;
+        Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r))
+    } else {
+        co.shape.compute_swept_aabb(&co.pos, pos1)
+    }
+}
+
+#[inline(always)]
+fn compute_ball_swept_aabb_forced(
+    co: &Collider,
+    co_parent: &ColliderParent,
+    rb: &crate::dynamics::RigidBody,
+    vels: &crate::dynamics::RigidBodyVelocity<Real>,
+    dt: Real,
+) -> Option<Aabb> {
+    let ball = co.shape.as_ball()?;
+    if co_parent.pos_wrt_parent != crate::math::Pose::IDENTITY
+        || rb.mprops.local_mprops.local_com != Vector::ZERO
+    {
+        return None;
+    }
+    let p0 = co.pos.translation;
+    let new_linvel = vels.linvel + (rb.forces.force * rb.mprops.effective_inv_mass) * dt;
+    let p1 = rb.pos.position.translation + new_linvel * dt;
+    let r = Vector::splat(ball.radius);
+    Some(Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r)))
+}
+
 #[cfg(feature = "dim2")]
 #[inline]
 fn aabb_inside_clear_disk(
@@ -846,25 +879,10 @@ impl CCDSolver {
                 if rb.is_ccd_active() {
                     #[cfg(feature = "ccd-diagnostics")]
                     let bounds_span = PhaseSpan::new(Phase::Bounds);
-                    let swept_aabb = if let Some(ball) = co.shape.as_ball() {
-                        let p0 = co.pos.translation;
-                        let p1 = if co_parent.pos_wrt_parent == crate::math::Pose::IDENTITY
-                            && rb.mprops.local_mprops.local_com == Vector::ZERO
-                        {
-                            let new_linvel = rb.vels.linvel
-                                + (rb.forces.force * rb.mprops.effective_inv_mass) * dt;
-                            rb.pos.position.translation + new_linvel * dt
-                        } else {
-                            let predicted_pos = rb.pos.integrate_forces_and_velocities(
-                                dt,
-                                &rb.forces,
-                                &rb.vels,
-                                &rb.mprops,
-                            );
-                            (predicted_pos * co_parent.pos_wrt_parent).translation
-                        };
-                        let r = Vector::splat(ball.radius);
-                        Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r))
+                    let swept_aabb = if let Some(aabb) =
+                        compute_ball_swept_aabb_forced(co, &co_parent, rb, &rb.vels, dt)
+                    {
+                        aabb
                     } else {
                         let predicted_pos = rb.pos.integrate_forces_and_velocities(
                             dt,
@@ -873,7 +891,7 @@ impl CCDSolver {
                             &rb.mprops,
                         );
                         let next_position = predicted_pos * co_parent.pos_wrt_parent;
-                        co.shape.compute_swept_aabb(&co.pos, &next_position)
+                        compute_swept_aabb_fast(co, &next_position)
                     };
                     #[cfg(feature = "ccd-diagnostics")]
                     drop(bounds_span);
@@ -927,12 +945,7 @@ impl CCDSolver {
                     }
                 }
 
-                let predicted_body_pos1 = rb1.pos.integrate_forces_and_velocities(
-                    dt,
-                    &rb1.forces,
-                    &rb1.ccd_vels,
-                    &rb1.mprops,
-                );
+                let mut predicted_body_pos1 = None;
 
                 for ch1 in &rb1.colliders.0 {
                     let co1 = &colliders[*ch1];
@@ -955,12 +968,24 @@ impl CCDSolver {
                         continue;
                     }
 
-                    let predicted_collider_pos1 = predicted_body_pos1 * co1_parent.pos_wrt_parent;
                     #[cfg(feature = "ccd-diagnostics")]
                     let bounds_span = PhaseSpan::new(Phase::Bounds);
-                    let aabb1 = co1
-                        .shape
-                        .compute_swept_aabb(&co1.pos, &predicted_collider_pos1);
+                    let aabb1 = if let Some(aabb) =
+                        compute_ball_swept_aabb_forced(co1, co1_parent, rb1, &rb1.ccd_vels, dt)
+                    {
+                        aabb
+                    } else {
+                        let body_pos = *predicted_body_pos1.get_or_insert_with(|| {
+                            rb1.pos.integrate_forces_and_velocities(
+                                dt,
+                                &rb1.forces,
+                                &rb1.ccd_vels,
+                                &rb1.mprops,
+                            )
+                        });
+                        let predicted_collider_pos1 = body_pos * co1_parent.pos_wrt_parent;
+                        compute_swept_aabb_fast(co1, &predicted_collider_pos1)
+                    };
                     #[cfg(feature = "ccd-diagnostics")]
                     drop(bounds_span);
 
@@ -1136,14 +1161,7 @@ impl CCDSolver {
                     let next_position = rb_next_pos * co_parent.pos_wrt_parent;
                     #[cfg(feature = "ccd-diagnostics")]
                     let bounds_span = PhaseSpan::new(Phase::Bounds);
-                    let swept_aabb = if let Some(ball) = co.shape.as_ball() {
-                        let r = Vector::splat(ball.radius);
-                        let p0 = co.pos.translation;
-                        let p1 = next_position.translation;
-                        Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r))
-                    } else {
-                        co.shape.compute_swept_aabb(&co.pos, &next_position)
-                    };
+                    let swept_aabb = compute_swept_aabb_fast(co, &next_position);
                     #[cfg(feature = "ccd-diagnostics")]
                     drop(bounds_span);
                     #[cfg(feature = "ccd-diagnostics")]
@@ -1196,12 +1214,7 @@ impl CCDSolver {
                     }
                 }
 
-                let predicted_body_pos1 = rb1.pos.integrate_forces_and_velocities(
-                    dt,
-                    &rb1.forces,
-                    &rb1.ccd_vels,
-                    &rb1.mprops,
-                );
+                let mut predicted_body_pos1 = None;
 
                 for ch1 in &rb1.colliders.0 {
                     let co1 = &colliders[*ch1];
@@ -1220,12 +1233,24 @@ impl CCDSolver {
                         continue;
                     }
 
-                    let predicted_collider_pos1 = predicted_body_pos1 * co_parent1.pos_wrt_parent;
                     #[cfg(feature = "ccd-diagnostics")]
                     let bounds_span = PhaseSpan::new(Phase::Bounds);
-                    let aabb1 = co1
-                        .shape
-                        .compute_swept_aabb(&co1.pos, &predicted_collider_pos1);
+                    let aabb1 = if let Some(aabb) =
+                        compute_ball_swept_aabb_forced(co1, co_parent1, rb1, &rb1.ccd_vels, dt)
+                    {
+                        aabb
+                    } else {
+                        let body_pos = *predicted_body_pos1.get_or_insert_with(|| {
+                            rb1.pos.integrate_forces_and_velocities(
+                                dt,
+                                &rb1.forces,
+                                &rb1.ccd_vels,
+                                &rb1.mprops,
+                            )
+                        });
+                        let predicted_collider_pos1 = body_pos * co_parent1.pos_wrt_parent;
+                        compute_swept_aabb_fast(co1, &predicted_collider_pos1)
+                    };
                     #[cfg(feature = "ccd-diagnostics")]
                     drop(bounds_span);
 
@@ -1419,7 +1444,7 @@ impl CCDSolver {
                 let co_next_pos1 = rb1.pos.next_position * co1_parent.pos_wrt_parent;
                 #[cfg(feature = "ccd-diagnostics")]
                 let bounds_span = PhaseSpan::new(Phase::Bounds);
-                let aabb = co1.shape.compute_swept_aabb(&co1.pos, &co_next_pos1);
+                let aabb = compute_swept_aabb_fast(co1, &co_next_pos1);
                 #[cfg(feature = "ccd-diagnostics")]
                 drop(bounds_span);
 

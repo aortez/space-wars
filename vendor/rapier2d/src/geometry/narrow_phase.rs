@@ -1240,13 +1240,22 @@ impl NarrowPhase {
         out_manifolds: &mut Vec<&'a mut ContactManifold>,
         out: &mut [Vec<ContactManifoldIndex>],
     ) {
-        for out_island in &mut out[..islands.active_islands().len()] {
+        let num_active_islands = islands.active_islands().len();
+        for out_island in &mut out[..num_active_islands] {
             out_island.clear();
         }
+        if num_active_islands == 0 {
+            return;
+        }
+        let single_island = num_active_islands == 1;
 
-        // TODO: don't iterate through all the interactions.
         for (pair_id, inter) in self.contact_graph.graph.edges.iter_mut().enumerate() {
+            if inter.weight.no_active_contacts || inter.weight.manifolds.is_empty() {
+                continue;
+            }
+
             let mut push_pair = false;
+            let mut resolved_island: Option<Option<usize>> = None;
 
             for manifold in &mut inter.weight.manifolds {
                 if manifold
@@ -1255,47 +1264,57 @@ impl NarrowPhase {
                     .contains(SolverFlags::COMPUTE_IMPULSES)
                     && manifold.data.num_active_contacts() != 0
                 {
-                    let (active_island_id1, rb_type1, sleeping1) =
-                        if let Some(handle1) = manifold.data.rigid_body1 {
-                            let rb1 = &bodies[handle1];
-                            (
-                                rb1.ids.active_island_id,
-                                rb1.body_type,
-                                rb1.activation.sleeping,
-                            )
-                        } else {
-                            (0, RigidBodyType::Fixed, true)
-                        };
+                    let island_awake_index = *resolved_island.get_or_insert_with(|| {
+                        let (active_island_id1, rb_type1, sleeping1) =
+                            if let Some(handle1) = manifold.data.rigid_body1 {
+                                let rb1 = &bodies[handle1];
+                                (
+                                    rb1.ids.active_island_id,
+                                    rb1.body_type,
+                                    rb1.activation.sleeping,
+                                )
+                            } else {
+                                (0, RigidBodyType::Fixed, true)
+                            };
 
-                    let (active_island_id2, rb_type2, sleeping2) =
-                        if let Some(handle2) = manifold.data.rigid_body2 {
-                            let rb2 = &bodies[handle2];
-                            (
-                                rb2.ids.active_island_id,
-                                rb2.body_type,
-                                rb2.activation.sleeping,
-                            )
-                        } else {
-                            (0, RigidBodyType::Fixed, true)
-                        };
+                        let (active_island_id2, rb_type2, sleeping2) =
+                            if let Some(handle2) = manifold.data.rigid_body2 {
+                                let rb2 = &bodies[handle2];
+                                (
+                                    rb2.ids.active_island_id,
+                                    rb2.body_type,
+                                    rb2.activation.sleeping,
+                                )
+                            } else {
+                                (0, RigidBodyType::Fixed, true)
+                            };
 
-                    if (rb_type1.is_dynamic() || rb_type2.is_dynamic())
-                        && (!rb_type1.is_dynamic() || !sleeping1)
-                        && (!rb_type2.is_dynamic() || !sleeping2)
-                    {
-                        let island_awake_index = if !rb_type1.is_dynamic() {
-                            islands.islands[active_island_id2]
-                                .id_in_awake_list()
-                                .expect("Internal error: island should be awake.")
+                        if (rb_type1.is_dynamic() || rb_type2.is_dynamic())
+                            && (!rb_type1.is_dynamic() || !sleeping1)
+                            && (!rb_type2.is_dynamic() || !sleeping2)
+                        {
+                            Some(if single_island {
+                                0
+                            } else if !rb_type1.is_dynamic() {
+                                islands.islands[active_island_id2]
+                                    .id_in_awake_list()
+                                    .expect("Internal error: island should be awake.")
+                            } else {
+                                islands.islands[active_island_id1]
+                                    .id_in_awake_list()
+                                    .expect("Internal error: island should be awake.")
+                            })
                         } else {
-                            islands.islands[active_island_id1]
-                                .id_in_awake_list()
-                                .expect("Internal error: island should be awake.")
-                        };
+                            None
+                        }
+                    });
 
-                        out[island_awake_index].push(out_manifolds.len());
+                    if let Some(idx) = island_awake_index {
+                        out[idx].push(out_manifolds.len());
                         out_manifolds.push(manifold);
                         push_pair = true;
+                    } else {
+                        break;
                     }
                 }
             }
@@ -1679,15 +1698,17 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
                     m.data.rigid_body1 = rb_handle1;
                     m.data.rigid_body2 = rb_handle2;
                     m.data.normal = co1.pos.rotation * m.local_n1;
+                    pair.no_active_contacts = true;
                     return PairOutcome::Unchanged;
                 }
             } else {
+                pair.no_active_contacts = true;
                 return PairOutcome::Unchanged;
             }
         }
     }
 
-    let had_any_active_contact = pair.has_any_active_contact();
+    let had_any_active_contact = !pair.no_active_contacts && pair.has_any_active_contact();
     let rb_handle1 = co1.parent.map(|p| p.handle);
     let rb_handle2 = co2.parent.map(|p| p.handle);
 
@@ -1845,6 +1866,7 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
                     if pair.manifolds.is_empty() {
                         if skip_empty_ball_manifolds && pair.workspace.is_none() {
                             if !had_any_active_contact {
+                                pair.no_active_contacts = true;
                                 return PairOutcome::Unchanged;
                             }
                             break 'emit_events;
@@ -1941,6 +1963,7 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
                             };
                             if far_inside {
                                 if pair.manifolds.is_empty() && !had_any_active_contact {
+                                    pair.no_active_contacts = true;
                                     return PairOutcome::Unchanged;
                                 }
                                 pair.clear();
@@ -2234,6 +2257,7 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
     }
 
     let has_any_active_contact = pair.has_any_active_contact();
+    pair.no_active_contacts = !has_any_active_contact;
     if has_any_active_contact != had_any_active_contact {
         PairOutcome::Transition(rb_handle1, rb_handle2, has_any_active_contact)
     } else {

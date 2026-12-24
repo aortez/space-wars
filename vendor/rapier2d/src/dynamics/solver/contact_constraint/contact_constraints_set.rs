@@ -417,10 +417,47 @@ impl ContactConstraintsSet {
                 + self.interaction_groups.nongrouped_interactions.len();
             self.coulomb_2d_one.clear();
             self.coulomb_2d_one_cold.clear();
-            self.coulomb_2d_one.reserve(total_num_constraints);
-            self.coulomb_2d_one_cold.reserve(total_num_constraints);
             self.simd_velocity_coulomb_constraints.clear();
             self.simd_velocity_coulomb_constraints_builder.clear();
+
+            if solver_bodies.vels.len() >= u16::MAX as usize
+                || total_num_constraints >= u16::MAX as usize
+            {
+                self.simd_velocity_coulomb_constraints
+                    .reserve(total_num_constraints);
+                self.simd_velocity_coulomb_constraints_builder
+                    .reserve(total_num_constraints);
+                for &manifold_i in self
+                    .interaction_groups
+                    .simd_interactions
+                    .iter()
+                    .chain(self.interaction_groups.nongrouped_interactions.iter())
+                {
+                    let manifold = &*manifolds_all[manifold_i];
+                    let mut builder = unsafe {
+                        core::mem::MaybeUninit::<ContactWithCoulombFrictionBuilder>::zeroed()
+                            .assume_init()
+                    };
+                    let mut constraint = unsafe {
+                        core::mem::MaybeUninit::<ContactWithCoulombFriction<SimdReal>>::zeroed()
+                            .assume_init()
+                    };
+                    ContactWithCoulombFrictionBuilder::generate(
+                        [manifold_i],
+                        [manifold],
+                        bodies,
+                        solver_bodies,
+                        &mut builder,
+                        &mut constraint,
+                    );
+                    self.simd_velocity_coulomb_constraints_builder.push(builder);
+                    self.simd_velocity_coulomb_constraints.push(constraint);
+                }
+                return;
+            }
+
+            self.coulomb_2d_one.reserve(total_num_constraints);
+            self.coulomb_2d_one_cold.reserve(total_num_constraints);
 
             let mut dummy_slot = 0usize;
             for &manifold_i in self
@@ -462,7 +499,7 @@ impl ContactConstraintsSet {
                     );
                     self.simd_velocity_coulomb_constraints_builder.push(builder);
                     self.simd_velocity_coulomb_constraints.push(constraint);
-                    let (hot, cold) = Contact2dOne::multi_ref(multi_idx as u32);
+                    let (hot, cold) = Contact2dOne::multi_ref(multi_idx as u16);
                     self.coulomb_2d_one.push(hot);
                     self.coulomb_2d_one_cold.push(cold);
                 }
@@ -582,7 +619,11 @@ impl ContactConstraintsSet {
                 c.warmstart(jac, solver_bodies, generic_solver_vels);
             }
             let vels = &mut solver_bodies.vels;
-            if self.simd_velocity_coulomb_constraints.is_empty() {
+            if self.coulomb_2d_one.is_empty() {
+                for c in &mut self.simd_velocity_coulomb_constraints {
+                    c.warmstart_2d_scalar(vels);
+                }
+            } else if self.simd_velocity_coulomb_constraints.is_empty() {
                 for c in &self.coulomb_2d_one {
                     c.warmstart(vels);
                 }
@@ -617,10 +658,30 @@ impl ContactConstraintsSet {
                 c.solve(jac, solver_bodies, generic_solver_vels, true, true);
             }
             let cfm = self.coulomb_2d_cfm_factor;
+            let nonneg_cfm = cfm >= 0.0 && cfm.is_finite();
             let vels = &mut solver_bodies.vels;
-            if self.simd_velocity_coulomb_constraints.is_empty() {
+            if self.coulomb_2d_one.is_empty() {
+                for c in &mut self.simd_velocity_coulomb_constraints {
+                    c.solve_2d_scalar::<false>(vels);
+                }
+            } else if self.simd_velocity_coulomb_constraints.is_empty() {
+                if nonneg_cfm {
+                    for c in &mut self.coulomb_2d_one {
+                        c.solve::<false, true>(vels, cfm);
+                    }
+                } else {
+                    for c in &mut self.coulomb_2d_one {
+                        c.solve::<false, false>(vels, cfm);
+                    }
+                }
+            } else if nonneg_cfm {
                 for c in &mut self.coulomb_2d_one {
-                    c.solve::<false>(vels, cfm);
+                    if c.solver_vel1 == Contact2dOne::MULTI_TAG {
+                        self.simd_velocity_coulomb_constraints[c.solver_vel2 as usize]
+                            .solve_2d_scalar::<false>(vels);
+                    } else {
+                        c.solve::<false, true>(vels, cfm);
+                    }
                 }
             } else {
                 for c in &mut self.coulomb_2d_one {
@@ -628,7 +689,7 @@ impl ContactConstraintsSet {
                         self.simd_velocity_coulomb_constraints[c.solver_vel2 as usize]
                             .solve_2d_scalar::<false>(vels);
                     } else {
-                        c.solve::<false>(vels, cfm);
+                        c.solve::<false, false>(vels, cfm);
                     }
                 }
             }
@@ -658,9 +719,13 @@ impl ContactConstraintsSet {
                 c.solve(jac, solver_bodies, generic_solver_vels, true, true);
             }
             let vels = &mut solver_bodies.vels;
-            if self.simd_velocity_coulomb_constraints.is_empty() {
+            if self.coulomb_2d_one.is_empty() {
+                for c in &mut self.simd_velocity_coulomb_constraints {
+                    c.solve_2d_scalar::<true>(vels);
+                }
+            } else if self.simd_velocity_coulomb_constraints.is_empty() {
                 for c in &mut self.coulomb_2d_one {
-                    c.solve::<true>(vels, 1.0);
+                    c.solve::<true, true>(vels, 1.0);
                 }
             } else {
                 for c in &mut self.coulomb_2d_one {
@@ -668,7 +733,7 @@ impl ContactConstraintsSet {
                         self.simd_velocity_coulomb_constraints[c.solver_vel2 as usize]
                             .solve_2d_scalar::<true>(vels);
                     } else {
-                        c.solve::<true>(vels, 1.0);
+                        c.solve::<true, true>(vels, 1.0);
                     }
                 }
             }
@@ -691,16 +756,22 @@ impl ContactConstraintsSet {
             for c in &self.generic_velocity_constraints {
                 c.writeback_impulses(manifolds_all);
             }
-            for (c, cold) in self
-                .coulomb_2d_one
-                .iter()
-                .zip(self.coulomb_2d_one_cold.iter())
-            {
-                if c.solver_vel1 == Contact2dOne::MULTI_TAG {
-                    self.simd_velocity_coulomb_constraints[c.solver_vel2 as usize]
-                        .writeback_impulses(manifolds_all);
-                } else {
-                    c.writeback_impulses(cold, manifolds_all);
+            if self.coulomb_2d_one.is_empty() {
+                for c in &self.simd_velocity_coulomb_constraints {
+                    c.writeback_impulses(manifolds_all);
+                }
+            } else {
+                for (c, cold) in self
+                    .coulomb_2d_one
+                    .iter()
+                    .zip(self.coulomb_2d_one_cold.iter())
+                {
+                    if c.solver_vel1 == Contact2dOne::MULTI_TAG {
+                        self.simd_velocity_coulomb_constraints[c.solver_vel2 as usize]
+                            .writeback_impulses(manifolds_all);
+                    } else {
+                        c.writeback_impulses(cold, manifolds_all);
+                    }
                 }
             }
             return;
@@ -745,7 +816,7 @@ impl ContactConstraintsSet {
             constraint.warmstart(jac, solver_bodies, generic_solver_vels);
         }
 
-        if self.coulomb_2d_one.is_empty() {
+        if self.coulomb_2d_one.is_empty() && self.simd_velocity_coulomb_constraints.is_empty() {
             return;
         }
 
@@ -757,7 +828,16 @@ impl ContactConstraintsSet {
         self.coulomb_2d_cfm_factor = update_params.cfm_factor;
         let poses = &solver_bodies.poses;
         let vels = &mut solver_bodies.vels;
-        if self.simd_velocity_coulomb_constraints.is_empty() {
+        if self.coulomb_2d_one.is_empty() {
+            for (builder, multi) in self
+                .simd_velocity_coulomb_constraints_builder
+                .iter()
+                .zip(self.simd_velocity_coulomb_constraints.iter_mut())
+            {
+                builder.update_2d_scalar(&update_params, poses, multi);
+                multi.warmstart_2d_scalar(vels);
+            }
+        } else if self.simd_velocity_coulomb_constraints.is_empty() {
             for (c, cold) in self
                 .coulomb_2d_one
                 .iter_mut()
@@ -822,7 +902,8 @@ impl ContactConstraintsSet {
         );
         #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
         {
-            if !self.coulomb_2d_one.is_empty() {
+            if !self.coulomb_2d_one.is_empty() || !self.simd_velocity_coulomb_constraints.is_empty()
+            {
                 let update_params = super::contact_with_coulomb_friction::CoulombUpdateParams::new(
                     params,
                     solved_dt,
@@ -830,20 +911,30 @@ impl ContactConstraintsSet {
                 );
                 self.coulomb_2d_cfm_factor = update_params.cfm_factor;
                 let poses = &solver_bodies.poses;
-                for (c, cold) in self
-                    .coulomb_2d_one
-                    .iter_mut()
-                    .zip(self.coulomb_2d_one_cold.iter_mut())
-                {
-                    if c.solver_vel1 == Contact2dOne::MULTI_TAG {
-                        let idx = c.solver_vel2 as usize;
-                        self.simd_velocity_coulomb_constraints_builder[idx].update_2d_scalar(
-                            &update_params,
-                            poses,
-                            &mut self.simd_velocity_coulomb_constraints[idx],
-                        );
-                    } else {
-                        c.update(cold, &update_params, poses);
+                if self.coulomb_2d_one.is_empty() {
+                    for (builder, multi) in self
+                        .simd_velocity_coulomb_constraints_builder
+                        .iter()
+                        .zip(self.simd_velocity_coulomb_constraints.iter_mut())
+                    {
+                        builder.update_2d_scalar(&update_params, poses, multi);
+                    }
+                } else {
+                    for (c, cold) in self
+                        .coulomb_2d_one
+                        .iter_mut()
+                        .zip(self.coulomb_2d_one_cold.iter_mut())
+                    {
+                        if c.solver_vel1 == Contact2dOne::MULTI_TAG {
+                            let idx = c.solver_vel2 as usize;
+                            self.simd_velocity_coulomb_constraints_builder[idx].update_2d_scalar(
+                                &update_params,
+                                poses,
+                                &mut self.simd_velocity_coulomb_constraints[idx],
+                            );
+                        } else {
+                            c.update(cold, &update_params, poses);
+                        }
                     }
                 }
             }

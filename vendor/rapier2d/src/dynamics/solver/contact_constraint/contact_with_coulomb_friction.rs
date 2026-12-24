@@ -42,6 +42,8 @@ pub(crate) struct CoulombUpdateParams {
     pub allowed_lin_err: Real,
     pub erp_inv_dt: Real,
     pub max_corrective_velocity: Real,
+    pub neg_max_corrective_velocity: Real,
+    pub clamp_nonpos: bool,
     pub warmstart_coeff: Real,
     pub solved_dt: Real,
     pub accumulate_impulse: bool,
@@ -51,12 +53,16 @@ pub(crate) struct CoulombUpdateParams {
 impl CoulombUpdateParams {
     #[inline]
     pub fn new(params: &IntegrationParameters, solved_dt: Real, accumulate_impulse: bool) -> Self {
+        let max_corrective_velocity = params.max_corrective_velocity();
+        let neg_max_corrective_velocity = -max_corrective_velocity;
         Self {
             cfm_factor: params.contact_softness.cfm_factor(params.dt),
             inv_dt: params.inv_dt(),
             allowed_lin_err: params.allowed_linear_error(),
             erp_inv_dt: params.contact_softness.erp_inv_dt(params.dt),
-            max_corrective_velocity: params.max_corrective_velocity(),
+            max_corrective_velocity,
+            neg_max_corrective_velocity,
+            clamp_nonpos: neg_max_corrective_velocity <= 0.0,
             warmstart_coeff: params.warmstart_coefficient,
             solved_dt,
             accumulate_impulse,
@@ -1000,58 +1006,65 @@ impl ContactWithCoulombFriction<SimdReal> {
 /// x86_64, ARM64, and Wasm for all `limit >= 0.0`.
 #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
 #[inline(always)]
+fn clamp_sym_nonneg(val: Real, limit: Real) -> Real {
+    let lo = -limit;
+    let mut out = val;
+    if out < lo {
+        out = lo;
+    }
+    if out > limit {
+        out = limit;
+    }
+    out
+}
+
+#[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+#[inline(always)]
 fn clamp_sym(val: Real, limit: Real) -> Real {
     if limit >= 0.0 {
-        let lo = -limit;
-        let mut out = val;
-        if out < lo {
-            out = lo;
-        }
-        if out > limit {
-            out = limit;
-        }
-        out
+        clamp_sym_nonneg(val, limit)
     } else {
         val.clamp(-limit, limit)
     }
 }
 
-/// Compact hot state (100 bytes) for a single-contact 2D Coulomb-friction
-/// constraint with isotropic inverse mass (`im.x == im.y`).
+/// Compact 96-byte 16-byte-aligned hot state for a single-contact 2D
+/// Coulomb-friction constraint with isotropic inverse mass (`im.x == im.y`).
 ///
-/// Static/dominant ends index `SolverBodies`'s trailing zeroed dummy slot
-/// (`vels.len() - 1`), so `update`, `warmstart`, and `solve` execute
-/// branchlessly with identical zero-mass arithmetic. Cold fields needed only in
-/// `update` and `writeback` live in a parallel `Contact2dOneCold` array. Any
-/// 2-contact or anisotropic-mass manifold stores a sentinel
-/// `solver_vel1 == Self::MULTI_TAG` with `solver_vel2` indexing
-/// `simd_velocity_coulomb_constraints`, preserving exact PGS ordering.
+/// Fields read on separating/zero-impulse early exits live in the first 48
+/// bytes so inactive contacts only touch one cache line. Impulse update
+/// vectors (`n_vec1`, `n_vec2`) sit in the trailing 32 bytes aligned to 16
+/// bytes, with `dir1_im2` pre-negated and `t_ii_torque_dir*` packed into lane
+/// 3 so 4-wide SIMD updates match scalar IEEE-754 arithmetic bit-for-bit.
+/// Static/dominant ends index `SolverBodies`'s trailing zeroed dummy slots;
+/// 2-contact or anisotropic-mass manifolds store `solver_vel1 == MULTI_TAG`
+/// with `solver_vel2` indexing `simd_velocity_coulomb_constraints`.
 #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+#[repr(C, align(16))]
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Contact2dOne {
-    pub solver_vel1: u32,
-    pub solver_vel2: u32,
     pub dir1: crate::math::Vector,
-    pub dir1_im1: crate::math::Vector,
-    pub dir1_im2: crate::math::Vector,
     pub n_torque_dir1: Real,
     pub n_torque_dir2: Real,
-    pub n_ii_torque_dir1: Real,
-    pub n_ii_torque_dir2: Real,
     pub n_r: Real,
     pub n_rhs: Real,
     pub n_rhs_wo_bias: Real,
     pub n_impulse: Real,
-    pub t_torque_dir1: Real,
-    pub t_torque_dir2: Real,
-    pub t_ii_torque_dir1: Real,
-    pub t_ii_torque_dir2: Real,
-    pub t_r: Real,
-    pub t_rhs: Real,
-    pub t_rhs_wo_bias: Real,
     pub t_impulse: Real,
     pub limit: Real,
+    pub solver_vel1: u16,
+    pub solver_vel2: u16,
+    pub t_r: Real,
+    pub t_torque_dir1: Real,
+    pub t_torque_dir2: Real,
+    pub t_rhs: Real,
+    pub t_rhs_wo_bias: Real,
+    pub n_vec1: [Real; 4],
+    pub n_vec2: [Real; 4],
 }
+
+#[cfg(all(feature = "dim2", feature = "f32", not(feature = "simd-is-enabled")))]
+static_assertions::assert_eq_size!(Contact2dOne, [Real; 24]);
 
 #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
 #[derive(Copy, Clone, Debug)]
@@ -1069,34 +1082,30 @@ pub(crate) struct Contact2dOneCold {
 
 #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
 impl Contact2dOne {
-    pub const MULTI_TAG: u32 = u32::MAX - 1;
+    pub const MULTI_TAG: u16 = u16::MAX;
 
     #[inline]
-    pub fn multi_ref(multi_idx: u32) -> (Self, Contact2dOneCold) {
+    pub fn multi_ref(multi_idx: u16) -> (Self, Contact2dOneCold) {
         (
             Self {
-                solver_vel1: Self::MULTI_TAG,
-                solver_vel2: multi_idx,
                 dir1: Default::default(),
-                dir1_im1: Default::default(),
-                dir1_im2: Default::default(),
                 n_torque_dir1: 0.0,
                 n_torque_dir2: 0.0,
-                n_ii_torque_dir1: 0.0,
-                n_ii_torque_dir2: 0.0,
                 n_r: 0.0,
                 n_rhs: 0.0,
                 n_rhs_wo_bias: 0.0,
                 n_impulse: 0.0,
-                t_torque_dir1: 0.0,
-                t_torque_dir2: 0.0,
-                t_ii_torque_dir1: 0.0,
-                t_ii_torque_dir2: 0.0,
-                t_r: 0.0,
-                t_rhs: 0.0,
-                t_rhs_wo_bias: 0.0,
                 t_impulse: 0.0,
                 limit: 0.0,
+                solver_vel1: Self::MULTI_TAG,
+                solver_vel2: multi_idx,
+                t_r: 0.0,
+                t_torque_dir1: 0.0,
+                t_torque_dir2: 0.0,
+                t_rhs: 0.0,
+                t_rhs_wo_bias: 0.0,
+                n_vec1: [0.0; 4],
+                n_vec2: [0.0; 4],
             },
             Contact2dOneCold {
                 local_p1: Default::default(),
@@ -1123,20 +1132,23 @@ impl Contact2dOne {
         if manifold.data.num_active_contacts().min(MAX_MANIFOLD_POINTS) != 1 {
             return None;
         }
+        if solver_bodies.vels.len() >= u16::MAX as usize {
+            return None;
+        }
         let dummy_base = solver_bodies.vels.len() - 8;
         let id1 = if manifold.data.relative_dominance <= 0 {
             let handle = manifold.data.rigid_body1.unwrap();
-            bodies[handle].ids.active_set_id as u32
+            bodies[handle].ids.active_set_id as u16
         } else {
-            let d = (dummy_base + (*dummy_slot & 7)) as u32;
+            let d = (dummy_base + (*dummy_slot & 7)) as u16;
             *dummy_slot = dummy_slot.wrapping_add(1);
             d
         };
         let id2 = if manifold.data.relative_dominance >= 0 {
             let handle = manifold.data.rigid_body2.unwrap();
-            bodies[handle].ids.active_set_id as u32
+            bodies[handle].ids.active_set_id as u16
         } else {
-            let d = (dummy_base + (*dummy_slot & 7)) as u32;
+            let d = (dummy_base + (*dummy_slot & 7)) as u16;
             *dummy_slot = dummy_slot.wrapping_add(1);
             d
         };
@@ -1146,7 +1158,7 @@ impl Contact2dOne {
             return None;
         }
         let solver_contact = &manifold.data.solver_contacts[0];
-        if !(solver_contact.friction >= 0.0) {
+        if !(solver_contact.friction >= 0.0 && solver_contact.friction.is_finite()) {
             return None;
         }
 
@@ -1186,29 +1198,28 @@ impl Contact2dOne {
         let t_r = utils::inv(t_r_denom);
         let t_rhs_wo_bias = solver_contact.tangent_velocity.gdot(tang1);
 
+        let dir1_im1 = force_dir1.component_mul(&poses1.im);
+        let dir1_im2 = force_dir1.component_mul(&poses2.im);
+
         let hot = Self {
-            solver_vel1: id1,
-            solver_vel2: id2,
             dir1: force_dir1,
-            dir1_im1: force_dir1.component_mul(&poses1.im),
-            dir1_im2: force_dir1.component_mul(&poses2.im),
             n_torque_dir1,
             n_torque_dir2,
-            n_ii_torque_dir1,
-            n_ii_torque_dir2,
             n_r,
             n_rhs: 0.0,
             n_rhs_wo_bias: 0.0,
             n_impulse: solver_contact.warmstart_impulse,
-            t_torque_dir1,
-            t_torque_dir2,
-            t_ii_torque_dir1,
-            t_ii_torque_dir2,
-            t_r,
-            t_rhs: t_rhs_wo_bias,
-            t_rhs_wo_bias,
             t_impulse: solver_contact.warmstart_tangent_impulse[0],
             limit: solver_contact.friction,
+            solver_vel1: id1,
+            solver_vel2: id2,
+            t_r,
+            t_torque_dir1,
+            t_torque_dir2,
+            t_rhs: t_rhs_wo_bias,
+            t_rhs_wo_bias,
+            n_vec1: [dir1_im1.x, dir1_im1.y, n_ii_torque_dir1, t_ii_torque_dir1],
+            n_vec2: [-dir1_im2.x, -dir1_im2.y, n_ii_torque_dir2, t_ii_torque_dir2],
         };
         let cold = Contact2dOneCold {
             local_p1: poses1.inverse_transform_point(solver_contact.point),
@@ -1233,7 +1244,7 @@ impl Contact2dOne {
     ) {
         let i1 = self.solver_vel1 as usize;
         let i2 = self.solver_vel2 as usize;
-        // SAFETY: `i1` and `i2` are valid active_set_ids or `poses.len() - 1` (identity dummy).
+        // SAFETY: `i1` and `i2` are valid active_set_ids or trailing identity dummy slots.
         let pose1 = unsafe { poses.get_unchecked(i1) };
         let pose2 = unsafe { poses.get_unchecked(i2) };
         let base_p1 = pose1.transform_point(cold.local_p1);
@@ -1249,8 +1260,19 @@ impl Contact2dOne {
         let dist = cold.dist + dp.gdot(dir1);
 
         let rhs_wo_bias = cold.normal_vel + dist.max(0.0) * p.inv_dt;
-        let rhs_bias =
-            ((dist + p.allowed_lin_err) * p.erp_inv_dt).clamp(-p.max_corrective_velocity, 0.0);
+        let raw_bias = (dist + p.allowed_lin_err) * p.erp_inv_dt;
+        let rhs_bias = if p.clamp_nonpos {
+            let mut out = raw_bias;
+            if out < p.neg_max_corrective_velocity {
+                out = p.neg_max_corrective_velocity;
+            }
+            if out > 0.0 {
+                out = 0.0;
+            }
+            out
+        } else {
+            raw_bias.clamp(p.neg_max_corrective_velocity, 0.0)
+        };
         self.n_rhs_wo_bias = rhs_wo_bias;
         self.n_rhs = rhs_wo_bias + rhs_bias;
         if p.accumulate_impulse {
@@ -1265,33 +1287,68 @@ impl Contact2dOne {
 
     #[inline(always)]
     pub fn warmstart(&self, vels: &mut [crate::dynamics::solver::SolverVel<Real>]) {
-        let i1 = self.solver_vel1 as usize;
-        let i2 = self.solver_vel2 as usize;
         let n_imp = self.n_impulse;
         let t_imp = self.t_impulse;
+        if n_imp == 0.0 && t_imp == 0.0 {
+            return;
+        }
 
-        // SAFETY: `i1` and `i2` are valid active_set_ids or `vels.len() - 1` (zeroed dummy).
-        let mut sv1 = unsafe { *vels.get_unchecked(i1) };
-        let mut sv2 = unsafe { *vels.get_unchecked(i2) };
+        let i1 = self.solver_vel1 as usize;
+        let i2 = self.solver_vel2 as usize;
 
-        sv1.linear += self.dir1_im1 * n_imp;
-        sv1.angular += self.n_ii_torque_dir1 * n_imp;
-        sv2.linear += self.dir1_im2 * -n_imp;
-        sv2.angular += self.n_ii_torque_dir2 * n_imp;
+        #[cfg(feature = "f32")]
+        {
+            use crate::dynamics::solver::SolverVel;
+            // SAFETY: `i1` and `i2` are valid active_set_ids or trailing zeroed dummy slots.
+            let mut v1 = unsafe { vels.get_unchecked(i1).to_f32x4() };
+            let mut v2 = unsafe { vels.get_unchecked(i2).to_f32x4() };
 
-        sv1.linear += self.dir1_im1.orthonormal_vector() * t_imp;
-        sv1.angular += self.t_ii_torque_dir1 * t_imp;
-        sv2.linear += self.dir1_im2.orthonormal_vector() * -t_imp;
-        sv2.angular += self.t_ii_torque_dir2 * t_imp;
+            let n1 = wide::f32x4::from(self.n_vec1);
+            let n2 = wide::f32x4::from(self.n_vec2);
+            let nl = wide::f32x4::splat(n_imp);
+            v1 += n1 * nl;
+            v2 += n2 * nl;
 
-        unsafe {
-            *vels.get_unchecked_mut(i1) = sv1;
-            *vels.get_unchecked_mut(i2) = sv2;
+            let t1 = wide::f32x4::from_array([-self.n_vec1[1], self.n_vec1[0], self.n_vec1[3], 0.0]);
+            let t2 = wide::f32x4::from_array([-self.n_vec2[1], self.n_vec2[0], self.n_vec2[3], 0.0]);
+            let tl = wide::f32x4::splat(t_imp);
+            v1 += t1 * tl;
+            v2 += t2 * tl;
+
+            unsafe {
+                *vels.get_unchecked_mut(i1) = SolverVel::from_f32x4(v1);
+                *vels.get_unchecked_mut(i2) = SolverVel::from_f32x4(v2);
+            }
+        }
+
+        #[cfg(not(feature = "f32"))]
+        {
+            let mut sv1 = unsafe { *vels.get_unchecked(i1) };
+            let mut sv2 = unsafe { *vels.get_unchecked(i2) };
+
+            sv1.linear.x += self.n_vec1[0] * n_imp;
+            sv1.linear.y += self.n_vec1[1] * n_imp;
+            sv1.angular += self.n_vec1[2] * n_imp;
+            sv2.linear.x += self.n_vec2[0] * n_imp;
+            sv2.linear.y += self.n_vec2[1] * n_imp;
+            sv2.angular += self.n_vec2[2] * n_imp;
+
+            sv1.linear.x += -self.n_vec1[1] * t_imp;
+            sv1.linear.y += self.n_vec1[0] * t_imp;
+            sv1.angular += self.n_vec1[3] * t_imp;
+            sv2.linear.x += -self.n_vec2[1] * t_imp;
+            sv2.linear.y += self.n_vec2[0] * t_imp;
+            sv2.angular += self.n_vec2[3] * t_imp;
+
+            unsafe {
+                *vels.get_unchecked_mut(i1) = sv1;
+                *vels.get_unchecked_mut(i2) = sv2;
+            }
         }
     }
 
     #[inline(always)]
-    pub fn solve<const REMOVE_BIAS: bool>(
+    pub fn solve<const REMOVE_BIAS: bool, const NONNEG_CFM: bool>(
         &mut self,
         vels: &mut [crate::dynamics::solver::SolverVel<Real>],
         cfm_factor: Real,
@@ -1299,59 +1356,160 @@ impl Contact2dOne {
         let i1 = self.solver_vel1 as usize;
         let i2 = self.solver_vel2 as usize;
         let dir1 = self.dir1;
-        let tang1 = dir1.orthonormal_vector();
         let n_rhs = if REMOVE_BIAS {
             self.n_rhs_wo_bias
         } else {
             self.n_rhs
         };
-        let t_rhs = if REMOVE_BIAS {
-            self.t_rhs_wo_bias
-        } else {
-            self.t_rhs
-        };
 
-        // SAFETY: `i1` and `i2` are valid active_set_ids or `vels.len() - 1` (zeroed dummy).
-        // When an end points to the dummy slot, its velocity is zero and its
-        // `dir1_im`/`torque_dir`/`ii_torque_dir` are zero, so it reads 0 and
-        // writes 0 back without affecting any active body.
-        let mut sv1 = unsafe { *vels.get_unchecked(i1) };
-        let mut sv2 = unsafe { *vels.get_unchecked(i2) };
+        #[cfg(feature = "f32")]
+        {
+            use crate::dynamics::solver::SolverVel;
+            // SAFETY: `i1` and `i2` are valid active_set_ids or trailing zeroed dummy slots.
+            // Dummy slots hold zero velocity and zero mass/torque multipliers,
+            // leaving all active bodies untouched.
+            let mut v1 = unsafe { vels.get_unchecked(i1).to_f32x4() };
+            let mut v2 = unsafe { vels.get_unchecked(i2).to_f32x4() };
 
-        let dvel = dir1.gdot(sv1.linear) + self.n_torque_dir1 * sv1.angular
-            - dir1.gdot(sv2.linear)
-            + self.n_torque_dir2 * sv2.angular
-            + n_rhs;
-        let raw_impulse = (self.n_impulse - self.n_r * dvel).max(0.0);
-        let new_impulse = if REMOVE_BIAS {
-            raw_impulse
-        } else {
-            cfm_factor * raw_impulse
-        };
-        let dlambda = new_impulse - self.n_impulse;
-        self.n_impulse = new_impulse;
-        sv1.linear += self.dir1_im1 * dlambda;
-        sv1.angular += self.n_ii_torque_dir1 * dlambda;
-        sv2.linear += self.dir1_im2 * -dlambda;
-        sv2.angular += self.n_ii_torque_dir2 * dlambda;
+            let v1a = v1.to_array();
+            let v2a = v2.to_array();
+            let dvel = (dir1.x * v1a[0] + dir1.y * v1a[1]) + self.n_torque_dir1 * v1a[2]
+                - (dir1.x * v2a[0] + dir1.y * v2a[1])
+                + self.n_torque_dir2 * v2a[2]
+                + n_rhs;
+            let candidate = self.n_impulse - self.n_r * dvel;
+            if NONNEG_CFM && candidate <= 0.0 && self.n_impulse == 0.0 && self.t_impulse == 0.0 {
+                let t_rhs = if REMOVE_BIAS {
+                    self.t_rhs_wo_bias
+                } else {
+                    self.t_rhs
+                };
+                let tang1 = dir1.orthonormal_vector();
+                let tdvel = (tang1.x * v1a[0] + tang1.y * v1a[1]) + self.t_torque_dir1 * v1a[2]
+                    - (tang1.x * v2a[0] + tang1.y * v2a[1])
+                    + self.t_torque_dir2 * v2a[2]
+                    + t_rhs;
+                self.n_impulse = 0.0;
+                self.t_impulse = clamp_sym_nonneg(self.t_impulse - self.t_r * tdvel, 0.0);
+                return;
+            }
+            let raw_impulse = candidate.max(0.0);
+            let new_impulse = if REMOVE_BIAS {
+                raw_impulse
+            } else {
+                cfm_factor * raw_impulse
+            };
+            let dlambda = new_impulse - self.n_impulse;
+            self.n_impulse = new_impulse;
 
-        let limit = self.limit * new_impulse;
-        let tdvel = tang1.gdot(sv1.linear) + self.t_torque_dir1 * sv1.angular
-            - tang1.gdot(sv2.linear)
-            + self.t_torque_dir2 * sv2.angular
-            + t_rhs;
-        // `self.limit >= 0.0` (verified in `try_generate`) and `new_impulse >= 0.0`.
-        let new_timp = clamp_sym(self.t_impulse - self.t_r * tdvel, limit);
-        let tdlambda = new_timp - self.t_impulse;
-        self.t_impulse = new_timp;
-        sv1.linear += self.dir1_im1.orthonormal_vector() * tdlambda;
-        sv1.angular += self.t_ii_torque_dir1 * tdlambda;
-        sv2.linear += self.dir1_im2.orthonormal_vector() * -tdlambda;
-        sv2.angular += self.t_ii_torque_dir2 * tdlambda;
+            let n1 = wide::f32x4::from(self.n_vec1);
+            let n2 = wide::f32x4::from(self.n_vec2);
+            let dl = wide::f32x4::splat(dlambda);
+            v1 += n1 * dl;
+            v2 += n2 * dl;
 
-        unsafe {
-            *vels.get_unchecked_mut(i1) = sv1;
-            *vels.get_unchecked_mut(i2) = sv2;
+            let t_rhs = if REMOVE_BIAS {
+                self.t_rhs_wo_bias
+            } else {
+                self.t_rhs
+            };
+            let limit = self.limit * new_impulse;
+            let v1b = v1.to_array();
+            let v2b = v2.to_array();
+            let tang1 = dir1.orthonormal_vector();
+            let tdvel = (tang1.x * v1b[0] + tang1.y * v1b[1]) + self.t_torque_dir1 * v1b[2]
+                - (tang1.x * v2b[0] + tang1.y * v2b[1])
+                + self.t_torque_dir2 * v2b[2]
+                + t_rhs;
+            let new_timp = if NONNEG_CFM {
+                clamp_sym_nonneg(self.t_impulse - self.t_r * tdvel, limit)
+            } else {
+                clamp_sym(self.t_impulse - self.t_r * tdvel, limit)
+            };
+            let tdlambda = new_timp - self.t_impulse;
+            self.t_impulse = new_timp;
+
+            let t1 = wide::f32x4::from_array([-self.n_vec1[1], self.n_vec1[0], self.n_vec1[3], 0.0]);
+            let t2 = wide::f32x4::from_array([-self.n_vec2[1], self.n_vec2[0], self.n_vec2[3], 0.0]);
+            let tdl = wide::f32x4::splat(tdlambda);
+            v1 += t1 * tdl;
+            v2 += t2 * tdl;
+
+            unsafe {
+                *vels.get_unchecked_mut(i1) = SolverVel::from_f32x4(v1);
+                *vels.get_unchecked_mut(i2) = SolverVel::from_f32x4(v2);
+            }
+        }
+
+        #[cfg(not(feature = "f32"))]
+        {
+            let mut sv1 = unsafe { *vels.get_unchecked(i1) };
+            let mut sv2 = unsafe { *vels.get_unchecked(i2) };
+
+            let dvel = dir1.gdot(sv1.linear) + self.n_torque_dir1 * sv1.angular
+                - dir1.gdot(sv2.linear)
+                + self.n_torque_dir2 * sv2.angular
+                + n_rhs;
+            let candidate = self.n_impulse - self.n_r * dvel;
+            if NONNEG_CFM && candidate <= 0.0 && self.n_impulse == 0.0 && self.t_impulse == 0.0 {
+                let t_rhs = if REMOVE_BIAS {
+                    self.t_rhs_wo_bias
+                } else {
+                    self.t_rhs
+                };
+                let tang1 = dir1.orthonormal_vector();
+                let tdvel = tang1.gdot(sv1.linear) + self.t_torque_dir1 * sv1.angular
+                    - tang1.gdot(sv2.linear)
+                    + self.t_torque_dir2 * sv2.angular
+                    + t_rhs;
+                self.n_impulse = 0.0;
+                self.t_impulse = clamp_sym_nonneg(self.t_impulse - self.t_r * tdvel, 0.0);
+                return;
+            }
+            let raw_impulse = candidate.max(0.0);
+            let new_impulse = if REMOVE_BIAS {
+                raw_impulse
+            } else {
+                cfm_factor * raw_impulse
+            };
+            let dlambda = new_impulse - self.n_impulse;
+            self.n_impulse = new_impulse;
+            sv1.linear.x += self.n_vec1[0] * dlambda;
+            sv1.linear.y += self.n_vec1[1] * dlambda;
+            sv1.angular += self.n_vec1[2] * dlambda;
+            sv2.linear.x += self.n_vec2[0] * dlambda;
+            sv2.linear.y += self.n_vec2[1] * dlambda;
+            sv2.angular += self.n_vec2[2] * dlambda;
+
+            let t_rhs = if REMOVE_BIAS {
+                self.t_rhs_wo_bias
+            } else {
+                self.t_rhs
+            };
+            let limit = self.limit * new_impulse;
+            let tang1 = dir1.orthonormal_vector();
+            let tdvel = tang1.gdot(sv1.linear) + self.t_torque_dir1 * sv1.angular
+                - tang1.gdot(sv2.linear)
+                + self.t_torque_dir2 * sv2.angular
+                + t_rhs;
+            let new_timp = if NONNEG_CFM {
+                clamp_sym_nonneg(self.t_impulse - self.t_r * tdvel, limit)
+            } else {
+                clamp_sym(self.t_impulse - self.t_r * tdvel, limit)
+            };
+            let tdlambda = new_timp - self.t_impulse;
+            self.t_impulse = new_timp;
+            sv1.linear.x += -self.n_vec1[1] * tdlambda;
+            sv1.linear.y += self.n_vec1[0] * tdlambda;
+            sv1.angular += self.n_vec1[3] * tdlambda;
+            sv2.linear.x += -self.n_vec2[1] * tdlambda;
+            sv2.linear.y += self.n_vec2[0] * tdlambda;
+            sv2.angular += self.n_vec2[3] * tdlambda;
+
+            unsafe {
+                *vels.get_unchecked_mut(i1) = sv1;
+                *vels.get_unchecked_mut(i2) = sv2;
+            }
         }
     }
 

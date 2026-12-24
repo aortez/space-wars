@@ -223,7 +223,7 @@ impl SolverBodies {
 
 // Total 7/13
 #[repr(C)]
-#[cfg_attr(feature = "simd-is-enabled", repr(align(16)))]
+#[cfg_attr(any(feature = "simd-is-enabled", feature = "dim2"), repr(align(16)))]
 #[derive(Copy, Clone, Default)]
 pub struct SolverVel<T: ScalarType> {
     pub linear: T::Vector,     // 2/3
@@ -231,12 +231,31 @@ pub struct SolverVel<T: ScalarType> {
     // TODO: explicit padding are useful for static assertions.
     //       But might be wasteful for the SolverVel<SimdReal>
     //       specialization.
-    #[cfg(feature = "simd-is-enabled")]
     #[cfg(feature = "dim2")]
     padding: [T; 1],
-    #[cfg(feature = "simd-is-enabled")]
-    #[cfg(feature = "dim3")]
+    #[cfg(all(feature = "simd-is-enabled", feature = "dim3"))]
     padding: [T; 2],
+}
+
+#[cfg(all(feature = "dim2", feature = "f32", not(feature = "simd-is-enabled")))]
+static_assertions::assert_eq_size!(SolverVel<Real>, wide::f32x4);
+#[cfg(all(feature = "dim2", feature = "f32", not(feature = "simd-is-enabled")))]
+static_assertions::assert_eq_align!(SolverVel<Real>, wide::f32x4);
+
+#[cfg(all(feature = "dim2", feature = "f32", not(feature = "simd-is-enabled")))]
+impl SolverVel<Real> {
+    #[inline(always)]
+    pub(crate) fn to_f32x4(self) -> wide::f32x4 {
+        // SAFETY: `SolverVel<f32>` is `#[repr(C, align(16))]` with layout
+        // `[linear.x, linear.y, angular, padding]`, identical to `wide::f32x4`.
+        unsafe { core::mem::transmute(self) }
+    }
+
+    #[inline(always)]
+    pub(crate) fn from_f32x4(v: wide::f32x4) -> Self {
+        // SAFETY: Identical 16-byte aligned `[f32; 4]` layout as `to_f32x4`.
+        unsafe { core::mem::transmute(v) }
+    }
 }
 
 #[cfg(feature = "simd-is-enabled")]
@@ -551,11 +570,9 @@ impl<N: ScalarType> SolverVel<N> {
         Self {
             linear: Default::default(),
             angular: Default::default(),
-            #[cfg(feature = "simd-is-enabled")]
             #[cfg(feature = "dim2")]
             padding: [na::zero(); 1],
-            #[cfg(feature = "simd-is-enabled")]
-            #[cfg(feature = "dim3")]
+            #[cfg(all(feature = "simd-is-enabled", feature = "dim3"))]
             padding: [na::zero(); 2],
         }
     }
@@ -582,7 +599,7 @@ impl<N: ScalarType> Sub for SolverVel<N> {
         SolverVel {
             linear: self.linear - rhs.linear,
             angular: self.angular - rhs.angular,
-            #[cfg(feature = "simd-is-enabled")]
+            #[cfg(any(feature = "dim2", feature = "simd-is-enabled"))]
             padding: self.padding,
         }
     }
