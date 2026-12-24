@@ -360,7 +360,7 @@ impl ContactWithCoulombFrictionBuilder {
     }
 
     #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
-    #[inline]
+    #[inline(never)]
     pub fn update_2d_scalar(
         &self,
         p: &CoulombUpdateParams,
@@ -608,7 +608,7 @@ impl ContactWithCoulombFriction<SimdReal> {
     }
 
     #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
-    #[inline]
+    #[inline(never)]
     pub fn warmstart_2d_scalar(&mut self, vels: &mut [crate::dynamics::solver::SolverVel<Real>]) {
         let i1 = self.solver_vel1[0] as usize;
         let i2 = self.solver_vel2[0] as usize;
@@ -682,7 +682,7 @@ impl ContactWithCoulombFriction<SimdReal> {
     }
 
     #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
-    #[inline]
+    #[inline(never)]
     pub fn solve_2d_scalar<const REMOVE_BIAS: bool>(
         &mut self,
         vels: &mut [crate::dynamics::solver::SolverVel<Real>],
@@ -1035,6 +1035,47 @@ fn clamp_sym(val: Real, limit: Real) -> Real {
     }
 }
 
+#[cfg(all(feature = "dim2", feature = "f32", not(feature = "simd-is-enabled")))]
+#[inline(always)]
+fn t_vec_from_n_vec(n: wide::f32x4) -> wide::f32x4 {
+    // Transform `[nx, ny, n_ii_t, t_ii_t]` into `[-ny, nx, t_ii_t, 0.0]`
+    // in 3 SIMD instructions without scalar memory reloads.
+    #[cfg(target_arch = "aarch64")]
+    {
+        use core::arch::aarch64::{
+            float32x4_t, uint32x4_t, vandq_u32, veorq_u32, vrev64q_f32,
+        };
+        // SAFETY: `[f32; 4]` and `float32x4_t`/`uint32x4_t` share 16-byte layout.
+        unsafe {
+            let v: float32x4_t = core::mem::transmute(n.to_array());
+            let rev: uint32x4_t = core::mem::transmute(vrev64q_f32(v));
+            let sign_flip: uint32x4_t = core::mem::transmute([0x8000_0000u32, 0, 0, 0]);
+            let mask: uint32x4_t = core::mem::transmute([u32::MAX, u32::MAX, u32::MAX, 0]);
+            let out: [f32; 4] = core::mem::transmute(vandq_u32(veorq_u32(rev, sign_flip), mask));
+            wide::f32x4::from_array(out)
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::{__m128, _mm_and_ps, _mm_shuffle_ps, _mm_xor_ps};
+        // SAFETY: SSE2 is baseline on x86_64; `[f32; 4]` and `__m128` share layout.
+        unsafe {
+            let v: __m128 = core::mem::transmute(n.to_array());
+            // `[n[1], n[0], n[3], n[2]]`
+            let rev = _mm_shuffle_ps::<0b10_11_00_01>(v, v);
+            let sign_flip: __m128 = core::mem::transmute([0x8000_0000u32, 0, 0, 0]);
+            let mask: __m128 = core::mem::transmute([u32::MAX, u32::MAX, u32::MAX, 0]);
+            let out: [f32; 4] = core::mem::transmute(_mm_and_ps(_mm_xor_ps(rev, sign_flip), mask));
+            wide::f32x4::from_array(out)
+        }
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        let a = n.to_array();
+        wide::f32x4::from_array([-a[1], a[0], a[3], 0.0])
+    }
+}
+
 /// Compact 96-byte 16-byte-aligned hot state for a single-contact 2D
 /// Coulomb-friction constraint with isotropic inverse mass (`im.x == im.y`).
 ///
@@ -1043,9 +1084,10 @@ fn clamp_sym(val: Real, limit: Real) -> Real {
 /// vectors (`n_vec1`, `n_vec2`) sit in the trailing 32 bytes aligned to 16
 /// bytes, with `dir1_im2` pre-negated and `t_ii_torque_dir*` packed into lane
 /// 3 so 4-wide SIMD updates match scalar IEEE-754 arithmetic bit-for-bit.
-/// Static/dominant ends index `SolverBodies`'s trailing zeroed dummy slots;
-/// 2-contact or anisotropic-mass manifolds store `solver_vel1 == MULTI_TAG`
-/// with `solver_vel2` indexing `simd_velocity_coulomb_constraints`.
+/// Static/dominant ends index `SolverBodies`'s trailing zeroed dummy slots so
+/// 1-body and 2-body constraints share a single branchless hot path; 2-contact
+/// or anisotropic-mass manifolds store `solver_vel1 == MULTI_TAG` with
+/// `solver_vel2` indexing `simd_velocity_coulomb_constraints`.
 #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
 #[repr(C, align(16))]
 #[derive(Copy, Clone, Debug)]
@@ -1316,8 +1358,8 @@ impl Contact2dOne {
             v1 += n1 * nl;
             v2 += n2 * nl;
 
-            let t1 = wide::f32x4::from_array([-self.n_vec1[1], self.n_vec1[0], self.n_vec1[3], 0.0]);
-            let t2 = wide::f32x4::from_array([-self.n_vec2[1], self.n_vec2[0], self.n_vec2[3], 0.0]);
+            let t1 = t_vec_from_n_vec(n1);
+            let t2 = t_vec_from_n_vec(n2);
             let tl = wide::f32x4::splat(t_imp);
             v1 += t1 * tl;
             v2 += t2 * tl;
@@ -1434,8 +1476,8 @@ impl Contact2dOne {
             let tdlambda = new_timp - self.t_impulse;
             self.t_impulse = new_timp;
 
-            let t1 = wide::f32x4::from_array([-self.n_vec1[1], self.n_vec1[0], self.n_vec1[3], 0.0]);
-            let t2 = wide::f32x4::from_array([-self.n_vec2[1], self.n_vec2[0], self.n_vec2[3], 0.0]);
+            let t1 = t_vec_from_n_vec(n1);
+            let t2 = t_vec_from_n_vec(n2);
             let tdl = wide::f32x4::splat(tdlambda);
             v1 += t1 * tdl;
             v2 += t2 * tdl;

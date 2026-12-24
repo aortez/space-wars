@@ -667,10 +667,24 @@ pub struct ContactEvent {
 struct EventSortKey {
     a_entity: u64,
     a_role_part: u64,
-    a_sub: Option<u32>,
+    a_sub: u64,
     b_entity: u64,
+    b_role_part: u64,
+    b_sub: u64,
     imp_desc: u32,
     idx: u32,
+}
+
+impl EventSortKey {
+    #[inline(always)]
+    fn same_pair_group(self, other: Self) -> bool {
+        self.a_entity == other.a_entity
+            && self.a_role_part == other.a_role_part
+            && self.a_sub == other.a_sub
+            && self.b_entity == other.b_entity
+            && self.b_role_part == other.b_role_part
+            && self.b_sub == other.b_sub
+    }
 }
 
 #[inline(always)]
@@ -4940,7 +4954,7 @@ impl PhysicsWorld {
 
         // A CCD pair may be reported in more than one solver substep and in
         // the final graph. Gameplay receives the strongest occurrence once.
-        // Sort compact 40-byte keys instead of swapping 128-byte ContactEvents.
+        // Sort compact 56-byte keys instead of swapping 128-byte ContactEvents.
         if !raw_events.is_empty() {
             sort_keys.clear();
             sort_keys.reserve(raw_events.len());
@@ -4949,8 +4963,11 @@ impl PhysicsWorld {
                     a_entity: ev.collider_a.entity.value(),
                     a_role_part: (u64::from(ev.collider_a.role.value()) << 16)
                         | u64::from(ev.collider_a.part),
-                    a_sub: ev.subshape_a,
+                    a_sub: ev.subshape_a.map_or(0, |v| u64::from(v) + 1),
                     b_entity: ev.collider_b.entity.value(),
+                    b_role_part: (u64::from(ev.collider_b.role.value()) << 16)
+                        | u64::from(ev.collider_b.part),
+                    b_sub: ev.subshape_b.map_or(0, |v| u64::from(v) + 1),
                     imp_desc: f32_total_order_key_desc(ev.impulse_magnitude),
                     idx: i as u32,
                 });
@@ -4961,26 +4978,16 @@ impl PhysicsWorld {
                     .then_with(|| l.a_role_part.cmp(&r.a_role_part))
                     .then_with(|| l.a_sub.cmp(&r.a_sub))
                     .then_with(|| l.b_entity.cmp(&r.b_entity))
-                    .then_with(|| {
-                        let le = &raw_events[l.idx as usize];
-                        let re = &raw_events[r.idx as usize];
-                        (le.collider_b.role, le.collider_b.part, le.subshape_b)
-                            .cmp(&(re.collider_b.role, re.collider_b.part, re.subshape_b))
-                            .then_with(|| l.imp_desc.cmp(&r.imp_desc))
-                    })
+                    .then_with(|| l.b_role_part.cmp(&r.b_role_part))
+                    .then_with(|| l.b_sub.cmp(&r.b_sub))
+                    .then_with(|| l.imp_desc.cmp(&r.imp_desc))
             });
             self.contact_events.reserve(sort_keys.len());
             let mut has_equal_impulse_tie = false;
-            let mut prev_imp_desc = 0u32;
-            for key in sort_keys.iter() {
-                let ev = raw_events[key.idx as usize];
-                if let Some(last) = self.contact_events.last_mut()
-                    && (
-                        last.collider_a,
-                        last.subshape_a,
-                        last.collider_b,
-                        last.subshape_b,
-                    ) == (ev.collider_a, ev.subshape_a, ev.collider_b, ev.subshape_b)
+            let mut prev_key: Option<EventSortKey> = None;
+            for &key in sort_keys.iter() {
+                if let Some(prev) = prev_key
+                    && prev.same_pair_group(key)
                 {
                     // When any two occurrences in the same collider/subshape
                     // group share an impulse magnitude (including weaker ties
@@ -4988,11 +4995,12 @@ impl PhysicsWorld {
                     // vs +0.0 order), fall back to sorting `ContactEvent`
                     // directly so unstable tie-breaking matches the unindexed
                     // path bit-for-bit.
-                    if prev_imp_desc == key.imp_desc {
+                    if prev.imp_desc == key.imp_desc {
                         has_equal_impulse_tie = true;
                         break;
                     }
-                    prev_imp_desc = key.imp_desc;
+                    let ev = &raw_events[key.idx as usize];
+                    let last = self.contact_events.last_mut().unwrap();
                     last.minimum_separation = match (last.minimum_separation, ev.minimum_separation)
                     {
                         (Some(a), Some(b)) => Some(a.min(b)),
@@ -5000,9 +5008,9 @@ impl PhysicsWorld {
                         (None, None) => None,
                     };
                 } else {
-                    prev_imp_desc = key.imp_desc;
-                    self.contact_events.push(ev);
+                    self.contact_events.push(raw_events[key.idx as usize]);
                 }
+                prev_key = Some(key);
             }
             if has_equal_impulse_tie {
                 self.contact_events.clear();

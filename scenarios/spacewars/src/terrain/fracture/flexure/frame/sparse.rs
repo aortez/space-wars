@@ -69,6 +69,7 @@ fn order_nested_dissection(cells: &[CellCoord], links: &[Link]) -> Vec<usize> {
         left_buf: &mut Vec<(i32, i32, u32)>,
         sep_buf: &mut Vec<(i32, i32, u32)>,
         out: &mut Vec<usize>,
+        allow_parallel: bool,
     ) {
         if subset.len() <= 8 {
             subset.sort_unstable_by_key(|&(_, _, u)| u);
@@ -115,8 +116,12 @@ fn order_nested_dissection(cells: &[CellCoord], links: &[Link]) -> Vec<usize> {
         if left_len == 0 || right_len == 0 || sep_len == 0 {
             if sep_len == 0 && left_len > 0 && right_len > 0 {
                 let (l, r) = subset.split_at_mut(mid);
-                bisect(l, adj_ptr, adj_idx, mark, stamp, left_buf, sep_buf, out);
-                bisect(r, adj_ptr, adj_idx, mark, stamp, left_buf, sep_buf, out);
+                bisect(
+                    l, adj_ptr, adj_idx, mark, stamp, left_buf, sep_buf, out, false,
+                );
+                bisect(
+                    r, adj_ptr, adj_idx, mark, stamp, left_buf, sep_buf, out, false,
+                );
                 return;
             }
             subset.sort_unstable_by_key(|&(_, _, u)| u);
@@ -129,19 +134,51 @@ fn order_nested_dissection(cells: &[CellCoord], links: &[Link]) -> Vec<usize> {
 
         let (rest, sep_slice) = subset.split_at_mut(left_len + right_len);
         let (left_slice, right_slice) = rest.split_at_mut(left_len);
-        bisect(
-            left_slice, adj_ptr, adj_idx, mark, stamp, left_buf, sep_buf, out,
-        );
-        bisect(
-            right_slice,
-            adj_ptr,
-            adj_idx,
-            mark,
-            stamp,
-            left_buf,
-            sep_buf,
-            out,
-        );
+        if allow_parallel && left_len >= 64 && right_len >= 64 && engine_core::parallel::enabled() {
+            let total_n = mark.len();
+            let ((), out_r) = engine_core::parallel::join(
+                || {
+                    bisect(
+                        left_slice, adj_ptr, adj_idx, mark, stamp, left_buf, sep_buf, out, false,
+                    );
+                },
+                || {
+                    let mut mark_r = vec![0u32; total_n];
+                    let mut stamp_r = 0u32;
+                    let mut left_r = Vec::with_capacity(right_len);
+                    let mut sep_r = Vec::with_capacity(right_len);
+                    let mut out_r = Vec::with_capacity(right_len);
+                    bisect(
+                        right_slice,
+                        adj_ptr,
+                        adj_idx,
+                        &mut mark_r,
+                        &mut stamp_r,
+                        &mut left_r,
+                        &mut sep_r,
+                        &mut out_r,
+                        false,
+                    );
+                    out_r
+                },
+            );
+            out.extend(out_r);
+        } else {
+            bisect(
+                left_slice, adj_ptr, adj_idx, mark, stamp, left_buf, sep_buf, out, false,
+            );
+            bisect(
+                right_slice,
+                adj_ptr,
+                adj_idx,
+                mark,
+                stamp,
+                left_buf,
+                sep_buf,
+                out,
+                false,
+            );
+        }
         sep_slice.sort_unstable_by_key(|&(_, _, u)| u);
         out.extend(sep_slice.iter().map(|&(_, _, u)| u as usize));
     }
@@ -155,6 +192,7 @@ fn order_nested_dissection(cells: &[CellCoord], links: &[Link]) -> Vec<usize> {
         &mut left_inner,
         &mut sep,
         &mut order,
+        true,
     );
     let mut old_to_new = vec![0usize; n];
     for (new_idx, &old_idx) in order.iter().enumerate() {
@@ -703,7 +741,7 @@ fn factor_dense_panel(panel: &mut [f64], h: usize, w: usize, parallel: bool) -> 
             let dst_slice = &mut right_cols[next_b..];
             let nr = h - next_b;
             let nc = w - next_b;
-            if parallel && nr * nc * bw >= 120_000 {
+            if parallel && nr * nc * bw >= 40_000 {
                 gemm_lower_parallel::<true>(a_slice, h, bw, dst_slice, h, nr, nc);
             } else {
                 gemm_lower::<true>(a_slice, h, bw, dst_slice, h, nr, nc);
@@ -1167,7 +1205,7 @@ impl SparseFactor {
                 if contiguous {
                     let dst_off = 3 * first_slot as usize;
                     let dst_slice = &mut j_panel[dst_off * h_j + dst_off..];
-                    if parallel_sep && nr * nc * w_k >= 120_000 {
+                    if parallel_sep && nr * nc * w_k >= 40_000 {
                         gemm_lower_parallel::<true>(a_slice, h_k, w_k, dst_slice, h_j, nr, nc);
                     } else {
                         gemm_lower::<true>(a_slice, h_k, w_k, dst_slice, h_j, nr, nc);
@@ -1176,7 +1214,7 @@ impl SparseFactor {
                     if work.len() < nr * nc {
                         work.resize(nr * nc, 0.0);
                     }
-                    if parallel_sep && nr * nc * w_k >= 120_000 {
+                    if parallel_sep && nr * nc * w_k >= 40_000 {
                         gemm_lower_parallel::<false>(
                             a_slice,
                             h_k,

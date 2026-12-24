@@ -69,17 +69,8 @@ impl SolverContactBatchContext<'_> {
         if !coefficient.is_finite() || !(0.0..=1.0).contains(&coefficient) {
             return false;
         }
-        let Some(manifold) = self
-            .narrow_phase
-            .contact_pair_mut(collider1, collider2)
-            .and_then(|pair| pair.manifolds.get_mut(manifold))
-        else {
-            return false;
-        };
-        for contact in &mut manifold.data.solver_contacts {
-            contact.restitution = coefficient;
-        }
-        true
+        self.narrow_phase
+            .set_manifold_restitution(collider1, collider2, manifold, coefficient)
     }
 }
 

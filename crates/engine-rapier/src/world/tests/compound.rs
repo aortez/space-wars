@@ -27,11 +27,11 @@ fn ccd_shared_motion_rejects_before_contact_graph_lookup() {
                 &[ColliderSpec::ball(collider, 0.1)]
             ));
         }
-        // Step 1 populates the persistent thickness cache; step 2 reuses it.
+        // Cached balls read thickness inline without invoking `Shape::ccd_thickness`.
         ccd_probe::begin();
         world.step(1.0 / 60.0);
         let first = ccd_probe::finish();
-        assert_eq!(first.primitive_thickness_calls, 2);
+        assert_eq!(first.primitive_thickness_calls, 0);
 
         ccd_probe::begin();
         world.step(1.0 / 60.0);
@@ -81,8 +81,8 @@ fn ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries() {
             &[ColliderSpec::ball(collider, 0.1)]
         ));
     }
-    // Step 1 populates the 1,024-slot persistent cache; subsequent steps
-    // only measure the two overflow primitives directly (5 partners x 2 searches).
+    // Cached balls read thickness inline even above the 1,024-slot table,
+    // avoiding `Shape::ccd_thickness` virtual dispatch on overflow slots too.
     world.step(1.0 / 60.0);
     for _ in 0..2 {
         ccd_probe::begin();
@@ -93,7 +93,7 @@ fn ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries() {
         assert_eq!(counts.clamp_candidates, ROWS * WIDTH * WIDTH);
         assert_eq!(counts.toi_calls, 2 * ROWS * (WIDTH * (WIDTH - 1) / 2));
         assert_eq!(counts.thickness_rejected, counts.toi_calls);
-        assert_eq!(counts.primitive_thickness_calls, 2 * 5 * 2);
+        assert_eq!(counts.primitive_thickness_calls, 0);
         assert!(world.contact_events().is_empty());
     }
 }
@@ -216,14 +216,32 @@ fn ccd_rechecks_the_same_collider_after_a_radius_change() {
         world.step(dt);
         let counts = ccd_probe::finish();
         assert_eq!(counts.toi_calls, 2);
-        // Ball 1 stays cached from the initial step; only edited ball 2 is re-measured.
-        assert_eq!(counts.primitive_thickness_calls, 1);
+        // `set_shape(SharedShape::ball(..))` refreshes the inline ball radius,
+        // so thickness updates immediately without calling `Shape::ccd_thickness`.
+        assert_eq!(counts.primitive_thickness_calls, 0);
         assert_eq!(
             counts.thickness_rejected,
             if radius == 0.25 { 2 } else { 0 }
         );
         assert!(world.contact_events().is_empty());
     }
+    // Mutating the ball radius in place via `shape_mut` invalidates the inline
+    // cache and must re-measure via `ThicknessCache` on the next step.
+    world.raw.colliders[handle]
+        .shape_mut()
+        .as_ball_mut()
+        .unwrap()
+        .radius = 0.25;
+    for (id, x, _) in bodies {
+        assert!(world.set_pose(ball_ids(id).1, Vec2::new(x, 0.0), 0.0, true));
+    }
+    ccd_probe::begin();
+    world.step(dt);
+    let counts = ccd_probe::finish();
+    assert_eq!(counts.toi_calls, 2);
+    assert_eq!(counts.primitive_thickness_calls, 1);
+    assert_eq!(counts.thickness_rejected, 2);
+    assert!(world.contact_events().is_empty());
 }
 
 #[cfg(feature = "ccd-diagnostics")]
@@ -405,7 +423,7 @@ fn ccd_compound_thickness_persists_across_steps_until_invalidated() {
                     counts.compound_misses, expected_misses,
                     "tick={tick}: {counts:?}"
                 );
-                assert_eq!(counts.primitive_thickness_calls, expected_misses);
+                assert_eq!(counts.primitive_thickness_calls, 0);
                 assert_eq!(counts.compound_children, expected_misses * 2);
                 assert!(counts.clamp_candidates > 0);
                 if substeps > 1 {
@@ -2589,7 +2607,7 @@ fn rebuild_events_preserves_signed_zero_separation_on_weaker_impulse_ties() {
         minimum_separation: sep,
     };
 
-    // 21 events matching the insertion/quicksort threshold where compact 40B
+    // 21 events matching the insertion/quicksort threshold where compact 56B
     // keys and direct 128B ContactEvents diverge on weaker equal-impulse ties
     // (`[2.0, 1.0, 1.0]` with `[0.0001, -0.0, +0.0]` separations).
     let mut raw = Vec::new();
@@ -2662,5 +2680,555 @@ fn rebuild_events_preserves_signed_zero_separation_on_weaker_impulse_ties() {
             want.minimum_separation.map(f32::to_bits),
             "signed-zero minimum_separation bits must match direct ContactEvent sort"
         );
+    }
+}
+
+#[test]
+fn collider_inline_ball_radius_invalidates_on_shape_mut_set_shape_copy_from_and_serde() {
+    use rapier2d::parry::shape::SharedShape;
+
+    let make_world = |radius: f32, use_shape_mut: bool, use_serde: bool| {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            max_ccd_substeps: 4,
+            ..Default::default()
+        });
+        let (_, b1, c1) = ball_ids(1);
+        let (_, b2, c2) = ball_ids(2);
+        assert!(world.insert_body(
+            b1,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(
+                c1,
+                if use_shape_mut { 0.1 } else { radius }
+            )],
+        ));
+        assert!(world.insert_body(
+            b2,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new(1.1, 0.0),
+                linear_velocity: Vec2::new(-30.0, 0.0),
+                ccd_enabled: true,
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(c2, 0.2)],
+        ));
+        if use_shape_mut {
+            let h1 = world.collider_handle(c1).unwrap();
+            world.raw.colliders[h1]
+                .shape_mut()
+                .as_ball_mut()
+                .unwrap()
+                .radius = radius;
+        }
+        if use_serde {
+            world = PhysicsWorld::from_snapshot_bytes(&world.snapshot_bytes().unwrap()).unwrap();
+        }
+        for _ in 0..3 {
+            world.step(1.0 / 60.0);
+        }
+        let m = world.motion(b2).unwrap();
+        (
+            m.position.x.to_bits(),
+            m.position.y.to_bits(),
+            m.linear_velocity.x.to_bits(),
+            m.linear_velocity.y.to_bits(),
+            world.contact_events().len(),
+        )
+    };
+
+    let reference = make_world(0.5, false, false);
+    assert_eq!(make_world(0.5, true, false), reference);
+    assert_eq!(make_world(0.5, false, true), reference);
+    assert_eq!(make_world(0.5, true, true), reference);
+
+    // Exercise Ball -> Cuboid -> Ball via `set_shape` and `copy_from`.
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig::default());
+    let (_, b1, c1) = ball_ids(1);
+    assert!(world.insert_body(
+        b1,
+        BodySpec {
+            kind: BodyKind::Fixed,
+            ..Default::default()
+        },
+        &[ColliderSpec::ball(c1, 0.4)],
+    ));
+    let h1 = world.collider_handle(c1).unwrap();
+    let cuboid = rapier2d::prelude::ColliderBuilder::cuboid(0.2, 0.8).build();
+    world.raw.colliders[h1].set_shape(cuboid.shared_shape().clone());
+    assert_eq!(
+        world.raw.colliders[h1].compute_aabb(),
+        cuboid.compute_aabb()
+    );
+    let big_ball = rapier2d::prelude::ColliderBuilder::ball(0.75).build();
+    world.raw.colliders[h1].copy_from(&big_ball);
+    assert_eq!(
+        world.raw.colliders[h1].compute_aabb(),
+        big_ball.compute_aabb()
+    );
+    world.raw.colliders[h1].set_shape(SharedShape::ball(0.3));
+    assert_eq!(
+        world.raw.colliders[h1].compute_aabb(),
+        rapier2d::prelude::ColliderBuilder::ball(0.3)
+            .build()
+            .compute_aabb()
+    );
+}
+
+#[test]
+fn narrow_phase_active_edge_indices_stays_exact_across_mutations_and_serde() {
+    let assert_active_matches_full = |world: &PhysicsWorld, exact_after_step: bool| {
+        let raw_indexed: Vec<_> = world
+            .raw
+            .narrow_phase
+            .active_contact_pairs()
+            .map(|p| (p.collider1, p.collider2))
+            .collect();
+        let filtered_indexed: Vec<_> = world
+            .raw
+            .narrow_phase
+            .active_contact_pairs()
+            .filter(|p| p.has_any_active_contact())
+            .map(|p| (p.collider1, p.collider2))
+            .collect();
+        let full: Vec<_> = world
+            .raw
+            .narrow_phase
+            .contact_pairs()
+            .filter(|p| p.has_any_active_contact())
+            .map(|p| (p.collider1, p.collider2))
+            .collect();
+        assert_eq!(filtered_indexed, full);
+        if exact_after_step {
+            assert_eq!(raw_indexed, full);
+        }
+    };
+
+    // Build >1,000 overlapping pairs to exercise the parallel narrow-phase
+    // active-edge index, plus removals, separation, and serde restoration.
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::ZERO,
+        ..Default::default()
+    });
+    for i in 0..55u64 {
+        let (_, body, col) = ball_ids(i + 1);
+        assert!(world.insert_body(
+            body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new((i % 11) as f32 * 0.05, (i / 11) as f32 * 0.05),
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(col, 0.4)],
+        ));
+    }
+    world.step(1.0 / 60.0);
+    assert!(
+        world.raw.narrow_phase.contact_pair_count() >= 1_000,
+        "expected >= 1,000 pairs to exercise parallel active-edge path, got {}",
+        world.raw.narrow_phase.contact_pair_count()
+    );
+    assert_active_matches_full(&world, true);
+
+    // Removing a collider invalidates `active_edge_indices`; iteration must
+    // still match the full contact graph immediately and after the next step.
+    assert!(world.remove_entity(ball_ids(1).0));
+    assert_active_matches_full(&world, true);
+    world.step(1.0 / 60.0);
+    assert_active_matches_full(&world, true);
+
+    // Deserializing clears `active_edges_valid` and `no_active_contacts`, so
+    // `active_contact_pairs` conservatively visits all non-empty manifolds
+    // until the next step rebuilds the compact index.
+    let mut restored = PhysicsWorld::from_snapshot_bytes(&world.snapshot_bytes().unwrap()).unwrap();
+    assert_active_matches_full(&restored, false);
+    restored.step(1.0 / 60.0);
+    assert_active_matches_full(&restored, true);
+}
+
+#[test]
+fn broad_phase_pair_bits_handles_growth_and_overflow_above_slot_limit() {
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::ZERO,
+        ..Default::default()
+    });
+    // Populate > 1,030 colliders with overlapping pairs spread across
+    // progressive `PairBits` power-of-two capacities (<64, 64..256, 256..1024),
+    // the exact `(1023, 1024)` slot-limit boundary, and `(1025, 1026)` overflow.
+    let pairs: &[(u64, u64, f32)] = &[
+        (0, 1, 100.0),
+        (60, 61, 200.0),
+        (250, 251, 300.0),
+        (1023, 1024, 400.0),
+        (1025, 1026, 500.0),
+    ];
+    let mut placed = std::collections::HashMap::new();
+    for &(a, b, base_x) in pairs {
+        placed.insert(a, base_x);
+        placed.insert(b, base_x + 0.15);
+    }
+
+    for slot in 0..1030u64 {
+        let (_, body, col) = ball_ids(slot + 1);
+        let x = placed
+            .get(&slot)
+            .copied()
+            .unwrap_or(10_000.0 + (slot as f32) * 5.0);
+        assert!(world.insert_body(
+            body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new(x, 0.0),
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(col, 0.25)],
+        ));
+        // Step incrementally at capacity boundaries so `PairBits` grows across
+        // multiple allocations before hitting `SLOT_LIMIT = 1024`.
+        if matches!(slot, 1 | 61 | 251) {
+            world.step(1.0 / 60.0);
+        }
+    }
+    world.step(1.0 / 60.0);
+
+    for &(a, b, _) in pairs {
+        let ha = world.collider_handle(ball_ids(a + 1).2).unwrap();
+        let hb = world.collider_handle(ball_ids(b + 1).2).unwrap();
+        assert_eq!(ha.into_raw_parts().0, a as u32);
+        assert_eq!(hb.into_raw_parts().0, b as u32);
+        assert!(
+            world.raw.narrow_phase.contact_pair(ha, hb).is_some(),
+            "expected overlapping pair ({a}, {b}) in narrow phase"
+        );
+    }
+    assert_eq!(world.raw.narrow_phase.contact_pair_count(), pairs.len());
+
+    // Separate every pair and confirm `DeletePair` clears bit-table, boundary,
+    // and overflow pairs alike.
+    for (idx, &(a, b, _)) in pairs.iter().enumerate() {
+        assert!(world.set_pose(
+            ball_ids(a + 1).1,
+            Vec2::new(50_000.0 + (idx as f32) * 20.0, 0.0),
+            0.0,
+            true,
+        ));
+        assert!(world.set_pose(
+            ball_ids(b + 1).1,
+            Vec2::new(50_010.0 + (idx as f32) * 20.0, 0.0),
+            0.0,
+            true,
+        ));
+    }
+    world.step(1.0 / 60.0);
+    for &(a, b, _) in pairs {
+        let ha = world.collider_handle(ball_ids(a + 1).2).unwrap();
+        let hb = world.collider_handle(ball_ids(b + 1).2).unwrap();
+        assert!(
+            world.raw.narrow_phase.contact_pair(ha, hb).is_none(),
+            "separated pair ({a}, {b}) must be removed"
+        );
+    }
+    assert_eq!(world.raw.narrow_phase.contact_pair_count(), 0);
+}
+
+#[test]
+fn ccd_predict_impacts_preserves_signed_zero_and_nan_rotation_aabb_bits() {
+    use rapier2d::math::{Pose, Rotation, Vector};
+    use rapier2d::prelude::{
+        BroadPhaseBvh, CCDSolver, ColliderBuilder, ColliderSet, ImpulseJointSet,
+        IntegrationParameters, IslandManager, MultibodyJointSet, NarrowPhase, PhysicsPipeline,
+        QueryFilter, RigidBodyBuilder, RigidBodySet,
+    };
+
+    for (radius, next_pose) in [
+        (0.0_f32, Pose::translation(-0.0, 0.0)),
+        (
+            0.25_f32,
+            Pose {
+                rotation: Rotation {
+                    re: f32::NAN,
+                    im: 0.0,
+                },
+                translation: Vector::ZERO,
+            },
+        ),
+    ] {
+        let mut islands = IslandManager::new();
+        let mut bp = BroadPhaseBvh::new();
+        let mut np = NarrowPhase::new();
+        let mut bodies = RigidBodySet::new();
+        let mut colliders = ColliderSet::new();
+        let mut pipeline = PhysicsPipeline::new();
+        let mut ccd = CCDSolver::new();
+        let params = IntegrationParameters::default();
+
+        let rb = bodies.insert(
+            RigidBodyBuilder::kinematic_position_based()
+                .ccd_enabled(true)
+                .translation(Vector::new(2.0, 0.0)),
+        );
+        let co = colliders.insert_with_parent(ColliderBuilder::ball(radius), rb, &mut bodies);
+        bodies[rb].set_next_kinematic_position(Pose::translation(1.0, 0.0));
+        pipeline.step(
+            Vector::ZERO,
+            &params,
+            &mut islands,
+            &mut bp,
+            &mut np,
+            &mut bodies,
+            &mut colliders,
+            &mut ImpulseJointSet::new(),
+            &mut MultibodyJointSet::new(),
+            &mut ccd,
+            &(),
+            &(),
+        );
+        assert!(bodies[rb].is_ccd_active());
+
+        bodies[rb].set_next_kinematic_position(next_pose);
+        let mut ccd_bp = BroadPhaseBvh::new();
+        ccd.predict_impacts_at_next_positions(
+            &params,
+            &islands,
+            &bodies,
+            &colliders,
+            &mut ccd_bp,
+            &np,
+            &(),
+            &(),
+        );
+        let qp = ccd_bp.as_query_pipeline(
+            np.query_dispatcher(),
+            &bodies,
+            &colliders,
+            QueryFilter::default(),
+        );
+        let actual = qp
+            .bvh
+            .leaf_node(co.into_raw_parts().0)
+            .unwrap()
+            .aabb()
+            .mins
+            .x;
+        let composed = bodies[rb].next_position() * *colliders[co].position_wrt_parent().unwrap();
+        let expected = colliders[co].compute_swept_aabb(&composed).mins.x;
+        if expected.is_nan() {
+            assert!(
+                actual.is_nan(),
+                "expected NaN swept AABB min_x for radius={radius}, got {actual:?}"
+            );
+        } else {
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "swept AABB min_x bits must match Pose composition for radius={radius}"
+            );
+        }
+    }
+}
+
+#[test]
+fn narrow_phase_parallel_join_repeated_or_omitted_workers_preserve_unique_active_edges() {
+    use rapier2d::math::Vector;
+    use rapier2d::prelude::{
+        BroadPhaseBvh, CCDSolver, ColliderBuilder, ColliderSet, ImpulseJointSet,
+        IntegrationParameters, IslandManager, MultibodyJointSet, NarrowPhase, PhysicsPipeline,
+        RigidBodyBuilder, RigidBodySet,
+    };
+
+    fn repeat_both(a: &mut (dyn FnMut() + Send), b: &mut (dyn FnMut() + Send)) {
+        a();
+        a();
+        b();
+        b();
+    }
+    fn omit_right(a: &mut (dyn FnMut() + Send), _b: &mut (dyn FnMut() + Send)) {
+        a();
+    }
+    fn omit_both(_a: &mut (dyn FnMut() + Send), _b: &mut (dyn FnMut() + Send)) {}
+
+    let run = |join_fn: Option<fn(&mut (dyn FnMut() + Send), &mut (dyn FnMut() + Send))>| {
+        let mut islands = IslandManager::new();
+        let mut bp = BroadPhaseBvh::new();
+        let mut np = NarrowPhase::new();
+        if let Some(f) = join_fn {
+            np.set_parallel_join(Some(f));
+        }
+        let mut bodies = RigidBodySet::new();
+        let mut colliders = ColliderSet::new();
+        let mut joints = ImpulseJointSet::new();
+        let mut mb = MultibodyJointSet::new();
+        let mut pipeline = PhysicsPipeline::new();
+        let mut ccd = CCDSolver::new();
+        let params = IntegrationParameters::default();
+
+        for i in 0..55u32 {
+            let rb = bodies.insert(
+                RigidBodyBuilder::dynamic()
+                    .translation(Vector::new((i % 11) as f32 * 0.05, (i / 11) as f32 * 0.05))
+                    .can_sleep(false),
+            );
+            colliders.insert_with_parent(ColliderBuilder::ball(0.4), rb, &mut bodies);
+        }
+        pipeline.step(
+            Vector::ZERO,
+            &params,
+            &mut islands,
+            &mut bp,
+            &mut np,
+            &mut bodies,
+            &mut colliders,
+            &mut joints,
+            &mut mb,
+            &mut ccd,
+            &(),
+            &(),
+        );
+        assert!(np.contact_pair_count() >= 1_000);
+        let active: Vec<_> = np
+            .active_contact_pairs()
+            .map(|p| (p.collider1, p.collider2))
+            .collect();
+        let full: Vec<_> = np
+            .contact_pairs()
+            .filter(|p| p.has_any_active_contact())
+            .map(|p| (p.collider1, p.collider2))
+            .collect();
+        assert_eq!(active, full);
+        // Step a second time so `select_active_contacts` also exercises the
+        // safe ascending slice split over `active_edge_indices`.
+        pipeline.step(
+            Vector::ZERO,
+            &params,
+            &mut islands,
+            &mut bp,
+            &mut np,
+            &mut bodies,
+            &mut colliders,
+            &mut joints,
+            &mut mb,
+            &mut ccd,
+            &(),
+            &(),
+        );
+        let pos: Vec<(u32, u32)> = bodies
+            .iter()
+            .map(|(_, b)| (b.translation().x.to_bits(), b.translation().y.to_bits()))
+            .collect();
+        (active.len(), pos)
+    };
+
+    let reference = run(None);
+    assert_eq!(run(Some(repeat_both)), reference);
+    assert_eq!(run(Some(omit_right)), reference);
+    assert_eq!(run(Some(omit_both)), reference);
+}
+
+#[test]
+fn narrow_phase_caught_hook_panic_invalidates_active_edge_index_serial_and_parallel() {
+    use rapier2d::math::Vector;
+    use rapier2d::pipeline::{ActiveHooks, PairFilterContext, PhysicsHooks};
+    use rapier2d::prelude::{
+        BroadPhaseBvh, CCDSolver, ColliderBuilder, ColliderSet, ImpulseJointSet,
+        IntegrationParameters, IslandManager, MultibodyJointSet, NarrowPhase, PhysicsPipeline,
+        RigidBodyBuilder, RigidBodySet, SolverFlags,
+    };
+
+    struct PanicHook;
+    impl PhysicsHooks for PanicHook {
+        fn filter_contact_pair(&self, _context: &PairFilterContext) -> Option<SolverFlags> {
+            panic!("injected filter_contact_pair panic");
+        }
+    }
+
+    for (count, use_join) in [(4u32, false), (64u32, true)] {
+        let mut islands = IslandManager::new();
+        let mut bp = BroadPhaseBvh::new();
+        let mut np = NarrowPhase::new();
+        if use_join {
+            np.set_parallel_join(Some(engine_core::parallel::join_dyn));
+        }
+        let mut bodies = RigidBodySet::new();
+        let mut colliders = ColliderSet::new();
+        let mut joints = ImpulseJointSet::new();
+        let mut mb = MultibodyJointSet::new();
+        let mut pipeline = PhysicsPipeline::new();
+        let mut ccd = CCDSolver::new();
+        let params = IntegrationParameters::default();
+
+        for i in 0..count {
+            let rb = bodies.insert(
+                RigidBodyBuilder::dynamic()
+                    .translation(Vector::new((i % 8) as f32 * 0.01, (i / 8) as f32 * 0.01))
+                    .can_sleep(false),
+            );
+            colliders.insert_with_parent(
+                ColliderBuilder::ball(0.5).active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS),
+                rb,
+                &mut bodies,
+            );
+        }
+
+        // First step establishes active contacts and sets `active_edges_valid = true`.
+        pipeline.step(
+            Vector::ZERO,
+            &params,
+            &mut islands,
+            &mut bp,
+            &mut np,
+            &mut bodies,
+            &mut colliders,
+            &mut joints,
+            &mut mb,
+            &mut ccd,
+            &(),
+            &(),
+        );
+        let expected_pairs = (count * (count - 1) / 2) as usize;
+        assert_eq!(np.contact_pair_count(), expected_pairs);
+        assert_eq!(np.active_contact_pairs().count(), expected_pairs);
+
+        // Second step panics inside `filter_contact_pair`; after catching the
+        // unwind, `active_contact_pairs()` must fall back to a full scan rather
+        // than returning an empty or partial cleared index.
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pipeline.step(
+                Vector::ZERO,
+                &params,
+                &mut islands,
+                &mut bp,
+                &mut np,
+                &mut bodies,
+                &mut colliders,
+                &mut joints,
+                &mut mb,
+                &mut ccd,
+                &PanicHook,
+                &(),
+            );
+        }))
+        .is_err();
+        assert!(panicked);
+
+        let active: Vec<_> = np
+            .active_contact_pairs()
+            .filter(|p| p.has_any_active_contact())
+            .map(|p| (p.collider1, p.collider2))
+            .collect();
+        let full: Vec<_> = np
+            .contact_pairs()
+            .filter(|p| p.has_any_active_contact())
+            .map(|p| (p.collider1, p.collider2))
+            .collect();
+        assert!(!full.is_empty());
+        assert_eq!(active, full, "count={count}, use_join={use_join}");
     }
 }
