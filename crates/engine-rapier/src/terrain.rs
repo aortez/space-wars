@@ -45,6 +45,7 @@ pub struct TerrainSpec {
     pub friction: f32,
     pub restitution: f32,
     pub collision_groups: CollisionGroups,
+    pub collect_events: bool,
 }
 
 impl Default for TerrainSpec {
@@ -56,6 +57,7 @@ impl Default for TerrainSpec {
             friction: 0.9,
             restitution: 0.0,
             collision_groups: CollisionGroups::ALL,
+            collect_events: true,
         }
     }
 }
@@ -203,6 +205,7 @@ impl TerrainAssembly {
                     collider.restitution = self.spec.restitution;
                     collider.collision_groups = self.spec.collision_groups;
                     collider.solver_groups = self.spec.collision_groups;
+                    collider.collect_events = self.spec.collect_events;
                     collider
                 })
                 .collect();
@@ -215,6 +218,7 @@ impl TerrainAssembly {
                 collider.restitution = self.spec.restitution;
                 collider.collision_groups = self.spec.collision_groups;
                 collider.solver_groups = self.spec.collision_groups;
+                collider.collect_events = self.spec.collect_events;
                 collider.density = 0.0;
                 if polygon.owns_cell {
                     let area = terrain.cell_size().powi(2);

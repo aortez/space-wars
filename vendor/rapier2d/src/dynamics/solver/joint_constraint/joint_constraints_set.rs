@@ -57,6 +57,16 @@ impl JointConstraintsSet {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        #[cfg(feature = "simd-is-enabled")]
+        let simd_empty = self.simd_velocity_constraints.is_empty();
+        #[cfg(not(feature = "simd-is-enabled"))]
+        let simd_empty = true;
+        self.generic_velocity_constraints.is_empty()
+            && self.velocity_constraints.is_empty()
+            && simd_empty
+    }
+
     pub fn clear_constraints(&mut self) {
         self.generic_jacobians.fill(0.0);
         self.generic_velocity_constraints.clear();

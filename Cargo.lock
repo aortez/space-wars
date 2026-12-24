@@ -1767,6 +1767,7 @@ dependencies = [
  "libm",
  "rapier2d",
  "serde",
+ "wide",
 ]
 
 [[package]]

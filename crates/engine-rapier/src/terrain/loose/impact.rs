@@ -85,7 +85,7 @@ impl Hit {
 #[derive(Debug, Clone, Default)]
 pub(super) struct ImpactState {
     clock: f64,
-    incoming: BTreeMap<BodyId, Incoming>,
+    incoming: crate::world::FastMap<BodyId, Incoming>,
     sources: BTreeMap<BodyId, (u64, f32)>,
     pending: BTreeMap<BodyId, Hit>,
     cooldown: BTreeMap<BodyId, f64>,
@@ -123,14 +123,9 @@ impl LooseTerrain {
         if state.sources.is_empty() {
             return;
         }
-        for entry in world.motions() {
-            if let (Some(motion), Some(center)) = (
-                world.incoming_motion(entry.id, dt),
-                world.center_of_mass(entry.id),
-            ) {
-                state.incoming.insert(entry.id, Incoming { motion, center });
-            }
-        }
+        world.visit_incoming_motions(dt, |id, motion, center| {
+            state.incoming.insert(id, Incoming { motion, center });
+        });
     }
 
     /// Call immediately after the solve, before editing any colliders. Owning
@@ -365,21 +360,25 @@ impl LooseTerrain {
             write(u64::from(mass.to_bits()));
         }
         write(u64::MAX);
-        for (id, incoming) in &self.impact.incoming {
-            write(id.entity.value());
-            write(u64::from(id.role.value()));
-            let m = incoming.motion;
-            for v in [
-                m.position.x,
-                m.position.y,
-                m.angle,
-                m.linear_velocity.x,
-                m.linear_velocity.y,
-                m.angular_velocity,
-                incoming.center.x,
-                incoming.center.y,
-            ] {
-                write(u64::from(v.to_bits()));
+        if !self.impact.incoming.is_empty() {
+            let mut incoming: Vec<_> = self.impact.incoming.iter().collect();
+            incoming.sort_unstable_by_key(|(id, _)| *id);
+            for (id, incoming) in incoming {
+                write(id.entity.value());
+                write(u64::from(id.role.value()));
+                let m = incoming.motion;
+                for v in [
+                    m.position.x,
+                    m.position.y,
+                    m.angle,
+                    m.linear_velocity.x,
+                    m.linear_velocity.y,
+                    m.angular_velocity,
+                    incoming.center.x,
+                    incoming.center.y,
+                ] {
+                    write(u64::from(v.to_bits()));
+                }
             }
         }
     }

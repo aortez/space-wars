@@ -33,7 +33,7 @@ impl DriveHooks<'_> {
     pub(super) fn enable(
         &self,
         raw: &mut RapierWorld,
-        indices: &HashMap<ColliderId, usize>,
+        indices: &FastMap<ColliderId, usize>,
         entries: &[ColliderEntry],
     ) -> Vec<(ColliderHandle, ActiveHooks)> {
         let mut restore = Vec::new();

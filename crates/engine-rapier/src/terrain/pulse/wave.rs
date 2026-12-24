@@ -42,7 +42,7 @@ impl Wave {
         lifts: &mut [dust::Lift],
     ) -> Response {
         self.begin(field, entry);
-        run::<LONG_SIDE>(
+        run::<LONG_SIDE, true>(
             field,
             Source {
                 entry,
@@ -83,7 +83,7 @@ impl Wave {
         {
             return None;
         }
-        Some(run::<LONG_SIDE>(
+        Some(run::<LONG_SIDE, true>(
             field,
             a,
             Some(b),
@@ -341,5 +341,187 @@ mod tests {
         ] {
             assert_eq!(strip(true, start, other), strip(false, start, other));
         }
+    }
+
+    #[test]
+    fn extended_wave_parallel_matches_single_threaded_bit_for_bit() {
+        let field = Terrain::generate(
+            64,
+            64,
+            0.5,
+            vec![
+                Material {
+                    id: MaterialId(1),
+                    hardness: HARDNESS,
+                },
+                Material {
+                    id: MaterialId(2),
+                    hardness: HARDNESS,
+                },
+            ],
+            |c| {
+                if (2..=61).contains(&c.x) && (2..=48).contains(&c.y) {
+                    if c.y == 24 {
+                        MaterialId(2)
+                    } else {
+                        MaterialId(1)
+                    }
+                } else {
+                    MaterialId::VOID
+                }
+            },
+        )
+        .unwrap();
+        let entry = CellCoord::new(32, 48);
+        let run_once = move || {
+            let mut wave = Wave::new(MaterialId(2));
+            let res = wave.solve(&field, entry, -Vec2::Y, 180., Some(64), &mut []);
+            let frames: Vec<Vec<(i32, i32, u32, u32, u32)>> = wave
+                .frames
+                .iter()
+                .map(|f| {
+                    f.iter()
+                        .map(|s| {
+                            (
+                                s.cell.x,
+                                s.cell.y,
+                                s.signed_work.to_bits(),
+                                s.velocity.x.to_bits(),
+                                s.velocity.y.to_bits(),
+                            )
+                        })
+                        .collect()
+                })
+                .collect();
+            let kicks: Vec<(i32, i32, u32, u32, bool)> = res
+                .kicks
+                .iter()
+                .map(|k| {
+                    (
+                        k.cell.x,
+                        k.cell.y,
+                        k.velocity.x.to_bits(),
+                        k.velocity.y.to_bits(),
+                        k.fine,
+                    )
+                })
+                .collect();
+            (frames, wave.failures, res.fracture.to_bits(), kicks)
+        };
+        let par = run_once();
+        let seq = std::thread::spawn(move || {
+            engine_core::parallel::disable_on_current_thread();
+            run_once()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(par, seq);
+    }
+
+    #[test]
+    fn extended_wave_propagates_helper_and_caller_panics_without_hanging() {
+        if !engine_core::parallel::enabled() {
+            return;
+        }
+        let make_field = || {
+            Terrain::generate(
+                64,
+                64,
+                0.5,
+                vec![Material {
+                    id: MaterialId(1),
+                    hardness: HARDNESS,
+                }],
+                |c| {
+                    if (2..=61).contains(&c.x) && (2..=58).contains(&c.y) {
+                        MaterialId(1)
+                    } else {
+                        MaterialId::VOID
+                    }
+                },
+            )
+            .unwrap()
+        };
+        for mode in [1u8, 2u8] {
+            let field = make_field();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                // Retry briefly if a sibling test occupies the shared helper.
+                let mut panicked = false;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+                while std::time::Instant::now() < deadline {
+                    TEST_INJECT_PULSE_PANIC.with(|c| c.set(mode));
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut wave = Wave::new(MaterialId(2));
+                        wave.solve(
+                            &field,
+                            CellCoord::new(32, 32),
+                            -Vec2::Y,
+                            180.,
+                            None,
+                            &mut [],
+                        )
+                    }));
+                    TEST_INJECT_PULSE_PANIC.with(|c| c.set(0));
+                    if res.is_err() {
+                        panicked = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                let _ = tx.send(panicked);
+            });
+            let panicked = rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("extended pulse panic must not hang caller or helper");
+            handle.join().unwrap();
+            assert!(panicked, "expected injected panic mode {mode} to propagate");
+        }
+        // Verify the shared helper remains healthy for normal runs afterward.
+        let field = make_field();
+        let mut wave = Wave::new(MaterialId(2));
+        let res = wave.solve(
+            &field,
+            CellCoord::new(32, 32),
+            -Vec2::Y,
+            180.,
+            None,
+            &mut [],
+        );
+        assert_eq!(wave.frames.len(), LONG_STEPS / INTERVAL);
+        assert!(res.fracture >= 0.0);
+    }
+
+    #[test]
+    fn solve_traced_callback_can_reenter_pulse_solve() {
+        let field = Terrain::generate(
+            20,
+            20,
+            0.5,
+            vec![Material {
+                id: MaterialId(1),
+                hardness: HARDNESS,
+            }],
+            |_| MaterialId(1),
+        )
+        .unwrap();
+        let mut nested_runs = 0usize;
+        let outer = solve_traced(
+            &field,
+            CellCoord::new(10, 10),
+            -Vec2::Y,
+            10.0,
+            None,
+            &mut [],
+            |cell, _| {
+                if nested_runs == 0 {
+                    let inner = solve(&field, cell, -Vec2::Y, 1.0, None, &mut []);
+                    assert!(inner.fracture >= 0.0);
+                    nested_runs += 1;
+                }
+            },
+        );
+        assert_eq!(nested_runs, 1);
+        assert!(outer.fracture >= 0.0);
     }
 }

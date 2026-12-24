@@ -487,13 +487,17 @@ impl LooseTerrain {
                     piece,
                     parent,
                     center,
-                    source.assembly.spec,
+                    TerrainSpec {
+                        collect_events: true,
+                        ..source.assembly.spec
+                    },
                 )?);
                 id += 1;
             }
             let grain_spec = TerrainSpec {
                 friction: self.config.friction,
                 restitution: self.config.restitution,
+                collect_events: true,
                 ..source.assembly.spec
             };
             for seed in plan.grains {

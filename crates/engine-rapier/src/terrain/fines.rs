@@ -128,27 +128,52 @@ struct Frame {
     planet: Option<BodyId>,
 }
 
-impl Frame {
-    fn up(self, world: &PhysicsWorld, point: Vec2) -> Vec2 {
-        self.planet.map_or(Vec2::Y, |id| {
-            (point - world.motion(id).unwrap().position).normalized()
-        })
+/// Hoisted reference frame for repeated per-grain checks in one step.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CachedFrame {
+    body: Option<crate::world::BodyFrame>,
+}
+
+impl CachedFrame {
+    pub(super) fn up(self, point: Vec2) -> Vec2 {
+        self.body
+            .map_or(Vec2::Y, |b| (point - b.position()).normalized())
     }
 
-    fn velocity(self, world: &PhysicsWorld, point: Vec2) -> Vec2 {
-        self.planet
-            .map_or(Vec2::ZERO, |id| world.velocity_at_point(id, point).unwrap())
+    pub(super) fn velocity(self, point: Vec2) -> Vec2 {
+        self.body.map_or(Vec2::ZERO, |b| b.velocity_at(point))
     }
 
-    fn supports(self, world: &PhysicsWorld, c: &crate::world::SurfaceContact, up: Vec2) -> bool {
+    pub(super) fn supports(self, c: &crate::world::SurfaceContact, up: Vec2) -> bool {
+        self.supports_contact(c.position, c.normal, c.separation, up, &mut || c.velocity)
+    }
+
+    pub(super) fn supports_contact(
+        self,
+        position: Vec2,
+        normal: Vec2,
+        separation: f32,
+        up: Vec2,
+        velocity: &mut dyn FnMut() -> Vec2,
+    ) -> bool {
         // A grain wedged between two neighbors on a curved surface may
         // transfer its load through very shallow contacts. Require actual
         // compression for these. Packing still traces a path of decreasing
         // radius to a solid footing with a substantial upward normal.
-        let lift = c.normal.dot(up);
-        (lift > 0.25 || (self.planet.is_some() && c.separation <= 0. && lift > 0.))
-            && c.separation <= 0.005
-            && (c.velocity - self.velocity(world, c.position)).length_squared() < 0.22 * 0.22
+        if separation > 0.005 {
+            return false;
+        }
+        let lift = normal.dot(up);
+        (lift > 0.25 || (self.body.is_some() && separation <= 0. && lift > 0.))
+            && (velocity() - self.velocity(position)).length_squared() < 0.22 * 0.22
+    }
+}
+
+impl Frame {
+    pub(super) fn cache(self, world: &PhysicsWorld) -> CachedFrame {
+        CachedFrame {
+            body: self.planet.map(|id| world.body_frame(id).unwrap()),
+        }
     }
 }
 
@@ -162,6 +187,7 @@ pub struct Dust {
     pub deposits: BTreeSet<(i32, i32)>,
     cursor: usize,
     frame: Frame,
+    kinematics_scratch: Vec<(Vec2, Vec2, f32, rapier2d::prelude::ColliderHandle)>,
 }
 
 impl Dust {
@@ -177,6 +203,7 @@ impl Dust {
             deposits: BTreeSet::new(),
             cursor: 0,
             frame: Frame::default(),
+            kinematics_scratch: Vec::new(),
         }
     }
 
@@ -224,16 +251,15 @@ impl Dust {
         terrain: &Terrain,
         geometry: &TerrainGeometry,
     ) -> Vec<Lift> {
+        let frame = self.frame.cache(world);
         self.packets
             .iter()
             .filter(|p| p.resting())
             .filter_map(|p| {
-                let up = self
-                    .frame
-                    .up(world, world.motion(p.grain.body()).unwrap().position);
+                let up = frame.up(world.motion(p.grain.body()).unwrap().position);
                 let contact = world
                     .surface_contacts(p.grain.collider())
-                    .filter(|c| c.collider.entity == id && self.frame.supports(world, c, up))
+                    .filter(|c| c.collider.entity == id && frame.supports(c, up))
                     .max_by(|a, b| a.normal.dot(up).total_cmp(&b.normal.dot(up)))?
                     .local_surface;
                 let cell = geometry.contact_cell(terrain, contact.position, contact.normal)?;
@@ -474,12 +500,13 @@ impl Dust {
         geometry: &TerrainGeometry,
     ) {
         let pose = world.motion(body).unwrap();
+        let frame = self.frame.cache(world);
+        let inv_sc = self.rotation.sin_cos(-pose.angle);
+        let fwd_sc = self.rotation.sin_cos(pose.angle);
         for p in &self.packets {
             let id = p.grain.body();
-            let m = world.motion(id).unwrap();
-            let point = self
-                .rotation
-                .rotate(m.position - pose.position, -pose.angle);
+            let (position, linear_velocity, angular_velocity) = world.kinematics(id).unwrap();
+            let point = GrainRotation::rotate_with(position - pose.position, inv_sc);
             let Some(cell) = geometry.source_cell(field, point) else {
                 continue;
             };
@@ -488,18 +515,58 @@ impl Dust {
             else {
                 continue;
             };
-            let outside = pose.position + self.rotation.rotate(outside, pose.angle);
-            let normal = self.rotation.rotate(normal, pose.angle);
-            let into = (m.linear_velocity - self.frame.velocity(world, outside))
+            let angle = world.motion(id).unwrap().angle;
+            let outside = pose.position + GrainRotation::rotate_with(outside, fwd_sc);
+            let normal = GrainRotation::rotate_with(normal, fwd_sc);
+            let into = (linear_velocity - frame.velocity(outside))
                 .dot(normal)
                 .min(0.);
-            world.set_pose(id, outside, m.angle, true);
-            world.set_velocity(
-                id,
-                m.linear_velocity - normal * into,
-                m.angular_velocity,
-                true,
-            );
+            world.set_pose(id, outside, angle, true);
+            world.set_velocity(id, linear_velocity - normal * into, angular_velocity, true);
+        }
+    }
+
+    fn constrain_on_cached(
+        &mut self,
+        world: &mut PhysicsWorld,
+        body: BodyId,
+        field: &Terrain,
+        geometry: &TerrainGeometry,
+        frame: CachedFrame,
+    ) {
+        let pose = world.motion(body).unwrap();
+        let inv_sc = self.rotation.sin_cos(-pose.angle);
+        let fwd_sc = self.rotation.sin_cos(pose.angle);
+        self.kinematics_scratch.clear();
+        self.kinematics_scratch.reserve(self.packets.len());
+        for p in &self.packets {
+            let id = p.grain.body();
+            let (mut position, mut linear_velocity, angular_velocity, collider_handle) = world
+                .single_collider_kinematics(id, p.grain.collider())
+                .unwrap();
+            let point = GrainRotation::rotate_with(position - pose.position, inv_sc);
+            if let Some(cell) = geometry.source_cell(field, point)
+                && let Some((outside, normal)) =
+                    self.clearance(field, geometry, point, cell, p.grain.radius())
+            {
+                let angle = world.motion(id).unwrap().angle;
+                let outside = pose.position + GrainRotation::rotate_with(outside, fwd_sc);
+                let normal = GrainRotation::rotate_with(normal, fwd_sc);
+                let into = (linear_velocity - frame.velocity(outside))
+                    .dot(normal)
+                    .min(0.);
+                let new_vel = linear_velocity - normal * into;
+                world.set_pose(id, outside, angle, true);
+                world.set_velocity(id, new_vel, angular_velocity, true);
+                position = outside;
+                linear_velocity = new_vel;
+            }
+            self.kinematics_scratch.push((
+                position,
+                linear_velocity,
+                angular_velocity,
+                collider_handle,
+            ));
         }
     }
 
@@ -562,25 +629,26 @@ impl Dust {
         if self.packets.is_empty() {
             return None;
         }
-        self.constrain_on(
+        let frame = self.frame.cache(world);
+        self.constrain_on_cached(
             world,
             ground.assembly.body(),
             ground.terrain,
             ground.geometry,
+            frame,
         );
-        let spin = world
-            .motion(ground.assembly.body())
-            .unwrap()
-            .angular_velocity;
-        for p in &mut self.packets {
-            let m = world.motion(p.grain.body()).unwrap();
-            let up = self.frame.up(world, m.position);
-            let relative = m.linear_velocity - self.frame.velocity(world, m.position);
+        let spin = world.kinematics(ground.assembly.body()).unwrap().2;
+        let frame_body = self.frame.planet.and_then(|id| world.body_handle(id));
+        for (p, &(position, linear_velocity, angular_velocity, collider_handle)) in
+            self.packets.iter_mut().zip(self.kinematics_scratch.iter())
+        {
+            let up = frame.up(position);
+            let relative = linear_velocity - frame.velocity(position);
             let still = relative.length_squared() < 0.22 * 0.22
-                && (m.angular_velocity - spin).abs() * WIDTH < 0.35
-                && world
-                    .surface_contacts(p.grain.collider())
-                    .any(|c| self.frame.supports(world, &c, up));
+                && (angular_velocity - spin).abs() * WIDTH < 0.35
+                && world.has_supporting_contact_handle(collider_handle, up, frame_body, |pos| {
+                    frame.velocity(pos)
+                });
             if still {
                 p.quiet = p.quiet.saturating_add(1).min(WAIT);
                 if p.resting() {
