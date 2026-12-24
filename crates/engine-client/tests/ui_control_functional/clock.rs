@@ -2478,8 +2478,9 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         page = harness.change_clock_setting("pause.clock.lamps.next", "Steady", &page);
         assert_eq!(
             control_value(&page, "pause.clock.afterglow.next"),
-            Some("Pinpoints")
+            Some("Random")
         );
+        page = harness.change_clock_setting("pause.clock.afterglow.next", "Pinpoints", &page);
         page = harness.change_clock_setting("pause.clock.afterglow.next", "Embers", &page);
         let configured = harness.clock_settings_settled();
         assert_eq!(

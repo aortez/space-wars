@@ -411,21 +411,24 @@ pub struct ClockSettings {
 #[serde(rename_all = "kebab-case")]
 #[repr(u8)]
 pub enum ClockAfterglow {
-    Off,
+    Off = 0,
+    Pinpoints = 1,
+    Embers = 2,
+    GhostDigits = 3,
+    Constellations = 4,
+    /// Pick once for each event that carries the face away.
     #[default]
-    Pinpoints,
-    Embers,
-    GhostDigits,
-    Constellations,
+    Random = 5,
 }
 
 impl ClockAfterglow {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Off,
         Self::Pinpoints,
         Self::Embers,
         Self::GhostDigits,
         Self::Constellations,
+        Self::Random,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -435,6 +438,7 @@ impl ClockAfterglow {
             Self::Embers => "Embers",
             Self::GhostDigits => "Ghost digits",
             Self::Constellations => "Constellations",
+            Self::Random => "Random",
         }
     }
 }

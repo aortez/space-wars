@@ -127,6 +127,7 @@ fn afterglow_styles_change_the_visible_reading_in_each_event() {
         }
         // Compare the same instant without advancing the pieces or the lamps.
         let mut seen = Vec::new();
+        let mut random = None;
         for style in ClockAfterglow::ALL {
             let mut settings = clock.state.settings();
             settings.afterglow = style;
@@ -140,7 +141,11 @@ fn afterglow_styles_change_the_visible_reading_in_each_event() {
                 &pixels,
                 &format!("afterglow-{}-{style:?}.png", event.as_str()),
             );
-            for previous in &seen {
+            if style == ClockAfterglow::Random {
+                random = Some(pixels);
+                continue;
+            }
+            for (_, previous) in &seen {
                 let changed = pixels
                     .as_slice()
                     .iter()
@@ -152,8 +157,15 @@ fn afterglow_styles_change_the_visible_reading_in_each_event() {
                     "{event:?} {style:?} differs by only {changed} pixels"
                 );
             }
-            seen.push(pixels.as_slice().to_vec());
+            seen.push((style, pixels.as_slice().to_vec()));
         }
+        let random = random.unwrap();
+        assert!(
+            seen.iter().any(|(style, pixels)| {
+                *style != ClockAfterglow::Off && pixels == random.as_slice()
+            }),
+            "{event:?} must draw one of the four styles"
+        );
     }
 }
 

@@ -45,6 +45,76 @@ fn trace(state: &ClockState) -> Vec<RenderPrimitive> {
 }
 
 #[test]
+fn random_is_repeatable_with_three_equal_shares_and_one_rare_style() {
+    let mut counts = [0; ClockAfterglow::ALL.len()];
+    for seed in 0..60_000 {
+        let style = random_afterglow(seed);
+        assert_eq!(random_afterglow(seed), style);
+        counts[style as usize] += 1;
+    }
+    for style in ClockAfterglow::ALL {
+        let count = counts[style as usize];
+        eprintln!("{style:?} drew {count} of 60000 seeds");
+        match style {
+            ClockAfterglow::Pinpoints | ClockAfterglow::Embers | ClockAfterglow::GhostDigits => {
+                assert!((18_300..=19_700).contains(&count), "{style:?} {count}");
+            }
+            ClockAfterglow::Constellations => assert!((2_700..=3_300).contains(&count)),
+            ClockAfterglow::Off | ClockAfterglow::Random => assert_eq!(count, 0),
+        }
+    }
+}
+
+#[test]
+fn random_keeps_its_draw_through_visitors_and_manual_overrides() {
+    let mut state = start(ClockEventKind::Falling, ClockFont::Classic);
+    advance(&mut state, 120);
+    let settings = state.settings();
+    assert_eq!(settings.afterglow, ClockAfterglow::Random);
+    let original = trace(&state);
+    assert!(!original.is_empty());
+    let event = state.event_id();
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::preview_event(ClockEventKind::Crow)],
+        Duration::ZERO,
+    );
+    assert_eq!(state.event_id(), event + 1);
+    assert_eq!(state.event_kind(), Some(ClockEventKind::Falling));
+    assert_eq!(trace(&state), original);
+    for style in [
+        ClockAfterglow::Off,
+        ClockAfterglow::Constellations,
+        ClockAfterglow::Random,
+    ] {
+        let change = ClockAction::configure(ClockSettings {
+            afterglow: style,
+            ..settings
+        });
+        ClockScenario::step(&mut state, &[change], Duration::ZERO);
+        assert_eq!(trace(&state).is_empty(), style == ClockAfterglow::Off);
+    }
+    assert_eq!(trace(&state), original);
+}
+
+#[test]
+fn a_new_event_draws_again_even_if_it_is_the_same_kind() {
+    let mut state = start(ClockEventKind::Falling, ClockFont::Classic);
+    let mut seen = [false; ClockAfterglow::ALL.len()];
+    for _ in 0..24 {
+        let seed = state.schedule.next_seed(ClockEventKind::Falling);
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::Falling)],
+            Duration::ZERO,
+        );
+        assert_eq!(state.random_afterglow, random_afterglow(seed));
+        seen[state.random_afterglow as usize] = true;
+    }
+    assert!(seen.into_iter().filter(|s| *s).count() >= 3);
+}
+
+#[test]
 fn only_the_missing_face_leaves_light_and_it_fades_as_the_pieces_return() {
     use ClockEventKind::*;
     for kind in [Falling, Explosion, Coins, Meltdown] {
@@ -75,11 +145,16 @@ fn light_spells_the_latest_time_in_the_active_font_even_before_the_pieces_return
         advance(&mut state, 100);
         let layout = Layout::new(state.aspect_ratio());
         let pieces = state.segments().to_vec();
+        let settings = ClockSettings {
+            afterglow: ClockAfterglow::Pinpoints,
+            ..state.settings()
+        };
         ClockScenario::step(
             &mut state,
-            &[ClockAction::set_reading(
-                ClockReading::new(13, 0, 0).unwrap(),
-            )],
+            &[
+                ClockAction::configure(settings),
+                ClockAction::set_reading(ClockReading::new(13, 0, 0).unwrap()),
+            ],
             Duration::ZERO,
         );
         assert_eq!(state.segments(), pieces);

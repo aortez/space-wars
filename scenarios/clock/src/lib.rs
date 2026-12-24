@@ -681,6 +681,8 @@ pub struct ClockState {
     published_anchored: Option<(u64, u32, u8, u32)>,
     schedule: EventSchedule,
     active_event: Option<ActiveEvent>,
+    /// The current event's draw, kept even while a fixed style overrides it.
+    random_afterglow: ClockAfterglow,
     floor: floor::FloorManager,
     ceiling: ceiling::Ceiling,
     soil: Option<grass::SoilHabitat>,
@@ -3022,6 +3024,7 @@ impl ClockState {
         }
         self.chess_face_blend = 0.0;
         let seed = self.schedule.start(kind);
+        self.random_afterglow = render::random_afterglow(seed);
         if kind == ClockEventKind::Grass && self.config.events.grass && self.ceiling.start(seed) {
             self.plan_ceiling_material();
             // Delivery belongs to the aperture, not the short notice event.
@@ -3952,6 +3955,7 @@ impl Scenario for ClockScenario {
             published_anchored: None,
             schedule: EventSchedule::new(config.event_profile, config.events, seed),
             active_event: None,
+            random_afterglow: ClockAfterglow::Off,
             floor: floor::FloorManager::default(),
             soil: None,
             plants,

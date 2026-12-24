@@ -775,10 +775,10 @@ enabled = true
     }
 
     #[test]
-    fn afterglow_defaults_to_pinpoints_and_round_trips_each_style() {
+    fn afterglow_defaults_to_random_and_round_trips_each_style() {
         use engine_common::ClockAfterglow;
         let mut settings: Settings = toml::from_str("[clock]\nshow_date = true\n").unwrap();
-        assert_eq!(settings.clock.afterglow, ClockAfterglow::Pinpoints);
+        assert_eq!(settings.clock.afterglow, ClockAfterglow::Random);
         for style in ClockAfterglow::ALL {
             settings.clock.afterglow = style;
             let saved = toml::to_string(&settings).unwrap();

@@ -124,7 +124,7 @@ pub(crate) static SETTINGS: [&dyn ClockSetting; 26] = [
             "afterglow",
             "Afterglow",
             Look,
-            "Keep time visible when digits scatter. Try Falling.",
+            "Keep time visible. Random gives stars a 5% chance per event.",
         ),
         value: |settings| &mut settings.afterglow,
     },
@@ -478,7 +478,15 @@ impl Choices for ClockDuckBrainMode {
 }
 
 impl Choices for ClockAfterglow {
-    const ALL: &'static [Self] = &ClockAfterglow::ALL;
+    // Left from the default turns the effect off. Right tries each style.
+    const ALL: &'static [Self] = &[
+        Self::Off,
+        Self::Random,
+        Self::Pinpoints,
+        Self::Embers,
+        Self::GhostDigits,
+        Self::Constellations,
+    ];
     fn label(self) -> &'static str {
         ClockAfterglow::label(self)
     }
@@ -584,6 +592,7 @@ mod tests {
             labels("afterglow"),
             [
                 "Off",
+                "Random",
                 "Pinpoints",
                 "Embers",
                 "Ghost digits",

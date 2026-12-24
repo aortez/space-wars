@@ -6675,11 +6675,18 @@ Coins and Meltdown. It follows the current time, font and colors, even when
 the pieces still spell the previous minute. It fades away as the pieces
 return. The light adds no physical surfaces or shadows.
 
-Choose **Look → Afterglow** and step left or right to compare the same
-12:34 sample. **Pinpoints** (the default) marks each lit cell with a small
-dot. **Embers** adds softly pulsing halos. **Ghost digits** shades the full
-squares. **Constellations** alternates fine points with twinkling diamonds.
-**Off** leaves the usual dark guides and blinking colon.
+**Random** is the default. Each event has a 5% chance of **Constellations**.
+**Pinpoints**, **Embers** and **Ghost digits** split the remaining 95%
+equally. The choice lasts for the whole event, even across a minute change
+or a visitor's arrival. Switching back to Random during an event restores
+its original choice.
+
+Choose **Look → Afterglow** and step left or right to compare styles on
+the same 12:34 sample. You can keep any style for every event. **Pinpoints**
+marks each lit cell with a small dot. **Embers** adds softly pulsing halos.
+**Ghost digits** shades the full squares. **Constellations** alternates fine
+points with twinkling diamonds. **Off** leaves the usual dark guides and
+blinking colon.
 
 To compare them in motion, pause Clock and choose **Events → Falling**.
 Once the digits drop, pause again and open **Settings → Look → Afterglow**.
@@ -8048,7 +8055,7 @@ font ID, rotation (0/1) and nonempty four-bit font-pool bytes, a crow-water-tole
 byte (0 Varied, 1 Shy, 2 Hardy), a lamps byte (0 Steady, 1 Lively), a theme byte
 (0 Auto, 1 Normal, 2 Christmas), a duck-brains byte (0 Mix, 1 Neural, 2 Scripted),
 a snow-amount byte (0 Varied, 1 Flurry, 2 Deep), an afterglow byte (0 Off,
-1 Pinpoints, 2 Embers, 3 Ghost digits, 4 Constellations), and 1–32 message
+1 Pinpoints, 2 Embers, 3 Ghost digits, 4 Constellations, 5 Random), and 1–32 message
 bytes. Kind 10 carried a theme
 on its own in version 14 and is not reused. Reading actions contain either three time bytes or those
 same bytes followed by a little-endian u16 year and u8 month/day. Actions of

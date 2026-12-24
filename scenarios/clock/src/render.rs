@@ -9,6 +9,7 @@ use crate::{
 use engine_core::Vec2;
 
 mod afterglow;
+pub(super) use afterglow::random_afterglow;
 mod aquarium;
 pub(crate) mod ceiling;
 mod cell_swap;

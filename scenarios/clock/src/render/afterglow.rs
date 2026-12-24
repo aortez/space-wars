@@ -12,9 +12,25 @@ use crate::{
     theme::Appearance,
 };
 use engine_common::{ClockAfterglow, ClockSettings, ClockTimeFormat};
+use rand::{Rng, SeedableRng, rngs::StdRng};
 
 // Over the scattered pieces, below visitors. Rain uses this depth for lightning.
 pub(super) const LAYER: i32 = 7;
+
+/// Draw from the event seed on admission, independently of the schedule,
+/// the moving pieces and any visitors that join the event later.
+pub(crate) fn random_afterglow(seed: u64) -> ClockAfterglow {
+    let mut rng = StdRng::seed_from_u64(seed ^ 0x4146_5445_5247_4c4f);
+    if rng.random_ratio(1, 20) {
+        return ClockAfterglow::Constellations;
+    }
+    let common = [
+        ClockAfterglow::Pinpoints,
+        ClockAfterglow::Embers,
+        ClockAfterglow::GhostDigits,
+    ];
+    common[rng.random_range(0..common.len())]
+}
 
 fn strength(event: &ActiveEvent) -> f32 {
     // Come up over half a second as the first pieces leave. On the way
@@ -65,7 +81,10 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
     let opacity = opacity(state);
     if opacity > 0.0 {
         Afterglow {
-            style: state.config.afterglow,
+            style: match state.config.afterglow {
+                ClockAfterglow::Random => state.random_afterglow,
+                fixed => fixed,
+            },
             opacity,
             look: state.appearance(),
             tick: state.simulation_tick(),
@@ -155,7 +174,9 @@ impl Afterglow {
         };
         match self.style {
             ClockAfterglow::Off => {}
-            ClockAfterglow::Pinpoints => dot(0.105, 0.52),
+            // The menu uses Pinpoints for its fixed Random sample. In the
+            // room Random has already resolved to the event's own draw.
+            ClockAfterglow::Pinpoints | ClockAfterglow::Random => dot(0.105, 0.52),
             ClockAfterglow::Embers => {
                 let warmth = 0.65 + 0.35 * pulse(139);
                 dot(0.59, 0.048 * warmth);
