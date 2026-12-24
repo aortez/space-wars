@@ -26,6 +26,7 @@ use engine_rapier::{
     },
 };
 
+mod launch;
 pub mod planet_training;
 mod render;
 mod shelter;
@@ -78,6 +79,7 @@ impl Default for SpacelingLabConfig {
 enum Ground {
     Planet(PlanetAssembly),
     Bank(Box<shelter::Trial>),
+    Launch(Box<launch::Course>),
 }
 
 /// The live driver's next point on the surface. Its id changes only on capture.
@@ -139,8 +141,12 @@ pub struct ShoveDiagnostic {
 }
 
 impl SpacelingLabState {
+    pub fn is_launch_trial(&self) -> bool {
+        matches!(self.ground, Ground::Launch(_))
+    }
+
     pub fn is_construction_trial(&self) -> bool {
-        matches!(&self.ground, Ground::Bank(t) if t.layout.is_build())
+        self.is_launch_trial() || matches!(&self.ground, Ground::Bank(t) if t.layout.is_build())
     }
 
     pub fn is_scavenging_trial(&self) -> bool {
@@ -163,6 +169,15 @@ impl SpacelingLabState {
     /// The same builder decisions and shower that the player sees, for
     /// watching a visit through the client's status command.
     pub fn shelter_diagnostics(&self) -> String {
+        if let Ground::Launch(c) = &self.ground {
+            return format!(
+                "launch_height={:.2}\nlaunch_apogee={:.2}\nlaunch_charge={:.3}\nlaunch_burning={}\n",
+                c.height(&self.physics),
+                c.apogee,
+                c.jet.remaining(),
+                c.burning
+            );
+        }
         let Ground::Bank(trial) = &self.ground else {
             return String::new();
         };
@@ -235,6 +250,7 @@ impl SpacelingLabState {
         match &self.ground {
             Ground::Planet(_) => &WOOD,
             Ground::Bank(trial) => &trial.samples,
+            Ground::Launch(course) => course.stock(),
         }
     }
 
@@ -290,6 +306,17 @@ impl SpacelingLabState {
     }
 
     fn drive(&mut self, mut input: Option<SpacelingLabAction>, dt: f32) {
+        if let Ground::Launch(course) = &mut self.ground {
+            if input.is_some_and(|a| a.takes_control() || a.shove_held || a.builder_held) {
+                course.demo = false;
+            }
+            if course.demo {
+                input = Some(launch::demonstration(
+                    self.tick,
+                    self.spaceling_snapshot().motion.position.x,
+                ));
+            }
+        }
         if let Some(action) = input {
             let toggle_builder = action.builder_held && !self.builder_held;
             if action.scavenge_held && !self.scavenge_held {
@@ -351,6 +378,9 @@ impl SpacelingLabState {
 
     fn handles(ground: &Ground) -> impl Fn(ColliderId) -> bool {
         move |id| {
+            if let Ground::Launch(course) = ground {
+                return id.entity == course.cradle.board.body.entity;
+            }
             if let Ground::Bank(trial) = ground
                 && let Some(mill) = &trial.mill
             {
@@ -432,7 +462,9 @@ impl SpacelingLabState {
                     current
                 }
             }
-            Ground::Bank(_) => NavigationGoal::target(0, Vec2::new(0.0, 0.8), Vec2::ZERO),
+            Ground::Bank(_) | Ground::Launch(_) => {
+                NavigationGoal::target(0, Vec2::new(0.0, 0.8), Vec2::ZERO)
+            }
         };
         self.brain_goal = Some(goal.position);
         goal
@@ -459,7 +491,7 @@ impl SpacelingLabState {
                     let radial = (self.planet.center - snap.motion.position).normalized();
                     radial * self.config.gravity_acceleration
                 }
-                Ground::Bank(_) => shelter::GRAVITY,
+                Ground::Bank(_) | Ground::Launch(_) => shelter::GRAVITY,
             }
         };
         let gravity_mag = gravity.length().max(1.0);
@@ -610,6 +642,19 @@ impl SpacelingLabAction {
 
 impl SpacelingLabState {
     fn new(config: SpacelingLabConfig, bank: Option<shelter::Layout>) -> Self {
+        Self::on_ground(config, |physics, planet| match bank {
+            Some(layout) => Ground::Bank(Box::new(shelter::Trial::new(physics, layout))),
+            None => Ground::Planet(
+                PlanetAssembly::insert(physics, PLANET_ID, planet, &BUMPS)
+                    .expect("valid lab planet"),
+            ),
+        })
+    }
+
+    fn on_ground(
+        config: SpacelingLabConfig,
+        prepare: impl FnOnce(&mut PhysicsWorld, PlanetSpec) -> Ground,
+    ) -> Self {
         // This fixture is intentionally unrandomized; seed remains a host/replay input.
         let defaults = SpacelingLabConfig::default();
         let config = SpacelingLabConfig {
@@ -637,28 +682,18 @@ impl SpacelingLabState {
             radius: PLANET_RADIUS,
             angle: 0.0,
         };
-        let mut ground = if let Some(layout) = bank {
-            Ground::Bank(Box::new(shelter::Trial::new(&mut physics, layout)))
-        } else {
-            Ground::Planet(
-                PlanetAssembly::insert(&mut physics, PLANET_ID, planet, &BUMPS)
-                    .expect("valid lab planet"),
-            )
-        };
+        let mut ground = prepare(&mut physics, planet);
         let spaceling_spec = SpacelingSpec::default();
-        let mut spaceling = SpacelingAssembly::insert(
-            &mut physics,
-            SPACELING_ID,
-            if let Some(layout) = bank {
-                layout.start()
-            } else {
-                Vec2::new(0.0, PLANET_RADIUS + spaceling_spec.half_height() + 0.15)
-            },
-            0.0,
-            spaceling_spec,
-        )
-        .expect("valid lab spaceling");
-        let building = bank.is_some_and(shelter::Layout::is_build);
+        let start = match &ground {
+            Ground::Planet(_) => Vec2::new(0., PLANET_RADIUS + spaceling_spec.half_height() + 0.15),
+            Ground::Bank(t) => t.layout.start(),
+            Ground::Launch(_) => launch::START,
+        };
+        let mut spaceling =
+            SpacelingAssembly::insert(&mut physics, SPACELING_ID, start, 0.0, spaceling_spec)
+                .expect("valid lab spaceling");
+        let building = matches!(&ground, Ground::Bank(t) if t.layout.is_build())
+            || matches!(ground, Ground::Launch(_));
         if building {
             assert!(spaceling.equip_jetpack(1.));
         }
@@ -667,7 +702,7 @@ impl SpacelingLabState {
         {
             trial.loft = shelter::loft::survey(&physics, &spaceling, shelter::loft::HIGH_WATER);
         }
-        if bank.is_none() {
+        if matches!(ground, Ground::Planet(_)) {
             for sample in WOOD {
                 sample.insert(&mut physics, config.planet_angular_velocity);
             }
@@ -705,6 +740,14 @@ impl SpacelingLabState {
             physics,
             gravity_solver: GravitySolver::new(),
         }
+    }
+}
+
+impl SpacelingLabScenario {
+    pub fn vertical_launch(config: SpacelingLabConfig, demo: bool) -> SpacelingLabState {
+        SpacelingLabState::on_ground(config, |world, _| {
+            Ground::Launch(Box::new(launch::Course::new(world, demo)))
+        })
     }
 }
 
@@ -767,7 +810,28 @@ impl Scenario for SpacelingLabScenario {
         }
         let had_grip = state.grip().is_some();
         let delta = state.advance_ground(dt);
-        if state.shove_held && !state.shove_was_held {
+        if let Ground::Launch(course) = &mut state.ground {
+            let free = !state.grip_held && !state.control.jump_held && state.control.walk == 0.;
+            if free && !state.shove_held && course.flight.is_none() {
+                state.fastening.work_launch(
+                    course.cradle,
+                    &course.jet,
+                    &state.spaceling,
+                    &mut state.physics,
+                    state.facing,
+                    state.fasten_held,
+                    dt,
+                );
+            } else {
+                state.fastening.interrupt(state.fasten_held);
+            }
+            course.valve(
+                &state.spaceling,
+                &mut state.physics,
+                free && state.shove_held && !state.fasten_held,
+                dt,
+            );
+        } else if state.shove_held && !state.shove_was_held {
             let snapshot = state.spaceling_snapshot();
             let up = if state.gravity.length_squared() > 1e-6 {
                 state.gravity.normalized() * -1.0
@@ -807,6 +871,12 @@ impl Scenario for SpacelingLabScenario {
             state.slips += 1;
         }
         state.physics.step(dt);
+        if let Ground::Launch(course) = &mut state.ground {
+            state.physics.clear_body_forces(course.jet.body());
+            if course.flight.is_some() {
+                course.apogee = course.apogee.max(course.height(&state.physics));
+            }
+        }
         let spaceling = state.spaceling_snapshot();
         if let Ground::Bank(trial) = &mut state.ground {
             trial.step(
@@ -843,6 +913,7 @@ impl Scenario for SpacelingLabScenario {
             u8::from(state.builder_held),
             match &state.ground {
                 Ground::Planet(_) => 0,
+                Ground::Launch(_) => 10,
                 Ground::Bank(t) => match t.layout {
                     shelter::Layout::Bough => 1,
                     shelter::Layout::Counterweight => 2,
@@ -989,6 +1060,35 @@ impl Scenario for SpacelingLabScenario {
                 }
                 payload.extend(state.spaceling.energy().to_le_bytes());
                 payload.extend(state.fastening.progress().to_le_bytes());
+            }
+        }
+        if let Ground::Launch(c) = &state.ground {
+            let m = state.physics.motion(c.jet.body()).unwrap();
+            payload.extend(
+                c.cradle
+                    .guides
+                    .map(|peg| u8::from(peg.anchored(&state.physics))),
+            );
+            payload.extend([
+                u8::from(c.demo),
+                u8::from(c.cradle.mounted(&state.physics, &c.jet)),
+                u8::from(c.cradle.restrained(&state.physics)),
+                u8::from(c.burning),
+                u8::from(c.flight.is_some()),
+            ]);
+            for value in [
+                m.position.x,
+                m.position.y,
+                m.angle,
+                m.linear_velocity.x,
+                m.linear_velocity.y,
+                m.angular_velocity,
+                c.jet.remaining(),
+                c.height(&state.physics),
+                c.apogee,
+                state.fastening.progress(),
+            ] {
+                payload.extend(value.to_le_bytes());
             }
         }
         Observation { payload }

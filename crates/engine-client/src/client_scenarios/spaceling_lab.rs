@@ -34,6 +34,24 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     create,
 };
 
+pub(super) const LAUNCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spaceling-launch",
+    controls_help: concat!(
+        "Watch the flight or take over with J / RB. R restarts.\n",
+        "Hold I / top face for 1 s to peg each guide. Jump left with Space / A.\n",
+        "Grip with S / Down, slide the board right, release, then hold I to clamp.\n",
+        "Back away 2 m. Hold X / B to fire. Releasing ends the burn.\n",
+        "For a static test, use I again to pin the overhang. Pull it before launch.",
+    ),
+    create: |_, _, _, _, _| {
+        Ok(Box::new(SpacelingLabClientScenario {
+            state: SpacelingLabScenario::vertical_launch(Default::default(), true),
+            brain: None,
+        }))
+    },
+    ..REGISTRATION
+};
+
 struct SpacelingBrainHost {
     driver: LiveCreatureDriver,
     sensor: Arc<PolarSensor>,
@@ -83,7 +101,11 @@ fn create(
 
 impl ClientScenario for SpacelingLabClientScenario {
     fn registration(&self) -> &'static ScenarioRegistration {
-        &REGISTRATION
+        if self.state.is_launch_trial() {
+            &LAUNCH_REGISTRATION
+        } else {
+            &REGISTRATION
+        }
     }
 
     fn tick_model(&self) -> TickModel {
@@ -155,16 +177,17 @@ impl ClientScenario for SpacelingLabClientScenario {
 
     fn map_input(&self, input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
         let (walk, jump, shove, grip) = spaceling_controls(input);
+        let switch_layout = !self.state.is_launch_trial();
         vec![
             SpacelingLabAction {
                 walk,
                 jump_held: jump,
                 shove_held: shove,
                 grip_held: grip,
-                switch_held: input.surface_impact_held(0),
+                switch_held: switch_layout && input.surface_impact_held(0),
                 builder_held: input.surface_wings_held(0),
-                counterweight_held: input.spaceling_counterweight_held(),
-                scavenge_held: input.spaceling_scavenge_held(),
+                counterweight_held: switch_layout && input.spaceling_counterweight_held(),
+                scavenge_held: switch_layout && input.spaceling_scavenge_held(),
                 fasten_held: self.state.is_construction_trial() && input.spaceling_fasten_held(),
             }
             .encode(),
@@ -340,6 +363,49 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn launch_demo_hands_the_live_valve_to_keyboard_and_pad() {
+        let viewport = Viewport::new(800., 480.);
+        let mut lab = LAUNCH_REGISTRATION
+            .create(0, &Settings::default(), viewport, ScenarioStartMode::Normal)
+            .unwrap();
+        assert_eq!(lab.registration().id, "spaceling-launch");
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        let dt = Duration::from_nanos(16_666_667);
+        let step = |lab: &mut dyn ClientScenario, input: &mut ClientInput| {
+            let actions = lab.map_input(input, false);
+            lab.step(&actions, dt);
+        };
+        for _ in 0..717 {
+            step(lab.as_mut(), &mut input);
+        }
+        input.press(GameKey::P1Reverse);
+        step(lab.as_mut(), &mut input);
+        assert!(lab.runtime_diagnostics().contains("launch_burning=true"));
+        input.release(GameKey::P1Reverse);
+        pads.borrow_mut().set_seat(
+            0,
+            GamepadSeatInput {
+                connected: true,
+                east: true,
+                ..Default::default()
+            },
+        );
+        for _ in 0..59 {
+            step(lab.as_mut(), &mut input);
+        }
+        assert!(lab.runtime_diagnostics().contains("launch_charge=0.000"));
+        let frames = lab.render_frames(viewport);
+        let overlay = crate::render::raster_text_overlay(&frames, viewport, lab.frame_layout());
+        assert!(overlay.iter().any(|l| l.text == "ASCENT"));
+        pads.borrow_mut().set_seat(0, GamepadSeatInput::default());
+        for _ in 0..65 {
+            step(lab.as_mut(), &mut input);
+        }
+        assert!(lab.render_frames(viewport)[0].camera.center.y > 19.);
     }
 
     #[test]

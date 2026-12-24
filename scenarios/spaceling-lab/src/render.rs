@@ -15,6 +15,7 @@ use engine_rapier::{
 use crate::{BUMPS, FIXED_HZ, Ground, SpacelingLabState};
 
 mod bank;
+mod launch;
 
 const TERRAIN: RenderColor = RenderColor::rgb(0.09, 0.16, 0.23);
 const OUTLINE: RenderColor = RenderColor::rgb(0.28, 0.51, 0.6);
@@ -33,6 +34,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     let center = spaceling.motion.position;
     let mut frame = match &state.ground {
         Ground::Planet(_) => planet(state, center),
+        Ground::Launch(course) => launch::landscape(state, course, center),
         Ground::Bank(trial) => bank::landscape(state, trial, center),
     };
     let held = state.grip();
@@ -243,6 +245,9 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
         );
     }
 
+    if state.is_launch_trial() {
+        return frame;
+    }
     let prompt = if spaceling.needs_get_up() {
         "A / Space to get up when settled".to_owned()
     } else if let Ground::Bank(trial) = &state.ground {

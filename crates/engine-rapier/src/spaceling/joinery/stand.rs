@@ -5,7 +5,7 @@ use crate::spaceling::SpacelingSnapshot;
 use crate::{
     thruster::{self, Thruster},
     tree::LooseWood,
-    world::{AnchorSpec, ColliderId, CollisionGroups, ConnectionSpec, JointId, PhysicsWorld},
+    world::{AnchorSpec, ColliderId, ConnectionSpec, JointId, PhysicsWorld},
 };
 use engine_core::Vec2;
 use engine_material::{Beam, Connection, WOOD};
@@ -83,7 +83,8 @@ impl TestStand {
         if axis.dot(up) > -0.999 || root.distance_to(suit.motion.position) > REACH {
             return None;
         }
-        self.face_clamp(
+        Self::face_clamp(
+            self.timber,
             world,
             jet,
             root,
@@ -96,7 +97,7 @@ impl TestStand {
     /// A clamp on either face needs a steady contact and room on the
     /// timber for both corners of the casing. Never snap the bodies flush.
     pub(super) fn face_clamp(
-        self,
+        timber: LooseWood,
         world: &PhysicsWorld,
         jet: &Thruster,
         root: Vec2,
@@ -104,7 +105,7 @@ impl TestStand {
         half_span: Vec2,
         beam: Beam,
     ) -> Option<ConnectionSpec> {
-        let wall = solid(self.timber);
+        let wall = solid(timber);
         let hit = world
             .surface_contacts(jet.collider())
             .find(|c| c.collider == wall && Board::bears(c, -inward, Board::max_sink(world)))?;
@@ -122,7 +123,7 @@ impl TestStand {
             }
         }
         Some(ConnectionSpec {
-            root_body: self.timber.body,
+            root_body: timber.body,
             body: jet.body(),
             root,
             axis: -inward,
@@ -206,16 +207,9 @@ impl TestStand {
         let suit = self.operator(pilot, world)?;
         let pose = world.motion(jet.body())?;
         let axis = Vec2::from_radians(pose.angle);
-        let half = thruster::EXHAUST_LENGTH * 0.5;
         (self.clamped(world, jet)
             && pose.position.distance_to(suit.motion.position) >= 2.
-            && world.current_cuboid_is_clear(
-                pose.position - axis * (thruster::HALF.x + half),
-                pose.angle,
-                Vec2::new(half, thruster::NOZZLE_RADIUS),
-                CollisionGroups::ALL,
-                &[jet.body().entity],
-            ))
+            && jet.exhaust_clear(world))
         .then_some((suit, axis))
     }
 
