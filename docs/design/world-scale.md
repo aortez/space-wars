@@ -20,7 +20,11 @@ across scenarios.
 | Gravity | 18 m/s² at the ground | `engine_rapier::SURFACE_GRAVITY`. A tank's cannon is tuned to it. |
 
 Each thing has one size. Spacewars' pilot is the spaceling, and a scenario
-doesn't shrink or grow it, or anything else, to suit its camera.
+doesn't shrink or grow it, or anything else, to suit its camera. A spaceling
+is a small pilot inside a compact 0.9 m armored EVA exosuit weighing about
+0.25 t (~251 kg), built to survive 18 m/s² gravity, hard drops and ship
+ejections while delivering 2.2 kN of powered grip force to handle full-scale
+timber and salvaged machinery.
 Spacewars, Scorched Earth and the duel Clock hosts take their chassis from
 `engine_rapier::tank`. It measures 3.7 m over the wheels, stands about 1.5 m
 to the chassis top, and weighs about 33.02 t at world scale. All three games

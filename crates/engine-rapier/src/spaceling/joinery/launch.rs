@@ -1,10 +1,12 @@
 //! A casing rests on the two lips of a vent. The pegged guides stay on
 //! the bank. Only the clamped nose board goes with the motor.
-use super::{Board, GAP, REACH, SpacelingAssembly, TestStand, TimberPeg, right, solid};
+use super::{
+    Board, GAP, MAX_BEARING_SPIN, REACH, SpacelingAssembly, TestStand, TimberPeg, right, solid,
+};
 use crate::{
     thruster::{self, Thruster},
     tree::LooseWood,
-    world::{BodyId, ConnectionSpec, JointId, PhysicsWorld},
+    world::{BodyId, BodyKind, ConnectionSpec, JointId, PhysicsWorld},
 };
 use engine_core::Vec2;
 use engine_material::{Beam, Connection, WOOD};
@@ -20,11 +22,22 @@ pub struct LaunchCradle {
 }
 
 /// Issued by the first live pulse. Nothing here constrains the trajectory.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct VerticalFlight {
     motor: BodyId,
     board: BodyId,
     clamp: JointId,
+}
+
+/// Follow an intact single-hop anchor from a pegged sill to its rigid ground
+/// body. Lets operators, guides, and casing lips bear either directly on
+/// terrain or on timber sills anchored to that same terrain.
+fn ground_root(world: &PhysicsWorld, body: BodyId) -> BodyId {
+    world
+        .joints_on(body)
+        .filter_map(|id| world.connection(id))
+        .find(|c| c.failure.is_none() && c.body == body)
+        .map_or(body, |c| c.root_body)
 }
 
 impl LaunchCradle {
@@ -41,11 +54,12 @@ impl LaunchCradle {
         jet: &Thruster,
     ) -> Option<(Vec2, BodyId)> {
         let suit = pilot.snapshot(world)?;
-        let ground = world.collider_body(suit.support?.collider)?;
+        let ground = ground_root(world, world.collider_body(suit.support?.collider)?);
         let pose = world.motion(jet.body())?;
         let axis = Vec2::from_radians(pose.angle);
         let [table, stop] = self.guides;
-        if suit.needs_get_up()
+        if world.body_kind(ground) == Some(BodyKind::Dynamic)
+            || suit.needs_get_up()
             || suit.relative_speed.abs() > 0.12
             || pilot.grip(world).is_some()
             || table.timber.body == stop.timber.body
@@ -56,7 +70,7 @@ impl LaunchCradle {
         // distance around a curved bank with a different radial up.
         for peg in self.guides {
             let (_, angle) = world.connection_pose(peg.foot)?;
-            if world.collider_body(peg.support)? != ground
+            if ground_root(world, world.collider_body(peg.support)?) != ground
                 || !peg.anchored(world)
                 || axis.dot(Vec2::from_radians(angle)) < 0.99
             {
@@ -67,7 +81,8 @@ impl LaunchCradle {
     }
 
     // The pilot, guides and both casing edges can all touch different
-    // faces of one moving support. Measure slip at the nozzle itself.
+    // faces of one moving support, or timber sills anchored to it.
+    // Measure slip at the nozzle itself.
     fn seated(
         self,
         pilot: &SpacelingAssembly,
@@ -80,18 +95,21 @@ impl LaunchCradle {
         let slip =
             world.velocity_at_point(jet.body(), bell)? - world.velocity_at_point(ground, bell)?;
         if slip.length() > 0.05
-            || (pose.angular_velocity - world.motion(ground)?.angular_velocity).abs() > 0.05
+            || (pose.angular_velocity - world.motion(ground)?.angular_velocity).abs()
+                > MAX_BEARING_SPIN
         {
             return None;
         }
         let mut lips = [false; 2];
         for c in world.surface_contacts(jet.collider()) {
-            if world.collider_body(c.collider) != Some(ground)
-                || !Board::bears(&c, axis, Board::max_sink(world))
+            let Some(body) = world.collider_body(c.collider) else {
+                continue;
+            };
+            if ground_root(world, body) != ground || !Board::bears(&c, axis, Board::max_sink(world))
             {
                 continue;
             }
-            let point = world.body_point_to_world(ground, c.local_surface.position)?;
+            let point = world.body_point_to_world(body, c.local_surface.position)?;
             let offset = (point - bell).dot(right(axis));
             if offset.abs() >= thruster::NOZZLE_RADIUS {
                 lips[usize::from(offset > 0.)] = true;

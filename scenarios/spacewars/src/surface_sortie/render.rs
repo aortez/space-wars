@@ -152,7 +152,8 @@ pub(super) fn frame_with_storage(
         && (mining.held
             || (!state.is_grip_trial()
                 && observation.field_build.is_none()
-                && observation.workshop.is_none()))
+                && observation.workshop.is_none()
+                && observation.launch.is_none()))
         && let Some((start, end)) = mining.beam
     {
         line(
@@ -219,6 +220,9 @@ pub(super) fn frame_with_storage(
     }
     if let Some(shop) = observation.workshop {
         draw_workshop(&mut frame, shop);
+    }
+    if let Some(pad) = observation.launch {
+        draw_launch(&mut frame, pad);
     }
     if state.surface_comparison.is_some() {
         for (&index, terrain) in &state.world.terrain.planets {
@@ -1037,6 +1041,48 @@ fn draw_workshop(frame: &mut RenderFrame, shop: WorkshopObservation) {
         .foot
         .into_iter()
         .chain(shop.board_pins.into_iter().flatten())
+    {
+        layer.disc(pin, 0.065, LIGHT);
+        layer.disc(pin, 0.045, ORANGE);
+    }
+}
+
+fn draw_launch(frame: &mut RenderFrame, pad: LaunchObservation) {
+    use engine_core::{
+        canvas::{Canvas, Layer},
+        workshop,
+    };
+    use engine_rapier::thruster::{EXHAUST_LENGTH, HALF, NOZZLE_RADIUS};
+    let mut layer = Layer(frame, 6);
+    let axis = Vec2::from_radians(pad.angle);
+    if pad.burning {
+        let bell = pad.motor - axis * HALF.x;
+        let edge = Vec2::new(-axis.y, axis.x) * NOZZLE_RADIUS;
+        for (scale, color) in [(1., ORANGE), (0.65, LIGHT)] {
+            layer.polygon(
+                &[
+                    bell - edge * scale,
+                    bell + edge * scale,
+                    bell - axis * (EXHAUST_LENGTH * scale),
+                ],
+                color,
+            );
+        }
+    }
+    workshop::engine(&mut layer, pad.motor, pad.angle, HALF.x, pad.burning);
+    if let Some((root, angle)) = pad.clamp {
+        workshop::clamp(&mut layer, root, angle, pad.angle, HALF);
+    }
+    if let Some(point) = pad.hand {
+        layer.disc(point, 0.08, LIGHT);
+        layer.disc(point, 0.08 * pad.progress, CYAN);
+    }
+    for pin in pad
+        .sills
+        .into_iter()
+        .chain(pad.guides)
+        .chain([pad.restraint])
+        .flatten()
     {
         layer.disc(pin, 0.065, LIGHT);
         layer.disc(pin, 0.045, ORANGE);

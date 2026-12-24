@@ -14,7 +14,29 @@ fn handles<'a>(
         let mill = &shop.mill;
         (!mill.stand.clamped(world, &mill.jet)).then(|| mill.jet.collider())
     });
+    // Anchored launch-pad cribbing acts as the working deck underfoot; once
+    // cratered loose, the sills become ordinary grippable timber again.
+    let deck = terrain.launch.as_ref().map(|pad| {
+        [
+            pad.sills[0]
+                .anchored(world)
+                .then_some(pad.sills[0].timber.body.entity),
+            pad.sills[1]
+                .anchored(world)
+                .then_some(pad.sills[1].timber.body.entity),
+            world
+                .connection(engine_rapier::world::JointId::new(
+                    launch::CHEEK,
+                    engine_rapier::world::JointRole::PRIMARY,
+                ))
+                .is_some_and(|c| c.failure.is_none())
+                .then_some(launch::CHEEK),
+        ]
+    });
     move |id| {
+        if deck.is_some_and(|ids| ids.contains(&Some(id.entity))) {
+            return false;
+        }
         Some(id) == casing
             || fragments.contains(&id.entity.value())
             || terrain.wood.contains_key(&id.entity)

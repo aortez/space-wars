@@ -252,3 +252,225 @@ fn thrust_alone_tumbles_an_eccentric_load_in_free_flight() {
         }
     }
 }
+
+#[test]
+fn pegged_timber_sills_form_the_vent_throat_and_releasing_either_closes_the_valve() {
+    let angle = 0.52;
+    let spin = 0.015;
+    let turn = |v: Vec2| v.rotate_radians(angle);
+    let up = turn(Vec2::Y);
+    let gravity = up * -SURFACE_GRAVITY;
+    let mut w = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity,
+        solver_iterations: 8,
+        ..Default::default()
+    });
+    let floor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+    let face = |part| ColliderId::new(floor.entity, ColliderRole::PRIMARY, part);
+    let bank = |part, x| {
+        let mut c = ColliderSpec::cuboid(face(part), 2.0, 0.5);
+        c.local_position = Vec2::new(x, -0.5);
+        c
+    };
+    // A rough 1.0 m pit (one Spacewars terrain cell wide) between two banks,
+    // still far wider than a 24 cm motor casing.
+    assert!(w.insert_body(
+        floor,
+        BodySpec {
+            kind: BodyKind::KinematicVelocity,
+            angle,
+            angular_velocity: spin,
+            linear_velocity: turn(Vec2::X * 0.4),
+            ..Default::default()
+        },
+        &[bank(0, -2.5), bank(1, 2.5)],
+    ));
+    let sill_half = Vec2::new(0.75, 0.20);
+    let sill_top = 2. * sill_half.y;
+    let sill_xs = [-0.115 - sill_half.x, 0.115 + sill_half.x];
+    let sills: [TimberPeg; 2] = std::array::from_fn(|i| {
+        let piece = timber(i as u64 + 10, sill_half);
+        let position = turn(Vec2::new(sill_xs[i], sill_half.y));
+        let velocity = w.velocity_at_point(floor, position).unwrap();
+        assert!(piece.insert(
+            &mut w,
+            BodySpec {
+                position,
+                angle,
+                linear_velocity: velocity,
+                angular_velocity: spin,
+                ..Default::default()
+            }
+        ));
+        let foot = JointId::new(piece.body.entity, JointRole::PRIMARY);
+        let pin_x = sill_xs[i];
+        w.set_damping(piece.body, crate::tree::DRAG, crate::tree::DRAG);
+        w.insert_connection(
+            foot,
+            ConnectionSpec {
+                root_body: floor,
+                body: piece.body,
+                root: turn(Vec2::new(pin_x, 0.)),
+                axis: up,
+                connection: Connection::new(WOOD, Beam::new(0.15, 0.20, sill_top)).unwrap(),
+                bends: false,
+            },
+        )
+        .unwrap();
+        TimberPeg {
+            timber: piece,
+            support: face(i as u16),
+            foot,
+        }
+    });
+    let guides: [TimberPeg; 2] = std::array::from_fn(|i| {
+        let x = if i == 0 { -0.273 } else { 0.41 };
+        let half = if i == 0 {
+            Vec2::new(0.151, thruster::HALF.x)
+        } else {
+            Vec2::new(0.16, 0.25)
+        };
+        let piece = timber(i as u64 + 3, half);
+        let root = turn(Vec2::new(x, sill_top));
+        let position = root + up * half.y;
+        let velocity = w.velocity_at_point(floor, position).unwrap();
+        assert!(piece.insert(
+            &mut w,
+            BodySpec {
+                position,
+                angle,
+                linear_velocity: velocity,
+                angular_velocity: spin,
+                ..Default::default()
+            }
+        ));
+        let foot = JointId::new(piece.body.entity, JointRole::PRIMARY);
+        w.insert_connection(
+            foot,
+            ConnectionSpec {
+                root_body: sills[i].timber.body,
+                body: piece.body,
+                root,
+                axis: up,
+                connection: Connection::new(WOOD, Beam::new(0.15, 0.15, half.y * 2.)).unwrap(),
+                bends: false,
+            },
+        )
+        .unwrap();
+        TimberPeg {
+            timber: piece,
+            support: solid(sills[i].timber),
+            foot,
+        }
+    });
+    let motor_pos = turn(Vec2::Y * (sill_top + thruster::HALF.x));
+    let motor_vel = w.velocity_at_point(floor, motor_pos).unwrap();
+    let mut jet = Thruster::insert(
+        &mut w,
+        PhysicsId::new(5),
+        BodyMotion {
+            position: motor_pos,
+            angle: angle + FRAC_PI_2,
+            linear_velocity: motor_vel,
+            angular_velocity: spin,
+        },
+    )
+    .unwrap();
+    let board = timber(6, FLOORBOARD_HALF);
+    let board_pos = turn(Vec2::Y * (sill_top + 2. * thruster::HALF.x + board.half.x));
+    let board_vel = w.velocity_at_point(floor, board_pos).unwrap();
+    assert!(board.insert(
+        &mut w,
+        BodySpec {
+            position: board_pos,
+            angle: angle + FRAC_PI_2,
+            linear_velocity: board_vel,
+            angular_velocity: spin,
+            ..Default::default()
+        }
+    ));
+    let rig = LaunchCradle {
+        guides,
+        board,
+        clamp: JointId::new(jet.body().entity, JointRole::PRIMARY),
+        restraint: JointId::new(board.body.entity, JointRole::PRIMARY),
+    };
+    // Pilot stands on the left sill to clamp the nose board.
+    let pilot_pos = turn(Vec2::new(-0.65, sill_top + 0.45));
+    let mut pilot = SpacelingAssembly::insert(
+        &mut w,
+        PhysicsId::new(2),
+        pilot_pos,
+        angle,
+        SpacelingSpec::default(),
+    )
+    .unwrap();
+    assert!(w.set_velocity(
+        pilot.body(),
+        w.velocity_at_point(floor, pilot_pos).unwrap(),
+        spin,
+        true
+    ));
+    let mut tool = Fastening::default();
+    let step_pad = |w: &mut PhysicsWorld, pilot: &mut SpacelingAssembly, walk: f32| {
+        let floor_pose = w.motion(floor).unwrap();
+        let g = Vec2::Y.rotate_radians(floor_pose.angle) * -SURFACE_GRAVITY;
+        assert!(w.set_gravity(g));
+        pilot.apply_control(
+            w,
+            SpacelingControl {
+                walk,
+                jump_held: false,
+            },
+            g,
+            DT,
+        );
+        w.step(DT);
+    };
+    for tick in 0..140 {
+        step_pad(&mut w, &mut pilot, 0.);
+        if tick >= 60 && !rig.mounted(&w, &jet) {
+            tool.work_launch(rig, &jet, &pilot, &mut w, 1., true, DT);
+        }
+    }
+    assert!(rig.mounted(&w, &jet));
+
+    // Walk off the sill onto the rock bank 2.6 m clear of the motor and settle.
+    for tick in 0..200 {
+        let floor_pose = w.motion(floor).unwrap();
+        let along = Vec2::from_radians(floor_pose.angle);
+        let x = (w.motion(pilot.body()).unwrap().position - floor_pose.position).dot(along);
+        let walk = if tick < 160 {
+            (-2.6 - x).clamp(-0.5, 0.5)
+        } else {
+            0.
+        };
+        step_pad(&mut w, &mut pilot, walk);
+    }
+    assert!(rig.ready(&pilot, &w, &jet));
+
+    // Releasing either sill's ground anchor immediately disarms ignition
+    // without spending propellant.
+    for sill in sills {
+        let mut broken = w.clone();
+        let mut spare = jet.clone();
+        assert!(broken.remove_connection(sill.foot));
+        assert!(!rig.ready(&pilot, &broken, &spare));
+        assert!(rig.ignite(&pilot, &mut broken, &mut spare, DT).is_none());
+        assert_eq!(spare.remaining(), thruster::BURN_SECONDS);
+    }
+
+    // With both sills anchored, ignition succeeds and climbs cleanly.
+    let flight = rig.ignite(&pilot, &mut w, &mut jet, DT).unwrap();
+    for _ in 0..15 {
+        w.step(DT);
+        w.clear_body_forces(jet.body());
+        assert_eq!(flight.fire(&mut w, &mut jet, DT), DT);
+    }
+    w.step(DT);
+    w.clear_body_forces(jet.body());
+    let climb = (w.motion(jet.body()).unwrap().position - w.motion(floor).unwrap().position)
+        .dot(up)
+        - (sill_top + thruster::HALF.x);
+    assert!(climb > 0.4, "expected lift off sill pad, got {climb}");
+}

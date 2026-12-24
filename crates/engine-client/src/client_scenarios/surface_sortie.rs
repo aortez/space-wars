@@ -200,6 +200,29 @@ pub(super) const WORKSHOP_REGISTRATION: ScenarioRegistration = ScenarioRegistrat
     ..TERRAIN_REGISTRATION
 };
 
+pub(super) const LAUNCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-launch",
+    controls_help: concat!(
+        "Hold RB / J for a second to peg the stop. Hop left over the vent with A / Space.\n",
+        "Walk up to the loading table and hold RB / J to peg it onto the left sill.\n",
+        "Tap Down / S to grip the board, slide it flush against the stop, tap to release.\n",
+        "Let it settle, then hold RB / J to clamp the board onto the motor nose.\n",
+        "Optional proof: hold RB / J to pin the overhang, back 2 m clear, hold pad X / K.\n",
+        "Pull the proof pin with RB / J, stand 2 m clear, hold pad X / K to launch.\n",
+        "RT / E mines the rock banks. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_launch_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-launch",
+                detail: "Could not excavate and crib the planetary launch pad".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..TERRAIN_REGISTRATION
+};
+
 pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars-tank-control",
     controls_help: concat!(
@@ -919,6 +942,9 @@ impl ClientScenario for SurfaceSortieClientScenario {
         if self.state.is_workshop_trial() {
             return &WORKSHOP_REGISTRATION;
         }
+        if self.state.is_launch_trial() {
+            return &LAUNCH_REGISTRATION;
+        }
         if self.tank_control_lab {
             return &TANK_CONTROL_REGISTRATION;
         }
@@ -1334,6 +1360,93 @@ mod tests {
     use super::*;
     use crate::input::{GameKey, GamepadInput, GamepadSeatInput};
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn launch_shares_the_tool_and_valve_between_keyboard_and_pad() {
+        let viewport = Viewport::new(800., 480.);
+        let mut scenario = LAUNCH_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-launch");
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        input.press(GameKey::P1Wing);
+        for tick in 0..60 {
+            if tick == 30 {
+                input.release(GameKey::P1Wing);
+                pads.borrow_mut().set_seat(
+                    0,
+                    GamepadSeatInput {
+                        connected: true,
+                        right_bumper: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+        }
+        assert!(host.state.launch(0).unwrap().guides[1].is_some());
+        for pad in [false, true] {
+            pads.borrow_mut().set_seat(
+                0,
+                GamepadSeatInput {
+                    connected: pad,
+                    west: pad,
+                    ..Default::default()
+                },
+            );
+            if !pad {
+                input.press(GameKey::P1Cannon);
+            }
+            let actions = host.map_input(&mut input, false);
+            assert!(
+                actions
+                    .iter()
+                    .find_map(SurfaceImpactAction::decode)
+                    .unwrap()
+                    .1
+                    .held
+            );
+            assert!(
+                !actions
+                    .iter()
+                    .find_map(SurfaceMiningAction::decode)
+                    .unwrap()
+                    .1
+                    .held
+            );
+            assert_eq!(
+                actions
+                    .iter()
+                    .find_map(SurfaceSortieAction::decode)
+                    .unwrap()
+                    .1,
+                SurfaceSortieAction::default()
+            );
+            input.release(GameKey::P1Cannon);
+        }
+        let restarted = LAUNCH_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
 
     #[test]
     fn workshop_shares_the_tool_and_valve_between_keyboard_and_pad() {

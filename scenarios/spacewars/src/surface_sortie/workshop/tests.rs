@@ -294,8 +294,7 @@ fn an_overloaded_clamp_keeps_its_failure_record() {
     assert_eq!(mill(&s).jet.remaining(), work.remaining);
 }
 
-#[test]
-fn refit_the_same_jet_saw_three_boards_and_pin_the_first() {
+pub(crate) fn low_mill_ready() -> State {
     let mut s = at_valve();
     hold(&mut s, 30, false, true);
     walk(&mut s, -1.07, 170, 0.6, false);
@@ -315,6 +314,13 @@ fn refit_the_same_jet_saw_three_boards_and_pin_the_first() {
     }
     let work = s.workshop(0).unwrap();
     assert!(work.low && work.foot.is_some() && !work.ready);
+    s
+}
+
+#[test]
+fn refit_the_same_jet_saw_three_boards_and_pin_the_first() {
+    let mut s = low_mill_ready();
+    let work = s.workshop(0).unwrap();
     let mut crater = s.clone();
     let frame = s.planet_motion(0);
     let hole = (work.foot.unwrap() - frame.position).rotate_radians(-frame.angle);
