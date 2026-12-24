@@ -261,6 +261,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
             decision_ticks: spacewars_ai::c3::DECISION_TICKS,
             controls: vec![DuckControls::default()],
             crow_controls: Vec::new(),
+            tank_controls: Vec::new(),
             behavior: None,
         };
         Replay {
@@ -1270,6 +1271,7 @@ fn pick_best_replay_prefers_active_primary_tier_over_higher_scoring_review_visit
             decision_ticks: spacewars_ai::c3::DECISION_TICKS,
             controls: vec![DuckControls::default()],
             crow_controls: Vec::new(),
+            tank_controls: Vec::new(),
             behavior: None,
         };
         Replay {
@@ -1565,6 +1567,64 @@ fn clock_crow_curriculum_runs_resumes_validates_replays_and_analyzes() {
     )
     .unwrap();
     assert_eq!(report.recipe, creature_task::CLOCK_CROW_RECIPE);
+    assert_eq!(report.scripted.exit_rate, 1.0);
+    assert_eq!(report.runs[0].tier_ladder.len(), 3);
+}
+
+#[test]
+fn clock_tank_curriculum_runs_resumes_validates_replays_and_analyzes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 2,
+        cases_per_generation: 1,
+        workers: 2,
+        ..TrainerConfig::clock_tank()
+    };
+    assert_eq!(config.task, CreatureTask::ClockTank);
+    let mut job = Trainer::new(config, dir.clone()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert_eq!(g1.config.task, CreatureTask::ClockTank);
+    assert_eq!(g1.curriculum_tier, Some(0));
+    assert_eq!(
+        g1.best.case.pattern(),
+        CoursePattern::ClockTank(engine_common::ClockTankCoursePattern::TankRange)
+    );
+    assert!(
+        !g1.best.tank_controls.is_empty()
+            && g1.best.controls.is_empty()
+            && g1.best.crow_controls.is_empty(),
+        "tank replay must store tank_controls_v1 trace"
+    );
+    g1.best.validate_replay().unwrap();
+    drop(job);
+
+    let mut resumed = Trainer::resume(dir.clone()).unwrap();
+    let g2 = resumed.run_generation().unwrap();
+    assert_eq!(g2.generation, 2);
+    assert_eq!(g2.config.task, CreatureTask::ClockTank);
+    g2.best.validate_replay().unwrap();
+    drop(resumed);
+
+    let report = crate::duck_analysis::analyze_runs(
+        std::slice::from_ref(&dir),
+        &crate::duck_analysis::AnalysisConfig {
+            suite: crate::duck_analysis::AnalysisSuite::Auto,
+            seed: 9,
+            cases_per_pattern: 1,
+            population_sample: 2,
+            archive_points: 2,
+            untrained_count: 1,
+            probe_observations: 12,
+            include_lesions: true,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(report.recipe, creature_task::CLOCK_TANK_RECIPE);
     assert_eq!(report.scripted.exit_rate, 1.0);
     assert_eq!(report.runs[0].tier_ladder.len(), 3);
 }

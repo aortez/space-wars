@@ -1138,6 +1138,7 @@ impl Playback {
                     match case.task() {
                         CreatureTask::ClockDuck => " · Ledge".into(),
                         CreatureTask::ClockCrow => " · Flight".into(),
+                        CreatureTask::ClockTank => " · Ready".into(),
                         CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => {
                             " · Knocked".into()
                         }
@@ -1152,6 +1153,7 @@ impl Playback {
         let pattern_name = match case.pattern() {
             engine_common::CoursePattern::ClockDuck(p) => format!("{p:?}"),
             engine_common::CoursePattern::ClockCrow(p) => p.label().to_owned(),
+            engine_common::CoursePattern::ClockTank(p) => p.label().to_owned(),
             engine_common::CoursePattern::SpacelingFlat(p) => p.label().to_owned(),
             engine_common::CoursePattern::SpacelingPlanet(p) => p.label().to_owned(),
         };
@@ -1207,6 +1209,7 @@ mod tests {
                 ticks.div_ceil(u64::from(DECISION_TICKS)) as usize
             ],
             crow_controls: Vec::new(),
+            tank_controls: Vec::new(),
             behavior: None,
         };
         let mut value = serde_json::to_value(&visit).unwrap();
@@ -1569,6 +1572,58 @@ mod tests {
         assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
         assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
         assert_eq!(d.rising_channel(), 2);
+
+        let mut scripted = Playback::new_scripted(case).unwrap();
+        for _ in 0..30 {
+            scripted.step();
+        }
+        assert_eq!(scripted.current_tick(), 30);
+    }
+
+    #[test]
+    fn clock_tank_live_playback_renders_and_supports_memory_lesion() {
+        let case = creature_task::qualification_cases(
+            CreatureTask::ClockTank,
+            13,
+            1,
+            &[CoursePattern::ClockTank(
+                engine_common::ClockTankCoursePattern::TankDigits,
+            )],
+        )[0][0];
+        let genome = Arc::new(C3Genome::random_for_binding(
+            89,
+            0,
+            engine_common::brain_controls::BrainBinding::tank(),
+        ));
+        let inspect = Arc::new(AtomicBool::new(true));
+        let mut live = Playback::new_live(
+            "Tank".into(),
+            1,
+            Arc::clone(&genome),
+            case,
+            C3Lesion::NoMemory,
+            inspect,
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while live.current_tick() < 20 {
+            assert!(std::time::Instant::now() < deadline);
+            if live.ready() {
+                live.step();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(live.error, None);
+        let (id, details, image) = live.frame(320, 240);
+        assert!(id.contains("Tank"));
+        assert!(details.contains("Digits"), "details={details}");
+        let img = image.expect("clock tank playback must render a frame");
+        assert!(img.size().width > 0 && img.size().height > 0);
+        let d = live.decision().expect("clock tank decision present");
+        assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
+        assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
+        assert_eq!(d.rising_channel(), 3);
 
         let mut scripted = Playback::new_scripted(case).unwrap();
         for _ in 0..30 {

@@ -2682,14 +2682,16 @@ pub enum CreatureTask {
     #[default]
     ClockDuck,
     ClockCrow,
+    ClockTank,
     SpacelingFlat,
     SpacelingPlanet,
 }
 
 impl CreatureTask {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::ClockDuck,
         Self::ClockCrow,
+        Self::ClockTank,
         Self::SpacelingFlat,
         Self::SpacelingPlanet,
     ];
@@ -2698,6 +2700,7 @@ impl CreatureTask {
         match self {
             Self::ClockDuck => "clock-duck",
             Self::ClockCrow => "clock-crow",
+            Self::ClockTank => "clock-tank",
             Self::SpacelingFlat => "spaceling-flat",
             Self::SpacelingPlanet => "spaceling-planet",
         }
@@ -2707,6 +2710,7 @@ impl CreatureTask {
         match self {
             Self::ClockDuck => "Clock Duck",
             Self::ClockCrow => "Clock Crow",
+            Self::ClockTank => "Clock Tank",
             Self::SpacelingFlat => "Spaceling (Flat)",
             Self::SpacelingPlanet => "Spaceling (Planet)",
         }
@@ -2716,6 +2720,7 @@ impl CreatureTask {
         match self {
             Self::ClockDuck => "Duck",
             Self::ClockCrow => "Crow",
+            Self::ClockTank => "Tank",
             Self::SpacelingFlat => "Spaceling",
             Self::SpacelingPlanet => "Planet",
         }
@@ -2724,7 +2729,8 @@ impl CreatureTask {
     pub const fn next(self) -> Self {
         match self {
             Self::ClockDuck => Self::ClockCrow,
-            Self::ClockCrow => Self::SpacelingFlat,
+            Self::ClockCrow => Self::ClockTank,
+            Self::ClockTank => Self::SpacelingFlat,
             Self::SpacelingFlat => Self::SpacelingPlanet,
             Self::SpacelingPlanet => Self::ClockDuck,
         }
@@ -2734,6 +2740,7 @@ impl CreatureTask {
         match value.trim().to_ascii_lowercase().as_str() {
             "clock-duck" | "clock_duck" | "duck" | "clock" => Some(Self::ClockDuck),
             "clock-crow" | "clock_crow" | "crow" => Some(Self::ClockCrow),
+            "clock-tank" | "clock_tank" | "tank" | "tanks" => Some(Self::ClockTank),
             "spaceling-flat" | "spaceling_flat" | "spaceling" => Some(Self::SpacelingFlat),
             "spaceling-planet" | "spaceling_planet" | "planet" => Some(Self::SpacelingPlanet),
             _ => None,
@@ -2744,6 +2751,7 @@ impl CreatureTask {
         match self {
             Self::ClockDuck => brain_controls::BodyProfile::duck(),
             Self::ClockCrow => brain_controls::BodyProfile::crow(),
+            Self::ClockTank => brain_controls::BodyProfile::tank(),
             Self::SpacelingFlat | Self::SpacelingPlanet => brain_controls::BodyProfile::spaceling(),
         }
     }
@@ -2752,6 +2760,7 @@ impl CreatureTask {
         match self {
             Self::ClockDuck => ClockDuckCoursePattern::CURRICULUM_2D.len(),
             Self::ClockCrow => ClockCrowCoursePattern::CURRICULUM.len(),
+            Self::ClockTank => ClockTankCoursePattern::CURRICULUM.len(),
             Self::SpacelingFlat => SpacelingCoursePattern::CURRICULUM.len(),
             Self::SpacelingPlanet => SpacelingPlanetCoursePattern::CURRICULUM.len(),
         }
@@ -2766,6 +2775,10 @@ impl CreatureTask {
             Self::ClockCrow => ClockCrowCoursePattern::CURRICULUM
                 .into_iter()
                 .map(CoursePattern::ClockCrow)
+                .collect(),
+            Self::ClockTank => ClockTankCoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::ClockTank)
                 .collect(),
             Self::SpacelingFlat => SpacelingCoursePattern::CURRICULUM
                 .into_iter()
@@ -2782,6 +2795,7 @@ impl CreatureTask {
         match self {
             Self::ClockDuck => CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps),
             Self::ClockCrow => CoursePattern::ClockCrow(ClockCrowCoursePattern::CrowPerches),
+            Self::ClockTank => CoursePattern::ClockTank(ClockTankCoursePattern::TankRange),
             Self::SpacelingFlat => CoursePattern::SpacelingFlat(SpacelingCoursePattern::FlatGaps),
             Self::SpacelingPlanet => {
                 CoursePattern::SpacelingPlanet(SpacelingPlanetCoursePattern::PlanetLoop)
@@ -2848,6 +2862,69 @@ impl ClockCrowCoursePattern {
             "crow-perches" | "crow_perches" | "perches" => Some(Self::CrowPerches),
             "crow-digits" | "crow_digits" => Some(Self::CrowDigits),
             "crow-forage" | "crow_forage" | "forage" => Some(Self::CrowForage),
+            _ => None,
+        }
+    }
+}
+
+/// Curriculum tiers for Clock Tanks / Scorched Earth (`tank_controls_v1` +
+/// `tank_polar_v1`). Serde slugs stay disjoint from Duck, Crow, and Spaceling
+/// patterns for untagged [`CoursePattern`] roundtrips.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockTankCoursePattern {
+    /// Tier 0: clean seeded hills, stationary target (no return fire); learn aiming, power, bracketing, and slope stability.
+    #[default]
+    TankRange,
+    /// Tier 1: destructible Clock digits overhead + `Sweep`/`Reactive` opponent firing back.
+    TankDigits,
+    /// Tier 2: full Clock Tanks destructible hills + digits vs. `Reactive` (with dodge) and `Plotted` CPUs.
+    TankDuel,
+}
+
+impl ClockTankCoursePattern {
+    pub const CURRICULUM: [Self; 3] = [Self::TankRange, Self::TankDigits, Self::TankDuel];
+
+    pub const ALL: [Self; 3] = Self::CURRICULUM;
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::TankRange => 0,
+            Self::TankDigits => 1,
+            Self::TankDuel => 2,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::TankRange),
+            1 => Some(Self::TankDigits),
+            2 => Some(Self::TankDuel),
+            _ => None,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::TankRange => "tank-range",
+            Self::TankDigits => "tank-digits",
+            Self::TankDuel => "tank-duel",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TankRange => "Range",
+            Self::TankDigits => "Digits",
+            Self::TankDuel => "Duel",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "tank-range" | "tank_range" | "range" => Some(Self::TankRange),
+            "tank-digits" | "tank_digits" => Some(Self::TankDigits),
+            "tank-duel" | "tank_duel" | "duel" => Some(Self::TankDuel),
             _ => None,
         }
     }
@@ -3041,6 +3118,7 @@ impl SpacelingPlanetCoursePattern {
 pub enum CoursePattern {
     ClockDuck(ClockDuckCoursePattern),
     ClockCrow(ClockCrowCoursePattern),
+    ClockTank(ClockTankCoursePattern),
     SpacelingFlat(SpacelingCoursePattern),
     SpacelingPlanet(SpacelingPlanetCoursePattern),
 }
@@ -3056,6 +3134,7 @@ impl CoursePattern {
         match self {
             Self::ClockDuck(_) => CreatureTask::ClockDuck,
             Self::ClockCrow(_) => CreatureTask::ClockCrow,
+            Self::ClockTank(_) => CreatureTask::ClockTank,
             Self::SpacelingFlat(_) => CreatureTask::SpacelingFlat,
             Self::SpacelingPlanet(_) => CreatureTask::SpacelingPlanet,
         }
@@ -3065,6 +3144,7 @@ impl CoursePattern {
         match self {
             Self::ClockDuck(p) => p.slug(),
             Self::ClockCrow(p) => p.slug(),
+            Self::ClockTank(p) => p.slug(),
             Self::SpacelingFlat(p) => p.slug(),
             Self::SpacelingPlanet(p) => p.slug(),
         }
@@ -3074,6 +3154,7 @@ impl CoursePattern {
         match self {
             Self::ClockDuck(p) => p.label(),
             Self::ClockCrow(p) => p.label(),
+            Self::ClockTank(p) => p.label(),
             Self::SpacelingFlat(p) => p.label(),
             Self::SpacelingPlanet(p) => p.label(),
         }
@@ -3083,6 +3164,7 @@ impl CoursePattern {
         match self {
             Self::ClockDuck(p) => p.tier_2d(),
             Self::ClockCrow(p) => Some(p.tier()),
+            Self::ClockTank(p) => Some(p.tier()),
             Self::SpacelingFlat(p) => Some(p.tier()),
             Self::SpacelingPlanet(p) => Some(p.tier()),
         }
@@ -3102,6 +3184,10 @@ impl CoursePattern {
                 Some(p) => Some(Self::ClockCrow(p)),
                 None => None,
             },
+            CreatureTask::ClockTank => match ClockTankCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::ClockTank(p)),
+                None => None,
+            },
             CreatureTask::SpacelingFlat => match SpacelingCoursePattern::from_tier(tier) {
                 Some(p) => Some(Self::SpacelingFlat(p)),
                 None => None,
@@ -3114,8 +3200,9 @@ impl CoursePattern {
     }
 
     pub fn parse_slug(value: &str) -> Option<Self> {
-        ClockCrowCoursePattern::parse_slug(value)
-            .map(Self::ClockCrow)
+        ClockTankCoursePattern::parse_slug(value)
+            .map(Self::ClockTank)
+            .or_else(|| ClockCrowCoursePattern::parse_slug(value).map(Self::ClockCrow))
             .or_else(|| SpacelingPlanetCoursePattern::parse_slug(value).map(Self::SpacelingPlanet))
             .or_else(|| SpacelingCoursePattern::parse_slug(value).map(Self::SpacelingFlat))
             .or_else(|| ClockDuckCoursePattern::parse_slug(value).map(Self::ClockDuck))
@@ -3138,6 +3225,10 @@ impl CoursePattern {
             CreatureTask::ClockCrow => match lower.as_str() {
                 "digits" => Some(Self::ClockCrow(ClockCrowCoursePattern::CrowDigits)),
                 _ => ClockCrowCoursePattern::parse_slug(&lower).map(Self::ClockCrow),
+            },
+            CreatureTask::ClockTank => match lower.as_str() {
+                "digits" => Some(Self::ClockTank(ClockTankCoursePattern::TankDigits)),
+                _ => ClockTankCoursePattern::parse_slug(&lower).map(Self::ClockTank),
             },
             CreatureTask::SpacelingFlat => {
                 SpacelingCoursePattern::parse_slug(&lower).map(Self::SpacelingFlat)

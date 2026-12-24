@@ -59,6 +59,8 @@ pub enum AnalysisSuite {
     Classic1d,
     /// Evaluate all three Joust Clock Crow curriculum tiers (`crow-perches..crow-forage`).
     ClockCrow,
+    /// Evaluate all three Clock Tank artillery curriculum tiers (`tank-range..tank-duel`).
+    ClockTank,
     /// Evaluate all four flat Spaceling curriculum tiers (`flat-gaps..rough-shove`).
     SpacelingFlat,
     /// Evaluate all four curved rotating-planet Spaceling curriculum tiers (`planet-loop..planet-shove`).
@@ -339,10 +341,13 @@ impl SensoryPathway {
             Self::Goal => {
                 dst.self_goal[..2].copy_from_slice(&src.self_goal[..2]);
                 dst.crow_extras[4..7].copy_from_slice(&src.crow_extras[4..7]);
+                dst.tank_extras[5] = src.tank_extras[5];
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].copy_from_slice(&src.self_goal[2..27]);
                 dst.crow_extras[..4].copy_from_slice(&src.crow_extras[..4]);
+                dst.tank_extras[..5].copy_from_slice(&src.tank_extras[..5]);
+                dst.tank_extras[6..10].copy_from_slice(&src.tank_extras[6..10]);
             }
             Self::PrevControls => dst.self_goal[27..31].copy_from_slice(&src.self_goal[27..31]),
             Self::Cells => dst.geometry.cells.clone_from(&src.geometry.cells),
@@ -358,10 +363,13 @@ impl SensoryPathway {
             Self::Goal => {
                 dst.self_goal[..2].fill(0.0);
                 dst.crow_extras[4..7].fill(0.0);
+                dst.tank_extras[5] = 0.0;
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].fill(0.0);
                 dst.crow_extras[..4].fill(0.0);
+                dst.tank_extras[..5].fill(0.0);
+                dst.tank_extras[6..10].fill(0.0);
             }
             Self::PrevControls => dst.self_goal[27..31].fill(0.0),
             Self::Cells => dst.geometry.cells.fill([0.0; 2]),
@@ -871,6 +879,7 @@ pub fn run_profiled_reference(
             decision_ticks: DECISION_TICKS,
             controls: Vec::new(),
             crow_controls: Vec::new(),
+            tank_controls: Vec::new(),
             behavior: None,
         },
         telemetry: state.finish(),
@@ -927,6 +936,7 @@ fn run_profiled(
             decision_ticks: DECISION_TICKS,
             controls: Vec::new(),
             crow_controls: Vec::new(),
+            tank_controls: Vec::new(),
             behavior: None,
         },
         state.finish(),
@@ -2149,6 +2159,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Parkour),
         ],
         AnalysisSuite::ClockCrow => CreatureTask::ClockCrow.curriculum_tiers(),
+        AnalysisSuite::ClockTank => CreatureTask::ClockTank.curriculum_tiers(),
         AnalysisSuite::SpacelingFlat => CreatureTask::SpacelingFlat.curriculum_tiers(),
         AnalysisSuite::SpacelingPlanet => CreatureTask::SpacelingPlanet.curriculum_tiers(),
         AnalysisSuite::Auto => {
@@ -2161,6 +2172,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
                     .map(CoursePattern::ClockDuck)
                     .collect(),
                 CreatureTask::ClockCrow
+                | CreatureTask::ClockTank
                 | CreatureTask::SpacelingFlat
                 | CreatureTask::SpacelingPlanet => task.curriculum_tiers(),
             };

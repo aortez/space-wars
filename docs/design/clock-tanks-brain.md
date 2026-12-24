@@ -152,15 +152,19 @@ In live **Clock Tanks** and standalone **Scorched Earth**:
    is projected at `~15–20 s/gen` — fast enough for full multi-island evolution
    without altering terrain or cannon physics.
 
-### Slice 2 — `tank_polar_v1`, T0–T2 Curriculum, Trainer & UI
+### Slice 2 — `tank_polar_v1`, T0–T2 Curriculum, Trainer & UI (implemented)
 
-1. Extend `CreatureObservation` with `TANK_EXTRA_FEATURES`, add
-   `CreatureTask::ClockTank` + `ClockTankCoursePattern` (`tank-range`,
-   `tank-digits`, `tank-duel`), and bind `C3Genome` (`self_width = 41`).
-2. Build combat-only `TankEpisode` + scripted reference baseline (proving
-   100% T0–T1 solvability and strong T2 win rate via ordinary `tank_controls_v1`).
-3. Wire `engine-agent` (`--recipe tank-clock`) and `engine-client` training UI
-   + Brain Inspector (`Drive`, `Aim`, `Power`, `Fire`).
+1. Extended `CreatureObservation` with `TANK_EXTRA_FEATURES` (`10` features,
+   `self_width = 41`), added `CreatureTask::ClockTank` +
+   `ClockTankCoursePattern` (`tank-range`, `tank-digits`, `tank-duel`), and
+   generalized `C3Genome` (`SensesSchema::{Creature, Crow, Tank}`).
+2. Built combat-only `TankEpisode` (`scenarios/clock/src/events/tanks/episode.rs`)
+   with shared `observe_tank_into` and scripted reference baseline using ONLY
+   ordinary continuous `tank_controls_v1` actuators (`100%` on T0 `TankRange`,
+   strong T1 `TankDigits` & T2 `TankDuel` win rates against live CPUs).
+3. Wired `engine-agent` (`--recipe tank-clock`, `clock_tank_duel_v1`,
+   `tank_controls` replay traces, `AnalysisSuite::ClockTank`, `LiveCreatureDriver::decide_tank`)
+   and `engine-client` training UI + Brain Inspector (`Drive`, `Aim`, `Power`, `Fire`).
 
 ### Slice 3 — Live Neural Clock Tanks & Scorched Earth Duels
 

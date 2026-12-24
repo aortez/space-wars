@@ -314,6 +314,7 @@ pub fn continuous_progress_percent(g: &GenerationSummary) -> f32 {
     let legs_per_visit = match g.config.task {
         CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => 2.0,
         CreatureTask::ClockCrow => 3.0,
+        CreatureTask::ClockTank => 4.0,
         CreatureTask::ClockDuck => {
             let is_2d = g.config.auto_curriculum
                 || (!g.config.case_mix.is_empty()
@@ -353,6 +354,9 @@ fn short_mix_label(
             CreatureTask::ClockCrow => engine_common::ClockCrowCoursePattern::from_tier(tier)
                 .unwrap_or(engine_common::ClockCrowCoursePattern::CrowForage)
                 .label(),
+            CreatureTask::ClockTank => engine_common::ClockTankCoursePattern::from_tier(tier)
+                .unwrap_or(engine_common::ClockTankCoursePattern::TankDuel)
+                .label(),
             CreatureTask::SpacelingFlat => SpacelingCoursePattern::from_tier(tier)
                 .unwrap_or(SpacelingCoursePattern::RoughShove)
                 .short_label(),
@@ -365,6 +369,7 @@ fn short_mix_label(
         return match task {
             CreatureTask::ClockDuck => format!("T{tier} {name}"),
             CreatureTask::ClockCrow => format!("CR T{tier} {name}"),
+            CreatureTask::ClockTank => format!("TK T{tier} {name}"),
             CreatureTask::SpacelingFlat => format!("SL T{tier} {name}"),
             CreatureTask::SpacelingPlanet => format!("PL T{tier} {name}"),
         };
@@ -382,6 +387,7 @@ fn short_mix_label(
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Parkour2d) => "Parkour 2D",
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Dense2d) => "Dense 2D",
             CoursePattern::ClockCrow(p) => p.label(),
+            CoursePattern::ClockTank(p) => p.label(),
             CoursePattern::SpacelingFlat(p) => p.short_label(),
             CoursePattern::SpacelingPlanet(p) => p.short_label(),
         }

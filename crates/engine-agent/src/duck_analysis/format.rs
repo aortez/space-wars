@@ -53,6 +53,7 @@ pub fn render_markdown(report: &AnalysisReport) -> String {
     let scripted_label = match task {
         CreatureTask::ClockDuck => "Scripted duck",
         CreatureTask::ClockCrow => "Scripted crow",
+        CreatureTask::ClockTank => "Scripted tank",
         CreatureTask::SpacelingFlat => "Scripted spaceling",
         CreatureTask::SpacelingPlanet => "Scripted planet spaceling",
     };

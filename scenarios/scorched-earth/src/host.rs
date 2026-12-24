@@ -358,6 +358,7 @@ pub struct RunningGear {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShellState {
+    pub body: BodyId,
     pub source: ShotSource,
     pub position: Vec2,
     pub velocity: Vec2,
@@ -767,6 +768,7 @@ impl HostedDuel {
 
     pub fn shells(&self) -> impl Iterator<Item = ShellState> + '_ {
         self.duel.shells.iter().map(|shell| ShellState {
+            body: shell.body,
             source: ShotSource {
                 owner: self.duel.tanks[shell.owner].body.entity,
                 id: shell.source,
@@ -775,6 +777,25 @@ impl HostedDuel {
             velocity: shell.velocity * self.duel.placement.scale,
             age: shell.age,
         })
+    }
+
+    /// Returns the strongest live wheel-to-ground support contact for `slot`,
+    /// if the tank currently has track support.
+    pub fn tank_support_contact(
+        &self,
+        world: &PhysicsWorld,
+        slot: usize,
+    ) -> Option<engine_rapier::world::SurfaceContact> {
+        if self.retired || slot >= 2 || self.duel.retired[slot].is_some() {
+            return None;
+        }
+        let context = self.duel.support_context(world, slot);
+        self.duel.running_gear[slot]
+            .wheel_colliders()
+            .into_iter()
+            .flat_map(|collider| world.surface_contacts(collider))
+            .filter(|contact| context.accepts(*contact))
+            .max_by(|a, b| a.normal.y.total_cmp(&b.normal.y))
     }
 
     pub fn winner(&self) -> Option<usize> {

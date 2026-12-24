@@ -113,6 +113,7 @@ use engine_common::{
 pub use events::cell_swap::{CELL_SWAP_FADE_TICKS, CELL_SWAP_MAX_TICKS, CELL_SWAP_TICKS};
 pub use events::digit_slide::DIGIT_SLIDE_TICKS;
 pub use events::duck::{DUCK_TICKS, episode as duck_training};
+pub use events::tanks::episode as tank_training;
 
 /// Parameters to admit a two-Clock birds' chess visit (one Clock's duck vs
 /// the other Clock's crow).
@@ -2413,6 +2414,26 @@ impl ClockState {
             ActiveEvent::Tanks(event) => Some(event.contact_times()),
             _ => None,
         }
+    }
+
+    pub(crate) fn start_training_tanks(
+        &mut self,
+        seed: u64,
+        config: scenario_scorched_earth::ScorchedConfig,
+        with_digits: bool,
+    ) -> Result<(), Unavailable> {
+        let layout = Layout::new(self.aspect_ratio());
+        let event = events::tanks::TanksEvent::new_training(
+            &mut self.arena,
+            layout,
+            self.display,
+            seed,
+            config,
+            with_digits,
+        )?;
+        self.floor.acquire(ClockEventKind::Tanks);
+        self.active_event = Some(ActiveEvent::Tanks(Box::new(event)));
+        Ok(())
     }
 
     pub fn coins_state(&self) -> Option<engine_common::ClockCoinsState> {

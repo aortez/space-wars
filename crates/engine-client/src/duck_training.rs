@@ -53,6 +53,7 @@ pub(super) const RECIPE: i32 = 2;
 pub(super) const RECIPE_SPACELING: i32 = 3;
 pub(super) const RECIPE_SPACELING_PLANET: i32 = 4;
 pub(super) const RECIPE_CLOCK_CROW: i32 = 5;
+pub(super) const RECIPE_CLOCK_TANK: i32 = 6;
 
 pub(super) const fn task_for_recipe(recipe: i32) -> Option<CreatureTask> {
     match recipe {
@@ -60,6 +61,7 @@ pub(super) const fn task_for_recipe(recipe: i32) -> Option<CreatureTask> {
         RECIPE_SPACELING => Some(CreatureTask::SpacelingFlat),
         RECIPE_SPACELING_PLANET => Some(CreatureTask::SpacelingPlanet),
         RECIPE_CLOCK_CROW => Some(CreatureTask::ClockCrow),
+        RECIPE_CLOCK_TANK => Some(CreatureTask::ClockTank),
         _ => None,
     }
 }
@@ -717,6 +719,7 @@ impl Client {
         let base = match task {
             CreatureTask::ClockDuck => TrainerConfig::default(),
             CreatureTask::ClockCrow => TrainerConfig::clock_crow(),
+            CreatureTask::ClockTank => TrainerConfig::clock_tank(),
             CreatureTask::SpacelingFlat => TrainerConfig::spaceling_flat(),
             CreatureTask::SpacelingPlanet => TrainerConfig::spaceling_planet(),
         };
@@ -2035,6 +2038,7 @@ impl View {
         let score_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
         w.set_duck_is_2d(is_2d_config(score_cfg));
         w.set_duck_is_crow(self.config.task == CreatureTask::ClockCrow);
+        w.set_duck_is_tank(self.config.task == CreatureTask::ClockTank);
         w.set_duck_task_label(self.config.task.label().into());
         w.set_duck_has_pending_edit(self.pending.is_some());
         w.set_training_error(self.error.as_str().into());
@@ -2595,6 +2599,11 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
             1 => "Digits",
             _ => "Forage",
         },
+        CreatureTask::ClockTank => match tier {
+            0 => "Range",
+            1 => "Digits",
+            _ => "Duel",
+        },
         CreatureTask::SpacelingFlat => match tier {
             0 => "Flat Gaps",
             1 => "Steps+Boulders",
@@ -2680,6 +2689,14 @@ fn behavior_summary_and_alert(
             b.ledge_fraction * 100.0,
             b.dive_fraction * 100.0,
             b.goal_push_fraction * 100.0,
+        ),
+        CreatureTask::ClockTank => format!(
+            "Pop · Fire {:.1}/s · Aim {:.0}% · Pwr {:.0}% · Ready {:.0}% · KO {:.0}%",
+            b.jump_press_hz,
+            b.run_fraction * 100.0,
+            b.dive_fraction * 100.0,
+            b.ledge_fraction * 100.0,
+            b.fall_fraction * 100.0,
         ),
         CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => format!(
             "Pop · Jmp {:.1}/s ({:.0}%g) · Air {:.0}% · Knock {:.0}% · Goal {:.0}% · Fall {:.0}%",
@@ -2768,6 +2785,7 @@ fn curriculum_badge(
     let prefix = match task {
         CreatureTask::ClockDuck => "2D",
         CreatureTask::ClockCrow => "Crow",
+        CreatureTask::ClockTank => "Tank",
         CreatureTask::SpacelingFlat => "Spaceling",
         CreatureTask::SpacelingPlanet => "Planet",
     };
@@ -2796,7 +2814,10 @@ fn curriculum_badge(
     }
     if matches!(
         task,
-        CreatureTask::ClockCrow | CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet
+        CreatureTask::ClockCrow
+            | CreatureTask::ClockTank
+            | CreatureTask::SpacelingFlat
+            | CreatureTask::SpacelingPlanet
     ) || is_2d_config(config)
     {
         if config.case_mix.len() == 1
@@ -2854,6 +2875,7 @@ fn door_caption(record: &GenerationSummary) -> String {
         && worse.progress == 0;
     let (cross_word, gap_word) = match record.config.task {
         CreatureTask::ClockCrow => ("stops", "milestones"),
+        CreatureTask::ClockTank => ("damage", "hits"),
         CreatureTask::SpacelingFlat => ("legs", "segments"),
         CreatureTask::SpacelingPlanet => ("legs", "ridges"),
         CreatureTask::ClockDuck if is_2d => ("waypoints", "hops"),
@@ -2885,12 +2907,14 @@ fn mix_label(config: &TrainerConfig) -> String {
         let fallback = match config.task {
             CreatureTask::ClockDuck => "Steps (2D T0)",
             CreatureTask::ClockCrow => "Perches (T0)",
+            CreatureTask::ClockTank => "Range (T0)",
             CreatureTask::SpacelingFlat => "Flat Gaps (T0)",
             CreatureTask::SpacelingPlanet => "Planet Loop (T0)",
         };
         let prefix = match config.task {
             CreatureTask::ClockDuck => "2D Auto",
             CreatureTask::ClockCrow => "Crow Auto",
+            CreatureTask::ClockTank => "Tank Auto",
             CreatureTask::SpacelingFlat => "Spaceling Auto",
             CreatureTask::SpacelingPlanet => "Planet Auto",
         };
@@ -2901,6 +2925,16 @@ fn mix_label(config: &TrainerConfig) -> String {
     if config.task == CreatureTask::ClockCrow {
         if patterns.len() == engine_common::ClockCrowCoursePattern::ALL.len() {
             return "All Crow courses".into();
+        }
+        return patterns
+            .iter()
+            .map(|p| p.label())
+            .collect::<Vec<_>>()
+            .join(" + ");
+    }
+    if config.task == CreatureTask::ClockTank {
+        if patterns.len() == engine_common::ClockTankCoursePattern::ALL.len() {
+            return "All Tank courses".into();
         }
         return patterns
             .iter()
@@ -3037,6 +3071,37 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                         all.iter().copied().map(CoursePattern::ClockCrow).collect()
                     } else {
                         vec![CoursePattern::ClockCrow(all[(new - 1) as usize])]
+                    };
+                }
+            }
+            CreatureTask::ClockTank => {
+                let all = engine_common::ClockTankCoursePattern::ALL;
+                let auto_index = all.len() as i32 + 1;
+                let total = auto_index + 1;
+                let i = if config.auto_curriculum {
+                    auto_index
+                } else if config.case_mix.len() == 1 {
+                    1 + all
+                        .iter()
+                        .position(|p| {
+                            Some(&CoursePattern::ClockTank(*p)) == config.case_mix.first()
+                        })
+                        .unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                let new = (i + direction).rem_euclid(total);
+                if new == auto_index {
+                    config.auto_curriculum = true;
+                    config.case_mix = vec![CoursePattern::ClockTank(
+                        engine_common::ClockTankCoursePattern::TankRange,
+                    )];
+                } else {
+                    config.auto_curriculum = false;
+                    config.case_mix = if new == 0 {
+                        all.iter().copied().map(CoursePattern::ClockTank).collect()
+                    } else {
+                        vec![CoursePattern::ClockTank(all[(new - 1) as usize])]
                     };
                 }
             }

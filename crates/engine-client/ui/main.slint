@@ -346,6 +346,7 @@ component DuckReplayPane inherits Rectangle {
     in property <color> accent;
     in property <[DuckOutput]> outputs;
     in property <bool> is-crow: false;
+    in property <bool> is-tank: false;
     in property <bool> inspecting;
     in property <bool> brain-focus;
     in property <string> compare-label;
@@ -429,7 +430,7 @@ component DuckReplayPane inherits Rectangle {
         background: #080d16;
         Image { width: parent.width; height: parent.height; source: root.frame; image-fit: contain; }
     }
-    for name[i] in (root.is-crow ? ["Move X", "Flap Y", "Flap", "Peck"] : ["Move", "Jump", "Run", "Dive"]): Rectangle {
+    for name[i] in (root.is-tank ? ["Drive", "Aim", "Power", "Fire"] : root.is-crow ? ["Move X", "Flap Y", "Flap", "Peck"] : ["Move", "Jump", "Run", "Dive"]): Rectangle {
         x: 6px + i * (parent.width - 9px) / 4; y: parent.height - 65px;
         width: (parent.width - 21px) / 4; height: 35px;
         private property <bool> available: i < root.outputs.length;
@@ -443,6 +444,9 @@ component DuckReplayPane inherits Rectangle {
             x: parent.width * 0.48; y: 1px; width: parent.width * 0.52 - 4px; height: 15px;
             text: !parent.available ? "—"
                 : i == 0 ? (parent.applied < 0 ? "Left" : parent.applied > 0 ? "Right" : "Idle")
+                : (root.is-tank && i == 1) ? (parent.applied < 0 ? "Down" : parent.applied > 0 ? "Up" : "Hold")
+                : (root.is-tank && i == 2) ? (parent.applied < 0 ? "Low" : parent.applied > 0 ? "High" : "Hold")
+                : (root.is-tank && i == 3) ? (parent.rising ? "Fire!" : parent.applied > 0 ? "Fire" : "Off")
                 : (root.is-crow && i == 1) ? (parent.applied < 0 ? "Down" : parent.applied > 0 ? "Up" : "Level")
                 : parent.rising ? "Tap!" : parent.applied > 0 ? (root.is-crow && i == 3 ? "Peck" : "Held") : "Off";
             color: parent.rising ? #ffe58f : (i == 3 && parent.applied > 0 ? #f5bd7a : (parent.applied != 0 ? #96dfc9 : #9db0be));
@@ -1042,6 +1046,7 @@ export component MainWindow inherits Window {
     out property <int> training-preview-height: Math.max(48, Math.min(root.height / 1px - 24, 520) - 386);
     in property <bool> duck-job;
     in property <bool> duck-is-crow: false;
+    in property <bool> duck-is-tank: false;
     in property <bool> duck-can-edit;
     in property <bool> duck-can-edit-workers;
     in property <bool> duck-can-edit-generations;
@@ -4001,7 +4006,9 @@ export component MainWindow inherits Window {
                     activated => { root.training-command("training.preview.follow"); }
                 }
                 if root.duck-inspect >= 0: DuckRailTitle { text: "Brain"; height: root.duck-xl ? 22px : 17px; font-size: root.duck-xl ? 13px : 12px; }
-                for label[index] in root.duck-inspect < 0 ? [] : (root.duck-is-crow
+                for label[index] in root.duck-inspect < 0 ? [] : (root.duck-is-tank
+                    ? ["Drive","Aim","Power","Fire",root.duck-replay-paused ? "Play replay" : "Pause replay","Step decision",root.duck-compare ? "End compare" : "Both doors","Close brain"]
+                    : root.duck-is-crow
                     ? ["Move X","Flap Y","Flap","Peck",root.duck-replay-paused ? "Play replay" : "Pause replay","Step decision",root.duck-compare ? "End compare" : "Both doors","Close brain"]
                     : ["Move","Jump","Run","Dive",root.duck-replay-paused ? "Play replay" : "Pause replay","Step decision",root.duck-compare ? "End compare" : "Both doors","Close brain"]): DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size; text: label; primary: index == root.duck-action || (index == 6 && root.duck-compare);
@@ -4127,7 +4134,7 @@ export component MainWindow inherits Window {
             x: parent.work-x; y: parent.top; width: root.duck-pane-width; height: parent.deck-height;
             heading: root.duck-left-heading;
             accent: #86d6ed; frame: root.duck-current-frame;
-            outputs: root.duck-current-outputs; is-crow: root.duck-is-crow; inspecting: root.duck-inspect == 0; brain-focus: root.training-focus == 10 && root.duck-inspect < 0;
+            outputs: root.duck-current-outputs; is-crow: root.duck-is-crow; is-tank: root.duck-is-tank; inspecting: root.duck-inspect == 0; brain-focus: root.training-focus == 10 && root.duck-inspect < 0;
             compare-label: root.duck-compare-mode == 3 ? "Next ›" : (!root.duck-compare && root.duck-inspect < 0 && root.training-points.length > 0 ? "Vs Script" : "");
             compare-primary: root.duck-compare-mode == 2 || root.duck-compare-mode == 3;
             compare-focus: root.training-focus == 28 && root.duck-inspect < 0;
@@ -4147,7 +4154,7 @@ export component MainWindow inherits Window {
             x: parent.work-x + (root.duck-paired ? root.duck-pane-width + root.duck-gap : 0px);
             y: parent.top; width: root.duck-pane-width; height: parent.deck-height;
             heading: root.duck-right-heading; accent: #f4c676; frame: root.duck-best-frame;
-            outputs: root.duck-best-outputs; is-crow: root.duck-is-crow; inspecting: root.duck-inspect == 1; brain-focus: root.training-focus == 11 && root.duck-inspect < 0;
+            outputs: root.duck-best-outputs; is-crow: root.duck-is-crow; is-tank: root.duck-is-tank; inspecting: root.duck-inspect == 1; brain-focus: root.training-focus == 11 && root.duck-inspect < 0;
             brain-enabled: root.duck-compare-mode != 2;
             compare-label: !root.duck-compare && root.duck-inspect < 0 && root.training-points.length > 0 ? "Vs Script" : "";
             compare-focus: !root.duck-compare && root.training-focus == 28 && root.duck-inspect < 0;
@@ -4368,7 +4375,8 @@ export component MainWindow inherits Window {
             x: parent.stats-x; y: parent.stats-y; width: parent.stats-width; height: parent.bottom - self.y;
             identity: root.duck-compare ? (root.duck-inspect == 0 ? root.duck-left-heading : root.duck-right-heading) : root.duck-inspect == 0 ? "Latest" : "Best";
             is-crow: root.duck-is-crow;
-            action: (root.duck-is-crow ? ["Move X","Flap Y","Flap","Peck"] : ["Move","Jump","Run","Dive"])[root.duck-action];
+            is-tank: root.duck-is-tank;
+            action: (root.duck-is-tank ? ["Drive","Aim","Power","Fire"] : root.duck-is-crow ? ["Move X","Flap Y","Flap","Peck"] : ["Move","Jump","Run","Dive"])[root.duck-action];
             status: root.duck-inspect-status; polar: root.duck-polar;
             units: root.duck-units; memory-units: root.duck-memory-units; memory-summary: root.duck-memory-summary;
             unit-scale: root.duck-unit-scale; signal: root.duck-signal; signal-scale: root.duck-signal-scale;

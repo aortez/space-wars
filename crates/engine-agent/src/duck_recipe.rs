@@ -7,7 +7,7 @@ use crate::{
 };
 use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
-    brain_controls::CrowControls,
+    brain_controls::{CrowControls, TankControls},
 };
 pub use scenario_clock::duck_training::{DuckCase, DuckControls};
 use scenario_clock::duck_training::{DuckDriver, DuckProgress, VISIT_TICKS};
@@ -439,6 +439,9 @@ pub struct Visit {
     /// Entry n applies before stepping tick n * decision_ticks (for Clock Crow).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crow_controls: Vec<CrowControls>,
+    /// Entry n applies before stepping tick n * decision_ticks (for Clock Tank).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tank_controls: Vec<TankControls>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behavior: Option<VisitBehavior>,
 }
@@ -451,10 +454,18 @@ impl Visit {
     }
     pub fn action_at(&self, tick: u64) -> CreatureAction {
         let index = (tick / u64::from(self.decision_ticks)) as usize;
-        if self.case.task() == CreatureTask::ClockCrow {
-            CreatureAction::Crow(self.crow_controls.get(index).copied().unwrap_or_default())
-        } else {
-            CreatureAction::Creature(self.controls.get(index).copied().unwrap_or_default())
+        match self.case.task() {
+            CreatureTask::ClockCrow => {
+                CreatureAction::Crow(self.crow_controls.get(index).copied().unwrap_or_default())
+            }
+            CreatureTask::ClockTank => {
+                CreatureAction::Tank(self.tank_controls.get(index).copied().unwrap_or_default())
+            }
+            CreatureTask::ClockDuck
+            | CreatureTask::SpacelingFlat
+            | CreatureTask::SpacelingPlanet => {
+                CreatureAction::Creature(self.controls.get(index).copied().unwrap_or_default())
+            }
         }
     }
     pub fn validate_replay(&self) -> Result<(), EvolutionError> {
@@ -465,20 +476,37 @@ impl Visit {
         } else {
             self.progress.tick.div_ceil(u64::from(DECISION_TICKS)) as usize
         };
-        let controls_ok = if self.case.task() == CreatureTask::ClockCrow {
-            self.crow_controls.len() == expected
-                && self.controls.is_empty()
-                && self.crow_controls.iter().all(|c| {
-                    (-1000..=1000).contains(&c.move_x_milli)
-                        && (-1000..=1000).contains(&c.flap_y_milli)
-                })
-        } else {
-            self.controls.len() == expected
-                && self.crow_controls.is_empty()
-                && self
-                    .controls
-                    .iter()
-                    .all(|c| (-1000..=1000).contains(&c.move_milli))
+        let controls_ok = match self.case.task() {
+            CreatureTask::ClockCrow => {
+                self.crow_controls.len() == expected
+                    && self.controls.is_empty()
+                    && self.tank_controls.is_empty()
+                    && self.crow_controls.iter().all(|c| {
+                        (-1000..=1000).contains(&c.move_x_milli)
+                            && (-1000..=1000).contains(&c.flap_y_milli)
+                    })
+            }
+            CreatureTask::ClockTank => {
+                self.tank_controls.len() == expected
+                    && self.controls.is_empty()
+                    && self.crow_controls.is_empty()
+                    && self.tank_controls.iter().all(|c| {
+                        (-1000..=1000).contains(&c.drive_milli)
+                            && (-1000..=1000).contains(&c.aim_milli)
+                            && (-1000..=1000).contains(&c.power_milli)
+                    })
+            }
+            CreatureTask::ClockDuck
+            | CreatureTask::SpacelingFlat
+            | CreatureTask::SpacelingPlanet => {
+                self.controls.len() == expected
+                    && self.crow_controls.is_empty()
+                    && self.tank_controls.is_empty()
+                    && self
+                        .controls
+                        .iter()
+                        .all(|c| (-1000..=1000).contains(&c.move_milli))
+            }
         };
         if !terminal
             || self.decision_ticks != DECISION_TICKS
@@ -627,6 +655,7 @@ fn run_with_wall_totals(
     let mut action = CreatureAction::neutral_for(case.task());
     let mut trace = Vec::new();
     let mut crow_trace = Vec::new();
+    let mut tank_trace = Vec::new();
     let mut invalid_decisions = 0;
     let progress = loop {
         if episode
@@ -644,6 +673,7 @@ fn run_with_wall_totals(
                 match action {
                     CreatureAction::Creature(c) => trace.push(c),
                     CreatureAction::Crow(c) => crow_trace.push(c),
+                    CreatureAction::Tank(c) => tank_trace.push(c),
                 }
             }
         }
@@ -664,6 +694,7 @@ fn run_with_wall_totals(
             decision_ticks: DECISION_TICKS,
             controls: trace,
             crow_controls: crow_trace,
+            tank_controls: tank_trace,
             behavior: None,
         },
         final_wall_jumps,
@@ -761,6 +792,7 @@ pub fn evaluate_held_out_for_task(
         || match task {
             CreatureTask::ClockDuck => PATTERNS.into_iter().map(CoursePattern::ClockDuck).collect(),
             CreatureTask::ClockCrow
+            | CreatureTask::ClockTank
             | CreatureTask::SpacelingFlat
             | CreatureTask::SpacelingPlanet => task.curriculum_tiers(),
         },

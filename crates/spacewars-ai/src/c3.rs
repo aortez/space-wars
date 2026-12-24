@@ -2,9 +2,11 @@
 use crate::model::{MAX_MODEL_BYTES, ModelError};
 use engine_common::brain_controls::{
     BrainBinding, CREATURE_PROFILE, CREATURE_SENSES, CREATURE_SLOTS, CROW_PROFILE, CROW_SENSES,
-    CROW_SLOTS,
+    CROW_SLOTS, TANK_PROFILE, TANK_SENSES, TANK_SLOTS,
 };
-use engine_rapier::world::polar::policy::{CREATURE_SELF_FEATURES, CROW_EXTRA_FEATURES};
+use engine_rapier::world::polar::policy::{
+    CREATURE_SELF_FEATURES, CROW_EXTRA_FEATURES, TANK_EXTRA_FEATURES,
+};
 pub use engine_rapier::world::polar::{
     PolarSensor,
     policy::{CREATURE_OBJECT_WIDTH, CreatureObservation},
@@ -219,9 +221,16 @@ pub struct C3Genome {
     compiled: Arc<CompiledGenome>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SensesSchema {
+    Creature,
+    Crow,
+    Tank,
+}
+
 #[derive(Debug)]
 struct CompiledGenome {
-    is_crow: bool,
+    schema: SensesSchema,
     encoder: CompiledCreatureEncoder,
     fusion1: PackedLinear,
     rec1_diag: [f32; TRUNK_UNITS],
@@ -398,6 +407,8 @@ fn self_width_for_binding(binding: &BrainBinding) -> Option<usize> {
         Some(CREATURE_SELF_FEATURES.len())
     } else if binding.profile == CROW_PROFILE && binding.senses == CROW_SENSES {
         Some(CREATURE_SELF_FEATURES.len() + CROW_EXTRA_FEATURES.len())
+    } else if binding.profile == TANK_PROFILE && binding.senses == TANK_SENSES {
+        Some(CREATURE_SELF_FEATURES.len() + TANK_EXTRA_FEATURES.len())
     } else {
         None
     }
@@ -407,6 +418,8 @@ fn shapes_for_binding(binding: &BrainBinding) -> Option<BTreeMap<String, Vec<usi
     let self_width = self_width_for_binding(binding)?;
     let heads = if binding.profile == CROW_PROFILE {
         CROW_SLOTS.len()
+    } else if binding.profile == TANK_PROFILE {
+        TANK_SLOTS.len()
     } else {
         CREATURE_SLOTS.len()
     };
@@ -533,12 +546,18 @@ impl C3Genome {
         let actor =
             DenseLinear::from_tensors(&file.weights["actor.weight"], &file.weights["actor.bias"])
                 .expect("validated C3 actor weights");
-        let is_crow = file.binding.senses == CROW_SENSES;
+        let schema = if file.binding.senses == CROW_SENSES {
+            SensesSchema::Crow
+        } else if file.binding.senses == TANK_SENSES {
+            SensesSchema::Tank
+        } else {
+            SensesSchema::Creature
+        };
         Self {
             file,
             id: format!("{:x}", hash.finalize()),
             compiled: Arc::new(CompiledGenome {
-                is_crow,
+                schema,
                 encoder,
                 fusion1,
                 rec1_diag,
@@ -1041,6 +1060,8 @@ impl C3Genome {
         }
         let required: &[&str] = if file.binding.profile == CROW_PROFILE {
             &CROW_SLOTS
+        } else if file.binding.profile == TANK_PROFILE {
+            &TANK_SLOTS
         } else {
             &["move", "jump"]
         };
@@ -1197,15 +1218,22 @@ impl C3Genome {
     fn pack_self_goal<'a>(
         &self,
         observation: &CreatureObservation,
-        buf: &'a mut [f32; CREATURE_SELF_FEATURES.len() + CROW_EXTRA_FEATURES.len()],
+        buf: &'a mut [f32; CREATURE_SELF_FEATURES.len() + TANK_EXTRA_FEATURES.len()],
     ) -> &'a [f32] {
         let base = CREATURE_SELF_FEATURES.len();
         buf[..base].copy_from_slice(&observation.self_goal);
-        if self.compiled.is_crow {
-            buf[base..].copy_from_slice(&observation.crow_extras);
-            &buf[..]
-        } else {
-            &buf[..base]
+        match self.compiled.schema {
+            SensesSchema::Creature => &buf[..base],
+            SensesSchema::Crow => {
+                let end = base + CROW_EXTRA_FEATURES.len();
+                buf[base..end].copy_from_slice(&observation.crow_extras);
+                &buf[..end]
+            }
+            SensesSchema::Tank => {
+                let end = base + TANK_EXTRA_FEATURES.len();
+                buf[base..end].copy_from_slice(&observation.tank_extras);
+                &buf[..end]
+            }
         }
     }
 
@@ -1217,7 +1245,7 @@ impl C3Genome {
         if !all_finite(&state.h1) || !all_finite(&state.hidden) {
             return Err(ModelError("invalid C3 recurrent state".into()));
         }
-        const MAX_SELF: usize = CREATURE_SELF_FEATURES.len() + CROW_EXTRA_FEATURES.len();
+        const MAX_SELF: usize = CREATURE_SELF_FEATURES.len() + TANK_EXTRA_FEATURES.len();
         const FEAT_WIDTH: usize = MAX_SELF + CREATURE_FEATURE_EXTRAS;
         let mut self_buf = [0.0_f32; MAX_SELF];
         let self_slice = self.pack_self_goal(observation, &mut self_buf);
@@ -1343,7 +1371,7 @@ impl C3Genome {
             }
         }
 
-        const MAX_SELF: usize = CREATURE_SELF_FEATURES.len() + CROW_EXTRA_FEATURES.len();
+        const MAX_SELF: usize = CREATURE_SELF_FEATURES.len() + TANK_EXTRA_FEATURES.len();
         const FEAT_WIDTH: usize = MAX_SELF + CREATURE_FEATURE_EXTRAS;
         let mut self_buf = [0.0_f32; MAX_SELF];
         let self_slice = self.pack_self_goal(obs_ref, &mut self_buf);

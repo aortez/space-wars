@@ -946,10 +946,15 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
         }
         _ => None,
     };
+    let suppress_lit = matches!(
+        &state.active_event,
+        Some(crate::events::ActiveEvent::Tanks(event)) if !event.with_digits()
+    );
     for (index, segment) in state.segments().iter().enumerate() {
         let anchor = layout.segment_center(segment.id);
         for cell in segment.guides() {
-            let brightness = if segment.representation == SegmentRepresentation::Anchored
+            let brightness = if !suppress_lit
+                && segment.representation == SegmentRepresentation::Anchored
                 && segment.lit
                 && segment.shape.contains(cell)
             {
@@ -1040,6 +1045,10 @@ pub(crate) fn colon_centers(layout: Layout) -> [Vec2; 2] {
 }
 
 fn render_colon(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
+    let suppress_lit = matches!(
+        &state.active_event,
+        Some(crate::events::ActiveEvent::Tanks(event)) if !event.with_digits()
+    );
     let palette = afterglow::colon_palette(state);
     for center in colon_centers(layout) {
         render_square(
@@ -1048,7 +1057,7 @@ fn render_colon(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
             center,
             layout.pitch,
             0.0,
-            f32::from(state.display().colon_lit),
+            f32::from(!suppress_lit && state.display().colon_lit),
             palette,
         );
     }

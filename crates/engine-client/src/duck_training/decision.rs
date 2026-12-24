@@ -207,6 +207,12 @@ impl Decision {
                 f32::from(u8::from(c.flap)),
                 f32::from(u8::from(c.peck)),
             ],
+            CreatureAction::Tank(c) => [
+                f32::from(c.drive_milli) / 1000.0,
+                f32::from(c.aim_milli) / 1000.0,
+                f32::from(c.power_milli) / 1000.0,
+                f32::from(u8::from(c.fire)),
+            ],
         }
     }
 
@@ -214,6 +220,7 @@ impl Decision {
         match self.action {
             CreatureAction::Creature(_) => 1,
             CreatureAction::Crow(_) => 2,
+            CreatureAction::Tank(_) => 3,
         }
     }
 
@@ -222,6 +229,7 @@ impl Decision {
             match self.task {
                 CreatureTask::ClockDuck => "Ledge",
                 CreatureTask::ClockCrow => "Flight",
+                CreatureTask::ClockTank => "Ready",
                 CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => "Knocked",
             }
         } else if self.grounded {
@@ -337,13 +345,16 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.self_goal[18] = 0.0;
                     scratch.self_goal[19] = 1.0;
                     scratch.crow_extras[..4].fill(0.0);
+                    scratch.tank_extras[..5].fill(0.0);
+                    scratch.tank_extras[6..10].fill(0.0);
                 }
                 // Cells
                 2 => scratch.geometry.cells.fill([0.0; 2]),
-                // Goal (target vector + crow stage-mode flags)
+                // Goal (target vector + crow stage-mode flags + enemy tank health)
                 3 => {
                     scratch.self_goal[..2].fill(0.0);
                     scratch.crow_extras[4..7].fill(0.0);
+                    scratch.tank_extras[5] = 0.0;
                 }
                 // Objects
                 4 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],

@@ -162,6 +162,22 @@ impl TrainerConfig {
         }
     }
 
+    /// Preset starting a Clock Tanks & Scorched Earth artillery curriculum run
+    /// at Tier 0 (`TankRange`), advancing automatically through Tier 2
+    /// (`TankDuel`) with 4 islands for style diversity.
+    pub fn clock_tank() -> Self {
+        Self {
+            task: CreatureTask::ClockTank,
+            case_mix: vec![CoursePattern::ClockTank(
+                engine_common::ClockTankCoursePattern::TankRange,
+            )],
+            cases_per_generation: 4,
+            islands: 4,
+            auto_curriculum: true,
+            ..Self::default()
+        }
+    }
+
     /// Preset starting a Spacewars-scale flat Spaceling curriculum run at Tier 0
     /// (`FlatGaps`), advancing automatically through Tier 3 (`RoughShove`).
     pub fn spaceling_flat() -> Self {

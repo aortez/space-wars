@@ -12,7 +12,10 @@ use crate::{
 };
 use engine_common::{
     CreatureTask,
-    brain_controls::{BodyProfile, BrainBinding, CROW_PROFILE, CreatureControls, CrowControls},
+    brain_controls::{
+        BodyProfile, BrainBinding, CROW_PROFILE, CreatureControls, CrowControls, TANK_PROFILE,
+        TankControls,
+    },
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -759,6 +762,8 @@ pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, Evolutio
         let slug = slug_from_name(stem).unwrap_or_else(|_| "brain".into());
         let task = if genome.binding().profile == CROW_PROFILE {
             CreatureTask::ClockCrow
+        } else if genome.binding().profile == TANK_PROFILE {
+            CreatureTask::ClockTank
         } else {
             CreatureTask::ClockDuck
         };
@@ -835,6 +840,7 @@ pub struct LiveCreatureDriver {
     state: C3State,
     last_controls: CreatureControls,
     last_crow_controls: CrowControls,
+    last_tank_controls: TankControls,
     invalid_decisions: u64,
 }
 
@@ -852,6 +858,7 @@ impl LiveCreatureDriver {
             state: C3State::default(),
             last_controls: CreatureControls::default(),
             last_crow_controls: CrowControls::default(),
+            last_tank_controls: TankControls::default(),
             invalid_decisions: 0,
         })
     }
@@ -871,6 +878,7 @@ impl LiveCreatureDriver {
             state: C3State::default(),
             last_controls: CreatureControls::default(),
             last_crow_controls: CrowControls::default(),
+            last_tank_controls: TankControls::default(),
             invalid_decisions: 0,
         })
     }
@@ -895,17 +903,22 @@ impl LiveCreatureDriver {
         self.last_crow_controls
     }
 
+    pub fn last_tank_controls(&self) -> TankControls {
+        self.last_tank_controls
+    }
+
     pub fn invalid_decisions(&self) -> u64 {
         self.invalid_decisions
     }
 
     /// Resets recurrent working memory and held control history (call when a
-    /// new Clock duck/crow visit starts, a scenario resets, or a human hands
-    /// control back to the brain).
+    /// new Clock duck/crow/tank visit starts, a scenario resets, or a human
+    /// hands control back to the brain).
     pub fn reset(&mut self) {
         self.state = C3State::default();
         self.last_controls = CreatureControls::default();
         self.last_crow_controls = CrowControls::default();
+        self.last_tank_controls = TankControls::default();
     }
 
     /// Runs one forward step through the C3 network and decodes ordinary
@@ -945,6 +958,26 @@ impl LiveCreatureDriver {
             }
         };
         self.last_crow_controls = controls;
+        controls
+    }
+
+    /// Runs one forward step through the C3 network and decodes ordinary
+    /// [`TankControls`] for a bound `tank_controls_v1` body profile.
+    pub fn decide_tank(&mut self, observation: &CreatureObservation) -> TankControls {
+        let controls = match self.genome.infer(observation, &mut self.state) {
+            Ok(raw) => {
+                let decoded = TankControls::decode(&raw, &self.body);
+                if decoded.invalid {
+                    self.invalid_decisions += 1;
+                }
+                decoded.controls
+            }
+            Err(_) => {
+                self.invalid_decisions += 1;
+                TankControls::default()
+            }
+        };
+        self.last_tank_controls = controls;
         controls
     }
 }
@@ -1255,5 +1288,69 @@ mod tests {
         assert!((-1000..=1000).contains(&controls.flap_y_milli));
         driver.reset();
         assert_eq!(driver.last_crow_controls(), CrowControls::default());
+    }
+
+    #[test]
+    fn tank_brain_entry_saves_filters_roster_and_decodes_tank_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        let tank_genome = C3Genome::random_for_binding(83, 0, BrainBinding::tank());
+        let duck_genome = sample_genome(84);
+
+        let tank_entry = CreatureBrainEntry::new(
+            "tank-island-0",
+            CreatureBrainOrigin {
+                name: "Tank Island 0".into(),
+                task: CreatureTask::ClockTank,
+                source_run_id: Some("tank-run".into()),
+                generation: Some(25),
+                recipe: Some(crate::creature_task::recipe_id(CreatureTask::ClockTank).into()),
+                notes: None,
+            },
+            tank_genome,
+        )
+        .unwrap();
+        let duck_entry = CreatureBrainEntry::new(
+            "duck-island-0",
+            CreatureBrainOrigin {
+                name: "Duck Island 0".into(),
+                task: CreatureTask::ClockDuck,
+                source_run_id: Some("duck-run".into()),
+                generation: Some(25),
+                recipe: Some(crate::creature_task::recipe_id(CreatureTask::ClockDuck).into()),
+                notes: None,
+            },
+            duck_genome,
+        )
+        .unwrap();
+
+        save(dir.path(), &tank_entry, false).unwrap();
+        save(dir.path(), &duck_entry, false).unwrap();
+
+        let tank_roster = load_roster(
+            Some(dir.path()),
+            Some(CreatureTask::ClockTank),
+            BodyProfile::tank(),
+        );
+        assert_eq!(tank_roster.len(), 1);
+        assert_eq!(tank_roster[0].slug(), "tank-island-0");
+
+        assert!(tank_entry.bind_for(&BodyProfile::duck()).is_err());
+        assert!(tank_entry.bind_for(&BodyProfile::crow()).is_err());
+        let mut driver = tank_roster.into_iter().next().unwrap();
+        let mut obs = CreatureObservation::default();
+        obs.geometry.cells = vec![[0.0; 2]; 64 * 23];
+        obs.geometry.rays = vec![[0.0; 4]; 128];
+        obs.self_goal[0] = 0.5;
+        obs.tank_extras[0] = 0.7;
+        obs.tank_extras[1] = 0.7;
+        obs.tank_extras[3] = 1.0;
+        let controls = driver.decide_tank(&obs);
+        assert_eq!(driver.last_tank_controls(), controls);
+        assert_eq!(driver.invalid_decisions(), 0);
+        assert!((-1000..=1000).contains(&controls.drive_milli));
+        assert!((-1000..=1000).contains(&controls.aim_milli));
+        assert!((-1000..=1000).contains(&controls.power_milli));
+        driver.reset();
+        assert_eq!(driver.last_tank_controls(), TankControls::default());
     }
 }
