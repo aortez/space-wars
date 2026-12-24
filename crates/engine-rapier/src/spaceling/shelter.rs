@@ -3,6 +3,7 @@
 //! A flight plan or an unobstructed view alone earns no credit.
 
 pub mod build;
+pub mod launch;
 pub mod loft;
 pub mod mill;
 

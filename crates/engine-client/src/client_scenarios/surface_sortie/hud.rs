@@ -6,7 +6,10 @@ use engine_common::{
 };
 use scenario_spacewars::{
     bases::stores::Store,
-    surface_sortie::{SurfaceSortieState, hud::PlayerHud},
+    surface_sortie::{
+        LaunchStage, SurfaceSortieState,
+        hud::{HudPrompt, PlayerHud},
+    },
 };
 
 use crate::render::{Viewport, player_hud_layout};
@@ -23,6 +26,7 @@ pub(super) fn frame_for_seats(
     viewport: Viewport,
     seats: &[usize],
     tour: Option<&super::return_trip::HatchTour>,
+    auto_launch: Option<LaunchStage>,
 ) -> RenderFrame {
     let players: Vec<_> = seats
         .iter()
@@ -30,15 +34,70 @@ pub(super) fn frame_for_seats(
         .filter(|&seat| seat < state.player_count())
         .map(|seat| {
             let mut hud = state.player_hud_for_viewer(seat);
-            if seat == 0
-                && let Some(tour) = tour
-            {
-                tour.describe(&mut hud);
+            if seat == 0 {
+                if let Some(tour) = tour {
+                    tour.describe(&mut hud);
+                } else if let Some(stage) = auto_launch {
+                    describe_auto_launch(state, stage, &mut hud);
+                }
             }
             hud
         })
         .collect();
     compose(&players, state.hud_title().as_deref(), viewport)
+}
+
+fn describe_auto_launch(state: &SurfaceSortieState, stage: LaunchStage, hud: &mut PlayerHud) {
+    let pad = state.launch(0);
+    hud.mode = "AUTO LAUNCH";
+    hud.note = match stage {
+        LaunchStage::Launched => "Autonomous flight · R restarts".into(),
+        LaunchStage::Stopped => "Autopilot halted · Take over or R restarts".into(),
+        _ => format!("{} · Any key takes over", auto_launch_label(stage)),
+    };
+    if pad.is_some_and(|p| p.airborne) {
+        return;
+    }
+    if stage == LaunchStage::Stopped {
+        hud.prompt = Some(HudPrompt {
+            title: "Autopilot halted".into(),
+            detail: "Pad blocked or broken · Manual control or R restarts".into(),
+            progress: None,
+            warning: true,
+        });
+        return;
+    }
+    if let Some(prompt) = hud.prompt.as_mut()
+        && pad.is_some_and(|p| p.hand.is_some())
+    {
+        prompt.detail = "Autonomous work · Any control takes over".into();
+        return;
+    }
+    hud.prompt = Some(HudPrompt {
+        title: format!("Auto · {}", auto_launch_label(stage)),
+        detail: "Any control takes manual command · R restarts".into(),
+        progress: None,
+        warning: false,
+    });
+}
+
+fn auto_launch_label(stage: LaunchStage) -> &'static str {
+    match stage {
+        LaunchStage::PegStop => "Pegging stop",
+        LaunchStage::CrossToTable => "Crossing exhaust vent",
+        LaunchStage::PegTable => "Pegging loading table",
+        LaunchStage::FetchFuel => "Fetching workshop board",
+        LaunchStage::CarryFuel => "Carrying board to press",
+        LaunchStage::PressFuel => "Pressing propellant",
+        LaunchStage::GripPayload => "Gripping fueled tank",
+        LaunchStage::SeatPayload => "Seating tank on nose",
+        LaunchStage::ClampPayload => "Clamping tank to motor",
+        LaunchStage::UnpinProof => "Pulling proof pin",
+        LaunchStage::Retreat => "Retreating to safe bank",
+        LaunchStage::Ignite => "Firing escape burn",
+        LaunchStage::Launched => "Burn complete",
+        LaunchStage::Stopped => "Halted",
+    }
 }
 
 fn compose(players: &[PlayerHud], clock: Option<&str>, viewport: Viewport) -> RenderFrame {

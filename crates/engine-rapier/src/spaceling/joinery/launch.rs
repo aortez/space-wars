@@ -32,7 +32,7 @@ pub struct VerticalFlight {
 /// Follow an intact single-hop anchor from a pegged sill to its rigid ground
 /// body. Lets operators, guides, and casing lips bear either directly on
 /// terrain or on timber sills anchored to that same terrain.
-pub(super) fn ground_root(world: &PhysicsWorld, body: BodyId) -> BodyId {
+pub(in crate::spaceling) fn ground_root(world: &PhysicsWorld, body: BodyId) -> BodyId {
     world
         .joints_on(body)
         .filter_map(|id| world.connection(id))

@@ -24,6 +24,7 @@ mod stack;
 mod stand;
 pub use freight::{PLANK_THICKNESS, PlankCut};
 pub use fuel::{FEED_RANGE, FuelPress};
+pub(in crate::spaceling) use launch::ground_root;
 pub use launch::{LaunchCradle, VerticalFlight};
 pub use sled::{RUNOUT, SledRun};
 pub use splice::{TimberBeam, TimberEnd};
