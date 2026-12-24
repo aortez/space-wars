@@ -81,7 +81,7 @@ that interval, non-finite, or the vector has the wrong length.
 | --- | --- |
 | 0 · move_x | Continuous horizontal thrust in flight or waddle/skid on a perch or floor, rounded to thousandths. |
 | 1 · flap_y | Continuous vertical flap bias in [−1, 1] sampled when a flap triggers (+1 full climb, 0 gentle neutral Joust flap, −1 full dive-flap), rounded to thousandths. |
-| 2 · flap | Held above zero; a fresh press fires one discrete Joust wingbeat (no auto-repeat while held) or launches off a support. |
+| 2 · flap | Held above zero; while grounded/perched a fresh press launches a Duck-style variable-height leg jump (wings folded), and releasing then pressing again midair fires discrete Joust wingbeats (no auto-repeat while held). |
 | 3 · peck | Held above zero; a fresh press triggers a ground/perch peck or a midair peck/head-bob attempt. |
 
 Zero is neutral for every slot. Every crow brain requires `move_x`, `flap_y`,

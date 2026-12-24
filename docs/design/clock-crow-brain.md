@@ -28,7 +28,7 @@ is zero for every channel):
 | --- | --- | --- | --- |
 | `0` | `move_x` | Continuous `[-1, 1]` | Analog horizontal thrust in flight (with momentum and air-braking) or analog waddle/skid on a perch or floor. Rounded to thousandths (`i16` in `-1000..=1000`). |
 | `1` | `flap_y` | Continuous `[-1, 1]` | Vertical bias sampled when a wingbeat triggers (`+1` strong climb, `0` gentle neutral Joust flap, `-1` full downward dive-flap). Rounded to thousandths (`i16` in `-1000..=1000`). |
-| `2` | `flap` | Fresh-press button (`> 0`) | Rising edge fires one discrete Joust wingbeat (or launches off a perch/floor). Holding does **not** auto-repeat. |
+| `2` | `flap` | Fresh-press button (`> 0`) | While perched/grounded, launches a Duck-style variable-height leg jump (wings stay folded; releasing early cuts jump height). Once released and pressed again midair, each rising edge fires one discrete Joust wingbeat. Holding does **not** auto-repeat. |
 | `3` | `peck` | Fresh-press button (`> 0`) | Rising edge triggers a beak peck on a perch/floor, or a midair peck/head-bob attempt. Holding does **not** auto-repeat. |
 
 ### Biased vertical flap curve
@@ -63,6 +63,13 @@ autopilot in `crow/flight.rs`, there is **no artificial 55% passive glide lift**
   with light vertical air drag `k_y = 0.45 / s` and a CCD-safe vertical speed
   cap of `36.0 m/s` (`9.0 pitches/s`). Releasing `flap` lets horizontal momentum
   and gravity carry the bird in a smooth parabolic swoop.
+- **Grounded leg jump into flap time:** Pressing `flap` while perched or
+  grounded performs a Duck-style leg jump (`JUMP_HEIGHT_PITCHES = 1.15`, `4.6 m`
+  apex at full hold, `0.08` energy cost, `0.5x` early-release velocity cut for
+  short perch hops, wings folded in `Phase::Hopping`). Holding the button rides
+  the jump without flapping; releasing and pressing `flap` again in midair
+  immediately spreads the wings (`Phase::Flying`) and enters Joust flap time
+  with no wingbeat cooldown blocking the first flap.
 - **Snappy wingbeat cadence:** One wingbeat spans **12 ticks (`0.20 s`, max 5.0
   flaps/s)** — `1` tick wind-up, `4` ticks powered impulse spread smoothly by a
   half-sine weight, and `7` ticks recovery — preventing overlapping impulses

@@ -537,19 +537,22 @@ fn player_crow_maps_continuous_stick_neutral_arming_flap_and_peck() {
         .borrow_mut()
         .set_seat(0, pad(0.55, -0.7, true, false));
     step(&mut scenario, &mut input.borrow_mut());
-    let flying = scenario.state.player_crow_state().unwrap();
+    let jumped = scenario.state.player_crow_state().unwrap();
     assert!(
-        flying.move_x_milli > 100 && flying.move_x_milli < 900,
+        jumped.move_x_milli > 100 && jumped.move_x_milli < 900,
         "continuous analog X should preserve partial stick: {}",
-        flying.move_x_milli
+        jumped.move_x_milli
     );
     assert!(
-        flying.flap_y_milli < -100 && flying.flap_y_milli > -950,
+        jumped.flap_y_milli < -100 && jumped.flap_y_milli > -950,
         "continuous analog Y should preserve partial stick: {}",
-        flying.flap_y_milli
+        jumped.flap_y_milli
     );
+    assert_eq!(jumped.jumps, 1, "first grounded press jumps like the duck");
+    assert_eq!(jumped.flaps, 0);
 
-    // Release flap before switching to keyboard so P1Laser is a fresh press.
+    // Releasing the jump and pressing again midair enters flap time, then X
+    // triggers a midair peck.
     gamepads.borrow_mut().disconnect_seat(0);
     step(&mut scenario, &mut input.borrow_mut());
     input.borrow_mut().press(GameKey::NesUp);
@@ -563,7 +566,8 @@ fn player_crow_maps_continuous_stick_neutral_arming_flap_and_peck() {
     input.borrow_mut().press(GameKey::ClockCrowPeck);
     step(&mut scenario, &mut input.borrow_mut());
     let air_peck = scenario.state.player_crow_state().unwrap();
-    assert!(air_peck.flaps >= 1);
+    assert_eq!(air_peck.jumps, 1);
+    assert_eq!(air_peck.flaps, 1);
     assert_eq!(air_peck.pecks, 1);
     assert!(air_peck.midair_peck);
 }

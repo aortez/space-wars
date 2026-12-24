@@ -40,6 +40,17 @@ const AIR_COAST_DRAG: f32 = 0.65;
 const WALK_MAX_SPEED_PITCHES: f32 = 2.5;
 const WALK_ACCEL_PITCHES: f32 = 10.0;
 
+/// Duck-style grounded leg jump: full held apex height in cell pitches (`4.6 m`),
+/// early-release velocity cut factor (matching Duck's `JUMP_CUT_VELOCITY_SCALE`),
+/// energy cost, and low-energy velocity floor (matching Duck's `0.65x`).
+pub(crate) const JUMP_HEIGHT_PITCHES: f32 = 1.15;
+const JUMP_CUT_VELOCITY_SCALE: f32 = 0.5;
+pub(crate) const JUMP_ENERGY_COST: f32 = 0.08;
+const JUMP_EXHAUSTED_VELOCITY_SCALE: f32 = 0.65;
+/// Fall speed (in pitches/s) at which a crow that stepped off a ledge spreads
+/// its wings into a glide even before its first midair flap.
+const AUTO_GLIDE_FALL_PITCHES: f32 = 2.5;
+
 /// Normalized flight energy regeneration rates (`1/s`).
 /// Energy recovers while gliding between strokes or resting on a support,
 /// never during an active wingbeat stroke.
@@ -366,6 +377,8 @@ pub(crate) struct PlayerCrow {
     controls: CrowControls,
     flap_prev: bool,
     flap_pending: bool,
+    jump_cut_armed: bool,
+    wings_open: bool,
     peck_prev: bool,
     peck_pending: bool,
     stroke: Option<JoustStroke>,
@@ -373,6 +386,7 @@ pub(crate) struct PlayerCrow {
     peck_cooldown_left: u8,
     midair_peck: bool,
     pub wing: f32,
+    pub jumps: u32,
     pub flaps: u32,
     pub pecks: u32,
     pub bounces: u32,
@@ -430,6 +444,8 @@ impl PlayerCrow {
             controls: CrowControls::default(),
             flap_prev: false,
             flap_pending: false,
+            jump_cut_armed: false,
+            wings_open: !grounded,
             peck_prev: false,
             peck_pending: false,
             stroke: None,
@@ -437,6 +453,7 @@ impl PlayerCrow {
             peck_cooldown_left: 0,
             midair_peck: false,
             wing: 0.0,
+            jumps: 0,
             flaps: 0,
             pecks: 0,
             bounces: 0,
@@ -526,6 +543,10 @@ impl PlayerCrow {
         self.apply_room_bounds(world);
 
         self.grounded = footing && self.velocity.y <= self.layout.pitch * 0.4;
+        if self.grounded {
+            self.jump_cut_armed = false;
+            self.wings_open = false;
+        }
         self.age += 1;
 
         // Tick down active peck & cooldown timers.
@@ -538,31 +559,58 @@ impl PlayerCrow {
         // Consume fresh-press inputs for this tick (no hidden input queue).
         let flap_pressed = std::mem::take(&mut self.flap_pending);
         let peck_pressed = std::mem::take(&mut self.peck_pending);
+        let mut jumped_this_tick = false;
 
-        if flap_pressed && self.stroke.is_none() {
-            let flap_y = f32::from(self.controls.flap_y_milli) / 1000.0;
-            let requested = biased_flap_scale(flap_y);
-            // Perched downward flap only rustles in place rather than driving
-            // into the floor; upward/neutral flaps launch cleanly off perches.
-            if !self.grounded || requested > 0.0 {
+        if flap_pressed {
+            if self.grounded {
+                // Grounded first press launches a crisp Duck-style leg jump
+                // (wings stay folded; releasing and pressing again midair
+                // enters Joust flap time).
+                let full_speed =
+                    libm::sqrtf(2.0 * gravity * (JUMP_HEIGHT_PITCHES * self.layout.pitch));
+                let ratio = (self.energy / JUMP_ENERGY_COST).clamp(0.0, 1.0);
+                let vel_scale =
+                    JUMP_EXHAUSTED_VELOCITY_SCALE + (1.0 - JUMP_EXHAUSTED_VELOCITY_SCALE) * ratio;
+                self.energy = (self.energy - JUMP_ENERGY_COST).max(0.0);
+                self.velocity.y = full_speed * vel_scale;
+                self.grounded = false;
+                self.jump_cut_armed = true;
+                self.wings_open = false;
+                self.stroke = None;
+                self.jumps += 1;
+                jumped_this_tick = true;
+                if !self.midair_peck {
+                    self.peck_ticks_left = 0;
+                }
+            } else if self.stroke.is_none() {
+                // Airborne fresh press after releasing the jump enters Joust
+                // flap time, using the biased vertical stick curve.
+                let flap_y = f32::from(self.controls.flap_y_milli) / 1000.0;
+                let requested = biased_flap_scale(flap_y);
                 let (actual_scale, spent) = effective_flap_scale(requested, self.energy);
                 self.energy = (self.energy - spent).clamp(0.0, 1.0);
                 let impulse_y = actual_scale * MAX_FLAP_IMPULSE_PITCHES * self.layout.pitch;
                 let amplitude = actual_scale.abs().clamp(0.2, 1.0);
                 self.stroke = Some(JoustStroke {
-                    tick: if self.grounded { STROKE_RAISE_TICKS } else { 0 },
+                    tick: 0,
                     impulse_y,
                     amplitude,
                     dive: actual_scale < 0.0,
                 });
+                self.wings_open = true;
+                self.jump_cut_armed = false;
                 self.flaps += 1;
-                if self.grounded && actual_scale > 0.0 {
-                    self.grounded = false;
-                    // End any grounded peck pose on takeoff.
-                    if !self.midair_peck {
-                        self.peck_ticks_left = 0;
-                    }
-                }
+            }
+        }
+
+        // Duck-style variable jump height: releasing the button early while
+        // still ascending from a ground leg jump cuts upward velocity once.
+        if self.jump_cut_armed && !jumped_this_tick {
+            if self.velocity.y <= 0.0 {
+                self.jump_cut_armed = false;
+            } else if !self.controls.flap {
+                self.velocity.y *= JUMP_CUT_VELOCITY_SCALE;
+                self.jump_cut_armed = false;
             }
         }
 
@@ -638,6 +686,9 @@ impl PlayerCrow {
             self.velocity.y *= (1.0 - VERTICAL_DRAG * DT).max(0.0);
             let max_vy = MAX_VERTICAL_SPEED_PITCHES * self.layout.pitch;
             self.velocity.y = self.velocity.y.clamp(-max_vy, max_vy);
+            if self.velocity.y < -AUTO_GLIDE_FALL_PITCHES * self.layout.pitch {
+                self.wings_open = true;
+            }
         }
 
         // Keep phase synchronized for rendering & diagnostics.
@@ -645,8 +696,10 @@ impl PlayerCrow {
             Phase::Pecking
         } else if self.grounded {
             Phase::Perched
-        } else {
+        } else if self.wings_open || self.stroke.is_some() {
             Phase::Flying
+        } else {
+            Phase::Hopping
         };
         if next_phase == self.phase {
             self.phase_tick += 1;
@@ -818,9 +871,10 @@ impl PlayerCrow {
         }
     }
 
-    /// Wing pose while airborne (`None` when perched cleanly with folded wings).
+    /// Wing pose while flying (`None` while perched or during a leg jump before
+    /// the wings open into flight).
     pub fn wing_pose(&self) -> Option<f32> {
-        (!self.grounded || self.stroke.is_some()).then_some(self.wing)
+        (!self.grounded && (self.wings_open || self.stroke.is_some())).then_some(self.wing)
     }
 
     pub fn diagnostics(&self) -> ClockPlayerCrowState {
@@ -838,6 +892,7 @@ impl PlayerCrow {
             energy_milli: (self.energy * 1000.0).round() as u16,
             position_milli: [self.position.x, self.position.y].map(|v| (v * 1000.0).round() as i32),
             velocity_milli: [self.velocity.x, self.velocity.y].map(|v| (v * 1000.0).round() as i32),
+            jumps: self.jumps,
             flaps: self.flaps,
             pecks: self.pecks,
             bounces: self.bounces,
@@ -1017,13 +1072,17 @@ mod tests {
     fn up_and_down_flap_deliver_equal_opposite_impulse_and_dive_tucks_wing() {
         let (mut up_state, up_session) = crow_clock();
         let (mut down_state, down_session) = crow_clock();
-        // Lift both crows to identical open-air state well above digits and below ceiling.
+        // Lift both crows high into clear open air above the digits (full held
+        // leg jump + one upward flap so a downward dive-flap won't hit a perch).
         for (state, session) in [(&mut up_state, up_session), (&mut down_state, down_session)] {
+            for _ in 0..16 {
+                send(state, session, 0, 0, true, false);
+            }
+            send(state, session, 0, 0, false, false);
             send(state, session, 0, 1000, true, false);
-            for _ in 0..18 {
+            for _ in 0..16 {
                 send(state, session, 0, 0, false, false);
             }
-            // Wait until both have full energy again while gently coasting.
             state.player_crow.as_mut().unwrap().energy = 1.0;
             state.player_crow.as_mut().unwrap().velocity = Vec2::ZERO;
         }
@@ -1040,8 +1099,12 @@ mod tests {
         let vy_down = down_state.player_crow.as_ref().unwrap().velocity.y;
         // Both experience the exact same downward gravity + drag; compare against a no-flap baseline.
         let (mut coast_state, coast_session) = crow_clock();
+        for _ in 0..16 {
+            send(&mut coast_state, coast_session, 0, 0, true, false);
+        }
+        send(&mut coast_state, coast_session, 0, 0, false, false);
         send(&mut coast_state, coast_session, 0, 1000, true, false);
-        for _ in 0..18 {
+        for _ in 0..16 {
             send(&mut coast_state, coast_session, 0, 0, false, false);
         }
         coast_state.player_crow.as_mut().unwrap().energy = 1.0;
@@ -1083,12 +1146,75 @@ mod tests {
         }
         let d_slow = slow.player_crow_state().unwrap();
         let d_fast = fast.player_crow_state().unwrap();
-        assert_eq!(d_slow.flaps, 2, "holding flap must not auto-repeat");
+        assert_eq!(d_slow.jumps, 1, "initial takeoff is a leg jump");
+        assert_eq!(d_slow.flaps, 1, "holding flap midair must not auto-repeat");
         assert!(
             d_slow.velocity_milli[0] > 0 && d_fast.velocity_milli[0] > d_slow.velocity_milli[0] * 2,
             "continuous move_x should scale analog speed: slow={} fast={}",
             d_slow.velocity_milli[0],
             d_fast.velocity_milli[0]
+        );
+    }
+
+    #[test]
+    fn ground_press_jumps_like_duck_then_release_and_repress_enters_flap_time() {
+        let (mut held_state, held_session) = crow_clock();
+        let (mut short_state, short_session) = crow_clock();
+        let base_y = held_state.player_crow_state().unwrap().position_milli[1];
+
+        // First press on perch triggers a leg jump (wings folded, Phase::Hopping,
+        // zero wingbeats). Holding the button must NOT auto-flap.
+        send(&mut held_state, held_session, 0, 0, true, false);
+        send(&mut short_state, short_session, 0, 0, true, false);
+        let jump_start = held_state.player_crow_state().unwrap();
+        assert_eq!(jump_start.jumps, 1);
+        assert_eq!(jump_start.flaps, 0);
+        assert_eq!(jump_start.phase, Phase::Hopping);
+        assert!(
+            held_state
+                .player_crow
+                .as_ref()
+                .unwrap()
+                .wing_pose()
+                .is_none()
+        );
+
+        // Short hop releases immediately; full jump holds through ascent.
+        let mut held_peak = base_y;
+        let mut short_peak = base_y;
+        for _ in 0..35 {
+            send(&mut held_state, held_session, 0, 0, true, false);
+            send(&mut short_state, short_session, 0, 0, false, false);
+            let h = held_state.player_crow_state().unwrap();
+            let s = short_state.player_crow_state().unwrap();
+            held_peak = held_peak.max(h.position_milli[1]);
+            short_peak = short_peak.max(s.position_milli[1]);
+            assert_eq!(h.flaps, 0, "holding ground jump must never auto-flap");
+        }
+        assert!(
+            held_peak - base_y > (short_peak - base_y) * 2,
+            "releasing jump early should produce a Duck-style short hop: held={} short={}",
+            held_peak - base_y,
+            short_peak - base_y
+        );
+
+        // Now release and press again midair -> immediately enters Joust flap time!
+        send(&mut held_state, held_session, 0, 0, false, false);
+        send(&mut held_state, held_session, 0, 1000, true, false);
+        let flapping = held_state.player_crow_state().unwrap();
+        assert_eq!(flapping.jumps, 1);
+        assert_eq!(
+            flapping.flaps, 1,
+            "re-pressing after release enters flap time"
+        );
+        assert_eq!(flapping.phase, Phase::Flying);
+        assert!(
+            held_state
+                .player_crow
+                .as_ref()
+                .unwrap()
+                .wing_pose()
+                .is_some()
         );
     }
 
@@ -1103,12 +1229,15 @@ mod tests {
         assert_eq!(perched.phase, Phase::Pecking);
         assert!(state.player_crow.as_ref().unwrap().pecking_pose());
 
-        // Let cooldown finish, launch airborne, and peck midair.
+        // Let cooldown finish, jump off the perch, enter flight with a flap,
+        // and peck midair.
         for _ in 0..25 {
             send(&mut state, session, 0, 0, false, false);
         }
+        send(&mut state, session, 0, 0, true, false);
+        send(&mut state, session, 0, 0, false, false);
         send(&mut state, session, 0, 1000, true, false);
-        for _ in 0..6 {
+        for _ in 0..4 {
             send(&mut state, session, 0, 0, false, false);
         }
         send(&mut state, session, 0, 0, false, true);

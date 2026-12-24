@@ -3383,6 +3383,8 @@ pub struct ClockPlayerCrowState {
     pub energy_milli: u16,
     pub position_milli: [i32; 2],
     pub velocity_milli: [i32; 2],
+    #[serde(default)]
+    pub jumps: u32,
     pub flaps: u32,
     pub pecks: u32,
     pub bounces: u32,
