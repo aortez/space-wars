@@ -129,3 +129,27 @@ fn unsupported_unknown_oversized_and_invalid_roofs_are_retained() {
         );
     }
 }
+
+#[test]
+fn physical_roof_requires_both_complete_banks_and_an_observed_underside() {
+    let g = -Vec2::Y;
+    let seed = CellCoord::new(18, 11);
+    let field = roof(24, 3, 0.5, |_| false);
+    assert!(field.roof_span(seed, g, 10.).is_none());
+    let span = field.bridge_columns(seed, g).unwrap();
+    assert_eq!(span.len(), 24);
+    assert_eq!(span[0][0], CellCoord::new(11, 11));
+    assert_eq!(span[23][2], CellCoord::new(34, 13));
+    assert_eq!(field.bridge_columns(span[23][0], g), Some(span));
+    assert!(field.bridge_columns(seed, Vec2::ZERO).is_none());
+    assert!(
+        field
+            .bridge_columns(seed, Vec2::new(f32::NAN, 1.))
+            .is_none()
+    );
+    assert!(field.bridge_columns(CellCoord::new(18, 12), g).is_none());
+    for x in [10, 35] {
+        let nicked = roof(24, 3, 0.5, |c| c == CellCoord::new(x, 12));
+        assert!(nicked.bridge_columns(seed, g).is_none());
+    }
+}

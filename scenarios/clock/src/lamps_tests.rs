@@ -261,6 +261,7 @@ fn a_bulb_goes_out_after_long_bright_work_and_the_lamps_never_move_the_scene() {
                 snow: false,
                 evergreen: false,
                 cocoa: false,
+                life: false,
                 ..Default::default()
             },
         )

@@ -65,6 +65,15 @@ impl Stranded {
             return false;
         }
         let site = old.site.expect("standing on a step");
+        // Finish storing the recovered plank before considering a new cut.
+        if let Some(roof) = old.storage_above() {
+            let Some(next) = old.finish_storage(self, world, around, roof) else {
+                return false;
+            };
+            self.trip = Some(next);
+            self.enter(Phase::Walking);
+            return true;
+        }
         let first = self.shelter.steps().find(|&(id, _)| id != old.wood);
         // The pilot has just put the old step down. Use its one
         // follow-up opportunity for the block left on the floor.

@@ -21,6 +21,7 @@ pub(crate) enum StartMode {
     SelectedWorld,
     NewMatch,
     Benchmark,
+    ArtTrial,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +150,24 @@ impl Launcher {
         }
         window.set_launcher_error_text("".into());
         let mut candidate = self.settings.read().unwrap().clone();
+        if mode == StartMode::ArtTrial {
+            let mut launch = crate::launch_from_settings(&candidate);
+            launch.scenario = "clock".into();
+            if let Some(clock) = crate::clock_menu::settings(&window) {
+                candidate.clock = clock;
+            }
+            window.set_lobby_return_active(false);
+            self.begin(
+                launch,
+                candidate,
+                std::array::from_fn(|_| None),
+                false,
+                false,
+                false,
+                false,
+            );
+            return;
+        }
         let mut selections = match crate::launcher_selections_from_window(&window, &candidate) {
             Ok(selections) => selections,
             Err(error) => {
@@ -513,6 +532,7 @@ impl Launcher {
                 crate::hide_launcher_surfaces(window);
             }
             Err(error) => {
+                window.invoke_art_end_trial();
                 crate::clear_runtime_diagnostics(window);
                 window.set_launcher_error_text(error.into());
             }

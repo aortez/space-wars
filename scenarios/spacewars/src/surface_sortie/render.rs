@@ -149,7 +149,10 @@ pub(super) fn frame_with_storage(
         &mut frame,
     );
     if let Some(mining) = &observation.mining
-        && (mining.held || !state.is_grip_trial())
+        && (mining.held
+            || (!state.is_grip_trial()
+                && observation.field_build.is_none()
+                && observation.workshop.is_none()))
         && let Some((start, end)) = mining.beam
     {
         line(
@@ -203,6 +206,19 @@ pub(super) fn frame_with_storage(
             state.hand(seat)
         };
         draw_actor(&mut frame, state, seat, hand);
+    }
+    if let Some(work) = observation.field_build {
+        for root in work.pins.into_iter().flatten() {
+            circle(&mut frame, 7, root, 0.065, LIGHT);
+            circle(&mut frame, 8, root, 0.045, ORANGE);
+        }
+        if let Some(point) = work.hand {
+            circle(&mut frame, 7, point, 0.08, LIGHT);
+            circle(&mut frame, 8, point, 0.08 * work.progress, CYAN);
+        }
+    }
+    if let Some(shop) = observation.workshop {
+        draw_workshop(&mut frame, shop);
     }
     if state.surface_comparison.is_some() {
         for (&index, terrain) in &state.world.terrain.planets {
@@ -981,5 +997,48 @@ pub(super) fn draw_landing_gear(
             radius,
             if parked { CYAN } else { LIGHT },
         );
+    }
+}
+
+fn draw_workshop(frame: &mut RenderFrame, shop: WorkshopObservation) {
+    use engine_core::{
+        canvas::{Canvas, Layer},
+        workshop,
+    };
+    use engine_rapier::thruster::{EXHAUST_LENGTH, HALF, NOZZLE_RADIUS};
+    let mut layer = Layer(frame, 6);
+    let axis = Vec2::from_radians(shop.angle);
+    if shop.burning {
+        let bell = shop.motor - axis * HALF.x;
+        let edge = Vec2::new(-axis.y, axis.x) * NOZZLE_RADIUS;
+        for (scale, color) in [(1., ORANGE), (0.65, LIGHT)] {
+            layer.polygon(
+                &[
+                    bell - edge * scale,
+                    bell + edge * scale,
+                    bell - axis * (EXHAUST_LENGTH * scale),
+                ],
+                color,
+            );
+        }
+    }
+    workshop::engine(&mut layer, shop.motor, shop.angle, HALF.x, shop.burning);
+    if let Some((root, angle)) = shop.clamp {
+        workshop::clamp(&mut layer, root, angle, shop.angle, HALF);
+    }
+    if let Some(point) = shop.hand {
+        if shop.sawing {
+            workshop::saw(&mut layer, point, axis, shop.progress);
+        }
+        layer.disc(point, 0.08, LIGHT);
+        layer.disc(point, 0.08 * shop.progress, CYAN);
+    }
+    for pin in shop
+        .foot
+        .into_iter()
+        .chain(shop.board_pins.into_iter().flatten())
+    {
+        layer.disc(pin, 0.065, LIGHT);
+        layer.disc(pin, 0.045, ORANGE);
     }
 }

@@ -148,6 +148,11 @@ impl Layout {
         self.pitch * 0.85
     }
 
+    /// Leave room below the drain until the whole piece has fallen clear.
+    pub fn debris_cutoff(self) -> f32 {
+        self.bounds_min.y - 3.
+    }
+
     /// Compact top-band face layout used during a chess visit on displays where
     /// the centered face leaves too little vertical room for a readable board.
     /// Returns `None` on displays with ample below-face height (e.g. 4:3 and

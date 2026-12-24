@@ -149,6 +149,9 @@ pub(super) fn settle(
         ..
     } = state;
     let mut bodies = Bodies::new(ships, debris, tanks, exposed, &physics.bases);
+    if state.terrain.fracture.is_some() {
+        bodies.terrain = Some(&state.terrain);
+    }
     // The bodies have circles only while a payload flies, so a beam and the
     // other shells cost what they did.
     let payload = debris.iter().any(|item| item.shot && item.blast.is_some());
@@ -166,6 +169,9 @@ pub(super) fn settle(
         .collect();
     let mut events = physics.end_shots(&ended, &mut bodies);
     events.extend(physics.settle_shots(prepared, dt, &mut bodies));
+    let strikes = bodies
+        .terrain
+        .map(|terrain| terrain::fracture::strikes(terrain, &physics.world, &events));
     let mut retired = Vec::new();
     let mut centers = BTreeMap::new();
     let mut pushed = BTreeSet::new();
@@ -338,6 +344,9 @@ pub(super) fn settle(
     if let Some(before) = before {
         carry_pushes(&physics.world, ships, debris, &index, &before, &pushed);
     }
+    if let Some(strikes) = strikes {
+        terrain::fracture::queue(&mut state.terrain, strikes);
+    }
     charge_blasts(state);
 }
 
@@ -456,6 +465,7 @@ pub(super) fn charged(state: &SpacewarsState, shell: u64, target: MechanicalEnti
 /// The bodies a shot or a beam can harm, as the step left them, and the work
 /// the weapons have charged each since. A body's key is its entity's value.
 pub(super) struct Bodies<'a> {
+    terrain: Option<&'a terrain::TerrainState>,
     ships: &'a [ShipState],
     debris: &'a [DebrisState],
     /// Each tank's entity value and health, in entity order. The tanks live
@@ -490,6 +500,7 @@ impl<'a> Bodies<'a> {
             ships,
             debris,
             tanks,
+            terrain: None,
             bases: bases.regions(),
             index,
             exposed,
@@ -567,6 +578,9 @@ impl<'a> Bodies<'a> {
 }
 
 impl Recipients for Bodies<'_> {
+    fn shot_contact(&self, body: PhysicsBodyId) -> engine_rapier::world::weapon::ShotContact {
+        terrain::fracture::contact(self.terrain, body.entity)
+    }
     /// The circles near `center` of the bodies a payload's blast can charge.
     /// A beam's view lists none, so a beam charges only the body it ends on.
     fn near(&self, center: Vec2, radius: f32) -> Vec<Reachable> {

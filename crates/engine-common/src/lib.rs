@@ -160,6 +160,8 @@ pub struct Settings {
     pub launch: LaunchSettings,
     pub launcher: LauncherSettings,
     pub clock: ClockSettings,
+    /// Local presentation preference. PNGs never enter the simulated Clock.
+    pub local_clock_art: bool,
     pub chess: ChessSettings,
     pub nes: NesSettings,
     pub spacewars: SpacewarsSettings,
@@ -399,8 +401,106 @@ pub struct ClockSettings {
     /// Whether the corner lamps act on what they see, whatever the event
     /// profile; lively in old settings.
     pub lamps: ClockLampMode,
+    /// A faint reading while an event carries the digit cells away.
+    pub afterglow: ClockAfterglow,
+    pub life_preset: ClockLifePreset,
     /// The look the Clock wears (#458); Auto in old settings.
     pub theme: ClockThemeChoice,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum ClockLifePreset {
+    #[default]
+    Random,
+    Bloom,
+    Quick,
+    Rewind,
+    LongRewind,
+}
+
+impl ClockLifePreset {
+    pub const ALL: [Self; 5] = [
+        Self::Random,
+        Self::Bloom,
+        Self::Quick,
+        Self::Rewind,
+        Self::LongRewind,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Random => "Random",
+            Self::Bloom => "Bloom",
+            Self::Quick => "Quick",
+            Self::Rewind => "Rewind",
+            Self::LongRewind => "Long rewind",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockLifeEnding {
+    Extinction,
+    Still,
+    Cycle(u8),
+    Timeout,
+    TimeUnknown,
+}
+
+/// A live reading of the cellular performance. The retained world is suspended
+/// for the lifetime of this record. Generation counts run down during rewind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockLifeState {
+    pub preset: ClockLifePreset,
+    pub seed: u64,
+    pub ticks: u64,
+    pub tick_limit: u64,
+    pub generation_ticks: u64,
+    pub grid: [usize; 2],
+    pub digit_cells: usize,
+    pub scenery_cells: usize,
+    pub generation: usize,
+    pub live: usize,
+    pub ending: Option<ClockLifeEnding>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum ClockAfterglow {
+    Off = 0,
+    Pinpoints = 1,
+    Embers = 2,
+    GhostDigits = 3,
+    Constellations = 4,
+    /// Pick once for each event that carries the face away.
+    #[default]
+    Random = 5,
+}
+
+impl ClockAfterglow {
+    pub const ALL: [Self; 6] = [
+        Self::Off,
+        Self::Pinpoints,
+        Self::Embers,
+        Self::GhostDigits,
+        Self::Constellations,
+        Self::Random,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Pinpoints => "Pinpoints",
+            Self::Embers => "Embers",
+            Self::GhostDigits => "Ghost digits",
+            Self::Constellations => "Constellations",
+            Self::Random => "Random",
+        }
+    }
 }
 
 /// How the corner lamps behave, apart from the events.
@@ -913,10 +1013,11 @@ pub enum ClockEventKind {
     Snow = 17,
     Evergreen = 18,
     Cocoa = 19,
+    Life = 20,
 }
 
 impl ClockEventKind {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Falling,
         Self::ColorCycle,
         Self::Meltdown,
@@ -937,6 +1038,7 @@ impl ClockEventKind {
         Self::Snow,
         Self::Evergreen,
         Self::Cocoa,
+        Self::Life,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -961,6 +1063,7 @@ impl ClockEventKind {
             Self::Snow => "snow",
             Self::Evergreen => "evergreen",
             Self::Cocoa => "cocoa",
+            Self::Life => "life",
         }
     }
 
@@ -986,6 +1089,7 @@ impl ClockEventKind {
             Self::Snow => "Snow",
             Self::Evergreen => "Evergreen",
             Self::Cocoa => "Cocoa",
+            Self::Life => "Game of Life",
         }
     }
 }
@@ -1052,6 +1156,7 @@ pub struct ClockEvents {
     pub snow: bool,
     pub evergreen: bool,
     pub cocoa: bool,
+    pub life: bool,
 }
 
 impl Default for ClockEvents {
@@ -1077,6 +1182,7 @@ impl Default for ClockEvents {
             snow: true,
             evergreen: true,
             cocoa: true,
+            life: true,
         }
     }
 }
@@ -1104,6 +1210,7 @@ impl ClockEvents {
             ClockEventKind::Snow => self.snow,
             ClockEventKind::Evergreen => self.evergreen,
             ClockEventKind::Cocoa => self.cocoa,
+            ClockEventKind::Life => self.life,
         }
     }
 }
@@ -2036,6 +2143,20 @@ pub enum ClockWorkshopStage {
     Retreating,
     Firing,
     Tested,
+    /// Saw boards for a bank shelter or treehouse, including replacements.
+    Milling,
+    /// Make room at the post and bring the second block back.
+    Gathering,
+    /// Pull a snag free and pin it to stop other logs sliding into the wall.
+    Securing,
+    Building,
+    /// The pilot has entered the bank shelter or reached the treehouse deck.
+    /// Water can still reach the pilot in either shelter.
+    Inside,
+    Evacuating,
+    /// Shelter work is on hold until the pilot can return safely.
+    Away,
+    Returning,
     Unclamping,
     Turning,
     Seating,

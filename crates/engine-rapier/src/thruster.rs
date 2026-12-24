@@ -2,7 +2,7 @@
 //! A host owns its mount, the firing command and the world step.
 use crate::world::{
     BodyId, BodyKind, BodyMotion, BodyRole, BodySpec, ColliderId, ColliderMassProperties,
-    ColliderRole, ColliderSpec, PhysicsId, PhysicsWorld,
+    ColliderRole, ColliderSpec, CollisionGroups, PhysicsId, PhysicsWorld,
 };
 use engine_core::Vec2;
 
@@ -18,6 +18,7 @@ pub const INERTIA: f32 = MASS * (HALF.x * HALF.x + HALF.y * HALF.y) / 3.;
 pub const THRUST: f32 = 1.8;
 pub const BURN_SECONDS: f32 = 1.0;
 
+#[derive(Debug, Clone)]
 pub struct Thruster {
     body: BodyId,
     remaining: f64,
@@ -58,6 +59,22 @@ impl Thruster {
 
     pub fn remaining(&self) -> f32 {
         self.remaining as f32
+    }
+
+    /// Test the whole jet behind the actual bell, including solids inserted
+    /// since the last step. Only the casing itself is exempt.
+    pub fn exhaust_clear(&self, world: &PhysicsWorld) -> bool {
+        let Some(pose) = world.motion(self.body) else {
+            return false;
+        };
+        let half = EXHAUST_LENGTH * 0.5;
+        world.current_cuboid_is_clear(
+            pose.position - Vec2::from_radians(pose.angle) * (HALF.x + half),
+            pose.angle,
+            Vec2::new(half, NOZZLE_RADIUS),
+            CollisionGroups::ALL,
+            &[self.body.entity],
+        )
     }
 
     /// Apply this step's thrust to the casing. The nozzle points through

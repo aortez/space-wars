@@ -169,7 +169,9 @@ impl WaterWorld {
             return Err(WaterError::InvalidInput);
         }
         if !bodies.is_empty()
-            && (pool.slopes.is_some() || pool.spec.bed.iter().any(|bed| *bed != pool.spec.bed[0]))
+            && (pool.terrain
+                || pool.slopes.is_some()
+                || pool.spec.bed.iter().any(|bed| *bed != pool.spec.bed[0]))
         {
             return Err(WaterError::InvalidGeometry);
         }
@@ -191,6 +193,10 @@ impl WaterWorld {
 
 impl Pool {
     pub(crate) fn refresh_displacement(&mut self) {
+        if !self.terrain_layers.is_empty() {
+            self.refresh_terrain_pressure();
+            return;
+        }
         if self.displacement.bodies.is_empty() {
             return;
         }

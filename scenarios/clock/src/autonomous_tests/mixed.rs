@@ -343,6 +343,20 @@ fn run(case: Case) -> Row {
         );
         if let Some(duck) = state.duck_state() {
             let nav = duck.navigation.unwrap();
+            if matches!(case.sequence, Sequence::Dry)
+                && nav.recovery.active
+                && !metrics.collision.active
+            {
+                // The opening panel can knock a dry duck off its feet. Check
+                // the contact the controller just saw, before the trace rolls
+                // past it on the way out. No other dry recovery is expected.
+                let contact = trace.iter().rev().nth(1);
+                assert!(
+                    nav.exit_visible && contact.is_some_and(|s| s.touches_exit_flap()),
+                    "{case:?} tick={tick}: unexpected dry recovery after {contact:?}"
+                );
+                assert_eq!(nav.recovery.lost_support, 1, "{case:?} tick={tick}");
+            }
             metrics.collision = nav.recovery;
             let landings = nav.planning.unwrap().confirmed_landings;
             if nav.water.recoveries > 0 {
@@ -652,22 +666,15 @@ fn mixed_event_sweep() {
         .iter()
         .filter(|row| matches!(row.case.sequence, Sequence::Dry | Sequence::RainCleared))
     {
-        assert_eq!(
-            row.metrics.outcome,
-            Some(ClockDuckOutcome::Exited),
+        assert!(
+            row.departed_from_safe_bank(),
             "dry/clear-weather control: {row:?}"
         );
-        if matches!(row.case.sequence, Sequence::Dry) {
-            assert_eq!(
-                row.metrics.collision.ticks, 0,
-                "recovery must leave the dry personalities alone: {}",
-                row.case_id
-            );
-        } else {
-            // Rain changes arrival timing: an opening exit flap can briefly
-            // dislodge a dry duck. Require recovered, dry, physical footing at
-            // departure instead of forbidding the recovery that makes it safe.
-            assert!(row.departed_from_safe_bank(), "{row:?}");
+        let recovery = row.metrics.collision;
+        if matches!(row.case.sequence, Sequence::Dry) && recovery.ticks > 0 {
+            assert_eq!(recovery.recoveries, 1, "{}", row.case_id);
+            assert_eq!(recovery.escape_jumps, 0, "{}", row.case_id);
+            assert!(recovery.ticks <= paced(row.case, 120), "{row:?}");
         }
     }
 }

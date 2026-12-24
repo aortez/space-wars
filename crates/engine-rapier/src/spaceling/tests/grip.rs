@@ -1,5 +1,5 @@
 use super::*;
-use crate::spaceling::grip::MAX_FORCE;
+use crate::spaceling::grip::{Haul, MAX_FORCE};
 
 const OBJECT: PhysicsId = PhysicsId::new(3);
 const BODY: BodyId = BodyId::new(OBJECT, BodyRole::PRIMARY);
@@ -18,6 +18,20 @@ fn fixture(kind: BodyKind) -> (PhysicsWorld, SpacelingAssembly) {
     ));
     world.step(DT);
     (world, pilot)
+}
+
+#[test]
+fn only_plan_an_end_grip_on_loose_timber_within_the_hand_limit() {
+    let (fixed, _) = fixture(BodyKind::Fixed);
+    assert!(!Haul::can_drag_end(&fixed, BODY, crate::SURFACE_GRAVITY));
+
+    let (mut world, mut pilot) = fixture(BodyKind::Dynamic);
+    let limit = 2. * MAX_FORCE / world.body_mass(BODY).unwrap();
+    assert!(!Haul::can_drag_end(&world, BODY, 0.));
+    assert!(!Haul::can_drag_end(&world, BODY, limit * 1.01));
+    assert!(Haul::can_drag_end(&world, BODY, limit * 0.99));
+    assert!(pilot.try_grip(&mut world, FACE, 1.));
+    assert!(!Haul::can_drag_end(&world, BODY, limit * 0.99));
 }
 
 #[test]

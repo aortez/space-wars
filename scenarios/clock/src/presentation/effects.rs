@@ -268,7 +268,7 @@ pub(crate) fn cycle_palette(base: DigitPalette, progress: f32) -> DigitPalette {
     }
 }
 
-fn blend(a: RenderColor, b: RenderColor, t: f32) -> RenderColor {
+pub(crate) fn blend(a: RenderColor, b: RenderColor, t: f32) -> RenderColor {
     RenderColor::rgb(
         a.r + (b.r - a.r) * t,
         a.g + (b.g - a.g) * t,

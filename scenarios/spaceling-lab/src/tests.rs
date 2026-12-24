@@ -20,6 +20,7 @@ fn typed_controls_reject_malformed_and_nonfinite_input() {
         builder_held: true,
         counterweight_held: true,
         scavenge_held: true,
+        fasten_held: true,
     };
     assert_eq!(
         SpacelingLabAction::decode(&controls.encode()),
@@ -63,10 +64,13 @@ fn typed_controls_reject_malformed_and_nonfinite_input() {
             builder_held: false,
             counterweight_held: false,
             scavenge_held: false,
+            fasten_held: false,
         })
     );
     for action in [
         Action::scenario(99, vec![0; 5]),
+        Action::scenario(CONTROL_V8, vec![0; 11]),
+        Action::scenario(CONTROL_V8, vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]),
         Action::scenario(CONTROL_V7, vec![0; 10]),
         Action::scenario(CONTROL_V7, vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]),
         Action::scenario(CONTROL_V6, vec![0; 9]),
@@ -98,6 +102,7 @@ fn typed_controls_reject_malformed_and_nonfinite_input() {
             builder_held: false,
             counterweight_held: false,
             scavenge_held: false,
+            fasten_held: false,
         }),
     );
 }
@@ -403,7 +408,7 @@ fn a_press_lifts_the_stick_and_a_second_press_drops_it() {
     }
     assert!(height(&state) > WOOD[0].half.x);
     assert_eq!(state.grip().unwrap().motion, GripMotion::Holding);
-    assert_eq!(SpacelingLabScenario::observe(&state).payload[0], 10);
+    assert_eq!(SpacelingLabScenario::observe(&state).payload[0], 11);
     let start = state.physics.motion(stick).unwrap().position;
     for _ in 0..30 {
         step(&mut state, 1.0, false);

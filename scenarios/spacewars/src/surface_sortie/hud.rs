@@ -499,6 +499,23 @@ impl SurfaceSortieState {
     }
 
     fn hand_prompt(&self, player: usize, o: &SurfaceSortieObservation) -> Option<HudPrompt> {
+        if let Some(shop) = o.workshop
+            && (shop.carrying_motor
+                || shop.hand.is_some()
+                || !matches!(o.hand, Some(SurfaceHand::Holding { .. })))
+        {
+            return Some(workshop_prompt(shop));
+        }
+        if let Some(work) = o.field_build
+            && work.hand.is_some()
+        {
+            let title = if work.withdrawing {
+                "Pulling peg"
+            } else {
+                "Driving pin"
+            };
+            return Some(HudPrompt::new(title, "Keep holding RB / J").progress(work.progress));
+        }
         match o.hand {
             Some(SurfaceHand::Lost(cause)) => {
                 return Some(HudPrompt::warning(cause.label(), "Get close and try again"));
@@ -521,6 +538,33 @@ impl SurfaceSortieState {
                 }
             }
             _ => {}
+        }
+        if let Some(work) = o.field_build {
+            if work.broken {
+                return Some(HudPrompt::warning(
+                    "Broken pin",
+                    "Stay clear of falling timber · R restarts",
+                ));
+            }
+            return Some(match work.pins {
+                [Some(_), Some(_), Some(_)] if work.load_dropped => {
+                    HudPrompt::new("Shelter pinned", "Three live pins · E / RT mines")
+                }
+                [Some(_), Some(_), Some(_)] => {
+                    HudPrompt::new("Shelter pinned", "X / K drops a load on the roof")
+                }
+                [Some(_), Some(_), None] => {
+                    HudPrompt::new("Wall up", "Lay the beam on top · hold RB / J")
+                }
+                [Some(_), None, None] => HudPrompt::new(
+                    "Base pinned",
+                    "Stack the other block · RB / J fits or unpins",
+                ),
+                [None, None, None] => {
+                    HudPrompt::new("Peg the base", "Hold RB / J to pin · Down / S grips")
+                }
+                _ => HudPrompt::warning("Support lost", "Stay clear of falling timber"),
+            });
         }
         if !self.is_grip_trial() || o.location != PilotLocation::OnFoot {
             return None;
@@ -559,6 +603,73 @@ impl SurfaceSortieState {
             }
             _ => None,
         }
+    }
+}
+
+fn workshop_prompt(shop: WorkshopObservation) -> HudPrompt {
+    if shop.broken {
+        return HudPrompt::warning("Stand broken", "Stay clear · R restarts");
+    }
+    if shop.hand.is_some() {
+        let title = if shop.sawing {
+            "Sawing board"
+        } else if shop.withdrawing {
+            "Pulling peg"
+        } else {
+            "Driving pin"
+        };
+        return HudPrompt::new(title, "Keep holding RB / J").progress(shop.progress);
+    }
+    if shop.burning {
+        return HudPrompt::new(
+            "Proof burn",
+            format!("{:.2} s left · release X / K to stop", shop.remaining),
+        )
+        .progress(shop.remaining / engine_rapier::thruster::BURN_SECONDS);
+    }
+    let used = shop.remaining < engine_rapier::thruster::BURN_SECONDS;
+    if shop.carrying_motor {
+        return if used {
+            HudPrompt::new("Latch open", "Tug back · Down / S lets the motor tip")
+        } else {
+            HudPrompt::new(
+                "Carry the motor",
+                "Press it upright to the block · RB / J clamps",
+            )
+        };
+    }
+    match (shop.foot.is_some(), shop.clamp.is_some(), shop.low) {
+        (false, false, _) => HudPrompt::new("Peg the block", "Face it and hold RB / J for 1 s"),
+        (true, false, _) if used => {
+            HudPrompt::new("Fit the mill", "Push the flat motor to the block · RB / J")
+        }
+        (true, false, _) => HudPrompt::new(
+            "Fetch the motor",
+            "Hop past it · face the bell · Down / S grips",
+        ),
+        (false, true, false) => HudPrompt::warning("Footing lost", "Valve closed · stay clear"),
+        (true, true, false) if used => HudPrompt::new(
+            format!("{:.2} s left", shop.remaining),
+            "Face the motor · RB / J opens the latch",
+        ),
+        (true, true, false) if shop.ready => {
+            HudPrompt::new("Stand ready", "Hold pad X / K for a proof burn")
+        }
+        (true, true, false) => {
+            HudPrompt::new("Motor clamped", "Stand 2 m back · keep exhaust clear")
+        }
+        (true, true, true) => HudPrompt::new(
+            "End clamp fitted",
+            "Go to the bare end · RB / J pulls the peg",
+        ),
+        (false, true, true) if shop.cuts == 3 => HudPrompt::new(
+            "Three boards cut",
+            "Down / S grips · RB / J pins a flat board",
+        ),
+        (false, true, true) => HudPrompt::new(
+            format!("{} / 3 boards", shop.cuts),
+            "Saw from the nozzle end · hold RB / J",
+        ),
     }
 }
 

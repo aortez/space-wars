@@ -37,17 +37,17 @@ fn check_the_height_of_the_load_before_dismantling_the_stand() {
     }
 }
 
-fn laden(
+fn saw(
     angle: f32,
     speed: f32,
     side: f32,
+    product: PlankCut,
 ) -> (
     PhysicsWorld,
     SpacelingAssembly,
     TestStand,
     Thruster,
     LooseWood,
-    SledRun,
 ) {
     let (mut world, mut pilot, mut rig, jet, _) = ready_to_launch(angle, speed, side);
     let forward = Vec2::X.rotate_radians(angle) * side;
@@ -69,7 +69,7 @@ fn laden(
         world.step(DT);
     };
     assert!(
-        rig.saw_plank(&pilot, &mut world, &jet, side, deck)
+        rig.saw_plank(&pilot, &mut world, &jet, side, product, deck)
             .is_none()
     );
     for _ in 0..135 {
@@ -81,15 +81,17 @@ fn laden(
     let mass = world.body_mass(original).unwrap();
     let motor = world.motion(jet.body());
     assert!(
-        rig.saw_plank(&pilot, &mut world, &jet, -side, deck)
+        rig.saw_plank(&pilot, &mut world, &jet, -side, product, deck)
             .is_none()
     );
     assert!(
-        rig.saw_plank(&pilot, &mut world, &jet, side, jet.body())
+        rig.saw_plank(&pilot, &mut world, &jet, side, product, jet.body())
             .is_none()
     );
     assert_eq!(world.motion(original).unwrap(), before);
-    let plank = rig.saw_plank(&pilot, &mut world, &jet, side, deck).unwrap();
+    let plank = rig
+        .saw_plank(&pilot, &mut world, &jet, side, product, deck)
+        .unwrap();
     assert_eq!(plank.body, original);
     assert_eq!(rig.timber.body, deck);
     assert_eq!(world.motion(jet.body()), motor);
@@ -105,7 +107,11 @@ fn laden(
     let mut total = 0.;
     let mut inertia = 0.;
     let mut center = Vec2::ZERO;
-    for (id, kg) in [(plank.body, 30.), (deck, 45.)] {
+    let kg = match product {
+        PlankCut::Tread => 30.,
+        PlankCut::Floor => 11.25,
+    };
+    for (id, kg) in [(plank.body, kg), (deck, 75. - kg)] {
         let pose = world.motion(id).unwrap();
         let m = world.body_mass(id).unwrap();
         assert!((1000. * m - kg).abs() < 0.001);
@@ -124,6 +130,45 @@ fn laden(
     for _ in 0..135 {
         walk(&mut world, &mut pilot, 2.75);
     }
+    (world, pilot, rig, jet, plank)
+}
+
+#[test]
+fn a_floorboard_keeps_the_depth_of_the_block_on_either_bank() {
+    use crate::spaceling::shelter::build::FLOORBOARD_HALF;
+
+    for (angle, speed) in [(0., 0.), (0.7, 2.)] {
+        for side in [-1., 1.] {
+            let (world, pilot, rig, jet, board) = saw(angle, speed, side, PlankCut::Floor);
+            let up = Vec2::Y.rotate_radians(angle);
+            let size = crate::spaceling::joinery::TimberPeg {
+                timber: board,
+                support: rig.support,
+                foot: rig.foot,
+            }
+            .size(&world, up)
+            .unwrap();
+            assert!((size.x - 2. * FLOORBOARD_HALF.y).abs() < 1e-6);
+            assert!((size.y - 2. * FLOORBOARD_HALF.x).abs() < 1e-6);
+            // The freight driver expects a full tread on a lower deck.
+            assert!(rig.staged(&pilot, &world, &jet, board).is_none());
+        }
+    }
+}
+
+fn laden(
+    angle: f32,
+    speed: f32,
+    side: f32,
+) -> (
+    PhysicsWorld,
+    SpacelingAssembly,
+    TestStand,
+    Thruster,
+    LooseWood,
+    SledRun,
+) {
+    let (world, pilot, rig, jet, plank) = saw(angle, speed, side, PlankCut::Tread);
     let staged = rig.staged(&pilot, &world, &jet, plank).unwrap();
     assert!(staged.at_start(&world, &jet));
     assert!(!staged.parked(&world, &jet));
@@ -229,4 +274,113 @@ fn look_above_the_deck_and_stop_if_the_plank_is_lost() {
     assert!(run.load_sample(&w).is_none());
     assert!(!run.parked(&w, &jet));
     assert_eq!(jet.remaining(), before);
+}
+
+#[test]
+fn peg_a_cutting_block_from_the_bare_end_without_losing_its_motor() {
+    use crate::spaceling::shelter::{build::Fastening, mill::MillView};
+
+    for (angle, speed, side) in [(0., 0., 1.), (0.7, 2., -1.), (-0.7, -2., 1.)] {
+        let (mut world, mut pilot, rig, jet, board) = saw(angle, speed, side, PlankCut::Floor);
+        world.remove_entity(board.body.entity);
+        let up = Vec2::Y.rotate_radians(angle);
+        let velocity = Vec2::X.rotate_radians(angle) * speed;
+        let mill = MillView {
+            stand: rig,
+            jet: &jet,
+            planks: &[],
+        };
+        let mut tool = Fastening::default();
+        let mark = rig.mill_stance(&pilot, &world, &jet).unwrap();
+        assert!(world.set_pose(
+            pilot.body(),
+            mark + up * pilot.spec().half_height(),
+            angle,
+            true
+        ));
+        assert!(world.set_velocity(pilot.body(), velocity, 0., true));
+        let mut press = |world: &mut PhysicsWorld, face: f32, held: bool, ticks| {
+            for _ in 0..ticks {
+                assert!(!tool.work_mill(mill, &pilot, world, face, held, DT));
+                pilot.apply_control(
+                    world,
+                    SpacelingControl::default(),
+                    GRAVITY.rotate_radians(angle),
+                    DT,
+                );
+                world.step(DT);
+            }
+            tool.progress()
+        };
+        press(&mut world, side, false, 12);
+        assert_eq!(press(&mut world, side, true, 61), 0.);
+        assert!(press(&mut world, -side, true, 45) > 0.7);
+        assert_eq!(press(&mut world, -side, false, 1), 0.);
+        press(&mut world, -side, true, 59);
+        assert!(!rig.anchored(&world));
+        press(&mut world, -side, true, 70);
+        assert!(rig.secured(&world, &jet));
+        press(&mut world, -side, false, 1);
+        press(&mut world, -side, true, 59);
+        assert!(rig.secured(&world, &jet));
+        press(&mut world, -side, true, 70);
+        assert!(!rig.anchored(&world));
+        assert!(rig.clamped(&world, &jet));
+        assert!(rig.mill_stance(&pilot, &world, &jet).is_some());
+    }
+}
+
+#[test]
+fn a_mill_press_follows_the_rigid_floor_across_a_change_of_reference_face() {
+    use crate::spaceling::shelter::{build::Fastening, mill::MillView};
+    let (mut world, mut pilot, rig, jet, board) = saw(0.7, 2., -1., PlankCut::Floor);
+    world.remove_entity(board.body.entity);
+    let floor = world.collider_body(rig.support).unwrap();
+    let panel = ColliderId::new(FLOOR, ColliderRole::PRIMARY, 1);
+    let mut extension = ColliderSpec::cuboid(panel, 1., 0.5);
+    extension.local_position = Vec2::X * 11.;
+    assert!(world.insert_collider(floor, &extension));
+    let up = Vec2::Y.rotate_radians(0.7);
+    let mark = rig.mill_stance(&pilot, &world, &jet).unwrap();
+    assert!(world.set_pose(
+        pilot.body(),
+        mark + up * pilot.spec().half_height(),
+        0.7,
+        true
+    ));
+    assert!(world.set_velocity(
+        pilot.body(),
+        world.velocity_at_point(floor, mark).unwrap(),
+        0.,
+        true
+    ));
+    let mut tool = Fastening::default();
+    let tick = |pilot: &mut SpacelingAssembly, world: &mut PhysicsWorld| {
+        pilot.apply_control(
+            world,
+            SpacelingControl::default(),
+            GRAVITY.rotate_radians(0.7),
+            DT,
+        );
+        world.step(DT);
+    };
+    for _ in 0..12 {
+        tick(&mut pilot, &mut world);
+    }
+    for withdraw in [false, true] {
+        for i in 0..60 {
+            let support = if i % 2 == 0 { rig.support } else { panel };
+            let mill = MillView {
+                stand: TestStand { support, ..rig },
+                jet: &jet,
+                planks: &[],
+            };
+            assert_eq!(rig.anchored(&world), withdraw);
+            assert!(!tool.work_mill(mill, &pilot, &mut world, 1., true, DT));
+            tick(&mut pilot, &mut world);
+        }
+        assert_ne!(rig.anchored(&world), withdraw);
+        assert!(rig.clamped(&world, &jet));
+        tool.interrupt(false);
+    }
 }

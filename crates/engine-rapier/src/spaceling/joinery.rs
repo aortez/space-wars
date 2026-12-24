@@ -1,6 +1,5 @@
-//! A short timber cleat can secure a step to a supporting surface.
-//! The pilot works from the cleat with an empty hand. The host chooses
-//! the job, its duration and the identities of the two connections.
+//! Fit real timber where the pilot has brought it to rest. The host
+//! chooses the job, its duration and the identities of the connections.
 use super::{
     SpacelingAssembly,
     grip::{HAND_OFFSET, REACH},
@@ -8,20 +7,32 @@ use super::{
 };
 use crate::{
     tree::LooseWood,
-    world::{AnchorSpec, ColliderId, ColliderRole, ConnectionSpec, JointId, PhysicsWorld},
+    world::{
+        AnchorSpec, BodyId, ColliderId, ColliderRole, ConnectionSpec, JointId, PhysicsWorld,
+        SurfaceContact,
+    },
 };
 use engine_core::Vec2;
 use engine_material::{Beam, Connection, WOOD};
 
 mod freight;
+mod launch;
 mod sled;
+mod splice;
+mod stack;
 mod stand;
-pub use freight::PLANK_THICKNESS;
+pub use freight::{PLANK_THICKNESS, PlankCut};
+pub use launch::{LaunchCradle, VerticalFlight};
 pub use sled::{RUNOUT, SledRun};
+pub use splice::{TimberBeam, TimberEnd};
+pub(super) use stack::BraceHole;
+pub use stack::{TimberPeg, TimberStack};
 pub use stand::TestStand;
 
 /// Allow for solver contact slop, never pull the pieces into position.
-const GAP: f32 = 0.01;
+pub(super) const GAP: f32 = 0.01;
+/// Maximum rotation of the timber relative to its bearing, in radians per second.
+pub(super) const MAX_BEARING_SPIN: f32 = 0.25;
 
 #[derive(Clone, Copy)]
 pub struct Cleat {
@@ -42,43 +53,100 @@ struct Board {
 }
 
 impl Board {
+    // A loaded face can compress past the solver's allowed penetration
+    // before correction catches up. Bound that allowance to a second
+    // contact gap. It never increases the open gap or the permitted tilt.
+    fn max_sink(world: &PhysicsWorld) -> f32 {
+        let slop = world.raw.integration_parameters.allowed_linear_error();
+        (2. * slop).clamp(GAP, 2. * GAP)
+    }
+
+    fn tolerance(world: &PhysicsWorld, inside: bool) -> f32 {
+        if inside { Self::max_sink(world) } else { GAP }
+    }
+
     fn resting(
         world: &PhysicsWorld,
         piece: LooseWood,
         support: ColliderId,
         up: Vec2,
     ) -> Option<Self> {
-        let pose = world.motion(piece.body)?;
-        let contact = world.surface_contacts(solid(piece)).find(|c| {
-            c.collider == support && c.normal.dot(up) > 0.99 && c.separation.abs() <= GAP
-        })?;
-        let speed = world.velocity_at_point(piece.body, contact.position)? - contact.velocity;
-        if speed.length() > 0.12 || (pose.angular_velocity - contact.angular_velocity).abs() > 0.25
-        {
-            return None;
-        }
+        Self::bearing(world, piece, support, up, GAP)
+    }
+
+    fn contact(
+        world: &PhysicsWorld,
+        piece: LooseWood,
+        support: ColliderId,
+        up: Vec2,
+        sink: f32,
+    ) -> Option<SurfaceContact> {
+        world
+            .surface_contacts(solid(piece))
+            .find(|c| c.collider == support && Self::bears(c, up, sink))
+    }
+
+    fn bears(c: &SurfaceContact, up: Vec2, sink: f32) -> bool {
+        c.impulses_enabled && c.normal.dot(up) > 0.99 && (-sink..=GAP).contains(&c.separation)
+    }
+
+    fn bearing(
+        world: &PhysicsWorld,
+        piece: LooseWood,
+        support: ColliderId,
+        up: Vec2,
+        sink: f32,
+    ) -> Option<Self> {
+        let contact = Self::contact(world, piece, support, up, sink)?;
+        Self::steady(world, piece, contact)?;
         Self::level(world, piece, up)
     }
 
+    fn steady(world: &PhysicsWorld, piece: LooseWood, contact: SurfaceContact) -> Option<()> {
+        let pose = world.motion(piece.body)?;
+        let speed = world.velocity_at_point(piece.body, contact.position)? - contact.velocity;
+        (speed.length() <= 0.12
+            && (pose.angular_velocity - contact.angular_velocity).abs() <= MAX_BEARING_SPIN)
+            .then_some(())
+    }
+
+    // The saw can trim either local axis. The depth of the original
+    // stock survives both cuts.
+    fn depth(&self, world: &PhysicsWorld, piece: LooseWood) -> Option<f32> {
+        let area = 4. * self.half_width * self.half_height;
+        Some(world.body_mass(piece.body)? / (WOOD.density * area))
+    }
+
     fn level(world: &PhysicsWorld, piece: LooseWood, up: Vec2) -> Option<Self> {
+        // Reject a corner resting on the support if the opposite end
+        // is more than a contact gap higher.
+        let (board, normal) = Self::face(world, piece, up)?;
+        let tilt = right(normal).dot(up).abs();
+        (2. * board.half_width * tilt <= GAP).then_some(board)
+    }
+
+    fn face(world: &PhysicsWorld, piece: LooseWood, up: Vec2) -> Option<(Self, Vec2)> {
         let half = world.centered_box(piece.body)?;
         if piece.rounded || piece.half != half {
             return None;
         }
         let pose = world.motion(piece.body)?;
-        // Either wide face may be down. Reject a corner resting on the
-        // ground if the opposite end is more than a contact gap higher.
+        // Either wide face may be down.
         let along = Vec2::from_radians(pose.angle);
-        let (width, height, tilt) = if along.dot(up).abs() < 0.5 {
-            (half.x, half.y, along.dot(up))
+        let across = Vec2::Y.rotate_radians(pose.angle);
+        let (width, height, normal) = if along.dot(up).abs() < 0.5 {
+            (half.x, half.y, across)
         } else {
-            (half.y, half.x, Vec2::Y.rotate_radians(pose.angle).dot(up))
+            (half.y, half.x, along)
         };
-        (2. * width * tilt.abs() <= GAP).then_some(Self {
-            center: pose.position,
-            half_width: width,
-            half_height: height,
-        })
+        Some((
+            Self {
+                center: pose.position,
+                half_width: width,
+                half_height: height,
+            },
+            normal * normal.dot(up).signum(),
+        ))
     }
 }
 
@@ -175,8 +243,16 @@ impl Cleat {
         Some(self.fit(pilot, world, facing)?.hand)
     }
 
-    /// Work from the block as for fitting. Only open a free pair.
-    /// A surviving peg or another attachment on either piece takes priority.
+    /// Can the pilot board the block to open just this seam? A surviving
+    /// peg or an upper tread must come off first.
+    pub fn free_pair(world: &PhysicsWorld, block: BodyId, step: BodyId, seam: JointId) -> bool {
+        world.connection(seam).is_some_and(|joint| {
+            joint.failure.is_none() && joint.root_body == block && joint.body == step
+        }) && world.joints_on(block).eq([seam])
+            && world.joints_on(step).eq([seam])
+    }
+
+    /// Work from the block as for fitting. Recheck the pair on arrival.
     pub fn dismantling_point(
         self,
         pilot: &SpacelingAssembly,
@@ -184,12 +260,7 @@ impl Cleat {
         facing: f32,
         seam: JointId,
     ) -> Option<Vec2> {
-        let joint = world.connection(seam)?;
-        if joint.root_body != self.block.body
-            || joint.body != self.step.body
-            || !world.joints_on(self.block.body).eq([seam])
-            || !world.joints_on(self.step.body).eq([seam])
-        {
+        if !Self::free_pair(world, self.block.body, self.step.body, seam) {
             return None;
         }
         let fit = self.fit(pilot, world, facing)?;

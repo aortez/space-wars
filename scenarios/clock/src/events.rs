@@ -6,6 +6,7 @@ pub(crate) mod digit_slide;
 pub(crate) mod duck;
 pub(crate) mod explosion;
 pub(crate) mod falling;
+pub(crate) mod life;
 pub(crate) mod marquee;
 pub(crate) mod meltdown;
 pub(crate) mod slot_machine;
@@ -14,10 +15,12 @@ pub(crate) mod tanks;
 #[cfg(test)]
 mod tests;
 
-use engine_common::{ClockEventKind, ClockEventProfile, ClockEventTrigger, ClockEvents};
+use engine_common::{
+    ClockEventKind, ClockEventProfile, ClockEventTrigger, ClockEvents, ClockLifePreset,
+};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
-use crate::{DisplaySnapshot, SegmentState, arena::ClockArena, layout::Layout};
+use crate::{ClockReading, DisplaySnapshot, SegmentState, arena::ClockArena, layout::Layout};
 use color_cycle::ColorCycle;
 pub use color_cycle::{COLOR_CYCLE_TICKS, DigitPalette};
 use digit_slide::{DIGIT_SLIDE_TICKS, DigitSlideEvent};
@@ -57,6 +60,8 @@ pub enum EventPhase {
     Melting,
     Draining,
     Opening,
+    Evolving,
+    Rewinding,
     Running,
     Exiting,
     Resetting,
@@ -117,6 +122,8 @@ impl EventPhase {
             Self::Melting => "melting",
             Self::Draining => "draining",
             Self::Opening => "opening",
+            Self::Evolving => "evolving",
+            Self::Rewinding => "rewinding",
             Self::Running => "running",
             Self::Exiting => "exiting",
             Self::Resetting => "resetting",
@@ -370,6 +377,13 @@ pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
         duration_ticks: cocoa::VISIT_TICKS,
         cooldown_ticks: cocoa::REUSE_TICKS,
     },
+    EventDefinition {
+        kind: ClockEventKind::Life,
+        trigger: ClockEventTrigger::Periodic,
+        effect: EventEffect::DigitGeometry,
+        duration_ticks: life::MAX_TICKS,
+        cooldown_ticks: 120 * FIXED_HZ as u64,
+    },
 ];
 
 pub(super) struct EventContext<'a> {
@@ -393,6 +407,7 @@ pub(super) enum ActiveEvent {
     Rain(Box<crate::rain::RainEvent>),
     Snow(Box<snow::Snow>),
     Cocoa(Box<cocoa::CocoaVisit>),
+    Life(Box<life::LifeEvent>),
     Explosion(ExplosionEvent),
     /// Explosion's batch as round pieces that drop; see `explosion::Debris`.
     Coins(ExplosionEvent),
@@ -431,6 +446,7 @@ impl ActiveEvent {
             ClockEventKind::Tanks => {
                 unreachable!("Tanks attaches to the canonical arena at admission")
             }
+            ClockEventKind::Life => unreachable!("Life samples the retained scene at admission"),
             ClockEventKind::Cocoa => {
                 unreachable!("Cocoa attaches to the canonical arena at admission")
             }
@@ -496,6 +512,7 @@ impl ActiveEvent {
             Self::Grass(_) => ClockEventKind::Grass,
             Self::Snow(event) => event.kind,
             Self::Cocoa(_) => ClockEventKind::Cocoa,
+            Self::Life(_) => ClockEventKind::Life,
             Self::Tanks(_) => ClockEventKind::Tanks,
             Self::Falling(_) => ClockEventKind::Falling,
             Self::Explosion(_) => ClockEventKind::Explosion,
@@ -628,6 +645,7 @@ impl ActiveEvent {
         match self {
             Self::Snow(event) => event.step(visit, arena),
             Self::Cocoa(event) => event.step(arena),
+            Self::Life(_) => unreachable!("Life advances with the arena suspended"),
             Self::Grass(event) => event.step(),
             Self::Tanks(event) => {
                 event.step(arena, context.display, context.segments, context.surfaces)
@@ -699,6 +717,7 @@ impl ActiveEvent {
             }
             Self::Snow(event) => event.phase().0,
             Self::Cocoa(event) => event.phase(),
+            Self::Life(event) => event.phase,
             Self::Rain(event) => event.phase(),
         }
     }
@@ -726,6 +745,7 @@ impl ActiveEvent {
             }
             Self::Snow(event) => event.phase().1,
             Self::Cocoa(event) => event.phase_tick(),
+            Self::Life(event) => event.phase_tick,
             Self::Rain(event) => event.phase_tick(),
         }
     }
@@ -736,6 +756,7 @@ impl ActiveEvent {
         match self {
             Self::Snow(_)
             | Self::Cocoa(_)
+            | Self::Life(_)
             | Self::Grass(_)
             | Self::Aquarium(_)
             | Self::Tanks(_) => (0, 0),
@@ -825,18 +846,20 @@ impl ActiveEvent {
     }
 
     pub fn holds_lit_segments(&self) -> bool {
-        matches!(self, Self::Snow(_) | Self::Rain(_) | Self::Aquarium(_))
-            || matches!(
-                self.phase(),
-                EventPhase::Falling
-                    | EventPhase::Melting
-                    | EventPhase::Draining
-                    | EventPhase::Warning
-                    | EventPhase::Exploding
-                    | EventPhase::Minting
-                    | EventPhase::Cascading
-                    | EventPhase::Gathering
-            )
+        matches!(
+            self,
+            Self::Life(_) | Self::Snow(_) | Self::Rain(_) | Self::Aquarium(_)
+        ) || matches!(
+            self.phase(),
+            EventPhase::Falling
+                | EventPhase::Melting
+                | EventPhase::Draining
+                | EventPhase::Warning
+                | EventPhase::Exploding
+                | EventPhase::Minting
+                | EventPhase::Cascading
+                | EventPhase::Gathering
+        )
     }
 }
 
@@ -976,13 +999,14 @@ impl EventSchedule {
 
     #[cfg(test)]
     pub fn due_event(&mut self, synchronized: bool) -> Option<ClockEventKind> {
-        self.due_event_for_season(synchronized, false)
+        self.due_event_at(synchronized, None, ClockLifePreset::Random)
     }
 
-    pub fn due_event_for_season(
+    pub fn due_event_at(
         &mut self,
         synchronized: bool,
-        december: bool,
+        reading: Option<ClockReading>,
+        life_preset: ClockLifePreset,
     ) -> Option<ClockEventKind> {
         if !synchronized
             || self.lifecycle != EventLifecycle::Idle
@@ -1007,13 +1031,28 @@ impl EventSchedule {
         if eligible.len() > 1 {
             eligible.retain(|kind| Some(*kind) != self.last_kind);
         }
-        if !december {
+        let december = reading
+            .and_then(ClockReading::date)
+            .is_some_and(|d| d.month() == 12);
+        // A minute change near the turn lets the cells wind back to one
+        // reading and settle on another. Only weight a visit already eligible
+        // at this deadline, after the repeat and cooldown checks.
+        let rollover = eligible.contains(&ClockEventKind::Life)
+            && reading.is_some_and(|r| {
+                life::rewind_near_minute(
+                    life_preset,
+                    self.next_seed(ClockEventKind::Life),
+                    r.second(),
+                )
+            });
+        if !december && !rollover {
             return Some(eligible[self.rng.random_range(0..eligible.len())]);
         }
         // On December dates, weight winter Snow and Fireside Cocoa higher so
         // holiday scenes appear regularly alongside the rest of the catalog.
         let weight = |kind: ClockEventKind| match kind {
-            ClockEventKind::Snow | ClockEventKind::Cocoa => 3usize,
+            ClockEventKind::Snow | ClockEventKind::Cocoa if december => 3usize,
+            ClockEventKind::Life if rollover => 3,
             _ => 1usize,
         };
         let total: usize = eligible.iter().map(|&kind| weight(kind)).sum();

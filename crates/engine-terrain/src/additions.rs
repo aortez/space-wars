@@ -49,6 +49,105 @@ impl TerrainSurface {
         self.addition_preview(previous)
             .added_surface(terrain, changed)
     }
+
+    /// Preview depositing one vacant cell without cloning the full terrain.
+    /// Produces the exact same patches and order as cloning `terrain`, applying
+    /// `deposit_cells(&[deposit])`, and calling `added_surface`.
+    pub fn preview_single_deposit(
+        self,
+        terrain: &mut Terrain,
+        deposit: CellDeposit,
+    ) -> Result<Vec<Vec<Vec2>>, TerrainError> {
+        if deposit.cell_size != terrain.cell_size
+            || terrain.cell(deposit.coordinate) != Some(Cell::VOID)
+            || deposit.cell.durability == 0
+            || terrain
+                .material(deposit.cell.material)
+                .is_none_or(|material| deposit.cell.durability > material.hardness)
+        {
+            return Err(TerrainError("invalid material deposit"));
+        }
+        let halo = i32::from(self != TerrainSurface::Blocks);
+        let at = deposit.coordinate;
+        let mut tiles = Vec::with_capacity(((2 * halo + 1) * (2 * halo + 1)) as usize);
+        for y in at.y - halo..=at.y + halo {
+            for x in at.x - halo..=at.x + halo {
+                tiles.push((y, x));
+            }
+        }
+        let mut clipping = PolygonScratch::default();
+        let mut old_owners = BTreeMap::new();
+        let mut old_tiles = Vec::with_capacity(tiles.len());
+        let half = terrain.cell_size() * 0.5;
+        for &(y, x) in &tiles {
+            let center = terrain.cell_center(CellCoord::new(x, y));
+            let clip = rectangle(
+                center - Vec2::new(half, half),
+                center + Vec2::new(half, half),
+            );
+            let old = patches_in_tile(
+                terrain,
+                self,
+                CellCoord::new(x, y),
+                &clip,
+                &mut old_owners,
+                &mut clipping,
+            );
+            old_tiles.push((clip, old));
+        }
+
+        let index = at.y as usize * terrain.width as usize + at.x as usize;
+        let old_cell = terrain.cells[index];
+        let old_distance = terrain.distances.as_ref().map(|d| d[index]);
+        terrain.cells[index] = deposit.cell;
+        if let Some(distances) = &mut terrain.distances {
+            distances[index] = terrain.cell_size * 0.5;
+        }
+
+        let mut result = Vec::new();
+        let mut new_owners = BTreeMap::new();
+        let mut pieces = Vec::new();
+        let mut remaining = Vec::new();
+        let epsilon_area = f64::from(terrain.cell_size()).powi(2) * 1.0e-10;
+        for (&(y, x), (clip, old)) in tiles.iter().zip(&old_tiles) {
+            for polygon in patches_in_tile(
+                terrain,
+                self,
+                CellCoord::new(x, y),
+                clip,
+                &mut new_owners,
+                &mut clipping,
+            ) {
+                pieces.push(polygon);
+                for obstacle in old.iter() {
+                    for p in pieces.drain(..) {
+                        clipping.subtract_into(p, obstacle, &mut remaining);
+                    }
+                    std::mem::swap(&mut pieces, &mut remaining);
+                    pieces.retain(|p| area(p) > epsilon_area);
+                    if pieces.is_empty() {
+                        break;
+                    }
+                }
+                result.extend(
+                    pieces
+                        .drain(..)
+                        .filter(|p| area(p) > epsilon_area)
+                        .map(|p| {
+                            p.into_iter()
+                                .map(|v| Vec2::new(v[0] as f32, v[1] as f32))
+                                .collect()
+                        }),
+                );
+            }
+        }
+
+        terrain.cells[index] = old_cell;
+        if let (Some(distances), Some(prev)) = (&mut terrain.distances, old_distance) {
+            distances[index] = prev;
+        }
+        Ok(result)
+    }
 }
 
 impl SurfaceAdditionPreview<'_> {

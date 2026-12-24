@@ -15,6 +15,7 @@ use engine_rapier::{
 use crate::{BUMPS, FIXED_HZ, Ground, SpacelingLabState};
 
 mod bank;
+mod launch;
 
 const TERRAIN: RenderColor = RenderColor::rgb(0.09, 0.16, 0.23);
 const OUTLINE: RenderColor = RenderColor::rgb(0.28, 0.51, 0.6);
@@ -33,14 +34,77 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     let center = spaceling.motion.position;
     let mut frame = match &state.ground {
         Ground::Planet(_) => planet(state, center),
+        Ground::Launch(course) => launch::landscape(state, course, center),
         Ground::Bank(trial) => bank::landscape(state, trial, center),
     };
     let held = state.grip();
-    let target = if held.is_none() { state.target() } else { None };
+    // A candidate grip is for the player. During construction the
+    // builder's hand and the installed pins already mark the work.
+    let target = if held.is_none()
+        && !(state.builder.is_some() && state.is_construction_trial())
+        && state.fastening.hand().is_none()
+    {
+        state.target()
+    } else {
+        None
+    };
     let selected = held
         .map(|grip| grip.collider)
         .or_else(|| target.map(|(id, _)| id));
     let label = draw_wood(&mut frame, state, selected);
+    if let Ground::Bank(trial) = &state.ground
+        && let Some(mill) = &trial.mill
+    {
+        use engine_core::{canvas::Layer, workshop};
+        use engine_rapier::thruster::HALF;
+        let jet = state.physics.motion(mill.jet.body()).unwrap();
+        let mut layer = Layer(&mut frame, -2);
+        workshop::engine(&mut layer, jet.position, jet.angle, HALF.x, false);
+        if let Some((root, angle)) = state.physics.connection_pose(mill.stand.clamp) {
+            workshop::clamp(&mut layer, root, angle, jet.angle, HALF);
+        }
+        if state.fastening.sawing()
+            && let Some(entry) = state.fastening.hand()
+        {
+            workshop::saw(
+                &mut layer,
+                entry,
+                Vec2::X * state.facing,
+                state.fastening.progress(),
+            );
+        }
+    }
+    if let Ground::Bank(trial) = &state.ground {
+        let pins = trial
+            .loft
+            .into_iter()
+            .flat_map(|l| [l.roof.foot, l.deck.foot]);
+        for id in state
+            .site()
+            .into_iter()
+            .flat_map(|site| site.pins())
+            .chain(pins)
+            .chain(
+                trial
+                    .mill
+                    .as_ref()
+                    .filter(|m| m.stand.anchored(&state.physics))
+                    .map(|m| m.stand.foot),
+            )
+        {
+            if let Some((at, angle)) = state.physics.connection_pose(id)
+                && state
+                    .physics
+                    .connection(id)
+                    .is_some_and(|joint| joint.failure.is_none())
+            {
+                let axis = Vec2::new(0.043, 0.).rotate_radians(angle);
+                circle(&mut frame, 3, at, 0.065, TERRAIN);
+                circle(&mut frame, 4, at, 0.052, YELLOW);
+                line(&mut frame, 5, at - axis, at + axis, TERRAIN, 1.);
+            }
+        }
+    }
     if let Some((_, position)) = target {
         frame.push_primitive(
             5,
@@ -80,6 +144,20 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     } else {
         0.45
     };
+    if let Some(pack) = state.spaceling.jetpack() {
+        let back = -state.facing;
+        let nozzle = local(back * 0.31, -0.19);
+        limb(&mut frame, local(back * 0.31, 0.29), nozzle, OUTLINE, 0.095);
+        if pack.active {
+            let plume = local(
+                back * 0.31,
+                -1.02 - 0.09 * libm::sinf(state.tick as f32 * 2.3),
+            );
+            line(&mut frame, 0, nozzle, plume, CYAN, 4.);
+            line(&mut frame, 1, nozzle, nozzle.midpoint(plume), LIGHT, 2.);
+        }
+    }
+    let work = state.fastening.hand();
     for side in [-1.0, 1.0] {
         let swing = stride * side;
         let hip = local(side * 0.1, -0.15);
@@ -95,11 +173,15 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
             0.13 * SUIT_SCALE,
         );
         let shoulder = local(side * 0.22, 0.32);
-        if let Some(grip) = held.filter(|grip| grip.side == side) {
-            let elbow = shoulder.midpoint(grip.point) + local(0.0, -0.14) - center;
+        if let Some(hand) = held
+            .filter(|grip| grip.side == side)
+            .map(|g| g.point)
+            .or_else(|| work.filter(|_| state.facing == side))
+        {
+            let elbow = shoulder.midpoint(hand) + local(0.0, -0.14) - center;
             limb(&mut frame, shoulder, elbow, suit, 0.07);
-            limb(&mut frame, elbow, grip.point, LIGHT, 0.06);
-            circle(&mut frame, 5, grip.point, 0.065, YELLOW);
+            limb(&mut frame, elbow, hand, LIGHT, 0.06);
+            circle(&mut frame, 5, hand, 0.065, YELLOW);
         } else {
             limb(
                 &mut frame,
@@ -163,6 +245,9 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
         );
     }
 
+    if state.is_launch_trial() {
+        return frame;
+    }
     let prompt = if spaceling.needs_get_up() {
         "A / Space to get up when settled".to_owned()
     } else if let Ground::Bank(trial) = &state.ground {
@@ -336,22 +421,45 @@ fn draw_wood(
         let motion = state.physics.motion(sample.body).unwrap();
         let highlight = selected.is_some_and(|id| id.entity == sample.body.entity);
         if highlight {
-            let mass = if state.physics.contains_joint(crate::shelter::HINGE) {
-                state
+            let (name, mass) = if let Some(site) = state.site()
+                && site.roof.ends.is_some()
+                && site.roof.pieces().any(|piece| piece.body == sample.body)
+                && site.roof.intact(&state.physics)
+            {
+                let mass = site
+                    .roof
+                    .pieces()
+                    .map(|p| state.physics.body_mass(p.body).unwrap())
+                    .sum();
+                ("Roof beam", mass)
+            } else if state.physics.contains_joint(crate::shelter::HINGE) {
+                let mass = state
                     .wood()
                     .iter()
                     .map(|s| state.physics.body_mass(s.body).unwrap())
-                    .sum()
+                    .sum();
+                (sample.name, mass)
             } else {
-                state.physics.body_mass(sample.body).unwrap()
+                (sample.name, state.physics.body_mass(sample.body).unwrap())
             };
-            label = format!("{}  {:.1} kg", sample.name, mass * 1000.);
+            let precision = if state.is_construction_trial() { 2 } else { 1 };
+            label = format!("{name}  {:.precision$} kg", mass * 1000.);
         }
+        // The cutter leaves the grain on local Y. The renderer expects
+        // local X, including when the pilot turns a plank on end.
+        let (angle, half) = if sample.half.y > sample.half.x && !sample.rounded {
+            (
+                motion.angle + std::f32::consts::FRAC_PI_2,
+                Vec2::new(sample.half.y, sample.half.x),
+            )
+        } else {
+            (motion.angle, sample.half)
+        };
         engine_common::draw_loose_wood(
             frame,
             point(motion.position),
-            motion.angle,
-            point(sample.half),
+            angle,
+            point(half),
             sample.rounded,
             if highlight {
                 Stroke::new(YELLOW, 2.0)
@@ -359,11 +467,7 @@ fn draw_wood(
                 Stroke::new(SUIT, 1.0)
             },
         );
-        if let Some(job) = state
-            .builder
-            .as_ref()
-            .and_then(crate::shelter::Builder::fetch)
-        {
+        if let Some(job) = state.bank_builder().and_then(|b| b.fetch()) {
             let id = sample.body.entity.value();
             let rejected = job.sightings().any(|s| s.object == id && s.rejected);
             let active = job.target() == Some(id) && job.step() != FetchStep::Ready;

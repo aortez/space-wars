@@ -46,13 +46,16 @@ impl Sample {
         );
     }
 
-    pub fn place(self, physics: &mut PhysicsWorld, body: BodySpec) {
-        let wood = LooseWood {
+    pub fn timber(self) -> LooseWood {
+        LooseWood {
             body: self.body,
             half: self.half,
             rounded: self.rounded,
-        };
-        assert!(wood.insert(physics, body));
+        }
+    }
+
+    pub fn place(self, physics: &mut PhysicsWorld, body: BodySpec) {
+        assert!(self.timber().insert(physics, body));
     }
 }
 

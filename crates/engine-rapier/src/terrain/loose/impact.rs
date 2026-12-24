@@ -3,6 +3,10 @@
 use super::*;
 use crate::world::{BodyKind, ContactPoint};
 use engine_terrain::Brush;
+mod collision;
+mod landing;
+pub use collision::{RockBatch, RockCollision, RockFace, RockPinch};
+pub use landing::Landing;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImpactFractureConfig {
@@ -56,7 +60,11 @@ struct Incoming {
 }
 impl Incoming {
     fn velocity(self, local: Vec2) -> Vec2 {
-        let offset = self.motion.position + local.rotate_radians(self.motion.angle) - self.center;
+        self.velocity_at(local, GrainRotation::Standard)
+    }
+
+    fn velocity_at(self, local: Vec2, rotation: GrainRotation) -> Vec2 {
+        let offset = self.motion.position + rotation.rotate(local, self.motion.angle) - self.center;
         self.motion.linear_velocity + Vec2::new(-offset.y, offset.x) * self.motion.angular_velocity
     }
 }
@@ -77,7 +85,7 @@ impl Hit {
 #[derive(Debug, Clone, Default)]
 pub(super) struct ImpactState {
     clock: f64,
-    incoming: BTreeMap<BodyId, Incoming>,
+    incoming: crate::world::FastMap<BodyId, Incoming>,
     sources: BTreeMap<BodyId, (u64, f32)>,
     pending: BTreeMap<BodyId, Hit>,
     cooldown: BTreeMap<BodyId, f64>,
@@ -115,20 +123,21 @@ impl LooseTerrain {
         if state.sources.is_empty() {
             return;
         }
-        for entry in world.motions() {
-            if let (Some(motion), Some(center)) = (
-                world.incoming_motion(entry.id, dt),
-                world.center_of_mass(entry.id),
-            ) {
-                state.incoming.insert(entry.id, Incoming { motion, center });
-            }
-        }
+        world.visit_incoming_motions(dt, |id, motion, center| {
+            state.incoming.insert(id, Incoming { motion, center });
+        });
     }
 
     /// Call immediately after the solve, before editing any colliders. Owning
     /// this small queue preserves transient CCD hits across scenario clones.
     /// The next material boundary consumes each hit once, even if refused.
     pub fn sample_impact_contacts(&mut self, world: &PhysicsWorld) {
+        self.sample_other_impacts(world, None);
+    }
+
+    /// A landing that resolves both sides of the collision owns the block's
+    /// damage this step. Other bodies retain their ordinary chip requests.
+    pub fn sample_other_impacts(&mut self, world: &PhysicsWorld, reserved: Option<BodyId>) {
         let Some(config) = self.config.impact_fracture else {
             return;
         };
@@ -168,6 +177,9 @@ impl LooseTerrain {
                 continue;
             }
             for (id, contact) in [(a, pa), (b, pb)] {
+                if Some(id) == reserved {
+                    continue;
+                }
                 let Some(&(revision, mass)) = state.sources.get(&id) else {
                     continue;
                 };
@@ -197,6 +209,33 @@ impl LooseTerrain {
         });
         state.sources.clear();
         state.incoming.clear();
+    }
+
+    /// Commit a cutter edit between the impact solve and its material
+    /// boundary. A surface score changes durability but leaves the measured
+    /// contact valid. A missing cell or any rebuilt collider still invalidates
+    /// the hit, as does an unrelated edit before this one.
+    pub fn commit_abrasion(
+        &mut self,
+        world: &mut PhysicsWorld,
+        source: TerrainBodyMut<'_>,
+        plan: PreparedRelease,
+        next_id: &mut u64,
+    ) -> Result<ReleaseCommit, ReleaseError> {
+        let body = source.assembly.body();
+        let before = plan.source.revision();
+        let after = plan.terrain.revision();
+        let score =
+            plan.discarded_cells() == 0 && plan.grain_count() == 0 && plan.fragment_count() == 0;
+        let result = self.commit(world, source, plan, next_id)?;
+        if score
+            && result.rebuilt_chunks == 0
+            && let Some(hit) = self.impact.pending.get_mut(&body)
+            && hit.revision == before
+        {
+            hit.revision = after;
+        }
+        Ok(result)
     }
 
     /// Publish at most one contact patch per material boundary, before
@@ -321,21 +360,25 @@ impl LooseTerrain {
             write(u64::from(mass.to_bits()));
         }
         write(u64::MAX);
-        for (id, incoming) in &self.impact.incoming {
-            write(id.entity.value());
-            write(u64::from(id.role.value()));
-            let m = incoming.motion;
-            for v in [
-                m.position.x,
-                m.position.y,
-                m.angle,
-                m.linear_velocity.x,
-                m.linear_velocity.y,
-                m.angular_velocity,
-                incoming.center.x,
-                incoming.center.y,
-            ] {
-                write(u64::from(v.to_bits()));
+        if !self.impact.incoming.is_empty() {
+            let mut incoming: Vec<_> = self.impact.incoming.iter().collect();
+            incoming.sort_unstable_by_key(|(id, _)| *id);
+            for (id, incoming) in incoming {
+                write(id.entity.value());
+                write(u64::from(id.role.value()));
+                let m = incoming.motion;
+                for v in [
+                    m.position.x,
+                    m.position.y,
+                    m.angle,
+                    m.linear_velocity.x,
+                    m.linear_velocity.y,
+                    m.angular_velocity,
+                    incoming.center.x,
+                    incoming.center.y,
+                ] {
+                    write(u64::from(v.to_bits()));
+                }
             }
         }
     }

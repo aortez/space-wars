@@ -37,7 +37,9 @@ pub(super) fn target(
     let (center, height) = if let Some(snapshot) = snapshot {
         let pilot = snapshot.motion.position;
         let ship_center = ship.position + physics::ship_pivot(ship.form);
-        if state.is_grip_trial()
+        if state.is_field_build_trial() || state.is_workshop_trial() {
+            (pilot + snapshot.up * 0.6, 8.0)
+        } else if state.is_grip_trial()
             && !snapshot.grounded()
             && state.pilots[player].jetpack_charge.is_some()
         {

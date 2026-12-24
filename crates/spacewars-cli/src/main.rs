@@ -181,6 +181,8 @@ enum UiScreenArg {
     LauncherMain,
     #[value(name = "launcher.genomes")]
     LauncherGenomes,
+    #[value(name = "launcher.art-studio")]
+    LauncherArtStudio,
     #[value(name = "launcher.training")]
     LauncherTraining,
     #[value(name = "launcher.sound")]
@@ -199,6 +201,8 @@ enum UiScreenArg {
     LauncherSettings,
     #[value(name = "launcher.clock-look")]
     LauncherClockLook,
+    #[value(name = "launcher.clock-artwork")]
+    LauncherClockArtwork,
     #[value(name = "launcher.clock-events")]
     LauncherClockEvents,
     #[value(name = "launcher.clock-fonts")]
@@ -237,10 +241,14 @@ enum UiScreenArg {
     PauseClock,
     #[value(name = "pause.clock-look")]
     PauseClockLook,
+    #[value(name = "pause.clock-artwork")]
+    PauseClockArtwork,
     #[value(name = "pause.clock-events")]
     PauseClockEvents,
     #[value(name = "pause.clock-fonts")]
     PauseClockFonts,
+    #[value(name = "pause.art-studio")]
+    PauseArtStudio,
     #[value(name = "game-over")]
     GameOver,
 }
@@ -253,6 +261,7 @@ impl From<UiScreenArg> for UiScreen {
             UiScreenArg::LauncherBusy => Self::LauncherBusy,
             UiScreenArg::LauncherMain => Self::LauncherMain,
             UiScreenArg::LauncherGenomes => Self::LauncherGenomes,
+            UiScreenArg::LauncherArtStudio => Self::LauncherArtStudio,
             UiScreenArg::LauncherTraining => Self::LauncherTraining,
             UiScreenArg::LauncherSound => Self::LauncherSound,
             UiScreenArg::LauncherInfo => Self::LauncherInfo,
@@ -262,6 +271,7 @@ impl From<UiScreenArg> for UiScreen {
             UiScreenArg::LauncherStations => Self::LauncherStations,
             UiScreenArg::LauncherSettings => Self::LauncherSettings,
             UiScreenArg::LauncherClockLook => Self::LauncherClockLook,
+            UiScreenArg::LauncherClockArtwork => Self::LauncherClockArtwork,
             UiScreenArg::LauncherClockEvents => Self::LauncherClockEvents,
             UiScreenArg::LauncherClockFonts => Self::LauncherClockFonts,
             UiScreenArg::LauncherControls => Self::LauncherControls,
@@ -281,8 +291,10 @@ impl From<UiScreenArg> for UiScreen {
             UiScreenArg::PauseEvents => Self::PauseEvents,
             UiScreenArg::PauseClock => Self::PauseClock,
             UiScreenArg::PauseClockLook => Self::PauseClockLook,
+            UiScreenArg::PauseClockArtwork => Self::PauseClockArtwork,
             UiScreenArg::PauseClockEvents => Self::PauseClockEvents,
             UiScreenArg::PauseClockFonts => Self::PauseClockFonts,
+            UiScreenArg::PauseArtStudio => Self::PauseArtStudio,
             UiScreenArg::GameOver => Self::GameOver,
         }
     }

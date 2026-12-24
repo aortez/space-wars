@@ -1011,12 +1011,18 @@ fn live(
             crow_water_tolerance: settings.clock.crow_water_tolerance,
             duck_brains: settings.clock.duck_brains,
             lamps: settings.clock.lamps,
+            afterglow: settings.clock.afterglow,
+            life_preset: settings.clock.life_preset,
             theme: settings.clock.theme,
         },
         seed,
     );
-    if grass_fixture == "shortage-v1" {
+    // Both reference sequences measure one plant step per second. The
+    // ceiling fixture keeps the room light and water supply unchanged.
+    if matches!(grass_fixture.as_str(), "shortage-v1" | "ceiling-v1") {
         state.set_plant_playback(scenario_clock::grass::PlantPlayback::OnePerSecond);
+    }
+    if grass_fixture == "shortage-v1" {
         state.set_plant_conditions(0, [0; 2]);
     }
     let now = ClockTime::now(&time);
@@ -1198,6 +1204,7 @@ impl ClientScenario for ClockClientScenario {
                     blocked_by_tanks: self.state.event_blocked_by_tanks(event.kind),
                     blocked_by_spider: self.state.event_blocked_by_spider(event.kind),
                     blocked_by_chess: self.state.events_blocked_by_chess(),
+                    blocked_by_life: self.state.event_blocked_by_life(event.kind),
                     blocked_by_arena: self.state.event_blocked_by_arena(event.kind),
                     blocked_by_unknown_time: self.state.event_blocked_by_unknown_time(event.kind),
                     automatic_ready_at_tick: self.state.event_ready_at_tick(event.kind),
@@ -1230,6 +1237,7 @@ impl ClientScenario for ClockClientScenario {
             marquee: self.state.marquee_state(),
             digit_slide: self.state.digit_slide_state(),
             cell_swap: self.state.cell_swap_state(),
+            life: self.state.life_state(),
             grass: Some(self.state.grass_state()),
             snow: self.state.snow_state(),
             rain: self.state.rain_state(),

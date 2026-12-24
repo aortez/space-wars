@@ -139,6 +139,11 @@ pub(crate) struct MeltdownEvent {
 }
 
 impl MeltdownEvent {
+    /// The first tick at which blocks can start to leave the face.
+    pub fn release_start(&self) -> u64 {
+        self.lengths.release_wait
+    }
+
     /// The water lab's own world. Shared cells live in the run's arena instead.
     pub fn own_world(&self) -> Option<&PhysicsWorld> {
         self.floats.as_ref().map(|f| &f.world)

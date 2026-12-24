@@ -1,5 +1,10 @@
 # From a step to a base
 
+For a complete build on the integrated Clock, follow the
+[12:21 survivor](spaceling-visits.md) from combat to a treehouse
+and back through six storms. The earlier visits below follow the
+pilot from its first loose step to a working mill.
+
 At 12:58 the spaceling can improve its shelter with one piece of wood.
 A step that worked in light rain floods twice. The pilot steps down,
 picks it up, flies to a different part of the 5 and climbs back on.
@@ -18,6 +23,31 @@ to that step at 05:59 and flies clear as the 5 becomes a 6.
 Both pieces fall together. The pilot can now [salvage the pair](spaceling-salvage.md),
 rebuild on the 6 and come back after another flood.
 
+In an earlier 12:39 visit the pilot could [add a higher foothold](spaceling-freight.md#two-heights-on-one-ledge)
+to a recovered plank. The block that holds the plank down supports
+a loose board. If rain interrupts the build, the pilot can still
+[climb on the first splash](spaceling-freight.md#the-first-splash).
+When the 3 disappears at 12:40, all three pieces fall.
+
+The pilot can now [build a home on the bank](spaceling-house.md).
+The [early roof tests](spaceling-canopy.md) supplied the timber.
+In a running visit the pilot chooses a site, cuts three boards from
+its test stand and fetches the rest of the wall from a fallen tree.
+The bank floods. The pilot walks out, takes refuge on a digit and
+comes back to repair the house.
+
+With a flood to remember and two clear branches the pilot can
+[build in the tree](spaceling-loft.md) instead. It can stay on its
+own floor through light rain. In deeper water it still needs the
+digit and a clear flight back to the tree. A shower during the
+build can send it back for the dropped board, a repair on the
+branch or [one more cut](spaceling-loft.md#finishing-an-interrupted-build).
+If a loose roof is already aloft, the pilot can
+[store the deck on the lower branch](spaceling-loft-storage.md)
+and come back to peg both boards after the next storm.
+If the deck washes out, the pilot can [save its mill](spaceling-mill.md),
+move it clear of a log and cut a replacement on the same bank.
+
 ## What counts as progress
 
 | Goal | How to tell it worked |
@@ -27,6 +57,22 @@ rebuild on the 6 and come back after another flood.
 | [Save a second piece](#choosing-a-second-refuge) | Choose a second trip and a safe place for the spare. Revisit both pieces after the drain. When the pilot cannot save both, favor the footing that keeps it drier. |
 | [Build with two pieces](spaceling-joinery.md) | Fetch and secure a brace, leave the step unattended through a flood, then land on it again. Measure the difference with either joint removed and without the trip. |
 | [Repair a structure](spaceling-salvage.md) | Find the joined pieces after a fall, separate them and rebuild on a new surface. Check both identities, then return after a flood. |
+| [Recover a resource](spaceling-freight.md#finding-the-plank-again) | Spot a loose step beyond the search area, leave it behind and come back when a lift becomes possible. Check the same plank underfoot in the next storm and stop after one visit to an empty spot. |
+| [Store a recovered plank](spaceling-freight.md#a-higher-ledge) | Carry the original piece to a steadier digit. Leave it there while exploring through a minute change, then return and stand on it in the rain. Compare both later storms with recovery alone. |
+| [Secure the stored plank](spaceling-freight.md#securing-the-stored-plank) | Use the remainder of the same log to brace the step. Compare the unattended plank with and without those joints. |
+| [Use the brace](spaceling-freight.md#two-heights-on-one-ledge) | Carry a third piece up, leave it loose on the brace and stand higher in a later storm. Measure actual support on both levels and check the original landing after an interrupted lift. |
+| [Climb during rain](spaceling-freight.md#the-first-splash) | Check the loose board again when the lower step floods. Compare dry footing with staying put, including showers that interrupt the job before the first climb. |
+| [Get inside](spaceling-canopy.md) | Pull a real roof out far enough to enter. Show what happens without the weight, count drops reaching the suit, measure water at the boots and leave under the pilot's own power. |
+| [Build a home in a visit](spaceling-house.md) | Gather the timber, fit a roof and walk through the door in both directions. Leave before the bank floods, then repair and reoccupy the same structure after two showers. |
+| [Stay through the rain](spaceling-loft.md) | Find higher ground or build a raised floor. Measure dry time inside against leaving for a digit, and keep a way out when the water rises too far. |
+| [Finish an interrupted build](spaceling-loft.md#finishing-an-interrupted-build) | Keep the original branches and surviving pegs. Recover the missing board or cut a spare from real stock, then stay on the finished deck through another shower. |
+| [Protect stock between trips](spaceling-loft-storage.md) | Leave a loose board above runoff, get to cover and use that same board after the flood. Compare time to shelter, charge spent, wet boots and completed houses at the same storm timings. |
+| [Protect both pieces on the bank](spaceling-stock.md) | Peg the waiting board down while working on the other. Pull the peg on a dry return, retrieve the board after a flood and test whether the detour still leaves time to reach cover. |
+| [Come home after a flood](spaceling-bank.md#still-home) | Finish the roof and floor with the original boards, escape rising water and come back to the same deck. Count wet boots and drops separately. |
+| [Keep the high end dry](spaceling-eaves.md) | Aim the deck a little downhill. Follow the same drops past the roof and check how many reach the pilot's boots. |
+| [Find another way back](spaceling-eaves.md#when-the-old-landing-disappears) | When a log covers the old landing, recharge on a different stretch of bank and climb back to the same deck. Compare the next shower with being stuck outside. |
+| [Keep a workshop](spaceling-mill.md) | Protect the motor and cutting block through a flood. Use them to finish a home, then get back to the same roof with the motor still clamped after another storm. |
+| [Keep a base across storms](spaceling-visits.md) | Start in combat and interrupt the second loaded flight. After six storms check the same roof, floor and clamped motor, with the pilot back on its deck. |
 | Work toward escape | Use the sheltered site to work on salvaged parts. Demonstrate the same useful job in Spacewars, then use the repaired equipment to leave under power. |
 
 The two-site trials below describe the loose steps before joinery.

@@ -846,16 +846,22 @@ host pause menu.
 ## Windows nightly downloads
 
 Download [windows-client.zip](https://github.com/aortez/space-wars/releases/download/nightly/windows-client.zip)
-from the prerelease [Nightly release](https://github.com/aortez/space-wars/releases/tag/nightly)
-and extract it into a writable folder. This stable URL serves the latest
-successfully published nightly; publication failures are visible in Actions.
+from the prerelease [Nightly release](https://github.com/aortez/space-wars/releases/tag/nightly).
+Use **Extract All** into a new writable folder for each build so you keep
+any artwork you edited. This link serves the latest successful nightly.
+
+- **Play** by double-clicking `engine-client.exe`. If the game closes on
+  startup, try `run-software.cmd` for software rendering.
+- **Paint Clock's birds, fish, spider and spaceling** using the PNGs in `Clock Art`. Open
+  [Art Studio](docs/clock-bird-studio.md) from the launcher or double-click
+  `clock-art.cmd`. Select **Try in Clock** to see edits as you play. Choose
+  **Local PNGs** under **Look → Artwork** to use them in future games.
 
 For diagnostic evidence, open [Windows nightly in Actions](https://github.com/aortez/space-wars/actions/workflows/windows-nightly.yml)
 and select the latest **successful** run. Sign into GitHub to download its
 `windows-release-<commit>-<run>-<attempt>` artifact. Extract the downloaded
-artifact ZIP, then extract its `windows-client.zip` into a writable folder.
-Double-click `engine-client.exe` for the launcher, or `run-software.cmd` for
-software rendering when OpenGL is unavailable. To start Falling from a terminal:
+artifact ZIP, then extract its `windows-client.zip` into a new writable folder.
+To start Falling from a terminal, run
 
 ```bat
 run-software.cmd --scenario falling

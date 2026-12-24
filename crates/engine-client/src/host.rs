@@ -91,6 +91,7 @@ impl std::fmt::Debug for ChessSettingsSink {
 #[derive(Debug, Default)]
 pub struct ScenarioControls {
     pub(crate) stations: crate::station_controls::Link,
+    pub(crate) clock_art: Option<scenario_clock::creature_art::Pack>,
     audio: Option<engine_common::AudioSettings>,
     request: Option<ScenarioControlRequest>,
     clock_state: Option<spacewars_control::ClockState>,
@@ -321,16 +322,25 @@ impl ScenarioControls {
             Some(scenario_clock::ActivityOutlook::Refused(_)) => None,
             None => return false,
         };
-        self.clock_activity_asked += 1;
+        let revision = state.scenario_revision;
         self.request = Some(ScenarioControlRequest::ClockActivity {
-            revision: state.scenario_revision,
-            request: scenario_clock::ActivityRequest {
-                serial: self.clock_activity_asked,
-                activity,
-                expected,
-            },
+            revision,
+            request: self.next_clock_activity(activity, expected),
         });
         true
+    }
+
+    fn next_clock_activity(
+        &mut self,
+        activity: scenario_clock::ClockActivity,
+        expected: Option<scenario_clock::ActivityOutcome>,
+    ) -> scenario_clock::ActivityRequest {
+        self.clock_activity_asked += 1;
+        scenario_clock::ActivityRequest {
+            serial: self.clock_activity_asked,
+            activity,
+            expected,
+        }
     }
 
     pub(crate) fn request_pizza_gravity(&mut self) -> bool {
@@ -427,6 +437,7 @@ impl ScenarioControls {
                         && !entry.blocked_by_crow
                         && !entry.blocked_by_spider
                         && !entry.blocked_by_chess
+                        && !entry.blocked_by_life
                         && !entry.blocked_by_unknown_time
                 })
         }) {
@@ -867,6 +878,24 @@ pub fn start_scenario_loop(
         input.reset_spacewars_controls();
     }
     let controls = controls.unwrap_or_else(new_scenario_controls);
+    // A new art trial starts in an empty Clock. Make the same numbered
+    // choice used by a paused studio before publishing the first frame.
+    if scenario_name == "clock" && window.get_art_trial() {
+        let request = controls.borrow_mut().next_clock_activity(
+            crate::clock_art::visit(window),
+            Some(scenario_clock::ActivityOutcome::Start),
+        );
+        let result = scenario.inner.clock_activity(request);
+        if !matches!(result, Some(scenario_clock::ActivityResult::Accepted(_))) {
+            return Err(HostError::Presentation {
+                name: scenario_name,
+                detail: result
+                    .and_then(|result| result.refusal_text())
+                    .unwrap_or("Could not start the art trial")
+                    .into(),
+            });
+        }
+    }
     scenario
         .inner
         .bind_stations(controls.borrow().stations.clone());
@@ -955,7 +984,16 @@ pub fn start_scenario_loop(
             }
         });
     }
-    let initial_frames = scenario.render_frames(initial_viewport);
+    let art_controls = Rc::clone(&controls);
+    let render_live = move |scenario: &HostedScenario, viewport| {
+        if scenario.registration().id == "clock"
+            && let Some(pack) = &art_controls.borrow().clock_art
+        {
+            return pack.draw_frame(|| scenario.render_frames(viewport));
+        }
+        scenario.render_frames(viewport)
+    };
+    let initial_frames = render_live(&scenario, initial_viewport);
     window.set_compact_hud_visible(
         scenario.frame_layout() == render::FrameLayout::PlayerViewsWithMinimaps,
     );
@@ -1051,7 +1089,7 @@ pub fn start_scenario_loop(
         let viewport = Viewport::from_window(window.window());
         scenario.set_viewport(viewport);
         if viewport != projection_viewport {
-            let projection_frames = scenario.render_frames(viewport);
+            let projection_frames = render_live(&scenario, viewport);
             input_projections =
                 render::frame_projections(&projection_frames, viewport, scenario.frame_layout());
             projection_viewport = viewport;
@@ -1106,6 +1144,11 @@ pub fn start_scenario_loop(
             window.set_scenario_error_text(SharedString::from(error_text));
         }
         if step_result.scenario_replaced {
+            // A trial belongs to one visit. Restart and benchmark replace
+            // the scenario without returning through the launcher.
+            if window.get_art_trial() {
+                window.invoke_art_end_trial();
+            }
             if let Some(new_seed) = step_result.new_seed {
                 seed = new_seed;
                 window.set_launcher_seed_text(SharedString::from(seed.to_string()));
@@ -1267,7 +1310,7 @@ pub fn start_scenario_loop(
         } else if !worker_frame_on_screen(worker_frame, presented_worker_frame) {
             let scene_started = Instant::now();
             let scene_trace = crate::frame_trace::Scope::new(crate::frame_trace::Stage::HostScene);
-            let frames = scenario.render_frames(viewport);
+            let frames = render_live(&scenario, viewport);
             let primitives = raster::primitive_count(&frames);
             input_projections =
                 render::frame_projections(&frames, viewport, scenario.frame_layout());
@@ -2021,9 +2064,10 @@ fn set_ingame_menu(window: &MainWindow, paused: bool) {
         }
         window.set_ingame_clock_visible(false);
         window.set_clock_activity_refusal("".into());
-        // Launcher Sound is independent of the paused-scenario menu.
+        // Sound and Art Studio also open independently from the launcher.
         if !window.get_launcher_visible() {
             window.set_sound_visible(false);
+            window.set_art_visible(false);
         }
     }
 }
@@ -3570,6 +3614,24 @@ mod tests {
         }
         slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
         MainWindow::new().unwrap()
+    }
+
+    #[test]
+    fn art_studio_closes_with_pause_but_stays_open_in_the_launcher() {
+        let window = render_test_window();
+        window.set_launcher_scenario("clock".into());
+        window.set_launcher_visible(false);
+        set_ingame_menu(&window, true);
+        window.set_art_trial(true);
+        window.set_art_visible(true);
+        set_ingame_menu(&window, false);
+        assert!(!window.get_art_visible());
+        assert!(window.get_art_trial(), "resuming keeps the current trial");
+
+        window.set_launcher_visible(true);
+        window.set_art_visible(true);
+        set_ingame_menu(&window, false);
+        assert!(window.get_art_visible());
     }
 
     #[test]

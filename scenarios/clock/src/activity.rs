@@ -22,6 +22,9 @@ pub enum ClockActivity {
     /// The deliberate preview of an event: a visitor invited, or an event
     /// started.
     Event(ClockEventKind),
+    /// Art Studio can bring in the visitor a Tanks fight can leave behind
+    /// without starting a fight or changing the odds of a survivor.
+    PreviewSpaceling,
 }
 
 /// Where a menu lists an activity.
@@ -34,6 +37,8 @@ pub enum ActivityGroup {
     Invite,
     /// Every other event.
     Events,
+    /// Deliberate visits available only from Art Studio.
+    Studio,
 }
 
 impl ClockActivity {
@@ -47,6 +52,7 @@ impl ClockActivity {
         ]
         .into_iter()
         .chain(ClockEventKind::ALL.into_iter().map(Self::Event))
+        .chain([Self::PreviewSpaceling])
     }
 
     /// Where a menu lists it.
@@ -60,6 +66,7 @@ impl ClockActivity {
                 | ClockEventKind::Chess,
             ) => ActivityGroup::Invite,
             Self::Event(_) => ActivityGroup::Events,
+            Self::PreviewSpaceling => ActivityGroup::Studio,
         }
     }
 
@@ -69,6 +76,7 @@ impl ClockActivity {
             Self::PlayDuck(_) => "Duck",
             Self::StopPlaying(_) => "Stop playing",
             Self::Event(kind) => kind.label(),
+            Self::PreviewSpaceling => "Spaceling",
         }
     }
 
@@ -76,7 +84,7 @@ impl ClockActivity {
     pub const fn seat(self) -> Option<u8> {
         match self {
             Self::PlayDuck(seat) | Self::StopPlaying(seat) => Some(seat),
-            Self::Event(_) => None,
+            Self::Event(_) | Self::PreviewSpaceling => None,
         }
     }
 
@@ -85,6 +93,7 @@ impl ClockActivity {
             Self::PlayDuck(seat) => [1, seat],
             Self::StopPlaying(seat) => [2, seat],
             Self::Event(kind) => [3, kind as u8],
+            Self::PreviewSpaceling => [4, 0],
         }
     }
 
@@ -93,6 +102,7 @@ impl ClockActivity {
             [1, seat @ 1..=2] => Some(Self::PlayDuck(seat)),
             [2, seat @ 1..=2] => Some(Self::StopPlaying(seat)),
             [3, kind] => event_kind(kind).map(Self::Event),
+            [4, 0] => Some(Self::PreviewSpaceling),
             _ => None,
         }
     }
@@ -150,10 +160,14 @@ pub enum Refusal {
     TimeUnknown,
     /// The birds are at the chess board, and nothing else comes until they
     /// and their board have gone.
-    ChessVisit { packing: bool },
+    ChessVisit {
+        packing: bool,
+    },
     /// The birds come only to a scene they have to themselves, on a stage
     /// that fits their board.
     Chess(chess::Refusal),
+    Life,
+    LifeWaits,
     /// Tanks is using the arena.
     Tanks,
     /// Grass seeding is switched off in the Clock's settings.
@@ -167,6 +181,8 @@ pub enum Refusal {
     /// The spider comes only when no other visitor or event it can't share
     /// the scene with is here.
     SpiderWaits,
+    /// The studio starts a spaceling on a quiet clock face.
+    SpacelingWaits,
     /// The automatic duck is visiting.
     Duck,
     /// The seat named is playing the duck.
@@ -192,11 +208,14 @@ impl Refusal {
             | Self::Chess(chess::Refusal::Stage(_) | chess::Refusal::Arena(_)) => false,
             Self::ChessVisit { .. }
             | Self::Chess(_)
+            | Self::Life
+            | Self::LifeWaits
             | Self::Tanks
             | Self::CeilingOpen
             | Self::Crow
             | Self::SpiderVisiting
             | Self::SpiderWaits
+            | Self::SpacelingWaits
             | Self::Duck
             | Self::PlayerDuck(_)
             | Self::Leaving => true,
@@ -214,11 +233,14 @@ impl Refusal {
             Self::ChessVisit { packing: true } => "The birds are packing up their chess board",
             Self::Chess(refusal) => refusal.notice(),
             Self::Tanks => "Tanks is using the arena",
+            Self::Life => "Game of Life is running. Use Next to return to Clock.",
+            Self::LifeWaits => "Game of Life waits for a quiet room",
             Self::GrassOff => "Future grass seeding is disabled",
             Self::CeilingOpen => "Ceiling opening is already active",
             Self::Crow => "Crow is already visiting",
             Self::SpiderVisiting => "Spider is visiting",
             Self::SpiderWaits => "The spider waits for the visitor or event to finish",
+            Self::SpacelingWaits => "The spaceling waits for the visitor or event to finish",
             Self::Duck => "The duck is visiting",
             Self::PlayerDuck(1) => "Player 1 is playing the duck",
             Self::PlayerDuck(_) => "Player 2 is playing the duck",
@@ -348,9 +370,13 @@ impl ClockState {
     /// What `activity` would do now, or why it can't happen. It changes
     /// nothing.
     pub fn activity_outlook(&self, activity: ClockActivity) -> Outlook {
+        if self.life_active() {
+            return Outlook::Refused(Refusal::Life);
+        }
         match activity {
             ClockActivity::PlayDuck(seat) => self.play_duck_outlook(seat),
             ClockActivity::StopPlaying(seat) => self.stop_playing_outlook(seat),
+            ClockActivity::PreviewSpaceling => self.spaceling_outlook(),
             ClockActivity::Event(kind) => match self.event_refusal(kind) {
                 Some(refusal) => Outlook::Refused(refusal),
                 // A deliberate preview replaces the event under way, but a
@@ -406,6 +432,10 @@ impl ClockState {
                     ClockActivity::PlayDuck(seat) => self.play_duck(seat, outcome),
                     ClockActivity::StopPlaying(seat) => self.stop_playing(seat),
                     ClockActivity::Event(kind) => self.begin_preview(kind),
+                    ClockActivity::PreviewSpaceling if outcome == Outcome::Start => {
+                        self.start_spaceling_preview();
+                    }
+                    ClockActivity::PreviewSpaceling => (),
                 }
                 ActivityResult::Accepted(outcome)
             }

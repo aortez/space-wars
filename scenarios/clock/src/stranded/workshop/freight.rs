@@ -7,7 +7,7 @@ use crate::evergreen::Evergreen;
 use engine_common::{ClockPlankDelivery, ClockPlankRoute as Route};
 use engine_rapier::{
     navigation::{ArrivalCriteria, GoalOutcome, GoalProgress, NavigationGoal, NavigationSample},
-    spaceling::joinery::PLANK_THICKNESS,
+    spaceling::joinery::{PLANK_THICKNESS, PlankCut},
     tree::LooseWood,
 };
 
@@ -294,6 +294,9 @@ impl Workshop {
     }
 
     pub(crate) fn saw_progress(&self) -> Option<(Vec2, f32)> {
+        if self.stage == Stage::Milling {
+            return self.roof_saw();
+        }
         if self.stage != Stage::Sawing {
             return None;
         }
@@ -322,8 +325,13 @@ impl Workshop {
             if pilot.phase != Phase::Standing {
                 pilot.enter(Phase::Standing);
             }
-            self.hand = bench.sawing_point(&pilot.spaceling, world, &self.jet, side);
-            self.ready(self.hand.is_some(), SECOND);
+            if self.house.is_some() {
+                self.enter(Stage::Milling, pilot.age);
+            } else {
+                self.hand =
+                    bench.sawing_point(&pilot.spaceling, world, &self.jet, side, PlankCut::Tread);
+                self.ready(self.hand.is_some(), SECOND);
+            }
         }
     }
 }
@@ -331,18 +339,32 @@ impl Workshop {
 impl Stranded {
     /// The grove becomes mutable after the decisions for this tick.
     pub(crate) fn finish_plank(&mut self, world: &mut PhysicsWorld, grove: &mut [Evergreen]) {
-        let Some(shop) = self
-            .workshop
-            .as_mut()
-            .filter(|w| w.stage == Stage::Sawing && w.steady >= SECOND)
-        else {
+        let Some(shop) = self.workshop.as_mut() else {
             return;
         };
+        if matches!(shop.stage, Stage::Milling | Stage::Gathering) {
+            if shop
+                .cut_stock(&self.spaceling, world, grove, self.facing)
+                .is_none()
+            {
+                self.interrupt_workshop(world);
+            }
+            return;
+        }
+        if shop.stage != Stage::Sawing || shop.steady < SECOND {
+            return;
+        }
         let bench = shop.stand.as_mut().expect("working sled");
-        if let Some(plank) = grove
-            .iter_mut()
-            .find_map(|tree| tree.saw_plank(world, &self.spaceling, bench, &shop.jet, self.facing))
-        {
+        if let Some(plank) = grove.iter_mut().find_map(|tree| {
+            tree.saw_plank(
+                world,
+                &self.spaceling,
+                bench,
+                &shop.jet,
+                self.facing,
+                PlankCut::Tread,
+            )
+        }) {
             shop.delivery.as_mut().expect("planned cut").plank = plank;
             shop.enter(Stage::Clearing, self.age);
         } else {

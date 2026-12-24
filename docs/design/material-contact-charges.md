@@ -232,14 +232,13 @@ after the impacts' charges:
 - Rapier's restitution sets the bounce. The ledger's recoverable energy is not
   applied. [Ledger-set bounce](material-ledger-bounce.md) measures what
   setting it would change.
-- Capture's bounds still refuse a whole batch on overflow. Each pair the
-  narrow phase tracks counts toward its visits, touching or not and bound or
-  not. Neither game comes near them, as the next section shows.
-- A refused batch ends none of the episodes it would have ended. Once a scene
-  fills capture's room for episodes, each batch that opens more episodes than
-  it ends is refused, and pairs that have parted keep their room while the
-  scene goes on meeting new ones. With room for 48, the busy scene under
-  Evidence had 984 of its 1,200 steps refused.
+- Capture refuses all new impacts together on overflow. Each pair the
+  narrow phase tracks counts toward its visits, including unbound pairs
+  and those without a contact. Neither game comes near the limits.
+- At the [episode limit](material-contact-records.md#bounds-and-admission)
+  a complete scan can still end old episodes. Those ends free their slots
+  and carry no charge. A pair that first touched during a refusal can
+  start later at whatever approach speed remains.
 
 ## Game worlds
 
@@ -368,9 +367,9 @@ plate can survive a blow that buckles the frame beneath it.
    A one-sided shove moves the tank without straining its frame. Discard
    both impulses and any unspent work at the boundary.
 3. Price that force as a sustained load on two hull members, each 0.2 m
-   wide, 2 m into the screen and 0.9 m tall. This models a load path in
+   wide, 2 m into the screen and 0.8 m tall. This models a load path in
    the existing chassis mass. The members yield at a combined force of
-   4,800 and can absorb 1,440 units of work. The material law estimates
+   4,800 kN and can absorb 1,280 kJ. The material law estimates
    plastic displacement. No extra spring or force acts on the bodies.
 4. For a blow, cap the frame's cost at the **excess** left after pricing
    both surfaces in the shared impact budget. Use the squared normal
@@ -856,10 +855,13 @@ what charges must not depend on, and the state they keep:
 - **Busy scene:** sixty balls are thrown about between rock walls for ten
   seconds. At the default bounds, capture refuses nothing: its episodes
   peaked at 147 and its records at 152 a step, against 1,024 and 8,192. With
-  room for 48 episodes the cap holds, and capture refuses the batches that
-  would exceed it, in 984 of the 1,200 steps. Each step reports each impact
-  of the batches capture admitted, once, and a step with a refused batch
-  prices no supports. Removing the balls retires every episode they kept.
+  room for 48 episodes, [#704](https://github.com/aortez/space-wars/issues/704)
+  reduced refusals from 984 to 966 of the 1,200 steps. In 951 of those
+  steps more than 48 pairs were active. In the other 15, pairs within
+  their separation grace period still held slots. Capture reported 64 ends
+  during refusals and resumed admission 12 times. Each admitted impact is
+  reported once, and a step with a refused batch prices no supports.
+  Removing the balls retires every episode they kept.
 - **Refused batch:** with room for one episode, a strike between two balls
   takes it, and capture refuses the batch in which a CCD bullet strikes a
   wall later in the same step. The bullet's strike is missing from the

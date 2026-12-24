@@ -90,6 +90,8 @@ class PublicationTests(unittest.TestCase):
     def assert_committed(self, item, data):
         self.assertEqual(helper.parse_state(self.api.release), dict(current=item, pending=None))
         self.assertEqual(list(self.api.files.values()), [['windows-client.zip', data]])
+        self.assertIn('clock-art.cmd', self.api.release['body'])
+        self.assertIn(f"/blob/{item['source']}/docs/clock-bird-studio.md", self.api.release['body'])
         self.assertEqual(self.api.calls.count('create'), 1)
 
     def test_creation_replacement_and_unchanged_source(self):

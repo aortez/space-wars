@@ -421,6 +421,7 @@ fn a_busy_scene_keeps_bounded_state_and_reports_each_admitted_impact() {
         let mut most = 0;
         let mut refused = 0;
         let mut priced = 0;
+        let mut ended_at_limit = false;
         for _ in 0..1200 {
             world.step(DT);
             let rejected = world.loading_diagnostics().rejected_batches;
@@ -450,6 +451,13 @@ fn a_busy_scene_keeps_bounded_state_and_reports_each_admitted_impact() {
             if rejected > 0 {
                 refused += 1;
                 assert!(supports.is_empty(), "{supports:?}");
+                for batch in world.loading_batches() {
+                    assert!(batch.contacts.is_empty());
+                    for event in &batch.events {
+                        assert_eq!(event.transition, EpisodeTransition::End);
+                        ended_at_limit = true;
+                    }
+                }
             }
             priced += impacts
                 .iter()
@@ -462,6 +470,7 @@ fn a_busy_scene_keeps_bounded_state_and_reports_each_admitted_impact() {
         } else {
             assert_eq!(most, max_episodes);
             assert!(refused > 0);
+            assert!(ended_at_limit);
         }
         for k in 0..60 {
             assert!(world.remove_entity(PhysicsId::new(FIRST_BALL + k)));

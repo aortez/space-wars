@@ -478,6 +478,84 @@ pub(crate) struct Strand {
     pub seed: u64,
 }
 
+/// In Art Studio the pilot flies in just above the colon, with the same
+/// suit and charged pack it would have after leaving a tank. No duel or
+/// scheduled event is drawn to start this visit.
+fn preview_position(layout: Layout) -> Vec2 {
+    Vec2::new(0.0, layout.digit_band()[1] + 2.0)
+}
+
+impl crate::ClockState {
+    pub(crate) fn spaceling_outlook(&self) -> crate::ActivityOutlook {
+        use crate::{
+            ActivityOutcome, ActivityOutlook::*, ActivityRefusal, Unavailable, arena::Owner,
+        };
+        if self.stranded.spaceling.is_some() {
+            return Ready(ActivityOutcome::Current);
+        }
+        if !self.heard_the_time() {
+            return Refused(ActivityRefusal::NoTime);
+        }
+        if self.time_unknown() {
+            return Refused(ActivityRefusal::TimeUnknown);
+        }
+        if self.active_event.is_some()
+            || self.chess_visit.is_some()
+            || self.duck_visit.is_some()
+            || self.crow_visit.is_some()
+            || self.spider.is_some()
+        {
+            return Refused(ActivityRefusal::SpacelingWaits);
+        }
+        let mut owners = self.arena_owners();
+        owners.push(Owner::Stranded);
+        if let Err(why) = self.arena.admissible(&owners) {
+            return Refused(ActivityRefusal::Arena(why));
+        }
+        if let Some(world) = self.arena.world() {
+            let body = spec(1.0);
+            if !world.current_cuboid_is_clear(
+                preview_position(Layout::new(self.aspect_ratio())),
+                0.0,
+                Vec2::new(body.radius, body.half_height()),
+                body.collision_groups,
+                &[],
+            ) {
+                return Refused(ActivityRefusal::Arena(Unavailable::Placement));
+            }
+        }
+        Ready(ActivityOutcome::Start)
+    }
+
+    pub(crate) fn start_spaceling_preview(&mut self) {
+        let layout = Layout::new(self.aspect_ratio());
+        let around = Surroundings {
+            surfaces: &self.published,
+            ..self.stranded_view()
+        };
+        let world = self
+            .arena
+            .claim_resident(crate::arena::Owner::Stranded, layout);
+        let strand = Strand {
+            slot: 0,
+            motion: BodyMotion {
+                position: preview_position(layout),
+                angle: 0.0,
+                linear_velocity: Vec2::ZERO,
+                angular_velocity: 0.0,
+            },
+            facing: 1.0,
+            scale: 1.0,
+            fall: -world.gravity().y,
+            energy: 1.0,
+            pod: None,
+            seed: self.schedule.next_seed(ClockEventKind::Tanks),
+        };
+        self.stranded
+            .admit(world, layout, strand, self.schedule.event_id, around);
+    }
+}
+
 /// A spaceling the hills left behind, from when they begin to withdraw
 /// until its beam has lifted it out.
 pub(crate) struct Stranded {
@@ -858,12 +936,20 @@ impl Stranded {
         {
             return Some(Place::Block(*ledge));
         }
+        // A long climb back from the floor can leave the step floating
+        // before we arrive. Keep exploring the tops when we have a choice.
+        let stay_high = can_wait
+            && !on_floor
+            && around.quiet_floor()
+            && !tops.is_empty()
+            && self.has_floating_risk(world, blocks, around);
         let down = if (around.floor
             || around.drain.is_some()
             || self.needs_panel(blocks, around)
             || around.event == Some(ClockEventKind::Meltdown))
             && !around.raining()
             && !on_floor
+            && !stay_high
         {
             let [left, right] = self.bank(around);
             let x = if around.bars_falling() {
@@ -1084,6 +1170,23 @@ impl Stranded {
         let pitch = self.layout.pitch;
         let near = |at: Vec2| around.near_crow(at, pitch);
         let crowded = self.age >= self.wary && (near(self.place.feet()) || near(self.feet));
+        // Under a roof the pilot checks the real joints, eave and water
+        // level. Walk out of the doorway before lighting the pack.
+        if self
+            .workshop
+            .as_ref()
+            .is_some_and(|shop| shop.manages_exit(self, world, around))
+        {
+            if crowded && let Some(shop) = &mut self.workshop {
+                shop.evacuate();
+            }
+            return;
+        }
+        // Postpone the pickup. The dry log can still give the pilot
+        // a place to recharge before the climb to cover.
+        if !crowded && around.raining() && self.landing_on_log(world, around) {
+            return;
+        }
         // An exposed pilot in rain tries its own step first. If the wood
         // moves during a return, choose again even if the digit still holds.
         let covered = self.place.block().is_some_and(|block| block.covered);
@@ -1099,6 +1202,11 @@ impl Stranded {
             && blocks
                 .iter()
                 .any(|b| self.accessible_cover(world, b, around));
+        // A change can both dislodge the pilot and restore the roof.
+        // Check for a useful destination before picking a random one.
+        if !crowded && self.revisit_step(world, around, &blocks) {
+            return;
+        }
         if held && !crowded && !exposed && !returning {
             if around.snow_panels && self.phase == Phase::Walking {
                 self.pause_on_floor();
@@ -1215,7 +1323,20 @@ impl Stranded {
         flag: &mut Option<Flag>,
     ) -> Option<Gone> {
         if let Some(shop) = &self.workshop {
-            world.clear_body_forces(shop.jet.body());
+            let motor = shop.jet.body();
+            // A washed-out mill can lose the motor with the timber.
+            // Stop its fall but keep its slot until the pilot leaves.
+            // Removing it mid-visit can reorder the remaining contacts
+            // and change how an unrelated tread settles on a digit.
+            if world
+                .body_solid_bounds(motor)
+                .is_some_and(|(_, top)| top.y < self.layout.debris_cutoff())
+                && world.joints_on(motor).next().is_none()
+            {
+                world.set_body_enabled(motor, false);
+            } else {
+                world.clear_body_forces(motor);
+            }
         }
         self.age += 1;
         let age = self.age;
@@ -1288,6 +1409,9 @@ impl Stranded {
         {
             self.act(world, around, snapshot, flag);
         }
+        // The last stride of an unsuccessful search can itself bring
+        // the missing piece into view.
+        self.watch_for_step(world, around);
         None
     }
 
@@ -1386,6 +1510,11 @@ impl Stranded {
             }
             Phase::Sheltering => {
                 if raining {
+                    if let Some(rain) = around.rain_step
+                        && self.change_level(world, snapshot, rain)
+                    {
+                        return;
+                    }
                     self.balance_on_step(world, snapshot);
                 } else {
                     self.until = self.age + self.rng.random_range(AFTER_RAIN);
@@ -1738,8 +1867,12 @@ impl Scene {
         let Some(pilot) = self.spaceling.take() else {
             return;
         };
-        // The peg connects two other owners and outlives the engine.
-        if let Some(stand) = pilot.workshop.and_then(|shop| shop.stand) {
+        // Only remove Stranded's temporary test-stand peg. Grove-owned
+        // house/mill pegs stay with the wood after the pilot leaves.
+        if let Some(shop) = pilot.workshop
+            && let Some(stand) = shop.stand
+            && stand.foot.entity == shop.jet.body().entity
+        {
             world.remove_connection(stand.foot);
         }
         let count = match gone {

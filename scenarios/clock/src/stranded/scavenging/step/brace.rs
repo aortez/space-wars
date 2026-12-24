@@ -11,7 +11,8 @@ const RELEASE_GAP: f32 = 0.1;
 /// Aim for the first centimeter inside the edge. Further in, the
 /// load can settle on top of the step instead of tipping off it.
 const TIP_INSET: f32 = 0.01;
-const FIT_TICKS: u64 = SECOND;
+/// Land clear of the tip, then haul back here for takeoff.
+pub(super) const PICKUP_OFFSET: f32 = 1.7;
 
 /// An existing block or the expected yield of a fresh cut.
 struct Stock {
@@ -23,6 +24,22 @@ struct Stock {
 }
 
 impl Trip {
+    /// For a single stored plank the pilot returns to the same step.
+    /// Pull the fresh cut out of the fallen tree to the landing patch
+    /// before using the pack. Keep the same grip through takeoff.
+    pub(in crate::stranded::scavenging) fn haul_to_launch(&self) -> Option<f32> {
+        match self.plan {
+            Plan::Riser { .. } => Some(self.landing.x),
+            Plan::Brace {
+                step,
+                refuge,
+                reclaimed: None,
+                ..
+            } if step == refuge => Some(self.landing.x),
+            _ => None,
+        }
+    }
+
     // Aim toward the far edge, then judge the drop from the actual
     // suspended center. The block needs to pivot on the near edge.
     pub(super) fn set_down(&self, site: Block, spec: SpacelingSpec) -> Vec2 {
@@ -30,7 +47,8 @@ impl Trip {
             center,
             lip: Some(lip),
             ..
-        } = self.plan
+        }
+        | Plan::Riser { center, lip, .. } = self.plan
         {
             return Vec2::new(2. * center.x - lip.x - self.way() * LANDING_GAP, lip.y);
         }
@@ -41,7 +59,8 @@ impl Trip {
         match self.plan {
             Plan::Brace {
                 step, lip: Some(_), ..
-            } => step.entity,
+            }
+            | Plan::Riser { step, .. } => step.entity,
             _ => perch(),
         }
     }
@@ -59,15 +78,18 @@ impl Trip {
         {
             return None;
         }
-        let Plan::Brace {
-            step,
-            center,
-            lip: Some(lip),
-            reclaimed,
-            ..
-        } = self.plan
-        else {
-            return Some(0.);
+        let (step, center, lip, reclaimed) = match self.plan {
+            Plan::Brace {
+                step,
+                center,
+                lip: Some(lip),
+                reclaimed,
+                ..
+            } => (step, center, lip, reclaimed),
+            Plan::Riser {
+                step, center, lip, ..
+            } => (step, center, lip, None),
+            _ => return Some(0.),
         };
         let edge = world.motion(step)?.position.x + (lip.x - center.x);
         let inset = self.way() * (self.at - edge);
@@ -90,6 +112,35 @@ impl Trip {
 }
 
 impl Stranded {
+    // Until the watch ends the pilot itself holds the lone
+    // plank down. Secure it before leaving to explore.
+    pub(in crate::stranded::scavenging) fn improve_storage(
+        &mut self,
+        world: &PhysicsWorld,
+        around: Surroundings<'_>,
+        trip: Trip,
+    ) -> bool {
+        let Some(home) = trip.storage() else {
+            return false;
+        };
+        if trip.stage != Stage::Delivered
+            || trip.site != Some(home)
+            || self.shelter.steps().len() != 1
+            || self.spaceling.energy() < 1.
+            || self
+                .occupied_step(world)
+                .is_none_or(|old| old.wood != trip.wood)
+        {
+            return false;
+        }
+        if let Some(cleat) = home.bracing_cleat(world, trip.wood) {
+            self.plan_riser(world, around, home, trip, cleat)
+                .is_some_and(|job| self.send_for_wood(world, around, job))
+        } else {
+            self.brace_step(world, around, home, trip.wood, trip)
+        }
+    }
+
     pub(super) fn brace_step(
         &mut self,
         world: &PhysicsWorld,
@@ -101,8 +152,8 @@ impl Stranded {
         let Some(upper) = refuge.site else {
             return false;
         };
-        if upper.feet.y <= home.feet.y
-            || upper.key[0] == home.key[0]
+        let stored = refuge.wood == step && refuge.storage() == Some(home);
+        if (!stored && (upper.feet.y <= home.feet.y || upper.key[0] == home.key[0]))
             || self.shelter.protection(home, Some(step)) == Protection::RepeatedlyExposed
             || world.connection(ledges::seam(step)).is_some()
             || world.connection(home.anchor()).is_some()
@@ -114,6 +165,24 @@ impl Stranded {
             return false;
         };
         self.send_for_wood(world, around, job)
+    }
+
+    /// Even on the drier half, the loose piece would have floated
+    /// without the pilot's weight during the last complete shower.
+    pub(super) fn could_float(
+        &self,
+        world: &PhysicsWorld,
+        home: Block,
+        step: BodyId,
+        width: f32,
+    ) -> bool {
+        let Some([left, right]) = self.shelter.depths(home) else {
+            return false;
+        };
+        world.body_mass(step).is_some_and(|mass| {
+            let draft = mass / (width * BuoyancyConfig::default().density);
+            left.min(right) > draft
+        })
     }
 
     fn cleat_stock(
@@ -150,9 +219,7 @@ impl Stranded {
         }
         // Only spend fresh stock when even the drier side of the
         // ledge saw enough water to lift the unloaded step.
-        let [left, right] = self.shelter.depths(home)?;
-        let draft = world.body_mass(step)? / (width * BuoyancyConfig::default().density);
-        if left.min(right) <= draft {
+        if !self.could_float(world, home, step, width) {
             return None;
         }
         let cut = around
@@ -204,7 +271,7 @@ impl Stranded {
                 let offset = edge + HAND_OFFSET + 2. * spec.radius;
                 let near = home.feet.x - side * offset;
                 let far = home.feet.x + side * offset;
-                let beside = from + side * 1.7;
+                let beside = from + side * PICKUP_OFFSET;
                 let x = if (beside - home.feet.x).abs() >= offset {
                     beside
                 } else if (near - from) * side > 2. * HAND_OFFSET {
@@ -216,7 +283,7 @@ impl Stranded {
                     .map(|landing| (side, landing))
             })?
         } else {
-            (way, Vec2::new(from + way * 1.7, floor))
+            (way, Vec2::new(from + way * PICKUP_OFFSET, floor))
         };
         let goal = top.x + way * (width * 0.5 + half + RELEASE_GAP);
         // Leave room for both the pilot and the load to miss a
@@ -253,8 +320,30 @@ impl Stranded {
             site: Some(home),
             ..Trip::pickup(wood, from, goal, landing, self.age)
         };
-        job.lift_cost(world, self, mass, floor)?;
+        let launch = Trip {
+            at: job.haul_to_launch().unwrap_or(from),
+            ..job
+        };
+        launch.lift_cost(world, self, mass, floor)?;
         (reclaimed || job.can_cut(world, around.grove, floor, world.motion(log)?)).then_some(job)
+    }
+
+    pub(in crate::stranded::scavenging) fn launch_after_pull(
+        &mut self,
+        world: &mut PhysicsWorld,
+        mut trip: Trip,
+        suit: SpacelingSnapshot,
+    ) {
+        // Recheck the actual crossing, including changes during the haul.
+        let cost = world
+            .body_mass(trip.wood)
+            .and_then(|mass| trip.lift_cost(world, self, mass, self.layout.floor_y));
+        if !suit.grounded() || cost.is_none_or(|energy| energy + flight::RESERVE > suit.energy) {
+            return self.abandon_wood(world);
+        }
+        trip.stage = Stage::Carrying;
+        self.trip = Some(trip);
+        self.lift(trip);
     }
 
     pub(in crate::stranded::scavenging) fn fit_cleat(
@@ -311,7 +400,10 @@ impl Stranded {
             return;
         };
         let step = BodyId::new(foot.collider.entity, BodyRole::PRIMARY);
-        if self.shelter.knows_step(step, site)
+        let tread = self.trip.is_some_and(|t| {
+            t.site == Some(site) && t.wood == step && matches!(t.plan, Plan::Riser { .. })
+        });
+        if (tread || self.shelter.knows_step(step, site))
             && site.braced(world, step)
             && let Some(motion) = world.motion(step)
         {
@@ -349,7 +441,7 @@ impl Stranded {
         self.departure_energy(hop) + self.departure_energy(-hop) <= 1.
     }
 
-    /// Resume the watch upstairs after fitting the block. Rain may
+    /// Resume the watch on the step after fitting the block. Rain may
     /// also interrupt the work, leaving both steps loose. When the
     /// pilot is already holding one down, only risk a short trip
     /// or a return to a proven refuge.

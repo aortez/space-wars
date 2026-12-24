@@ -253,6 +253,8 @@ mod interaction_graph;
 mod interaction_groups;
 #[cfg(feature = "alloc")]
 mod narrow_phase;
+#[cfg(feature = "alloc")]
+pub(crate) mod pair_bits;
 
 #[cfg(feature = "alloc")]
 mod broad_phase_bvh;

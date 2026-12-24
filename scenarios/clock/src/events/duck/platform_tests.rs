@@ -85,6 +85,8 @@ struct RunStats {
     edge_jumps: u32,
     climb_jumps: u32,
     ledge_climbs: u32,
+    /// Climbs completed on the planned course surface.
+    course_climbs: u32,
 }
 
 fn run(event: TestDuck, label: &str) -> (u32, u64) {
@@ -95,6 +97,7 @@ fn run(event: TestDuck, label: &str) -> (u32, u64) {
 fn run_stats(mut event: TestDuck, label: &str) -> RunStats {
     let mut stats = RunStats::default();
     let mut landings = 0;
+    let mut climb_target = None;
     let mut exit_tick = None;
     let mut last_landing: Option<engine_common::ClockDuckPlanState> = None;
     let mut moving_since_landing = false;
@@ -138,9 +141,11 @@ fn run_stats(mut event: TestDuck, label: &str) -> RunStats {
         stats.ledge_climbs = stats.ledge_climbs.max(event.ledge_state().climbs);
         if after.jumps > before.jumps {
             assert!(before.grounded, "{label}: airborne jump");
+            climb_target = None;
             if let Some(plan) = event.controller.navigator.plan {
                 stats.edge_jumps += u32::from(plan.edge);
                 stats.climb_jumps += u32::from(plan.climb);
+                climb_target = plan.climb.then_some(plan.target);
             }
             chained_flight = false;
             if let Some(plan) = planning.plan
@@ -164,7 +169,18 @@ fn run_stats(mut event: TestDuck, label: &str) -> RunStats {
                 stats.lookahead += u32::from(plan.next_target.is_some());
             }
         }
+        // Catching a tower interrupts the flight plan. The ledge actuator
+        // finishes the crossing on real support without a jump landing.
+        // A detour onto the entrance flap has no planned course target.
+        if after.ledge.climbs > before.ledge.climbs
+            && let Some(target) = climb_target.take()
+        {
+            assert!(after.grounded, "{label} tick={tick}: unsupported climb");
+            assert_eq!(planning.support, Some(target), "{label} tick={tick}");
+            stats.course_climbs += 1;
+        }
         if planning.confirmed_landings > landings {
+            climb_target = None;
             let previous_plan = before.navigation.unwrap().planning.unwrap().plan.unwrap();
             assert_eq!(planning.support, Some(previous_plan.target));
             assert!(before.grounded, "landing must be solver-supported");
@@ -200,6 +216,15 @@ fn run_stats(mut event: TestDuck, label: &str) -> RunStats {
                     .unwrap()
                     .skipped_platforms,
                 "only confirmed landings earn shortcuts"
+            );
+        }
+        // The exit can interrupt the return trip. Check the entire outward
+        // crossing at the first wall, before any return landings can count.
+        if stats.first_crossing == tick {
+            assert!(
+                landings + planning.skipped_platforms + stats.course_climbs
+                    >= (event.terrain.course.as_ref().unwrap().surfaces.len() - 1) as u32,
+                "{label} tick={tick}: {after:?}"
             );
         }
         if event.controller.navigator.flight_tick.is_some()
@@ -239,14 +264,6 @@ fn run_stats(mut event: TestDuck, label: &str) -> RunStats {
     );
     assert_eq!(event.physics_counts(), (0, 0));
     let planning = navigation.planning.unwrap();
-    // Once the exit opens, departure can interrupt the return crossing. A
-    // complete initial traversal remains required; two wall tags and three
-    // crossings are no longer the visit's contract.
-    assert!(
-        landings + planning.skipped_platforms
-            >= (event.terrain.course.as_ref().unwrap().surfaces.len() - 1) as u32,
-        "{label}: {final_state:?}"
-    );
     stats.landings = landings;
     stats.exit_tick = exit_tick.expect("must exit");
     stats.running = planning.running_jumps;
@@ -364,6 +381,15 @@ fn authored_routes_prove_linked_jumps_and_shortcuts_in_the_real_solver() {
 #[test]
 fn seeded_patterns_are_playable_by_both_profiles_at_every_aspect() {
     pattern_matrix(0..4);
+}
+
+#[test]
+fn parkour_crossing_includes_climbing_the_towers() {
+    let mut event =
+        TestDuck::new_course(Layout::new(4.0), 15, Some(ClockDuckCoursePattern::Parkour));
+    event.select_jump_profile(Some(ClockDuckJumpProfile::Careful));
+    let stats = run_stats(event, "wide parkour with an entrance detour");
+    assert!(stats.course_climbs >= 2, "{stats:?}");
 }
 
 #[test]
@@ -725,6 +751,7 @@ fn mixed_spawns_replay_both_personalities_without_changing_courses_or_schedules(
                     snow: false,
                     evergreen: false,
                     cocoa: false,
+                    life: false,
                 },
                 ..ClockConfig::default()
             },

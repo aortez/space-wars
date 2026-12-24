@@ -1,6 +1,8 @@
 use super::*;
 
+mod construction;
 mod counterweight;
+mod loft;
 mod scavenge;
 
 // Drive the same held controls as the client. Never set a pose or a grip.
@@ -296,7 +298,7 @@ fn the_builder_can_be_replayed_entirely_with_manual_inputs() {
             );
         }
         assert_eq!(trial(&manual).contact_ticks, trial(&state).contact_ticks);
-        match state.builder.unwrap().stage {
+        match state.bank_builder().unwrap().stage {
             Stage::Test => wet |= trial(&state).hit,
             Stage::Climb => {
                 assert!(wet);
@@ -316,7 +318,7 @@ fn the_builder_can_be_replayed_entirely_with_manual_inputs() {
         }
     }
     assert!(gripped);
-    assert_eq!(state.builder.unwrap().stage, Stage::Dry);
+    assert_eq!(state.bank_builder().unwrap().stage, Stage::Dry);
     assert_standing_at_bank(&state);
     assert!(state.physics.contains_joint(HINGE));
     assert!(state.grip().is_none());
@@ -337,12 +339,12 @@ fn a_wet_walk_to_an_existing_roof_does_not_trigger_construction() {
     wait_until(&mut state, CYCLE);
     assert_standing_at_bank(&state);
     assert!(trial(&state).contact_ticks > 0);
-    assert_eq!(state.builder.unwrap().stage, Stage::Test);
+    assert_eq!(state.bank_builder().unwrap().stage, Stage::Test);
     while state.tick < 2 * CYCLE {
         walk(&mut state, 0., 1);
         assert!(state.grip().is_none());
     }
-    assert_eq!(state.builder.unwrap().stage, Stage::Dry);
+    assert_eq!(state.bank_builder().unwrap().stage, Stage::Dry);
     assert_eq!(trial(&state).contact_ticks, 0);
 }
 
@@ -361,10 +363,10 @@ fn only_rain_on_the_stationary_suit_prompts_a_repair() {
         wait_until(&mut state, 2 * CYCLE + SHOWER + 60);
         hold(&mut state, builder_button(), 20);
         wait_until(&mut state, 3 * CYCLE);
-        assert_eq!(state.builder.unwrap().stage, Stage::Test);
+        assert_eq!(state.bank_builder().unwrap().stage, Stage::Test);
         wait_until(&mut state, 7 * CYCLE);
         assert_standing_at_bank(&state);
-        assert_eq!(state.builder.unwrap().stage, Stage::Dry);
+        assert_eq!(state.bank_builder().unwrap().stage, Stage::Dry);
         assert_eq!(trial(&state).contact_ticks, 0);
         let moved = state.physics.motion(BOUGH[1].body).unwrap().position.x - original.x;
         if leaks {
@@ -385,7 +387,7 @@ fn builder_refuses_a_blocked_bank_even_with_a_dry_gauge() {
     assert_eq!(trial(&state).catches()[0], 0);
     hold(&mut state, builder_button(), 1);
     walk(&mut state, 0., CYCLE);
-    assert_eq!(state.builder.unwrap().stage, builder::Stage::Stopped);
+    assert_eq!(state.bank_builder().unwrap().stage, builder::Stage::Stopped);
     assert_eq!(state.control, SpacelingControl::default());
     assert!(state.grip().is_none());
 }
@@ -427,7 +429,7 @@ fn a_roof_that_slides_back_after_a_dry_shower_gets_repaired() {
     let mut state = bank();
     hold(&mut state, builder_button(), 1);
     wait_until(&mut state, 3 * CYCLE);
-    assert_eq!(state.builder.unwrap().stage, Stage::Dry);
+    assert_eq!(state.bank_builder().unwrap().stage, Stage::Dry);
     assert_standing_at_bank(&state);
 
     // An outside disturbance sends both halves sliding back along the ledge.
@@ -441,7 +443,7 @@ fn a_roof_that_slides_back_after_a_dry_shower_gets_repaired() {
     let mut gripped = false;
     while state.tick < 6 * CYCLE {
         walk(&mut state, 0., 1);
-        if state.builder.unwrap().stage == Stage::StepOut {
+        if state.bank_builder().unwrap().stage == Stage::StepOut {
             assert!(trial(&state).contact_ticks > 0);
             detected = true;
         }
@@ -451,7 +453,7 @@ fn a_roof_that_slides_back_after_a_dry_shower_gets_repaired() {
         }
     }
     assert!(gripped);
-    assert_eq!(state.builder.unwrap().stage, Stage::Dry);
+    assert_eq!(state.bank_builder().unwrap().stage, Stage::Dry);
     assert_standing_at_bank(&state);
     assert!(state.grip().is_none());
     assert_eq!(trial(&state).contact_ticks, 0);

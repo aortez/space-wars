@@ -13,6 +13,7 @@ mod physics;
 pub mod planetary_water;
 pub mod ship_geometry;
 mod shots;
+pub mod siege;
 pub mod spaceling_geometry;
 #[cfg(feature = "ccd-diagnostics")]
 pub mod step_diagnostics;
@@ -1499,7 +1500,13 @@ impl SpacewarsScenario {
         if !experimental {
             if let Some(sun) = state.sun {
                 for planet in &mut state.planets {
-                    planet.update_orbit(sun.position, dt);
+                    if state.physics.tanks.drive_probe.is_some() {
+                        // On long traction replays one ulp of orbital motion
+                        // can change the contact that engages the brake.
+                        planet.update_orbit_with(sun.position, dt, siege::Traction::radial);
+                    } else {
+                        planet.update_orbit(sun.position, dt);
+                    }
                 }
             }
             update_spaceports(state, dt);
@@ -1614,6 +1621,9 @@ impl SpacewarsScenario {
         let gravity_time = gravity_started.elapsed();
         motion_diagnostics_time += terrain::capture_motion(state, TerrainMotionStage::AfterGravity);
         planetary_water::live::apply_forces_before_physics(state, surface_pilots, dt);
+        if let Some(shop) = &mut state.terrain.workshop {
+            shop.proof_burn(surface_pilots.first(), &mut state.physics.world, dt);
+        }
 
         let mut thruster_outputs = [thrusters::ThrusterOutput::default(); MAX_SPACEWARS_SEATS];
         for pilot in surface_pilots.iter_mut().filter(|_| !passive_pilots) {
@@ -1628,7 +1638,7 @@ impl SpacewarsScenario {
         terrain::loose::capture_impacts(state, dt);
         let shots = shots::prepare(state, dt);
         let bind_started = Instant::now();
-        contact_charges::bind(&mut state.physics);
+        contact_charges::bind(&mut state.physics, &state.terrain);
         let contact_bind_time = bind_started.elapsed();
         // A planned garrison's tank is placed after the step's controls and
         // shots have made their queries, since placing it leaves the queries
@@ -1639,8 +1649,11 @@ impl SpacewarsScenario {
             garrison.admit(state);
         }
         let rapier = state.physics.step(dt);
+        if let Some(shop) = &state.terrain.workshop {
+            state.physics.world.clear_body_forces(shop.mill.jet.body());
+        }
         planetary_water::live::advance_after_physics(state, dt);
-        terrain::loose::sample_impacts(state);
+        terrain::loose::sample_impacts(state, dt);
         motion_diagnostics_time += terrain::capture_motion(state, TerrainMotionStage::AfterPhysics);
         state
             .physics
@@ -1670,7 +1683,9 @@ impl SpacewarsScenario {
         terrain::queue_cannon_hits(state);
         shots::settle(state, surface_pilots, shots, dt);
         surface_sortie::match_rules::apply_blasts(state, surface_pilots);
-        let contacts = state.physics.contacts();
+        let contacts = state
+            .physics
+            .contacts_with(|id| state.terrain.fragments.contains_key(&id));
         let port_intersections = state.physics.spaceport_contacts();
         let accepted_ports = if experimental {
             BTreeSet::new()
@@ -2448,11 +2463,25 @@ fn spawn_cannon_shells(state: &mut SpacewarsState, dt: f32) -> Vec<DebrisState> 
     state
         .ships
         .iter_mut()
-        .filter_map(|ship| ship.update_cannon(dt, state.tick))
+        .filter_map(|ship| {
+            if state.terrain.siege {
+                ship.update_cannon_with_recoil(
+                    dt,
+                    state.tick,
+                    surface_sortie::combat::CANNON_RECOIL,
+                )
+            } else {
+                ship.update_cannon(dt, state.tick)
+            }
+        })
         .collect()
 }
 
 fn update_ship_lasers(state: &mut SpacewarsState, dt: f32) {
+    // The cutter has a separate, finite capacitor and traces the final pose.
+    if state.terrain.fracture.is_some() {
+        return;
+    }
     for ship in &mut state.ships {
         // Energy-equipped ships can use the laser between actual launches,
         // including when a human holds both buttons through an empty rack.
@@ -2984,6 +3013,13 @@ fn apply_world_gravity_with_pilots(
         .values()
         .map(|fragment| fragment.assembly.body())
         .chain(terrain.wood.values().map(|wood| wood.body))
+        .chain(terrain.workshop.iter().map(|shop| shop.mill.jet.body()))
+        .chain(
+            terrain
+                .fracture
+                .iter()
+                .flat_map(|trial| trial.dust.packets.iter().map(|p| p.grain.body())),
+        )
     {
         gravity_participants.push(GravityParticipant::target(
             tagged_gravity_id(GRAVITY_TERRAIN_FRAGMENT_TAG, body.entity.value()),
@@ -5216,9 +5252,13 @@ fn transform_points(transform: Transform2, points: [Vec2; 3]) -> [Vec2; 3] {
 
 impl PlanetState {
     fn update_orbit(&mut self, sun_position: Vec2, dt: f32) {
+        self.update_orbit_with(sun_position, dt, Vec2::from_radians);
+    }
+
+    fn update_orbit_with(&mut self, sun_position: Vec2, dt: f32, radial: impl FnOnce(f32) -> Vec2) {
         self.orbit_angle += self.orbit_omega * dt;
         self.wrapper_angle += self.wrapper_omega * dt;
-        self.position = sun_position + Vec2::from_radians(self.orbit_angle) * self.orbit_radius;
+        self.position = sun_position + radial(self.orbit_angle) * self.orbit_radius;
     }
 }
 

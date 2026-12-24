@@ -14,8 +14,8 @@ use engine_rapier::world::loading::charges::{
 use engine_rapier::world::loading::response::ResponseRejection;
 use engine_rapier::world::loading::{CaptureConfig, ContactSource, RegionId, RegionToken};
 use engine_rapier::world::weapon::{
-    BeamSpec, Blast, BlastPush, Exclusion, Pulse, Reachable, Recipient, Recipients, ShotSpec,
-    WeaponError, WeaponEvent, Weapons, projectile_impact,
+    BeamSpec, Blast, BlastPush, Exclusion, Pulse, Reachable, Recipient, Recipients, ShotContact,
+    ShotSpec, WeaponError, WeaponEvent, Weapons, projectile_impact,
 };
 use engine_rapier::world::{
     BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, CollisionGroups,
@@ -86,6 +86,7 @@ impl Environment for Meadow {
 /// keeps for bodies, the circles it admits to fronts and the recipients its
 /// policy shields.
 struct Field {
+    contact: ShotContact,
     integrity: TissueIntegrity,
     blades: Vec<TissueId>,
     circles: Vec<Reachable>,
@@ -136,6 +137,7 @@ impl Field {
             })
             .collect();
         Field {
+            contact: ShotContact::Stop,
             integrity: TissueIntegrity::new(table, &plants).unwrap(),
             blades: ids,
             circles,
@@ -170,6 +172,10 @@ impl Field {
 }
 
 impl Recipients for Field {
+    fn shot_contact(&self, _: BodyId) -> ShotContact {
+        self.contact
+    }
+
     fn near(&self, center: Vec2, radius: f32) -> Vec<Reachable> {
         self.circles
             .iter()
@@ -1267,6 +1273,74 @@ fn unmodeled_bodies_stop_a_shot_without_suppressing_its_blast() {
             1
         );
     }
+}
+
+#[test]
+fn only_the_shot_that_strikes_a_surface_pays_its_blast_share() {
+    let mut world = world();
+    let ground = plate(&mut world, None, &[(0.0, 2.0)]);
+    let mut field = Field::new(&[]);
+    field.contact = ShotContact::Surface {
+        radius: 0.5,
+        thickness: PAYLOAD.height,
+    };
+    let mut weapons = Weapons::new();
+    fire(&mut world, &mut weapons, Some(PAYLOAD));
+    let events = run(&mut world, &mut weapons, &mut field, 0);
+    let mut center = None;
+    let mut impact = None;
+    let mut work = Vec::new();
+    for event in events {
+        match event {
+            WeaponEvent::Stopped { normal, point, .. } => {
+                assert!(impact.replace(point).is_none());
+                assert!(normal.distance_to(-Vec2::X) < 0.001);
+                assert!((point.x - 7.5).abs() < 0.01);
+            }
+            WeaponEvent::Burst { center: at, .. } => center = Some(at),
+            WeaponEvent::Excluded {
+                part,
+                recipient,
+                reason: Exclusion::Unmodeled,
+                energy,
+                ..
+            } => {
+                assert_eq!(recipient, ground);
+                work.push((part, energy));
+            }
+            _ => {}
+        }
+    }
+    let patch = Target {
+        key: 0,
+        center: impact.unwrap() + Vec2::X * 0.5,
+        radius: 0.5,
+        thickness: PAYLOAD.height,
+    };
+    let at = center.unwrap();
+    let reach = blast_reach(at, PAYLOAD.radius, PAYLOAD.height, &[patch]).unwrap();
+    let [(Part::Kinetic, direct), (Part::Payload, burst)] = work[..] else {
+        panic!("expected one stop and one share, got {work:?}");
+    };
+    assert!(close(
+        direct.into(),
+        (0.5 * SHOT_MASS * SPEED * SPEED).into()
+    ));
+    assert!(
+        close(burst.into(), (reach[0].coupling * PAYLOAD.energy).into()),
+        "burst {burst}, contact {impact:?}, center {at:?}, reach {reach:?}"
+    );
+
+    // A second payload released at the very same point has no such contact.
+    shot_body(&mut world, SHOT, at, Vec2::ZERO);
+    weapons.launch(&world, spec(SHOT, Some(PAYLOAD))).unwrap();
+    weapons.detonate(&mut world, SHOT, &mut field).unwrap();
+    assert!(
+        !weapons
+            .take_events()
+            .iter()
+            .any(|e| matches!(e, WeaponEvent::Excluded { .. }))
+    );
 }
 
 #[test]

@@ -1,4 +1,5 @@
 //! Shared convex primitives keep the software and GPU aquarium identical.
+use super::creature_art::{Artwork, Sprite};
 use super::*;
 use crate::events::aquarium::{AquariumEvent, Fish, Species, fish_radius};
 
@@ -51,10 +52,121 @@ pub(super) fn residents(frame: &mut RenderFrame, event: &AquariumEvent) {
     }
 }
 
+pub(super) const PIXEL: f32 = 0.04;
+
+enum Appearance<'a> {
+    Native(Species),
+    Pixels(&'a Artwork),
+}
+
+struct Pose {
+    position: Vec2,
+    facing: f32,
+    pitch: f32,
+    tail_phase: f32,
+}
+
 fn render_fish(frame: &mut RenderFrame, fish: &Fish, layout: Layout) {
+    let sprite = match fish.species {
+        Species::Tetra => Sprite::NeonTetra,
+        Species::Danio => Sprite::ZebraDanio,
+        Species::Cory => Sprite::Corydoras,
+    };
+    let pose = Pose {
+        position: fish.position,
+        facing: fish.facing,
+        pitch: fish.pitch,
+        tail_phase: fish.tail_phase,
+    };
+    sprite.with_art(|art| {
+        draw(
+            frame,
+            layout,
+            pose,
+            art.map_or(Appearance::Native(fish.species), Appearance::Pixels),
+        )
+    });
+}
+
+pub(super) fn preview(
+    frame: &mut RenderFrame,
+    layout: Layout,
+    art: &Artwork,
+    sample: creature_art::Pose,
+) {
+    let phase = sample.motion.unwrap_or(0.0);
+    let turn = if sample.accessory {
+        sample.motion.map(libm::cosf).unwrap_or(0.45)
+    } else {
+        1.0
+    };
+    let pose = Pose {
+        position: Vec2::ZERO,
+        facing: if sample.left { -turn } else { turn },
+        pitch: libm::sinf(phase) * 0.32 * turn.abs(),
+        tail_phase: phase * 3.0,
+    };
+    draw(frame, layout, pose, Appearance::Pixels(art));
+}
+
+fn draw(frame: &mut RenderFrame, layout: Layout, fish: Pose, appearance: Appearance<'_>) {
     let scale = layout.pitch * 0.08;
     let fin = libm::sinf(fish.tail_phase) * 0.7;
-    let (body, dark, light) = match fish.species {
+    // Foreshorten the silhouette during a turn, retaining a sliver edge-on.
+    let direction = if fish.facing < 0.0 { -1.0 } else { 1.0 };
+    let facing = direction * fish.facing.abs().max(0.18);
+    let transform = |x: f32, y: f32| {
+        fish.position + (Vec2::new(x * facing, y) * scale).rotate_radians(fish.pitch * direction)
+    };
+    let mut polygon = |points: &[(f32, f32)], color| {
+        // Clip the tail and body alike as they cross the side passage.
+        let left = layout.bounds_min.x;
+        let mut vertices = Vec::with_capacity(points.len() + 1);
+        let (x, y) = points[points.len() - 1];
+        let mut previous = transform(x, y);
+        for &(x, y) in points {
+            let current = transform(x, y);
+            if (previous.x >= left) != (current.x >= left) {
+                let t = (left - previous.x) / (current.x - previous.x);
+                let cut = previous + (current - previous) * t;
+                vertices.push(RenderPoint::new(cut.x, cut.y));
+            }
+            if current.x >= left {
+                vertices.push(RenderPoint::new(current.x, current.y));
+            }
+            previous = current;
+        }
+        if vertices.len() >= 3 {
+            frame.push_primitive(
+                14,
+                RenderPrimitive::Polygon(RenderPolygon::filled(vertices, color)),
+            );
+        }
+    };
+    let species = match appearance {
+        Appearance::Native(species) => species,
+        Appearance::Pixels(art) => {
+            // Two PNG pixels to a model unit. Adjacent strips share the same
+            // displaced corners, including at the fixed joint in column five.
+            art.strips(5, |start, end, row, color| {
+                let point = |x: usize, y: usize| {
+                    let bend = (5.0 - x as f32).max(0.0) / 5.0;
+                    ((x as f32 - 10.0) * 0.5, (5.0 - y as f32) * 0.5 + fin * bend)
+                };
+                polygon(
+                    &[
+                        point(start, row + 1),
+                        point(end, row + 1),
+                        point(end, row),
+                        point(start, row),
+                    ],
+                    color,
+                );
+            });
+            return;
+        }
+    };
+    let (body, dark, light) = match species {
         Species::Tetra => (
             RenderColor::rgb(0.13, 0.39, 0.51),
             RenderColor::rgb(0.88, 0.10, 0.19),
@@ -70,45 +182,6 @@ fn render_fish(frame: &mut RenderFrame, fish: &Fish, layout: Layout) {
             RenderColor::rgb(0.23, 0.27, 0.24),
             RenderColor::rgb(0.91, 0.81, 0.57),
         ),
-    };
-    let mut polygon = |points: &[(f32, f32)], color| {
-        let mut points: Vec<Vec2> = points
-            .iter()
-            .map(|&(x, y)| {
-                // Foreshorten the side silhouette during a turn through depth.
-                // Retain a sliver at edge-on so polygons never collapse.
-                let direction = if fish.facing < 0.0 { -1.0 } else { 1.0 };
-                let facing = direction * fish.facing.abs().max(0.18);
-                fish.position
-                    + (Vec2::new(x * facing, y) * scale).rotate_radians(fish.pitch * direction)
-            })
-            .collect();
-        // Only the side passage is allowed outside the frame; clip at the
-        // visible screen boundary while the complete actor crosses offscreen.
-        let left = layout.bounds_min.x;
-        let input = std::mem::take(&mut points);
-        if let Some(mut previous) = input.last().copied() {
-            for current in input {
-                if (previous.x >= left) != (current.x >= left) {
-                    let t = (left - previous.x) / (current.x - previous.x);
-                    points.push(Vec2::new(left, previous.y + t * (current.y - previous.y)));
-                }
-                if current.x >= left {
-                    points.push(current);
-                }
-                previous = current;
-            }
-        }
-        if points.len() >= 3 {
-            frame.push_primitive(
-                14,
-                RenderPrimitive::Polygon(RenderPolygon {
-                    points: points.iter().map(|p| RenderPoint::new(p.x, p.y)).collect(),
-                    fill: Some(Fill { color }),
-                    stroke: None,
-                }),
-            );
-        }
     };
     polygon(
         &[
@@ -133,7 +206,7 @@ fn render_fish(frame: &mut RenderFrame, fish: &Fish, layout: Layout) {
         ],
         body,
     );
-    match fish.species {
+    match species {
         Species::Tetra => {
             polygon(&[(-3.0, 0.0), (3.6, 0.0), (3.6, 0.8), (-3.0, 0.8)], light);
             polygon(

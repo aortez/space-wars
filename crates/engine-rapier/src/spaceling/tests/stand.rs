@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    spaceling::joinery::TestStand,
+    spaceling::joinery::{PlankCut, TestStand},
     thruster::{self, Thruster},
     tree::LooseWood,
     world::{JointId, JointRole},
@@ -288,7 +288,10 @@ fn ready_to_launch(
     }
     let before = pose(&world);
     // The hand reaches the peg, but the saw would run into it.
-    assert!(rig.sawing_point(&pilot, &world, &jet, side).is_none());
+    assert!(
+        rig.sawing_point(&pilot, &world, &jet, side, PlankCut::Tread)
+            .is_none()
+    );
     assert!(
         rig.unpin(&pilot, &mut world, side),
         "{angle} {side} {before:?}"

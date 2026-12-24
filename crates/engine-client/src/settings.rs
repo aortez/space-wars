@@ -615,6 +615,7 @@ enabled = true
                 snow: false,
                 evergreen: false,
                 cocoa: false,
+                life: false,
             };
             save_settings(&loaded.settings, &path).unwrap();
             assert_eq!(
@@ -775,6 +776,34 @@ enabled = true
     }
 
     #[test]
+    fn afterglow_defaults_to_random_and_round_trips_each_style() {
+        use engine_common::ClockAfterglow;
+        let mut settings: Settings = toml::from_str("[clock]\nshow_date = true\n").unwrap();
+        assert_eq!(settings.clock.afterglow, ClockAfterglow::Random);
+        for style in ClockAfterglow::ALL {
+            settings.clock.afterglow = style;
+            let saved = toml::to_string(&settings).unwrap();
+            let loaded: Settings = toml::from_str(&saved).unwrap();
+            assert_eq!(loaded.clock, settings.clock);
+        }
+    }
+
+    #[test]
+    fn life_defaults_to_random_and_round_trips_each_performance() {
+        use engine_common::ClockLifePreset;
+        let mut settings: Settings = toml::from_str("[clock.events]\nrain = false\n").unwrap();
+        assert_eq!(settings.clock.life_preset, ClockLifePreset::Random);
+        assert!(settings.clock.events.life);
+        assert!(!settings.clock.events.rain);
+        for preset in ClockLifePreset::ALL {
+            settings.clock.life_preset = preset;
+            let saved = toml::to_string(&settings).unwrap();
+            let loaded: Settings = toml::from_str(&saved).unwrap();
+            assert_eq!(loaded.clock, settings.clock);
+        }
+    }
+
+    #[test]
     fn theme_is_auto_in_old_settings_and_round_trips_every_choice() {
         use engine_common::ClockThemeChoice;
         let mut settings: Settings =
@@ -819,6 +848,7 @@ enabled = true
                         | engine_common::ClockEventKind::Snow
                         | engine_common::ClockEventKind::Evergreen
                         | engine_common::ClockEventKind::Cocoa
+                        | engine_common::ClockEventKind::Life
                 )
             );
         }
@@ -853,6 +883,7 @@ enabled = true
                         | engine_common::ClockEventKind::Snow
                         | engine_common::ClockEventKind::Evergreen
                         | engine_common::ClockEventKind::Cocoa
+                        | engine_common::ClockEventKind::Life
                 )
             );
         }

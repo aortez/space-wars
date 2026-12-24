@@ -19,3 +19,4 @@ engine-terrain = { workspace = true }
 engine-water = { workspace = true }
 rapier2d = { workspace = true }
 serde = { workspace = true }
+wide = { workspace = true }

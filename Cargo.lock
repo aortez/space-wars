@@ -1775,6 +1775,7 @@ dependencies = [
  "libm",
  "rapier2d",
  "serde",
+ "wide",
 ]
 
 [[package]]
@@ -5318,6 +5319,7 @@ dependencies = [
 name = "scenario-clock"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "engine-chess",
  "engine-chess-board",
  "engine-common",
@@ -5328,10 +5330,13 @@ dependencies = [
  "engine-water",
  "fontdue",
  "libm",
+ "png 0.18.1",
  "rand 0.9.5",
  "scenario-scorched-earth",
+ "scoped-tls",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -5425,9 +5430,11 @@ dependencies = [
  "clap",
  "engine-common",
  "engine-core",
+ "engine-gravity",
  "engine-material",
  "engine-rapier",
  "engine-terrain",
+ "engine-water",
  "libm",
  "serde",
  "serde_json",
@@ -5467,6 +5474,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "wide",
 ]
 
 [[package]]

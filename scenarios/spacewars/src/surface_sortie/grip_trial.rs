@@ -146,7 +146,7 @@ impl SurfaceSortieState {
         )
     }
 
-    fn lay_wood(&mut self, id: u64, half: Vec2, position: Vec2, up: Vec2) -> Option<()> {
+    pub(super) fn lay_wood(&mut self, id: u64, half: Vec2, position: Vec2, up: Vec2) -> Option<()> {
         let wood = LooseWood {
             body: physics::primary_body(PhysicsId::new(id)),
             half,

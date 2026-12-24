@@ -71,6 +71,7 @@ impl WaterWorld {
             pool.displaced.fill(0.0);
             // Keep any lazily allocated occupancy scratch available for reuse.
             pool.displacement.clear();
+            pool.terrain_layers.clear();
             pool.enabled = on;
         }
         Ok(())

@@ -186,13 +186,22 @@ fn a_block_keeps_its_digit_color_and_square_outline_until_impact() {
         ],
         Duration::ZERO,
     );
-    let before = ClockScenario::render_frame(&state);
+    // Compare the blocks themselves. The afterglow and the colon can
+    // change with the event tick even while the poses are held fixed.
+    let layout = Layout::new(state.aspect_ratio());
+    let look = state.appearance();
+    let blocks = |event: &MeltdownEvent| {
+        let mut frame = RenderFrame::default();
+        render_solids(&mut frame, event, layout, look);
+        frame
+    };
     let Some(crate::events::ActiveEvent::Meltdown(event)) = &mut state.active_event else {
         panic!()
     };
+    let before = blocks(event);
+    assert!(!before.layers.is_empty());
     event.tick = 100;
-    // Hold poses fixed to isolate time-based changes in shape and color.
-    assert_eq!(ClockScenario::render_frame(&state), before);
+    assert_eq!(blocks(event), before);
 }
 
 #[test]

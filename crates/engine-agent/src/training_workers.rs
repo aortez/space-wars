@@ -269,6 +269,7 @@ impl EpisodePool {
         let workers = rayon::ThreadPoolBuilder::new()
             .num_threads(capacity)
             .thread_name(|i| format!("training-episode-{i}"))
+            .start_handler(|_| engine_core::parallel::disable_on_current_thread())
             .stack_size(16 * 1024 * 1024)
             .build()
             .map_err(|e| EvolutionError(format!("training workers: {e}")))?;

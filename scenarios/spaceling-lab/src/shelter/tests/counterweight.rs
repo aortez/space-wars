@@ -127,7 +127,7 @@ fn builder_uses_a_loose_weight_and_checks_balance_before_crossing() {
                 assert_eq!(grip.collider.entity, TIMBER[1].body.entity);
                 gripped = true;
             }
-            if state.builder.unwrap().stage == Stage::CheckBalance {
+            if state.bank_builder().unwrap().stage == Stage::CheckBalance {
                 assert!(gripped && state.grip().is_none());
                 balanced |= matches!(trial(&state).log_support(&state.physics),
                     Some(LogSupport::Branch { combined_center }) if combined_center < 0.);
@@ -139,7 +139,7 @@ fn builder_uses_a_loose_weight_and_checks_balance_before_crossing() {
         }
         assert!(balanced);
         at_foot(&state);
-        assert_eq!(state.builder.unwrap().stage, Stage::Dry);
+        assert_eq!(state.bank_builder().unwrap().stage, Stage::Dry);
         assert_eq!(trial(&state).contact_ticks, 0);
         assert!(state.grip().is_none());
         assert_eq!(state.slips, 0);
@@ -156,7 +156,7 @@ fn builder_accepts_an_existing_counterweight_and_leaves_it_alone() {
         assert!(state.grip().is_none());
     }
     at_foot(&state);
-    assert_eq!(state.builder.unwrap().stage, builder::Stage::Dry);
+    assert_eq!(state.bank_builder().unwrap().stage, builder::Stage::Dry);
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn a_shorter_push_can_brace_the_log_between_the_shelf_and_the_branch() {
             trial(&state).log_support(&state.physics),
             Some(LogSupport::Braced)
         );
-        assert_eq!(state.builder.unwrap().stage, builder::Stage::Dry);
+        assert_eq!(state.bank_builder().unwrap().stage, builder::Stage::Dry);
         assert_eq!(trial(&state).contact_ticks, 0);
     }
 }
@@ -204,7 +204,7 @@ fn builder_walks_to_a_weight_out_of_reach_and_retry_restores_both_pieces() {
             .is_some_and(|grip| grip.collider.entity == TIMBER[1].body.entity);
     }
     assert!(gripped && state.grip().is_none());
-    assert_eq!(state.builder.unwrap().stage, builder::Stage::Dry);
+    assert_eq!(state.bank_builder().unwrap().stage, builder::Stage::Dry);
     at_foot(&state);
     assert!(state.physics.motion(TIMBER[0].body).unwrap().position.x > 0.);
     hold(

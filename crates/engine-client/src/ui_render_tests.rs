@@ -1184,6 +1184,7 @@ fn clock_settings_pages_render_at_each_size() {
     // The longest values, and an event Off, so the summaries and rows show
     // what they do with them. Crow and Rain have the least room, beside Play.
     let settings = ClockSettings {
+        afterglow: engine_common::ClockAfterglow::Constellations,
         time_format: ClockTimeFormat::TwelveHour,
         show_date: true,
         theme: ClockThemeChoice::Christmas,
@@ -1241,6 +1242,7 @@ fn clock_settings_pages_render_at_each_size() {
                 [
                     (Page::Top, "events", "top"),
                     (Page::Look, "theme", "look"),
+                    (Page::Look, "afterglow", "afterglow"),
                     (Page::Events, "cell-swap", "events"),
                     (Page::Events, "crow", "events-visitors"),
                     (Page::Events, "rain", "events-room"),
@@ -1450,6 +1452,7 @@ fn the_theme_control_and_what_auto_does_show_on_both_settings_pages() {
         ClockEventProfile, ClockLampMode, ClockSettings, ClockThemeChoice, Scenario,
     };
     use scenario_clock::{ClockAction, ClockConfig, ClockDate, ClockReading, ClockScenario};
+    use slint::Model;
     use std::time::Duration;
     let windows = Rc::new(RefCell::new(Vec::new()));
     slint::platform::set_platform(Box::new(TestPlatform(windows.clone()))).unwrap();
@@ -1542,17 +1545,20 @@ fn the_theme_control_and_what_auto_does_show_on_both_settings_pages() {
             inked.last().unwrap() - inked.first().unwrap()
         };
         // The Look page's help line says what Auto does while Theme is
-        // selected, and what Lamps do while they are. Each menu's panel fits
-        // Look's five rows: 412 px in the pause menu, where the line's box
-        // starts 108 px above the panel's foot, and 420 px in Scenario
-        // Settings, where it starts 106 px above it. The panels are 600 and
-        // 760 px wide, or 32 px narrower than the view, and the box leaves
-        // 24 px each side.
-        for (index, menu, panel_height, above_foot, widest, page) in [
-            (0, Menu::Pause, 412, 108, 600, "live"),
-            (1, Menu::Launcher, 420, 106, 760, "launcher"),
+        // selected, and what Lamps do while they are. Follow the Look
+        // list's actual height with a 4 px gap between adjacent rows.
+        for (index, menu, chrome, above_foot, widest, page) in [
+            (0, Menu::Pause, 176, 108, 600, "live"),
+            (1, Menu::Launcher, 184, 106, 760, "launcher"),
         ] {
             let theme = shoot(menu, 2);
+            let rows = crate::clock_menu::page_rows(&ui, menu).row_count() as u32;
+            let available = if height > width {
+                height - 24
+            } else {
+                (height - 24).min(520)
+            };
+            let panel_height = (chrome + rows * 48 - 4).min(available);
             let status = (height - panel_height) / 2 + panel_height - above_foot + 8;
             assert_ne!(
                 band(&theme, status, 20),

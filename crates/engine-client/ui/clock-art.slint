@@ -1,0 +1,225 @@
+// The studio shares the game's input focus. All buttons, including the pose
+// tabs, use the same actions for a tap, a controller or the control API.
+export struct ArtGroup { label: string, icon: image }
+export struct ArtShelf { section: int, tab: int, names: [string], extra: string, hint: string, pilot: bool, uses-template: bool }
+export struct ArtOptions { selected: int, playing: bool, mirrored: bool, accessory: bool, light: bool, follow: bool }
+
+component ArtButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> illustrated;
+    in property <bool> focused;
+    in property <bool> active;
+    in property <bool> primary;
+    in property <bool> compact;
+    callback activated();
+    min-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 6px;
+    background: touch.pressed ? #236e96 : root.active ? #174f70 : root.primary ? #246252 : #182335;
+    border-color: root.focused ? #80d8ff : root.active ? #55bbeb : root.primary ? #54bca4 : #405168;
+    border-width: root.focused ? 3px : 1px;
+    if root.illustrated: Image {
+        x: (parent.width - self.width) / 2 - (root.compact ? 25px : 30px);
+        y: 5px; height: parent.height - 10px; width: self.height * 1.5;
+        source: root.icon;
+        image-fit: contain;
+        image-rendering: pixelated;
+    }
+    Text {
+        x: root.illustrated ? (root.compact ? 42px : 54px) : 0px;
+        width: parent.width - self.x;
+        text: root.label;
+        font-size: root.compact ? 12px : 15px;
+        font-weight: root.active || root.primary ? 700 : 500;
+        color: root.active || root.primary ? #ffffff : #dbe6f6;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    touch := TouchArea { clicked => { root.activated(); } }
+}
+
+component Stage inherits Rectangle {
+    in property <string> caption;
+    in property <image> drawing;
+    in property <bool> light;
+    background: root.light ? #d6e6f5 : #05060e;
+    border-radius: 10px;
+    border-color: #314158;
+    border-width: 1px;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    min-height: 0px;
+    clip: true;
+    Text {
+        x: 16px; y: 4px; height: 44px;
+        text: root.caption;
+        font-size: 14px;
+        font-weight: 600;
+        vertical-alignment: center;
+        color: root.light ? #20324c : #a9bed7;
+    }
+    Image {
+        x: parent.width - 80px; y: 4px; width: 66px; height: 44px;
+        source: root.drawing;
+        image-fit: contain;
+        image-rendering: pixelated;
+    }
+    Image {
+        x: 8px; y: 44px; width: parent.width - 16px; height: max(0px, parent.height - 52px);
+        source: root.drawing;
+        image-fit: contain;
+        image-rendering: pixelated;
+    }
+}
+
+export component ArtStudio inherits Rectangle {
+    in property <image> original;
+    in property <image> draft;
+    in property <string> folder;
+    in property <string> filename;
+    in property <string> status;
+    in property <string> visit-note;
+    in property <bool> warning;
+    in property <bool> local;
+    in property <int> focused;
+    in property <ArtOptions> options;
+    in property <[ArtGroup]> groups;
+    in property <ArtShelf> shelf;
+    callback command(int);
+    background: #0f1726;
+    property <bool> compact: root.width < 730px || root.height < 510px;
+    property <int> switches: root.groups.length;
+    property <int> header: root.switches + 4;
+    property <int> tabs: root.header + 3;
+    TouchArea {}
+    VerticalLayout {
+        x: max(0px, (root.width - 1220px) / 2);
+        width: min(root.width, 1220px);
+        height: root.height;
+        padding: root.compact ? 9px : 18px;
+        spacing: root.compact ? 6px : 8px;
+        HorizontalLayout {
+            height: root.compact ? 36px : 42px;
+            spacing: root.compact ? 6px : 10px;
+            Text {
+                text: root.compact ? "Art Studio" : "Art Studio  /  Clock";
+                color: #e8f3ff;
+                font-size: root.compact ? 17px : 24px;
+                font-weight: 700;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            ArtButton {
+                width: root.compact ? 114px : 162px; label: "Open PNG folder";
+                compact: root.compact;
+                focused: root.focused == root.header; activated => { root.command(root.header); }
+            }
+            ArtButton {
+                width: root.compact ? 103px : 146px; label: root.visit-note == "" ? "Try in Clock" : "Resume Clock";
+                primary: true; compact: root.compact; focused: root.focused == root.header + 1; activated => { root.command(root.header + 1); }
+            }
+            ArtButton {
+                width: root.compact ? 58px : 82px; label: "Back";
+                compact: root.compact;
+                focused: root.focused == root.header + 2; activated => { root.command(root.header + 2); }
+            }
+        }
+        Text {
+            height: root.visit-note != "" && root.width < 840px ? 36px : 19px;
+            text: root.visit-note == "" ? root.folder : root.visit-note + ". Resume with your PNGs or try from the launcher.";
+            color: root.visit-note == "" ? #a8bed6 : #ffca86;
+            font-size: 13px;
+            wrap: root.visit-note == "" ? no-wrap : word-wrap;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            height: root.compact ? 40px : 50px;
+            spacing: root.compact ? 5px : 8px;
+            for group[i] in root.groups: ArtButton {
+                label: group.label;
+                illustrated: true;
+                icon: group.icon;
+                active: root.shelf.section == i;
+                compact: root.compact;
+                focused: root.focused == i;
+                activated => { root.command(i); }
+            }
+        }
+        HorizontalLayout {
+            height: root.compact ? 32px : 36px;
+            spacing: root.compact ? 4px : 8px;
+            for label[i] in root.shelf.names: ArtButton {
+                label: label;
+                active: root.shelf.tab == i;
+                compact: root.compact;
+                focused: root.focused == root.tabs + i;
+                activated => { root.command(root.tabs + i); }
+            }
+            if root.shelf.names.length == 0: Text {
+                text: root.shelf.hint;
+                horizontal-stretch: 1;
+                color: #b4cbe2;
+                font-size: root.compact ? 12px : 15px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.shelf.pilot: ArtButton {
+                width: root.compact ? 130px : 180px;
+                label: "Follow pilot in Clock";
+                active: root.options.follow;
+                compact: root.compact;
+                focused: root.focused == root.tabs;
+                activated => { root.command(root.tabs); }
+            }
+        }
+        stages := Rectangle {
+            vertical-stretch: 1;
+            property <bool> stacked: self.height > self.width;
+            property <length> pane-width: self.stacked ? self.width : (self.width - 10px) / 2;
+            property <length> pane-height: self.stacked ? (self.height - 10px) / 2 : self.height;
+            Stage {
+                x: 0px; y: 0px; width: stages.pane-width; height: stages.pane-height;
+                caption: root.shelf.uses-template ? "PNG template" : "Original"; drawing: root.original; light: root.options.light;
+            }
+            Stage {
+                x: parent.width - self.width; y: parent.height - self.height;
+                width: stages.pane-width; height: stages.pane-height;
+                caption: "Your PNG"; drawing: root.draft; light: root.options.light;
+            }
+        }
+        HorizontalLayout {
+            height: root.compact ? 34px : 38px;
+            spacing: root.compact ? 4px : 8px;
+            for label[i] in ["Animate", "Face left", root.shelf.extra, root.compact ? "Light backdrop" : "Light background"]: ArtButton {
+                label: label;
+                active: i == 0 ? root.options.playing : i == 1 ? root.options.mirrored : i == 2 ? root.options.accessory : root.options.light;
+                compact: root.compact;
+                focused: root.focused == root.switches + i;
+                activated => { root.command(root.switches + i); }
+            }
+        }
+        Rectangle {
+            height: root.compact ? 72px : 76px;
+            border-radius: 8px;
+            background: root.warning ? #392a1c : #122f36;
+            VerticalLayout {
+                padding-left: 15px; padding-right: 15px; padding-top: 8px; padding-bottom: 8px;
+                HorizontalLayout {
+                    Text { text: root.filename; color: #f2f6fa; font-size: 15px; font-weight: 700; }
+                    if !root.compact: Text {
+                        text: root.local ? "Clock uses your local PNGs." : "Keep your PNGs with Look › Artwork › Local PNGs.";
+                        color: #c5d7e3;
+                        font-size: 13px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+                Text { text: root.status; font-size: root.compact ? 13px : 14px; color: root.warning ? #ffca86 : #9ee4d3; wrap: word-wrap; overflow: elide; }
+            }
+        }
+    }
+}

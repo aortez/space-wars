@@ -78,7 +78,8 @@ pub(crate) fn compatible_event(kind: ClockEventKind) -> bool {
     match kind {
         DigitSlide | ColorCycle => true,
         Falling | Meltdown | Duck | Marquee | Rain | Crow | Explosion | Aquarium | CellSwap
-        | Grass | SlotMachine | Spider | Coins | Tanks | Chess | Snow | Evergreen | Cocoa => false,
+        | Grass | SlotMachine | Spider | Coins | Tanks | Chess | Snow | Evergreen | Cocoa
+        | Life => false,
     }
 }
 

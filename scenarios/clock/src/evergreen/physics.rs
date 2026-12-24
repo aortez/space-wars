@@ -83,6 +83,33 @@ impl Evergreen {
         }
     }
 
+    /// Only a bough still connected to a rooted trunk can carry a home.
+    /// The pilot checks this again after each flight and during floods.
+    pub(crate) fn boughs<'a>(
+        &'a self,
+        world: &'a PhysicsWorld,
+    ) -> impl Iterator<Item = ColliderId> + 'a {
+        let rooted = self.rooted(world);
+        self.wood.values().filter_map(move |branch| {
+            (rooted && self.connected(world, branch)).then_some(collider(branch.body))
+        })
+    }
+
+    fn rooted(&self, world: &PhysicsWorld) -> bool {
+        self.anchors
+            .values()
+            .any(|&joint| world.contains_joint(joint))
+    }
+
+    pub(crate) fn bears(&self, world: &PhysicsWorld, id: ColliderId) -> bool {
+        self.rooted(world)
+            && self
+                .wood
+                .values()
+                .find(|b| collider(b.body) == id)
+                .is_some_and(|b| self.connected(world, b))
+    }
+
     /// A free end must have parted from its parent and have no hinged
     /// children. Wait for the wood to clear its former neighbours too.
     pub(crate) fn loose_segments<'a>(
@@ -396,7 +423,7 @@ impl Evergreen {
         for joint in world.severed_connections().to_vec() {
             self.separate(world, joint);
         }
-        let below = layout.bounds_min.y - 3.;
+        let below = layout.debris_cutoff();
         if self.loose_wood {
             self.settle_fragments(world, below);
         }
@@ -522,6 +549,15 @@ impl Evergreen {
                     .detach(b.parent, id)
                     .expect("a fragment for each hinge");
             }
+        } else if joint.role == JointRole::new(2)
+            && self
+                .offcuts
+                .iter()
+                .any(|wood| wood.body.entity == joint.entity)
+        {
+            // Clear severed house/mill pegs so a free board or cutting block
+            // can take a fresh peg later instead of staying permanently poisoned.
+            world.remove_connection(joint);
         }
     }
 

@@ -34,6 +34,18 @@ pub struct Haul {
 }
 
 impl Haul {
+    /// Estimate whether a hand can lift one end of a loose, uniform log
+    /// with the other end on the ground. The caller checks the footing
+    /// and the route. The grip still has to move the load.
+    pub fn can_drag_end(world: &PhysicsWorld, log: BodyId, gravity: f32) -> bool {
+        gravity > 0.
+            && world.body_kind(log) == Some(crate::world::BodyKind::Dynamic)
+            && world.joints_on(log).next().is_none()
+            && world
+                .body_mass(log)
+                .is_some_and(|mass| mass > 0. && mass * gravity <= 2. * MAX_FORCE)
+    }
+
     /// On a second grip of the same load, take up the weight gently from
     /// the first step instead of waiting for another stall.
     pub fn retry() -> Self {

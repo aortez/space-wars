@@ -1074,6 +1074,9 @@ mod tests {
                 let mut settings = Settings::default();
                 settings.spacewars.player_1_controller = RuleBot;
                 settings.spacewars.player_2_controller = RuleBot;
+                // The arena has no seeded lakes. Compare both entry points
+                // on the same dry planets, including their orbital motion.
+                settings.material_combat.water = false;
                 settings.material_combat.asteroids.interval_seconds = interval;
                 let mut normal = create_match(
                     seed,

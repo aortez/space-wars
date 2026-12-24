@@ -12,6 +12,7 @@ mod camera_probe;
 #[cfg(test)]
 mod chess_board_visual_tests;
 mod client_scenarios;
+mod clock_art;
 mod clock_controls;
 mod clock_fonts;
 mod clock_menu;
@@ -112,6 +113,14 @@ type SharedNesRomCatalog = Rc<RefCell<nes_roms::NesRomCatalog>>;
 #[derive(Parser, Debug)]
 #[command(name = "engine-client", about = "Spacewars scenario host")]
 struct Args {
+    /// Open Art Studio and watch editable Clock PNGs in this folder.
+    #[arg(long, value_name = "FOLDER", exclusive = true)]
+    clock_art: Option<PathBuf>,
+
+    /// Export missing Clock creature PNGs without opening a window.
+    #[arg(long, value_name = "FOLDER", exclusive = true)]
+    export_clock_art: Option<PathBuf>,
+
     #[command(flatten)]
     pizza_lab: pizza_lab::Options,
     #[command(flatten)]
@@ -381,6 +390,10 @@ struct EffectiveLaunch {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    // Exporting does not require a display or a running game.
+    if let Some(folder) = args.export_clock_art {
+        return clock_art::export(&folder);
+    }
     let pizza_lab = args.pizza_lab.config(
         args.scenario.as_deref(),
         args.uses_benchmark(),
@@ -708,6 +721,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or(Path::new("."))
             .to_path_buf(),
     )?;
+    clock_art::install(
+        &window,
+        clock_art::folder(args.clock_art.as_deref(), config_directory),
+        Rc::clone(&launcher),
+        Rc::clone(&scenario_controls),
+        Arc::clone(&settings),
+        settings_writer.clone(),
+    );
     let _autostart = autostart::install(
         &window,
         launcher,
@@ -715,13 +736,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings_writer.clone(),
         Rc::clone(&rom_catalog),
         !launch_directly
+            && args.clock_art.is_none()
             && args.training_replay.is_none()
             && args.training_remote.is_none()
             && !args.uses_debug_render()
             && !args.uses_benchmark()
             && !args.touch_test,
     );
-    apply_video_settings(&window, &args, &settings.read().unwrap());
+    if args.clock_art.is_some() {
+        window.set_initial_width(920.0);
+        window.set_initial_height(610.0);
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(920.0, 610.0));
+    } else {
+        apply_video_settings(&window, &args, &settings.read().unwrap());
+    }
     let controllers = controller_controls::install(
         &window,
         Arc::clone(&settings),
@@ -816,6 +846,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &settings_writer,
                     &rom_catalog,
                 );
+                if args.clock_art.is_some() {
+                    window.invoke_art_open();
+                }
             }
         })
     };
@@ -931,6 +964,7 @@ fn show_launcher(
     settings_writer: &settings_writer::SettingsWriter,
     rom_catalog: &SharedNesRomCatalog,
 ) {
+    window.invoke_art_end_trial();
     launcher_catalog::restore(window, &launch.scenario, shared_settings, settings_writer);
     let settings = shared_settings.read().unwrap().clone();
     window.set_sound_visible(false);
@@ -1422,6 +1456,10 @@ fn install_ingame_menu_callbacks(
 /// Left and Right change the selected setting, so they don't repeat there
 /// either. The keyboard and the gamepad both ask.
 pub(crate) fn may_repeat(window: &MainWindow, code: i32) -> bool {
+    // Arrow keys move through Studio even when a settings page is underneath.
+    if window.get_art_visible() {
+        return matches!(code, 0..=3);
+    }
     let adjusts_setting = matches!(code, 2 | 3)
         && (window.get_launcher_settings_visible()
             || window.get_stations_visible()
@@ -1483,6 +1521,12 @@ fn install_keyboard_navigation(window: &MainWindow, input: input::SharedInput) {
         if (repeat && !may_repeat(&window, code)) || window.get_clock_controls_pending() {
             return;
         }
+        if window.get_art_visible() {
+            if let Some(action) = UiAction::from_code(code) {
+                handle_ui_action(&window, action);
+            }
+            return;
+        }
         let menu = window.get_launcher_visible()
             || window.get_ingame_menu_visible()
             || window.get_game_over_visible()
@@ -1531,7 +1575,9 @@ fn handle_ui_action(window: &MainWindow, action: UiAction) {
     if window.get_launcher_busy() {
         return;
     }
-    if window.get_genomes_visible() && window.get_launcher_visible() {
+    if window.get_art_visible() {
+        clock_art::handle_action(window, action);
+    } else if window.get_genomes_visible() && window.get_launcher_visible() {
         genome_controls::handle_action(window, action);
     } else if window.get_training_visible() && window.get_launcher_visible() {
         training_controls::handle_action(window, action);
@@ -1668,6 +1714,7 @@ fn handle_launcher_ui_action(window: &MainWindow, action: UiAction) {
             8 => window.invoke_genomes_open(),
             9 => window.invoke_launcher_toggle_show_all(),
             10 => window.invoke_stations_open_from_launcher(),
+            11 => window.invoke_art_open(),
             6 if window.get_launcher_scenario() == "spacewars" => {
                 window.invoke_launcher_new_match()
             }
@@ -2521,6 +2568,7 @@ fn clear_runtime_diagnostics(window: &MainWindow) {
 }
 
 fn hide_launcher_surfaces(window: &MainWindow) {
+    window.set_art_visible(false);
     window.set_autostart_settings_visible(false);
     window.set_sound_visible(false);
     window.set_stations_visible(false);
@@ -3541,8 +3589,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn clock_art_has_a_dedicated_launch_path() {
+        for flag in ["--clock-art", "--export-clock-art"] {
+            assert!(Args::try_parse_from(["engine-client", flag, "My drawings"]).is_ok());
+            assert!(
+                Args::try_parse_from(["engine-client", flag, "My drawings", "--scenario", "clock"])
+                    .is_err()
+            );
+        }
+    }
+
     fn base_args() -> Args {
         Args {
+            clock_art: None,
+            export_clock_art: None,
             pizza_lab: pizza_lab::Options::default(),
             ignore_physical_controllers: false,
             presentation: presentation_probe::Options::default(),
@@ -4795,6 +4856,7 @@ mod tests {
                     snow: false,
                     evergreen: false,
                     cocoa: false,
+                    life: false,
                 },
                 marquee_preset: engine_common::ClockMarqueePreset::TextRibbon,
                 marquee_message: "CUSTOM TEXT".parse().unwrap(),
@@ -4803,6 +4865,8 @@ mod tests {
                 crow_water_tolerance: engine_common::ClockCrowWaterTolerance::Hardy,
                 duck_brains: engine_common::ClockDuckBrainMode::Neural,
                 lamps: engine_common::ClockLampMode::Steady,
+                afterglow: engine_common::ClockAfterglow::Embers,
+                life_preset: engine_common::ClockLifePreset::Rewind,
                 theme: engine_common::ClockThemeChoice::Christmas,
             },
             spacewars: SpacewarsSettings {

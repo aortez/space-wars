@@ -56,6 +56,7 @@ fn joining() -> impl Iterator<Item = ClockEventKind> {
                 | ClockEventKind::Tanks
                 | ClockEventKind::Chess
                 | ClockEventKind::Cocoa
+                | ClockEventKind::Life
         )
     })
 }
@@ -415,6 +416,7 @@ fn a_flock_carries_on_through_busy_requests_event_cycling_and_setting_changes() 
         snow: false,
         evergreen: false,
         cocoa: false,
+        life: false,
     };
     let mut settings = state.settings();
     settings.events = only(true, false);

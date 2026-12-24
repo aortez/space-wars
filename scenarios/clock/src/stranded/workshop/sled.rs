@@ -63,6 +63,11 @@ impl Site {
     }
 }
 
+pub(super) enum Order {
+    Tread(freight::Delivery),
+    Shelter(Box<house::House>),
+}
+
 impl Workshop {
     pub(super) fn converting(&self) -> bool {
         matches!(
@@ -84,13 +89,16 @@ impl Workshop {
         pilot: &Stranded,
         world: &PhysicsWorld,
         around: Surroundings<'_>,
-    ) -> Option<freight::Delivery> {
+    ) -> Option<Order> {
         let bench = self.stand?;
         let site = Site::locate(world, bench, &self.jet)?;
         let head = bench.peg_head(world)?;
-        let route = freight::Delivery::plan(pilot, world, around, bench, Some(site.side), None)?;
+        // Preserve a useful digit delivery. Only commit the whole deck
+        // to a roof if there is no such delivery from this end.
+        let route = freight::Delivery::plan(pilot, world, around, bench, Some(site.side), None);
         let rear = site.back - site.side * (RETREAT + 0.35);
-        let end = if route.direct() {
+        let run = route.as_ref().is_some_and(|job| !job.direct());
+        let end = if !run {
             site.front
         } else {
             site.front + site.side * RUNOUT
@@ -101,13 +109,13 @@ impl Workshop {
             self.jet.body().entity,
             bench.timber.body.entity,
         ];
-        (self.jet.remaining() > 0.
+        let clear = self.jet.remaining() > 0.
             && (pilot.feet.x - rear).abs() < 1.
             && [rear, end, site.back, site.front].into_iter()
                 .all(|x| pilot.safe_workshop_spot(Vec2::new(x, floor), around))
             // Only the sled has to fit beyond the front of the block,
             // unless the operator must jump across to pull the peg.
-            && (route.direct() || bench.sled_path_clear(&pilot.spaceling, world, &self.jet))
+            && (!run || bench.sled_path_clear(&pilot.spaceling, world, &self.jet))
             && scavenging::lane_clear(world, &except, rear, site.front, floor, scavenging::WALK_HEIGHT)
             && (!site.far_pin(head)
                 || scavenging::lane_clear(
@@ -117,7 +125,14 @@ impl Workshop {
                     site.front + site.side,
                     floor,
                     3.2,
-                ))).then_some(route)
+                ));
+        if !clear {
+            return None;
+        }
+        if let Some(job) = route {
+            return Some(Order::Tread(job));
+        }
+        house::House::survey(pilot, world, around, bench, site.side).map(Order::Shelter)
     }
 
     pub(super) fn work_on_sled(
@@ -140,7 +155,7 @@ impl Workshop {
         if pinned != bench.anchored(world) || clamped != bench.clamped(world, &self.jet) {
             return None;
         }
-        if !pinned {
+        if !pinned && !(self.stage == Stage::Sawing && self.house.is_some()) {
             let job = self.delivery.as_ref()?;
             // Under power the destination must be present. After cutoff
             // coast to the original mark even if the digit turns.
@@ -207,26 +222,33 @@ impl Workshop {
                 }
                 self.hand = bench.unpinning_point(&pilot.spaceling, world, pilot.facing);
                 if self.ready(self.hand.is_some(), SET_PIN) {
-                    let job = freight::Delivery::plan(
-                        pilot,
-                        world,
-                        around,
-                        bench,
-                        Some(side),
-                        self.delivery.as_ref(),
-                    );
                     // A gate or debris can arrive while the motor is being
                     // turned. Keep the peg in until the route is usable.
-                    let Some(job) = job.filter(|job| {
-                        job.direct() || bench.sled_path_clear(&pilot.spaceling, world, &self.jet)
-                    }) else {
-                        self.reset_action();
-                        return Some(());
-                    };
+                    if let Some(house) = &self.house {
+                        if !house.clear(pilot, world, around, bench, side) {
+                            return None;
+                        }
+                    } else {
+                        let job = freight::Delivery::plan(
+                            pilot,
+                            world,
+                            around,
+                            bench,
+                            Some(side),
+                            self.delivery.as_ref(),
+                        );
+                        let Some(job) = job.filter(|job| {
+                            job.direct()
+                                || bench.sled_path_clear(&pilot.spaceling, world, &self.jet)
+                        }) else {
+                            self.reset_action();
+                            return Some(());
+                        };
+                        self.delivery = Some(job);
+                    }
                     if !bench.unpin(&pilot.spaceling, world, pilot.facing) {
                         return None;
                     }
-                    self.delivery = Some(job);
                     self.enter(Stage::Sawing, age);
                 }
             }

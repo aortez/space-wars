@@ -82,9 +82,28 @@ pub struct Reachable {
     pub thickness: f32,
 }
 
+/// How an unmodeled body participates in a shot's contact. The physics
+/// solver has already exchanged momentum in all three cases.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ShotContact {
+    /// The body stops the shot. The host supplies any blast targets in `near`.
+    Stop,
+    /// The body is too light to trigger the shot's fuse.
+    Pass,
+    /// Stop and include a patch tangent to the struck face in this burst
+    /// only. The host receives the work intercepted by this body through
+    /// the usual unmodeled events.
+    Surface { radius: f32, thickness: f32 },
+}
+
 /// The host's side of a delivery: what lies near a weapon, the regions the
 /// host keeps, and its policy on who may be charged.
 pub trait Recipients {
+    /// Applies only to bodies with no registered or host material.
+    fn shot_contact(&self, _body: BodyId) -> ShotContact {
+        ShotContact::Stop
+    }
+
     /// The circles whose edges lie within `radius` of `center` that the host
     /// admits: the tissue a shot may pass, and the tissue and bodies a blast
     /// or a beam may meet. A shot passes only the tissue; the world's contacts
@@ -286,6 +305,11 @@ pub enum WeaponEvent {
         body: BodyId,
         collider: ColliderId,
         point: Vec2,
+        /// Target pose at the same instant as the point and normal. The
+        /// target may have continued moving by the time the host reads this.
+        target_motion: Option<BodyMotion>,
+        /// World-space normal pointing out of the struck surface.
+        normal: Vec2,
     },
     /// A shot's blast released at `center`, before its deliveries: the
     /// nearest point outside the bodies near where the shot burst, as far as
@@ -771,7 +795,7 @@ impl Weapons {
         if let Some(motion) = world.motion(shot.body)
             && let Some(at) = center(world, shot.body, motion)
         {
-            self.burst(world, &mut shot, at, recipients);
+            self.burst(world, &mut shot, at, None, recipients);
         }
         self.finish(world, shot.source, Some(shot.body));
         Ok(())
@@ -967,10 +991,18 @@ impl Weapons {
         let mut resolved_contacts = Vec::with_capacity(contacts.len());
         let mut travel_end = end;
         let mut found_stop = false;
+        let mut surface = None;
         for contact in contacts {
             let Some(recipient) = hard(world, &*recipients, contact.other) else {
                 continue;
             };
+            let response = match recipient {
+                Recipient::Unmodeled(body) => recipients.shot_contact(body),
+                _ => ShotContact::Stop,
+            };
+            if response == ShotContact::Pass {
+                continue;
+            }
             if found_stop {
                 resolved_contacts.push((contact, recipient, None));
                 continue;
@@ -991,6 +1023,14 @@ impl Weapons {
             if !shot_protected {
                 travel_end = resolved.shot_center;
                 found_stop = true;
+                if let ShotContact::Surface { radius, thickness } = response {
+                    surface = Some(Reachable {
+                        recipient,
+                        center: resolved.point + resolved.normal * radius,
+                        radius,
+                        thickness,
+                    });
+                }
             }
             resolved_contacts.push((contact, recipient, Some((resolved, load, shot_protected))));
         }
@@ -1032,6 +1072,8 @@ impl Weapons {
                     body,
                     collider: contact.other,
                     point: resolved.point,
+                    target_motion: resolved.other_motion,
+                    normal: -resolved.normal,
                 });
             }
             if recipients.protected(recipient) {
@@ -1047,7 +1089,7 @@ impl Weapons {
             }
         }
         if let Some(center) = burst_at {
-            self.burst(world, shot, center, recipients);
+            self.burst(world, shot, center, surface, recipients);
             return false;
         }
         shot.lifetime -= dt;
@@ -1198,6 +1240,7 @@ impl Weapons {
         world: &mut PhysicsWorld,
         shot: &mut Shot,
         center: Vec2,
+        surface: Option<Reachable>,
         recipients: &mut impl Recipients,
     ) {
         let Some(blast) = shot.blast else {
@@ -1210,6 +1253,7 @@ impl Weapons {
                 recipients
                     .near(center, blast.radius)
                     .into_iter()
+                    .chain(surface)
                     .filter(|circle| circle.recipient.entity() != Some(own))
                     .collect(),
             )

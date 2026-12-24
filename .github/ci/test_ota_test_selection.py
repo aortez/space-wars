@@ -118,10 +118,11 @@ class SelectionTests(unittest.TestCase):
             self.assertNotIn('continue-on-error', steps[name])
         self.assertEqual(ota['steps'][0]['with']['fetch-depth'], '2')
         self.assertEqual(steps['Install pinned test runner']['with']['tool'], 'nextest@0.9.144')
-        headless = workflow['jobs']['linux-headless']
-        step = next(step for step in headless['steps'] if step.get('name') == 'Run workspace tests without compiling')
-        self.assertIn('ota_test_selection.py workspace --', step['run'])
-        self.assertIn('--archive-file', step['run'])
+        for name in ('linux-headless', 'linux-headless-2', 'linux-headless-3'):
+            headless = workflow['jobs'][name]
+            step = next(step for step in headless['steps'] if step.get('name') == 'Run workspace tests without compiling')
+            self.assertIn('ota_test_selection.py workspace --', step['run'])
+            self.assertIn('--archive-file', step['run'])
 
 
 if __name__ == '__main__':

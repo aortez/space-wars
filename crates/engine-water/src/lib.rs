@@ -26,8 +26,10 @@ pub use splash::{SplashConfig, SplashVariation};
 mod deep_drain_tests;
 mod spill;
 mod supports;
+mod terrain;
 use spill::{Section, Spill};
 pub use spill::{SpillRibbon, SpillSource};
+pub use terrain::{TerrainFlow, TerrainLayer};
 
 // Many small separated ledges share the SAME column/parcel budgets; this is not
 // 128 full-sized water grids. Scratch is sized to actual pools at construction.
@@ -232,6 +234,7 @@ pub struct Column {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pool {
     enabled: bool,
+    terrain: bool,
     spec: PoolSpec,
     // Opt-in, fixed piecewise-linear beds. Keep the old flat/stepped hot path.
     slopes: Option<Vec<[f64; 2]>>,
@@ -241,6 +244,7 @@ pub struct Pool {
     flux: Vec<f64>,
     donor_scale: Vec<f64>,
     displaced: Vec<f64>,
+    terrain_layers: Vec<terrain::PressureLayer>,
     surface_scratch: Vec<f64>,
     curvature_scratch: Vec<f64>,
     velocity_scratch: Vec<f64>,
@@ -518,8 +522,9 @@ impl Pool {
         // An open basin's reference occupancy depends on REMAINING liquid.
         // Refresh after every emitting substep, including the final one, so
         // neither the next flux calculation nor callers see stale pressure
-        // heads. Closed pools need no extra solve; body-free pools skip it.
-        if emitted.iter().any(|e| e.volume > 0.0) {
+        // heads. Stepped terrain resolves occupancy against *local* water,
+        // which changes even when the basin as a whole is closed.
+        if !self.terrain_layers.is_empty() || emitted.iter().any(|e| e.volume > 0.0) {
             self.refresh_displacement();
         }
         emitted
@@ -585,6 +590,7 @@ pub struct WaterStats {
     pub stream_breakup_drops: u64,
 }
 
+#[derive(Clone)]
 pub struct WaterWorld {
     config: WaterConfig,
     pools: Vec<Pool>,
@@ -691,6 +697,7 @@ impl WaterWorld {
                     let n = spec.bed.len();
                     Pool {
                         enabled: true,
+                        terrain: false,
                         slopes: None,
                         geometry_scratch: Vec::new(),
                         spec,
@@ -699,6 +706,7 @@ impl WaterWorld {
                         flux: vec![0.0; n + 1],
                         donor_scale: vec![0.0; n],
                         displaced: vec![0.0; n],
+                        terrain_layers: Vec::new(),
                         surface_scratch: vec![0.0; n],
                         curvature_scratch: vec![0.0; n],
                         velocity_scratch: vec![0.0; n + 1],
@@ -840,6 +848,17 @@ impl WaterWorld {
     }
 
     pub fn step(&mut self, dt: f64) -> Result<(), WaterError> {
+        self.step_with_terrain_flow(dt, &mut |_| {})
+    }
+
+    /// Observe the actual, donor-limited transfers after each substep of
+    /// each enabled terrain pool. A tracer can follow those transfers even
+    /// when the flow reverses within one frame. Other pools stay private.
+    pub fn step_with_terrain_flow(
+        &mut self,
+        dt: f64,
+        observe: &mut dyn FnMut(TerrainFlow<'_>),
+    ) -> Result<(), WaterError> {
         if !dt.is_finite() || dt <= 0.0 || dt > MAX_STEP {
             return Err(WaterError::InvalidInput);
         }
@@ -932,6 +951,14 @@ impl WaterWorld {
                     sum.volume += emission.volume;
                     sum.height += emission.height * emission.volume;
                     sum.speed += emission.speed * emission.volume;
+                }
+                if pool.terrain {
+                    observe(TerrainFlow {
+                        pool: pool_index,
+                        dt: subdt,
+                        volumes: &pool.volume,
+                        transfers: &pool.flux,
+                    });
                 }
             }
             for (edge, emission) in total.into_iter().enumerate() {
@@ -1105,19 +1132,16 @@ impl WaterWorld {
         Ok(())
     }
 
-    /// Earliest descending swept intersection, including narrow receiving
-    /// columns crossed entirely within one tick. Upper ledges are not solid
-    /// below their beds, so parcels can reach an explicitly separate lower pool.
+    /// Earliest swept intersection, including narrow columns crossed in one
+    /// tick. Ledges only collect descending parcels and allow paths underneath.
+    /// Terrain is solid, so even a rising jet can hit a step.
     fn catch(&self, from: Vec2, to: Vec2, leaving_pool: Option<usize>) -> Option<(usize, usize)> {
-        if to.y > from.y {
-            return None;
-        }
         let mut hit = None;
         let mut earliest = f64::INFINITY;
         let min_x = from.x.min(to.x) as f64;
         let max_x = from.x.max(to.x) as f64;
         for (p, pool) in self.pools.iter().enumerate() {
-            if !pool.enabled || leaving_pool == Some(p) {
+            if !pool.enabled || leaving_pool == Some(p) || (!pool.terrain && to.y > from.y) {
                 continue;
             }
             let dx = pool.spec.column_width;
@@ -1134,6 +1158,15 @@ impl WaterWorld {
                 .clamp(0.0, (pool.volume.len() - 1) as f64) as usize;
             let last = ((max_x - pool.spec.left) / dx).floor().max(0.0) as usize;
             for i in first..=last.min(pool.volume.len() - 1) {
+                if pool.terrain {
+                    if let Some((t, column)) = pool.terrain_entry(i, from, to)
+                        && t < earliest
+                    {
+                        earliest = t;
+                        hit = Some((p, column));
+                    }
+                    continue;
+                }
                 if pool.slopes.is_some() {
                     if let Some(t) = pool.column(i).swept_entry(from, to)
                         && t < earliest

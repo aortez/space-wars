@@ -21,6 +21,19 @@ fn board(pose: Frame, half: Vec2, color: Color) -> RenderPrimitive {
     polygon(&[-half, other, half, -other].map(|p| pose.point(p)), color)
 }
 
+fn draw_pin(frame: &mut RenderFrame, pose: Frame) {
+    use engine_core::workshop::{BRASS, STEEL};
+    let layer = crate::render::CREATURE_LAYER;
+    let center = RenderPoint::new(pose.at.x, pose.at.y);
+    for (radius, color) in [(0.059, STEEL), (0.046, BRASS)] {
+        frame.push_primitive(
+            layer,
+            RenderPrimitive::Circle(RenderCircle::filled(center, radius, color)),
+        );
+    }
+    frame.push_primitive(layer, board(pose, Vec2::new(0.035, 0.009), STEEL));
+}
+
 fn block(frame: &mut RenderFrame, pose: Frame, half: Vec2, color: Color) {
     frame.push_primitive(crate::render::INACTIVE_CELL_LAYER, board(pose, half, color));
 }
@@ -177,6 +190,20 @@ impl Evergreen {
                 ..pose
             };
             frame.push_primitive(layer, board(end, Vec2::new(0.035, half.y), CUT_FACE));
+        }
+        // Follow the actual head of each pin. A lost foot or broken
+        // seam leaves visible wood but no brass holding it together.
+        if self.loose_wood || !self.offcuts.is_empty() {
+            let pieces = self
+                .wood
+                .values()
+                .map(|b| b.body)
+                .chain(self.offcuts.iter().map(|p| p.body));
+            for body in pieces {
+                if let Some((at, angle)) = world.connection_pose(house_pin(body)) {
+                    draw_pin(frame, Frame { at, angle });
+                }
+            }
         }
         let mut bulbs = Vec::new();
         for b in self.wood.values() {

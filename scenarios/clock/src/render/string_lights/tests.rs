@@ -21,12 +21,13 @@ fn choose(state: &ClockState, choice: ClockThemeChoice) -> Action {
 const ASPECTS: [f32; 7] = [0.25, 0.6, 1.0, 4.0 / 3.0, 800.0 / 480.0, 2.0, 4.0];
 const TICK: Duration = Duration::from_nanos(16_666_667);
 /// The layers whose colors follow the face: its cells and their glow, its
-/// AM/PM mark, and the date line over the canopy.
-const FACE_LAYERS: [i32; 5] = [
+/// AM/PM mark, the Afterglow reading and the date line over the canopy.
+const FACE_LAYERS: [i32; 6] = [
     GLOW_LAYER,
     INACTIVE_CELL_LAYER,
     ACTIVE_CELL_LAYER,
     LABEL_LAYER,
+    super::super::afterglow::LAYER,
     100,
 ];
 
@@ -794,6 +795,15 @@ fn wears_the_theme(kind: ClockEventKind, tweak: impl Fn(&mut ClockConfig)) -> Wo
         assert_eq!(world(&turning), plain, "{at}");
         let normal_frame = crate::render::render_frame(&normal);
         let dressed_frame = crate::render::render_frame(&dressed);
+        // Rain uses the same depth for lightning. Its paint stays identical
+        // across themes, even though Afterglow takes the face's colors.
+        if kind == ClockEventKind::Rain {
+            let bolt = super::super::lightning::BOLT_LAYER;
+            assert_eq!(
+                on_layer(&normal_frame, bolt),
+                on_layer(&dressed_frame, bolt)
+            );
+        }
         same_scene(&normal_frame, &dressed_frame, layout, true, &at);
         for color in face_colors(&dressed_frame) {
             assert!(
@@ -854,6 +864,7 @@ fn rain_and_the_aquarium_wear_the_theme() {
 fn color_cycle_and_the_face_events_wear_the_theme() {
     for kind in [
         ClockEventKind::ColorCycle,
+        ClockEventKind::Life,
         ClockEventKind::CellSwap,
         ClockEventKind::SlotMachine,
         ClockEventKind::Grass,

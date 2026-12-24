@@ -97,6 +97,7 @@ impl ClockState {
                     | ClockEventKind::Tanks
                     | ClockEventKind::Chess
                     | ClockEventKind::Cocoa
+                    | ClockEventKind::Life
             ) || (kind == ClockEventKind::Meltdown
                 && self.config.water_lab != ClockWaterLab::Off))
     }
@@ -125,6 +126,7 @@ impl ClockState {
             snow: enabled(ClockEventKind::Snow),
             evergreen: enabled(ClockEventKind::Evergreen),
             cocoa: enabled(ClockEventKind::Cocoa),
+            life: enabled(ClockEventKind::Life),
         };
         self.schedule
             .configure(self.config.event_profile, effective);
@@ -139,7 +141,7 @@ impl ClockState {
     pub(super) fn toggle_player_duck(&mut self, player: u8) {
         // A player's duck is the room's own business, so it comes and goes
         // whether or not the clock knows the time.
-        if !self.heard_the_time() {
+        if !self.heard_the_time() || self.life_active() {
             return;
         }
         if self.event_kind() == Some(ClockEventKind::Tanks) {
@@ -189,6 +191,9 @@ impl ClockState {
         use crate::{ActivityOutcome as Outcome, ActivityRefusal as Refusal};
         if !self.heard_the_time() {
             return ActivityOutlook::Refused(Refusal::NoTime);
+        }
+        if self.life_active() {
+            return ActivityOutlook::Refused(Refusal::Life);
         }
         if self.event_kind() == Some(ClockEventKind::Tanks) {
             return ActivityOutlook::Refused(Refusal::Tanks);

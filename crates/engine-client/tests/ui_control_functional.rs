@@ -132,6 +132,7 @@ fn launcher_navigation_uses_the_public_control_api() {
             UiAction::Down,
             UiAction::Right,
             UiAction::Right,
+            UiAction::Right,
             UiAction::Down,
         ] {
             state = harness.press_guarded(action, &state);
@@ -151,6 +152,7 @@ fn launcher_navigation_uses_the_public_control_api() {
                 "launcher.new-match".into(),
                 "launcher.training".into(),
                 "launcher.genomes".into(),
+                "launcher.art-studio".into(),
             ])
         );
         assert_eq!(selected_control(&state), "launcher.scenario");
@@ -766,6 +768,8 @@ fn launch(
                 "favorable-v1"
             } else if test_name.starts_with("clock-grass-shortage") {
                 "shortage-v1"
+            } else if test_name == "clock-ceiling-raster" {
+                "ceiling-v1"
             } else {
                 ""
             },
@@ -1480,6 +1484,7 @@ fn assert_launcher_main(state: &UiState) {
             "launcher.sound",
             "launcher.quit",
             "launcher.genomes",
+            "launcher.art-studio",
             "launcher.training",
             "launcher.new-match",
         ]

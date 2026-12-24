@@ -24,6 +24,7 @@ fn catalog_covers_every_kind_once_and_has_bounded_timing() {
             ClockEventKind::Coins => 45 * 60,
             ClockEventKind::Chess => 10 * 60 * 60,
             ClockEventKind::Cocoa => cocoa::VISIT_TICKS,
+            ClockEventKind::Life => life::MAX_TICKS,
             _ => 12 * 60,
         };
         assert!(definition.duration_ticks > 0 && definition.duration_ticks <= max_duration);
@@ -81,6 +82,7 @@ fn automatic_selection_respects_enablement_and_each_events_reuse_delay() {
             snow: kind == ClockEventKind::Snow,
             evergreen: kind == ClockEventKind::Evergreen,
             cocoa: kind == ClockEventKind::Cocoa,
+            life: kind == ClockEventKind::Life,
         };
         let mut schedule = EventSchedule::new(ClockEventProfile::Demo, enabled, 2);
         let wait = schedule.next_event_tick.unwrap();
@@ -130,6 +132,7 @@ fn off_and_an_empty_enabled_set_never_schedule_automatic_events() {
                 snow: false,
                 evergreen: false,
                 cocoa: false,
+                life: false,
             },
         ),
     ] {
@@ -187,6 +190,7 @@ fn slide_only_configuration_never_schedules_periodic_work() {
         snow: false,
         evergreen: false,
         cocoa: false,
+        life: false,
     };
     let mut schedule = EventSchedule::new(ClockEventProfile::Calm, events, 4);
     assert_eq!(schedule.next_event_tick, None);
@@ -254,6 +258,7 @@ fn demo_smoke_seed_resident_id_does_not_imply_active_lifecycle() {
     enabled.snow = false;
     enabled.evergreen = false;
     enabled.cocoa = false;
+    enabled.life = false;
     let mut schedule = EventSchedule::new(ClockEventProfile::Demo, enabled, 4242);
     advance(&mut schedule, 420);
     assert_eq!(schedule.due_event(true), Some(ClockEventKind::ColorCycle));
@@ -314,7 +319,61 @@ fn demo_timed_catalog_keeps_bounded_automatic_cadence() {
 }
 
 #[test]
+fn rollover_only_weights_an_eligible_rewind_at_an_existing_deadline() {
+    use ClockEventKind::{ColorCycle, Life};
+    use ClockLifePreset::{Bloom, LongRewind, Quick, Rewind};
+
+    // Two eligible events make the ordinary and three-to-one draws easy
+    // to distinguish. Every run starts with the same Demo cadence.
+    let draw = |seed, second, preset| {
+        let mut schedule =
+            EventSchedule::new(ClockEventProfile::Demo, ClockEvents::default(), seed);
+        let reading = ClockReading::new(12, 59, second);
+        let deadline = schedule.next_event_tick.unwrap();
+        schedule.ready_at.fill(deadline + 1);
+        schedule.ready_at[ColorCycle as usize] = 0;
+        schedule.ready_at[Life as usize] = 0;
+        schedule.tick = deadline - 1;
+        assert_eq!(schedule.due_event_at(true, reading, preset), None);
+        schedule.advance_tick();
+        schedule.due_event_at(true, reading, preset).unwrap()
+    };
+    let mut ordinary = 0;
+    let mut weighted = 0;
+    for seed in 0..1000 {
+        let normal = draw(seed, 0, Rewind);
+        let near = draw(seed, 40, Rewind);
+        assert_eq!(draw(seed, 40, Bloom), normal);
+        assert_eq!(draw(seed, 40, Quick), normal);
+        assert_eq!(draw(seed, 40, LongRewind), normal);
+        assert_eq!(draw(seed, 23, LongRewind), near);
+        ordinary += usize::from(normal == Life);
+        weighted += usize::from(near == Life);
+    }
+    assert!((430..570).contains(&ordinary), "{ordinary}");
+    assert!((680..820).contains(&weighted), "{weighted}");
+
+    for seed in 0..64 {
+        let mut schedule =
+            EventSchedule::new(ClockEventProfile::Calm, ClockEvents::default(), seed);
+        schedule.tick = schedule.next_event_tick.unwrap();
+        let reading = ClockReading::new(23, 59, 40);
+        schedule.last_kind = Some(Life);
+        assert_ne!(schedule.due_event_at(true, reading, Rewind), Some(Life));
+        schedule.last_kind = None;
+        schedule.ready_at[Life as usize] = schedule.tick + 1;
+        assert_ne!(schedule.due_event_at(true, reading, Rewind), Some(Life));
+        schedule.ready_at[Life as usize] = 0;
+        schedule.enabled.life = false;
+        assert_ne!(schedule.due_event_at(true, reading, Rewind), Some(Life));
+    }
+}
+
+#[test]
 fn december_scheduling_weights_snow_and_cocoa_higher_without_blocking_other_events() {
+    let december = ClockReading::new(12, 0, 0)
+        .unwrap()
+        .with_date(crate::ClockDate::new(2026, 12, 1).unwrap());
     let mut dec_winter = 0usize;
     let mut normal_winter = 0usize;
     let mut dec_other = 0usize;
@@ -322,7 +381,9 @@ fn december_scheduling_weights_snow_and_cocoa_higher_without_blocking_other_even
         let mut dec = EventSchedule::new(ClockEventProfile::Demo, ClockEvents::default(), seed);
         let dec_wait = dec.next_event_tick.unwrap();
         advance(&mut dec, dec_wait);
-        let dk = dec.due_event_for_season(true, true).unwrap();
+        let dk = dec
+            .due_event_at(true, Some(december), ClockLifePreset::Random)
+            .unwrap();
         if matches!(dk, ClockEventKind::Snow | ClockEventKind::Cocoa) {
             dec_winter += 1;
         } else {
@@ -331,7 +392,7 @@ fn december_scheduling_weights_snow_and_cocoa_higher_without_blocking_other_even
         let mut reg = EventSchedule::new(ClockEventProfile::Demo, ClockEvents::default(), seed);
         let reg_wait = reg.next_event_tick.unwrap();
         advance(&mut reg, reg_wait);
-        let rk = reg.due_event_for_season(true, false).unwrap();
+        let rk = reg.due_event(true).unwrap();
         if matches!(rk, ClockEventKind::Snow | ClockEventKind::Cocoa) {
             normal_winter += 1;
         }

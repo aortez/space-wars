@@ -20,6 +20,14 @@ pub(super) fn supports(world: &PhysicsWorld, entity: PhysicsId, wood: BodyId) ->
         .any(|c| c.collider.entity == entity && c.normal.y > 0.8)
 }
 
+/// A weld replaces the contact between the two timbers. When it
+/// breaks, only a new load-bearing contact can support the upper one.
+pub(super) fn stacked(world: &PhysicsWorld, lower: BodyId, upper: BodyId) -> bool {
+    world.connection(seam(upper)).is_some_and(|joint| {
+        joint.failure.is_none() && joint.root_body == lower && joint.body == upper
+    }) || supports(world, lower.entity, upper)
+}
+
 impl Block {
     pub(super) fn ledge(self) -> PhysicsId {
         let (slot, cell) = self.spot();
@@ -33,15 +41,18 @@ impl Block {
     /// A spring anchor can carry the step even while water lifts
     /// the underside clear of the cell by a few millimeters.
     pub(super) fn braced(self, world: &PhysicsWorld, step: BodyId) -> bool {
-        world.connection(seam(step)).is_some_and(|joint| {
-            joint.failure.is_none()
-                && joint.body == step
-                && world.connection(self.anchor()).is_some_and(|peg| {
-                    peg.failure.is_none()
-                        && peg.body == joint.root_body
-                        && peg.root_body.entity == self.ledge()
-                })
-        })
+        self.bracing_cleat(world, step).is_some()
+    }
+
+    pub(super) fn bracing_cleat(self, world: &PhysicsWorld, step: BodyId) -> Option<BodyId> {
+        let joint = world.connection(seam(step))?;
+        let peg = world.connection(self.anchor())?;
+        (joint.failure.is_none()
+            && joint.body == step
+            && peg.failure.is_none()
+            && peg.body == joint.root_body
+            && peg.root_body.entity == self.ledge())
+        .then_some(peg.body)
     }
 
     fn cell(self, pitch: f32, entity: PhysicsId) -> ColliderSpec {

@@ -1,10 +1,16 @@
-//! The running clock supplies both parts and the pilot. Only the
-//! weather, the tree and Falling are requested after the duel.
+//! Follow full visits from combat and exercise individual jobs from
+//! a controlled landing. Both use the running clock and its real wood.
 use super::*;
 use crate::stranded::workshop::{Stage as Work, Workshop};
 use engine_rapier::{spaceling::joinery::TestStand, thruster};
 
+use bank::Bank;
+
+mod bank;
 mod freight;
+mod house;
+mod loft;
+mod memory;
 mod pickup;
 mod sled;
 
@@ -366,16 +372,27 @@ fn long_pickup(side: f32) {
                     tested = true;
                 }
             }
-            Work::AwaitingPickup | Work::AwaitingLedge | Work::Stopped => break,
+            Work::AwaitingPickup | Work::AwaitingLedge | Work::Building | Work::Stopped => break,
             _ => {}
         }
     }
-    let shop = workshop(&state);
     assert!(tested);
-    assert!(matches!(
-        shop.stage,
-        Work::Tested | Work::AwaitingLedge | Work::AwaitingPickup
-    ));
+    if side < 0. {
+        // Coming over the top leaves room to use this stand as a mill.
+        // Follow the original timber all the way into the roof.
+        let site = workshop(&state)
+            .site()
+            .expect("a bank house after the pickup");
+        assert!(site.roof.pieces().any(|p| p.body == stand.timber.body));
+        freight::wait_for(&mut state, Work::Inside, 60);
+        assert!(site.intact(state.arena.world().unwrap()));
+    } else {
+        assert!(matches!(
+            workshop(&state).stage,
+            Work::Tested | Work::AwaitingLedge | Work::AwaitingPickup
+        ));
+    }
+    let shop = workshop(&state);
     assert_eq!(shop.fired, SECOND / 2);
     assert!((shop.jet.remaining() - 0.5).abs() < 1e-5);
     assert!(

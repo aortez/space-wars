@@ -16,7 +16,7 @@ pub(crate) fn moved_launcher_selection(current: i32, action: UiAction) -> i32 {
     if let Some(next) = multiplayer_row_selection(current, action, false) {
         return next;
     }
-    if let Some(next) = training_footer_selection(current, action) {
+    if let Some(next) = launcher_footer_selection(current, action) {
         return next;
     }
     // Scenario, Play, [Options, Controls, Multiplayer (10), System], Quit footer.
@@ -39,7 +39,7 @@ pub(crate) fn moved_match_launcher_selection(current: i32, action: UiAction) -> 
     if let Some(next) = multiplayer_row_selection(current, action, true) {
         return next;
     }
-    if let Some(next) = training_footer_selection(current, action) {
+    if let Some(next) = launcher_footer_selection(current, action) {
         return next;
     }
     let current = current.clamp(0, 6) as usize;
@@ -82,31 +82,16 @@ fn show_all_selection(current: i32, action: UiAction) -> Option<i32> {
     }
 }
 
-fn training_footer_selection(current: i32, action: UiAction) -> Option<i32> {
-    if current == 7 || current == 8 {
-        Some(match action {
-            UiAction::Up => 5,
-            UiAction::Down => 0,
-            UiAction::Left => {
-                if current == 7 {
-                    4
-                } else {
-                    7
-                }
-            }
-            UiAction::Right => {
-                if current == 7 {
-                    8
-                } else {
-                    4
-                }
-            }
-            _ => current,
-        })
-    } else if current == 4 && matches!(action, UiAction::Left | UiAction::Right) {
-        Some(if action == UiAction::Left { 8 } else { 7 })
-    } else {
-        None
+fn launcher_footer_selection(current: i32, action: UiAction) -> Option<i32> {
+    const FOOTER: [i32; 4] = [4, 7, 8, 11];
+    let i = FOOTER.iter().position(|&item| item == current)?;
+    match action {
+        UiAction::Left => Some(FOOTER[(i + FOOTER.len() - 1) % FOOTER.len()]),
+        UiAction::Right => Some(FOOTER[(i + 1) % FOOTER.len()]),
+        _ if current == 4 => None,
+        UiAction::Up => Some(5),
+        UiAction::Down => Some(0),
+        _ => Some(current),
     }
 }
 
@@ -173,6 +158,10 @@ mod tests {
         for navigate in [moved_launcher_selection, moved_match_launcher_selection] {
             assert_eq!(navigate(4, UiAction::Right), 7);
             assert_eq!(navigate(7, UiAction::Left), 4);
+            assert_eq!(navigate(8, UiAction::Right), 11);
+            assert_eq!(navigate(11, UiAction::Right), 4);
+            assert_eq!(navigate(4, UiAction::Left), 11);
+            assert_eq!(navigate(11, UiAction::Left), 8);
             assert_eq!(navigate(7, UiAction::Up), 5);
             assert_eq!(navigate(7, UiAction::Down), 0);
         }

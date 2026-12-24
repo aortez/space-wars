@@ -23,7 +23,7 @@ fn visible(state: &SpacelingLabState) -> Vec<u64> {
 
 fn check_roof(state: &SpacelingLabState) {
     let bank = trial(state);
-    assert_eq!(state.builder.unwrap().stage, Stage::Dry);
+    assert_eq!(state.bank_builder().unwrap().stage, Stage::Dry);
     counterweight::at_foot(state);
     assert!(state.grip().is_none());
     assert_eq!(state.slips, 0);
@@ -83,7 +83,7 @@ fn a_precise_approach_uses_the_visible_log_and_leaves_the_grip_to_the_builder() 
                 assert_eq!(observe(goal), observe(plain));
                 assert_eq!(state.target().unwrap().0.entity, log);
                 walk(&mut state, 0., 1);
-                assert_eq!(state.builder.unwrap().stage, Stage::Load);
+                assert_eq!(state.bank_builder().unwrap().stage, Stage::Load);
                 assert_eq!(state.grip().unwrap().collider.entity, log);
                 assert!(state.builder_goal().is_none());
                 return;
@@ -118,7 +118,7 @@ fn after_a_real_stall_the_builder_returns_to_the_log_it_saw_earlier() {
                 assert!(!visible(&state).contains(&log));
             }
         }
-        let b = state.builder.unwrap();
+        let b = state.bank_builder().unwrap();
         if let Some(job) = b.fetch() {
             if job.sightings().any(|s| s.rejected) {
                 assert!(stalled);
@@ -156,7 +156,7 @@ fn the_second_search_finds_unseen_wood_and_pulls_it_back_before_jumping_behind_i
     let mut pushed = false;
     while state.tick < 3 * CYCLE {
         walk(&mut state, 0., 1);
-        let b = state.builder.unwrap();
+        let b = state.bank_builder().unwrap();
         searched |= b
             .fetch()
             .is_some_and(|job| job.sightings().count() == 0 && state.control.walk < 0.);
@@ -275,7 +275,7 @@ fn a_blocked_pull_keeps_the_same_counterweight_through_the_detour() {
     while state.tick < 3 * CYCLE {
         let new_grip = state.grip().is_none();
         walk(&mut state, 0., 1);
-        let builder = state.builder.unwrap();
+        let builder = state.bank_builder().unwrap();
         if let Some(job) = builder.fetch()
             && job.target().is_some()
         {

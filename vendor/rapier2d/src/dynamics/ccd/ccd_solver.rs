@@ -3,43 +3,526 @@ use crate::alloc_prelude::*;
 #[cfg(feature = "ccd-diagnostics")]
 use crate::counters::ccd_probe::{self, Phase, PhaseSpan};
 use crate::dynamics::{IntegrationParameters, IslandManager, RigidBodyHandle, RigidBodySet};
+use crate::geometry::pair_bits::PairBits;
 use crate::geometry::{
-    BroadPhaseBvh, Collider, ColliderHandle, ColliderParent, ColliderSet, CollisionEvent,
+    Aabb, BroadPhaseBvh, Collider, ColliderHandle, ColliderParent, ColliderSet, CollisionEvent,
     NarrowPhase,
 };
-use crate::math::Real;
+use crate::math::{Real, Vector};
+use crate::parry::bounding_volume::BoundingVolume;
 use crate::parry::utils::SortedPair;
 use crate::pipeline::{ActiveHooks, EventHandler, PairFilterContext, PhysicsHooks, QueryFilter};
 use crate::prelude::{ActiveEvents, CollisionEventFlags};
 use alloc::collections::BinaryHeap;
 use parry::utils::hashmap::HashMap;
 
-/// Shape geometry is immutable throughout one `PhysicsPipeline::step`, even
-/// while collider poses change. Reuse compound thickness across candidate pairs,
-/// first-impact searches and motion-clamping passes within that step. This must
-/// remain step-local: discard it before callers can edit or replace colliders.
-/// It never enters persistent solver state or snapshots.
+/// Collider slots and local shapes stay fixed throughout one physics step.
+/// Reuse thickness across pairs and substeps, even when the solver changes
+/// velocities or poses. Drop this cache before any edits or slot reuse.
 #[derive(Default)]
-pub(crate) struct ThicknessCache(HashMap<ColliderHandle, Real>);
+pub(crate) struct ThicknessCache {
+    slots: Vec<Option<Real>>,
+    overflow_compounds: HashMap<ColliderHandle, Real>,
+    /// Cached inner clear disk `(center, r_in)` for one static polyline per step.
+    #[cfg(feature = "dim2")]
+    polyline_disk: Option<(ColliderHandle, Option<(Vector, Real)>)>,
+}
 
 impl ThicknessCache {
+    // Bound the allocation for a sparse arena. Above this limit retain
+    // the original compound cache and direct primitive queries.
+    const SLOT_LIMIT: usize = 1024;
+
+    #[inline]
     fn get(&mut self, handle: ColliderHandle, collider: &Collider) -> Real {
-        if let Some(_compound) = collider.shape.as_compound() {
-            #[cfg(feature = "ccd-diagnostics")]
+        #[cfg(feature = "ccd-diagnostics")]
+        if collider.shape.as_compound().is_some() {
             ccd_probe::compound_lookup();
-            *self.0.entry(handle).or_insert_with(|| {
-                #[cfg(feature = "ccd-diagnostics")]
-                ccd_probe::compound_miss(_compound.shapes().len());
-                #[cfg(feature = "ccd-diagnostics")]
-                let _span = PhaseSpan::new(Phase::CompoundThickness);
-                collider.shape.ccd_thickness()
-            })
+        }
+
+        let slot = handle.into_raw_parts().0 as usize;
+        if slot >= Self::SLOT_LIMIT {
+            if collider.shape.as_compound().is_some() {
+                return *self
+                    .overflow_compounds
+                    .entry(handle)
+                    .or_insert_with(|| Self::measure(collider));
+            }
+            return Self::measure(collider);
+        }
+
+        if slot >= self.slots.len() {
+            self.slots.resize((slot + 1).next_power_of_two(), None);
+        }
+        *self.slots[slot].get_or_insert_with(|| Self::measure(collider))
+    }
+
+    fn measure(collider: &Collider) -> Real {
+        #[cfg(feature = "ccd-diagnostics")]
+        let _span = if let Some(compound) = collider.shape.as_compound() {
+            ccd_probe::compound_miss(compound.shapes().len());
+            PhaseSpan::new(Phase::CompoundThickness)
         } else {
+            PhaseSpan::new(Phase::PrimitiveThickness)
+        };
+        collider.shape.ccd_thickness()
+    }
+
+    #[cfg(feature = "dim2")]
+    fn static_polyline_disk(
+        &mut self,
+        handle: ColliderHandle,
+        line: &parry::shape::Polyline,
+        pose: &crate::math::Pose,
+        world_aabb: Aabb,
+    ) -> Option<(Vector, Real)> {
+        if let Some((cached, disk)) = self.polyline_disk
+            && cached == handle
+        {
+            return disk;
+        }
+        let disk = static_polyline_clear_disk(line, pose, world_aabb);
+        if self.polyline_disk.is_none() {
+            self.polyline_disk = Some((handle, disk));
+        }
+        disk
+    }
+}
+
+/// Track first visits in one CCD search. Colliders cannot be inserted or
+/// removed during the search, so the arena slots alone identify the pair.
+/// Only membership matters here. Always process the first visit in BVH order.
+#[derive(Default)]
+struct PairsSeen {
+    bits: PairBits,
+    overflow: HashMap<SortedPair<u32>, ()>,
+}
+
+impl PairsSeen {
+    #[inline]
+    fn insert(&mut self, a: ColliderHandle, b: ColliderHandle) -> bool {
+        self.bits.insert(a, b).unwrap_or_else(|| {
+            let pair = SortedPair::new(a.into_raw_parts().0, b.into_raw_parts().0);
+            self.overflow.insert(pair, ()).is_none()
+        })
+    }
+}
+
+/// A world boundary can overlap every swept box yet have no contact points.
+/// Check at most one repeated polyline per search. The proof is valid only
+/// while this search holds the same immutable narrow phase.
+#[derive(Default)]
+enum PolylineContacts {
+    #[default]
+    Unseen,
+    Seen(ColliderHandle),
+    Empty(ColliderHandle),
+    Occupied,
+}
+
+impl PolylineContacts {
+    fn distance(
+        &mut self,
+        narrow_phase: &NarrowPhase,
+        a: ColliderHandle,
+        b: ColliderHandle,
+        co1: &Collider,
+        co2: &Collider,
+    ) -> Real {
+        #[cfg(feature = "ccd-diagnostics")]
+        let _contact_span = PhaseSpan::new(Phase::ContactLookup);
+
+        // Avoid scanning the neighbors of a line used only once. Other
+        // shapes can appear between two requests for the same line.
+        if matches!(self, Self::Unseen | Self::Seen(_)) {
+            let line = if co2.shape.as_polyline().is_some() {
+                Some(b)
+            } else if co1.shape.as_polyline().is_some() {
+                Some(a)
+            } else {
+                None
+            };
+            if let Some(line) = line {
+                if matches!(*self, Self::Seen(previous) if previous == line) {
+                    let empty = narrow_phase.contact_pairs_with(line).all(|pair| {
+                        #[cfg(feature = "ccd-diagnostics")]
+                        ccd_probe::polyline_pair();
+                        // Include speculative points, even without a solver contact.
+                        pair.manifolds.iter().all(|m| m.points.is_empty())
+                    });
+                    *self = if empty {
+                        Self::Empty(line)
+                    } else {
+                        Self::Occupied
+                    };
+                } else {
+                    *self = Self::Seen(line);
+                }
+            }
+        }
+
+        if matches!(*self, Self::Empty(line) if a == line || b == line) {
             #[cfg(feature = "ccd-diagnostics")]
-            let _span = PhaseSpan::new(Phase::PrimitiveThickness);
-            collider.shape.ccd_thickness()
+            ccd_probe::empty_polyline_hit();
+            return 0.0;
+        }
+
+        narrow_phase
+            .contact_pair(a, b)
+            .and_then(|p| p.find_deepest_contact())
+            .map(|c| c.1.dist)
+            .unwrap_or(0.0)
+    }
+}
+
+/// Partition enabled colliders relative to a reference velocity `v_ref`.
+///
+/// Any collider `c` with `dt * (|linvel_c - v_ref| + |angvel_c| * ccd_max_dist_c) < thickness_c`
+/// is co-moving. By the triangle inequality, any pair `(c1, c2)` of two co-moving
+/// colliders satisfies `dt * vel12(c1, c2) < thickness_c1 + thickness_c2`, so
+/// `TOIEntry::try_from_colliders_with_thickness` is guaranteed to return `None`
+/// for every co-moving/co-moving pair. Co-moving CCD bodies therefore only need
+/// to be tested against the small outlier list.
+#[cfg(feature = "dim2")]
+struct Outlier {
+    handle: ColliderHandle,
+    aabb: Aabb,
+    /// Signed thickness margin `thickness - dt * dev * 1.0001 - 1e-6` relative
+    /// to `v_ref`. Any partner with `margin1 + outlier.margin > 0.0` is
+    /// guaranteed to fail `TOIEntry`'s relative-travel threshold.
+    margin: Real,
+    /// If this outlier is a static non-sensor polyline, `(center, r_in)` where
+    /// every polyline segment lies at distance `>= r_in + 1e-2` from `center`.
+    clear_disk: Option<(Vector, Real)>,
+}
+
+#[cfg(feature = "dim2")]
+struct ComovingPartition {
+    v_ref: Vector,
+    outlier_bits: [u64; 16],
+    overflow_outliers: HashMap<ColliderHandle, ()>,
+    outliers: Vec<Outlier>,
+    /// Minimum margin across outliers without a `clear_disk`. If
+    /// `margin1 + min_non_disk_margin > 0.0`, no non-disk outlier can hit.
+    min_non_disk_margin: Real,
+    has_disk_outliers: bool,
+    /// Cached first static non-sensor polyline clear disk for fast outlier filtering.
+    polyline_disk: Option<(ColliderHandle, Vector, Real)>,
+}
+
+#[cfg(feature = "dim2")]
+impl ComovingPartition {
+    const MIN_ACTIVE_BODIES: usize = 16;
+    const MAX_OUTLIERS: usize = 256;
+    const BIT_LIMIT: u32 = 1024;
+
+    fn build(
+        dt: Real,
+        islands: &IslandManager,
+        bodies: &RigidBodySet,
+        colliders: &ColliderSet,
+        broad_phase: &BroadPhaseBvh,
+        thicknesses: &mut ThicknessCache,
+        skip_sensors: bool,
+    ) -> Option<Self> {
+        let mut active_count = 0usize;
+        for handle in islands.active_bodies() {
+            if bodies[handle].ccd.ccd_active {
+                active_count += 1;
+            }
+        }
+        if active_count < Self::MIN_ACTIVE_BODIES {
+            return None;
+        }
+
+        // Sample up to 9 strided active CCD velocities and take the
+        // component-wise median so a few fast projectiles cannot skew `v_ref`.
+        let stride = (active_count / 9).max(1);
+        let mut xs = [0.0 as Real; 9];
+        let mut ys = [0.0 as Real; 9];
+        let mut samples = 0usize;
+        let mut seen = 0usize;
+        for handle in islands.active_bodies() {
+            let rb = &bodies[handle];
+            if rb.ccd.ccd_active {
+                if seen % stride == 0 && samples < 9 {
+                    xs[samples] = rb.ccd_vels.linvel.x;
+                    ys[samples] = rb.ccd_vels.linvel.y;
+                    samples += 1;
+                }
+                seen += 1;
+            }
+        }
+        let xs = &mut xs[..samples];
+        let ys = &mut ys[..samples];
+        xs.sort_by(Real::total_cmp);
+        ys.sort_by(Real::total_cmp);
+        let v_ref = Vector::new(xs[samples / 2], ys[samples / 2]);
+        if !v_ref.x.is_finite() || !v_ref.y.is_finite() {
+            return None;
+        }
+
+        let mut outlier_bits = [0u64; 16];
+        let mut overflow_outliers = HashMap::default();
+        let mut outliers = Vec::new();
+        let mut min_non_disk_margin = Real::INFINITY;
+        let mut has_disk_outliers = false;
+        let mut polyline_disk = None;
+        let mut comoving_ccd = 0usize;
+
+        for leaf in broad_phase.tree.leaves(|_| true) {
+            let Some((co, handle)) = colliders.get_unknown_gen(leaf) else {
+                continue;
+            };
+            if !co.is_enabled() || (skip_sensors && co.is_sensor()) {
+                continue;
+            }
+            let rb = co.parent.map(|p| &bodies[p.handle]);
+            let linvel = rb.map(|b| b.ccd_vels.linvel).unwrap_or_default();
+            let angvel = rb.map(|b| b.ccd_vels.angvel).unwrap_or(0.0);
+            let max_dist = rb.map(|b| b.ccd.ccd_max_dist).unwrap_or(0.0);
+            let thickness = thicknesses.get(handle, co);
+            let lin_dev = if linvel == v_ref {
+                0.0
+            } else {
+                (linvel - v_ref).length()
+            };
+            let dev = lin_dev + angvel.abs() * max_dist;
+            let margin = if dev.is_finite() && thickness.is_finite() {
+                thickness - (dt * dev * 1.0001 + 1.0e-6)
+            } else {
+                Real::NEG_INFINITY
+            };
+
+            if margin > 0.0 {
+                if rb.is_some_and(|b| b.ccd.ccd_active) {
+                    comoving_ccd += 1;
+                }
+                continue;
+            }
+
+            if outliers.len() >= Self::MAX_OUTLIERS {
+                return None;
+            }
+
+            let slot = handle.into_raw_parts().0;
+            if slot < Self::BIT_LIMIT {
+                outlier_bits[(slot / 64) as usize] |= 1u64 << (slot % 64);
+            } else {
+                overflow_outliers.insert(handle, ());
+            }
+
+            let aabb = broad_phase
+                .tree
+                .leaf_node(slot)
+                .map(|node| node.aabb())
+                .unwrap_or_else(|| co.compute_aabb());
+
+            // Dynamic bodies without CCD have `ccd_vels` zeroed while `TOIEntry`
+            // still tests them at `next_position`, so only parentless colliders
+            // and stationary fixed bodies can certify a static clear disk.
+            let is_stationary_body =
+                rb.is_none_or(|b| b.is_fixed() && b.pos.position == b.pos.next_position);
+            let clear_disk = if !co.is_sensor()
+                && is_stationary_body
+                && linvel == Vector::ZERO
+                && angvel == 0.0
+                && let Some(line) = co.shape.as_polyline()
+            {
+                let disk = thicknesses.static_polyline_disk(handle, line, &co.pos.0, aabb);
+                if let Some((center, r_in)) = disk
+                    && polyline_disk.is_none()
+                {
+                    polyline_disk = Some((handle, center, r_in));
+                }
+                disk
+            } else {
+                None
+            };
+
+            if clear_disk.is_some() {
+                has_disk_outliers = true;
+            } else {
+                min_non_disk_margin = min_non_disk_margin.min(margin);
+            }
+
+            outliers.push(Outlier {
+                handle,
+                aabb,
+                margin,
+                clear_disk,
+            });
+        }
+
+        if comoving_ccd < Self::MIN_ACTIVE_BODIES {
+            return None;
+        }
+
+        Some(Self {
+            v_ref,
+            outlier_bits,
+            overflow_outliers,
+            outliers,
+            min_non_disk_margin,
+            has_disk_outliers,
+            polyline_disk,
+        })
+    }
+
+    #[inline]
+    fn fast_skip_single_ball(
+        &self,
+        ch1: ColliderHandle,
+        co1: &Collider,
+        rb1: &crate::dynamics::RigidBody,
+        dt: Real,
+        include_forces: bool,
+        thicknesses: &mut ThicknessCache,
+    ) -> bool {
+        if self.is_outlier(ch1) {
+            return false;
+        }
+        if self.outliers.is_empty() {
+            return true;
+        }
+        let dev1 = self.body_dev(rb1);
+        let t1 = thicknesses.get(ch1, co1);
+        let margin1 = t1 - (dt * dev1 * 1.0001 + 1.0e-6);
+        if margin1 + self.min_non_disk_margin <= 0.0 {
+            return false;
+        }
+        if !self.has_disk_outliers {
+            return true;
+        }
+        let Some(ball) = co1.shape.as_ball() else {
+            return false;
+        };
+        for outlier in &self.outliers {
+            if let Some((center, r_in)) = outlier.clear_disk
+                && margin1 + outlier.margin <= 0.0
+                && !ball_inside_clear_disk(co1, ball, rb1, dt, include_forces, center, r_in)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[inline]
+    fn body_dev(&self, rb: &crate::dynamics::RigidBody) -> Real {
+        (rb.ccd_vels.linvel - self.v_ref).length() + rb.ccd_vels.angvel.abs() * rb.ccd.ccd_max_dist
+    }
+
+    #[inline]
+    fn is_outlier(&self, handle: ColliderHandle) -> bool {
+        let slot = handle.into_raw_parts().0;
+        if slot < Self::BIT_LIMIT {
+            (self.outlier_bits[(slot / 64) as usize] & (1u64 << (slot % 64))) != 0
+        } else {
+            self.overflow_outliers.contains_key(&handle)
         }
     }
+}
+
+#[cfg(feature = "dim2")]
+fn static_polyline_clear_disk(
+    line: &parry::shape::Polyline,
+    pose: &crate::math::Pose,
+    world_aabb: Aabb,
+) -> Option<(Vector, Real)> {
+    if line.num_segments() == 0 {
+        return None;
+    }
+    let center = world_aabb.center();
+    if !center.x.is_finite() || !center.y.is_finite() {
+        return None;
+    }
+    let mut min_dist_sq = Real::INFINITY;
+    for seg in line.segments() {
+        let a = pose * seg.a;
+        let b = pose * seg.b;
+        let ab = b - a;
+        let ap = center - a;
+        let ab_len_sq = ab.length_squared();
+        let dist_sq = if ab_len_sq > 0.0 {
+            let t = (ap.dot(ab) / ab_len_sq).clamp(0.0, 1.0);
+            (center - (a + ab * t)).length_squared()
+        } else {
+            ap.length_squared()
+        };
+        if dist_sq < min_dist_sq {
+            min_dist_sq = dist_sq;
+        }
+    }
+    let r_in = min_dist_sq.sqrt() - 1.0e-2;
+    (r_in.is_finite() && r_in > 0.0).then_some((center, r_in))
+}
+
+#[cfg(feature = "dim2")]
+#[inline]
+fn aabb_inside_clear_disk(
+    aabb: &Aabb,
+    rb: &crate::dynamics::RigidBody,
+    dt: Real,
+    include_forces: bool,
+    center: Vector,
+    r_in: Real,
+) -> bool {
+    let radius = rb.ccd.ccd_max_dist + rb.mprops.local_mprops.local_com.length();
+    let rot_margin = radius * ((rb.ccd_vels.angvel * dt).powi(2) * 0.125).min(2.0);
+    let force_margin = if include_forces {
+        let lin_acc = (rb.forces.force * rb.mprops.effective_inv_mass).length();
+        let ang_acc = (rb.mprops.effective_world_inv_inertia * rb.forces.torque).abs();
+        (lin_acc + ang_acc * radius) * dt * dt
+    } else {
+        0.0
+    };
+    let margin = rot_margin + force_margin + 1.0e-3;
+    if !margin.is_finite() || !aabb.mins.is_finite() || !aabb.maxs.is_finite() {
+        return false;
+    }
+    let padded = aabb.loosened(margin);
+    let dx = (padded.mins.x - center.x)
+        .abs()
+        .max((padded.maxs.x - center.x).abs());
+    let dy = (padded.mins.y - center.y)
+        .abs()
+        .max((padded.maxs.y - center.y).abs());
+    dx * dx + dy * dy < r_in * r_in
+}
+
+#[cfg(feature = "dim2")]
+#[inline]
+fn ball_inside_clear_disk(
+    co: &Collider,
+    ball: &parry::shape::Ball,
+    rb: &crate::dynamics::RigidBody,
+    dt: Real,
+    include_forces: bool,
+    center: Vector,
+    r_in: Real,
+) -> bool {
+    let pos = co.pos.translation;
+    let linvel_bound = rb.ccd_vels.linvel.x.abs() + rb.ccd_vels.linvel.y.abs();
+    let mut lin_disp = linvel_bound * dt;
+    let mut ang_bound = rb.ccd_vels.angvel.abs() * dt;
+    if include_forces {
+        let lin_acc = (rb.forces.force * rb.mprops.effective_inv_mass).abs();
+        lin_disp += (lin_acc.x + lin_acc.y) * dt * dt;
+        let ang_acc = (rb.mprops.effective_world_inv_inertia * rb.forces.torque).abs();
+        ang_bound += ang_acc * dt * dt;
+    }
+    let local_com = rb.mprops.local_mprops.local_com;
+    let com = if local_com == Vector::ZERO {
+        rb.pos.position.translation
+    } else {
+        rb.pos.position * local_com
+    };
+    let r_com = (pos - com).abs();
+    let rot_disp = (r_com.x + r_com.y) * ang_bound.min(2.0);
+    let max_reach = ball.radius + lin_disp + rot_disp + 1.0e-3;
+    let limit = r_in - max_reach;
+    limit.is_finite() && limit > 0.0 && (pos - center).length_squared() < limit * limit
 }
 
 /// Returns `true` if the user's `filter_contact_pair` hook rejected this
@@ -219,13 +702,37 @@ impl CCDSolver {
             if let Some(co_parent) = co.parent {
                 let rb = &bodies[co_parent.handle];
                 if rb.is_ccd_active() {
-                    let predicted_pos = rb
-                        .pos
-                        .integrate_forces_and_velocities(dt, &rb.forces, &rb.vels, &rb.mprops);
-                    let next_position = predicted_pos * co_parent.pos_wrt_parent;
                     #[cfg(feature = "ccd-diagnostics")]
                     let bounds_span = PhaseSpan::new(Phase::Bounds);
-                    let swept_aabb = co.shape.compute_swept_aabb(&co.pos, &next_position);
+                    let swept_aabb = if let Some(ball) = co.shape.as_ball() {
+                        let p0 = co.pos.translation;
+                        let p1 = if co_parent.pos_wrt_parent == crate::math::Pose::IDENTITY
+                            && rb.mprops.local_mprops.local_com == Vector::ZERO
+                        {
+                            let new_linvel = rb.vels.linvel
+                                + (rb.forces.force * rb.mprops.effective_inv_mass) * dt;
+                            rb.pos.position.translation + new_linvel * dt
+                        } else {
+                            let predicted_pos = rb.pos.integrate_forces_and_velocities(
+                                dt,
+                                &rb.forces,
+                                &rb.vels,
+                                &rb.mprops,
+                            );
+                            (predicted_pos * co_parent.pos_wrt_parent).translation
+                        };
+                        let r = Vector::splat(ball.radius);
+                        Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r))
+                    } else {
+                        let predicted_pos = rb.pos.integrate_forces_and_velocities(
+                            dt,
+                            &rb.forces,
+                            &rb.vels,
+                            &rb.mprops,
+                        );
+                        let next_position = predicted_pos * co_parent.pos_wrt_parent;
+                        co.shape.compute_swept_aabb(&co.pos, &next_position)
+                    };
                     #[cfg(feature = "ccd-diagnostics")]
                     drop(bounds_span);
                     #[cfg(feature = "ccd-diagnostics")]
@@ -235,6 +742,17 @@ impl CCDSolver {
             }
         }
 
+        #[cfg(feature = "dim2")]
+        let partition = ComovingPartition::build(
+            dt,
+            islands,
+            bodies,
+            colliders,
+            broad_phase,
+            thicknesses,
+            true,
+        );
+
         let query_pipeline = broad_phase.as_query_pipeline(
             narrow_phase.query_dispatcher(),
             bodies,
@@ -242,7 +760,8 @@ impl CCDSolver {
             QueryFilter::default(),
         );
 
-        let mut pairs_seen = HashMap::default();
+        let mut pairs_seen = PairsSeen::default();
+        let mut contacts = PolylineContacts::default();
         let mut min_toi = dt;
 
         #[cfg(feature = "ccd-diagnostics")]
@@ -253,6 +772,19 @@ impl CCDSolver {
             let rb1 = &bodies[handle];
 
             if rb1.ccd.ccd_active {
+                #[cfg(feature = "dim2")]
+                if rb1.colliders.0.len() == 1
+                    && let Some(p) = partition.as_ref()
+                {
+                    let ch1 = rb1.colliders.0[0];
+                    let co1 = &colliders[ch1];
+                    if co1.is_sensor()
+                        || p.fast_skip_single_ball(ch1, co1, rb1, dt, true, thicknesses)
+                    {
+                        continue;
+                    }
+                }
+
                 let predicted_body_pos1 = rb1.pos.integrate_forces_and_velocities(
                     dt,
                     &rb1.forces,
@@ -271,6 +803,16 @@ impl CCDSolver {
                         continue; // Ignore sensors.
                     }
 
+                    #[cfg(feature = "dim2")]
+                    let comoving_outliers = partition
+                        .as_ref()
+                        .filter(|p| !p.is_outlier(*ch1))
+                        .map(|p| p.outliers.as_slice());
+                    #[cfg(feature = "dim2")]
+                    if let Some([]) = comoving_outliers {
+                        continue;
+                    }
+
                     let predicted_collider_pos1 = predicted_body_pos1 * co1_parent.pos_wrt_parent;
                     #[cfg(feature = "ccd-diagnostics")]
                     let bounds_span = PhaseSpan::new(Phase::Bounds);
@@ -280,24 +822,23 @@ impl CCDSolver {
                     #[cfg(feature = "ccd-diagnostics")]
                     drop(bounds_span);
 
-                    let candidates = query_pipeline.intersect_aabb_conservative(aabb1);
-                    #[cfg(feature = "ccd-diagnostics")]
-                    let candidates = ccd_probe::timed_candidates(candidates);
-                    for (ch2, _) in candidates {
+                    #[cfg(feature = "dim2")]
+                    let comoving_margin = comoving_outliers.map(|_| {
+                        let p = partition.as_ref().unwrap();
+                        let dev1 = p.body_dev(rb1);
+                        let t1 = thicknesses.get(*ch1, co1);
+                        t1 - (dt * dev1 * 1.0001 + 1.0e-6)
+                    });
+
+                    let mut check_candidate = |ch2: ColliderHandle| {
                         #[cfg(feature = "ccd-diagnostics")]
                         ccd_probe::candidate(Phase::FirstSearch);
                         if *ch1 == ch2 {
                             // Ignore self-intersection.
-                            continue;
+                            return;
                         }
 
-                        if pairs_seen
-                            .insert(
-                                SortedPair::new(ch1.into_raw_parts().0, ch2.into_raw_parts().0),
-                                (),
-                            )
-                            .is_none()
-                        {
+                        if pairs_seen.insert(*ch1, ch2) {
                             let co1 = &colliders[*ch1];
                             let co2 = &colliders[ch2];
 
@@ -311,26 +852,19 @@ impl CCDSolver {
                                     || !co1.flags.solver_groups.test(co2.flags.solver_groups)
                             // Apply solver groups.
                             {
-                                continue;
+                                return;
                             }
 
                             if pair_filtered_out_by_hooks(
                                 hooks, bodies, colliders, co1, co2, *ch1, ch2, bh1, bh2,
                             ) {
-                                continue;
+                                return;
                             }
 
                             // Most CCD candidates are rejected using shape thickness
                             // alone. Traverse the contact graph only if that check passes.
-                            let smallest_dist = || {
-                                #[cfg(feature = "ccd-diagnostics")]
-                                let _contact_span = PhaseSpan::new(Phase::ContactLookup);
-                                narrow_phase
-                                    .contact_pair(*ch1, ch2)
-                                    .and_then(|p| p.find_deepest_contact())
-                                    .map(|c| c.1.dist)
-                                    .unwrap_or(0.0)
-                            };
+                            let smallest_dist =
+                                || contacts.distance(narrow_phase, *ch1, ch2, co1, co2);
 
                             let rb2 = bh2.and_then(|h| bodies.get(h));
 
@@ -352,6 +886,45 @@ impl CCDSolver {
                                 min_toi = min_toi.min(toi.toi);
                             }
                         }
+                    };
+
+                    #[cfg(feature = "dim2")]
+                    if let Some(outliers) = comoving_outliers {
+                        let margin1 = comoving_margin.unwrap();
+                        for outlier in outliers {
+                            if margin1 + outlier.margin > 0.0 {
+                                continue;
+                            }
+                            if let Some((center, r_in)) = outlier.clear_disk
+                                && aabb_inside_clear_disk(&aabb1, rb1, dt, true, center, r_in)
+                            {
+                                continue;
+                            }
+                            if aabb1.intersects(&outlier.aabb) {
+                                check_candidate(outlier.handle);
+                            }
+                        }
+                        continue;
+                    }
+
+                    #[cfg(feature = "dim2")]
+                    let skip_polyline = partition
+                        .as_ref()
+                        .and_then(|p| p.polyline_disk)
+                        .filter(|&(_, center, r_in)| {
+                            aabb_inside_clear_disk(&aabb1, rb1, dt, true, center, r_in)
+                        })
+                        .map(|(h, _, _)| h);
+
+                    let candidates = query_pipeline.intersect_aabb_conservative(aabb1);
+                    #[cfg(feature = "ccd-diagnostics")]
+                    let candidates = ccd_probe::timed_candidates(candidates);
+                    for (ch2, _) in candidates {
+                        #[cfg(feature = "dim2")]
+                        if skip_polyline == Some(ch2) {
+                            continue;
+                        }
+                        check_candidate(ch2);
                     }
                 }
             }
@@ -407,7 +980,8 @@ impl CCDSolver {
         let dt = params.dt;
         let mut frozen = HashMap::<_, Real>::default();
         let mut all_toi = BinaryHeap::new();
-        let mut pairs_seen = HashMap::default();
+        let mut pairs_seen = PairsSeen::default();
+        let mut contacts = PolylineContacts::default();
         let mut min_overstep = dt;
 
         // Update the query pipeline with the colliders’ `next_position`.
@@ -419,7 +993,14 @@ impl CCDSolver {
                     let next_position = rb_next_pos * co_parent.pos_wrt_parent;
                     #[cfg(feature = "ccd-diagnostics")]
                     let bounds_span = PhaseSpan::new(Phase::Bounds);
-                    let swept_aabb = co.shape.compute_swept_aabb(&co.pos, &next_position);
+                    let swept_aabb = if let Some(ball) = co.shape.as_ball() {
+                        let r = Vector::splat(ball.radius);
+                        let p0 = co.pos.translation;
+                        let p1 = next_position.translation;
+                        Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r))
+                    } else {
+                        co.shape.compute_swept_aabb(&co.pos, &next_position)
+                    };
                     #[cfg(feature = "ccd-diagnostics")]
                     drop(bounds_span);
                     #[cfg(feature = "ccd-diagnostics")]
@@ -428,6 +1009,17 @@ impl CCDSolver {
                 }
             }
         }
+
+        #[cfg(feature = "dim2")]
+        let partition = ComovingPartition::build(
+            dt,
+            islands,
+            bodies,
+            colliders,
+            broad_phase,
+            thicknesses,
+            false,
+        );
 
         let query_pipeline = broad_phase.as_query_pipeline(
             narrow_phase.query_dispatcher(),
@@ -450,6 +1042,17 @@ impl CCDSolver {
             let rb1 = &bodies[handle];
 
             if rb1.ccd.ccd_active {
+                #[cfg(feature = "dim2")]
+                if rb1.colliders.0.len() == 1
+                    && let Some(p) = partition.as_ref()
+                {
+                    let ch1 = rb1.colliders.0[0];
+                    let co1 = &colliders[ch1];
+                    if p.fast_skip_single_ball(ch1, co1, rb1, dt, false, thicknesses) {
+                        continue;
+                    }
+                }
+
                 let predicted_body_pos1 = rb1.pos.integrate_forces_and_velocities(
                     dt,
                     &rb1.forces,
@@ -464,6 +1067,16 @@ impl CCDSolver {
                         .as_ref()
                         .expect("Could not find the ColliderParent component.");
 
+                    #[cfg(feature = "dim2")]
+                    let comoving_outliers = partition
+                        .as_ref()
+                        .filter(|p| !p.is_outlier(*ch1))
+                        .map(|p| p.outliers.as_slice());
+                    #[cfg(feature = "dim2")]
+                    if let Some([]) = comoving_outliers {
+                        continue;
+                    }
+
                     let predicted_collider_pos1 = predicted_body_pos1 * co_parent1.pos_wrt_parent;
                     #[cfg(feature = "ccd-diagnostics")]
                     let bounds_span = PhaseSpan::new(Phase::Bounds);
@@ -473,24 +1086,23 @@ impl CCDSolver {
                     #[cfg(feature = "ccd-diagnostics")]
                     drop(bounds_span);
 
-                    let candidates = query_pipeline.intersect_aabb_conservative(aabb1);
-                    #[cfg(feature = "ccd-diagnostics")]
-                    let candidates = ccd_probe::timed_candidates(candidates);
-                    for (ch2, _) in candidates {
+                    #[cfg(feature = "dim2")]
+                    let comoving_margin = comoving_outliers.map(|_| {
+                        let p = partition.as_ref().unwrap();
+                        let dev1 = p.body_dev(rb1);
+                        let t1 = thicknesses.get(*ch1, co1);
+                        t1 - (dt * dev1 * 1.0001 + 1.0e-6)
+                    });
+
+                    let mut check_candidate = |ch2: ColliderHandle| {
                         #[cfg(feature = "ccd-diagnostics")]
                         ccd_probe::candidate(Phase::ClampSearch);
                         if *ch1 == ch2 {
                             // Ignore self-intersection.
-                            continue;
+                            return;
                         }
 
-                        if pairs_seen
-                            .insert(
-                                SortedPair::new(ch1.into_raw_parts().0, ch2.into_raw_parts().0),
-                                (),
-                            )
-                            .is_none()
-                        {
+                        if pairs_seen.insert(*ch1, ch2) {
                             let co1 = &colliders[*ch1];
                             let co2 = &colliders[ch2];
 
@@ -501,26 +1113,19 @@ impl CCDSolver {
                             if bh1 == bh2
                                 || !co1.flags.collision_groups.test(co2.flags.collision_groups)
                             {
-                                continue;
+                                return;
                             }
 
                             if pair_filtered_out_by_hooks(
                                 hooks, bodies, colliders, co1, co2, *ch1, ch2, bh1, bh2,
                             ) {
-                                continue;
+                                return;
                             }
 
                             // Most CCD candidates are rejected using shape thickness
                             // alone. Traverse the contact graph only if that check passes.
-                            let smallest_dist = || {
-                                #[cfg(feature = "ccd-diagnostics")]
-                                let _contact_span = PhaseSpan::new(Phase::ContactLookup);
-                                narrow_phase
-                                    .contact_pair(*ch1, ch2)
-                                    .and_then(|p| p.find_deepest_contact())
-                                    .map(|c| c.1.dist)
-                                    .unwrap_or(0.0)
-                            };
+                            let smallest_dist =
+                                || contacts.distance(narrow_phase, *ch1, ch2, co1, co2);
 
                             let rb1 = bh1.map(|h| &bodies[h]);
                             let rb2 = bh2.map(|h| &bodies[h]);
@@ -550,6 +1155,49 @@ impl CCDSolver {
                                 }
                             }
                         }
+                    };
+
+                    // `aabb1` integrates `rb1.forces` while `TOIEntry` sweeps
+                    // unforced `rb1.ccd_vels`; include the force margin so a
+                    // decelerating body whose forced AABB shrinks inside `r_in`
+                    // cannot skip a boundary impact.
+                    #[cfg(feature = "dim2")]
+                    if let Some(outliers) = comoving_outliers {
+                        let margin1 = comoving_margin.unwrap();
+                        for outlier in outliers {
+                            if margin1 + outlier.margin > 0.0 {
+                                continue;
+                            }
+                            if let Some((center, r_in)) = outlier.clear_disk
+                                && aabb_inside_clear_disk(&aabb1, rb1, dt, true, center, r_in)
+                            {
+                                continue;
+                            }
+                            if aabb1.intersects(&outlier.aabb) {
+                                check_candidate(outlier.handle);
+                            }
+                        }
+                        continue;
+                    }
+
+                    #[cfg(feature = "dim2")]
+                    let skip_polyline = partition
+                        .as_ref()
+                        .and_then(|p| p.polyline_disk)
+                        .filter(|&(_, center, r_in)| {
+                            aabb_inside_clear_disk(&aabb1, rb1, dt, true, center, r_in)
+                        })
+                        .map(|(h, _, _)| h);
+
+                    let candidates = query_pipeline.intersect_aabb_conservative(aabb1);
+                    #[cfg(feature = "ccd-diagnostics")]
+                    let candidates = ccd_probe::timed_candidates(candidates);
+                    for (ch2, _) in candidates {
+                        #[cfg(feature = "dim2")]
+                        if skip_polyline == Some(ch2) {
+                            continue;
+                        }
+                        check_candidate(ch2);
                     }
                 }
             }
@@ -668,15 +1316,7 @@ impl CCDSolver {
 
                     // Most CCD candidates are rejected using shape thickness
                     // alone. Traverse the contact graph only if that check passes.
-                    let smallest_dist = || {
-                        #[cfg(feature = "ccd-diagnostics")]
-                        let _contact_span = PhaseSpan::new(Phase::ContactLookup);
-                        narrow_phase
-                            .contact_pair(*ch1, ch2)
-                            .and_then(|p| p.find_deepest_contact())
-                            .map(|c| c.1.dist)
-                            .unwrap_or(0.0)
-                    };
+                    let smallest_dist = || contacts.distance(narrow_phase, *ch1, ch2, co1, co2);
 
                     if let Some(toi) = TOIEntry::try_from_colliders_with_thickness(
                         query_pipeline.dispatcher,

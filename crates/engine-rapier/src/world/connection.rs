@@ -24,6 +24,9 @@ use rapier2d::prelude::{
 };
 use serde::{Deserialize, Serialize};
 
+mod flexure;
+pub use flexure::{Flexure, FlexureSample};
+
 use super::{BodyId, JointEntry, JointId, PhysicsId, PhysicsWorld, PhysicsWorldError, finite_vec2};
 
 /// Marks the connection section that follows a snapshot's other sections.
@@ -74,7 +77,9 @@ pub struct AnchorSpec {
 enum Joining {
     Weld,
     Hinge,
+    Flexure,
     Anchor,
+    FlexibleAnchor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -381,7 +386,7 @@ impl PhysicsWorld {
         let root_pose = *self.raw.bodies[root_handle].position();
         let body_pose = *self.raw.bodies[body_handle].position();
         let joint: GenericJoint = match joining {
-            Joining::Hinge => {
+            Joining::Hinge | Joining::Flexure => {
                 let stiffness = hinge_stiffness(&connection);
                 let ratio = damping_ratio(connection.region().material().damping);
                 let inertia = inertia_about(&self.raw.bodies[body_handle], frame.translation);
@@ -401,7 +406,7 @@ impl PhysicsWorld {
                     )
                     .build()
             }
-            Joining::Anchor => {
+            Joining::Anchor | Joining::FlexibleAnchor => {
                 let (pull, turn) = (anchor_stiffness(&connection), hinge_stiffness(&connection));
                 // No axis is locked: an undamped force-based spring holds
                 // each.
@@ -426,6 +431,11 @@ impl PhysicsWorld {
         };
         let inserted = self.insert_raw_joint(id, root_body, body, joint);
         debug_assert!(inserted, "a checked identity and bodies");
+        // Flexures lose only the energy of the spring the host softens.
+        // Running the sustained law as well would charge the same bend twice.
+        if matches!(joining, Joining::Flexure | Joining::FlexibleAnchor) {
+            return Ok(());
+        }
         self.connections.insert(
             id,
             ConnectionRecord {

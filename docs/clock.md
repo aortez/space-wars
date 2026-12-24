@@ -321,7 +321,7 @@ Controls, is Lively by default. Steady keeps both lamps at rest whatever goes
 on, and an outage under way skips to its warm-up. Lively lamps act under every
 event profile, Off included, where they follow a player's duck. The setting is
 saved with the others. In both it is on the Look page, between Theme and
-Fonts, and Left and Right switch it, as they change every setting there.
+Afterglow. Left and Right switch it.
 
 | Pause menu | Scenario Settings | Portrait |
 | --- | --- | --- |
@@ -1169,7 +1169,7 @@ restart and a relaunch.
 ## Events
 
 Choose **Clock → Settings → Event Profile** using touch, keyboard, or gamepad.
-The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, **Snow**, **Evergreen**, and **Cocoa** controls select the periodic event mix.
+The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, **Snow**, **Evergreen**, **Cocoa** and **Game of Life** controls select the periodic event mix.
 **Digit Slide** enables minute-change transitions. All switches
 default to On and are saved with the other Clock settings. These values
 can also be changed live through **Pause → Settings → Events**, without relaunching.
@@ -1211,6 +1211,7 @@ the Off profile still disables every automatic event.
 | `coins` | Lit cells turn into coins that drop, roll and pile; a magpie carries three or four off, and the rest fly home | 0.6 s minting + 7 s cascade + 34.3 s gathering + 2.6 s reform | 45 s |
 | `tanks` | Two CPU tanks duel on destructible hills below the reading, whose lit cells stop their shells | At most 129 s, including entry, a sudden death and departure | 120 s |
 | `chess` | A duck and a crow play a slow game of chess below the reading, in the run's arena | At most 10 min, including setting up and leaving | 120 s after departure |
+| `life` | [Game of Life](#game-of-life) on the face and garden | Up to 16, 30 or 52 s | 120 s |
 
 Falling, Meltdown, the Digit Slide, the drains of Rain and the Aquarium, and
 the spider's visit go at the display's pace, so the table gives their lengths
@@ -1223,6 +1224,79 @@ portrait. Falling lasts 9.7 s on the HyperPixel and 16.2 s in portrait,
 Meltdown 16.5 s and 27.5 s, the Digit Slide 1.55 s and 2.58 s and Rain's drain
 38.8 s and 64.7 s, and a spider's visit lasts at most 58 s and 97 s, with up
 to 20 s and 33 s more to finish leaving.
+
+### Game of Life
+
+Pause Clock and choose **Events → Game of Life** to try it in a quiet room.
+For a particular performance, go to **Settings → Events → Room → Game of Life**,
+step left or right to a name, then press **Play**. The setting takes effect
+at the next visit. Off stops automatic selection and keeps the last choice
+available for a manual preview. **Next Event** ends Life and returns to Clock.
+
+The large digits, the colon and visible garden break into small square cells.
+Watch for the first growth around the edges of the numbers. New cells flash
+gold as the pattern evolves. In a rewind they flash violet as the same
+generations play back, all the way to the original reading. **Look → Afterglow**
+keeps the **current** time visible throughout.
+
+If the time still reads 12:34, the four digits settle into place together.
+At 12:35 the first three digits settle in 700 ms, then the 4 becomes a 5.
+At an hour change the moving digits follow one another from right to left,
+140 ms apart. Each place loses its Afterglow as it becomes solid. A clock
+correction during the return changes the destination without starting over.
+
+![The first three digits have settled. The last 4 is still made of cells, with Embers showing the new 5 behind it.](screenshots/clock/life-minute.png)
+
+| Performance | Starting cells per digit square, before thinning | Generations per second | Longest visit | Random draw |
+| --- | --- | --- | --- | --- |
+| Bloom | 3 × 3 | 10 | 30 s | 35% |
+| Quick | 2 × 2 | 15 | 16 s | 25% |
+| Rewind | 4 × 4 | 10 | 30 s | 35% |
+| Long rewind | 4 × 4 | 10 | 52 s | 5% |
+
+**Random** picks once per visit. All four include two seconds to enter and
+two seconds to reform. Bloom and Quick dissolve directly into the new face.
+Rewind allows 183 forward generations and Long rewind allows 348. Playback
+starts at 30 generations per second and slows over the last seven generations.
+In the last second of playback the original digits fill in from the edges
+toward the colon and hold briefly.
+
+At each ordinary Calm or Demo deadline, Clock looks at the performance Life
+would play. If the next minute falls within three seconds of the planned
+start of reverse playback, eligible Life gets three times its usual weight
+in the event draw. This favors starts at seconds 37–42 for Rewind and 21–26
+for Long rewind. Clock keeps the usual deadlines, cooldowns and repeat rules.
+The table gives the preset draw before this timing preference. A board that
+settles early can still finish before the minute changes. Manual previews
+start immediately when the room is free.
+
+The board fits between the rails, canopy and floor, with at most 160 cells
+on either axis. Clock samples the active font and the shapes it draws for
+soil, moss, shoots, evergreen wood, foliage and loose objects. A seeded draw
+leaves small holes in the opening picture. No more cells are planted after
+that. Each generation follows Conway's rules. A live cell survives with two
+or three live neighbors, and an empty cell with exactly three becomes alive.
+Cells beyond the edge are dead. An empty board ends evolution immediately.
+A still board or a loop up to eight generations long ends it after two
+complete repeats. Moving patterns can keep going.
+
+Life waits for a known time, a closed ceiling and a room clear of visitors,
+players and other events. The room stays suspended throughout the visit.
+Objects keep their identities and velocities, and the garden spends no
+water or growth time. Opening the menu pauses Life too. On return the
+usual surface rules apply once to the latest reading, including any font
+or format change. If Clock loses the time, it returns to dashes. A resize
+ends the performance and uses the usual room remap.
+
+From an idle Clock, run `spacewars-cli clock trigger life`. During the
+visit, `spacewars-cli clock state --json` reports the current reading,
+`phase` and `phase_tick`. The `life` object reports the chosen preset, seed,
+grid, digit and scenery counts, active ticks and limit, generation, live
+population and reason evolution ended. During playback, `generation_ticks`
+tracks the slowing pace. The object disappears when the room resumes.
+The event catalog reports `blocked_by_life` for a conflict with this visit.
+Use `spacewars-cli clock wait --event life --phase evolving` to catch the first
+generations. On a rewind, `--phase rewinding --timeout 45s` waits for playback.
 
 ### Tanks
 
@@ -5918,7 +5992,7 @@ and a request for any other reports that the spider is visiting; another
 Spider admission waits for its visit to end, and the spider itself waits for a
 duck, a crow or an event it would not keep live. While the birds are at the
 chess board, Next has them pack up and starts nothing until they have gone
-([When the birds come](#when-the-birds-come)). Preferences are unchanged. The Clock action protocol is version 18; `NextEvent`
+([When the birds come](#when-the-birds-come)). Preferences are unchanged. During Game of Life, Next returns to the live scene. The Clock action protocol is version 20. `NextEvent`
 (kind 6) has no payload after the version prefix.
 Physical cabinet mappings are documented in [Picade controls](picade.md).
 
@@ -6369,19 +6443,14 @@ suppression and zero-body/zero-collider/closed-floor cleanup are also checked.
 Every case is bounded to 5,580 ticks, a visit and 25 seconds more for event
 cleanup after the duck has gone.
 
-Dry controls still require zero collision-recovery ticks. Rain-cleared controls
-must exit from the last bank with dry, grounded footing and recovery finished.
-They need not have zero recovery: altered arrival timing can bring a duck into
-contact with the opening physical exit flap. The focused seed-2 Careful/Light
-fixture covers this at all three layouts, observes the actual panel contact,
-requires one lost-support recovery within one second at the duck's full pace
-without an escape jump, and retains tick-by-tick replay and complete cleanup.
-At the world's pace the duck walks into the swinging panel on the last bank at
-tick 2403, recovery runs at 2406–2420, and the duck exits at 2467. Before
-[#894](https://github.com/aortez/space-wars/issues/894) the fixture was the
-seed-1 Flowing duck, which met the panel at tick 1250; at the world's pace no
-Flowing duck of seeds 0–15 meets it. No collision response, movement tuning or
-visit deadline was changed for this regression.
+Dry and rain-cleared controls must exit from the last bank with dry, grounded
+footing and recovery finished. The opening exit flap can knock a duck off its
+feet even in a dry room. A dry recovery requires a visible exit and a contact
+with the flap in the preceding solver sample. The duck must recover once,
+within two seconds at its own pace, without an escape jump. Flowing seeds 0
+and 7 exercise this on all three layouts. The focused rain-cleared fixture
+uses Flowing seed 7 in a light shower and checks for one lost-support recovery
+within one second, also without an escape jump.
 
 Run the small suite or explicitly opt into the sweep:
 
@@ -6667,13 +6736,38 @@ Clock's pause menu, over the paused Clock, and the launcher's **Scenario
 Settings** for Clock. Each opens on a short top page: **Look** and **Events**,
 each with a summary of what it holds, then **Back**. Scenario Settings add
 **Renderer** and **Raster Scale** after Events, as every scenario's settings
-have them, and **Start Game** beside Back. **Look** holds Time, Date, Theme and Lamps, then **Fonts**,
-which opens the font picker. **Events** holds How often, then the events under
+have them, and **Start Game** beside Back. **Look** holds Time, Date, Theme,
+Lamps, Afterglow, Fonts and Artwork. **Events** holds How often, then the events under
 **Digits**, **Visitors** and **Room**. Each event's row has its switch, or for
-Crow, Marquee and Rain a choice of Off or one of their values, and in the
+Crow, Duck, Marquee, Game of Life, Snow and Rain a choice of Off or one of their values, and in the
 pause menu a **Play** button. The line under the rows says what the focused row
 does. The rows come from the client's Clock settings table, so a setting added
 there appears on its page in both menus.
+
+**Afterglow** keeps a faint reading on the wall during Falling, Explosion,
+Coins, Meltdown and Game of Life. It follows the current time, font and colors, even when
+the pieces still spell the previous minute. It fades away as the pieces
+return. The light adds no physical surfaces or shadows.
+
+**Random** is the default. Each event has a 5% chance of **Constellations**.
+**Pinpoints**, **Embers** and **Ghost digits** split the remaining 95%
+equally. The choice lasts for the whole event, even across a minute change
+or a visitor's arrival. Switching back to Random during an event restores
+its original choice.
+
+Choose **Look → Afterglow** and step left or right to compare styles on
+the same 12:34 sample. You can keep any style for every event. **Pinpoints**
+marks each lit cell with a small dot. **Embers** adds softly pulsing halos.
+**Ghost digits** shades the full squares. **Constellations** alternates fine
+points with twinkling diamonds. **Off** leaves the usual dark guides and
+blinking colon.
+
+![Pinpoints, Embers, Ghost digits and Constellations during the same Falling event](screenshots/clock/afterglow.png)
+
+To compare them in motion, pause Clock and choose **Events → Falling**.
+Once the digits drop, pause again and open **Settings → Look → Afterglow**.
+Changing the style keeps the pieces in place until you resume. The launcher
+saves its choice when you start Clock.
 
 Pause menu:
 
@@ -7931,7 +8025,7 @@ captures, run wait and screenshot in the same SSH session; do not manually race
 the animation or sleep a guessed duration. A screenshot captures the next
 available rendered frame, not an exact simulation tick.
 
-`clock state` uses schema version **38** and reports scenario-instance revision,
+`clock state` uses schema version **39** and reports scenario-instance revision,
 event ID, lifecycle (`idle`, `active`, `cooldown`), active event kind, event-local
 phase (`falling`, `reforming`, `cycling`, `melting`, `draining`, `opening`, `running`,
 `exiting`, `resetting`, `presenting`, `sliding`, `raining`, `growing`, `snowing`, `settling`, `clearing`, `warning`, `exploding`, `arriving`, `leaving`), pause state, profile, schedule, current
@@ -8024,19 +8118,22 @@ to the chess board while there is one, and `chess_run` the run's match in
 hand, its last departure and its last refusal, between visits as well
 ([Seeing the board in the real client](#seeing-the-board-in-the-real-client)).
 `chess_run` and the visit's time and ending default to null or zero when
-reading older payloads. Use matching client and CLI builds. Version 38
+reading older payloads. Use matching client and CLI builds. Version 39 adds Game of Life, the `life_preset` setting and the suspension diagnostics. Version 38
 adds the Fireside Cocoa event, the `snow_amount` setting, and deep snowpack
 diagnostics (`deep_drift` and `peak_drift_milli`).
 Clock requests and replies must use the current schema. The internal
-Clock action payload is version 18.
+Clock action payload is version 20.
 Event ordinals 0–9 are unchanged. Cell Swap is 10, Snow is 17, Evergreen is
-18, and Cocoa is 19. Configure contains a little-endian u32 switch mask
-(bits 0–19, one per event, with unknown bits rejected),
+18, Cocoa is 19 and Game of Life is 20. Configure contains a little-endian u32 switch mask
+(bits 0–20, one per event, with unknown bits rejected),
 validated recipe and rain-amount bytes, a `show_date` byte (0/1),
 font ID, rotation (0/1) and nonempty four-bit font-pool bytes, a crow-water-tolerance
 byte (0 Varied, 1 Shy, 2 Hardy), a lamps byte (0 Steady, 1 Lively), a theme byte
 (0 Auto, 1 Normal, 2 Christmas), a duck-brains byte (0 Mix, 1 Neural, 2 Scripted),
-a snow-amount byte (0 Varied, 1 Flurry, 2 Deep), and 1–32 message bytes. Kind 10 carried a theme
+a snow-amount byte (0 Varied, 1 Flurry, 2 Deep), an afterglow byte (0 Off,
+1 Pinpoints, 2 Embers, 3 Ghost digits, 4 Constellations, 5 Random), a Life preset byte
+(0 Random, 1 Bloom, 2 Quick, 3 Rewind, 4 Long rewind), and 1–32 message
+bytes. Kind 10 carried a theme
 on its own in version 14 and is not reused. Reading actions contain either three time bytes or those
 same bytes followed by a little-endian u16 year and u8 month/day. Actions of
 any other version are rejected. Observation version 2 appends `show_date`, year/month/day
@@ -8068,7 +8165,7 @@ arena's counts, claims, run totals and last step, and `clock events` shows each
 event's refusal.
 
 `clock message TEXT` requires a paused active Clock. The raw request
-includes schema version 38, `message`, `expected_scenario_revision`, and
+includes schema version 39, `message`, `expected_scenario_revision`, and
 `expected_message`.
 The CLI fetches both guards automatically; `--expect-scenario-revision` can pin
 the instance explicitly. Only the message is changed, using the latest values
@@ -8086,10 +8183,10 @@ a pending trigger. `clock wait` binds to the current instance by default and
 fails if it changes. `--timeout` bounds the entire CLI operation. Structured
 failures retain the current Clock state when available, including on timeout.
 Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
-tick. A raw `clock trigger` request must include schema version 38, `event`
+tick. A raw `clock trigger` request must include schema version 39, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`,
 `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`,
-`tanks`, `chess`, `snow`, `evergreen` or `cocoa`), `expected_scenario_revision`, and
+`tanks`, `chess`, `snow`, `evergreen`, `cocoa` or `life`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
 
 ## Verification

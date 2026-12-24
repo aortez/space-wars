@@ -601,6 +601,26 @@ fn simulated_controller_uses_shared_clock_routing_and_bounded_single_edges() {
     assert!(!gamepads.borrow().has_simulated());
 }
 
+#[test]
+fn art_studio_repeats_navigation_but_never_activations_over_settings() {
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let window = MainWindow::new().unwrap();
+    for launcher in [false, true] {
+        window.set_launcher_visible(launcher);
+        window.set_launcher_settings_visible(launcher);
+        window.set_ingame_clock_visible(!launcher);
+        window.set_art_visible(true);
+        for code in 0..=3 {
+            assert!(may_repeat(&window, code));
+        }
+        assert!(!may_repeat(&window, UiAction::Confirm.code()));
+        assert!(!may_repeat(&window, UiAction::Start.code()));
+        window.set_art_visible(false);
+        assert!(!may_repeat(&window, UiAction::Left.code()));
+        assert!(!may_repeat(&window, UiAction::Right.code()));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_held_controller_direction_changes_a_clock_setting_once_but_still_moves_through_rows() {
@@ -1098,8 +1118,10 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     assert!(input.borrow_mut().take_controls_requested());
 
     use crate::clock_menu::{self, Menu, Page};
+    use slint::Model;
     let page = || clock_menu::page(&window);
     let focus = || window.get_ingame_clock_focus_index();
+    let back = || clock_menu::page_rows(&window, Menu::Pause).row_count() as i32;
     clock_menu::publish(&window, &engine_common::ClockSettings::default());
     // The host opens the Clock's pause menu on its first page: Resume, Play
     // as, Invite, Events, Settings and More, with no Back, and around from
@@ -1164,9 +1186,9 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     window.set_ingame_clock_focus_index(12);
     key(&window, Key::UpArrow);
     assert_eq!(focus(), 10);
-    window.set_ingame_clock_focus_index(23);
+    window.set_ingame_clock_focus_index(back() - 1);
     key(&window, Key::DownArrow);
-    assert_eq!(focus(), 24);
+    assert_eq!(focus(), back());
     key(&window, Key::DownArrow);
     assert_eq!(focus(), 0);
     // Back returns to the top page on Events. A on Look opens it, and A on
@@ -1179,7 +1201,7 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     let fonts_opened = Rc::new(Cell::new(false));
     let opened = Rc::clone(&fonts_opened);
     window.on_clock_fonts_open(move || opened.set(true));
-    window.set_ingame_clock_focus_index(4);
+    clock_menu::show(&window, Menu::Pause, Page::Look, Some("fonts"));
     key(&window, Key::Return);
     assert!(fonts_opened.get());
     key(&window, Key::Escape);
@@ -1227,7 +1249,7 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     key(&window, Key::Return);
     assert_eq!((page(), focus()), (Page::Start, 0));
     key(&window, Key::UpArrow);
-    assert_eq!(focus(), 16);
+    assert_eq!(focus(), back());
     key(&window, Key::Return);
     assert_eq!((page(), focus()), (Page::Activities, 3));
     // More holds Controls, Restart, Return to Launcher and App Settings, then
@@ -1378,6 +1400,45 @@ fn click(window: &MainWindow, x: f32, y: f32) {
             position,
             button: slint::platform::PointerEventButton::Left,
         });
+}
+
+#[test]
+fn scorched_seat_key_keeps_pointer_buttons_and_pause_available() {
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let window = MainWindow::new().unwrap();
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(800.0, 480.0));
+    window.set_launcher_scenario("scorched-earth".into());
+    window.set_launcher_visible(false);
+    window.set_scenario_pointer_enabled(true);
+    let presses = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&presses);
+    window.on_scenario_pointer(move |_, _, phase| {
+        if phase == 0 {
+            seen.set(seen.get() + 1);
+        }
+    });
+    let paused = Rc::new(Cell::new(false));
+    let pause = Rc::clone(&paused);
+    window.on_keyboard_action(move |action, _| pause.set(action == 5));
+    window.show().unwrap();
+
+    // A tap selects a tank. Holding the same key with K toggles the crest.
+    key(&window, Key::Tab);
+    click(&window, 670., 38.);
+    assert_eq!(presses.get(), 1);
+    window.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Tab.into(),
+    });
+    key(&window, "k");
+    window.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Tab.into(),
+    });
+    key(&window, Key::Escape);
+    assert!(paused.get());
+    click(&window, 400., 135.);
+    assert_eq!(presses.get(), 2);
 }
 
 #[test]

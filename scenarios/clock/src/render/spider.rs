@@ -3,6 +3,7 @@
 //! primitives, shared by the raster and vector adapters, scaled by the
 //! spider's own radius so it fits the digits of any layout.
 
+use super::creature_art::{Artwork, Sprite};
 use super::*;
 use crate::spider::SpiderFixtureState;
 use engine_common::RenderLine;
@@ -49,33 +50,25 @@ pub(super) fn render_hatch(frame: &mut RenderFrame, layout: Layout) {
     }
 }
 
+pub(super) const RADIUS_PIXELS: f32 = 6.0;
+
+struct Pose {
+    center: Vec2,
+    up: Vec2,
+    radius: f32,
+    facing: f32,
+    hanging: bool,
+    gait: f32,
+    line: Option<Vec2>,
+    shot: Option<Vec2>,
+}
+
 /// The spider at `state`, facing the way it last crawled.
 pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState, layout: Layout) {
     let unit = layout.room_unit();
     let spider = &state.spider;
     let r = spider.radius;
     let center = spider.position;
-    let point = |p: Vec2| RenderPoint::new(p.x, p.y);
-    if let Some(line) = spider.line {
-        frame.push_primitive(
-            CREATURE_LAYER,
-            RenderPrimitive::Line(RenderLine::new(
-                point(center),
-                point(line.anchor),
-                Stroke::new(SILK, (0.16 * r / unit).max(0.8)),
-            )),
-        );
-    }
-    if let Some(shot) = spider.shot {
-        frame.push_primitive(
-            CREATURE_LAYER,
-            RenderPrimitive::Line(RenderLine::new(
-                point(center),
-                point(shot.tip),
-                Stroke::new(SILK, (0.1 * r / unit).max(0.6)),
-            )),
-        );
-    }
     // The back faces `up`; the legs reach from the body's sides down toward
     // whatever it holds, or dangle when it hangs or falls.
     let up = spider.up;
@@ -91,6 +84,83 @@ pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState, layout
     // A gait from how far along the surface the body has come, so the feet
     // step as it crawls and rest when it stops.
     let gait = center.dot(side) / (0.9 * r);
+    let pose = Pose {
+        center,
+        up,
+        radius: r,
+        facing,
+        hanging,
+        gait,
+        line: spider.line.map(|line| line.anchor),
+        shot: spider.shot.map(|shot| shot.tip),
+    };
+    Sprite::Spider.with_art(|art| draw(frame, pose, unit, art));
+}
+
+pub(super) fn preview(
+    frame: &mut RenderFrame,
+    layout: Layout,
+    art: &Artwork,
+    sample: creature_art::Pose,
+) {
+    let radius = layout.pitch;
+    let phase = sample.motion.unwrap_or(0.0);
+    let hanging = sample.accessory;
+    let swing = if hanging {
+        libm::sinf(phase) * 0.24
+    } else {
+        0.0
+    };
+    let up = Vec2::Y.rotate_radians(swing);
+    let anchor = Vec2::Y * (2.1 * radius);
+    let pose = Pose {
+        center: anchor - up * (2.1 * radius),
+        up,
+        radius,
+        facing: if sample.left { -1.0 } else { 1.0 },
+        hanging,
+        gait: phase * 2.0,
+        line: hanging.then_some(anchor),
+        shot: None,
+    };
+    // Stroke widths are screen pixels on the 288px-high preview canvas.
+    draw(frame, pose, frame.camera.height / 288.0, Some(art));
+}
+
+fn draw(frame: &mut RenderFrame, pose: Pose, unit: f32, art: Option<&Artwork>) {
+    let Pose {
+        center,
+        up,
+        radius: r,
+        facing,
+        hanging,
+        gait,
+        line,
+        shot,
+    } = pose;
+    let side = Vec2::new(up.y, -up.x);
+    let point = |p: Vec2| RenderPoint::new(p.x, p.y);
+    let silk_width = if art.is_some() { 0.055 } else { 0.16 };
+    if let Some(line) = line {
+        frame.push_primitive(
+            CREATURE_LAYER,
+            RenderPrimitive::Line(RenderLine::new(
+                point(center),
+                point(line),
+                Stroke::new(SILK, (silk_width * r / unit).max(0.8)),
+            )),
+        );
+    }
+    if let Some(shot) = shot {
+        frame.push_primitive(
+            CREATURE_LAYER,
+            RenderPrimitive::Line(RenderLine::new(
+                point(center),
+                point(shot),
+                Stroke::new(SILK, (0.1 * r / unit).max(0.6)),
+            )),
+        );
+    }
     let legs = [(0.6, 0.45), (1.05, 0.7), (1.5, 0.7), (1.9, 0.45)];
     for sign in [-1.0_f32, 1.0] {
         for (index, (spread, lift)) in legs.into_iter().enumerate() {
@@ -102,6 +172,28 @@ pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState, layout
                 )
             };
             let reach = if hanging { 0.8 } else { 1.0 };
+            if art.is_some() {
+                // Two open strokes leave room between the legs even when
+                // enlarged. Fan the knees behind the wider pixel body.
+                let lift = [0.03, 0.47, 0.78, 0.61][index];
+                let across = |x, y| center + side * (sign * x * r) + up * (y * r);
+                let knee = across(1.05 + 0.24 * index as f32, lift * reach);
+                let foot = across(
+                    0.85 + 0.41 * index as f32 + step,
+                    if hanging { -0.55 } else { -0.95 },
+                );
+                for (from, to) in [(center, knee), (knee, foot)] {
+                    frame.push_primitive(
+                        CREATURE_LAYER,
+                        RenderPrimitive::Line(RenderLine::new(
+                            point(from),
+                            point(to),
+                            Stroke::new(LEGS, (0.09 * r / unit).max(0.8)),
+                        )),
+                    );
+                }
+                continue;
+            }
             let knee =
                 center + side * (sign * (0.55 + spread * 0.55) * r) + up * (lift * r * reach);
             let foot = center + side * ((sign * spread + step) * r)
@@ -115,6 +207,29 @@ pub(super) fn render(frame: &mut RenderFrame, state: &SpiderFixtureState, layout
                 }),
             );
         }
+    }
+    if let Some(art) = art {
+        let pixel = r / RADIUS_PIXELS;
+        let corner = |x: usize, y: usize| {
+            point(
+                center
+                    + side * ((x as f32 - RADIUS_PIXELS) * facing * pixel)
+                    + up * ((RADIUS_PIXELS - y as f32) * pixel),
+            )
+        };
+        art.strips(0, |start, end, row, color| {
+            let quad = vec![
+                corner(start, row),
+                corner(start, row + 1),
+                corner(end, row + 1),
+                corner(end, row),
+            ];
+            frame.push_primitive(
+                CREATURE_LAYER,
+                RenderPrimitive::Polygon(RenderPolygon::filled(quad, color)),
+            );
+        });
+        return;
     }
     frame.push_primitive(
         CREATURE_LAYER,

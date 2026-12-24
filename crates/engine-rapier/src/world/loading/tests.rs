@@ -489,6 +489,157 @@ fn episode_and_registry_limits_reject_without_partial_admission() {
     assert_eq!(world.loading.as_ref().unwrap().next_episode, 1);
 }
 
+// A ball against the back of the fixed slab, clear of the moving slab.
+fn add_wall_ball(world: &mut PhysicsWorld, n: u64, y: f32) {
+    assert!(world.insert_body(
+        body(n),
+        BodySpec {
+            position: Vec2::new(1.75, y),
+            can_sleep: false,
+            ..Default::default()
+        },
+        &[ColliderSpec::ball(collider(n, 0), 0.25)]
+    ));
+    let token = world.create_loading_region(region(n), body(n)).unwrap();
+    let source = ContactSource {
+        region: token,
+        patch: 0,
+    };
+    world.bind_loading_collider(collider(n, 0), source).unwrap();
+}
+
+// The first slab leaves the wall as a ball starts touching its other side.
+// The old episode keeps the only slot for two ticks of separation.
+fn full_wall() -> (PhysicsWorld, EpisodeEvent) {
+    let config = CaptureConfig {
+        max_episodes: 1,
+        separation_grace_seconds: 2.0 * DT,
+        ..Default::default()
+    };
+    let (mut world, _) = slabs(1, 0.0, 0.0, false, config);
+    world.step(DT);
+    let first = transitions(&world)[0];
+    assert!(world.set_pose(body(1), -Vec2::X * 2.0, 0.0, true));
+    add_wall_ball(&mut world, 3, -0.5);
+    (world, first)
+}
+
+#[test]
+fn parted_pairs_free_their_slots_while_new_pairs_keep_arriving() {
+    for second_ball in [false, true] {
+        let (mut world, first) = full_wall();
+        if second_ball {
+            add_wall_ball(&mut world, 4, 0.5);
+        }
+        world.step(DT);
+        let limit = Some(CaptureRejection::EpisodeLimit);
+        assert_eq!(world.loading_diagnostics().last_rejection, limit);
+        assert!(world.loading_batches().is_empty());
+
+        world.step(DT);
+        let ended = EpisodeEvent {
+            transition: EpisodeTransition::End,
+            ..first
+        };
+        if second_ball {
+            // The old episode ends on time even though the two new pairs
+            // still don't fit. Neither gets the slot until one leaves.
+            assert_eq!(world.loading_diagnostics().last_rejection, limit);
+            assert_eq!(transitions(&world), [ended]);
+            assert!(world.loading_batches()[0].contacts.is_empty());
+            assert!(world.loading.as_ref().unwrap().episodes.is_empty());
+            assert!(world.remove_entity(PhysicsId::new(4)));
+            world.step(DT);
+        } else {
+            assert_eq!(transitions(&world).first(), Some(&ended));
+        }
+        assert_eq!(world.loading_diagnostics().rejected_batches, 0);
+        let admitted = starts(&world);
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(admitted[0].id, EpisodeId(first.id.0 + 1));
+        assert_eq!(admitted[0].sources[1].region.id, region(3));
+        world.step(DT);
+        assert!(transitions(&world).is_empty());
+        assert_eq!(
+            world.loading_batches()[0].contacts[0].episode,
+            Some(admitted[0].id)
+        );
+    }
+}
+
+#[test]
+fn a_return_during_overflow_resets_absence_and_a_partial_scan_cannot_end_the_pair() {
+    let (mut world, first) = full_wall();
+    // A complete return between two one-tick absences resets the timer,
+    // even though every batch overflows.
+    for x in [-2.0, 0.0, -2.0] {
+        assert!(world.set_pose(body(1), Vec2::X * x, 0.0, true));
+        world.step(DT);
+        assert_eq!(
+            world.loading_diagnostics().last_rejection,
+            Some(CaptureRejection::EpisodeLimit)
+        );
+        assert!(world.loading_batches().is_empty());
+    }
+
+    add_wall_ball(&mut world, 4, 0.5);
+    world
+        .loading
+        .as_mut()
+        .unwrap()
+        .config
+        .max_contacts_per_batch = 1;
+    world.step(DT);
+    assert_eq!(
+        world.loading_diagnostics().last_rejection,
+        Some(CaptureRejection::ContactLimit)
+    );
+    assert!(world.loading_batches().is_empty());
+    let episode = world.loading.as_ref().unwrap().episodes[&first.sources];
+    assert_eq!(episode.id, first.id);
+    assert_eq!(episode.absent_seconds, f64::from(DT));
+}
+
+#[test]
+fn ends_at_the_episode_limit_must_fit_the_step_together() {
+    let config = CaptureConfig {
+        max_episodes: 2,
+        separation_grace_seconds: 0.0,
+        ..Default::default()
+    };
+    let (mut world, _) = slabs(1, 0.0, 0.0, false, config);
+    add_wall_ball(&mut world, 3, 0.0);
+    world.step(DT);
+    let mut expected = transitions(&world);
+    assert_eq!(expected.len(), 2);
+    for event in &mut expected {
+        event.transition = EpisodeTransition::End;
+    }
+    assert!(world.set_pose(body(1), -Vec2::X * 2.0, 0.0, true));
+    assert!(world.set_pose(body(3), Vec2::X * 4.0, 0.0, true));
+    for (n, y) in [(4, -0.75), (5, 0.0), (6, 0.75)] {
+        add_wall_ball(&mut world, n, y);
+    }
+    world.loading.as_mut().unwrap().config.max_records_per_step = 1;
+    world.step(DT);
+    assert_eq!(
+        world.loading_diagnostics().last_rejection,
+        Some(CaptureRejection::StepLimit)
+    );
+    assert!(world.loading_batches().is_empty());
+    assert_eq!(world.loading.as_ref().unwrap().episodes.len(), 2);
+
+    world.loading.as_mut().unwrap().config.max_records_per_step = 2;
+    world.step(DT);
+    assert_eq!(
+        world.loading_diagnostics().last_rejection,
+        Some(CaptureRejection::EpisodeLimit)
+    );
+    assert_eq!(transitions(&world), expected);
+    assert_eq!(world.loading.as_ref().unwrap().records, 2);
+    assert!(world.loading.as_ref().unwrap().episodes.is_empty());
+}
+
 #[test]
 fn snapshot_continues_contact_episodes_and_accepts_legacy_worlds() {
     let (mut world, _) = slabs(2, 3.0, 0.0, false, CaptureConfig::default());

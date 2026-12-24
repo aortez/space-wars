@@ -102,16 +102,51 @@ class PackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             stage = root / 'payload'
-            (stage / 'assets').mkdir(parents=True)
-            for name in ('engine-client.exe', 'run-software.cmd', 'build-info.json', 'assets/runtime.dll'):
+            files = {'engine-client.exe', 'run-software.cmd', 'build-info.json', 'assets/runtime.dll',
+                     'clock-art.cmd', 'Clock Art/duck.png'}
+            for name in files:
+                (stage / name).parent.mkdir(parents=True, exist_ok=True)
                 (stage / name).write_bytes(name.encode())
             result = self.invoke("Write-Checksums (Join-Path $env:TEST_DIRECTORY 'payload')", root)
             self.assertEqual(result.returncode, 0, result.stderr)
             lines = (stage / 'SHA256SUMS').read_text(encoding='utf-8-sig').splitlines()
             entries = dict(line.split('  ', 1)[::-1] for line in lines)
-            self.assertEqual(set(entries), {'engine-client.exe', 'run-software.cmd', 'build-info.json', 'assets/runtime.dll'})
+            self.assertEqual(set(entries), files)
             for name, digest in entries.items():
                 self.assertEqual(digest, hashlib.sha256((stage / name).read_bytes()).hexdigest())
+
+    def test_extracted_client_requires_the_packaged_drawings_before_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage = root / 'stage'
+            extracted = root / 'extracted client'
+            (stage / 'Clock Art').mkdir(parents=True)
+            for name in ('engine-client.exe', 'run-software.cmd', 'clock-art.cmd'):
+                (stage / name).write_bytes(name.encode())
+            for pose in ('duck', 'crow', 'crow-peck', 'magpie', 'magpie-peck',
+                         'neon-tetra', 'zebra-danio', 'corydoras', 'spider', 'spaceling'):
+                (stage / 'Clock Art' / f'{pose}.png').write_bytes(pose.encode())
+            validate = ("Assert-ExtractedClient (Join-Path $env:TEST_DIRECTORY 'stage') "
+                        "(Join-Path $env:TEST_DIRECTORY 'extracted client')")
+            result = self.invoke("""
+                Compress-Archive "$env:TEST_DIRECTORY/stage/*" "$env:TEST_DIRECTORY/windows-client.zip"
+                Expand-Archive "$env:TEST_DIRECTORY/windows-client.zip" "$env:TEST_DIRECTORY/extracted client"
+            """ + validate, root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for name, data in [('Clock Art/crow-peck.png', None), ('Clock Art/duck.png', b''),
+                               ('Clock Art/neon-tetra.png', None), ('Clock Art/spider.png', None),
+                               ('Clock Art/spaceling.png', None),
+                               ('clock-art.cmd', b'changed')]:
+                with self.subTest(name=name):
+                    path = extracted / name
+                    if data is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(data)
+                    result = self.invoke(validate, root)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(name, result.stderr)
+                    shutil.copyfile(stage / name, path)
 
     def test_reviewed_software_wrapper_bytes(self):
         expected = ('@echo off\nsetlocal\ncd /d "%~dp0"\n'
@@ -213,16 +248,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('github.run_attempt', upload['with']['name'])
         self.assertEqual(job['outputs']['artifact'], '${{ steps.evidence.outputs.artifact-id }}')
         diagnostics = [s for j in ci['jobs'].values() for s in j['steps']
-                       if s.get('with', {}).get('name') == 'linux-test-timings'
+                       if 'linux-test-timings' in s.get('with', {}).get('name', '')
                        or 'ui-functional-test-artifacts' in s.get('with', {}).get('name', '')]
-        self.assertEqual(len(diagnostics), 2)
+        self.assertEqual(len(diagnostics), 4)
         self.assertTrue(all(s['with']['retention-days'] == '14' for s in diagnostics))
 
     def test_parallel_jobs_retain_the_existing_checks(self):
         ci = self.load('ci.yml')
         jobs = ci['jobs']
         self.assertEqual(set(jobs), {
-            'ota-publisher', 'yocto-tools', 'nes-core', 'linux-workspace', 'linux-headless', 'linux-ui',
+            'ota-publisher', 'yocto-tools', 'nes-core', 'linux-workspace',
+            'linux-headless', 'linux-headless-2', 'linux-headless-3', 'linux-ui',
             'linux-graphics', 'physics-diagnostics', 'simulation-math', 'linux-validation', 'clock-extended',
             'spacewars-extended', 'spacewars-recovery', 'spacewars-ai-regression', 'windows-client',
             'aarch64-core', 'windows-release',
@@ -232,7 +268,8 @@ class WorkflowTests(unittest.TestCase):
                 continue
             if name not in ('clock-extended', 'spacewars-extended'):
                 self.assertNotIn('if', job, name)
-            if name in ('linux-headless', 'linux-ui', 'clock-extended', 'spacewars-extended'):
+            if name in ('linux-headless', 'linux-headless-2', 'linux-headless-3',
+                        'linux-ui', 'clock-extended', 'spacewars-extended'):
                 self.assertEqual(job['needs'], 'linux-workspace')
                 self.assertEqual(job['runs-on'], jobs['linux-workspace']['runs-on'])
                 runs = '\n'.join(s.get('run', '') for s in job['steps'])
@@ -267,11 +304,26 @@ class WorkflowTests(unittest.TestCase):
         })
         self.assertNotIn('schedule', self.load('ui-functional.yml')['on'])
 
+    def test_workspace_tests_are_partitioned_into_three_shards_and_keep_all_reports(self):
+        jobs = self.load('ci.yml')['jobs']
+        for shard, name in ((1, 'linux-headless'), (2, 'linux-headless-2'), (3, 'linux-headless-3')):
+            headless = jobs[name]
+            self.assertEqual(headless['name'], f'Linux workspace tests ({shard}/3)')
+            self.assertNotIn('strategy', headless)
+            steps = {s.get('name'): s for s in headless['steps']}
+            run = steps['Run workspace tests without compiling']
+            self.assertEqual(run['env']['WORKSPACE_PARTITION'], f'count:{shard}/3')
+            self.assertIn('--partition "$WORKSPACE_PARTITION" --no-tests fail', run['run'])
+            upload = steps['Upload timing and diagnostic evidence']
+            self.assertEqual(upload['if'], 'always()')
+            self.assertEqual(upload['with']['name'], f'linux-test-timings-{shard}')
+
     def test_required_linux_check_rejects_failures_skips_and_cancellation(self):
         job = self.load('ci.yml')['jobs']['linux-validation']
         self.assertEqual(job['name'], 'Linux workspace')
         self.assertEqual(set(job['needs']), {
-            'linux-workspace', 'linux-headless', 'linux-ui', 'linux-graphics', 'physics-diagnostics',
+            'linux-workspace', 'linux-headless', 'linux-headless-2', 'linux-headless-3',
+            'linux-ui', 'linux-graphics', 'physics-diagnostics',
             'simulation-math',
         })
         self.assertEqual(job['if'], '${{ always() }}')

@@ -19,7 +19,7 @@ class PublisherPolicyTests(unittest.TestCase):
             result = helper.workflow(raw, path, events, jobs)
             self.assertEqual(result.sha256, helper.digest(raw))
             self.assertEqual(result.jobs, jobs)
-        self.assertEqual(len(helper.CI_JOBS), 15)
+        self.assertEqual(len(helper.CI_JOBS), 17)
         self.assertEqual(result.skipped_jobs, tuple(dict(helper.CI_EXTENDED_JOBS)))
 
     def test_ci_opt_in_jobs_do_not_make_required_qualification_optional(self):
@@ -29,6 +29,7 @@ class PublisherPolicyTests(unittest.TestCase):
                        lambda v: v['jobs']['clock-extended'].pop('if'),
                        lambda v: v['jobs']['clock-extended'].update({'continue-on-error': 'true'}),
                        lambda v: v['jobs'].pop('clock-extended'),
+                       lambda v: v['jobs']['linux-headless'].update(name='Unreviewed workspace'),
                        lambda v: v['jobs']['linux-ui'].update(name='Unreviewed UI'),
                        lambda v: v['jobs']['linux-ui']['steps'][3].update(uses='actions/download-artifact@v4')):
             value = copy.deepcopy(original)

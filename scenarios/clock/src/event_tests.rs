@@ -29,6 +29,7 @@ fn ready(profile: ClockEventProfile, seed: u64) -> ClockState {
                 snow: false,
                 evergreen: false,
                 cocoa: false,
+                life: false,
             },
             ..ClockConfig::default()
         },
@@ -435,8 +436,8 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
     };
     // The hills need a clear floor. This seed visits them before a
     // permanent resident can occupy either bank.
-    let mut a = ClockScenario::init(config, 20);
-    let mut b = ClockScenario::init(config, 20);
+    let mut a = ClockScenario::init(config, 6);
+    let mut b = ClockScenario::init(config, 6);
     let reading = ClockAction::set_reading(ClockReading::new(23, 58, 0).unwrap());
     ClockScenario::step(&mut a, std::slice::from_ref(&reading), Duration::ZERO);
     ClockScenario::step(&mut b, &[reading], Duration::ZERO);
@@ -490,6 +491,7 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
         assert_eq!(a.spider_state(), b.spider_state());
         assert_eq!(a.marquee_state(), b.marquee_state());
         assert_eq!(a.cell_swap_state(), b.cell_swap_state());
+        assert_eq!(a.life_state(), b.life_state());
         assert_eq!(a.chess_state(), b.chess_state());
         assert_eq!(a.snow_state(), b.snow_state());
         if a.simulation_tick().is_multiple_of(60) {
@@ -975,6 +977,7 @@ fn slot_machine_reports_a_preview_only_when_a_person_asked_for_one() {
         snow: false,
         evergreen: false,
         cocoa: false,
+        life: false,
     };
     let mut state = ready(ClockEventProfile::Demo, 7);
     let mut settings = state.settings();

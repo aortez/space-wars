@@ -19,6 +19,7 @@ pub(crate) mod loose;
 pub(super) use loose::render_loose;
 mod destruction;
 mod diagnostics;
+pub(super) mod fracture;
 pub use diagnostics::TerrainDiagnostics;
 mod motion_trace;
 pub(super) use motion_trace::capture_motion;
@@ -64,6 +65,7 @@ pub(super) struct TerrainState {
     pub planets: BTreeMap<usize, PlanetTerrain>,
     pub fragments: BTreeMap<u64, TerrainFragment>,
     pub wood: BTreeMap<PhysicsId, engine_rapier::tree::LooseWood>,
+    pub workshop: Option<Box<surface_sortie::workshop::Workshop>>,
     pending: Vec<PendingEdit>,
     pending_blasts: Vec<(PhysicsId, RadialImpulse)>,
     pub loose: Option<LooseTerrain>,
@@ -72,6 +74,10 @@ pub(super) struct TerrainState {
     pub last_capacity_rejection: Option<engine_rapier::terrain::ReleaseCapacity>,
     next_fragment: u64,
     pub fixture: bool,
+    /// Orbital Siege uses the sortie cannon and load-bearing detached terrain.
+    pub siege: bool,
+    pub fracture: Option<Box<fracture::Trial>>,
+    pub rockfall: Option<Box<fracture::rockfall::Rockfall>>,
     pub legacy_services: bool,
     pub follow_ship: bool,
     previous_controls: [bool; 2],
@@ -92,6 +98,7 @@ impl Default for TerrainState {
             planets: BTreeMap::new(),
             fragments: BTreeMap::new(),
             wood: BTreeMap::new(),
+            workshop: None,
             pending: Vec::new(),
             pending_blasts: Vec::new(),
             loose: None,
@@ -99,6 +106,9 @@ impl Default for TerrainState {
             last_capacity_rejection: None,
             next_fragment: FRAGMENT_ID_BASE,
             fixture: false,
+            siege: false,
+            fracture: None,
+            rockfall: None,
             legacy_services: true,
             follow_ship: false,
             previous_controls: [false; 2],
@@ -162,6 +172,15 @@ impl SpacewarsState {
         } else {
             field
         };
+        self.install_planet_field(index, field)
+    }
+
+    pub(super) fn install_planet_field(
+        &mut self,
+        index: usize,
+        field: Terrain,
+    ) -> Result<(), TerrainError> {
+        let planet = self.planets[index];
         let geometry = TerrainGeometry::with_surface(&field, self.terrain.surface);
         let radius = planet.radius * BODY_BOUNDS_RADIUS_SCALE;
         let footing =
@@ -389,6 +408,7 @@ pub(super) fn commit(state: &mut SpacewarsState) {
     let pending = std::mem::take(&mut state.terrain.pending);
     #[cfg(feature = "ccd-diagnostics")]
     let releases_span = step_diagnostics::Scope::new("terrain.releases");
+    fracture::commit(state);
     let pending = loose::commit_releases(state, pending);
     #[cfg(feature = "ccd-diagnostics")]
     drop(releases_span);
@@ -503,6 +523,7 @@ pub(super) fn commit(state: &mut SpacewarsState) {
     #[cfg(feature = "ccd-diagnostics")]
     let deposits_span = step_diagnostics::Scope::new("terrain.deposits");
     loose::commit_deposits(state);
+    fracture::settle(state);
     #[cfg(feature = "ccd-diagnostics")]
     drop(deposits_span);
     #[cfg(feature = "ccd-diagnostics")]
@@ -534,6 +555,9 @@ pub(crate) fn refresh_planet_terrain(state: &mut SpacewarsState, planet_index: u
 
 fn reconcile_support(state: &mut SpacewarsState) {
     for (&index, terrain) in &state.terrain.planets {
+        if state.physics.material_queries_dirty && !state.terrain.wood.is_empty() {
+            loose::release_unsupported_wood(&mut state.physics.world, terrain, &state.terrain.wood);
+        }
         if terrain.supported {
             continue;
         }
@@ -557,6 +581,11 @@ fn reconcile_support(state: &mut SpacewarsState) {
 
 pub(super) fn queue_cannon_hits(state: &mut SpacewarsState) {
     state.terrain.cannon_struck.clear();
+    // The fracture trial needs the weapon ledger to settle the shot first.
+    // Consuming the shell here would also give it a second, radial crater.
+    if state.terrain.fracture.is_some() {
+        return;
+    }
     if state.terrain.planets.is_empty() {
         return;
     }

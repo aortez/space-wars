@@ -28,7 +28,9 @@ CI_JOBS = (
         'Test recorded bot-trip analysis', 'Build optimized Linux test executables',
         'Verify unchanged builds reuse compiled artifacts', 'Verify PR UI selection',
         'Archive tests for independent runners')),
-    ('Linux workspace tests', ('Run workspace tests without compiling',)),
+    ('Linux workspace tests (1/3)', ('Run workspace tests without compiling',)),
+    ('Linux workspace tests (2/3)', ('Run workspace tests without compiling',)),
+    ('Linux workspace tests (3/3)', ('Run workspace tests without compiling',)),
     ('PR UI smoke', ('Run UI workflows without compiling',)),
     ('GPU kiosk and vendored renderers', (
         'Test vendored LinuxKMS input and presentation renderers',
@@ -51,7 +53,9 @@ CI_EXTENDED_JOBS = (
     ('Clock extended / ${{ matrix.suite }}', ('Run extended deterministic sweep',)),
     ('Extended normal-match and arena parity', ('Compare normal matches against the deterministic arena',)),
 )
-CI_UI_NAME = "${{ inputs.full && format('Full UI workflows ({0}/4)', matrix.shard) || 'PR UI smoke' }}"
+CI_MATRIX_NAMES = {
+    "${{ inputs.full && format('Full UI workflows ({0}/4)', matrix.shard) || 'PR UI smoke' }}": 'PR UI smoke',
+}
 
 
 def workflow(raw, path, events, jobs):
@@ -69,8 +73,8 @@ def workflow(raw, path, events, jobs):
     actual = {}
     for job in value['jobs'].values():
         name = job.get('name') if isinstance(job, dict) else None
-        if is_ci and name == CI_UI_NAME:
-            name = 'PR UI smoke'
+        if is_ci:
+            name = CI_MATRIX_NAMES.get(name, name)
         if (not isinstance(job, dict) or 'uses' in job or 'permissions' in job or 'environment' in job
                 or job.get('continue-on-error', 'false') != 'false'
                 or name not in expected or name in actual):

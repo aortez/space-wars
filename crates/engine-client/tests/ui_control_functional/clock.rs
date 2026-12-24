@@ -6,6 +6,228 @@ use std::collections::BTreeMap;
 
 #[test]
 #[ignore = "requires an explicit display and real client"]
+fn art_studio_navigates_the_library_and_invites_the_selected_creature() {
+    run_functional_test("clock-art-library", |h| {
+        let launcher = h.wait_until_ready();
+        let birds = h.activate_guarded("launcher.art-studio", &launcher);
+        let group = h.press_guarded(UiAction::Up, &birds);
+        assert_eq!(selected_control(&group), "art.birds");
+        let fish = h.press_guarded(UiAction::Right, &group);
+        let fish = h.press_guarded(UiAction::Confirm, &fish);
+        assert_eq!(control_value(&fish, "art.neon-tetra"), Some("On"));
+        assert!(!control_ids(&fish).contains(&"art.duck"));
+        let tetra = h.press_guarded(UiAction::Down, &fish);
+        assert_eq!(selected_control(&tetra), "art.neon-tetra");
+        let danio = h.activate_guarded("art.zebra-danio", &tetra);
+        assert_eq!(control_value(&danio, "art.zebra-danio"), Some("On"));
+        let cory = h.activate_guarded("art.corydoras", &danio);
+        let turning = h.activate_guarded("art.accessory", &cory);
+        assert_eq!(control_value(&turning, "art.accessory"), Some("On"));
+        h.press_guarded(UiAction::Start, &turning);
+        let gameplay = h.wait_clock_screen(UiScreen::Gameplay, turning.revision);
+        let deadline = Instant::now() + TRANSITION_TIMEOUT;
+        while h.clock_state().aquarium.is_none() {
+            assert!(Instant::now() < deadline, "fish did not start Aquarium");
+            thread::sleep(POLL_INTERVAL);
+        }
+        // The spider cannot share Aquarium. Studio explains that the trial
+        // will resume the current event, and leaves the school in the room.
+        let settings = h.open_clock_settings(&gameplay, UiScreen::PauseClock);
+        let look = h.activate_guarded("pause.clock.look", &settings);
+        let artwork = h.activate_guarded("pause.clock.artwork", &look);
+        let studio = h.activate_guarded("pause.clock.art-studio", &artwork);
+        assert_eq!(control_value(&studio, "art.try"), None);
+        let busy = h.activate_guarded("art.spider", &studio);
+        assert!(control_value(&busy, "art.try").unwrap().contains("spider"));
+        h.capture_screenshot("spider-waits-for-aquarium.png");
+        h.activate_guarded("art.try", &busy);
+        let resumed = h.wait_clock_screen(UiScreen::Gameplay, busy.revision);
+        assert_eq!(resumed.scenario_revision, gameplay.scenario_revision);
+        assert!(h.clock_state().aquarium.is_some());
+        h.pause_guarded(&resumed);
+        let menu = h.wait_clock_screen(UiScreen::PauseMain, resumed.revision);
+        h.clock_more("pause.return-to-launcher", &menu);
+        let launcher = h.wait_clock_screen(UiScreen::LauncherMain, menu.revision);
+        let studio = h.activate_guarded("launcher.art-studio", &launcher);
+        let spider = h.activate_guarded("art.spider", &studio);
+        assert_eq!(control_value(&spider, "art.try"), None);
+        assert_eq!(control_value(&spider, "art.spider"), Some("On"));
+        assert_eq!(control_value(&spider, "art.accessory"), Some("Off"));
+        assert!(!control_ids(&spider).contains(&"art.corydoras"));
+        let animate = h.press_guarded(UiAction::Down, &spider);
+        assert_eq!(selected_control(&animate), "art.animate");
+        let spider = h.press_guarded(UiAction::Up, &animate);
+        assert_eq!(selected_control(&spider), "art.spider");
+        h.activate_guarded("art.try", &spider);
+        h.wait_clock_screen(UiScreen::Gameplay, spider.revision);
+        let deadline = Instant::now() + TRANSITION_TIMEOUT;
+        while h.clock_state().spider.is_none() {
+            assert!(Instant::now() < deadline, "spider did not arrive");
+            thread::sleep(POLL_INTERVAL);
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires an explicit display and real client"]
+fn art_studio_brings_the_spaceling_straight_to_the_digits() {
+    run_functional_test("clock-art-spaceling", |h| {
+        let launcher = h.wait_until_ready();
+        let studio = h.activate_guarded("launcher.art-studio", &launcher);
+        let birds = h.press_guarded(UiAction::Up, &studio);
+        let pilot = h.press_guarded(UiAction::Left, &birds);
+        assert_eq!(selected_control(&pilot), "art.spaceling");
+        let pilot = h.press_guarded(UiAction::Confirm, &pilot);
+        assert_eq!(control_value(&pilot, "art.spaceling"), Some("On"));
+        assert!(!control_ids(&pilot).contains(&"art.duck"));
+        let follow = h.press_guarded(UiAction::Down, &pilot);
+        assert_eq!(selected_control(&follow), "art.follow");
+        assert_eq!(control_value(&follow, "art.follow"), Some("On"));
+        let jet = h.activate_guarded("art.accessory", &follow);
+        assert_eq!(control_value(&jet, "art.accessory"), Some("On"));
+        h.capture_screenshot("spaceling-jetpack.png");
+        h.press_guarded(UiAction::Start, &jet);
+        let game = h.wait_clock_screen(UiScreen::Gameplay, jet.revision);
+        let clock = h.clock_state();
+        assert!(clock.tanks.is_none());
+        assert!(clock.stranded.unwrap().spaceling.is_some());
+        let settings = h.open_clock_settings(&game, UiScreen::PauseClock);
+        let look = h.activate_guarded("pause.clock.look", &settings);
+        let artwork = h.activate_guarded("pause.clock.artwork", &look);
+        let studio = h.activate_guarded("pause.clock.art-studio", &artwork);
+        assert_eq!(selected_control(&studio), "art.spaceling");
+        let full = h.activate_guarded("art.follow", &studio);
+        assert_eq!(control_value(&full, "art.follow"), Some("Off"));
+        h.activate_guarded("art.try", &full);
+        let resumed = h.wait_clock_screen(UiScreen::Gameplay, studio.revision);
+        assert_eq!(resumed.scenario_revision, game.scenario_revision);
+        let same = h.clock_state().stranded.unwrap();
+        assert_eq!(same.accounting.stranded, 1);
+        assert!(same.spaceling.is_some());
+
+        // Restart keeps the last settings page but retires the trial pack.
+        h.pause_guarded(&resumed);
+        let menu = h.wait_clock_screen(UiScreen::PauseMain, resumed.revision);
+        h.clock_more("pause.restart", &menu);
+        let fresh = h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+        assert_ne!(fresh.scenario_revision, resumed.scenario_revision);
+        let art = h.open_clock_settings(&fresh, UiScreen::PauseClockArtwork);
+        assert_eq!(
+            control_value(&art, "pause.clock.art-pack.next"),
+            Some("Original")
+        );
+
+        // A host benchmark can replace Clock without going through Back.
+        // The game must not run underneath a stale pause overlay.
+        let studio = h.activate_guarded("pause.clock.art-studio", &art);
+        h.client
+            .request_before("host clock-benchmark\nidle\n", request_deadline())
+            .unwrap();
+        let benchmark = h.wait_clock_screen(UiScreen::Gameplay, studio.revision);
+        assert_ne!(benchmark.scenario_revision, fresh.scenario_revision);
+    });
+}
+
+#[test]
+#[ignore = "requires an explicit display and real client"]
+fn art_studio_tries_a_bird_without_saving_then_keeps_only_the_chosen_pack() {
+    run_functional_test("clock-art-studio", |h| {
+        let settings_file = h.run_path().join("config/settings.toml");
+        let saved = || -> engine_common::Settings {
+            toml::from_str(&fs::read_to_string(&settings_file).unwrap()).unwrap()
+        };
+        let initial = h.wait_until_ready();
+        let drawings = h.run_path().join("config/Clock Art");
+        assert!(!drawings.exists());
+        let studio = h.activate_guarded("launcher.art-studio", &initial);
+        assert_eq!(studio.screen, UiScreen::LauncherArtStudio);
+        assert_eq!(selected_control(&studio), "art.duck");
+        assert_eq!(fs::read_dir(&drawings).unwrap().count(), 10);
+        let path = drawings.join("duck.png");
+        let mut edit = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut edit, 13, 8);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut pixels = [20, 210, 130, 255].repeat(13 * 8);
+            pixels[3] = 0;
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&pixels)
+                .unwrap();
+        }
+        fs::write(&path, &edit).unwrap();
+        h.activate_guarded("art.try", &studio);
+        let gameplay = h.wait_clock_screen(UiScreen::Gameplay, studio.revision);
+        let deadline = Instant::now() + TRANSITION_TIMEOUT;
+        let duck = loop {
+            if let Some(duck) = h.clock_state().player_duck {
+                break duck;
+            }
+            assert!(Instant::now() < deadline, "trial duck did not join");
+            thread::sleep(POLL_INTERVAL);
+        };
+        assert_eq!(duck.player, 1);
+        assert!(!saved().local_clock_art);
+        assert_eq!(saved().launch.scenario, initial.selected_scenario);
+
+        let settings = h.open_clock_settings(&gameplay, UiScreen::PauseClock);
+        let look = h.activate_guarded("pause.clock.look", &settings);
+        let artwork = h.activate_guarded("pause.clock.artwork", &look);
+        assert_eq!(artwork.screen, UiScreen::PauseClockArtwork);
+        assert_eq!(
+            control_value(&artwork, "pause.clock.art-pack.next"),
+            Some("Trial PNGs")
+        );
+        let studio = h.activate_guarded("pause.clock.art-studio", &artwork);
+        assert_eq!(studio.screen, UiScreen::PauseArtStudio);
+        h.activate_guarded("art.try", &studio);
+        let resumed = h.wait_clock_screen(UiScreen::Gameplay, studio.revision);
+        assert_eq!(resumed.scenario_revision, gameplay.scenario_revision);
+        assert_eq!(
+            h.clock_state().player_duck.unwrap().session_id,
+            duck.session_id
+        );
+        h.pause_guarded(&resumed);
+        let menu = h.wait_clock_screen(UiScreen::PauseMain, resumed.revision);
+        h.clock_more("pause.return-to-launcher", &menu);
+        let launcher = h.wait_clock_screen(UiScreen::LauncherMain, menu.revision);
+
+        let settings = h.activate_guarded("launcher.settings", &launcher);
+        let look = h.activate_guarded("launcher.settings.clock.look", &settings);
+        let art = h.activate_guarded("launcher.settings.clock.artwork", &look);
+        let next = "launcher.settings.clock.art-pack.next";
+        assert_eq!(art.screen, UiScreen::LauncherClockArtwork);
+        assert_eq!(control_value(&art, next), Some("Original"));
+        let local = h.activate_guarded(next, &art);
+        assert_eq!(control_value(&local, next), Some("Local PNGs"));
+        let deadline = Instant::now() + TRANSITION_TIMEOUT;
+        while !saved().local_clock_art {
+            assert!(
+                Instant::now() < deadline,
+                "local artwork selection was not saved"
+            );
+            thread::sleep(POLL_INTERVAL);
+        }
+        h.restart_client();
+        let initial = h.wait_until_ready();
+        let launcher = h.activate_until_scenario("clock", initial);
+        let settings = h.activate_guarded("launcher.settings", &launcher);
+        let look = h.activate_guarded("launcher.settings.clock.look", &settings);
+        let art = h.activate_guarded("launcher.settings.clock.artwork", &look);
+        assert_eq!(control_value(&art, next), Some("Local PNGs"));
+        let studio = h.activate_guarded("launcher.settings.clock.art-studio", &art);
+        let back = h.press_guarded(UiAction::Back, &studio);
+        assert_eq!(back.screen, UiScreen::LauncherClockArtwork);
+        let original = h.activate_guarded("launcher.settings.clock.restore-art", &back);
+        assert_eq!(control_value(&original, next), Some("Original"));
+        assert_eq!(fs::read(path).unwrap(), edit);
+    });
+}
+
+#[test]
+#[ignore = "requires an explicit display and real client"]
 fn grass_raster_admission_controls_smoke() {
     grass_admission_smoke("clock-grass-smoke-raster", "raster");
 }
@@ -1499,7 +1721,8 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
             let events = h.activate_guarded("pause.events", &menu);
             assert_eq!(events.screen, UiScreen::PauseEvents);
             let ids = control_ids(&events);
-            assert_eq!(ids.len(), 17);
+            assert_eq!(ids.len(), 18);
+            assert_eq!(control_value(&events, "pause.events.life"), Some("Start"));
             assert_eq!(control_value(&events, "pause.events.snow"), Some("Start"));
             assert_eq!(
                 control_value(&events, "pause.events.evergreen"),
@@ -1846,7 +2069,29 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
         4242,
         Some(settings),
         |h| {
-            let initial = start_clock(h);
+            let first = start_clock(h);
+            choose_from_play(h, "pause.events", &[], "pause.events.life");
+            let life = h.clock_until("Life evolving", TRANSITION_TIMEOUT, |state| {
+                state.life.is_some_and(|life| life.generation > 0)
+            });
+            assert_eq!(life.event_id, first.event_id + 1);
+            assert_eq!(life.settings, first.settings);
+            h.capture_screenshot("clock-life.png");
+            let events = open_from_play(h, "pause.events");
+            let held = h.clock_state().life.unwrap();
+            let events = refuse(
+                h,
+                &events,
+                "pause.events.rain",
+                "Busy",
+                "Game of Life is running. Use Next to return to Clock.",
+            );
+            assert_eq!(h.clock_state().life, Some(held));
+            let menu = h.activate_guarded("pause.events.back", &events);
+            h.clock_more("pause.restart", &menu);
+            h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+            let initial = h.clock_state();
+            assert!(initial.life.is_none());
             // Invite › Duck: the visiting duck comes in, beside the event
             // slot.
             choose_from_play(h, "pause.invite", &[], "pause.invite.duck");
@@ -1915,8 +2160,9 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
                 .filter(|id| *id != "pause.events.back")
                 .map(str::to_owned)
                 .collect();
-            assert_eq!(ids.len(), 16);
-            ids.retain(|id| id != "pause.events.evergreen");
+            assert_eq!(ids.len(), 17);
+            // Life needs a quiet room and was exercised before the visitors.
+            ids.retain(|id| id != "pause.events.evergreen" && id != "pause.events.life");
             ids.sort_by_key(|id| id == "pause.events.tanks");
             resume_from(h, &events, "pause.events.back");
             for id in &ids {
@@ -2135,9 +2381,21 @@ fn assert_same_scene(now: &ClockState, before: &ClockState) {
         )
     );
     assert_eq!(
-        (now.phase_tick, now.body_count, now.collider_count),
-        (before.phase_tick, before.body_count, before.collider_count)
+        (now.phase_tick, now.body_count),
+        (before.phase_tick, before.body_count)
     );
+    // A live minute can turn even in the pause menu. At the start of Tanks
+    // each lit digit cell has one collider. Only those may change with the face.
+    if before.event_kind == Some(ClockEventKind::Tanks)
+        && now.display_digits != before.display_digits
+    {
+        assert_eq!(
+            now.collider_count - digit_surfaces_at_rest(now).live,
+            before.collider_count - digit_surfaces_at_rest(before).live
+        );
+    } else {
+        assert_eq!(now.collider_count, before.collider_count);
+    }
     assert_eq!(
         (&now.crow, &now.duck, &now.player_duck),
         (&before.crow, &before.duck, &before.player_duck)
@@ -2190,6 +2448,9 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         }
         // Off comes just before Random, Marquee's first recipe.
         page = harness.change_clock_setting("pause.clock.marquee.previous", "Off", &page);
+        for choice in ["Bloom", "Quick", "Rewind", "Long rewind", "Off"] {
+            page = harness.change_clock_setting("pause.clock.life.next", choice, &page);
+        }
         assert_eq!(
             control_value(&page, "pause.clock.crow.next"),
             Some("Varied")
@@ -2254,7 +2515,17 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             Some("Lively")
         );
         page = harness.change_clock_setting("pause.clock.lamps.next", "Steady", &page);
+        assert_eq!(
+            control_value(&page, "pause.clock.afterglow.next"),
+            Some("Random")
+        );
+        page = harness.change_clock_setting("pause.clock.afterglow.next", "Pinpoints", &page);
+        page = harness.change_clock_setting("pause.clock.afterglow.next", "Embers", &page);
         let configured = harness.clock_settings_settled();
+        assert_eq!(
+            configured.settings.afterglow,
+            engine_common::ClockAfterglow::Embers
+        );
         assert_eq!(configured.settings_error, None);
         let saved: engine_common::Settings =
             toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -2363,6 +2634,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             ("launcher.settings.clock.time-format.next", "12-hour"),
             ("launcher.settings.clock.show-date", "On"),
             ("launcher.settings.clock.lamps.next", "Steady"),
+            ("launcher.settings.clock.afterglow.next", "Embers"),
             ("launcher.settings.clock.theme.next", "Christmas"),
         ] {
             assert_eq!(control_value(&look, id), Some(value), "{id}");
@@ -2373,6 +2645,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             ("launcher.settings.clock.event-profile.next", "Off"),
             ("launcher.settings.clock.grass", "Off"),
             ("launcher.settings.clock.marquee.next", "Off"),
+            ("launcher.settings.clock.life.next", "Off"),
         ] {
             assert_eq!(control_value(&events, id), Some(value), "{id}");
         }
@@ -2751,6 +3024,10 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                     let snow = active.snow.unwrap();
                     assert!(snow.peak_live <= 256);
                 }
+                ClockEventKind::Life => {
+                    let life = active.life.unwrap();
+                    assert!(life.digit_cells > 0 && life.grid.iter().all(|size| *size <= 160));
+                }
                 ClockEventKind::Cocoa => {
                     assert!(active.body_count <= 10 && active.collider_count <= 40);
                 }
@@ -2832,6 +3109,7 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             ("crow", "Varied"),
             ("duck", "Mix"),
             ("marquee", "Random"),
+            ("life", "Random"),
             ("rain", "Varied"),
         ] {
             let next = format!("launcher.settings.clock.{id}.next");
@@ -3587,6 +3865,15 @@ fn ceiling_sequence(name: &'static str, renderer: &'static str) {
         let mut mat_at_close = 0;
         loop {
             let current = h.clock_state();
+            // The client can report the accepted request before its first simulation tick.
+            if current.trigger_pending {
+                assert!(
+                    start.elapsed() < TRANSITION_TIMEOUT,
+                    "Grass trigger stayed pending"
+                );
+                thread::sleep(POLL_INTERVAL);
+                continue;
+            }
             let g = current.grass.as_ref().unwrap();
             let seconds = current.simulation_tick.saturating_sub(origin) / 60;
             readings.insert(current.reading);
@@ -4214,6 +4501,7 @@ fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
         snow: false,
         evergreen: false,
         cocoa: false,
+        life: false,
     };
     run_functional_test_with_settings(
         "clock-chess-schedule",

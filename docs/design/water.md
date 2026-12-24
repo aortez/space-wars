@@ -1059,8 +1059,17 @@ storage reuse, speed-bound, and birth-collection checks cover the engine contrac
 control. `SpillSource` distinguishes automatic pool edges, mixed junctions, and
 independent sources (no attached source). Only approaching outfalls from different
 edges, with opposite horizontal velocities and identical channel bounds, mix.
-Their finite footprints preserve slice area; swept oriented-rectangle tests catch
-crossings within a timestep, rather than only overlapping end positions.
+Swept oriented rectangles catch crossings within a timestep. When both slices
+retain their material faces, the sweep uses those shapes for both approach
+and contact. The parcel centers can pass each other while the faces are still
+approaching.
+
+Each slice finds its earliest contact. Simultaneous contacts favor the nearer
+slice horizontally. When two slices fall at the same speed and choose each
+other, they meet head-on. The mixer reserves that pair so a thicker trailing
+slice cannot take one of the two fronts. The remaining slices mix from the
+bottom up, preserving the order in which angled runoff feeds the drain's
+splashes. The same rule applies during the half-step at birth and in flight.
 
 Colliding slices become a local inelastic volume: volume, center of mass, and
 momentum are preserved, while relative kinetic energy is dissipated. Equal jets
@@ -1073,11 +1082,16 @@ the actual parcel center and momentum are not moved by this presentation step.
 Compressed junction geometry falls back to a compact area-preserving parcel
 instead of a wide spike.
 
-Scratch storage is preallocated within the existing parcel limit. A deterministic
-swept-AABB sort and vertical sweep prune candidates; dense overlap can still be
-quadratic, bounded by 512 parcels (128 in Clock Meltdown). Consumed inputs are compacted
-with their metadata; mixing only decreases parcel count. `WaterStats` records
+Scratch storage includes one preallocated partner slot per parcel. A deterministic
+swept-AABB sort and vertical sweep prune candidates. Dense overlap can still
+take quadratic time within the configured parcel limit. Consumed inputs are
+compacted with their metadata. Mixing only decreases parcel count. `WaterStats` records
 `spill_merges`, `mixed_volume`, and `mixing_pair_checks` for measurement.
+
+In the [2 m drain regression](https://github.com/aortez/space-wars/issues/948),
+two 71 m deep pools at 120 Hz each drain 1,437.48 units of volume in four seconds,
+matching the isolated pool. The test checks every column on both sides at each
+step, since water can return to the far pool while the total still balances.
 
 This is deliberately not general particle fluid simulation: independent rain,
 spray, and already-mixed jets do not collide. Contact orientations are frozen at

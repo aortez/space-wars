@@ -24,6 +24,10 @@ pub mod combat;
 pub mod comparison;
 pub mod compatibility;
 pub mod destination_cover;
+mod field_trial;
+pub use field_trial::FieldBuildObservation;
+pub(crate) mod workshop;
+pub use workshop::WorkshopObservation;
 pub mod flight;
 pub mod flight_calibration;
 pub mod flight_environment;
@@ -271,6 +275,7 @@ pub(super) struct SurfacePilot {
     interact_was_held: bool,
     brake_was_held: bool,
     missed_grip: Option<u64>,
+    fastening: Option<engine_rapier::spaceling::shelter::build::Fastening>,
     pub(crate) controls_armed: bool,
     tank_input: tank_control::TankInputSource,
     wing_input: bool,
@@ -339,6 +344,7 @@ impl SurfacePilot {
             interact_was_held: false,
             brake_was_held: false,
             missed_grip: None,
+            fastening: None,
             controls_armed: false,
             tank_input: tank_control::TankInputSource::default(),
             wing_input: false,
@@ -525,6 +531,10 @@ pub struct SurfaceSortieObservation {
     pub jumps: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hand: Option<SurfaceHand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_build: Option<FieldBuildObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workshop: Option<WorkshopObservation>,
     pub ship_position: Vec2,
     pub ship_health: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -666,6 +676,8 @@ impl SurfaceSortieState {
             },
             jumps: snapshot.map_or(0, |s| s.jumps),
             hand: self.hand(player),
+            field_build: self.field_build(player),
+            workshop: self.workshop(player),
             ship_position: ship.position,
             ship_health: ship.life,
             pilot_vitals: self.pilots[player].vitals,
@@ -1153,6 +1165,10 @@ impl Scenario for SurfaceSortieScenario {
             ship.set_laser(armed && weapons.laser);
             ship.set_cannon(armed && weapons.cannon);
             state.control_occupied_tank(player, tank_input, dt.as_secs_f32());
+            state.control_fastening(player, dt.as_secs_f32());
+            if state.is_workshop_trial() {
+                state.control_workshop(player, dt.as_secs_f32());
+            }
         }
         state.update_base_doors();
         // Schedule terrain, solve gravity, and step Rapier exactly once for all seats.
