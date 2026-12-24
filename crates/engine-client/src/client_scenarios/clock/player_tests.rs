@@ -503,3 +503,67 @@ fn player_duck_remains_visible_during_deep_snowpack() {
         }
     }
 }
+
+#[test]
+fn player_crow_maps_continuous_stick_neutral_arming_flap_and_peck() {
+    let mut scenario = scenario(Viewport::new(800.0, 480.0));
+    let (input, gamepads) = crate::input::new_shared_input();
+    let pad = |x, y, flap, peck| GamepadSeatInput {
+        connected: true,
+        left_stick_x: x,
+        left_stick_y: y,
+        east: flap,
+        south: peck,
+        ..Default::default()
+    };
+    // Held stick/button on spawn must stay muted until neutral is observed.
+    gamepads.borrow_mut().set_seat(0, pad(0.8, 1.0, true, true));
+    input.borrow_mut().request_clock_player_crow(1);
+    step(&mut scenario, &mut input.borrow_mut());
+    step(&mut scenario, &mut input.borrow_mut());
+    let held = scenario.state.player_crow_state().expect("player crow");
+    assert_eq!(held.player, 1);
+    assert_eq!(held.move_x_milli, 0);
+    assert_eq!(held.flap_y_milli, 0);
+    assert_eq!(held.flaps, 0);
+    assert_eq!(held.pecks, 0);
+
+    // Release to neutral, then apply continuous analog X/Y + flap + peck.
+    gamepads
+        .borrow_mut()
+        .set_seat(0, pad(0.0, 0.0, false, false));
+    step(&mut scenario, &mut input.borrow_mut());
+    gamepads
+        .borrow_mut()
+        .set_seat(0, pad(0.55, -0.7, true, false));
+    step(&mut scenario, &mut input.borrow_mut());
+    let flying = scenario.state.player_crow_state().unwrap();
+    assert!(
+        flying.move_x_milli > 100 && flying.move_x_milli < 900,
+        "continuous analog X should preserve partial stick: {}",
+        flying.move_x_milli
+    );
+    assert!(
+        flying.flap_y_milli < -100 && flying.flap_y_milli > -950,
+        "continuous analog Y should preserve partial stick: {}",
+        flying.flap_y_milli
+    );
+
+    // Release flap before switching to keyboard so P1Laser is a fresh press.
+    gamepads.borrow_mut().disconnect_seat(0);
+    step(&mut scenario, &mut input.borrow_mut());
+    input.borrow_mut().press(GameKey::NesUp);
+    input.borrow_mut().press(GameKey::P1Laser);
+    step(&mut scenario, &mut input.borrow_mut());
+    input.borrow_mut().release(GameKey::P1Laser);
+    input.borrow_mut().release(GameKey::NesUp);
+    for _ in 0..4 {
+        step(&mut scenario, &mut input.borrow_mut());
+    }
+    input.borrow_mut().press(GameKey::ClockCrowPeck);
+    step(&mut scenario, &mut input.borrow_mut());
+    let air_peck = scenario.state.player_crow_state().unwrap();
+    assert!(air_peck.flaps >= 1);
+    assert_eq!(air_peck.pecks, 1);
+    assert!(air_peck.midair_peck);
+}

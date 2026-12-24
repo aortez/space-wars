@@ -76,6 +76,11 @@ pub(crate) const fn crow(member: usize) -> Bird {
     )
 }
 
+/// The body of a player- or brain-controlled Joust crow in the arena.
+pub(crate) const fn joust_crow() -> Bird {
+    Bird::new(canonical::CROW.start, crate::arena::JOUST_CROW)
+}
+
 /// The body of the crow at the chess board, in the arena.
 pub(crate) const CHESS_CROW: Bird = Bird::new(canonical::CHESS_CROW.start, crate::arena::BIRD);
 
@@ -93,6 +98,14 @@ impl Bird {
     #[cfg(test)]
     pub fn id(self) -> BodyId {
         self.id
+    }
+
+    pub(super) fn body_id(self) -> BodyId {
+        self.id
+    }
+
+    pub(super) fn collider_id(self) -> ColliderId {
+        self.collider()
     }
 
     fn collider(self) -> ColliderId {

@@ -66,6 +66,9 @@ pub(crate) struct ClientInput {
     clock_player_duck_requested: Option<u8>,
     clock_duck_session: Option<(u64, u8)>,
     clock_duck_ready: bool,
+    clock_player_crow_requested: Option<u8>,
+    clock_crow_session: Option<(u64, u8)>,
+    clock_crow_ready: bool,
     pizza_hands: PizzaHandsTracker,
 }
 
@@ -98,6 +101,9 @@ impl ClientInput {
             clock_player_duck_requested: None,
             clock_duck_session: None,
             clock_duck_ready: false,
+            clock_player_crow_requested: None,
+            clock_crow_session: None,
+            clock_crow_ready: false,
             pizza_hands: PizzaHandsTracker::default(),
         }
     }
@@ -473,6 +479,7 @@ pub(crate) enum GameKey {
     NesStart,
     ClockRunLeft,
     ClockRunRight,
+    ClockCrowPeck,
     TerrainDrill,
     TerrainTool,
     TerrainView,
@@ -606,6 +613,16 @@ impl ClientInput {
         self.clock_player_duck_requested.take()
     }
 
+    pub(crate) fn request_clock_player_crow(&mut self, player: u8) {
+        if (1..=2).contains(&player) && self.clock_player_crow_requested.is_none() {
+            self.clock_player_crow_requested = Some(player);
+        }
+    }
+
+    pub(crate) fn take_clock_player_crow_requested(&mut self) -> Option<u8> {
+        self.clock_player_crow_requested.take()
+    }
+
     pub(crate) fn clock_duck_input(
         &mut self,
         session: Option<(u64, u8)>,
@@ -646,6 +663,71 @@ impl ClientInput {
             jump: self.clock_duck_ready && jump,
             run: self.clock_duck_ready && run,
             dive: self.clock_duck_ready && dive,
+        })
+    }
+
+    pub(crate) fn clock_crow_input(
+        &mut self,
+        session: Option<(u64, u8)>,
+    ) -> Option<scenario_clock::ClockCrowInput> {
+        if self.clock_crow_session != session {
+            self.clock_crow_session = session;
+            self.clock_crow_ready = false;
+        }
+        let (session_id, player) = session?;
+        let seat = usize::from(player - 1);
+        let (mut axis_x, mut axis_y, mut flap, mut peck) = {
+            let gamepads = self.gamepads.borrow();
+            if let Some(pad) = gamepads.seat(seat).filter(|pad| pad.connected) {
+                let x = match (pad.dpad_left, pad.dpad_right) {
+                    (false, true) => 1.0,
+                    (true, false) => -1.0,
+                    (true, true) => 0.0,
+                    (false, false) => shape_stick(pad.left_stick_x),
+                };
+                let y = match (pad.dpad_up, pad.dpad_down) {
+                    (true, false) => 1.0,
+                    (false, true) => -1.0,
+                    (true, true) => 0.0,
+                    (false, false) => shape_stick(pad.left_stick_y),
+                };
+                (x, y, pad.east, pad.south || pad.west)
+            } else {
+                (0.0, 0.0, false, false)
+            }
+        };
+        if player == 1 {
+            let kb_x = f32::from(self.is_pressed(GameKey::NesRight))
+                - f32::from(self.is_pressed(GameKey::NesLeft));
+            if kb_x != 0.0 {
+                axis_x = kb_x;
+            }
+            let kb_y = f32::from(self.is_pressed(GameKey::NesUp))
+                - f32::from(self.is_pressed(GameKey::NesDown));
+            if kb_y != 0.0 {
+                axis_y = kb_y;
+            }
+            flap |= self.is_pressed(GameKey::P1Laser) || self.is_pressed(GameKey::NesA);
+            peck |= self.is_pressed(GameKey::ClockCrowPeck);
+        }
+        let move_x_milli = (axis_x.clamp(-1.0, 1.0) * 1000.0).round() as i16;
+        let flap_y_milli = (axis_y.clamp(-1.0, 1.0) * 1000.0).round() as i16;
+        self.clock_crow_ready |= move_x_milli == 0 && flap_y_milli == 0 && !flap && !peck;
+        Some(scenario_clock::ClockCrowInput {
+            session_id,
+            player,
+            move_x_milli: if self.clock_crow_ready {
+                move_x_milli
+            } else {
+                0
+            },
+            flap_y_milli: if self.clock_crow_ready {
+                flap_y_milli
+            } else {
+                0
+            },
+            flap: self.clock_crow_ready && flap,
+            peck: self.clock_crow_ready && peck,
         })
     }
 
@@ -1153,6 +1235,9 @@ impl ClientInput {
         self.clock_player_duck_requested = None;
         self.clock_duck_session = None;
         self.clock_duck_ready = false;
+        self.clock_player_crow_requested = None;
+        self.clock_crow_session = None;
+        self.clock_crow_ready = false;
         self.gamepads.borrow_mut().clear_simulated();
     }
 

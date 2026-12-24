@@ -201,7 +201,9 @@ pub const CLOCK_ACTION_SET_TIME_UNKNOWN: u32 = 9;
 // Kind 10 carried a theme on its own (#457) until the theme became a setting
 // (#458). It is not reused.
 pub const CLOCK_ACTION_ACTIVITY: u32 = 11;
-pub use player::ClockDuckInput;
+pub const CLOCK_ACTION_TOGGLE_PLAYER_CROW: u32 = 12;
+pub const CLOCK_ACTION_PLAYER_CROW_INPUT: u32 = 13;
+pub use player::{ClockCrowInput, ClockDuckInput};
 pub const CLOCK_OBSERVATION_VERSION: u16 = 2;
 
 const DEFAULT_ASPECT_RATIO: f32 = 800.0 / 480.0;
@@ -267,6 +269,8 @@ pub enum ClockAction {
     NextEvent,
     TogglePlayerDuck(u8),
     PlayerDuckInput(ClockDuckInput),
+    TogglePlayerCrow(u8),
+    PlayerCrowInput(ClockCrowInput),
     /// A numbered choice from a menu of activities (#409).
     Activity(ActivityRequest),
 }
@@ -359,6 +363,12 @@ impl ClockAction {
             }
             (CLOCK_ACTION_PLAYER_DUCK_INPUT, 16) => {
                 ClockDuckInput::decode(&payload[2..]).map(Self::PlayerDuckInput)
+            }
+            (CLOCK_ACTION_TOGGLE_PLAYER_CROW, 3) if (1..=2).contains(&payload[2]) => {
+                Some(Self::TogglePlayerCrow(payload[2]))
+            }
+            (CLOCK_ACTION_PLAYER_CROW_INPUT, 17) => {
+                ClockCrowInput::decode(&payload[2..]).map(Self::PlayerCrowInput)
             }
             (CLOCK_ACTION_ACTIVITY, 14) => Self::decode_activity(&payload[2..]),
             (CLOCK_ACTION_NEXT_EVENT, 2) => Some(Self::NextEvent),
@@ -722,6 +732,7 @@ pub struct ClockState {
     spider_visit: Option<spider::visit::SpiderVisit>,
     spider_accounting: spider::SpiderAccounting,
     crow_visit: Option<crow::CrowVisit>,
+    player_crow: Option<crow::PlayerCrow>,
     // How many crows the next crow visit brings, when `preview_crows` asks
     // for a number. Otherwise the admission draws it from the visit's seed.
     crow_visit_size: Option<usize>,
@@ -747,6 +758,7 @@ pub struct ClockState {
     /// The lamps' light along the floor, sampled every few ticks for drawing.
     floor_light: Vec<lamps::light::FloorSample>,
     player_duck_sequence: u64,
+    player_crow_sequence: u64,
     player_seed: u64,
     /// The answer to the latest activity request the run has taken.
     activity_answer: Option<ActivityAnswer>,
@@ -1372,6 +1384,7 @@ impl ClockState {
         self.visitor_notice = None;
         self.chess_invite_pending_until = None;
         self.finish_crow_visit();
+        self.finish_player_crow();
         self.finish_chess_visit(Some(chess::Ending::Resized));
         self.chess_face_blend = 0.0;
         self.clear_stranded();
@@ -1780,7 +1793,7 @@ impl ClockState {
             Some(Refusal::Player)
         } else if self.duck_visit.is_some() {
             Some(Refusal::Duck)
-        } else if self.crow_visit.is_some() {
+        } else if self.crow_visit.is_some() || self.player_crow.is_some() {
             Some(Refusal::Crow)
         } else if self.spider_visit.is_some() {
             Some(Refusal::Spider)
@@ -2409,7 +2422,7 @@ impl ClockState {
                 | ClockEventKind::Chess
                 | ClockEventKind::Cocoa
                 | ClockEventKind::Life
-        ) && self.crow_visit.is_some())
+        ) && (self.crow_visit.is_some() || self.player_crow.is_some()))
             || (kind == ClockEventKind::Crow && self.event_kind() == Some(ClockEventKind::Cocoa))
     }
 
@@ -2441,6 +2454,7 @@ impl ClockState {
         kind == ClockEventKind::Spider
             && (self.duck_visit.is_some()
                 || self.crow_visit.is_some()
+                || self.player_crow.is_some()
                 || self
                     .event_kind()
                     .is_some_and(|kind| !spider::visit::compatible_event(kind)))
@@ -2475,6 +2489,7 @@ impl ClockState {
                     || self.chess_visit.is_some()
                     || self.duck_visit.is_some()
                     || self.crow_visit.is_some()
+                    || self.player_crow.is_some()
                     || self.spider.is_some()
                     || self.stranded.spaceling.is_some()
                     || self.ceiling.phase != ceiling::Phase::Closed))
@@ -3476,6 +3491,17 @@ impl ClockState {
                 self.active_event.as_ref().map(ActiveEvent::kind),
             );
         }
+        if let Some(crow) = &mut self.player_crow {
+            let world = self
+                .arena
+                .held_mut(arena::Owner::Crow)
+                .expect("the player crow's claim keeps a world");
+            crow.drive(
+                world,
+                &self.segments,
+                self.active_event.as_ref().map(ActiveEvent::kind),
+            );
+        }
         // A stranded spaceling's perch goes where it stands or is going, and
         // its body takes what it does next.
         let around = self.stranded_view();
@@ -3775,6 +3801,18 @@ impl ClockState {
 
     fn update_crow(&mut self, advance: bool) {
         let kind = self.event_kind();
+        if let Some(player_crow) = &mut self.player_crow {
+            let world = self
+                .arena
+                .held_mut(arena::Owner::Crow)
+                .expect("the player crow's claim keeps a world");
+            if advance {
+                player_crow.step(world, kind);
+            } else {
+                player_crow.synchronize(world, &self.segments, kind);
+            }
+            return;
+        }
         let Some(crow) = &mut self.crow_visit else {
             return;
         };
@@ -4064,6 +4102,7 @@ impl Scenario for ClockScenario {
             spider_visit: None,
             spider_accounting: spider::SpiderAccounting::default(),
             crow_visit: None,
+            player_crow: None,
             crow_visit_size: None,
             last_snow: None,
             chess: chess::Exhibition::with_fixture(
@@ -4078,6 +4117,7 @@ impl Scenario for ClockScenario {
             lamps: lamps::Lamps::new(seed),
             floor_light: Vec::new(),
             player_duck_sequence: 0,
+            player_crow_sequence: 0,
             player_seed: seed ^ 0x504c_4159_4455_434b,
             activity_answer: None,
             font_rng: StdRng::seed_from_u64(seed ^ 0x464f_4e54),
@@ -4110,6 +4150,8 @@ impl Scenario for ClockScenario {
                 ClockAction::NextEvent => state.next_event(),
                 ClockAction::TogglePlayerDuck(player) => state.toggle_player_duck(player),
                 ClockAction::PlayerDuckInput(input) => state.apply_player_duck_input(input),
+                ClockAction::TogglePlayerCrow(player) => state.toggle_player_crow(player),
+                ClockAction::PlayerCrowInput(input) => state.apply_player_crow_input(input),
                 ClockAction::Activity(request) => state.apply_activity(request),
             }
         }

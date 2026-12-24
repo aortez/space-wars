@@ -2,7 +2,7 @@
 //! Player input is a command source, not a different actor or physics world.
 use super::*;
 use arena::Owner;
-use engine_common::brain_controls::CreatureControls;
+use engine_common::brain_controls::{CreatureControls, CrowControls};
 use events::duck::{DuckEvent, DuckView};
 
 /// A complete setpoint, guarded against another controller or an old visit.
@@ -26,6 +26,52 @@ impl From<ClockDuckInput> for CreatureControls {
             run: input.run,
             dive: input.dive,
         }
+    }
+}
+
+/// Complete setpoint for a player-controlled Joust crow (`crow_controls_v1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockCrowInput {
+    pub session_id: u64,
+    pub player: u8,
+    /// Continuous screen-relative horizontal intent in -1000..=1000.
+    pub move_x_milli: i16,
+    /// Continuous vertical flap bias in -1000..=1000 (+1000 full climb,
+    /// 0 gentle neutral Joust flap, -1000 full downward dive-flap).
+    pub flap_y_milli: i16,
+    pub flap: bool,
+    pub peck: bool,
+}
+
+impl From<ClockCrowInput> for CrowControls {
+    fn from(input: ClockCrowInput) -> Self {
+        Self {
+            move_x_milli: input.move_x_milli,
+            flap_y_milli: input.flap_y_milli,
+            flap: input.flap,
+            peck: input.peck,
+        }
+    }
+}
+
+impl ClockCrowInput {
+    pub(super) fn decode(payload: &[u8]) -> Option<Self> {
+        if payload.len() != 15 {
+            return None;
+        }
+        let input = Self {
+            player: payload[0],
+            session_id: u64::from_le_bytes(payload[1..9].try_into().ok()?),
+            move_x_milli: i16::from_le_bytes(payload[9..11].try_into().ok()?),
+            flap_y_milli: i16::from_le_bytes(payload[11..13].try_into().ok()?),
+            flap: payload[13] == 1,
+            peck: payload[14] == 1,
+        };
+        ((1..=2).contains(&input.player)
+            && (-1000..=1000).contains(&input.move_x_milli)
+            && (-1000..=1000).contains(&input.flap_y_milli)
+            && payload[13..15].iter().all(|flag| *flag <= 1))
+        .then_some(input)
     }
 }
 
@@ -63,11 +109,40 @@ impl ClockAction {
         payload.push(u8::from(input.dive));
         Action::scenario(CLOCK_ACTION_PLAYER_DUCK_INPUT, payload)
     }
+
+    pub fn toggle_player_crow(player: u8) -> Action {
+        let mut payload = CLOCK_ACTION_VERSION.to_le_bytes().to_vec();
+        payload.push(player);
+        Action::scenario(CLOCK_ACTION_TOGGLE_PLAYER_CROW, payload)
+    }
+
+    pub fn player_crow_input(input: ClockCrowInput) -> Action {
+        let mut payload = CLOCK_ACTION_VERSION.to_le_bytes().to_vec();
+        payload.push(input.player);
+        payload.extend_from_slice(&input.session_id.to_le_bytes());
+        payload.extend_from_slice(&input.move_x_milli.to_le_bytes());
+        payload.extend_from_slice(&input.flap_y_milli.to_le_bytes());
+        payload.push(u8::from(input.flap));
+        payload.push(u8::from(input.peck));
+        Action::scenario(CLOCK_ACTION_PLAYER_CROW_INPUT, payload)
+    }
 }
 
 impl ClockState {
     pub fn has_duck_visit(&self) -> bool {
         self.duck_visit.is_some()
+    }
+
+    pub fn has_player_crow(&self) -> bool {
+        self.player_crow.is_some()
+    }
+
+    pub fn player_crow_session(&self) -> Option<(u64, u8)> {
+        self.player_crow.as_ref().map(crow::PlayerCrow::session)
+    }
+
+    pub fn player_crow_state(&self) -> Option<engine_common::ClockPlayerCrowState> {
+        self.player_crow.as_ref().map(crow::PlayerCrow::diagnostics)
     }
 
     pub fn player_duck_session(&self) -> Option<(u64, u8)> {
@@ -79,7 +154,10 @@ impl ClockState {
     }
 
     pub fn automatic_events_suspended(&self) -> bool {
-        (self.duck_visit.is_some() || self.crow_visit.is_some() || self.spider_visit.is_some())
+        (self.duck_visit.is_some()
+            || self.crow_visit.is_some()
+            || self.player_crow.is_some()
+            || self.spider_visit.is_some())
             && !ClockEventKind::ALL
                 .into_iter()
                 .any(|kind| self.config.events.enabled(kind) && !self.event_blocked(kind))
@@ -160,6 +238,12 @@ impl ClockState {
             return;
         }
         self.stop_playing(player);
+        if self
+            .player_crow_session()
+            .is_some_and(|(_, owner)| owner == player)
+        {
+            self.finish_player_crow();
+        }
         if self.take_over_duck(player) || self.player_duck_session().is_some() {
             return;
         }
@@ -418,6 +502,100 @@ impl ClockState {
             && duck.player_session() == Some((input.session_id, input.player))
         {
             duck.set_controls(input.into());
+        }
+    }
+
+    pub(super) fn toggle_player_crow(&mut self, player: u8) {
+        if !self.heard_the_time() || self.life_active() {
+            return;
+        }
+        if self.event_kind() == Some(ClockEventKind::Tanks) {
+            self.event_notice = Some(("Tanks is using the arena", self.schedule.tick + 120));
+            return;
+        }
+        if self.chess_visit.is_some() {
+            self.pack_chess_visit(chess::Ending::Player);
+            self.event_notice = self
+                .chess_notice()
+                .map(|notice| (notice, self.schedule.tick + 2 * u64::from(FIXED_HZ)));
+            return;
+        }
+        if let Some((_, owner)) = self.player_crow_session() {
+            if owner == player {
+                self.finish_player_crow();
+            }
+            return;
+        }
+        if self.spider_visit.is_some() {
+            self.event_notice = Some((
+                "Spider is visiting",
+                self.schedule.tick + 2 * u64::from(FIXED_HZ),
+            ));
+            return;
+        }
+        // Hand off the same seat's player duck so one controller never drives
+        // two creatures at once. Another seat's duck or an AI duck can stay.
+        if self
+            .player_duck_session()
+            .is_some_and(|(_, owner)| owner == player)
+        {
+            self.stop_playing(player);
+        }
+        if self.crow_visit.is_some() {
+            self.finish_crow_visit();
+        }
+        let mut owners = self.arena_owners();
+        owners.push(Owner::Crow);
+        if let Err(unavailable) = self.arena.admit(&owners) {
+            self.event_notice = Some((
+                unavailable.notice(),
+                self.schedule.tick + 2 * u64::from(FIXED_HZ),
+            ));
+            return;
+        }
+        let layout = Layout::new(self.aspect_ratio());
+        self.player_crow_sequence = self.player_crow_sequence.wrapping_add(1).max(1);
+        let kind = self.event_kind();
+        let mut crow = crow::PlayerCrow::new(
+            layout,
+            self.player_crow_sequence,
+            player,
+            &self.segments,
+            kind,
+        );
+        let world = self.arena.claim_resident(Owner::Crow, layout);
+        crow.enter(world, &self.segments, kind);
+        self.arena.bind_floor(
+            self.active_event.as_ref(),
+            self.floor.geometry(self.arena.floor_layout(layout)),
+        );
+        self.player_crow = Some(crow);
+        self.sync_event_schedule();
+        self.event_notice = Some((
+            if player == 1 {
+                "Player 1 crow"
+            } else {
+                "Player 2 crow"
+            },
+            self.schedule.tick + 2 * u64::from(FIXED_HZ),
+        ));
+    }
+
+    pub(super) fn apply_player_crow_input(&mut self, input: ClockCrowInput) {
+        if let Some(crow) = &mut self.player_crow
+            && crow.session() == (input.session_id, input.player)
+        {
+            crow.set_controls(input.into());
+        }
+    }
+
+    pub(super) fn finish_player_crow(&mut self) {
+        if let Some(mut crow) = self.player_crow.take() {
+            if let Some(world) = self.arena.held_mut(Owner::Crow) {
+                crow.exit(world);
+            }
+            self.arena.release(Owner::Crow);
+            self.sync_event_schedule();
         }
     }
 

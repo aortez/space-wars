@@ -3365,6 +3365,32 @@ pub struct ClockPlayerDuckState {
     pub duck: ClockDuckState,
 }
 
+/// A player-controlled Joust crow session in Clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockPlayerCrowState {
+    pub session_id: u64,
+    /// One-based controller seat; keyboard controls belong to player one.
+    pub player: u8,
+    pub phase: ClockCrowPhase,
+    pub phase_tick: u64,
+    pub move_x_milli: i16,
+    pub flap_y_milli: i16,
+    pub flap_held: bool,
+    pub peck_held: bool,
+    pub facing_right: bool,
+    pub grounded: bool,
+    /// Normalized flight energy reserve, 0..=1000.
+    pub energy_milli: u16,
+    pub position_milli: [i32; 2],
+    pub velocity_milli: [i32; 2],
+    pub flaps: u32,
+    pub pecks: u32,
+    pub bounces: u32,
+    pub stroke_ticks_left: u8,
+    pub peck_ticks_left: u8,
+    pub midair_peck: bool,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClockEventProfile {

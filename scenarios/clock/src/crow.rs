@@ -6,12 +6,14 @@
 pub(crate) mod body;
 mod environment;
 pub(crate) mod flight;
+pub(crate) mod joust;
 mod water_tolerance;
 pub(crate) use engine_common::ClockCrowPhase as Phase;
 use engine_common::{ClockCrowState, ClockCrowWaterTolerance, ClockEventKind};
 use engine_core::Vec2;
 use engine_rapier::world::PhysicsWorld;
 pub(crate) use environment::Environment;
+pub(crate) use joust::PlayerCrow;
 pub(crate) use water_tolerance::WaterTolerance;
 #[cfg(test)]
 mod behavior_tests;

@@ -2318,6 +2318,8 @@ export component MainWindow inherits Window {
                 if (event.text == Key.Shift) { root.clock-input-key(4, false); }
                 if (event.text == Key.ShiftR) { root.clock-input-key(5, false); }
                 if (event.text == Key.DownArrow) { root.clock-input-key(6, false); }
+                if (event.text == Key.UpArrow) { root.clock-input-key(7, false); }
+                if (event.text == "x" || event.text == "X") { root.clock-input-key(8, false); }
             }
             return reject;
         }
@@ -2354,6 +2356,10 @@ export component MainWindow inherits Window {
                     root.keyboard-action(13, event.repeat);
                     return accept;
                 }
+                if (event.text == "k" || event.text == "K") {
+                    root.keyboard-action(14, event.repeat);
+                    return accept;
+                }
                 // Do not re-latch keys held across pause/focus changes via repeat.
                 if (event.text == Key.LeftArrow) {
                     if (!event.repeat) { root.clock-input-key(0, true); }
@@ -2381,6 +2387,14 @@ export component MainWindow inherits Window {
                 }
                 if (event.text == Key.DownArrow) {
                     if (!event.repeat) { root.clock-input-key(6, true); }
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    if (!event.repeat) { root.clock-input-key(7, true); }
+                    return accept;
+                }
+                if (event.text == "x" || event.text == "X") {
+                    if (!event.repeat) { root.clock-input-key(8, true); }
                     return accept;
                 }
             }

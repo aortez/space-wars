@@ -1107,6 +1107,7 @@ impl ClientScenario for ClockClientScenario {
     fn map_input(&self, input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
         let next_event = input.take_clock_next_event_requested();
         let player_duck = input.take_clock_player_duck_requested();
+        let player_crow = input.take_clock_player_crow_requested();
         if self.benchmark.is_some() {
             return Vec::new();
         }
@@ -1115,9 +1116,14 @@ impl ClientScenario for ClockClientScenario {
             actions.push(ClockAction::next_event());
         } else if let Some(player) = player_duck {
             actions.push(ClockAction::toggle_player_duck(player));
+        } else if let Some(player) = player_crow {
+            actions.push(ClockAction::toggle_player_crow(player));
         }
         if let Some(controls) = input.clock_duck_input(self.state.player_duck_session()) {
             actions.push(ClockAction::player_duck_input(controls));
+        }
+        if let Some(controls) = input.clock_crow_input(self.state.player_crow_session()) {
+            actions.push(ClockAction::player_crow_input(controls));
         }
         actions
     }
@@ -1126,7 +1132,9 @@ impl ClientScenario for ClockClientScenario {
         Some(super::BenchmarkCounts {
             bodies: self.state.body_count(),
             colliders: self.state.collider_count(),
-            clock_event_active: self.state.event_kind().is_some() || self.state.has_duck_visit(),
+            clock_event_active: self.state.event_kind().is_some()
+                || self.state.has_duck_visit()
+                || self.state.has_player_crow(),
             ..Default::default()
         })
     }

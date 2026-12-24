@@ -5,6 +5,10 @@ pub const CREATURE_PROFILE: &str = "creature_controls_v1";
 pub const CREATURE_SENSES: &str = "creature_polar_v2";
 pub const CREATURE_SLOTS: [&str; 4] = ["move", "jump", "run", "dive"];
 
+pub const CROW_PROFILE: &str = "crow_controls_v1";
+pub const CROW_SENSES: &str = "crow_polar_v1";
+pub const CROW_SLOTS: [&str; 4] = ["move_x", "flap_y", "flap", "peck"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrainBinding {
@@ -36,6 +40,14 @@ impl BodyProfile<'static> {
             controls: &["move", "jump"],
         }
     }
+
+    pub const fn crow() -> Self {
+        Self {
+            profile: CROW_PROFILE,
+            senses: CROW_SENSES,
+            controls: &CROW_SLOTS,
+        }
+    }
 }
 
 impl BrainBinding {
@@ -44,6 +56,14 @@ impl BrainBinding {
             profile: CREATURE_PROFILE.into(),
             senses: CREATURE_SENSES.into(),
             required_controls: vec!["move".into(), "jump".into()],
+        }
+    }
+
+    pub fn crow() -> Self {
+        Self {
+            profile: CROW_PROFILE.into(),
+            senses: CROW_SENSES.into(),
+            required_controls: CROW_SLOTS.iter().map(|slot| (*slot).into()).collect(),
         }
     }
 
@@ -98,6 +118,52 @@ impl CreatureControls {
                 jump: output[1] > 0.0,
                 run: output[2] > 0.0 && body.controls.contains(&"run"),
                 dive: output[3] > 0.0 && body.controls.contains(&"dive"),
+            },
+            invalid: false,
+        }
+    }
+}
+
+/// Continuous horizontal steering, continuous vertical flap bias, and two
+/// fresh-press buttons for the modified NES *Joust* Clock Crow profile.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrowControls {
+    /// Continuous horizontal intent in -1000..=1000 (+x is right).
+    pub move_x_milli: i16,
+    /// Continuous vertical flap bias in -1000..=1000 (+1000 full climb,
+    /// 0 neutral gentle flap, -1000 full downward dive-flap).
+    pub flap_y_milli: i16,
+    /// Held above zero; a fresh press triggers one discrete wingbeat stroke.
+    pub flap: bool,
+    /// Held above zero; a fresh press triggers a ground/perch or midair peck.
+    pub peck: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CrowDecision {
+    pub controls: CrowControls,
+    pub invalid: bool,
+}
+
+impl CrowControls {
+    /// The four signed outputs are post-activation in [-1, 1]. Zero is neutral
+    /// for every slot. Reject the entire decision on any malformed slot.
+    pub fn decode(output: &[f32], body: &BodyProfile<'_>) -> CrowDecision {
+        if body.profile != CROW_PROFILE
+            || output.len() != CROW_SLOTS.len()
+            || output.iter().any(|value| !(-1.0..=1.0).contains(value))
+        {
+            return CrowDecision {
+                invalid: true,
+                ..Default::default()
+            };
+        }
+        CrowDecision {
+            controls: Self {
+                move_x_milli: (output[0] * 1000.0).round() as i16,
+                flap_y_milli: (output[1] * 1000.0).round() as i16,
+                flap: output[2] > 0.0 && body.controls.contains(&"flap"),
+                peck: output[3] > 0.0 && body.controls.contains(&"peck"),
             },
             invalid: false,
         }
@@ -182,5 +248,39 @@ mod tests {
             "Body lacks required control run"
         );
         assert!(binding.bind(&duck).is_ok());
+    }
+
+    #[test]
+    fn crow_decode_and_binding_validate_all_four_slots() {
+        let crow = BodyProfile::crow();
+        assert_eq!(
+            CrowControls::decode(&[0.0; 4], &crow),
+            CrowDecision::default()
+        );
+        let decoded = CrowControls::decode(&[-0.75, -1.0, 0.25, 1.0], &crow);
+        assert!(!decoded.invalid);
+        assert_eq!(
+            decoded.controls,
+            CrowControls {
+                move_x_milli: -750,
+                flap_y_milli: -1000,
+                flap: true,
+                peck: true,
+            }
+        );
+        for invalid in [
+            &[0.0, 0.0, f32::NAN, 0.0][..],
+            &[0.0, f32::NEG_INFINITY, 0.0, 0.0],
+            &[0.0, 1.01, 0.0, 0.0],
+            &[0.0, 0.0, 1.0],
+        ] {
+            let decision = CrowControls::decode(invalid, &crow);
+            assert!(decision.invalid);
+            assert_eq!(decision.controls, CrowControls::default());
+        }
+        assert!(CrowControls::decode(&[0.0; 4], &BodyProfile::duck()).invalid);
+        let binding = BrainBinding::crow();
+        assert!(binding.bind(&crow).is_ok());
+        assert!(binding.bind(&BodyProfile::duck()).is_err());
     }
 }
