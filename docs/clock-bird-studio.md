@@ -94,15 +94,20 @@ Clock. Use **Tuck legs** to check the silhouette over the fence, then
 **Animate** and **Face left** to check the other direction.
 
 Choose **Try in Clock** to see [Counting Sheep](clock.md#counting-sheep).
-All six sheep wear the same drawing. Save a change while the flock is
-passing to see it in motion. If you reopen Art Studio from the paused
-game, trying the same sheep again keeps the count and resumes that jump.
+The built-in flock has several coat colors. With a local PNG, all six
+wear your drawing, even when they stop, back up or doze off. Keep the
+template's four eye pixels to see the blink, or paint your own eye and
+Clock will leave it alone.
+
+Save a change while the flock is passing to see it in motion. If you
+reopen Art Studio from the paused game, trying the same sheep again
+keeps the count and resumes that jump.
 
 ## Templates and original art
 
 **PNG template** shows a pixel-art starting point for creatures that Clock
-normally draws from shapes. **Original** shows the built-in drawing when
-one is available. A trial or
+draws from shapes or with several coat colors. **Original** shows the
+built-in drawing when one is available. A trial or
 **Local PNGs** uses the PNGs for all the creatures in the folder, including
 templates you have yet to change.
 

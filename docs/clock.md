@@ -1237,6 +1237,17 @@ fence and plate sink into the frame.
 
 ![At noon the fourth sheep is over the rail. The plate still shows three because the back feet have yet to cross.](screenshots/clock/counting-sheep.png)
 
+Watch the honey-colored sheep stop to size up the fence and back up for
+a running start. The silvery one nods as it trots. A quick runner can
+make up ground on the way in, and the show-off tucks its feet for a
+particularly high jump. Each landing kicks up a puff of dust. The fleece
+and bell keep moving for a moment after the hooves touch down.
+
+On a clear center course with room for the full jumps, about one visit
+in eight ends with a charcoal sheep. It might peek in, back out of sight
+and race in again. Or it might bump the rail and fall asleep against it.
+The counter waits at five through either routine.
+
 A visit takes 30 seconds of play. The menu freezes it, including a jump
 in progress. Switching desktop windows leaves Clock running unless you
 pause it first. The clock can change minutes, switch from AM to PM or
@@ -1248,11 +1259,13 @@ You can still start a visit yourself with the switch or the whole profile off.
 
 The sheep need a quiet room with continuous, dry ground. Clock checks
 the run from door to door, including headroom under the digits and AM/PM.
-It can move the fence aside to clear an overhang. A busy room or a blocked
+It can take lower jumps, move the fence aside to clear an overhang or
+send faster runners across a longer floor. A busy room or a blocked
 route leaves the menu open with a reason. Plants keep growing and other
 objects keep moving. A sheep that misses can back up for one more attempt.
-If the route becomes unsafe, no more sheep enter. The flock fades out with
-the count it earned.
+If the route becomes unsafe, no more sheep enter. Everyone brakes on
+the ground. A sheep already in flight can still earn its point before
+the flock fades out.
 
 To paint the flock, open [Art Studio → Sheep](clock-bird-studio.md#sheep).
 To inspect a visit from the command line, run these from an idle Clock.
@@ -1276,10 +1289,12 @@ course does not fit.
 Run `cargo test --locked --profile ci -p scenario-clock --lib events::sheep`
 for the physics and timing checks. The clear course tests run in both
 directions with every font at 800×480, 1024×768, 480×800 and 16:9.
-On the ordinary route the first and last crossings were at ticks 429
-and 1409. The fence and the last claim were gone at tick 1800. The
-falling obstacle test keeps the one earned crossing and compares the
-obstacle's motion with the same room without sheep.
+To replay a lineup, start a fresh Clock at 800×480 with automatic events
+off and trigger Counting Sheep first. With seed 1 the first and last
+crossings were at ticks 378 and 1389. Seed 26 shows the nap, and seed
+4242 shows the peek. All three visits released the fence and the last
+claim at tick 1800. The falling obstacle test compares the same room
+with and without sheep, interrupting both before and after a takeoff.
 
 On the Linux workstation, 100 consecutive visits starting with seed 4242
 gave 600 crossings. At most four sheep, one fence and the ordinary floor

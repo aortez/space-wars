@@ -103,9 +103,7 @@ fn show_status(window: &MainWindow, drawings: &Drawings, options: &ArtOptions) {
             Sprite::NeonTetra | Sprite::ZebraDanio | Sprite::Corydoras => {
                 "Paint the fish facing right. The first five columns move with the tail."
             }
-            Sprite::Sheep => {
-                "Paint the fleece and face facing right. Animate to see the sheep jump."
-            }
+            Sprite::Sheep => "Paint the sheep facing right. All six wear your PNG in Clock.",
             Sprite::Spider => {
                 "Switch on Animate to check the stride or see the spider swing on silk."
             }

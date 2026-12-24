@@ -2,6 +2,7 @@
 //! between intent and observation. Rendering only ever sees completed steps.
 
 mod actor;
+mod personality;
 
 use engine_core::Vec2;
 use engine_rapier::world::{
@@ -18,10 +19,13 @@ use crate::{
     chess::stage::{self, Area, Scene},
     layout::Layout,
 };
-use actor::{Intent, PACE, RISE, Sheep};
+use actor::Intent;
+pub(crate) use actor::{Landing, Sheep};
 use engine_common::{
     ClockEventKind, ClockSheepEnding as Ending, ClockSheepMotion, ClockSheepState,
 };
+pub(crate) use personality::{Approach, NAP, Style};
+use personality::{BIGGEST, ORDINARY};
 
 const HZ: u64 = FIXED_HZ as u64;
 const DT: f32 = 1.0 / FIXED_HZ as f32;
@@ -44,6 +48,7 @@ pub(crate) struct Course {
     pub ground: f32,
     pub edge: f32,
     pub direction: f32,
+    high: bool,
 }
 
 impl Course {
@@ -73,8 +78,8 @@ impl Course {
         }
     }
 
-    /// Same sheep, stride and jump in meters in every room. Shift just the
-    /// fence if an overhead obstacle leaves the ground clear.
+    /// Prefer a clear center, even if that means a modest leap. Only take
+    /// the high jumps where their whole arc fits under the clock.
     pub(crate) fn find(scene: &Scene<'_>, seed: u64) -> Option<Self> {
         let direction = if seed & 1 == 0 { 1.0 } else { -1.0 };
         let base = Self {
@@ -82,18 +87,25 @@ impl Course {
             ground: scene.layout.floor_y,
             edge: scene.layout.bounds_max.x,
             direction,
+            high: false,
         };
         // Never trade away the landing or the departure to fit a wider view.
         if base.entry_interval() < 2 * HZ + HZ / 4 {
             return None;
         }
-        [0.0, -15.0, 15.0]
-            .map(|offset| Self {
-                fence_x: direction * offset,
-                ..base
-            })
-            .into_iter()
-            .find(|course| course.clear(scene, &[]))
+        for offset in [0.0, -15.0, 15.0] {
+            for high in [true, false] {
+                let course = Self {
+                    fence_x: direction * offset,
+                    high,
+                    ..base
+                };
+                if course.clear(scene, &[]) {
+                    return Some(course);
+                }
+            }
+        }
+        None
     }
 
     fn clear(self, scene: &Scene<'_>, own: &[PhysicsId]) -> bool {
@@ -107,7 +119,13 @@ impl Course {
             )
         };
         let walk = span(0.0, self.edge, HALF.y * 2.0 + 0.5);
-        let jump = span(self.fence_x, 14.0, HALF.y * 2.0 + RISE + 0.5);
+        let max = if self.high { BIGGEST } else { ORDINARY };
+        let (_, lead) = max.launch(engine_rapier::SURFACE_GRAVITY);
+        let jump = span(
+            self.fence_x,
+            (lead + HALF.x + 0.5).max(14.0),
+            HALF.y * 2.0 + max.rise + 0.5,
+        );
         // The score plate is inset into the frame directly below the fence.
         layout.floor_y == self.ground
             && layout.bounds_max.x == self.edge
@@ -118,21 +136,15 @@ impl Course {
             })
     }
 
-    /// Space out the flock without changing its speed. Keep a small margin
-    /// before the fence packs up, including the tail leaving the far edge.
+    /// Budget for a sheep crossing the whole floor at the ordinary pace
+    /// with a little under half a second to spare before the fence packs up.
     fn entry_interval(self) -> u64 {
-        let journey = (2.0 * (self.edge + HALF.x) / PACE * HZ as f32).ceil() as u64;
-        (VISIT_TICKS - PACK - SETUP).saturating_sub(journey + 8) / (FLOCK as u64 - 1)
-    }
-
-    fn entry(self, number: usize) -> u64 {
-        // A few unequal beats keep the procession from marching in lockstep.
-        let offset = [0, -9, 6, 0, -12, 0][number];
-        (SETUP + number as u64 * self.entry_interval()).saturating_add_signed(offset)
+        let journey = (2.0 * (self.edge + HALF.x) / ORDINARY.pace * HZ as f32).ceil() as u64;
+        (VISIT_TICKS - PACK - SETUP).saturating_sub(journey + 28) / (FLOCK as u64 - 1)
     }
 }
 
-/// No independent timer per sheep. Only the host advances this visit. Once a
+/// Only the host advances the procession and its individual pauses. Once a
 /// sheep has exited we keep its last sample for diagnostics, never its body.
 pub(crate) struct Visit {
     pub course: Course,
@@ -140,12 +152,14 @@ pub(crate) struct Visit {
     pub flock: Vec<Sheep>,
     pub fence_height: f32,
     pub last_crossing: Option<u64>,
+    pub last_knock: Option<u64>,
+    cast: [Style; FLOCK],
     finish: u64,
     interrupted: Option<Ending>,
 }
 
 impl Visit {
-    pub(crate) fn new(arena: &mut ClockArena, layout: Layout, course: Course) -> Self {
+    pub(crate) fn new(arena: &mut ClockArena, layout: Layout, course: Course, seed: u64) -> Self {
         arena.claim_resident(OWNER, layout);
         Self {
             course,
@@ -153,6 +167,8 @@ impl Visit {
             flock: Vec::with_capacity(FLOCK),
             fence_height: 0.0,
             last_crossing: None,
+            last_knock: None,
+            cast: personality::cast(seed, course),
             finish: VISIT_TICKS,
             interrupted: None,
         }
@@ -196,7 +212,30 @@ impl Visit {
     }
 
     fn admission_due(&self, tick: u64) -> bool {
-        self.flock.len() < FLOCK && tick >= self.course.entry(self.flock.len())
+        let number = self.flock.len();
+        if number == FLOCK {
+            return false;
+        }
+        let last = self.cast[FLOCK - 1];
+        // Let five pass before the last one peeks in. A short beat of
+        // empty doorway after the fifth crossing sells the hesitation.
+        if number == FLOCK - 1 && last == Style::Peek {
+            return self.crossed() == number
+                && self.last_crossing.is_some_and(|t| tick >= t + HZ / 5);
+        }
+        // Space the faster procession at 2.5 seconds. In the other lineups,
+        // start the cautious and sleepy sheep earlier to cover the time
+        // they spend inspecting the fence or taking a slow approach.
+        let interval = match last {
+            Style::Peek | Style::Doze => 5 * HZ / 2,
+            _ => self.course.entry_interval(),
+        };
+        let early = match self.cast[number] {
+            Style::Cautious => 100,
+            Style::Sleepy => 55,
+            _ => 0,
+        };
+        tick >= SETUP + number as u64 * interval - early
     }
 
     /// Recheck the original route in place. A plant or a falling resident has
@@ -252,31 +291,38 @@ impl Visit {
         }
         if self.interrupted.is_none()
             && self.admission_due(self.tick)
+            && self.present().count() < 4
             && self
                 .present()
                 .all(|s| s.at.x * self.course.direction > -self.course.edge + 14.0)
         {
+            let index = self.flock.len();
             self.flock
-                .push(Sheep::enter(world, self.course, self.flock.len()));
+                .push(Sheep::enter(world, self.course, index, self.cast[index]));
         }
-        let mut ahead: Option<(f32, bool)> = None;
+        let mut ahead: Option<&Sheep> = None;
         for s in self.flock.iter_mut().filter(|s| !s.exited) {
             let x = self.course.along(s.at.x);
-            // Keep a braking distance, and leave the run-up open until
-            // the previous jumper has regained the ground.
-            let wait =
-                ahead.is_some_and(|(front, landed)| front - x < 12.0 || (!landed && x >= -24.0));
-            let intent = if wait || (!s.cleared && self.interrupted.is_some()) {
+            // A runner needs the whole approach plus room to brake. The
+            // ones coming to a deliberate stop can walk in a little sooner.
+            let wait = ahead.is_some_and(|front| {
+                self.course.along(front.at.x) - x < 13.0
+                    || (!s.style.stops_at_fence() && !front.cleared && x >= -30.0)
+            });
+            // A lost route might be blocked on the exit side. Brake the
+            // whole queue, including anyone already past the fence. A body
+            // still in the air finishes its arc before it can brake.
+            let intent = if wait || self.interrupted.is_some() {
                 Intent::Wait
             } else if s.cleared {
                 Intent::Leave
-            } else if x < -20.0 {
+            } else if x < -20.0 || ahead.is_some_and(|front| !front.landed) {
                 Intent::Walk
             } else {
                 Intent::Jump
             };
             s.drive(world, self.course, intent, DT);
-            ahead = Some((x, s.landed));
+            ahead = Some(s);
         }
     }
 
@@ -284,7 +330,11 @@ impl Visit {
         let world = arena.held_mut(OWNER).expect("the flock holds the arena");
         for s in self.flock.iter_mut().filter(|s| !s.exited) {
             let cleared = s.cleared;
+            let touching = s.on_rail;
             s.observe(world, self.course, DT);
+            if !touching && s.on_rail {
+                self.last_knock = Some(self.tick);
+            }
             if s.cleared && !cleared {
                 self.last_crossing = Some(self.tick);
             }

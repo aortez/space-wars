@@ -128,16 +128,12 @@ impl Sprite {
         }
     }
 
-    /// A template stands in for a creature that Clock draws procedurally.
+    /// A template stands in for a procedural creature or a whole flock
+    /// whose native coats differ. Loading it paints them all alike.
     pub fn uses_template(self) -> bool {
         !matches!(
             self,
-            Self::Duck
-                | Self::Crow
-                | Self::CrowPeck
-                | Self::Magpie
-                | Self::MagpiePeck
-                | Self::Sheep
+            Self::Duck | Self::Crow | Self::CrowPeck | Self::Magpie | Self::MagpiePeck
         ) && BUILT_IN.lookup(self).is_none()
     }
 

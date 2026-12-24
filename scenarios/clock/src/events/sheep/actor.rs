@@ -1,17 +1,15 @@
-use super::{Course, FENCE, FENCE_HALF, FENCE_HEIGHT, HALF};
+use super::{Approach, Course, FENCE, FENCE_HALF, FENCE_HEIGHT, HALF, Style, personality::Jump};
 use crate::arena::ids::canonical::{ARENA_FLOOR, SHEEP};
 use engine_core::Vec2;
 use engine_rapier::world::{
     BodyId, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId, PhysicsWorld,
 };
 
-pub(super) const PACE: f32 = 12.5;
-pub(super) const RISE: f32 = 4.65;
 const ACCELERATION: f32 = 32.0;
 const RETRY_SPEED: f32 = 5.5;
 const MAX_ATTEMPTS: u8 = 2;
 const SPAN: f32 = HALF.x + FENCE_HALF;
-const RUN_UP: f32 = 5.0;
+pub(super) const RUN_UP: f32 = 5.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Intent {
@@ -21,6 +19,31 @@ pub(super) enum Intent {
     Leave,
 }
 
+/// A single, short-lived mark on the ground, independent of the sheep's
+/// subsequent position. The drawing uses the same impact for fleece recoil.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Landing {
+    pub x: f32,
+    pub age: f32,
+    pub impact: f32,
+}
+
+/// A damped swing in the picture, driven by changes in body velocity.
+/// Sample it once per physics step, even when nobody draws that step.
+#[derive(Default, Debug, Clone, Copy)]
+struct Bell {
+    offset: f32,
+    rate: f32,
+}
+
+impl Bell {
+    fn advance(&mut self, forward_change: f32, vertical_change: f32, stride: f32, dt: f32) {
+        self.rate -= forward_change * 0.95 + vertical_change * 0.62;
+        self.rate += ((stride * 0.25 - self.offset) * 196.0 - self.rate * 7.0) * dt;
+        self.offset = (self.offset + dt * self.rate).clamp(-1.0, 1.0);
+    }
+}
+
 /// Current physical sample and a small amount of pose history. An identity
 /// stays with the same body through a missed jump and its single retry.
 #[derive(Debug, Clone, Copy)]
@@ -28,8 +51,13 @@ pub(crate) struct Sheep {
     pub id: BodyId,
     pub at: Vec2,
     pub velocity: Vec2,
+    pub style: Style,
+    pub approach: Approach,
+    pub(super) jump: Jump,
+    pub(super) on_rail: bool,
     pub stride: f32,
-    pub landing: f32,
+    pub landing: Option<Landing>,
+    bell: Bell,
     pub grounded: bool,
     pub airborne: bool,
     pub attempts: u8,
@@ -41,7 +69,12 @@ pub(crate) struct Sheep {
 }
 
 impl Sheep {
-    pub(super) fn enter(world: &mut PhysicsWorld, course: Course, number: usize) -> Self {
+    pub(super) fn enter(
+        world: &mut PhysicsWorld,
+        course: Course,
+        number: usize,
+        style: Style,
+    ) -> Self {
         let entity = PhysicsId::new(SHEEP.start + number as u64);
         assert!(SHEEP.contains(&entity.value()));
         let id = BodyId::new(entity, BodyRole::PRIMARY);
@@ -50,7 +83,7 @@ impl Sheep {
             -course.direction * (course.edge + HALF.x - 0.25),
             course.ground + HALF.y,
         );
-        let velocity = Vec2::new(course.direction * PACE, 0.0);
+        let velocity = Vec2::new(course.direction * style.entrance_speed(), 0.0);
         let mut shape = ColliderSpec::cuboid(
             ColliderId::new(entity, ColliderRole::PRIMARY, 0),
             HALF.x,
@@ -74,8 +107,13 @@ impl Sheep {
             id,
             at,
             velocity,
+            style,
+            approach: Approach::Enter,
+            jump: style.jump(course),
+            on_rail: false,
             stride: number as f32 * 1.8,
-            landing: 0.0,
+            landing: None,
+            bell: Bell::default(),
             grounded: false,
             airborne: false,
             attempts: 0,
@@ -88,8 +126,24 @@ impl Sheep {
     }
 
     pub(crate) fn lift(&self) -> f32 {
-        let takeoff = (2.0 * engine_rapier::SURFACE_GRAVITY * RISE).sqrt();
+        let (takeoff, _) = self.jump.launch(engine_rapier::SURFACE_GRAVITY);
         (self.velocity.y / takeoff).clamp(-1.0, 1.0)
+    }
+
+    pub(crate) fn bell(&self) -> f32 {
+        self.bell.offset
+    }
+
+    pub(crate) fn footfall(&self) -> f32 {
+        libm::sinf(self.stride) * (self.velocity.x.abs() / 8.0).min(1.0)
+    }
+
+    pub(crate) fn gather(&self, course: Course) -> f32 {
+        if !self.grounded || self.cleared || self.approach != Approach::Run || self.backing {
+            return 0.0;
+        }
+        let (_, lead) = self.jump.launch(engine_rapier::SURFACE_GRAVITY);
+        (1.0 - (course.along(self.at.x) + lead).abs() / 3.4).max(0.0)
     }
 
     fn collider(&self) -> ColliderId {
@@ -103,7 +157,7 @@ impl Sheep {
             let t = i as f32 / 10.0;
             let p = Vec2::new(
                 self.at.x + course.direction * 2.0 * lead * t,
-                course.ground + HALF.y + (4.0 * RISE * t * (1.0 - t)).max(0.05),
+                course.ground + HALF.y + (4.0 * self.jump.rise * t * (1.0 - t)).max(0.05),
             );
             world.collider_fits_at(self.collider(), p, 0.0) == Some(true)
         })
@@ -122,24 +176,29 @@ impl Sheep {
         }
         let direction = course.direction;
         let forward = self.velocity.x * direction;
-        let mut speed = PACE;
+        let pace = self.jump.pace;
+        let mut speed = self.style.exit_speed();
         let mut lift = 0.0;
         self.blocked = false;
         if intent == Intent::Wait {
             speed = 0.0;
-        } else if intent == Intent::Jump && !self.cleared {
-            let gravity = -world.gravity().y;
-            let impulse = (2.0 * gravity * RISE).sqrt();
-            let lead = PACE * impulse / gravity;
+        } else if !self.cleared {
+            let (impulse, lead) = self.jump.launch(-world.gravity().y);
             let distance = -course.along(self.at.x);
+            speed = self.approach_speed(course, lead, dt);
             if self.attempts >= MAX_ATTEMPTS || !lead.is_finite() {
                 self.blocked = true;
                 speed = 0.0;
             } else if self.backing {
-                self.backing = distance < lead + RUN_UP;
+                // A full sprint needs more runway than the ordinary trot.
+                let run_up = RUN_UP.max(pace * pace / (2.0 * ACCELERATION) + 1.0);
+                self.backing = distance < lead + run_up;
                 speed = -RETRY_SPEED;
-            } else if distance <= lead + PACE * dt * 0.5 {
-                if distance < lead - 0.5 || forward < PACE - ACCELERATION * dt {
+            } else if intent == Intent::Jump
+                && self.approach == Approach::Run
+                && distance <= lead + pace * dt * 0.5
+            {
+                if distance < lead - 0.5 || forward < pace - ACCELERATION * dt {
                     // Regain the run-up on foot if we were stopped at the rail.
                     self.backing = true;
                     speed = -RETRY_SPEED;
@@ -169,25 +228,37 @@ impl Sheep {
             return;
         };
         let before = course.along(self.at.x);
+        let previous_velocity = self.velocity;
         self.at = motion.position;
         self.velocity = motion.linear_velocity;
         let after = course.along(self.at.x);
         self.grounded = false;
+        self.on_rail = false;
         let mut hit = false;
         for c in world.surface_contacts(self.collider()) {
             if !c.impulses_enabled || c.separation > 0.02 {
                 continue;
             }
+            self.on_rail |= c.collider.entity == FENCE.entity;
             if c.normal.y > 0.7 && ARENA_FLOOR.contains(&c.collider.entity.value()) {
                 self.grounded = true;
             } else if c.collider.entity == FENCE.entity || c.normal.x * course.direction < -0.7 {
                 hit = true;
             }
         }
-        self.landing = (self.landing - dt / 0.22).max(0.0);
-        if self.grounded {
-            self.stride += (after - before) * 1.12;
+        if let Some(hit) = &mut self.landing {
+            hit.age += dt;
+            if hit.age >= 0.6 {
+                self.landing = None;
+            }
         }
+        if self.grounded {
+            self.stride += (after - before) * self.style.stride();
+        }
+        let change = self.velocity - previous_velocity;
+        let step = if self.grounded { self.footfall() } else { 0.0 };
+        self.bell
+            .advance(change.x * course.direction, change.y, step, dt);
         if self.airborne {
             let above = self.at.y - HALF.y > course.ground + FENCE_HEIGHT;
             if !self.cleared && (hit || (!above && after.abs() <= SPAN)) {
@@ -199,7 +270,11 @@ impl Sheep {
             }
             if self.grounded && self.velocity.y < 0.5 {
                 self.airborne = false;
-                self.landing = 1.0;
+                self.landing = Some(Landing {
+                    x: self.at.x,
+                    age: 0.0,
+                    impact: (-previous_velocity.y / 13.0).clamp(0.0, 1.35),
+                });
                 self.landed = self.cleared;
                 self.backing = !self.cleared;
             }

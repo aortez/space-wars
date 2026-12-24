@@ -3305,11 +3305,11 @@ impl ClockState {
         if kind == ClockEventKind::CountingSheep {
             let course = self.sheep_course().expect("a clear course at admission");
             let layout = Layout::new(self.aspect_ratio());
-            self.schedule.start(kind);
+            let seed = self.schedule.start(kind);
             self.floor.acquire(kind);
             self.last_sheep = None;
             self.active_event = Some(ActiveEvent::CountingSheep(Box::new(
-                events::sheep::Visit::new(&mut self.arena, layout, course),
+                events::sheep::Visit::new(&mut self.arena, layout, course, seed),
             )));
             return;
         }

@@ -3,9 +3,11 @@
 
 use super::{CREATURE_LAYER, RenderColor, RenderFrame, RenderPoint, Vec2, creature_art, rectangle};
 use crate::{
-    events::sheep::{FENCE_HALF, FENCE_HEIGHT, HALF, Visit},
+    events::sheep::{FENCE_HALF, FENCE_HEIGHT, HALF, Style, Visit},
     layout::Layout,
 };
+
+mod motion;
 
 pub(super) const PIXEL: f32 = 2.0 * HALF.x / 20.0;
 pub(super) const ART: [&str; 12] = [
@@ -46,6 +48,40 @@ pub(super) fn color(cell: u8) -> Option<RenderColor> {
     })
 }
 
+/// Tint only the stock wool. The eye has a cream glint and the ear has
+/// a pink lining, even on a charcoal sheep.
+fn fleece(style: Style, row: usize, col: usize, cell: u8) -> Option<RenderColor> {
+    if col >= 11 && row >= 4 {
+        return color(cell);
+    }
+    // A pale forelock is the first thing visible in the dark doorway.
+    if matches!(style, Style::Peek | Style::Doze) && col >= 13 && row <= 3 {
+        return match cell {
+            b'H' => Some(RenderColor::WHITE),
+            b'W' => Some(RenderColor::rgb(0.81, 0.84, 0.94)),
+            b'S' => Some(RenderColor::rgb(0.62, 0.64, 0.77)),
+            _ => color(cell),
+        };
+    }
+    Some(match (style, cell) {
+        (Style::Cautious, b'H') => RenderColor::rgb(1.0, 0.95, 0.81),
+        (Style::Cautious, b'W') => RenderColor::rgb(0.96, 0.76, 0.52),
+        (Style::Cautious, b'S') => RenderColor::rgb(0.82, 0.58, 0.43),
+        (Style::Cautious, b's') => RenderColor::rgb(0.60, 0.41, 0.39),
+        (Style::Sleepy, b'W') => RenderColor::rgb(0.78, 0.81, 0.94),
+        (Style::Sleepy, b'S') => RenderColor::rgb(0.66, 0.68, 0.84),
+        (Style::Sleepy, b's') => RenderColor::rgb(0.49, 0.50, 0.68),
+        (Style::ShowOff, b'W') => RenderColor::rgb(1.0, 0.93, 0.96),
+        (Style::ShowOff, b'S') => RenderColor::rgb(0.93, 0.77, 0.83),
+        (Style::Peek | Style::Doze, b'H') => RenderColor::rgb(0.67, 0.67, 0.79),
+        (Style::Peek | Style::Doze, b'W') => RenderColor::rgb(0.26, 0.26, 0.38),
+        (Style::Peek | Style::Doze, b'S') => RenderColor::rgb(0.17, 0.16, 0.26),
+        (Style::Peek | Style::Doze, b's') => INK,
+        (Style::Peek | Style::Doze, b'O') => RenderColor::rgb(0.39, 0.39, 0.53),
+        _ => return color(cell),
+    })
+}
+
 fn block(frame: &mut RenderFrame, min: Vec2, size: Vec2, color: RenderColor) {
     frame.push_primitive(
         CREATURE_LAYER,
@@ -62,7 +98,11 @@ fn block(frame: &mut RenderFrame, min: Vec2, size: Vec2, color: RenderColor) {
 struct Pose {
     center: Vec2,
     facing: f32,
-    stride: f32,
+    swing: f32,
+    spring: f32,
+    chin: f32,
+    blink: bool,
+    bell: f32,
     tuck: f32,
     lift: f32,
     squash: f32,
@@ -77,7 +117,11 @@ fn draw(
     let Pose {
         center,
         facing,
-        stride,
+        swing,
+        spring,
+        chin,
+        blink,
+        bell,
         tuck,
         lift,
         squash,
@@ -96,11 +140,12 @@ fn draw(
             },
         );
     };
-    let swing = libm::sinf(stride) * (1.0 - tuck);
-    let bounce = swing.abs() * 0.62 - squash * 1.2;
+    let swing = swing * (1.0 - tuck);
+    let bounce = swing.abs() * spring - squash * 1.2;
     // Hold the chin up on ascent and reach the front feet out on descent.
     // Lift follows the body's vertical velocity, even on a missed jump.
     let pitch = tuck * lift;
+    let head = pitch * 0.95 + chin;
     // The far pair swing opposite the near pair. Fold each knee toward
     // the belly in flight and plant each hoof before compressing the wool.
     for (x, step, inward, leg) in [
@@ -116,24 +161,40 @@ fn draw(
     }
     let bottom = 3.0 + bounce;
     let height = 1.0 - 0.07 * squash;
+    // Only close the stock eye. Don't draw a second eyelid over an
+    // artist's new face or fill in a hole in their PNG.
+    let blink = blink
+        && (6..=7).all(|y| {
+            (15..=16).all(|x| {
+                let cell = ART[y].as_bytes()[x];
+                ink(y, x, cell) == color(cell)
+            })
+        });
+    let sample = |row, col, cell| {
+        if blink && (6..=7).contains(&row) && (15..=16).contains(&col) {
+            color(if row == 6 { b'd' } else { b'k' })
+        } else {
+            ink(row, col, cell)
+        }
+    };
     // Draw runs of equal ink, including user-painted pixels outside the
     // original outline. The first two columns carry the little tail.
     for (row, pattern) in ART.iter().enumerate() {
         let mut col = 0;
         while col < pattern.len() {
             let start = col;
-            let pixel = ink(row, col, pattern.as_bytes()[col]);
+            let pixel = sample(row, col, pattern.as_bytes()[col]);
             col += 1;
             while col < pattern.len()
                 && !matches!(col, 2 | 11)
-                && ink(row, col, pattern.as_bytes()[col]) == pixel
+                && sample(row, col, pattern.as_bytes()[col]) == pixel
             {
                 col += 1;
             }
             if let Some(color) = pixel {
                 let bob = match start {
                     0..=1 => swing * 0.6 + tuck * 0.75 - pitch * 0.8,
-                    11.. => pitch * 0.95,
+                    11.. => head,
                     _ => 0.0,
                 };
                 let y = bottom + (11 - row) as f32 * height + bob;
@@ -141,13 +202,16 @@ fn draw(
             }
         }
     }
-    // Brass bell at the front of the fleece.
-    let bell = 13.4 - swing * 0.55 - pitch * 0.8;
-    let bottom = bottom + pitch * 0.95;
-    paint(bell, bottom + 0.9, 1.8, 1.8, GOLD);
-    paint(bell - 0.45, bottom + 0.65, 2.7, 0.7, GOLD);
-    paint(bell, bottom + 1.7, 0.8, 0.8, LIGHT);
-    paint(bell + 0.45, bottom + 0.1, 0.9, 0.6, FACE);
+    // The rim and clapper trail the top of the bell as it swings.
+    let y = (bottom + head * 0.55 + bell.abs() * 0.38).max(0.7);
+    let crown = 13.4 + bell * 0.7;
+    let rim = 13.4 + bell * 1.65;
+    paint(13.6, y + 2.1, 1.25, 1.25, FACE);
+    paint(crown, y + 1.3, 1.8, 1.6, GOLD);
+    paint((crown + rim) * 0.5 - 0.15, y + 0.9, 2.1, 1.1, GOLD);
+    paint(rim - 0.6, y + 0.5, 3.0, 0.85, GOLD);
+    paint(crown, y + 1.95, 0.85, 0.85, LIGHT);
+    paint(rim + 0.4 + bell * 0.45, y - 0.15, 1.0, 0.65, FACE);
 }
 
 pub(super) fn preview(
@@ -162,7 +226,13 @@ pub(super) fn preview(
         Pose {
             center: Vec2::Y * PIXEL * (hop * 2.4 - 0.5),
             facing: if options.left { -1.0 } else { 1.0 },
-            stride: angle * 3.0,
+            swing: libm::sinf(angle * 3.0),
+            spring: 0.62,
+            chin: 0.0,
+            blink: false,
+            bell: options
+                .motion
+                .map_or(0.0, |a| libm::sinf(a * 3.0 - 1.4) * 0.55),
             tuck: if options.accessory {
                 1.0
             } else {
@@ -194,29 +264,71 @@ pub(super) fn render(frame: &mut RenderFrame, visit: &Visit, layout: Layout) {
     }
     fence(frame, visit);
     counter(frame, visit, layout);
-    creature_art::Sprite::Sheep.with_ink(color, |ink| {
+    creature_art::Sprite::Sheep.with_art(|art| {
         for sheep in visit.present() {
-            let h = sheep.at.y - HALF.y - course.ground;
-            let gather = if !sheep.cleared && sheep.grounded {
-                (1.0 - ((course.fence_x - sheep.at.x).abs() - 9.0).abs() / 2.5).max(0.0) * 0.55
-            } else {
-                0.0
-            };
-            draw(
-                frame,
-                Pose {
-                    center: sheep.at,
-                    facing: course.direction,
-                    stride: sheep.stride,
-                    tuck: (h * 0.75).clamp(0.0, 1.0),
-                    lift: sheep.lift(),
-                    squash: gather.max(libm::sinf(sheep.landing * std::f32::consts::PI)),
-                    opacity: alpha,
-                },
-                ink,
-            );
+            motion::details(frame, visit, sheep);
+            draw_member(frame, motion::pose(visit, sheep), sheep.style, art);
         }
     });
+}
+
+fn draw_member(
+    frame: &mut RenderFrame,
+    pose: Pose,
+    style: Style,
+    art: Option<&creature_art::Artwork>,
+) {
+    draw(frame, pose, |row, col, cell| match art {
+        Some(art) => art.pixels()[row * ART[0].len() + col],
+        None => fleece(style, row, col, cell),
+    });
+}
+
+#[test]
+fn a_custom_coat_and_eye_override_every_personality() {
+    fn painted(style: Style, blink: bool, art: Option<&creature_art::Artwork>) -> RenderFrame {
+        let mut frame = RenderFrame::default();
+        let pose = Pose {
+            center: Vec2::ZERO,
+            facing: 1.0,
+            swing: 0.0,
+            spring: 0.0,
+            chin: 0.0,
+            blink,
+            bell: 0.0,
+            tuck: 0.0,
+            lift: 0.0,
+            squash: 0.0,
+            opacity: 1.0,
+        };
+        draw_member(&mut frame, pose, style, art);
+        frame
+    }
+    let stock = painted(Style::Doze, false, None);
+    assert_ne!(stock, painted(Style::Doze, true, None));
+    assert_ne!(stock, painted(Style::Cautious, false, None));
+
+    let mut art = creature_art::Sprite::Sheep.original();
+    art.pixels_mut()[3 * 20 + 7] = Some(RenderColor::GREEN);
+    // Editing the wool leaves the template's blink intact.
+    assert_ne!(
+        painted(Style::Sleepy, false, Some(&art)),
+        painted(Style::Sleepy, true, Some(&art))
+    );
+    art.pixels_mut()[6 * 20 + 16] = None;
+    let expected = painted(Style::Steady, false, Some(&art));
+    assert_ne!(expected, painted(Style::Steady, false, None));
+    for style in [
+        Style::Steady,
+        Style::Eager,
+        Style::Cautious,
+        Style::Sleepy,
+        Style::ShowOff,
+        Style::Doze,
+        Style::Peek,
+    ] {
+        assert_eq!(expected, painted(style, true, Some(&art)));
+    }
 }
 
 const WOOD: RenderColor = RenderColor::rgb(0.68, 0.36, 0.16);
@@ -235,7 +347,10 @@ fn fence(frame: &mut RenderFrame, visit: &Visit) {
         }
     };
     let width = FENCE_HALF * 2.0;
+    // The posts stay rooted. A knock shakes the slats inside their frame.
+    let shake = motion::rattle(visit);
     for y in [0.30, 1.08] {
+        let y = y + shake;
         wood(0.0, y, width, 0.53, BARK);
         wood(0.0, y + 0.12, width, 0.41, WOOD);
         wood(0.0, y + 0.36, width, 0.17, EDGE);

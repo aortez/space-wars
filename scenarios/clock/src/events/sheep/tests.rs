@@ -1,5 +1,5 @@
 use super::{
-    actor::{Intent, PACE, Sheep},
+    actor::{Intent, Sheep},
     *,
 };
 use crate::{
@@ -13,6 +13,8 @@ use crate::{
 use engine_common::{ClockEventProfile, ClockFont, ClockTimeFormat, Scenario};
 use std::time::Duration;
 
+mod performances;
+
 const KIND: ClockEventKind = ClockEventKind::CountingSheep;
 
 fn fixture(direction: f32) -> (PhysicsWorld, Course) {
@@ -22,6 +24,7 @@ fn fixture(direction: f32) -> (PhysicsWorld, Course) {
         edge: layout.bounds_max.x,
         ground: layout.floor_y,
         direction,
+        high: true,
     };
     let mut world = PhysicsWorld::new(mechanics_config(layout));
     wall(
@@ -57,13 +60,13 @@ fn two_walk_wait_jump_land_and_leave_at_host_rate() {
         for direction in [-1.0, 1.0] {
             let (mut world, course) = fixture(direction);
             let dt = 1.0 / hz as f32;
-            let mut a = Sheep::enter(&mut world, course, 0);
+            let mut a = Sheep::enter(&mut world, course, 0, Style::Steady);
             let mut b = None;
             let mut max_feet = 0.0f32;
             let mut held = None;
             for tick in 0..18 * hz {
                 if tick == hz {
-                    b = Some(Sheep::enter(&mut world, course, 1));
+                    b = Some(Sheep::enter(&mut world, course, 1, Style::Steady));
                 }
                 for s in std::iter::once(&mut a).chain(b.iter_mut()) {
                     let intent = if s.cleared {
@@ -119,9 +122,15 @@ const DT: f32 = 1.0 / super::super::FIXED_HZ as f32;
 
 #[test]
 fn a_physical_miss_needs_another_takeoff_and_attempts_are_bounded() {
-    for misses in [1, 2] {
+    // The sprinter needs more space to get back to takeoff speed.
+    for (style, misses) in [
+        (Style::Steady, 1),
+        (Style::Steady, 2),
+        (Style::Peek, 1),
+        (Style::Peek, 2),
+    ] {
         let (mut world, course) = fixture(1.0);
-        let mut s = Sheep::enter(&mut world, course, 0);
+        let mut s = Sheep::enter(&mut world, course, 0, style);
         let mut failed = 0;
         let mut hit_rail = false;
         for _ in 0..18 * 60 {
@@ -153,7 +162,7 @@ fn a_physical_miss_needs_another_takeoff_and_attempts_are_bounded() {
 #[test]
 fn support_a_clear_landing_and_positive_time_are_required() {
     let (mut world, course) = fixture(1.0);
-    let mut s = Sheep::enter(&mut world, course, 0);
+    let mut s = Sheep::enter(&mut world, course, 0, Style::Steady);
     assert!((world.body_mass(s.id).unwrap() - 0.12).abs() < 1e-4);
     let end = PhysicsId::new(9000);
     wall(
@@ -185,7 +194,7 @@ fn support_a_clear_landing_and_positive_time_are_required() {
     }
     assert!(s.cleared && s.attempts == 1);
     // Rock across the very same threshold, while still off the ground.
-    for vx in [-PACE, PACE] {
+    for vx in [-ORDINARY.pace, ORDINARY.pace] {
         world.apply_velocity_delta(s.id, Vec2::new(vx - s.velocity.x, 0.0), true);
         for _ in 0..2 {
             world.step(DT);
@@ -206,7 +215,7 @@ fn an_approach_barrier_stops_the_body() {
         Vec2::new(-20.0, course.ground + 1.0),
         Vec2::splat(1.0),
     );
-    let mut s = Sheep::enter(&mut world, course, 0);
+    let mut s = Sheep::enter(&mut world, course, 0, Style::Steady);
     for _ in 0..6 * 60 {
         s.drive(&mut world, course, Intent::Walk, DT);
         world.step(DT);
@@ -497,29 +506,33 @@ fn the_fence_shifts_around_a_retained_overhang_in_both_directions() {
 }
 
 #[test]
-fn a_late_obstacle_preserves_the_single_earned_count_and_stops_new_entries() {
-    let mut state = clock(0.6, 40);
-    let visitor = FixtureBall {
-        position: Vec2::new(60.0, Layout::new(0.6).floor_y + 13.0),
-        velocity: Vec2::new(0.0, 76.0),
-    };
-    let index = state.admit_arena_fixture(&[visitor]).unwrap();
-    let mut control = clock(0.6, 40);
-    let other = control.admit_arena_fixture(&[visitor]).unwrap();
-    play(&mut state);
-    advance(&mut state, 8 * HZ);
-    let before = state.sheep_state().unwrap();
-    assert_eq!((before.crossed, before.admitted), (1, 3));
-    advance(&mut state, 4 * HZ);
-    advance(&mut control, 12 * HZ);
-    let after = state.sheep_state().unwrap();
-    assert_eq!(after.ending, Some(Ending::Blocked), "{after:?}");
-    assert_eq!((after.crossed, after.admitted), (1, 3));
-    assert_eq!(after.fence_height_mm, 0);
-    assert_eq!(state.arena_fixture(index), control.arena_fixture(other));
-    assert_eq!(state.arena_accounting().claims, 1);
-    assert!(state.remove_arena_fixture(index));
-    assert_eq!(state.body_count(), 0);
+fn a_late_obstacle_stops_admission_but_an_airborne_sheep_can_still_earn_its_point() {
+    // Seed 40 has the quicker lineup. Bring down the same ball just
+    // before or just after the second sheep takes off.
+    for (speed, earned) in [(74.0, (1, 3)), (76.0, (2, 4))] {
+        let mut state = clock(0.6, 40);
+        let visitor = FixtureBall {
+            position: Vec2::new(60.0, Layout::new(0.6).floor_y + 13.0),
+            velocity: Vec2::new(0.0, speed),
+        };
+        let index = state.admit_arena_fixture(&[visitor]).unwrap();
+        let mut control = clock(0.6, 40);
+        let other = control.admit_arena_fixture(&[visitor]).unwrap();
+        play(&mut state);
+        advance(&mut state, 8 * HZ);
+        let before = state.sheep_state().unwrap();
+        assert_eq!((before.crossed, before.admitted), (1, 3));
+        advance(&mut state, 4 * HZ);
+        advance(&mut control, 12 * HZ);
+        let after = state.sheep_state().unwrap();
+        assert_eq!(after.ending, Some(Ending::Blocked), "{after:?}");
+        assert_eq!((after.crossed, after.admitted), earned);
+        assert_eq!(after.fence_height_mm, 0);
+        assert_eq!(state.arena_fixture(index), control.arena_fixture(other));
+        assert_eq!(state.arena_accounting().claims, 1);
+        assert!(state.remove_arena_fixture(index));
+        assert_eq!(state.body_count(), 0);
+    }
 }
 
 #[test]
