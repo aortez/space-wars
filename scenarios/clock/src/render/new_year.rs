@@ -1,14 +1,24 @@
-//! New Year's Eve countdown, celebratory year reveal, and fireworks rendering.
+//! New Year's Eve countdown, allied-tank demolition of the outgoing year,
+//! champagne-gold new year reveal, and multi-salvo fireworks rendering.
 
 use std::f32::consts::TAU;
 
-use engine_common::{RenderLine, Stroke};
+use engine_common::{Fill, RenderLine, Stroke};
+use engine_core::tank;
 
-use super::*;
+use super::{
+    tanks::{TEAMS, canvas, disc, faded, polygon},
+    *,
+};
 use crate::{
-    events::new_year::{BurstPalette, NewYearEvent, Rocket, SkyFlash, Spark, Stage},
+    events::new_year::{
+        AlliedTank, BurstPalette, ExplodedShard, NewYearEvent, OldYearCell, Rocket, SkyFlash,
+        SmokePuff, Spark, Stage, TANK_HULL_HALF, TANK_WHEEL_OFFSET_X, TANK_WHEEL_OFFSET_Y,
+        TANK_WHEEL_RADIUS, TankBlast, TankShell,
+    },
     fonts,
     layout::DIGIT_ORIGINS,
+    presentation::Bounds,
 };
 
 fn burst_colors(palette: BurstPalette) -> (RenderColor, RenderColor, RenderColor) {
@@ -47,8 +57,19 @@ fn burst_colors(palette: BurstPalette) -> (RenderColor, RenderColor, RenderColor
     }
 }
 
-/// Renders the custom face during the 10-second countdown (`10..1`) and the
-/// celebratory 4-digit year reveal (`2027`) with smooth cross-fade back to live time.
+fn mix_color(a: RenderColor, b: RenderColor, t: f32) -> RenderColor {
+    let u = t.clamp(0.0, 1.0);
+    RenderColor::rgba(
+        a.r + (b.r - a.r) * u,
+        a.g + (b.g - a.g) * u,
+        a.b + (b.b - a.b) * u,
+        a.a + (b.a - a.a) * u,
+    )
+}
+
+/// Renders the custom face during the 10-second countdown (`10..1`), the
+/// outgoing year (`2026`) being blasted apart, and the celebratory incoming
+/// year (`2027`) with smooth cross-fade back to live `00:00`.
 pub(super) fn render_face(
     frame: &mut RenderFrame,
     state: &ClockState,
@@ -60,7 +81,7 @@ pub(super) fn render_face(
 
     // Soft unlit face grid guides keep the clock's physical identity grounded.
     let guides = fonts::guides(font);
-    for (slot, &origin_x) in DIGIT_ORIGINS.iter().enumerate() {
+    for &origin_x in &DIGIT_ORIGINS {
         for cell in guides.cells() {
             let center = Vec2::new(
                 layout.face_origin.x + (origin_x + f32::from(cell.x) + 0.5) * layout.pitch,
@@ -76,12 +97,11 @@ pub(super) fn render_face(
                 base_palette,
             );
         }
-        let _ = slot;
     }
 
     match event.stage {
         Stage::Countdown => render_countdown_digits(frame, font, event, layout, base_palette),
-        Stage::Show => render_year_reveal(frame, state, event, layout, base_palette),
+        Stage::Show => render_year_handover(frame, state, event, layout, base_palette),
     }
 }
 
@@ -93,7 +113,6 @@ fn render_countdown_digits(
     base_palette: DigitPalette,
 ) {
     let num = event.countdown_number.clamp(1, 10);
-    // Warm progressively from bright champagne-silver at 10 to blazing gold at 1.
     let urgency = (10.0 - f32::from(num)) / 9.0;
     let beat = (f32::from(event.beat_tick) / 28.0).clamp(0.0, 1.0);
     let pulse = (1.0 - beat) * (1.0 - beat);
@@ -115,7 +134,6 @@ fn render_countdown_digits(
         layout.face_origin.y + 4.5 * layout.pitch,
     );
 
-    // Expanding champagne pulse ring behind the countdown digit on each second beat.
     if beat < 1.0 {
         let ring_r = layout.pitch * (4.2 + beat * (5.5 + urgency * 3.0));
         let alpha = (1.0 - beat) * (0.28 + 0.22 * urgency);
@@ -145,7 +163,6 @@ fn render_countdown_digits(
         );
     }
 
-    // Draw `10` as two centered digits, or `9..1` as a single bold centered digit.
     let cell_pitch = layout.pitch * (if num == 10 { 1.06 } else { 1.24 } + 0.10 * pulse);
     let digits: &[u8] = if num == 10 { &[1, 0] } else { &[num] };
     let glyph_w = 6.0 * cell_pitch;
@@ -175,7 +192,7 @@ fn render_countdown_digits(
     }
 }
 
-fn render_year_reveal(
+fn render_year_handover(
     frame: &mut RenderFrame,
     state: &ClockState,
     event: &NewYearEvent,
@@ -183,7 +200,10 @@ fn render_year_reveal(
     base_palette: DigitPalette,
 ) {
     let font = state.display.font;
-    let blend = event.year_reveal_blend();
+    let new_blend = event.new_year_blend();
+    let live_blend = event.live_time_blend();
+    let drop_y = event.new_year_drop_offset();
+
     let shimmer = 0.5 + 0.5 * libm::sinf(event.stage_tick as f32 * 0.22);
     let gold_palette = DigitPalette {
         fill: RenderColor::rgb(1.0, 0.87 + 0.08 * shimmer, 0.42 + 0.22 * shimmer),
@@ -191,18 +211,17 @@ fn render_year_reveal(
         unlit: base_palette.unlit,
     };
 
+    // 1. Incoming new year (`2027`) gliding in and gleaming in champagne gold,
+    //    then cross-fading smoothly back into live `00:00`.
     let year_digits = event.year_digits();
     let live_digits = state.display.digits;
-
-    // Cross-fade smoothly from celebratory gold `2027` back to live `00:00`.
-    let show_live = 1.0 - blend;
     for (slot, &origin_x) in DIGIT_ORIGINS.iter().enumerate() {
-        if blend > 0.02 {
+        if new_blend > 0.02 {
             let mask = fonts::glyph(font, year_digits[slot]);
             for cell in mask.cells() {
                 let center = Vec2::new(
                     layout.face_origin.x + (origin_x + f32::from(cell.x) + 0.5) * layout.pitch,
-                    layout.face_origin.y + (f32::from(cell.y) + 0.5) * layout.pitch,
+                    layout.face_origin.y + (f32::from(cell.y) + 0.5) * layout.pitch + drop_y,
                 );
                 render_square(
                     frame,
@@ -210,12 +229,12 @@ fn render_year_reveal(
                     center,
                     layout.pitch,
                     0.0,
-                    blend,
+                    new_blend,
                     gold_palette,
                 );
             }
         }
-        if show_live > 0.02 {
+        if live_blend > 0.02 {
             let mask = fonts::glyph(font, live_digits[slot]);
             for cell in mask.cells() {
                 let center = Vec2::new(
@@ -228,19 +247,68 @@ fn render_year_reveal(
                     center,
                     layout.pitch,
                     0.0,
-                    show_live,
+                    live_blend,
                     base_palette,
                 );
             }
         }
     }
+
+    // 2. Outgoing year (`2026`) cells — rendered in cool vintage steel-blue
+    //    shifting toward scorched hot amber around blasts so the old year
+    //    stands out clearly even while `2027` arrives behind/between them.
+    let cool_fill = RenderColor::rgb(0.46, 0.68, 0.86);
+    let scorched_fill = RenderColor::rgb(0.96, 0.42, 0.16);
+    let cool_edge = RenderColor::rgb(0.76, 0.90, 1.0);
+    let scorched_edge = RenderColor::rgb(1.0, 0.84, 0.44);
+    for cell in &event.old_cells {
+        if !cell.alive {
+            continue;
+        }
+        render_old_year_cell(
+            frame,
+            layout,
+            *cell,
+            DigitPalette {
+                fill: mix_color(cool_fill, scorched_fill, cell.charred),
+                edge: mix_color(cool_edge, scorched_edge, cell.charred),
+                unlit: base_palette.unlit,
+            },
+        );
+    }
 }
 
-/// Renders the firework flashes, climbing rockets, burst trails, and sparkles.
+fn render_old_year_cell(
+    frame: &mut RenderFrame,
+    layout: Layout,
+    cell: OldYearCell,
+    palette: DigitPalette,
+) {
+    render_square(
+        frame,
+        layout.room_unit(),
+        cell.pos,
+        layout.pitch,
+        cell.angle,
+        1.0,
+        palette,
+    );
+}
+
+/// Renders the two allied tanks, transporter beams, shells, blasts, mid-air
+/// exploded old-year shards, gunsmoke, and firework salvos.
 pub(super) fn render_fireworks(frame: &mut RenderFrame, event: &NewYearEvent, layout: Layout) {
     let floor_y = layout.floor_y;
+    let bounds = Bounds {
+        min: Vec2::new(layout.bounds_min.x + layout.frame_width, floor_y),
+        max: Vec2::new(layout.bounds_max.x - layout.frame_width, layout.canopy_y),
+    };
+    let beam_bounds = Bounds {
+        max: Vec2::new(bounds.max.x, layout.face_origin.y),
+        ..bounds
+    };
 
-    // 1. Subtle midnight flash wash at the instant the year turns.
+    // 1. Subtle midnight flash wash at the instant the year turns / arrives.
     if event.midnight_flash > 0.01 {
         let wash = RenderColor {
             a: (event.midnight_flash * 0.20).clamp(0.0, 0.25),
@@ -257,20 +325,282 @@ pub(super) fn render_fireworks(frame: &mut RenderFrame, event: &NewYearEvent, la
         );
     }
 
-    // 2. Soft radial sky flashes illuminating the dark wall behind each burst.
+    // 2. Soft radial sky flashes illuminating the dark wall behind bursts.
     for flash in &event.flashes {
         render_sky_flash(frame, *flash, floor_y);
     }
 
-    // 3. Climbing launch rockets with bright glowing tips and amber tails.
+    // 3. Allied Clock tanks on the floor flanks (using Spacewars/Clock's exact
+    //    `engine_core::tank::Drawing` silhouette and transporter beams).
+    for tank_state in &event.tanks {
+        if tank_state.visible {
+            render_allied_tank(
+                frame,
+                *tank_state,
+                floor_y,
+                event.stage_tick,
+                bounds,
+                beam_bounds,
+            );
+        }
+    }
+
+    // 4. Rising gunsmoke puffs from barrels, shells, and impact blasts.
+    for puff in &event.smoke {
+        render_smoke(frame, *puff, bounds);
+    }
+
+    // 5. Exploding mid-air `2026` cell shards cooling from white-hot to ember.
+    for shard in &event.shards {
+        render_exploded_shard(frame, *shard);
+    }
+
+    // 6. Arcing allied tank shells with glowing cores and amber tracer streaks.
+    for shell in &event.shells {
+        render_tank_shell(frame, *shell);
+    }
+
+    // 7. Crisp impact fireballs and expanding shockwave rings where shells hit.
+    for blast in &event.blasts {
+        render_tank_blast(frame, *blast, bounds);
+    }
+
+    // 8. Climbing firework launch rockets and burst sparks.
     for rocket in &event.rockets {
         render_rocket(frame, *rocket);
     }
-
-    // 4. Firework burst trails, glowing heads, and crackle twinkles.
     for spark in &event.sparks {
         render_spark(frame, *spark);
     }
+}
+
+fn render_allied_tank(
+    frame: &mut RenderFrame,
+    t: AlliedTank,
+    floor_y: f32,
+    tick: u64,
+    bounds: Bounds,
+    beam_bounds: Bounds,
+) {
+    let center = t.center(floor_y);
+    let team = TEAMS[t.slot % TEAMS.len()];
+    if t.beaming {
+        let mut beam = team;
+        beam.a = 0.14 + 0.06 * libm::sinf(tick as f32 * 0.4).abs();
+        let width = 2.1;
+        polygon(
+            frame,
+            ARENA_LAYER,
+            vec![
+                Vec2::new(center.x - width, floor_y),
+                Vec2::new(center.x + width, floor_y),
+                Vec2::new(center.x + width, beam_bounds.max.y),
+                Vec2::new(center.x - width, beam_bounds.max.y),
+            ],
+            beam_bounds,
+            beam,
+        );
+    }
+
+    let pivot = t.turret_pivot(floor_y);
+    let muzzle = t.muzzle(floor_y);
+    let wheels = [
+        (
+            center + Vec2::new(-TANK_WHEEL_OFFSET_X, TANK_WHEEL_OFFSET_Y),
+            t.wheel_angle,
+        ),
+        (
+            center + Vec2::new(TANK_WHEEL_OFFSET_X, TANK_WHEEL_OFFSET_Y),
+            t.wheel_angle,
+        ),
+    ];
+    let drawing = tank::Drawing {
+        center,
+        angle: 0.0,
+        half_extents: TANK_HULL_HALF,
+        wheels,
+        wheel_radius: TANK_WHEEL_RADIUS,
+        barrel: [pivot, muzzle],
+        color: faded(team, t.alpha),
+        frame_integrity: 1.0,
+    };
+    {
+        let mut c = canvas(frame, ARENA_LAYER, bounds);
+        drawing.hull(&mut c);
+        drawing.gear(&mut c);
+    }
+
+    // Brief fiery muzzle flare when firing!
+    if t.muzzle_flash > 0 {
+        let u = f32::from(t.muzzle_flash) / 4.0;
+        let dir = Vec2::from_radians(t.barrel_angle);
+        let flare_c = muzzle + dir * 0.55;
+        frame.push_primitive(
+            SHOT_LAYER,
+            RenderPrimitive::Circle(RenderCircle::filled(
+                RenderPoint::new(flare_c.x, flare_c.y),
+                0.75 * u + 0.35,
+                RenderColor::rgba(1.0, 0.72, 0.22, 0.75 * u),
+            )),
+        );
+        frame.push_primitive(
+            SHOT_LAYER,
+            RenderPrimitive::Circle(RenderCircle::filled(
+                RenderPoint::new(muzzle.x, muzzle.y),
+                0.42 * u + 0.18,
+                RenderColor::rgba(1.0, 0.98, 0.82, 0.95 * u),
+            )),
+        );
+    }
+}
+
+fn render_tank_shell(frame: &mut RenderFrame, shell: TankShell) {
+    let delta = shell.pos - shell.prev;
+    let tail = shell.pos - delta * 4.5;
+    let team = TEAMS[shell.slot % TEAMS.len()];
+    frame.push_primitive(
+        SHOT_LAYER,
+        RenderPrimitive::Line(RenderLine::new(
+            RenderPoint::new(tail.x, tail.y),
+            RenderPoint::new(shell.pos.x, shell.pos.y),
+            Stroke::new(RenderColor::rgba(1.0, 0.68, 0.22, 0.85), 0.38),
+        )),
+    );
+    frame.push_primitive(
+        SHOT_LAYER,
+        RenderPrimitive::Circle(RenderCircle::filled(
+            RenderPoint::new(shell.pos.x, shell.pos.y),
+            0.78,
+            faded(team, 0.32),
+        )),
+    );
+    frame.push_primitive(
+        SHOT_LAYER,
+        RenderPrimitive::Circle(RenderCircle::filled(
+            RenderPoint::new(shell.pos.x, shell.pos.y),
+            0.40,
+            RenderColor::rgb(1.0, 0.95, 0.72),
+        )),
+    );
+}
+
+fn render_tank_blast(frame: &mut RenderFrame, blast: TankBlast, bounds: Bounds) {
+    let t = f32::from(blast.age) / f32::from(blast.life.max(1));
+    if !(0.0..1.0).contains(&t) {
+        return;
+    }
+    let inv = 1.0 - t;
+    // Expanding bright shockwave ring.
+    let ring_r = blast.radius * (0.35 + 1.15 * t);
+    let pts: Vec<_> = (0..22)
+        .map(|k| {
+            let a = k as f32 * TAU / 22.0;
+            RenderPoint::new(
+                blast.origin.x + libm::cosf(a) * ring_r,
+                blast.origin.y + libm::sinf(a) * ring_r,
+            )
+        })
+        .collect();
+    frame.push_primitive(
+        SHOT_LAYER,
+        RenderPrimitive::Polygon(RenderPolygon {
+            points: pts,
+            fill: None,
+            stroke: Some(Stroke::new(
+                RenderColor::rgba(1.0, 0.78, 0.28, (0.72 * inv).clamp(0.0, 1.0)),
+                0.30 * inv + 0.10,
+            )),
+        }),
+    );
+    // Fiery outer fireball + hot core.
+    let fire_r = blast.radius * (0.52 + 0.42 * t) * libm::sqrtf(inv);
+    let fire_color = mix_color(
+        RenderColor::rgb(1.0, 0.84, 0.34),
+        RenderColor::rgb(0.92, 0.24, 0.08),
+        t,
+    );
+    disc(
+        frame,
+        SHOT_LAYER,
+        blast.origin,
+        fire_r,
+        bounds,
+        faded(fire_color, (0.82 * inv * inv).clamp(0.0, 1.0)),
+    );
+    if t < 0.55 {
+        let core_inv = 1.0 - t / 0.55;
+        disc(
+            frame,
+            SHOT_LAYER,
+            blast.origin,
+            blast.radius * 0.42 * core_inv,
+            bounds,
+            RenderColor::rgba(1.0, 0.97, 0.78, 0.92 * core_inv),
+        );
+    }
+}
+
+fn render_exploded_shard(frame: &mut RenderFrame, shard: ExplodedShard) {
+    let t = f32::from(shard.age) / f32::from(shard.life.max(1));
+    if !(0.0..1.0).contains(&t) {
+        return;
+    }
+    let fade = (1.0 - t * t).clamp(0.0, 1.0);
+    let scale = 1.0 - 0.55 * t;
+    let half = shard.size * 0.5 * scale;
+    let cos = libm::cosf(shard.angle);
+    let sin = libm::sinf(shard.angle);
+    let to_world = |lx: f32, ly: f32| {
+        RenderPoint::new(
+            shard.pos.x + lx * cos - ly * sin,
+            shard.pos.y + lx * sin + ly * cos,
+        )
+    };
+    let fill = if t < 0.35 {
+        mix_color(
+            RenderColor::rgb(1.0, 0.96, 0.72),
+            RenderColor::rgb(1.0, 0.48, 0.14),
+            t / 0.35,
+        )
+    } else {
+        mix_color(
+            RenderColor::rgb(1.0, 0.48, 0.14),
+            RenderColor::rgb(0.32, 0.20, 0.18),
+            (t - 0.35) / 0.65,
+        )
+    };
+    frame.push_primitive(
+        SHOT_LAYER,
+        RenderPrimitive::Polygon(RenderPolygon {
+            points: vec![
+                to_world(-half, -half),
+                to_world(half, -half),
+                to_world(half, half),
+                to_world(-half, half),
+            ],
+            fill: Some(Fill::new(faded(fill, fade))),
+            stroke: Some(Stroke::new(
+                RenderColor::rgba(1.0, 0.88, 0.52, fade * 0.75),
+                0.08,
+            )),
+        }),
+    );
+}
+
+fn render_smoke(frame: &mut RenderFrame, puff: SmokePuff, bounds: Bounds) {
+    let t = f32::from(puff.age) / f32::from(puff.life.max(1));
+    if !(0.0..1.0).contains(&t) {
+        return;
+    }
+    let r = puff.radius * (0.75 + 1.15 * t);
+    disc(
+        frame,
+        SHOT_LAYER,
+        puff.pos,
+        r,
+        bounds,
+        RenderColor::rgba(0.46, 0.44, 0.42, (0.34 * (1.0 - t)).clamp(0.0, 0.4)),
+    );
 }
 
 fn render_sky_flash(frame: &mut RenderFrame, flash: SkyFlash, floor_y: f32) {
@@ -345,7 +675,6 @@ fn render_spark(frame: &mut RenderFrame, spark: Spark) {
     }
     let (core, main, _) = burst_colors(spark.palette);
 
-    // Optional crackle strobe in the final 35% of life.
     let mut alpha = (1.0 - t) * (1.0 - t * 0.25);
     let mut tip_color = if t < 0.22 { core } else { main };
     if spark.crackle && t > 0.62 {
@@ -358,7 +687,6 @@ fn render_spark(frame: &mut RenderFrame, spark: Spark) {
         }
     }
 
-    // Motion-streaked ember trail (keep a silky minimum streak near burst apex).
     let delta = spark.pos - spark.prev;
     let streak = 5.2 + 3.4 * (1.0 - t);
     let trail_start = spark.pos - delta * streak;
@@ -375,7 +703,6 @@ fn render_spark(frame: &mut RenderFrame, spark: Spark) {
         )),
     );
 
-    // Glowing spark head.
     let head_r = spark.size * (0.72 + 0.45 * (1.0 - t));
     frame.push_primitive(
         SHOT_LAYER,

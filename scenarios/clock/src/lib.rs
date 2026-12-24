@@ -3380,7 +3380,13 @@ impl ClockState {
         if kind == ClockEventKind::NewYear {
             self.floor.acquire(kind);
             self.active_event = Some(ActiveEvent::NewYear(Box::new(
-                events::new_year::NewYearEvent::new(layout, seed, self.reading, preview),
+                events::new_year::NewYearEvent::new(
+                    layout,
+                    seed,
+                    self.reading,
+                    self.display.font,
+                    preview,
+                ),
             )));
             return;
         }
