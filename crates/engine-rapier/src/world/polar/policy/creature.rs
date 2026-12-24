@@ -38,6 +38,18 @@ pub const CREATURE_SELF_FEATURES: [&str; 31] = [
     "previous_dive",
 ];
 
+/// Extra crow-specific readiness and goal-kind features appended after
+/// `CREATURE_SELF_FEATURES` under the `crow_polar_v1` schema (`31 + 7 = 38`).
+pub const CROW_EXTRA_FEATURES: [&str; 7] = [
+    "stroke_ready",
+    "stroke_progress",
+    "wings_open",
+    "peck_ready",
+    "goal_is_perch",
+    "goal_is_peck",
+    "goal_is_exit",
+];
+
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 /// Presence, the object-kind vocabulary, then eleven motion/extent features.
 pub const CREATURE_OBJECT_WIDTH: usize = OBJECT_MOTION_START + 11;
@@ -87,6 +99,10 @@ pub struct CreatureLandmark {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CreatureObservation {
     pub self_goal: [f32; CREATURE_SELF_FEATURES.len()],
+    /// Populated for `crow_polar_v1` (`stroke_ready`, `stroke_progress`,
+    /// `wings_open`, `peck_ready`, `goal_is_perch`, `goal_is_peck`, `goal_is_exit`).
+    /// Ignored by `creature_polar_v2` encoders.
+    pub crow_extras: [f32; CROW_EXTRA_FEATURES.len()],
     pub geometry: PolicyGeometry,
     /// Presence, six kind flags in ObjectKind order, then the eleven object
     /// motion/extent values. Empty rows are zero including their presence.

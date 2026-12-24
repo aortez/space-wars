@@ -7,7 +7,7 @@ use crate::{
     render::{FrameLayout, Viewport},
 };
 use engine_agent::{
-    creature_task::{CreatureCase, CreatureEpisode, EpisodeDriver},
+    creature_task::{CreatureAction, CreatureCase, CreatureEpisode, EpisodeDriver},
     duck_recipe::DuckControls,
     trainer::Replay,
 };
@@ -140,7 +140,7 @@ fn trace_genome(
 ) -> Result<(), String> {
     let mut episode = CreatureEpisode::new(case, EpisodeDriver::External)?;
     let sensor = episode.shared_sensor()?;
-    let mut held = DuckControls::default();
+    let mut held = CreatureAction::neutral_for(case.task());
     let mut prev_jump = false;
     let mut brain_state = C3State::default();
     loop {
@@ -169,13 +169,13 @@ fn trace_genome(
                 })
                 .transpose()?;
             if let Some(d) = &decision {
-                held = d.applied;
-                prev_jump = held.jump;
+                held = d.action;
+                prev_jump = d.applied.jump;
             }
             if lesion == C3Lesion::None
                 && let Some(src) = &recorded
                 && case == src.case
-                && src.controls_at(tick) != held
+                && src.action_at(tick) != held
             {
                 return Err(format!(
                     "Recomputed controls differ from the recorded decision at tick {tick}"
@@ -185,7 +185,7 @@ fn trace_genome(
                 return Ok(());
             }
         }
-        if episode.step(held).outcome.is_some() {
+        if episode.step_action(held).outcome.is_some() {
             return Ok(());
         }
     }
@@ -662,17 +662,18 @@ impl Playback {
             return;
         }
         let tick = self.episode.progress().tick;
-        let controls = if self.driver == EpisodeDriver::Scripted {
-            DuckControls::default()
+        let task = self.case.task();
+        let action = if self.driver == EpisodeDriver::Scripted {
+            CreatureAction::neutral_for(task)
         } else if let Some(src) = self.recorded_source() {
-            src.controls_at(tick)
+            src.action_at(tick)
         } else {
             self.decisions
                 .get((tick / u64::from(DECISION_TICKS)) as usize)
                 .and_then(|d| d.as_ref())
-                .map_or_else(DuckControls::default, |d| d.applied)
+                .map_or_else(|| CreatureAction::neutral_for(task), |d| d.action)
         };
-        let progress = self.episode.step(controls);
+        let progress = self.episode.step_action(action);
         if let Some(outcome) = progress.outcome {
             if self.terminal_outcome.is_none() {
                 self.terminal_outcome = Some((progress.tick, outcome));
@@ -963,7 +964,8 @@ impl Playback {
                     .cloned()
             })
             .flatten();
-        let controls_prefix: Vec<DuckControls> = if recorded.is_some() {
+        let task = self.case.task();
+        let controls_prefix: Vec<CreatureAction> = if recorded.is_some() {
             Vec::new()
         } else {
             let count = (target_tick / u64::from(DECISION_TICKS)) as usize;
@@ -972,7 +974,7 @@ impl Playback {
                     self.decisions
                         .get(i)
                         .and_then(|d| d.as_ref())
-                        .map_or_else(DuckControls::default, |d| d.applied)
+                        .map_or_else(|| CreatureAction::neutral_for(task), |d| d.action)
                 })
                 .collect()
         };
@@ -999,15 +1001,15 @@ impl Playback {
                         if t.is_multiple_of(64) && worker_cancel.load(Ordering::Relaxed) {
                             return Err("cancelled".into());
                         }
-                        let controls = if let Some(src) = &recorded {
-                            src.controls_at(t)
+                        let action = if let Some(src) = &recorded {
+                            src.action_at(t)
                         } else {
                             controls_prefix
                                 .get((t / u64::from(DECISION_TICKS)) as usize)
                                 .copied()
-                                .unwrap_or_default()
+                                .unwrap_or_else(|| CreatureAction::neutral_for(case.task()))
                         };
-                        if ep.step(controls).outcome.is_some() {
+                        if ep.step_action(action).outcome.is_some() {
                             return Err("Episode ended before target tick".into());
                         }
                     }
@@ -1135,6 +1137,7 @@ impl Playback {
                 {
                     match case.task() {
                         CreatureTask::ClockDuck => " · Ledge".into(),
+                        CreatureTask::ClockCrow => " · Flight".into(),
                         CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => {
                             " · Knocked".into()
                         }
@@ -1148,6 +1151,7 @@ impl Playback {
             .map_or(String::new(), |o| format!(" · {o:?}"));
         let pattern_name = match case.pattern() {
             engine_common::CoursePattern::ClockDuck(p) => format!("{p:?}"),
+            engine_common::CoursePattern::ClockCrow(p) => p.label().to_owned(),
             engine_common::CoursePattern::SpacelingFlat(p) => p.label().to_owned(),
             engine_common::CoursePattern::SpacelingPlanet(p) => p.label().to_owned(),
         };
@@ -1202,6 +1206,7 @@ mod tests {
                 DuckControls::default();
                 ticks.div_ceil(u64::from(DECISION_TICKS)) as usize
             ],
+            crow_controls: Vec::new(),
             behavior: None,
         };
         let mut value = serde_json::to_value(&visit).unwrap();
@@ -1512,6 +1517,58 @@ mod tests {
         assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
         assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
         assert!(!d.applied.run && !d.applied.dive);
+
+        let mut scripted = Playback::new_scripted(case).unwrap();
+        for _ in 0..30 {
+            scripted.step();
+        }
+        assert_eq!(scripted.current_tick(), 30);
+    }
+
+    #[test]
+    fn clock_crow_live_playback_renders_and_supports_memory_lesion() {
+        let case = creature_task::qualification_cases(
+            CreatureTask::ClockCrow,
+            11,
+            1,
+            &[CoursePattern::ClockCrow(
+                engine_common::ClockCrowCoursePattern::CrowForage,
+            )],
+        )[0][0];
+        let genome = Arc::new(C3Genome::random_for_binding(
+            77,
+            0,
+            engine_common::brain_controls::BrainBinding::crow(),
+        ));
+        let inspect = Arc::new(AtomicBool::new(true));
+        let mut live = Playback::new_live(
+            "Crow".into(),
+            1,
+            Arc::clone(&genome),
+            case,
+            C3Lesion::NoMemory,
+            inspect,
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while live.current_tick() < 20 {
+            assert!(std::time::Instant::now() < deadline);
+            if live.ready() {
+                live.step();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(live.error, None);
+        let (id, details, image) = live.frame(320, 240);
+        assert!(id.contains("Crow"));
+        assert!(details.contains("Forage"), "details={details}");
+        let img = image.expect("clock crow playback must render a frame");
+        assert!(img.size().width > 0 && img.size().height > 0);
+        let d = live.decision().expect("clock crow decision present");
+        assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
+        assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
+        assert_eq!(d.rising_channel(), 2);
 
         let mut scripted = Playback::new_scripted(case).unwrap();
         for _ in 0..30 {

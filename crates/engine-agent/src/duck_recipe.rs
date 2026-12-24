@@ -1,13 +1,13 @@
 //! Arrival on the Clock's duck courses. Every policy uses the same visit and
 //! score.
 use crate::{
-    creature_task::{self, CreatureCase, CreatureEpisode, EpisodeDriver},
+    creature_task::{self, CreatureAction, CreatureCase, CreatureEpisode, EpisodeDriver},
     evolution::EvolutionError,
     training_workers::EpisodePool,
 };
 use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
-    brain_controls::{CreatureControls, CreatureDecision},
+    brain_controls::CrowControls,
 };
 pub use scenario_clock::duck_training::{DuckCase, DuckControls};
 use scenario_clock::duck_training::{DuckDriver, DuckProgress, VISIT_TICKS};
@@ -434,8 +434,11 @@ pub struct Visit {
     pub score: Score,
     pub invalid_decisions: u32,
     pub decision_ticks: u32,
-    /// Entry n applies before stepping tick n * decision_ticks.
+    /// Entry n applies before stepping tick n * decision_ticks (for Duck/Spaceling).
     pub controls: Vec<DuckControls>,
+    /// Entry n applies before stepping tick n * decision_ticks (for Clock Crow).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crow_controls: Vec<CrowControls>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behavior: Option<VisitBehavior>,
 }
@@ -446,6 +449,14 @@ impl Visit {
             .copied()
             .unwrap_or_default()
     }
+    pub fn action_at(&self, tick: u64) -> CreatureAction {
+        let index = (tick / u64::from(self.decision_ticks)) as usize;
+        if self.case.task() == CreatureTask::ClockCrow {
+            CreatureAction::Crow(self.crow_controls.get(index).copied().unwrap_or_default())
+        } else {
+            CreatureAction::Creature(self.controls.get(index).copied().unwrap_or_default())
+        }
+    }
     pub fn validate_replay(&self) -> Result<(), EvolutionError> {
         let terminal = self.progress.outcome.is_some()
             && (1..=self.case.max_total_ticks()).contains(&self.progress.tick);
@@ -454,14 +465,25 @@ impl Visit {
         } else {
             self.progress.tick.div_ceil(u64::from(DECISION_TICKS)) as usize
         };
+        let controls_ok = if self.case.task() == CreatureTask::ClockCrow {
+            self.crow_controls.len() == expected
+                && self.controls.is_empty()
+                && self.crow_controls.iter().all(|c| {
+                    (-1000..=1000).contains(&c.move_x_milli)
+                        && (-1000..=1000).contains(&c.flap_y_milli)
+                })
+        } else {
+            self.controls.len() == expected
+                && self.crow_controls.is_empty()
+                && self
+                    .controls
+                    .iter()
+                    .all(|c| (-1000..=1000).contains(&c.move_milli))
+        };
         if !terminal
             || self.decision_ticks != DECISION_TICKS
-            || self.controls.len() != expected
+            || !controls_ok
             || self.score != Score::of_for_case(self.progress, self.case)
-            || self
-                .controls
-                .iter()
-                .any(|c| !(-1000..=1000).contains(&c.move_milli))
         {
             return Err(EvolutionError("Invalid creature replay".into()));
         }
@@ -541,17 +563,17 @@ pub fn run_model(
             let output = model
                 .infer(&observation, &mut state)
                 .map_err(|e| EvolutionError(e.to_string()))?;
-            let decision = CreatureControls::decode(&output, &body);
+            let (action, invalid) = CreatureAction::decode(&output, &body);
             record_visit_behavior(
                 &mut behavior,
                 &observation,
                 episode.secondary_posture(),
                 episode.wall_slide_ticks(),
                 episode.wall_jumps(),
-                decision.controls,
+                action.as_telemetry_controls(),
                 &mut prev_jump,
             );
-            Ok(decision)
+            Ok((action, invalid))
         })?;
     behavior.wall_jumps = behavior.wall_jumps.max(final_wall_jumps);
     behavior.wall_slide_ticks = behavior.wall_slide_ticks.max(final_wall_slide_ticks);
@@ -581,7 +603,7 @@ pub fn run_reference(
     );
     run(episode, case, Some(policy), capture, |_| {
         let output: [f32; 4] = std::array::from_fn(|_| draws.signed());
-        Ok(CreatureControls::decode(&output, &body))
+        Ok(CreatureAction::decode(&output, &body))
     })
 }
 
@@ -590,7 +612,7 @@ fn run(
     case: CreatureCase,
     reference: Option<Reference>,
     capture: bool,
-    decide: impl FnMut(&CreatureEpisode) -> Result<CreatureDecision, EvolutionError>,
+    decide: impl FnMut(&CreatureEpisode) -> Result<(CreatureAction, bool), EvolutionError>,
 ) -> Result<Visit, EvolutionError> {
     run_with_wall_totals(episode, case, reference, capture, decide).map(|(visit, _, _)| visit)
 }
@@ -600,10 +622,11 @@ fn run_with_wall_totals(
     case: CreatureCase,
     reference: Option<Reference>,
     capture: bool,
-    mut decide: impl FnMut(&CreatureEpisode) -> Result<CreatureDecision, EvolutionError>,
+    mut decide: impl FnMut(&CreatureEpisode) -> Result<(CreatureAction, bool), EvolutionError>,
 ) -> Result<(Visit, u32, u32), EvolutionError> {
-    let mut controls = DuckControls::default();
+    let mut action = CreatureAction::neutral_for(case.task());
     let mut trace = Vec::new();
+    let mut crow_trace = Vec::new();
     let mut invalid_decisions = 0;
     let progress = loop {
         if episode
@@ -613,15 +636,18 @@ fn run_with_wall_totals(
             && reference != Some(Reference::Scripted)
         {
             if episode.controls_active() {
-                let decision = decide(&episode)?;
-                controls = decision.controls;
-                invalid_decisions += u32::from(decision.invalid);
+                let (next, invalid) = decide(&episode)?;
+                action = next;
+                invalid_decisions += u32::from(invalid);
             }
             if capture {
-                trace.push(controls);
+                match action {
+                    CreatureAction::Creature(c) => trace.push(c),
+                    CreatureAction::Crow(c) => crow_trace.push(c),
+                }
             }
         }
-        let progress = episode.step(controls);
+        let progress = episode.step_action(action);
         if progress.outcome.is_some() {
             break progress;
         }
@@ -637,6 +663,7 @@ fn run_with_wall_totals(
             invalid_decisions,
             decision_ticks: DECISION_TICKS,
             controls: trace,
+            crow_controls: crow_trace,
             behavior: None,
         },
         final_wall_jumps,
@@ -733,7 +760,9 @@ pub fn evaluate_held_out_for_task(
     let patterns = pattern.map_or_else(
         || match task {
             CreatureTask::ClockDuck => PATTERNS.into_iter().map(CoursePattern::ClockDuck).collect(),
-            CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => task.curriculum_tiers(),
+            CreatureTask::ClockCrow
+            | CreatureTask::SpacelingFlat
+            | CreatureTask::SpacelingPlanet => task.curriculum_tiers(),
         },
         |p| vec![p],
     );

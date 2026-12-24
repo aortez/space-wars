@@ -175,6 +175,7 @@ impl InsightsState {
         let suite = if full_2d_suite {
             match task {
                 CreatureTask::ClockDuck => AnalysisSuite::Curriculum2d,
+                CreatureTask::ClockCrow => AnalysisSuite::ClockCrow,
                 CreatureTask::SpacelingFlat => AnalysisSuite::SpacelingFlat,
                 CreatureTask::SpacelingPlanet => AnalysisSuite::SpacelingPlanet,
             }

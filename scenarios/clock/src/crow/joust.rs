@@ -465,6 +465,75 @@ impl PlayerCrow {
         (self.session_id, self.player)
     }
 
+    pub(super) fn body(&self) -> Bird {
+        self.body
+    }
+
+    pub(super) fn stroke_ready(&self) -> bool {
+        self.stroke.is_none()
+    }
+
+    pub(super) fn stroke_progress(&self) -> f32 {
+        self.stroke
+            .map_or(0.0, |s| f32::from(s.tick) / f32::from(STROKE_TICKS))
+    }
+
+    pub(super) fn wings_open(&self) -> bool {
+        self.wings_open
+    }
+
+    pub(super) fn peck_ready(&self) -> bool {
+        self.peck_cooldown_left == 0
+    }
+
+    pub(super) fn support_contact(
+        &self,
+        world: &PhysicsWorld,
+    ) -> Option<engine_rapier::world::SurfaceContact> {
+        if !self.grounded {
+            return None;
+        }
+        let work = std::cell::Cell::new(64);
+        let max_sep = self.layout.pitch * 0.30;
+        world
+            .surface_contacts_bounded(self.body.collider_id(), &work)
+            .filter(|c| c.normal.y >= 0.55 && (c.normal_impulse > 0.0 || c.separation <= max_sep))
+            .max_by(|a, b| a.normal.y.total_cmp(&b.normal.y))
+    }
+
+    pub(super) fn place_at(
+        &mut self,
+        world: &mut PhysicsWorld,
+        feet: Vec2,
+        grounded: bool,
+        facing_right: bool,
+    ) {
+        let gravity = crate::arena::gravity(self.layout);
+        self.position = feet;
+        self.grounded = grounded;
+        self.facing_right = facing_right;
+        self.wings_open = !grounded;
+        self.jump_cut_armed = false;
+        self.stroke = None;
+        self.velocity = if grounded {
+            Vec2::new(0.0, -gravity * DT)
+        } else {
+            Vec2::ZERO
+        };
+        self.phase = if grounded {
+            Phase::Perched
+        } else {
+            Phase::Flying
+        };
+        self.phase_tick = 0;
+        let _ = world.set_pose(self.body.body_id(), feet, 0.0, true);
+        self.body.drive(world, self.velocity);
+    }
+
+    pub(super) fn solid_cells(&self) -> &[(Vec2, Vec2)] {
+        &self.digits.cells
+    }
+
     pub fn set_controls(&mut self, controls: CrowControls) {
         if controls.flap && !self.flap_prev {
             self.flap_pending = true;

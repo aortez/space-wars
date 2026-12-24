@@ -399,13 +399,13 @@ fn jump_precision_telemetry_distinguishes_full_jumps_short_hops_and_ceiling_bonk
         |_| {
             tick += 1;
             let jump = (10..=80).contains(&tick);
-            Ok(CreatureDecision {
-                controls: DuckControls {
+            Ok((
+                CreatureAction::Creature(DuckControls {
                     jump,
                     ..DuckControls::default()
-                },
-                invalid: false,
-            })
+                }),
+                false,
+            ))
         },
     )
     .unwrap();
@@ -431,13 +431,13 @@ fn jump_precision_telemetry_distinguishes_full_jumps_short_hops_and_ceiling_bonk
         |_| {
             tick += 1;
             let jump = (10..14).contains(&tick);
-            Ok(CreatureDecision {
-                controls: DuckControls {
+            Ok((
+                CreatureAction::Creature(DuckControls {
                     jump,
                     ..DuckControls::default()
-                },
-                invalid: false,
-            })
+                }),
+                false,
+            ))
         },
     )
     .unwrap();

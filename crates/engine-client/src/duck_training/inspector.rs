@@ -1626,19 +1626,14 @@ impl View {
             let decision = player.decision();
             let outputs = decision
                 .map(|d| {
-                    let c = d.applied;
-                    let applied = [
-                        f32::from(c.move_milli) / 1000.,
-                        f32::from(u8::from(c.jump)),
-                        f32::from(u8::from(c.run)),
-                        f32::from(u8::from(c.dive)),
-                    ];
+                    let applied = d.applied_channels();
+                    let rising_slot = d.rising_channel();
                     ModelRc::new(VecModel::from(
                         (0..4)
                             .map(|n| DuckOutput {
                                 value: d.outputs[n],
                                 applied: applied[n],
-                                rising: n == 1 && d.jump_rising,
+                                rising: n == rising_slot && d.jump_rising,
                             })
                             .collect::<Vec<_>>(),
                     ))

@@ -173,38 +173,59 @@ physical, not just one-way top perches:
 
 ## 5. Staged implementation & learned brain roadmap
 
-### Slice 1 — Playable Joust Crow (current milestone)
+### Slice 1 — Playable Joust Crow (implemented)
 
-1. Add `CROW_PROFILE` (`crow_controls_v1`), `CrowControls`, and `CrowDecision`
+1. `CROW_PROFILE` (`crow_controls_v1`), `CrowControls`, and `CrowDecision`
    decoder in `crates/engine-common/src/brain_controls.rs`.
-2. Add `ClockCrowInput` and `TogglePlayerCrow` / `PlayerCrowInput` scenario
+2. `ClockCrowInput` and `TogglePlayerCrow` / `PlayerCrowInput` scenario
    actions + diagnostics (`ClockPlayerCrowState`) mirroring `ClockDuckInput`.
-3. Implement `scenarios/clock/src/crow/joust.rs` (Joust flight kinematics,
-   biased `flap_y` curve, energy system, solid-digit Joust bounces, ground +
-   midair pecking) and `CROW_DIGITS` compound solid face in `ClockArena`.
-4. Render controlled crow wing poses (including dive-flap tuck), midair peck
-   head-bob, ground peck, and overhead energy meter when `< 1.0`.
-5. Wire keyboard (`K` toggle player crow, `Left/Right` `move_x`, `Up/Down`
-   `flap_y`, `Space/Z` `flap`, `X` `peck`) and gamepad (Left Stick X/Y, A
-   `flap`, X/B `peck`) in `engine-client` so we can fly and tune feel by hand
-   before freezing controls for training.
+3. `scenarios/clock/src/crow/joust.rs` (Duck-style grounded leg jump into Joust
+   flap time, biased `flap_y` curve, energy system, solid-digit Joust bounces,
+   ground + midair pecking) and `CROW_DIGITS` compound solid face in
+   `ClockArena`.
+4. Controlled crow wing poses (including dive-flap tuck and folded-wing hop),
+   midair peck head-bob, ground peck, and overhead energy meter when `< 1.0`.
+5. Keyboard (`K` toggle player crow, `Left/Right` `move_x`, `Up/Down` `flap_y`,
+   `Space/Z` `flap`, `X` `peck`) and gamepad (Left Stick X/Y, A `flap`, X/B
+   `peck`) controls in `engine-client`.
 
-### Slice 2 — Crow Senses, Curriculum & Multi-Island Personality Training
+### Slice 2 — Crow Senses, Curriculum & Multi-Island Training (implemented)
 
-Once Slice 1's manual flight feel is verified:
+1. **Senses (`crow_polar_v1`):** Reuses `PolarSensor::shared_for_body_length(3.2)`
+   (`120 m` full Clock-face reach, `0.8 m` inner ring) plus `31` shared
+   `CREATURE_SELF_FEATURES` and `7` `CROW_EXTRA_FEATURES` (`stroke_ready`,
+   `stroke_progress`, `wings_open`, `peck_ready`, `goal_is_perch`,
+   `goal_is_peck`, `goal_is_exit`) packed into `C3Genome` (`self_width = 38`).
+   `C3Lesion::NoGoal` and causal sensory attribution cover both the goal vector
+   and the stage-mode flags (`crow_extras[4..7]`), while body attribution covers
+   the crow's wing/peck timing flags (`crow_extras[..4]`).
+2. **Launch curriculum (`CreatureTask::ClockCrow`, recipe `clock_crow_joust_v1`,
+   CLI `--recipe crow-clock`, 4 islands, `26 s` visits, mirrored left/right):**
+   - **T0 · Perches (`crow-perches`):** Quiet face with clean elevated and
+     floor perch stops followed by an upper exit (`12`-tick grounded settle
+     required on each perch so grazing does not credit a landing).
+   - **T1 · Solid Digits & Rollovers (`crow-digits`):** All four Clock fonts
+     (`Classic`, `Matrix`, `Sans`, `Serif`) with solid digit cuboids, Joust
+     side/underside rebounds, and a live mid-visit minute rollover.
+   - **T2 · Forage & Peck (`crow-forage`):** Swoop to ground, digit-top, and
+     midair hover-peck targets, trigger an explicit `peck`, perch cleanly
+     (peck inputs reset perch settle dwell so peck-spam cannot satisfy both),
+     and climb back out through the central colon corridor or outer aisles.
+   - A scripted reference crow using only ordinary `crow_controls_v1` inputs
+     solves 100% (`144/144`) of fresh mirrored seeds across T0, T1, and T2.
+3. **Training UI, Brain Inspector & Analysis (`engine-agent` + `engine-client`):**
+   - Selectable as **Clock crow · Joust Flight** in Training setup, headless
+     `engine-agent --recipe crow-clock`, and remote `:7878` watch/control.
+   - Output meters, Brain Inspector rail/header/attribution, memory/goal
+     lesions, `Vs Script`, `Random`, `Challenge`, Insights, and brain-library
+     saving all support `CreatureTask::ClockCrow` (`Move X`, `Flap Y`, `Flap`,
+     `Peck`).
 
-1. **Senses (`crow_polar_v1`):** Reuse `PolarSensor` (360° solid geometry +
-   water/puddle map) plus crow self-state (`vx, vy`, `footed`, `energy`,
-   `stroke_ready`, `stroke_phase`, `peck_ready`, `wetness`, `facing`, `on_snow`)
-   and bounded nearby-contact slots (flockmates, Duck, coins, treetops).
-2. **Curriculum (`CreatureTask::ClockCrow`)** trained on `framework.local` with
-   `C3Genome` and multi-island specialization:
-   - **T0 · Perches:** Open-air flight, hover-flaring, soft touchdowns.
-   - **T1 · Solid Digits & Rollovers:** Weaving between/under lit numerals,
-     Joust-bounce recovery, mid-flight digit changes.
-   - **T2 · Swoop, Peck & Climb-Out:** Dive to floor/digit/coin targets,
-     trigger an explicit `peck`, then climb back out.
-   - **T3 · Weather, Flock & Roommates:** Rain/puddles (Shy vs. Hardy traits or
-     island-specialized temperaments), snow piles, flockmates, and curious
-     visits near the Duck — allowing different trained island lineages to give
-     live Clock flocks distinct, observable personalities.
+### Slice 3 — Live Autonomous Clock Crows & Roommates (next)
+
+1. Wire saved/trained `ClockCrow` brains into live Clock ambient visits
+   (mirroring `ClockDuckBrainMode`), allowing multiple trained island lineages
+   to bring distinct flight styles into the live Clock flock.
+2. Expand to **T3 · Weather, Flock & Roommates** (rain/puddles, snow piles,
+   flockmates, and curious visits near the Duck) once base T0–T2 task mastery
+   is trained on `framework.local`.

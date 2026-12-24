@@ -102,6 +102,7 @@ pub use digits::{
 };
 
 pub use chess::RemoteRole as ClockChessRemoteRole;
+pub use crow::episode as crow_training;
 use engine_common::{
     Action, ClockAfterglow, ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventKind,
     ClockEventProfile, ClockEvents, ClockFont, ClockFontPool, ClockFontSettings, ClockLampMode,

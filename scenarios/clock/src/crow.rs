@@ -5,6 +5,7 @@
 //! tree offers its own living leader, with no extra body under the crow.
 pub(crate) mod body;
 mod environment;
+pub mod episode;
 pub(crate) mod flight;
 pub(crate) mod joust;
 mod water_tolerance;

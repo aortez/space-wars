@@ -1,5 +1,5 @@
 //! Inputs, sensory attribution, and action-head terms for one decision in a replay.
-use engine_agent::creature_task::CreatureEpisode;
+use engine_agent::creature_task::{CreatureAction, CreatureEpisode};
 use engine_common::{CreatureTask, brain_controls::CreatureControls};
 use engine_core::Vec2;
 use engine_rapier::world::polar::{
@@ -28,6 +28,7 @@ pub(super) struct Decision {
     pub prev_state: C3State,
     pub hidden: [f32; RECURRENT_UNITS],
     pub gate: [f32; RECURRENT_UNITS],
+    pub action: CreatureAction,
     pub applied: CreatureControls,
     pub jump_rising: bool,
     pub grounded: bool,
@@ -71,7 +72,8 @@ impl Decision {
         let trace = genome
             .inspect_lesioned(&observation, state, lesion)
             .map_err(|e| e.to_string())?;
-        let applied = CreatureControls::decode(&trace.outputs, &episode.body_profile()).controls;
+        let (action, _) = CreatureAction::decode(&trace.outputs, &episode.body_profile());
+        let applied = action.as_telemetry_controls();
         let attribution = compute_attribution
             .then(|| {
                 compute_single_tick_attribution(
@@ -135,6 +137,7 @@ impl Decision {
             prev_state,
             hidden: trace.hidden,
             gate: trace.gate,
+            action,
             applied,
             jump_rising: applied.jump && !prev_jump,
             grounded,
@@ -190,10 +193,35 @@ impl Decision {
         )
     }
 
+    pub fn applied_channels(&self) -> [f32; 4] {
+        match self.action {
+            CreatureAction::Creature(c) => [
+                f32::from(c.move_milli) / 1000.0,
+                f32::from(u8::from(c.jump)),
+                f32::from(u8::from(c.run)),
+                f32::from(u8::from(c.dive)),
+            ],
+            CreatureAction::Crow(c) => [
+                f32::from(c.move_x_milli) / 1000.0,
+                f32::from(c.flap_y_milli) / 1000.0,
+                f32::from(u8::from(c.flap)),
+                f32::from(u8::from(c.peck)),
+            ],
+        }
+    }
+
+    pub const fn rising_channel(&self) -> usize {
+        match self.action {
+            CreatureAction::Creature(_) => 1,
+            CreatureAction::Crow(_) => 2,
+        }
+    }
+
     pub fn state_badge(&self) -> String {
         let posture = if self.ledge_attached {
             match self.task {
                 CreatureTask::ClockDuck => "Ledge",
+                CreatureTask::ClockCrow => "Flight",
                 CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => "Knocked",
             }
         } else if self.grounded {
@@ -302,17 +330,21 @@ pub(super) fn compute_single_tick_attribution(
             match idx {
                 // Rays
                 0 => scratch.geometry.rays.fill([0.0; 4]),
-                // Body (dynamic motion, grounded, energy, remaining_time; preserve static body/gravity constants)
+                // Body (dynamic motion, grounded, energy, remaining_time, crow wing/peck timing; preserve static body/gravity constants)
                 1 => {
                     scratch.self_goal[2..11].fill(0.0);
                     scratch.self_goal[13..17].fill(0.0);
                     scratch.self_goal[18] = 0.0;
                     scratch.self_goal[19] = 1.0;
+                    scratch.crow_extras[..4].fill(0.0);
                 }
                 // Cells
                 2 => scratch.geometry.cells.fill([0.0; 2]),
-                // Goal
-                3 => scratch.self_goal[..2].fill(0.0),
+                // Goal (target vector + crow stage-mode flags)
+                3 => {
+                    scratch.self_goal[..2].fill(0.0);
+                    scratch.crow_extras[4..7].fill(0.0);
+                }
                 // Objects
                 4 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
                 // Prev controls

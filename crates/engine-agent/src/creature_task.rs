@@ -8,12 +8,15 @@
 
 use crate::evolution::EvolutionError;
 use engine_common::{
-    ClockDuckCoursePattern, CoursePattern, CreatureTask, RenderFrame, SpacelingCoursePattern,
-    SpacelingPlanetCoursePattern,
-    brain_controls::{BodyProfile, CreatureControls},
+    ClockCrowCoursePattern, ClockDuckCoursePattern, CoursePattern, CreatureTask, RenderFrame,
+    SpacelingCoursePattern, SpacelingPlanetCoursePattern,
+    brain_controls::{BodyProfile, BrainBinding, CROW_PROFILE, CreatureControls, CrowControls},
 };
 use engine_core::Vec2;
-use scenario_clock::duck_training::{DuckCase, DuckDriver, DuckEpisode, DuckProgress};
+use scenario_clock::{
+    crow_training::{CrowCase, CrowDriver, CrowEpisode},
+    duck_training::{DuckCase, DuckDriver, DuckEpisode, DuckProgress},
+};
 use scenario_spaceling_lab::{
     planet_training::{SpacelingPlanetCase, SpacelingPlanetEpisode},
     training::{SpacelingCase, SpacelingDriver, SpacelingEpisode, SpacelingProgress},
@@ -24,6 +27,7 @@ use spacewars_ai::c3::{CreatureObservation, PolarSensor};
 use std::sync::Arc;
 
 pub const CLOCK_DUCK_RECIPE: &str = crate::duck_recipe::RECIPE;
+pub const CLOCK_CROW_RECIPE: &str = "clock_crow_joust_v1";
 /// Both v3 tasks recover jump and jetpack energy while walking, including
 /// at full speed. This changes when a pilot can launch again.
 pub const SPACELING_FLAT_RECIPE: &str = "spaceling_flat_arrival_v3";
@@ -38,6 +42,7 @@ pub const SHARED_SCORE_ID: &str = "exits_crossings_gaps_gap_reached_progress_tic
 #[serde(untagged)]
 pub enum CreatureCase {
     ClockDuck(DuckCase),
+    ClockCrow(CrowCase),
     SpacelingFlat(SpacelingCase),
     SpacelingPlanet(SpacelingPlanetCase),
 }
@@ -45,6 +50,12 @@ pub enum CreatureCase {
 impl From<DuckCase> for CreatureCase {
     fn from(case: DuckCase) -> Self {
         Self::ClockDuck(case)
+    }
+}
+
+impl From<CrowCase> for CreatureCase {
+    fn from(case: CrowCase) -> Self {
+        Self::ClockCrow(case)
     }
 }
 
@@ -64,6 +75,7 @@ impl CreatureCase {
     pub const fn task(self) -> CreatureTask {
         match self {
             Self::ClockDuck(_) => CreatureTask::ClockDuck,
+            Self::ClockCrow(_) => CreatureTask::ClockCrow,
             Self::SpacelingFlat(_) => CreatureTask::SpacelingFlat,
             Self::SpacelingPlanet(_) => CreatureTask::SpacelingPlanet,
         }
@@ -72,6 +84,7 @@ impl CreatureCase {
     pub const fn pattern(self) -> CoursePattern {
         match self {
             Self::ClockDuck(c) => CoursePattern::ClockDuck(c.pattern),
+            Self::ClockCrow(c) => CoursePattern::ClockCrow(c.pattern),
             Self::SpacelingFlat(c) => CoursePattern::SpacelingFlat(c.pattern),
             Self::SpacelingPlanet(c) => CoursePattern::SpacelingPlanet(c.pattern),
         }
@@ -80,6 +93,7 @@ impl CreatureCase {
     pub const fn seed(self) -> u64 {
         match self {
             Self::ClockDuck(c) => c.seed,
+            Self::ClockCrow(c) => c.seed,
             Self::SpacelingFlat(c) => c.seed,
             Self::SpacelingPlanet(c) => c.seed,
         }
@@ -88,6 +102,7 @@ impl CreatureCase {
     pub const fn entrance_right(self) -> bool {
         match self {
             Self::ClockDuck(c) => c.entrance_right,
+            Self::ClockCrow(c) => c.entrance_right,
             Self::SpacelingFlat(c) => c.entrance_right,
             Self::SpacelingPlanet(c) => c.entrance_right,
         }
@@ -96,6 +111,10 @@ impl CreatureCase {
     pub const fn with_entrance_right(self, entrance_right: bool) -> Self {
         match self {
             Self::ClockDuck(c) => Self::ClockDuck(DuckCase {
+                entrance_right,
+                ..c
+            }),
+            Self::ClockCrow(c) => Self::ClockCrow(CrowCase {
                 entrance_right,
                 ..c
             }),
@@ -113,6 +132,7 @@ impl CreatureCase {
     pub const fn width(self) -> u16 {
         match self {
             Self::ClockDuck(c) => c.width,
+            Self::ClockCrow(c) => c.width,
             Self::SpacelingFlat(c) => c.width,
             Self::SpacelingPlanet(c) => c.width,
         }
@@ -121,6 +141,7 @@ impl CreatureCase {
     pub const fn height(self) -> u16 {
         match self {
             Self::ClockDuck(c) => c.height,
+            Self::ClockCrow(c) => c.height,
             Self::SpacelingFlat(c) => c.height,
             Self::SpacelingPlanet(c) => c.height,
         }
@@ -129,6 +150,7 @@ impl CreatureCase {
     pub const fn max_visit_ticks(self) -> u64 {
         match self {
             Self::ClockDuck(_) => scenario_clock::duck_training::VISIT_TICKS,
+            Self::ClockCrow(_) => scenario_clock::crow_training::VISIT_TICKS,
             Self::SpacelingFlat(_) => scenario_spaceling_lab::training::VISIT_TICKS,
             Self::SpacelingPlanet(_) => scenario_spaceling_lab::planet_training::VISIT_TICKS,
         }
@@ -137,6 +159,7 @@ impl CreatureCase {
     pub const fn max_total_ticks(self) -> u64 {
         match self {
             Self::ClockDuck(_) => scenario_clock::DUCK_TICKS,
+            Self::ClockCrow(_) => scenario_clock::crow_training::VISIT_TICKS,
             Self::SpacelingFlat(_) => scenario_spaceling_lab::training::VISIT_TICKS,
             Self::SpacelingPlanet(_) => scenario_spaceling_lab::planet_training::VISIT_TICKS,
         }
@@ -153,7 +176,7 @@ impl CreatureCase {
     pub const fn as_duck(self) -> Option<DuckCase> {
         match self {
             Self::ClockDuck(c) => Some(c),
-            Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => None,
+            Self::ClockCrow(_) | Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => None,
         }
     }
 
@@ -163,6 +186,11 @@ impl CreatureCase {
                 pattern: ClockDuckCoursePattern::Steps,
                 ..DuckCase::seeded(seed)
             }),
+            CreatureTask::ClockCrow => Self::ClockCrow(CrowCase::seeded(
+                seed,
+                ClockCrowCoursePattern::CrowPerches,
+                false,
+            )),
             CreatureTask::SpacelingFlat => Self::SpacelingFlat(SpacelingCase::seeded(
                 seed,
                 SpacelingCoursePattern::FlatGaps,
@@ -173,6 +201,74 @@ impl CreatureCase {
                 SpacelingPlanetCoursePattern::PlanetLoop,
                 false,
             )),
+        }
+    }
+}
+
+pub fn binding_for_task(task: CreatureTask) -> BrainBinding {
+    match task {
+        CreatureTask::ClockCrow => BrainBinding::crow(),
+        CreatureTask::ClockDuck | CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => {
+            BrainBinding::creature()
+        }
+    }
+}
+
+/// Decoded action across creature control profiles (`creature_controls_v1` and
+/// `crow_controls_v1`), keeping training rollouts and replays profile-accurate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreatureAction {
+    Creature(CreatureControls),
+    Crow(CrowControls),
+}
+
+impl Default for CreatureAction {
+    fn default() -> Self {
+        Self::Creature(CreatureControls::default())
+    }
+}
+
+impl CreatureAction {
+    pub const fn neutral_for(task: CreatureTask) -> Self {
+        match task {
+            CreatureTask::ClockCrow => Self::Crow(CrowControls {
+                move_x_milli: 0,
+                flap_y_milli: 0,
+                flap: false,
+                peck: false,
+            }),
+            CreatureTask::ClockDuck
+            | CreatureTask::SpacelingFlat
+            | CreatureTask::SpacelingPlanet => Self::Creature(CreatureControls {
+                move_milli: 0,
+                jump: false,
+                run: false,
+                dive: false,
+            }),
+        }
+    }
+
+    pub fn decode(output: &[f32], body: &BodyProfile<'_>) -> (Self, bool) {
+        if body.profile == CROW_PROFILE {
+            let decision = CrowControls::decode(output, body);
+            (Self::Crow(decision.controls), decision.invalid)
+        } else {
+            let decision = CreatureControls::decode(output, body);
+            (Self::Creature(decision.controls), decision.invalid)
+        }
+    }
+
+    /// Projection into `CreatureControls` for shared behavior telemetry
+    /// (`move_milli = move_x`, `jump = flap`, `run = |flap_y| > 0.25`, `dive = peck`).
+    pub const fn as_telemetry_controls(self) -> CreatureControls {
+        match self {
+            Self::Creature(c) => c,
+            Self::Crow(c) => CreatureControls {
+                move_milli: c.move_x_milli,
+                jump: c.flap,
+                run: c.flap_y_milli > 250 || c.flap_y_milli < -250,
+                dive: c.peck,
+            },
         }
     }
 }
@@ -198,6 +294,7 @@ pub struct CreatureTickSample {
 
 pub enum CreatureEpisode {
     ClockDuck(Box<DuckEpisode>),
+    ClockCrow(Box<CrowEpisode>),
     SpacelingFlat(Box<SpacelingEpisode>),
     SpacelingPlanet(Box<SpacelingPlanetEpisode>),
 }
@@ -211,6 +308,13 @@ impl CreatureEpisode {
                     EpisodeDriver::Scripted => DuckDriver::Scripted,
                 };
                 Ok(Self::ClockDuck(Box::new(DuckEpisode::new(c, d)?)))
+            }
+            CreatureCase::ClockCrow(c) => {
+                let d = match driver {
+                    EpisodeDriver::External => CrowDriver::External,
+                    EpisodeDriver::Scripted => CrowDriver::Scripted,
+                };
+                Ok(Self::ClockCrow(Box::new(CrowEpisode::new(c, d)?)))
             }
             CreatureCase::SpacelingFlat(c) => {
                 let d = match driver {
@@ -234,6 +338,7 @@ impl CreatureEpisode {
     pub const fn task(&self) -> CreatureTask {
         match self {
             Self::ClockDuck(_) => CreatureTask::ClockDuck,
+            Self::ClockCrow(_) => CreatureTask::ClockCrow,
             Self::SpacelingFlat(_) => CreatureTask::SpacelingFlat,
             Self::SpacelingPlanet(_) => CreatureTask::SpacelingPlanet,
         }
@@ -246,6 +351,7 @@ impl CreatureEpisode {
     pub fn progress(&self) -> DuckProgress {
         match self {
             Self::ClockDuck(ep) => ep.progress(),
+            Self::ClockCrow(ep) => ep.progress(),
             Self::SpacelingFlat(ep) => spaceling_progress_to_duck(ep.progress()),
             Self::SpacelingPlanet(ep) => spaceling_progress_to_duck(ep.progress()),
         }
@@ -254,16 +360,18 @@ impl CreatureEpisode {
     pub fn controls_active(&self) -> bool {
         match self {
             Self::ClockDuck(ep) => ep.controls_active(),
+            Self::ClockCrow(ep) => ep.controls_active(),
             Self::SpacelingFlat(ep) => ep.controls_active(),
             Self::SpacelingPlanet(ep) => ep.controls_active(),
         }
     }
 
     /// Secondary contact/posture flag for behavior telemetry and timeline pins:
-    /// ledge hang on Clock Duck, knockdown/recovery state on Spaceling.
+    /// ledge hang on Clock Duck, open-wing flight on Clock Crow, knockdown on Spaceling.
     pub fn secondary_posture(&self) -> bool {
         match self {
             Self::ClockDuck(ep) => ep.ledge_attached(),
+            Self::ClockCrow(ep) => ep.wings_open(),
             Self::SpacelingFlat(ep) => ep.tick_sample().is_some_and(|s| s.knocked_down),
             Self::SpacelingPlanet(ep) => ep.tick_sample().is_some_and(|s| s.knocked_down),
         }
@@ -272,27 +380,28 @@ impl CreatureEpisode {
     pub fn wall_jumps(&self) -> u32 {
         match self {
             Self::ClockDuck(ep) => ep.wall_jumps(),
-            Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => 0,
+            Self::ClockCrow(_) | Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => 0,
         }
     }
 
     pub fn wall_slide_ticks(&self) -> u32 {
         match self {
             Self::ClockDuck(ep) => ep.wall_slide_ticks(),
-            Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => 0,
+            Self::ClockCrow(_) | Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => 0,
         }
     }
 
     pub fn wall_sliding(&self) -> bool {
         match self {
             Self::ClockDuck(ep) => ep.wall_sliding(),
-            Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => false,
+            Self::ClockCrow(_) | Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => false,
         }
     }
 
     pub fn shared_sensor(&self) -> Result<Arc<PolarSensor>, &'static str> {
         match self {
             Self::ClockDuck(ep) => ep.shared_sensor(),
+            Self::ClockCrow(ep) => ep.shared_sensor(),
             Self::SpacelingFlat(ep) => ep.polar_sensor_shared(),
             Self::SpacelingPlanet(ep) => ep.polar_sensor_shared(),
         }
@@ -305,6 +414,7 @@ impl CreatureEpisode {
     ) -> Result<(), &'static str> {
         match self {
             Self::ClockDuck(ep) => ep.observation_into(sensor, out),
+            Self::ClockCrow(ep) => ep.observation_into(sensor, out),
             Self::SpacelingFlat(ep) => ep.polar_observation_into(sensor, out),
             Self::SpacelingPlanet(ep) => ep.polar_observation_into(sensor, out),
         }
@@ -317,16 +427,45 @@ impl CreatureEpisode {
     }
 
     pub fn step(&mut self, controls: CreatureControls) -> DuckProgress {
-        match self {
-            Self::ClockDuck(ep) => ep.step(controls),
-            Self::SpacelingFlat(ep) => spaceling_progress_to_duck(ep.step(controls)),
-            Self::SpacelingPlanet(ep) => spaceling_progress_to_duck(ep.step(controls)),
+        self.step_action(CreatureAction::Creature(controls))
+    }
+
+    pub fn step_action(&mut self, action: CreatureAction) -> DuckProgress {
+        match (self, action) {
+            (Self::ClockDuck(ep), CreatureAction::Creature(controls)) => ep.step(controls),
+            (Self::ClockCrow(ep), CreatureAction::Crow(controls)) => ep.step(controls),
+            (Self::ClockCrow(ep), CreatureAction::Creature(controls)) => ep.step(CrowControls {
+                move_x_milli: controls.move_milli,
+                flap_y_milli: 0,
+                flap: controls.jump,
+                peck: controls.dive,
+            }),
+            (Self::SpacelingFlat(ep), CreatureAction::Creature(controls)) => {
+                spaceling_progress_to_duck(ep.step(controls))
+            }
+            (Self::SpacelingPlanet(ep), CreatureAction::Creature(controls)) => {
+                spaceling_progress_to_duck(ep.step(controls))
+            }
+            (Self::ClockDuck(ep), CreatureAction::Crow(controls)) => {
+                ep.step(CreatureAction::Crow(controls).as_telemetry_controls())
+            }
+            (Self::SpacelingFlat(ep), CreatureAction::Crow(controls)) => {
+                spaceling_progress_to_duck(
+                    ep.step(CreatureAction::Crow(controls).as_telemetry_controls()),
+                )
+            }
+            (Self::SpacelingPlanet(ep), CreatureAction::Crow(controls)) => {
+                spaceling_progress_to_duck(
+                    ep.step(CreatureAction::Crow(controls).as_telemetry_controls()),
+                )
+            }
         }
     }
 
     pub fn render_frame(&self) -> RenderFrame {
         match self {
             Self::ClockDuck(ep) => ep.render(),
+            Self::ClockCrow(ep) => ep.render_frame(),
             Self::SpacelingFlat(ep) => ep.render_frame(),
             Self::SpacelingPlanet(ep) => ep.render_frame(),
         }
@@ -344,6 +483,17 @@ impl CreatureEpisode {
                 wall_jumps: s.wall_jumps,
                 wall_slide_ticks: s.wall_slide_ticks,
                 wall_sliding: s.wall_sliding,
+            }),
+            Self::ClockCrow(ep) => ep.tick_sample().map(|s| CreatureTickSample {
+                position: s.position,
+                velocity: s.velocity,
+                goal: s.goal,
+                radius: s.radius,
+                grounded: s.grounded,
+                ledge_attached: s.wings_open,
+                wall_jumps: 0,
+                wall_slide_ticks: 0,
+                wall_sliding: false,
             }),
             Self::SpacelingFlat(ep) => ep.tick_sample().map(|s| CreatureTickSample {
                 position: s.position,
@@ -388,6 +538,7 @@ fn spaceling_progress_to_duck(p: SpacelingProgress) -> DuckProgress {
 pub const fn recipe_id(task: CreatureTask) -> &'static str {
     match task {
         CreatureTask::ClockDuck => CLOCK_DUCK_RECIPE,
+        CreatureTask::ClockCrow => CLOCK_CROW_RECIPE,
         CreatureTask::SpacelingFlat => SPACELING_FLAT_RECIPE,
         CreatureTask::SpacelingPlanet => SPACELING_PLANET_RECIPE,
     }
@@ -413,6 +564,14 @@ pub const fn term_names(task: CreatureTask, is_2d: bool) -> [&'static str; 6] {
             "Gaps",
             "Gap reached",
             "Progress",
+            "Tick score",
+        ],
+        CreatureTask::ClockCrow => [
+            "Visits",
+            "Stops",
+            "Milestones",
+            "Zone reached",
+            "Approach",
             "Tick score",
         ],
         CreatureTask::SpacelingFlat => [
@@ -445,6 +604,7 @@ fn case_seed(task: CreatureTask, run: u64, generation: u64, index: usize, set: u
     match task {
         // Keep Clock Duck's exact seed domain string bit-for-bit unchanged.
         CreatureTask::ClockDuck => hash.update(b"spacewars.clock_duck_cases.v1\0"),
+        CreatureTask::ClockCrow => hash.update(b"spacewars.clock_crow_cases.v1\0"),
         CreatureTask::SpacelingFlat => hash.update(b"spacewars.spaceling_flat_cases.v1\0"),
         CreatureTask::SpacelingPlanet => hash.update(b"spacewars.spaceling_planet_cases.v1\0"),
     }
@@ -473,6 +633,7 @@ fn build_case(seed: u64, pattern: CoursePattern) -> CreatureCase {
             case.pattern = p;
             CreatureCase::ClockDuck(case)
         }
+        CoursePattern::ClockCrow(p) => CreatureCase::ClockCrow(CrowCase::seeded(seed, p, false)),
         CoursePattern::SpacelingFlat(p) => {
             CreatureCase::SpacelingFlat(SpacelingCase::seeded(seed, p, false))
         }
@@ -514,6 +675,7 @@ fn courses(
 ) -> Result<Vec<[CreatureCase; 2]>, EvolutionError> {
     let max_patterns = match task {
         CreatureTask::ClockDuck => ClockDuckCoursePattern::ALL.len(),
+        CreatureTask::ClockCrow => ClockCrowCoursePattern::ALL.len(),
         CreatureTask::SpacelingFlat => SpacelingCoursePattern::ALL.len(),
         CreatureTask::SpacelingPlanet => SpacelingPlanetCoursePattern::ALL.len(),
     };
@@ -651,7 +813,9 @@ pub fn qualification_cases(
             .iter()
             .filter_map(|p| match p {
                 CoursePattern::ClockDuck(d) => Some(*d),
-                CoursePattern::SpacelingFlat(_) | CoursePattern::SpacelingPlanet(_) => None,
+                CoursePattern::ClockCrow(_)
+                | CoursePattern::SpacelingFlat(_)
+                | CoursePattern::SpacelingPlanet(_) => None,
             })
             .collect();
         (0..)

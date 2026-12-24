@@ -5,16 +5,15 @@
 //! contract without modifying gameplay or acquiring training run locks.
 
 use crate::{
-    creature_task::{self, CreatureCase, CreatureEpisode, CreatureTickSample, EpisodeDriver},
+    creature_task::{
+        self, CreatureAction, CreatureCase, CreatureEpisode, CreatureTickSample, EpisodeDriver,
+    },
     duck_recipe::{self, DuckControls, Fitness, Reference, Score, Visit},
     evolution::EvolutionError,
     trainer::{Champion, Phase, PopulationMember, RunSnapshot, Trainer},
     training_workers::EpisodePool,
 };
-use engine_common::{
-    ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
-    brain_controls::{CreatureControls, CreatureDecision},
-};
+use engine_common::{ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask};
 use serde::{Deserialize, Serialize};
 use spacewars_ai::{
     c3::{
@@ -58,6 +57,8 @@ pub enum AnalysisSuite {
     Curriculum2d,
     /// Evaluate all five classic 1D Clock duck patterns (`platforms..parkour`).
     Classic1d,
+    /// Evaluate all three Joust Clock Crow curriculum tiers (`crow-perches..crow-forage`).
+    ClockCrow,
     /// Evaluate all four flat Spaceling curriculum tiers (`flat-gaps..rough-shove`).
     SpacelingFlat,
     /// Evaluate all four curved rotating-planet Spaceling curriculum tiers (`planet-loop..planet-shove`).
@@ -335,8 +336,14 @@ impl SensoryPathway {
 
     fn substitute(self, dst: &mut CreatureObservation, src: &CreatureObservation) {
         match self {
-            Self::Goal => dst.self_goal[..2].copy_from_slice(&src.self_goal[..2]),
-            Self::BodyMotion => dst.self_goal[2..27].copy_from_slice(&src.self_goal[2..27]),
+            Self::Goal => {
+                dst.self_goal[..2].copy_from_slice(&src.self_goal[..2]);
+                dst.crow_extras[4..7].copy_from_slice(&src.crow_extras[4..7]);
+            }
+            Self::BodyMotion => {
+                dst.self_goal[2..27].copy_from_slice(&src.self_goal[2..27]);
+                dst.crow_extras[..4].copy_from_slice(&src.crow_extras[..4]);
+            }
             Self::PrevControls => dst.self_goal[27..31].copy_from_slice(&src.self_goal[27..31]),
             Self::Cells => dst.geometry.cells.clone_from(&src.geometry.cells),
             Self::Rays => dst.geometry.rays.clone_from(&src.geometry.rays),
@@ -348,8 +355,14 @@ impl SensoryPathway {
 
     fn zero(self, dst: &mut CreatureObservation) {
         match self {
-            Self::Goal => dst.self_goal[..2].fill(0.0),
-            Self::BodyMotion => dst.self_goal[2..27].fill(0.0),
+            Self::Goal => {
+                dst.self_goal[..2].fill(0.0);
+                dst.crow_extras[4..7].fill(0.0);
+            }
+            Self::BodyMotion => {
+                dst.self_goal[2..27].fill(0.0);
+                dst.crow_extras[..4].fill(0.0);
+            }
             Self::PrevControls => dst.self_goal[27..31].fill(0.0),
             Self::Cells => dst.geometry.cells.fill([0.0; 2]),
             Self::Rays => dst.geometry.rays.fill([0.0; 4]),
@@ -741,17 +754,17 @@ fn run_profiled_model_with_options(
                 .infer_lesioned(&observation, &mut state, lesion)
                 .map_err(|e| EvolutionError(e.to_string()))?
         };
-        let decision = CreatureControls::decode(&output, &body);
+        let (action, invalid) = CreatureAction::decode(&output, &body);
         duck_recipe::record_visit_behavior(
             &mut behavior,
             &observation,
             episode.secondary_posture(),
             episode.wall_slide_ticks(),
             episode.wall_jumps(),
-            decision.controls,
+            action.as_telemetry_controls(),
             &mut prev_jump,
         );
-        Ok(decision)
+        Ok((action, invalid))
     })?;
     behavior.wall_jumps = behavior
         .wall_jumps
@@ -804,7 +817,7 @@ pub fn run_profiled_reference(
     );
     let body = case.body_profile();
 
-    let mut controls = DuckControls::default();
+    let mut action = CreatureAction::neutral_for(case.task());
     let mut invalid_decisions = 0_u32;
     let mut state = RolloutAccumulator::new(
         policy != Reference::Scripted,
@@ -831,17 +844,18 @@ pub fn run_profiled_reference(
 
         if is_decision_tick && policy != Reference::Scripted && active {
             let output: [f32; 4] = std::array::from_fn(|_| draws.signed());
-            let decision = CreatureControls::decode(&output, &body);
-            controls = decision.controls;
-            invalid_decisions += u32::from(decision.invalid);
+            let (next, invalid) = CreatureAction::decode(&output, &body);
+            action = next;
+            invalid_decisions += u32::from(invalid);
         }
         if let Some(sample) = sample {
             state.record(
                 sample,
-                (is_decision_tick && policy != Reference::Scripted).then_some(controls),
+                (is_decision_tick && policy != Reference::Scripted)
+                    .then_some(action.as_telemetry_controls()),
             );
         }
-        let progress = episode.step(controls);
+        let progress = episode.step_action(action);
         if progress.outcome.is_some() {
             state.finalize_wall_totals(episode.wall_jumps(), episode.wall_slide_ticks());
             break progress;
@@ -856,6 +870,7 @@ pub fn run_profiled_reference(
             invalid_decisions,
             decision_ticks: DECISION_TICKS,
             controls: Vec::new(),
+            crow_controls: Vec::new(),
             behavior: None,
         },
         telemetry: state.finish(),
@@ -869,9 +884,9 @@ fn run_profiled(
     mut episode: CreatureEpisode,
     case: CreatureCase,
     reference: Option<Reference>,
-    mut decide: impl FnMut(&CreatureEpisode) -> Result<CreatureDecision, EvolutionError>,
+    mut decide: impl FnMut(&CreatureEpisode) -> Result<(CreatureAction, bool), EvolutionError>,
 ) -> Result<(Visit, VisitTelemetry), EvolutionError> {
-    let mut controls = DuckControls::default();
+    let mut action = CreatureAction::neutral_for(case.task());
     let mut invalid_decisions = 0_u32;
     let mut state = RolloutAccumulator::new(
         reference != Some(Reference::Scripted),
@@ -885,17 +900,18 @@ fn run_profiled(
             .tick
             .is_multiple_of(u64::from(DECISION_TICKS));
         if is_decision_tick && reference != Some(Reference::Scripted) && active {
-            let decision = decide(&episode)?;
-            controls = decision.controls;
-            invalid_decisions += u32::from(decision.invalid);
+            let (next, invalid) = decide(&episode)?;
+            action = next;
+            invalid_decisions += u32::from(invalid);
         }
         if let Some(sample) = sample {
             state.record(
                 sample,
-                (is_decision_tick && reference != Some(Reference::Scripted)).then_some(controls),
+                (is_decision_tick && reference != Some(Reference::Scripted))
+                    .then_some(action.as_telemetry_controls()),
             );
         }
-        let progress = episode.step(controls);
+        let progress = episode.step_action(action);
         if progress.outcome.is_some() {
             state.finalize_wall_totals(episode.wall_jumps(), episode.wall_slide_ticks());
             break progress;
@@ -910,6 +926,7 @@ fn run_profiled(
             invalid_decisions,
             decision_ticks: DECISION_TICKS,
             controls: Vec::new(),
+            crow_controls: Vec::new(),
             behavior: None,
         },
         state.finish(),
@@ -1596,11 +1613,13 @@ pub fn analyze_runs_cancellable(
     // 2. Collect unique genomes needed across untrained baselines, champions,
     //    sampled archive checkpoints, and sampled breeding populations.
     check_cancelled(cancel)?;
+    let untrained_binding = creature_task::binding_for_task(suite_task);
     let untrained_genomes: Vec<Arc<C3Genome>> = (0..config.untrained_count)
         .map(|slot| {
-            Arc::new(C3Genome::random(
+            Arc::new(C3Genome::random_for_binding(
                 config.seed.wrapping_add(UNTRAINED_SEED_MIX),
                 slot,
+                untrained_binding.clone(),
             ))
         })
         .collect();
@@ -2129,6 +2148,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Shortcut),
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Parkour),
         ],
+        AnalysisSuite::ClockCrow => CreatureTask::ClockCrow.curriculum_tiers(),
         AnalysisSuite::SpacelingFlat => CreatureTask::SpacelingFlat.curriculum_tiers(),
         AnalysisSuite::SpacelingPlanet => CreatureTask::SpacelingPlanet.curriculum_tiers(),
         AnalysisSuite::Auto => {
@@ -2140,9 +2160,9 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
                     .into_iter()
                     .map(CoursePattern::ClockDuck)
                     .collect(),
-                CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => {
-                    task.curriculum_tiers()
-                }
+                CreatureTask::ClockCrow
+                | CreatureTask::SpacelingFlat
+                | CreatureTask::SpacelingPlanet => task.curriculum_tiers(),
             };
             let mut present = Vec::new();
             for pattern in candidates {
