@@ -11,6 +11,49 @@ use crate::world::{
     ColliderSpec, PhysicsId, PhysicsWorld,
 };
 
+/// Use the same rotation for the grain's release position and launch
+/// velocity. A small angular error can change which water samples it covers.
+#[derive(Debug, Default, Clone, Copy)]
+pub enum GrainRotation {
+    #[default]
+    Standard,
+    /// Round the trigonometric pair once, after evaluating at f64 precision.
+    Wide,
+}
+
+impl GrainRotation {
+    pub fn sin_cos(self, angle: f32) -> (f32, f32) {
+        match self {
+            Self::Standard => angle.sin_cos(),
+            Self::Wide => {
+                let (sin, cos) = f64::from(angle).sin_cos();
+                (sin as f32, cos as f32)
+            }
+        }
+    }
+
+    pub fn rotate_with(v: Vec2, (sin, cos): (f32, f32)) -> Vec2 {
+        Vec2::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos)
+    }
+
+    pub fn rotate(self, v: Vec2, angle: f32) -> Vec2 {
+        match self {
+            Self::Standard => v.rotate_radians(angle),
+            Self::Wide => Self::rotate_with(v, self.sin_cos(angle)),
+        }
+    }
+
+    /// Place the seed origin at the release point. The original centre
+    /// of mass still determines inherited velocity from the parent's spin.
+    pub fn project(self, mut seed: GrainSeed, mut parent: BodyMotion) -> (GrainSeed, BodyMotion) {
+        if matches!(self, Self::Wide) {
+            parent.position += self.rotate(seed.parent_offset, parent.angle);
+            seed.parent_offset = Vec2::ZERO;
+        }
+        (seed, parent)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GrainShape {
     #[default]
@@ -39,7 +82,7 @@ impl GrainShape {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TerrainGrain {
     id: PhysicsId,
-    cell: Cell,
+    pub(super) cell: Cell,
     cell_size: f32,
     shape: GrainShape,
 }
@@ -109,6 +152,7 @@ impl TerrainGrain {
         collider.restitution = spec.restitution;
         collider.collision_groups = spec.collision_groups;
         collider.solver_groups = spec.collision_groups;
+        collider.collect_events = spec.collect_events;
         world
             .insert_body(
                 grain.body(),
@@ -176,6 +220,22 @@ mod tests {
             linear_velocity: Vec2::new(-2.0, 1.0),
             angular_velocity: 0.9,
         }
+    }
+
+    #[test]
+    fn wide_rotation_rounds_the_release_point_once_and_keeps_parent_motion() {
+        // At this orientation a single-precision sine differed by one ulp
+        // across targets, enough to move a grain across a water sample.
+        let mut p = parent();
+        p.position = Vec2::ZERO;
+        p.angle = -2.586_936_5;
+        let mut s = seed();
+        s.parent_offset = Vec2::new(1., 0.);
+        let (released, pose) = GrainRotation::Wide.project(s, p);
+        assert_eq!(pose.position, Vec2::new(-0.850_081_56, -0.526_651_1));
+        assert_eq!(released.parent_offset, Vec2::ZERO);
+        assert_eq!(pose.linear_velocity, p.linear_velocity);
+        assert_eq!(pose.angular_velocity, p.angular_velocity);
     }
 
     #[test]

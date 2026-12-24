@@ -2,6 +2,43 @@ use super::*;
 use rapier2d::parry::shape::SharedShape;
 
 #[test]
+fn separated_balls_defer_storage_until_the_first_predicted_point() {
+    let a = Ball::new(0.25);
+    let b = Ball::new(0.125);
+    let prediction = 0.125;
+    let mut actual = Vec::<ContactManifold<u32, u32>>::new();
+    let mut reference = actual.clone();
+    // Exactly at the prediction threshold Parry still reports no point.
+    for x in [0.75, 0.5, 0.5_f32.next_down(), 0.3, 0.875, 0.0] {
+        let pose = Pose::translation(x, 0.0);
+        CompoundCcdDispatcher
+            .contact_manifolds(&pose, &a, &b, prediction, &mut actual, &mut None)
+            .unwrap();
+        DefaultQueryDispatcher
+            .contact_manifolds(&pose, &a, &b, prediction, &mut reference, &mut None)
+            .unwrap();
+        if x == 0.75 || x == 0.5 {
+            assert!(reference[0].points.is_empty());
+            assert_eq!(actual.capacity(), 0);
+            continue;
+        }
+        assert_eq!(
+            bincode::serialize(&actual).unwrap(),
+            bincode::serialize(&reference).unwrap()
+        );
+        if x == 0.5_f32.next_down() {
+            assert!(actual[0].points[0].dist > 0.0);
+            // Subsequent updates must preserve manifold and warm-start data
+            // exactly as Parry would, even across separation and recontact.
+            for pair in [&mut actual, &mut reference] {
+                pair[0].data = 5;
+                pair[0].points[0].data = 7;
+            }
+        }
+    }
+}
+
+#[test]
 fn unbounded_boxes_fall_back_to_the_default_sweep() {
     let sweep = SweptBounds::new(&NonlinearRigidMotion::identity(), 0.0, 1.0);
     assert!(
@@ -190,4 +227,116 @@ fn compound_sweeps_match_default_hits_for_translation_rotation_and_penetration()
         }
     }
     assert!(hits > 300 && misses > 300, "hits={hits}, misses={misses}");
+}
+
+#[test]
+fn only_unreachable_segments_rule_out_the_pair() {
+    // Both bodies start inside the overall box. Only the second can reach
+    // a segment. The gap in the bottom edge is deliberate.
+    let line = SharedShape::polyline(
+        vec![
+            Vector::new(-6.0, -6.0),
+            Vector::new(-6.0, 6.0),
+            Vector::new(6.0, 6.0),
+            Vector::new(6.0, -6.0),
+        ],
+        None,
+    );
+    let wall = NonlinearRigidMotion::identity();
+    let ball = Ball::new(0.25);
+    let cast = |y| NonlinearRigidMotion::new(Pose::IDENTITY, Vector::ZERO, Vector::Y * y, 0.0);
+    let misses = |y| {
+        misses_line(
+            line.as_polyline().unwrap(),
+            &wall,
+            &ball,
+            &cast(y),
+            0.0,
+            1.0,
+        )
+    };
+    assert!(misses(-12.0));
+    assert!(!misses(12.0));
+    assert!(!misses(5.75)); // Exact touch at the end of the interval.
+    for y in [-12.0, 12.0] {
+        let hit = CompoundCcdDispatcher
+            .cast_shapes_nonlinear(&wall, line.as_ref(), &cast(y), &ball, 0.0, 1.0, true)
+            .unwrap();
+        assert_eq!(hit.is_some(), y > 0.0);
+    }
+}
+
+#[test]
+fn rotating_polyline_can_strike_between_disjoint_endpoints() {
+    let line = SharedShape::polyline(vec![Vector::ZERO, Vector::new(6.0, 0.0)], None);
+    let swing = NonlinearRigidMotion::new(
+        Pose::IDENTITY,
+        Vector::ZERO,
+        Vector::ZERO,
+        std::f32::consts::PI,
+    );
+    let target = NonlinearRigidMotion::constant_position(Pose::translation(0.0, 4.5));
+    let ball = Ball::new(0.2);
+    let expected = DefaultQueryDispatcher
+        .cast_shapes_nonlinear(&swing, line.as_ref(), &target, &ball, 0.0, 1.0, true)
+        .unwrap();
+    assert!(expected.is_some());
+    let actual = CompoundCcdDispatcher
+        .cast_shapes_nonlinear(&swing, line.as_ref(), &target, &ball, 0.0, 1.0, true)
+        .unwrap();
+    assert_eq!(signature(actual), signature(expected));
+}
+
+#[test]
+fn polyline_sweeps_match_default_in_either_order() {
+    let line = SharedShape::polyline(
+        vec![
+            Vector::new(-4.0, 0.0),
+            Vector::new(-2.0, 1.0),
+            Vector::new(2.0, -1.0),
+            Vector::new(4.0, 0.0),
+        ],
+        None,
+    );
+    let shapes = [
+        SharedShape::ball(0.12),
+        SharedShape::cuboid(3.0, 0.05),
+        SharedShape::compound(vec![
+            (Pose::translation(0.0, -1.0), SharedShape::ball(0.5)),
+            (Pose::translation(0.0, 1.0), SharedShape::cuboid(2.0, 0.1)),
+        ]),
+    ];
+    let mut samples = Samples(0x719_2cd);
+    let mut hits = 0;
+    let mut misses = 0;
+    for case in 0..1024 {
+        let wall = samples.motion(case % 2 != 0);
+        let body = samples.motion(case % 5 != 0);
+        let start = if case % 4 == 0 {
+            samples.range(0.01, 0.3)
+        } else {
+            0.0
+        };
+        let end = start + samples.range(0.001, 0.4);
+        let shape = &shapes[case % shapes.len()];
+        for (ma, a, mb, b) in [(&wall, &line, &body, shape), (&body, shape, &wall, &line)] {
+            for stop in [false, true] {
+                let cast = |dispatcher: &dyn QueryDispatcher| {
+                    dispatcher
+                        .cast_shapes_nonlinear(ma, a.as_ref(), mb, b.as_ref(), start, end, stop)
+                        .unwrap()
+                };
+                let expected = cast(&DefaultQueryDispatcher);
+                let actual = cast(&CompoundCcdDispatcher);
+                assert_eq!(
+                    signature(actual),
+                    signature(expected),
+                    "case {case}, stop={stop}, {ma:?}, {mb:?}"
+                );
+                hits += usize::from(expected.is_some());
+                misses += usize::from(expected.is_none());
+            }
+        }
+    }
+    assert!(hits > 200 && misses > 200, "hits={hits} misses={misses}");
 }

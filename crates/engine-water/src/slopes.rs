@@ -39,7 +39,10 @@ impl WaterWorld {
         edges: &[[f64; 2]],
     ) -> Result<(), WaterError> {
         let pool = self.pools.get(index).ok_or(WaterError::InvalidInput)?;
-        if self.tick != 0 || pool.volume.iter().any(|v| *v != 0.0) || !pool.displacement.is_empty()
+        if pool.terrain
+            || self.tick != 0
+            || pool.volume.iter().any(|v| *v != 0.0)
+            || !pool.displacement.is_empty()
         {
             return Err(WaterError::InvalidInput);
         }

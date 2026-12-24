@@ -307,6 +307,26 @@ struct DebrisColliderKey {
     kind: DebrisKind,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PreStepMotion {
+    position: Vec2,
+    rot: (f32, f32),
+    linear_velocity: Vec2,
+    angular_velocity: f32,
+}
+
+impl PreStepMotion {
+    #[inline]
+    fn to_body_motion(self) -> BodyMotion {
+        BodyMotion {
+            position: self.position,
+            angle: engine_rapier::world::rotation_angle(self.rot),
+            linear_velocity: self.linear_velocity,
+            angular_velocity: self.angular_velocity,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct SpacewarsPhysics {
     pub(super) world: PhysicsWorld,
@@ -328,7 +348,7 @@ pub(super) struct SpacewarsPhysics {
     surface_recovery: bool,
     tick: u64,
     contact_last_seen: BTreeMap<(MechanicalEntity, MechanicalEntity), u64>,
-    pre_step_motions: BTreeMap<MechanicalEntity, BodyMotion>,
+    pre_step_motions: Vec<(MechanicalEntity, PreStepMotion)>,
     planet_keys: Vec<Option<PlanetColliderKey>>,
     debris_keys: BTreeMap<u64, DebrisColliderKey>,
     next_debris_entity: u64,
@@ -413,7 +433,7 @@ impl SpacewarsPhysics {
             surface_recovery: false,
             tick: 0,
             contact_last_seen: BTreeMap::new(),
-            pre_step_motions: BTreeMap::new(),
+            pre_step_motions: Vec::new(),
             planet_keys: vec![None; planet_count],
             debris_keys: BTreeMap::new(),
             next_debris_entity: DEBRIS_ENTITY_BASE,
@@ -1046,17 +1066,33 @@ impl SpacewarsPhysics {
                 }
             }
         }
-        self.pre_step_motions.remove(&entity);
+        if let Ok(idx) = self
+            .pre_step_motions
+            .binary_search_by_key(&entity, |&(e, _)| e)
+        {
+            self.pre_step_motions.remove(idx);
+        }
         self.contact_last_seen
             .retain(|&(a, b), _| a != entity && b != entity);
         true
     }
 
     fn capture_pre_step_motions(&mut self) {
-        let mut motions = BTreeMap::new();
+        self.pre_step_motions.clear();
+        let world = &self.world;
+        let motions = &mut self.pre_step_motions;
         let mut capture = |entity, body| {
-            if let Some(motion) = self.world.motion(body) {
-                motions.insert(entity, motion);
+            if let Some((position, rot, linear_velocity, angular_velocity)) = world.raw_motion(body)
+            {
+                motions.push((
+                    entity,
+                    PreStepMotion {
+                        position,
+                        rot,
+                        linear_velocity,
+                        angular_velocity,
+                    },
+                ));
             }
         };
 
@@ -1074,6 +1110,12 @@ impl SpacewarsPhysics {
                 );
             }
         }
+        for id in &self.terrain_fragments {
+            capture(
+                MechanicalEntity::TerrainFragment(*id),
+                primary_body(PhysicsId::new(*id)),
+            );
+        }
         for index in 0..self.ship_keys.len() {
             if self.ship_keys[index].is_some() {
                 capture(
@@ -1081,19 +1123,6 @@ impl SpacewarsPhysics {
                     primary_body(ship_entity(index)),
                 );
             }
-        }
-        for base in self.bases.live.values() {
-            let body = base.id.body();
-            capture(MechanicalEntity::Base(body.entity.value()), body);
-        }
-        for bodies in self.tanks.bodies().chunks_exact(3) {
-            capture(MechanicalEntity::Tank(bodies[0].entity.value()), bodies[0]);
-        }
-        for id in &self.terrain_fragments {
-            capture(
-                MechanicalEntity::TerrainFragment(*id),
-                primary_body(PhysicsId::new(*id)),
-            );
         }
         for player in 0..MAX_SPACEWARS_SEATS {
             capture(
@@ -1103,17 +1132,30 @@ impl SpacewarsPhysics {
                 )),
             );
         }
+        for bodies in self.tanks.bodies().chunks_exact(3) {
+            capture(MechanicalEntity::Tank(bodies[0].entity.value()), bodies[0]);
+        }
+        for base in self.bases.live.values() {
+            let body = base.id.body();
+            capture(MechanicalEntity::Base(body.entity.value()), body);
+        }
         for id in self.debris_keys.keys().copied() {
             capture(
                 MechanicalEntity::Debris(id),
                 primary_body(PhysicsId::new(id)),
             );
         }
-        self.pre_step_motions = motions;
+        if !self.pre_step_motions.is_sorted_by_key(|&(e, _)| e) {
+            self.pre_step_motions.sort_unstable_by_key(|&(e, _)| e);
+        }
     }
 
     pub(super) fn pre_step_motion(&self, entity: MechanicalEntity) -> Option<BodyMotion> {
-        self.pre_step_motions.get(&entity).copied()
+        let idx = self
+            .pre_step_motions
+            .binary_search_by_key(&entity, |&(e, _)| e)
+            .ok()?;
+        Some(self.pre_step_motions[idx].1.to_body_motion())
     }
 
     /// Where the center of mass of the body that carries `entity` is, and
@@ -1137,8 +1179,8 @@ impl SpacewarsPhysics {
             }
             _ => return None,
         };
-        let motion = self.world.motion(body)?;
-        Some((self.world.center_of_mass(body)?, motion.linear_velocity))
+        let (_, linear_velocity, _) = self.world.kinematics(body)?;
+        Some((self.world.center_of_mass(body)?, linear_velocity))
     }
 
     fn contact_closing_speed(
@@ -1149,7 +1191,11 @@ impl SpacewarsPhysics {
         normal: Vec2,
     ) -> f32 {
         let velocity_at = |entity| {
-            let motion = self.pre_step_motions.get(&entity)?;
+            let idx = self
+                .pre_step_motions
+                .binary_search_by_key(&entity, |&(e, _)| e)
+                .ok()?;
+            let motion = self.pre_step_motions[idx].1;
             let mut velocity = motion.linear_velocity;
             if let Some(point) = point {
                 let lever = point - motion.position;
@@ -1249,7 +1295,18 @@ impl SpacewarsPhysics {
         }
     }
 
+    #[cfg(test)]
     pub fn contacts(&mut self) -> Vec<MechanicalContact> {
+        self.contacts_with(|_| true)
+    }
+
+    /// Collect mechanical contacts while skipping terrain-grain-only pairs
+    /// (`TerrainFragment` entities not in `is_real_fragment` meeting each other
+    /// or a planet), which no collision rule or contact charge inspects.
+    pub(super) fn contacts_with(
+        &mut self,
+        is_real_fragment: impl Fn(u64) -> bool,
+    ) -> Vec<MechanicalContact> {
         let mut contacts = self
             .world
             .contact_events()
@@ -1257,7 +1314,29 @@ impl SpacewarsPhysics {
             .filter_map(|event| {
                 let a = classify_entity(event.collider_a.entity)?;
                 let b = classify_entity(event.collider_b.entity)?;
-                (a != b).then_some(MechanicalContact {
+                if a == b {
+                    return None;
+                }
+                match (a, b) {
+                    (
+                        MechanicalEntity::TerrainFragment(fa),
+                        MechanicalEntity::TerrainFragment(fb),
+                    ) if !is_real_fragment(fa) || !is_real_fragment(fb) => {
+                        return None;
+                    }
+                    (
+                        MechanicalEntity::TerrainFragment(f),
+                        MechanicalEntity::Body(BodyId::Planet(_)),
+                    )
+                    | (
+                        MechanicalEntity::Body(BodyId::Planet(_)),
+                        MechanicalEntity::TerrainFragment(f),
+                    ) if !is_real_fragment(f) => {
+                        return None;
+                    }
+                    _ => {}
+                }
+                Some(MechanicalContact {
                     a,
                     b,
                     point: event.point,

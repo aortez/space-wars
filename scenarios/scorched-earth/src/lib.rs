@@ -37,6 +37,7 @@ mod hillside;
 pub mod host;
 mod material;
 mod render;
+mod response;
 mod roof;
 mod suspension;
 #[cfg(test)]
@@ -48,6 +49,14 @@ pub use driving::{DrivingDiagnostics, FiringRange};
 pub use drop_test::DropHeight;
 pub use engine_rapier::terrain::DirtStrength as BankStrength;
 pub use material::MaterialBalance;
+pub use response::planet;
+pub use response::{
+    BeamTrace, Bearing, CascadeMode, CascadeReport, Crossing, CrossingReport, DemolitionReport,
+    DirtFeed, DirtGun, DustReport, FaultReport, FaultStep, FloodReport, Formation, FractureReport,
+    JointReading, Landscape, Laser, LaserStop, LoadPath, MudReport, Outcrop, Press, PressReport,
+    ReservoirMode, ReservoirReport, ResponseReport, SeamReport, SedimentReport, Site, SoilReport,
+    Span, Stone, SupportLayout, SupportReport, WaterGun,
+};
 pub use suspension::WheelTuning;
 
 pub const FIXED_HZ: u32 = 60;
@@ -186,6 +195,7 @@ struct Shell {
 /// available through `ScorchedState`; hosts use `host::HostedDuel`.
 pub struct Duel {
     pub tick: u64,
+    response: Option<Box<response::Trial>>,
     pub config: ScorchedConfig,
     pub impacts: u64,
     pub rejected_blasts: u64,
@@ -273,8 +283,25 @@ impl ScorchedState {
     }
     /// A duel in `physics`, a world from [`Self::mechanics`]. Its contacts
     /// charge the tanks only if the world captures them.
-    fn in_world(mut physics: PhysicsWorld, config: ScorchedConfig, seed: u64) -> Self {
-        let mut duel = Duel::insert(&mut physics, config, seed, host::Placement::standalone());
+    fn in_world(physics: PhysicsWorld, config: ScorchedConfig, seed: u64) -> Self {
+        Self::standalone(physics, config, seed, None)
+    }
+    fn standalone(
+        mut physics: PhysicsWorld,
+        config: ScorchedConfig,
+        seed: u64,
+        landscape: Option<Landscape>,
+    ) -> Self {
+        if landscape.and_then(Landscape::arena).is_some() {
+            physics.set_gravity(Vec2::ZERO);
+        }
+        let mut duel = Duel::insert(
+            &mut physics,
+            config,
+            seed,
+            host::Placement::standalone(),
+            landscape,
+        );
         physics.step(DT);
         duel.driving = std::array::from_fn(|i| {
             driving::TankDrive::new(physics.motion(duel.tanks[i].body).unwrap().position)
@@ -354,6 +381,13 @@ impl ScorchedState {
     }
 
     pub fn camera(&self) -> Camera2 {
+        if let Some(trial) = &self.response {
+            return if trial.scene.deep() {
+                Camera2::new(RenderPoint::new(0., -5.), 40.)
+            } else {
+                Camera2::new(RenderPoint::new(0., 0.), 32.)
+            };
+        }
         Camera2::new(RenderPoint::new(0.0, 0.0), 64.0)
     }
     pub fn body_count(&self) -> usize {
@@ -363,11 +397,16 @@ impl ScorchedState {
         self.physics.collider_count()
     }
     pub fn command(&mut self, command: Command) {
+        if self.response.is_some() && self.trial_command(command) {
+            return;
+        }
         match command {
-            Command::AimDown => {
-                self.duel.tanks[self.duel.selected].elevation -= 3.0_f32.to_radians()
-            }
-            Command::AimUp => self.duel.tanks[self.duel.selected].elevation += 3.0_f32.to_radians(),
+            Command::AimDown => self
+                .duel
+                .adjust_aim(self.duel.selected, -3.0_f32.to_radians()),
+            Command::AimUp => self
+                .duel
+                .adjust_aim(self.duel.selected, 3.0_f32.to_radians()),
             Command::PowerDown => self.duel.tanks[self.duel.selected].speed -= 1.0,
             Command::PowerUp => self.duel.tanks[self.duel.selected].speed += 1.0,
             Command::Fire => self.fire(self.selected),
@@ -525,6 +564,22 @@ impl ScorchedState {
                 self.nudge_until = self.tick + 20;
                 self.manual_drive_armed = true;
             }
+            Command::Mud
+            | Command::Debris
+            | Command::Ruts
+            | Command::Slides
+            | Command::Quarry
+            | Command::Cascade
+            | Command::Flooded
+            | Command::Seam
+            | Command::Press
+            | Command::Fracture
+            | Command::Faults
+            | Command::Crossing
+            | Command::Demolition
+            | Command::Moon => {
+                return;
+            }
             Command::CpuDrive => {
                 if self.config.course.is_some()
                     && self.config.cpu_driving
@@ -599,7 +654,12 @@ impl Scenario for ScorchedScenario {
                 None => {}
             }
             if let Action::Pointer(p) = action {
-                let command = render::button_at(Vec2::new(p.position.x, p.position.y));
+                let at = Vec2::new(p.position.x, p.position.y);
+                let command = if let Some(trial) = &state.response {
+                    render::response_button(at, trial.scene)
+                } else {
+                    render::button_at(at)
+                };
                 match p.phase {
                     PointerPhase::Press => match command {
                         Some(Command::DriveLeft | Command::DriveRight) => {
@@ -699,7 +759,9 @@ impl Scenario for ScorchedScenario {
                 });
                 let p2 = seat_controls[1].unwrap_or_default();
                 for (player, sc) in [(0usize, p1), (1usize, p2)] {
-                    state.duel.tanks[player].elevation += sc.aim * DT * 40.0_f32.to_radians();
+                    state
+                        .duel
+                        .adjust_aim(player, sc.aim * DT * 40.0_f32.to_radians());
                     state.duel.tanks[player].speed += sc.power * DT * 12.0;
                     state.clamp_aim_for(player);
                     if sc.fire {
@@ -715,8 +777,10 @@ impl Scenario for ScorchedScenario {
                 state.advance_pair([d0, p2.drive]);
                 return StepResult::default();
             } else {
-                state.duel.tanks[state.duel.selected].elevation +=
-                    controls.aim * DT * 40.0_f32.to_radians();
+                state.duel.adjust_aim(
+                    state.duel.selected,
+                    controls.aim * DT * 40.0_f32.to_radians(),
+                );
                 state.duel.tanks[state.duel.selected].speed += controls.power * DT * 12.0;
                 state.clamp_aim();
                 if controls.fire {

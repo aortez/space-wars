@@ -9,7 +9,7 @@ use crate::{
 use engine_material::{Material, Region, Section};
 
 mod frame;
-pub use frame::Frame;
+pub use frame::{Frame, FrameLoad, FrameSupport, FrameWindow};
 
 /// Health is the percentage of the tank's one armor region still intact.
 pub const FULL_HEALTH: f32 = 100.0;

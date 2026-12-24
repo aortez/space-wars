@@ -335,7 +335,7 @@ pub(super) fn disturb_mined(terrain: &mut TerrainState, id: PhysicsId, cells: &[
 }
 
 // Release causes share the same registry, query-cache and support boundary.
-fn register_release(
+pub(super) fn register_release(
     state: &mut SpacewarsState,
     id: PhysicsId,
     previous: usize,
@@ -369,6 +369,13 @@ fn register_release(
                 .cell(*c)
                 .is_some_and(|c| c.material != MaterialId::VOID)
         });
+    }
+    if let Some(report) = terrain.rockfall.as_mut().and_then(|r| r.runout.as_mut()) {
+        report.inherit(
+            id.value(),
+            terrain.fragments.contains_key(&id.value()),
+            committed.fragments.iter().map(|f| f.id.value()),
+        );
     }
     for fragment in committed.fragments {
         let id = fragment.id().value();
@@ -615,9 +622,53 @@ pub(crate) fn capture_impacts(state: &mut SpacewarsState, dt: f32) {
         dt,
     );
 }
-pub(crate) fn sample_impacts(state: &mut SpacewarsState) {
+pub(crate) fn sample_impacts(state: &mut SpacewarsState, dt: f32) {
+    if let Some(trial) = state.terrain.fracture.as_mut()
+        && let Some(flexure) = &mut trial.flexure
+    {
+        flexure.sample(
+            &state.physics.world,
+            &state.terrain.planets[&0],
+            &state.physics.terrain_fragments,
+            dt,
+        );
+    }
+    if let Some(trial) = state.terrain.fracture.as_mut()
+        && let Some(creep) = &mut trial.creep
+    {
+        creep.sample(
+            &state.physics.world,
+            state.terrain.planets[&0].assembly.body(),
+            state
+                .terrain
+                .fragments
+                .values()
+                .filter(|f| !trial.shelves.iter().any(|s| s.attached(f.id))),
+            dt,
+        );
+    }
     if let Some(pool) = state.terrain.loose.as_mut() {
-        pool.sample_impact_contacts(&state.physics.world);
+        if let Some(trial) = state.terrain.fracture.as_mut()
+            && let Some(landings) = &mut trial.landings
+        {
+            let p = &state.terrain.planets[&0];
+            landings.sample(pool, &state.physics.world, p.assembly.body(), &p.field);
+        }
+        if let Some(trial) = state.terrain.fracture.as_mut()
+            && let Some(collisions) = &mut trial.collisions
+        {
+            let used = trial.landings.as_ref().and_then(|l| l.source());
+            collisions.sample(pool, &state.physics.world, used);
+        } else {
+            let reserved = state
+                .terrain
+                .fracture
+                .as_ref()
+                .and_then(|trial| trial.landings.as_ref())
+                .filter(|l| l.shatter.is_some())
+                .and_then(|l| l.source());
+            pool.sample_other_impacts(&state.physics.world, reserved);
+        }
     }
 }
 pub(super) fn commit_impacts(state: &mut SpacewarsState) {

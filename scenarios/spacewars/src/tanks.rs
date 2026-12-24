@@ -26,7 +26,7 @@ use engine_core::Vec2;
 use engine_rapier::{
     cannon::{self, Barrel, Carriage},
     rover::{RoverAssembly, RoverControl, RoverSnapshot, RoverSpawnPose, RoverSpec},
-    tank::Frame,
+    tank::{Frame, FrameLoad, FrameSupport},
     world::{
         BodyId, BodyMotion, ColliderId, PhysicsId, PhysicsWorld, RayCastOptions, SurfaceContact,
         loading::charges::ContactCharge,
@@ -340,6 +340,8 @@ pub struct TankStepAudit {
 #[derive(Debug, Clone, Default)]
 pub struct Tanks {
     actors: BTreeMap<TankId, Tank>,
+    pub(super) drive_probe: Option<DriveProbe>,
+    pub(super) frame_probe: Option<Box<FrameProbe>>,
     next_id: u64,
     /// How many shots the tanks have fired, which names the next. Removal and
     /// clearing never rewind it either.
@@ -351,6 +353,26 @@ pub struct Tanks {
     admission: TankAdmissionWork,
     audit: TankStepAudit,
     gravity_counts: BTreeMap<BodyId, usize>,
+}
+
+/// One crewed tank in a traction trial. The route query still runs for
+/// both settings so the instrument can compare its advice to wheel motion.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DriveProbe {
+    pub id: TankId,
+    pub direct: bool,
+    pub refused: bool,
+    pub motor: RoverControl,
+}
+
+/// Optional lab instrument. Keep the reading even on a step that removes
+/// this actor. Reading the compression probe a second time would lose it.
+#[derive(Debug, Clone)]
+pub(super) struct FrameProbe {
+    pub id: TankId,
+    pub support: FrameSupport,
+    pub load: Option<FrameLoad>,
+    pub integrity: f32,
 }
 
 impl Tanks {
@@ -434,8 +456,15 @@ impl Tanks {
     }
 
     pub(crate) fn load_frames(&mut self, world: &mut PhysicsWorld, charges: &[ContactCharge]) {
-        for tank in self.actors.values_mut() {
-            tank.frame.advance(world, &tank.assembly, charges, 1.0);
+        for (&id, tank) in &mut self.actors {
+            if let Some(probe) = self.frame_probe.as_mut().filter(|p| p.id == id) {
+                probe.load =
+                    tank.frame
+                        .advance_measured(world, &tank.assembly, charges, 1., probe.support);
+                probe.integrity = tank.frame.integrity();
+            } else {
+                tank.frame.advance(world, &tank.assembly, charges, 1.0);
+            }
         }
     }
 
@@ -626,6 +655,10 @@ impl Tanks {
         true
     }
 
+    pub(crate) fn wheel_colliders(&self, id: TankId) -> Option<[ColliderId; 2]> {
+        Some(self.actors.get(&id)?.assembly.wheel_colliders())
+    }
+
     pub fn snapshot(&self, physics: &PhysicsWorld, id: TankId) -> Option<TankSnapshot> {
         let tank = self.actors.get(&id)?;
         let assembly = tank.assembly.snapshot_bounded(physics, CONTACT_BUDGET)?;
@@ -802,17 +835,26 @@ impl Tanks {
                     route_safe && normal_sum.normalized().dot(support.normal) > 0.85
                 });
             tank.blocked = tank.command.drive != 0.0 && !safe;
-            tank.assembly.set_control(
-                physics,
-                RoverControl {
-                    throttle: if tank.blocked {
-                        0.0
-                    } else {
-                        tank.command.drive
-                    },
-                    brake: tank.command.brake || tank.blocked,
+            let mut probe = self.drive_probe.as_mut().filter(|p| {
+                tank.assembly.entity().value() == p.id.entity()
+                    && matches!(tank.lease, TankLease::Crewed(_))
+            });
+            if let Some(p) = probe.as_mut() {
+                p.refused = tank.blocked;
+                tank.blocked &= !p.direct;
+            }
+            let motor = RoverControl {
+                throttle: if tank.blocked {
+                    0.0
+                } else {
+                    tank.command.drive
                 },
-            );
+                brake: tank.command.brake || tank.blocked,
+            };
+            if let Some(p) = probe {
+                p.motor = motor;
+            }
+            tank.assembly.set_control(physics, motor);
         }
     }
 
@@ -1752,7 +1794,13 @@ impl super::SpacewarsState {
         let spec = super::physics::tank_spec();
         let tangent = Vec2::new(up.y, -up.x);
         let wheel_center = point + up * (spec.wheel_radius + PLACEMENT_GAP);
-        let angle = libm::atan2f(up.y, up.x);
+        // The cutter follows this pose for dozens of pulses. Round only
+        // once so native and Wasm start the suspension at the same angle.
+        let angle = if self.terrain.fracture.is_some() {
+            libm::atan2(f64::from(up.y), f64::from(up.x)) as f32
+        } else {
+            libm::atan2f(up.y, up.x)
+        };
         let chassis =
             wheel_center + up * (spec.suspension_rest_length - spec.suspension_anchor_height);
         let world = &self.physics.world;

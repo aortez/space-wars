@@ -51,8 +51,12 @@ pub struct Totals {
     pub candidate_next_calls: u64,
     /// Existing-contact lookup/deepest-contact time before each TOI check.
     pub contact_lookup_ns: u128,
-    /// Number of existing-contact lookups.
+    /// Contact-distance requests, including empty-polyline hits.
     pub contact_lookup_calls: u64,
+    /// Pairs inspected while checking for points on a repeated polyline.
+    pub polyline_pairs_scanned: u64,
+    /// Contact-distance requests answered without a pair lookup.
+    pub empty_polyline_hits: u64,
     /// First-impact AABB candidates, before self/duplicate/group filtering.
     pub first_candidates: u64,
     /// Initial motion-clamping AABB candidates, before filtering.
@@ -129,6 +133,22 @@ impl Drop for PhaseSpan {
             });
         }
     }
+}
+
+pub(crate) fn polyline_pair() {
+    TOTALS.with(|totals| {
+        if let Some(totals) = totals.borrow_mut().as_mut() {
+            totals.polyline_pairs_scanned += 1;
+        }
+    });
+}
+
+pub(crate) fn empty_polyline_hit() {
+    TOTALS.with(|totals| {
+        if let Some(totals) = totals.borrow_mut().as_mut() {
+            totals.empty_polyline_hits += 1;
+        }
+    });
 }
 
 pub(crate) fn compound_lookup() {

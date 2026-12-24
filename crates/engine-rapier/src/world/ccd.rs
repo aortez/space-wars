@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Compound traversal adapted from Parry 0.29.0, Copyright Dimforge.
 // See vendor/rapier2d/LICENSE for the Apache-2.0 license text.
-//! Conservative pruning for compound CCD sweeps.
+//! Contact queries for round debris and conservative pruning for CCD sweeps.
 //!
 //! Parry 0.29's compound traversal bounds each node with a sphere. Thin terrain
 //! pieces have large spheres, so many distant pieces reach its iterative sweep.
@@ -9,7 +9,7 @@
 //! full time interval and exact leaf query, including separating penetrations.
 //!
 //! The traversal follows Parry's nonlinear_shape_cast_composite_shape_shape.rs
-//! (Apache-2.0); this adapter only specializes our compound colliders.
+//! (Apache-2.0). Polyline sweeps also check the segment tree before dispatch.
 
 use rapier2d::parry::{
     bounding_volume::{Aabb, BoundingVolume},
@@ -18,9 +18,9 @@ use rapier2d::parry::{
         ClosestPoints, Contact, ContactManifold, ContactManifoldsWorkspace, DefaultQueryDispatcher,
         NonlinearRigidMotion, PersistentQueryDispatcher, QueryDispatcher, ShapeCastHit,
         ShapeCastOptions, Unsupported,
-        details::{NonlinearShapeCastMode, NormalConstraints},
+        details::{NonlinearShapeCastMode, NormalConstraints, contact_manifold_ball_ball},
     },
-    shape::{Ball, Compound, Shape},
+    shape::{Ball, Compound, Polyline, Shape, ShapeType},
 };
 
 #[derive(Clone, Copy)]
@@ -65,6 +65,22 @@ impl QueryDispatcher for CompoundCcdDispatcher {
     ) -> Result<Option<ShapeCastHit>, Unsupported> {
         #[cfg(feature = "ccd-diagnostics")]
         let _scope = super::ccd_diagnostics::Scope::enter(shape1, shape2);
+        // The world boundary surrounds every body. Its overall box cannot
+        // eliminate a single one, even those far from every segment.
+        let boundary = if let Some(line) = shape1.as_polyline() {
+            Some((line, motion1, shape2, motion2))
+        } else {
+            shape2
+                .as_polyline()
+                .map(|line| (line, motion2, shape1, motion1))
+        };
+        if let Some((line, motion, other, other_motion)) = boundary
+            && misses_line(line, motion, other, other_motion, start_time, end_time)
+        {
+            #[cfg(feature = "ccd-diagnostics")]
+            super::ccd_diagnostics::polyline_miss();
+            return Ok(None);
+        }
         if let Some(compound) = shape1.as_compound() {
             return Ok(cast_compound(
                 motion1,
@@ -106,16 +122,48 @@ impl QueryDispatcher for CompoundCcdDispatcher {
 impl<ManifoldData: Default + Clone, ContactData: Default + Copy>
     PersistentQueryDispatcher<ManifoldData, ContactData> for CompoundCcdDispatcher
 {
-    delegate!(
-        contact_manifolds(
-            pos12: &Pose,
-            a: &dyn Shape,
-            b: &dyn Shape,
-            prediction: Real,
-            manifolds: &mut Vec<ContactManifold<ManifoldData, ContactData>>,
-            workspace: &mut Option<ContactManifoldsWorkspace>,
-        ) -> ()
-    );
+    fn contact_manifolds(
+        &self,
+        pos12: &Pose,
+        a: &dyn Shape,
+        b: &dyn Shape,
+        prediction: Real,
+        manifolds: &mut Vec<ContactManifold<ManifoldData, ContactData>>,
+        workspace: &mut Option<ContactManifoldsWorkspace>,
+    ) -> Result<(), Unsupported> {
+        if a.shape_type() == ShapeType::Ball && b.shape_type() == ShapeType::Ball {
+            let ball1 = a.as_ball().unwrap();
+            let ball2 = b.as_ball().unwrap();
+            let sum = ball1.radius + ball2.radius + prediction;
+            let safe = sum * 1.0001 + 1.0e-5;
+            if pos12.translation.length_squared() > safe * safe {
+                if !manifolds.is_empty() {
+                    manifolds[0].points.clear();
+                }
+                return Ok(());
+            }
+            // The tree can retain two overlapping swept boxes long after
+            // their grains have moved apart. Only allocate a persistent
+            // manifold when there is a point to remember.
+            if manifolds.is_empty() && workspace.is_none() {
+                let mut candidate = ContactManifold::new();
+                contact_manifold_ball_ball(pos12, ball1, ball2, prediction, &mut candidate);
+                if !candidate.points.is_empty() {
+                    manifolds.push(candidate);
+                }
+                return Ok(());
+            }
+            if manifolds.is_empty() {
+                manifolds.push(ContactManifold::new());
+            }
+            contact_manifold_ball_ball(pos12, ball1, ball2, prediction, &mut manifolds[0]);
+            return Ok(());
+        }
+
+        // Keep all other shape pairs on Parry's default dispatcher.
+        DefaultQueryDispatcher.contact_manifolds(pos12, a, b, prediction, manifolds, workspace)
+    }
+
     delegate!(
         contact_manifold_convex_convex(
             pos12: &Pose,
@@ -148,10 +196,7 @@ fn cast_compound(
             end_time,
             |node, _| {
                 let aabb1 = node.aabb();
-                let rejected = matches!(
-                    (sweep1.bounds(aabb1), box2),
-                    (Some(box1), Some(box2)) if !box1.intersects(&box2)
-                );
+                let rejected = matches!(box2, Some(box2) if !sweep1.intersects(aabb1, &box2));
                 #[cfg(feature = "ccd-diagnostics")]
                 super::ccd_diagnostics::node(rejected);
                 if rejected {
@@ -196,29 +241,137 @@ fn cast_compound(
         .map(|(_, hit)| hit)
 }
 
+// Only rule out the whole pair. If any swept segment box could touch the
+// other shape, keep the original dispatch order, hit ties and witnesses.
+fn misses_line(
+    line: &Polyline,
+    motion: &NonlinearRigidMotion,
+    other: &dyn Shape,
+    other_motion: &NonlinearRigidMotion,
+    start: Real,
+    end: Real,
+) -> bool {
+    let Some(target) =
+        SweptBounds::new(other_motion, start, end).bounds(other.compute_local_aabb())
+    else {
+        return false;
+    };
+    let sweep = SweptBounds::new(motion, start, end);
+    line.bvh()
+        .leaves(|node| sweep.intersects(node.aabb(), &target))
+        .next()
+        .is_none()
+}
+
 struct SweptBounds {
-    start: Pose,
-    end: Pose,
+    start_t: Vector,
+    start_c: Real,
+    start_s: Real,
+    start_ac: Real,
+    start_as: Real,
+    end_t: Vector,
+    end_c: Real,
+    end_s: Real,
+    end_ac: Real,
+    end_as: Real,
     local_center: Vector,
+    local_center_max: Real,
     rotation_travel: Real,
+    stationary: bool,
 }
 
 impl SweptBounds {
     fn new(motion: &NonlinearRigidMotion, start_time: Real, end_time: Real) -> Self {
         let duration = end_time - start_time;
+        let start = motion.position_at_time(start_time);
+        let end = motion.position_at_time(end_time);
+        let rotation_travel = ((motion.angvel * duration).powi(2) / 8.0).min(2.0);
+        let stationary = start == end && rotation_travel == 0.0;
+        let (sc, ss) = (start.rotation.re, start.rotation.im);
+        let (ec, es) = (end.rotation.re, end.rotation.im);
         Self {
-            start: motion.position_at_time(start_time),
-            end: motion.position_at_time(end_time),
+            start_t: start.translation,
+            start_c: sc,
+            start_s: ss,
+            start_ac: sc.abs(),
+            start_as: ss.abs(),
+            end_t: end.translation,
+            end_c: ec,
+            end_s: es,
+            end_ac: ec.abs(),
+            end_as: es.abs(),
             local_center: motion.local_center,
-            rotation_travel: ((motion.angvel * duration).powi(2) / 8.0).min(2.0),
+            local_center_max: motion.local_center.abs().max_element(),
+            rotation_travel,
+            stationary,
         }
     }
 
+    #[inline(always)]
+    fn linear_aabb(&self, center: Vector, half: Vector) -> Aabb {
+        let s_cx = self.start_c * center.x - self.start_s * center.y + self.start_t.x;
+        let s_cy = self.start_s * center.x + self.start_c * center.y + self.start_t.y;
+        let s_hx = self.start_ac * half.x + self.start_as * half.y;
+        let s_hy = self.start_as * half.x + self.start_ac * half.y;
+        let s_min = Vector::new(s_cx - s_hx, s_cy - s_hy);
+        let s_max = Vector::new(s_cx + s_hx, s_cy + s_hy);
+        if self.stationary {
+            return Aabb::new(s_min, s_max);
+        }
+        let e_cx = self.end_c * center.x - self.end_s * center.y + self.end_t.x;
+        let e_cy = self.end_s * center.x + self.end_c * center.y + self.end_t.y;
+        let e_hx = self.end_ac * half.x + self.end_as * half.y;
+        let e_hy = self.end_as * half.x + self.end_ac * half.y;
+        let e_min = Vector::new(e_cx - e_hx, e_cy - e_hy);
+        let e_max = Vector::new(e_cx + e_hx, e_cy + e_hy);
+        Aabb::new(s_min.min(e_min), s_max.max(e_max))
+    }
+
+    /// Exact conservative intersection test matching `self.bounds(local).is_none_or(|b| b.intersects(other))`,
+    /// rejecting clearly disjoint BVH nodes with an L1 radius upper bound before `sqrt`.
+    #[inline]
+    fn intersects(&self, local: Aabb, other: &Aabb) -> bool {
+        let center = local.center();
+        let half = local.half_extents();
+        let linear = self.linear_aabb(center, half);
+        let d = (center - self.local_center).abs() + half;
+        // `d.x + d.y >= d.length()`, so loosening by `radius_ub` is strictly conservative.
+        let radius_ub = d.x + d.y;
+        let scale_base =
+            linear.mins.abs().max(linear.maxs.abs()).max_element() + self.local_center_max;
+        let pad_ub = radius_ub * self.rotation_travel
+            + 1.0e-4
+            + (scale_base + radius_ub) * (128.0 * Real::EPSILON);
+        if pad_ub.is_finite() && linear.mins.is_finite() && linear.maxs.is_finite() {
+            let loose_ub = linear.loosened(pad_ub);
+            if loose_ub.mins.is_finite() && loose_ub.maxs.is_finite() {
+                if !loose_ub.intersects(other) {
+                    return false;
+                }
+                if self.rotation_travel == 0.0 && linear.intersects(other) {
+                    return true;
+                }
+            }
+        }
+        let radius = d.length();
+        let padding = radius * self.rotation_travel
+            + 1.0e-4
+            + (scale_base + radius) * (128.0 * Real::EPSILON);
+        if !padding.is_finite() || !linear.mins.is_finite() || !linear.maxs.is_finite() {
+            return true;
+        }
+        let result = linear.loosened(padding);
+        if !result.mins.is_finite() || !result.maxs.is_finite() {
+            return true;
+        }
+        result.intersects(other)
+    }
+
     fn bounds(&self, local: Aabb) -> Option<Aabb> {
-        let start = local.transform_by(&self.start);
-        let end = local.transform_by(&self.end);
-        let linear = start.merged(&end);
-        let radius = ((local.center() - self.local_center).abs() + local.half_extents()).length();
+        let center = local.center();
+        let half = local.half_extents();
+        let linear = self.linear_aabb(center, half);
+        let radius = ((center - self.local_center).abs() + half).length();
         // Relative to the chord joining each point's endpoints, its rotational
         // deviation is at most r*angle^2/8 (the linear interpolation error bound
         // from |p''(t)| <= r*omega^2). It is also bounded by 2*r for any number
@@ -226,9 +379,8 @@ impl SweptBounds {
         let rotational_margin = radius * self.rotation_travel;
         // Keep near-touching candidates for Parry's tolerances and floating-point
         // transforms, including cancellation around distant rotation centers.
-        let scale = linear.mins.abs().max(linear.maxs.abs()).max_element()
-            + self.local_center.abs().max_element()
-            + radius;
+        let scale =
+            linear.mins.abs().max(linear.maxs.abs()).max_element() + self.local_center_max + radius;
         let padding = rotational_margin + 1.0e-4 + scale * (128.0 * Real::EPSILON);
         if !padding.is_finite() || !linear.mins.is_finite() || !linear.maxs.is_finite() {
             return None;

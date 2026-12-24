@@ -152,7 +152,7 @@ pub(crate) struct Impact {
     pub speed: f64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct State {
     cooldown: f64,
     pending: Option<[Parcel; DROPS]>,

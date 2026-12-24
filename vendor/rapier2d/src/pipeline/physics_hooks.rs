@@ -42,6 +42,20 @@ impl SolverContactBatchContext<'_> {
         self.narrow_phase.contact_pairs()
     }
 
+    /// Number of retained pairs in the contact graph.
+    pub fn contact_pair_count(&self) -> usize {
+        self.narrow_phase
+            .contact_graph()
+            .raw_graph()
+            .raw_edges()
+            .len()
+    }
+
+    /// Retained contact pairs incident to `collider`.
+    pub fn contact_pairs_with(&self, collider: ColliderHandle) -> impl Iterator<Item = &ContactPair> {
+        self.narrow_phase.contact_pairs_with(collider)
+    }
+
     /// Set restitution on every solver contact of an existing manifold.
     /// Returns false for stale handles, a missing manifold, or a coefficient
     /// outside the finite interval [0, 1]. Other contact properties are untouched.

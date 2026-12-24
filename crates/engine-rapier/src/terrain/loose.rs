@@ -14,7 +14,10 @@ pub use slumping::{SlumpCommit, SlumpingConfig, SlumpingDiagnostics};
 mod cohesion;
 pub use cohesion::{CohesionConfig, CohesionDiagnostics};
 mod impact;
-pub use impact::{ImpactFractureConfig, ImpactFractureDiagnostics};
+pub use impact::{
+    ImpactFractureConfig, ImpactFractureDiagnostics, Landing, RockBatch, RockCollision, RockFace,
+    RockPinch,
+};
 mod preset;
 pub use preset::DirtStrength;
 
@@ -112,6 +115,79 @@ impl PreparedRelease {
             discarded_cells,
         })
     }
+    /// Transfer each group of cells into its own cropped bodies. The original
+    /// field retains its coordinates and its largest remaining island. The
+    /// caller can join the bodies along the new faces before the next step.
+    /// As with a normal cut, no cells or bodies change until commit.
+    pub fn partition(
+        source: &Terrain,
+        groups: impl IntoIterator<Item = Vec<engine_terrain::CellCoord>>,
+    ) -> Result<Self, TerrainError> {
+        let mut terrain = source.clone();
+        let mut detached = Vec::new();
+        for coordinates in groups {
+            detached.extend(terrain.extract_cells(&coordinates)?);
+        }
+        detached.extend(terrain.detach_disconnected()?);
+        let changed_cells = detached
+            .iter()
+            .map(|p| {
+                p.terrain
+                    .cells()
+                    .iter()
+                    .filter(|c| c.material != MaterialId::VOID)
+                    .count() as u64
+            })
+            .sum();
+        Ok(Self {
+            source: source.clone(),
+            terrain,
+            grains: Vec::new(),
+            detached,
+            changed_cells,
+            discarded_cells: 0,
+        })
+    }
+
+    /// Split newly disconnected islands along pre-existing joints. Group
+    /// keys refer to the source grid, before either crop. Adjoining cells
+    /// sharing a key stay together. No bodies are published before commit.
+    pub fn split_detached<K: Ord>(
+        mut self,
+        mut key: impl FnMut(engine_terrain::CellCoord) -> K,
+    ) -> Result<Self, TerrainError> {
+        use engine_terrain::CellCoord;
+        let mut pieces = Vec::new();
+        for mut island in self.detached {
+            let mut groups = BTreeMap::<K, Vec<CellCoord>>::new();
+            let field = &island.terrain;
+            for (i, cell) in field.cells().iter().enumerate() {
+                if cell.material == MaterialId::VOID {
+                    continue;
+                }
+                let w = field.width() as usize;
+                let at = CellCoord::new((i % w) as i32, (i / w) as i32);
+                let source = self
+                    .source
+                    .local_to_cell(island.parent_offset + field.cell_center(at))
+                    .ok_or(TerrainError("crop outside source"))?;
+                groups.entry(key(source)).or_default().push(at);
+            }
+            if groups.len() <= 1 {
+                pieces.push(island);
+                continue;
+            }
+            for group in groups.into_values() {
+                for mut piece in island.terrain.extract_cells(&group)? {
+                    piece.parent_offset += island.parent_offset;
+                    pieces.push(piece);
+                }
+            }
+        }
+        self.detached = pieces;
+        Ok(self)
+    }
+
     pub fn grain_count(&self) -> usize {
         self.grains.len()
     }
@@ -187,11 +263,15 @@ pub struct MaterialQuantity {
 
 #[derive(Debug, Clone)]
 pub struct LooseTerrain {
+    grain_rotation: GrainRotation,
     config: LooseTerrainConfig,
     grains: Vec<TerrainGrain>,
     settling: BTreeMap<PhysicsId, deposition::SettlingState>,
     deposited_cells: u64,
     settling_diagnostics: SettlingDiagnostics,
+    // Last classification in pool order, so a transfer between settling
+    // passes can retire just its own diagnostic count.
+    settling_reasons: Vec<deposition::Reason>,
     settling_work: SettlingWork,
     // Pure failure memoization: clearing it changes work, not simulation state.
     failed_packing: BTreeMap<PhysicsId, deposition::Failure>,
@@ -214,11 +294,13 @@ impl LooseTerrain {
             return Err(TerrainError("invalid loose material configuration"));
         }
         Ok(Self {
+            grain_rotation: GrainRotation::default(),
             config,
             grains: Vec::new(),
             settling: BTreeMap::new(),
             deposited_cells: 0,
             settling_diagnostics: SettlingDiagnostics::default(),
+            settling_reasons: Vec::new(),
             settling_work: SettlingWork::default(),
             failed_packing: BTreeMap::new(),
             slumping: slumping::SlumpingState::default(),
@@ -226,6 +308,14 @@ impl LooseTerrain {
             impact: impact::ImpactState::default(),
         })
     }
+    pub fn set_grain_rotation(&mut self, rotation: GrainRotation) {
+        self.grain_rotation = rotation;
+    }
+
+    pub fn grain_rotation(&self) -> GrainRotation {
+        self.grain_rotation
+    }
+
     pub fn config(&self) -> LooseTerrainConfig {
         self.config
     }
@@ -247,6 +337,79 @@ impl LooseTerrain {
             available: self.config.max_grains.saturating_sub(self.len()),
         }
     }
+    /// Introduce a cell from a separate material store, with the same physical
+    /// properties and settling path as an excavated grain. The caller checks
+    /// clearance and debits the store only once insertion succeeds.
+    pub fn launch_cell(
+        &mut self,
+        world: &mut PhysicsWorld,
+        id: PhysicsId,
+        cell: engine_terrain::Cell,
+        cell_size: f32,
+        motion: BodyMotion,
+    ) -> Result<BodyId, ReleaseError> {
+        if !self.can_admit(1) {
+            return Err(ReleaseError::Capacity);
+        }
+        let grain = TerrainGrain::insert_with_shape(
+            world,
+            id,
+            GrainSeed {
+                cell,
+                cell_size,
+                parent_offset: Vec2::ZERO,
+            },
+            motion,
+            motion.position,
+            TerrainSpec {
+                friction: self.config.friction,
+                restitution: self.config.restitution,
+                ..Default::default()
+            },
+            self.config.shape,
+        )
+        .ok_or(ReleaseError::Invalid(TerrainError(
+            "invalid incoming grain",
+        )))?;
+        let body = grain.body();
+        self.grains.push(grain);
+        self.settling_diagnostics.waiting += 1;
+        Ok(body)
+    }
+
+    /// Debit a loose cell in place. On breakthrough the caller owns the
+    /// remaining material and must already have reserved its destination.
+    /// Reject missing bodies or a stale reading without changing the pool.
+    pub fn abrade_grain(
+        &mut self,
+        world: &mut PhysicsWorld,
+        id: PhysicsId,
+        expected: engine_terrain::Cell,
+        damage: u8,
+    ) -> bool {
+        let Some(index) = self.grains.iter().position(|g| g.id() == id) else {
+            return false;
+        };
+        let grain = &mut self.grains[index];
+        if damage == 0
+            || damage > expected.durability
+            || grain.cell() != expected
+            || !world.contains_body(grain.body())
+        {
+            return false;
+        }
+        if damage < expected.durability {
+            grain.cell.durability -= damage;
+        } else {
+            if !world.remove_entity(id) {
+                return false;
+            }
+            self.grains.remove(index);
+            self.retire_settling(index, id);
+        }
+        true
+    }
+
     pub fn quantities(&self) -> Vec<MaterialQuantity> {
         let mut amounts = BTreeMap::<MaterialId, (u64, f64)>::new();
         for grain in self.iter() {
@@ -324,16 +487,21 @@ impl LooseTerrain {
                     piece,
                     parent,
                     center,
-                    source.assembly.spec,
+                    TerrainSpec {
+                        collect_events: true,
+                        ..source.assembly.spec
+                    },
                 )?);
                 id += 1;
             }
             let grain_spec = TerrainSpec {
                 friction: self.config.friction,
                 restitution: self.config.restitution,
+                collect_events: true,
                 ..source.assembly.spec
             };
             for seed in plan.grains {
+                let (seed, parent) = self.grain_rotation.project(seed, parent);
                 grains.push(TerrainGrain::insert_with_shape(
                     world,
                     PhysicsId::new(id),

@@ -4,7 +4,10 @@ use crate::dynamics::solver::contact_constraint::{
     ContactWithCoulombFriction, ContactWithCoulombFrictionBuilder, GenericContactConstraint,
     GenericContactConstraintBuilder,
 };
+#[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+use crate::dynamics::solver::contact_constraint::{Contact2dOne, Contact2dOneCold};
 use crate::dynamics::solver::interaction_groups::InteractionGroups;
+#[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
 use crate::dynamics::solver::reset_buffer;
 use crate::dynamics::solver::solver_body::SolverBodies;
 use crate::dynamics::{
@@ -12,7 +15,9 @@ use crate::dynamics::{
     RigidBodySet,
 };
 use crate::geometry::{ContactManifold, ContactManifoldIndex};
-use crate::math::{DVector, Real, SIMD_WIDTH};
+use crate::math::{DVector, Real};
+#[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
+use crate::math::SIMD_WIDTH;
 use parry::math::SimdReal;
 
 use crate::dynamics::solver::contact_constraint::any_contact_constraint::AnyContactConstraintMut;
@@ -63,6 +68,12 @@ pub(crate) struct ContactConstraintsSet {
 
     pub generic_velocity_constraints: Vec<GenericContactConstraint>,
     pub simd_velocity_coulomb_constraints: Vec<ContactWithCoulombFriction<SimdReal>>,
+    #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+    pub coulomb_2d_one: Vec<Contact2dOne>,
+    #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+    pub coulomb_2d_one_cold: Vec<Contact2dOneCold>,
+    #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+    pub coulomb_2d_cfm_factor: Real,
     #[cfg(feature = "dim3")]
     pub simd_velocity_twist_constraints: Vec<ContactWithTwistFriction<SimdReal>>,
 
@@ -82,6 +93,12 @@ impl ContactConstraintsSet {
             interaction_groups: InteractionGroups::new(),
             generic_velocity_constraints: vec![],
             simd_velocity_coulomb_constraints: vec![],
+            #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+            coulomb_2d_one: vec![],
+            #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+            coulomb_2d_one_cold: vec![],
+            #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+            coulomb_2d_cfm_factor: 1.0,
             generic_velocity_constraints_builder: vec![],
             simd_velocity_coulomb_constraints_builder: vec![],
             #[cfg(feature = "dim3")]
@@ -95,6 +112,8 @@ impl ContactConstraintsSet {
         self.generic_jacobians.fill(0.0);
         self.generic_velocity_constraints.clear();
         self.simd_velocity_coulomb_constraints.clear();
+        #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+        self.coulomb_2d_one.clear();
         #[cfg(feature = "dim3")]
         self.simd_velocity_twist_constraints.clear();
     }
@@ -102,11 +121,14 @@ impl ContactConstraintsSet {
     pub fn clear_builders(&mut self) {
         self.generic_velocity_constraints_builder.clear();
         self.simd_velocity_coulomb_constraints_builder.clear();
+        #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+        self.coulomb_2d_one_cold.clear();
         #[cfg(feature = "dim3")]
         self.simd_velocity_twist_constraints_builder.clear();
     }
 
     // Returns the generic jacobians and a mutable iterator through all the constraints.
+    #[allow(dead_code)]
     pub fn iter_constraints_mut(
         &mut self,
     ) -> (&DVector, impl Iterator<Item = AnyContactConstraintMut<'_>>) {
@@ -389,6 +411,67 @@ impl ContactConstraintsSet {
         solver_bodies: &SolverBodies,
         manifolds_all: &[&mut ContactManifold],
     ) {
+        #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+        {
+            let total_num_constraints = self.interaction_groups.simd_interactions.len()
+                + self.interaction_groups.nongrouped_interactions.len();
+            self.coulomb_2d_one.clear();
+            self.coulomb_2d_one_cold.clear();
+            self.coulomb_2d_one.reserve(total_num_constraints);
+            self.coulomb_2d_one_cold.reserve(total_num_constraints);
+            self.simd_velocity_coulomb_constraints.clear();
+            self.simd_velocity_coulomb_constraints_builder.clear();
+
+            let mut dummy_slot = 0usize;
+            for &manifold_i in self
+                .interaction_groups
+                .simd_interactions
+                .iter()
+                .chain(self.interaction_groups.nongrouped_interactions.iter())
+            {
+                let manifold = &*manifolds_all[manifold_i];
+                if let Some((hot, cold)) = Contact2dOne::try_generate(
+                    manifold_i,
+                    manifold,
+                    bodies,
+                    solver_bodies,
+                    &mut dummy_slot,
+                ) {
+                    self.coulomb_2d_one.push(hot);
+                    self.coulomb_2d_one_cold.push(cold);
+                } else {
+                    let multi_idx = self.simd_velocity_coulomb_constraints.len();
+                    // SAFETY: Matches `reset_buffer`'s all-zero initialization
+                    // for `ContactWithCoulombFrictionBuilder` and
+                    // `ContactWithCoulombFriction` (plain numeric/array fields).
+                    let mut builder = unsafe {
+                        core::mem::MaybeUninit::<ContactWithCoulombFrictionBuilder>::zeroed()
+                            .assume_init()
+                    };
+                    let mut constraint = unsafe {
+                        core::mem::MaybeUninit::<ContactWithCoulombFriction<SimdReal>>::zeroed()
+                            .assume_init()
+                    };
+                    ContactWithCoulombFrictionBuilder::generate(
+                        [manifold_i],
+                        [manifold],
+                        bodies,
+                        solver_bodies,
+                        &mut builder,
+                        &mut constraint,
+                    );
+                    self.simd_velocity_coulomb_constraints_builder.push(builder);
+                    self.simd_velocity_coulomb_constraints.push(constraint);
+                    let (hot, cold) = Contact2dOne::multi_ref(multi_idx as u32);
+                    self.coulomb_2d_one.push(hot);
+                    self.coulomb_2d_one_cold.push(cold);
+                }
+            }
+            return;
+        }
+
+        #[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
+        {
         let total_num_constraints = self.interaction_groups.simd_interactions.len() / SIMD_WIDTH
             + self.interaction_groups.nongrouped_interactions.len();
 
@@ -444,6 +527,7 @@ impl ContactConstraintsSet {
         }
 
         assert_eq!(curr_id, total_num_constraints);
+        }
     }
 
     fn compute_generic_constraints(
@@ -485,22 +569,78 @@ impl ContactConstraintsSet {
         assert_eq!(curr_id, total_num_constraints);
     }
 
+    #[allow(dead_code)]
     pub fn warmstart(
         &mut self,
         solver_bodies: &mut SolverBodies,
         generic_solver_vels: &mut DVector,
     ) {
-        let (jac, constraints) = self.iter_constraints_mut();
-        for mut c in constraints {
-            c.warmstart(jac, solver_bodies, generic_solver_vels);
+        #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+        {
+            let jac = &self.generic_jacobians;
+            for c in &mut self.generic_velocity_constraints {
+                c.warmstart(jac, solver_bodies, generic_solver_vels);
+            }
+            let vels = &mut solver_bodies.vels;
+            if self.simd_velocity_coulomb_constraints.is_empty() {
+                for c in &self.coulomb_2d_one {
+                    c.warmstart(vels);
+                }
+            } else {
+                for c in &self.coulomb_2d_one {
+                    if c.solver_vel1 == Contact2dOne::MULTI_TAG {
+                        self.simd_velocity_coulomb_constraints[c.solver_vel2 as usize]
+                            .warmstart_2d_scalar(vels);
+                    } else {
+                        c.warmstart(vels);
+                    }
+                }
+            }
+            return;
+        }
+
+        #[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
+        {
+            let (jac, constraints) = self.iter_constraints_mut();
+            for mut c in constraints {
+                c.warmstart(jac, solver_bodies, generic_solver_vels);
+            }
         }
     }
 
     #[profiling::function]
     pub fn solve(&mut self, solver_bodies: &mut SolverBodies, generic_solver_vels: &mut DVector) {
-        let (jac, constraints) = self.iter_constraints_mut();
-        for mut c in constraints {
-            c.solve(jac, solver_bodies, generic_solver_vels);
+        #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+        {
+            let jac = &self.generic_jacobians;
+            for c in &mut self.generic_velocity_constraints {
+                c.solve(jac, solver_bodies, generic_solver_vels, true, true);
+            }
+            let cfm = self.coulomb_2d_cfm_factor;
+            let vels = &mut solver_bodies.vels;
+            if self.simd_velocity_coulomb_constraints.is_empty() {
+                for c in &mut self.coulomb_2d_one {
+                    c.solve::<false>(vels, cfm);
+                }
+            } else {
+                for c in &mut self.coulomb_2d_one {
+                    if c.solver_vel1 == Contact2dOne::MULTI_TAG {
+                        self.simd_velocity_coulomb_constraints[c.solver_vel2 as usize]
+                            .solve_2d_scalar::<false>(vels);
+                    } else {
+                        c.solve::<false>(vels, cfm);
+                    }
+                }
+            }
+            return;
+        }
+
+        #[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
+        {
+            let (jac, constraints) = self.iter_constraints_mut();
+            for mut c in constraints {
+                c.solve(jac, solver_bodies, generic_solver_vels);
+            }
         }
     }
 
@@ -510,17 +650,142 @@ impl ContactConstraintsSet {
         solver_bodies: &mut SolverBodies,
         generic_solver_vels: &mut DVector,
     ) {
-        let (jac, constraints) = self.iter_constraints_mut();
-        for mut c in constraints {
-            c.remove_bias();
-            c.solve(jac, solver_bodies, generic_solver_vels);
+        #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+        {
+            let jac = &self.generic_jacobians;
+            for c in &mut self.generic_velocity_constraints {
+                c.remove_cfm_and_bias_from_rhs();
+                c.solve(jac, solver_bodies, generic_solver_vels, true, true);
+            }
+            let vels = &mut solver_bodies.vels;
+            if self.simd_velocity_coulomb_constraints.is_empty() {
+                for c in &mut self.coulomb_2d_one {
+                    c.solve::<true>(vels, 1.0);
+                }
+            } else {
+                for c in &mut self.coulomb_2d_one {
+                    if c.solver_vel1 == Contact2dOne::MULTI_TAG {
+                        self.simd_velocity_coulomb_constraints[c.solver_vel2 as usize]
+                            .solve_2d_scalar::<true>(vels);
+                    } else {
+                        c.solve::<true>(vels, 1.0);
+                    }
+                }
+            }
+            return;
+        }
+
+        #[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
+        {
+            let (jac, constraints) = self.iter_constraints_mut();
+            for mut c in constraints {
+                c.remove_bias();
+                c.solve(jac, solver_bodies, generic_solver_vels);
+            }
         }
     }
 
     pub fn writeback_impulses(&mut self, manifolds_all: &mut [&mut ContactManifold]) {
-        let (_, constraints) = self.iter_constraints_mut();
-        for mut c in constraints {
-            c.writeback_impulses(manifolds_all);
+        #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+        {
+            for c in &self.generic_velocity_constraints {
+                c.writeback_impulses(manifolds_all);
+            }
+            for (c, cold) in self
+                .coulomb_2d_one
+                .iter()
+                .zip(self.coulomb_2d_one_cold.iter())
+            {
+                if c.solver_vel1 == Contact2dOne::MULTI_TAG {
+                    self.simd_velocity_coulomb_constraints[c.solver_vel2 as usize]
+                        .writeback_impulses(manifolds_all);
+                } else {
+                    c.writeback_impulses(cold, manifolds_all);
+                }
+            }
+            return;
+        }
+
+        #[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
+        {
+            let (_, constraints) = self.iter_constraints_mut();
+            for mut c in constraints {
+                c.writeback_impulses(manifolds_all);
+            }
+        }
+    }
+
+    /// Fuses `update` and `warmstart` into a single pass over the constraint
+    /// buffers when warmstarting is enabled, halving cache traffic per substep.
+    #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+    pub fn update_and_warmstart(
+        &mut self,
+        params: &IntegrationParameters,
+        small_step_id: usize,
+        multibodies: &MultibodyJointSet,
+        solver_bodies: &mut SolverBodies,
+        generic_solver_vels: &mut DVector,
+    ) {
+        let solved_dt = small_step_id as Real * params.dt;
+        let accumulate_impulse = !self.report_applied_contact_impulses || small_step_id != 0;
+        let jac = &self.generic_jacobians;
+        for (builder, constraint) in self
+            .generic_velocity_constraints_builder
+            .iter()
+            .zip(self.generic_velocity_constraints.iter_mut())
+        {
+            builder.update(
+                params,
+                solved_dt,
+                accumulate_impulse,
+                solver_bodies,
+                multibodies,
+                constraint,
+            );
+            constraint.warmstart(jac, solver_bodies, generic_solver_vels);
+        }
+
+        if self.coulomb_2d_one.is_empty() {
+            return;
+        }
+
+        let update_params = super::contact_with_coulomb_friction::CoulombUpdateParams::new(
+            params,
+            solved_dt,
+            accumulate_impulse,
+        );
+        self.coulomb_2d_cfm_factor = update_params.cfm_factor;
+        let poses = &solver_bodies.poses;
+        let vels = &mut solver_bodies.vels;
+        if self.simd_velocity_coulomb_constraints.is_empty() {
+            for (c, cold) in self
+                .coulomb_2d_one
+                .iter_mut()
+                .zip(self.coulomb_2d_one_cold.iter_mut())
+            {
+                c.update(cold, &update_params, poses);
+                c.warmstart(vels);
+            }
+        } else {
+            for (c, cold) in self
+                .coulomb_2d_one
+                .iter_mut()
+                .zip(self.coulomb_2d_one_cold.iter_mut())
+            {
+                if c.solver_vel1 == Contact2dOne::MULTI_TAG {
+                    let idx = c.solver_vel2 as usize;
+                    let multi = &mut self.simd_velocity_coulomb_constraints[idx];
+                    self.simd_velocity_coulomb_constraints_builder[idx].update_2d_scalar(
+                        &update_params,
+                        poses,
+                        multi,
+                    );
+                    multi.warmstart_2d_scalar(vels);
+                } else {
+                    c.update(cold, &update_params, poses);
+                    c.warmstart(vels);
+                }
+            }
         }
     }
 
@@ -555,6 +820,35 @@ impl ContactConstraintsSet {
             generic_velocity_constraints_builder,
             generic_velocity_constraints
         );
+        #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+        {
+            if !self.coulomb_2d_one.is_empty() {
+                let update_params = super::contact_with_coulomb_friction::CoulombUpdateParams::new(
+                    params,
+                    solved_dt,
+                    accumulate_impulse,
+                );
+                self.coulomb_2d_cfm_factor = update_params.cfm_factor;
+                let poses = &solver_bodies.poses;
+                for (c, cold) in self
+                    .coulomb_2d_one
+                    .iter_mut()
+                    .zip(self.coulomb_2d_one_cold.iter_mut())
+                {
+                    if c.solver_vel1 == Contact2dOne::MULTI_TAG {
+                        let idx = c.solver_vel2 as usize;
+                        self.simd_velocity_coulomb_constraints_builder[idx].update_2d_scalar(
+                            &update_params,
+                            poses,
+                            &mut self.simd_velocity_coulomb_constraints[idx],
+                        );
+                    } else {
+                        c.update(cold, &update_params, poses);
+                    }
+                }
+            }
+        }
+        #[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
         update_contacts!(
             simd_velocity_coulomb_constraints_builder,
             simd_velocity_coulomb_constraints

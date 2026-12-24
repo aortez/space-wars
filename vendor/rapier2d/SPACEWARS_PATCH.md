@@ -86,6 +86,48 @@ the original addition, comparison, cast order and response. The public
 takes a lazy contact-distance closure. No contact cache or new persistent state
 is introduced. This applies to first-impact searches, clamping and resweeps.
 
+The Orbital Escape debris experiment changes how the two initial searches
+in `ccd_solver.rs` identify duplicate collider pairs. Each search starts with
+an empty triangular bit table for slots below 1,024. The table grows on
+demand to at most 65,472 bytes. Pairs involving higher slots use the original
+map. Both paths use the same sorted arena indices and accept only the first
+encounter, in its original orientation. No table survives a search. Resweeps,
+contact hooks, casts, solver settings and snapshots are unchanged. The
+`ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries` test in
+`world/tests/compound.rs` exercises both paths with `ccd-diagnostics`.
+
+The contact graph follow-up in `ccd_solver.rs` uses the first repeat of a
+polyline to check whether any manifold on that line holds a geometric point.
+When all are empty, the existing deepest-contact lookup would yield zero
+for every pair involving that handle. The rest of that search can reuse
+zero, including resweeps against the same immutable narrow phase. A single
+point, even one without a solver contact, keeps the normal lookups. Both
+searches create fresh local state. Shape sweeps, order, public solver
+signatures and snapshots are unchanged.
+
+`ccd_probe.rs` counts the pairs scanned and the distance requests answered
+by the empty-line check under `ccd-diagnostics`. The existing request count
+includes those answers. The regression
+`ccd_empty_polyline_proof_expires_and_never_skips_a_sweep` in
+`world/tests/compound.rs` covers empty and occupied lines and a fast crossing
+with one and four allowed CCD substeps.
+
+Contact registration and the CCD searches now share the bounded table
+implementation in `src/geometry/pair_bits.rs`. Each CCD search still owns
+its own empty table. The narrow phase keeps a separate table for the
+current contact graph. A clear bit proves that a pair is new. A set bit
+or an out-of-range slot keeps the original undirected duplicate check.
+The original pair order, sensor graph and collision events are preserved.
+
+`narrow_phase.rs` clears bits on edge removal and as it visits the incident
+edges of a removed collider. The key uses arena slots, so swapping graph
+nodes requires no index updates. Clones copy the table. Serialization skips
+it and the first contact registration after a restore rebuilds it from
+the remaining graph edges. The regressions in
+`crates/engine-rapier/src/world/tests/contact_pairs.rs` cover duplicate
+reports after a restore, the slot limit, sensor transfers, separation and
+reuse of an arena slot by a new collider.
+
 With diagnostics enabled, contact-lookup time now nests inside TOI time; do not
 sum those inclusive timers. The feature-gated
 `ccd_shared_motion_rejects_before_contact_graph_lookup` regression exercises
@@ -99,7 +141,8 @@ The #327 contact-batch experiment adds a default no-op
 re-exported by `src/pipeline/mod.rs`. `physics_pipeline.rs` invokes it once per
 actual solver substep, after kinematic velocity interpolation and before island
 construction/velocity solving. The context reads the complete retained contact
-set and can set bounded restitution on an existing manifold through a private,
+set (`contact_pairs`, `contact_pair_count`, `contact_pairs_with`) and can set
+bounded restitution on an existing manifold through a private,
 generation-checked `NarrowPhase::contact_pair_mut` accessor. Existing local contact modifiers run first;
 their tangent commands are preserved. The default does no work and introduces
 no persistent state or snapshot changes. External forces are not yet integrated
@@ -171,6 +214,73 @@ representations. See `docs/design/material-gravity-loading.md` for scope.
 These Rust files and the diagnostic feature in `Cargo.toml` are the
 complete source/configuration differences from the published crate. See
 `docs/picade-late-match-physics.md` for the retained inputs and qualification.
+
+The bit-exact Orbital Escape performance pass adds four 2D-only optimizations
+that preserve contact pairs, cast ordering, solver impulses and snapshot bytes:
+
+- `src/geometry/broad_phase_bvh.rs` and `src/geometry/pair_bits.rs` back
+  `BroadPhaseBvh`'s active-pair tracking with a bounded `PairBits` membership
+  and per-frame seen bitset plus a linear `Vec` of ordered pairs (preserving
+  the exact `Vec<((ColliderHandle, ColliderHandle), u32)>` snapshot wire format
+  and `AddPair`/`DeletePair` order, with overflow fallback above 1,024 slots).
+  This eliminates per-pair hashing in `pairs_collector` and full `IndexMap`
+  rebuilds during `retain`.
+- `src/dynamics/ccd/ccd_solver.rs` partitions colliders around a sampled median
+  active velocity (`ComovingPartition`) whenever at least 16 CCD-active bodies
+  exist, preserving BVH depth-first leaf order for tie-breaking. Co-moving
+  bodies satisfy `dt * dev < thickness` relative to the reference velocity, so
+  by the triangle inequality no co-moving pair can exceed its combined
+  thickness threshold; co-moving bodies test only against outliers and skip
+  force integration and swept-AABB computation for centered balls strictly
+  inside a static polyline's conservative clear interior disk
+  (`static_polyline_clear_disk`, cached per step in `ThicknessCache`). Both
+  first-impact and motion-clamping clear-disk AABB checks include the body's
+  force margin so a decelerating body whose forced AABB shrinks inside the
+  clear disk cannot skip a boundary impact swept along `ccd_vels`. Setup also
+  computes ball swept AABBs directly without rotating around the center.
+  `ccd_comoving_cluster_skips_bvh_and_preserves_outlier_hits` and
+  `ccd_decelerating_fast_bodies_do_not_escape_polyline_boundary` in
+  `world/tests/compound.rs` exercise the partition, outlier hits and
+  decelerating boundary clamping.
+- `src/geometry/narrow_phase.rs` hoists empty-joint-set and soft-CCD checks
+  outside the contact-graph loop and provides opt-in non-serialized flags
+  `set_fast_2d_narrow_phase` and `set_skip_empty_ball_manifolds` (both false by
+  default and reset by `set_query_dispatcher`, so custom dispatchers and
+  reference `DefaultQueryDispatcher` comparisons are never bypassed). When
+  opted in, `compute_contacts` rejects empty separated `(Ball, Ball)` pairs
+  before body/joint/group lookups when no soft-CCD body or pair filter hook is
+  active, rejects shapes whose loosened AABB lies strictly inside a polyline's
+  BVH leaf-AABB clear interior disk (`polyline_aabb_clear_disk`, preserving
+  Parry's empty-manifold GJK/SAT warm-start `local_n1` whenever a diagonal
+  segment leaf AABB overlaps the shape's AABB),
+  handles `(Ball, Ball)` directly before pose inversion and virtual dispatch
+  (with a coordinate-scaled separation margin to preserve exact `inv_mul`
+  boundary behavior), clears composite manifolds alongside `pair.workspace` on
+  `ColliderChanges::SHAPE`, dispatches compound leaves via `TypedShape` without
+  `Any::type_id`, handles `(ConvexPolygon, Ball)` directly by rejecting edge-
+  and corner-separated leaves before an inlined zero-`Pose`/zero-`sincosf`/
+  zero-`cosf` specialization of Parry's exterior 2D polygon GJK projection
+  (falling back to `contact_manifold_convex_ball` for interior points), and
+  matches `(Compound, Convex)` and `(Compound, Compound)` manifolds in place on
+  `pair.manifolds` without allocating per-pair `HashMap` workspaces or
+  reallocating the manifold vector each step. Empty `(Polyline, Convex)` BVH
+  queries also avoid workspace allocation, empty manifold lists skip
+  material/dominance setup, and `contact_pairs_with` /
+  `try_for_each_contact_pair_with` iterate contact edges directly without
+  unused endpoint lookups.
+  `custom_query_dispatcher_is_not_bypassed_by_narrow_phase_fast_paths` in
+  `world/tests/compound.rs` verifies custom dispatchers are respected across
+  all shape combinations.
+- `src/dynamics/solver/` hoists step-constant `IntegrationParameters` scalars
+  out of the 2D contact constraint loop, reserves a trailing zeroed dummy slot
+  in `SolverBodies` so single-contact isotropic-mass 2D constraints
+  (`Contact2dOne`, 100 bytes hot / `Contact2dOneCold` cold, with precomputed
+  `dir1 * im` and hoisted `cfm_factor`) solve and warmstart branchlessly,
+  fuses `update` and `warmstart` into a single pass per substep, hoists the
+  `poses`/`vels` slices across `ContactConstraintsSet` loops, and specializes
+  1-contact and 2-contact (block MLCP) 2D Coulomb-friction PGS loops directly
+  without enum dispatch, keeping identical floating-point arithmetic, PGS order
+  and warmstart writes.
 
 Upstream metadata identifies commit
 `a1ef31035613154dfb97a9e1d480c6a5eb9d0010`, with a dirty publishing tree; the

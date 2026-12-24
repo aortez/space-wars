@@ -64,9 +64,9 @@ impl Inspection<'_> {
         Some(Next::Column(cells))
     }
 
-    fn end(&self, start: &[CellCoord], side: i32) -> Option<(Vec<Column>, bool)> {
+    fn end(&self, start: &[CellCoord], side: i32, limit: i32) -> Option<(Vec<Column>, bool)> {
         let mut columns = Vec::new();
-        for _ in 0..=MAX_SPAN {
+        for _ in 0..=limit {
             match self.next(columns.last().map_or(start, Vec::as_slice), side)? {
                 Next::Free => return Some((columns, false)),
                 Next::Bearing => return Some((columns, true)),
@@ -77,7 +77,11 @@ impl Inspection<'_> {
     }
 
     /// Columns are always ordered along `across`, independent of the query cell.
-    pub(super) fn columns(&self, underside: CellCoord) -> Option<(Vec<Column>, bool, bool)> {
+    pub(super) fn columns(
+        &self,
+        underside: CellCoord,
+        limit: i32,
+    ) -> Option<(Vec<Column>, bool, bool)> {
         if !self.solid(underside)? || self.solid(self.offset(underside, 0, 1))? {
             return None;
         }
@@ -92,9 +96,9 @@ impl Inspection<'_> {
             }
             start.push(c);
         }
-        let (left, left_bearing) = self.end(&start, -1)?;
-        let (right, right_bearing) = self.end(&start, 1)?;
-        if !(2..=MAX_SPAN as usize).contains(&(left.len() + right.len() + 1)) {
+        let (left, left_bearing) = self.end(&start, -1, limit)?;
+        let (right, right_bearing) = self.end(&start, 1, limit)?;
+        if !(2..=limit as usize).contains(&(left.len() + right.len() + 1)) {
             return None;
         }
         Some((
@@ -130,14 +134,15 @@ impl Terrain {
         &self,
         underside: CellCoord,
         gravity: Vec2,
-    ) -> Option<Cantilever> {
+        limit: i32,
+    ) -> Option<Vec<Column>> {
         let down = down_axis(gravity);
         let scan = Inspection {
             terrain: self,
             down,
             across: CellCoord::new(-down.y, down.x),
         };
-        let (mut columns, left_bearing, right_bearing) = scan.columns(underside)?;
+        let (mut columns, left_bearing, right_bearing) = scan.columns(underside, limit)?;
         if left_bearing == right_bearing {
             return None;
         }
@@ -145,18 +150,6 @@ impl Terrain {
         if !left_bearing {
             columns.reverse();
         }
-        let root = &columns[0];
-        let depth = |c: CellCoord| c.x * down.x + c.y * down.y;
-        let irregular = columns
-            .iter()
-            .any(|column| depth(column[0]) != depth(root[0]));
-        let mut columns = columns.into_iter();
-        Some(Cantilever {
-            seam: columns.next()?,
-            hanging: columns.flatten().collect(),
-            irregular,
-            load_moment: 0.0,
-            resistance: 0.0,
-        })
+        Some(columns)
     }
 }

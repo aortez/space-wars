@@ -83,6 +83,12 @@ impl VelocitySolver {
 
         let aligned_solver_bodies_len =
             islands.island(island_id).len().div_ceil(SIMD_WIDTH) * SIMD_WIDTH;
+        #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
+        // Reserve 8 trailing zeroed dummy slots so 1-body constraints resolve
+        // branchlessly with zero-mass arithmetic and rotate across slots to
+        // avoid consecutive store-to-load forwarding stalls.
+        self.solver_bodies.resize(aligned_solver_bodies_len + 8);
+        #[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
         self.solver_bodies.resize(aligned_solver_bodies_len);
 
         self.solver_vels_increment.clear();
@@ -97,9 +103,12 @@ impl VelocitySolver {
         // Assign solver ids to multibodies, and collect the relevant roots.
         // And init solver_vels for rigid-bodies.
         let mut multibody_solver_id = 0;
+        let has_multibodies = !multibodies.multibodies.is_empty();
 
         for (offset, handle) in islands.island(island_id).bodies().iter().enumerate() {
-            if let Some(link) = multibodies.rigid_body_link(*handle).copied() {
+            if has_multibodies
+                && let Some(link) = multibodies.rigid_body_link(*handle).copied()
+            {
                 let multibody = multibodies
                     .get_multibody_mut_internal(link.multibody)
                     .unwrap();
@@ -122,9 +131,14 @@ impl VelocitySolver {
             }
         }
 
-        // TODO PERF: don’t reallocate at each iteration.
-        self.generic_solver_vels_increment = DVector::zeros(multibody_solver_id as usize);
-        self.generic_solver_vels = DVector::zeros(multibody_solver_id as usize);
+        let generic_dofs = multibody_solver_id as usize;
+        if self.generic_solver_vels_increment.len() != generic_dofs {
+            self.generic_solver_vels_increment = DVector::zeros(generic_dofs);
+            self.generic_solver_vels = DVector::zeros(generic_dofs);
+        } else if generic_dofs > 0 {
+            self.generic_solver_vels_increment.fill(0.0);
+            self.generic_solver_vels.fill(0.0);
+        }
 
         // init solver_vels for multibodies.
         for link in &self.multibody_roots {
@@ -157,6 +171,9 @@ impl VelocitySolver {
         contact_constraints: &mut ContactConstraintsSet,
         joint_constraints: &mut JointConstraintsSet,
     ) {
+        let has_joints = !joint_constraints.is_empty();
+        let has_generic = !self.generic_solver_vels.is_empty();
+
         for substep_id in 0..num_substeps {
             let is_last_substep = substep_id == num_substeps - 1;
 
@@ -171,25 +188,42 @@ impl VelocitySolver {
                 solver_vels.angular += incr.angular;
             }
 
-            self.generic_solver_vels += &self.generic_solver_vels_increment;
+            if has_generic {
+                self.generic_solver_vels += &self.generic_solver_vels_increment;
+            }
 
             /*
              * Update & solve constraints with bias.
              */
-            joint_constraints.update(params, multibodies, &self.solver_bodies);
-            contact_constraints.update(params, substep_id, multibodies, &self.solver_bodies);
-
+            if has_joints {
+                joint_constraints.update(params, multibodies, &self.solver_bodies);
+            }
+            #[cfg(all(feature = "dim2", not(feature = "simd-is-enabled")))]
             if params.warmstart_coefficient != 0.0 {
-                // TODO PERF: we could probably figure out a way to avoid this warmstart when
-                //            step_id > 0? Maybe for that to happen `solver_vels` needs to
-                //            represent velocity changes instead of total rigid-body velocities.
-                //            Need to be careful wrt. multibody and joints too.
-                contact_constraints
-                    .warmstart(&mut self.solver_bodies, &mut self.generic_solver_vels);
+                contact_constraints.update_and_warmstart(
+                    params,
+                    substep_id,
+                    multibodies,
+                    &mut self.solver_bodies,
+                    &mut self.generic_solver_vels,
+                );
+            } else {
+                contact_constraints.update(params, substep_id, multibodies, &self.solver_bodies);
+            }
+            #[cfg(not(all(feature = "dim2", not(feature = "simd-is-enabled"))))]
+            {
+                contact_constraints.update(params, substep_id, multibodies, &self.solver_bodies);
+
+                if params.warmstart_coefficient != 0.0 {
+                    contact_constraints
+                        .warmstart(&mut self.solver_bodies, &mut self.generic_solver_vels);
+                }
             }
 
             for _ in 0..params.num_internal_pgs_iterations {
-                joint_constraints.solve(&mut self.solver_bodies, &mut self.generic_solver_vels);
+                if has_joints {
+                    joint_constraints.solve(&mut self.solver_bodies, &mut self.generic_solver_vels);
+                }
                 contact_constraints.solve(&mut self.solver_bodies, &mut self.generic_solver_vels);
             }
 
@@ -202,8 +236,10 @@ impl VelocitySolver {
              * Resolution without bias.
              */
             for _ in 0..params.num_internal_stabilization_iterations {
-                joint_constraints
-                    .solve_wo_bias(&mut self.solver_bodies, &mut self.generic_solver_vels);
+                if has_joints {
+                    joint_constraints
+                        .solve_wo_bias(&mut self.solver_bodies, &mut self.generic_solver_vels);
+                }
                 contact_constraints
                     .solve_wo_bias(&mut self.solver_bodies, &mut self.generic_solver_vels);
             }
@@ -218,11 +254,10 @@ impl VelocitySolver {
         bodies: &mut RigidBodySet,
         multibodies: &mut MultibodyJointSet,
     ) {
-        for (solver_vels, solver_pose) in self
-            .solver_bodies
-            .vels
+        let active_len = self.solver_vels_increment.len();
+        for (solver_vels, solver_pose) in self.solver_bodies.vels[..active_len]
             .iter()
-            .zip(self.solver_bodies.poses.iter_mut())
+            .zip(self.solver_bodies.poses[..active_len].iter_mut())
         {
             let linvel = solver_vels.linear;
             let angvel = solver_vels.angular;

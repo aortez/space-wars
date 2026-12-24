@@ -14,6 +14,36 @@ the same hills. A simultaneous destruction is a draw.
 
 ![Angular dirt after repeated shell impacts on the Picade](screenshots/scorched-earth/picade-angular-impact.png)
 
+The [terrain trial](scorched-terrain-trial.md) is a separate local experiment.
+It compares the same impact on a bank, a ridge, an overhang and a split bank.
+In [Valley](terrain-building-rounds.md) you can fire soil to build a hill
+and then test it against explosive rounds. In [Dam](spillway.md) you can
+fill a reservoir, shoot through the bank and watch the current reach a tank.
+[Washout](washout.md) lets the current erode the bank and deposit soil.
+In [Mud Run](mud-run.md), wheels churn wet deposits and rubble displaces water.
+In [Ruts and slides](ruts.md), spinning wheels excavate the bed and
+soaked banks collapse under their own weight.
+In [Quarry](quarry.md), a cutting laser can sever a support and drop
+a ledge onto the tank below. Switch on [Breaking Point](quarry-stress.md)
+and a partial cut can start a crack that spreads after the laser stops.
+In [The Cascade](quarry-cascade.md), the falling rock can smash through
+another shelf or break its support under the weight of the debris.
+In [Flooded Quarry](flooded-quarry.md), drop the slab into a reservoir.
+The surge can wash away the lip and bring down a wall behind the other tank.
+In [The Seam](quarry-seam.md), a shell opens a path for water to reach
+a clay support. Try driving the tank on top toward the support before
+the sandstone shelf falls.
+In [Under Pressure](quarry-press.md), cut a pin to drop a sandstone
+block onto P2. Compare what happens to its armor and its frame.
+In [Fracture](quarry-fracture.md), cut a bridge loose and see whether
+it can carry its own weight. Try a shorter span or a harder stone.
+In [Fault Lines](quarry-fault-lines.md), shoot the underside of the ledge.
+Flip the clay seam, hit the scar twice or drop the rock on a stone spur.
+In [The Fallen Bridge](quarry-fallen-bridge.md), topple a spire across
+a ravine and drive the other tank over it.
+In [Demolition](quarry-demolition.md), take out a post beneath six
+levels of stone. See whether the rubble leaves room for the other tank.
+
 ## Controls
 
 | Action | Keyboard | Controller |

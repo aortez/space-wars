@@ -362,7 +362,10 @@ fn translating_support_uses_prescribed_velocity_and_contact_work_is_bounded() {
         // The clump and support descend together. Absolute speed is above the
         // yield threshold; their relative contact speed is close to zero.
         world.set_next_kinematic_pose(floor, Vec2::new(0.0, -1.0 - i as f32 * 20.0 * DT), 0.0);
-        solve(&mut world, &field, &mut pool);
+        pool.capture_impact_motion(&world, [(field.assembly.body(), &field.terrain)], DT);
+        world.step(DT);
+        assert!(pool.strongest_landing(&world, floor, 2.).is_none());
+        pool.sample_impact_contacts(&world);
         assert_eq!(pool.impact_diagnostics().pending, 0);
         assert!(pool.impact_diagnostics().scanned <= 1);
     }
@@ -375,4 +378,312 @@ fn translating_support_uses_prescribed_velocity_and_contact_work_is_bounded() {
     );
     world.set_next_kinematic_pose(floor, position, 0.1);
     assert!((world.incoming_motion(floor, DT).unwrap().angular_velocity - 6.0).abs() < 1e-4);
+}
+
+#[test]
+fn between_solve_and_fracture_only_a_score_on_the_same_surface_keeps_the_hit() {
+    for (prior_edit, damage, kept) in [(false, 5, true), (false, 100, false), (true, 5, false)] {
+        let (mut world, mut field, mut pool) = fixture(12., 0., config());
+        for _ in 0..180 {
+            solve(&mut world, &field, &mut pool);
+            if !pool.impact.pending.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(pool.impact.pending.len(), 1);
+        let mut next = 100;
+        let edit = |amount| TerrainEdit {
+            brush: Brush::Circle {
+                center: CellCoord::new(2, 2),
+                radius: 0,
+            },
+            mode: EditMode::Damage(amount),
+        };
+        if prior_edit {
+            let plan = PreparedRelease::new(&field.terrain, &[edit(1)]).unwrap();
+            pool.commit(&mut world, view(&mut field), plan, &mut next)
+                .unwrap();
+        }
+        let plan =
+            PreparedRelease::from_edits(&field.terrain, [MaterialEdit::Discard(edit(damage))])
+                .unwrap();
+        pool.commit_abrasion(&mut world, view(&mut field), plan, &mut next)
+            .unwrap();
+        let hit = pool
+            .fracture_impacts(&mut world, [view(&mut field)], &mut next, 64)
+            .unwrap();
+        assert_eq!(hit.is_some(), kept);
+        assert_eq!(pool.impact_diagnostics().stale_hits, u64::from(!kept));
+        assert!(pool.impact.pending.is_empty());
+    }
+}
+
+#[test]
+fn landing_spends_only_lost_motion_and_expires_with_the_capture() {
+    for angle in [0., 0.8] {
+        let (mut world, field, mut pool) = fixture(12., angle, config());
+        let floor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+        let body = field.assembly.body();
+        let mut paid = false;
+        for _ in 0..180 {
+            pool.capture_impact_motion(&world, [(body, &field.terrain)], DT);
+            let before = world.motion(body).unwrap();
+            world.step(DT);
+            if let Some(l) = pool.strongest_landing(&world, floor, 2.) {
+                let after = world.motion(body).unwrap();
+                let energy = |m: BodyMotion| {
+                    0.5 * (l.mass * m.linear_velocity.dot(m.linear_velocity)
+                        + world.dynamic_body_inertia(body).unwrap() * m.angular_velocity.powi(2))
+                };
+                assert_eq!(l.body, body);
+                assert!(l.approach > 15. && l.rebound < l.approach);
+                assert!(l.loss > 0. && l.loss <= energy(before) - energy(after) + 0.01);
+                assert!(l.loss <= l.impulse * (l.approach - l.rebound) * 0.5 + 0.01);
+                assert!(l.ground.normal.y > 0.99);
+                assert!(pool.strongest_landing(&world, body, 2.).is_none());
+                paid = true;
+            }
+            pool.sample_impact_contacts(&world);
+            assert!(pool.strongest_landing(&world, floor, 2.).is_none());
+            if paid {
+                break;
+            }
+        }
+        assert!(paid);
+    }
+}
+
+fn meeting(drift: Vec2, speed: f32, skip: bool) -> Option<RockCollision> {
+    let (mut world, a, mut pool) = fixture(40., 0., config());
+    let pos = Vec2::new(8.125, 42.);
+    let b = TerrainFragment::insert(
+        &mut world,
+        PhysicsId::new(3),
+        DetachedTerrain {
+            terrain: a.terrain.clone(),
+            parent_offset: Vec2::ZERO,
+        },
+        BodyMotion {
+            position: pos,
+            angle: 0.,
+            linear_velocity: drift - Vec2::X * speed,
+            angular_velocity: 0.,
+        },
+        pos,
+        TerrainSpec::default(),
+    )
+    .unwrap();
+    let id = a.assembly.body();
+    world.set_velocity(id, drift + Vec2::X * speed, 0., true);
+    for _ in 0..12 {
+        pool.capture_impact_motion(
+            &world,
+            [(id, &a.terrain), (b.assembly.body(), &b.terrain)],
+            DT,
+        );
+        world.step(DT);
+        let pair = pool.sample_rock_collision(&world, skip.then_some(id), 2.);
+        if pair.is_some() {
+            assert!(pool.impact.pending.is_empty());
+            assert!(pool.sample_rock_collision(&world, None, 2.).is_none());
+            return pair;
+        }
+    }
+    None
+}
+
+#[test]
+fn rock_work_depends_on_relative_motion_and_cannot_also_chip_the_same_bodies() {
+    let hit = meeting(Vec2::ZERO, 10., false).unwrap();
+    let carried = meeting(Vec2::new(22., -11.), 10., false).unwrap();
+    for p in [hit, carried] {
+        assert_ne!(p.faces[0].body, p.faces[1].body);
+        assert!(p.faces[0].local.normal.dot(p.faces[1].local.normal) < -0.99);
+        assert!((p.approach - 20.).abs() < 1e-4);
+        assert!(p.work > 0. && p.work <= p.lost);
+        assert!(p.work <= 0.5 * p.impulse * (p.approach - p.rebound));
+    }
+    assert!((hit.work - carried.work).abs() < 0.001 * hit.work);
+    assert!(meeting(Vec2::ZERO, 10., true).is_none());
+    assert!(meeting(Vec2::new(22., -11.), 0.75, false).is_none());
+}
+
+#[test]
+fn the_wave_budget_keeps_the_strongest_independent_pairs_and_other_blocks_can_chip() {
+    // Four rows collide in the same solve. The lower rows hit harder.
+    let (mut world, first, mut pool) = fixture(40., 0., config());
+    world.set_velocity(first.assembly.body(), Vec2::X * 16., 0., true);
+    let mut rocks = vec![first];
+    for i in 1..8 {
+        let row = (i / 2) as f32;
+        let right = i % 2 != 0;
+        let position = Vec2::new(if right { 8.125 } else { 0. }, 42. + 8. * row);
+        let speed = 16. - row * 2.;
+        let rock = TerrainFragment::insert(
+            &mut world,
+            PhysicsId::new(2 + i),
+            DetachedTerrain {
+                terrain: rocks[0].terrain.clone(),
+                parent_offset: Vec2::ZERO,
+            },
+            BodyMotion {
+                position,
+                angle: 0.,
+                linear_velocity: Vec2::X * if right { -speed } else { speed },
+                angular_velocity: 0.,
+            },
+            position,
+            TerrainSpec::default(),
+        )
+        .unwrap();
+        rocks.push(rock);
+    }
+    for _ in 0..8 {
+        pool.capture_impact_motion(
+            &world,
+            rocks.iter().map(|r| (r.assembly.body(), &r.terrain)),
+            DT,
+        );
+        world.step(DT);
+        let mut control = pool.clone();
+        let batch = pool.sample_rock_collisions(&world, None, 2., 3);
+        if batch.pairs.is_empty() {
+            continue;
+        }
+        assert_eq!(batch.pairs.len(), 3);
+        assert!(batch.limited);
+        let all = control.sample_rock_collisions(&world, None, 2., 4);
+        assert_eq!(all.pairs.len(), 4);
+        assert!(!all.limited);
+        for (row, p) in all.pairs.iter().enumerate() {
+            assert!((p.approach - (32. - 4. * row as f32)).abs() < 0.001);
+            for f in &p.faces {
+                assert_eq!(pool.impact.pending.contains_key(&f.body), row == 3);
+            }
+            if row < 3 {
+                assert_eq!(batch.pairs[row].work, p.work);
+            }
+        }
+        assert!(control.impact.pending.is_empty());
+        assert!(
+            pool.sample_rock_collisions(&world, None, 2., 3)
+                .pairs
+                .is_empty()
+        );
+        return;
+    }
+    panic!("no impact");
+}
+
+fn squeeze(drift: Vec2) -> f32 {
+    let (mut world, middle, mut pool) = fixture(40., 0., config());
+    let id = middle.assembly.body();
+    world.set_velocity(id, drift, 0., true);
+    let sides = [-1., 1.].map(|sign| {
+        let pos = Vec2::new(sign * 8.125, 42.);
+        TerrainFragment::insert(
+            &mut world,
+            PhysicsId::new(if sign < 0. { 3 } else { 4 }),
+            DetachedTerrain {
+                terrain: middle.terrain.clone(),
+                parent_offset: Vec2::ZERO,
+            },
+            BodyMotion {
+                position: pos,
+                angle: 0.,
+                linear_velocity: drift - Vec2::X * (sign * 12.),
+                angular_velocity: 0.,
+            },
+            pos,
+            TerrainSpec::default(),
+        )
+        .unwrap()
+    });
+    for _ in 0..8 {
+        pool.capture_impact_motion(
+            &world,
+            std::iter::once(&middle)
+                .chain(&sides)
+                .map(|f| (f.assembly.body(), &f.terrain)),
+            DT,
+        );
+        world.step(DT);
+        let mut control = pool.clone();
+        let batch = pool.sample_rock_pinches(&world, None, 2., 2);
+        if batch.pairs.is_empty() {
+            continue;
+        }
+        let single = control.clone().sample_rock_pinches(&world, None, 2., 1);
+        assert_eq!(single.pairs.len(), 1);
+        assert!(single.pinch.is_none());
+        let reserved = control.sample_rock_pinches(&world, Some(id), 2., 3);
+        assert!(reserved.pairs.is_empty() && reserved.pinch.is_none());
+        let pin = batch.pinch.unwrap();
+        assert_eq!(batch.pairs.len(), 1);
+        let a = batch.pairs[pin.index];
+        let b = pin.other;
+        assert_eq!([a.faces[0].body, b.faces[0].body], [id, id]);
+        assert_ne!(a.faces[1].body, b.faces[1].body);
+        assert!(a.faces[0].local.normal.dot(b.faces[0].local.normal) < -0.99);
+        let paid = a.work + b.work;
+        assert!(paid > 0. && paid <= pin.lost + 0.001);
+        assert!(pool.impact.pending.is_empty());
+        assert!(
+            pool.sample_rock_pinches(&world, None, 2., 3)
+                .pairs
+                .is_empty()
+        );
+        return pin.lost;
+    }
+    panic!("missing three-body collision");
+}
+
+#[test]
+fn a_pinch_takes_two_pair_slots_and_ignores_common_translation() {
+    let loss = squeeze(Vec2::ZERO);
+    let moving = squeeze(Vec2::new(23., -8.));
+    assert!((moving - loss).abs() < 0.001 * loss, "{moving} vs {loss}");
+}
+
+#[test]
+fn settling_hash_after_capture_impact_motion_is_independent_of_insertion_order() {
+    let hash_for_order = |order: [u64; 2]| {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let terrain = Terrain::generate(
+            4,
+            4,
+            0.5,
+            vec![Material {
+                id: MaterialId(1),
+                hardness: 100,
+            }],
+            |_| MaterialId(1),
+        )
+        .unwrap();
+        let mut bodies = Vec::new();
+        for id_num in order {
+            let entity = PhysicsId::new(id_num);
+            let body = BodyId::new(entity, BodyRole::PRIMARY);
+            let col = ColliderId::new(entity, ColliderRole::PRIMARY, 0);
+            assert!(world.insert_body(
+                body,
+                BodySpec {
+                    kind: BodyKind::Dynamic,
+                    position: Vec2::new(id_num as f32 * 5.0, 0.0),
+                    linear_velocity: Vec2::new(id_num as f32, -1.0),
+                    ..Default::default()
+                },
+                &[ColliderSpec::ball(col, 0.5)],
+            ));
+            bodies.push(body);
+        }
+        let mut pool = LooseTerrain::new(config()).unwrap();
+        pool.capture_impact_motion(&world, bodies.iter().map(|&b| (b, &terrain)), DT);
+        pool.settling_hash()
+    };
+
+    assert_eq!(hash_for_order([1, 3]), hash_for_order([3, 1]));
 }

@@ -8,8 +8,8 @@ use crate::{
 };
 use engine_common::{Action, RenderFrame, Scenario, Settings, StepResult, TickModel};
 use scenario_scorched_earth::{
-    Controls, CpuPolicy, ScorchedAction, ScorchedConfig, ScorchedScenario, ScorchedState,
-    SeatControls,
+    Controls, CpuPolicy, Landscape, ScorchedAction, ScorchedConfig, ScorchedScenario,
+    ScorchedState, SeatControls,
 };
 use std::time::Duration;
 
@@ -40,6 +40,15 @@ fn create(
     _mode: ScenarioStartMode,
     _asset: &ScenarioAsset,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    if let Ok(choice) = std::env::var("SPACEWARS_SCORCHED_TRIAL")
+        && let Some(scene) = Landscape::ALL
+            .into_iter()
+            .find(|s| s.label().eq_ignore_ascii_case(&choice))
+    {
+        return Ok(Box::new(ScorchedClient {
+            state: ScorchedState::terrain_trial(scene, seed),
+        }));
+    }
     Ok(Box::new(ScorchedClient {
         state: ScorchedScenario::init(
             ScorchedConfig {
@@ -78,10 +87,15 @@ impl ClientScenario for ScorchedClient {
     fn render_frames(&self, viewport: Viewport) -> Vec<RenderFrame> {
         let mut frame = ScorchedScenario::render_frame(&self.state);
         // Keep both tanks and every world-space button visible in narrow windows.
+        let width = if self.state.response_report().is_some() {
+            51.
+        } else {
+            100.
+        };
         frame.camera.height = frame
             .camera
             .height
-            .max(100.0 * viewport.height / viewport.width.max(1.0));
+            .max(width * viewport.height / viewport.width.max(1.0));
         vec![frame]
     }
     fn frame_layout(&self) -> FrameLayout {

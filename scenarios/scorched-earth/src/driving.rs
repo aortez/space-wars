@@ -376,17 +376,17 @@ impl Duel {
         ground_checks: [GroundCheckFn; 2],
         support_checks: [SupportCheckFn; 2],
     ) -> Vec<SurfaceDrive> {
-        let playable = self.fighting()
-            && !self.config.undercut
+        let driving_enabled = !self.config.undercut
             && self.config.drop_height.is_none()
             && self.config.bombardment_seconds == 0;
-        let cpu_enabled =
-            playable && self.config.cpu_driving && !self.config.hillside && !self.config.roof;
         let drives = Vec::new();
         for (player, ground_check) in ground_checks.into_iter().enumerate() {
             if self.retired[player].is_some() || self.tanks[player].frame.failed() {
                 continue;
             }
+            let playable = driving_enabled && self.playable(player);
+            let cpu_enabled =
+                playable && self.config.cpu_driving && !self.config.hillside && !self.config.roof;
             let is_cpu = self.is_cpu_controlled(player);
             let axis = if self.config.course.is_some() && player == 1 {
                 self.driving[player].diagnostics.mode = "parked";
