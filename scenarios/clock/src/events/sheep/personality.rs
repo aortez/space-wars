@@ -85,12 +85,12 @@ impl Style {
         }
     }
 
-    pub(super) fn stride(self) -> f32 {
+    /// Ground covered between successive plants of the same hoof, in metres.
+    pub(crate) fn stride_length(self) -> f32 {
         match self {
-            Self::Eager => 1.36,
-            Self::Sleepy => 0.91,
-            Self::Peek => 1.0,
-            _ => 1.12,
+            Self::Eager => 3.2,
+            Self::Sleepy | Self::Peek => 4.0,
+            _ => 3.6,
         }
     }
 

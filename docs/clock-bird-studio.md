@@ -89,9 +89,10 @@ setting.
 
 Open `sheep.png` and paint the fleece, ears and face on the 20 × 12 canvas.
 Face right. Clock flicks the tail in the first two columns on the left and
-bobs the head in the last nine columns. Leave the legs and brass bell to
-Clock. Use **Tuck legs** to check the silhouette over the fence, then
-**Animate** and **Face left** to check the other direction.
+bobs the head in the last nine columns. Clock draws the legs and brass
+bell behind your PNG. Leave a little space under the jaw so you can see
+the bell strap. Use **Tuck legs** to check the silhouette over the fence,
+then **Animate** and **Face left** to check the other direction.
 
 Choose **Try in Clock** to see [Counting Sheep](clock.md#counting-sheep).
 The built-in flock has several coat colors. With a local PNG, all six

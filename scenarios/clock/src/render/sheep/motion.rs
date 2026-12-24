@@ -1,7 +1,7 @@
 //! All of the secondary movement follows active simulation time. The
 //! renderer can draw a paused instant repeatedly without advancing it.
 
-use super::{HALF, LIGHT, PIXEL, Pose, RenderColor, RenderFrame, Vec2, Visit, block};
+use super::{Gait, HALF, LIGHT, PIXEL, Pose, RenderColor, RenderFrame, Vec2, Visit, block};
 use crate::events::{
     FIXED_HZ,
     sheep::{Approach, Landing, NAP, Sheep, Style},
@@ -12,7 +12,7 @@ use std::f32::consts::PI;
 pub(super) fn pose(visit: &Visit, sheep: &Sheep) -> Pose {
     let course = visit.course;
     let h = sheep.at.y - HALF.y - course.ground;
-    let nod = sinf(sheep.stride * 0.31);
+    let nod = sinf(sheep.stride * 0.18);
     let (chin, blink) = match (sheep.style, sheep.approach) {
         (Style::Doze, Approach::Look(left)) => {
             // Drop the nose, then open the eyes just before the startle.
@@ -43,7 +43,7 @@ pub(super) fn pose(visit: &Visit, sheep: &Sheep) -> Pose {
     Pose {
         center: sheep.at,
         facing: course.direction,
-        swing: sheep.footfall(),
+        gait: Gait::new(sheep.style, sheep.stride, sheep.stride_amount()),
         spring,
         chin,
         blink,

@@ -8,6 +8,9 @@ use crate::{
 };
 
 mod motion;
+mod rig;
+
+use rig::Gait;
 
 pub(super) const PIXEL: f32 = 2.0 * HALF.x / 20.0;
 pub(super) const ART: [&str; 12] = [
@@ -83,11 +86,15 @@ fn fleece(style: Style, row: usize, col: usize, cell: u8) -> Option<RenderColor>
 }
 
 fn block(frame: &mut RenderFrame, min: Vec2, size: Vec2, color: RenderColor) {
+    fill(frame, min, min + size, color);
+}
+
+fn fill(frame: &mut RenderFrame, min: Vec2, max: Vec2, color: RenderColor) {
     frame.push_primitive(
         CREATURE_LAYER,
         rectangle(
             RenderPoint::new(min.x, min.y),
-            RenderPoint::new(min.x + size.x, min.y + size.y),
+            RenderPoint::new(max.x, max.y),
             color,
             None,
         ),
@@ -98,7 +105,7 @@ fn block(frame: &mut RenderFrame, min: Vec2, size: Vec2, color: RenderColor) {
 struct Pose {
     center: Vec2,
     facing: f32,
-    swing: f32,
+    gait: Gait,
     spring: f32,
     chin: f32,
     blink: bool,
@@ -109,15 +116,43 @@ struct Pose {
     opacity: f32,
 }
 
+/// Coordinates in the 20-column, right-facing drawing. Reflect the entire
+/// pose at once so the collar and hooves follow the same rules as the PNG.
+struct Drawing<'a> {
+    frame: &'a mut RenderFrame,
+    origin: Vec2,
+    facing: f32,
+    opacity: f32,
+}
+
+impl Drawing<'_> {
+    fn paint(&mut self, x: f32, y: f32, w: f32, h: f32, color: RenderColor) {
+        self.paint_bounds(Vec2::new(x, y), Vec2::new(x + w, y + h), color);
+    }
+
+    fn paint_bounds(&mut self, mut min: Vec2, mut max: Vec2, color: RenderColor) {
+        if self.facing < 0.0 {
+            (min.x, max.x) = (20.0 - max.x, 20.0 - min.x);
+        }
+        fill(
+            self.frame,
+            self.origin + min * PIXEL,
+            self.origin + max * PIXEL,
+            RenderColor {
+                a: self.opacity,
+                ..color
+            },
+        );
+    }
+}
+
 fn draw(
     frame: &mut RenderFrame,
     pose: Pose,
     ink: impl Fn(usize, usize, u8) -> Option<RenderColor>,
 ) {
     let Pose {
-        center,
-        facing,
-        swing,
+        gait,
         spring,
         chin,
         blink,
@@ -125,42 +160,22 @@ fn draw(
         tuck,
         lift,
         squash,
-        opacity,
+        ..
     } = pose;
-    let feet = center - HALF;
-    let mut paint = |x: f32, y: f32, w: f32, h: f32, color: RenderColor| {
-        let x = if facing > 0.0 { x } else { 20.0 - x - w };
-        block(
-            frame,
-            feet + Vec2::new(x, y) * PIXEL,
-            Vec2::new(w, h) * PIXEL,
-            RenderColor {
-                a: opacity,
-                ..color
-            },
-        );
+    let mut drawing = Drawing {
+        frame,
+        origin: pose.center - HALF,
+        facing: pose.facing,
+        opacity: pose.opacity,
     };
-    let swing = swing * (1.0 - tuck);
-    let bounce = swing.abs() * spring - squash * 1.2;
-    // Hold the chin up on ascent and reach the front feet out on descent.
-    // Lift follows the body's vertical velocity, even on a missed jump.
+    let swing = gait.swing() * (1.0 - tuck);
+    let bounce = swing * swing * spring * 0.74 - squash * 0.85;
     let pitch = tuck * lift;
     let head = pitch * 0.95 + chin;
-    // The far pair swing opposite the near pair. Fold each knee toward
-    // the belly in flight and plant each hoof before compressing the wool.
-    for (x, step, inward, leg) in [
-        (7.0, -swing, 1.0, FACE),
-        (11.0, swing, -1.0, FACE),
-        (4.0, swing, 1.0, HOOF),
-        (13.0, -swing, -1.0, HOOF),
-    ] {
-        let dx = step * 1.45 + inward * tuck * 1.8 - pitch * 1.65;
-        let lift = step.max(0.0) * 0.88 + 2.1 * tuck - inward * pitch * 0.55;
-        paint(x + dx * 0.45, lift + 0.65, 1.65, 5.0 - lift, leg);
-        paint(x + dx, lift, 2.0, 1.15, FACE);
-    }
-    let bottom = 3.0 + bounce;
+    let bottom = (3.0 + bounce).max(1.7);
     let height = 1.0 - 0.07 * squash;
+    drawing.legs(gait, bottom, tuck, lift);
+    drawing.bell(bottom, head, bell);
     // Only close the stock eye. Don't draw a second eyelid over an
     // artist's new face or fill in a hole in their PNG.
     let blink = blink
@@ -197,21 +212,17 @@ fn draw(
                     11.. => head,
                     _ => 0.0,
                 };
-                let y = bottom + (11 - row) as f32 * height + bob;
-                paint(start as f32, y, (col - start) as f32, height, color);
+                // Compute each shared edge the same way from either row.
+                // Adding a height after projection can leave a one-pixel seam.
+                let edge = |r: usize| bottom + (ART.len() - r) as f32 * height + bob;
+                drawing.paint_bounds(
+                    Vec2::new(start as f32, edge(row + 1)),
+                    Vec2::new(col as f32, edge(row)),
+                    color,
+                );
             }
         }
     }
-    // The rim and clapper trail the top of the bell as it swings.
-    let y = (bottom + head * 0.55 + bell.abs() * 0.38).max(0.7);
-    let crown = 13.4 + bell * 0.7;
-    let rim = 13.4 + bell * 1.65;
-    paint(13.6, y + 2.1, 1.25, 1.25, FACE);
-    paint(crown, y + 1.3, 1.8, 1.6, GOLD);
-    paint((crown + rim) * 0.5 - 0.15, y + 0.9, 2.1, 1.1, GOLD);
-    paint(rim - 0.6, y + 0.5, 3.0, 0.85, GOLD);
-    paint(crown, y + 1.95, 0.85, 0.85, LIGHT);
-    paint(rim + 0.4 + bell * 0.45, y - 0.15, 1.0, 0.65, FACE);
 }
 
 pub(super) fn preview(
@@ -226,7 +237,11 @@ pub(super) fn preview(
         Pose {
             center: Vec2::Y * PIXEL * (hop * 2.4 - 0.5),
             facing: if options.left { -1.0 } else { 1.0 },
-            swing: libm::sinf(angle * 3.0),
+            gait: Gait::new(
+                Style::Steady,
+                angle * 3.0,
+                f32::from(options.motion.is_some()),
+            ),
             spring: 0.62,
             chin: 0.0,
             blink: false,
@@ -291,7 +306,7 @@ fn a_custom_coat_and_eye_override_every_personality() {
         let pose = Pose {
             center: Vec2::ZERO,
             facing: 1.0,
-            swing: 0.0,
+            gait: Gait::default(),
             spring: 0.0,
             chin: 0.0,
             blink,

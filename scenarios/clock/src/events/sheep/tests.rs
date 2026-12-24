@@ -94,6 +94,13 @@ fn two_walk_wait_jump_land_and_leave_at_host_rate() {
                     s.observe(&world, course, dt);
                     let feet = s.at.y - HALF.y - course.ground;
                     max_feet = max_feet.max(feet);
+                    // The bell trails the launch and swings ahead on impact.
+                    if s.airborne && s.velocity.y > old.velocity.y {
+                        assert!(s.bell() < old.bell(), "takeoff at {hz} Hz");
+                    }
+                    if s.landed && !old.landed {
+                        assert!(s.bell() > old.bell(), "landing at {hz} Hz");
+                    }
                     if s.cleared && !old.cleared {
                         assert!(feet > FENCE_HEIGHT && course.along(s.at.x) >= FENCE_HALF + HALF.x);
                         assert!(s.airborne && !s.grounded);

@@ -4,6 +4,7 @@ use engine_core::Vec2;
 use engine_rapier::world::{
     BodyId, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId, PhysicsWorld,
 };
+use std::f32::consts::TAU;
 
 const ACCELERATION: f32 = 32.0;
 const RETRY_SPEED: f32 = 5.5;
@@ -37,10 +38,14 @@ struct Bell {
 }
 
 impl Bell {
-    fn advance(&mut self, forward_change: f32, vertical_change: f32, stride: f32, dt: f32) {
-        self.rate -= forward_change * 0.95 + vertical_change * 0.62;
+    fn advance(&mut self, forward_change: f32, kick: f32, stride: f32, dt: f32) {
+        self.rate -= forward_change * 0.95 + kick * 0.36;
         self.rate += ((stride * 0.25 - self.offset) * 196.0 - self.rate * 7.0) * dt;
-        self.offset = (self.offset + dt * self.rate).clamp(-1.0, 1.0);
+        self.offset += dt * self.rate;
+        if self.offset.abs() >= 1.0 {
+            self.offset = self.offset.signum();
+            self.rate = 0.0;
+        }
     }
 }
 
@@ -55,6 +60,7 @@ pub(crate) struct Sheep {
     pub approach: Approach,
     pub(super) jump: Jump,
     pub(super) on_rail: bool,
+    /// One turn per stride. Walking backwards retraces the same footprints.
     pub stride: f32,
     pub landing: Option<Landing>,
     bell: Bell,
@@ -134,8 +140,8 @@ impl Sheep {
         self.bell.offset
     }
 
-    pub(crate) fn footfall(&self) -> f32 {
-        libm::sinf(self.stride) * (self.velocity.x.abs() / 8.0).min(1.0)
+    pub(crate) fn stride_amount(&self) -> f32 {
+        (self.velocity.x.abs() / 2.0).min(1.0)
     }
 
     pub(crate) fn gather(&self, course: Course) -> f32 {
@@ -253,12 +259,26 @@ impl Sheep {
             }
         }
         if self.grounded {
-            self.stride += (after - before) * self.style.stride();
+            self.stride += TAU * (after - before) / self.style.stride_length();
         }
+        // The last floor contact can still be reported on the launch step.
+        // It counts toward distance, but the feet are already lifting.
+        let supported = self.grounded && self.velocity.y < 0.5;
         let change = self.velocity - previous_velocity;
-        let step = if self.grounded { self.footfall() } else { 0.0 };
+        let step = if supported {
+            libm::sinf(self.stride) * self.stride_amount()
+        } else {
+            0.0
+        };
+        // The collar tips back on launch and forward when the feet land.
+        // In free fall the sheep and bell accelerate together.
+        let kick = if supported {
+            previous_velocity.y.min(0.0)
+        } else {
+            change.y - world.gravity().y * dt
+        };
         self.bell
-            .advance(change.x * course.direction, change.y, step, dt);
+            .advance(change.x * course.direction, kick, step, dt);
         if self.airborne {
             let above = self.at.y - HALF.y > course.ground + FENCE_HEIGHT;
             if !self.cleared && (hit || (!above && after.abs() <= SPAN)) {
@@ -268,7 +288,7 @@ impl Sheep {
             } else if !self.cleared && above && before < SPAN && after >= SPAN {
                 self.cleared = true;
             }
-            if self.grounded && self.velocity.y < 0.5 {
+            if supported {
                 self.airborne = false;
                 self.landing = Some(Landing {
                     x: self.at.x,
