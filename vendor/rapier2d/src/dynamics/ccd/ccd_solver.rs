@@ -16,22 +16,53 @@ use crate::prelude::{ActiveEvents, CollisionEventFlags};
 use alloc::collections::BinaryHeap;
 use parry::utils::hashmap::HashMap;
 
-/// Collider slots and local shapes stay fixed throughout one physics step.
-/// Reuse thickness across pairs and substeps, even when the solver changes
-/// velocities or poses. Drop this cache before any edits or slot reuse.
+/// Collider local-shape thickness cache persisted across physics steps.
+/// Entries are keyed by each collider's monotonic `shape_version`, so shape
+/// edits (including in-place `shape_mut`), intervening collision pipelines,
+/// deserialization, and cross-world pipeline reuse can never read a stale
+/// measurement.
 #[derive(Default)]
 pub(crate) struct ThicknessCache {
-    slots: Vec<Option<Real>>,
-    overflow_compounds: HashMap<ColliderHandle, Real>,
+    slots: Vec<(u64, Real)>,
+    overflow_compounds: HashMap<u32, (u64, Real)>,
     /// Cached inner clear disk `(center, r_in)` for one static polyline per step.
     #[cfg(feature = "dim2")]
     polyline_disk: Option<(ColliderHandle, Option<(Vector, Real)>)>,
+    /// Reusable scratch for `ComovingPartition::build` to avoid per-substep
+    /// heap allocations.
+    #[cfg(feature = "dim2")]
+    pub(super) comoving_outliers: Vec<Outlier>,
+    #[cfg(feature = "dim2")]
+    pub(super) comoving_margins: Vec<Real>,
 }
 
 impl ThicknessCache {
     // Bound the allocation for a sparse arena. Above this limit retain
     // the original compound cache and direct primitive queries.
     const SLOT_LIMIT: usize = 1024;
+
+    pub(crate) fn begin_step(&mut self, removed_colliders: &[ColliderHandle]) {
+        #[cfg(feature = "dim2")]
+        {
+            self.polyline_disk = None;
+        }
+        // Drop removed overflow entries when PhysicsPipeline observes removals;
+        // keying by arena slot also keeps entries bounded if another pipeline
+        // consumes `removed_colliders` before the next physics step.
+        if !self.overflow_compounds.is_empty() {
+            for &handle in removed_colliders {
+                let slot = handle.into_raw_parts().0;
+                if slot as usize >= Self::SLOT_LIMIT {
+                    self.overflow_compounds.swap_remove(&slot);
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "ccd-diagnostics")]
+    pub(crate) fn overflow_len(&self) -> usize {
+        self.overflow_compounds.len()
+    }
 
     #[inline]
     fn get(&mut self, handle: ColliderHandle, collider: &Collider) -> Real {
@@ -40,21 +71,37 @@ impl ThicknessCache {
             ccd_probe::compound_lookup();
         }
 
-        let slot = handle.into_raw_parts().0 as usize;
+        let version = collider.shape_version;
+        if version == 0 {
+            return Self::measure(collider);
+        }
+
+        let raw_slot = handle.into_raw_parts().0;
+        let slot = raw_slot as usize;
         if slot >= Self::SLOT_LIMIT {
             if collider.shape.as_compound().is_some() {
-                return *self
-                    .overflow_compounds
-                    .entry(handle)
-                    .or_insert_with(|| Self::measure(collider));
+                if let Some(&(cached_ver, val)) = self.overflow_compounds.get(&raw_slot)
+                    && cached_ver == version
+                {
+                    return val;
+                }
+                let val = Self::measure(collider);
+                self.overflow_compounds.insert(raw_slot, (version, val));
+                return val;
             }
             return Self::measure(collider);
         }
 
         if slot >= self.slots.len() {
-            self.slots.resize((slot + 1).next_power_of_two(), None);
+            self.slots.resize((slot + 1).next_power_of_two(), (0, 0.0));
         }
-        *self.slots[slot].get_or_insert_with(|| Self::measure(collider))
+        let entry = &mut self.slots[slot];
+        if entry.0 == version {
+            return entry.1;
+        }
+        let val = Self::measure(collider);
+        *entry = (version, val);
+        val
     }
 
     fn measure(collider: &Collider) -> Real {
@@ -184,7 +231,7 @@ impl PolylineContacts {
 /// for every co-moving/co-moving pair. Co-moving CCD bodies therefore only need
 /// to be tested against the small outlier list.
 #[cfg(feature = "dim2")]
-struct Outlier {
+pub(super) struct Outlier {
     handle: ColliderHandle,
     aabb: Aabb,
     /// Signed thickness margin `thickness - dt * dev * 1.0001 - 1e-6` relative
@@ -202,6 +249,11 @@ struct ComovingPartition {
     outlier_bits: [u64; 16],
     overflow_outliers: HashMap<ColliderHandle, ()>,
     outliers: Vec<Outlier>,
+    /// Cached per-slot margins computed during `build` for `slot < BIT_LIMIT`.
+    slot_margins: Vec<Real>,
+    /// Union AABB of all outliers without a `clear_disk`, for O(1) rejection
+    /// of single-ball co-moving bodies far from every non-disk outlier.
+    non_disk_aabb: Option<Aabb>,
     /// Minimum margin across outliers without a `clear_disk`. If
     /// `margin1 + min_non_disk_margin > 0.0`, no non-disk outlier can hit.
     min_non_disk_margin: Real,
@@ -215,6 +267,11 @@ impl ComovingPartition {
     const MIN_ACTIVE_BODIES: usize = 16;
     const MAX_OUTLIERS: usize = 256;
     const BIT_LIMIT: u32 = 1024;
+
+    fn return_scratch(self, thicknesses: &mut ThicknessCache) {
+        thicknesses.comoving_outliers = self.outliers;
+        thicknesses.comoving_margins = self.slot_margins;
+    }
 
     fn build(
         dt: Real,
@@ -264,7 +321,10 @@ impl ComovingPartition {
 
         let mut outlier_bits = [0u64; 16];
         let mut overflow_outliers = HashMap::default();
-        let mut outliers = Vec::new();
+        let mut outliers = core::mem::take(&mut thicknesses.comoving_outliers);
+        outliers.clear();
+        let mut slot_margins = core::mem::take(&mut thicknesses.comoving_margins);
+        let mut non_disk_aabb: Option<Aabb> = None;
         let mut min_non_disk_margin = Real::INFINITY;
         let mut has_disk_outliers = false;
         let mut polyline_disk = None;
@@ -294,6 +354,15 @@ impl ComovingPartition {
                 Real::NEG_INFINITY
             };
 
+            let slot = handle.into_raw_parts().0;
+            if slot < Self::BIT_LIMIT {
+                let s = slot as usize;
+                if s >= slot_margins.len() {
+                    slot_margins.resize((s + 1).next_power_of_two(), Real::NEG_INFINITY);
+                }
+                slot_margins[s] = margin;
+            }
+
             if margin > 0.0 {
                 if rb.is_some_and(|b| b.ccd.ccd_active) {
                     comoving_ccd += 1;
@@ -302,10 +371,11 @@ impl ComovingPartition {
             }
 
             if outliers.len() >= Self::MAX_OUTLIERS {
+                thicknesses.comoving_outliers = outliers;
+                thicknesses.comoving_margins = slot_margins;
                 return None;
             }
 
-            let slot = handle.into_raw_parts().0;
             if slot < Self::BIT_LIMIT {
                 outlier_bits[(slot / 64) as usize] |= 1u64 << (slot % 64);
             } else {
@@ -344,6 +414,10 @@ impl ComovingPartition {
                 has_disk_outliers = true;
             } else {
                 min_non_disk_margin = min_non_disk_margin.min(margin);
+                non_disk_aabb = Some(match non_disk_aabb {
+                    Some(prev) => prev.merged(&aabb),
+                    None => aabb,
+                });
             }
 
             outliers.push(Outlier {
@@ -355,6 +429,8 @@ impl ComovingPartition {
         }
 
         if comoving_ccd < Self::MIN_ACTIVE_BODIES {
+            thicknesses.comoving_outliers = outliers;
+            thicknesses.comoving_margins = slot_margins;
             return None;
         }
 
@@ -363,10 +439,30 @@ impl ComovingPartition {
             outlier_bits,
             overflow_outliers,
             outliers,
+            slot_margins,
+            non_disk_aabb,
             min_non_disk_margin,
             has_disk_outliers,
             polyline_disk,
         })
+    }
+
+    #[inline]
+    fn margin_for(
+        &self,
+        ch1: ColliderHandle,
+        co1: &Collider,
+        rb1: &crate::dynamics::RigidBody,
+        dt: Real,
+        thicknesses: &mut ThicknessCache,
+    ) -> Real {
+        let slot = ch1.into_raw_parts().0 as usize;
+        if slot < self.slot_margins.len() {
+            return self.slot_margins[slot];
+        }
+        let dev1 = self.body_dev(rb1);
+        let t1 = thicknesses.get(ch1, co1);
+        t1 - (dt * dev1 * 1.0001 + 1.0e-6)
     }
 
     #[inline]
@@ -385,18 +481,53 @@ impl ComovingPartition {
         if self.outliers.is_empty() {
             return true;
         }
-        let dev1 = self.body_dev(rb1);
-        let t1 = thicknesses.get(ch1, co1);
-        let margin1 = t1 - (dt * dev1 * 1.0001 + 1.0e-6);
-        if margin1 + self.min_non_disk_margin <= 0.0 {
-            return false;
-        }
-        if !self.has_disk_outliers {
+        let margin1 = self.margin_for(ch1, co1, rb1, dt, thicknesses);
+        let need_non_disk = margin1 + self.min_non_disk_margin <= 0.0;
+        if !need_non_disk && !self.has_disk_outliers {
             return true;
         }
         let Some(ball) = co1.shape.as_ball() else {
             return false;
         };
+        if need_non_disk {
+            let Some(co_parent) = co1.parent.as_ref() else {
+                return false;
+            };
+            if co_parent.pos_wrt_parent != crate::math::Pose::IDENTITY
+                || rb1.mprops.local_mprops.local_com != Vector::ZERO
+            {
+                return false;
+            }
+            let p0 = co1.pos.translation;
+            let new_linvel = rb1.ccd_vels.linvel
+                + (rb1.forces.force * rb1.mprops.effective_inv_mass) * dt;
+            let p1 = rb1.pos.position.translation + new_linvel * dt;
+            let r = Vector::splat(ball.radius);
+            let aabb1 = Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r));
+            if let Some(nd_aabb) = self.non_disk_aabb
+                && aabb1.intersects(&nd_aabb)
+            {
+                for outlier in &self.outliers {
+                    if outlier.clear_disk.is_none()
+                        && margin1 + outlier.margin <= 0.0
+                        && aabb1.intersects(&outlier.aabb)
+                    {
+                        return false;
+                    }
+                }
+            }
+            if self.has_disk_outliers {
+                for outlier in &self.outliers {
+                    if let Some((center, r_in)) = outlier.clear_disk
+                        && margin1 + outlier.margin <= 0.0
+                        && !aabb_inside_clear_disk(&aabb1, rb1, dt, true, center, r_in)
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
         for outlier in &self.outliers {
             if let Some((center, r_in)) = outlier.clear_disk
                 && margin1 + outlier.margin <= 0.0
@@ -456,6 +587,39 @@ fn static_polyline_clear_disk(
     }
     let r_in = min_dist_sq.sqrt() - 1.0e-2;
     (r_in.is_finite() && r_in > 0.0).then_some((center, r_in))
+}
+
+#[inline(always)]
+fn compute_swept_aabb_fast(co: &Collider, pos1: &crate::math::Pose) -> Aabb {
+    if let Some(ball) = co.shape.as_ball() {
+        let r = Vector::splat(ball.radius);
+        let p0 = co.pos.translation;
+        let p1 = pos1.translation;
+        Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r))
+    } else {
+        co.shape.compute_swept_aabb(&co.pos, pos1)
+    }
+}
+
+#[inline(always)]
+fn compute_ball_swept_aabb_forced(
+    co: &Collider,
+    co_parent: &ColliderParent,
+    rb: &crate::dynamics::RigidBody,
+    vels: &crate::dynamics::RigidBodyVelocity<Real>,
+    dt: Real,
+) -> Option<Aabb> {
+    let ball = co.shape.as_ball()?;
+    if co_parent.pos_wrt_parent != crate::math::Pose::IDENTITY
+        || rb.mprops.local_mprops.local_com != Vector::ZERO
+    {
+        return None;
+    }
+    let p0 = co.pos.translation;
+    let new_linvel = vels.linvel + (rb.forces.force * rb.mprops.effective_inv_mass) * dt;
+    let p1 = rb.pos.position.translation + new_linvel * dt;
+    let r = Vector::splat(ball.radius);
+    Some(Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r)))
 }
 
 #[cfg(feature = "dim2")]
@@ -704,25 +868,10 @@ impl CCDSolver {
                 if rb.is_ccd_active() {
                     #[cfg(feature = "ccd-diagnostics")]
                     let bounds_span = PhaseSpan::new(Phase::Bounds);
-                    let swept_aabb = if let Some(ball) = co.shape.as_ball() {
-                        let p0 = co.pos.translation;
-                        let p1 = if co_parent.pos_wrt_parent == crate::math::Pose::IDENTITY
-                            && rb.mprops.local_mprops.local_com == Vector::ZERO
-                        {
-                            let new_linvel = rb.vels.linvel
-                                + (rb.forces.force * rb.mprops.effective_inv_mass) * dt;
-                            rb.pos.position.translation + new_linvel * dt
-                        } else {
-                            let predicted_pos = rb.pos.integrate_forces_and_velocities(
-                                dt,
-                                &rb.forces,
-                                &rb.vels,
-                                &rb.mprops,
-                            );
-                            (predicted_pos * co_parent.pos_wrt_parent).translation
-                        };
-                        let r = Vector::splat(ball.radius);
-                        Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r))
+                    let swept_aabb = if let Some(aabb) =
+                        compute_ball_swept_aabb_forced(co, &co_parent, rb, &rb.vels, dt)
+                    {
+                        aabb
                     } else {
                         let predicted_pos = rb.pos.integrate_forces_and_velocities(
                             dt,
@@ -731,7 +880,7 @@ impl CCDSolver {
                             &rb.mprops,
                         );
                         let next_position = predicted_pos * co_parent.pos_wrt_parent;
-                        co.shape.compute_swept_aabb(&co.pos, &next_position)
+                        compute_swept_aabb_fast(co, &next_position)
                     };
                     #[cfg(feature = "ccd-diagnostics")]
                     drop(bounds_span);
@@ -785,12 +934,7 @@ impl CCDSolver {
                     }
                 }
 
-                let predicted_body_pos1 = rb1.pos.integrate_forces_and_velocities(
-                    dt,
-                    &rb1.forces,
-                    &rb1.ccd_vels,
-                    &rb1.mprops,
-                );
+                let mut predicted_body_pos1 = None;
 
                 for ch1 in &rb1.colliders.0 {
                     let co1 = &colliders[*ch1];
@@ -813,22 +957,30 @@ impl CCDSolver {
                         continue;
                     }
 
-                    let predicted_collider_pos1 = predicted_body_pos1 * co1_parent.pos_wrt_parent;
                     #[cfg(feature = "ccd-diagnostics")]
                     let bounds_span = PhaseSpan::new(Phase::Bounds);
-                    let aabb1 = co1
-                        .shape
-                        .compute_swept_aabb(&co1.pos, &predicted_collider_pos1);
+                    let aabb1 = if let Some(aabb) =
+                        compute_ball_swept_aabb_forced(co1, co1_parent, rb1, &rb1.ccd_vels, dt)
+                    {
+                        aabb
+                    } else {
+                        let body_pos = *predicted_body_pos1.get_or_insert_with(|| {
+                            rb1.pos.integrate_forces_and_velocities(
+                                dt,
+                                &rb1.forces,
+                                &rb1.ccd_vels,
+                                &rb1.mprops,
+                            )
+                        });
+                        let predicted_collider_pos1 = body_pos * co1_parent.pos_wrt_parent;
+                        compute_swept_aabb_fast(co1, &predicted_collider_pos1)
+                    };
                     #[cfg(feature = "ccd-diagnostics")]
                     drop(bounds_span);
 
                     #[cfg(feature = "dim2")]
-                    let comoving_margin = comoving_outliers.map(|_| {
-                        let p = partition.as_ref().unwrap();
-                        let dev1 = p.body_dev(rb1);
-                        let t1 = thicknesses.get(*ch1, co1);
-                        t1 - (dt * dev1 * 1.0001 + 1.0e-6)
-                    });
+                    let comoving_margin = comoving_outliers
+                        .map(|_| partition.as_ref().unwrap().margin_for(*ch1, co1, rb1, dt, thicknesses));
 
                     let mut check_candidate = |ch2: ColliderHandle| {
                         #[cfg(feature = "ccd-diagnostics")]
@@ -930,6 +1082,11 @@ impl CCDSolver {
             }
         }
 
+        #[cfg(feature = "dim2")]
+        if let Some(p) = partition {
+            p.return_scratch(thicknesses);
+        }
+
         if min_toi < dt {
             Some(min_toi)
         } else {
@@ -993,14 +1150,7 @@ impl CCDSolver {
                     let next_position = rb_next_pos * co_parent.pos_wrt_parent;
                     #[cfg(feature = "ccd-diagnostics")]
                     let bounds_span = PhaseSpan::new(Phase::Bounds);
-                    let swept_aabb = if let Some(ball) = co.shape.as_ball() {
-                        let r = Vector::splat(ball.radius);
-                        let p0 = co.pos.translation;
-                        let p1 = next_position.translation;
-                        Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r))
-                    } else {
-                        co.shape.compute_swept_aabb(&co.pos, &next_position)
-                    };
+                    let swept_aabb = compute_swept_aabb_fast(co, &next_position);
                     #[cfg(feature = "ccd-diagnostics")]
                     drop(bounds_span);
                     #[cfg(feature = "ccd-diagnostics")]
@@ -1053,12 +1203,7 @@ impl CCDSolver {
                     }
                 }
 
-                let predicted_body_pos1 = rb1.pos.integrate_forces_and_velocities(
-                    dt,
-                    &rb1.forces,
-                    &rb1.ccd_vels,
-                    &rb1.mprops,
-                );
+                let mut predicted_body_pos1 = None;
 
                 for ch1 in &rb1.colliders.0 {
                     let co1 = &colliders[*ch1];
@@ -1077,22 +1222,30 @@ impl CCDSolver {
                         continue;
                     }
 
-                    let predicted_collider_pos1 = predicted_body_pos1 * co_parent1.pos_wrt_parent;
                     #[cfg(feature = "ccd-diagnostics")]
                     let bounds_span = PhaseSpan::new(Phase::Bounds);
-                    let aabb1 = co1
-                        .shape
-                        .compute_swept_aabb(&co1.pos, &predicted_collider_pos1);
+                    let aabb1 = if let Some(aabb) =
+                        compute_ball_swept_aabb_forced(co1, co_parent1, rb1, &rb1.ccd_vels, dt)
+                    {
+                        aabb
+                    } else {
+                        let body_pos = *predicted_body_pos1.get_or_insert_with(|| {
+                            rb1.pos.integrate_forces_and_velocities(
+                                dt,
+                                &rb1.forces,
+                                &rb1.ccd_vels,
+                                &rb1.mprops,
+                            )
+                        });
+                        let predicted_collider_pos1 = body_pos * co_parent1.pos_wrt_parent;
+                        compute_swept_aabb_fast(co1, &predicted_collider_pos1)
+                    };
                     #[cfg(feature = "ccd-diagnostics")]
                     drop(bounds_span);
 
                     #[cfg(feature = "dim2")]
-                    let comoving_margin = comoving_outliers.map(|_| {
-                        let p = partition.as_ref().unwrap();
-                        let dev1 = p.body_dev(rb1);
-                        let t1 = thicknesses.get(*ch1, co1);
-                        t1 - (dt * dev1 * 1.0001 + 1.0e-6)
-                    });
+                    let comoving_margin = comoving_outliers
+                        .map(|_| partition.as_ref().unwrap().margin_for(*ch1, co1, rb1, dt, thicknesses));
 
                     let mut check_candidate = |ch2: ColliderHandle| {
                         #[cfg(feature = "ccd-diagnostics")]
@@ -1203,6 +1356,11 @@ impl CCDSolver {
             }
         }
 
+        #[cfg(feature = "dim2")]
+        if let Some(p) = partition {
+            p.return_scratch(thicknesses);
+        }
+
         /*
          *
          * If the smallest TOI is outside of the time interval, return.
@@ -1275,7 +1433,7 @@ impl CCDSolver {
                 let co_next_pos1 = rb1.pos.next_position * co1_parent.pos_wrt_parent;
                 #[cfg(feature = "ccd-diagnostics")]
                 let bounds_span = PhaseSpan::new(Phase::Bounds);
-                let aabb = co1.shape.compute_swept_aabb(&co1.pos, &co_next_pos1);
+                let aabb = compute_swept_aabb_fast(co1, &co_next_pos1);
                 #[cfg(feature = "ccd-diagnostics")]
                 drop(bounds_span);
 

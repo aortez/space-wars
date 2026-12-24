@@ -646,7 +646,7 @@ fn gemm_lower<const SUB_IN_PLACE: bool>(
 /// Factor a dense supernode panel `panel` of shape `h x w` (column-major,
 /// `h >= w`, both multiples of 3) in place using blocked Cholesky + TRSM +
 /// register-blocked trailing updates.
-fn factor_dense_panel(panel: &mut [f64], h: usize, w: usize) -> bool {
+fn factor_dense_panel(panel: &mut [f64], h: usize, w: usize, parallel: bool) -> bool {
     assert!(panel.len() >= h * w && h >= w);
     const NB: usize = 12; // 4 block-columns
     let mut b0 = 0;
@@ -701,7 +701,13 @@ fn factor_dense_panel(panel: &mut [f64], h: usize, w: usize) -> bool {
             let (left_cols, right_cols) = panel.split_at_mut(split_col);
             let a_slice = &left_cols[b0 * h + next_b..];
             let dst_slice = &mut right_cols[next_b..];
-            gemm_lower::<true>(a_slice, h, bw, dst_slice, h, h - next_b, w - next_b);
+            let nr = h - next_b;
+            let nc = w - next_b;
+            if parallel && nr * nc * bw >= 120_000 {
+                gemm_lower_parallel::<true>(a_slice, h, bw, dst_slice, h, nr, nc);
+            } else {
+                gemm_lower::<true>(a_slice, h, bw, dst_slice, h, nr, nc);
+            }
         }
         b0 = next_b;
     }
@@ -897,8 +903,11 @@ impl SparseFactor {
         let pa = self.old_to_new[link.a];
         let sn_a = self.col_to_sn[pa];
         let c0_a = self.sn_col_start[sn_a];
-        let s_a = self.sn_col_start[sn_a + 1] - c0_a;
-        let h_a = 3 * (s_a + (self.sn_row_ptr[sn_a + 1] - self.sn_row_ptr[sn_a]));
+        let c1_a = self.sn_col_start[sn_a + 1];
+        let s_a = c1_a - c0_a;
+        let r0_a = self.sn_row_ptr[sn_a];
+        let r1_a = self.sn_row_ptr[sn_a + 1];
+        let h_a = 3 * (s_a + (r1_a - r0_a));
         let lc_a = pa - c0_a;
         let base_a = self.sn_val_ptr[sn_a] + 3 * lc_a * h_a + 3 * lc_a;
 
@@ -907,24 +916,20 @@ impl SparseFactor {
                 let pb = self.old_to_new[b];
                 let sn_b = self.col_to_sn[pb];
                 let c0_b = self.sn_col_start[sn_b];
-                let s_b = self.sn_col_start[sn_b + 1] - c0_b;
-                let h_b = 3 * (s_b + (self.sn_row_ptr[sn_b + 1] - self.sn_row_ptr[sn_b]));
+                let c1_b = self.sn_col_start[sn_b + 1];
+                let s_b = c1_b - c0_b;
+                let r0_b = self.sn_row_ptr[sn_b];
+                let r1_b = self.sn_row_ptr[sn_b + 1];
+                let h_b = 3 * (s_b + (r1_b - r0_b));
                 let lc_b = pb - c0_b;
                 let base_b = self.sn_val_ptr[sn_b] + 3 * lc_b * h_b + 3 * lc_b;
 
-                let (hi, lo, a_is_hi) = if pa > pb {
-                    (pa, pb, true)
+                let (hi, a_is_hi, sn_lo, c0_lo, c1_lo, s_lo, r0_lo, r1_lo, h_lo, lc_lo) = if pa > pb
+                {
+                    (pa, true, sn_b, c0_b, c1_b, s_b, r0_b, r1_b, h_b, lc_b)
                 } else {
-                    (pb, pa, false)
+                    (pb, false, sn_a, c0_a, c1_a, s_a, r0_a, r1_a, h_a, lc_a)
                 };
-                let sn_lo = self.col_to_sn[lo];
-                let c0_lo = self.sn_col_start[sn_lo];
-                let c1_lo = self.sn_col_start[sn_lo + 1];
-                let s_lo = c1_lo - c0_lo;
-                let r0_lo = self.sn_row_ptr[sn_lo];
-                let r1_lo = self.sn_row_ptr[sn_lo + 1];
-                let h_lo = 3 * (s_lo + (r1_lo - r0_lo));
-                let lc_lo = lo - c0_lo;
                 let lr_lo = if hi < c1_lo {
                     hi - c0_lo
                 } else {
@@ -1249,7 +1254,12 @@ impl SparseFactor {
                 k_sn = next_k;
             }
 
-            if !factor_dense_panel(&mut self.vals[j_v0..j_v0 + h_j * w_j], h_j, w_j) {
+            if !factor_dense_panel(
+                &mut self.vals[j_v0..j_v0 + h_j * w_j],
+                h_j,
+                w_j,
+                parallel_sep,
+            ) {
                 return false;
             }
 
@@ -2092,7 +2102,7 @@ fn factor_subtree_range(
             k_sn = next_k;
         }
 
-        if !factor_dense_panel(&mut vals[j_v0..j_v0 + h_j * w_j], h_j, w_j) {
+        if !factor_dense_panel(&mut vals[j_v0..j_v0 + h_j * w_j], h_j, w_j, false) {
             return None;
         }
 
