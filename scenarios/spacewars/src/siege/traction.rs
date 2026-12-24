@@ -149,7 +149,7 @@ impl Traction {
         let pos = GrainRotation::Wide.rotate(body.position - p.position, -p.wrapper_angle);
         self.travel = pos.x - self.origin.x;
         let up = GrainRotation::Wide.rotate(Vec2::Y, body.angle - p.wrapper_angle);
-        self.tilt = (-up.x).atan2(up.y).to_degrees();
+        self.tilt = libm::atan2f(-up.x, up.y).to_degrees();
         if up.y < 0. {
             self.tipped.get_or_insert(state.tick - WARMUP - self.start);
         }

@@ -412,7 +412,6 @@ impl Siege {
         state.ships.truncate(1);
         state.players.truncate(1);
         state.sides.truncate(1);
-        state.rover_builds[0].owner_id = None;
         let p = &mut state.planets[0];
         p.radius = 40.25;
         p.mass = surface_mass(p.radius);

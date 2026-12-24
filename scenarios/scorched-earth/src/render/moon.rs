@@ -7,8 +7,8 @@ impl ScorchedState {
     pub fn moon_view(&self) -> Option<(f32, f32)> {
         let arena = self.arena()?;
         let p = self.moon_tank(self.selected).position;
-        let bearing = (-p.x).atan2(p.y);
-        let limit = 19_f32.atan2(arena.road() + 1.);
+        let bearing = libm::atan2f(-p.x, p.y);
+        let limit = libm::atan2f(19_f32, arena.road() + 1.);
         let pan = bearing.signum() * (bearing.abs() - limit).max(0.);
         // Centre the tank at the far side so crossing +/- pi is continuous.
         let turn = self.moon_angle() + pan * std::f32::consts::PI / (std::f32::consts::PI - limit);

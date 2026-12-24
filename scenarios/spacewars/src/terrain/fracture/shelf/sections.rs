@@ -260,7 +260,7 @@ impl Span {
             );
             report.joints.push(Reading {
                 root,
-                angle: direction.y.atan2(direction.x),
+                angle: libm::atan2f(direction.y, direction.x),
                 height,
                 integrity: 1.,
                 face: 1.,

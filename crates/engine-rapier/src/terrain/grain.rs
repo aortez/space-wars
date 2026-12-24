@@ -24,9 +24,9 @@ pub enum GrainRotation {
 impl GrainRotation {
     pub fn sin_cos(self, angle: f32) -> (f32, f32) {
         match self {
-            Self::Standard => angle.sin_cos(),
+            Self::Standard => libm::sincosf(angle),
             Self::Wide => {
-                let (sin, cos) = f64::from(angle).sin_cos();
+                let (sin, cos) = libm::sincos(f64::from(angle));
                 (sin as f32, cos as f32)
             }
         }

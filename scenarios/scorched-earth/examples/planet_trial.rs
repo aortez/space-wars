@@ -17,7 +17,7 @@ fn compare(spin: f32, longitude: f32, speed: f32) -> (bool, bool) {
                 trial.step();
             }
             assert!(trial.deposits().any(|p| p == site));
-            assert!(trial.fire(site.x.atan2(site.y), 30.));
+            assert!(trial.fire(libm::atan2f(site.x, site.y), 30.));
             let mut flight = 0;
             while trial.round().is_some() {
                 trial.step();

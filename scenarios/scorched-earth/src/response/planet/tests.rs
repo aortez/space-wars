@@ -110,7 +110,7 @@ fn ballistic_dirt_returns_packs_turns_and_takes_another_round() {
         )
         .unwrap();
     assert!(ray.point.distance_to(pose.position + radial) < 0.4);
-    assert!(trial.fire(site.x.atan2(site.y), 30.));
+    assert!(trial.fire(libm::atan2f(site.x, site.y), 30.));
     for _ in 0..45 {
         trial.step();
         if trial.impact().is_some() {

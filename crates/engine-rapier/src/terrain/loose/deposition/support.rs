@@ -27,7 +27,7 @@ impl ContactGraph {
             .iter()
             .map(|(&body, field)| {
                 let motion = world.motion(body).expect("terrain body");
-                let (s, c) = (-motion.angle).sin_cos();
+                let (s, c) = libm::sincosf(-motion.angle);
                 (body, &*field.terrain, &*field.geometry, motion, s, c)
             })
             .collect();

@@ -842,7 +842,7 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
             peak_y[slot] = vy[slot];
         }
 
-        let loss = -(1. - ROCK.damping).ln() / std::f32::consts::TAU;
+        let loss = -libm::logf(1. - ROCK.damping) / std::f32::consts::TAU;
         let mut reach_y = second.map_or(0, |b| {
             first.entry.y.abs_diff(b.entry.y).div_ceil(2) as usize
         });

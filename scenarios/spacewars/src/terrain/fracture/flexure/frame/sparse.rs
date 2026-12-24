@@ -2171,7 +2171,7 @@ mod tests {
         assert!(sparse.factor());
 
         let rhs: Vec<f64> = (0..cells.len() * 3)
-            .map(|i| ((i as f64) * 0.37).sin())
+            .map(|i| libm::sin((i as f64) * 0.37))
             .collect();
         let mut x_band = rhs.clone();
         let mut x_sparse = rhs.clone();

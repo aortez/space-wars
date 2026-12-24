@@ -1084,7 +1084,7 @@ fn ccd_decelerating_fast_bodies_do_not_escape_polyline_boundary() {
     let mut ring: Vec<Vec2> = (0..segments)
         .map(|i| {
             let theta = std::f32::consts::TAU * (i as f32) / (segments as f32);
-            Vec2::new(radius * theta.cos(), radius * theta.sin())
+            Vec2::new(radius * libm::cosf(theta), radius * libm::sinf(theta))
         })
         .collect();
     ring.push(ring[0]);
@@ -1807,7 +1807,7 @@ fn narrow_phase_polyline_clear_disk_preserves_leaf_aabb_pfm_warmstart() {
     let ring: Vec<Vec2> = (0..=segments)
         .map(|i| {
             let a = std::f32::consts::TAU * i as f32 / segments as f32;
-            Vec2::new(a.cos() * radius, a.sin() * radius)
+            Vec2::new(libm::cosf(a) * radius, libm::sinf(a) * radius)
         })
         .collect();
     let ship_hull = vec![

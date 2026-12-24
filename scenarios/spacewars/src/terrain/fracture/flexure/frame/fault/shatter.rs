@@ -98,7 +98,7 @@ fn propagate(
     const STEPS: usize = 384;
     let dt = siege::STEP.as_secs_f32() / STEPS as f32;
     debug_assert!(dt <= transit / 8.);
-    let damping = -(1. - ROCK.damping).ln() * transit / std::f32::consts::TAU;
+    let damping = -libm::logf(1. - ROCK.damping) * transit / std::f32::consts::TAU;
     let mut nodes = vec![Node::default(); mesh.cells.len()];
     // In the contact frame the moving mass runs into its supporting surface.
     // Only the incident share of the kinetic energy drives deformation.

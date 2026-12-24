@@ -217,7 +217,7 @@ impl ScorchedState {
         let delta = m.angle - self.moon_angle();
         MoonTank {
             position: v,
-            angle: delta.sin().atan2(delta.cos()),
+            angle: libm::atan2f(libm::sinf(delta), libm::cosf(delta)),
             facing: t.facing,
             integrity: t.frame.integrity(),
         }

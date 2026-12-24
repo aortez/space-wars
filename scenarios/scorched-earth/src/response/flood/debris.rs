@@ -41,7 +41,7 @@ impl Raster {
     }
 
     fn tile(&mut self, at: Vec2, angle: f32) {
-        let (sin, cos) = angle.sin_cos();
+        let (sin, cos) = libm::sincosf(angle);
         let half = CELL_SIZE * 0.5;
         self.stamp(at, half * (cos.abs() + sin.abs()), |d| {
             (d.x * cos + d.y * sin).abs() < half && (d.y * cos - d.x * sin).abs() < half
