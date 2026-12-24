@@ -38,7 +38,7 @@ pub enum ClockCommand {
     },
     /// Preview an event from idle, including with Off or that event disabled.
     Trigger {
-        /// Event ID: falling, color-cycle, meltdown, duck, marquee, digit-slide, rain, crow, explosion, aquarium, cell-swap, grass, slot-machine, spider, coins, tanks, chess, snow, evergreen or cocoa.
+        /// Event ID: falling, color-cycle, meltdown, duck, marquee, digit-slide, rain, crow, explosion, aquarium, cell-swap, grass, slot-machine, spider, coins, tanks, chess, snow, evergreen, cocoa or life.
         #[arg(value_parser = parse_event)]
         event: ClockEventKind,
         /// Reject a stale Clock instance; defaults to the current instance.
@@ -62,7 +62,7 @@ pub enum ClockCommand {
         /// arriving, opening, placing, playing, clearing, closing and
         /// leaving. Other events share some of these names, so --event chess
         /// waits for the visit's.
-        #[arg(long, value_parser = ["falling", "reforming", "cycling", "melting", "draining", "opening", "running", "exiting", "resetting", "presenting", "sliding", "growing", "snowing", "raining", "clearing", "entering", "perched", "hopping", "flying", "leaving", "warning", "exploding", "filling", "swimming", "spinning", "descending", "crossing", "climbing", "crawling", "swinging", "recovering", "minting", "cascading", "gathering", "raising", "beam-down", "settling", "fighting", "finishing-shots", "blowing-up", "aftermath", "beam-up", "withdrawing", "arriving", "placing", "playing", "closing"])]
+        #[arg(long, value_parser = ["falling", "reforming", "cycling", "melting", "draining", "opening", "running", "exiting", "resetting", "presenting", "sliding", "growing", "snowing", "raining", "clearing", "entering", "perched", "hopping", "flying", "leaving", "warning", "exploding", "filling", "swimming", "spinning", "descending", "crossing", "climbing", "crawling", "swinging", "recovering", "minting", "cascading", "gathering", "raising", "beam-down", "settling", "fighting", "finishing-shots", "blowing-up", "aftermath", "beam-up", "withdrawing", "arriving", "placing", "playing", "closing", "evolving", "rewinding"])]
         phase: Option<String>,
         #[arg(long, value_parser = parse_event)]
         event: Option<ClockEventKind>,
@@ -1546,6 +1546,20 @@ mod tests {
                     },
                     "--phase",
                     phase
+                ])
+                .is_ok()
+            );
+        }
+        for phase in ["opening", "evolving", "rewinding", "reforming"] {
+            assert!(
+                Args::try_parse_from([
+                    "spacewars-cli",
+                    "clock",
+                    "wait",
+                    "--event",
+                    "life",
+                    "--phase",
+                    phase,
                 ])
                 .is_ok()
             );

@@ -1277,6 +1277,8 @@ visit, `spacewars-cli clock state --json` reports the current reading,
 grid, digit and scenery counts, active ticks and limit, generation, live
 population and reason evolution ended. It disappears when the room resumes.
 The event catalog reports `blocked_by_life` for a conflict with this visit.
+Use `spacewars-cli clock wait --event life --phase evolving` to catch the first
+generations. On a rewind, `--phase rewinding --timeout 45s` waits for playback.
 
 ### Tanks
 
@@ -8166,7 +8168,7 @@ Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
 tick. A raw `clock trigger` request must include schema version 39, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`,
 `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`,
-`tanks`, `chess`, `snow`, `evergreen` or `cocoa`), `expected_scenario_revision`, and
+`tanks`, `chess`, `snow`, `evergreen`, `cocoa` or `life`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
 
 ## Verification
