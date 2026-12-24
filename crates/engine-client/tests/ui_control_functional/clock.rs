@@ -1721,7 +1721,7 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
             let events = h.activate_guarded("pause.events", &menu);
             assert_eq!(events.screen, UiScreen::PauseEvents);
             let ids = control_ids(&events);
-            assert_eq!(ids.len(), 19);
+            assert_eq!(ids.len(), 20);
             assert_eq!(control_value(&events, "pause.events.life"), Some("Start"));
             assert_eq!(control_value(&events, "pause.events.snow"), Some("Start"));
             assert_eq!(
@@ -1729,6 +1729,10 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
                 Some("Start")
             );
             assert_eq!(control_value(&events, "pause.events.santa"), Some("Start"));
+            assert_eq!(
+                control_value(&events, "pause.events.new-year"),
+                Some("Start")
+            );
             assert_eq!(ids.last(), Some(&"pause.events.back"));
             assert!(ids.contains(&"pause.events.rain") && !ids.contains(&"pause.events.crow"));
             assert_eq!(control_value(&events, "pause.events.rain"), Some("Start"));
@@ -2417,6 +2421,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         // This workflow checks explicit event IDs, not host wall-clock edges.
         let state = harness.activate_launcher_clock("launcher.settings.clock.digit-slide", &state);
         let state = harness.activate_launcher_clock("launcher.settings.clock.santa", &state);
+        let state = harness.activate_launcher_clock("launcher.settings.clock.new-year", &state);
         harness.activate_guarded("launcher.settings.start", &state);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, state.revision);
         let initial = harness.clock_state();
@@ -3103,6 +3108,7 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             "launcher.settings.clock.cocoa",
             "launcher.settings.clock.evergreen",
             "launcher.settings.clock.santa",
+            "launcher.settings.clock.new-year",
         ] {
             assert_eq!(control_value(&state, id), Some("On"));
             state = harness.activate_guarded(id, &state);

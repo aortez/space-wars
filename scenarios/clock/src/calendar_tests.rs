@@ -110,6 +110,13 @@ fn date_and_time_actions_are_atomic_validated_and_observable() {
 
 #[test]
 fn midnight_month_year_and_leap_day_rollovers_use_latest_supplied_date() {
+    let config = ClockConfig {
+        events: ClockEvents {
+            new_year: false,
+            ..ClockEvents::default()
+        },
+        ..ClockConfig::default()
+    };
     for (from, to) in [
         ((2026, 1, 31), (2026, 2, 1)),
         ((2026, 2, 28), (2026, 3, 1)),
@@ -117,7 +124,7 @@ fn midnight_month_year_and_leap_day_rollovers_use_latest_supplied_date() {
         ((2024, 2, 29), (2024, 3, 1)),
         ((2026, 12, 31), (2027, 1, 1)),
     ] {
-        let mut state = ClockScenario::init(ClockConfig::default(), 42);
+        let mut state = ClockScenario::init(config, 42);
         ClockScenario::step(
             &mut state,
             &[ClockAction::set_reading(reading(
@@ -140,7 +147,7 @@ fn midnight_month_year_and_leap_day_rollovers_use_latest_supplied_date() {
     }
     // A date correction is not a near-contiguous midnight, even if its HH:MM:SS is.
     for to in [(2026, 1, 1), (2026, 1, 3), (1, 1, 1), (9999, 12, 31)] {
-        let mut state = ClockScenario::init(ClockConfig::default(), 42);
+        let mut state = ClockScenario::init(config, 42);
         ClockScenario::step(
             &mut state,
             &[ClockAction::set_reading(reading(2026, 1, 1, 23, 59, 59))],
