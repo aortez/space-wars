@@ -1128,7 +1128,7 @@ impl NarrowPhase {
             let mut act_r = Vec::<u32>::new();
 
             let bodies_ref: &RigidBodySet = bodies;
-            {
+            let workers_completed = {
                 let run_worker = |def: &mut Vec<usize>,
                                   tr: &mut Vec<(
                     usize,
@@ -1217,25 +1217,31 @@ impl NarrowPhase {
                 };
                 let mut ran_l = false;
                 let mut ran_r = false;
+                let mut done_l = false;
+                let mut done_r = false;
                 let mut run_left = || {
                     if !ran_l {
                         ran_l = true;
                         run_worker(&mut def_l, &mut tr_l, &mut act_l);
+                        done_l = true;
                     }
                 };
                 let mut run_right = || {
                     if !ran_r {
                         ran_r = true;
                         run_worker(&mut def_r, &mut tr_r, &mut act_r);
+                        done_r = true;
                     }
                 };
                 join_fn(&mut run_left, &mut run_right);
+                let completed = (!ran_l || done_l) && (!ran_r || done_r);
                 // If a custom safe `join_fn` omitted invoking a worker, drain
                 // any unclaimed chunks on the calling thread.
                 if next_chunk.load(Ordering::Relaxed) < num_chunks {
                     run_worker(&mut def_l, &mut tr_l, &mut act_l);
                 }
-            }
+                completed
+            };
 
             // Restore strict ascending edge order before replaying hooks,
             // events, and island transitions so results are 100% bit-exact.
@@ -1327,9 +1333,14 @@ impl NarrowPhase {
                     }
                 }
             }
-            act_l.sort_unstable();
-            self.active_edge_indices = act_l;
-            self.active_edges_valid = true;
+            if workers_completed {
+                act_l.sort_unstable();
+                self.active_edge_indices = act_l;
+                self.active_edges_valid = true;
+            } else {
+                self.active_edge_indices.clear();
+                self.active_edges_valid = false;
+            }
             return;
         }
 
