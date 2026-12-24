@@ -99,6 +99,7 @@ fn player_input_needs_neutral_after_spawn_clear_and_new_session_and_respects_sea
 #[test]
 fn player_duck_is_observable_and_renders_through_both_production_adapters() {
     use crate::thruster_visual_tests::{raster, svg, write_png};
+    use engine_common::ClockEventKind;
     let output = std::env::var_os("SPACEWARS_CLOCK_PLAYER_ARTIFACTS").map(std::path::PathBuf::from);
     if let Some(output) = &output {
         std::fs::create_dir_all(output).unwrap();
@@ -124,8 +125,15 @@ fn player_duck_is_observable_and_renders_through_both_production_adapters() {
                 .events
                 .iter()
                 .filter(|event| event.blocked_by_player)
-                .count(),
-            4
+                .map(|event| event.kind)
+                .collect::<Vec<_>>(),
+            [
+                ClockEventKind::Duck,
+                ClockEventKind::Tanks,
+                ClockEventKind::Chess,
+                ClockEventKind::Cocoa,
+                ClockEventKind::Life,
+            ]
         );
         assert!(current.body_count <= 10 && current.collider_count <= 10);
         let frames = scenario.render_frames(viewport);
