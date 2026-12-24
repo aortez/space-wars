@@ -3387,14 +3387,12 @@ impl ClockState {
         let stepping = if self.active_event.is_some() {
             true
         } else {
-            let december = self
-                .reading
-                .and_then(ClockReading::date)
-                .is_some_and(|d| d.month() == 12);
             if self.chess_invite_pending_until.is_none()
-                && let Some(kind) = self
-                    .schedule
-                    .due_event_for_season(self.heard_the_time(), december)
+                && let Some(kind) = self.schedule.due_event_at(
+                    self.heard_the_time(),
+                    self.reading,
+                    self.config.life_preset,
+                )
             {
                 self.trigger_event(kind);
             }

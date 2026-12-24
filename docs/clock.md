@@ -1236,11 +1236,18 @@ available for a manual preview. **Next Event** ends Life and returns to Clock.
 The large digits, the colon and visible garden break into small square cells.
 Watch for the first growth around the edges of the numbers. New cells flash
 gold as the pattern evolves. In a rewind they flash violet as the same
-generations play back, all the way to the original reading. A wave from the
-colon then gathers the cells into the **current** time. **Look → Afterglow**
-leaves a faint live reading over the cells, including during a rewind.
+generations play back, all the way to the original reading. **Look → Afterglow**
+keeps the **current** time visible throughout.
 
-| Performance | Starting cells per digit square, before thinning | Generations per second | Longest visit | Random chance |
+If the time still reads 12:34, the four digits settle into place together.
+At 12:35 the first three digits settle in 700 ms, then the 4 becomes a 5.
+At an hour change the moving digits follow one another from right to left,
+140 ms apart. Each place loses its Afterglow as it becomes solid. A clock
+correction during the return changes the destination without starting over.
+
+![The first three digits have settled. The last 4 is still made of cells, with Embers showing the new 5 behind it.](screenshots/clock/life-minute.png)
+
+| Performance | Starting cells per digit square, before thinning | Generations per second | Longest visit | Random draw |
 | --- | --- | --- | --- | --- |
 | Bloom | 3 × 3 | 10 | 30 s | 35% |
 | Quick | 2 × 2 | 15 | 16 s | 25% |
@@ -1251,8 +1258,17 @@ leaves a faint live reading over the cells, including during a rewind.
 two seconds to reform. Bloom and Quick dissolve directly into the new face.
 Rewind allows 183 forward generations and Long rewind allows 348. Playback
 starts at 30 generations per second and slows over the last seven generations.
-In the last second the original digits fill in from the edges toward the
-colon. They hold briefly before the current time spreads back out.
+In the last second of playback the original digits fill in from the edges
+toward the colon and hold briefly.
+
+At each ordinary Calm or Demo deadline, Clock looks at the performance Life
+would play. If the next minute falls within three seconds of the planned
+start of reverse playback, eligible Life gets three times its usual weight
+in the event draw. This favors starts at seconds 37–42 for Rewind and 21–26
+for Long rewind. Clock keeps the usual deadlines, cooldowns and repeat rules.
+The table gives the preset draw before this timing preference. A board that
+settles early can still finish before the minute changes. Manual previews
+start immediately when the room is free.
 
 The board fits between the rails, canopy and floor, with at most 160 cells
 on either axis. Clock samples the active font and the shapes it draws for

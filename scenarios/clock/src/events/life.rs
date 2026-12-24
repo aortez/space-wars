@@ -38,6 +38,11 @@ struct Profile {
 }
 
 impl Profile {
+    fn for_visit(preset: Preset, seed: u64) -> (Self, StdRng) {
+        let mut rng = StdRng::seed_from_u64(seed ^ 0x4c49_4645);
+        (Self::choose(preset, &mut rng), rng)
+    }
+
     fn choose(preset: Preset, rng: &mut StdRng) -> Self {
         let preset = match preset {
             Preset::Random => match rng.random_range(0..20) {
@@ -77,6 +82,14 @@ impl Profile {
     }
 }
 
+/// Peek at the same draw capture will use, without advancing the event
+/// schedule or reserving a visit. A quiet board can still turn back early.
+pub(super) fn rewind_near_minute(preset: Preset, seed: u64, second: u8) -> bool {
+    let (profile, _) = Profile::for_visit(preset, seed);
+    let turn = TRANSITION + profile.generations as u64 * profile.generation_ticks;
+    profile.rewind && turn.abs_diff(u64::from(60 - second) * SECOND) <= 3 * SECOND
+}
+
 pub(crate) struct LifeEvent {
     profile: Profile,
     seed: u64,
@@ -97,8 +110,7 @@ pub(crate) struct LifeEvent {
 
 impl LifeEvent {
     pub fn capture(state: &ClockState, seed: u64) -> Self {
-        let mut rng = StdRng::seed_from_u64(seed ^ 0x4c49_4645);
-        let profile = Profile::choose(state.config.life_preset, &mut rng);
+        let (profile, mut rng) = Profile::for_visit(state.config.life_preset, seed);
         let layout = Layout::new(state.aspect_ratio());
         let grid = Grid::new(layout, profile.subdivisions);
         let mut board = Board::new(

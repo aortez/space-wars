@@ -92,6 +92,12 @@ pub(super) fn colon_palette(state: &ClockState) -> DigitPalette {
 pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
     let opacity = opacity(state);
     if opacity > 0.0 {
+        let digits = match &state.active_event {
+            Some(ActiveEvent::Life(event)) if event.phase == EventPhase::Reforming => {
+                super::life::digit_returns(event).map(|digit| 1.0 - digit.solid)
+            }
+            _ => [opacity; crate::DIGIT_SLOT_COUNT],
+        };
         Afterglow {
             style: match state.config.afterglow {
                 ClockAfterglow::Random => state.random_afterglow,
@@ -101,7 +107,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
             look: state.appearance(),
             tick: state.simulation_tick(),
         }
-        .draw(frame, layout, state.display());
+        .draw(frame, layout, state.display(), digits);
     }
 }
 
@@ -113,8 +119,19 @@ struct Afterglow {
 }
 
 impl Afterglow {
-    fn draw(&self, frame: &mut RenderFrame, layout: Layout, display: DisplaySnapshot) {
+    fn draw(
+        mut self,
+        frame: &mut RenderFrame,
+        layout: Layout,
+        display: DisplaySnapshot,
+        digits: [f32; crate::DIGIT_SLOT_COUNT],
+    ) {
+        let opacity = self.opacity;
         for (slot, digit) in display.digits.into_iter().enumerate() {
+            self.opacity = digits[slot];
+            if self.opacity == 0.0 {
+                continue;
+            }
             for cell in fonts::glyph(display.font, digit).cells() {
                 let center = layout.slot_cell_center(slot, cell);
                 // A stable phase per lamp, independent of which cells are lit.
@@ -122,6 +139,7 @@ impl Afterglow {
                 self.mark(frame, center, layout.pitch, index);
             }
         }
+        self.opacity = opacity;
         for (i, center) in colon_centers(layout).into_iter().enumerate() {
             self.mark(frame, center, layout.pitch, fonts::MAX_DIGIT_CELLS + i);
         }
@@ -260,7 +278,7 @@ impl ClockScenario {
                 look,
                 tick: 0,
             }
-            .draw(&mut frame, layout, display);
+            .draw(&mut frame, layout, display, [1.0; crate::DIGIT_SLOT_COUNT]);
         }
         frame
     }

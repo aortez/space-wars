@@ -136,6 +136,9 @@ fn inside(points: &[RenderPoint], p: Vec2) -> bool {
 pub(crate) struct Target {
     scenery: Vec<bool>,
     display: DisplaySnapshot,
+    /// Decide the order once. Corrections blend into the destination
+    /// without restarting a digit that has already settled.
+    pub changing: [bool; crate::DIGIT_SLOT_COUNT],
     from: Vec<f32>,
     to: Vec<bool>,
     changed: u64,
@@ -146,6 +149,7 @@ impl Target {
         Self {
             scenery,
             display,
+            changing: [false; crate::DIGIT_SLOT_COUNT],
             from: Vec::new(),
             to: Vec::new(),
             changed: 0,
@@ -164,6 +168,12 @@ impl Target {
             && self.display.font == display.font
         {
             return;
+        }
+        if self.to.is_empty() {
+            self.changing = std::array::from_fn(|slot| {
+                self.display.font != display.font
+                    || self.display.digits[slot] != display.digits[slot]
+            });
         }
         let mut next = grid.digits(layout, display);
         for (cell, scenery) in next.iter_mut().zip(&self.scenery) {

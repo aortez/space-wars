@@ -168,6 +168,23 @@ fn random_draws_one_performance_and_keeps_it_until_the_return() {
 }
 
 #[test]
+fn minute_timing_uses_the_same_random_draw_as_capture() {
+    let state = clock(Preset::Random);
+    for seed in 0..64 {
+        let visit = LifeEvent::capture(&state, seed);
+        let preset = visit.diagnostics().preset;
+        for second in [20, 21, 26, 27, 36, 37, 42, 43] {
+            let expected = match preset {
+                Preset::Rewind => (37..=42).contains(&second),
+                Preset::LongRewind => (21..=26).contains(&second),
+                _ => false,
+            };
+            assert_eq!(rewind_near_minute(Preset::Random, seed, second), expected);
+        }
+    }
+}
+
+#[test]
 fn presets_bound_the_visit_and_rewind_the_actual_generation_sequence() {
     for (preset, limit) in [
         (Preset::Bloom, 30),
@@ -251,6 +268,83 @@ fn rewind_fills_in_the_original_digits_before_the_current_time_takes_over() {
         advance(&mut state, TRANSITION / 2);
         assert!(!state.life_active());
         assert_eq!(state.reading(), ClockReading::new(13, 0, 0));
+    }
+}
+
+#[test]
+fn stable_places_settle_before_the_carry_and_stay_still() {
+    use crate::render::{ACTIVE_CELL_LAYER, filled_polygons_with_alpha};
+    let places = |state: &ClockState| {
+        let layout = Layout::new(state.aspect_ratio());
+        let cells =
+            filled_polygons_with_alpha(&ClockScenario::render_frame(state), ACTIVE_CELL_LAYER);
+        std::array::from_fn::<_, 4, _>(|slot| {
+            let origin = layout.digit_origin(slot);
+            // The normal face walks segments, Life walks glyph rows. Compare
+            // the actual lit polygons and their opacity in spatial order.
+            let mut shapes = cells
+                .iter()
+                .filter(|(points, _)| {
+                    (origin.x..origin.x + 6.0 * layout.pitch).contains(&points[0].x)
+                        && (origin.y..origin.y + 9.0 * layout.pitch).contains(&points[0].y)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            shapes.sort_by(|a, b| {
+                a.0[0]
+                    .y
+                    .total_cmp(&b.0[0].y)
+                    .then(a.0[0].x.total_cmp(&b.0[0].x))
+            });
+            shapes
+        })
+    };
+    for (start, end, changed) in [
+        ((12, 34), (12, 34), [false; 4]),
+        ((12, 34), (12, 35), [false, false, false, true]),
+        ((12, 59), (13, 0), [false, true, true, true]),
+        ((23, 59), (0, 0), [true; 4]),
+    ] {
+        let mut state = clock(Preset::Rewind);
+        read(&mut state, start.0, start.1);
+        play(&mut state);
+        read(&mut state, end.0, end.1);
+        while state.event_phase() != Some(EventPhase::Reforming) {
+            assert!(state.simulation_tick() < MAX_TICKS);
+            advance(&mut state, 1);
+        }
+        assert_eq!(life(&state).target.changing, changed);
+        let original = places(&state);
+        advance(&mut state, 7);
+        if changed == [true; 4] {
+            let first = places(&state);
+            assert!(first[..3] == original[..3]);
+            assert!(first[3] != original[3]);
+        }
+        advance(&mut state, 35);
+        let settled = places(&state);
+        advance(&mut state, 30);
+        let midway = places(&state);
+        advance(&mut state, TRANSITION - 72);
+        let final_face = places(&state);
+        assert!(!state.life_active());
+        for slot in 0..4 {
+            if !changed.contains(&true) {
+                assert!(settled[slot] != original[slot] && settled[slot] != final_face[slot]);
+            } else if !changed[slot] {
+                assert!(
+                    settled[slot] == midway[slot],
+                    "{start:?} {slot} moved during the carry"
+                );
+                assert!(
+                    settled[slot] == final_face[slot],
+                    "{start:?} {slot} moved at the handoff"
+                );
+            } else if changed.contains(&false) {
+                assert!(settled[slot] == original[slot]);
+                assert!(midway[slot] != original[slot]);
+            }
+        }
     }
 }
 

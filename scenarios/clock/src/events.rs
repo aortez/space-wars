@@ -15,10 +15,12 @@ pub(crate) mod tanks;
 #[cfg(test)]
 mod tests;
 
-use engine_common::{ClockEventKind, ClockEventProfile, ClockEventTrigger, ClockEvents};
+use engine_common::{
+    ClockEventKind, ClockEventProfile, ClockEventTrigger, ClockEvents, ClockLifePreset,
+};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
-use crate::{DisplaySnapshot, SegmentState, arena::ClockArena, layout::Layout};
+use crate::{ClockReading, DisplaySnapshot, SegmentState, arena::ClockArena, layout::Layout};
 use color_cycle::ColorCycle;
 pub use color_cycle::{COLOR_CYCLE_TICKS, DigitPalette};
 use digit_slide::{DIGIT_SLIDE_TICKS, DigitSlideEvent};
@@ -997,13 +999,14 @@ impl EventSchedule {
 
     #[cfg(test)]
     pub fn due_event(&mut self, synchronized: bool) -> Option<ClockEventKind> {
-        self.due_event_for_season(synchronized, false)
+        self.due_event_at(synchronized, None, ClockLifePreset::Random)
     }
 
-    pub fn due_event_for_season(
+    pub fn due_event_at(
         &mut self,
         synchronized: bool,
-        december: bool,
+        reading: Option<ClockReading>,
+        life_preset: ClockLifePreset,
     ) -> Option<ClockEventKind> {
         if !synchronized
             || self.lifecycle != EventLifecycle::Idle
@@ -1028,13 +1031,28 @@ impl EventSchedule {
         if eligible.len() > 1 {
             eligible.retain(|kind| Some(*kind) != self.last_kind);
         }
-        if !december {
+        let december = reading
+            .and_then(ClockReading::date)
+            .is_some_and(|d| d.month() == 12);
+        // A minute change near the turn lets the cells wind back to one
+        // reading and settle on another. Only weight a visit already eligible
+        // at this deadline, after the repeat and cooldown checks.
+        let rollover = eligible.contains(&ClockEventKind::Life)
+            && reading.is_some_and(|r| {
+                life::rewind_near_minute(
+                    life_preset,
+                    self.next_seed(ClockEventKind::Life),
+                    r.second(),
+                )
+            });
+        if !december && !rollover {
             return Some(eligible[self.rng.random_range(0..eligible.len())]);
         }
         // On December dates, weight winter Snow and Fireside Cocoa higher so
         // holiday scenes appear regularly alongside the rest of the catalog.
         let weight = |kind: ClockEventKind| match kind {
-            ClockEventKind::Snow | ClockEventKind::Cocoa => 3usize,
+            ClockEventKind::Snow | ClockEventKind::Cocoa if december => 3usize,
+            ClockEventKind::Life if rollover => 3,
             _ => 1usize,
         };
         let total: usize = eligible.iter().map(|&kind| weight(kind)).sum();
