@@ -9,7 +9,35 @@ escape from Spacewars' rotating 60 m planet.
 
 ```sh
 cargo run --locked --profile ci -p engine-client -- --scenario spacewars-escape --seed 42
+cargo run --locked --profile ci -p engine-client -- --scenario spacewars-escape-auto --seed 42
 ```
+
+## Autonomous launch and seamless manual takeover
+
+`spacewars-escape-auto` runs the same rotating-planet escape pad under the
+canonical closed-loop `Launcher` controller
+(`crates/engine-rapier/src/spaceling/shelter/launch.rs`). Every step drives the
+spaceling through the same 60 Hz walk, jetpack, grip, tool, and valve action
+packets as a human player:
+
+- **Closed-loop pad frame:** `Launcher` derives all approach, grip, press,
+  seating, clamping, and standoff targets live from the motor, loading table,
+  stop, and payload bodies in the pad's own frame (no hardcoded world
+  coordinates or tick schedules), working identically across flat labs, tilted
+  pads, and Spacewars' rotating 60 m planet.
+- **Full autonomous sequence:** Pegs the stop, crosses the exhaust pit, pegs
+  the loading table, hauls and presses both `11.25 kg` workshop boards into the
+  `PropellantTank`, seats and clamps the `35.0 kg` fueled tank onto the spent
+  motor nose, retreats `2.65 m` clear onto the left rock bank, and holds the
+  valve through burnout to planetary escape.
+- **Seamless handoff & safety:** Any movement, grip, tool, valve, or mining
+  input yields immediate manual control (pressing **R** restarts the autonomous
+  run). `Launcher::resume` picks up cleanly from any partial manual setup, and
+  cratered sills or a blocked exhaust shaft halt cleanly (`LaunchStage::Stopped`)
+  without wasting propellant.
+- **Sawyer continuity:** Automated tests verify that boards milled by canonical
+  `Sawyer` match `spacewars-escape` feedstock in dimensions, `11.25 kg` mass,
+  and rotational inertia, and fuel an unassisted autonomous planetary escape.
 
 ## Working the escape pad
 
@@ -72,6 +100,7 @@ cargo test --locked --profile ci -p engine-rapier --lib set_collider_mass_proper
 cargo test --locked --profile ci -p engine-rapier --lib thruster::
 cargo test --locked --profile ci -p engine-rapier --lib spaceling::joinery::fuel::
 cargo test --locked --profile ci -p engine-rapier --lib spaceling::joinery::launch::
+cargo test --locked --profile ci -p engine-rapier --lib spaceling::shelter::launch::
 cargo test --locked --profile ci -p scenario-spacewars --lib surface_sortie::launch::
 cargo test --locked --profile ci -p engine-client --bin engine-client client_scenarios::
 ```

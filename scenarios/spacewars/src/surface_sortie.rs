@@ -27,6 +27,7 @@ pub mod destination_cover;
 mod field_trial;
 pub use field_trial::FieldBuildObservation;
 pub(crate) mod launch;
+pub use engine_rapier::spaceling::shelter::launch::{LaunchStage, Launcher};
 pub use launch::{LaunchObservation, TankObservation};
 pub(crate) mod workshop;
 pub use workshop::WorkshopObservation;
