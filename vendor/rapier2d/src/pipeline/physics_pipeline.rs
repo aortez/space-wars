@@ -81,6 +81,13 @@ impl PhysicsPipeline {
         }
     }
 
+    /// Number of overflow compound entries currently cached by the CCD
+    /// thickness cache (diagnostic helper).
+    #[cfg(feature = "ccd-diagnostics")]
+    pub fn ccd_overflow_cache_len(&self) -> usize {
+        self.ccd_thicknesses.overflow_len()
+    }
+
     fn clear_modified_colliders(
         &mut self,
         colliders: &mut ColliderSet,

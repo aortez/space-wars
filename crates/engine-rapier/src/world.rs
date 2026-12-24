@@ -4931,6 +4931,7 @@ impl PhysicsWorld {
             });
             self.contact_events.reserve(sort_keys.len());
             let mut has_equal_impulse_tie = false;
+            let mut prev_imp_desc = 0u32;
             for key in sort_keys.iter() {
                 let ev = raw_events[key.idx as usize];
                 if let Some(last) = self.contact_events.last_mut()
@@ -4941,14 +4942,17 @@ impl PhysicsWorld {
                         last.subshape_b,
                     ) == (ev.collider_a, ev.subshape_a, ev.collider_b, ev.subshape_b)
                 {
-                    // When two occurrences share the winning impulse magnitude
-                    // (including signed-zero payload differences), fall back to
-                    // sorting `ContactEvent` directly so unstable tie-breaking
-                    // matches the unindexed path bit-for-bit.
-                    if last.impulse_magnitude.to_bits() == ev.impulse_magnitude.to_bits() {
+                    // When any two occurrences in the same collider/subshape
+                    // group share an impulse magnitude (including weaker ties
+                    // whose `minimum_separation` reduction can depend on -0.0
+                    // vs +0.0 order), fall back to sorting `ContactEvent`
+                    // directly so unstable tie-breaking matches the unindexed
+                    // path bit-for-bit.
+                    if prev_imp_desc == key.imp_desc {
                         has_equal_impulse_tie = true;
                         break;
                     }
+                    prev_imp_desc = key.imp_desc;
                     last.minimum_separation = match (last.minimum_separation, ev.minimum_separation)
                     {
                         (Some(a), Some(b)) => Some(a.min(b)),
@@ -4956,6 +4960,7 @@ impl PhysicsWorld {
                         (None, None) => None,
                     };
                 } else {
+                    prev_imp_desc = key.imp_desc;
                     self.contact_events.push(ev);
                 }
             }

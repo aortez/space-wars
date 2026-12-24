@@ -24,7 +24,7 @@ use parry::utils::hashmap::HashMap;
 #[derive(Default)]
 pub(crate) struct ThicknessCache {
     slots: Vec<(u64, Real)>,
-    overflow_compounds: HashMap<ColliderHandle, (u64, Real)>,
+    overflow_compounds: HashMap<u32, (u64, Real)>,
     /// Cached inner clear disk `(center, r_in)` for one static polyline per step.
     #[cfg(feature = "dim2")]
     polyline_disk: Option<(ColliderHandle, Option<(Vector, Real)>)>,
@@ -46,15 +46,22 @@ impl ThicknessCache {
         {
             self.polyline_disk = None;
         }
-        // Drop removed overflow entries so long runs cannot accumulate stale
-        // map keys; in-range slots self-invalidate via `shape_version`.
+        // Drop removed overflow entries when PhysicsPipeline observes removals;
+        // keying by arena slot also keeps entries bounded if another pipeline
+        // consumes `removed_colliders` before the next physics step.
         if !self.overflow_compounds.is_empty() {
             for &handle in removed_colliders {
-                if handle.into_raw_parts().0 as usize >= Self::SLOT_LIMIT {
-                    self.overflow_compounds.swap_remove(&handle);
+                let slot = handle.into_raw_parts().0;
+                if slot as usize >= Self::SLOT_LIMIT {
+                    self.overflow_compounds.swap_remove(&slot);
                 }
             }
         }
+    }
+
+    #[cfg(feature = "ccd-diagnostics")]
+    pub(crate) fn overflow_len(&self) -> usize {
+        self.overflow_compounds.len()
     }
 
     #[inline]
@@ -69,16 +76,17 @@ impl ThicknessCache {
             return Self::measure(collider);
         }
 
-        let slot = handle.into_raw_parts().0 as usize;
+        let raw_slot = handle.into_raw_parts().0;
+        let slot = raw_slot as usize;
         if slot >= Self::SLOT_LIMIT {
             if collider.shape.as_compound().is_some() {
-                if let Some(&(cached_ver, val)) = self.overflow_compounds.get(&handle)
+                if let Some(&(cached_ver, val)) = self.overflow_compounds.get(&raw_slot)
                     && cached_ver == version
                 {
                     return val;
                 }
                 let val = Self::measure(collider);
-                self.overflow_compounds.insert(handle, (version, val));
+                self.overflow_compounds.insert(raw_slot, (version, val));
                 return val;
             }
             return Self::measure(collider);

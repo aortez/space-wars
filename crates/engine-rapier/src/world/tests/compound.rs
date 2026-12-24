@@ -2127,7 +2127,7 @@ fn ccd_thickness_cache_invalidates_after_inplace_shape_mut_and_collision_pipelin
         mover_body,
         BodySpec {
             kind: BodyKind::Dynamic,
-            position: Vec2::new(-8.0, 0.0),
+            position: Vec2::new(-6.0, 0.0),
             linear_velocity: Vec2::new(120.0, 0.0),
             ccd_enabled: true,
             can_sleep: false,
@@ -2136,17 +2136,28 @@ fn ccd_thickness_cache_invalidates_after_inplace_shape_mut_and_collision_pipelin
         &[ColliderSpec::ball(mover_col, 0.1)],
     ));
     let dt = 1.0 / 60.0;
-    // Populate persistent thickness cache with wall radius 5.0.
+    // Populate persistent thickness cache with wall radius 5.0: sweeping from
+    // -6.0 to -4.0 overlaps the radius-5.0 wall's AABB, so `TOIEntry` queries
+    // the wall's thickness (5.0) and defers to narrow-phase because the 2.0
+    // step displacement is smaller than the combined thickness (5.1).
     world.step(dt);
+    let warm_x = world.motion(mover_body).unwrap().position.x;
+    assert!(
+        (warm_x - (-4.0)).abs() < 0.05,
+        "warm-up step must sweep into radius-5.0 wall and cache thickness 5.0 (x={warm_x})"
+    );
 
     // Shrink the wall in place via `shape_mut()` (same Arc address) and let an
     // intervening `CollisionPipeline::step` consume `modified_colliders`.
     let wall_h = world.collider_handle(wall_col).unwrap();
+    let ptr_before = world.raw.colliders[wall_h].shared_shape().0.as_ref() as *const _ as *const ();
     world.raw.colliders[wall_h]
         .shape_mut()
         .as_ball_mut()
         .unwrap()
         .radius = 0.2;
+    let ptr_after = world.raw.colliders[wall_h].shared_shape().0.as_ref() as *const _ as *const ();
+    assert_eq!(ptr_before, ptr_after, "shape_mut must mutate in place");
     let mut col_pipeline = CollisionPipeline::new();
     col_pipeline.step(
         world.raw.integration_parameters.prediction_distance(),
@@ -2165,17 +2176,17 @@ fn ccd_thickness_cache_invalidates_after_inplace_shape_mut_and_collision_pipelin
 
     let final_x = world.motion(mover_body).unwrap().position.x;
     assert!(
-        final_x < 0.0,
-        "CCD mover tunneled past shrunk ball after intervening CollisionPipeline::step (x={final_x})"
+        final_x > -0.9 && final_x < 0.0,
+        "CCD mover must advance and stop at shrunk ball instead of tunneling or stalling (x={final_x})"
     );
 }
 
 #[test]
 fn ccd_thickness_cache_invalidates_across_worlds_and_overflow_compounds() {
     use rapier2d::prelude::{
-        BroadPhaseBvh, CCDSolver, ColliderBuilder, ColliderSet, CollisionPipeline, ImpulseJointSet,
-        IntegrationParameters, IslandManager, MultibodyJointSet, NarrowPhase, PhysicsPipeline,
-        RigidBodyBuilder, RigidBodySet, SharedShape, Vector,
+        BroadPhaseBvh, CCDSolver, ColliderBuilder, ColliderSet, CollisionPipeline, Compound,
+        ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet, NarrowPhase,
+        PhysicsPipeline, RigidBodyBuilder, RigidBodySet, SharedShape, Vector,
     };
 
     let mut pipeline = PhysicsPipeline::new();
@@ -2185,7 +2196,12 @@ fn ccd_thickness_cache_invalidates_across_worlds_and_overflow_compounds() {
         ..Default::default()
     };
 
-    // World 1 caches slot 0 at radius 5.0, then drops its allocation.
+    // Keep one SharedShape alive across worlds so we can deterministically
+    // reuse the exact same Arc address at arena slot 0 with a smaller radius.
+    let mut wall_shape = SharedShape::ball(5.0);
+    let wall_ptr_before = wall_shape.0.as_ref() as *const _ as *const ();
+
+    // World 1 caches slot 0 at radius 5.0 by sweeping the mover into it.
     {
         let mut bodies = RigidBodySet::new();
         let mut colliders = ColliderSet::new();
@@ -2197,10 +2213,14 @@ fn ccd_thickness_cache_invalidates_across_worlds_and_overflow_compounds() {
         let mut ccd = CCDSolver::new();
 
         let wall = bodies.insert(RigidBodyBuilder::fixed().build());
-        colliders.insert_with_parent(ColliderBuilder::ball(5.0).build(), wall, &mut bodies);
+        colliders.insert_with_parent(
+            ColliderBuilder::new(wall_shape.clone()).build(),
+            wall,
+            &mut bodies,
+        );
         let mover = bodies.insert(
             RigidBodyBuilder::dynamic()
-                .translation(Vector::new(-8.0, 0.0))
+                .translation(Vector::new(-6.0, 0.0))
                 .linvel(Vector::new(120.0, 0.0))
                 .ccd_enabled(true)
                 .can_sleep(false)
@@ -2221,10 +2241,26 @@ fn ccd_thickness_cache_invalidates_across_worlds_and_overflow_compounds() {
             &(),
             &(),
         );
+        let warm_x = bodies[mover].translation().x;
+        assert!(
+            (warm_x - (-4.0)).abs() < 0.05,
+            "World 1 warm-up must sweep into radius-5.0 wall and cache thickness 5.0 (x={warm_x})"
+        );
     }
 
-    // World 2 reuses the same `PhysicsPipeline` with slot 0 at radius 0.2 and
-    // an overflow compound at slot >= 1024 edited in place across CollisionPipeline.
+    // Mutate the released SharedShape in place to radius 0.2 (identical Arc
+    // address, identical slot 0 / generation 0 in World 2).
+    wall_shape.make_mut().as_ball_mut().unwrap().radius = 0.2;
+    let wall_ptr_after = wall_shape.0.as_ref() as *const _ as *const ();
+    assert_eq!(
+        wall_ptr_before, wall_ptr_after,
+        "cross-world fixture must reuse exact Arc address"
+    );
+
+    // World 2 reuses the same `PhysicsPipeline` with slot 0 at radius 0.2.
+    // Let `CollisionPipeline::step` consume the wall's `modified_colliders`
+    // before inserting the active mover so physics registers the mover in
+    // `islands` while never seeing `wall` as modified.
     let mut bodies = RigidBodySet::new();
     let mut colliders = ColliderSet::new();
     let mut bp = BroadPhaseBvh::new();
@@ -2235,16 +2271,9 @@ fn ccd_thickness_cache_invalidates_across_worlds_and_overflow_compounds() {
     let mut ccd = CCDSolver::new();
 
     let wall = bodies.insert(RigidBodyBuilder::fixed().build());
-    colliders.insert_with_parent(ColliderBuilder::ball(0.2).build(), wall, &mut bodies);
-    let mover = bodies.insert(
-        RigidBodyBuilder::dynamic()
-            .translation(Vector::new(-1.0, 0.0))
-            .linvel(Vector::new(120.0, 0.0))
-            .ccd_enabled(true)
-            .can_sleep(false)
-            .build(),
-    );
-    colliders.insert_with_parent(ColliderBuilder::ball(0.1).build(), mover, &mut bodies);
+    let wall_col =
+        colliders.insert_with_parent(ColliderBuilder::new(wall_shape).build(), wall, &mut bodies);
+    assert_eq!(wall_col.into_raw_parts(), (0, 0));
     let mut col_pipeline = CollisionPipeline::new();
     col_pipeline.step(
         params.prediction_distance(),
@@ -2256,6 +2285,16 @@ fn ccd_thickness_cache_invalidates_across_worlds_and_overflow_compounds() {
         &(),
         &(),
     );
+
+    let mover = bodies.insert(
+        RigidBodyBuilder::dynamic()
+            .translation(Vector::new(-1.0, 0.0))
+            .linvel(Vector::new(120.0, 0.0))
+            .ccd_enabled(true)
+            .can_sleep(false)
+            .build(),
+    );
+    colliders.insert_with_parent(ColliderBuilder::ball(0.1).build(), mover, &mut bodies);
     pipeline.step(
         Vector::ZERO,
         &params,
@@ -2272,8 +2311,8 @@ fn ccd_thickness_cache_invalidates_across_worlds_and_overflow_compounds() {
     );
     let x_slot0 = bodies[mover].translation().x;
     assert!(
-        x_slot0 < 0.0,
-        "CCD mover tunneled past World 2 slot-0 ball (x={x_slot0})"
+        x_slot0 > -0.9 && x_slot0 < 0.0,
+        "CCD mover must advance and stop at World 2 slot-0 ball (x={x_slot0})"
     );
 
     // Push past the 1,024-slot fast table into `overflow_compounds`.
@@ -2289,7 +2328,7 @@ fn ccd_thickness_cache_invalidates_across_worlds_and_overflow_compounds() {
             .translation(Vector::new(0.0, 20.0))
             .build(),
     );
-    let ov_col = colliders.insert_with_parent(
+    let mut ov_col = colliders.insert_with_parent(
         ColliderBuilder::compound(vec![(
             rapier2d::math::Pose::IDENTITY,
             SharedShape::ball(5.0),
@@ -2299,7 +2338,7 @@ fn ccd_thickness_cache_invalidates_across_worlds_and_overflow_compounds() {
         &mut bodies,
     );
     assert!(ov_col.into_raw_parts().0 >= 1024);
-    bodies[mover].set_translation(Vector::new(-8.0, 20.0), true);
+    bodies[mover].set_translation(Vector::new(-6.0, 20.0), true);
     bodies[mover].set_linvel(Vector::new(120.0, 0.0), true);
     pipeline.step(
         Vector::ZERO,
@@ -2315,12 +2354,30 @@ fn ccd_thickness_cache_invalidates_across_worlds_and_overflow_compounds() {
         &(),
         &(),
     );
+    let warm_ov_x = bodies[mover].translation().x;
+    assert!(
+        (warm_ov_x - (-4.0)).abs() < 0.05,
+        "overflow compound warm-up must sweep into radius-5.0 wall and cache thickness 5.0 (x={warm_ov_x})"
+    );
+    #[cfg(feature = "ccd-diagnostics")]
+    assert_eq!(
+        pipeline.ccd_overflow_cache_len(),
+        1,
+        "overflow compound warm-up must populate the overflow thickness cache"
+    );
 
-    // Replace the overflow compound shape with radius 0.2 and consume modified_colliders.
-    colliders[ov_col].set_shape(SharedShape::compound(vec![(
+    // Mutate the overflow compound IN PLACE via `shape_mut()` (same handle,
+    // same Arc address) and consume `modified_colliders` via CollisionPipeline.
+    let ov_ptr_before = colliders[ov_col].shared_shape().0.as_ref() as *const _ as *const ();
+    *colliders[ov_col].shape_mut().as_compound_mut().unwrap() = Compound::new(vec![(
         rapier2d::math::Pose::IDENTITY,
         SharedShape::ball(0.2),
-    )]));
+    )]);
+    let ov_ptr_after = colliders[ov_col].shared_shape().0.as_ref() as *const _ as *const ();
+    assert_eq!(
+        ov_ptr_before, ov_ptr_after,
+        "overflow compound shape_mut must mutate in place"
+    );
     col_pipeline.step(
         params.prediction_distance(),
         &mut islands,
@@ -2349,8 +2406,64 @@ fn ccd_thickness_cache_invalidates_across_worlds_and_overflow_compounds() {
     );
     let x_overflow = bodies[mover].translation().x;
     assert!(
-        x_overflow < 0.0,
-        "CCD mover tunneled past shrunk overflow compound (x={x_overflow})"
+        x_overflow > -0.9 && x_overflow < 0.0,
+        "CCD mover must advance and stop at shrunk overflow compound (x={x_overflow})"
+    );
+
+    // Repeatedly remove and recreate the overflow compound across intervening
+    // CollisionPipeline steps (which consume `removed_colliders`), verifying
+    // the slot-keyed overflow cache stays bounded at 1 entry and never serves
+    // stale measurements.
+    let ov_slot = ov_col.into_raw_parts().0;
+    for _ in 0..32 {
+        colliders.remove(ov_col, &mut islands, &mut bodies, true);
+        col_pipeline.step(
+            params.prediction_distance(),
+            &mut islands,
+            &mut bp,
+            &mut np,
+            &mut bodies,
+            &mut colliders,
+            &(),
+            &(),
+        );
+        ov_col = colliders.insert_with_parent(
+            ColliderBuilder::compound(vec![(
+                rapier2d::math::Pose::IDENTITY,
+                SharedShape::ball(0.2),
+            )])
+            .build(),
+            ov_wall,
+            &mut bodies,
+        );
+        assert_eq!(ov_col.into_raw_parts().0, ov_slot);
+        bodies[mover].set_translation(Vector::new(-1.0, 20.0), true);
+        bodies[mover].set_linvel(Vector::new(120.0, 0.0), true);
+        pipeline.step(
+            Vector::ZERO,
+            &params,
+            &mut islands,
+            &mut bp,
+            &mut np,
+            &mut bodies,
+            &mut colliders,
+            &mut joints,
+            &mut mb,
+            &mut ccd,
+            &(),
+            &(),
+        );
+        let x_recreated = bodies[mover].translation().x;
+        assert!(
+            x_recreated > -0.9 && x_recreated < 0.0,
+            "recreated overflow compound must stop mover (x={x_recreated})"
+        );
+    }
+    #[cfg(feature = "ccd-diagnostics")]
+    assert_eq!(
+        pipeline.ccd_overflow_cache_len(),
+        1,
+        "overflow thickness cache must overwrite reused arena slots rather than accumulate generations"
     );
 }
 
@@ -2407,45 +2520,147 @@ fn separating_contact_with_negative_zero_friction_preserves_signed_zero_tangent_
 
 #[test]
 fn overflowing_normal_impulse_with_zero_friction_panics_like_checked_clamp() {
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
-            gravity: Vec2::ZERO,
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::ZERO,
+        ..Default::default()
+    });
+    let (_, floor_b, floor_c) = ball_ids(1);
+    let mut floor_spec = ColliderSpec::ball(floor_c, 0.5);
+    floor_spec.friction = 0.0;
+    assert!(world.insert_body(
+        floor_b,
+        BodySpec {
+            kind: BodyKind::Fixed,
             ..Default::default()
-        });
-        let (_, floor_b, floor_c) = ball_ids(1);
-        let mut floor_spec = ColliderSpec::ball(floor_c, 0.5);
-        floor_spec.friction = 0.0;
-        assert!(world.insert_body(
-            floor_b,
-            BodySpec {
-                kind: BodyKind::Fixed,
-                ..Default::default()
-            },
-            &[floor_spec],
-        ));
-        let (_, ball_b, ball_c) = ball_ids(2);
-        let mut ball_spec = ColliderSpec::ball(ball_c, 0.5);
-        ball_spec.friction = 0.0;
-        ball_spec.mass_properties = Some(ColliderMassProperties {
-            center: Vec2::ZERO,
-            mass: 1.0e18,
-            inertia: 1.0e18,
-        });
-        assert!(world.insert_body(
-            ball_b,
-            BodySpec {
-                kind: BodyKind::Dynamic,
-                position: Vec2::new(0.0, 1.0),
-                linear_velocity: Vec2::new(0.0, -1.0e21),
-                can_sleep: false,
-                ..Default::default()
-            },
-            &[ball_spec],
-        ));
+        },
+        &[floor_spec],
+    ));
+    let (_, ball_b, ball_c) = ball_ids(2);
+    let mut ball_spec = ColliderSpec::ball(ball_c, 0.5);
+    ball_spec.friction = 0.0;
+    ball_spec.mass_properties = Some(ColliderMassProperties {
+        center: Vec2::ZERO,
+        mass: 1.0e18,
+        inertia: 1.0e18,
+    });
+    assert!(world.insert_body(
+        ball_b,
+        BodySpec {
+            kind: BodyKind::Dynamic,
+            position: Vec2::new(0.0, 1.0),
+            linear_velocity: Vec2::new(0.0, -1.0e21),
+            can_sleep: false,
+            ..Default::default()
+        },
+        &[ball_spec],
+    ));
+
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         world.step(1.0 / 60.0);
     }));
-    assert!(
-        res.is_err(),
-        "0.0 * inf friction limit must hit checked clamp panic instead of propagating NaN"
+    let err = res.expect_err(
+        "0.0 * inf friction limit must hit checked clamp panic instead of propagating NaN",
     );
+    let msg = err
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| err.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("");
+    assert!(
+        msg.contains("min > max") || msg.contains("NaN"),
+        "expected checked f32::clamp panic, got: {msg:?}"
+    );
+}
+
+#[test]
+fn rebuild_events_preserves_signed_zero_separation_on_weaker_impulse_ties() {
+    let mk_event = |entity_a: u64, entity_b: u64, impulse: f32, sep: Option<f32>| ContactEvent {
+        collider_a: ColliderId::new(PhysicsId::new(entity_a), ColliderRole::new(1), 0),
+        subshape_a: None,
+        collider_b: ColliderId::new(PhysicsId::new(entity_b), ColliderRole::new(1), 0),
+        subshape_b: None,
+        point: Some(Vec2::ZERO),
+        local_contact_a: None,
+        local_contact_b: None,
+        normal: Vec2::X,
+        impulse: Vec2::new(impulse, 0.0),
+        impulse_magnitude: impulse,
+        solver_contacts: 1,
+        minimum_separation: sep,
+    };
+
+    // 21 events matching the insertion/quicksort threshold where compact 40B
+    // keys and direct 128B ContactEvents diverge on weaker equal-impulse ties
+    // (`[2.0, 1.0, 1.0]` with `[0.0001, -0.0, +0.0]` separations).
+    let mut raw = Vec::new();
+    for i in 0..18u64 {
+        raw.push(mk_event(10 + (17 - i), 100 + i, 3.0 + i as f32, Some(0.01)));
+    }
+    raw.push(mk_event(1, 2, 1.0, Some(-0.0)));
+    raw.push(mk_event(1, 2, 2.0, Some(0.0001)));
+    raw.push(mk_event(1, 2, 1.0, Some(0.0)));
+
+    let mut reference = raw.clone();
+    reference.sort_unstable_by(|left, right| {
+        (
+            left.collider_a,
+            left.subshape_a,
+            left.collider_b,
+            left.subshape_b,
+        )
+            .cmp(&(
+                right.collider_a,
+                right.subshape_a,
+                right.collider_b,
+                right.subshape_b,
+            ))
+            .then_with(|| right.impulse_magnitude.total_cmp(&left.impulse_magnitude))
+    });
+    reference.dedup_by(|removed, retained| {
+        let same = (
+            removed.collider_a,
+            removed.subshape_a,
+            removed.collider_b,
+            removed.subshape_b,
+        ) == (
+            retained.collider_a,
+            retained.subshape_a,
+            retained.collider_b,
+            retained.subshape_b,
+        );
+        if same {
+            retained.minimum_separation = retained
+                .minimum_separation
+                .into_iter()
+                .chain(removed.minimum_separation)
+                .reduce(f32::min);
+        }
+        same
+    });
+
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig::default());
+    {
+        let mut collected = world
+            .contact_event_collector
+            .events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        collected.extend_from_slice(&raw);
+    }
+    world.rebuild_events();
+
+    assert_eq!(world.contact_events().len(), reference.len());
+    for (got, want) in world.contact_events().iter().zip(reference.iter()) {
+        assert_eq!(got.collider_a, want.collider_a);
+        assert_eq!(got.collider_b, want.collider_b);
+        assert_eq!(
+            got.impulse_magnitude.to_bits(),
+            want.impulse_magnitude.to_bits()
+        );
+        assert_eq!(
+            got.minimum_separation.map(f32::to_bits),
+            want.minimum_separation.map(f32::to_bits),
+            "signed-zero minimum_separation bits must match direct ContactEvent sort"
+        );
+    }
 }
