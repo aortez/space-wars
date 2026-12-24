@@ -322,6 +322,39 @@ impl QueueSnapshot {
             .map(|i| i.id)
     }
 
+    /// Indices of all active (`Running`) and pending (`Queued`) items in their
+    /// exact unified FIFO order.
+    pub fn active_and_queued_indices(&self) -> Vec<usize> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| {
+                matches!(
+                    item.status,
+                    QueueJobStatus::Running | QueueJobStatus::Queued
+                )
+                .then_some(idx)
+            })
+            .collect()
+    }
+
+    /// ID of the job currently at the front (slot 0) of the active+pending list.
+    pub fn front_active_or_queued_id(&self) -> Option<u64> {
+        self.items
+            .iter()
+            .find(|i| matches!(i.status, QueueJobStatus::Running | QueueJobStatus::Queued))
+            .map(|i| i.id)
+    }
+
+    /// True when a `Running` job has been pushed below slot 0 by a reorder and
+    /// is yielding to whichever `Queued` job now sits at slot 0.
+    pub fn is_yielding(&self) -> bool {
+        matches!(
+            (self.running_id(), self.front_active_or_queued_id()),
+            (Some(running), Some(front)) if running != front
+        )
+    }
+
     pub fn next_queued_id(&self) -> Option<u64> {
         self.items
             .iter()
@@ -391,45 +424,73 @@ impl QueueSnapshot {
         Ok(())
     }
 
-    /// Reorders a `Queued` item relative to other `Queued` items (`delta < 0`
-    /// moves earlier in FIFO order, `delta > 0` moves later).
+    /// Reorders any active (`Running`) or pending (`Queued`) item across the
+    /// unified active+pending FIFO list (`delta < 0` moves earlier, `delta > 0`
+    /// moves later). Moving a `Queued` item ahead of `Running` (or moving
+    /// `Running` down) schedules a graceful yield at the generation boundary;
+    /// moving `Running` back to slot 0 cancels the pending yield.
     pub fn move_item(&mut self, id: u64, delta: i32) -> Result<(), String> {
         if delta == 0 {
             return Ok(());
         }
-        let queued_indices: Vec<usize> = self
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, item)| (item.status == QueueJobStatus::Queued).then_some(idx))
-            .collect();
-        let Some(qpos) = queued_indices
+        let active_indices = self.active_and_queued_indices();
+        let Some(pos) = active_indices
             .iter()
             .position(|&idx| self.items[idx].id == id)
         else {
-            return Err(format!("Queued job #{id} not found"));
+            return Err(format!("Active or queued job #{id} not found"));
         };
-        let target_qpos = (qpos as isize + delta as isize)
-            .clamp(0, queued_indices.len().saturating_sub(1) as isize)
+        let target_pos = (pos as isize + delta as isize)
+            .clamp(0, active_indices.len().saturating_sub(1) as isize)
             as usize;
-        if target_qpos == qpos {
+        if target_pos == pos {
             return Ok(());
         }
-        let mut cursor = qpos;
-        if target_qpos < qpos {
-            while cursor > target_qpos {
+        let mut cursor = pos;
+        if target_pos < pos {
+            while cursor > target_pos {
                 self.items
-                    .swap(queued_indices[cursor], queued_indices[cursor - 1]);
+                    .swap(active_indices[cursor], active_indices[cursor - 1]);
                 cursor -= 1;
             }
         } else {
-            while cursor < target_qpos {
+            while cursor < target_pos {
                 self.items
-                    .swap(queued_indices[cursor], queued_indices[cursor + 1]);
+                    .swap(active_indices[cursor], active_indices[cursor + 1]);
                 cursor += 1;
             }
         }
         Ok(())
+    }
+
+    /// Moves a yielding `Running` job back to slot 0 so it continues uninterrupted.
+    pub fn cancel_yield(&mut self) -> Result<(), String> {
+        let Some(rid) = self.running_id() else {
+            return Ok(());
+        };
+        let active_indices = self.active_and_queued_indices();
+        let Some(pos) = active_indices
+            .iter()
+            .position(|&idx| self.items[idx].id == rid)
+        else {
+            return Ok(());
+        };
+        if pos == 0 {
+            return Ok(());
+        }
+        self.move_item(rid, -(pos as i32))
+    }
+
+    /// Parks a yielding `Running` job back to `Queued` in its exact current
+    /// slot, preserving its saved run directory, generation count, and
+    /// accumulated active runtime so it resumes cleanly later.
+    pub fn park_running(&mut self, id: u64) {
+        if let Some(item) = self.item_mut(id)
+            && item.status == QueueJobStatus::Running
+        {
+            item.status = QueueJobStatus::Queued;
+            item.reason = None;
+        }
     }
 
     pub fn clear_queued(&mut self) -> usize {
@@ -783,5 +844,89 @@ mod tests {
             evaluate_stop_reason(q.item(id).unwrap(), 100, 100, 0, Some(0)).map(|(s, _)| s),
             Some(QueueJobStatus::Completed)
         );
+    }
+
+    #[test]
+    fn unified_reorder_supports_preempt_yield_cancel_and_park_resume() {
+        let mut q = QueueSnapshot::default();
+        let id1 = q
+            .enqueue(
+                Some("tank-a".into()),
+                QueueJobSpec::Train {
+                    config: TrainerConfig::clock_tank(),
+                    seed: None,
+                },
+                QueueStopConditions {
+                    max_minutes: Some(120),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let id2 = q
+            .enqueue(
+                Some("crow-b".into()),
+                QueueJobSpec::Train {
+                    config: TrainerConfig::clock_crow(),
+                    seed: None,
+                },
+                QueueStopConditions::default(),
+                false,
+            )
+            .unwrap();
+        let id3 = q
+            .enqueue(
+                Some("duck-c".into()),
+                QueueJobSpec::Train {
+                    config: TrainerConfig::curriculum_2d(),
+                    seed: None,
+                },
+                QueueStopConditions::default(),
+                false,
+            )
+            .unwrap();
+
+        q.mark_running(
+            id1,
+            CreatureTask::ClockTank,
+            "run-tank-a".into(),
+            12,
+            2000,
+            Some(0),
+        );
+        q.update_progress(id1, 12, 2000, 640, Some(0));
+        assert!(!q.is_yielding());
+        assert_eq!(q.front_active_or_queued_id(), Some(id1));
+
+        // Promote #2 ahead of LIVE #1 -> enters yielding state.
+        q.move_item(id2, -1).unwrap();
+        assert!(q.is_yielding());
+        assert_eq!(q.front_active_or_queued_id(), Some(id2));
+        assert_eq!(q.next_queued_id(), Some(id2));
+
+        // Cancel yield moves LIVE #1 back to slot 0 cleanly.
+        q.cancel_yield().unwrap();
+        assert!(!q.is_yielding());
+        assert_eq!(q.front_active_or_queued_id(), Some(id1));
+
+        // Push LIVE #1 down two slots behind both #2 and #3, then park it.
+        q.move_item(id1, 2).unwrap();
+        assert!(q.is_yielding());
+        assert_eq!(
+            q.active_and_queued_indices()
+                .into_iter()
+                .map(|idx| q.items[idx].id)
+                .collect::<Vec<_>>(),
+            vec![id2, id3, id1]
+        );
+        q.park_running(id1);
+        assert!(!q.is_yielding());
+        let parked = q.item(id1).unwrap();
+        assert_eq!(parked.status, QueueJobStatus::Queued);
+        assert_eq!(parked.run_dir_name.as_deref(), Some("run-tank-a"));
+        assert_eq!(parked.completed_generations, 12);
+        assert_eq!(parked.elapsed_seconds, 640);
+        // FIFO now launches #2, then #3, and finally resumes parked #1.
+        assert_eq!(q.next_queued_id(), Some(id2));
     }
 }

@@ -1119,7 +1119,8 @@ impl Trainer {
     }
 
     pub fn run_generation(&mut self) -> Result<Generation, String> {
-        self.score_generation(false, |_, _, _| {}, None)
+        self.score_generation(false, None, |_, _, _| {}, None)?
+            .ok_or_else(|| "Generation aborted unexpectedly".into())
     }
 
     pub fn run_generation_with(
@@ -1135,7 +1136,13 @@ impl Trainer {
         on_start: impl FnOnce(u32, &TrainerConfig),
         on_sample: impl Fn(&Replay) + Sync,
     ) -> Result<Generation, String> {
-        self.score_generation(false, |n, config, _| on_start(n, config), Some(&on_sample))
+        self.score_generation(
+            false,
+            None,
+            |n, config, _| on_start(n, config),
+            Some(&on_sample),
+        )?
+        .ok_or_else(|| "Generation aborted unexpectedly".into())
     }
 
     /// Opens a fresh, bounded live feed before dispatching this generation's visits.
@@ -1143,15 +1150,28 @@ impl Trainer {
         &mut self,
         on_start: impl FnOnce(u32, &TrainerConfig, LatestVisit),
     ) -> Result<Generation, String> {
-        self.score_generation(true, on_start, None)
+        self.score_generation(true, None, on_start, None)?
+            .ok_or_else(|| "Generation aborted unexpectedly".into())
+    }
+
+    /// Like [`Self::run_generation_live`], but aborts cleanly between worker
+    /// episodes if `cancel` becomes `true`, returning `Ok(None)` without
+    /// modifying checkpoint state on disk.
+    pub fn run_generation_live_cancellable(
+        &mut self,
+        cancel: &AtomicBool,
+        on_start: impl FnOnce(u32, &TrainerConfig, LatestVisit),
+    ) -> Result<Option<Generation>, String> {
+        self.score_generation(true, Some(cancel), on_start, None)
     }
 
     fn score_generation(
         &mut self,
         live: bool,
+        cancel: Option<&AtomicBool>,
         on_start: impl FnOnce(u32, &TrainerConfig, LatestVisit),
         on_sample: Option<&(dyn Fn(&Replay) + Sync)>,
-    ) -> Result<Generation, String> {
+    ) -> Result<Option<Generation>, String> {
         let generation = self.completed() + 1;
         if generation > self.effective_generations() {
             return Err("Run has reached its generation limit".into());
@@ -1254,37 +1274,40 @@ impl Trainer {
             first_child + (generation as usize - 2) % children
         };
         let latest = LatestVisit::default();
-        let results = self
-            .pool
-            .map_with_start(
-                &tasks,
-                || on_start(generation, &config, latest.clone()),
-                |&(slot, case)| {
-                    let visit = duck_recipe::run_model(cases[case], &population[slot], true)
-                        .map_err(reason)?;
-                    let replay = Arc::new(Replay {
-                        generation,
-                        genome_id: population[slot].id().into(),
-                        live_genome: live.then(|| population[slot].clone()),
-                        visit,
-                    });
-                    // Publish and select the archival replay at the same completion point.
-                    *latest.0.lock().unwrap() = Completion {
-                        index: slot * cases.len() + case,
-                        pending: live.then(|| replay.clone()),
-                    };
-                    if slot == sample_slot
-                        && case == 0
-                        && let Some(on_sample) = on_sample
-                    {
-                        store::save_genome(&self.dir, &population[slot])?;
-                        on_sample(&replay);
-                    }
-                    Ok::<_, String>(replay)
-                },
-            )
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()?;
+        let Some(raw_results) = self.pool.map_with_start_cancellable(
+            &tasks,
+            cancel,
+            || on_start(generation, &config, latest.clone()),
+            |&(slot, case)| {
+                let visit =
+                    duck_recipe::run_model(cases[case], &population[slot], true).map_err(reason)?;
+                let replay = Arc::new(Replay {
+                    generation,
+                    genome_id: population[slot].id().into(),
+                    live_genome: live.then(|| population[slot].clone()),
+                    visit,
+                });
+                // Publish and select the archival replay at the same completion point.
+                *latest.0.lock().unwrap() = Completion {
+                    index: slot * cases.len() + case,
+                    pending: live.then(|| replay.clone()),
+                };
+                if slot == sample_slot
+                    && case == 0
+                    && let Some(on_sample) = on_sample
+                {
+                    store::save_genome(&self.dir, &population[slot])?;
+                    on_sample(&replay);
+                }
+                Ok::<_, String>(replay)
+            },
+        ) else {
+            return Ok(None);
+        };
+        let results = raw_results.into_iter().collect::<Result<Vec<_>, _>>()?;
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(None);
+        }
         let fitness: Vec<Fitness> = results
             .chunks(cases.len())
             .map(|visits| merged(visits.iter().map(|replay| &replay.visit)))
@@ -1593,6 +1616,10 @@ impl Trainer {
             }
         }
 
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(None);
+        }
+
         // The kept genomes, and the children that the record replays.
         let replayed = [sample_slot, last_index / cases.len()].map(|i| population[i].clone());
         store::save_population(&self.dir, &[survivors.as_slice(), &replayed].concat())?;
@@ -1641,7 +1668,7 @@ impl Trainer {
         self.latest = Some(record.clone());
         self.pending = self.state.edit(&self.dir)?;
         self.state.prune(&self.dir)?;
-        Ok(record)
+        Ok(Some(record))
     }
 
     /// DirtSim's robust check. When the leader's fitness beats the champion's,

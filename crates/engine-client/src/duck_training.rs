@@ -32,7 +32,9 @@ use owner::{Command, Event};
 use playback::Playback;
 use remote_session::{RemoteSession, field_to_edit_patch, map_remote_state};
 use remotes::RemoteRegistry;
-use runs_dashboard::{DashboardBackend, LoadedRunPair, RunsDashboardState, short_label};
+use runs_dashboard::{
+    DashboardBackend, LiveQueueTelemetry, LoadedRunPair, RunsDashboardState, short_label,
+};
 use slint::{ModelRc, VecModel};
 use spacewars_ai::c3::{C3Genome, C3Lesion};
 use std::{
@@ -523,6 +525,7 @@ impl Client {
         let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
             return Err("Not connected to remote trainer".into());
         };
+        view.runs_dash.clear_end_live_arm();
         let snap = handle.queue_move(id, delta)?;
         view.runs_dash.set_remote_queue(snap);
         view.runs_dash.publish(w);
@@ -537,9 +540,21 @@ impl Client {
         let Some(id) = view.runs_dash.queue_item_id_at(index as usize) else {
             return Ok(());
         };
+        let is_active = view.runs_dash.queue.running_id() == Some(id);
         let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
             return Err("Not connected to remote trainer".into());
         };
+        if is_active {
+            if !view.runs_dash.arm_or_confirm_end_live() {
+                view.runs_dash.publish(w);
+                return Ok(());
+            }
+            let snap = handle.queue_skip_active()?;
+            view.runs_dash.set_remote_queue(snap);
+            view.runs_dash.publish(w);
+            return Ok(());
+        }
+        view.runs_dash.clear_end_live_arm();
         let snap = handle.queue_remove(id)?;
         view.runs_dash.set_remote_queue(snap);
         view.runs_dash.publish(w);
@@ -720,6 +735,10 @@ impl Client {
                     Some(local_state),
                     false,
                 );
+            }
+            if view.runs_dash.open && view.runs_dash.queue_tab {
+                let telemetry = view.live_queue_telemetry();
+                view.runs_dash.set_live_telemetry(telemetry);
             }
             let dash_backend = view.dashboard_backend();
             if let Some(pair) = view.runs_dash.poll(w, dash_backend) {
@@ -1146,7 +1165,26 @@ impl Client {
                 let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
                     return Err("Not connected to remote trainer".into());
                 };
+                view.runs_dash.clear_end_live_arm();
                 let snap = handle.queue_skip_active()?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.cancel_yield" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                view.runs_dash.clear_end_live_arm();
+                let snap = handle.queue_cancel_yield()?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.switch_now" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                view.runs_dash.clear_end_live_arm();
+                let snap = handle.queue_switch_now()?;
                 view.runs_dash.set_remote_queue(snap);
                 view.runs_dash.publish(w);
             }
@@ -1154,7 +1192,13 @@ impl Client {
                 let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
                     return Err("Not connected to remote trainer".into());
                 };
-                let next = !view.runs_dash.queue.pause_after_current;
+                let idle_with_queued = view.runs_dash.queue.running_id().is_none()
+                    && view.runs_dash.queue.queued_count() > 0;
+                let next = if idle_with_queued {
+                    false
+                } else {
+                    !view.runs_dash.queue.pause_after_current
+                };
                 let snap = handle.queue_set_pause_after_current(next)?;
                 view.runs_dash.set_remote_queue(snap);
                 view.runs_dash.publish(w);
@@ -1163,9 +1207,40 @@ impl Client {
                 let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
                     return Err("Not connected to remote trainer".into());
                 };
+                view.runs_dash.clear_end_live_arm();
                 let snap = handle.queue_clear()?;
                 view.runs_dash.set_remote_queue(snap);
                 view.runs_dash.publish(w);
+            }
+            id if id.starts_with("training.duck.queue.up.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.queue.up.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    drop(view);
+                    self.queue_move_row(w, idx as i32, -1)?;
+                    return Ok(());
+                }
+            }
+            id if id.starts_with("training.duck.queue.down.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.queue.down.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    drop(view);
+                    self.queue_move_row(w, idx as i32, 1)?;
+                    return Ok(());
+                }
+            }
+            id if id.starts_with("training.duck.queue.remove.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.queue.remove.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    drop(view);
+                    self.queue_remove_row(w, idx as i32)?;
+                    return Ok(());
+                }
             }
             id if id.starts_with("training.duck.runs.open.") => {
                 if let Some(idx) = id
@@ -2550,6 +2625,44 @@ impl View {
         match &self.remote {
             Some(remote) => DashboardBackend::Remote(remote.handle.clone()),
             None => DashboardBackend::Local,
+        }
+    }
+
+    fn live_queue_telemetry(&self) -> LiveQueueTelemetry {
+        let Some(remote) = &self.remote else {
+            return LiveQueueTelemetry::default();
+        };
+        let watching_managed = remote
+            .active_run()
+            .is_none_or(|r| r.is_managed || r.is_live);
+        if !watching_managed {
+            return LiveQueueTelemetry::default();
+        }
+        let scoring_generation = matches!(
+            self.state,
+            State::Running | State::Pausing | State::Stopping
+        )
+        .then_some(self.generation)
+        .filter(|&g| g > 0);
+        let Some(ws) = &remote.last_worker_snapshot else {
+            return LiveQueueTelemetry {
+                scoring_generation,
+                ..Default::default()
+            };
+        };
+        let batch_percent = (ws.batch_size > 0).then(|| {
+            ((ws.batch_completed.min(ws.batch_size) * 100) / ws.batch_size).min(100) as u8
+        });
+        let remaining = ws.batch_size.saturating_sub(ws.batch_completed);
+        let eta_seconds = (remaining > 0 && ws.episodes_per_second >= 0.25)
+            .then(|| ((remaining as f64 / ws.episodes_per_second).ceil() as u32).max(1));
+        LiveQueueTelemetry {
+            scoring_generation,
+            batch_percent,
+            eta_seconds,
+            active_workers: ws.active,
+            allowed_workers: ws.allowed,
+            episodes_per_second_tenths: (ws.episodes_per_second.max(0.0) * 10.0).round() as u32,
         }
     }
 

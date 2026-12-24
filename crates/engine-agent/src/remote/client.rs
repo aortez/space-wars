@@ -433,6 +433,28 @@ impl RemoteHandle {
         }
     }
 
+    pub fn queue_cancel_yield(&self) -> Result<QueueSnapshot, String> {
+        match self.shared.rpc(
+            |request_id| ClientMsg::QueueCancelYield { request_id },
+            RPC_TIMEOUT,
+        )? {
+            ResponsePayload::Queue { snapshot } => Ok(snapshot),
+            ResponsePayload::Error { message } => Err(message),
+            other => Err(format!("Unexpected QueueCancelYield response: {other:?}")),
+        }
+    }
+
+    pub fn queue_switch_now(&self) -> Result<QueueSnapshot, String> {
+        match self.shared.rpc(
+            |request_id| ClientMsg::QueueSwitchNow { request_id },
+            RPC_TIMEOUT,
+        )? {
+            ResponsePayload::Queue { snapshot } => Ok(snapshot),
+            ResponsePayload::Error { message } => Err(message),
+            other => Err(format!("Unexpected QueueSwitchNow response: {other:?}")),
+        }
+    }
+
     pub fn queue_skip_active(&self) -> Result<QueueSnapshot, String> {
         match self.shared.rpc(
             |request_id| ClientMsg::QueueSkipActive { request_id },

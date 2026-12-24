@@ -28,20 +28,32 @@ export struct DuckQueueItemRow {
     id: int,
     label: string,
     task-label: string,
+    tier-label: string,
     status-label: string,
-    /// 0 = live green, 1 = queued cyan, 2 = completed gold, 3 = early amber, 4 = skipped/stopped gray, 5 = failed red
+    /// 0 = live green, 1 = queued cyan, 2 = completed gold, 3 = yielding/early amber, 4 = skipped/stopped gray, 5 = failed red, 6 = next highlight teal
     status-tone: int,
     progress-label: string,
+    progress-frac: float,
+    has-progress: bool,
+    stats-line: string,
     detail-line: string,
+    sparkline: image,
+    has-sparkline: bool,
+    is-active: bool,
+    is-yielding: bool,
+    is-next: bool,
     is-queued: bool,
     can-move-up: bool,
     can-move-down: bool,
+    can-remove: bool,
+    end-armed: bool,
 }
 
 component RunsActionButton inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
     in property <bool> primary: false;
+    in property <bool> warn: false;
     in property <bool> selected: false;
     in property <color> accent-dot: #00000000;
     in property <bool> show-dot: false;
@@ -49,8 +61,8 @@ component RunsActionButton inherits Rectangle {
     height: 24px;
     border-radius: 4px;
     border-width: root.selected ? 2px : 1px;
-    background: !root.enabled ? #14212e : root.selected ? #1f4860 : root.primary ? #1a4754 : #172b3d;
-    border-color: !root.enabled ? #253646 : root.selected ? #80d8ff : root.primary ? #4ca3b8 : #335068;
+    background: !root.enabled ? #14212e : root.selected ? #1f4860 : root.warn ? #543218 : root.primary ? #1a4754 : #172b3d;
+    border-color: !root.enabled ? #253646 : root.selected ? #80d8ff : root.warn ? #e29b4f : root.primary ? #4ca3b8 : #335068;
     HorizontalLayout {
         padding-left: 6px; padding-right: 6px; spacing: 5px;
         alignment: center;
@@ -64,7 +76,7 @@ component RunsActionButton inherits Rectangle {
         }
         Text {
             text: root.text;
-            color: !root.enabled ? #6e8596 : #eaf3f7;
+            color: !root.enabled ? #6e8596 : root.warn ? #ffe6be : #eaf3f7;
             font-size: 11px; font-weight: 600;
             vertical-alignment: center;
         }
@@ -220,82 +232,172 @@ component QueueItemCard inherits Rectangle {
     in property <DuckQueueItemRow> item;
     in property <bool> compact: false;
     in property <bool> can-edit: false;
+    in property <int> row-index: 0;
+    in property <int> focus-index: -1;
     callback move-up();
     callback move-down();
     callback remove-clicked();
+    callback cancel-yield();
+    callback switch-now();
 
-    private property <color> status-bg: [#113a33, #133146, #352b14, #3b2f16, #1d2a36, #3e1d1a][clamp(root.item.status-tone, 0, 5)];
-    private property <color> status-border: [#2f8f78, #3d8bb0, #9c7a38, #a8843e, #4b5f70, #b0574c][clamp(root.item.status-tone, 0, 5)];
-    private property <color> status-fg: [#8be2cc, #9ee4ff, #f6d49a, #ffe4b0, #c7d5e0, #ffd3ca][clamp(root.item.status-tone, 0, 5)];
+    private property <color> status-bg: [#113a33, #133146, #352b14, #3b2f16, #1d2a36, #3e1d1a, #103a47][clamp(root.item.status-tone, 0, 6)];
+    private property <color> status-border: [#2f8f78, #3d8bb0, #9c7a38, #c4913f, #4b5f70, #b0574c, #49b8d4][clamp(root.item.status-tone, 0, 6)];
+    private property <color> status-fg: [#8be2cc, #9ee4ff, #f6d49a, #ffe4b0, #c7d5e0, #ffd3ca, #a6f0ff][clamp(root.item.status-tone, 0, 6)];
+    private property <color> bar-color: [#58c7ac, #5aa9d6, #f4c676, #edbd70, #8aa0b2, #ff8a7a, #63d8e8][clamp(root.item.status-tone, 0, 6)];
+    private property <bool> show-row-actions: root.can-edit && (root.item.is-active || root.item.is-queued);
 
-    background: root.item.status-tone == 0 ? #122836 : #101e2b;
+    background: root.item.is-yielding ? #1f1b13 : root.item.is-active ? #122836 : root.item.is-next ? #102736 : #101e2b;
     border-radius: 6px;
-    border-width: root.item.status-tone == 0 ? 1.5px : 1px;
-    border-color: root.item.status-tone == 0 ? #58c7ac : root.item.is-queued ? #2b4a62 : #203242;
+    border-width: (root.item.is-active || root.item.is-next) ? 1.5px : 1px;
+    border-color: root.item.is-yielding ? #d99b43 : root.item.is-active ? #58c7ac : root.item.is-next ? #52c4e0 : root.item.is-queued ? #2b4a62 : #203242;
     clip: true;
 
-    HorizontalLayout {
+    VerticalLayout {
         padding-left: 10px; padding-right: 10px;
-        padding-top: root.compact ? 5px : 7px;
-        padding-bottom: root.compact ? 5px : 7px;
-        spacing: 8px;
+        padding-top: root.compact ? 6px : 7px;
+        padding-bottom: root.compact ? 6px : 7px;
+        spacing: root.compact ? 4px : 5px;
 
-        VerticalLayout {
-            horizontal-stretch: 1; spacing: 3px;
-            HorizontalLayout {
-                height: 20px; spacing: 6px;
-                Rectangle {
-                    horizontal-stretch: 0;
-                    height: 18px; y: 1px;
-                    background: root.status-bg; border-color: root.status-border; border-width: 1px; border-radius: 9px;
-                    HorizontalLayout {
-                        padding-left: 7px; padding-right: 7px;
-                        Text {
-                            text: root.item.status-label;
-                            color: root.status-fg; font-size: 9.5px; font-weight: 700; vertical-alignment: center;
-                        }
+        // Row 1: Status pill + label + task/tier + sparkline (or compact progress) + row actions when no progress bar
+        HorizontalLayout {
+            height: 24px; spacing: 6px;
+            Rectangle {
+                horizontal-stretch: 0;
+                height: 18px; y: 3px;
+                background: root.status-bg; border-color: root.status-border; border-width: 1px; border-radius: 9px;
+                HorizontalLayout {
+                    padding-left: 7px; padding-right: 7px; spacing: 4px;
+                    if root.item.status-tone == 0: Rectangle {
+                        horizontal-stretch: 0;
+                        width: 6px;
+                        Rectangle { y: (parent.height - 6px) / 2; width: 6px; height: 6px; border-radius: 3px; background: #58c7ac; }
                     }
-                }
-                Text {
-                    horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
-                    text: "#" + root.item.id + " · " + root.item.label;
-                    color: #f1f6f8; font-size: root.compact ? 11.5px : 12.5px; font-weight: 700;
-                }
-                Text {
-                    horizontal-stretch: 0; vertical-alignment: center;
-                    text: root.item.task-label;
-                    color: #9ecce0; font-size: 10.5px; font-weight: 600;
-                }
-                Text {
-                    horizontal-stretch: 0; vertical-alignment: center;
-                    text: root.item.progress-label;
-                    color: #d0e1ec; font-size: 10.5px; font-weight: 600;
+                    Text {
+                        horizontal-stretch: 0;
+                        text: root.item.status-label;
+                        color: root.status-fg; font-size: 9.5px; font-weight: 700; vertical-alignment: center;
+                    }
                 }
             }
             Text {
-                height: 16px; vertical-alignment: center; overflow: elide;
-                text: root.item.detail-line;
-                color: root.item.status-tone == 5 ? #ffaaa0 : #9cb4c5;
-                font-size: 10px;
+                horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+                text: "#" + root.item.id + " · " + root.item.label;
+                color: #f1f6f8; font-size: root.compact ? 11.5px : 12.5px; font-weight: 700;
+            }
+            Text {
+                horizontal-stretch: 0; vertical-alignment: center;
+                text: root.item.tier-label != "" ? (root.item.task-label + " · " + root.item.tier-label) : root.item.task-label;
+                color: #9ecce0; font-size: 10.5px; font-weight: 600;
+            }
+            if !root.item.has-progress: Text {
+                horizontal-stretch: 0; vertical-alignment: center;
+                text: root.item.progress-label;
+                color: #d0e1ec; font-size: 10.5px; font-weight: 600;
+            }
+            if root.item.has-sparkline: Rectangle {
+                horizontal-stretch: 0;
+                width: root.compact ? 64px : 78px; height: 22px; y: 1px;
+                background: #09121c; border-radius: 3px; border-width: 1px; border-color: #1c2d3d;
+                Image { width: parent.width; height: parent.height; source: root.item.sparkline; image-fit: fill; }
+            }
+            if root.show-row-actions && !root.item.has-progress: HorizontalLayout {
+                horizontal-stretch: 0; spacing: 4px; alignment: center;
+                RunsActionButton {
+                    width: 26px; height: 24px; text: "↑";
+                    enabled: root.item.can-move-up;
+                    selected: root.row-index < 6 && root.focus-index == 79 + root.row-index;
+                    activated => { root.move-up(); }
+                }
+                RunsActionButton {
+                    width: 26px; height: 24px; text: "↓";
+                    enabled: root.item.can-move-down;
+                    selected: root.row-index < 6 && root.focus-index == 85 + root.row-index;
+                    activated => { root.move-down(); }
+                }
+                RunsActionButton {
+                    width: root.item.end-armed ? 44px : 26px; height: 24px;
+                    text: root.item.end-armed ? "End?" : "×";
+                    warn: root.item.end-armed;
+                    enabled: root.item.can-remove;
+                    selected: root.row-index < 6 && root.focus-index == 91 + root.row-index;
+                    activated => { root.remove-clicked(); }
+                }
             }
         }
 
-        if root.can-edit && root.item.is-queued: HorizontalLayout {
-            horizontal-stretch: 0; spacing: 4px; alignment: center;
-            RunsActionButton {
-                width: 26px; height: 24px; text: "↑";
-                enabled: root.item.can-move-up;
-                activated => { root.move-up(); }
+        // Row 2 (active or previously parked/resumable jobs): Progress bar + progress/budget label + row actions
+        if root.item.has-progress: HorizontalLayout {
+            height: 24px; spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 1;
+                Rectangle {
+                    y: (parent.height - 5px) / 2; width: parent.width; height: 5px;
+                    background: #1d3041; border-radius: 2.5px;
+                    Rectangle {
+                        x: 0px; y: 0px;
+                        width: parent.width * clamp(root.item.progress-frac, 0, 1);
+                        height: parent.height; border-radius: 2.5px;
+                        background: root.bar-color;
+                    }
+                }
             }
-            RunsActionButton {
-                width: 26px; height: 24px; text: "↓";
-                enabled: root.item.can-move-down;
-                activated => { root.move-down(); }
+            Text {
+                horizontal-stretch: 0; vertical-alignment: center;
+                text: root.item.progress-label;
+                color: #d7e7f2; font-size: 10.5px; font-weight: 600;
             }
-            RunsActionButton {
-                width: 26px; height: 24px; text: "×";
-                activated => { root.remove-clicked(); }
+            if root.show-row-actions: HorizontalLayout {
+                horizontal-stretch: 0; spacing: 4px; alignment: center;
+                if root.item.is-yielding: RunsActionButton {
+                    width: root.compact ? 68px : 78px; height: 24px;
+                    text: "Switch now";
+                    warn: true;
+                    selected: root.focus-index == 98;
+                    activated => { root.switch-now(); }
+                }
+                if root.item.is-yielding: RunsActionButton {
+                    width: 54px; height: 24px;
+                    text: "Cancel";
+                    selected: root.focus-index == 97;
+                    activated => { root.cancel-yield(); }
+                }
+                RunsActionButton {
+                    width: 26px; height: 24px; text: "↑";
+                    enabled: root.item.can-move-up;
+                    selected: root.row-index < 6 && root.focus-index == 79 + root.row-index;
+                    activated => { root.move-up(); }
+                }
+                RunsActionButton {
+                    width: 26px; height: 24px; text: "↓";
+                    enabled: root.item.can-move-down;
+                    selected: root.row-index < 6 && root.focus-index == 85 + root.row-index;
+                    activated => { root.move-down(); }
+                }
+                RunsActionButton {
+                    width: root.item.end-armed ? 44px : 26px; height: 24px;
+                    text: root.item.end-armed ? "End?" : "×";
+                    warn: root.item.end-armed;
+                    enabled: root.item.can-remove;
+                    selected: root.row-index < 6 && root.focus-index == 91 + root.row-index;
+                    activated => { root.remove-clicked(); }
+                }
             }
+        }
+
+        // Row 3 (optional telemetry line for live / yielding / resumable jobs)
+        if root.item.stats-line != "": Text {
+            height: 15px; vertical-alignment: center; overflow: elide;
+            text: root.item.stats-line;
+            color: root.item.is-yielding ? #ffe1a8 : #b8d3e4;
+            font-size: 10px; font-weight: 600;
+        }
+
+        // Detail / stops / run dir / error line
+        if root.item.detail-line != "": Text {
+            height: 15px; vertical-alignment: center; overflow: elide;
+            text: root.item.detail-line;
+            color: root.item.status-tone == 5 ? #ffaaa0 : root.item.is-next ? #9ce5f5 : #9cb4c5;
+            font-size: 10px;
         }
     }
 }
@@ -317,6 +419,8 @@ export component DuckRunsPanel inherits Rectangle {
     in property <bool> queue-available: false;
     in property <bool> queue-can-edit: false;
     in property <int> queue-count: 0;
+    in property <bool> queue-has-active: false;
+    in property <bool> queue-yielding: false;
     in property <bool> queue-pause-after: false;
     in property <string> queue-summary;
     in property <[DuckQueueItemRow]> queue-items;
@@ -340,7 +444,8 @@ export component DuckRunsPanel inherits Rectangle {
     callback queue-toggle-analyze();
     callback queue-add-train();
     callback queue-resume-run(int);
-    callback queue-skip();
+    callback queue-cancel-yield();
+    callback queue-switch-now();
     callback queue-toggle-pause-after();
     callback queue-clear();
     callback queue-move-up(int);
@@ -353,11 +458,9 @@ export component DuckRunsPanel inherits Rectangle {
     private property <length> body-y: 52px;
     private property <length> body-h: max(80px, self.height - self.body-y - 2px);
     private property <length> race-h: self.wide ? clamp(self.body-h * 0.40, 192px, 272px) : 148px;
-    private property <length> queue-ctrl-h: self.wide ? 78px : 100px;
+    private property <length> queue-ctrl-h: self.wide ? 78px : 84px;
     private property <length> queue-list-y: self.body-y + self.queue-ctrl-h + 8px;
     private property <length> queue-list-h: max(60px, self.height - self.queue-list-y - 2px);
-    private property <length> queue-row-h: self.wide ? 54px : 50px;
-    private property <length> queue-content-h: max(0px, root.queue-items.length * (self.queue-row-h + 6px));
     private property <length> list-y: self.body-y + self.race-h + (self.wide ? 10px : 6px);
     private property <length> list-h: max(80px, self.height - self.list-y - 2px);
     private property <length> col-gap: 10px;
@@ -383,6 +486,20 @@ export component DuckRunsPanel inherits Rectangle {
             }
             let limit = max(0px, cards-scroll.viewport-height - cards-scroll.height);
             cards-scroll.viewport-y = max(-limit, min(0px, cards-scroll.viewport-y));
+        } else if (root.focus-index >= 79 && root.focus-index <= 96) {
+            let idx = root.focus-index >= 91 ? root.focus-index - 91
+                : root.focus-index >= 85 ? root.focus-index - 85
+                : root.focus-index - 79;
+            let approx-row-h = 84px;
+            let top = idx * approx-row-h;
+            let bot = top + approx-row-h;
+            if (-queue-scroll.viewport-y > top) {
+                queue-scroll.viewport-y = -top;
+            } else if (-queue-scroll.viewport-y + queue-scroll.height < bot) {
+                queue-scroll.viewport-y = queue-scroll.height - bot;
+            }
+            let limit = max(0px, queue-scroll.viewport-height - queue-scroll.height);
+            queue-scroll.viewport-y = max(-limit, min(0px, queue-scroll.viewport-y));
         }
     }
 
@@ -402,12 +519,14 @@ export component DuckRunsPanel inherits Rectangle {
                 width: root.wide ? 78px : 64px; height: 24px;
                 text: "Runs (" + root.cards.length + ")";
                 primary: !root.queue-tab;
+                selected: root.queue-tab && root.focus-index == 71;
                 activated => { if root.queue-tab { root.toggle-queue-tab(); } }
             }
             RunsActionButton {
                 width: root.wide ? 86px : 70px; height: 24px;
                 text: "Queue (" + root.queue-count + ")";
                 primary: root.queue-tab;
+                selected: !root.queue-tab && root.focus-index == 71;
                 activated => { if !root.queue-tab { root.toggle-queue-tab(); } }
             }
         }
@@ -587,27 +706,34 @@ export component DuckRunsPanel inherits Rectangle {
                 height: 24px; spacing: 6px;
                 Text {
                     horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
-                    text: root.queue-pause-after ? "FIFO Queue · Holding after current job" : "FIFO Queue · Auto-advancing";
-                    color: root.queue-pause-after ? #ffe4b0 : #eef4f6;
+                    text: root.queue-yielding
+                        ? "FIFO Queue · Switching after current gen"
+                        : !root.queue-has-active && root.queue-count > 0
+                            ? "FIFO Queue · Ready to start"
+                            : root.queue-pause-after
+                                ? "FIFO Queue · Auto-next OFF (holding after current)"
+                                : "FIFO Queue · Auto-next ON";
+                    color: (root.queue-yielding || root.queue-pause-after) ? #ffe4b0 : #eef4f6;
                     font-size: root.wide ? 13px : 11.5px; font-weight: 700;
                 }
                 RunsActionButton {
-                    width: root.wide ? 92px : 74px; height: 24px;
-                    text: root.queue-pause-after ? "Hold: ON" : "Hold after";
-                    primary: root.queue-pause-after;
+                    width: root.wide ? 116px : 96px; height: 24px;
+                    text: !root.queue-has-active && root.queue-count > 0
+                        ? "Start queue"
+                        : root.queue-pause-after
+                            ? "Auto-next: Hold"
+                            : "Auto-next: ON";
+                    primary: (!root.queue-has-active && root.queue-count > 0) || !root.queue-pause-after;
+                    warn: root.queue-has-active && root.queue-pause-after;
                     enabled: root.queue-can-edit;
+                    selected: root.focus-index == 72;
                     activated => { root.queue-toggle-pause-after(); }
                 }
                 RunsActionButton {
-                    width: root.wide ? 78px : 62px; height: 24px;
-                    text: "Skip live";
-                    enabled: root.queue-can-edit;
-                    activated => { root.queue-skip(); }
-                }
-                RunsActionButton {
-                    width: 58px; height: 24px;
-                    text: "Clear";
+                    width: root.wide ? 92px : 72px; height: 24px;
+                    text: root.wide ? "Clear queued" : "Clear";
                     enabled: root.queue-can-edit && root.queue-count > 0;
+                    selected: root.focus-index == 73;
                     activated => { root.queue-clear(); }
                 }
             }
@@ -617,18 +743,21 @@ export component DuckRunsPanel inherits Rectangle {
                     horizontal-stretch: 1; height: 24px;
                     text: root.queue-draft-recipe + " ›";
                     enabled: root.queue-can-edit;
+                    selected: root.focus-index == 74;
                     activated => { root.queue-cycle-recipe(); }
                 }
                 RunsActionButton {
                     width: root.wide ? 84px : 66px; height: 24px;
                     text: root.queue-draft-gens + " ›";
                     enabled: root.queue-can-edit;
+                    selected: root.focus-index == 75;
                     activated => { root.queue-cycle-gens(); }
                 }
                 RunsActionButton {
                     width: root.wide ? 92px : 72px; height: 24px;
                     text: root.queue-draft-budget + " ›";
                     enabled: root.queue-can-edit;
+                    selected: root.focus-index == 76;
                     activated => { root.queue-cycle-budget(); }
                 }
                 if root.wide: RunsActionButton {
@@ -636,6 +765,7 @@ export component DuckRunsPanel inherits Rectangle {
                     text: root.queue-draft-analyze ? "Analyze: On" : "Analyze: Off";
                     primary: root.queue-draft-analyze;
                     enabled: root.queue-can-edit;
+                    selected: root.focus-index == 77;
                     activated => { root.queue-toggle-analyze(); }
                 }
                 RunsActionButton {
@@ -643,6 +773,7 @@ export component DuckRunsPanel inherits Rectangle {
                     text: "+ Enqueue";
                     primary: true;
                     enabled: root.queue-can-edit;
+                    selected: root.focus-index == 78;
                     activated => { root.queue-add-train(); }
                 }
             }
@@ -654,7 +785,7 @@ export component DuckRunsPanel inherits Rectangle {
         visible: root.queue-tab;
         x: 0px; y: root.queue-list-y; width: root.scroll-w; height: root.queue-list-h;
         viewport-width: self.width;
-        viewport-height: max(self.height, root.queue-content-h);
+        viewport-height: max(self.height, queue-stack.preferred-height);
 
         if root.queue-items.length == 0: Text {
             width: parent.width; height: parent.height;
@@ -665,17 +796,25 @@ export component DuckRunsPanel inherits Rectangle {
             color: #88a0b2; font-size: 11.5px; wrap: word-wrap;
         }
 
-        for item[index] in root.queue-items: QueueItemCard {
-            x: 0px;
-            y: index * (root.queue-row-h + 6px);
+        queue-stack := VerticalLayout {
+            x: 0px; y: 0px;
             width: parent.width;
-            height: root.queue-row-h;
-            item: item;
-            compact: !root.wide;
-            can-edit: root.queue-can-edit;
-            move-up => { root.queue-move-up(index); }
-            move-down => { root.queue-move-down(index); }
-            remove-clicked => { root.queue-remove(index); }
+            spacing: 6px;
+            alignment: start;
+
+            for item[index] in root.queue-items: QueueItemCard {
+                width: parent.width;
+                item: item;
+                compact: !root.wide;
+                can-edit: root.queue-can-edit;
+                row-index: index;
+                focus-index: root.focus-index;
+                move-up => { root.queue-move-up(index); }
+                move-down => { root.queue-move-down(index); }
+                remove-clicked => { root.queue-remove(index); }
+                cancel-yield => { root.queue-cancel-yield(); }
+                switch-now => { root.queue-switch-now(); }
+            }
         }
     }
 

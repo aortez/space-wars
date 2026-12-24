@@ -371,6 +371,7 @@ enum OwnerCmd {
     },
     QueueWake,
     QueueSkip,
+    QueueCheckYield,
     Shutdown,
 }
 
@@ -389,6 +390,7 @@ pub(super) struct RemoteHub {
     queue_root: Option<PathBuf>,
     pub(super) stop: Arc<AtomicBool>,
     skip_active_requested: AtomicBool,
+    abort_generation_requested: AtomicBool,
     next_client_id: AtomicU64,
     state: Mutex<HubState>,
     owner_tx: Mutex<Option<Sender<OwnerCmd>>>,
@@ -416,6 +418,7 @@ impl RemoteHub {
             queue_root: None,
             stop: Arc::new(AtomicBool::new(false)),
             skip_active_requested: AtomicBool::new(false),
+            abort_generation_requested: AtomicBool::new(false),
             next_client_id: AtomicU64::new(1),
             state: Mutex::new(HubState::new(false, QueueSnapshot::default())),
             owner_tx: Mutex::new(None),
@@ -448,6 +451,7 @@ impl RemoteHub {
             queue_root,
             stop: Arc::new(AtomicBool::new(false)),
             skip_active_requested: AtomicBool::new(false),
+            abort_generation_requested: AtomicBool::new(false),
             next_client_id: AtomicU64::new(1),
             state: Mutex::new(HubState::new(true, queue)),
             owner_tx: Mutex::new(owner_tx),
@@ -483,6 +487,26 @@ impl RemoteHub {
         if let Some(tx) = self.owner_tx.lock().unwrap().clone() {
             let _ = tx.send(cmd);
         }
+    }
+
+    fn wake_workers(&self) {
+        if let Some(workers) = self.state.lock().unwrap().workers.clone() {
+            workers.wake();
+        }
+    }
+
+    fn clear_abort_if_not_switching(&self, snap: &QueueSnapshot) {
+        if !snap.is_yielding() && !self.skip_active_requested.load(Ordering::Relaxed) {
+            self.abort_generation_requested
+                .store(false, Ordering::Release);
+        }
+    }
+
+    fn on_generation_aborted(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.scoring_generation = None;
+        state.workers = None;
+        state.latest_visit_source = None;
     }
 
     fn capabilities_for_target(
@@ -1938,7 +1962,10 @@ fn client_reader_loop(
                     continue;
                 }
                 let payload = match hub.mutate_queue(|q| q.remove(id)) {
-                    Ok((_, snapshot)) => ResponsePayload::Queue { snapshot },
+                    Ok((_, snapshot)) => {
+                        hub.clear_abort_if_not_switching(&snapshot);
+                        ResponsePayload::Queue { snapshot }
+                    }
                     Err(message) => ResponsePayload::Error { message },
                 };
                 send_response(&tx, request_id, payload);
@@ -1963,10 +1990,72 @@ fn client_reader_loop(
                     continue;
                 }
                 let payload = match hub.mutate_queue(|q| q.move_item(id, delta)) {
-                    Ok((_, snapshot)) => ResponsePayload::Queue { snapshot },
+                    Ok((_, snapshot)) => {
+                        hub.clear_abort_if_not_switching(&snapshot);
+                        if snapshot.is_yielding() {
+                            hub.notify_owner(OwnerCmd::QueueCheckYield);
+                        }
+                        ResponsePayload::Queue { snapshot }
+                    }
                     Err(message) => ResponsePayload::Error { message },
                 };
                 send_response(&tx, request_id, payload);
+            }
+            ClientMsg::QueueCancelYield { request_id } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = match hub.mutate_queue(|q| q.cancel_yield()) {
+                    Ok((_, snapshot)) => {
+                        hub.clear_abort_if_not_switching(&snapshot);
+                        ResponsePayload::Queue { snapshot }
+                    }
+                    Err(message) => ResponsePayload::Error { message },
+                };
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::QueueSwitchNow { request_id } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let snapshot = hub.queue_snapshot();
+                if !snapshot.is_yielding() && !hub.skip_active_requested.load(Ordering::Relaxed) {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "No switch pending — reorder or end the live job first".into(),
+                        },
+                    );
+                    continue;
+                }
+                hub.abort_generation_requested
+                    .store(true, Ordering::Release);
+                hub.wake_workers();
+                hub.notify_owner(OwnerCmd::QueueCheckYield);
+                send_response(&tx, request_id, ResponsePayload::Queue { snapshot });
             }
             ClientMsg::QueueSkipActive { request_id } => {
                 let (target, _) = hub.client_target_and_dir(client_id);
@@ -2048,7 +2137,10 @@ fn client_reader_loop(
                     q.clear_queued();
                     Ok(())
                 }) {
-                    Ok((_, snapshot)) => ResponsePayload::Queue { snapshot },
+                    Ok((_, snapshot)) => {
+                        hub.clear_abort_if_not_switching(&snapshot);
+                        ResponsePayload::Queue { snapshot }
+                    }
                     Err(message) => ResponsePayload::Error { message },
                 };
                 send_response(&tx, request_id, payload);
@@ -2376,6 +2468,10 @@ impl ManagedServer {
 
     pub fn shutdown(mut self) {
         self.hub.stop.store(true, Ordering::Relaxed);
+        self.hub
+            .abort_generation_requested
+            .store(true, Ordering::Release);
+        self.hub.wake_workers();
         if let Some(tx) = self.hub.owner_tx.lock().unwrap().take() {
             let _ = tx.send(OwnerCmd::Shutdown);
         }
@@ -2389,6 +2485,10 @@ impl ManagedServer {
 impl Drop for ManagedServer {
     fn drop(&mut self) {
         self.hub.stop.store(true, Ordering::Relaxed);
+        self.hub
+            .abort_generation_requested
+            .store(true, Ordering::Release);
+        self.hub.wake_workers();
         if let Some(tx) = self.hub.owner_tx.lock().unwrap().take() {
             let _ = tx.send(OwnerCmd::Shutdown);
         }
@@ -2533,6 +2633,7 @@ fn managed_owner_loop(
             &mut directory,
             &mut active_queue_id,
             &mut running,
+            false,
         )
     {
         // Started directly from queue.
@@ -2639,6 +2740,8 @@ fn managed_owner_loop(
                 OwnerCmd::Stop { reply } => {
                     running = false;
                     hub.skip_active_requested.store(false, Ordering::Relaxed);
+                    hub.abort_generation_requested
+                        .store(false, Ordering::Release);
                     let complete = active
                         .as_ref()
                         .is_some_and(|t| t.completed() >= t.effective_generations());
@@ -2712,6 +2815,7 @@ fn managed_owner_loop(
                             &mut directory,
                             &mut active_queue_id,
                             &mut running,
+                            false,
                         ) {
                             let _ = reply.send(Ok(()));
                         } else {
@@ -2731,7 +2835,22 @@ fn managed_owner_loop(
                             &mut directory,
                             &mut active_queue_id,
                             &mut running,
+                            false,
                         );
+                    }
+                }
+                OwnerCmd::QueueCheckYield => {
+                    if !running && active.is_some() && hub.queue_snapshot().is_yielding() {
+                        hub.abort_generation_requested
+                            .store(false, Ordering::Release);
+                        active = None;
+                        if let Some(qid) = active_queue_id.take() {
+                            let _ = hub.mutate_queue(|q| {
+                                q.park_running(qid);
+                                Ok(())
+                            });
+                        }
+                        hub.set_state(RemoteRunState::Paused, None, true);
                     }
                 }
                 OwnerCmd::QueueSkip => {
@@ -2740,6 +2859,8 @@ fn managed_owner_loop(
                     if !hub.skip_active_requested.swap(false, Ordering::Relaxed) {
                         continue;
                     }
+                    hub.abort_generation_requested
+                        .store(false, Ordering::Release);
                     let had_active = active.take().is_some();
                     running = false;
                     if let Some(qid) = active_queue_id.take() {
@@ -2749,7 +2870,7 @@ fn managed_owner_loop(
                             qid,
                             directory.as_deref(),
                             QueueJobStatus::Skipped,
-                            "Skipped by user".into(),
+                            "Ended by user".into(),
                             false,
                         );
                     }
@@ -2761,11 +2882,44 @@ fn managed_owner_loop(
                         &mut directory,
                         &mut active_queue_id,
                         &mut running,
+                        false,
                     ) && had_active
                     {
                         hub.set_state(RemoteRunState::Stopped, None, true);
                     }
                 }
+            }
+            continue;
+        }
+
+        // Honor a pending reorder-yield before starting the next generation so
+        // no extra generation is wasted after startup recovery or quick swaps.
+        if running
+            && active.is_some()
+            && active_queue_id.is_some()
+            && hub.queue_snapshot().is_yielding()
+        {
+            hub.abort_generation_requested
+                .store(false, Ordering::Release);
+            running = false;
+            active = None;
+            if let Some(qid) = active_queue_id.take() {
+                let _ = hub.mutate_queue(|q| {
+                    q.park_running(qid);
+                    Ok(())
+                });
+            }
+            if !launch_next_queued(
+                &hub,
+                &root,
+                &pointer,
+                &mut active,
+                &mut directory,
+                &mut active_queue_id,
+                &mut running,
+                true,
+            ) {
+                hub.set_state(RemoteRunState::Paused, None, true);
             }
             continue;
         }
@@ -2796,6 +2950,7 @@ fn managed_owner_loop(
                 &mut directory,
                 &mut active_queue_id,
                 &mut running,
+                false,
             ) {
                 hub.set_state(RemoteRunState::Completed, None, true);
             }
@@ -2804,10 +2959,13 @@ fn managed_owner_loop(
 
         let workers = trainer.worker_control();
         let scoring_hub = Arc::clone(&hub);
-        match trainer.run_generation_live(|generation, settings, latest| {
-            scoring_hub.on_scoring(generation, settings.clone(), workers.clone(), latest);
-        }) {
-            Ok(generation) => {
+        match trainer.run_generation_live_cancellable(
+            &hub.abort_generation_requested,
+            |generation, settings, latest| {
+                scoring_hub.on_scoring(generation, settings.clone(), workers.clone(), latest);
+            },
+        ) {
+            Ok(Some(generation)) => {
                 hub.on_finished(&generation);
                 let completed = trainer.completed();
                 let effective_gens = trainer.effective_generations();
@@ -2824,7 +2982,7 @@ fn managed_owner_loop(
                     });
                     let skip_now = hub.skip_active_requested.swap(false, Ordering::Relaxed);
                     let stop_decision = if skip_now {
-                        Some((QueueJobStatus::Skipped, "Skipped by user".to_string()))
+                        Some((QueueJobStatus::Skipped, "Ended by user".to_string()))
                     } else if let Ok((_, snap)) = updated {
                         snap.item(qid).and_then(|item| {
                             evaluate_stop_reason(
@@ -2839,6 +2997,8 @@ fn managed_owner_loop(
                         None
                     };
                     if let Some((status, reason)) = stop_decision {
+                        hub.abort_generation_requested
+                            .store(false, Ordering::Release);
                         running = false;
                         active = None;
                         active_queue_id = None;
@@ -2862,6 +3022,7 @@ fn managed_owner_loop(
                             &mut directory,
                             &mut active_queue_id,
                             &mut running,
+                            false,
                         ) {
                             let final_state = match status {
                                 QueueJobStatus::Completed | QueueJobStatus::StoppedEarly => {
@@ -2872,10 +3033,34 @@ fn managed_owner_loop(
                             };
                             hub.set_state(final_state, None, true);
                         }
+                    } else if hub.queue_snapshot().is_yielding() {
+                        hub.abort_generation_requested
+                            .store(false, Ordering::Release);
+                        running = false;
+                        active = None;
+                        active_queue_id = None;
+                        let _ = hub.mutate_queue(|q| {
+                            q.park_running(qid);
+                            Ok(())
+                        });
+                        if !launch_next_queued(
+                            &hub,
+                            &root,
+                            &pointer,
+                            &mut active,
+                            &mut directory,
+                            &mut active_queue_id,
+                            &mut running,
+                            true,
+                        ) {
+                            hub.set_state(RemoteRunState::Paused, None, true);
+                        }
                     }
                 } else {
                     let skip_now = hub.skip_active_requested.swap(false, Ordering::Relaxed);
                     if skip_now || completed >= effective_gens {
+                        hub.abort_generation_requested
+                            .store(false, Ordering::Release);
                         running = false;
                         active = None;
                         if !launch_next_queued(
@@ -2886,6 +3071,7 @@ fn managed_owner_loop(
                             &mut directory,
                             &mut active_queue_id,
                             &mut running,
+                            false,
                         ) {
                             let final_state = if skip_now {
                                 RemoteRunState::Stopped
@@ -2897,7 +3083,66 @@ fn managed_owner_loop(
                     }
                 }
             }
+            Ok(None) => {
+                hub.abort_generation_requested
+                    .store(false, Ordering::Release);
+                hub.on_generation_aborted();
+                if hub.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let skip_now = hub.skip_active_requested.swap(false, Ordering::Relaxed);
+                if skip_now {
+                    running = false;
+                    active = None;
+                    if let Some(qid) = active_queue_id.take() {
+                        finish_queue_item(
+                            &hub,
+                            &root,
+                            qid,
+                            directory.as_deref(),
+                            QueueJobStatus::Skipped,
+                            "Ended by user".into(),
+                            false,
+                        );
+                    }
+                    if !launch_next_queued(
+                        &hub,
+                        &root,
+                        &pointer,
+                        &mut active,
+                        &mut directory,
+                        &mut active_queue_id,
+                        &mut running,
+                        false,
+                    ) {
+                        hub.set_state(RemoteRunState::Stopped, None, true);
+                    }
+                } else if hub.queue_snapshot().is_yielding()
+                    && let Some(qid) = active_queue_id.take()
+                {
+                    running = false;
+                    active = None;
+                    let _ = hub.mutate_queue(|q| {
+                        q.park_running(qid);
+                        Ok(())
+                    });
+                    if !launch_next_queued(
+                        &hub,
+                        &root,
+                        &pointer,
+                        &mut active,
+                        &mut directory,
+                        &mut active_queue_id,
+                        &mut running,
+                        true,
+                    ) {
+                        hub.set_state(RemoteRunState::Paused, None, true);
+                    }
+                }
+            }
             Err(err) => {
+                hub.abort_generation_requested
+                    .store(false, Ordering::Release);
                 running = false;
                 active = None;
                 if let Some(qid) = active_queue_id.take() {
@@ -2918,6 +3163,7 @@ fn managed_owner_loop(
                         &mut directory,
                         &mut active_queue_id,
                         &mut running,
+                        false,
                     ) {
                         hub.set_state(RemoteRunState::Failed, Some(err), true);
                     }
@@ -2953,6 +3199,7 @@ fn finish_queue_item(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn launch_next_queued(
     hub: &Arc<RemoteHub>,
     root: &Path,
@@ -2961,10 +3208,11 @@ fn launch_next_queued(
     directory: &mut Option<PathBuf>,
     active_queue_id: &mut Option<u64>,
     running: &mut bool,
+    bypass_pause: bool,
 ) -> bool {
     while !hub.stop.load(Ordering::Relaxed) {
         let q = hub.queue_snapshot();
-        if q.pause_after_current {
+        if q.pause_after_current && !bypass_pause {
             return false;
         }
         let Some(qid) = q.next_queued_id() else {
@@ -2995,6 +3243,8 @@ fn launch_next_queued(
                     });
                     continue;
                 }
+                hub.abort_generation_requested
+                    .store(false, Ordering::Release);
                 let _ = hub.mutate_queue(|q| {
                     q.mark_running(qid, task, dir_name, completed, target, tier);
                     Ok(())
@@ -3023,6 +3273,28 @@ fn start_queue_item(
     queue: &QueueSnapshot,
     item: &QueueItem,
 ) -> Result<(Trainer, PathBuf, String), String> {
+    // If this job already started earlier and was parked/preempted by a reorder,
+    // resume its existing managed run directory in place instead of spawning a duplicate run.
+    if let Some(existing_name) = &item.run_dir_name {
+        let dir = resolve_queue_run_dir(hub, root, queue, existing_name)
+            .ok_or_else(|| format!("Parked run '{existing_name}' no longer exists"))?;
+        let trainer = Trainer::resume(dir.clone())?;
+        if trainer.completed() >= trainer.effective_generations() {
+            return Err(format!(
+                "Run '{existing_name}' already reached {} generations",
+                trainer.completed()
+            ));
+        }
+        let dir_name = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(existing_name)
+            .to_string();
+        if dir.parent() == Some(root) && dir_name.starts_with("run-") {
+            let _ = write_pointer(root, pointer, &dir_name);
+        }
+        return Ok((trainer, dir, dir_name));
+    }
     match &item.spec {
         QueueJobSpec::Train { config, seed } => {
             let mut config = config.clone();

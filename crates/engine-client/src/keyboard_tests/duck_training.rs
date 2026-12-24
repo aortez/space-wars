@@ -1666,15 +1666,18 @@ fn remote_fifo_queue_ui_enqueues_reorders_removes_and_syncs_live() {
     .unwrap();
     viewer.show().unwrap();
 
+    // First trainer startup hashes the unoptimized test executable for `runtime_id()`.
     let wait = |condition: &dyn Fn() -> bool, label: &str| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let deadline = std::time::Instant::now() + Duration::from_secs(45);
         while !condition() {
             assert!(
                 std::time::Instant::now() < deadline,
-                "queue UI timed out waiting for {label}: avail={} edit={} count={} items={} err={}",
+                "queue UI timed out waiting for {label}: avail={} edit={} count={} active={} pause={} items={} err={}",
                 viewer.get_duck_queue_available(),
                 viewer.get_duck_queue_can_edit(),
                 viewer.get_duck_queue_count(),
+                viewer.get_duck_queue_has_active(),
+                viewer.get_duck_queue_pause_after(),
                 viewer.get_duck_queue_items().row_count(),
                 viewer.get_training_error()
             );
@@ -1723,21 +1726,143 @@ fn remote_fifo_queue_ui_enqueues_reorders_removes_and_syncs_live() {
     assert_eq!(first_before.task_label, "Clock Tank");
     assert_eq!(second_before.task_label, "Clock Crow");
 
-    // Reorder second job ahead of first via Slint callback.
+    // Reorder second job ahead of first via Slint callback and verify unified active/queued actions.
     viewer.invoke_duck_queue_move_up(1);
     let first_after = viewer.get_duck_queue_items().row_data(0).unwrap();
     assert_eq!(first_after.task_label, "Clock Crow");
     assert!(first_after.detail_line.contains("1h"));
+    assert!(first_after.can_move_down);
+    assert!(!first_after.can_move_up);
 
-    // Remove the moved job and clear the remaining one.
-    viewer.invoke_duck_queue_remove(0);
-    assert_eq!(viewer.get_duck_queue_count(), 1);
+    // Move first job back down using D-pad / ui_activation command ID, then clear the heavy default drafts.
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.down.0"
+    ));
+    let first_restored = viewer.get_duck_queue_items().row_data(0).unwrap();
+    assert_eq!(first_restored.task_label, "Clock Tank");
     assert!(ui_activation::activate(
         &viewer,
         "training.duck.queue.clear"
     ));
     assert_eq!(viewer.get_duck_queue_count(), 0);
-    assert_eq!(viewer.get_duck_queue_items().row_count(), 0);
+
+    // Enqueue two lightweight 4-genome jobs so debug initialization starts in <1s,
+    // then test Start queue -> LIVE -> promote above LIVE -> NEXT/YIELDING -> Cancel -> two-click End?.
+    let (helper_client, _) = engine_agent::remote::RemoteClient::connect_blocking(
+        server.local_addr().to_string(),
+        false,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let helper = helper_client.handle();
+    let fast_tank = engine_agent::trainer::TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 10,
+        cases_per_generation: 1,
+        workers: 2,
+        ..engine_agent::trainer::TrainerConfig::clock_tank()
+    };
+    let fast_crow = engine_agent::trainer::TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 10,
+        cases_per_generation: 1,
+        workers: 2,
+        ..engine_agent::trainer::TrainerConfig::clock_crow()
+    };
+    helper
+        .queue_enqueue(
+            Some("tank-fast".into()),
+            engine_agent::remote::QueueJobSpec::Train {
+                config: fast_tank,
+                seed: None,
+            },
+            engine_agent::remote::QueueStopConditions {
+                max_minutes: Some(120),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    helper
+        .queue_enqueue(
+            Some("crow-fast".into()),
+            engine_agent::remote::QueueJobSpec::Train {
+                config: fast_crow,
+                seed: None,
+            },
+            engine_agent::remote::QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    helper_client.disconnect();
+    wait(
+        &|| viewer.get_duck_queue_count() == 2,
+        "two fast jobs queued",
+    );
+
+    // Start queue via the idle `Start queue` action (`pause_after` when idle with queued items).
+    assert!(!viewer.get_duck_queue_has_active());
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.pause_after"
+    ));
+    wait(
+        &|| viewer.get_duck_queue_has_active(),
+        "first queued job starts running",
+    );
+
+    // While Job 1 is LIVE, promote Job 2 ahead of LIVE and verify NEXT + YIELDING states,
+    // then cancel yield cleanly via `training.duck.queue.cancel_yield`.
+    let live_items = viewer.get_duck_queue_items();
+    assert_eq!(live_items.row_count(), 2);
+    assert!(live_items.row_data(0).unwrap().is_active);
+    assert!(live_items.row_data(0).unwrap().has_progress);
+    assert!(live_items.row_data(0).unwrap().can_move_down);
+    assert!(live_items.row_data(1).unwrap().can_move_up);
+
+    assert!(ui_activation::activate(&viewer, "training.duck.queue.up.1"));
+    assert!(viewer.get_duck_queue_yielding());
+    let next_row = viewer.get_duck_queue_items().row_data(0).unwrap();
+    let yielding_row = viewer.get_duck_queue_items().row_data(1).unwrap();
+    assert_eq!(next_row.status_label, "NEXT");
+    assert_eq!(yielding_row.status_label, "YIELDING");
+    assert!(yielding_row.is_yielding);
+
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.cancel_yield"
+    ));
+    assert!(!viewer.get_duck_queue_yielding());
+    assert_eq!(
+        viewer
+            .get_duck_queue_items()
+            .row_data(0)
+            .unwrap()
+            .status_label,
+        "LIVE"
+    );
+
+    // Verify two-click `×` -> `End?` guard on the LIVE row: first click arms without ending.
+    assert!(!viewer.get_duck_queue_items().row_data(0).unwrap().end_armed);
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.remove.0"
+    ));
+    assert!(viewer.get_duck_queue_items().row_data(0).unwrap().end_armed);
+    assert!(viewer.get_duck_queue_has_active());
+
+    // Clear the pending job (disarming End? and leaving LIVE running cleanly).
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.clear"
+    ));
+    assert_eq!(viewer.get_duck_queue_count(), 0);
+    assert!(!viewer.get_duck_queue_items().row_data(0).unwrap().end_armed);
 
     drop(_job);
     server.shutdown();

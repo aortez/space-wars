@@ -702,3 +702,113 @@ fn managed_server_fifo_queue_runs_chains_handles_failures_and_persists() {
     client.disconnect();
     server.shutdown();
 }
+
+#[test]
+fn managed_server_reorder_above_live_parks_and_resumes_original_run() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = TrainerConfig {
+        workers: 4,
+        ..fast_config(2)
+    };
+    let server = ManagedServer::start(ManagedServeOptions {
+        root: root.path().to_path_buf(),
+        watch_dirs: Vec::new(),
+        serve: ServeOptions {
+            bind: "127.0.0.1:0".into(),
+            host_name: Some("yield-test".into()),
+            advertise_mdns: false,
+            read_only: false,
+        },
+        auto_start: false,
+        default_config: cfg.clone(),
+    })
+    .unwrap();
+
+    let client = RemoteClient::connect(server.local_addr().to_string(), false);
+    let handle = client.handle();
+    let _ = wait_event(&client, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Welcome(_))
+    });
+
+    // Enqueue Job A (2 gens) and Job B (1 gen) while paused, then release.
+    handle.queue_set_pause_after_current(true).unwrap();
+    let q = handle
+        .queue_enqueue(
+            Some("job-a".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    generations: 2,
+                    ..cfg.clone()
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_a = q.items[0].id;
+    let q = handle
+        .queue_enqueue(
+            Some("job-b".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    generations: 1,
+                    seed: 2,
+                    ..cfg
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_b = q.items[1].id;
+
+    // Start Job A and wait until it is running.
+    handle.queue_set_pause_after_current(false).unwrap();
+    let running_evt = wait_event(
+        &client,
+        Duration::from_secs(20),
+        |e| matches!(e, RemoteEvent::Queue(q) if q.running_id() == Some(id_a)),
+    );
+    let RemoteEvent::Queue(running_q) = running_evt else {
+        unreachable!();
+    };
+    let orig_dir_a = running_q
+        .item(id_a)
+        .and_then(|i| i.run_dir_name.clone())
+        .expect("Job A should have created a run directory");
+
+    // Promote Job B ahead of LIVE Job A, then trigger SwitchNow to abort any
+    // in-flight generation cleanly and park Job A for later resume.
+    let yielding_q = handle.queue_move(id_b, -1).unwrap();
+    if yielding_q.is_yielding() {
+        let _ = handle.queue_switch_now();
+    }
+
+    // Both jobs must finish Completed, and Job A must have resumed its EXACT
+    // original run directory rather than creating a duplicate run.
+    let final_evt = wait_event(&client, Duration::from_secs(120), |e| {
+        matches!(
+            e,
+            RemoteEvent::Queue(q)
+                if q.queued_count() == 0
+                    && q.running_id().is_none()
+                    && q.item(id_a).is_some_and(|i| i.status.is_terminal())
+                    && q.item(id_b).is_some_and(|i| i.status.is_terminal())
+        )
+    });
+    let RemoteEvent::Queue(final_q) = final_evt else {
+        unreachable!();
+    };
+    let item_a = final_q.item(id_a).unwrap();
+    let item_b = final_q.item(id_b).unwrap();
+    assert_eq!(item_b.status, QueueJobStatus::Completed);
+    assert_eq!(item_b.completed_generations, 1);
+    assert_eq!(item_a.status, QueueJobStatus::Completed);
+    assert_eq!(item_a.completed_generations, 2);
+    assert_eq!(item_a.run_dir_name.as_deref(), Some(orig_dir_a.as_str()));
+
+    client.disconnect();
+    server.shutdown();
+}

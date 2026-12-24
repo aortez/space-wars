@@ -6,8 +6,8 @@ use engine_agent::{
     duck_recipe,
     remote::{
         AttachedServer, DEFAULT_PORT, ManagedServeOptions, ManagedServer, QueueJobSpec,
-        QueueSnapshot, QueueStopConditions, RemoteClient, RunSeedSource, ServeOptions,
-        WatchServeOptions, WatchServer, normalize_remote_addr,
+        QueueJobStatus, QueueSnapshot, QueueStopConditions, RemoteClient, RunSeedSource,
+        ServeOptions, WatchServeOptions, WatchServer, normalize_remote_addr,
     },
     trainer::{RunSeedMode, Trainer, TrainerConfig},
     training_workers::{EpisodePool, WorkerConfig},
@@ -289,7 +289,7 @@ pub(super) enum QueueCommand {
     },
     /// Remove a pending queued job by numeric ID.
     Remove { id: u64 },
-    /// Move a pending queued job earlier (`up`) or later (`down`) in FIFO order.
+    /// Move an active or queued job earlier (`up`) or later (`down`) in FIFO order.
     Move {
         id: u64,
         #[arg(value_enum)]
@@ -297,7 +297,11 @@ pub(super) enum QueueCommand {
         #[arg(long, default_value_t = 1)]
         steps: u32,
     },
-    /// Gracefully skip the active job after its current generation and advance FIFO.
+    /// Abort the in-progress generation immediately when a reorder yield or end-live is pending.
+    SwitchNow,
+    /// Cancel a pending reorder yield by moving the live job back to the front of the queue.
+    CancelSwitch,
+    /// Gracefully end/skip the active job after its current generation and advance FIFO.
     Skip,
     /// Hold queue auto-advancement after the current job finishes (`on` / `off`).
     PauseAfter {
@@ -1007,6 +1011,8 @@ fn run_queue_command(
             };
             (handle.queue_move(id, delta)?, OutputFormat::Table)
         }
+        QueueCommand::SwitchNow => (handle.queue_switch_now()?, OutputFormat::Table),
+        QueueCommand::CancelSwitch => (handle.queue_cancel_yield()?, OutputFormat::Table),
         QueueCommand::Skip => (handle.queue_skip_active()?, OutputFormat::Table),
         QueueCommand::PauseAfter { state } => {
             let pause = matches!(state, ToggleArg::On);
@@ -1035,13 +1041,18 @@ fn print_queue(
         }
         OutputFormat::Table => {
             let hold = if snapshot.pause_after_current {
-                "HOLD AFTER CURRENT"
+                "AUTO-NEXT HOLD"
             } else {
-                "AUTO FIFO"
+                "AUTO-NEXT ON"
+            };
+            let yield_tag = if snapshot.is_yielding() {
+                ", SWITCH PENDING"
+            } else {
+                ""
             };
             writeln!(
                 out,
-                "Queue on '{host_name}' ({hold}, {} queued, {} total):",
+                "Queue on '{host_name}' ({hold}{yield_tag}, {} queued, {} total):",
                 snapshot.queued_count(),
                 snapshot.items.len()
             )?;
@@ -1051,10 +1062,22 @@ fn print_queue(
             }
             writeln!(
                 out,
-                "  {:>4}  {:<8}  {:<22}  {:<12}  {:<12}  {:<18}  {}",
-                "ID", "STATUS", "LABEL", "TASK", "PROGRESS", "STOPS", "DETAIL"
+                "  {:>4}  {:<9}  {:<22}  {:<12}  {:<12}  {:<18}  DETAIL",
+                "ID", "STATUS", "LABEL", "TASK", "PROGRESS", "STOPS"
             )?;
+            let front_id = snapshot.front_active_or_queued_id();
+            let yielding = snapshot.is_yielding();
             for item in &snapshot.items {
+                let status = if item.status == QueueJobStatus::Running && yielding {
+                    "Yielding"
+                } else if item.status == QueueJobStatus::Queued
+                    && yielding
+                    && Some(item.id) == front_id
+                {
+                    "Next"
+                } else {
+                    item.status.label()
+                };
                 let task = item.task.map_or("resume", |t| t.slug());
                 let progress = if item.target_generations > 0 {
                     format!("{}/{}", item.completed_generations, item.target_generations)
@@ -1081,14 +1104,8 @@ fn print_queue(
                     });
                 writeln!(
                     out,
-                    "  {:>4}  {:<8}  {:<22}  {:<12}  {:<12}  {:<18}  {}",
-                    item.id,
-                    item.status.label(),
-                    item.label,
-                    task,
-                    progress,
-                    stops,
-                    detail,
+                    "  {:>4}  {:<9}  {:<22}  {:<12}  {:<12}  {:<18}  {}",
+                    item.id, status, item.label, task, progress, stops, detail,
                 )?;
             }
         }

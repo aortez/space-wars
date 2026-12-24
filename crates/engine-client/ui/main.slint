@@ -1079,6 +1079,8 @@ export component MainWindow inherits Window {
     in property <bool> duck-queue-available: false;
     in property <bool> duck-queue-can-edit: false;
     in property <int> duck-queue-count: 0;
+    in property <bool> duck-queue-has-active: false;
+    in property <bool> duck-queue-yielding: false;
     in property <bool> duck-queue-pause-after: false;
     in property <string> duck-queue-summary;
     in property <[DuckQueueItemRow]> duck-queue-items;
@@ -4450,6 +4452,8 @@ export component MainWindow inherits Window {
             queue-available: root.duck-queue-available;
             queue-can-edit: root.duck-queue-can-edit;
             queue-count: root.duck-queue-count;
+            queue-has-active: root.duck-queue-has-active;
+            queue-yielding: root.duck-queue-yielding;
             queue-pause-after: root.duck-queue-pause-after;
             queue-summary: root.duck-queue-summary;
             queue-items: root.duck-queue-items;
@@ -4472,7 +4476,8 @@ export component MainWindow inherits Window {
             queue-toggle-analyze => { root.training-command("training.duck.queue.analyze"); }
             queue-add-train => { root.training-command("training.duck.queue.add"); }
             queue-resume-run(idx) => { root.duck-runs-queue-resume(idx); }
-            queue-skip => { root.training-command("training.duck.queue.skip"); }
+            queue-cancel-yield => { root.training-command("training.duck.queue.cancel_yield"); }
+            queue-switch-now => { root.training-command("training.duck.queue.switch_now"); }
             queue-toggle-pause-after => { root.training-command("training.duck.queue.pause_after"); }
             queue-clear => { root.training-command("training.duck.queue.clear"); }
             queue-move-up(idx) => { root.duck-queue-move-up(idx); }

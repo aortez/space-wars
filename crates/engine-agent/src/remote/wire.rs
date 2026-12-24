@@ -397,13 +397,21 @@ pub enum ClientMsg {
         request_id: u64,
         id: u64,
     },
-    /// Reorder a pending `Queued` job (`delta < 0` moves earlier, `delta > 0` moves later).
+    /// Reorder any active or pending job in the unified FIFO list (`delta < 0` moves earlier, `delta > 0` moves later).
     QueueMove {
         request_id: u64,
         id: u64,
         delta: i32,
     },
-    /// Gracefully finish/skip the active run after its current generation and advance FIFO.
+    /// Move a yielding active job back to slot 0 so it keeps running uninterrupted.
+    QueueCancelYield {
+        request_id: u64,
+    },
+    /// Abort the in-progress generation cleanly between episodes when a yield or end-live switch is pending.
+    QueueSwitchNow {
+        request_id: u64,
+    },
+    /// Gracefully end/skip the active run after its current generation and advance FIFO.
     QueueSkipActive {
         request_id: u64,
     },
