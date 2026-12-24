@@ -1054,6 +1054,10 @@ impl NarrowPhase {
         hooks: &dyn PhysicsHooks,
         events: &dyn EventHandler,
     ) {
+        // Invalidate the cached active-edge index before mutating pairs or
+        // invoking user hooks so a caught panic falls back to a full scan.
+        self.active_edges_valid = false;
+
         let query_dispatcher = &*self.query_dispatcher;
         #[cfg(feature = "dim2")]
         let fast_2d_narrow_phase = self.fast_2d_narrow_phase;
@@ -1107,8 +1111,10 @@ impl NarrowPhase {
                     self.0
                 }
             }
-            // SAFETY: Each thread exclusively claims disjoint chunk indices via
-            // `next_chunk.fetch_add(1)` and accesses only `[chunk*CHUNK_SIZE..end)`.
+            // SAFETY: Each chunk index in `0..num_chunks` is claimed at most
+            // once via bounded `compare_exchange_weak` (never wrapping past
+            // `num_chunks`), so `[chunk*CHUNK_SIZE..end)` is disjoint across
+            // all workers.
             unsafe impl Send for SendEdgesPtr {}
             unsafe impl Sync for SendEdgesPtr {}
             let edges_ptr = SendEdgesPtr(edges.as_mut_ptr());
@@ -1134,14 +1140,30 @@ impl NarrowPhase {
                     #[cfg(feature = "dim2")]
                     let mut cached_polyline_disk = None;
                     loop {
-                        let chunk_id = next_chunk.fetch_add(1, Ordering::Relaxed);
-                        if chunk_id >= num_chunks {
+                        let chunk_id = loop {
+                            let cur = next_chunk.load(Ordering::Relaxed);
+                            if cur >= num_chunks {
+                                break None;
+                            }
+                            if next_chunk
+                                .compare_exchange_weak(
+                                    cur,
+                                    cur + 1,
+                                    Ordering::Relaxed,
+                                    Ordering::Relaxed,
+                                )
+                                .is_ok()
+                            {
+                                break Some(cur);
+                            }
+                        };
+                        let Some(chunk_id) = chunk_id else {
                             break;
-                        }
+                        };
                         let start = chunk_id * CHUNK_SIZE;
                         let end = (start + CHUNK_SIZE).min(edge_len);
-                        // SAFETY: `chunk_id` is uniquely claimed by this thread, so
-                        // `[start..end)` is disjoint from every other chunk and within `edge_len`.
+                        // SAFETY: `chunk_id` is uniquely claimed once in `0..num_chunks`,
+                        // so `[start..end)` is disjoint from every other chunk and within `edge_len`.
                         let slice = unsafe {
                             core::slice::from_raw_parts_mut(
                                 edges_ptr.as_ptr().add(start),
@@ -1193,9 +1215,26 @@ impl NarrowPhase {
                         }
                     }
                 };
-                let mut run_left = || run_worker(&mut def_l, &mut tr_l, &mut act_l);
-                let mut run_right = || run_worker(&mut def_r, &mut tr_r, &mut act_r);
+                let mut ran_l = false;
+                let mut ran_r = false;
+                let mut run_left = || {
+                    if !ran_l {
+                        ran_l = true;
+                        run_worker(&mut def_l, &mut tr_l, &mut act_l);
+                    }
+                };
+                let mut run_right = || {
+                    if !ran_r {
+                        ran_r = true;
+                        run_worker(&mut def_r, &mut tr_r, &mut act_r);
+                    }
+                };
                 join_fn(&mut run_left, &mut run_right);
+                // If a custom safe `join_fn` omitted invoking a worker, drain
+                // any unclaimed chunks on the calling thread.
+                if next_chunk.load(Ordering::Relaxed) < num_chunks {
+                    run_worker(&mut def_l, &mut tr_l, &mut act_l);
+                }
             }
 
             // Restore strict ascending edge order before replaying hooks,
@@ -1513,17 +1552,22 @@ impl NarrowPhase {
         };
 
         if self.active_edges_valid {
-            // SAFETY: `active_edge_indices` is strictly ascending with every
-            // index `< edges.len()` (rebuilt in `compute_contacts` and
-            // invalidated on any removal), so each `&mut edges[idx].weight`
-            // borrows a disjoint element of the slice.
-            let edges_ptr = self.contact_graph.graph.edges.as_mut_ptr();
-            let edges_len = self.contact_graph.graph.edges.len();
+            // Walk strictly ascending indices by splitting the mutable slice
+            // so Rust statically enforces disjoint manifold borrows.
+            let mut rest = self.contact_graph.graph.edges.as_mut_slice();
+            let mut cursor = 0usize;
             for &idx in &self.active_edge_indices {
                 let pair_id = idx as usize;
-                debug_assert!(pair_id < edges_len);
-                let pair = unsafe { &mut (*edges_ptr.add(pair_id)).weight };
-                process_pair(pair_id, pair);
+                let skip = pair_id
+                    .checked_sub(cursor)
+                    .expect("active_edge_indices must be strictly ascending");
+                let (_, tail) = rest.split_at_mut(skip);
+                let (edge, next_rest) = tail
+                    .split_first_mut()
+                    .expect("active_edge_indices entry out of bounds");
+                process_pair(pair_id, &mut edge.weight);
+                rest = next_rest;
+                cursor = pair_id + 1;
             }
         } else {
             for (pair_id, inter) in self.contact_graph.graph.edges.iter_mut().enumerate() {

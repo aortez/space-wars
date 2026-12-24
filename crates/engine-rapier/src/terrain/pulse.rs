@@ -232,6 +232,10 @@ unsafe fn emit_frame_row_ptr(
                 let sp_abs = sp.abs();
                 let st = load4_ptr(grid.strain_sq, slot);
                 store4_ptr(grid.strain_sq, slot, sp_abs.simd_gt(st).select(sp_abs, st));
+                // `sweep_pulse_row` starts from `+0.0` and only overwrites a
+                // lane when `st > |sp|`, so normal accumulation never leaves
+                // `-0.0` in `signed_peak`; zeroing all 4 lanes is therefore
+                // identical to clearing only nonzero lanes.
                 store4_ptr(grid.signed_peak, slot, v_zero);
                 let sw = sp * v_half_mass;
                 if sw.abs().simd_gt(v_thresh).any() {

@@ -760,16 +760,40 @@ fn run_all_frames_preserves_frame_count_and_bits_under_helper_contention() {
         "expected mid-interval break step, got {break_step}"
     );
 
-    // Deterministic check: force `try_join` to fall back to `run_frames_seq`
-    // immediately after the mid-interval fracture (`s == break_step`), and also
-    // compare against full sequential execution (`s == 0`).
-    wave::TEST_FORCE_FALLBACK_AFTER_STEP.with(|c| c.set(1));
-    let mid_interval_fallback = run_once();
-    assert_eq!(mid_interval_fallback, uncontended);
-
-    wave::TEST_FORCE_FALLBACK_AFTER_STEP.with(|c| c.set(0));
-    let full_seq = run_once();
-    assert_eq!(full_seq, uncontended);
+    // Deterministic check: force `try_join` to hand off to `run_frames_seq`
+    // before the fracture (`1`, `break_step - 1`), immediately after resolving
+    // the fracture inside `try_join` (`break_step`), one parallel step after
+    // (`break_step + 1`), and at `0` (full sequential).
+    for cutoff in [0usize, 1, break_step - 1, break_step, break_step + 1] {
+        wave::TEST_FORCE_FALLBACK_AFTER_STEP.with(|c| c.set(cutoff));
+        if cutoff >= break_step && engine_core::parallel::enabled() {
+            // Retry briefly if a sibling test momentarily holds the shared worker
+            // so we prove the parallel join actually acquired the worker and
+            // resolved a fracture before the forced handoff.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            let mut proved_parallel_break = false;
+            while std::time::Instant::now() < deadline {
+                wave::TEST_PARALLEL_JOIN_RUNS.with(|c| c.set(0));
+                wave::TEST_PARALLEL_BREAKS_RESOLVED.with(|c| c.set(0));
+                let result = run_once();
+                assert_eq!(result, uncontended, "cutoff={cutoff}");
+                let joined = wave::TEST_PARALLEL_JOIN_RUNS.with(|c| c.get());
+                let breaks = wave::TEST_PARALLEL_BREAKS_RESOLVED.with(|c| c.get());
+                if joined > 0 && breaks > 0 {
+                    proved_parallel_break = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(
+                proved_parallel_break,
+                "expected try_join to acquire helper and resolve a fracture before handoff at cutoff={cutoff}"
+            );
+        } else {
+            let result = run_once();
+            assert_eq!(result, uncontended, "cutoff={cutoff}");
+        }
+    }
 
     wave::TEST_FORCE_FALLBACK_AFTER_STEP.with(|c| c.set(usize::MAX));
 

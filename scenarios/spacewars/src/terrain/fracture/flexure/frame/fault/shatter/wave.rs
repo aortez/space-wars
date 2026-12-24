@@ -12,6 +12,10 @@ thread_local! {
     pub(super) static TEST_INJECT_WAVE_PANIC: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     pub(super) static TEST_FORCE_FALLBACK_AFTER_STEP: std::cell::Cell<usize> =
         const { std::cell::Cell::new(usize::MAX) };
+    pub(super) static TEST_PARALLEL_JOIN_RUNS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    pub(super) static TEST_PARALLEL_BREAKS_RESOLVED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 const Z: f32 = 0.0;
@@ -870,6 +874,8 @@ impl Wave {
 
         let joined = engine_core::parallel::try_join(
             || {
+                #[cfg(test)]
+                TEST_PARALLEL_JOIN_RUNS.with(|c| c.set(c.get() + 1));
                 let ptrs = ptrs;
                 let _finish = FinishGuard(&go.0.0);
                 let mut src_idx = 0usize;
@@ -1053,6 +1059,8 @@ impl Wave {
                     };
 
                     if broke {
+                        #[cfg(test)]
+                        TEST_PARALLEL_BREAKS_RESOLVED.with(|c| c.set(c.get() + 1));
                         // Thread 1 is parked at `go`; resolve this fracturing
                         // step sequentially in place on `src_idx` without
                         // tearing down `try_join`.

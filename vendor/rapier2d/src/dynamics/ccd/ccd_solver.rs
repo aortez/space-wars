@@ -1177,21 +1177,10 @@ impl CCDSolver {
             if let Some(co_parent) = co.parent {
                 let rb = &bodies[co_parent.handle];
                 if rb.is_ccd_active() {
+                    let next_position = rb.pos.next_position * co_parent.pos_wrt_parent;
                     #[cfg(feature = "ccd-diagnostics")]
                     let bounds_span = PhaseSpan::new(Phase::Bounds);
-                    let swept_aabb = if let Some(radius) = co.ball_radius() {
-                        let p1 = if co_parent.pos_wrt_parent == crate::math::Pose::IDENTITY {
-                            rb.pos.next_position.translation
-                        } else {
-                            rb.pos.next_position * co_parent.pos_wrt_parent.translation
-                        };
-                        let r = Vector::splat(radius);
-                        let p0 = co.pos.translation;
-                        Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r))
-                    } else {
-                        let next_position = rb.pos.next_position * co_parent.pos_wrt_parent;
-                        co.shape.compute_swept_aabb(&co.pos, &next_position)
-                    };
+                    let swept_aabb = compute_swept_aabb_fast(co, &next_position);
                     #[cfg(feature = "ccd-diagnostics")]
                     drop(bounds_span);
                     #[cfg(feature = "ccd-diagnostics")]

@@ -4914,7 +4914,7 @@ impl PhysicsWorld {
 
         // A CCD pair may be reported in more than one solver substep and in
         // the final graph. Gameplay receives the strongest occurrence once.
-        // Sort compact 40-byte keys instead of swapping 128-byte ContactEvents.
+        // Sort compact 56-byte keys instead of swapping 128-byte ContactEvents.
         if !raw_events.is_empty() {
             sort_keys.clear();
             sort_keys.reserve(raw_events.len());
