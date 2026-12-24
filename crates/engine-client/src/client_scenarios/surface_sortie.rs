@@ -223,6 +223,29 @@ pub(super) const LAUNCH_REGISTRATION: ScenarioRegistration = ScenarioRegistratio
     ..TERRAIN_REGISTRATION
 };
 
+pub(super) const ESCAPE_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-escape",
+    controls_help: concat!(
+        "A spent 0.0 s motor, dry 12.5 kg tank, and two 11.25 kg workshop boards.\n",
+        "Peg the stop (RB / J), hop left over the vent (A / Space), peg the table.\n",
+        "Carry one or two boards beside the tank with Down / S; hold RB / J for 1 s\n",
+        "facing the tank to press each board into real propellant mass.\n",
+        "Slide the tank flush against the stop with Down / S, let it settle, hold RB / J to clamp.\n",
+        "Stand 2 m clear on the left bank and hold pad X / K through burnout:\n",
+        "1 board reaches ~59 m suborbital apogee; 2 boards escape the 60 m planet. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_escape_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-escape",
+                detail: "Could not excavate and crib the planetary escape pad".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..TERRAIN_REGISTRATION
+};
+
 pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars-tank-control",
     controls_help: concat!(
@@ -942,6 +965,9 @@ impl ClientScenario for SurfaceSortieClientScenario {
         if self.state.is_workshop_trial() {
             return &WORKSHOP_REGISTRATION;
         }
+        if self.state.is_escape_trial() {
+            return &ESCAPE_REGISTRATION;
+        }
         if self.state.is_launch_trial() {
             return &LAUNCH_REGISTRATION;
         }
@@ -1438,6 +1464,58 @@ mod tests {
             input.release(GameKey::P1Cannon);
         }
         let restarted = LAUNCH_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn escape_shares_the_tool_and_valve_between_keyboard_and_pad() {
+        let viewport = Viewport::new(800., 480.);
+        let mut scenario = ESCAPE_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-escape");
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let start = host.state.launch(0).unwrap();
+        assert!(start.tank.is_some());
+        assert_eq!(start.remaining, 0.0);
+        assert_eq!(start.feedstock_count, 2);
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        input.press(GameKey::P1Wing);
+        for tick in 0..60 {
+            if tick == 30 {
+                input.release(GameKey::P1Wing);
+                pads.borrow_mut().set_seat(
+                    0,
+                    GamepadSeatInput {
+                        connected: true,
+                        right_bumper: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+        }
+        assert!(host.state.launch(0).unwrap().guides[1].is_some());
+        let restarted = ESCAPE_REGISTRATION
             .create(
                 42,
                 &Settings::default(),

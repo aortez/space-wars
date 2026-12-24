@@ -572,3 +572,416 @@ fn workshop_sawyer_cut_board_matches_launch_board_and_flies_with_same_motor() {
         "workshop-equivalent motor + board must achieve powered flight"
     );
 }
+
+/// Assemble the `spacewars-escape` pad via ordinary 60 Hz controls:
+/// peg stop, hop vent, peg table, carry and press `boards_to_press` workshop
+/// floorboards into the dry propellant tank, then slide and clamp the tank onto
+/// the spent 0.0 s thruster.
+fn escape_assembled(boards_to_press: usize) -> State {
+    assert!(boards_to_press <= FEEDSTOCK.len());
+    let mut s = SurfaceSortieScenario::init_escape_trial(42).unwrap();
+
+    // 1. Peg the stop on the right sill.
+    hold_tool_until(&mut s, 90, |p| p.guides[1].is_some());
+    assert!(s.launch(0).unwrap().guides[1].is_some(), "stop peg");
+    hold(&mut s, 2, false, false);
+
+    // 2. Hop left over the motor/vent onto the open left sill deck and peg table.
+    hop_onto_left_sill(&mut s, 0, 1.05, 0.12, 160, |x| x < -0.90);
+    walk_to(&mut s, -0.825, 80, 0.25);
+    hold(&mut s, 25, false, false);
+    hold_tool_until(&mut s, 90, |p| p.guides[0].is_some());
+    assert!(s.launch(0).unwrap().guides[0].is_some(), "table peg");
+    hold(&mut s, 2, false, false);
+
+    // 3. Carry each requested 11.25 kg board from the staging stack to the tank
+    // and press it into real propellant mass with RB / J.
+    for pressed in 0..boards_to_press {
+        let before_count = s.launch(0).unwrap().feedstock_count;
+        let before_fuel = s.launch(0).unwrap().tank.unwrap().fuel;
+
+        // Walk left up to the feedstock stack (centered at -1.72, right edge -1.47).
+        walk_to(&mut s, -1.24, 90, 0.30);
+        // Ensure pilot faces left (-X) toward the board stack.
+        step(
+            &mut s,
+            SurfaceSortieAction {
+                horizontal: -0.25,
+                ..Default::default()
+            },
+            false,
+            false,
+        );
+        hold(&mut s, 10, false, false);
+        toggle_grip(&mut s);
+        let held = match s.hand(0) {
+            Some(SurfaceHand::Holding { object, .. }) => object,
+            other => panic!("expected holding feedstock board #{pressed}, got {other:?}"),
+        };
+        assert!(
+            FEEDSTOCK.iter().any(|id| id.value() == held),
+            "expected feedstock id, held {held}"
+        );
+
+        // Drag the board into the press zone without bumping the tank, pause
+        // briefly so it drops flat on the sill, then release it.
+        walk_to(&mut s, -0.84, 130, 0.28);
+        hold(&mut s, 15, false, false);
+        toggle_grip(&mut s);
+        assert!(
+            s.hand(0)
+                .is_none_or(|h| !matches!(h, SurfaceHand::Holding { .. })),
+            "expected board released"
+        );
+
+        // Stand cleanly on bare sill clear of both the dropped board and the
+        // tank, turn to face +X toward the tank without bumping it, and press.
+        walk_to(&mut s, -0.84, 30, 0.20);
+        step(
+            &mut s,
+            SurfaceSortieAction {
+                horizontal: 0.05,
+                ..Default::default()
+            },
+            false,
+            false,
+        );
+        hold(&mut s, 60, false, false);
+
+        let mut saw_pressing = false;
+        let mut max_progress = 0.0_f32;
+        for _ in 0..160 {
+            hold(&mut s, 1, true, false);
+            let pad = s.launch(0).unwrap();
+            if pad.pressing_fuel {
+                saw_pressing = true;
+                max_progress = max_progress.max(pad.progress);
+            }
+            if pad.feedstock_count < before_count {
+                break;
+            }
+        }
+        assert!(
+            saw_pressing,
+            "expected pressing_fuel telemetry on board #{pressed} (pilot_x={:.3}, facing={}, tank={:?}, board_pos={:?})",
+            pilot_x(&s),
+            s.pilots[0].facing,
+            s.launch(0).unwrap().tank.map(|t| t.position),
+            s.world
+                .physics
+                .world
+                .motion(physics::primary_body(PhysicsId::new(held)))
+                .map(|m| m.position),
+        );
+        let pad = s.launch(0).unwrap();
+        assert_eq!(
+            pad.feedstock_count,
+            before_count - 1,
+            "board #{pressed} did not finish pressing (max_progress={max_progress:.3}, progress={:.3}, hand={:?}, pilot_x={:.3})",
+            pad.progress,
+            pad.hand,
+            pilot_x(&s),
+        );
+        assert!(
+            !s.world.terrain.wood.contains_key(&PhysicsId::new(held)),
+            "consumed board must be removed from wood registry"
+        );
+        let vessel = pad.tank.unwrap();
+        assert!(
+            (vessel.fuel - (before_fuel + 0.01125)).abs() < 1e-5,
+            "expected exact +11.25 kg fuel gain, got {:.5} -> {:.5}",
+            before_fuel,
+            vessel.fuel
+        );
+        let live_mass = s
+            .world
+            .physics
+            .world
+            .body_mass(physics::primary_body(TANK))
+            .unwrap();
+        assert!(
+            (live_mass - vessel.mass).abs() < 1e-6,
+            "live Rapier mass {live_mass} must match vessel.mass {}",
+            vessel.mass
+        );
+        hold(&mut s, 4, false, false);
+    }
+
+    // 4. Grip the propellant tank, slide it flush against the stop, release,
+    // settle, and clamp it onto the upright spent thruster nose.
+    walk_to(&mut s, -0.825, 90, 0.25);
+    for _ in 0..6 {
+        step(
+            &mut s,
+            SurfaceSortieAction {
+                horizontal: 0.15,
+                ..Default::default()
+            },
+            false,
+            false,
+        );
+    }
+    hold(&mut s, 20, false, false);
+    toggle_grip(&mut s);
+    assert!(
+        matches!(s.hand(0), Some(SurfaceHand::Holding { object, .. }) if object == TANK.value()),
+        "expected holding propellant tank, got {:?}",
+        s.hand(0)
+    );
+    walk_to(&mut s, -0.635, 110, 0.22);
+    toggle_grip(&mut s);
+    assert!(
+        s.hand(0)
+            .is_none_or(|h| !matches!(h, SurfaceHand::Holding { .. }))
+    );
+    hold(&mut s, 145, false, false);
+    hold_tool_until(&mut s, 120, |p| p.mounted);
+    assert!(s.launch(0).unwrap().mounted, "propellant tank clamped");
+    hold(&mut s, 20, false, false);
+    s
+}
+
+#[test]
+fn escape_trial_starts_dry_and_spent_and_stays_isolated_from_launch_trial() {
+    let esc = SurfaceSortieScenario::init_escape_trial(42).unwrap();
+    assert!(esc.is_escape_trial() && esc.is_launch_trial());
+    let pad = esc.launch(0).unwrap();
+    let vessel = pad.tank.expect("escape trial exposes propellant tank");
+    assert_eq!(vessel.fuel, 0.0);
+    assert!((vessel.mass - tank::DRY_MASS).abs() < 1e-6);
+    assert_eq!(pad.remaining, 0.0, "salvaged workshop motor starts spent");
+    assert_eq!(pad.feedstock_count, 2);
+    assert!(!pad.ready && !pad.airborne && !pad.escaped);
+    assert!(pad.exhaust_clear);
+    for id in FEEDSTOCK {
+        let piece = esc.world.terrain.wood[&id];
+        let mass = esc.world.physics.world.body_mass(piece.body).unwrap();
+        assert!((mass - 0.01125).abs() < 1e-6, "feedstock mass {mass}");
+    }
+
+    // Standard launch trial remains untouched with no tank or feedstock.
+    let launch = SurfaceSortieScenario::init_launch_trial(42).unwrap();
+    assert!(!launch.is_escape_trial() && launch.is_launch_trial());
+    let lpad = launch.launch(0).unwrap();
+    assert!(lpad.tank.is_none());
+    assert_eq!(lpad.feedstock_count, 0);
+    assert_eq!(lpad.remaining, thruster::BURN_SECONDS);
+}
+
+fn retreat_clear(s: &mut State) {
+    // Hop cleanly over any unused feedstock boards on the left sill onto the
+    // left rock bank at least 2.0 m clear of the motor, then settle.
+    hop_onto_left_sill(s, 3, 2.65, 0.18, 180, |x| x < -2.35);
+    walk_to(s, -2.65, 80, 0.45);
+    hold(s, 45, false, false);
+}
+
+#[test]
+fn dry_tank_cannot_ignite_half_tank_arcs_suborbital_and_full_tank_escapes_planet() {
+    // Regime 0: Dry tank + spent 0.0 s motor clamped on pad -> refuses ignition.
+    let mut dry = escape_assembled(0);
+    retreat_clear(&mut dry);
+    let dry_pad = dry.launch(0).unwrap();
+    assert!(dry_pad.mounted && !dry_pad.ready && dry_pad.remaining == 0.0);
+    hold(&mut dry, 15, false, true);
+    assert!(!dry.launch(0).unwrap().airborne);
+
+    // Regime 1: 1 board pressed (11.25 kg fuel, 1.5 s burn, 61.25 -> 50.0 kg)
+    // -> climbs high suborbital arc, stays gravitationally bound, falls back.
+    let mut half = escape_assembled(1);
+    retreat_clear(&mut half);
+    assert!(
+        half.launch(0).unwrap().ready,
+        "1-board pad ready (pilot_x={:.2}, pad={:?})",
+        pilot_x(&half),
+        half.launch(0).unwrap()
+    );
+    let half_start_mass = half
+        .world
+        .physics
+        .world
+        .body_mass(physics::primary_body(TANK))
+        .unwrap();
+    assert!((half_start_mass - (tank::DRY_MASS + 0.01125)).abs() < 1e-5);
+    for _ in 0..95 {
+        hold(&mut half, 1, false, true);
+    }
+    let half_burnout = half.launch(0).unwrap();
+    assert!(half_burnout.airborne);
+    assert!(!half_burnout.burning);
+    assert_eq!(half_burnout.tank.unwrap().fuel, 0.0);
+    let half_end_mass = half
+        .world
+        .physics
+        .world
+        .body_mass(physics::primary_body(TANK))
+        .unwrap();
+    assert!(
+        (half_end_mass - tank::DRY_MASS).abs() < 1e-6,
+        "expected dry tank mass after burnout, got {half_end_mass}"
+    );
+    assert!(
+        !half_burnout.escaped && half_burnout.specific_energy < 0.0,
+        "1-board flight must remain suborbital: v={:.2}, v_esc={:.2}, E={:.1}",
+        half_burnout.speed,
+        half_burnout.escape_speed,
+        half_burnout.specific_energy
+    );
+    let mut half_apogee_seen = false;
+    let mut half_falling = false;
+    for _ in 0..480 {
+        let before = half.launch(0).unwrap().height;
+        hold(&mut half, 1, false, false);
+        let pad = half.launch(0).unwrap();
+        if pad.height < before && !half_apogee_seen {
+            half_apogee_seen = true;
+        }
+        if half_apogee_seen && pad.height < pad.apogee - 2.0 {
+            half_falling = true;
+            break;
+        }
+    }
+    let half_end = half.launch(0).unwrap();
+    assert!(
+        half_apogee_seen && half_falling,
+        "1-board suborbital flight must coast over apogee and fall back (apogee={:.2} m, h={:.2} m)",
+        half_end.apogee,
+        half_end.height
+    );
+    assert!(
+        half_end.apogee > 45.0 && half_end.apogee < 130.0,
+        "unexpected 1-board suborbital apogee: {:.2} m",
+        half_end.apogee
+    );
+
+    // Regime 2: 2 boards pressed (22.5 kg full tank, 3.0 s burn, 72.5 -> 50.0 kg)
+    // -> live Tsiolkovsky mass drop achieves positive specific orbital energy
+    // (planetary escape!) on the rotating 60 m Spacewars planet.
+    let mut full = escape_assembled(2);
+    retreat_clear(&mut full);
+    let ready_pad = full.launch(0).unwrap();
+    assert!(ready_pad.ready, "2-board full tank pad ready");
+    assert!((ready_pad.remaining - 3.0).abs() < 1e-4);
+    assert!((ready_pad.tank.unwrap().mass - (tank::DRY_MASS + tank::CAPACITY)).abs() < 1e-5);
+
+    let mut saw_midburn_mass_drop = false;
+    let mut saw_flame = false;
+    for tick in 0..190 {
+        hold(&mut full, 1, false, true);
+        let pad = full.launch(0).unwrap();
+        if tick == 90 {
+            let mid_mass = full
+                .world
+                .physics
+                .world
+                .body_mass(physics::primary_body(TANK))
+                .unwrap();
+            assert!(
+                mid_mass > tank::DRY_MASS + 0.005
+                    && mid_mass < tank::DRY_MASS + tank::CAPACITY - 0.005,
+                "expected mid-burn tank mass drop, got {mid_mass}"
+            );
+            saw_midburn_mass_drop = true;
+        }
+        if tick == 10 {
+            let frame = SurfaceSortieScenario::render_frame(&full);
+            let axis = Vec2::from_radians(pad.angle);
+            let tip = pad.motor - axis * (thruster::HALF.x + thruster::EXHAUST_LENGTH);
+            saw_flame = frame.layers.iter().flat_map(|l| &l.primitives).any(|p| matches!(
+                p,
+                RenderPrimitive::Polygon(poly)
+                    if poly.points.iter().any(|pt| Vec2::new(pt.x, pt.y).distance_to(tip) < 0.05)
+            ));
+        }
+        if !pad.burning && pad.airborne {
+            break;
+        }
+    }
+    assert!(saw_midburn_mass_drop && saw_flame);
+    let burnout = full.launch(0).unwrap();
+    assert!(burnout.airborne && !burnout.burning);
+    assert_eq!(burnout.tank.unwrap().fuel, 0.0);
+    let dry_mass = full
+        .world
+        .physics
+        .world
+        .body_mass(physics::primary_body(TANK))
+        .unwrap();
+    assert!((dry_mass - tank::DRY_MASS).abs() < 1e-6);
+    assert!(
+        burnout.escaped && burnout.specific_energy > 0.0 && burnout.speed > burnout.escape_speed,
+        "2-board full burn must achieve planetary escape: h={:.2} m, v={:.2} m/s, v_esc={:.2} m/s, E={:.1}",
+        burnout.height,
+        burnout.speed,
+        burnout.escape_speed,
+        burnout.specific_energy
+    );
+
+    // Coast for 3.0 s post-burnout: craft must keep climbing monotonically with
+    // conserved positive specific orbital energy (true hyperbolic escape).
+    let mut prev_h = burnout.height;
+    for _ in 0..180 {
+        hold(&mut full, 1, false, false);
+        let pad = full.launch(0).unwrap();
+        assert!(
+            pad.height > prev_h,
+            "escaping craft must keep climbing: {:.2} -> {:.2}",
+            prev_h,
+            pad.height
+        );
+        assert!(
+            pad.escaped && pad.specific_energy > 0.0,
+            "specific orbital energy must remain positive during coast: E={:.1}",
+            pad.specific_energy
+        );
+        prev_h = pad.height;
+    }
+    let coast_end = full.launch(0).unwrap();
+    assert!(
+        coast_end.height > burnout.height + 100.0,
+        "expected >100 m coast climb in 3 s, went {:.1} -> {:.1} m",
+        burnout.height,
+        coast_end.height
+    );
+}
+
+#[test]
+fn escape_safety_cratering_blocked_exhaust_and_lost_clamp_save_tank_propellant() {
+    let mut ready = escape_assembled(1);
+    retreat_clear(&mut ready);
+    assert!(ready.launch(0).unwrap().ready);
+    let initial_fuel = ready.launch(0).unwrap().tank.unwrap().fuel;
+
+    // 1. Crater a sill -> disarms ignition without spending pressed fuel.
+    let mut cratered = ready.clone();
+    let frame = cratered.planet_motion(0);
+    let root = cratered.launch(0).unwrap().sills[0].unwrap();
+    let local = (root - frame.position).rotate_radians(-frame.angle);
+    cratered.world.queue_fixture_release(0, local, 2).unwrap();
+    hold(&mut cratered, 4, false, true);
+    let cpad = cratered.launch(0).unwrap();
+    assert!(!cpad.ready && !cpad.airborne);
+    assert_eq!(cpad.tank.unwrap().fuel, initial_fuel);
+
+    // 2. Break the nose clamp mid-burn -> immediately shuts valve and saves remaining fuel.
+    let mut severed = ready.clone();
+    for _ in 0..20 {
+        hold(&mut severed, 1, false, true);
+    }
+    let before_break = severed.launch(0).unwrap();
+    assert!(before_break.airborne && before_break.burning);
+    let remaining_at_break = before_break.tank.unwrap().fuel;
+    assert!(remaining_at_break > 0.0 && remaining_at_break < initial_fuel);
+    let clamp = severed.world.terrain.launch.as_ref().unwrap().cradle.clamp;
+    assert!(severed.world.physics.world.remove_connection(clamp));
+    for _ in 0..20 {
+        hold(&mut severed, 1, false, true);
+    }
+    let after_break = severed.launch(0).unwrap();
+    assert!(!after_break.burning);
+    assert_eq!(
+        after_break.tank.unwrap().fuel,
+        remaining_at_break,
+        "breaking clamp mid-flight must save remaining tank fuel"
+    );
+}

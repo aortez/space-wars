@@ -474,3 +474,207 @@ fn pegged_timber_sills_form_the_vent_throat_and_releasing_either_closes_the_valv
         - (sill_top + thruster::HALF.x);
     assert!(climb > 0.4, "expected lift off sill pad, got {climb}");
 }
+
+#[test]
+fn spent_thruster_requires_pressed_propellant_and_lost_clamp_saves_tank_fuel() {
+    use crate::thruster::tank;
+
+    let gravity = -Vec2::Y * SURFACE_GRAVITY;
+    let mut w = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity,
+        solver_iterations: 8,
+        ..Default::default()
+    });
+    let floor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+    let face = |part| ColliderId::new(floor.entity, ColliderRole::PRIMARY, part);
+    let slab = |part, x, y: f32, half| {
+        let mut c = ColliderSpec::cuboid(face(part), half, 0.1);
+        c.local_position = Vec2::new(x, y - 0.1);
+        c
+    };
+    assert!(w.insert_body(
+        floor,
+        BodySpec {
+            kind: BodyKind::Fixed,
+            ..Default::default()
+        },
+        &[
+            slab(0, -2.25, 0., 1.75),
+            slab(1, -0.305, 0.14, 0.195),
+            slab(2, 0.305, 0.14, 0.195)
+        ]
+    ));
+    let guides = [0, 1].map(|i| {
+        let x = if i == 0 { -0.272 } else { 0.401 };
+        let height = if i == 0 { 0.18 } else { 0.22 };
+        let piece = timber(i + 3, Vec2::new(0.15, height));
+        let root = Vec2::new(x, 0.14);
+        assert!(piece.insert(
+            &mut w,
+            BodySpec {
+                position: root + Vec2::Y * height,
+                ..Default::default()
+            }
+        ));
+        let foot = JointId::new(piece.body.entity, JointRole::PRIMARY);
+        w.insert_connection(
+            foot,
+            ConnectionSpec {
+                root_body: floor,
+                body: piece.body,
+                root,
+                axis: Vec2::Y,
+                connection: Connection::new(WOOD, Beam::new(0.15, 0.15, height * 2.)).unwrap(),
+                bends: false,
+            },
+        )
+        .unwrap();
+        TimberPeg {
+            timber: piece,
+            support: face(i as u16 + 1),
+            foot,
+        }
+    });
+    // Spent 0.0 s thruster + dry 12.5 kg propellant tank seated on the motor nose.
+    let mut jet = Thruster::insert_with_charge(
+        &mut w,
+        PhysicsId::new(5),
+        BodyMotion {
+            position: Vec2::Y * 0.32,
+            angle: FRAC_PI_2,
+            linear_velocity: Vec2::ZERO,
+            angular_velocity: 0.,
+        },
+        0.0,
+    )
+    .unwrap();
+    let mut tank = PropellantTank::insert(
+        &mut w,
+        PhysicsId::new(6),
+        BodyMotion {
+            position: Vec2::Y * (0.5 + tank::HALF.x),
+            angle: FRAC_PI_2,
+            linear_velocity: Vec2::ZERO,
+            angular_velocity: 0.,
+        },
+        0.0,
+    )
+    .unwrap();
+    let feedstock = timber(7, FLOORBOARD_HALF);
+    assert!(feedstock.insert(
+        &mut w,
+        BodySpec {
+            position: Vec2::Y * (0.5 + 2.0 * tank::HALF.x + FLOORBOARD_HALF.x),
+            angle: FRAC_PI_2,
+            ..Default::default()
+        }
+    ));
+    let mut stock = vec![feedstock];
+    let rig = LaunchCradle {
+        guides,
+        board: tank.as_payload(),
+        clamp: JointId::new(jet.body().entity, JointRole::PRIMARY),
+        restraint: JointId::new(tank.body().entity, JointRole::PRIMARY),
+    };
+    let mut pilot = SpacelingAssembly::insert(
+        &mut w,
+        PhysicsId::new(2),
+        Vec2::new(-0.65, 0.45),
+        0.0,
+        SpacelingSpec::default(),
+    )
+    .unwrap();
+    let mut tool = Fastening::default();
+    for _ in 0..40 {
+        pilot.apply_control(&mut w, SpacelingControl::default(), gravity, DT);
+        w.step(DT);
+    }
+
+    // Dry tank + spent motor cannot ignite even before pressing.
+    assert!(!rig.ready_with_tank(&pilot, &w, &jet, Some(&tank)));
+
+    // First 1.0 s hold presses the feedstock board into the tank (12.5 -> 23.75 kg).
+    let mut consumed = None;
+    for _ in 0..65 {
+        pilot.apply_control(&mut w, SpacelingControl::default(), gravity, DT);
+        w.step(DT);
+        if let Some(id) = tool.work_launch_with_press(
+            rig,
+            &jet,
+            Some(&mut tank),
+            &stock,
+            &pilot,
+            &mut w,
+            1.0,
+            true,
+            DT,
+        ) {
+            consumed = Some(id);
+            stock.retain(|p| p.body.entity != id);
+        }
+    }
+    assert_eq!(consumed, Some(feedstock.body.entity));
+    assert!((tank.fuel() - 0.01125).abs() < 1e-6);
+    assert!(!rig.mounted(&w, &jet));
+
+    // Release button once, then hold 1.0 s again to clamp the fueled tank to the motor.
+    tool.work_launch_with_press(
+        rig,
+        &jet,
+        Some(&mut tank),
+        &stock,
+        &pilot,
+        &mut w,
+        1.0,
+        false,
+        DT,
+    );
+    for _ in 0..65 {
+        pilot.apply_control(&mut w, SpacelingControl::default(), gravity, DT);
+        w.step(DT);
+        let _ = tool.work_launch_with_press(
+            rig,
+            &jet,
+            Some(&mut tank),
+            &stock,
+            &pilot,
+            &mut w,
+            1.0,
+            true,
+            DT,
+        );
+    }
+    assert!(rig.mounted(&w, &jet));
+
+    // Step clear of the pad and ignite purely from tank propellant.
+    for _ in 0..120 {
+        let x = w.motion(pilot.body()).unwrap().position.x;
+        pilot.apply_control(
+            &mut w,
+            SpacelingControl {
+                walk: (-2.6 - x).clamp(-0.5, 0.5),
+                jump_held: false,
+            },
+            gravity,
+            DT,
+        );
+        w.step(DT);
+    }
+    assert!(rig.ready_with_tank(&pilot, &w, &jet, Some(&tank)));
+    let fuel_before = tank.fuel();
+    let flight = rig
+        .ignite_with_tank(&pilot, &mut w, &mut jet, Some(&mut tank), DT)
+        .expect("tank-fed spent motor ignites");
+    w.step(DT);
+    w.clear_body_forces(jet.body());
+    assert!(tank.fuel() < fuel_before, "burning drained tank propellant");
+
+    // Breaking the clamp mid-flight cuts propellant flow and saves remaining fuel.
+    let saved = tank.fuel();
+    assert!(w.remove_connection(rig.clamp));
+    assert_eq!(
+        flight.fire_with_tank(&mut w, &mut jet, Some(&mut tank), DT),
+        0.0
+    );
+    assert_eq!(tank.fuel(), saved);
+}

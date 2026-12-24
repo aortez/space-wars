@@ -14,8 +14,19 @@ fn handles<'a>(
         let mill = &shop.mill;
         (!mill.stand.clamped(world, &mill.jet)).then(|| mill.jet.collider())
     });
-    // Anchored launch-pad cribbing acts as the working deck underfoot; once
-    // cratered loose, the sills become ordinary grippable timber again.
+    // A propellant tank on the pad is grippable just like the nose board.
+    let tank = terrain.launch.as_ref().and_then(|pad| {
+        pad.flight
+            .is_none()
+            .then(|| {
+                pad.tank
+                    .as_ref()
+                    .map(engine_rapier::thruster::PropellantTank::collider)
+            })
+            .flatten()
+    });
+    // Anchored launch-pad cribbing and pegged guides act as fixed pad fixtures;
+    // once cratered or unpinned, they become ordinary grippable timber again.
     let deck = terrain.launch.as_ref().map(|pad| {
         [
             pad.sills[0]
@@ -24,6 +35,12 @@ fn handles<'a>(
             pad.sills[1]
                 .anchored(world)
                 .then_some(pad.sills[1].timber.body.entity),
+            pad.cradle.guides[0]
+                .anchored(world)
+                .then_some(pad.cradle.guides[0].timber.body.entity),
+            pad.cradle.guides[1]
+                .anchored(world)
+                .then_some(pad.cradle.guides[1].timber.body.entity),
             world
                 .connection(engine_rapier::world::JointId::new(
                     launch::CHEEK,
@@ -38,6 +55,7 @@ fn handles<'a>(
             return false;
         }
         Some(id) == casing
+            || Some(id) == tank
             || fragments.contains(&id.entity.value())
             || terrain.wood.contains_key(&id.entity)
     }

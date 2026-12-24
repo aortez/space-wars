@@ -2225,6 +2225,46 @@ impl PhysicsWorld {
         true
     }
 
+    /// Update one collider's explicit mass properties and immediately recompute
+    /// its parent body's mass, inertia, and center of mass while preserving the
+    /// body's current linear and angular velocity.
+    pub fn set_collider_mass_properties(
+        &mut self,
+        id: ColliderId,
+        mass: ColliderMassProperties,
+    ) -> bool {
+        if !finite_vec2(mass.center)
+            || !mass.mass.is_finite()
+            || mass.mass <= 0.0
+            || !mass.inertia.is_finite()
+            || mass.inertia <= 0.0
+        {
+            return false;
+        }
+        let (Some(collider_handle), Some(body_id)) =
+            (self.collider_handle(id), self.collider_body(id))
+        else {
+            return false;
+        };
+        let Some(collider) = self.raw.colliders.get_mut(collider_handle) else {
+            return false;
+        };
+        collider.set_mass_properties(MassProperties::new(
+            to_rapier(mass.center),
+            mass.mass,
+            mass.inertia,
+        ));
+        if !self.refresh_mass_properties(body_id) {
+            return false;
+        }
+        if let Some(body) = self.body_mut(body_id)
+            && body.is_dynamic()
+        {
+            body.wake_up(true);
+        }
+        true
+    }
+
     pub fn set_body_kind(&mut self, id: BodyId, kind: BodyKind, wake_up: bool) -> bool {
         let Some(body) = self.body_mut(id) else {
             return false;
@@ -7083,5 +7123,117 @@ mod tests {
             .expect("solver-disabled collider still reports contact-only pair");
         assert!(solid_contact.impulses_enabled);
         assert!(!ghost_contact.impulses_enabled);
+    }
+
+    #[test]
+    fn set_collider_mass_properties_updates_live_mass_inertia_and_dynamics() {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..PhysicsWorldConfig::default()
+        });
+        let body = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+        let collider = ColliderId::new(PhysicsId::new(1), ColliderRole::PRIMARY, 0);
+        let mut spec = ColliderSpec::cuboid(collider, 0.25, 0.08);
+        spec.mass_properties = Some(ColliderMassProperties {
+            center: Vec2::ZERO,
+            mass: 0.04,
+            inertia: 0.002,
+        });
+        assert!(world.insert_body(
+            body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                linear_velocity: Vec2::new(3.0, -1.5),
+                angular_velocity: 0.5,
+                ..BodySpec::default()
+            },
+            &[spec],
+        ));
+        assert!((world.body_mass(body).unwrap() - 0.04).abs() < 1e-6);
+        assert!((world.dynamic_body_inertia(body).unwrap() - 0.002).abs() < 1e-6);
+
+        // Invalid values and missing colliders are rejected without changing state.
+        for bad in [
+            ColliderMassProperties {
+                center: Vec2::ZERO,
+                mass: 0.0,
+                inertia: 0.001,
+            },
+            ColliderMassProperties {
+                center: Vec2::ZERO,
+                mass: -0.01,
+                inertia: 0.001,
+            },
+            ColliderMassProperties {
+                center: Vec2::ZERO,
+                mass: f32::NAN,
+                inertia: 0.001,
+            },
+            ColliderMassProperties {
+                center: Vec2::ZERO,
+                mass: 0.02,
+                inertia: 0.0,
+            },
+            ColliderMassProperties {
+                center: Vec2::new(f32::INFINITY, 0.0),
+                mass: 0.02,
+                inertia: 0.001,
+            },
+        ] {
+            assert!(!world.set_collider_mass_properties(collider, bad));
+        }
+        assert!(!world.set_collider_mass_properties(
+            ColliderId::new(PhysicsId::new(999), ColliderRole::PRIMARY, 0),
+            ColliderMassProperties {
+                center: Vec2::ZERO,
+                mass: 0.02,
+                inertia: 0.001,
+            },
+        ));
+        assert!((world.body_mass(body).unwrap() - 0.04).abs() < 1e-6);
+        assert!((world.dynamic_body_inertia(body).unwrap() - 0.002).abs() < 1e-6);
+
+        // Measure one step under constant force & torque at 0.04 t.
+        let dt = 1.0 / 60.0;
+        let before_heavy = world.motion(body).unwrap();
+        assert!(world.apply_force(body, Vec2::new(0.4, 0.0), true));
+        assert!(world.apply_torque(body, 0.02, true));
+        world.step(dt);
+        world.clear_body_forces(body);
+        let after_heavy = world.motion(body).unwrap();
+        let dv_heavy = after_heavy.linear_velocity.x - before_heavy.linear_velocity.x;
+        let dw_heavy = after_heavy.angular_velocity - before_heavy.angular_velocity;
+
+        // Halve mass and inertia live: velocity must be preserved immediately,
+        // and the same force & torque on the next step must double acceleration.
+        assert!(world.set_collider_mass_properties(
+            collider,
+            ColliderMassProperties {
+                center: Vec2::ZERO,
+                mass: 0.02,
+                inertia: 0.001,
+            },
+        ));
+        assert!((world.body_mass(body).unwrap() - 0.02).abs() < 1e-6);
+        assert!((world.dynamic_body_inertia(body).unwrap() - 0.001).abs() < 1e-6);
+        let after_update = world.motion(body).unwrap();
+        assert_eq!(after_update.linear_velocity, after_heavy.linear_velocity);
+        assert_eq!(after_update.angular_velocity, after_heavy.angular_velocity);
+
+        assert!(world.apply_force(body, Vec2::new(0.4, 0.0), true));
+        assert!(world.apply_torque(body, 0.02, true));
+        world.step(dt);
+        world.clear_body_forces(body);
+        let after_light = world.motion(body).unwrap();
+        let dv_light = after_light.linear_velocity.x - after_update.linear_velocity.x;
+        let dw_light = after_light.angular_velocity - after_update.angular_velocity;
+        assert!(
+            (dv_light - 2.0 * dv_heavy).abs() < 1e-4,
+            "expected doubled linear dv: heavy={dv_heavy}, light={dv_light}"
+        );
+        assert!(
+            (dw_light - 2.0 * dw_heavy).abs() < 1e-4,
+            "expected doubled angular dw: heavy={dw_heavy}, light={dw_light}"
+        );
     }
 }

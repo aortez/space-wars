@@ -686,6 +686,50 @@ fn launch_prompt(pad: LaunchObservation) -> HudPrompt {
         return HudPrompt::warning("Pad failed", "Stay clear · R restarts");
     }
     if pad.airborne {
+        if let Some(tank) = pad.tank {
+            let fuel_frac = if tank.capacity > 0. {
+                (tank.fuel / tank.capacity).clamp(0., 1.)
+            } else {
+                0.
+            };
+            if pad.escaped {
+                let prompt = HudPrompt::new(
+                    format!("ESCAPED PLANET  {:.0} m", pad.height.max(0.)),
+                    format!(
+                        "{:.1} m/s > {:.1} m/s esc · {:.1} kg fuel",
+                        pad.speed,
+                        pad.escape_speed,
+                        tank.fuel * 1000.
+                    ),
+                );
+                return if pad.burning {
+                    prompt.progress(fuel_frac)
+                } else {
+                    prompt
+                };
+            }
+            if pad.burning {
+                return HudPrompt::new(
+                    format!("Burn  {:.1} m · {:.1} m/s", pad.height.max(0.), pad.speed),
+                    format!(
+                        "{:.1}/{:.1} kg fuel · esc {:.1} m/s",
+                        tank.fuel * 1000.,
+                        tank.capacity * 1000.,
+                        pad.escape_speed
+                    ),
+                )
+                .progress(fuel_frac);
+            }
+            return HudPrompt::new(
+                format!("Suborbital  apogee {:.1} m", pad.apogee),
+                format!(
+                    "Now {:.1} m · {:.1}/{:.1} m/s esc · R restarts",
+                    pad.height.max(0.),
+                    pad.speed,
+                    pad.escape_speed
+                ),
+            );
+        }
         if pad.burning {
             return HudPrompt::new(
                 format!("Launch  {:.1} m", pad.height.max(0.)),
@@ -699,7 +743,9 @@ fn launch_prompt(pad: LaunchObservation) -> HudPrompt {
         );
     }
     if pad.hand.is_some() {
-        let title = if pad.withdrawing {
+        let title = if pad.pressing_fuel {
+            "Pressing propellant"
+        } else if pad.withdrawing {
             "Pulling proof pin"
         } else if pad.mounted {
             "Pinning proof"
@@ -711,11 +757,14 @@ fn launch_prompt(pad: LaunchObservation) -> HudPrompt {
         return HudPrompt::new(title, "Keep holding RB / J").progress(pad.progress);
     }
     if pad.burning {
+        let total = pad.tank.map_or(engine_rapier::thruster::BURN_SECONDS, |_| {
+            engine_rapier::thruster::tank::CAPACITY / engine_rapier::thruster::tank::BURN_RATE
+        });
         return HudPrompt::new(
             "Proof burn",
             format!("{:.2} s left · release X / K to stop", pad.remaining),
         )
-        .progress(pad.remaining / engine_rapier::thruster::BURN_SECONDS);
+        .progress((pad.remaining / total).clamp(0., 1.));
     }
     if pad.sills.iter().any(Option::is_none) {
         return HudPrompt::warning("Sill footing lost", "Valve closed · R restarts");
@@ -724,13 +773,45 @@ fn launch_prompt(pad: LaunchObservation) -> HudPrompt {
         return HudPrompt::warning("Exhaust blocked", "Clear the pit beneath the nozzle");
     }
     if pad.proof_ready {
-        return HudPrompt::new("Proof ready", "Hold pad X / K for a 0.5 s proof burn");
+        return HudPrompt::new("Proof ready", "Hold pad X / K for a proof burn");
     }
     if pad.ready {
+        if let Some(tank) = pad.tank {
+            return HudPrompt::new(
+                "Pad ready",
+                format!(
+                    "Hold pad X / K ({:.1} kg fuel, {:.1} s)",
+                    tank.fuel * 1000.,
+                    pad.remaining
+                ),
+            );
+        }
         return HudPrompt::new(
             "Pad ready",
             format!("Hold pad X / K to launch ({:.2} s)", pad.remaining),
         );
+    }
+    if let Some(tank) = pad.tank {
+        if pad.mounted && tank.fuel <= 0. && pad.remaining <= 0. {
+            return HudPrompt::warning(
+                "Tank dry · motor spent",
+                "Bring a board beside the tank · hold RB / J to press fuel",
+            );
+        }
+        if pad.guides[0].is_some()
+            && pad.guides[1].is_some()
+            && !pad.mounted
+            && tank.fuel < tank.capacity - 1e-4
+        {
+            return HudPrompt::new(
+                format!(
+                    "Fuel  {:.1}/{:.1} kg",
+                    tank.fuel * 1000.,
+                    tank.capacity * 1000.
+                ),
+                "Carry boards to tank + RB / J to press · Down / S slides tank to stop",
+            );
+        }
     }
     match (
         pad.guides[1].is_some(),
@@ -740,8 +821,12 @@ fn launch_prompt(pad: LaunchObservation) -> HudPrompt {
         (false, _, _) => HudPrompt::new("Peg the stop", "Face it and hold RB / J for 1 s"),
         (true, false, _) => HudPrompt::new("Peg the table", "Hop the vent · hold RB / J for 1 s"),
         (true, true, false) => HudPrompt::new(
-            "Fit the nose board",
-            "Down / S slides board to stop · RB / J clamps",
+            if pad.tank.is_some() {
+                "Fit the fueled tank"
+            } else {
+                "Fit the nose board"
+            },
+            "Down / S slides to stop · RB / J clamps",
         ),
         (true, true, true) if pad.restrained => {
             HudPrompt::new("Proof pinned", "Back 2 m to proof, or RB / J to pull pin")

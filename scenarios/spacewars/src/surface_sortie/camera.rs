@@ -39,7 +39,9 @@ pub(super) fn target(
         let ship_center = ship.position + physics::ship_pivot(ship.form);
         if let Some(pad) = state.launch(player) {
             if pad.airborne {
-                let height = (8.0 + pad.height.max(0.0) * 0.65).clamp(8.0, 48.0);
+                let max_height = if pad.tank.is_some() { 180.0 } else { 48.0 };
+                let scale = if pad.tank.is_some() { 0.85 } else { 0.65 };
+                let height = (8.0 + pad.height.max(0.0) * scale).clamp(8.0, max_height);
                 (pad.motor, height)
             } else {
                 (pilot + snapshot.up * 0.6, 8.0)

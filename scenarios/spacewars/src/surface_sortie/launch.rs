@@ -8,7 +8,7 @@ use engine_rapier::{
         joinery::{LaunchCradle, TimberPeg, VerticalFlight},
         shelter::build::{FLOORBOARD_HALF, Fastening},
     },
-    thruster::{self, Thruster},
+    thruster::{self, PropellantTank, Thruster, tank},
     tree::{DRAG, LooseWood},
     world::{
         BodyMotion, BodySpec, ColliderId, ColliderRole, ConnectionSpec, JointId, JointRole,
@@ -24,6 +24,8 @@ pub(crate) const STOP: PhysicsId = PhysicsId::new(43_003);
 pub(crate) const BOARD: PhysicsId = PhysicsId::new(43_004);
 pub(crate) const MOTOR: PhysicsId = PhysicsId::new(43_005);
 pub(crate) const CHEEK: PhysicsId = PhysicsId::new(43_006);
+pub(crate) const TANK: PhysicsId = PhysicsId::new(43_007);
+pub(crate) const FEEDSTOCK: [PhysicsId; 2] = [PhysicsId::new(43_008), PhysicsId::new(43_009)];
 
 const SILL_HALF: Vec2 = Vec2::new(0.75, 0.10);
 const SILL_TOP: f32 = 2. * SILL_HALF.y;
@@ -37,12 +39,28 @@ pub(crate) struct Launch {
     pub(crate) sills: [TimberPeg; 2],
     pub(crate) cradle: LaunchCradle,
     pub(crate) jet: Thruster,
+    pub(crate) tank: Option<PropellantTank>,
+    pub(crate) feedstock: Vec<LooseWood>,
     pub(crate) flight: Option<VerticalFlight>,
     tool: Fastening,
     trigger: bool,
     burning: bool,
     origin_radius: f32,
     apogee: f32,
+    speed: f32,
+    escape_speed: f32,
+    specific_energy: f32,
+    escaped: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct TankObservation {
+    pub position: Vec2,
+    pub angle: f32,
+    pub fuel: f32,
+    pub capacity: f32,
+    pub mass: f32,
+    pub burn_seconds: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -65,8 +83,15 @@ pub struct LaunchObservation {
     pub hand: Option<Vec2>,
     pub progress: f32,
     pub withdrawing: bool,
+    pub pressing_fuel: bool,
     pub height: f32,
     pub apogee: f32,
+    pub tank: Option<TankObservation>,
+    pub feedstock_count: usize,
+    pub speed: f32,
+    pub escape_speed: f32,
+    pub specific_energy: f32,
+    pub escaped: bool,
 }
 
 fn solid(wood: LooseWood) -> ColliderId {
@@ -107,6 +132,18 @@ impl SurfaceSortieScenario {
     /// forming the vent throat, loose pad guides, a workshop-equivalent nose
     /// board, and a seated salvaged thruster.
     pub fn init_launch_trial(seed: u64) -> Option<SurfaceSortieState> {
+        Self::init_pad_trial(seed, false)
+    }
+
+    /// Start the opt-in planetary escape trial: same rotating, destructible
+    /// 60 m planet and timber launch pad, but with a spent 0.0 s salvaged
+    /// thruster, a dry 12.5 kg `PropellantTank`, and two 11.25 kg workshop
+    /// floorboards staged on the left sill for mass-conserving refueling.
+    pub fn init_escape_trial(seed: u64) -> Option<SurfaceSortieState> {
+        Self::init_pad_trial(seed, true)
+    }
+
+    fn init_pad_trial(seed: u64, escape: bool) -> Option<SurfaceSortieState> {
         let mut s =
             Self::init_material_surface(seed, 1, engine_terrain::TerrainSurface::Interpolated);
         // Use the 1 m world-scale solver tolerance (matching Spaceling Lab and
@@ -169,7 +206,12 @@ impl SurfaceSortieScenario {
         let frame = s.planet_motion(0);
         let pad_up = local_up.rotate_radians(frame.angle);
         let right = Vec2::new(pad_up.y, -pad_up.x);
-        let sill_xs = [-VENT_HALF - SILL_HALF.x, VENT_HALF + SILL_HALF.x];
+        let left_sill_half = if escape {
+            Vec2::new(0.95, SILL_HALF.y)
+        } else {
+            SILL_HALF
+        };
+        let sill_xs = [-VENT_HALF - left_sill_half.x, VENT_HALF + SILL_HALF.x];
         let bank_hits = [sill_xs[0], sill_xs[1]].map(|x| {
             s.world.physics.material_ground_ray(
                 0,
@@ -192,7 +234,7 @@ impl SurfaceSortieScenario {
         let left_sill = insert_wood_at(
             &mut s,
             LEFT_SILL,
-            SILL_HALF,
+            left_sill_half,
             pad_origin + right * sill_xs[0] + pad_up * SILL_HALF.y,
             pad_angle,
             frame,
@@ -237,10 +279,15 @@ impl SurfaceSortieScenario {
         };
 
         let table_half = Vec2::new(0.151, thruster::HALF.x);
-        // Tall enough to catch the nose board cleanly (top 0.44 m vs board top
-        // 0.435 m) without extending above it where Coriolis drift would snag
-        // the rising board during liftoff on a rotating planet.
-        let stop_half = Vec2::new(0.16, 0.22);
+        // Tall enough to catch the nose payload cleanly without extending above
+        // it where Coriolis drift would snag the rising craft on a rotating
+        // planet. The taller propellant tank only needs a 3 cm catch lip above
+        // the loading table so it clears the stop cleanly under lower initial TWR.
+        let stop_half = if escape {
+            Vec2::new(0.16, 0.195)
+        } else {
+            Vec2::new(0.16, 0.22)
+        };
         let table = insert_wood_at(
             &mut s,
             TABLE,
@@ -259,7 +306,7 @@ impl SurfaceSortieScenario {
         )?;
         // Right guide cheek bracing the motor casing opposite the loading
         // table, 3 mm below the nose (matching Spaceling Lab's launch cradle)
-        // so the board slides flush to the stop without rocking.
+        // so the payload slides flush to the stop without rocking.
         let cheek_half = Vec2::new(
             (STOP_OFFSET - 0.002 - SLOT) * 0.5,
             thruster::HALF.x - 0.0015,
@@ -295,28 +342,85 @@ impl SurfaceSortieScenario {
                 },
             )
             .ok()?;
-        let board = insert_wood_at(
-            &mut s,
-            BOARD,
-            FLOORBOARD_HALF,
-            pad_origin
-                + right * -0.38
-                + pad_up * (SILL_TOP + 2. * table_half.y + FLOORBOARD_HALF.x),
-            upright_angle,
-            frame,
-        )?;
-
+        let (board, tank, feedstock, jet, restraint) = if escape {
+            let tank_pos =
+                pad_origin + right * -0.38 + pad_up * (SILL_TOP + 2. * table_half.y + tank::HALF.x);
+            let tank = PropellantTank::insert(
+                &mut s.world.physics.world,
+                TANK,
+                BodyMotion {
+                    position: tank_pos,
+                    angle: upright_angle,
+                    linear_velocity: motion::point_velocity(frame, tank_pos),
+                    angular_velocity: frame.angular_velocity,
+                },
+                0.0,
+            )?;
+            let mut feedstock = Vec::with_capacity(FEEDSTOCK.len());
+            for (i, id) in FEEDSTOCK.into_iter().enumerate() {
+                let piece = insert_wood_at(
+                    &mut s,
+                    id,
+                    FLOORBOARD_HALF,
+                    pad_origin
+                        + right * -1.72
+                        + pad_up * (SILL_TOP + (2 * i + 1) as f32 * FLOORBOARD_HALF.x),
+                    upright_angle,
+                    frame,
+                )?;
+                feedstock.push(piece);
+            }
+            let motor_pos = pad_origin + pad_up * (SILL_TOP + thruster::HALF.x);
+            let jet = Thruster::insert_with_charge(
+                &mut s.world.physics.world,
+                MOTOR,
+                BodyMotion {
+                    position: motor_pos,
+                    angle: upright_angle,
+                    linear_velocity: motion::point_velocity(frame, motor_pos),
+                    angular_velocity: frame.angular_velocity,
+                },
+                0.0,
+            )?;
+            let payload = tank.as_payload();
+            (
+                payload,
+                Some(tank),
+                feedstock,
+                jet,
+                JointId::new(TANK, JointRole::PRIMARY),
+            )
+        } else {
+            let board = insert_wood_at(
+                &mut s,
+                BOARD,
+                FLOORBOARD_HALF,
+                pad_origin
+                    + right * -0.38
+                    + pad_up * (SILL_TOP + 2. * table_half.y + FLOORBOARD_HALF.x),
+                upright_angle,
+                frame,
+            )?;
+            let motor_pos = pad_origin + pad_up * (SILL_TOP + thruster::HALF.x);
+            let jet = Thruster::insert(
+                &mut s.world.physics.world,
+                MOTOR,
+                BodyMotion {
+                    position: motor_pos,
+                    angle: upright_angle,
+                    linear_velocity: motion::point_velocity(frame, motor_pos),
+                    angular_velocity: frame.angular_velocity,
+                },
+            )?;
+            (
+                board,
+                None,
+                Vec::new(),
+                jet,
+                JointId::new(BOARD, JointRole::PRIMARY),
+            )
+        };
         let motor_pos = pad_origin + pad_up * (SILL_TOP + thruster::HALF.x);
-        let jet = Thruster::insert(
-            &mut s.world.physics.world,
-            MOTOR,
-            BodyMotion {
-                position: motor_pos,
-                angle: upright_angle,
-                linear_velocity: motion::point_velocity(frame, motor_pos),
-                angular_velocity: frame.angular_velocity,
-            },
-        )?;
         let cradle = LaunchCradle {
             guides: [
                 TimberPeg {
@@ -332,19 +436,25 @@ impl SurfaceSortieScenario {
             ],
             board,
             clamp: JointId::new(MOTOR, JointRole::PRIMARY),
-            restraint: JointId::new(BOARD, JointRole::PRIMARY),
+            restraint,
         };
         let origin_radius = motor_pos.distance_to(frame.position);
         s.world.terrain.launch = Some(Box::new(Launch {
             sills: [left_peg, right_peg],
             cradle,
             jet,
+            tank,
+            feedstock,
             flight: None,
             tool: Fastening::default(),
             trigger: false,
             burning: false,
             origin_radius,
             apogee: 0.,
+            speed: 0.,
+            escape_speed: 0.,
+            specific_energy: 0.,
+            escaped: false,
         }));
 
         let spec = SurfaceSortieState::spec();
@@ -400,17 +510,26 @@ impl Launch {
             false
         } else if let Some(flight) = &self.flight {
             // Releasing the valve in flight cuts the burn; no second ignition.
-            self.burning && flight.fire(world, &mut self.jet, dt) > 0.
+            self.burning && flight.fire_with_tank(world, &mut self.jet, self.tank.as_mut(), dt) > 0.
         } else if let Some(body) = pilot.and_then(SurfacePilot::body) {
             if self.cradle.restrained(world) {
-                self.cradle.proof_fire(body, world, &mut self.jet, dt) > 0.
+                self.cradle
+                    .proof_fire_with_tank(body, world, &mut self.jet, self.tank.as_mut(), dt)
+                    > 0.
             } else {
-                self.flight = self.cradle.ignite(body, world, &mut self.jet, dt);
+                self.flight = self.cradle.ignite_with_tank(
+                    body,
+                    world,
+                    &mut self.jet,
+                    self.tank.as_mut(),
+                    dt,
+                );
                 if self.flight.is_some()
                     && let Some(pose) = world.motion(self.jet.body())
                 {
                     self.origin_radius = pose.position.distance_to(planet_center);
                     self.apogee = 0.;
+                    self.escaped = false;
                 }
                 self.flight.is_some()
             }
@@ -419,9 +538,29 @@ impl Launch {
         };
     }
 
-    pub(crate) fn record_flight(&mut self, world: &PhysicsWorld, planet_center: Vec2) {
+    pub(crate) fn record_flight(
+        &mut self,
+        world: &PhysicsWorld,
+        planet: &PlanetState,
+        planet_vel: Vec2,
+        dt: f32,
+    ) {
+        let Some(pose) = world.motion(self.jet.body()) else {
+            return;
+        };
+        let rel_pos = pose.position - planet.position;
+        let radius = rel_pos.length();
+        if radius > 1e-4 && dt > 0.0 {
+            let mu = crate::GRAVITY * planet.mass / dt;
+            let rel_vel = pose.linear_velocity - planet_vel;
+            self.speed = rel_vel.length();
+            self.escape_speed = libm::sqrtf(2.0 * mu / radius);
+            self.specific_energy = 0.5 * self.speed * self.speed - mu / radius;
+            let outward = rel_vel.dot(rel_pos / radius);
+            self.escaped = self.flight.is_some() && self.specific_energy > 0.0 && outward > 0.0;
+        }
         if self.flight.is_some() {
-            let h = self.height(world, planet_center);
+            let h = radius - self.origin_radius;
             if h > self.apogee {
                 self.apogee = h;
             }
@@ -432,6 +571,14 @@ impl Launch {
 impl SurfaceSortieState {
     pub fn is_launch_trial(&self) -> bool {
         self.world.terrain.launch.is_some()
+    }
+
+    pub fn is_escape_trial(&self) -> bool {
+        self.world
+            .terrain
+            .launch
+            .as_ref()
+            .is_some_and(|pad| pad.tank.is_some())
     }
 
     pub fn launch(&self, player: usize) -> Option<LaunchObservation> {
@@ -451,18 +598,37 @@ impl SurfaceSortieState {
             pad.cradle.clamp,
             pad.cradle.restraint,
         ];
+        let tank = pad.tank.as_ref().and_then(|t| {
+            let p = world.motion(t.body())?;
+            Some(TankObservation {
+                position: p.position,
+                angle: p.angle,
+                fuel: t.fuel(),
+                capacity: t.capacity(),
+                mass: t.mass(),
+                burn_seconds: t.burn_seconds(),
+            })
+        });
+        let remaining =
+            pad.jet.remaining() + pad.tank.as_ref().map_or(0.0, PropellantTank::burn_seconds);
         Some(LaunchObservation {
             motor: pose.position,
             angle: pose.angle,
-            remaining: pad.jet.remaining(),
+            remaining,
             burning: pad.burning,
             airborne: pad.flight.is_some(),
             mounted,
             restrained,
-            ready: queries_ok && pad.flight.is_none() && pad.cradle.ready(pilot, world, &pad.jet),
+            ready: queries_ok
+                && pad.flight.is_none()
+                && pad
+                    .cradle
+                    .ready_with_tank(pilot, world, &pad.jet, pad.tank.as_ref()),
             proof_ready: queries_ok
                 && pad.flight.is_none()
-                && pad.cradle.proof_ready(pilot, world, &pad.jet),
+                && pad
+                    .cradle
+                    .proof_ready_with_tank(pilot, world, &pad.jet, pad.tank.as_ref()),
             exhaust_clear: queries_ok && pad.jet.exhaust_clear(world),
             broken: all_joints
                 .into_iter()
@@ -479,8 +645,15 @@ impl SurfaceSortieState {
             hand: pad.tool.hand(),
             progress: pad.tool.progress(),
             withdrawing: pad.tool.withdrawing(),
+            pressing_fuel: pad.tool.pressing_fuel(),
             height: pad.height(world, planet_center),
             apogee: pad.apogee,
+            tank,
+            feedstock_count: pad.feedstock.len(),
+            speed: pad.speed,
+            escape_speed: pad.escape_speed,
+            specific_energy: pad.specific_energy,
+            escaped: pad.escaped,
         })
     }
 
@@ -520,8 +693,20 @@ impl SurfaceSortieState {
             pad.tool.interrupt(tool);
             return;
         }
-        pad.tool
-            .work_launch(pad.cradle, &pad.jet, body, world, pilot.facing, true, dt);
+        if let Some(consumed) = pad.tool.work_launch_with_press(
+            pad.cradle,
+            &pad.jet,
+            pad.tank.as_mut(),
+            &pad.feedstock,
+            body,
+            world,
+            pilot.facing,
+            true,
+            dt,
+        ) {
+            pad.feedstock.retain(|p| p.body.entity != consumed);
+            terrain.wood.remove(&consumed);
+        }
     }
 }
 
