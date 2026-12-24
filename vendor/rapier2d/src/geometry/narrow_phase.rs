@@ -366,6 +366,26 @@ impl NarrowPhase {
         self.contact_graph.interactions()
     }
 
+    /// Number of contact pairs currently tracked by this narrow-phase.
+    #[inline]
+    pub fn contact_pair_count(&self) -> usize {
+        self.contact_graph.graph.edges.len()
+    }
+
+    /// Contact pairs that may hold at least one active solver contact.
+    ///
+    /// Skips broad-phase pairs known to have zero active contacts without
+    /// chasing their manifold allocations.
+    #[inline]
+    pub fn active_contact_pairs(&self) -> impl Iterator<Item = &ContactPair> {
+        self.contact_graph
+            .graph
+            .edges
+            .iter()
+            .filter(|e| !e.weight.no_active_contacts && !e.weight.manifolds.is_empty())
+            .map(|e| &e.weight)
+    }
+
     /// All the intersection pairs maintained by this narrow-phase.
     pub fn intersection_pairs(
         &self,

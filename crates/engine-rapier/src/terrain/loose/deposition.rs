@@ -188,6 +188,16 @@ impl LooseTerrain {
         let mut reasons = std::mem::take(&mut self.settling_reasons);
         reasons.clear();
         reasons.resize(self.len(), Reason::Unsupported);
+        let dest_frames: crate::world::FastMap<BodyId, (BodyMotion, crate::world::BodyFrame, f32, f32)> =
+            fields
+                .keys()
+                .map(|&id| {
+                    let support = world.motion(id).unwrap();
+                    let frame = world.body_frame(id).unwrap();
+                    let (sin, cos) = libm::sincosf(-support.angle);
+                    (id, (support, frame, sin, cos))
+                })
+                .collect();
         for (i, grain) in self.grains.iter().enumerate() {
             let Some(destination) = graph.destination[i] else {
                 continue;
@@ -202,19 +212,19 @@ impl LooseTerrain {
                 reasons[i] = Reason::NoRoom;
                 continue;
             }
-            let motion = world.motion(grain.body()).unwrap();
-            let support = world.motion(destination).unwrap();
-            let velocity = world
-                .velocity_at_point(destination, motion.position)
-                .unwrap();
-            if motion.linear_velocity.distance_to(velocity) > grain.cell_size() * 0.2
-                || (motion.angular_velocity - support.angular_velocity).abs() * grain.radius()
+            let (position, linear_velocity, angular_velocity) =
+                world.kinematics(grain.body()).unwrap();
+            let &(support, frame, sin, cos) = &dest_frames[&destination];
+            let velocity = frame.velocity_at(position);
+            if linear_velocity.distance_to(velocity) > grain.cell_size() * 0.2
+                || (angular_velocity - support.angular_velocity).abs() * grain.radius()
                     > grain.cell_size() * 0.2
             {
                 reasons[i] = Reason::Moving;
                 continue;
             }
-            let local = (motion.position - support.position).rotate_radians(-support.angle);
+            let delta = position - support.position;
+            let local = Vec2::new(delta.x * cos - delta.y * sin, delta.x * sin + delta.y * cos);
             let previous = self.settling.get(&grain.id()).filter(|s| {
                 s.destination == destination
                     && s.anchor.distance_to(local) <= grain.cell_size() * 0.15

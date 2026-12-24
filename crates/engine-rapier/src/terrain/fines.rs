@@ -188,6 +188,9 @@ pub struct Dust {
     cursor: usize,
     frame: Frame,
     kinematics_scratch: Vec<(Vec2, Vec2, f32, rapier2d::prelude::ColliderHandle)>,
+    support_candidates_scratch: Vec<(usize, rapier2d::prelude::ColliderHandle, Vec2)>,
+    support_flags_scratch: Vec<bool>,
+    support_slot_scratch: Vec<u32>,
 }
 
 impl Dust {
@@ -204,6 +207,9 @@ impl Dust {
             cursor: 0,
             frame: Frame::default(),
             kinematics_scratch: Vec::new(),
+            support_candidates_scratch: Vec::new(),
+            support_flags_scratch: Vec::new(),
+            support_slot_scratch: Vec::new(),
         }
     }
 
@@ -639,26 +645,81 @@ impl Dust {
         );
         let spin = world.kinematics(ground.assembly.body()).unwrap().2;
         let frame_body = self.frame.planet.and_then(|id| world.body_handle(id));
-        for (p, &(position, linear_velocity, angular_velocity, collider_handle)) in
-            self.packets.iter_mut().zip(self.kinematics_scratch.iter())
+        self.support_candidates_scratch.clear();
+        for (idx, (p, &(position, linear_velocity, angular_velocity, collider_handle))) in self
+            .packets
+            .iter_mut()
+            .zip(self.kinematics_scratch.iter())
+            .enumerate()
         {
-            let up = frame.up(position);
             let relative = linear_velocity - frame.velocity(position);
-            let still = relative.length_squared() < 0.22 * 0.22
-                && (angular_velocity - spin).abs() * WIDTH < 0.35
-                && world.has_supporting_contact_handle(collider_handle, up, frame_body, |pos| {
-                    frame.velocity(pos)
-                });
-            if still {
-                p.quiet = p.quiet.saturating_add(1).min(WAIT);
-                if p.resting() {
-                    p.landed = true;
-                }
+            let speed_still = relative.length_squared() < 0.22 * 0.22
+                && (angular_velocity - spin).abs() * WIDTH < 0.35;
+            if speed_still {
+                let up = frame.up(position);
+                self.support_candidates_scratch
+                    .push((idx, collider_handle, up));
             } else {
                 p.quiet = 0;
-                if p.landed && relative.dot(up) > LIFT_SPEED {
-                    self.totals.relifted += 1;
-                    p.landed = false;
+                if p.landed {
+                    let up = frame.up(position);
+                    if relative.dot(up) > LIFT_SPEED {
+                        self.totals.relifted += 1;
+                        p.landed = false;
+                    }
+                }
+            }
+        }
+        let n_cand = self.support_candidates_scratch.len();
+        if n_cand > 0 {
+            self.support_flags_scratch.clear();
+            self.support_flags_scratch.resize(n_cand, false);
+            if n_cand <= 8 {
+                for (ci, &(_, handle, up)) in self.support_candidates_scratch.iter().enumerate() {
+                    self.support_flags_scratch[ci] =
+                        world.has_supporting_contact_handle(handle, up, frame_body, |pos| {
+                            frame.velocity(pos)
+                        });
+                }
+            } else {
+                let mut max_slot = 0usize;
+                for &(_, handle, _) in &self.support_candidates_scratch {
+                    max_slot = max_slot.max(handle.into_raw_parts().0 as usize);
+                }
+                if self.support_slot_scratch.len() <= max_slot {
+                    self.support_slot_scratch.resize(max_slot + 1, u32::MAX);
+                }
+                for (ci, &(_, handle, _)) in self.support_candidates_scratch.iter().enumerate() {
+                    self.support_slot_scratch[handle.into_raw_parts().0 as usize] = ci as u32;
+                }
+                world.mark_supporting_contacts_batch(
+                    &self.support_candidates_scratch,
+                    &self.support_slot_scratch,
+                    &mut self.support_flags_scratch,
+                    frame_body,
+                    |pos| frame.velocity(pos),
+                );
+                for &(_, handle, _) in &self.support_candidates_scratch {
+                    self.support_slot_scratch[handle.into_raw_parts().0 as usize] = u32::MAX;
+                }
+            }
+            for (ci, &(idx, _, up)) in self.support_candidates_scratch.iter().enumerate() {
+                let p = &mut self.packets[idx];
+                if self.support_flags_scratch[ci] {
+                    p.quiet = p.quiet.saturating_add(1).min(WAIT);
+                    if p.resting() {
+                        p.landed = true;
+                    }
+                } else {
+                    p.quiet = 0;
+                    if p.landed {
+                        let (position, linear_velocity, _, _) = self.kinematics_scratch[idx];
+                        let relative = linear_velocity - frame.velocity(position);
+                        if relative.dot(up) > LIFT_SPEED {
+                            self.totals.relifted += 1;
+                            p.landed = false;
+                        }
+                    }
                 }
             }
         }
