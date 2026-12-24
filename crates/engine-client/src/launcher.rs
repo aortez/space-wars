@@ -715,7 +715,9 @@ mod tests {
             window.invoke_ui_action(UiAction::Controls.code());
             assert!(window.get_launcher_controls_visible());
             assert!(!window.get_launcher_settings_visible());
-            assert_eq!(at(), (Page::Events, 17));
+            let (page, focus) = at();
+            assert_eq!(page, Page::Events);
+            assert_eq!(clock_menu::row(window, menu, focus).unwrap().id, "duck");
             window.set_launcher_controls_visible(false);
         };
 

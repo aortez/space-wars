@@ -108,6 +108,7 @@ fn config(aspect: f32, font: ClockFont, fixture: FixtureStart) -> ClockConfig {
             life: false,
             santa: false,
             new_year: false,
+            counting_sheep: false,
         },
         time_format: ClockTimeFormat::TwentyFourHour,
         fonts: ClockFontSettings {

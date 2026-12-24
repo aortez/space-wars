@@ -73,6 +73,7 @@ fn next_event_cycles_compatible_events_and_blocked_previews_do_not_evict_anythin
     settings.events.evergreen = true;
     settings.events.cocoa = true;
     settings.events.new_year = true;
+    settings.events.counting_sheep = true;
     state.configure(settings);
     let session = state.player_duck_state();
     for cycle in 0..3 {
@@ -90,6 +91,7 @@ fn next_event_cycles_compatible_events_and_blocked_previews_do_not_evict_anythin
                         | ClockEventKind::Cocoa
                         | ClockEventKind::Life
                         | ClockEventKind::Santa
+                        | ClockEventKind::CountingSheep
                 )
             })
             .filter(|k| cycle == 0 || *k != ClockEventKind::Crow)

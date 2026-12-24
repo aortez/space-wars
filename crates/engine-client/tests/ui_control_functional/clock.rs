@@ -6,6 +6,46 @@ use std::collections::BTreeMap;
 
 #[test]
 #[ignore = "requires an explicit display and real client"]
+fn art_studio_tries_sheep_and_resumes_the_same_flock() {
+    run_functional_test("clock-art-sheep", |h| {
+        let launcher = h.wait_until_ready();
+        let studio = h.activate_guarded("launcher.art-studio", &launcher);
+        let sheep = h.activate_guarded("art.sheep", &studio);
+        assert_eq!(control_value(&sheep, "art.sheep"), Some("On"));
+        let tucked = h.activate_guarded("art.accessory", &sheep);
+        let animated = h.activate_guarded("art.animate", &tucked);
+        h.capture_screenshot("sheep-art.png");
+        h.activate_guarded("art.try", &animated);
+        let game = h.wait_clock_screen(UiScreen::Gameplay, animated.revision);
+        let started = h.clock_until("first sheep", TRANSITION_TIMEOUT, |state| {
+            state
+                .counting_sheep
+                .as_ref()
+                .is_some_and(|s| s.admitted > 0)
+        });
+        assert_eq!(started.event_kind, Some(ClockEventKind::CountingSheep));
+        let settings = h.open_clock_settings(&game, UiScreen::PauseClock);
+        let look = h.activate_guarded("pause.clock.look", &settings);
+        let artwork = h.activate_guarded("pause.clock.artwork", &look);
+        let studio = h.activate_guarded("pause.clock.art-studio", &artwork);
+        assert_eq!(control_value(&studio, "art.try"), None);
+        assert_eq!(selected_control(&studio), "art.sheep");
+        let held = h.clock_state().counting_sheep.unwrap();
+        h.activate_guarded("art.try", &studio);
+        h.wait_clock_screen(UiScreen::Gameplay, studio.revision);
+        let resumed = h.clock_until("same flock moving", TRANSITION_TIMEOUT, |state| {
+            state
+                .counting_sheep
+                .as_ref()
+                .is_some_and(|s| s.ticks > held.ticks)
+        });
+        assert_eq!(resumed.event_id, started.event_id);
+        assert_eq!(resumed.settings, started.settings);
+    });
+}
+
+#[test]
+#[ignore = "requires an explicit display and real client"]
 fn art_studio_navigates_the_library_and_invites_the_selected_creature() {
     run_functional_test("clock-art-library", |h| {
         let launcher = h.wait_until_ready();
@@ -75,7 +115,9 @@ fn art_studio_brings_the_spaceling_straight_to_the_digits() {
         let launcher = h.wait_until_ready();
         let studio = h.activate_guarded("launcher.art-studio", &launcher);
         let birds = h.press_guarded(UiAction::Up, &studio);
-        let pilot = h.press_guarded(UiAction::Left, &birds);
+        let sheep = h.press_guarded(UiAction::Left, &birds);
+        assert_eq!(selected_control(&sheep), "art.sheep");
+        let pilot = h.press_guarded(UiAction::Left, &sheep);
         assert_eq!(selected_control(&pilot), "art.spaceling");
         let pilot = h.press_guarded(UiAction::Confirm, &pilot);
         assert_eq!(control_value(&pilot, "art.spaceling"), Some("On"));
@@ -142,7 +184,11 @@ fn art_studio_tries_a_bird_without_saving_then_keeps_only_the_chosen_pack() {
         let studio = h.activate_guarded("launcher.art-studio", &initial);
         assert_eq!(studio.screen, UiScreen::LauncherArtStudio);
         assert_eq!(selected_control(&studio), "art.duck");
-        assert_eq!(fs::read_dir(&drawings).unwrap().count(), 10);
+        let sprites = scenario_clock::creature_art::Sprite::ALL;
+        assert_eq!(fs::read_dir(&drawings).unwrap().count(), sprites.len());
+        for sprite in sprites {
+            assert!(drawings.join(sprite.filename()).is_file());
+        }
         let path = drawings.join("duck.png");
         let mut edit = Vec::new();
         {
@@ -1721,7 +1767,11 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
             let events = h.activate_guarded("pause.events", &menu);
             assert_eq!(events.screen, UiScreen::PauseEvents);
             let ids = control_ids(&events);
-            assert_eq!(ids.len(), 20);
+            assert_eq!(ids.len(), 21);
+            assert_eq!(
+                control_value(&events, "pause.events.counting-sheep"),
+                Some("Start")
+            );
             assert_eq!(control_value(&events, "pause.events.life"), Some("Start"));
             assert_eq!(control_value(&events, "pause.events.snow"), Some("Start"));
             assert_eq!(
@@ -2097,6 +2147,32 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
             h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
             let initial = h.clock_state();
             assert!(initial.life.is_none());
+            choose_from_play(h, "pause.events", &[], "pause.events.counting-sheep");
+            let visit = h.clock_until("first sheep across", Duration::from_secs(20), |state| {
+                state
+                    .counting_sheep
+                    .as_ref()
+                    .is_some_and(|s| s.crossed == 1)
+            });
+            assert_eq!(visit.event_id, initial.event_id + 1);
+            assert_eq!(visit.settings, initial.settings);
+            h.capture_screenshot("clock-counting-sheep.png");
+            let events = open_from_play(h, "pause.events");
+            let held = h.clock_state();
+            let events = refuse(
+                h,
+                &events,
+                "pause.events.counting-sheep",
+                "Busy",
+                "Counting Sheep is running. Use Next to return to Clock.",
+            );
+            assert_eq!(h.clock_state().counting_sheep, held.counting_sheep);
+            let menu = h.activate_guarded("pause.events.back", &events);
+            h.clock_more("pause.restart", &menu);
+            h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+            let initial = h.clock_state();
+            assert!(initial.counting_sheep.is_none());
+            assert_eq!(initial.body_count, 0);
             // Invite › Duck: the visiting duck comes in, beside the event
             // slot.
             choose_from_play(h, "pause.invite", &[], "pause.invite.duck");
@@ -2165,9 +2241,14 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
                 .filter(|id| *id != "pause.events.back")
                 .map(str::to_owned)
                 .collect();
-            assert_eq!(ids.len(), 17);
-            // Life needs a quiet room and was exercised before the visitors.
-            ids.retain(|id| id != "pause.events.evergreen" && id != "pause.events.life");
+            assert_eq!(ids.len(), 18);
+            // The two solo previews were exercised before the visitors.
+            ids.retain(|id| {
+                !matches!(
+                    id.as_str(),
+                    "pause.events.evergreen" | "pause.events.life" | "pause.events.counting-sheep"
+                )
+            });
             ids.sort_by_key(|id| id == "pause.events.tanks");
             resume_from(h, &events, "pause.events.back");
             for id in &ids {
@@ -2288,6 +2369,25 @@ fn activity_menu_keeps_the_arenas_residents_and_ends_with_the_run() {
             };
             let initial = start_clock(h);
             fresh(&initial);
+
+            // The residents have settled across the sheep's path. Opening
+            // the page and trying the row both leave those residents alone.
+            h.clock_until("the floor is occupied", TRANSITION_TIMEOUT, |s| {
+                s.events.iter().any(|event| {
+                    event.kind == ClockEventKind::CountingSheep
+                        && event.blocked_by_arena == Some(ClockArenaUnavailable::Placement)
+                })
+            });
+            let page = open_from_play(h, "pause.events");
+            let refused = refuse(
+                h,
+                &page,
+                "pause.events.counting-sheep",
+                "Unavailable",
+                "The sheep need a clear, dry path across the floor",
+            );
+            assert!(h.clock_state().counting_sheep.is_none());
+            resume_from(h, &refused, "pause.events.back");
 
             // Invite › Duck: a visit joins the residents' world.
             choose_from_play(h, "pause.invite", &[], "pause.invite.duck");
@@ -2449,6 +2549,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             "tanks",
             "chess",
             "cocoa",
+            "counting-sheep",
             "evergreen",
         ] {
             page = harness.change_clock_setting(&format!("pause.clock.{event}"), "Off", &page);
@@ -2653,6 +2754,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             ("launcher.settings.clock.grass", "Off"),
             ("launcher.settings.clock.marquee.next", "Off"),
             ("launcher.settings.clock.life.next", "Off"),
+            ("launcher.settings.clock.counting-sheep", "Off"),
         ] {
             assert_eq!(control_value(&events, id), Some(value), "{id}");
         }
@@ -3031,6 +3133,11 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                     let snow = active.snow.unwrap();
                     assert!(snow.peak_live <= 256);
                 }
+                ClockEventKind::CountingSheep => {
+                    let visit = active.counting_sheep.as_ref().unwrap();
+                    assert!(visit.admitted <= 6 && visit.crossed <= visit.admitted);
+                    assert_eq!(visit.ending, None);
+                }
                 ClockEventKind::Life => {
                     let life = active.life.unwrap();
                     assert!(life.digit_cells > 0 && life.grid.iter().all(|size| *size <= 160));
@@ -3106,6 +3213,7 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             "launcher.settings.clock.tanks",
             "launcher.settings.clock.chess",
             "launcher.settings.clock.cocoa",
+            "launcher.settings.clock.counting-sheep",
             "launcher.settings.clock.evergreen",
             "launcher.settings.clock.santa",
             "launcher.settings.clock.new-year",
@@ -3744,18 +3852,29 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
         let arena = resting.arena.as_ref().unwrap();
         assert_eq!(arena.claims, initial.arena.as_ref().unwrap().claims);
         assert!(arena.last_step.is_some());
-        // The residents occupy the hills and board sites. Snow reserves
-        // the visit's panels even before the first duck arrives.
+        // The residents occupy the hills, board sites and the flock's path.
+        // Snow reserves the visit's panels before the first duck arrives.
         for event in &resting.events {
             let expected = match event.kind {
-                ClockEventKind::Tanks | ClockEventKind::Chess | ClockEventKind::Evergreen => {
-                    Some(ClockArenaUnavailable::Placement)
-                }
+                ClockEventKind::Tanks
+                | ClockEventKind::Chess
+                | ClockEventKind::Evergreen
+                | ClockEventKind::CountingSheep => Some(ClockArenaUnavailable::Placement),
                 ClockEventKind::Snow => Some(ClockArenaUnavailable::Capacity),
                 _ => None,
             };
             assert_eq!(event.blocked_by_arena, expected, "{:?}", event.kind);
         }
+        let failure = harness.clock_trigger_refusal(&resting, ClockEventKind::CountingSheep);
+        assert_eq!(failure.code, ControlFailureCode::ActionUnavailable);
+        assert_eq!(
+            failure.message,
+            "The sheep need a clear, dry path across the floor"
+        );
+        let unchanged = failure.current_clock_state.unwrap();
+        assert_eq!(unchanged.event_id, resting.event_id);
+        assert_eq!(unchanged.arena.unwrap().claims, arena.claims);
+        assert!(unchanged.counting_sheep.is_none());
         harness.capture_screenshot("clock-arena-residents.png");
 
         // A visit joins their world. Beside it, the two leave no room for the
@@ -4515,6 +4634,7 @@ fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
         life: false,
         santa: false,
         new_year: false,
+        counting_sheep: false,
     };
     run_functional_test_with_settings(
         "clock-chess-schedule",

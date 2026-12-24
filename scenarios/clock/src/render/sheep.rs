@@ -1,0 +1,344 @@
+//! Walking and tucking change the drawing only. Both the score and the body
+//! centers come from the arena, including in the frames around touch-down.
+
+use super::{CREATURE_LAYER, RenderColor, RenderFrame, RenderPoint, Vec2, creature_art, rectangle};
+use crate::{
+    events::sheep::{FENCE_HALF, FENCE_HEIGHT, HALF, Visit},
+    layout::Layout,
+};
+
+pub(super) const PIXEL: f32 = 2.0 * HALF.x / 20.0;
+pub(super) const ART: [&str; 12] = [
+    "......OOO.....OOO...",
+    "...OOOHHHOOO.OHHHO..",
+    "..OHHHWWWWHHOHWWWHo.",
+    "..OHWWWWWWWWWWSWWSo.",
+    ".OHWWWWSWWWooossOooo",
+    "OoWWWSWWWWopPDddDdPo",
+    "oHSWWWWWWWSooDdHkDDo",
+    "OoWWWWWSWSWSODdWkDdo",
+    "..OSWWWWWWWSODppDoko",
+    "..OsSWWSSWSsOoDddoo.",
+    "...OossSSsoO..osso..",
+    ".....OOOOO..........",
+];
+
+const INK: RenderColor = RenderColor::rgb(0.10, 0.09, 0.16);
+const FACE: RenderColor = RenderColor::rgb(0.25, 0.23, 0.34);
+const HOOF: RenderColor = RenderColor::rgb(0.51, 0.48, 0.57);
+const GOLD: RenderColor = RenderColor::rgb(1.0, 0.72, 0.21);
+const LIGHT: RenderColor = RenderColor::rgb(1.0, 0.96, 0.77);
+
+pub(super) fn color(cell: u8) -> Option<RenderColor> {
+    Some(match cell {
+        b'O' => INK,
+        b'o' => HOOF,
+        b'H' => RenderColor::WHITE,
+        b'W' => RenderColor::rgb(1.0, 0.96, 0.85),
+        b'S' => RenderColor::rgb(0.88, 0.83, 0.77),
+        b's' => RenderColor::rgb(0.66, 0.61, 0.68),
+        b'd' => FACE,
+        b'D' => RenderColor::rgb(0.34, 0.32, 0.46),
+        b'k' => RenderColor::rgb(0.045, 0.035, 0.09),
+        b'p' => RenderColor::rgb(0.97, 0.54, 0.48),
+        b'P' => RenderColor::rgb(0.75, 0.33, 0.39),
+        _ => return None,
+    })
+}
+
+fn block(frame: &mut RenderFrame, min: Vec2, size: Vec2, color: RenderColor) {
+    frame.push_primitive(
+        CREATURE_LAYER,
+        rectangle(
+            RenderPoint::new(min.x, min.y),
+            RenderPoint::new(min.x + size.x, min.y + size.y),
+            color,
+            None,
+        ),
+    );
+}
+
+#[derive(Clone, Copy)]
+struct Pose {
+    center: Vec2,
+    facing: f32,
+    stride: f32,
+    tuck: f32,
+    lift: f32,
+    squash: f32,
+    opacity: f32,
+}
+
+fn draw(
+    frame: &mut RenderFrame,
+    pose: Pose,
+    ink: impl Fn(usize, usize, u8) -> Option<RenderColor>,
+) {
+    let Pose {
+        center,
+        facing,
+        stride,
+        tuck,
+        lift,
+        squash,
+        opacity,
+    } = pose;
+    let feet = center - HALF;
+    let mut paint = |x: f32, y: f32, w: f32, h: f32, color: RenderColor| {
+        let x = if facing > 0.0 { x } else { 20.0 - x - w };
+        block(
+            frame,
+            feet + Vec2::new(x, y) * PIXEL,
+            Vec2::new(w, h) * PIXEL,
+            RenderColor {
+                a: opacity,
+                ..color
+            },
+        );
+    };
+    let swing = libm::sinf(stride) * (1.0 - tuck);
+    let bounce = swing.abs() * 0.62 - squash * 1.2;
+    // Hold the chin up on ascent and reach the front feet out on descent.
+    // Lift follows the body's vertical velocity, even on a missed jump.
+    let pitch = tuck * lift;
+    // The far pair swing opposite the near pair. Fold each knee toward
+    // the belly in flight and plant each hoof before compressing the wool.
+    for (x, step, inward, leg) in [
+        (7.0, -swing, 1.0, FACE),
+        (11.0, swing, -1.0, FACE),
+        (4.0, swing, 1.0, HOOF),
+        (13.0, -swing, -1.0, HOOF),
+    ] {
+        let dx = step * 1.45 + inward * tuck * 1.8 - pitch * 1.65;
+        let lift = step.max(0.0) * 0.88 + 2.1 * tuck - inward * pitch * 0.55;
+        paint(x + dx * 0.45, lift + 0.65, 1.65, 5.0 - lift, leg);
+        paint(x + dx, lift, 2.0, 1.15, FACE);
+    }
+    let bottom = 3.0 + bounce;
+    let height = 1.0 - 0.07 * squash;
+    // Draw runs of equal ink, including user-painted pixels outside the
+    // original outline. The first two columns carry the little tail.
+    for (row, pattern) in ART.iter().enumerate() {
+        let mut col = 0;
+        while col < pattern.len() {
+            let start = col;
+            let pixel = ink(row, col, pattern.as_bytes()[col]);
+            col += 1;
+            while col < pattern.len()
+                && !matches!(col, 2 | 11)
+                && ink(row, col, pattern.as_bytes()[col]) == pixel
+            {
+                col += 1;
+            }
+            if let Some(color) = pixel {
+                let bob = match start {
+                    0..=1 => swing * 0.6 + tuck * 0.75 - pitch * 0.8,
+                    11.. => pitch * 0.95,
+                    _ => 0.0,
+                };
+                let y = bottom + (11 - row) as f32 * height + bob;
+                paint(start as f32, y, (col - start) as f32, height, color);
+            }
+        }
+    }
+    // Brass bell at the front of the fleece.
+    let bell = 13.4 - swing * 0.55 - pitch * 0.8;
+    let bottom = bottom + pitch * 0.95;
+    paint(bell, bottom + 0.9, 1.8, 1.8, GOLD);
+    paint(bell - 0.45, bottom + 0.65, 2.7, 0.7, GOLD);
+    paint(bell, bottom + 1.7, 0.8, 0.8, LIGHT);
+    paint(bell + 0.45, bottom + 0.1, 0.9, 0.6, FACE);
+}
+
+pub(super) fn preview(
+    frame: &mut RenderFrame,
+    options: creature_art::Pose,
+    ink: impl Fn(usize, usize, u8) -> Option<RenderColor>,
+) {
+    let angle = options.motion.unwrap_or(0.0);
+    let hop = (-libm::sinf(angle)).max(0.0);
+    draw(
+        frame,
+        Pose {
+            center: Vec2::Y * PIXEL * (hop * 2.4 - 0.5),
+            facing: if options.left { -1.0 } else { 1.0 },
+            stride: angle * 3.0,
+            tuck: if options.accessory {
+                1.0
+            } else {
+                (hop * 2.5).min(1.0)
+            },
+            lift: if hop > 0.0 { -libm::cosf(angle) } else { 0.0 },
+            squash: 0.0,
+            opacity: 1.0,
+        },
+        ink,
+    );
+}
+
+pub(super) fn render(frame: &mut RenderFrame, visit: &Visit, layout: Layout) {
+    let course = visit.course;
+    let alpha = visit.opacity();
+    for sheep in visit.present() {
+        let h = (sheep.at.y - HALF.y - course.ground).max(0.0);
+        let radius = HALF.x * (0.85 - 0.07 * h).max(0.4);
+        block(
+            frame,
+            Vec2::new(sheep.at.x - radius, course.ground - 0.3),
+            Vec2::new(radius * 2.0, 0.34),
+            RenderColor {
+                a: 0.5 * alpha,
+                ..INK
+            },
+        );
+    }
+    fence(frame, visit);
+    counter(frame, visit, layout);
+    creature_art::Sprite::Sheep.with_ink(color, |ink| {
+        for sheep in visit.present() {
+            let h = sheep.at.y - HALF.y - course.ground;
+            let gather = if !sheep.cleared && sheep.grounded {
+                (1.0 - ((course.fence_x - sheep.at.x).abs() - 9.0).abs() / 2.5).max(0.0) * 0.55
+            } else {
+                0.0
+            };
+            draw(
+                frame,
+                Pose {
+                    center: sheep.at,
+                    facing: course.direction,
+                    stride: sheep.stride,
+                    tuck: (h * 0.75).clamp(0.0, 1.0),
+                    lift: sheep.lift(),
+                    squash: gather.max(libm::sinf(sheep.landing * std::f32::consts::PI)),
+                    opacity: alpha,
+                },
+                ink,
+            );
+        }
+    });
+}
+
+const WOOD: RenderColor = RenderColor::rgb(0.68, 0.36, 0.16);
+const EDGE: RenderColor = RenderColor::rgb(0.98, 0.68, 0.34);
+const BARK: RenderColor = RenderColor::rgb(0.30, 0.13, 0.10);
+
+fn fence(frame: &mut RenderFrame, visit: &Visit) {
+    let x = visit.course.fence_x - FENCE_HALF;
+    let ground = visit.course.ground;
+    let bottom = ground + visit.fence_height - FENCE_HEIGHT;
+    let mut wood = |left: f32, low: f32, width: f32, height: f32, color| {
+        let y = (bottom + low).max(ground);
+        let h = bottom + low + height - y;
+        if h > 0.0 {
+            block(frame, Vec2::new(x + left, y), Vec2::new(width, h), color);
+        }
+    };
+    let width = FENCE_HALF * 2.0;
+    for y in [0.30, 1.08] {
+        wood(0.0, y, width, 0.53, BARK);
+        wood(0.0, y + 0.12, width, 0.41, WOOD);
+        wood(0.0, y + 0.36, width, 0.17, EDGE);
+    }
+    let post = 0.72;
+    let margin = 0.14;
+    for left in [margin, width - (post + margin)] {
+        wood(left, 0.0, post, 1.84, BARK);
+        wood(left + 0.15, 0.0, 0.5, 1.84, WOOD);
+        wood(left + 0.12, 0.0, 0.15, 1.84, EDGE);
+        wood(left, 1.72, post, 0.16, EDGE);
+        wood(left + 0.15, 1.87, 0.42, 0.13, LIGHT);
+        for y in [0.5, 1.27] {
+            wood(left + 0.25, y, 0.2, 0.2, INK);
+        }
+    }
+}
+
+/// A brass-edged tally inset into the wooden base. One lit stud per sheep.
+/// The digit is a tiny 3 by 5 engraving, separate from the time's font.
+fn counter(frame: &mut RenderFrame, visit: &Visit, layout: Layout) {
+    const DIGITS: [[u8; 5]; 7] = [
+        [7, 5, 5, 5, 7],
+        [2, 6, 2, 2, 7],
+        [7, 1, 7, 4, 7],
+        [7, 1, 7, 1, 7],
+        [5, 5, 7, 1, 1],
+        [7, 4, 7, 1, 7],
+        [7, 4, 7, 5, 7],
+    ];
+    if visit.fence_height <= 0.0 {
+        return;
+    }
+    let count = visit.crossed();
+    let appear = visit.fence_height / FENCE_HEIGHT;
+    let pulse = visit.last_crossing.map_or(0.0, |tick| {
+        (1.0 - (visit.tick - tick) as f32 / 24.0).max(0.0)
+    });
+    let pixel = ((layout.floor_y - layout.bounds_min.y) / 11.0).min(0.85);
+    let center = Vec2::new(
+        visit.course.fence_x,
+        layout.floor_y - pixel * (6.0 + 6.0 * (1.0 - appear)),
+    );
+    let mut mark = |x, y, w, h, c: RenderColor| {
+        block(
+            frame,
+            center + Vec2::new(x, y) * pixel,
+            Vec2::new(w, h) * pixel,
+            RenderColor { a: appear, ..c },
+        );
+    };
+    mark(-12.0, -4.0, 24.0, 8.0, BARK);
+    mark(-11.65, -3.75, 23.3, 7.5, EDGE);
+    mark(-11.25, -3.35, 22.5, 6.7, INK);
+    let bright = if pulse > 0.5 {
+        RenderColor::WHITE
+    } else {
+        LIGHT
+    };
+    for (row, bits) in DIGITS[count].into_iter().enumerate() {
+        // Paint the negative space too. At cabinet scale the rasterizer
+        // can otherwise close up a one-cell gap between two lit strokes.
+        for col in 0..3 {
+            let color = if bits & (4 >> col) == 0 { INK } else { bright };
+            mark(-9.7 + col as f32 * 1.3, 1.5 - row as f32, 1.3, 1.0, color);
+        }
+    }
+    for i in 0..6 {
+        let r = if i + 1 == count {
+            0.53 + pulse * 0.45
+        } else {
+            0.53
+        };
+        let x = -3.7 + 2.5 * i as f32;
+        mark(
+            x - r,
+            -r,
+            2.0 * r,
+            2.0 * r,
+            if i < count { GOLD } else { HOOF },
+        );
+        if i < count {
+            mark(x - r, 0.0, r, r, LIGHT);
+        }
+    }
+}
+
+/// Open both ends of the decorative frame as the rail rises. The actual
+/// floor ends at the edge of the view, where each body enters and exits.
+pub(super) fn doors(
+    visit: &Visit,
+    layout: Layout,
+) -> [Option<crate::events::duck::flaps::DoorPanel>; 2] {
+    let top = layout.floor_y + HALF.y * 2.0 + 0.85;
+    let open = visit.fence_height / FENCE_HEIGHT;
+    [1.0, -1.0].map(|inward| {
+        (open > 0.001).then_some(crate::events::duck::flaps::DoorPanel {
+            bottom: layout.floor_y,
+            top,
+            hinge: Vec2::new(-inward * visit.course.edge, top),
+            angle: inward * open * std::f32::consts::FRAC_PI_2,
+            width: layout.frame_width,
+            inward,
+        })
+    })
+}

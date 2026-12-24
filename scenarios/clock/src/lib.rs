@@ -446,6 +446,7 @@ impl ClockAction {
                         life: on(ClockEventKind::Life),
                         santa: on(ClockEventKind::Santa),
                         new_year: on(ClockEventKind::NewYear),
+                        counting_sheep: on(ClockEventKind::CountingSheep),
                     },
                     marquee_preset: *ClockMarqueePreset::ALL.get(usize::from(payload[8]))?,
                     rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[9]))?,
@@ -747,6 +748,7 @@ pub struct ClockState {
     // The match the crow and the duck play over their visits, kept for the
     // run.
     last_snow: Option<engine_common::ClockSnowState>,
+    last_sheep: Option<engine_common::ClockSheepState>,
     chess: chess::Exhibition,
     // The visit to the board, from its admission until its birds and its
     // board have gone.
@@ -1268,7 +1270,7 @@ impl ClockState {
 
     /// Change geometry only between timed effects; visitors keep their worlds.
     fn apply_pending_font(&mut self) {
-        if (self.active_event.is_some() && !self.life_active())
+        if (self.active_event.is_some() && !self.life_active() && !self.sheep_active())
             || !(self.font_change_pending || self.font_rotation_pending)
         {
             return;
@@ -1687,7 +1689,7 @@ impl ClockState {
         &mut self,
         balls: &[arena_fixture::FixtureBall],
     ) -> Result<usize, Unavailable> {
-        if self.life_active() {
+        if self.life_active() || self.sheep_active() {
             return Err(Unavailable::Placement);
         }
         let index = (0..arena_fixture::MAX_FIXTURES as u8)
@@ -1707,7 +1709,7 @@ impl ClockState {
     /// every other owner as it is. Returns false when there is no such
     /// fixture.
     pub fn remove_arena_fixture(&mut self, index: usize) -> bool {
-        if self.life_active() {
+        if self.life_active() || self.sheep_active() {
             return false;
         }
         let Some(position) = self
@@ -1751,7 +1753,7 @@ impl ClockState {
             accounting.refused += 1;
             Err(refusal)
         };
-        if self.life_active() {
+        if self.life_active() || self.sheep_active() {
             return refused(&mut self.spider_accounting, spider::SpiderRefusal::Blocked);
         }
         if self.spider.is_some() {
@@ -1950,7 +1952,26 @@ impl ClockState {
     /// out: on a stage the floor holds up, clear of the plants, of water and
     /// of every body.
     fn chess_stage(&self, layout: Layout) -> Result<chess::stage::Stage, chess::stage::Refusal> {
-        use chess::stage::{Scene, Side, Stage};
+        use chess::stage::{Side, Stage};
+        self.with_stage(layout, |scene| Stage::find(scene, Side::Left))
+    }
+
+    fn sheep_course(&self) -> Option<events::sheep::Course> {
+        if self.floor.mode() != engine_common::ClockFloorMode::Closed {
+            return None;
+        }
+        let seed = self.schedule.next_seed(ClockEventKind::CountingSheep);
+        self.with_stage(Layout::new(self.aspect_ratio()), |scene| {
+            events::sheep::Course::find(scene, seed)
+        })
+    }
+
+    /// Borrow the same ground, residents, plants and water for both visits.
+    fn with_stage<T>(
+        &self,
+        layout: Layout,
+        inspect: impl FnOnce(&chess::stage::Scene<'_>) -> T,
+    ) -> T {
         let support: Vec<_> = self.floor.geometry(layout).support().collect();
         let plants = self.plant_areas();
         // The residents stay in the arena's world while an event simulates
@@ -1959,14 +1980,14 @@ impl ClockState {
             .into_iter()
             .flatten()
             .collect();
-        let scene = Scene {
+        let scene = chess::stage::Scene {
             layout,
             support: &support,
             worlds: &worlds,
             plants: &plants,
             water: self.scene_water(),
         };
-        Stage::find(&scene, Side::Left)
+        inspect(&scene)
     }
 
     /// Whether the birds are at the chess board, so that every event waits
@@ -2258,7 +2279,9 @@ impl ClockState {
             ClockEventKind::Spider => vec![arena::Owner::Spider],
             ClockEventKind::Crow => vec![arena::Owner::Crow],
             ClockEventKind::Chess => vec![arena::Owner::Chess],
-            ClockEventKind::Tanks | ClockEventKind::Cocoa => vec![arena::Owner::Event(kind)],
+            ClockEventKind::Tanks | ClockEventKind::Cocoa | ClockEventKind::CountingSheep => {
+                vec![arena::Owner::Event(kind)]
+            }
             ClockEventKind::Santa => vec![arena::Owner::Event(kind), arena::Owner::Presents],
             ClockEventKind::Evergreen if self.grove.is_empty() => vec![
                 arena::Owner::Visit,
@@ -2331,6 +2354,12 @@ impl ClockState {
             && (EVENT_CATALOG[kind as usize].uses_floor() || kind == ClockEventKind::Chess)
         {
             return Some(Unavailable::LayoutIncompatible);
+        }
+        if kind == ClockEventKind::CountingSheep
+            && !self.event_blocked_by_sheep(kind)
+            && self.sheep_course().is_none()
+        {
+            return Some(Unavailable::Placement);
         }
         if kind == ClockEventKind::Evergreen && self.grove.is_empty() {
             let outgoing = self.outgoing_event_ids();
@@ -2564,6 +2593,7 @@ impl ClockState {
                 | ClockEventKind::Cocoa
                 | ClockEventKind::Santa
                 | ClockEventKind::Life
+                | ClockEventKind::CountingSheep
         ) && self.crow_visit.is_some())
             || (kind == ClockEventKind::Crow
                 && matches!(
@@ -2629,19 +2659,32 @@ impl ClockState {
     /// A Life preview never replaces a performance or evicts a visitor.
     /// A running visit owns the room until it returns or Next cancels it.
     pub fn event_blocked_by_life(&self, kind: ClockEventKind) -> bool {
-        self.life_active()
-            || (kind == ClockEventKind::Life
-                && (self.active_event.is_some()
-                    || self.chess_visit.is_some()
-                    || self.duck_visit.is_some()
-                    || self.crow_visit.is_some()
-                    || self.spider.is_some()
-                    || self.stranded.spaceling.is_some()
-                    || self.ceiling.phase != ceiling::Phase::Closed))
+        self.life_active() || (kind == ClockEventKind::Life && self.room_busy())
+    }
+
+    fn room_busy(&self) -> bool {
+        self.active_event.is_some()
+            || self.chess_visit.is_some()
+            || self.duck_visit.is_some()
+            || self.crow_visit.is_some()
+            || self.spider.is_some()
+            || self.stranded.spaceling.is_some()
+            || self.ceiling.phase != ceiling::Phase::Closed
+    }
+
+    fn sheep_active(&self) -> bool {
+        matches!(self.active_event, Some(ActiveEvent::CountingSheep(_)))
+    }
+
+    pub fn event_blocked_by_sheep(&self, kind: ClockEventKind) -> bool {
+        self.sheep_active()
+            || (kind == ClockEventKind::CountingSheep
+                && (self.room_busy() || self.chess_invite_pending_until.is_some()))
     }
 
     fn event_blocked(&self, kind: ClockEventKind) -> bool {
         self.event_blocked_by_life(kind)
+            || self.event_blocked_by_sheep(kind)
             || self.events_blocked_by_chess()
             || self.event_blocked_by_tanks(kind)
             || self.event_blocked_by_duck(kind)
@@ -2860,6 +2903,13 @@ impl ClockState {
         }
     }
 
+    pub fn sheep_state(&self) -> Option<engine_common::ClockSheepState> {
+        match &self.active_event {
+            Some(ActiveEvent::CountingSheep(visit)) => Some(visit.diagnostics(false)),
+            _ => self.last_sheep.clone(),
+        }
+    }
+
     pub fn life_state(&self) -> Option<engine_common::ClockLifeState> {
         match self.active_event.as_ref()? {
             ActiveEvent::Life(event) => Some(event.diagnostics()),
@@ -3015,10 +3065,21 @@ impl ClockState {
                 ActivityRefusal::LifeWaits
             });
         }
+        if self.event_blocked_by_sheep(kind) {
+            return Some(if self.sheep_active() {
+                ActivityRefusal::Sheep
+            } else {
+                ActivityRefusal::SheepWaits
+            });
+        }
         // The arena refuses before anything changes, the event this one
         // would replace included.
-        self.event_blocked_by_arena(kind)
-            .map(ActivityRefusal::Arena)
+        match self.event_blocked_by_arena(kind) {
+            Some(Unavailable::Placement) if kind == ClockEventKind::CountingSheep => {
+                Some(ActivityRefusal::SheepCourse)
+            }
+            other => other.map(ActivityRefusal::Arena),
+        }
     }
 
     /// Says over the scene why the preview of `kind` did not start.
@@ -3062,7 +3123,7 @@ impl ClockState {
     }
 
     fn next_event(&mut self) {
-        if self.life_active() {
+        if self.life_active() || self.sheep_active() {
             self.finish_event();
             return;
         }
@@ -3241,6 +3302,17 @@ impl ClockState {
             self.cancel_ceiling();
         }
         self.chess_face_blend = 0.0;
+        if kind == ClockEventKind::CountingSheep {
+            let course = self.sheep_course().expect("a clear course at admission");
+            let layout = Layout::new(self.aspect_ratio());
+            self.schedule.start(kind);
+            self.floor.acquire(kind);
+            self.last_sheep = None;
+            self.active_event = Some(ActiveEvent::CountingSheep(Box::new(
+                events::sheep::Visit::new(&mut self.arena, layout, course),
+            )));
+            return;
+        }
         if kind == ClockEventKind::Life {
             self.settle_surfaces();
             let seed = self.schedule.next_seed(kind);
@@ -3511,6 +3583,9 @@ impl ClockState {
                 }
             }
             event.release_arena(self.duck_visit.as_deref_mut(), &mut self.arena);
+            if let ActiveEvent::CountingSheep(visit) = &event {
+                self.last_sheep = Some(visit.diagnostics(true));
+            }
             if let ActiveEvent::Snow(snow) = &event {
                 self.last_snow = Some(snow.diagnostics());
             }
@@ -3533,7 +3608,10 @@ impl ClockState {
             );
             self.schedule.finish(kind);
             self.floor.release(kind);
-            if matches!(kind, ClockEventKind::Tanks | ClockEventKind::Life) {
+            if matches!(
+                kind,
+                ClockEventKind::Tanks | ClockEventKind::Life | ClockEventKind::CountingSheep
+            ) {
                 self.sync_event_schedule();
             }
         }
@@ -4127,7 +4205,15 @@ impl ClockState {
             let finished = visit.step(&mut self.arena, &mut self.presents);
             return Some(finished);
         }
+        let course_blocked = matches!(&self.active_event,
+            Some(ActiveEvent::CountingSheep(visit)) if visit.needs_check()
+                && (self.floor.mode() != engine_common::ClockFloorMode::Closed
+                    || !self.with_stage(layout, |scene| visit.clear(scene)))
+        );
         let event = self.active_event.as_mut().expect("active event");
+        if course_blocked && let ActiveEvent::CountingSheep(visit) = event {
+            visit.blocked();
+        }
         let shared = event.shares_visit_arena();
         let context = EventContext {
             segments: &mut self.segments,
@@ -4403,6 +4489,7 @@ impl Scenario for ClockScenario {
             crow_visit: None,
             crow_visit_size: None,
             last_snow: None,
+            last_sheep: None,
             chess: chess::Exhibition::with_fixture(
                 seed ^ 0x4348_4553_5300_0000,
                 config.chess_fixture,

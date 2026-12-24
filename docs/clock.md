@@ -1169,7 +1169,7 @@ restart and a relaunch.
 ## Events
 
 Choose **Clock → Settings → Event Profile** using touch, keyboard, or gamepad.
-The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, **Snow**, **Evergreen**, **Cocoa** and **Game of Life** controls select the periodic event mix.
+The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, **Snow**, **Evergreen**, **Cocoa**, **Game of Life** and **Counting Sheep** controls select the periodic event mix.
 **Digit Slide** enables minute-change transitions, **Santa** enables the calendar-triggered Christmas Eve midnight visit, and **New Year** enables the New Year's Eve 10-second countdown and midnight fireworks. All switches
 default to On and are saved with the other Clock settings. These values
 can also be changed live through **Pause → Settings → Events**, without relaunching.
@@ -1185,7 +1185,7 @@ kind when another is eligible. Adding event types does not multiply the trigger
 rate. Timed animations never overlap. Duck, Crow and Spider are admissions into separately
 timed visits: admitting one from idle immediately releases the animation slot into cooldown,
 so an ordinary subsequent event can play on its course. Chess is a visit too, but it
-holds the slot, as Tanks does, until its birds and their board have gone
+holds the slot, as Tanks and Counting Sheep do, until its birds and their board have gone
 ([When the birds come](#when-the-birds-come)). After completion or cancellation, there is a shared
 2-second cooldown, followed by a new idle wait for periodic events. Digit Slide
 preserves the pending periodic deadline instead of restarting that wait; a
@@ -1212,6 +1212,7 @@ the Off profile still disables every automatic event.
 | `tanks` | Two CPU tanks duel on destructible hills below the reading, whose lit cells stop their shells | At most 129 s, including entry, a sudden death and departure | 120 s |
 | `chess` | A duck and a crow play a slow game of chess below the reading, in the run's arena | At most 10 min, including setting up and leaving | 120 s after departure |
 | `life` | [Game of Life](#game-of-life) on the face and garden | Up to 16, 30 or 52 s | 120 s |
+| `counting-sheep` | [Six sheep jump a wooden fence](#counting-sheep) below the time | 30 s | 120 s |
 
 Falling, Meltdown, the Digit Slide, the drains of Rain and the Aquarium, and
 the spider's visit go at the display's pace, so the table gives their lengths
@@ -1224,6 +1225,67 @@ portrait. Falling lasts 9.7 s on the HyperPixel and 16.2 s in portrait,
 Meltdown 16.5 s and 27.5 s, the Digit Slide 1.55 s and 2.58 s and Rain's drain
 38.8 s and 64.7 s, and a spider's visit lasts at most 58 s and 97 s, with up
 to 20 s and 33 s more to finish leaving.
+
+### Counting Sheep
+
+Pause Clock and choose **Events → Counting Sheep**. A small fence rises
+from the floor. Six sheep come in from one side and take turns jumping it.
+Watch the brass plate below the fence. The number goes up and a stud
+lights when the back of a sheep clears the far rail with its feet above
+the wood. The last sheep walks out with the six still showing, then the
+fence and plate sink into the frame.
+
+![At noon the fourth sheep is over the rail. The plate still shows three because the back feet have yet to cross.](screenshots/clock/counting-sheep.png)
+
+A visit takes 30 seconds of play. The menu freezes it, including a jump
+in progress. Switching desktop windows leaves Clock running unless you
+pause it first. The clock can change minutes, switch from AM to PM or
+show an unknown time during the visit. **Next Event** packs the visit away
+early. To change automatic visits, go to
+**Settings → Events → Visitors → Counting Sheep**. Calm and Demo use the
+shared schedule and wait at least two minutes before selecting sheep again.
+You can still start a visit yourself with the switch or the whole profile off.
+
+The sheep need a quiet room with continuous, dry ground. Clock checks
+the run from door to door, including headroom under the digits and AM/PM.
+It can move the fence aside to clear an overhang. A busy room or a blocked
+route leaves the menu open with a reason. Plants keep growing and other
+objects keep moving. A sheep that misses can back up for one more attempt.
+If the route becomes unsafe, no more sheep enter. The flock fades out with
+the count it earned.
+
+To paint the flock, open [Art Studio → Sheep](clock-bird-studio.md#sheep).
+To inspect a visit from the command line, run these from an idle Clock.
+
+```sh
+spacewars-cli clock trigger counting-sheep --json
+spacewars-cli clock wait --event counting-sheep --phase running --min-phase-tick 420 --json
+spacewars-cli clock state --json
+```
+
+The `counting_sheep` object includes the direction, fence height,
+`admitted`, `crossed`, `exited` and the motion of each sheep. The final
+sample keeps the ending (`completed`, `blocked`, `timed-out` or `cancelled`)
+until another flock arrives or Clock restarts. Check the live event ID
+and kind to tell whether a flock is still on screen. The event list
+reports `blocked_by_sheep` for a conflict and `blocked_by_arena` if the
+course does not fit.
+
+#### Checking a flock
+
+Run `cargo test --locked --profile ci -p scenario-clock --lib events::sheep`
+for the physics and timing checks. The clear course tests run in both
+directions with every font at 800×480, 1024×768, 480×800 and 16:9.
+On the ordinary route the first and last crossings were at ticks 429
+and 1409. The fence and the last claim were gone at tick 1800. The
+falling obstacle test keeps the one earned crossing and compares the
+obstacle's motion with the same room without sheep.
+
+On the Linux workstation, 100 consecutive visits starting with seed 4242
+gave 600 crossings. At most four sheep, one fence and the ordinary floor
+shared the arena at once. Every visit released its bodies and its claim.
+The software and OpenGL client checks used Xvfb at the three pixel sizes
+above. OpenGL used Mesa llvmpipe. Physical Pi 4 and Pi 5 checks remain open.
 
 ### Game of Life
 
@@ -5973,7 +6035,7 @@ and a request for any other reports that the spider is visiting; another
 Spider admission waits for its visit to end, and the spider itself waits for a
 duck, a crow or an event it would not keep live. While the birds are at the
 chess board, Next has them pack up and starts nothing until they have gone
-([When the birds come](#when-the-birds-come)). Preferences are unchanged. During Game of Life, Next returns to the live scene. The Clock action protocol is version 20. `NextEvent`
+([When the birds come](#when-the-birds-come)). Preferences are unchanged. During Game of Life or Counting Sheep, Next returns to the live scene. The Clock action protocol is version 20. `NextEvent`
 (kind 6) has no payload after the version prefix.
 Physical cabinet mappings are documented in [Picade controls](picade.md).
 
@@ -8006,10 +8068,10 @@ captures, run wait and screenshot in the same SSH session; do not manually race
 the animation or sleep a guessed duration. A screenshot captures the next
 available rendered frame, not an exact simulation tick.
 
-`clock state` uses schema version **39** and reports scenario-instance revision,
+`clock state` uses schema version **40** and reports scenario-instance revision,
 event ID, lifecycle (`idle`, `active`, `cooldown`), active event kind, event-local
 phase (`falling`, `reforming`, `cycling`, `melting`, `draining`, `opening`, `running`,
-`exiting`, `resetting`, `presenting`, `sliding`, `raining`, `growing`, `snowing`, `settling`, `clearing`, `warning`, `exploding`, `arriving`, `leaving`), pause state, profile, schedule, current
+`exiting`, `resetting`, `presenting`, `sliding`, `raining`, `growing`, `snowing`, `settling`, `clearing`, `warning`, `exploding`, `arriving`, `leaving`, `closing`), pause state, profile, schedule, current
 reading/target digits, active font, palette RGB, physics counts, floor ownership mode, the run's `arena`, its `digit_surfaces`, and typed live `settings`.
 Kind and phase are null
 outside an active event. `phase_tick` counts ticks in the event's current phase,
@@ -8099,14 +8161,17 @@ to the chess board while there is one, and `chess_run` the run's match in
 hand, its last departure and its last refusal, between visits as well
 ([Seeing the board in the real client](#seeing-the-board-in-the-real-client)).
 `chess_run` and the visit's time and ending default to null or zero when
-reading older payloads. Use matching client and CLI builds. Version 39 adds Game of Life, the `life_preset` setting and the suspension diagnostics. Version 38
+reading older payloads. Use matching client and CLI builds. Version 40 adds
+[Counting Sheep](#counting-sheep), the `counting_sheep` switch and visit
+diagnostics and the catalog's `blocked_by_sheep` flag. Version 39 added
+Game of Life, the `life_preset` setting and suspension diagnostics. Version 38
 adds the Fireside Cocoa event, the `snow_amount` setting, and deep snowpack
 diagnostics (`deep_drift` and `peak_drift_milli`).
 Clock requests and replies must use the current schema. The internal
 Clock action payload is version 22.
 Event ordinals 0–9 are unchanged. Cell Swap is 10, Snow is 17, Evergreen is
-18, Cocoa is 19, Game of Life is 20, Santa is 21 and New Year is 22. Configure contains a little-endian u32 switch mask
-(bits 0–22, one per event, with unknown bits rejected),
+18, Cocoa is 19, Game of Life is 20, Santa is 21, New Year is 22 and Counting Sheep
+is 23. Configure contains a little-endian u32 switch mask (bits 0–23, one per event, with unknown bits rejected),
 validated recipe and rain-amount bytes, a `show_date` byte (0/1),
 font ID, rotation (0/1) and nonempty four-bit font-pool bytes, a crow-water-tolerance
 byte (0 Varied, 1 Shy, 2 Hardy), a lamps byte (0 Steady, 1 Lively), a theme byte
@@ -8146,7 +8211,7 @@ arena's counts, claims, run totals and last step, and `clock events` shows each
 event's refusal.
 
 `clock message TEXT` requires a paused active Clock. The raw request
-includes schema version 39, `message`, `expected_scenario_revision`, and
+includes schema version 40, `message`, `expected_scenario_revision`, and
 `expected_message`.
 The CLI fetches both guards automatically; `--expect-scenario-revision` can pin
 the instance explicitly. Only the message is changed, using the latest values
@@ -8164,7 +8229,7 @@ a pending trigger. `clock wait` binds to the current instance by default and
 fails if it changes. `--timeout` bounds the entire CLI operation. Structured
 failures retain the current Clock state when available, including on timeout.
 Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
-tick. A raw `clock trigger` request must include schema version 39, `event`
+tick. A raw `clock trigger` request must include schema version 40, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`,
 `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`,
 `tanks`, `chess`, `snow`, `evergreen`, `cocoa`, `life`, `santa` or `new-year`), `expected_scenario_revision`, and

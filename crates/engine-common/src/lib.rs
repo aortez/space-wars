@@ -1018,10 +1018,11 @@ pub enum ClockEventKind {
     Life = 20,
     Santa = 21,
     NewYear = 22,
+    CountingSheep = 23,
 }
 
 impl ClockEventKind {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Falling,
         Self::ColorCycle,
         Self::Meltdown,
@@ -1045,6 +1046,7 @@ impl ClockEventKind {
         Self::Life,
         Self::Santa,
         Self::NewYear,
+        Self::CountingSheep,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1072,6 +1074,7 @@ impl ClockEventKind {
             Self::Life => "life",
             Self::Santa => "santa",
             Self::NewYear => "new-year",
+            Self::CountingSheep => "counting-sheep",
         }
     }
 
@@ -1100,6 +1103,7 @@ impl ClockEventKind {
             Self::Life => "Game of Life",
             Self::Santa => "Santa",
             Self::NewYear => "New Year",
+            Self::CountingSheep => "Counting Sheep",
         }
     }
 }
@@ -1142,6 +1146,45 @@ pub struct ClockSnowState {
     pub peak_drift_milli: u32,
 }
 
+/// Snapshot of one member of the flock, with a stable one-based number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockSheepMotion {
+    pub number: u8,
+    pub position_mm: [i32; 2],
+    pub velocity_mm_s: [i32; 2],
+    pub grounded: bool,
+    pub in_flight: bool,
+    pub attempts: u8,
+    pub cleared: bool,
+    pub landed: bool,
+    pub blocked: bool,
+    pub exited: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockSheepEnding {
+    Completed,
+    Blocked,
+    TimedOut,
+    Cancelled,
+}
+
+/// The active flock, or its last result until the next visit or restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockSheepState {
+    pub phase: String,
+    pub ticks: u64,
+    pub moving_right: bool,
+    pub fence_x_mm: i32,
+    pub fence_height_mm: u32,
+    pub admitted: u8,
+    pub crossed: u8,
+    pub exited: u8,
+    pub ending: Option<ClockSheepEnding>,
+    pub flock: Vec<ClockSheepMotion>,
+}
+
 /// Automatic event selection. Explicit previews also work for disabled events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1169,6 +1212,7 @@ pub struct ClockEvents {
     pub life: bool,
     pub santa: bool,
     pub new_year: bool,
+    pub counting_sheep: bool,
 }
 
 impl Default for ClockEvents {
@@ -1197,6 +1241,7 @@ impl Default for ClockEvents {
             life: true,
             santa: true,
             new_year: true,
+            counting_sheep: true,
         }
     }
 }
@@ -1227,6 +1272,7 @@ impl ClockEvents {
             ClockEventKind::Life => self.life,
             ClockEventKind::Santa => self.santa,
             ClockEventKind::NewYear => self.new_year,
+            ClockEventKind::CountingSheep => self.counting_sheep,
         }
     }
 }

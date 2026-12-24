@@ -38,7 +38,7 @@ pub enum ClockCommand {
     },
     /// Preview an event from idle, including with Off or that event disabled.
     Trigger {
-        /// Event ID: falling, color-cycle, meltdown, duck, marquee, digit-slide, rain, crow, explosion, aquarium, cell-swap, grass, slot-machine, spider, coins, tanks, chess, snow, evergreen, cocoa or life.
+        /// Event ID: falling, color-cycle, meltdown, duck, marquee, digit-slide, rain, crow, explosion, aquarium, cell-swap, grass, slot-machine, spider, coins, tanks, chess, snow, evergreen, cocoa, life or counting-sheep.
         #[arg(value_parser = parse_event)]
         event: ClockEventKind,
         /// Reject a stale Clock instance; defaults to the current instance.
@@ -140,7 +140,7 @@ pub fn run(client: &ControlClient, command: ClockCommand) -> Result<(), CliError
             } else {
                 for event in state.events {
                     println!(
-                        "{} — {} ({}, {} ticks; trigger={}, automatic={}, reuse delay={} ticks, ready at={}, blocked by duck={}, blocked by crow={}, blocked by tanks={}, blocked by spider={}, blocked by chess={}, blocked by Life={}, blocked by arena={}, blocked by unknown time={})",
+                        "{} — {} ({}, {} ticks; trigger={}, automatic={}, reuse delay={} ticks, ready at={}, blocked by duck={}, blocked by crow={}, blocked by tanks={}, blocked by spider={}, blocked by chess={}, blocked by Life={}, blocked by sheep={}, blocked by arena={}, blocked by unknown time={})",
                         event.kind.as_str(),
                         event.label,
                         event.effect,
@@ -155,6 +155,7 @@ pub fn run(client: &ControlClient, command: ClockCommand) -> Result<(), CliError
                         event.blocked_by_spider,
                         event.blocked_by_chess,
                         event.blocked_by_life,
+                        event.blocked_by_sheep,
                         event
                             .blocked_by_arena
                             .map_or("none", ClockArenaUnavailable::as_str),
@@ -611,6 +612,21 @@ fn print_state(state: &ClockState, json: bool) -> Result<(), CliError> {
                 s.drained,
                 s.reclaimed_snow,
                 s.reclaimed_water
+            );
+        }
+        if let Some(sheep) = &state.counting_sheep {
+            use engine_common::ClockSheepEnding;
+            let status = match sheep.ending {
+                None => sheep.phase.as_str(),
+                Some(ClockSheepEnding::Completed) => "completed",
+                Some(ClockSheepEnding::Cancelled) => "cancelled",
+                Some(ClockSheepEnding::Blocked) => "blocked",
+                Some(ClockSheepEnding::TimedOut) => "timed out",
+            };
+            let direction = if sheep.moving_right { "right" } else { "left" };
+            println!(
+                "Counting Sheep ({status}, {direction})  tick {}  {} admitted  {} crossed  {} exited",
+                sheep.ticks, sheep.admitted, sheep.crossed, sheep.exited
             );
         }
         if let Some(life) = state.life {

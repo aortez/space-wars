@@ -217,8 +217,11 @@ fn ceiling_light_contract_all_events_and_pending_conservation() {
         seconds(&mut s, 6);
         let before = s.plants.plants.observe().tick;
         ClockScenario::step(&mut s, &[ClockAction::preview_event(kind)], Duration::ZERO);
-        if matches!(kind, ClockEventKind::Chess | ClockEventKind::Life) {
-            // Life waits for the ceiling to close. The shoots at either end of the floor leave the chess duck no
+        if matches!(
+            kind,
+            ClockEventKind::Chess | ClockEventKind::Life | ClockEventKind::CountingSheep
+        ) {
+            // Life and Counting Sheep wait for a closed ceiling. The shoots leave the chess duck no
             // way in, so the birds do not come, and the ceiling stays open.
             assert!(s.chess_visit().is_none());
             assert_eq!(s.ceiling.phase, Phase::Open, "{kind:?}");

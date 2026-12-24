@@ -1410,6 +1410,7 @@ fn arena_contract_schedule_starts_nothing_that_uses_the_floor_while_residents_do
             life: false,
             santa: false,
             new_year: false,
+            counting_sheep: false,
         },
         ..ClockConfig::default()
     });

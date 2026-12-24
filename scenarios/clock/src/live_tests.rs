@@ -26,7 +26,10 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
             ClockEventProfile::Calm,
             ClockEventProfile::Demo,
         ] {
-            for bits in (0..2048).chain([1 << 17, 1 << 18, 1 << 19, 1 << 20, (1 << 21) - 1]) {
+            for bits in (0..2048)
+                .chain((17..ClockEventKind::ALL.len()).map(|i| 1 << i))
+                .chain([(1 << ClockEventKind::ALL.len()) - 1])
+            {
                 for marquee_preset in ClockMarqueePreset::ALL {
                     let settings = ClockSettings {
                         fonts: Default::default(),
@@ -69,6 +72,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
                             life: bits & 1048576 != 0,
                             santa: bits & 2097152 != 0,
                             new_year: bits & 4194304 != 0,
+                            counting_sheep: bits & 8388608 != 0,
                         },
                     };
                     assert_eq!(
@@ -138,7 +142,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
     for (offset, invalid) in [
         (2, 13),
         (3, 3),
-        (6, 128),
+        (7, 1),
         (7, 0x80),
         (8, 255),
         (9, 4),
@@ -211,6 +215,7 @@ fn live_settings_preserve_falling_physics_and_reform_to_the_new_format() {
             life: false,
             santa: false,
             new_year: false,
+            counting_sheep: false,
         },
         marquee_preset: ClockMarqueePreset::default(),
         rain_amount: ClockRainAmount::Varied,
@@ -290,6 +295,7 @@ fn live_cadence_changes_reschedule_only_when_needed_and_preserve_cooldowns() {
     settings.events.evergreen = false;
     settings.events.cocoa = false;
     settings.events.life = false;
+    settings.events.counting_sheep = false;
     ClockScenario::step(
         &mut state,
         &[ClockAction::configure(settings)],

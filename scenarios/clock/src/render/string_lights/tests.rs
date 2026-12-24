@@ -898,6 +898,7 @@ fn a_visit_wears_the_theme() {
         ClockEventKind::Spider,
         ClockEventKind::Crow,
         ClockEventKind::Cocoa,
+        ClockEventKind::CountingSheep,
         ClockEventKind::Snow,
     ] {
         let ticks = wears_the_theme(kind, |config| {

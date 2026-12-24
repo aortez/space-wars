@@ -147,6 +147,7 @@ fn ordinary_demo_schedule_can_rain_on_an_existing_automatic_duck() {
         life: false,
         santa: false,
         new_year: false,
+        counting_sheep: false,
     };
     state.configure(settings);
     for _ in 0..800 {

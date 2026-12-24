@@ -32,6 +32,7 @@ fn ready(profile: ClockEventProfile, seed: u64) -> ClockState {
                 life: false,
                 santa: false,
                 new_year: false,
+                counting_sheep: false,
             },
             ..ClockConfig::default()
         },
@@ -448,10 +449,10 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
         event_profile: ClockEventProfile::Demo,
         ..ClockConfig::default()
     };
-    // The hills need a clear floor. This seed visits them before a
-    // permanent resident can occupy either bank.
-    let mut a = ClockScenario::init(config, 6);
-    let mut b = ClockScenario::init(config, 6);
+    // Take the flock, board and hills through the room before permanent
+    // residents can occupy their routes or banks.
+    let mut a = ClockScenario::init(config, 3112);
+    let mut b = ClockScenario::init(config, 3112);
     let reading = ClockAction::set_reading(ClockReading::new(23, 58, 0).unwrap());
     ClockScenario::step(&mut a, std::slice::from_ref(&reading), Duration::ZERO);
     ClockScenario::step(&mut b, &[reading], Duration::ZERO);
@@ -506,6 +507,7 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
         assert_eq!(a.marquee_state(), b.marquee_state());
         assert_eq!(a.cell_swap_state(), b.cell_swap_state());
         assert_eq!(a.life_state(), b.life_state());
+        assert_eq!(a.sheep_state(), b.sheep_state());
         assert_eq!(a.chess_state(), b.chess_state());
         assert_eq!(a.snow_state(), b.snow_state());
         if a.simulation_tick().is_multiple_of(60) {
@@ -994,6 +996,7 @@ fn slot_machine_reports_a_preview_only_when_a_person_asked_for_one() {
         life: false,
         santa: false,
         new_year: false,
+        counting_sheep: false,
     };
     let mut state = ready(ClockEventProfile::Demo, 7);
     let mut settings = state.settings();

@@ -40,6 +40,7 @@ mod new_year;
 mod presents;
 mod rain;
 mod santa;
+mod sheep;
 mod slot_machine;
 #[cfg(test)]
 mod slot_machine_contract;
@@ -318,6 +319,9 @@ fn compose(state: &ClockState) -> RenderFrame {
     }
     if let Some(crate::events::ActiveEvent::NewYear(event)) = &state.active_event {
         new_year::render_fireworks(&mut frame, event, layout);
+    }
+    if let Some(crate::events::ActiveEvent::CountingSheep(visit)) = &state.active_event {
+        sheep::render(&mut frame, visit, layout);
     }
     if !colon_behind {
         render_colon(&mut frame, state, face);

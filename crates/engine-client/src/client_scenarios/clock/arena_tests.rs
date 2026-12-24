@@ -194,13 +194,15 @@ fn clock_state_publishes_the_arena_and_why_it_refuses_an_event() {
     assert_eq!(arena.claims[0].owner, ClockArenaOwner::Fixture { index: 0 });
     assert_eq!(arena.claims[0].population.bodies, 2);
     assert!(arena.last_step.is_some());
-    // The fixture rests on the floor the hills would take, so Tanks alone is
-    // refused, and by placement rather than by room.
+    // The fixture occupies the ground for the hills and the flock's exit.
     for event in &clock.events {
-        let tanks = event.kind == engine_common::ClockEventKind::Tanks;
+        let occupied = matches!(
+            event.kind,
+            engine_common::ClockEventKind::Tanks | engine_common::ClockEventKind::CountingSheep
+        );
         assert_eq!(
             event.blocked_by_arena,
-            tanks.then_some(ClockArenaUnavailable::Placement),
+            occupied.then_some(ClockArenaUnavailable::Placement),
             "{:?}",
             event.kind
         );

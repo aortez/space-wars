@@ -26,6 +26,7 @@ POSES = {
     "corydoras.png": (20, 10),
     "spider.png": (14, 12),
     "spaceling.png": (12, 20),
+    "sheep.png": (20, 12),
 }
 
 
@@ -202,8 +203,11 @@ def exercise(desktop, folder, output, log):
     check(not changes(previous, standing, status), "Animating selected a different file")
     click(desktop, window, 32, h - 125)  # Stop the peck animation.
     previous = grab(window)
-    groups = {"neon-tetra": w * 3 // 8, "spider": w * 5 // 8, "spaceling": w * 7 // 8}
-    for index, name in enumerate(("neon-tetra", "zebra-danio", "corydoras", "spider", "spaceling")):
+    groups = {
+        name: int(18 + (w - 36) * (index + 0.5) / 5)
+        for index, name in enumerate(("neon-tetra", "spider", "spaceling", "sheep"), 1)
+    }
+    for index, name in enumerate(("neon-tetra", "zebra-danio", "corydoras", "spider", "spaceling", "sheep")):
         if name in groups:
             click(desktop, window, groups[name], 118)
         else:
@@ -213,7 +217,7 @@ def exercise(desktop, folder, output, log):
             lambda im, old=previous: all(changes(old, im, area) for area in (left, right, status)),
         )
         if name in groups:
-            click(desktop, window, w * 5 // 8, h - 125)  # Turn, hang or fly.
+            click(desktop, window, w * 5 // 8, h - 125)  # Turn, hang, fly or tuck.
             alternate = capture(
                 window, output, name + "-alternate",
                 lambda im: changes(previous, im, left) and changes(previous, im, right),

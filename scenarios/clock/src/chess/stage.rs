@@ -482,7 +482,7 @@ fn dry(water: &WaterWorld, area: Area, unit: f32) -> bool {
 }
 
 /// The face's digits, the band they and the colon occupy.
-fn face(layout: Layout) -> Area {
+pub(crate) fn face(layout: Layout) -> Area {
     let [bottom, top] = layout.digit_band();
     Area::new(
         Vec2::new(layout.face_origin.x, bottom),
@@ -493,7 +493,7 @@ fn face(layout: Layout) -> Area {
 /// The AM/PM letters below the face's lower right corner, whichever they
 /// spell, shown or not, so that a stage does not move with the format of
 /// the time.
-fn letters(layout: Layout) -> Area {
+pub(crate) fn letters(layout: Layout) -> Area {
     let origin = Vec2::new(layout.face_origin.x, layout.face_origin.y);
     let corners: Vec<Vec2> = [Glyph::A, Glyph::P, Glyph::M]
         .into_iter()
