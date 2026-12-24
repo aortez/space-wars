@@ -27,7 +27,7 @@ pub mod destination_cover;
 mod field_trial;
 pub use field_trial::FieldBuildObservation;
 pub(crate) mod launch;
-pub use launch::LaunchObservation;
+pub use launch::{LaunchObservation, TankObservation};
 pub(crate) mod workshop;
 pub use workshop::WorkshopObservation;
 pub mod flight;

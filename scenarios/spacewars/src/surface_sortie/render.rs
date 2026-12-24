@@ -1052,7 +1052,7 @@ fn draw_launch(frame: &mut RenderFrame, pad: LaunchObservation) {
         canvas::{Canvas, Layer},
         workshop,
     };
-    use engine_rapier::thruster::{EXHAUST_LENGTH, HALF, NOZZLE_RADIUS};
+    use engine_rapier::thruster::{EXHAUST_LENGTH, HALF, NOZZLE_RADIUS, tank};
     let mut layer = Layer(frame, 6);
     let axis = Vec2::from_radians(pad.angle);
     if pad.burning {
@@ -1067,6 +1067,45 @@ fn draw_launch(frame: &mut RenderFrame, pad: LaunchObservation) {
                 ],
                 color,
             );
+        }
+    }
+    if let Some(vessel) = pad.tank {
+        let up = Vec2::from_radians(vessel.angle);
+        let side = Vec2::new(-up.y, up.x);
+        let rect = |x0: f32, x1: f32, y: f32| {
+            [
+                vessel.position + up * x0 - side * y,
+                vessel.position + up * x1 - side * y,
+                vessel.position + up * x1 + side * y,
+                vessel.position + up * x0 + side * y,
+            ]
+        };
+        // Outer pressure-vessel shell and end rim.
+        layer.polygon(
+            &rect(-tank::HALF.x, tank::HALF.x, tank::HALF.y),
+            RenderColor::rgb(0.32, 0.39, 0.46),
+        );
+        layer.polygon(
+            &rect(
+                -tank::HALF.x + 0.012,
+                tank::HALF.x - 0.012,
+                tank::HALF.y - 0.018,
+            ),
+            RenderColor::rgb(0.50, 0.58, 0.66),
+        );
+        // Sight-glass cutout + live propellant fill bar rising from nozzle end.
+        let gx0 = -tank::HALF.x + 0.022;
+        let gx1 = tank::HALF.x - 0.022;
+        let gy = tank::HALF.y - 0.055;
+        layer.polygon(&rect(gx0, gx1, gy), RenderColor::rgb(0.09, 0.13, 0.18));
+        let frac = if vessel.capacity > 0. {
+            (vessel.fuel / vessel.capacity).clamp(0., 1.)
+        } else {
+            0.
+        };
+        if frac > 0.005 {
+            let fill = gx0 + (gx1 - gx0) * frac;
+            layer.polygon(&rect(gx0, fill, gy - 0.008), CYAN);
         }
     }
     workshop::engine(&mut layer, pad.motor, pad.angle, HALF.x, pad.burning);

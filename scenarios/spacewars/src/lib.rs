@@ -1658,7 +1658,17 @@ impl SpacewarsScenario {
         }
         if let Some(pad) = &mut state.terrain.launch {
             state.physics.world.clear_body_forces(pad.jet.body());
-            pad.record_flight(&state.physics.world, state.planets[0].position);
+            let planet_vel = state
+                .physics
+                .world
+                .motion(state.physics.planet_body(0))
+                .map_or(Vec2::ZERO, |m| m.linear_velocity);
+            pad.record_flight(
+                &state.physics.world,
+                &state.planets[0],
+                planet_vel,
+                state.config.delta_time(),
+            );
         }
         planetary_water::live::advance_after_physics(state, dt);
         terrain::loose::sample_impacts(state, dt);
@@ -3023,6 +3033,11 @@ fn apply_world_gravity_with_pilots(
         .chain(terrain.wood.values().map(|wood| wood.body))
         .chain(terrain.workshop.iter().map(|shop| shop.mill.jet.body()))
         .chain(terrain.launch.iter().map(|pad| pad.jet.body()))
+        .chain(terrain.launch.iter().filter_map(|pad| {
+            pad.tank
+                .as_ref()
+                .map(engine_rapier::thruster::PropellantTank::body)
+        }))
         .chain(
             terrain
                 .fracture

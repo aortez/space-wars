@@ -2,12 +2,12 @@
 //! to the physics world. A player and a scripted pilot use it alike.
 use super::*;
 use crate::{
-    spaceling::joinery::{GAP, LaunchCradle},
-    thruster::Thruster,
+    spaceling::joinery::{FuelPress, GAP, LaunchCradle},
+    thruster::{PropellantTank, Thruster},
 };
 use crate::{
     spaceling::shelter::{loft::Loft, mill::MillView},
-    world::{AnchorSpec, BodyId},
+    world::{AnchorSpec, BodyId, PhysicsId},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +23,7 @@ enum Job {
         withdraw: bool,
     },
     Nose(JointId, BodyId, BodyId),
+    PressFuel(BodyId, BodyId),
     WaitForRelease,
     Brace(JointId, BraceHole),
     Cut(BodyId),
@@ -48,6 +49,10 @@ impl Fastening {
 
     pub fn sawing(&self) -> bool {
         matches!(self.job, Some(Job::Cut(_)))
+    }
+
+    pub fn pressing_fuel(&self) -> bool {
+        matches!(self.job, Some(Job::PressFuel(..)))
     }
 
     pub fn withdrawing(&self) -> bool {
@@ -203,8 +208,28 @@ impl Fastening {
         held: bool,
         dt: f32,
     ) {
+        let _ = self.work_launch_with_press(cradle, jet, None, &[], pilot, world, facing, held, dt);
+    }
+
+    /// Same single-tool workflow as [`Self::work_launch`], plus mass-conserving
+    /// fuel pressing whenever loose feedstock sits beside a [`PropellantTank`]
+    /// with remaining capacity. Returns the consumed feedstock entity ID when
+    /// a press completes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn work_launch_with_press(
+        &mut self,
+        cradle: LaunchCradle,
+        jet: &Thruster,
+        mut tank: Option<&mut PropellantTank>,
+        feedstock: &[LooseWood],
+        pilot: &SpacelingAssembly,
+        world: &mut PhysicsWorld,
+        facing: f32,
+        held: bool,
+        dt: f32,
+    ) -> Option<PhysicsId> {
         if !self.tool_held(held, dt) {
-            return;
+            return None;
         }
         let peg = cradle
             .guides
@@ -220,20 +245,32 @@ impl Fastening {
         if let Some((peg, support, hand)) = peg {
             self.start(Job::Board(peg.foot, peg.timber.body, support));
             if !self.press(hand, dt) {
-                return;
+                return None;
             }
             if peg.fasten(pilot, world, facing) {
                 self.wait_for_release();
-                return;
+                return None;
+            }
+        } else if let Some(tank) = tank.as_deref_mut()
+            && let Some((index, hand)) =
+                (FuelPress { feedstock }).candidate(tank, pilot, world, facing)
+        {
+            self.start(Job::PressFuel(tank.body(), feedstock[index].body));
+            if !self.press(hand, dt) {
+                return None;
+            }
+            if let Some(consumed) = (FuelPress { feedstock }).press(tank, pilot, world, facing) {
+                self.wait_for_release();
+                return Some(consumed);
             }
         } else if let Some((point, spec)) = cradle.fit(pilot, world, jet, facing) {
             self.start(Job::Nose(cradle.clamp, spec.root_body, spec.body));
             if !self.press(point, dt) {
-                return;
+                return None;
             }
             if world.insert_connection(cradle.clamp, spec).is_ok() {
                 self.wait_for_release();
-                return;
+                return None;
             }
         } else if let Some((head, spec)) = cradle.tie(pilot, world, jet, facing) {
             let id = cradle.restraint;
@@ -244,7 +281,7 @@ impl Fastening {
                 Job::Board(id, spec.body, spec.root_body)
             });
             if !self.press(head, dt) {
-                return;
+                return None;
             }
             let finished = if pull {
                 world.remove_connection(id)
@@ -253,10 +290,11 @@ impl Fastening {
             };
             if finished {
                 self.wait_for_release();
-                return;
+                return None;
             }
         }
         *self = Self::default();
+        None
     }
 
     /// Assemble a test stand from loose parts, then work the mill.
