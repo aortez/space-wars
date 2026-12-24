@@ -1,9 +1,12 @@
 //! Reconnecting TCP client for attaching a Training UI head (or tool) to a
 //! remote `engine-agent` Clock duck trainer.
 
-use super::wire::{
-    ClientMsg, EditPatch, PROTOCOL_VERSION, RemoteEditOutcome, RemoteRunState, ResponsePayload,
-    RunCardSummary, RunSeedSource, ServerCapabilities, ServerMsg, encode_frame, read_message,
+use super::{
+    queue::{QueueJobSpec, QueueSnapshot, QueueStopConditions},
+    wire::{
+        ClientMsg, EditPatch, PROTOCOL_VERSION, RemoteEditOutcome, RemoteRunState, ResponsePayload,
+        RunCardSummary, RunSeedSource, ServerCapabilities, ServerMsg, encode_frame, read_message,
+    },
 };
 use crate::{
     creature_task::CreatureCase,
@@ -89,6 +92,7 @@ pub enum RemoteEvent {
     GenerationFinished(Box<Generation>),
     PendingChanged(Option<(TrainerConfig, u32)>),
     Runs(Vec<RunCardSummary>),
+    Queue(QueueSnapshot),
     Disconnected(String),
 }
 
@@ -369,6 +373,107 @@ impl RemoteHandle {
         }
     }
 
+    pub fn get_queue(&self) -> Result<QueueSnapshot, String> {
+        match self
+            .shared
+            .rpc(|request_id| ClientMsg::GetQueue { request_id }, RPC_TIMEOUT)?
+        {
+            ResponsePayload::Queue { snapshot } => Ok(snapshot),
+            ResponsePayload::Error { message } => Err(message),
+            other => Err(format!("Unexpected GetQueue response: {other:?}")),
+        }
+    }
+
+    pub fn queue_enqueue(
+        &self,
+        label: Option<String>,
+        spec: QueueJobSpec,
+        stop: QueueStopConditions,
+        auto_analyze: bool,
+    ) -> Result<QueueSnapshot, String> {
+        match self.shared.rpc(
+            |request_id| ClientMsg::QueueEnqueue {
+                request_id,
+                label,
+                spec,
+                stop,
+                auto_analyze,
+            },
+            RPC_TIMEOUT,
+        )? {
+            ResponsePayload::Queue { snapshot } => Ok(snapshot),
+            ResponsePayload::Error { message } => Err(message),
+            other => Err(format!("Unexpected QueueEnqueue response: {other:?}")),
+        }
+    }
+
+    pub fn queue_remove(&self, id: u64) -> Result<QueueSnapshot, String> {
+        match self.shared.rpc(
+            |request_id| ClientMsg::QueueRemove { request_id, id },
+            RPC_TIMEOUT,
+        )? {
+            ResponsePayload::Queue { snapshot } => Ok(snapshot),
+            ResponsePayload::Error { message } => Err(message),
+            other => Err(format!("Unexpected QueueRemove response: {other:?}")),
+        }
+    }
+
+    pub fn queue_move(&self, id: u64, delta: i32) -> Result<QueueSnapshot, String> {
+        match self.shared.rpc(
+            |request_id| ClientMsg::QueueMove {
+                request_id,
+                id,
+                delta,
+            },
+            RPC_TIMEOUT,
+        )? {
+            ResponsePayload::Queue { snapshot } => Ok(snapshot),
+            ResponsePayload::Error { message } => Err(message),
+            other => Err(format!("Unexpected QueueMove response: {other:?}")),
+        }
+    }
+
+    pub fn queue_skip_active(&self) -> Result<QueueSnapshot, String> {
+        match self.shared.rpc(
+            |request_id| ClientMsg::QueueSkipActive { request_id },
+            RPC_TIMEOUT,
+        )? {
+            ResponsePayload::Queue { snapshot } => Ok(snapshot),
+            ResponsePayload::Error { message } => Err(message),
+            other => Err(format!("Unexpected QueueSkipActive response: {other:?}")),
+        }
+    }
+
+    pub fn queue_set_pause_after_current(
+        &self,
+        pause_after_current: bool,
+    ) -> Result<QueueSnapshot, String> {
+        match self.shared.rpc(
+            |request_id| ClientMsg::QueueSetPauseAfterCurrent {
+                request_id,
+                pause_after_current,
+            },
+            RPC_TIMEOUT,
+        )? {
+            ResponsePayload::Queue { snapshot } => Ok(snapshot),
+            ResponsePayload::Error { message } => Err(message),
+            other => Err(format!(
+                "Unexpected QueueSetPauseAfterCurrent response: {other:?}"
+            )),
+        }
+    }
+
+    pub fn queue_clear(&self) -> Result<QueueSnapshot, String> {
+        match self.shared.rpc(
+            |request_id| ClientMsg::QueueClear { request_id },
+            RPC_TIMEOUT,
+        )? {
+            ResponsePayload::Queue { snapshot } => Ok(snapshot),
+            ResponsePayload::Error { message } => Err(message),
+            other => Err(format!("Unexpected QueueClear response: {other:?}")),
+        }
+    }
+
     /// Statelessly fetches the full generation history for any run in the
     /// server's catalog without changing this client's active stream.
     pub fn get_run_history(&self, run_name: &str) -> Result<Vec<GenerationSummary>, String> {
@@ -530,6 +635,45 @@ impl RemoteClient {
 
     pub fn events(&self) -> &Receiver<RemoteEvent> {
         &self.events
+    }
+
+    /// Connects to `address` and waits until the initial `Welcome` handshake
+    /// completes (or `timeout` expires), returning the connected client and
+    /// server welcome metadata. Ideal for short-lived CLI commands.
+    pub fn connect_blocking(
+        address: String,
+        read_only: bool,
+        timeout: Duration,
+    ) -> Result<(Self, RemoteWelcome), String> {
+        let client = Self::connect(address.clone(), read_only);
+        let deadline = Instant::now() + timeout;
+        let mut last_error: Option<String> = None;
+        loop {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                let detail = last_error.unwrap_or_else(|| "timed out".into());
+                return Err(format!("Could not connect to '{address}': {detail}"));
+            };
+            match client.events.recv_timeout(remaining) {
+                Ok(RemoteEvent::Welcome(welcome)) => return Ok((client, welcome)),
+                Ok(RemoteEvent::Connecting {
+                    last_error: Some(err),
+                    ..
+                }) => {
+                    last_error = Some(err);
+                }
+                Ok(RemoteEvent::Disconnected(err)) => {
+                    last_error = Some(err);
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let detail = last_error.unwrap_or_else(|| "timed out".into());
+                    return Err(format!("Could not connect to '{address}': {detail}"));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(format!("Connection thread for '{address}' stopped"));
+                }
+            }
+        }
     }
 
     pub fn disconnect(mut self) {
@@ -753,6 +897,9 @@ fn handle_server_msg(shared: &Shared, events: &Sender<RemoteEvent>, msg: ServerM
         }
         ServerMsg::Runs { runs } => {
             let _ = events.send(RemoteEvent::Runs(runs));
+        }
+        ServerMsg::Queue { snapshot } => {
+            let _ = events.send(RemoteEvent::Queue(snapshot));
         }
         ServerMsg::Response {
             request_id,

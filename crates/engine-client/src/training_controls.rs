@@ -187,6 +187,42 @@ fn install_inner(
         }
     });
     let weak = window.as_weak();
+    let duck_runs_q_resume = duck.client.clone();
+    window.on_duck_runs_queue_resume(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_runs_q_resume.runs_queue_resume(&window, index)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
+    let duck_q_up = duck.client.clone();
+    window.on_duck_queue_move_up(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_q_up.queue_move_row(&window, index, -1)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
+    let duck_q_down = duck.client.clone();
+    window.on_duck_queue_move_down(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_q_down.queue_move_row(&window, index, 1)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
+    let duck_q_remove = duck.client.clone();
+    window.on_duck_queue_remove(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_q_remove.queue_remove_row(&window, index)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
     let commands = control.clone();
     let duck_commands = duck.client.clone();
     window.on_training_command(move |id| {

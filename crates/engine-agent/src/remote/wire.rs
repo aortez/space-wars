@@ -1,6 +1,7 @@
 //! Length-prefixed JSON wire protocol for attaching remote Training heads to a
 //! headless `engine-agent` Clock duck trainer.
 
+use super::queue::{QueueJobSpec, QueueSnapshot, QueueStopConditions};
 use crate::{
     creature_task::CreatureCase,
     duck_analysis::{AnalysisConfig, AnalysisReport},
@@ -182,6 +183,9 @@ pub struct ServerCapabilities {
     pub can_control_lifecycle: bool,
     /// True when attached heads (not in read-only mode) may edit settings or workers.
     pub can_edit: bool,
+    /// True for a managed daemon that supports the persistent FIFO job queue.
+    #[serde(default)]
+    pub can_queue: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -373,6 +377,45 @@ pub enum ClientMsg {
         request_id: u64,
         run_name: String,
     },
+    /// Fetch the managed server's current FIFO training queue snapshot.
+    GetQueue {
+        request_id: u64,
+    },
+    /// Append a new training or resume job to the managed server's FIFO queue.
+    QueueEnqueue {
+        request_id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        spec: QueueJobSpec,
+        #[serde(default)]
+        stop: QueueStopConditions,
+        #[serde(default)]
+        auto_analyze: bool,
+    },
+    /// Remove a pending `Queued` job by ID.
+    QueueRemove {
+        request_id: u64,
+        id: u64,
+    },
+    /// Reorder a pending `Queued` job (`delta < 0` moves earlier, `delta > 0` moves later).
+    QueueMove {
+        request_id: u64,
+        id: u64,
+        delta: i32,
+    },
+    /// Gracefully finish/skip the active run after its current generation and advance FIFO.
+    QueueSkipActive {
+        request_id: u64,
+    },
+    /// Toggle whether the queue pauses after the active job completes instead of auto-advancing.
+    QueueSetPauseAfterCurrent {
+        request_id: u64,
+        pause_after_current: bool,
+    },
+    /// Remove all pending `Queued` jobs without stopping the active run.
+    QueueClear {
+        request_id: u64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -433,6 +476,9 @@ pub enum ServerMsg {
     Runs {
         runs: Vec<RunCardSummary>,
     },
+    Queue {
+        snapshot: QueueSnapshot,
+    },
     Response {
         request_id: u64,
         payload: ResponsePayload,
@@ -473,6 +519,9 @@ pub enum ResponsePayload {
         genome_id: String,
         genome_json: String,
         sample_case: Option<CreatureCase>,
+    },
+    Queue {
+        snapshot: QueueSnapshot,
     },
     Error {
         message: String,

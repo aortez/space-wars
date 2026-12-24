@@ -85,9 +85,36 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
                 && w.get_duck_best_lens_label() == "Random"
         }
         "training.duck.insights" => true,
-        "training.duck.runs" => w.get_duck_runs_count() > 1 || runs_open,
-        "training.duck.runs.metric" | "training.duck.runs.race_reset" => runs_open,
-        "training.duck.runs.clear_compare" => runs_open && !w.get_duck_runs_compare_a().is_empty(),
+        "training.duck.runs" => {
+            w.get_duck_runs_count() > 1
+                || w.get_duck_queue_available()
+                || w.get_duck_queue_count() > 0
+                || runs_open
+        }
+        "training.duck.runs.tab" => {
+            runs_open && (w.get_duck_queue_available() || w.get_duck_queue_items().row_count() > 0)
+        }
+        "training.duck.queue.recipe"
+        | "training.duck.queue.gens"
+        | "training.duck.queue.budget"
+        | "training.duck.queue.analyze"
+        | "training.duck.queue.add"
+        | "training.duck.queue.skip"
+        | "training.duck.queue.pause_after" => {
+            runs_open && w.get_duck_queue_tab() && w.get_duck_queue_can_edit()
+        }
+        "training.duck.queue.clear" => {
+            runs_open
+                && w.get_duck_queue_tab()
+                && w.get_duck_queue_can_edit()
+                && w.get_duck_queue_count() > 0
+        }
+        "training.duck.runs.metric" | "training.duck.runs.race_reset" => {
+            runs_open && !w.get_duck_queue_tab()
+        }
+        "training.duck.runs.clear_compare" => {
+            runs_open && !w.get_duck_queue_tab() && !w.get_duck_runs_compare_a().is_empty()
+        }
         id if id.starts_with("training.duck.runs.open.")
             || id.starts_with("training.duck.runs.race.") =>
         {
@@ -238,7 +265,22 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
         ("training.duck.insights", "Population and brain insights"),
         ("training.duck.insights.refresh", "Refresh insights"),
         ("training.duck.insights.scope", "Insights scope"),
-        ("training.duck.runs", "Runs dashboard"),
+        ("training.duck.runs", "Runs and queue dashboard"),
+        ("training.duck.runs.tab", "Switch Runs / Queue tab"),
+        ("training.duck.queue.recipe", "Queue job recipe"),
+        ("training.duck.queue.gens", "Queue job generations"),
+        ("training.duck.queue.budget", "Queue job time cap"),
+        ("training.duck.queue.analyze", "Toggle queue auto-analyze"),
+        ("training.duck.queue.add", "Enqueue training job"),
+        (
+            "training.duck.queue.skip",
+            "Skip active job and advance queue",
+        ),
+        (
+            "training.duck.queue.pause_after",
+            "Hold queue after current job",
+        ),
+        ("training.duck.queue.clear", "Clear pending queue jobs"),
         ("training.duck.runs.metric", "Overlay race metric"),
         (
             "training.duck.runs.race_reset",

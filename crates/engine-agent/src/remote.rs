@@ -3,6 +3,7 @@
 pub mod catalog;
 pub mod client;
 pub mod discovery;
+pub mod queue;
 pub mod server;
 pub mod watch;
 pub mod wire;
@@ -13,6 +14,10 @@ mod tests;
 pub use catalog::{CatalogEntry, RunCatalog, continuous_progress_percent};
 pub use client::{RemoteClient, RemoteEvent, RemoteHandle, RemoteSnapshot, RemoteWelcome};
 pub use discovery::{DiscoveredTrainer, MdnsBrowser, MdnsPublisher, default_host_name};
+pub use queue::{
+    QUEUE_FILENAME, QUEUE_VERSION, QueueItem, QueueJobSpec, QueueJobStatus, QueueSnapshot,
+    QueueStopConditions,
+};
 pub use server::{AttachedServer, ManagedServeOptions, ManagedServer, ServeOptions};
 pub use watch::{WatchServeOptions, WatchServer};
 pub use wire::{

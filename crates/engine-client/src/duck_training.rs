@@ -476,6 +476,76 @@ impl Client {
         view.runs_dash.publish(w);
     }
 
+    pub(super) fn runs_queue_resume(&self, w: &MainWindow, index: i32) -> Result<(), String> {
+        if index < 0 {
+            return Ok(());
+        }
+        let mut view = self.view.borrow_mut();
+        let Some(run_name) = view
+            .runs_dash
+            .run_name_at(index as usize)
+            .map(str::to_owned)
+        else {
+            return Ok(());
+        };
+        let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+            return Err("Connect to a managed remote trainer to queue jobs".into());
+        };
+        let snap = handle.queue_enqueue(
+            None,
+            engine_agent::remote::QueueJobSpec::Resume {
+                run_name,
+                target_generations: None,
+                add_generations: Some(2_000),
+            },
+            engine_agent::remote::QueueStopConditions::default(),
+            true,
+        )?;
+        view.runs_dash.set_remote_queue(snap);
+        view.runs_dash.queue_tab = true;
+        view.runs_dash.publish(w);
+        Ok(())
+    }
+
+    pub(super) fn queue_move_row(
+        &self,
+        w: &MainWindow,
+        index: i32,
+        delta: i32,
+    ) -> Result<(), String> {
+        if index < 0 {
+            return Ok(());
+        }
+        let mut view = self.view.borrow_mut();
+        let Some(id) = view.runs_dash.queue_item_id_at(index as usize) else {
+            return Ok(());
+        };
+        let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+            return Err("Not connected to remote trainer".into());
+        };
+        let snap = handle.queue_move(id, delta)?;
+        view.runs_dash.set_remote_queue(snap);
+        view.runs_dash.publish(w);
+        Ok(())
+    }
+
+    pub(super) fn queue_remove_row(&self, w: &MainWindow, index: i32) -> Result<(), String> {
+        if index < 0 {
+            return Ok(());
+        }
+        let mut view = self.view.borrow_mut();
+        let Some(id) = view.runs_dash.queue_item_id_at(index as usize) else {
+            return Ok(());
+        };
+        let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+            return Err("Not connected to remote trainer".into());
+        };
+        let snap = handle.queue_remove(id)?;
+        view.runs_dash.set_remote_queue(snap);
+        view.runs_dash.publish(w);
+        Ok(())
+    }
+
     pub(super) fn scrub(&self, w: &MainWindow, fraction: f32) {
         if let Ok(mut view) = self.view.try_borrow_mut() {
             view.scrub(w, fraction);
@@ -1041,6 +1111,60 @@ impl Client {
             }
             "training.duck.runs.clear_compare" => {
                 view.runs_dash.clear_compare();
+                view.runs_dash.publish(w);
+            }
+            "training.duck.runs.tab" => {
+                view.runs_dash.toggle_queue_tab();
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.recipe" => {
+                view.runs_dash.cycle_draft_recipe();
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.gens" => {
+                view.runs_dash.cycle_draft_gens();
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.budget" => {
+                view.runs_dash.cycle_draft_budget();
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.analyze" => {
+                view.runs_dash.toggle_draft_analyze();
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.add" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Connect to a managed remote trainer to enqueue jobs".into());
+                };
+                let (spec, stop, auto_analyze) = view.runs_dash.build_draft_train_job();
+                let snap = handle.queue_enqueue(None, spec, stop, auto_analyze)?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.skip" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                let snap = handle.queue_skip_active()?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.pause_after" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                let next = !view.runs_dash.queue.pause_after_current;
+                let snap = handle.queue_set_pause_after_current(next)?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.clear" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                let snap = handle.queue_clear()?;
+                view.runs_dash.set_remote_queue(snap);
                 view.runs_dash.publish(w);
             }
             id if id.starts_with("training.duck.runs.open.") => {
@@ -1730,6 +1854,11 @@ impl View {
                 } else {
                     None
                 };
+                self.runs_dash.set_queue_capabilities(
+                    welcome.capabilities.can_queue,
+                    welcome.capabilities.can_queue && !welcome.effective_read_only,
+                );
+                self.runs_dash.publish_counts(w);
                 if let Some((name, addr)) = addr_to_remember {
                     let _ = self.remotes.remember(&name, &addr);
                 }
@@ -1893,6 +2022,13 @@ impl View {
                     remote.available_runs = runs.clone();
                     self.runs_dash.set_remote_runs(&host, runs);
                     self.runs_dash.publish_counts(w);
+                }
+            }
+            RemoteEvent::Queue(queue) => {
+                self.runs_dash.set_remote_queue(queue);
+                self.runs_dash.publish_counts(w);
+                if self.runs_dash.open {
+                    self.runs_dash.publish(w);
                 }
             }
             RemoteEvent::Disconnected(reason) => {

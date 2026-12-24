@@ -42,6 +42,7 @@ impl RemoteSession {
                 can_start_run: false,
                 can_control_lifecycle: false,
                 can_edit: false,
+                can_queue: false,
             },
             requested_read_only: read_only,
             effective_read_only: read_only,

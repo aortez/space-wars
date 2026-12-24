@@ -3,13 +3,14 @@
 //! two-click Run A vs Run B champion playback.
 
 use super::plot::{self, CHAMP, COURSE, MEAN, RACE_COLORS, RED, RaceMetric, RaceSeries};
-use crate::{DuckRaceLegendRow, DuckRunCardRow, MainWindow};
+use crate::{DuckQueueItemRow, DuckRaceLegendRow, DuckRunCardRow, MainWindow};
 use engine_agent::{
     creature_task::CreatureCase,
     remote::{
-        RemoteHandle, RemoteRunState, RunCardSummary, RunCatalog, continuous_progress_percent,
+        QueueJobSpec, QueueJobStatus, QueueSnapshot, QueueStopConditions, RemoteHandle,
+        RemoteRunState, RunCardSummary, RunCatalog, continuous_progress_percent,
     },
-    trainer::{GenerationSummary, Trainer},
+    trainer::{GenerationSummary, Trainer, TrainerConfig},
 };
 use engine_common::CreatureTask;
 use slint::{Color, ComponentHandle, Image, ModelRc, VecModel};
@@ -69,11 +70,31 @@ pub(super) struct RunsDashboardState {
     compare_loading: Option<(String, String)>,
     compare_rx: Option<Receiver<(u64, Result<LoadedRunPair, String>)>>,
     sparkline_cache: HashMap<(String, u32, u32, u32, i32), Image>,
+    pub queue_tab: bool,
+    pub queue_available: bool,
+    pub queue_can_edit: bool,
+    pub queue: QueueSnapshot,
+    displayed_queue_ids: Vec<u64>,
+    draft_recipe_idx: usize,
+    draft_gens_idx: usize,
+    draft_budget_idx: usize,
+    draft_analyze: bool,
     pub error: String,
     dirty_cards: bool,
     dirty_chart: bool,
     dirty_header: bool,
+    dirty_queue: bool,
 }
+
+const QUEUE_DRAFT_TASKS: [CreatureTask; 5] = [
+    CreatureTask::ClockTank,
+    CreatureTask::ClockCrow,
+    CreatureTask::ClockDuck,
+    CreatureTask::SpacelingFlat,
+    CreatureTask::SpacelingPlanet,
+];
+const QUEUE_DRAFT_GENS: [u32; 6] = [500, 1_000, 2_000, 4_000, 8_000, 25_000];
+const QUEUE_DRAFT_BUDGETS_MIN: [Option<u32>; 5] = [None, Some(60), Some(120), Some(240), Some(480)];
 
 impl RunsDashboardState {
     pub fn new(race_plot_size: Rc<Cell<(f32, f32)>>) -> Self {
@@ -98,10 +119,20 @@ impl RunsDashboardState {
             compare_loading: None,
             compare_rx: None,
             sparkline_cache: HashMap::new(),
+            queue_tab: false,
+            queue_available: false,
+            queue_can_edit: false,
+            queue: QueueSnapshot::default(),
+            displayed_queue_ids: Vec::new(),
+            draft_recipe_idx: 0,
+            draft_gens_idx: 2,
+            draft_budget_idx: 0,
+            draft_analyze: true,
             error: String::new(),
             dirty_cards: true,
             dirty_chart: true,
             dirty_header: true,
+            dirty_queue: true,
         }
     }
 
@@ -119,10 +150,87 @@ impl RunsDashboardState {
         self.compare_loading = None;
         self.compare_rx = None;
         self.sparkline_cache.clear();
+        self.queue_tab = false;
+        self.queue_available = false;
+        self.queue_can_edit = false;
+        self.queue = QueueSnapshot::default();
+        self.displayed_queue_ids.clear();
         self.error.clear();
         self.dirty_cards = true;
         self.dirty_chart = true;
         self.dirty_header = true;
+        self.dirty_queue = true;
+    }
+
+    pub fn set_queue_capabilities(&mut self, available: bool, can_edit: bool) {
+        if self.queue_available != available || self.queue_can_edit != can_edit {
+            self.queue_available = available;
+            self.queue_can_edit = can_edit;
+            self.dirty_cards = true;
+            self.dirty_queue = true;
+            self.dirty_header = true;
+        }
+    }
+
+    pub fn set_remote_queue(&mut self, queue: QueueSnapshot) {
+        if self.queue != queue {
+            self.queue = queue;
+            self.dirty_queue = true;
+            self.dirty_header = true;
+        }
+    }
+
+    pub fn toggle_queue_tab(&mut self) {
+        self.queue_tab = !self.queue_tab;
+        self.dirty_header = true;
+        self.dirty_queue = true;
+    }
+
+    pub fn cycle_draft_recipe(&mut self) {
+        self.draft_recipe_idx = (self.draft_recipe_idx + 1) % QUEUE_DRAFT_TASKS.len();
+        self.dirty_queue = true;
+    }
+
+    pub fn cycle_draft_gens(&mut self) {
+        self.draft_gens_idx = (self.draft_gens_idx + 1) % QUEUE_DRAFT_GENS.len();
+        self.dirty_queue = true;
+    }
+
+    pub fn cycle_draft_budget(&mut self) {
+        self.draft_budget_idx = (self.draft_budget_idx + 1) % QUEUE_DRAFT_BUDGETS_MIN.len();
+        self.dirty_queue = true;
+    }
+
+    pub fn toggle_draft_analyze(&mut self) {
+        self.draft_analyze = !self.draft_analyze;
+        self.dirty_queue = true;
+    }
+
+    pub fn build_draft_train_job(&self) -> (QueueJobSpec, QueueStopConditions, bool) {
+        let task = QUEUE_DRAFT_TASKS[self.draft_recipe_idx % QUEUE_DRAFT_TASKS.len()];
+        let mut config = match task {
+            CreatureTask::ClockDuck => TrainerConfig::curriculum_2d(),
+            CreatureTask::ClockCrow => TrainerConfig::clock_crow(),
+            CreatureTask::ClockTank => TrainerConfig::clock_tank(),
+            CreatureTask::SpacelingFlat => TrainerConfig::spaceling_flat(),
+            CreatureTask::SpacelingPlanet => TrainerConfig::spaceling_planet(),
+        };
+        config.generations = QUEUE_DRAFT_GENS[self.draft_gens_idx % QUEUE_DRAFT_GENS.len()];
+        let stop = QueueStopConditions {
+            max_minutes: QUEUE_DRAFT_BUDGETS_MIN
+                [self.draft_budget_idx % QUEUE_DRAFT_BUDGETS_MIN.len()],
+            stagnation_limit: None,
+            target_tier: None,
+        };
+        (
+            QueueJobSpec::Train { config, seed: None },
+            stop,
+            self.draft_analyze,
+        )
+    }
+
+    pub fn queue_item_id_at(&self, index: usize) -> Option<u64> {
+        self.displayed_queue_ids.get(index).copied()
     }
 
     pub fn set_remote_runs(&mut self, host_name: &str, runs: Vec<RunCardSummary>) {
@@ -449,6 +557,19 @@ impl RunsDashboardState {
         if w.get_duck_runs_open() != self.open {
             w.set_duck_runs_open(self.open);
         }
+        let q_count = self.queue.queued_count() as i32;
+        if w.get_duck_queue_count() != q_count {
+            w.set_duck_queue_count(q_count);
+        }
+        if w.get_duck_queue_available() != self.queue_available {
+            w.set_duck_queue_available(self.queue_available);
+        }
+        if w.get_duck_queue_can_edit() != self.queue_can_edit {
+            w.set_duck_queue_can_edit(self.queue_can_edit);
+        }
+        if w.get_duck_queue_tab() != self.queue_tab {
+            w.set_duck_queue_tab(self.queue_tab);
+        }
     }
 
     pub fn publish(&mut self, w: &MainWindow) {
@@ -579,6 +700,150 @@ impl RunsDashboardState {
             self.publish_race_chart(w, scale);
             self.dirty_chart = false;
         }
+
+        if self.dirty_queue {
+            self.publish_queue(w);
+            self.dirty_queue = false;
+        }
+    }
+
+    fn publish_queue(&mut self, w: &MainWindow) {
+        w.set_duck_queue_pause_after(self.queue.pause_after_current);
+        let task = QUEUE_DRAFT_TASKS[self.draft_recipe_idx % QUEUE_DRAFT_TASKS.len()];
+        w.set_duck_queue_draft_recipe(task.label().into());
+        let gens = QUEUE_DRAFT_GENS[self.draft_gens_idx % QUEUE_DRAFT_GENS.len()];
+        w.set_duck_queue_draft_gens(format_gens_compact(gens).into());
+        let budget = QUEUE_DRAFT_BUDGETS_MIN[self.draft_budget_idx % QUEUE_DRAFT_BUDGETS_MIN.len()];
+        w.set_duck_queue_draft_budget(match budget {
+            None => "No limit".into(),
+            Some(m) if m >= 60 && m % 60 == 0 => format!("{}h cap", m / 60).into(),
+            Some(m) => format!("{m}m cap").into(),
+        });
+        w.set_duck_queue_draft_analyze(self.draft_analyze);
+
+        let running_label = self
+            .queue
+            .running_id()
+            .and_then(|id| self.queue.item(id))
+            .map(|i| i.label.as_str());
+        let queued_n = self.queue.queued_count();
+        let summary = match (running_label, queued_n, self.queue.pause_after_current) {
+            (Some(name), q, true) => {
+                format!("Active: {name} · {q} queued · Hold armed after current")
+            }
+            (Some(name), q, false) => format!("Active: {name} · {q} queued · Strict FIFO"),
+            (None, 0, _) if self.queue_available => {
+                "Idle · Enqueue fresh runs or click +Q on any saved run card".into()
+            }
+            (None, 0, _) => "Queue requires a managed remote trainer".into(),
+            (None, q, true) => format!("Paused · {q} queued · Click Hold: ON to release FIFO"),
+            (None, q, false) => format!("{q} queued · Strict FIFO"),
+        };
+        w.set_duck_queue_summary(summary.into());
+
+        // Display order: Active (Running) first, then Queued in exact FIFO order, then recent finished (newest first).
+        let mut ordered: Vec<&engine_agent::remote::QueueItem> =
+            Vec::with_capacity(self.queue.items.len());
+        ordered.extend(
+            self.queue
+                .items
+                .iter()
+                .filter(|i| i.status == QueueJobStatus::Running),
+        );
+        let queued_items: Vec<&engine_agent::remote::QueueItem> = self
+            .queue
+            .items
+            .iter()
+            .filter(|i| i.status == QueueJobStatus::Queued)
+            .collect();
+        let queued_total = queued_items.len();
+        ordered.extend(queued_items.iter().copied());
+        ordered.extend(
+            self.queue
+                .items
+                .iter()
+                .rev()
+                .filter(|i| i.status.is_terminal()),
+        );
+
+        self.displayed_queue_ids = ordered.iter().map(|i| i.id).collect();
+        let mut q_pos = 0usize;
+        let mut rows = Vec::with_capacity(ordered.len());
+        for item in ordered {
+            let (status_label, status_tone, can_up, can_down) = match item.status {
+                QueueJobStatus::Running => ("LIVE".to_string(), 0, false, false),
+                QueueJobStatus::Queued => {
+                    q_pos += 1;
+                    (format!("#{q_pos}"), 1, q_pos > 1, q_pos < queued_total)
+                }
+                QueueJobStatus::Completed => ("DONE".to_string(), 2, false, false),
+                QueueJobStatus::StoppedEarly => ("EARLY".to_string(), 3, false, false),
+                QueueJobStatus::Skipped => ("SKIPPED".to_string(), 4, false, false),
+                QueueJobStatus::Cancelled => ("STOPPED".to_string(), 4, false, false),
+                QueueJobStatus::Failed => ("FAILED".to_string(), 5, false, false),
+            };
+            let task_label =
+                item.task
+                    .map(|t| t.label().to_string())
+                    .unwrap_or_else(|| match &item.spec {
+                        QueueJobSpec::Train { config, .. } => config.task.label().to_string(),
+                        QueueJobSpec::Resume { .. } => "Resume".to_string(),
+                    });
+            let progress_label = if item.target_generations > 0 {
+                if item.elapsed_seconds >= 60 {
+                    format!(
+                        "G{}/{} · {}m",
+                        item.completed_generations,
+                        item.target_generations,
+                        item.elapsed_seconds / 60
+                    )
+                } else {
+                    format!(
+                        "G{}/{}",
+                        item.completed_generations, item.target_generations
+                    )
+                }
+            } else {
+                match &item.spec {
+                    QueueJobSpec::Resume {
+                        add_generations: Some(add),
+                        ..
+                    } => format!("+{add}g"),
+                    _ => format!("G{}", item.completed_generations),
+                }
+            };
+            let mut details = Vec::new();
+            let stop_str = item.stop.summary();
+            if !stop_str.is_empty() {
+                details.push(stop_str);
+            }
+            if item.auto_analyze {
+                details.push("auto-analyze".into());
+            }
+            if let Some(reason) = &item.reason {
+                details.push(reason.clone());
+            } else if let Some(dir) = &item.run_dir_name {
+                details.push(dir.clone());
+            } else if let QueueJobSpec::Resume { run_name, .. } = &item.spec {
+                details.push(format!("resume {run_name}"));
+            }
+            if let Some(report) = &item.report_path {
+                details.push(report.clone());
+            }
+            rows.push(DuckQueueItemRow {
+                id: item.id.min(i32::MAX as u64) as i32,
+                label: item.label.as_str().into(),
+                task_label: task_label.into(),
+                status_label: status_label.into(),
+                status_tone,
+                progress_label: progress_label.into(),
+                detail_line: details.join(" · ").into(),
+                is_queued: item.status == QueueJobStatus::Queued,
+                can_move_up: can_up,
+                can_move_down: can_down,
+            });
+        }
+        w.set_duck_queue_items(ModelRc::new(VecModel::from(rows)));
     }
 
     fn resolved_plot_px(&self, w: &MainWindow, scale: f32) -> (u32, u32) {
@@ -793,6 +1058,14 @@ fn format_stats_line(card: &RunCardSummary) -> String {
         parts.push(format!("Run {:.0}%", run * 100.0));
     }
     parts.join(" · ")
+}
+
+fn format_gens_compact(g: u32) -> String {
+    if g >= 1_000 && g.is_multiple_of(1_000) {
+        format!("{}k g", g / 1_000)
+    } else {
+        format!("{g} g")
+    }
 }
 
 pub(super) fn short_label(name: &str) -> String {

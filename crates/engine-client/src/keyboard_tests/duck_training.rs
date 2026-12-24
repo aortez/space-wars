@@ -1629,3 +1629,116 @@ fn runs_dashboard_cards_overlay_race_and_ab_champion_compare() {
     drop(live_b);
     watch_server.shutdown();
 }
+
+#[test]
+fn remote_fifo_queue_ui_enqueues_reorders_removes_and_syncs_live() {
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let server_root = tempfile::tempdir().unwrap();
+    let server =
+        engine_agent::remote::ManagedServer::start(engine_agent::remote::ManagedServeOptions {
+            root: server_root.path().to_path_buf(),
+            watch_dirs: Vec::new(),
+            serve: engine_agent::remote::ServeOptions {
+                bind: "127.0.0.1:0".into(),
+                host_name: Some("framework-q".into()),
+                advertise_mdns: false,
+                read_only: false,
+            },
+            auto_start: false,
+            default_config: engine_agent::trainer::TrainerConfig::clock_crow(),
+        })
+        .unwrap();
+
+    let viewer = MainWindow::new().unwrap();
+    viewer
+        .window()
+        .set_size(slint::LogicalSize::new(1440., 900.));
+    viewer.set_launcher_visible(true);
+    let client_root = tempfile::tempdir().unwrap();
+    let _job = training_controls::install_with_remote(
+        &viewer,
+        client_root.path().to_owned(),
+        training_controls::RemoteStartup {
+            address: server.local_addr().to_string(),
+            read_only: false,
+        },
+    )
+    .unwrap();
+    viewer.show().unwrap();
+
+    let wait = |condition: &dyn Fn() -> bool, label: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while !condition() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "queue UI timed out waiting for {label}: avail={} edit={} count={} items={} err={}",
+                viewer.get_duck_queue_available(),
+                viewer.get_duck_queue_can_edit(),
+                viewer.get_duck_queue_count(),
+                viewer.get_duck_queue_items().row_count(),
+                viewer.get_training_error()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+
+    wait(
+        &|| viewer.get_duck_queue_available() && viewer.get_duck_queue_can_edit(),
+        "queue capability welcome",
+    );
+
+    // Open Runs/Queue dashboard and switch to Queue tab.
+    assert!(ui_activation::activate(&viewer, "training.duck.runs"));
+    wait(&|| viewer.get_duck_runs_open(), "runs/queue open");
+    assert!(ui_activation::activate(&viewer, "training.duck.runs.tab"));
+    assert!(viewer.get_duck_queue_tab());
+
+    // Arm Hold after so queued items stay pending while we test reorder/remove/clear.
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.pause_after"
+    ));
+    assert!(viewer.get_duck_queue_pause_after());
+
+    // Enqueue Clock Tank (default draft) and then cycle to Clock Crow and enqueue a second job.
+    assert_eq!(viewer.get_duck_queue_draft_recipe(), "Clock Tank");
+    assert!(ui_activation::activate(&viewer, "training.duck.queue.add"));
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.recipe"
+    ));
+    assert_eq!(viewer.get_duck_queue_draft_recipe(), "Clock Crow");
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.budget"
+    ));
+    assert_eq!(viewer.get_duck_queue_draft_budget(), "1h cap");
+    assert!(ui_activation::activate(&viewer, "training.duck.queue.add"));
+
+    assert_eq!(viewer.get_duck_queue_count(), 2);
+    assert_eq!(viewer.get_duck_queue_items().row_count(), 2);
+    let first_before = viewer.get_duck_queue_items().row_data(0).unwrap();
+    let second_before = viewer.get_duck_queue_items().row_data(1).unwrap();
+    assert_eq!(first_before.task_label, "Clock Tank");
+    assert_eq!(second_before.task_label, "Clock Crow");
+
+    // Reorder second job ahead of first via Slint callback.
+    viewer.invoke_duck_queue_move_up(1);
+    let first_after = viewer.get_duck_queue_items().row_data(0).unwrap();
+    assert_eq!(first_after.task_label, "Clock Crow");
+    assert!(first_after.detail_line.contains("1h"));
+
+    // Remove the moved job and clear the remaining one.
+    viewer.invoke_duck_queue_remove(0);
+    assert_eq!(viewer.get_duck_queue_count(), 1);
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.clear"
+    ));
+    assert_eq!(viewer.get_duck_queue_count(), 0);
+    assert_eq!(viewer.get_duck_queue_items().row_count(), 0);
+
+    drop(_job);
+    server.shutdown();
+}

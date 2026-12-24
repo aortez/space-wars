@@ -539,3 +539,166 @@ fn managed_server_watch_dirs_exposes_external_runs_alongside_managed() {
     client.disconnect();
     server.shutdown();
 }
+
+#[test]
+fn managed_server_fifo_queue_runs_chains_handles_failures_and_persists() {
+    use super::queue::{QueueJobSpec, QueueJobStatus, QueueSnapshot, QueueStopConditions};
+    use crate::trainer::RunSeedMode;
+    use engine_common::{ClockCrowCoursePattern, CoursePattern, CreatureTask};
+
+    let root = tempfile::tempdir().unwrap();
+    let server = ManagedServer::start(ManagedServeOptions {
+        root: root.path().to_path_buf(),
+        watch_dirs: Vec::new(),
+        serve: ServeOptions {
+            bind: "127.0.0.1:0".into(),
+            host_name: Some("queue-box".into()),
+            advertise_mdns: false,
+            read_only: false,
+        },
+        auto_start: false,
+        default_config: fast_config(1),
+    })
+    .unwrap();
+
+    let (client, welcome) = RemoteClient::connect_blocking(
+        server.local_addr().to_string(),
+        false,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(welcome.capabilities.can_queue);
+    let handle = client.handle();
+
+    // Hold queue initially so we can enqueue, reorder, and verify FIFO before launching.
+    let q = handle.queue_set_pause_after_current(true).unwrap();
+    assert!(q.pause_after_current);
+
+    let crow_cfg = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 1,
+        cases_per_generation: 1,
+        workers: 2,
+        ..TrainerConfig::clock_crow()
+    };
+    // Job 1: fresh 1-gen Clock Crow run.
+    let q = handle
+        .queue_enqueue(
+            Some("crow-base".into()),
+            QueueJobSpec::Train {
+                config: crow_cfg.clone(),
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id1 = q.items[0].id;
+
+    // Job 2: intentionally bad resume path (must fail fast and NEVER stall the queue!).
+    let q = handle
+        .queue_enqueue(
+            Some("bad-resume".into()),
+            QueueJobSpec::Resume {
+                run_name: "does-not-exist".into(),
+                target_generations: Some(5),
+                add_generations: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id2 = q.items[1].id;
+
+    // Job 3: resume Job 1 by its queue label (`crow-base`) for +1 generation!
+    let q = handle
+        .queue_enqueue(
+            Some("crow-extend".into()),
+            QueueJobSpec::Resume {
+                run_name: "crow-base".into(),
+                target_generations: None,
+                add_generations: Some(1),
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id3 = q.items[2].id;
+
+    // Job 4: seeded from `crow-base` champion (removed before running).
+    let q = handle
+        .queue_enqueue(
+            Some("crow-removed".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    case_mix: vec![CoursePattern::ClockCrow(
+                        ClockCrowCoursePattern::CrowPerches,
+                    )],
+                    ..crow_cfg
+                },
+                seed: Some(RunSeedSource::Run {
+                    run_name: "crow-base".into(),
+                    mode: RunSeedMode::Champion,
+                }),
+            },
+            QueueStopConditions {
+                max_minutes: Some(60),
+                stagnation_limit: Some(10),
+                target_tier: Some(1),
+            },
+            false,
+        )
+        .unwrap();
+    let id4 = q.items[3].id;
+    let q = handle.queue_remove(id4).unwrap();
+    assert_eq!(q.queued_count(), 3);
+
+    // Move Job 3 ahead of Job 2 and back so FIFO order stays id1 -> id2 -> id3.
+    handle.queue_move(id3, -1).unwrap();
+    let q = handle.queue_move(id3, 1).unwrap();
+    assert_eq!(
+        q.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+        vec![id1, id2, id3]
+    );
+
+    // Release hold: server automatically runs id1 (Done), fails id2, runs id3 (Done)!
+    handle.queue_set_pause_after_current(false).unwrap();
+    let final_q = wait_event(
+        &client,
+        Duration::from_secs(60),
+        |e| matches!(e, RemoteEvent::Queue(q) if q.queued_count() == 0 && q.running_id().is_none() && q.item(id3).is_some_and(|i| i.status.is_terminal())),
+    );
+    let RemoteEvent::Queue(final_q) = final_q else {
+        unreachable!();
+    };
+    let i1 = final_q.item(id1).unwrap();
+    assert_eq!(i1.status, QueueJobStatus::Completed);
+    assert_eq!(i1.task, Some(CreatureTask::ClockCrow));
+    assert_eq!(i1.completed_generations, 1);
+    assert!(i1.run_dir_name.is_some());
+
+    let i2 = final_q.item(id2).unwrap();
+    assert_eq!(i2.status, QueueJobStatus::Failed);
+
+    let i3 = final_q.item(id3).unwrap();
+    assert_eq!(i3.status, QueueJobStatus::Completed);
+    assert_eq!(i3.completed_generations, 2);
+    assert_eq!(i3.target_generations, 2);
+
+    // Verify queue.json persisted cleanly on disk.
+    let persisted = QueueSnapshot::load(root.path());
+    assert_eq!(
+        persisted.item(id1).unwrap().status,
+        QueueJobStatus::Completed
+    );
+    assert_eq!(persisted.item(id2).unwrap().status, QueueJobStatus::Failed);
+    assert_eq!(
+        persisted.item(id3).unwrap().status,
+        QueueJobStatus::Completed
+    );
+
+    client.disconnect();
+    server.shutdown();
+}
