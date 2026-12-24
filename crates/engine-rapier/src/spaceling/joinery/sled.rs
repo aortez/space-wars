@@ -93,20 +93,57 @@ impl TestStand {
 
     // The pin disables contacts between its two bodies. Check the
     // board against the actual surface until the pin comes out.
-    fn pinned_board(self, world: &PhysicsWorld, up: Vec2) -> Option<Board> {
-        let board = Board::level(world, self.timber, up)?;
+    fn pinned_board(self, world: &PhysicsWorld, up: Vec2) -> Option<(Board, Vec2)> {
+        let (_, angle) = world.connection_pose(self.foot)?;
+        let raw = Vec2::from_radians(angle);
+        let axis = if (raw - up).length_squared() < 1e-10 {
+            up
+        } else {
+            raw
+        };
+        if !self.anchored(world) || axis.dot(up) <= 0.99 {
+            return None;
+        }
+        let board = Board::level(world, self.timber, axis)?;
         let surface = world.collider_body(self.support)?;
-        let base = board.center - up * board.half_height;
-        let (at, _) = world.nearest_boundary_point(self.support, base)?;
+        let base = board.center - axis * board.half_height;
+        // An anchored pair no longer reports solver contacts. Check the
+        // current floor at the block, even when the reference face ends.
+        let at = self.peg().surface_point(world, base, axis)?;
         let speed = world.velocity_at_point(self.timber.body, at)?
             - world.velocity_at_point(surface, at)?;
         let spin = world.motion(self.timber.body)?.angular_velocity
             - world.motion(surface)?.angular_velocity;
-        (self.anchored(world)
-            && at.distance_to(base) <= GAP
-            && speed.length() <= 0.12
-            && spin.abs() <= MAX_BEARING_SPIN)
-            .then_some(board)
+        if speed.length() > 0.12 || spin.abs() > MAX_BEARING_SPIN {
+            return None;
+        }
+        Some((board, axis))
+    }
+
+    pub(super) fn resting_mill(self, world: &PhysicsWorld, up: Vec2) -> Option<(Board, Vec2)> {
+        // Any steady bearing can carry the mill over a seam. Measure
+        // the end clamp in the timber's own frame on every pass.
+        self.peg().bearings(world, up).next()?;
+        Board::face(world, self.timber, up)
+    }
+
+    /// Approach the nozzle in the deck's frame, even when the pilot
+    /// is still in the air several metres around a curved surface.
+    pub(in crate::spaceling) fn mill_ground(
+        self,
+        world: &PhysicsWorld,
+        up: Vec2,
+    ) -> Option<(Vec2, Vec2)> {
+        if let Some((board, normal, face)) = self
+            .peg()
+            .bearings(world, up)
+            .min_by(|(_, _, a), (_, _, b)| a.cmp(b))
+            && let Some((ground, _)) = world.nearest_boundary_point(face, board.center)
+        {
+            return Some((ground, normal));
+        }
+        let (board, normal) = Board::face(world, self.timber, up)?;
+        Some((board.center - normal * board.half_height, normal))
     }
 
     /// Require the flat end of the casing against the back of the timber.
@@ -121,12 +158,12 @@ impl TestStand {
         let suit = self.operator(pilot, world)?;
         let wood = solid(self.timber);
         pilot.grip_point(world, wood, facing)?;
-        let board = self.pinned_board(world, suit.up)?;
+        let (board, up) = self.pinned_board(world, suit.up)?;
         let pose = world.motion(jet.body())?;
         let axis = Vec2::from_radians(pose.angle);
-        let forward = right(suit.up) * facing.signum();
+        let forward = right(up) * facing.signum();
         let root = pose.position + axis * thruster::HALF.x;
-        let seat = board.seat(forward, suit.up);
+        let seat = board.seat(forward, up);
         if !world.joints_on(self.timber.body).eq([self.foot])
             || world.joints_on(jet.body()).next().is_some()
             || board.half_height < thruster::HALF.y
@@ -134,9 +171,8 @@ impl TestStand {
             || root.distance_to(seat) > GAP
             || root.distance_to(suit.motion.position) > REACH
             || !world.surface_contacts(jet.collider()).any(|c| {
-                c.collider == self.support
-                    && c.normal.dot(suit.up) > 0.99
-                    && c.separation.abs() <= GAP
+                world.collider_body(c.collider) == world.collider_body(self.support)
+                    && Board::bears(&c, up, Board::max_sink(world))
             })
         {
             return None;
@@ -186,10 +222,10 @@ impl TestStand {
         facing: f32,
     ) -> Option<Vec2> {
         let suit = self.operator(pilot, world)?;
-        let board = self.pinned_board(world, suit.up)?;
+        let (board, up) = self.pinned_board(world, suit.up)?;
         pilot.grip_point(world, solid(self.timber), facing)?;
         let head = self.peg_head(world)?;
-        ((board.center - head).dot(right(suit.up)) * facing.signum() > 0.
+        ((board.center - head).dot(right(up)) * facing.signum() > 0.
             && suit.motion.position.distance_to(head) <= REACH)
             .then_some(head)
     }
@@ -324,10 +360,10 @@ impl TestStand {
         jet: &Thruster,
     ) -> Option<Vec2> {
         let up = pilot.snapshot(world)?.up;
-        let board = if self.anchored(world) {
+        let (board, up) = if self.anchored(world) {
             self.pinned_board(world, up)?
         } else {
-            Board::resting(world, self.timber, self.support, up)?
+            self.resting_mill(world, up)?
         };
         let forward = self.low_mount(world, jet, &board, up)?;
         Some(board.center - up * board.half_height + forward * (board.half_width + 0.31))

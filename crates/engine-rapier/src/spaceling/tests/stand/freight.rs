@@ -329,3 +329,58 @@ fn peg_a_cutting_block_from_the_bare_end_without_losing_its_motor() {
         assert!(rig.mill_stance(&pilot, &world, &jet).is_some());
     }
 }
+
+#[test]
+fn a_mill_press_follows_the_rigid_floor_across_a_change_of_reference_face() {
+    use crate::spaceling::shelter::{build::Fastening, mill::MillView};
+    let (mut world, mut pilot, rig, jet, board) = saw(0.7, 2., -1., PlankCut::Floor);
+    world.remove_entity(board.body.entity);
+    let floor = world.collider_body(rig.support).unwrap();
+    let panel = ColliderId::new(FLOOR, ColliderRole::PRIMARY, 1);
+    let mut extension = ColliderSpec::cuboid(panel, 1., 0.5);
+    extension.local_position = Vec2::X * 11.;
+    assert!(world.insert_collider(floor, &extension));
+    let up = Vec2::Y.rotate_radians(0.7);
+    let mark = rig.mill_stance(&pilot, &world, &jet).unwrap();
+    assert!(world.set_pose(
+        pilot.body(),
+        mark + up * pilot.spec().half_height(),
+        0.7,
+        true
+    ));
+    assert!(world.set_velocity(
+        pilot.body(),
+        world.velocity_at_point(floor, mark).unwrap(),
+        0.,
+        true
+    ));
+    let mut tool = Fastening::default();
+    let tick = |pilot: &mut SpacelingAssembly, world: &mut PhysicsWorld| {
+        pilot.apply_control(
+            world,
+            SpacelingControl::default(),
+            GRAVITY.rotate_radians(0.7),
+            DT,
+        );
+        world.step(DT);
+    };
+    for _ in 0..12 {
+        tick(&mut pilot, &mut world);
+    }
+    for withdraw in [false, true] {
+        for i in 0..60 {
+            let support = if i % 2 == 0 { rig.support } else { panel };
+            let mill = MillView {
+                stand: TestStand { support, ..rig },
+                jet: &jet,
+                planks: &[],
+            };
+            assert_eq!(rig.anchored(&world), withdraw);
+            assert!(!tool.work_mill(mill, &pilot, &mut world, 1., true, DT));
+            tick(&mut pilot, &mut world);
+        }
+        assert_ne!(rig.anchored(&world), withdraw);
+        assert!(rig.clamped(&world, &jet));
+        tool.interrupt(false);
+    }
+}

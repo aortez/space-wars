@@ -1,6 +1,6 @@
 //! A peg through a timber and a clamp holding the side of a recovered jet.
 //! Neither operation moves a body. The pilot brings the parts into contact.
-use super::{GAP, REACH, SpacelingAssembly, TimberPeg, right, solid};
+use super::{Board, REACH, SpacelingAssembly, TimberPeg, right, solid};
 use crate::spaceling::SpacelingSnapshot;
 use crate::{
     thruster::{self, Thruster},
@@ -19,7 +19,7 @@ pub struct TestStand {
 }
 
 impl TestStand {
-    fn peg(self) -> TimberPeg {
+    pub(super) fn peg(self) -> TimberPeg {
         TimberPeg {
             timber: self.timber,
             support: self.support,
@@ -64,7 +64,7 @@ impl TestStand {
         let grip = pilot.grip(world)?;
         let suit = pilot.snapshot(world)?;
         if grip.collider != jet.collider()
-            || suit.support?.collider != self.support
+            || world.collider_body(suit.support?.collider)? != world.collider_body(self.support)?
             || suit.needs_get_up()
             || suit.relative_speed.abs() > 0.12
             || !self.anchored(world)
@@ -79,7 +79,8 @@ impl TestStand {
         let axis = Vec2::from_radians(pose.angle);
         let inward = -right(axis) * grip.side;
         let root = pose.position + inward * thruster::HALF.y;
-        if axis.dot(suit.up) > -0.999 || root.distance_to(suit.motion.position) > REACH {
+        let (_, up) = Board::face(world, self.timber, suit.up)?;
+        if axis.dot(up) > -0.999 || root.distance_to(suit.motion.position) > REACH {
             return None;
         }
         self.face_clamp(
@@ -104,9 +105,9 @@ impl TestStand {
         beam: Beam,
     ) -> Option<ConnectionSpec> {
         let wall = solid(self.timber);
-        let hit = world.surface_contacts(jet.collider()).find(|c| {
-            c.collider == wall && c.normal.dot(inward) < -0.99 && c.separation.abs() <= GAP
-        })?;
+        let hit = world
+            .surface_contacts(jet.collider())
+            .find(|c| c.collider == wall && Board::bears(c, -inward, Board::max_sink(world)))?;
         let relative = world.velocity_at_point(jet.body(), hit.position)? - hit.velocity;
         if relative.length() > 0.15
             || (world.motion(jet.body())?.angular_velocity - hit.angular_velocity).abs() > 0.5
@@ -114,8 +115,9 @@ impl TestStand {
             return None;
         }
         for point in [root - half_span, root + half_span] {
-            let (face, _) = world.nearest_boundary_point(wall, point)?;
-            if point.distance_to(face) > GAP {
+            let (face, inside) = world.nearest_boundary_point(wall, point)?;
+            let tolerance = Board::tolerance(world, inside);
+            if point.distance_to(face) > tolerance {
                 return None;
             }
         }
@@ -186,7 +188,7 @@ impl TestStand {
         world: &PhysicsWorld,
     ) -> Option<SpacelingSnapshot> {
         let suit = pilot.snapshot(world)?;
-        (suit.support?.collider == self.support
+        (world.collider_body(suit.support?.collider)? == world.collider_body(self.support)?
             && !suit.needs_get_up()
             && suit.relative_speed.abs() <= 0.12
             && pilot.grip(world).is_none())
@@ -217,9 +219,27 @@ impl TestStand {
         .then_some((suit, axis))
     }
 
-    /// A bench firing is a separate action from powering a vehicle.
-    /// Check the operator, both joins, and the path of the actual nozzle
-    /// before every pulse. The host clears body forces after the step.
+    /// Check the operator, both joins and the path of the actual nozzle.
+    pub fn test_ready(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        jet: &Thruster,
+    ) -> bool {
+        if !self.anchored(world) || jet.remaining() <= 0. {
+            return false;
+        }
+        let Some((_, axis)) = self.firing_axis(pilot, world, jet) else {
+            return false;
+        };
+        // The nozzle is upright relative to the pin. On curved ground
+        // the operator's radial up changes as they back away.
+        world
+            .connection_pose(self.foot)
+            .is_some_and(|(_, angle)| axis.dot(Vec2::from_radians(angle)) <= -0.98)
+    }
+
+    /// Recheck the bench on every pulse. The host clears body forces after the step.
     pub fn test_fire(
         self,
         pilot: &SpacelingAssembly,
@@ -227,12 +247,10 @@ impl TestStand {
         jet: &mut Thruster,
         dt: f32,
     ) -> f32 {
-        let Some((suit, axis)) = self.firing_axis(pilot, world, jet) else {
-            return 0.;
-        };
-        if !self.anchored(world) || axis.dot(suit.up) > -0.98 {
-            return 0.;
+        if self.test_ready(pilot, world, jet) {
+            jet.fire(world, dt)
+        } else {
+            0.
         }
-        jet.fire(world, dt)
     }
 }

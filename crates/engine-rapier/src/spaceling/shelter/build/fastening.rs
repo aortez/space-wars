@@ -10,13 +10,13 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Job {
     Pin(JointId),
-    Board(JointId, BodyId, ColliderId),
+    Board(JointId, BodyId, BodyId),
     Withdraw(JointId, BodyId, BodyId),
     MillPeg {
         block: BodyId,
         foot: JointId,
         clamp: JointId,
-        support: ColliderId,
+        support: BodyId,
         withdraw: bool,
     },
     WaitForRelease,
@@ -47,7 +47,10 @@ impl Fastening {
     }
 
     pub fn withdrawing(&self) -> bool {
-        matches!(self.job, Some(Job::Withdraw(..)))
+        matches!(
+            self.job,
+            Some(Job::Withdraw(..) | Job::MillPeg { withdraw: true, .. })
+        )
     }
 
     pub fn progress(&self) -> f32 {
@@ -104,16 +107,20 @@ impl Fastening {
         held: bool,
         dt: f32,
     ) {
-        if held
-            && dt.is_finite()
-            && dt > 0.
-            && let Some(point) = peg.floor_point(pilot, world, facing)
+        if !self.tool_held(held, dt) {
+            return;
+        }
+        if let Some(point) = peg.floor_point(pilot, world, facing)
+            && let Some(support) = world.collider_body(peg.support)
         {
-            self.start(Job::Board(peg.foot, peg.timber.body, peg.support));
+            self.start(Job::Board(peg.foot, peg.timber.body, support));
             if !self.press(point, dt) {
                 return;
             }
-            peg.fasten_floor(pilot, world, facing);
+            if peg.fasten_floor(pilot, world, facing) {
+                self.wait_for_release();
+                return;
+            }
         }
         *self = Self::default();
     }
@@ -180,6 +187,57 @@ impl Fastening {
         self.wait_for_release();
     }
 
+    /// Assemble a test stand from loose parts, then work the mill.
+    /// The latch transfers the casing directly between clamp and hand.
+    /// Keep it closed until the pilot releases the button again.
+    pub fn work_stand(
+        &mut self,
+        mill: MillView<'_>,
+        pilot: &mut SpacelingAssembly,
+        world: &mut PhysicsWorld,
+        facing: f32,
+        held: bool,
+        dt: f32,
+    ) -> bool {
+        if !self.tool_held(held, dt) {
+            return false;
+        }
+        let stand = mill.stand;
+        if stand.clamped(world, mill.jet) {
+            if stand.unmount(pilot, world, mill.jet, facing) {
+                self.wait_for_release();
+                return false;
+            }
+            return self.work_mill(mill, pilot, world, facing, held, dt);
+        }
+        if stand.anchored(world) {
+            if stand.mount(pilot, world, mill.jet)
+                || stand.mount_low(pilot, world, mill.jet, facing)
+            {
+                self.wait_for_release();
+            } else {
+                *self = Self::default();
+            }
+        } else if let (Some(hand), Some(support)) = (
+            stand.fastening_point(pilot, world, facing),
+            world.collider_body(stand.support),
+        ) {
+            self.start(Job::MillPeg {
+                block: stand.timber.body,
+                foot: stand.foot,
+                clamp: stand.clamp,
+                support,
+                withdraw: false,
+            });
+            if self.press(hand, dt) && stand.fasten(pilot, world, facing) {
+                self.wait_for_release();
+            }
+        } else {
+            *self = Self::default();
+        }
+        false
+    }
+
     /// The tool at the nozzle signals a finished cut to the host,
     /// which supplies the new wood's identity. At the bare end of
     /// the block it fits or withdraws a peg without moving the clamp.
@@ -207,11 +265,15 @@ impl Fastening {
             return true;
         }
         let withdraw = stand.anchored(world);
+        let Some(support) = world.collider_body(stand.support) else {
+            *self = Self::default();
+            return false;
+        };
         self.start(Job::MillPeg {
             block: stand.timber.body,
             foot: stand.foot,
             clamp: stand.clamp,
-            support: stand.support,
+            support,
             withdraw,
         });
         if withdraw {

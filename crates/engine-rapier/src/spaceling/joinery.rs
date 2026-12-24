@@ -59,6 +59,10 @@ impl Board {
         (2. * slop).clamp(GAP, 2. * GAP)
     }
 
+    fn tolerance(world: &PhysicsWorld, inside: bool) -> f32 {
+        if inside { Self::max_sink(world) } else { GAP }
+    }
+
     fn resting(
         world: &PhysicsWorld,
         piece: LooseWood,

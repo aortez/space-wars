@@ -812,6 +812,99 @@ fn severed_foot_is_rejected_by_fastening_and_floor_points() {
 }
 
 #[test]
+fn a_flat_board_can_pin_across_a_rigid_seam_and_respects_release_latch() {
+    let slope = 0.04;
+    let velocity = Vec2::X * 0.8;
+    let (mut world, left) = moving_floor(slope, velocity, 2.);
+    assert!(world.set_gravity(GRAVITY));
+    let rotate = |p: Vec2| p.rotate_radians(slope);
+    let right = ColliderId::new(FLOOR, ColliderRole::PRIMARY, 1);
+    let mut panel = ColliderSpec::cuboid(right, 1., 0.5);
+    panel.local_position = Vec2::X * 2.;
+    assert!(world.insert_collider(world.collider_body(left).unwrap(), &panel));
+    let timber = LooseWood {
+        body: BodyId::new(FOOT.entity, BodyRole::PRIMARY),
+        half: Vec2::new(0.25, 0.0375),
+        rounded: false,
+    };
+    assert!(timber.insert(
+        &mut world,
+        BodySpec {
+            position: rotate(Vec2::new(0.95, 0.04)),
+            angle: slope,
+            linear_velocity: velocity,
+            ..Default::default()
+        }
+    ));
+    let mut pilot = SpacelingAssembly::insert(
+        &mut world,
+        SPACELING,
+        rotate(Vec2::new(1.36, 0.45)),
+        0.,
+        SpacelingSpec::default(),
+    )
+    .unwrap();
+    assert!(world.set_velocity(pilot.body(), velocity, 0., true));
+    advance(&mut world, &mut pilot, 40);
+    assert_eq!(
+        pilot.snapshot(&world).unwrap().support.unwrap().collider,
+        right
+    );
+    let mut tool = Fastening::default();
+    let peg_on = |support| TimberPeg {
+        timber,
+        support,
+        foot: FOOT,
+    };
+    // Alternating reference faces on the same rigid body mid-press must
+    // keep the board-pin press alive and finish in one second.
+    for tick in 0..60 {
+        let support = if tick % 2 == 0 { left } else { right };
+        tool.plank(peg_on(support), &pilot, &mut world, -1., true, DT);
+        advance(&mut world, &mut pilot, 1);
+    }
+    assert!(peg_on(left).anchored(&world));
+    assert!(
+        peg_on(right)
+            .floor_unpin_point(&pilot, &world, -1.)
+            .is_some()
+    );
+    // Keeping the button down after pinning must not start a second board
+    // without a real release first.
+    let second = LooseWood {
+        body: BodyId::new(SEAM.entity, BodyRole::PRIMARY),
+        half: Vec2::new(0.25, 0.0375),
+        rounded: false,
+    };
+    let shift = world
+        .motion(world.collider_body(left).unwrap())
+        .unwrap()
+        .position
+        - rotate(-Vec2::Y * 0.5);
+    assert!(second.insert(
+        &mut world,
+        BodySpec {
+            position: shift + rotate(Vec2::new(1.75, 0.04)),
+            angle: slope,
+            linear_velocity: velocity,
+            ..Default::default()
+        }
+    ));
+    advance(&mut world, &mut pilot, 30);
+    let second_peg = TimberPeg {
+        timber: second,
+        support: right,
+        foot: SEAM,
+    };
+    assert!(second_peg.floor_point(&pilot, &world, 1.).is_some());
+    tool.plank(second_peg, &pilot, &mut world, 1., true, 0.5);
+    assert_eq!(tool.progress(), 0.);
+    tool.interrupt(false);
+    tool.plank(second_peg, &pilot, &mut world, 1., true, 0.5);
+    assert!((tool.progress() - 0.5).abs() < 1e-5);
+}
+
+#[test]
 fn stack_fit_uses_sawn_stock_depth_and_guards_clamp_bounds() {
     let (mut world, support) = moving_floor(0., Vec2::ZERO, 6.);
     let lower = LooseWood {
