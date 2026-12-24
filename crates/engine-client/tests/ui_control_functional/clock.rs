@@ -2381,9 +2381,21 @@ fn assert_same_scene(now: &ClockState, before: &ClockState) {
         )
     );
     assert_eq!(
-        (now.phase_tick, now.body_count, now.collider_count),
-        (before.phase_tick, before.body_count, before.collider_count)
+        (now.phase_tick, now.body_count),
+        (before.phase_tick, before.body_count)
     );
+    // A live minute can turn even in the pause menu. At the start of Tanks
+    // each lit digit cell has one collider. Only those may change with the face.
+    if before.event_kind == Some(ClockEventKind::Tanks)
+        && now.display_digits != before.display_digits
+    {
+        assert_eq!(
+            now.collider_count - digit_surfaces_at_rest(now).live,
+            before.collider_count - digit_surfaces_at_rest(before).live
+        );
+    } else {
+        assert_eq!(now.collider_count, before.collider_count);
+    }
     assert_eq!(
         (&now.crow, &now.duck, &now.player_duck),
         (&before.crow, &before.duck, &before.player_duck)
