@@ -38,7 +38,7 @@ pub enum ClockCommand {
     },
     /// Preview an event from idle, including with Off or that event disabled.
     Trigger {
-        /// Event ID: falling, color-cycle, meltdown, duck, marquee, digit-slide, rain, crow, explosion, aquarium, cell-swap, grass, slot-machine, spider, coins, tanks, chess, snow, evergreen or cocoa.
+        /// Event ID: falling, color-cycle, meltdown, duck, marquee, digit-slide, rain, crow, explosion, aquarium, cell-swap, grass, slot-machine, spider, coins, tanks, chess, snow, evergreen, cocoa or life.
         #[arg(value_parser = parse_event)]
         event: ClockEventKind,
         /// Reject a stale Clock instance; defaults to the current instance.
@@ -62,7 +62,7 @@ pub enum ClockCommand {
         /// arriving, opening, placing, playing, clearing, closing and
         /// leaving. Other events share some of these names, so --event chess
         /// waits for the visit's.
-        #[arg(long, value_parser = ["falling", "reforming", "cycling", "melting", "draining", "opening", "running", "exiting", "resetting", "presenting", "sliding", "growing", "snowing", "raining", "clearing", "entering", "perched", "hopping", "flying", "leaving", "warning", "exploding", "filling", "swimming", "spinning", "descending", "crossing", "climbing", "crawling", "swinging", "recovering", "minting", "cascading", "gathering", "raising", "beam-down", "settling", "fighting", "finishing-shots", "blowing-up", "aftermath", "beam-up", "withdrawing", "arriving", "placing", "playing", "closing"])]
+        #[arg(long, value_parser = ["falling", "reforming", "cycling", "melting", "draining", "opening", "running", "exiting", "resetting", "presenting", "sliding", "growing", "snowing", "raining", "clearing", "entering", "perched", "hopping", "flying", "leaving", "warning", "exploding", "filling", "swimming", "spinning", "descending", "crossing", "climbing", "crawling", "swinging", "recovering", "minting", "cascading", "gathering", "raising", "beam-down", "settling", "fighting", "finishing-shots", "blowing-up", "aftermath", "beam-up", "withdrawing", "arriving", "placing", "playing", "closing", "evolving", "rewinding"])]
         phase: Option<String>,
         #[arg(long, value_parser = parse_event)]
         event: Option<ClockEventKind>,
@@ -113,7 +113,7 @@ pub fn run(client: &ControlClient, command: ClockCommand) -> Result<(), CliError
             } else {
                 for event in state.events {
                     println!(
-                        "{} — {} ({}, {} ticks; trigger={}, automatic={}, reuse delay={} ticks, ready at={}, blocked by duck={}, blocked by crow={}, blocked by tanks={}, blocked by spider={}, blocked by chess={}, blocked by arena={}, blocked by unknown time={})",
+                        "{} — {} ({}, {} ticks; trigger={}, automatic={}, reuse delay={} ticks, ready at={}, blocked by duck={}, blocked by crow={}, blocked by tanks={}, blocked by spider={}, blocked by chess={}, blocked by Life={}, blocked by arena={}, blocked by unknown time={})",
                         event.kind.as_str(),
                         event.label,
                         event.effect,
@@ -127,6 +127,7 @@ pub fn run(client: &ControlClient, command: ClockCommand) -> Result<(), CliError
                         event.blocked_by_tanks,
                         event.blocked_by_spider,
                         event.blocked_by_chess,
+                        event.blocked_by_life,
                         event
                             .blocked_by_arena
                             .map_or("none", ClockArenaUnavailable::as_str),
@@ -552,6 +553,22 @@ fn print_state(state: &ClockState, json: bool) -> Result<(), CliError> {
                 s.drained,
                 s.reclaimed_snow,
                 s.reclaimed_water
+            );
+        }
+        if let Some(life) = state.life {
+            println!(
+                "Game of Life ({}, room suspended)  {} × {}  generation {}  {} live  seed {} ({} digit, {} scenery)  tick {}/{}  ending {:?}",
+                life.preset.label(),
+                life.grid[0],
+                life.grid[1],
+                life.generation,
+                life.live,
+                life.seed,
+                life.digit_cells,
+                life.scenery_cells,
+                life.ticks,
+                life.tick_limit,
+                life.ending
             );
         }
         if let Some(rain) = state.rain {
@@ -1529,6 +1546,20 @@ mod tests {
                     },
                     "--phase",
                     phase
+                ])
+                .is_ok()
+            );
+        }
+        for phase in ["opening", "evolving", "rewinding", "reforming"] {
+            assert!(
+                Args::try_parse_from([
+                    "spacewars-cli",
+                    "clock",
+                    "wait",
+                    "--event",
+                    "life",
+                    "--phase",
+                    phase,
                 ])
                 .is_ok()
             );

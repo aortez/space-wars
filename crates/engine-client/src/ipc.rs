@@ -1306,6 +1306,11 @@ fn validate_clock_trigger(
             ControlFailureCode::ActionUnavailable,
             "Digit events wait until the clock knows the time",
         ))
+    } else if clock.life.is_some() {
+        Some((
+            ControlFailureCode::ActionUnavailable,
+            "Game of Life is running",
+        ))
     } else if clock
         .events
         .iter()
@@ -1354,6 +1359,15 @@ fn validate_clock_trigger(
             } else {
                 "The spider waits for the duck, crow or event to finish"
             },
+        ))
+    } else if clock
+        .events
+        .iter()
+        .any(|event| event.kind == request.event && event.blocked_by_life)
+    {
+        Some((
+            ControlFailureCode::ActionUnavailable,
+            "Game of Life waits for a quiet room",
         ))
     } else if request.event == engine_common::ClockEventKind::Chess
         && clock
@@ -1911,6 +1925,7 @@ mod tests {
                 ClockEventKind::CellSwap,
                 ClockEventKind::SlotMachine,
                 ClockEventKind::Coins,
+                ClockEventKind::Life,
             ]
         );
         for entry in &clock.events {

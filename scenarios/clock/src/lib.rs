@@ -105,9 +105,9 @@ pub use chess::RemoteRole as ClockChessRemoteRole;
 use engine_common::{
     Action, ClockAfterglow, ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventKind,
     ClockEventProfile, ClockEvents, ClockFont, ClockFontPool, ClockFontSettings, ClockLampMode,
-    ClockMarqueeMessage, ClockMarqueePreset, ClockRainAmount, ClockSettings, ClockSnowAmount,
-    ClockTheme, ClockThemeChoice, ClockTimeFormat, Observation, RenderFrame, Scenario, StepResult,
-    TickModel,
+    ClockLifePreset, ClockMarqueeMessage, ClockMarqueePreset, ClockRainAmount, ClockSettings,
+    ClockSnowAmount, ClockTheme, ClockThemeChoice, ClockTimeFormat, Observation, RenderFrame,
+    Scenario, StepResult, TickModel,
 };
 pub use events::cell_swap::{CELL_SWAP_FADE_TICKS, CELL_SWAP_MAX_TICKS, CELL_SWAP_TICKS};
 pub use events::digit_slide::DIGIT_SLIDE_TICKS;
@@ -189,7 +189,7 @@ pub fn chess_uses_compact_face(aspect_ratio: f32) -> bool {
     Layout::new(aspect_ratio).compact_chess_face().is_some()
 }
 
-pub const CLOCK_ACTION_VERSION: u16 = 19;
+pub const CLOCK_ACTION_VERSION: u16 = 20;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
 pub const CLOCK_ACTION_CONFIGURE: u32 = 4;
@@ -207,7 +207,7 @@ pub const CLOCK_OBSERVATION_VERSION: u16 = 2;
 const DEFAULT_ASPECT_RATIO: f32 = 800.0 / 480.0;
 const MIN_ASPECT_RATIO: f32 = 0.25;
 const MAX_ASPECT_RATIO: f32 = 4.0;
-const CONFIGURE_HEADER: usize = 20;
+const CONFIGURE_HEADER: usize = 21;
 const MIN_CONFIGURE_BYTES: usize = CONFIGURE_HEADER + 1;
 const MAX_CONFIGURE_BYTES: usize = CONFIGURE_HEADER + engine_common::MAX_CLOCK_MESSAGE_BYTES;
 
@@ -308,6 +308,7 @@ impl ClockAction {
         payload.push(settings.duck_brains as u8);
         payload.push(settings.snow_amount as u8);
         payload.push(settings.afterglow as u8);
+        payload.push(settings.life_preset as u8);
         debug_assert_eq!(payload.len(), CONFIGURE_HEADER);
         payload.extend_from_slice(settings.marquee_message.as_str().as_bytes());
         Action::scenario(CLOCK_ACTION_CONFIGURE, payload)
@@ -429,6 +430,7 @@ impl ClockAction {
                         snow: on(ClockEventKind::Snow),
                         evergreen: on(ClockEventKind::Evergreen),
                         cocoa: on(ClockEventKind::Cocoa),
+                        life: on(ClockEventKind::Life),
                     },
                     marquee_preset: *ClockMarqueePreset::ALL.get(usize::from(payload[8]))?,
                     rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[9]))?,
@@ -438,6 +440,7 @@ impl ClockAction {
                     duck_brains: *ClockDuckBrainMode::ALL.get(usize::from(payload[17]))?,
                     lamps: *ClockLampMode::ALL.get(usize::from(payload[15]))?,
                     afterglow: *ClockAfterglow::ALL.get(usize::from(payload[19]))?,
+                    life_preset: *ClockLifePreset::ALL.get(usize::from(payload[20]))?,
                     theme: *ClockThemeChoice::ALL.get(usize::from(payload[16]))?,
                     show_date: payload[10] != 0,
                     marquee_message: std::str::from_utf8(&payload[CONFIGURE_HEADER..])
@@ -580,6 +583,7 @@ pub struct ClockConfig {
     pub duck_brains: ClockDuckBrainMode,
     pub lamps: ClockLampMode,
     pub afterglow: ClockAfterglow,
+    pub life_preset: ClockLifePreset,
     /// The look the Clock wears (#455). The client passes the saved choice
     /// (#458); fixtures keep Normal unless they choose another.
     pub theme: ClockThemeChoice,
@@ -615,6 +619,7 @@ impl Default for ClockConfig {
             duck_brains: ClockDuckBrainMode::default(),
             lamps: ClockLampMode::default(),
             afterglow: ClockAfterglow::default(),
+            life_preset: ClockLifePreset::default(),
             theme: ClockThemeChoice::Normal,
         }
     }
@@ -650,6 +655,7 @@ impl ClockConfig {
             duck_brains: self.duck_brains,
             lamps: self.lamps,
             afterglow: self.afterglow,
+            life_preset: self.life_preset,
             theme: self.theme,
         }
     }
@@ -1167,6 +1173,7 @@ impl ClockState {
             duck_brains: self.config.duck_brains,
             lamps: self.config.lamps,
             afterglow: self.config.afterglow,
+            life_preset: self.config.life_preset,
             theme: self.config.theme,
         }
     }
@@ -1205,6 +1212,7 @@ impl ClockState {
         self.config.duck_brains = settings.duck_brains;
         self.config.lamps = settings.lamps;
         self.config.afterglow = settings.afterglow;
+        self.config.life_preset = settings.life_preset;
         // Only the look follows a new theme, fading after the step's actions.
         self.config.theme = settings.theme;
         if events_changed {
@@ -1241,7 +1249,8 @@ impl ClockState {
 
     /// Change geometry only between timed effects; visitors keep their worlds.
     fn apply_pending_font(&mut self) {
-        if self.active_event.is_some() || !(self.font_change_pending || self.font_rotation_pending)
+        if (self.active_event.is_some() && !self.life_active())
+            || !(self.font_change_pending || self.font_rotation_pending)
         {
             return;
         }
@@ -1266,7 +1275,9 @@ impl ClockState {
         self.display.font = next;
         self.font_change_pending = false;
         self.font_rotation_pending = false;
-        digits::apply_snapshot(&mut self.segments, self.display);
+        if !self.life_active() {
+            digits::apply_snapshot(&mut self.segments, self.display);
+        }
     }
 
     pub fn segments(&self) -> &[SegmentState] {
@@ -1523,6 +1534,9 @@ impl ClockState {
         &mut self,
         balls: &[arena_fixture::FixtureBall],
     ) -> Result<usize, Unavailable> {
+        if self.life_active() {
+            return Err(Unavailable::Placement);
+        }
         let index = (0..arena_fixture::MAX_FIXTURES as u8)
             .find(|index| !self.arena.holds(arena::Owner::Fixture(*index)))
             .expect("the arena holds fewer residents than there are fixtures");
@@ -1540,6 +1554,9 @@ impl ClockState {
     /// every other owner as it is. Returns false when there is no such
     /// fixture.
     pub fn remove_arena_fixture(&mut self, index: usize) -> bool {
+        if self.life_active() {
+            return false;
+        }
         let Some(position) = self
             .arena_fixtures
             .iter()
@@ -1581,6 +1598,9 @@ impl ClockState {
             accounting.refused += 1;
             Err(refusal)
         };
+        if self.life_active() {
+            return refused(&mut self.spider_accounting, spider::SpiderRefusal::Blocked);
+        }
         if self.spider.is_some() {
             return refused(&mut self.spider_accounting, spider::SpiderRefusal::Present);
         }
@@ -2388,6 +2408,7 @@ impl ClockState {
                 | ClockEventKind::Tanks
                 | ClockEventKind::Chess
                 | ClockEventKind::Cocoa
+                | ClockEventKind::Life
         ) && self.crow_visit.is_some())
             || (kind == ClockEventKind::Crow && self.event_kind() == Some(ClockEventKind::Cocoa))
     }
@@ -2441,8 +2462,27 @@ impl ClockState {
         self.sync_event_schedule();
     }
 
+    fn life_active(&self) -> bool {
+        matches!(self.active_event, Some(ActiveEvent::Life(_)))
+    }
+
+    /// A Life preview never replaces a performance or evicts a visitor.
+    /// A running visit owns the room until it returns or Next cancels it.
+    pub fn event_blocked_by_life(&self, kind: ClockEventKind) -> bool {
+        self.life_active()
+            || (kind == ClockEventKind::Life
+                && (self.active_event.is_some()
+                    || self.chess_visit.is_some()
+                    || self.duck_visit.is_some()
+                    || self.crow_visit.is_some()
+                    || self.spider.is_some()
+                    || self.stranded.spaceling.is_some()
+                    || self.ceiling.phase != ceiling::Phase::Closed))
+    }
+
     fn event_blocked(&self, kind: ClockEventKind) -> bool {
-        self.events_blocked_by_chess()
+        self.event_blocked_by_life(kind)
+            || self.events_blocked_by_chess()
             || self.event_blocked_by_tanks(kind)
             || self.event_blocked_by_duck(kind)
             || self.event_blocked_by_crow(kind)
@@ -2660,6 +2700,13 @@ impl ClockState {
         }
     }
 
+    pub fn life_state(&self) -> Option<engine_common::ClockLifeState> {
+        match self.active_event.as_ref()? {
+            ActiveEvent::Life(event) => Some(event.diagnostics()),
+            _ => None,
+        }
+    }
+
     pub fn cell_swap_state(&self) -> Option<engine_common::ClockCellSwapState> {
         match self.active_event.as_ref()? {
             ActiveEvent::CellSwap(event) => Some(event.diagnostics()),
@@ -2801,6 +2848,13 @@ impl ClockState {
                 None => ActivityRefusal::Duck,
             });
         }
+        if self.event_blocked_by_life(kind) {
+            return Some(if self.life_active() {
+                ActivityRefusal::Life
+            } else {
+                ActivityRefusal::LifeWaits
+            });
+        }
         // The arena refuses before anything changes, the event this one
         // would replace included.
         self.event_blocked_by_arena(kind)
@@ -2848,6 +2902,10 @@ impl ClockState {
     }
 
     fn next_event(&mut self) {
+        if self.life_active() {
+            self.finish_event();
+            return;
+        }
         // Next sends the birds at the chess board home, and nothing else
         // starts until they and their board have gone. Another Next while
         // they pack up only says so.
@@ -3023,6 +3081,15 @@ impl ClockState {
             self.cancel_ceiling();
         }
         self.chess_face_blend = 0.0;
+        if kind == ClockEventKind::Life {
+            self.settle_surfaces();
+            let seed = self.schedule.next_seed(kind);
+            let event = Box::new(events::life::LifeEvent::capture(self, seed));
+            self.schedule.start(kind);
+            self.random_afterglow = render::random_afterglow(seed);
+            self.active_event = Some(ActiveEvent::Life(event));
+            return;
+        }
         let seed = self.schedule.start(kind);
         self.random_afterglow = render::random_afterglow(seed);
         if kind == ClockEventKind::Grass && self.config.events.grass && self.ceiling.start(seed) {
@@ -3265,7 +3332,7 @@ impl ClockState {
             );
             self.schedule.finish(kind);
             self.floor.release(kind);
-            if kind == ClockEventKind::Tanks {
+            if matches!(kind, ClockEventKind::Tanks | ClockEventKind::Life) {
                 self.sync_event_schedule();
             }
         }
@@ -3280,11 +3347,6 @@ impl ClockState {
     fn advance_tick(&mut self) {
         self.schedule.advance_tick();
         self.look.advance();
-        // Resident motion can open or close a placement without changing owners.
-        if self.active_event.is_none() && self.schedule.tick.is_multiple_of(FIXED_HZ as u64) {
-            self.sync_event_schedule();
-        }
-        self.surfaces.set_tick(self.schedule.tick);
         if self
             .event_notice
             .is_some_and(|(_, until)| self.schedule.tick >= until)
@@ -3304,6 +3366,19 @@ impl ClockState {
         {
             self.chess_invite_pending_until = None;
         }
+        if let Some(ActiveEvent::Life(event)) = &mut self.active_event {
+            if event.step(Layout::new(self.config.aspect_ratio), self.display) {
+                self.finish_event();
+                self.surfaces.set_tick(self.schedule.tick);
+                self.settle_surfaces();
+            }
+            return;
+        }
+        // Resident motion can open or close a placement without changing owners.
+        if self.active_event.is_none() && self.schedule.tick.is_multiple_of(FIXED_HZ as u64) {
+            self.sync_event_schedule();
+        }
+        self.surfaces.set_tick(self.schedule.tick);
         let layout = Layout::new(self.aspect_ratio());
         let hull = self.duck_scene().and_then(|duck| duck.clearance_hull());
         if let Some(ActiveEvent::Rain(rain)) = &mut self.active_event {
@@ -3312,14 +3387,12 @@ impl ClockState {
         let stepping = if self.active_event.is_some() {
             true
         } else {
-            let december = self
-                .reading
-                .and_then(ClockReading::date)
-                .is_some_and(|d| d.month() == 12);
             if self.chess_invite_pending_until.is_none()
-                && let Some(kind) = self
-                    .schedule
-                    .due_event_for_season(self.heard_the_time(), december)
+                && let Some(kind) = self.schedule.due_event_at(
+                    self.heard_the_time(),
+                    self.reading,
+                    self.config.life_preset,
+                )
             {
                 self.trigger_event(kind);
             }
@@ -3330,6 +3403,10 @@ impl ClockState {
                 .as_ref()
                 .is_some_and(ActiveEvent::shares_visit_arena)
         };
+        // Automatic admission happened above, before the arena's step.
+        if self.life_active() {
+            return;
+        }
         let panels = arena::PanelAuthority::of(self.active_event.as_ref());
         let shared = if stepping {
             self.step_active_event(layout)
@@ -3855,6 +3932,15 @@ impl ClockState {
     fn show(&mut self, next: DisplaySnapshot, minute_changed: bool) {
         self.display = next;
         self.apply_pending_font();
+        if let Some(ActiveEvent::Life(event)) = &mut self.active_event {
+            event.synchronize(Layout::new(self.config.aspect_ratio), self.display);
+            // Drop stale numeric ink immediately. The surface ledger stays
+            // frozen until the return, even when the source recovers first.
+            if self.display.is_unknown() {
+                digits::apply_snapshot(&mut self.segments, self.display);
+            }
+            return;
+        }
         // A second changed target supersedes a slide instead of letting old
         // digits finish over a newer reading. Ordinary seconds don't restart it.
         if matches!(self.active_event, Some(ActiveEvent::DigitSlide(_))) && minute_changed {
@@ -4036,6 +4122,14 @@ impl Scenario for ClockScenario {
         } else {
             state.look.head_for(theme);
         }
+        // A paused call still accepts readings and control changes. No
+        // elapsed time is banked for a resident, including on the last tick.
+        if state.life_active() {
+            if !dt.is_zero() {
+                state.advance_tick();
+            }
+            return StepResult::default();
+        }
         let closing = state.ceiling.phase == ceiling::Phase::Closing;
         if state.ceiling.advance(dt) {
             let before = state
@@ -4068,6 +4162,9 @@ impl Scenario for ClockScenario {
         } else {
             // The visitor revalidates support after the timed event updates it.
             state.advance_tick();
+            if state.life_active() {
+                return StepResult::default();
+            }
         }
         if let Some(soil) = state.soil.as_mut() {
             soil.advance_loss(dt);

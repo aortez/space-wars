@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub const CLOCK_STATE_COMMAND: &str = "clock state";
 pub const CLOCK_TRIGGER_COMMAND: &str = "clock trigger";
 pub const CLOCK_MESSAGE_COMMAND: &str = "clock message";
-pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 38;
+pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 39;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockEventInfo {
@@ -36,6 +36,7 @@ pub struct ClockEventInfo {
     /// waits for them and their board to go.
     #[serde(default)]
     pub blocked_by_chess: bool,
+    pub blocked_by_life: bool,
     /// Why the run's arena would refuse the event now, if it would.
     #[serde(default)]
     pub blocked_by_arena: Option<engine_common::ClockArenaUnavailable>,
@@ -124,6 +125,7 @@ pub struct ClockState {
     pub digit_slide: Option<engine_common::ClockDigitSlideState>,
     #[serde(default)]
     pub cell_swap: Option<engine_common::ClockCellSwapState>,
+    pub life: Option<engine_common::ClockLifeState>,
     #[serde(default)]
     pub grass: Option<engine_common::ClockGrassState>,
     #[serde(default)]
@@ -553,6 +555,7 @@ mod tests {
             marquee: None,
             digit_slide: None,
             cell_swap: None,
+            life: None,
             grass: None,
             snow: None,
             rain: None,
@@ -769,6 +772,7 @@ mod tests {
             blocked_by_tanks: false,
             blocked_by_spider: false,
             blocked_by_chess: false,
+            blocked_by_life: false,
             blocked_by_arena: Some(ClockArenaUnavailable::LayoutIncompatible),
             blocked_by_unknown_time: true,
             automatic_ready_at_tick: 0,
@@ -2096,6 +2100,7 @@ mod tests {
             blocked_by_tanks: false,
             blocked_by_spider: false,
             blocked_by_chess: false,
+            blocked_by_life: false,
             blocked_by_arena: None,
             blocked_by_unknown_time: false,
             automatic_ready_at_tick: 0,
@@ -2349,12 +2354,12 @@ mod tests {
 
     #[test]
     fn old_schema_version_fails_with_version_mismatch_before_enum_decode() {
-        let payload = r#"{"schema_version":37,"event":"future-unknown-event","expected_scenario_revision":1,"expected_event_id":0}"#;
+        let payload = r#"{"schema_version":38,"event":"future-unknown-event","expected_scenario_revision":1,"expected_event_id":0}"#;
         let err = ClockTriggerRequest::from_json(payload).unwrap_err();
         assert_eq!(
             err.to_string(),
             ProtocolError::UnsupportedSchemaVersion {
-                found: 37,
+                found: 38,
                 supported: CLOCK_STATE_SCHEMA_VERSION,
             }
             .to_string()

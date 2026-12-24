@@ -30,6 +30,7 @@ mod frame;
 mod glow;
 pub(crate) mod grass_inspection;
 mod lamp;
+mod life;
 pub(crate) mod lightning;
 mod magpie;
 mod marquee;
@@ -268,6 +269,62 @@ fn compose(state: &ClockState) -> RenderFrame {
     } else {
         render_floor(&mut frame, state.floor.geometry(layout), layout, 1.0);
     }
+    if let Some(crate::events::ActiveEvent::Life(event)) = &state.active_event {
+        life::render(&mut frame, state, event, layout);
+        afterglow::render(&mut frame, state, layout);
+        return frame;
+    }
+    residents(&mut frame, state, false);
+    if let Some(view) = crate::grass::inspection::snapshot(state) {
+        grass_inspection::render(&mut frame, &view, layout);
+    }
+    if let Some(crate::events::ActiveEvent::Tanks(event)) = &state.active_event {
+        tanks::render(
+            &mut frame,
+            event,
+            state.arena.world().expect("Tanks arena"),
+            layout,
+        );
+    }
+    if let Some(crate::events::ActiveEvent::Marquee(event)) = &state.active_event {
+        render_marquee_face(&mut frame, state, layout, event);
+        marquee::render(&mut frame, event, layout, state.palette());
+        render_player_and_course(&mut frame, state, layout);
+        return frame;
+    }
+    let face = state.face_layout(layout);
+    let colon_behind = afterglow::colon_behind(state);
+    if colon_behind {
+        render_colon(&mut frame, state, face);
+    }
+    render_segments(&mut frame, state, face);
+    if let Some(crate::events::ActiveEvent::Rain(event)) = &state.active_event {
+        rain::render(&mut frame, event);
+    }
+    if let Some(crate::events::ActiveEvent::Meltdown(event)) = &state.active_event {
+        meltdown::render(&mut frame, event, layout, state.appearance());
+    }
+    if let Some(crate::events::ActiveEvent::Snow(event)) = &state.active_event {
+        snow::render(&mut frame, event, layout, state.duck_visit.is_some());
+    }
+    if let Some(crate::events::ActiveEvent::Cocoa(visit)) = &state.active_event {
+        cocoa::render(&mut frame, visit);
+    }
+    if !colon_behind {
+        render_colon(&mut frame, state, face);
+    }
+    render_meridiem(&mut frame, state, face);
+    afterglow::render(&mut frame, state, face);
+    if let Some(crate::events::ActiveEvent::Aquarium(event)) = &state.active_event {
+        aquarium::residents(&mut frame, event);
+    }
+    render_player_and_course(&mut frame, state, layout);
+    frame
+}
+
+/// The same foreground geometry supplies the visible room and the Life
+/// seed. Inspection overlays, buried roots and light stay out of the seed.
+pub(crate) fn residents(frame: &mut RenderFrame, state: &ClockState, capture: bool) {
     if let Some(soil) = &state.soil {
         for quad in soil.quads() {
             frame.push_primitive(
@@ -278,10 +335,14 @@ fn compose(state: &ClockState) -> RenderFrame {
                 )),
             );
         }
-        ground_cover(&mut frame, state, soil);
+        if !capture {
+            ground_cover(frame, state, soil);
+        }
         // The lamps' light shows on a floor with soil, where it is the plants'
         // light, behind them. A bare floor keeps the Clock's usual look.
-        lamp::floor_light(&mut frame, &state.floor_light, soil.cell());
+        if !capture {
+            lamp::floor_light(frame, &state.floor_light, soil.cell());
+        }
         let observation = state.plants.plants.observe();
         // Each living plant is drawn by the light it was last given. One grown
         // since has none yet, and a dead one is given none, so both keep
@@ -357,23 +418,27 @@ fn compose(state: &ClockState) -> RenderFrame {
             }
         }
     }
-    if let Some(visit) = &state.chess_visit {
-        chess::render(&mut frame, visit, &state.chess);
+    if !capture && let Some(visit) = &state.chess_visit {
+        chess::render(frame, visit, &state.chess);
     }
     if let Some(world) = state.arena.world() {
         let cut = state.stranded.spaceling.as_ref().and_then(|s| s.cutting());
         for tree in &state.grove {
             tree.draw(
                 world,
-                &mut frame,
-                state.config.grass_inspection,
-                lights,
+                frame,
+                !capture && state.config.grass_inspection,
+                if capture {
+                    0.0
+                } else {
+                    state.appearance().lights
+                },
                 state.schedule.tick,
                 cut,
             );
         }
         for (at, angle) in state.stranded.fastenings(world, &state.grove) {
-            stranded::inlay(&mut frame, at, angle);
+            stranded::inlay(frame, at, angle);
         }
     }
     for fixture in state.arena_fixtures() {
@@ -388,51 +453,6 @@ fn compose(state: &ClockState) -> RenderFrame {
             );
         }
     }
-    if let Some(view) = crate::grass::inspection::snapshot(state) {
-        grass_inspection::render(&mut frame, &view, layout);
-    }
-    if let Some(crate::events::ActiveEvent::Tanks(event)) = &state.active_event {
-        tanks::render(
-            &mut frame,
-            event,
-            state.arena.world().expect("Tanks arena"),
-            layout,
-        );
-    }
-    if let Some(crate::events::ActiveEvent::Marquee(event)) = &state.active_event {
-        render_marquee_face(&mut frame, state, layout, event);
-        marquee::render(&mut frame, event, layout, state.palette());
-        render_player_and_course(&mut frame, state, layout);
-        return frame;
-    }
-    let face = state.face_layout(layout);
-    let colon_behind = afterglow::colon_behind(state);
-    if colon_behind {
-        render_colon(&mut frame, state, face);
-    }
-    render_segments(&mut frame, state, face);
-    if let Some(crate::events::ActiveEvent::Rain(event)) = &state.active_event {
-        rain::render(&mut frame, event);
-    }
-    if let Some(crate::events::ActiveEvent::Meltdown(event)) = &state.active_event {
-        meltdown::render(&mut frame, event, layout, state.appearance());
-    }
-    if let Some(crate::events::ActiveEvent::Snow(event)) = &state.active_event {
-        snow::render(&mut frame, event, layout, state.duck_visit.is_some());
-    }
-    if let Some(crate::events::ActiveEvent::Cocoa(visit)) = &state.active_event {
-        cocoa::render(&mut frame, visit);
-    }
-    if !colon_behind {
-        render_colon(&mut frame, state, face);
-    }
-    render_meridiem(&mut frame, state, face);
-    afterglow::render(&mut frame, state, face);
-    if let Some(crate::events::ActiveEvent::Aquarium(event)) = &state.active_event {
-        aquarium::residents(&mut frame, event);
-    }
-    render_player_and_course(&mut frame, state, layout);
-    frame
 }
 
 /// Filled visible cell geometry, excluding glow shells and UI labels. Shared
@@ -991,7 +1011,7 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
     }
 }
 
-fn colon_centers(layout: Layout) -> [Vec2; 2] {
+pub(crate) fn colon_centers(layout: Layout) -> [Vec2; 2] {
     COLON_Y_UNITS.map(|y| {
         Vec2::new(
             layout.face_origin.x + (COLON_X_UNITS + 0.5) * layout.pitch,

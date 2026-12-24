@@ -1721,7 +1721,8 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
             let events = h.activate_guarded("pause.events", &menu);
             assert_eq!(events.screen, UiScreen::PauseEvents);
             let ids = control_ids(&events);
-            assert_eq!(ids.len(), 17);
+            assert_eq!(ids.len(), 18);
+            assert_eq!(control_value(&events, "pause.events.life"), Some("Start"));
             assert_eq!(control_value(&events, "pause.events.snow"), Some("Start"));
             assert_eq!(
                 control_value(&events, "pause.events.evergreen"),
@@ -2068,7 +2069,29 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
         4242,
         Some(settings),
         |h| {
-            let initial = start_clock(h);
+            let first = start_clock(h);
+            choose_from_play(h, "pause.events", &[], "pause.events.life");
+            let life = h.clock_until("Life evolving", TRANSITION_TIMEOUT, |state| {
+                state.life.is_some_and(|life| life.generation > 0)
+            });
+            assert_eq!(life.event_id, first.event_id + 1);
+            assert_eq!(life.settings, first.settings);
+            h.capture_screenshot("clock-life.png");
+            let events = open_from_play(h, "pause.events");
+            let held = h.clock_state().life.unwrap();
+            let events = refuse(
+                h,
+                &events,
+                "pause.events.rain",
+                "Busy",
+                "Game of Life is running. Use Next to return to Clock.",
+            );
+            assert_eq!(h.clock_state().life, Some(held));
+            let menu = h.activate_guarded("pause.events.back", &events);
+            h.clock_more("pause.restart", &menu);
+            h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+            let initial = h.clock_state();
+            assert!(initial.life.is_none());
             // Invite › Duck: the visiting duck comes in, beside the event
             // slot.
             choose_from_play(h, "pause.invite", &[], "pause.invite.duck");
@@ -2137,8 +2160,9 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
                 .filter(|id| *id != "pause.events.back")
                 .map(str::to_owned)
                 .collect();
-            assert_eq!(ids.len(), 16);
-            ids.retain(|id| id != "pause.events.evergreen");
+            assert_eq!(ids.len(), 17);
+            // Life needs a quiet room and was exercised before the visitors.
+            ids.retain(|id| id != "pause.events.evergreen" && id != "pause.events.life");
             ids.sort_by_key(|id| id == "pause.events.tanks");
             resume_from(h, &events, "pause.events.back");
             for id in &ids {
@@ -2357,9 +2381,21 @@ fn assert_same_scene(now: &ClockState, before: &ClockState) {
         )
     );
     assert_eq!(
-        (now.phase_tick, now.body_count, now.collider_count),
-        (before.phase_tick, before.body_count, before.collider_count)
+        (now.phase_tick, now.body_count),
+        (before.phase_tick, before.body_count)
     );
+    // A live minute can turn even in the pause menu. At the start of Tanks
+    // each lit digit cell has one collider. Only those may change with the face.
+    if before.event_kind == Some(ClockEventKind::Tanks)
+        && now.display_digits != before.display_digits
+    {
+        assert_eq!(
+            now.collider_count - digit_surfaces_at_rest(now).live,
+            before.collider_count - digit_surfaces_at_rest(before).live
+        );
+    } else {
+        assert_eq!(now.collider_count, before.collider_count);
+    }
     assert_eq!(
         (&now.crow, &now.duck, &now.player_duck),
         (&before.crow, &before.duck, &before.player_duck)
@@ -2412,6 +2448,9 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         }
         // Off comes just before Random, Marquee's first recipe.
         page = harness.change_clock_setting("pause.clock.marquee.previous", "Off", &page);
+        for choice in ["Bloom", "Quick", "Rewind", "Long rewind", "Off"] {
+            page = harness.change_clock_setting("pause.clock.life.next", choice, &page);
+        }
         assert_eq!(
             control_value(&page, "pause.clock.crow.next"),
             Some("Varied")
@@ -2606,6 +2645,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             ("launcher.settings.clock.event-profile.next", "Off"),
             ("launcher.settings.clock.grass", "Off"),
             ("launcher.settings.clock.marquee.next", "Off"),
+            ("launcher.settings.clock.life.next", "Off"),
         ] {
             assert_eq!(control_value(&events, id), Some(value), "{id}");
         }
@@ -2984,6 +3024,10 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                     let snow = active.snow.unwrap();
                     assert!(snow.peak_live <= 256);
                 }
+                ClockEventKind::Life => {
+                    let life = active.life.unwrap();
+                    assert!(life.digit_cells > 0 && life.grid.iter().all(|size| *size <= 160));
+                }
                 ClockEventKind::Cocoa => {
                     assert!(active.body_count <= 10 && active.collider_count <= 40);
                 }
@@ -3065,6 +3109,7 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             ("crow", "Varied"),
             ("duck", "Mix"),
             ("marquee", "Random"),
+            ("life", "Random"),
             ("rain", "Varied"),
         ] {
             let next = format!("launcher.settings.clock.{id}.next");
@@ -4456,6 +4501,7 @@ fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
         snow: false,
         evergreen: false,
         cocoa: false,
+        life: false,
     };
     run_functional_test_with_settings(
         "clock-chess-schedule",

@@ -672,12 +672,14 @@ fn clock_stays_live_while_raining_or_draining_and_pause_resize_replace_clean_up(
                     | ClockEventKind::Tanks
                     | ClockEventKind::Chess
                     | ClockEventKind::Cocoa
+                    | ClockEventKind::Life
             ) {
-                // The spider, Tanks, Chess and Cocoa wait for the duck and the
+                // The spider, Tanks, Chess, Cocoa and Life wait for the duck and the
                 // crow, and for the event before them, rather than replacing it.
                 // Tanks did not start, so Coins is the event before Chess.
                 let before = match kind {
                     ClockEventKind::Chess => ClockEventKind::Coins,
+                    ClockEventKind::Life => ClockEventKind::Evergreen,
                     _ => ClockEventKind::ALL[kind as usize - 1],
                 };
                 assert_eq!(state.last_started_event, Some(before));

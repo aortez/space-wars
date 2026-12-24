@@ -862,6 +862,7 @@ mod tests {
             snow: false,
             evergreen: false,
             cocoa: true,
+            life: false,
         };
         let mut s = ClockScenario::init(
             ClockConfig {
@@ -893,6 +894,7 @@ mod tests {
         // Next must also report the Crow/Cocoa blocker rather than "No events enabled".
         let mut crow_only = events;
         crow_only.cocoa = false;
+        crow_only.life = false;
         crow_only.crow = true;
         let mut inv = ClockScenario::init(
             ClockConfig {

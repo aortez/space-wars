@@ -102,7 +102,7 @@ fn christmas_dresses_the_face_and_lights_its_bulbs_in_the_rasters_pixels() {
 
 #[test]
 fn afterglow_styles_change_the_visible_reading_in_each_event() {
-    use ClockEventKind::{Coins, Explosion, Falling, Meltdown};
+    use ClockEventKind::{Coins, Explosion, Falling, Life, Meltdown};
     use engine_common::{ClockAfterglow, ClockEventKind};
 
     for (event, viewport, ticks) in [
@@ -110,6 +110,7 @@ fn afterglow_styles_change_the_visible_reading_in_each_event() {
         (Explosion, VIEWPORTS[0], 130),
         (Coins, VIEWPORTS[1], 220),
         (Meltdown, VIEWPORTS[2], 540),
+        (Life, VIEWPORTS[0], 360),
     ] {
         let (theme, format) = if event == Meltdown {
             (ClockThemeChoice::Christmas, ClockTimeFormat::TwelveHour)

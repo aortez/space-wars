@@ -160,10 +160,14 @@ pub enum Refusal {
     TimeUnknown,
     /// The birds are at the chess board, and nothing else comes until they
     /// and their board have gone.
-    ChessVisit { packing: bool },
+    ChessVisit {
+        packing: bool,
+    },
     /// The birds come only to a scene they have to themselves, on a stage
     /// that fits their board.
     Chess(chess::Refusal),
+    Life,
+    LifeWaits,
     /// Tanks is using the arena.
     Tanks,
     /// Grass seeding is switched off in the Clock's settings.
@@ -204,6 +208,8 @@ impl Refusal {
             | Self::Chess(chess::Refusal::Stage(_) | chess::Refusal::Arena(_)) => false,
             Self::ChessVisit { .. }
             | Self::Chess(_)
+            | Self::Life
+            | Self::LifeWaits
             | Self::Tanks
             | Self::CeilingOpen
             | Self::Crow
@@ -227,6 +233,8 @@ impl Refusal {
             Self::ChessVisit { packing: true } => "The birds are packing up their chess board",
             Self::Chess(refusal) => refusal.notice(),
             Self::Tanks => "Tanks is using the arena",
+            Self::Life => "Game of Life is running. Use Next to return to Clock.",
+            Self::LifeWaits => "Game of Life waits for a quiet room",
             Self::GrassOff => "Future grass seeding is disabled",
             Self::CeilingOpen => "Ceiling opening is already active",
             Self::Crow => "Crow is already visiting",
@@ -362,6 +370,9 @@ impl ClockState {
     /// What `activity` would do now, or why it can't happen. It changes
     /// nothing.
     pub fn activity_outlook(&self, activity: ClockActivity) -> Outlook {
+        if self.life_active() {
+            return Outlook::Refused(Refusal::Life);
+        }
         match activity {
             ClockActivity::PlayDuck(seat) => self.play_duck_outlook(seat),
             ClockActivity::StopPlaying(seat) => self.stop_playing_outlook(seat),
