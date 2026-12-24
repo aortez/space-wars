@@ -712,7 +712,7 @@ fn run_all_frames_preserves_frame_count_and_bits_under_helper_contention() {
         inertia: STEP.inertia,
     };
 
-    let run_once = || {
+    let run_once = move || {
         let mut w = wave::Wave::new(&cells, &nodes, &links);
         let mut burst = Burst {
             work: 50.0,
@@ -790,4 +790,114 @@ fn run_all_frames_preserves_frame_count_and_bits_under_helper_contention() {
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     contender.join().unwrap();
+}
+
+#[test]
+fn parallel_wave_matches_sequential_when_fracture_budget_exhausts_mid_burst() {
+    let field = Terrain::generate(
+        20,
+        20,
+        0.5,
+        vec![engine_terrain::Material {
+            id: MaterialId(1),
+            hardness: 100,
+        }],
+        |_| MaterialId(1),
+    )
+    .unwrap();
+    let cells: Vec<_> = (0..18)
+        .flat_map(|x| (0..20).map(move |y| CellCoord::new(x, y)))
+        .collect();
+    let index: BTreeMap<_, _> = cells
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| ((c.x, c.y), i))
+        .collect();
+    let mut links = Vec::new();
+    let mut nodes = Vec::new();
+    for (a, &c) in cells.iter().enumerate() {
+        let vx = if c.x == 10 && c.y <= 6 { 30.0 } else { 0.05 };
+        nodes.push(Node {
+            u: Motion {
+                v: Vec2::new(0.002 * c.x as f32, -0.001 * c.y as f32),
+                spin: 0.0,
+            },
+            rate: Motion {
+                v: Vec2::new(vx, 0.0),
+                spin: 0.0,
+            },
+        });
+        for (dx, dy, up) in [(1, 0, false), (0, 1, true)] {
+            if let Some(&b) = index.get(&(c.x + dx, c.y + dy)) {
+                let mut j = joint(a, b, c, up);
+                j.face.price = if c.x == 9 && c.y <= 6 && !up {
+                    0.02
+                } else {
+                    0.5
+                };
+                links.push(j);
+            }
+        }
+    }
+    let contact = wave::ContactProjection {
+        entry: index[&(9, 0)],
+        normal: Vec2::Y,
+        arm: 0.0,
+        local_mass: STEP.mass,
+        mass: STEP.mass,
+        inertia: STEP.inertia,
+    };
+
+    let run_once = move || {
+        let mut w = wave::Wave::new(&cells, &nodes, &links);
+        // Budget enough for ~2 low-price cracks, then exhausts mid-burst so
+        // `can_break` transitions from `true` to `false` inside `try_join`.
+        let mut burst = Burst {
+            work: 0.05,
+            ..Default::default()
+        };
+        let mut open = BTreeSet::new();
+        w.drift(STEP.dt);
+        w.run_all_frames(
+            &cells, &field, &links, STEP, contact, 16, 4, 64, &mut burst, &mut open,
+        );
+        let final_nodes: Vec<(u32, u32, u32, u32, u32, u32)> = (0..cells.len())
+            .map(|i| {
+                let n = w.get(i);
+                (
+                    n.u.v.x.to_bits(),
+                    n.u.v.y.to_bits(),
+                    n.u.spin.to_bits(),
+                    n.rate.v.x.to_bits(),
+                    n.rate.v.y.to_bits(),
+                    n.rate.spin.to_bits(),
+                )
+            })
+            .collect();
+        let frames: Vec<Vec<(u32, u32, u32)>> = burst
+            .frames
+            .iter()
+            .map(|f| {
+                f.iter()
+                    .map(|(p, l)| (p.x.to_bits(), p.y.to_bits(), l.to_bits()))
+                    .collect()
+            })
+            .collect();
+        let breaks: Vec<(u32, u32)> = burst
+            .breaks
+            .iter()
+            .map(|b| (b.ms.to_bits(), b.face.energy.to_bits()))
+            .collect();
+        (open, burst.fracture.to_bits(), breaks, frames, final_nodes)
+    };
+
+    let par = run_once();
+    assert_eq!(par.2.len(), 2, "expected 2 breaks before budget exhaustion");
+    let seq = std::thread::spawn(move || {
+        engine_core::parallel::disable_on_current_thread();
+        run_once()
+    })
+    .join()
+    .unwrap();
+    assert_eq!(par, seq);
 }

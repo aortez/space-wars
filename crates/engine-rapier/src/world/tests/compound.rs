@@ -27,11 +27,11 @@ fn ccd_shared_motion_rejects_before_contact_graph_lookup() {
                 &[ColliderSpec::ball(collider, 0.1)]
             ));
         }
-        // Step 1 populates the persistent thickness cache; step 2 reuses it.
+        // Cached balls read thickness inline without invoking `Shape::ccd_thickness`.
         ccd_probe::begin();
         world.step(1.0 / 60.0);
         let first = ccd_probe::finish();
-        assert_eq!(first.primitive_thickness_calls, 2);
+        assert_eq!(first.primitive_thickness_calls, 0);
 
         ccd_probe::begin();
         world.step(1.0 / 60.0);
@@ -81,8 +81,8 @@ fn ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries() {
             &[ColliderSpec::ball(collider, 0.1)]
         ));
     }
-    // Step 1 populates the 1,024-slot persistent cache; subsequent steps
-    // only measure the two overflow primitives directly (5 partners x 2 searches).
+    // Cached balls read thickness inline even above the 1,024-slot table,
+    // avoiding `Shape::ccd_thickness` virtual dispatch on overflow slots too.
     world.step(1.0 / 60.0);
     for _ in 0..2 {
         ccd_probe::begin();
@@ -93,7 +93,7 @@ fn ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries() {
         assert_eq!(counts.clamp_candidates, ROWS * WIDTH * WIDTH);
         assert_eq!(counts.toi_calls, 2 * ROWS * (WIDTH * (WIDTH - 1) / 2));
         assert_eq!(counts.thickness_rejected, counts.toi_calls);
-        assert_eq!(counts.primitive_thickness_calls, 2 * 5 * 2);
+        assert_eq!(counts.primitive_thickness_calls, 0);
         assert!(world.contact_events().is_empty());
     }
 }
@@ -216,14 +216,32 @@ fn ccd_rechecks_the_same_collider_after_a_radius_change() {
         world.step(dt);
         let counts = ccd_probe::finish();
         assert_eq!(counts.toi_calls, 2);
-        // Ball 1 stays cached from the initial step; only edited ball 2 is re-measured.
-        assert_eq!(counts.primitive_thickness_calls, 1);
+        // `set_shape(SharedShape::ball(..))` refreshes the inline ball radius,
+        // so thickness updates immediately without calling `Shape::ccd_thickness`.
+        assert_eq!(counts.primitive_thickness_calls, 0);
         assert_eq!(
             counts.thickness_rejected,
             if radius == 0.25 { 2 } else { 0 }
         );
         assert!(world.contact_events().is_empty());
     }
+    // Mutating the ball radius in place via `shape_mut` invalidates the inline
+    // cache and must re-measure via `ThicknessCache` on the next step.
+    world.raw.colliders[handle]
+        .shape_mut()
+        .as_ball_mut()
+        .unwrap()
+        .radius = 0.25;
+    for (id, x, _) in bodies {
+        assert!(world.set_pose(ball_ids(id).1, Vec2::new(x, 0.0), 0.0, true));
+    }
+    ccd_probe::begin();
+    world.step(dt);
+    let counts = ccd_probe::finish();
+    assert_eq!(counts.toi_calls, 2);
+    assert_eq!(counts.primitive_thickness_calls, 1);
+    assert_eq!(counts.thickness_rejected, 2);
+    assert!(world.contact_events().is_empty());
 }
 
 #[cfg(feature = "ccd-diagnostics")]
@@ -405,7 +423,7 @@ fn ccd_compound_thickness_persists_across_steps_until_invalidated() {
                     counts.compound_misses, expected_misses,
                     "tick={tick}: {counts:?}"
                 );
-                assert_eq!(counts.primitive_thickness_calls, expected_misses);
+                assert_eq!(counts.primitive_thickness_calls, 0);
                 assert_eq!(counts.compound_children, expected_misses * 2);
                 assert!(counts.clamp_candidates > 0);
                 if substeps > 1 {
@@ -2663,4 +2681,221 @@ fn rebuild_events_preserves_signed_zero_separation_on_weaker_impulse_ties() {
             "signed-zero minimum_separation bits must match direct ContactEvent sort"
         );
     }
+}
+
+#[test]
+fn collider_inline_ball_radius_invalidates_on_shape_mut_set_shape_copy_from_and_serde() {
+    use rapier2d::parry::shape::SharedShape;
+
+    let make_world = |radius: f32, use_shape_mut: bool, use_serde: bool| {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            max_ccd_substeps: 4,
+            ..Default::default()
+        });
+        let (_, b1, c1) = ball_ids(1);
+        let (_, b2, c2) = ball_ids(2);
+        assert!(world.insert_body(
+            b1,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(
+                c1,
+                if use_shape_mut { 0.1 } else { radius }
+            )],
+        ));
+        assert!(world.insert_body(
+            b2,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new(1.1, 0.0),
+                linear_velocity: Vec2::new(-30.0, 0.0),
+                ccd_enabled: true,
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(c2, 0.2)],
+        ));
+        if use_shape_mut {
+            let h1 = world.collider_handle(c1).unwrap();
+            world.raw.colliders[h1]
+                .shape_mut()
+                .as_ball_mut()
+                .unwrap()
+                .radius = radius;
+        }
+        if use_serde {
+            world = PhysicsWorld::from_snapshot_bytes(&world.snapshot_bytes().unwrap()).unwrap();
+        }
+        for _ in 0..3 {
+            world.step(1.0 / 60.0);
+        }
+        let m = world.motion(b2).unwrap();
+        (
+            m.position.x.to_bits(),
+            m.position.y.to_bits(),
+            m.linear_velocity.x.to_bits(),
+            m.linear_velocity.y.to_bits(),
+            world.contact_events().len(),
+        )
+    };
+
+    let reference = make_world(0.5, false, false);
+    assert_eq!(make_world(0.5, true, false), reference);
+    assert_eq!(make_world(0.5, false, true), reference);
+    assert_eq!(make_world(0.5, true, true), reference);
+
+    // Exercise Ball -> Cuboid -> Ball via `set_shape` and `copy_from`.
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig::default());
+    let (_, b1, c1) = ball_ids(1);
+    assert!(world.insert_body(
+        b1,
+        BodySpec {
+            kind: BodyKind::Fixed,
+            ..Default::default()
+        },
+        &[ColliderSpec::ball(c1, 0.4)],
+    ));
+    let h1 = world.collider_handle(c1).unwrap();
+    let cuboid = rapier2d::prelude::ColliderBuilder::cuboid(0.2, 0.8).build();
+    world.raw.colliders[h1].set_shape(cuboid.shared_shape().clone());
+    assert_eq!(
+        world.raw.colliders[h1].compute_aabb(),
+        cuboid.compute_aabb()
+    );
+    let big_ball = rapier2d::prelude::ColliderBuilder::ball(0.75).build();
+    world.raw.colliders[h1].copy_from(&big_ball);
+    assert_eq!(
+        world.raw.colliders[h1].compute_aabb(),
+        big_ball.compute_aabb()
+    );
+    world.raw.colliders[h1].set_shape(SharedShape::ball(0.3));
+    assert_eq!(
+        world.raw.colliders[h1].compute_aabb(),
+        rapier2d::prelude::ColliderBuilder::ball(0.3)
+            .build()
+            .compute_aabb()
+    );
+}
+
+#[test]
+fn narrow_phase_active_edge_indices_stays_exact_across_mutations_and_serde() {
+    let assert_active_matches_full = |world: &PhysicsWorld, exact_after_step: bool| {
+        let raw_indexed: Vec<_> = world
+            .raw
+            .narrow_phase
+            .active_contact_pairs()
+            .map(|p| (p.collider1, p.collider2))
+            .collect();
+        let filtered_indexed: Vec<_> = world
+            .raw
+            .narrow_phase
+            .active_contact_pairs()
+            .filter(|p| p.has_any_active_contact())
+            .map(|p| (p.collider1, p.collider2))
+            .collect();
+        let full: Vec<_> = world
+            .raw
+            .narrow_phase
+            .contact_pairs()
+            .filter(|p| p.has_any_active_contact())
+            .map(|p| (p.collider1, p.collider2))
+            .collect();
+        assert_eq!(filtered_indexed, full);
+        if exact_after_step {
+            assert_eq!(raw_indexed, full);
+        }
+    };
+
+    // Build >1,000 overlapping pairs to exercise the parallel narrow-phase
+    // active-edge index, plus removals, separation, and serde restoration.
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::ZERO,
+        ..Default::default()
+    });
+    for i in 0..55u64 {
+        let (_, body, col) = ball_ids(i + 1);
+        assert!(world.insert_body(
+            body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new((i % 11) as f32 * 0.05, (i / 11) as f32 * 0.05),
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(col, 0.4)],
+        ));
+    }
+    world.step(1.0 / 60.0);
+    assert!(
+        world.raw.narrow_phase.contact_pair_count() >= 1_000,
+        "expected >= 1,000 pairs to exercise parallel active-edge path, got {}",
+        world.raw.narrow_phase.contact_pair_count()
+    );
+    assert_active_matches_full(&world, true);
+
+    // Removing a collider invalidates `active_edge_indices`; iteration must
+    // still match the full contact graph immediately and after the next step.
+    assert!(world.remove_entity(ball_ids(1).0));
+    assert_active_matches_full(&world, true);
+    world.step(1.0 / 60.0);
+    assert_active_matches_full(&world, true);
+
+    // Deserializing clears `active_edges_valid` and `no_active_contacts`, so
+    // `active_contact_pairs` conservatively visits all non-empty manifolds
+    // until the next step rebuilds the compact index.
+    let mut restored = PhysicsWorld::from_snapshot_bytes(&world.snapshot_bytes().unwrap()).unwrap();
+    assert_active_matches_full(&restored, false);
+    restored.step(1.0 / 60.0);
+    assert_active_matches_full(&restored, true);
+}
+
+#[test]
+fn broad_phase_pair_bits_handles_growth_and_overflow_above_slot_limit() {
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+        gravity: Vec2::ZERO,
+        ..Default::default()
+    });
+    // Populate > 1,030 colliders so `PairBits` grows across every power-of-two
+    // bucket up to `SLOT_LIMIT = 1024` and exercises the overflow HashMap too.
+    for i in 0..1032u64 {
+        let (_, body, col) = ball_ids(i + 1);
+        let x = if i >= 1020 {
+            10_000.0 + (i - 1020) as f32 * 0.2
+        } else {
+            (i as f32) * 5.0
+        };
+        assert!(world.insert_body(
+            body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::new(x, 0.0),
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(col, 0.25)],
+        ));
+    }
+    world.step(1.0 / 60.0);
+    let initial_pairs = world.raw.narrow_phase.contact_pair_count();
+    assert!(
+        initial_pairs > 0,
+        "tail cluster above slot 1024 must overlap"
+    );
+
+    // Separate the overflow cluster and confirm `DeletePair` cleans up both
+    // bit-table and overflow pairs cleanly.
+    for i in 1020..1032u64 {
+        assert!(world.set_pose(
+            ball_ids(i + 1).1,
+            Vec2::new(20_000.0 + (i - 1020) as f32 * 5.0, 0.0),
+            0.0,
+            true,
+        ));
+    }
+    world.step(1.0 / 60.0);
+    assert_eq!(world.raw.narrow_phase.contact_pair_count(), 0);
 }
