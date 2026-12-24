@@ -31,6 +31,7 @@ fn ready(profile: ClockEventProfile, seed: u64) -> ClockState {
                 cocoa: false,
                 life: false,
                 santa: false,
+                new_year: false,
             },
             ..ClockConfig::default()
         },
@@ -992,6 +993,7 @@ fn slot_machine_reports_a_preview_only_when_a_person_asked_for_one() {
         cocoa: false,
         life: false,
         santa: false,
+        new_year: false,
     };
     let mut state = ready(ClockEventProfile::Demo, 7);
     let mut settings = state.settings();

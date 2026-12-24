@@ -190,7 +190,7 @@ pub fn chess_uses_compact_face(aspect_ratio: f32) -> bool {
     Layout::new(aspect_ratio).compact_chess_face().is_some()
 }
 
-pub const CLOCK_ACTION_VERSION: u16 = 21;
+pub const CLOCK_ACTION_VERSION: u16 = 22;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
 pub const CLOCK_ACTION_CONFIGURE: u32 = 4;
@@ -445,6 +445,7 @@ impl ClockAction {
                         cocoa: on(ClockEventKind::Cocoa),
                         life: on(ClockEventKind::Life),
                         santa: on(ClockEventKind::Santa),
+                        new_year: on(ClockEventKind::NewYear),
                     },
                     marquee_preset: *ClockMarqueePreset::ALL.get(usize::from(payload[8]))?,
                     rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[9]))?,
@@ -731,6 +732,7 @@ pub struct ClockState {
     presents: presents::Presents,
     santa_visited_year: Option<u16>,
     presents_decayed_year: Option<u16>,
+    new_year_celebrated_year: Option<u16>,
     // The spider in the arena, admitted only on request, and what became of
     // the spiders the run has had.
     spider: Option<spider::SpiderFixture>,
@@ -3375,6 +3377,13 @@ impl ClockState {
             )));
             return;
         }
+        if kind == ClockEventKind::NewYear {
+            self.floor.acquire(kind);
+            self.active_event = Some(ActiveEvent::NewYear(Box::new(
+                events::new_year::NewYearEvent::new(layout, seed, self.reading, preview),
+            )));
+            return;
+        }
         if kind == ClockEventKind::Rain
             && let Some(duck) = &self.duck_visit
         {
@@ -3573,6 +3582,17 @@ impl ClockState {
         let stepping = if self.active_event.is_some() {
             true
         } else {
+            let new_year_due = self
+                .reading
+                .and_then(events::new_year::trigger_window)
+                .filter(|&(year, _)| {
+                    self.heard_the_time()
+                        && self.config.event_profile != ClockEventProfile::Off
+                        && self.config.events.new_year
+                        && self.chess_invite_pending_until.is_none()
+                        && self.new_year_celebrated_year != Some(year)
+                        && !self.event_blocked(ClockEventKind::NewYear)
+                });
             let santa_year = self
                 .reading
                 .and_then(events::santa::midnight_window_year)
@@ -3584,15 +3604,22 @@ impl ClockState {
                         && self.santa_visited_year != Some(year)
                         && !self.event_blocked(ClockEventKind::Santa)
                 });
-            let santa_hush = self.config.events.santa
-                && self.config.event_profile != ClockEventProfile::Off
-                && self
-                    .reading
-                    .is_some_and(events::santa::in_pre_midnight_hush);
-            if let Some(year) = santa_year {
+            let holiday_hush = self.config.event_profile != ClockEventProfile::Off
+                && ((self.config.events.santa
+                    && self
+                        .reading
+                        .is_some_and(events::santa::in_pre_midnight_hush))
+                    || (self.config.events.new_year
+                        && self
+                            .reading
+                            .is_some_and(events::new_year::in_pre_countdown_hush)));
+            if let Some((year, _)) = new_year_due {
+                self.new_year_celebrated_year = Some(year);
+                self.start_event(ClockEventKind::NewYear);
+            } else if let Some(year) = santa_year {
                 self.santa_visited_year = Some(year);
                 self.start_event(ClockEventKind::Santa);
-            } else if !santa_hush
+            } else if !holiday_hush
                 && self.chess_invite_pending_until.is_none()
                 && let Some(kind) = self.schedule.due_event_at(
                     self.heard_the_time(),
@@ -4187,6 +4214,9 @@ impl ClockState {
             self.seed_christmas_presents(Some(date));
             self.santa_visited_year = Some(date.year());
         }
+        if let Some(ActiveEvent::NewYear(event)) = &mut self.active_event {
+            event.sync_reading(reading);
+        }
         // The digit events come back into the schedule, which starts a fresh
         // wait if it is idle rather than fire a deadline that passed meanwhile.
         if std::mem::take(&mut self.time_unknown) {
@@ -4360,6 +4390,7 @@ impl Scenario for ClockScenario {
             presents: presents::Presents::default(),
             santa_visited_year: None,
             presents_decayed_year: None,
+            new_year_celebrated_year: None,
             spider: None,
             spider_visit: None,
             spider_accounting: spider::SpiderAccounting::default(),

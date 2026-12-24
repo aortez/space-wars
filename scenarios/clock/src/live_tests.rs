@@ -68,6 +68,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
                             cocoa: bits & 524288 != 0,
                             life: bits & 1048576 != 0,
                             santa: bits & 2097152 != 0,
+                            new_year: bits & 4194304 != 0,
                         },
                     };
                     assert_eq!(
@@ -137,7 +138,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
     for (offset, invalid) in [
         (2, 13),
         (3, 3),
-        (6, 64),
+        (6, 128),
         (7, 0x80),
         (8, 255),
         (9, 4),
@@ -209,6 +210,7 @@ fn live_settings_preserve_falling_physics_and_reform_to_the_new_format() {
             cocoa: false,
             life: false,
             santa: false,
+            new_year: false,
         },
         marquee_preset: ClockMarqueePreset::default(),
         rain_amount: ClockRainAmount::Varied,

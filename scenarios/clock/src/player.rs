@@ -129,6 +129,7 @@ impl ClockState {
             cocoa: enabled(ClockEventKind::Cocoa),
             life: enabled(ClockEventKind::Life),
             santa: enabled(ClockEventKind::Santa),
+            new_year: enabled(ClockEventKind::NewYear),
         };
         self.schedule
             .configure(self.config.event_profile, effective);

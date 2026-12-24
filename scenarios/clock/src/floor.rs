@@ -61,6 +61,7 @@ impl FloorManager {
             | ClockEventKind::Chess
             | ClockEventKind::Cocoa
             | ClockEventKind::Santa
+            | ClockEventKind::NewYear
             | ClockEventKind::Life => ClockFloorMode::Closed,
         };
     }

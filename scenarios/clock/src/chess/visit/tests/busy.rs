@@ -84,7 +84,8 @@ impl Rival {
                 | ClockEventKind::Tanks
                 | ClockEventKind::Life
                 | ClockEventKind::Cocoa
-                | ClockEventKind::Santa => under_way(kind),
+                | ClockEventKind::Santa
+                | ClockEventKind::NewYear => under_way(kind),
             },
             Self::Flock => state.crow_states().len() == MAX_CROWS,
             Self::Player => state.player_duck_session().is_some(),
@@ -116,7 +117,8 @@ impl Rival {
                 | ClockEventKind::Tanks
                 | ClockEventKind::Life
                 | ClockEventKind::Cocoa
-                | ClockEventKind::Santa => Refusal::Event,
+                | ClockEventKind::Santa
+                | ClockEventKind::NewYear => Refusal::Event,
             },
             Self::Flock => Refusal::Crow,
             Self::Player => Refusal::Player,

@@ -1170,7 +1170,7 @@ restart and a relaunch.
 
 Choose **Clock → Settings → Event Profile** using touch, keyboard, or gamepad.
 The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, **Snow**, **Evergreen**, **Cocoa** and **Game of Life** controls select the periodic event mix.
-**Digit Slide** enables minute-change transitions, and **Santa** enables the calendar-triggered Christmas Eve midnight visit. All switches
+**Digit Slide** enables minute-change transitions, **Santa** enables the calendar-triggered Christmas Eve midnight visit, and **New Year** enables the New Year's Eve 10-second countdown and midnight fireworks. All switches
 default to On and are saved with the other Clock settings. These values
 can also be changed live through **Pause → Settings → Events**, without relaunching.
 
@@ -8103,10 +8103,10 @@ reading older payloads. Use matching client and CLI builds. Version 39 adds Game
 adds the Fireside Cocoa event, the `snow_amount` setting, and deep snowpack
 diagnostics (`deep_drift` and `peak_drift_milli`).
 Clock requests and replies must use the current schema. The internal
-Clock action payload is version 21.
+Clock action payload is version 22.
 Event ordinals 0–9 are unchanged. Cell Swap is 10, Snow is 17, Evergreen is
-18, Cocoa is 19, Game of Life is 20 and Santa is 21. Configure contains a little-endian u32 switch mask
-(bits 0–21, one per event, with unknown bits rejected),
+18, Cocoa is 19, Game of Life is 20, Santa is 21 and New Year is 22. Configure contains a little-endian u32 switch mask
+(bits 0–22, one per event, with unknown bits rejected),
 validated recipe and rain-amount bytes, a `show_date` byte (0/1),
 font ID, rotation (0/1) and nonempty four-bit font-pool bytes, a crow-water-tolerance
 byte (0 Varied, 1 Shy, 2 Hardy), a lamps byte (0 Steady, 1 Lively), a theme byte
@@ -8167,7 +8167,7 @@ Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
 tick. A raw `clock trigger` request must include schema version 39, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`,
 `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`,
-`tanks`, `chess`, `snow`, `evergreen`, `cocoa`, `life` or `santa`), `expected_scenario_revision`, and
+`tanks`, `chess`, `snow`, `evergreen`, `cocoa`, `life`, `santa` or `new-year`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
 
 ### Santa Duck and Christmas presents
@@ -8202,6 +8202,23 @@ The presents follow a staged Christmas Day lifecycle:
 | Santa Duck admiring the wrapped pile under the tree | Presents remaining on Christmas morning |
 | --- | --- |
 | ![Santa Duck with hat, gift sack, and presents](screenshots/clock/santa-duck.png) | ![Wrapped physical presents beneath the lit evergreen](screenshots/clock/santa-presents.png) |
+
+### New Year's Eve countdown and fireworks
+
+On December 31 (`23:59:30–49` hush, starting at `23:59:50` with a catch-up
+window on `Jan 1 00:00:00–05:59`, once per year; always previewable from
+**Events → New Year** or `spacewars-cli clock trigger new-year`), the face
+switches to a centered, font-native 10-second countdown (`10..1`) with
+expanding champagne shockwave rings and anticipatory floor spark fountains on
+`3..1`. At midnight, the four digit slots flash the new year (for example
+`2027`) in shimmering champagne gold while an opening triple-salvo fan launches
+from the floor, then cross-fade smoothly back to live `00:00` time across a
+40-second multi-salvo fireworks show (Chrysanthemum, Double Ring, Golden
+Willow, Palm, Crackle Peony, and a 5-rocket grand finale).
+
+| 10-second countdown (`3`) | Midnight year reveal (`2027`) | Grand finale over live `00:00` |
+| --- | --- | --- |
+| ![Centered champagne countdown digit with pulse ring and floor fountains](screenshots/clock/nye-countdown.png) | ![Champagne-gold 2027 reveal with opening fireworks](screenshots/clock/nye-2027.png) | ![Five-rocket grand finale over live 00:00](screenshots/clock/nye-finale.png) |
 
 ## Verification
 
