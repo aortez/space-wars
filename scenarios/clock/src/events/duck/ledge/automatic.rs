@@ -124,7 +124,7 @@ impl DuckEvent {
             self.ledge.automatic.stats.candidates_checked += 1;
             if edge.outward * self.direction * direction >= 0.0
                 || target.is_some_and(|index| {
-                    edge.body.entity != crate::arena::ids::canonical::course_surface(index)
+                    edge.body.entity != self.terrain.course_surface_entity(index)
                 })
                 || !edge.in_reach(self, world)
             {

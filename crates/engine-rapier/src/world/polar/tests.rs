@@ -28,6 +28,10 @@ fn creature_reads_the_same_course_at_two_body_sizes_and_gravity_directions() {
             health_fraction: 1.,
             support: None,
             energy_fraction: 0.25,
+            ledge_grip: 0.0,
+            submerged_fraction: 0.0,
+            dive_reserve_fraction: 1.0,
+            dive_recharging: false,
             can_run: false,
             can_dive: true,
         };
@@ -67,9 +71,483 @@ fn creature_reads_the_same_course_at_two_body_sizes_and_gravity_directions() {
     assert_eq!(reference.self_goal[0], 3. / 37.5);
     assert_eq!(reference.self_goal[12], -20. / policy::ACCELERATION_SCALE);
     assert_eq!(reference.self_goal[19], 0.25);
-    assert_eq!(&reference.self_goal[27..], &[-0.5, 1., 0., 0.]);
+    assert_eq!(&reference.self_goal[27..31], &[-0.5, 1., 0., 0.]);
+    assert_eq!(&reference.self_goal[31..40], &[0.; 9]);
     for (i, (a, b)) in reference.values().zip(other.values()).enumerate() {
         assert!((a - b).abs() < 1e-5, "feature {i}: {a} / {b}");
+    }
+}
+
+#[test]
+fn creature_eight_sector_touch_ring_reports_walls_chimneys_slopes_and_rotates_with_gravity() {
+    use policy::{CreatureBody, CreatureContext, ObjectKind};
+
+    fn observe_contacts(angle: f32, walls: &[(Vec2, Vec2, f32)], ledge_grip: f32) -> [f32; 9] {
+        let mut world = PhysicsWorld::new(Default::default());
+        let r = 1.0_f32;
+        let actor_entity = PhysicsId::new(1);
+        let actor_body = BodyId::new(actor_entity, BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            actor_body,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::ZERO,
+                gravity_scale: 0.0,
+                can_sleep: false,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(
+                ColliderId::new(actor_entity, ColliderRole::PRIMARY, 0),
+                r,
+            )],
+        ));
+        for (idx, &(local_pos, half, local_angle)) in walls.iter().enumerate() {
+            let entity = PhysicsId::new(10 + idx as u64);
+            let body = BodyId::new(entity, BodyRole::PRIMARY);
+            assert!(world.insert_body(
+                body,
+                BodySpec {
+                    kind: BodyKind::Fixed,
+                    position: local_pos.rotate_radians(angle),
+                    angle: angle + local_angle,
+                    ..Default::default()
+                },
+                &[ColliderSpec::cuboid(
+                    ColliderId::new(entity, ColliderRole::PRIMARY, 0),
+                    half.x,
+                    half.y,
+                )],
+            ));
+        }
+        world.step(1.0 / 60.0);
+        let body = CreatureBody {
+            id: actor_body,
+            body_length: 2.0 * r,
+            width: 2.0 * r,
+            height: 2.0 * r,
+            top_speed: 10.0,
+            jump_height: 4.5,
+            gravity: Vec2::new(0.0, -18.0).rotate_radians(angle),
+            health_fraction: 1.0,
+            support: None,
+            energy_fraction: 1.0,
+            ledge_grip,
+            submerged_fraction: 0.0,
+            dive_reserve_fraction: 1.0,
+            dive_recharging: false,
+            can_run: true,
+            can_dive: true,
+        };
+        let sensor = PolarSensor::for_body_length(2.0 * r).unwrap();
+        let obs = body
+            .observe(
+                &world,
+                &sensor,
+                CreatureContext {
+                    goal: crate::navigation::NavigationGoal::target(0, Vec2::ZERO, Vec2::ZERO),
+                    remaining_seconds: 10.0,
+                    previous_move: 0.0,
+                    previous_jump: false,
+                    previous_run: false,
+                    previous_dive: false,
+                },
+                |_| ObjectKind::OtherSolid,
+            )
+            .unwrap();
+        obs.self_goal[31..40].try_into().unwrap()
+    }
+
+    // 1. East wall (+X) lights up touch_e (index 0) and rotates identically with gravity.
+    let east_0 = observe_contacts(
+        0.0,
+        &[(Vec2::new(1.495, 0.0), Vec2::new(0.5, 2.0), 0.0)],
+        0.0,
+    );
+    let east_rot = observe_contacts(
+        1.1,
+        &[(Vec2::new(1.495, 0.0), Vec2::new(0.5, 2.0), 0.0)],
+        0.0,
+    );
+    assert!(east_0[0] > 0.99, "expected touch_e=1.0, got {east_0:?}");
+    assert!(east_0[1..8].iter().all(|&v| v < 0.01), "got {east_0:?}");
+    for (a, b) in east_0.iter().zip(&east_rot) {
+        assert!(
+            (a - b).abs() < 1e-4,
+            "gravity rotation mismatch: {east_0:?} vs {east_rot:?}"
+        );
+    }
+
+    // 2. Narrow chimney lights up BOTH touch_e (0) and touch_w (4) simultaneously.
+    let chimney = observe_contacts(
+        0.0,
+        &[
+            (Vec2::new(1.495, 0.0), Vec2::new(0.5, 2.0), 0.0),
+            (Vec2::new(-1.495, 0.0), Vec2::new(0.5, 2.0), 0.0),
+        ],
+        0.0,
+    );
+    assert!(
+        chimney[0] > 0.99 && chimney[4] > 0.99,
+        "chimney must report both touch_e and touch_w simultaneously, got {chimney:?}"
+    );
+
+    // 3. Ceiling (+Y) -> touch_n (2); floor (-Y) -> touch_s (6); 45 deg NE wall -> touch_ne (1).
+    let ceiling = observe_contacts(
+        0.0,
+        &[(Vec2::new(0.0, 1.495), Vec2::new(2.0, 0.5), 0.0)],
+        0.0,
+    );
+    assert!(ceiling[2] > 0.99, "expected touch_n=1.0, got {ceiling:?}");
+    let floor = observe_contacts(
+        0.0,
+        &[(Vec2::new(0.0, -1.495), Vec2::new(2.0, 0.5), 0.0)],
+        -1.0,
+    );
+    assert!(
+        floor[6] > 0.99 && floor[8] == -1.0,
+        "expected touch_s=1.0 & ledge_grip=-1, got {floor:?}"
+    );
+    let diag_dir = Vec2::new(1.0, 1.0).normalized();
+    let diag = observe_contacts(
+        0.7,
+        &[(
+            diag_dir * 1.495,
+            Vec2::new(0.5, 2.0),
+            std::f32::consts::FRAC_PI_4,
+        )],
+        1.0,
+    );
+    assert!(
+        diag[1] > 0.99 && diag[8] == 1.0,
+        "expected rotated 45-deg NE contact in touch_ne + ledge_grip=+1, got {diag:?}"
+    );
+
+    let observe_touch =
+        |world: &PhysicsWorld, actor: BodyId, body_length: f32, width: f32, height: f32| {
+            let body = CreatureBody {
+                id: actor,
+                body_length,
+                width,
+                height,
+                top_speed: 10.0,
+                jump_height: 4.5,
+                gravity: Vec2::new(0.0, -18.0),
+                health_fraction: 1.0,
+                support: None,
+                energy_fraction: 1.0,
+                ledge_grip: 0.0,
+                submerged_fraction: 0.0,
+                dive_reserve_fraction: 1.0,
+                dive_recharging: false,
+                can_run: true,
+                can_dive: true,
+            };
+            let sensor = PolarSensor::for_body_length(body_length).unwrap();
+            let obs = body
+                .observe(
+                    world,
+                    &sensor,
+                    CreatureContext {
+                        goal: crate::navigation::NavigationGoal::target(
+                            0,
+                            Vec2::new(10.0, 0.0),
+                            Vec2::ZERO,
+                        ),
+                        remaining_seconds: 10.0,
+                        previous_move: 0.0,
+                        previous_jump: false,
+                        previous_run: false,
+                        previous_dive: false,
+                    },
+                    |_| ObjectKind::OtherSolid,
+                )
+                .unwrap();
+            let mut ring = [0.0_f32; 8];
+            ring.copy_from_slice(&obs.self_goal[31..39]);
+            ring
+        };
+
+    // 4. Nonphysical colliders (solver impulses disabled) must NOT generate touch signals.
+    {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let actor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            actor,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(
+                ColliderId::new(actor.entity, ColliderRole::PRIMARY, 0),
+                1.0,
+            )],
+        ));
+        let ghost_body = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
+        let mut ghost_col = ColliderSpec::cuboid(
+            ColliderId::new(ghost_body.entity, ColliderRole::PRIMARY, 0),
+            0.5,
+            2.0,
+        );
+        ghost_col.solver_groups = CollisionGroups::NONE;
+        assert!(world.insert_body(
+            ghost_body,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(1.45, 0.0),
+                ..Default::default()
+            },
+            &[ghost_col],
+        ));
+        world.step(1.0 / 60.0);
+        assert!(
+            world
+                .body_surface_contacts(actor)
+                .any(|c| !c.impulses_enabled),
+            "fixture must produce a solver-disabled narrow-phase contact"
+        );
+        let ring = observe_touch(&world, actor, 2.0, 2.0, 2.0);
+        assert!(
+            ring.iter().all(|&v| v == 0.0),
+            "nonphysical collider must not trigger touch ring: {ring:?}"
+        );
+    }
+
+    // 5. Departing speculative contacts (~1 mm gap) must NOT generate touch signals.
+    for recession_speed in [2.0_f32, 10.0_f32] {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let actor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            actor,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(
+                ColliderId::new(actor.entity, ColliderRole::PRIMARY, 0),
+                1.0,
+            )],
+        ));
+        let wall = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            wall,
+            BodySpec {
+                kind: BodyKind::KinematicVelocity,
+                position: Vec2::new(1.501, 0.0),
+                linear_velocity: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(wall.entity, ColliderRole::PRIMARY, 0),
+                0.5,
+                2.0,
+            )],
+        ));
+        world.step(1.0 / 60.0);
+        world.set_velocity(wall, Vec2::new(recession_speed, 0.0), 0.0, true);
+        assert!(
+            world
+                .body_surface_contacts(actor)
+                .any(|c| c.impulses_enabled && c.separation > 0.0 && c.separation < 0.015),
+            "fixture must produce a live +1 mm speculative contact"
+        );
+        let ring = observe_touch(&world, actor, 2.0, 2.0, 2.0);
+        assert!(
+            ring.iter().all(|&v| v == 0.0),
+            "departing speculative wall (recession={recession_speed}) must not trigger touch ring: {ring:?}"
+        );
+    }
+
+    // 6. Rotating elongated body separating at its contact tip must use
+    //    contact-point velocity (`v + omega x r`) rather than CoM velocity.
+    {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let actor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+        // Horizontal capsule along X (half_segment = 1.0, radius = 0.5 -> tip at x = 1.5),
+        // with a static wall just below the right tip at y = -0.501.
+        assert!(world.insert_body(
+            actor,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::ZERO,
+                angle: std::f32::consts::FRAC_PI_2,
+                ..Default::default()
+            },
+            &[ColliderSpec::capsule(
+                ColliderId::new(actor.entity, ColliderRole::PRIMARY, 0),
+                1.0,
+                0.5,
+            )],
+        ));
+        let floor = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            floor,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(1.0, -1.001),
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(floor.entity, ColliderRole::PRIMARY, 0),
+                0.5,
+                0.5,
+            )],
+        ));
+        world.step(1.0 / 60.0);
+        // Counter-clockwise spin swings the right tip (+x) upward (+y, away from floor)
+        // even though linear CoM velocity is zero.
+        world.set_velocity(actor, Vec2::ZERO, 3.0, true);
+        assert!(
+            world
+                .body_surface_contacts(actor)
+                .any(|c| c.impulses_enabled && c.normal.y > 0.7 && c.separation > 0.0),
+            "fixture must produce a live speculative contact under the rotating tip"
+        );
+        let ring = observe_touch(&world, actor, 3.0, 3.0, 1.0);
+        assert!(
+            ring.iter().all(|&v| v == 0.0),
+            "separating rotating tip must not trigger touch ring: {ring:?}"
+        );
+    }
+
+    // 7. Supplied `support` must go through the same separation filter (e.g., rising
+    //    off the floor on jump takeoff does not inject a phantom `touch_s = 1.0`).
+    {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let actor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            actor,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(
+                ColliderId::new(actor.entity, ColliderRole::PRIMARY, 0),
+                1.0,
+            )],
+        ));
+        let floor = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            floor,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(0.0, -1.495),
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(floor.entity, ColliderRole::PRIMARY, 0),
+                2.0,
+                0.5,
+            )],
+        ));
+        world.step(1.0 / 60.0);
+        let support = world
+            .body_surface_contacts(actor)
+            .find(|c| c.impulses_enabled && c.normal.y > 0.7)
+            .expect("initial floor support");
+        // Immediately after jump takeoff, actor rises rapidly away from the floor.
+        world.set_velocity(actor, Vec2::new(0.0, 14.0), 0.0, true);
+        let body = CreatureBody {
+            id: actor,
+            body_length: 2.0,
+            width: 2.0,
+            height: 2.0,
+            top_speed: 10.0,
+            jump_height: 4.5,
+            gravity: Vec2::new(0.0, -18.0),
+            health_fraction: 1.0,
+            support: Some(support),
+            energy_fraction: 1.0,
+            ledge_grip: 0.0,
+            submerged_fraction: 0.0,
+            dive_reserve_fraction: 1.0,
+            dive_recharging: false,
+            can_run: true,
+            can_dive: true,
+        };
+        let sensor = PolarSensor::for_body_length(2.0).unwrap();
+        let obs = body
+            .observe(
+                &world,
+                &sensor,
+                CreatureContext {
+                    goal: crate::navigation::NavigationGoal::target(
+                        0,
+                        Vec2::new(10.0, 0.0),
+                        Vec2::ZERO,
+                    ),
+                    remaining_seconds: 10.0,
+                    previous_move: 0.0,
+                    previous_jump: true,
+                    previous_run: false,
+                    previous_dive: false,
+                },
+                |_| ObjectKind::OtherSolid,
+            )
+            .unwrap();
+        assert!(
+            obs.self_goal[31..39].iter().all(|&v| v == 0.0),
+            "departing jump takeoff must filter supplied support from touch ring: {:?}",
+            &obs.self_goal[31..39]
+        );
+    }
+
+    // 8. Offset-CoM rotating body must compute contact velocity around center of mass,
+    //    not the body origin (so a ball displaced +1 m from body origin spinning at 3 rad/s
+    //    keeps its valid floor contact where CoM-relative normal velocity is zero).
+    {
+        let mut world = PhysicsWorld::new(PhysicsWorldConfig {
+            gravity: Vec2::ZERO,
+            ..Default::default()
+        });
+        let actor = BodyId::new(PhysicsId::new(1), BodyRole::PRIMARY);
+        let mut offset_ball =
+            ColliderSpec::ball(ColliderId::new(actor.entity, ColliderRole::PRIMARY, 0), 1.0);
+        offset_ball.local_position = Vec2::new(1.0, 0.0);
+        assert!(world.insert_body(
+            actor,
+            BodySpec {
+                kind: BodyKind::Dynamic,
+                position: Vec2::ZERO,
+                ..Default::default()
+            },
+            &[offset_ball],
+        ));
+        let floor = BodyId::new(PhysicsId::new(2), BodyRole::PRIMARY);
+        assert!(world.insert_body(
+            floor,
+            BodySpec {
+                kind: BodyKind::Fixed,
+                position: Vec2::new(1.0, -1.495),
+                ..Default::default()
+            },
+            &[ColliderSpec::cuboid(
+                ColliderId::new(floor.entity, ColliderRole::PRIMARY, 0),
+                2.0,
+                0.5,
+            )],
+        ));
+        world.step(1.0 / 60.0);
+        world.set_velocity(actor, Vec2::ZERO, 3.0, true);
+        let ring = observe_touch(&world, actor, 2.0, 2.0, 2.0);
+        assert!(
+            ring[6] > 0.99,
+            "offset-CoM spinning ball must keep its south floor touch: {ring:?}"
+        );
     }
 }
 #[test]

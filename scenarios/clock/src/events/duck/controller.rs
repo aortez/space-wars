@@ -550,6 +550,16 @@ impl Controller {
         self.navigator.reason = None;
     }
 
+    pub(super) fn invalidate_course_plan(&mut self) {
+        self.target_obstacle = None;
+        self.navigator.plan = None;
+        self.navigator.flight_tick = None;
+        self.navigator.last_portal_target = None;
+        self.navigator.retry = 0;
+        self.recovery.clear();
+        self.water.stats.target_surface = None;
+    }
+
     pub fn capabilities(&self) -> Option<Capabilities> {
         if let (Some(height), Some(flight_ticks), Some(speed), Some(acceleration)) = (
             self.heights.median(),
@@ -985,6 +995,25 @@ impl Controller {
                                 self.behavior = ClockDuckBehavior::Approaching;
                                 return pace(target_x, capabilities.speed * 0.65);
                             }
+                        } else if course.surfaces[source].inside(radius).is_none() {
+                            // Perched atop a thin vertical divider wall or vertical digit
+                            // pillar that is not a graph node: step off toward the goal
+                            // so normal 2D routing resumes from a walkable surface.
+                            let dx = goal_x - observed.position.x;
+                            let dir = if dx.abs() > radius * 0.1 {
+                                dx.signum()
+                            } else if self.direction.abs() > 0.5 {
+                                self.direction.signum()
+                            } else {
+                                1.0
+                            };
+                            self.direction = dir;
+                            self.behavior = ClockDuckBehavior::Approaching;
+                            return Command {
+                                gait: cruise_gait(capabilities.speed * 0.55, capabilities),
+                                direction: dir,
+                                jump: false,
+                            };
                         }
                         self.navigator.reason = Some(planner::Rejection::Range);
                         self.navigator.rejected += 1;

@@ -210,9 +210,31 @@ pub struct EditPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub islands: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migration_interval: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workers: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_cpu_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curriculum_review: Option<crate::trainer::CurriculumReviewMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_aggregation: Option<crate::trainer::MirrorAggregation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swim_lesson: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swim_weight: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swim_island_weights: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swim_bank_exit_fraction: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swim_bank_return_fraction: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swim_pool_dive_fraction: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swim_paired_bank_exit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_water_map: Option<bool>,
 }
 
 impl EditPatch {
@@ -250,11 +272,44 @@ impl EditPatch {
         if let Some(v) = self.islands {
             config.islands = v;
         }
+        if let Some(v) = self.migration_interval {
+            config.migration_interval = v;
+        }
         if let Some(v) = self.workers {
             config.workers = v;
         }
         if let Some(v) = self.target_cpu_percent {
             config.target_cpu_percent = v;
+        }
+        if let Some(v) = self.curriculum_review {
+            config.curriculum_review = v;
+        }
+        if let Some(v) = self.mirror_aggregation {
+            config.mirror_aggregation = v;
+        }
+        if let Some(v) = self.swim_lesson {
+            config.swim_lesson = v;
+        }
+        if let Some(v) = self.swim_weight {
+            config.swim_weight = v;
+        }
+        if let Some(v) = &self.swim_island_weights {
+            config.swim_island_weights = v.clone();
+        }
+        if let Some(v) = self.swim_bank_exit_fraction {
+            config.swim_bank_exit_fraction = v;
+        }
+        if let Some(v) = self.swim_bank_return_fraction {
+            config.swim_bank_return_fraction = v;
+        }
+        if let Some(v) = self.swim_pool_dive_fraction {
+            config.swim_pool_dive_fraction = v;
+        }
+        if let Some(v) = self.swim_paired_bank_exit {
+            config.swim_paired_bank_exit = v;
+        }
+        if let Some(v) = self.mask_water_map {
+            config.mask_water_map = v;
         }
     }
 }
@@ -717,6 +772,7 @@ mod tests {
                     samples: vec![Fitness::default(); 3],
                     fitness: Fitness::default(),
                     promoted: true,
+                    review: None,
                 }),
                 episodes_per_second: 250.0,
                 elapsed_seconds: 3.0,
@@ -728,6 +784,8 @@ mod tests {
                     rebaselined: Fitness::default(),
                 }),
                 mutation_stats: None,
+                diversity: None,
+                swim: None,
             }
         };
 

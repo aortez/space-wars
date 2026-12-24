@@ -6,7 +6,11 @@ use engine_common::brain_controls::{
 use engine_rapier::world::polar::policy::CREATURE_SELF_FEATURES;
 pub use engine_rapier::world::polar::{
     PolarSensor,
-    policy::{CREATURE_OBJECT_WIDTH, CreatureObservation},
+    policy::{
+        CREATURE_OBJECT_WIDTH, CreatureObservation, SELF_DIVE_RECHARGING_INDEX,
+        SELF_DIVE_RESERVE_INDEX, SELF_GOAL_RANGE, SELF_LEDGE_GRIP_INDEX, SELF_PREV_CTRL_RANGE,
+        SELF_SUBMERGED_INDEX, SELF_TOUCH_RANGE, SELF_WATER_RANGE,
+    },
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,10 +26,13 @@ use layers::{
 };
 use std::sync::Arc;
 
-pub const ARCHITECTURE: &str = "polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-v5";
+pub const ARCHITECTURE: &str =
+    "polar-conv8x8-rayconv-nearfield-diagrec48-hybrid16mgu16-topdown-water-v8";
 pub const DECISION_TICKS: u32 = 1;
 pub const PARAMETER_LIMIT: f32 = 8.0;
 pub const TRUNK_UNITS: usize = 48;
+/// Output width of the object-attention `query` projection (matching `object_fc2`).
+pub const OBJECT_QUERY_UNITS: usize = encoder::OBJECT_QUERY_UNITS;
 /// Fast fixed-leak units in `h2[0..16]` dedicated to reactive motor timing.
 pub const FAST_RECURRENT_UNITS: usize = 16;
 /// Minimal Gated Unit (MGU) input-gated latches in `h2[16..32]` for multi-second
@@ -83,8 +90,14 @@ pub enum C3Lesion {
     NoFastMem,
     /// Zero the 23x64 polar occupancy grid (`geometry.cells`).
     NoCells,
+    /// Clear the 23x64 polar water coverage map (`geometry.water_cells`), keeping immersion/reserve body state.
+    NoWaterMap,
+    /// Clear the water coverage map and reset water body state (`submerged_fraction`, `dive_reserve_fraction`, `dive_recharging`).
+    NoWater,
     /// Zero the 128 polar depth rays (`geometry.rays`).
     NoRays,
+    /// Zero the 8-sector body-touch ring and signed `ledge_grip` (`self_goal[31..40]`).
+    NoTouch,
     /// Zero all masked object records (`objects`).
     NoObjects,
     /// Zero previous controls (`self_goal[27..31]`).
@@ -95,12 +108,15 @@ pub enum C3Lesion {
 
 impl C3Lesion {
     /// All active (non-`None`) causal knockouts in canonical analysis order.
-    pub const KNOCKOUTS: [Self; 8] = [
+    pub const KNOCKOUTS: [Self; 11] = [
         Self::NoMemory,
         Self::NoSlowMem,
         Self::NoFastMem,
         Self::NoCells,
+        Self::NoWaterMap,
+        Self::NoWater,
         Self::NoRays,
+        Self::NoTouch,
         Self::NoObjects,
         Self::NoPrevCtrl,
         Self::NoGoal,
@@ -113,7 +129,10 @@ impl C3Lesion {
             Self::NoSlowMem => "no_slow_mem",
             Self::NoFastMem => "no_fast_mem",
             Self::NoCells => "no_cells",
+            Self::NoWaterMap => "no_water_map",
+            Self::NoWater => "no_water",
             Self::NoRays => "no_rays",
+            Self::NoTouch => "no_touch",
             Self::NoObjects => "no_objects",
             Self::NoPrevCtrl => "no_prev_ctrl",
             Self::NoGoal => "no_goal",
@@ -127,7 +146,10 @@ impl C3Lesion {
             Self::NoSlowMem => "No Slow Mem",
             Self::NoFastMem => "No Fast Mem",
             Self::NoCells => "No Cells",
+            Self::NoWaterMap => "No Water Map",
+            Self::NoWater => "No Water",
             Self::NoRays => "No Rays",
+            Self::NoTouch => "No Touch",
             Self::NoObjects => "No Objects",
             Self::NoPrevCtrl => "No Prev Ctrl",
             Self::NoGoal => "No Goal",
@@ -141,7 +163,10 @@ impl C3Lesion {
             Self::NoSlowMem => "No Slow",
             Self::NoFastMem => "No Fast",
             Self::NoCells => "No Cell",
+            Self::NoWaterMap => "No H2O",
+            Self::NoWater => "No Wet",
             Self::NoRays => "No Ray",
+            Self::NoTouch => "No Tch",
             Self::NoObjects => "No Obj",
             Self::NoPrevCtrl => "No Prev",
             Self::NoGoal => "No Goal",
@@ -154,12 +179,29 @@ impl C3Lesion {
             Self::NoMemory => Self::NoSlowMem,
             Self::NoSlowMem => Self::NoFastMem,
             Self::NoFastMem => Self::NoCells,
-            Self::NoCells => Self::NoRays,
-            Self::NoRays => Self::NoObjects,
+            Self::NoCells => Self::NoWaterMap,
+            Self::NoWaterMap => Self::NoWater,
+            Self::NoWater => Self::NoRays,
+            Self::NoRays => Self::NoTouch,
+            Self::NoTouch => Self::NoObjects,
             Self::NoObjects => Self::NoPrevCtrl,
             Self::NoPrevCtrl => Self::NoGoal,
             Self::NoGoal => Self::None,
         }
+    }
+
+    pub const fn modifies_observation(self) -> bool {
+        matches!(
+            self,
+            Self::NoCells
+                | Self::NoWaterMap
+                | Self::NoWater
+                | Self::NoRays
+                | Self::NoTouch
+                | Self::NoObjects
+                | Self::NoPrevCtrl
+                | Self::NoGoal
+        )
     }
 
     /// Bitmask of recurrent hidden units kept active (`bit i == 1` keeps unit `i`)
@@ -188,10 +230,21 @@ impl C3Lesion {
     pub fn apply_observation(self, observation: &mut CreatureObservation) {
         match self {
             Self::NoCells => observation.geometry.cells.fill([0.0; 2]),
+            Self::NoWaterMap => observation.geometry.water_cells.clear(),
+            Self::NoWater => {
+                observation.geometry.water_cells.clear();
+                observation.self_goal[SELF_SUBMERGED_INDEX] = 0.0;
+                observation.self_goal[SELF_DIVE_RESERVE_INDEX] = observation.self_goal[26];
+                observation.self_goal[SELF_DIVE_RECHARGING_INDEX] = 0.0;
+            }
             Self::NoRays => observation.geometry.rays.fill([0.0; 4]),
+            Self::NoTouch => {
+                observation.self_goal[SELF_TOUCH_RANGE].fill(0.0);
+                observation.self_goal[SELF_LEDGE_GRIP_INDEX] = 0.0;
+            }
             Self::NoObjects => observation.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
-            Self::NoPrevCtrl => observation.self_goal[27..31].fill(0.0),
-            Self::NoGoal => observation.self_goal[..2].fill(0.0),
+            Self::NoPrevCtrl => observation.self_goal[SELF_PREV_CTRL_RANGE].fill(0.0),
+            Self::NoGoal => observation.self_goal[SELF_GOAL_RANGE].fill(0.0),
             Self::None | Self::NoMemory | Self::NoSlowMem | Self::NoFastMem => {}
         }
     }
@@ -239,6 +292,9 @@ pub struct ActionTrace {
     pub prev_hidden: [f32; RECURRENT_UNITS],
     pub hidden: [f32; RECURRENT_UNITS],
     pub gate: [f32; RECURRENT_UNITS],
+    /// Top-down softmax object-attention weights for each of the 32 object slots
+    /// (`0.0` for absent rows or under `C3Lesion::NoObjects`).
+    pub object_attention: [f32; 32],
 }
 
 /// Dense-perturbation scale factor applied on top of `tensor_sigma_scale` when
@@ -391,6 +447,7 @@ fn tanh_trunk_into(pre: &[f32; TRUNK_UNITS], out: &mut [f32; TRUNK_UNITS]) {
 fn shapes() -> BTreeMap<String, Vec<usize>> {
     let mut expected = encoder::creature_shapes(
         CREATURE_SELF_FEATURES.len(),
+        LATCH_UNITS,
         CREATURE_OBJECT_WIDTH,
         TRUNK_UNITS,
         RECURRENT_UNITS,
@@ -469,8 +526,8 @@ impl C3Genome {
         let mut hash = Sha256::new();
         hash.update(b"spacewars.c3_genome.v1\0");
         hash.update(bytes);
-        let encoder =
-            CompiledCreatureEncoder::new(&file.weights).expect("validated C3 encoder weights");
+        let encoder = CompiledCreatureEncoder::new(&file.weights, LATCH_UNITS)
+            .expect("validated C3 encoder weights");
         let fusion1 = PackedLinear::from_tensors(
             &file.weights["fusion1.weight"],
             &file.weights["fusion1.bias"],
@@ -722,7 +779,8 @@ impl C3Genome {
     /// - `rec2.weight[u, *]` + `rec2.weight[*, u]` (recurrence)
     /// - fast leaky (`u < 16`): `rec2.leak[u]` + `latch_gate.r_weight[*, u]`
     /// - MGU latch (`u >= 16`, `m = u - 16`): `latch_gate.x_weight[m, *]` +
-    ///   `latch_gate.r_weight[m, *]` + `latch_gate.r_weight[*, u]` + `latch_gate.bias[m]`
+    ///   `latch_gate.r_weight[m, *]` + `latch_gate.r_weight[*, u]` + `latch_gate.bias[m]` +
+    ///   top-down attention column `query.weight[*, self_width + m]`
     /// - `actor.weight[*, u]` (action readout from unit `u`)
     pub fn mutated_recurrent_unit(
         &self,
@@ -796,6 +854,14 @@ impl C3Genome {
             }
             if let Some(lg_b) = file.weights.get_mut("latch_gate.bias") {
                 perturb(&mut lg_b.values[m], sigma * 1.5, draws);
+            }
+            if let Some(q_w) = file.weights.get_mut("query.weight") {
+                let scale = tensor_sigma_scale("query.weight", &q_w.shape);
+                let cols = q_w.shape[1];
+                let q_col = CREATURE_SELF_FEATURES.len() + m;
+                for row in 0..q_w.shape[0] {
+                    perturb(&mut q_w.values[row * cols + q_col], sigma * scale, draws);
+                }
             }
         }
         if let Some(act_w) = file.weights.get_mut("actor.weight") {
@@ -1141,6 +1207,27 @@ impl C3Genome {
         } else {
             self.forward_lesioned(observation, state, lesion)?
         };
+        let mut masked_obs;
+        let obs_ref = if lesion.modifies_observation() {
+            masked_obs = observation.clone();
+            lesion.apply_observation(&mut masked_obs);
+            &masked_obs
+        } else {
+            observation
+        };
+        let mut prev_latch = [0.0_f32; LATCH_UNITS];
+        let mask2 = lesion.hidden_mask_for(RECURRENT_UNITS);
+        for (m, slot) in prev_latch.iter_mut().enumerate() {
+            let u = FAST_RECURRENT_UNITS + m;
+            if (mask2 >> u) & 1 != 0 {
+                *slot = prev_hidden[u];
+            }
+        }
+        let object_attention = self.compiled.encoder.object_attention_weights(
+            &obs_ref.self_goal,
+            &prev_latch,
+            &obs_ref.objects,
+        );
         *state = next_state;
         let weights = self.compiled.actor.weights();
         let contributions = std::array::from_fn(|action| {
@@ -1159,6 +1246,7 @@ impl C3Genome {
             prev_hidden,
             hidden: next_state.hidden,
             gate,
+            object_attention,
         })
     }
 
@@ -1167,7 +1255,7 @@ impl C3Genome {
         observation: &CreatureObservation,
         state: &C3State,
     ) -> Result<ForwardOutput, ModelError> {
-        if !all_finite(&state.h1) || !all_finite(&state.hidden) {
+        if !valid_recurrent_state(state) {
             return Err(ModelError("invalid C3 recurrent state".into()));
         }
         const FEAT_WIDTH: usize = CREATURE_SELF_FEATURES.len() + CREATURE_FEATURE_EXTRAS;
@@ -1179,13 +1267,18 @@ impl C3Genome {
                 Inputs {
                     self_goal: &observation.self_goal,
                     cells: &observation.geometry.cells,
+                    water_cells: &observation.geometry.water_cells,
                     rays: &observation.geometry.rays,
                     nearest: &observation.geometry.nearest,
                     objects: &observation.objects,
                 },
+                &state.hidden[FAST_RECURRENT_UNITS..],
                 &mut feat,
             )
             .map_err(|err| ModelError(err.into()))?;
+        if !all_finite(&feat[..feat_len]) {
+            return Err(ModelError("non-finite encoded C3 features".into()));
+        }
 
         let mut pre1 = [0.0_f32; TRUNK_UNITS];
         self.compiled
@@ -1262,21 +1355,16 @@ impl C3Genome {
         state: &C3State,
         lesion: C3Lesion,
     ) -> Result<ForwardOutput, ModelError> {
-        if !all_finite(&state.h1) || !all_finite(&state.hidden) {
+        if !valid_recurrent_state(state) {
             return Err(ModelError("invalid C3 recurrent state".into()));
         }
         let mut masked_obs;
-        let obs_ref = match lesion {
-            C3Lesion::NoCells
-            | C3Lesion::NoRays
-            | C3Lesion::NoObjects
-            | C3Lesion::NoPrevCtrl
-            | C3Lesion::NoGoal => {
-                masked_obs = observation.clone();
-                lesion.apply_observation(&mut masked_obs);
-                &masked_obs
-            }
-            _ => observation,
+        let obs_ref = if lesion.modifies_observation() {
+            masked_obs = observation.clone();
+            lesion.apply_observation(&mut masked_obs);
+            &masked_obs
+        } else {
+            observation
         };
         let mask1 = lesion.hidden_mask_for(TRUNK_UNITS);
         let mask2 = lesion.hidden_mask_for(RECURRENT_UNITS);
@@ -1302,13 +1390,18 @@ impl C3Genome {
                 Inputs {
                     self_goal: &obs_ref.self_goal,
                     cells: &obs_ref.geometry.cells,
+                    water_cells: &obs_ref.geometry.water_cells,
                     rays: &obs_ref.geometry.rays,
                     nearest: &obs_ref.geometry.nearest,
                     objects: &obs_ref.objects,
                 },
+                &prev_h2[FAST_RECURRENT_UNITS..],
                 &mut feat,
             )
             .map_err(|err| ModelError(err.into()))?;
+        if !all_finite(&feat[..feat_len]) {
+            return Err(ModelError("non-finite encoded C3 features".into()));
+        }
 
         let mut pre1 = [0.0_f32; TRUNK_UNITS];
         self.compiled
@@ -1404,6 +1497,15 @@ impl C3Genome {
             eff_gate,
         ))
     }
+}
+
+/// Valid recurrent states are finite and stay within the clamped `[-1, 1]` range.
+fn valid_recurrent_state(state: &C3State) -> bool {
+    state
+        .h1
+        .iter()
+        .chain(&state.hidden)
+        .all(|v| v.is_finite() && v.abs() <= 1.0)
 }
 
 /// `(active_h2, action_outputs, next_recurrent_state, effective_leak_alphas)`

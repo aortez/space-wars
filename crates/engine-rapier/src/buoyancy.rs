@@ -217,6 +217,31 @@ impl BuoyantBody {
         Self::apply_hull_forces(world, self.body, &self.hull, pools, config, dt)
     }
 
+    /// Read-only post-step immersion fraction (`0.0..=1.0`) against `pools`,
+    /// matching [`Self::apply_pool_forces`] without applying any forces or
+    /// mutating `world`.
+    pub fn submerged_fraction(&self, world: &PhysicsWorld, pools: &[engine_water::Pool]) -> f32 {
+        if pools.is_empty() {
+            return 0.0;
+        }
+        let Some(motion) = world.motion(self.body) else {
+            return 0.0;
+        };
+        let Some(center) = world.center_of_mass(self.body) else {
+            return 0.0;
+        };
+        let Ok(m) = self
+            .hull
+            .measure_pools(pools, motion.position, motion.angle, center)
+        else {
+            return 0.0;
+        };
+        if m.area <= 1.0e-10 || m.area > self.hull.area() * (1.0 + 1.0e-6) {
+            return 0.0;
+        }
+        (m.area / self.hull.area()).clamp(0.0, 1.0) as f32
+    }
+
     /// Apply the same lift and drag to an existing spaceling. Its spec and
     /// collider always agree, including after a change of walking pace.
     pub fn apply_spaceling_forces(

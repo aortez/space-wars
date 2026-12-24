@@ -204,6 +204,14 @@ fn compose(state: &ClockState) -> RenderFrame {
     if let Some(crate::events::ActiveEvent::Aquarium(event)) = &state.active_event {
         aquarium::water(&mut frame, event, layout);
         floor::responsive(&mut frame, &event.floor, layout, 1.0);
+    } else if let Some(water) = &state.swim_water {
+        meltdown::render_water(
+            &mut frame,
+            water,
+            layout.room_unit(),
+            BACKGROUND_LAYER,
+            0.55,
+        );
     }
     if let Some(terrain) = shared_mechanics_arena(state) {
         let opacity = match &state.duck_visit {

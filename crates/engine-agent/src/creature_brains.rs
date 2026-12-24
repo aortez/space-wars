@@ -17,7 +17,7 @@ use engine_common::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use spacewars_ai::{
-    c3::{C3Genome, C3State, CreatureObservation},
+    c3::{C3Genome, C3Lesion, C3State, CreatureObservation},
     model::MAX_MODEL_BYTES,
 };
 use std::{
@@ -114,6 +114,11 @@ pub struct CreatureBrainOrigin {
     pub recipe: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// True when the source run trained and qualified this genome with the
+    /// polar `water_coverage` map masked off (`--mask-water-map true`), so
+    /// [`LiveCreatureDriver`] preserves the matched mask unless explicitly overridden.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mask_water_map: bool,
 }
 
 /// A validated C3 brain entry stored on disk inside a tamper-checked envelope.
@@ -561,6 +566,7 @@ pub fn save_unique(
         if let Some(path) = existing_path {
             if let Ok(existing) = load_file(&path)
                 && existing.genome_id == genome.id()
+                && existing.origin.mask_water_map == origin.mask_water_map
             {
                 return Ok(existing);
             }
@@ -577,19 +583,30 @@ pub fn save_unique(
     Err(error("creature brain library is full"))
 }
 
+/// Selects which genome to promote from a saved training run directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunBrainSelector<'a> {
+    /// The run's latest dry curriculum benchmark champion.
+    Champion,
+    /// The run's latest dual-qualified live swimmer candidate (errors if absent).
+    LiveChampion,
+    /// An explicit genome file path or ID stored inside the run.
+    Genome(&'a str),
+}
+
 /// Builds a validated [`CreatureBrainEntry`] from a saved training run
-/// directory without writing it to disk.
-pub fn build_entry_from_run(
+/// directory using an explicit [`RunBrainSelector`], without writing to disk.
+pub fn build_entry_from_run_selected(
     run_dir: &Path,
     name: &str,
-    genome_spec: Option<&str>,
+    selector: RunBrainSelector<'_>,
     notes: Option<String>,
 ) -> Result<CreatureBrainEntry, EvolutionError> {
     let slug = slug_from_name(name)?;
-    let config = Trainer::read_config(run_dir).map_err(error)?;
-    let snapshot = Trainer::read_snapshot(run_dir).ok();
-    let (genome, generation) = match genome_spec {
-        Some(spec) => {
+    let snapshot = Trainer::read_snapshot(run_dir).map_err(error)?;
+    let committed_config = &snapshot.config;
+    let (genome, generation, mask_water_map) = match selector {
+        RunBrainSelector::Genome(spec) => {
             let path = Path::new(spec);
             let genome = if path.is_file() {
                 let bytes = read_bounded(path, MAX_MODEL_BYTES)?;
@@ -597,27 +614,47 @@ pub fn build_entry_from_run(
             } else {
                 Trainer::read_genome(run_dir, spec).map_err(error)?
             };
-            let gen_num = snapshot.as_ref().and_then(|snap| {
-                snap.archive
-                    .iter()
-                    .find(|(c, _)| c.genome == genome.id())
-                    .map(|(c, _)| c.generation)
-                    .or_else(|| {
-                        snap.history
-                            .iter()
-                            .rev()
-                            .find(|h| h.champion.genome == genome.id())
-                            .map(|h| h.generation)
-                    })
-            });
-            (genome, gen_num)
-        }
-        None => {
-            let genome = Trainer::read_champion(run_dir).map_err(error)?;
-            let gen_num = snapshot
+            let live_match = Trainer::read_live_champion(run_dir)
+                .ok()
+                .filter(|(live, _)| live.genome == genome.id());
+            let gen_num = live_match
                 .as_ref()
-                .and_then(|snap| snap.history.last().map(|h| h.champion.generation));
-            (genome, gen_num)
+                .map(|(live, _)| live.generation)
+                .or_else(|| {
+                    snapshot
+                        .archive
+                        .iter()
+                        .find(|(c, _)| c.genome == genome.id())
+                        .map(|(c, _)| c.generation)
+                })
+                .or_else(|| {
+                    snapshot
+                        .history
+                        .iter()
+                        .rev()
+                        .find(|h| h.champion.genome == genome.id())
+                        .map(|h| h.generation)
+                });
+            let mask = live_match
+                .as_ref()
+                .map_or(committed_config.mask_water_map, |(live, _)| {
+                    live.context.mask_water_map
+                });
+            (genome, gen_num, mask)
+        }
+        RunBrainSelector::LiveChampion => {
+            let (live, genome) = Trainer::read_live_champion(run_dir).map_err(error)?;
+            (genome, Some(live.generation), live.context.mask_water_map)
+        }
+        RunBrainSelector::Champion => {
+            let (champ, genome) = snapshot
+                .champion
+                .ok_or_else(|| error("No generation has finished"))?;
+            (
+                (*genome).clone(),
+                Some(champ.generation),
+                committed_config.mask_water_map,
+            )
         }
     };
     let source_run_id = run_dir
@@ -626,13 +663,29 @@ pub fn build_entry_from_run(
         .map(|s| s.chars().take(MAX_RUN_ID_LEN).collect());
     let origin = CreatureBrainOrigin {
         name: name.trim().to_owned(),
-        task: config.task,
+        task: committed_config.task,
         source_run_id,
         generation,
-        recipe: Some(crate::creature_task::recipe_id(config.task).to_owned()),
+        recipe: Some(crate::creature_task::recipe_id(committed_config.task).to_owned()),
         notes: notes.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()),
+        mask_water_map,
     };
     CreatureBrainEntry::new(slug, origin, genome)
+}
+
+/// Builds a validated [`CreatureBrainEntry`] from a saved training run
+/// directory without writing it to disk.
+pub fn build_entry_from_run(
+    run_dir: &Path,
+    name: &str,
+    genome_spec: Option<&str>,
+    notes: Option<String>,
+) -> Result<CreatureBrainEntry, EvolutionError> {
+    let selector = match genome_spec {
+        Some(spec) => RunBrainSelector::Genome(spec),
+        None => RunBrainSelector::Champion,
+    };
+    build_entry_from_run_selected(run_dir, name, selector, notes)
 }
 
 /// Promotes the latest champion (or a specific genome file/ID) from a saved
@@ -735,21 +788,24 @@ pub fn load(root: &Path, slug_or_id: &str) -> Result<CreatureBrainEntry, Evoluti
     }
 }
 
-/// Resolves a brain specifier that may be `builtin:<slug>`, a saved library
-/// slug/ID in `root`, or a direct path to a signed `.json`/`.json.zst` entry or
-/// raw `C3Genome` JSON file.
-pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, EvolutionError> {
+/// Like [`load_spec`], also returning whether `origin.mask_water_map` came from
+/// recorded metadata (`true` for builtins and library/signed entries) or was
+/// assumed `false` for a raw `C3Genome` JSON file (`false`).
+pub fn load_spec_with_provenance(
+    root: &Path,
+    spec: &str,
+) -> Result<(CreatureBrainEntry, bool), EvolutionError> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
         return Err(error("brain specifier must not be empty"));
     }
     if trimmed.starts_with(BUILTIN_PREFIX) {
-        return load_builtin(trimmed);
+        return load_builtin(trimmed).map(|entry| (entry, true));
     }
     let path = Path::new(trimmed);
     if path.is_file() {
         if let Ok(entry) = load_file(path) {
-            return Ok(entry);
+            return Ok((entry, true));
         }
         let bytes = read_bounded(path, MAX_MODEL_BYTES)?;
         let genome = C3Genome::from_json(&bytes).map_err(error)?;
@@ -757,7 +813,7 @@ pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, Evolutio
             .or_else(|| path.file_stem().and_then(|s| s.to_str()))
             .unwrap_or("brain");
         let slug = slug_from_name(stem).unwrap_or_else(|_| "brain".into());
-        return CreatureBrainEntry::new(
+        let entry = CreatureBrainEntry::new(
             slug,
             CreatureBrainOrigin {
                 name: stem.to_owned(),
@@ -766,11 +822,20 @@ pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, Evolutio
                 generation: None,
                 recipe: None,
                 notes: Some(path.display().to_string()),
+                mask_water_map: false,
             },
             genome,
-        );
+        )?;
+        return Ok((entry, false));
     }
-    load(root, trimmed)
+    load(root, trimmed).map(|entry| (entry, true))
+}
+
+/// Resolves a brain specifier that may be `builtin:<slug>`, a saved library
+/// slug/ID in `root`, or a direct path to a signed `.json`/`.json.zst` entry or
+/// raw `C3Genome` JSON file.
+pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, EvolutionError> {
+    load_spec_with_provenance(root, spec).map(|(entry, _)| entry)
 }
 
 /// Deletes a saved C3 brain by exact `slug` (`.json` or `.json.zst`).
@@ -827,6 +892,7 @@ pub struct LiveCreatureDriver {
     label: String,
     genome: Arc<C3Genome>,
     body: BodyProfile<'static>,
+    mask_water_map: bool,
     state: C3State,
     last_controls: CreatureControls,
     invalid_decisions: u64,
@@ -843,6 +909,7 @@ impl LiveCreatureDriver {
             label: entry.display_label(),
             genome: Arc::new(genome),
             body,
+            mask_water_map: entry.origin.mask_water_map,
             state: C3State::default(),
             last_controls: CreatureControls::default(),
             invalid_decisions: 0,
@@ -861,10 +928,22 @@ impl LiveCreatureDriver {
             label: label.into(),
             genome,
             body,
+            mask_water_map: false,
             state: C3State::default(),
             last_controls: CreatureControls::default(),
             invalid_decisions: 0,
         })
+    }
+
+    pub fn mask_water_map(&self) -> bool {
+        self.mask_water_map
+    }
+
+    /// Explicitly overrides whether this driver masks polar `water_coverage`
+    /// (for matched transfer tests vs labeled unmasked-map interventions).
+    pub fn with_mask_water_map(mut self, mask_water_map: bool) -> Self {
+        self.mask_water_map = mask_water_map;
+        self
     }
 
     pub fn slug(&self) -> &str {
@@ -896,9 +975,16 @@ impl LiveCreatureDriver {
     }
 
     /// Runs one forward step through the C3 network and decodes ordinary
-    /// [`CreatureControls`] for the bound body profile.
+    /// [`CreatureControls`] for the bound body profile, honoring recorded
+    /// `mask_water_map` provenance when present.
     pub fn decide(&mut self, observation: &CreatureObservation) -> CreatureControls {
-        let controls = match self.genome.infer(observation, &mut self.state) {
+        let inferred = if self.mask_water_map && !observation.geometry.water_cells.is_empty() {
+            self.genome
+                .infer_lesioned(observation, &mut self.state, C3Lesion::NoWaterMap)
+        } else {
+            self.genome.infer(observation, &mut self.state)
+        };
+        let controls = match inferred {
             Ok(raw) => {
                 let decoded = CreatureControls::decode(&raw, &self.body);
                 if decoded.invalid {
@@ -936,6 +1022,7 @@ mod tests {
             generation: Some(42),
             recipe: Some(crate::creature_task::recipe_id(CreatureTask::ClockDuck).into()),
             notes: Some("Variable jump test".into()),
+            mask_water_map: false,
         };
         let slug = slug_from_name(&origin.name).unwrap();
         assert_eq!(slug, "duck-champ-g42");
@@ -993,6 +1080,7 @@ mod tests {
                 generation: None,
                 recipe: None,
                 notes: None,
+                mask_water_map: false,
             },
             sample_genome(11),
         )
@@ -1088,6 +1176,7 @@ mod tests {
                 generation: Some(120),
                 recipe: Some(crate::creature_task::recipe_id(CreatureTask::ClockDuck).into()),
                 notes: None,
+                mask_water_map: false,
             },
             g1.clone(),
         )
@@ -1101,6 +1190,7 @@ mod tests {
                 generation: Some(80),
                 recipe: Some(crate::creature_task::recipe_id(CreatureTask::SpacelingFlat).into()),
                 notes: None,
+                mask_water_map: false,
             },
             g2.clone(),
         )
@@ -1152,5 +1242,168 @@ mod tests {
             assert_eq!(entry.slug, builtin.slug);
             assert_eq!(entry.origin.task, builtin.task);
         }
+    }
+
+    #[test]
+    fn live_champion_promotion_and_water_mask_provenance_are_enforced() {
+        let run_dir = tempfile::tempdir().unwrap();
+        let lib_dir = tempfile::tempdir().unwrap();
+        let config = TrainerConfig {
+            task: CreatureTask::ClockDuck,
+            population: 4,
+            islands: 1,
+            migration_interval: 0,
+            seed: 42,
+            generations: 1,
+            tournament: 2,
+            case_mix: vec![engine_common::CoursePattern::ClockDuck(
+                engine_common::ClockDuckCoursePattern::Steps,
+            )],
+            cases_per_generation: 1,
+            workers: 2,
+            auto_curriculum: true,
+            swim_lesson: true,
+            swim_weight: 0.20,
+            mask_water_map: true,
+            ..TrainerConfig::default()
+        };
+        let mut trainer = Trainer::new(config, run_dir.path().to_path_buf()).unwrap();
+        trainer.run_generation().unwrap();
+
+        // Explicit LiveChampion selector reports absence cleanly when none has qualified.
+        let missing = build_entry_from_run_selected(
+            run_dir.path(),
+            "Live Swimmer",
+            RunBrainSelector::LiveChampion,
+            None,
+        );
+        assert!(missing.is_err());
+
+        // Dry champion promotion preserves mask_water_map provenance from the run.
+        let dry_entry = build_entry_from_run_selected(
+            run_dir.path(),
+            "Masked Dry Champ",
+            RunBrainSelector::Champion,
+            None,
+        )
+        .unwrap();
+        assert!(dry_entry.origin.mask_water_map);
+        save(lib_dir.path(), &dry_entry, false).unwrap();
+        let reloaded = load(lib_dir.path(), &dry_entry.slug).unwrap();
+        assert!(reloaded.origin.mask_water_map);
+
+        // LiveCreatureDriver built from a masked entry honors mask_water_map on real wet
+        // observations (bit-identical to clearing water_cells), while `.with_mask_water_map(false)`
+        // enables an explicit unmasked intervention.
+        let ep = scenario_clock::duck_swim::DuckSwimEpisode::new(
+            scenario_clock::duck_swim::DuckSwimCase {
+                seed: 42,
+                entrance_right: false,
+                width: 800,
+                height: 480,
+                kind: scenario_clock::duck_swim::DuckSwimKind::Submerged,
+            },
+        )
+        .unwrap();
+        let sensor = ep.shared_sensor().unwrap();
+        let full_obs = ep.observation(&sensor).unwrap();
+        assert!(
+            full_obs.geometry.water_cells.iter().any(|&w| w > 0.0),
+            "expected visible water pool from dry start bank"
+        );
+        let mut masked_obs = full_obs.clone();
+        masked_obs.geometry.water_cells.clear();
+
+        // Pick a deterministic genome whose output changes when water_cells is exposed (seed 42, idx 22).
+        let sensitive = C3Genome::random(42, 22);
+        let masked_entry = CreatureBrainEntry::new(
+            "masked-swimmer",
+            CreatureBrainOrigin {
+                name: "Masked Swimmer".into(),
+                task: CreatureTask::ClockDuck,
+                source_run_id: Some("run-ab-masked".into()),
+                generation: Some(10),
+                recipe: Some(crate::creature_task::recipe_id(CreatureTask::ClockDuck).into()),
+                notes: None,
+                mask_water_map: true,
+            },
+            sensitive.clone(),
+        )
+        .unwrap();
+
+        let mut masked_driver =
+            LiveCreatureDriver::from_entry(&masked_entry, BodyProfile::duck()).unwrap();
+        assert!(masked_driver.mask_water_map());
+        let mut ref_driver =
+            LiveCreatureDriver::from_genome("ref", "Ref", Arc::new(sensitive), BodyProfile::duck())
+                .unwrap();
+        let masked_ctrl = masked_driver.decide(&full_obs);
+        let ref_masked_ctrl = ref_driver.decide(&masked_obs);
+        assert_eq!(masked_ctrl, ref_masked_ctrl);
+
+        let mut intervention_driver =
+            LiveCreatureDriver::from_entry(&masked_entry, BodyProfile::duck())
+                .unwrap()
+                .with_mask_water_map(false);
+        assert!(!intervention_driver.mask_water_map());
+        ref_driver.reset();
+        let exposed_ctrl = intervention_driver.decide(&full_obs);
+        assert_eq!(exposed_ctrl, ref_driver.decide(&full_obs));
+        assert_ne!(
+            masked_ctrl, exposed_ctrl,
+            "sensitive genome must differ between matched masked transfer and unmasked intervention"
+        );
+
+        // Queuing an unmask edit for the next generation must NOT rewrite committed
+        // mask_water_map provenance for already-scored champions or genomes.
+        let mut next_cfg = trainer.config().clone();
+        next_cfg.generations = 2;
+        next_cfg.mask_water_map = false;
+        trainer.queue_edit(next_cfg).unwrap();
+        let after_edit_champ = build_entry_from_run_selected(
+            run_dir.path(),
+            "Champ After Queued Edit",
+            RunBrainSelector::Champion,
+            None,
+        )
+        .unwrap();
+        assert!(
+            after_edit_champ.origin.mask_water_map,
+            "queued unmask edit must not change committed champion mask provenance"
+        );
+        let champ_id = after_edit_champ.genome_id.clone();
+        let after_edit_by_id = build_entry_from_run_selected(
+            run_dir.path(),
+            "Genome After Queued Edit",
+            RunBrainSelector::Genome(&champ_id),
+            None,
+        )
+        .unwrap();
+        assert!(
+            after_edit_by_id.origin.mask_water_map,
+            "queued unmask edit must not change committed genome mask provenance"
+        );
+
+        // save_unique must treat masked vs visible entries of the same genome+name as distinct.
+        let dup_dir = tempfile::tempdir().unwrap();
+        let g = C3Genome::random(9, 0);
+        let masked_origin = CreatureBrainOrigin {
+            name: "Shared Weights".into(),
+            task: CreatureTask::ClockDuck,
+            source_run_id: Some("run-1".into()),
+            generation: Some(1),
+            recipe: Some(crate::creature_task::recipe_id(CreatureTask::ClockDuck).into()),
+            notes: None,
+            mask_water_map: true,
+        };
+        let visible_origin = CreatureBrainOrigin {
+            mask_water_map: false,
+            ..masked_origin.clone()
+        };
+        let saved_masked = save_unique(dup_dir.path(), masked_origin, g.clone()).unwrap();
+        let saved_visible = save_unique(dup_dir.path(), visible_origin, g).unwrap();
+        assert_ne!(saved_masked.slug, saved_visible.slug);
+        assert!(saved_masked.origin.mask_water_map);
+        assert!(!saved_visible.origin.mask_water_map);
     }
 }

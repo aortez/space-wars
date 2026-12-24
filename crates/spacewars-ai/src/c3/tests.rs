@@ -6,7 +6,7 @@ fn saved_genome_reproduces_tournament_draws_and_mutation() {
     let parent = C3Genome::random(42, 0);
     let restored = C3Genome::from_json(&parent.to_json().unwrap()).unwrap();
     assert_eq!(parent.id(), restored.id());
-    assert_eq!(parent.parameter_count(), 18_292);
+    assert_eq!(parent.parameter_count(), 19_836);
     assert_ne!(parent.id(), C3Genome::random(42, 1).id());
     let offspring = |genome: &C3Genome| {
         let mut draws = EvolutionDraws::new(42, 4, 2, b"offspring");
@@ -209,6 +209,7 @@ fn observation() -> CreatureObservation {
         self_goal: [0.; CREATURE_SELF_FEATURES.len()],
         geometry: PolicyGeometry {
             cells: vec![[0., 0.]; 1472],
+            water_cells: vec![],
             rays: vec![[0.; 4]; 128],
             nearest: [0.; 6],
             ray_sources: vec![],
@@ -222,15 +223,20 @@ fn observation() -> CreatureObservation {
 #[test]
 fn contributions_and_bias_reconstruct_every_inferred_action() {
     let initial = C3Genome::random(7, 2);
-    // Resetting every weight gives the zero biases values too.
-    let model = initial
+    // Resetting weights and assigning explicit non-zero actor biases guarantees
+    // every bias term participates in the reconstruction check regardless of
+    // with-replacement reset draws.
+    let mut mutated = initial
         .mutated(
             &mut EvolutionDraws::new(7, 1, 3, b"offspring"),
             0,
             usize::MAX,
             0.25,
         )
-        .unwrap();
+        .unwrap()
+        .file;
+    mutated.weights.get_mut("actor.bias").unwrap().values = vec![0.15, -0.25, 0.35, -0.1];
+    let model = C3Genome::from_file(mutated);
     let mut obs = observation();
     obs.self_goal[0] = -0.75;
     obs.geometry.cells[23] = [0.25, 0.5];
@@ -351,17 +357,21 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
     }
 
     let w = &genome.file.weights;
-    let mut map = vec![0.0; 4 * 23 * 64];
+    obs.geometry.water_cells = (0..23 * 64)
+        .map(|i| (((i * 7) % 5) as f32) * 0.25)
+        .collect();
+    let mut map = vec![0.0; 5 * 23 * 64];
     for r in 0..23 {
         for a in 0..64 {
             let i = r * 64 + a;
             map[i] = obs.geometry.cells[i][0];
             map[23 * 64 + i] = obs.geometry.cells[i][1];
-            map[2 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r] / DISTANCE_SCALE;
-            map[3 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r + 1] / DISTANCE_SCALE;
+            map[2 * 23 * 64 + i] = obs.geometry.water_cells[i];
+            map[3 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r] / DISTANCE_SCALE;
+            map[4 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r + 1] / DISTANCE_SCALE;
         }
     }
-    let m1 = ref_conv::<64>(&map, 4, 23, &w["conv1.weight"], &w["conv1.bias"]);
+    let m1 = ref_conv::<64>(&map, 5, 23, &w["conv1.weight"], &w["conv1.bias"]);
     let m2 = ref_conv::<32>(&m1, 8, 12, &w["conv2.weight"], &w["conv2.bias"]);
     let mut pooled = Vec::with_capacity(192);
     for c in 0..8 {
@@ -377,7 +387,8 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
     for i in 0..128 {
         let (sin_a, cos_a) = encoder::ray_bearing_sin_cos(i);
         ray_in[i] = obs.geometry.rays[i][0];
-        ray_in[128 + i] = obs.geometry.rays[i][1];
+        ray_in[128 + i] =
+            encoder::near_field_proximity(obs.geometry.rays[i][0], obs.geometry.rays[i][1]);
         ray_in[2 * 128 + i] = obs.geometry.rays[i][2];
         ray_in[3 * 128 + i] = obs.geometry.rays[i][3];
         ray_in[4 * 128 + i] = sin_a;
@@ -393,9 +404,7 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         }
     }
     let rf = ref_linear(&pooled_rays, &w["ray_fc.weight"], &w["ray_fc.bias"], true);
-    let q = ref_linear(&obs.self_goal, &w["query.weight"], &w["query.bias"], false);
     let mut objs = Vec::new();
-    let mut sc = Vec::new();
     for row in &obs.objects {
         if row[0] == 0.0 {
             continue;
@@ -407,23 +416,8 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
             true,
         );
         let o = ref_linear(&h, &w["object_fc2.weight"], &w["object_fc2.bias"], true);
-        sc.push(o.iter().zip(&q).map(|(a, b)| a * b).sum::<f32>() / (32.0_f32).sqrt());
         objs.push(o);
     }
-    let max = sc.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let ew: Vec<_> = sc.iter().map(|s| libm::expf(s - max)).collect();
-    let tot: f32 = ew.iter().sum();
-    let mut op = vec![0.0; 32];
-    for (o, weight) in objs.iter().zip(ew) {
-        for (dst, v) in op.iter_mut().zip(o) {
-            *dst += v * (weight / tot);
-        }
-    }
-    let mut x = obs.self_goal.to_vec();
-    x.extend(mf);
-    x.extend(rf);
-    x.extend(obs.geometry.nearest);
-    x.extend(op);
     let mut ref_h1 = [0.0_f32; TRUNK_UNITS];
     let mut ref_h2 = [0.0_f32; RECURRENT_UNITS];
     let alpha1: Vec<f32> = w["rec1.leak"]
@@ -437,8 +431,9 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         .map(|&l| (1.0 / (1.0 + libm::expf(-l))).clamp(LEAK_ALPHA_MIN, LEAK_ALPHA_MAX))
         .collect();
     let mut state = C3State::default();
-    // Run two consecutive steps so non-zero recurrent state in h1 (diagonal leaky)
-    // and h2 (16 fast leaky + 16 MGU latches) is verified against scalar f32 math.
+    // Run two consecutive steps so non-zero recurrent state in h1 (diagonal leaky),
+    // h2 (16 fast leaky + 16 MGU latches), AND top-down latch-conditioned object
+    // attention (`query` reading `[self_goal, prev_latch]`) are verified against scalar math.
     let zero_bias2 = Tensor {
         shape: vec![RECURRENT_UNITS],
         values: vec![0.0; RECURRENT_UNITS],
@@ -448,6 +443,27 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         values: vec![0.0; LATCH_UNITS],
     };
     for step in 0..2 {
+        let mut q_in = obs.self_goal.to_vec();
+        q_in.extend_from_slice(&ref_h2[FAST_RECURRENT_UNITS..]);
+        let q = ref_linear(&q_in, &w["query.weight"], &w["query.bias"], false);
+        let sc: Vec<f32> = objs
+            .iter()
+            .map(|o| o.iter().zip(&q).map(|(a, b)| a * b).sum::<f32>() / (32.0_f32).sqrt())
+            .collect();
+        let max = sc.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let ew: Vec<_> = sc.iter().map(|s| libm::expf(s - max)).collect();
+        let tot: f32 = ew.iter().sum();
+        let mut op = vec![0.0; 32];
+        for (o, weight) in objs.iter().zip(ew) {
+            for (dst, v) in op.iter_mut().zip(o) {
+                *dst += v * (weight / tot);
+            }
+        }
+        let mut x = obs.self_goal.to_vec();
+        x.extend(&mf);
+        x.extend(&rf);
+        x.extend(encoder::encode_near_field_nearest(&obs.geometry.nearest));
+        x.extend(op);
         let f1_x = ref_linear(&x, &w["fusion1.weight"], &w["fusion1.bias"], false);
         let rec1_w = &w["rec1.weight"].values;
         for i in 0..TRUNK_UNITS {
@@ -769,28 +785,36 @@ fn recurrent_state_persists_across_multi_second_horizon() {
         "coupled recurrent state should retain memory over 60 ticks, got mean sep {coupled_sep}",
     );
 
-    // Single-unit impulse retention |h_u(+1) - h_u(-1)|: the fastest leaky unit
-    // forgets within 1s while the slowest MGU latch retains strong separation
-    // across a 3-second (180-tick) horizon when its gate stays closed.
-    let mut fast_pos = C3State::default();
-    let mut fast_neg = C3State::default();
-    fast_pos.hidden[0] = 1.0;
-    fast_neg.hidden[0] = -1.0;
+    // Single-unit impulse retention |h_u(+1) - h_u(-1)| averaged across 8
+    // random seeds (avoiding single-seed gate-weight luck): the fastest leaky
+    // unit forgets within 1s while the slowest MGU latch retains strong
+    // separation across a 3-second (180-tick) horizon.
+    let mut fast_sum = 0.0_f32;
+    let mut slow_sum = 0.0_f32;
+    for seed in 0..8_u64 {
+        let g = C3Genome::random(seed, 0);
+        let mut fast_pos = C3State::default();
+        let mut fast_neg = C3State::default();
+        fast_pos.hidden[0] = 1.0;
+        fast_neg.hidden[0] = -1.0;
 
-    let mut slow_pos = C3State::default();
-    let mut slow_neg = C3State::default();
-    slow_pos.hidden[RECURRENT_UNITS - 1] = 1.0;
-    slow_neg.hidden[RECURRENT_UNITS - 1] = -1.0;
+        let mut slow_pos = C3State::default();
+        let mut slow_neg = C3State::default();
+        slow_pos.hidden[RECURRENT_UNITS - 1] = 1.0;
+        slow_neg.hidden[RECURRENT_UNITS - 1] = -1.0;
 
-    for _ in 0..180 {
-        genome.infer(&obs, &mut fast_pos).unwrap();
-        genome.infer(&obs, &mut fast_neg).unwrap();
-        genome.infer(&obs, &mut slow_pos).unwrap();
-        genome.infer(&obs, &mut slow_neg).unwrap();
+        for _ in 0..180 {
+            g.infer(&obs, &mut fast_pos).unwrap();
+            g.infer(&obs, &mut fast_neg).unwrap();
+            g.infer(&obs, &mut slow_pos).unwrap();
+            g.infer(&obs, &mut slow_neg).unwrap();
+        }
+        fast_sum += (fast_pos.hidden[0] - fast_neg.hidden[0]).abs();
+        slow_sum +=
+            (slow_pos.hidden[RECURRENT_UNITS - 1] - slow_neg.hidden[RECURRENT_UNITS - 1]).abs();
     }
-    let fast_sep = (fast_pos.hidden[0] - fast_neg.hidden[0]).abs();
-    let slow_sep =
-        (slow_pos.hidden[RECURRENT_UNITS - 1] - slow_neg.hidden[RECURRENT_UNITS - 1]).abs();
+    let fast_sep = fast_sum / 8.0;
+    let slow_sep = slow_sum / 8.0;
     assert!(
         slow_sep > 0.15 && slow_sep > fast_sep * 20.0,
         "slowest MGU latch should retain far more separation over 180 ticks than fastest leaky unit, got slow={slow_sep} fast={fast_sep}",
@@ -997,6 +1021,7 @@ fn recurrent_unit_mutation_couples_one_h2_unit_across_fusion2_rec2_and_actor() {
                     "latch_gate.bias",
                     "latch_gate.r_weight",
                     "latch_gate.x_weight",
+                    "query.weight",
                     "rec2.weight",
                 ]
             );
@@ -1006,6 +1031,27 @@ fn recurrent_unit_mutation_couples_one_h2_unit_across_fusion2_rec2_and_actor() {
                 changed_by_tensor["latch_gate.r_weight"],
                 RECURRENT_UNITS + LATCH_UNITS - 1
             );
+            assert_eq!(changed_by_tensor["query.weight"], OBJECT_QUERY_UNITS);
+            let unit = child.file.weights["fusion2.bias"]
+                .values
+                .iter()
+                .zip(&parent.file.weights["fusion2.bias"].values)
+                .position(|(a, b)| a != b)
+                .expect("mutated fusion2.bias unit");
+            assert!(unit >= FAST_RECURRENT_UNITS);
+            let m = unit - FAST_RECURRENT_UNITS;
+            let q_cols = CREATURE_SELF_FEATURES.len() + LATCH_UNITS;
+            let changed_query_indices: Vec<usize> = child.file.weights["query.weight"]
+                .values
+                .iter()
+                .zip(&parent.file.weights["query.weight"].values)
+                .enumerate()
+                .filter_map(|(idx, (a, b))| (a != b).then_some(idx))
+                .collect();
+            let expected_query_indices: Vec<usize> = (0..OBJECT_QUERY_UNITS)
+                .map(|row| row * q_cols + CREATURE_SELF_FEATURES.len() + m)
+                .collect();
+            assert_eq!(changed_query_indices, expected_query_indices);
         }
     }
     assert!(
@@ -1174,4 +1220,380 @@ fn soft_weight_decay_preserves_leak_logits_and_pulls_back_overgrown_actor() {
         rms_after < rms_before * 0.994,
         "expected overgrown actor RMS {rms_before} to shrink, got {rms_after}"
     );
+
+    // `query.weight` receives baseline readout decay at init RMS (0.15%) and
+    // stronger excess-RMS decay once inflated above 2x its fan-in=56 Xavier scale.
+    let q_init_before = inflated.file.weights["query.weight"].values[0];
+    let q_init_after = decayed.file.weights["query.weight"].values[0];
+    assert!(
+        (q_init_after - q_init_before * (1.0 - READOUT_BASE_WEIGHT_DECAY)).abs() < 1e-6,
+        "expected baseline readout decay on init-scale query.weight: {q_init_before} -> {q_init_after}"
+    );
+    let mut q_file = C3Genome::random(31, 0).file;
+    for w in &mut q_file.weights.get_mut("query.weight").unwrap().values {
+        *w *= 6.0;
+    }
+    let q_inflated = C3Genome::from_file(q_file);
+    let q_decayed = q_inflated.with_soft_weight_decay();
+    let q_rms = |g: &C3Genome| -> f32 {
+        let vals = &g.file.weights["query.weight"].values;
+        (vals.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / vals.len() as f64).sqrt() as f32
+    };
+    let q_rms_before = q_rms(&q_inflated);
+    let q_rms_after = q_rms(&q_decayed);
+    assert!(
+        q_rms_after < q_rms_before * 0.994,
+        "expected overgrown query.weight (fan-in 56) RMS {q_rms_before} to shrink, got {q_rms_after}"
+    );
+}
+
+#[test]
+fn topdown_latch_attention_steers_object_selection_and_respects_lesions() {
+    // Wire a minimal deterministic circuit where ONLY top-down query attention
+    // connects latch u31 to the actor output (rec2 and latch_gate stay zero):
+    // - objects[0] carries payload +1 -> embedding +e0
+    // - objects[1] carries payload -1 -> embedding -e0
+    // - latch u31 (+1 vs -1) flips query[0] sign -> softmax selects objects[0] vs objects[1]
+    // - pooled[0] passes through fusion1[0] -> fusion2[0] -> actor[0].
+    let mut file = C3Genome::random(53, 0).file;
+    for t in file.weights.values_mut() {
+        t.values.fill(0.0);
+    }
+    file.weights.get_mut("object_fc1.weight").unwrap().values[0] = 4.0;
+    file.weights.get_mut("object_fc2.weight").unwrap().values[0] = 4.0;
+    let q_cols = CREATURE_SELF_FEATURES.len() + LATCH_UNITS;
+    let m = LATCH_UNITS - 1;
+    let u = FAST_RECURRENT_UNITS + m;
+    file.weights.get_mut("query.weight").unwrap().values[CREATURE_SELF_FEATURES.len() + m] = 8.0;
+    let pooled_offset = CREATURE_SELF_FEATURES.len() + 16 + 16 + 6;
+    file.weights.get_mut("fusion1.weight").unwrap().values[pooled_offset] = 4.0;
+    file.weights.get_mut("rec1.leak").unwrap().values.fill(4.0);
+    file.weights.get_mut("fusion2.weight").unwrap().values[0] = 4.0;
+    file.weights.get_mut("rec2.leak").unwrap().values.fill(4.0);
+    file.weights.get_mut("actor.weight").unwrap().values[0] = 4.0;
+    assert_eq!(
+        file.weights["query.weight"].shape,
+        vec![OBJECT_QUERY_UNITS, q_cols]
+    );
+    let genome = C3Genome::from_file(file);
+
+    let mut obs = observation();
+    obs.objects[0][0] = 1.0;
+    obs.objects[0][1] = 1.0;
+    obs.objects[1][0] = 1.0;
+    obs.objects[1][1] = -1.0;
+
+    let mut pos_state = C3State::default();
+    pos_state.hidden[u] = 1.0;
+    let mut neg_state = C3State::default();
+    neg_state.hidden[u] = -1.0;
+
+    let out_pos = genome.infer_with_state(&obs, &pos_state).unwrap();
+    let out_neg = genome.infer_with_state(&obs, &neg_state).unwrap();
+    assert!(
+        out_pos[0] > 0.7 && out_neg[0] < -0.7,
+        "latch state should steer top-down attention across competing objects: pos={:?} neg={:?}",
+        out_pos,
+        out_neg
+    );
+
+    // NoSlowMem and NoMemory zero prev_h2[16..32] before encoding, removing the top-down shift.
+    for lesion in [C3Lesion::NoSlowMem, C3Lesion::NoMemory] {
+        let les_pos = genome
+            .infer_with_lesioned_state(&obs, &pos_state, lesion)
+            .unwrap();
+        let les_neg = genome
+            .infer_with_lesioned_state(&obs, &neg_state, lesion)
+            .unwrap();
+        assert_eq!(les_pos, les_neg);
+        assert!(
+            les_pos[0].abs() < 1e-5,
+            "{lesion:?}: neutral attention should cancel symmetric objects: {les_pos:?}"
+        );
+    }
+
+    // NoFastMem keeps latches intact, preserving the top-down attention shift through active_h2[0].
+    let fast_pos = genome
+        .infer_with_lesioned_state(&obs, &pos_state, C3Lesion::NoFastMem)
+        .unwrap();
+    let fast_neg = genome
+        .infer_with_lesioned_state(&obs, &neg_state, C3Lesion::NoFastMem)
+        .unwrap();
+    assert!(fast_pos[0] > 0.7 && fast_neg[0] < -0.7);
+
+    // inspect_lesioned exposes exact top-down softmax object_attention weights.
+    let mut s_pos = pos_state;
+    let tr_pos = genome.inspect(&obs, &mut s_pos).unwrap();
+    let mut s_neg = neg_state;
+    let tr_neg = genome.inspect(&obs, &mut s_neg).unwrap();
+    assert!(
+        tr_pos.object_attention[0] > 0.9 && tr_pos.object_attention[1] < 0.1,
+        "pos latch should focus object 0: {:?}",
+        &tr_pos.object_attention[..3]
+    );
+    assert!(
+        tr_neg.object_attention[1] > 0.9 && tr_neg.object_attention[0] < 0.1,
+        "neg latch should focus object 1: {:?}",
+        &tr_neg.object_attention[..3]
+    );
+    assert_eq!(tr_pos.object_attention[2], 0.0);
+    let mut s_slow = pos_state;
+    let tr_slow = genome
+        .inspect_lesioned(&obs, &mut s_slow, C3Lesion::NoSlowMem)
+        .unwrap();
+    assert!(
+        (tr_slow.object_attention[0] - 0.5).abs() < 1e-4
+            && (tr_slow.object_attention[1] - 0.5).abs() < 1e-4,
+        "NoSlowMem should equalize top-down attention: {:?}",
+        &tr_slow.object_attention[..2]
+    );
+    let mut s_no_obj = pos_state;
+    let tr_no_obj = genome
+        .inspect_lesioned(&obs, &mut s_no_obj, C3Lesion::NoObjects)
+        .unwrap();
+    assert!(tr_no_obj.object_attention.iter().all(|&w| w == 0.0));
+
+    // C3Lesion::NoTouch zeroes touch_e..touch_se and ledge_grip (self_goal[31..40]) only.
+    let mut touch_obs = obs.clone();
+    touch_obs.self_goal[0] = 0.42;
+    touch_obs.self_goal[31] = 1.0;
+    touch_obs.self_goal[39] = -1.0;
+    C3Lesion::NoTouch.apply_observation(&mut touch_obs);
+    assert_eq!(touch_obs.self_goal[0], 0.42);
+    assert!(touch_obs.self_goal[31..40].iter().all(|&v| v == 0.0));
+
+    // Numeric parity test across sparse slots with >= 4 active objects (covering the
+    // 4-wide batched production encoder), nonzero prev_latch, and every relevant lesion.
+    let rand_genome = C3Genome::random(91, 3);
+    let mut sparse_obs = obs.clone();
+    sparse_obs.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32];
+    for (i, slot) in sparse_obs.self_goal.iter_mut().enumerate() {
+        *slot = libm::sinf((i as f32) * 0.37) * 0.6;
+    }
+    let active_slots = [1_usize, 4, 9, 15, 22, 30];
+    for (k, &slot) in active_slots.iter().enumerate() {
+        sparse_obs.objects[slot][0] = 1.0;
+        for (c, val) in sparse_obs.objects[slot].iter_mut().enumerate().skip(1) {
+            *val = libm::cosf(((k * 13 + c) as f32) * 0.29) * 0.8;
+        }
+    }
+    let mut nonzero_state = C3State::default();
+    for (u, slot) in nonzero_state.hidden.iter_mut().enumerate() {
+        *slot = libm::cosf((u as f32) * 0.43) * 0.5;
+    }
+    let w = &rand_genome.file.weights;
+    let ref_linear = |x: &[f32], wt: &Tensor, b: &Tensor, act: bool| -> Vec<f32> {
+        let out_dim = wt.shape[0];
+        let in_dim = wt.shape[1];
+        (0..out_dim)
+            .map(|r| {
+                let sum = b.values[r]
+                    + (0..in_dim)
+                        .map(|c| wt.values[r * in_dim + c] * x[c])
+                        .sum::<f32>();
+                if act { libm::tanhf(sum) } else { sum }
+            })
+            .collect()
+    };
+    for lesion in [
+        C3Lesion::None,
+        C3Lesion::NoTouch,
+        C3Lesion::NoObjects,
+        C3Lesion::NoSlowMem,
+        C3Lesion::NoMemory,
+    ] {
+        let mut s = nonzero_state;
+        let tr = rand_genome
+            .inspect_lesioned(&sparse_obs, &mut s, lesion)
+            .unwrap();
+        let mut masked = sparse_obs.clone();
+        lesion.apply_observation(&mut masked);
+        let mask2 = lesion.hidden_mask_for(RECURRENT_UNITS);
+        let mut q_in = Vec::with_capacity(CREATURE_SELF_FEATURES.len() + LATCH_UNITS);
+        q_in.extend_from_slice(&masked.self_goal);
+        for m in 0..LATCH_UNITS {
+            let u = FAST_RECURRENT_UNITS + m;
+            q_in.push(if (mask2 >> u) & 1 != 0 {
+                nonzero_state.hidden[u]
+            } else {
+                0.0
+            });
+        }
+        let query = ref_linear(&q_in, &w["query.weight"], &w["query.bias"], false);
+        let inv_sqrt_32 = 1.0 / (32.0_f32).sqrt();
+        let mut raw_scores = Vec::new();
+        for (idx, row) in masked.objects.iter().enumerate() {
+            if row[0] != 0.0 {
+                let h = ref_linear(
+                    &row[1..],
+                    &w["object_fc1.weight"],
+                    &w["object_fc1.bias"],
+                    true,
+                );
+                let emb = ref_linear(&h, &w["object_fc2.weight"], &w["object_fc2.bias"], true);
+                let score = emb.iter().zip(&query).map(|(a, b)| a * b).sum::<f32>() * inv_sqrt_32;
+                raw_scores.push((idx, score));
+            }
+        }
+        let mut expected = [0.0_f32; 32];
+        if !raw_scores.is_empty() {
+            let max_s = raw_scores
+                .iter()
+                .map(|&(_, sc)| sc)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let exps: Vec<(usize, f32)> = raw_scores
+                .iter()
+                .map(|&(idx, sc)| (idx, libm::expf(sc - max_s)))
+                .collect();
+            let sum: f32 = exps.iter().map(|&(_, e)| e).sum();
+            for (idx, e) in exps {
+                expected[idx] = e / sum;
+            }
+        }
+        for i in 0..32 {
+            assert!(
+                (tr.object_attention[i] - expected[i]).abs() < 1e-5,
+                "lesion={lesion:?} slot={i}: got={} expected={}",
+                tr.object_attention[i],
+                expected[i]
+            );
+        }
+    }
+
+    // Out-of-range finite latch states (which could overflow query softmax) are rejected cleanly.
+    let mut bad_state = C3State::default();
+    bad_state.hidden[u] = f32::MAX;
+    let saved = bad_state;
+    assert!(genome.infer(&obs, &mut bad_state).is_err());
+    assert_eq!(bad_state, saved);
+    assert!(
+        genome
+            .infer_lesioned(&obs, &mut bad_state, C3Lesion::NoFastMem)
+            .is_err()
+    );
+    assert_eq!(bad_state, saved);
+}
+
+#[test]
+fn near_field_proximity_expands_close_range_contrast_and_stays_monotonic_with_zero_miss() {
+    use engine_rapier::world::polar::policy::DISTANCE_SCALE;
+
+    // Misses always map to 0.0 (continuous with infinite distance).
+    assert_eq!(encoder::near_field_proximity(0.0, 0.0), 0.0);
+    assert_eq!(encoder::near_field_proximity(0.0, 1.0), 0.0);
+
+    let at_body_lengths = |bl: f32| encoder::near_field_proximity(1.0, bl / DISTANCE_SCALE);
+    let p_skin = at_body_lengths(0.5); // 1r circular hull skin
+    let p_close = at_body_lengths(0.75); // 1.5r (0.5r clearance)
+    let p_half = at_body_lengths(2.0); // 4r (half-scale)
+    let p_far = at_body_lengths(37.5); // 75r max range
+    assert!((p_skin - 0.8).abs() < 1e-6, "p_skin={p_skin}");
+    assert!((p_half - 0.5).abs() < 1e-6, "p_half={p_half}");
+    assert!(p_skin > p_close && p_close > p_half && p_half > p_far && p_far > 0.0);
+    // Close 0.5r step gets >10x more contrast than raw linear d / 75r (0.0067).
+    assert!(p_skin - p_close > 0.07, "contrast={}", p_skin - p_close);
+
+    // Nearest-surface encoding scales distance and relative displacement cleanly.
+    let miss = encoder::encode_near_field_nearest(&[0.0, 0.5, 0.3, 0.4, 1.0, -1.0]);
+    assert_eq!(miss, [0.0; 6]);
+    let right_skin = [
+        1.0,
+        0.5 / DISTANCE_SCALE,
+        0.5 / DISTANCE_SCALE,
+        0.0,
+        0.25,
+        -0.5,
+    ];
+    let encoded = encoder::encode_near_field_nearest(&right_skin);
+    assert_eq!(encoded[0], 1.0);
+    assert!((encoded[1] - 0.8).abs() < 1e-6);
+    assert!((encoded[2] - 0.8).abs() < 1e-6);
+    assert_eq!(encoded[3], 0.0);
+    assert_eq!((encoded[4], encoded[5]), (0.25, -0.5));
+    let zero_d = encoder::encode_near_field_nearest(&[1.0, 0.0, 0.0, 0.0, 0.1, 0.2]);
+    assert_eq!(zero_d, [1.0, 1.0, 0.0, 0.0, 0.1, 0.2]);
+}
+
+#[test]
+fn water_map_empty_skip_is_bit_identical_to_zero_layer_and_lesions_mask_water_cleanly() {
+    use engine_rapier::world::polar::policy::{
+        SELF_DIVE_RECHARGING_INDEX, SELF_DIVE_RESERVE_INDEX, SELF_SUBMERGED_INDEX,
+    };
+
+    for seed in [1_u64, 7, 42] {
+        let genome = C3Genome::random(seed, 0);
+        let mut dry = observation();
+        for (i, slot) in dry.self_goal.iter_mut().enumerate() {
+            *slot = libm::sinf((i as f32) * 0.37) * 0.5;
+        }
+        dry.self_goal[26] = 1.0; // can_dive
+        dry.self_goal[SELF_SUBMERGED_INDEX] = 0.45;
+        dry.self_goal[SELF_DIVE_RESERVE_INDEX] = 0.6;
+        dry.self_goal[SELF_DIVE_RECHARGING_INDEX] = 1.0;
+        for (i, cell) in dry.geometry.cells.iter_mut().enumerate() {
+            *cell = [((i % 5) as f32) * 0.25, (((i * 3) % 5) as f32) * 0.25];
+        }
+
+        let mut zero_water = dry.clone();
+        zero_water.geometry.water_cells = vec![0.0; 1472];
+
+        let mut state_empty = C3State::default();
+        let mut state_zero = C3State::default();
+        for _ in 0..3 {
+            let a_empty = genome.infer(&dry, &mut state_empty).unwrap();
+            let a_zero = genome.infer(&zero_water, &mut state_zero).unwrap();
+            for (u, v) in a_empty.iter().zip(&a_zero) {
+                assert_eq!(u.to_bits(), v.to_bits(), "seed={seed}: {u} vs {v}");
+            }
+            for (u, v) in state_empty.h1.iter().zip(&state_zero.h1) {
+                assert_eq!(u.to_bits(), v.to_bits());
+            }
+            for (u, v) in state_empty.hidden.iter().zip(&state_zero.hidden) {
+                assert_eq!(u.to_bits(), v.to_bits());
+            }
+        }
+
+        // Non-zero water map changes output, and NoWaterMap restores the empty-map output bit-for-bit.
+        let mut wet = dry.clone();
+        wet.geometry.water_cells = (0..1472).map(|i| (((i * 11) % 5) as f32) * 0.25).collect();
+        let mut s_wet = C3State::default();
+        let a_wet = genome.infer(&wet, &mut s_wet).unwrap();
+        let mut s_dry0 = C3State::default();
+        let a_dry0 = genome.infer(&dry, &mut s_dry0).unwrap();
+        assert_ne!(a_wet, a_dry0, "water map must influence v8 outputs");
+
+        let mut s_masked = C3State::default();
+        let a_masked = genome
+            .infer_lesioned(&wet, &mut s_masked, C3Lesion::NoWaterMap)
+            .unwrap();
+        for (u, v) in a_masked.iter().zip(&a_dry0) {
+            assert_eq!(u.to_bits(), v.to_bits());
+        }
+        assert_eq!(s_masked, s_dry0);
+
+        // NoWater clears water_cells and resets water body state to dry rest.
+        let mut reset_obs = wet.clone();
+        C3Lesion::NoWater.apply_observation(&mut reset_obs);
+        assert!(reset_obs.geometry.water_cells.is_empty());
+        assert_eq!(reset_obs.self_goal[SELF_SUBMERGED_INDEX], 0.0);
+        assert_eq!(reset_obs.self_goal[SELF_DIVE_RESERVE_INDEX], 1.0);
+        assert_eq!(reset_obs.self_goal[SELF_DIVE_RECHARGING_INDEX], 0.0);
+
+        // Invalid water_cells length or NaN must be rejected.
+        let mut bad_len = dry.clone();
+        bad_len.geometry.water_cells = vec![0.0; 10];
+        assert!(
+            genome
+                .infer_with_state(&bad_len, &C3State::default())
+                .is_err()
+        );
+        let mut bad_nan = dry.clone();
+        bad_nan.geometry.water_cells = vec![0.0; 1472];
+        bad_nan.geometry.water_cells[42] = f32::NAN;
+        assert!(
+            genome
+                .infer_with_state(&bad_nan, &C3State::default())
+                .is_err()
+        );
+    }
 }

@@ -1,8 +1,8 @@
 //! The manifest is the commit point. Genome files and a generation's replay and
 //! summary are durable before it advances. A crashed append is truncated on resume.
 use super::{
-    Generation, GenerationSummary, TrainerConfig, reason,
-    selection::{Mutation, MutationPortfolio, NesState, PhaseTracker},
+    Generation, GenerationSummary, LiveChampion, TrainerConfig, reason,
+    selection::{Mutation, MutationPortfolio, NesState, PhaseTracker, SelectionKey},
 };
 use crate::{
     creature_task, duck_recipe,
@@ -104,6 +104,19 @@ pub(super) struct Checkpoint {
     /// Home island index that anchors the validated robust champion.
     #[serde(default)]
     pub champion_island: usize,
+    /// Previous NES base genome ID per island, used to detect distant leader
+    /// jumps (e.g. migrant takeover) and invalidate stale momentum deterministically.
+    #[serde(default)]
+    pub nes_bases: Vec<Option<String>>,
+    /// Global tie-averaged multi-objective selection keys aligned with
+    /// `population` when `config.swim_lesson` is enabled, persisted so exact
+    /// resume reproduces tournament parent selection, NES bases, and migration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selection_keys: Vec<SelectionKey>,
+    /// Separate dual-qualified live Clock candidate (dry retention + 2-way swimming)
+    /// tracked independently of the dry curriculum benchmark champion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_champion: Option<LiveChampion>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,6 +242,9 @@ impl Checkpoint {
             champion_override: None,
             portfolio: MutationPortfolio::default(),
             champion_island: 0,
+            nes_bases: Vec::new(),
+            selection_keys: Vec::new(),
+            live_champion: None,
         })
     }
     pub fn save(&self, dir: &Path) -> Result<(), String> {
@@ -391,6 +407,9 @@ impl Checkpoint {
         portfolio: MutationPortfolio,
         champion_island: usize,
         nes: &NesState,
+        nes_bases: Vec<Option<String>>,
+        selection_keys: Vec<SelectionKey>,
+        live_champion: Option<LiveChampion>,
     ) -> Result<Self, String> {
         let mut next = self.clone();
         next.completed = record.generation;
@@ -403,6 +422,9 @@ impl Checkpoint {
         next.champion_override = champion_override;
         next.portfolio = portfolio;
         next.champion_island = champion_island;
+        next.nes_bases = nes_bases;
+        next.selection_keys = selection_keys;
+        next.live_champion = live_champion;
         if record.robust.as_ref().is_some_and(|check| check.promoted) {
             retention::remember(&mut next.archive, &record.champion);
         }
@@ -634,6 +656,7 @@ mod tests {
                     samples: vec![fitness; 3],
                     fitness,
                     promoted: true,
+                    review: None,
                 }),
                 champion: Champion {
                     genome: genome_id,
@@ -650,6 +673,8 @@ mod tests {
                 curriculum_graduation: None,
                 behavior: None,
                 mutation_stats: None,
+                diversity: None,
+                swim: None,
             },
             current: replay.clone(),
             best: replay.clone(),

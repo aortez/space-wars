@@ -24,6 +24,7 @@ pub mod training_history;
 pub mod training_job;
 pub mod training_validation;
 pub mod training_workers;
+pub mod water_eval;
 
 use std::{
     collections::BTreeMap,

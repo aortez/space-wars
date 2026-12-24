@@ -470,7 +470,7 @@ impl SpacelingLabState {
         goal
     }
 
-    /// Emits a `creature_polar_v2` observation for the live lab spaceling,
+    /// Emits a `creature_polar_v3` observation for the live lab spaceling,
     /// rotated automatically to the local gravity-aligned upright frame.
     pub fn creature_observation_into(
         &self,
@@ -513,6 +513,10 @@ impl SpacelingLabState {
             },
             support: snap.support,
             energy_fraction: self.spaceling.energy(),
+            ledge_grip: 0.0,
+            submerged_fraction: 0.0,
+            dive_reserve_fraction: 0.0,
+            dive_recharging: false,
             can_run: false,
             can_dive: false,
         };

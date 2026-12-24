@@ -272,6 +272,75 @@ impl Pool {
         self.slopes.is_some()
     }
 
+    /// World-space bounding box `[min_x, max_x, min_y, max_y]` enclosing every
+    /// wet column of this pool (`volume > 0.0`), padded slightly outward so
+    /// `f32` AABB rejection never drops a boundary point that
+    /// [`Self::contains_point`] accepts. Returns `None` when disabled or dry.
+    pub fn wet_bounds(&self) -> Option<[f32; 4]> {
+        if !self.enabled {
+            return None;
+        }
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        let dx = self.spec.column_width;
+        for i in 0..self.volume.len() {
+            if self.volume[i] <= 0.0 {
+                continue;
+            }
+            let x0 = self.spec.left + i as f64 * dx;
+            let x1 = x0 + dx;
+            let bed_lo = match &self.slopes {
+                Some(edges) => edges[i][0].min(edges[i][1]),
+                None => self.spec.bed[i],
+            };
+            let surf = self.surface(i);
+            min_x = min_x.min(x0);
+            max_x = max_x.max(x1);
+            min_y = min_y.min(bed_lo);
+            max_y = max_y.max(surf);
+        }
+        if !min_x.is_finite() {
+            return None;
+        }
+        const PAD: f64 = 1.0e-4;
+        Some([
+            (min_x - PAD) as f32,
+            (max_x + PAD) as f32,
+            (min_y - PAD) as f32,
+            (max_y + PAD) as f32,
+        ])
+    }
+
+    /// Exact point membership test matching [`WaterWorld::sample_pools`]
+    /// without constructing a full [`Column`] or flow velocity.
+    pub fn contains_point(&self, point: Vec2) -> bool {
+        let x = point.x as f64;
+        let Some(i) = self.index(x) else {
+            return false;
+        };
+        if self.volume[i] <= 0.0 {
+            return false;
+        }
+        let y = point.y as f64;
+        if y > self.surface(i) {
+            return false;
+        }
+        let bed = match &self.slopes {
+            Some(edges) => {
+                let left = self.spec.left + i as f64 * self.spec.column_width;
+                let t = ((x - left) / self.spec.column_width).clamp(0.0, 1.0);
+                edges[i][0] + (edges[i][1] - edges[i][0]) * t
+            }
+            None => self.spec.bed[i],
+        };
+        if y < bed {
+            return false;
+        }
+        self.displacement.is_empty() || !self.displacement.contains(point)
+    }
+
     pub fn columns(&self) -> impl Iterator<Item = Column> + '_ {
         (0..if self.enabled { self.volume.len() } else { 0 }).map(|i| self.column(i))
     }

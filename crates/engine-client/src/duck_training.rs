@@ -211,6 +211,7 @@ struct Trend {
     /// A robust check made the generation's leader champion.
     promoted: bool,
     behavior: Option<GenerationBehavior>,
+    swim: Option<engine_agent::trainer::SwimSummary>,
     /// Share of [`MutationArm::ALL`] (`[Fine, Base, Explore, Layer, Head, Unit, Nes]`) from
     /// `mutation_stats` when available.
     mutation_arms: Option<[f32; MutationArm::ALL.len()]>,
@@ -249,6 +250,7 @@ impl Trend {
             champion_worse_exits: r.champion.fitness.worse.exits,
             promoted: r.robust.as_ref().is_some_and(|check| check.promoted),
             behavior: r.behavior,
+            swim: r.swim.clone(),
             mutation_arms,
             migrated: r.mutation_stats.as_ref().is_some_and(|ms| ms.migrated),
             champion_pinned: r
@@ -261,7 +263,7 @@ impl Trend {
 
 enum CompareMode {
     BothDoors {
-        champion: Arc<Replay>,
+        target: playback::PlaybackTarget,
         return_mode: i32,
         original: [Option<Playback>; 2],
     },
@@ -391,8 +393,10 @@ struct View {
     brain_lesion: C3Lesion,
     brain_save_notice: Option<String>,
     best_lens: inspector::BestLens,
-    random_course: Option<CreatureCase>,
+    random_course: Option<inspector::RandomCourse>,
     random_seq: u64,
+    swim_course: Option<scenario_clock::duck_swim::DuckSwimCase>,
+    swim_seq: u64,
     random_salt: u64,
     pending_challenge_adopt: bool,
     last_follow: bool,
@@ -413,8 +417,10 @@ struct View {
     /// tier baseline (including automatic graduation re-baselining).
     champ_tier_baseline: Option<(u8, usize, u32)>,
     last_behavior: Option<GenerationBehavior>,
+    last_swim: Option<engine_agent::trainer::SwimSummary>,
     chart_view: plot::ChartView,
     behavior_group: plot::BehaviorGroup,
+    swim_group: plot::SwimGroup,
     chart_scope: plot::ChartScope,
     stop_armed_until: Option<Instant>,
     system_history: VecDeque<(Option<f32>, f32)>,
@@ -845,11 +851,13 @@ impl Client {
         }
         match id {
             "training.duck.chart_view" => {
-                view.chart_view = view.chart_view.next();
+                view.chart_view = view.chart_view.next(view.has_swim());
             }
             "training.duck.term" => {
                 if view.chart_view == plot::ChartView::Behavior {
                     view.behavior_group = view.behavior_group.next();
+                } else if view.chart_view == plot::ChartView::Swim {
+                    view.swim_group = view.swim_group.next();
                 } else {
                     view.chart_view = plot::ChartView::Terms;
                     w.set_duck_term((w.get_duck_term() + 1) % TERM_COUNT);
@@ -869,17 +877,24 @@ impl Client {
                 view.chart_scope = view.chart_scope.next();
             }
             "training.duck.lens" => {
-                view.best_lens = view.best_lens.next();
+                view.best_lens = view.best_lens.next(view.has_swim());
                 view.pending_challenge_adopt = view.best_lens == inspector::BestLens::Challenge;
                 view.pinned_live_best = None;
                 match view.best_lens {
                     inspector::BestLens::Challenge => view.refresh_challenge_case(),
                     inspector::BestLens::Random => {
-                        if view
-                            .random_course
-                            .is_none_or(|c| c.pattern() != view.active_pattern())
-                        {
+                        if view.random_course.is_none_or(|c| match c {
+                            inspector::RandomCourse::Dry(case) => {
+                                case.pattern() != view.active_pattern()
+                            }
+                            inspector::RandomCourse::Swim(_) => !view.active_swim_enabled(),
+                        }) {
                             view.roll_random_course();
+                        }
+                    }
+                    inspector::BestLens::Swim => {
+                        if view.swim_course.is_none() {
+                            view.roll_swim_course();
                         }
                     }
                     inspector::BestLens::Best => {}
@@ -1246,6 +1261,8 @@ impl View {
             best_lens: inspector::BestLens::Best,
             random_course: None,
             random_seq: 0,
+            swim_course: None,
+            swim_seq: 0,
             random_salt: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(1, |d| d.as_nanos() as u64)
@@ -1267,8 +1284,10 @@ impl View {
             last_curriculum_tier: None,
             champ_tier_baseline: None,
             last_behavior: None,
+            last_swim: None,
             chart_view: plot::ChartView::Progress,
             behavior_group: plot::BehaviorGroup::Skills,
+            swim_group: plot::SwimGroup::Stages,
             chart_scope: plot::ChartScope::All,
             stop_armed_until: None,
             system_history: VecDeque::with_capacity(SYSTEM_HISTORY_LEN),
@@ -1372,6 +1391,7 @@ impl View {
         self.brain_save_notice = None;
         self.best_lens = inspector::BestLens::Best;
         self.random_course = None;
+        self.swim_course = None;
         self.pending_challenge_adopt = false;
         self.last_follow = true;
         self.challenge.reset();
@@ -1395,8 +1415,10 @@ impl View {
         self.last_curriculum_tier = None;
         self.champ_tier_baseline = None;
         self.last_behavior = None;
+        self.last_swim = None;
         self.chart_view = plot::ChartView::Progress;
         self.behavior_group = plot::BehaviorGroup::Skills;
+        self.swim_group = plot::SwimGroup::Stages;
         self.chart_scope = plot::ChartScope::All;
         self.stop_armed_until = None;
         w.set_duck_chart_view_label(self.chart_view.label().into());
@@ -1543,6 +1565,19 @@ impl View {
         Ok(())
     }
 
+    fn has_swim(&self) -> bool {
+        self.config.swim_lesson
+            || self.last_swim.is_some()
+            || self.history.iter().any(|g| g.swim.is_some())
+    }
+
+    fn active_swim_enabled(&self) -> bool {
+        self.scored_config
+            .as_ref()
+            .unwrap_or(&self.config)
+            .swim_lesson
+    }
+
     fn apply_summary(&mut self, record: &GenerationSummary) {
         self.scored_config = Some(record.config.clone());
         self.last_phase = Some(record.phase);
@@ -1550,6 +1585,7 @@ impl View {
         self.last_elapsed_seconds = record.elapsed_seconds;
         self.last_mutation = Some(record.mutation);
         self.last_behavior = record.behavior;
+        self.last_swim = record.swim.clone();
         if let Some(grad) = &record.curriculum_graduation {
             self.last_curriculum_tier = Some(grad.to_tier);
             self.champ_tier_baseline = Some((
@@ -2081,8 +2117,26 @@ impl View {
         );
         w.set_duck_phase_badge(phase_label.into());
         w.set_duck_phase_tone(phase_tone);
-        let (beh_summary, beh_alert, beh_tone) =
+        let (mut beh_summary, beh_alert, beh_tone) =
             behavior_summary_and_alert(score_cfg.task, self.last_behavior);
+        if let Some(swim) = &self.last_swim {
+            let live_tag = swim.live_champion.as_ref().map_or_else(String::new, |l| {
+                format!(" · Live G{} ({}/4)", l.generation, l.swim_both_ways)
+            });
+            let swim_str = format!(
+                "Swim {:.0}% (2w {:.0}%) · Dive {:.0}t · Sup {:.0}t{live_tag}",
+                swim.completion_fraction * 100.0,
+                swim.both_ways_fraction * 100.0,
+                swim.mean_dive_ticks,
+                swim.mean_suppressed_dive_ticks,
+            );
+            if beh_summary.is_empty() {
+                beh_summary = swim_str;
+            } else {
+                beh_summary.push_str(" · ");
+                beh_summary.push_str(&swim_str);
+            }
+        }
         w.set_duck_behavior_summary(beh_summary.into());
         w.set_duck_behavior_alert(beh_alert.into());
         w.set_duck_behavior_alert_tone(beh_tone);
@@ -2230,9 +2284,17 @@ impl View {
         let index = w.get_duck_term().clamp(0, names.len() as i32 - 1) as usize;
         let scoped = self.chart_scope.slice(&self.history);
         let (width, height) = self.plot_size.get();
-        let plot = plot::build_view(scoped, self.chart_view, index, self.behavior_group, width);
+        let plot = plot::build_view_with_swim(
+            scoped,
+            self.chart_view,
+            index,
+            self.behavior_group,
+            self.swim_group,
+            width,
+        );
         let sub_label = match self.chart_view {
             plot::ChartView::Behavior => self.behavior_group.label(),
+            plot::ChartView::Swim => self.swim_group.label(),
             plot::ChartView::Terms => names[index],
             _ => "",
         };
@@ -2584,7 +2646,8 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
             1 => "Overhangs",
             2 => "Forks",
             3 => "Parkour 2D",
-            _ => "Dense 2D",
+            4 => "Dense 2D",
+            _ => "Digits",
         },
         CreatureTask::SpacelingFlat => match tier {
             0 => "Flat Gaps",
@@ -3134,6 +3197,7 @@ mod tests {
             child_beat_parent_fraction: 0.4,
             child_survived_fraction: 0.5,
             leader_arm: Some(MutationArm::Head),
+            nes_resets: 0,
             arms: MutationArm::ALL
                 .into_iter()
                 .enumerate()
@@ -3183,6 +3247,8 @@ mod tests {
             curriculum_graduation: None,
             behavior: None,
             mutation_stats: None,
+            diversity: None,
+            swim: None,
         }
     }
 
@@ -3354,6 +3420,7 @@ mod tests {
                 right_exit_fraction: 0.2,
                 wall_jumps_per_visit: 0.0,
                 wall_slide_fraction: 0.0,
+                ..Default::default()
             }),
         );
         assert!(summary.contains("Run 99%"));
@@ -3380,6 +3447,7 @@ mod tests {
                 right_exit_fraction: 0.5,
                 wall_jumps_per_visit: 1.4,
                 wall_slide_fraction: 0.04,
+                ..Default::default()
             }),
         );
         assert!(
@@ -3410,7 +3478,11 @@ mod tests {
         );
         assert_eq!(
             curriculum_badge(&auto_2d, Some(4), Some((4, 6, 6))),
-            "2D Auto · T4 Dense 2D (max)"
+            "2D Auto · T4 Dense 2D (5/5→T5)"
+        );
+        assert_eq!(
+            curriculum_badge(&auto_2d, Some(5), Some((5, 6, 6))),
+            "2D Auto · T5 Digits (max)"
         );
     }
 
@@ -4169,9 +4241,39 @@ mod tests {
         w.set_training_preview_mode(2);
         view.source = Some(RunSource::Local(PathBuf::from(".")));
 
-        // Pick two genomes on a Steps case where pane 1 has a future event >240
-        // ticks ahead so Next Event spans multiple asynchronous polls.
-        let left_genome = Arc::new(C3Genome::random(51, 0));
+        // Build deterministic constant-action genomes independent of C3 parameter layout:
+        // - `right_genome` stands still without jumping, grabbing ledges, or reaching
+        //   waypoints, so its only future event is the pre-terminal marker (~4020 ticks),
+        //   guaranteeing Next Event spans many asynchronous polls.
+        // - `left_genome` sprints steadily rightward so it falls quickly into the first
+        //   Parkour gap for the unequal-length synchronization check below.
+        let constant_genome = |seed: u64, bias: [f32; 4]| {
+            let mut doc: serde_json::Value =
+                serde_json::from_slice(&C3Genome::random(seed, 0).to_json().unwrap()).unwrap();
+            let weights = doc
+                .get_mut("weights")
+                .and_then(serde_json::Value::as_object_mut)
+                .expect("C3 JSON weights object");
+            for (name, tensor) in weights.iter_mut() {
+                let values = tensor
+                    .get_mut("values")
+                    .and_then(serde_json::Value::as_array_mut)
+                    .expect("tensor values array");
+                if name == "actor.bias" {
+                    for (slot, val) in values.iter_mut().zip(bias) {
+                        *slot = serde_json::json!(val);
+                    }
+                } else {
+                    for slot in values.iter_mut() {
+                        *slot = serde_json::json!(0.0);
+                    }
+                }
+            }
+            let bytes = serde_json::to_vec(&doc).unwrap();
+            Arc::new(C3Genome::from_json(&bytes).unwrap())
+        };
+        let left_genome = constant_genome(51, [1.0, -1.0, 1.0, 0.0]);
+        let right_genome = constant_genome(52, [0.0, -1.0, 0.0, 0.0]);
         let case = engine_agent::creature_task::qualification_cases(
             CreatureTask::ClockDuck,
             1,
@@ -4195,77 +4297,54 @@ mod tests {
                 thread::sleep(Duration::from_millis(1));
             }
         };
-        let try_sync_both_to = |view: &mut View, w: &MainWindow, tick: u64| -> bool {
+        let sync_both_to = |view: &mut View, w: &MainWindow, tick: u64| {
             view.paired_nav = Some(inspector::PairedNav::Seek { target: tick });
             for p in view.playing.iter_mut().flatten() {
                 p.request_seek(tick);
             }
             wait_nav(view, w);
-            view.playing[0].as_ref().unwrap().current_tick() == tick
-                && view.playing[1].as_ref().unwrap().current_tick() == tick
+            assert_eq!(view.playing[0].as_ref().unwrap().current_tick(), tick);
+            assert_eq!(view.playing[1].as_ref().unwrap().current_tick(), tick);
         };
-        let sync_both_to = |view: &mut View, w: &MainWindow, tick: u64| {
-            assert!(
-                try_sync_both_to(view, w, tick),
-                "expected both panes to reach tick {tick}"
-            );
-        };
-        let load_pair_at =
-            |view: &mut View, w: &MainWindow, right: &Arc<C3Genome>, tick: u64| -> bool {
-                view.playing = Default::default();
-                view.paired_nav = None;
-                view.pending_step = false;
-                w.set_training_preview_speed(3);
-                w.set_duck_inspect(1);
-                w.set_training_preview_mode(2);
-                view.compare = Some(CompareMode::ArchetypePair {
-                    left_heading: "Archive G1".into(),
-                    left_label: "Archive".into(),
-                    left_gen: 1,
-                    left_genome: Arc::clone(&left_genome),
-                    right_heading: "Current G1".into(),
-                    right_label: "Current".into(),
-                    right_gen: 1,
-                    right_genome: Arc::clone(right),
-                    case,
-                    return_mode: 2,
-                    original: Default::default(),
-                });
-                view.sync_compare_properties(w);
-                view.play(w);
-                try_sync_both_to(view, w, tick)
-            };
-
-        // Find a pane-1 genome and origin tick whose actual resolved next event
-        // sits more than 2 * SEEK_TICKS_PER_POLL (240 ticks) ahead while both
-        // panes stay alive to the destination, so Next Event always spans
-        // multiple asynchronous polls regardless of worker scheduling speed.
-        let (right_genome, origin_tick) = (52_u64..100)
-            .find_map(|seed| {
-                let candidate = Arc::new(C3Genome::random(seed, 0));
-                [441_u64, 520, 620, 720, 820, 920, 120, 240]
-                    .into_iter()
-                    .find_map(|t| {
-                        if !load_pair_at(&mut view, &w, &candidate, t) {
-                            return None;
-                        }
-                        view.brain_command(&w, "training.duck.brain.next_event")
-                            .unwrap();
-                        wait_nav(&mut view, &w);
-                        let t0 = view.playing[0].as_ref().unwrap().current_tick();
-                        let t1 = view.playing[1].as_ref().unwrap().current_tick();
-                        (t0 == t1 && t1.saturating_sub(t) > 240)
-                            .then(|| (Arc::clone(&candidate), t))
-                    })
-            })
-            .expect("expected a pane-1 genome with a tick whose Next Event is >240 ticks ahead");
-
         let fresh_pair_at = |view: &mut View, w: &MainWindow, tick: u64| {
-            assert!(
-                load_pair_at(view, w, &right_genome, tick),
-                "expected both panes to reach tick {tick}"
-            );
+            view.playing = Default::default();
+            view.paired_nav = None;
+            view.pending_step = false;
+            w.set_training_preview_speed(3);
+            w.set_duck_inspect(1);
+            w.set_training_preview_mode(2);
+            view.compare = Some(CompareMode::ArchetypePair {
+                left_heading: "Archive G1".into(),
+                left_label: "Archive".into(),
+                left_gen: 1,
+                left_genome: Arc::clone(&left_genome),
+                right_heading: "Current G1".into(),
+                right_label: "Current".into(),
+                right_gen: 1,
+                right_genome: Arc::clone(&right_genome),
+                case,
+                return_mode: 2,
+                original: Default::default(),
+            });
+            view.sync_compare_properties(w);
+            view.play(w);
+            sync_both_to(view, w, tick);
         };
+
+        // Find a tick on pane 1 whose actual resolved next event sits more than
+        // 2 * SEEK_TICKS_PER_POLL (240 ticks) ahead so Next Event always spans
+        // multiple asynchronous polls regardless of worker scheduling speed.
+        let origin_tick = [441_u64, 520, 620, 720, 820, 920, 120, 240]
+            .into_iter()
+            .find(|&t| {
+                fresh_pair_at(&mut view, &w, t);
+                view.brain_command(&w, "training.duck.brain.next_event")
+                    .unwrap();
+                wait_nav(&mut view, &w);
+                let landed = view.playing[1].as_ref().unwrap().current_tick();
+                landed.saturating_sub(t) > 240
+            })
+            .expect("pane 1 must have a tick whose Next Event is >240 ticks ahead");
 
         // 1. Switch focus while a fresh Next Event EventSearch is in flight on pane 1.
         fresh_pair_at(&mut view, &w, origin_tick);
@@ -4767,12 +4846,12 @@ mod tests {
         view.sync_compare_properties(&w);
         view.play(&w);
         assert_eq!(w.get_duck_best_lens_label(), "Random");
-        assert_eq!(w.get_duck_right_heading(), "Random course");
+        assert_eq!(w.get_duck_right_heading(), "Random · Steps");
         let first_case = view.random_course.expect("first random course");
-        assert_eq!(
-            first_case.pattern(),
-            CoursePattern::ClockDuck(Pattern::Steps)
-        );
+        assert!(matches!(
+            first_case,
+            inspector::RandomCourse::Dry(c) if c.pattern() == CoursePattern::ClockDuck(Pattern::Steps)
+        ));
 
         // Drive playback until terminal and trigger 2s post-visit dwell -> rolls a new course.
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -4820,5 +4899,425 @@ mod tests {
         assert_eq!(w.get_duck_inspect(), 1);
         view.brain_command(&w, "training.duck.brain.best").unwrap();
         assert_eq!(w.get_duck_inspect(), -1);
+    }
+
+    #[test]
+    fn swim_lens_and_chart_cycle_appear_only_for_swim_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut trainer = Trainer::new(
+            TrainerConfig {
+                population: 4,
+                cases_per_generation: 1,
+                generations: 1,
+                seed: 23,
+                case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
+                swim_lesson: true,
+                ..Default::default()
+            },
+            dir.path().to_path_buf(),
+        )
+        .unwrap();
+        let g1 = trainer.run_generation().unwrap();
+        assert!(g1.swim.is_some());
+
+        let (w, mut view) = make_test_view();
+        // Dry run before any swim summary: Swim lens and Swim chart are omitted.
+        view.config.swim_lesson = false;
+        assert!(!view.has_swim());
+        assert_eq!(
+            inspector::BestLens::Random.next(view.has_swim()),
+            inspector::BestLens::Best
+        );
+
+        // Swim-enabled run exposes Swim in both BestLens and ChartView cycles.
+        view.config.swim_lesson = true;
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.set_training_preview_mode(2);
+        w.set_training_preview_speed(0);
+        w.set_training_preview_follow(true);
+        view.source = Some(RunSource::Local(dir.path().to_path_buf()));
+        view.event(&w, Event::Finished(Box::new(g1)));
+        view.state = State::Running;
+        view.publish(&w);
+
+        assert!(view.has_swim());
+        assert_eq!(
+            inspector::BestLens::Random.next(view.has_swim()),
+            inspector::BestLens::Swim
+        );
+        assert!(
+            w.get_duck_behavior_summary().contains("Swim"),
+            "behavior summary should include compact swim readout: {}",
+            w.get_duck_behavior_summary()
+        );
+
+        // Switch pane 1 into Swim lens, verify live playback boots and Next rolls a new swim seed.
+        view.best_lens = inspector::BestLens::Swim;
+        view.roll_swim_course();
+        view.sync_compare_properties(&w);
+        view.play(&w);
+        assert_eq!(w.get_duck_best_lens_label(), "Swim");
+        let first_swim = view.swim_course.expect("first swim case");
+        assert_eq!(
+            w.get_duck_right_heading(),
+            format!("Swim · {}", first_swim.kind.label())
+        );
+        view.advance_random_course(&w);
+        assert_eq!(view.best_lens, inspector::BestLens::Swim);
+        let second_swim = view.swim_course.expect("second swim case");
+        assert_ne!(first_swim.seed, second_swim.seed);
+        assert_ne!(first_swim.entrance_right, second_swim.entrance_right);
+
+        // Switch chart into Swim and cycle sub-groups (Stages -> Controls).
+        view.chart_view = plot::ChartView::Swim;
+        view.publish(&w);
+        assert_eq!(w.get_duck_chart_view_label(), "Swim");
+        assert_eq!(w.get_duck_chart_sub_label(), "Stages");
+        view.swim_group = view.swim_group.next();
+        view.publish(&w);
+        assert_eq!(w.get_duck_chart_sub_label(), "Controls");
+    }
+
+    #[test]
+    fn swim_inspector_preserves_swimmer_identity_and_mask_across_both_doors_edit_save_and_unpin() {
+        use engine_agent::trainer::{
+            CurriculumReviewMode, LiveChampion, LiveChampionContext, MirrorAggregation,
+        };
+        use scenario_clock::duck_swim::DuckSwimPairFitness;
+
+        let root = tempfile::tempdir().unwrap();
+        let run_dir = root.path().join("duck-runs").join("run-masked");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let mut trainer = Trainer::new(
+            TrainerConfig {
+                population: 4,
+                islands: 1,
+                migration_interval: 0,
+                cases_per_generation: 1,
+                generations: 2,
+                seed: 37,
+                case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
+                swim_lesson: true,
+                mask_water_map: true,
+                ..Default::default()
+            },
+            run_dir.clone(),
+        )
+        .unwrap();
+        let g1 = trainer.run_generation().unwrap();
+        let dry_champ_id = g1.champion.genome.clone();
+        let dry_champ_fit = g1.champion.fitness;
+
+        // Pick a second distinct genome stored in the run as a masked LiveChampion.
+        let snapshot = Trainer::read_snapshot(&run_dir).unwrap();
+        let swimmer_id = snapshot
+            .population
+            .iter()
+            .map(|m| m.genome.id().to_owned())
+            .find(|id| *id != dry_champ_id)
+            .expect("distinct population member");
+        let live_ctx = LiveChampionContext {
+            tier: g1.curriculum_tier,
+            case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
+            cases_per_generation: 1,
+            curriculum_review: CurriculumReviewMode::Mixed,
+            mirror_aggregation: MirrorAggregation::default(),
+            mask_water_map: true,
+        };
+
+        let (w, mut view) = make_test_view();
+        view.local_root = root.path().join("duck-runs");
+        view.config.swim_lesson = true;
+        view.config.mask_water_map = true;
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.window().set_size(slint::LogicalSize::new(1024., 768.));
+        w.set_training_preview_mode(2);
+        w.set_training_preview_speed(0);
+        w.set_training_preview_follow(true);
+        view.source = Some(RunSource::Local(run_dir));
+        view.event(&w, Event::Finished(Box::new(g1)));
+        view.last_swim.as_mut().unwrap().live_champion = Some(LiveChampion {
+            genome: swimmer_id.clone(),
+            generation: 1,
+            context: live_ctx,
+            dry_fitness: dry_champ_fit,
+            swim_both_ways: 3,
+            swim_completed: 7,
+            swim_visits: 8,
+            swim_median: DuckSwimPairFitness::default(),
+        });
+        view.state = State::Running;
+        view.publish(&w);
+
+        // Open Swim lens and inspect pane 1: should show LiveChampion (swimmer_id, masked).
+        view.best_lens = inspector::BestLens::Swim;
+        let rolled = view.roll_swim_course();
+        view.sync_compare_properties(&w);
+        view.play(&w);
+        view.brain_command(&w, "training.duck.brain.best").unwrap();
+        view.play(&w);
+        assert_eq!(w.get_duck_inspect(), 1);
+        match view.playing[1].as_ref().unwrap().target() {
+            playback::PlaybackTarget::LiveSwim {
+                genome_id,
+                mask_water_map,
+                case,
+                ..
+            } => {
+                assert_eq!(genome_id, &swimmer_id);
+                assert!(*mask_water_map);
+                assert_eq!(case.seed, rolled.seed);
+            }
+            _ => panic!("expected LiveSwim on pane 1"),
+        }
+
+        // Trigger Both doors: BOTH panes must stay on swimmer_id + same swim seed + masked,
+        // differing ONLY in Left vs Right bank!
+        view.brain_command(&w, "training.duck.brain.compare")
+            .unwrap();
+        view.play(&w);
+        assert_eq!(w.get_duck_left_heading(), "Left bank");
+        assert_eq!(w.get_duck_right_heading(), "Right bank");
+        for (pane_idx, expected_right) in [(0, false), (1, true)] {
+            let player = view.playing[pane_idx].as_ref().expect("compare pane");
+            assert_eq!(player.entrance_right(), expected_right);
+            match player.target() {
+                playback::PlaybackTarget::LiveSwim {
+                    genome_id,
+                    mask_water_map,
+                    case,
+                    ..
+                } => {
+                    assert_eq!(genome_id, &swimmer_id);
+                    assert!(*mask_water_map);
+                    assert_eq!(case.seed, rolled.seed);
+                }
+                _ => panic!("Both doors must keep LiveSwim on pane {pane_idx}"),
+            }
+        }
+
+        // End comparison, change current editable config mask to false while pinned, and Save:
+        // saved entry must keep swimmer_id AND mask_water_map == true.
+        view.brain_command(&w, "training.duck.brain.compare")
+            .unwrap();
+        view.config.mask_water_map = false;
+        view.play(&w);
+        view.brain_command(&w, "training.duck.brain.save").unwrap();
+        let lib_dir = engine_agent::creature_brains::library_dir(root.path());
+        let catalog = engine_agent::creature_brains::list(&lib_dir);
+        assert_eq!(catalog.entries.len(), 1);
+        assert_eq!(catalog.entries[0].genome_id, swimmer_id);
+        assert!(
+            catalog.entries[0].origin.mask_water_map,
+            "saving inspected masked swimmer must preserve mask_water_map=true even after config edit"
+        );
+
+        // Close inspector (resuming follow) and play: swimmer still runs with its qualification mask=true.
+        view.brain_command(&w, "training.duck.brain.close").unwrap();
+        view.playing[1] = None;
+        view.play(&w);
+        match view.playing[1].as_ref().unwrap().target() {
+            playback::PlaybackTarget::LiveSwim {
+                genome_id,
+                mask_water_map,
+                ..
+            } => {
+                assert_eq!(genome_id, &swimmer_id);
+                assert!(
+                    *mask_water_map,
+                    "unpinned swimmer must retain its LiveChampion qualification mask=true"
+                );
+            }
+            _ => panic!("expected LiveSwim after closing inspector"),
+        }
+    }
+
+    #[test]
+    fn random_lens_mixes_dry_and_swim_with_same_champion_and_water_mask() {
+        use engine_agent::trainer::{
+            CurriculumReviewMode, LiveChampion, LiveChampionContext, MirrorAggregation,
+        };
+        use scenario_clock::duck_swim::{DuckSwimKind, DuckSwimPairFitness};
+
+        let root = tempfile::tempdir().unwrap();
+        let run_dir = root.path().join("duck-runs").join("run-random-mix");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let mut trainer = Trainer::new(
+            TrainerConfig {
+                population: 4,
+                islands: 1,
+                migration_interval: 0,
+                cases_per_generation: 1,
+                generations: 2,
+                seed: 41,
+                case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
+                swim_lesson: true,
+                swim_bank_exit_fraction: 0.25,
+                swim_bank_return_fraction: 0.25,
+                mask_water_map: true,
+                ..Default::default()
+            },
+            run_dir.clone(),
+        )
+        .unwrap();
+        let g1 = trainer.run_generation().unwrap();
+        let dry_champ_id = g1.champion.genome.clone();
+        let snapshot = Trainer::read_snapshot(&run_dir).unwrap();
+        let distinct_live_id = snapshot
+            .population
+            .iter()
+            .map(|m| m.genome.id().to_owned())
+            .find(|id| id != &dry_champ_id)
+            .expect("distinct live champion candidate");
+
+        let (w, mut view) = make_test_view();
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.set_training_preview_mode(2);
+        w.set_training_preview_speed(0);
+        w.set_training_preview_follow(true);
+        view.source = Some(RunSource::Local(run_dir));
+        view.event(&w, Event::Finished(Box::new(g1)));
+        // Attach a distinct LiveChampion AND edit config mask to false to verify Random:
+        // (1) stays on the SAME dry champion for both dry and wet visits (never swapping
+        //     to LiveChampion on wet visits), and
+        // (2) preserves the committed scored_config mask_water_map=true.
+        if let Some(swim) = view.last_swim.as_mut() {
+            swim.live_champion = Some(LiveChampion {
+                genome: distinct_live_id,
+                generation: 1,
+                context: LiveChampionContext {
+                    tier: Some(0),
+                    case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
+                    cases_per_generation: 1,
+                    curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
+                    mirror_aggregation: MirrorAggregation::ByDoor,
+                    mask_water_map: false,
+                },
+                dry_fitness: Default::default(),
+                swim_both_ways: 2,
+                swim_completed: 6,
+                swim_visits: 8,
+                swim_median: DuckSwimPairFitness::default(),
+            });
+        }
+        view.config.mask_water_map = false;
+        view.state = State::Running;
+        view.publish(&w);
+
+        view.best_lens = inspector::BestLens::Random;
+        view.random_salt = 1;
+        let mut dry_count = 0usize;
+        let mut swim_count = 0usize;
+        let mut dry_doors = [0usize; 2];
+        let mut swim_banks = [0usize; 2];
+        let mut saw_bank_exit = false;
+        let mut saw_bank_return = false;
+        for step in 1_u64..=42 {
+            let rolled = view.roll_random_course();
+            let expected_seed = inspector::splitmix64(1_u64 ^ step);
+            let expected_right = step.is_multiple_of(2);
+            view.playing[1] = None;
+            view.sync_compare_properties(&w);
+            view.play(&w);
+            let player = view.playing[1].as_ref().expect("random playback active");
+            match rolled {
+                inspector::RandomCourse::Dry(case) => {
+                    dry_count += 1;
+                    dry_doors[usize::from(case.entrance_right())] += 1;
+                    assert_eq!(case.entrance_right(), expected_right);
+                    assert_eq!(w.get_duck_right_heading(), "Random · Steps");
+                    match player.target() {
+                        playback::PlaybackTarget::LiveGenome { genome, .. } => {
+                            assert_eq!(genome.id(), dry_champ_id);
+                        }
+                        _ => panic!("expected LiveGenome for dry Random draw"),
+                    }
+                }
+                inspector::RandomCourse::Swim(case) => {
+                    let expected_pair =
+                        scenario_clock::duck_swim::DuckSwimCase::pair_for_seed_with_bank_lessons(
+                            expected_seed,
+                            0.25,
+                            0.25,
+                        );
+                    assert_eq!(case, expected_pair[usize::from(expected_right)]);
+                    swim_count += 1;
+                    swim_banks[usize::from(case.entrance_right)] += 1;
+                    if case.kind == DuckSwimKind::BankExit {
+                        saw_bank_exit = true;
+                    }
+                    if case.kind == DuckSwimKind::BankReturn {
+                        saw_bank_return = true;
+                    }
+                    assert_eq!(
+                        w.get_duck_right_heading(),
+                        format!("Random · {}", case.kind.label())
+                    );
+                    match player.target() {
+                        playback::PlaybackTarget::LiveSwim {
+                            genome_id,
+                            mask_water_map,
+                            ..
+                        } => {
+                            assert_eq!(
+                                genome_id, &dry_champ_id,
+                                "Random wet draw must showcase the same dry champion as dry draws"
+                            );
+                            assert!(
+                                *mask_water_map,
+                                "Random wet draw must preserve committed mask_water_map=true"
+                            );
+                        }
+                        _ => panic!("expected LiveSwim for wet Random draw"),
+                    }
+                }
+            }
+        }
+        assert_eq!(dry_count, 28, "expected exact 2/3 dry showcase ratio");
+        assert_eq!(swim_count, 14, "expected exact 1/3 wet showcase ratio");
+        assert_eq!(dry_doors, [14, 14], "expected mirrored dry entrances");
+        assert_eq!(swim_banks, [7, 7], "expected mirrored swim banks");
+        assert!(
+            saw_bank_exit && saw_bank_return,
+            "expected Random wet draws to use configured swim_bank_exit_fraction and swim_bank_return_fraction"
+        );
+
+        // Once a committed edit disables swimming, Random immediately replaces
+        // any cached wet playback with dry courses and stops drawing wet lessons,
+        // while historical swim telemetry keeps `has_swim()` available for charts
+        // and the dedicated Swim lens.
+        view.random_course = Some(inspector::RandomCourse::Swim(
+            scenario_clock::duck_swim::DuckSwimCase::pair_for_seed(7)[0],
+        ));
+        view.playing[1] = None;
+        if let Some(scored) = view.scored_config.as_mut() {
+            scored.swim_lesson = false;
+        }
+        view.config.swim_lesson = false;
+        view.last_swim = None;
+        assert!(view.has_swim(), "historical swim chart remains available");
+        view.play(&w);
+        assert!(
+            matches!(view.random_course, Some(inspector::RandomCourse::Dry(_))),
+            "cached wet Random course must be replaced once committed swim_lesson=false"
+        );
+        for _ in 0..12 {
+            assert!(
+                matches!(view.roll_random_course(), inspector::RandomCourse::Dry(_)),
+                "Random must stop drawing wet lessons once committed swim_lesson=false"
+            );
+        }
     }
 }

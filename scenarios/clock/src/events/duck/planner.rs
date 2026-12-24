@@ -10,7 +10,7 @@ use super::{DT, controller::PACE_PULL};
 pub mod courses_2d;
 pub mod graph;
 
-pub const MAX_SURFACES: usize = 24;
+pub const MAX_SURFACES: usize = 64;
 /// A sprint's speed, as a share of running speed.
 pub const SPRINT: f32 = 1.5;
 
@@ -23,6 +23,9 @@ pub struct Surface {
     /// Bottom face height above the event floor for floating 2D slabs/walls,
     /// or `None` for a solid column extending down to `bounds_min.y`.
     pub bottom: Option<f32>,
+    /// True when this slab backs a rendered physical Clock digit segment so the
+    /// arena renderer omits wooden fill over the glowing face.
+    pub digit: bool,
 }
 
 impl Surface {
@@ -32,6 +35,7 @@ impl Surface {
             end,
             height,
             bottom: None,
+            digit: false,
         }
     }
 
@@ -41,6 +45,17 @@ impl Surface {
             end,
             height,
             bottom: Some(bottom),
+            digit: false,
+        }
+    }
+
+    pub const fn digit_slab(start: f32, end: f32, bottom: f32, height: f32) -> Self {
+        Self {
+            start,
+            end,
+            height,
+            bottom: Some(bottom),
+            digit: true,
         }
     }
 
@@ -90,6 +105,16 @@ pub struct Course {
 impl Course {
     pub fn is_portal_course(&self) -> bool {
         self.portals.is_some()
+    }
+
+    /// Reverses the visit route in-place (`entrance <-> exit` and reversed
+    /// waypoints) without mirroring geometry horizontally — used by physical
+    /// `Digits` courses so paired visits keep readable un-mirrored Clock time.
+    pub fn reverse_route(&mut self) {
+        if let Some(portals) = &mut self.portals {
+            std::mem::swap(&mut portals.entrance, &mut portals.exit);
+        }
+        self.waypoints.reverse();
     }
 }
 
@@ -527,11 +552,30 @@ impl Course {
         )
     }
 
+    #[cfg(test)]
     pub fn varied(
         width: f32,
         radius: f32,
         seed: u64,
         pattern: Option<ClockDuckCoursePattern>,
+    ) -> Self {
+        Self::varied_for_layout(
+            crate::layout::Layout::new(800.0 / 480.0),
+            width,
+            radius,
+            seed,
+            pattern,
+            None,
+        )
+    }
+
+    pub(crate) fn varied_for_layout(
+        layout: crate::layout::Layout,
+        width: f32,
+        radius: f32,
+        seed: u64,
+        pattern: Option<ClockDuckCoursePattern>,
+        display: Option<crate::digits::DisplaySnapshot>,
     ) -> Self {
         let mut selector = StdRng::seed_from_u64(seed ^ 0x434f_5552_5345_5459);
         let pattern = pattern.unwrap_or_else(|| {
@@ -543,6 +587,9 @@ impl Course {
                 ClockDuckCoursePattern::Parkour,
             ][selector.random_range(0..5)]
         });
+        if pattern == ClockDuckCoursePattern::Digits {
+            return courses_2d::generate_digits(layout, width, radius, seed, display, 16);
+        }
         Self::pattern_with_budget(width, radius, seed, pattern, 16)
     }
 

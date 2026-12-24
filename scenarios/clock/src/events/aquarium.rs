@@ -182,6 +182,28 @@ impl AquariumEvent {
         result
     }
 
+    pub fn sync_course(
+        &mut self,
+        terrain: &super::duck::ArenaTerrain,
+        display: DisplaySnapshot,
+        segments: &mut [SegmentState],
+    ) {
+        if terrain.responsive_floor().is_some() || terrain.course.is_none() {
+            return;
+        }
+        self.supports.clear();
+        let course = super::duck::arena::CourseGeometry::from_terrain(terrain);
+        for surface in &course.course.surfaces {
+            let a = course.screen_position(Vec2::new(surface.start, 0.0)).x;
+            let b = course.screen_position(Vec2::new(surface.end, 0.0)).x;
+            self.supports.push(Obstacle {
+                min: Vec2::new(a.min(b), self.layout.bounds_min.y),
+                max: Vec2::new(a.max(b), self.layout.floor_y + surface.height),
+            });
+        }
+        self.synchronize(display, segments);
+    }
+
     pub fn synchronize(&mut self, display: DisplaySnapshot, segments: &mut [SegmentState]) {
         digits::apply_snapshot(segments, display);
         let mut obstacles = self.supports.clone();

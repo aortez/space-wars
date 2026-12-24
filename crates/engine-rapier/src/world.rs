@@ -2886,6 +2886,18 @@ impl PhysicsWorld {
         self.surface_contacts_budgeted(collider, None)
     }
 
+    /// Allocation-free contact traversal across every collider attached to
+    /// `body`, excluding contacts against other colliders of the same entity.
+    pub fn body_surface_contacts(&self, body: BodyId) -> impl Iterator<Item = SurfaceContact> + '_ {
+        let entity = body.entity;
+        self.body_handle(body)
+            .and_then(|handle| self.raw.bodies.get(handle))
+            .into_iter()
+            .flat_map(|rigid| rigid.colliders().iter().copied())
+            .flat_map(move |handle| self.handle_surface_contacts_budgeted(handle, None))
+            .filter(move |contact| contact.collider.entity != entity)
+    }
+
     /// Fast support check for resting fine-grain packets. Evaluates normal
     /// alignment and separation before touching the opposing collider or body,
     /// Single-lookup kinematics + single-collider handle fast path for dust
@@ -3145,6 +3157,16 @@ impl PhysicsWorld {
         collider: ColliderId,
         remaining: Option<&'a std::cell::Cell<usize>>,
     ) -> impl Iterator<Item = SurfaceContact> + 'a {
+        self.collider_handle(collider)
+            .into_iter()
+            .flat_map(move |handle| self.handle_surface_contacts_budgeted(handle, remaining))
+    }
+
+    fn handle_surface_contacts_budgeted<'a>(
+        &'a self,
+        handle: ColliderHandle,
+        remaining: Option<&'a std::cell::Cell<usize>>,
+    ) -> impl Iterator<Item = SurfaceContact> + 'a {
         let consume = move || {
             remaining.is_none_or(|budget| {
                 let available = budget.get();
@@ -3152,76 +3174,58 @@ impl PhysicsWorld {
                 available > 0
             })
         };
-        self.collider_handle(collider)
-            .into_iter()
-            .flat_map(move |handle| {
-                let unbounded = remaining.is_none();
-                self.raw
-                    .contact_pairs_with(handle)
+        let unbounded = remaining.is_none();
+        self.raw
+            .contact_pairs_with(handle)
+            .take_while(move |_| consume())
+            .filter(move |pair| !unbounded || pair.has_any_active_contact())
+            .flat_map(move |pair| {
+                let (other, direction) = if pair.collider1 == handle {
+                    (pair.collider2, -1.0)
+                } else {
+                    (pair.collider1, 1.0)
+                };
+                let other = self.raw.colliders.get(other);
+                pair.manifolds
+                    .iter()
                     .take_while(move |_| consume())
-                    .filter(move |pair| !unbounded || pair.has_any_active_contact())
-                    .flat_map(move |pair| {
-                        let (other, direction) = if pair.collider1 == handle {
-                            (pair.collider2, -1.0)
-                        } else {
-                            (pair.collider1, 1.0)
-                        };
-                        let other = self.raw.colliders.get(other);
-                        pair.manifolds
+                    .flat_map(move |manifold| {
+                        let impulses_enabled = manifold
+                            .data
+                            .solver_flags
+                            .contains(SolverFlags::COMPUTE_IMPULSES);
+                        manifold
+                            .data
+                            .solver_contacts
                             .iter()
                             .take_while(move |_| consume())
-                            .flat_map(move |manifold| {
-                                let impulses_enabled = manifold
-                                    .data
-                                    .solver_flags
-                                    .contains(SolverFlags::COMPUTE_IMPULSES);
-                                manifold
-                                    .data
-                                    .solver_contacts
-                                    .iter()
-                                    .take_while(move |_| consume())
-                                    .filter_map(move |contact| {
-                                        let other = other?;
-                                        let body = self.raw.bodies.get(other.parent()?)?;
-                                        let point =
-                                            manifold.points.get(contact.contact_id[0] as usize)?;
-                                        let (subshape, position, normal) = if direction < 0.0 {
-                                            (
-                                                manifold.subshape_pos2,
-                                                point.local_p2,
-                                                manifold.local_n2,
-                                            )
-                                        } else {
-                                            (
-                                                manifold.subshape_pos1,
-                                                point.local_p1,
-                                                manifold.local_n1,
-                                            )
-                                        };
-                                        let pose = other
-                                            .position_wrt_parent()
-                                            .copied()
-                                            .unwrap_or_default()
-                                            * subshape.unwrap_or_default();
-                                        Some(SurfaceContact {
-                                            collider: decode_collider(other.user_data)?,
-                                            position: from_rapier(contact.point),
-                                            local_surface: ContactPoint {
-                                                position: from_rapier(pose * position),
-                                                normal: from_rapier(pose.rotation * normal),
-                                            },
-                                            normal: from_rapier(manifold.data.normal) * direction,
-                                            velocity: from_rapier(
-                                                body.velocity_at_point(contact.point),
-                                            ),
-                                            angular_velocity: body.angvel(),
-                                            normal_impulse: (point.data.impulse
-                                                - contact.warmstart_impulse)
-                                                .max(0.),
-                                            separation: contact.dist,
-                                            impulses_enabled,
-                                        })
-                                    })
+                            .filter_map(move |contact| {
+                                let other = other?;
+                                let body = self.raw.bodies.get(other.parent()?)?;
+                                let point = manifold.points.get(contact.contact_id[0] as usize)?;
+                                let (subshape, position, normal) = if direction < 0.0 {
+                                    (manifold.subshape_pos2, point.local_p2, manifold.local_n2)
+                                } else {
+                                    (manifold.subshape_pos1, point.local_p1, manifold.local_n1)
+                                };
+                                let pose = other.position_wrt_parent().copied().unwrap_or_default()
+                                    * subshape.unwrap_or_default();
+                                Some(SurfaceContact {
+                                    collider: decode_collider(other.user_data)?,
+                                    position: from_rapier(contact.point),
+                                    local_surface: ContactPoint {
+                                        position: from_rapier(pose * position),
+                                        normal: from_rapier(pose.rotation * normal),
+                                    },
+                                    normal: from_rapier(manifold.data.normal) * direction,
+                                    velocity: from_rapier(body.velocity_at_point(contact.point)),
+                                    angular_velocity: body.angvel(),
+                                    normal_impulse: (point.data.impulse
+                                        - contact.warmstart_impulse)
+                                        .max(0.),
+                                    separation: contact.dist,
+                                    impulses_enabled,
+                                })
                             })
                     })
             })

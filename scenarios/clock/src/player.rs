@@ -382,17 +382,23 @@ impl ClockState {
             }
             duck
         } else {
-            let mut duck = DuckEvent::new_player(
+            let mut duck = DuckEvent::new_player_with_display(
                 layout,
                 seed,
                 self.config.duck_course_pattern,
+                Some(self.display),
                 self.player_duck_sequence,
                 player,
             );
-            if let Some(ActiveEvent::Rain(rain)) = &self.active_event
+            if let Some(ActiveEvent::Rain(rain)) = &mut self.active_event
                 && let Some(geometry) = rain.course()
             {
                 duck.adopt_course(geometry);
+                if duck.synchronize_digits(self.display, &mut self.arena, self.soil.as_mut()) {
+                    rain.sync_course(events::duck::arena::CourseGeometry::from_terrain(
+                        &duck.terrain,
+                    ));
+                }
             }
             duck
         };
@@ -437,6 +443,9 @@ impl ClockState {
             }
             self.floor.release_visit();
             self.sync_event_schedule();
+            // Reconcile any rollover that arrived during the resetting
+            // dismissal window (for example Rain's retained CourseGeometry).
+            self.synchronize_duck_digits();
         }
     }
 }

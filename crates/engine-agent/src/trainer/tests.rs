@@ -305,6 +305,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 samples: vec![f; ROBUST_SAMPLES],
                 fitness: f,
                 promoted: true,
+                review: None,
             }
         });
         let current = synthetic_replay(generation, &child);
@@ -327,6 +328,8 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 curriculum_graduation: None,
                 behavior: None,
                 mutation_stats: None,
+                diversity: None,
+                swim: None,
             },
             current: current.clone(),
             best: best_replay.clone(),
@@ -346,6 +349,9 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
                 job.state.portfolio.clone(),
                 job.state.champion_island,
                 &job.nes,
+                Vec::new(),
+                Vec::new(),
+                None,
             )
             .unwrap();
         job.state.prune(&path).unwrap();
@@ -680,7 +686,10 @@ fn the_leaders_terms_and_door_exits_match_its_visits() {
         .collect();
     assert_eq!(record.door_exits, exits_by_entrance(&visits));
     assert_eq!([record.door_exits[0][1], record.door_exits[1][1]], [3, 3]);
-    assert_eq!(record.best_terms, merged(&visits).worse.terms());
+    assert_eq!(
+        record.best_terms,
+        merged(&visits, config.mirror_aggregation).worse.terms()
+    );
     let saved = Trainer::read_replay(root.path(), Some(1)).unwrap().0;
     assert_eq!(saved.summary(), record.summary());
 }
@@ -1700,7 +1709,7 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
         check_cfg.perturbations = pert;
         check_cfg.resets = resets;
         check_cfg.sigma = sigma;
-        let plan = ztrainer.breed(&check_cfg, 2, &empty_nes).unwrap();
+        let plan = ztrainer.breed(&check_cfg, 2, &empty_nes, &[]).unwrap();
         for (c_idx, meta) in plan.children.iter().enumerate() {
             let parent_id = plan.population[meta.parent_slot].id();
             let child_id = plan.population[plan.first_child + c_idx].id();
@@ -1743,8 +1752,8 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
 
     let mut edit_isl = cfg.clone();
     edit_isl.islands = 1;
-    let stale_plan = trainer.breed(&edit_isl, 3, &trainer.nes).unwrap();
-    let clean_plan = trainer.breed(&edit_isl, 3, &empty_nes).unwrap();
+    let stale_plan = trainer.breed(&edit_isl, 3, &trainer.nes, &[]).unwrap();
+    let clean_plan = trainer.breed(&edit_isl, 3, &empty_nes, &[]).unwrap();
     let stale_ids: Vec<&str> = stale_plan.population[stale_plan.first_child..]
         .iter()
         .map(|g| g.id())
@@ -1780,8 +1789,8 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
     ctrl.nes.reset();
     let mut edit_mix = edit_isl.clone();
     edit_mix.case_mix = vec![duck_pat(ClockDuckCoursePattern::Platforms)];
-    let stale_mix = trainer.breed(&edit_mix, 4, &trainer.nes).unwrap();
-    let clean_mix = trainer.breed(&edit_mix, 4, &empty_nes).unwrap();
+    let stale_mix = trainer.breed(&edit_mix, 4, &trainer.nes, &[]).unwrap();
+    let clean_mix = trainer.breed(&edit_mix, 4, &empty_nes, &[]).unwrap();
     assert_ne!(
         stale_mix.population[stale_mix.first_child..]
             .iter()
@@ -1816,5 +1825,711 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
             .iter()
             .all(|isl| isl.last_grad.len() == dim && isl.path.len() == dim),
         "expected fresh Platforms NES gradients to be retained after eval-change edit"
+    );
+}
+
+#[test]
+fn per_pair_aggregation_penalizes_canceling_orientation_asymmetries() {
+    let win = Score {
+        exits: 1,
+        ticks: 2400,
+        ..Default::default()
+    };
+    let loss = Score {
+        progress: 600,
+        ticks: 1800,
+        ..Default::default()
+    };
+    // Four courses: solves two only from the left and two only from the right.
+    let asymmetric = [[win, loss], [win, loss], [loss, win], [loss, win]];
+    let by_door = duck_recipe::merged_with(asymmetric, MirrorAggregation::ByDoor);
+    let per_pair = duck_recipe::merged_with(asymmetric, MirrorAggregation::PerPair);
+    assert_eq!((by_door.worse.exits, by_door.better.exits), (2, 2));
+    assert_eq!((per_pair.worse.exits, per_pair.better.exits), (0, 4));
+
+    // Solving even one course from both entrances beats zero both-ways solves under PerPair.
+    let one_both = [[win, win], [loss, loss], [loss, loss], [loss, loss]];
+    let one_both_pair = duck_recipe::merged_with(one_both, MirrorAggregation::PerPair);
+    assert_eq!(
+        (one_both_pair.worse.exits, one_both_pair.better.exits),
+        (1, 1)
+    );
+    assert!(one_both_pair > per_pair);
+}
+
+#[test]
+fn primary_robust_retention_uses_pure_primary_batches_with_disjoint_review_check_and_diversity() {
+    // 1. Seed disjointness & pure primary-tier generation.
+    for tier in 0..=2u8 {
+        let primary_train = creature_task::curriculum_primary_training_cases(
+            CreatureTask::ClockDuck,
+            11,
+            5,
+            tier,
+            6,
+        )
+        .unwrap();
+        let primary_robust = creature_task::curriculum_primary_robust_cases(
+            CreatureTask::ClockDuck,
+            11,
+            5,
+            0,
+            tier,
+            6,
+        )
+        .unwrap();
+        let review =
+            creature_task::curriculum_review_cases(CreatureTask::ClockDuck, 11, 5, tier).unwrap();
+        let grad =
+            creature_task::curriculum_graduation_cases(CreatureTask::ClockDuck, 11, 5, tier, 8)
+                .unwrap();
+        let expected_pattern =
+            CoursePattern::from_task_tier(CreatureTask::ClockDuck, tier).unwrap();
+        assert_eq!(primary_train.len(), 6);
+        assert!(
+            primary_train
+                .iter()
+                .flatten()
+                .all(|c| c.pattern() == expected_pattern)
+        );
+        assert!(
+            primary_robust
+                .iter()
+                .flatten()
+                .all(|c| c.pattern() == expected_pattern)
+        );
+        if tier == 0 {
+            assert!(review.is_empty());
+        } else {
+            assert_eq!(review.len(), if tier == 1 { 2 } else { 4 });
+            assert!(
+                review
+                    .iter()
+                    .flatten()
+                    .all(|c| c.pattern() != expected_pattern)
+            );
+        }
+        let train_seeds: std::collections::HashSet<u64> =
+            primary_train.iter().flatten().map(|c| c.seed()).collect();
+        let robust_seeds: std::collections::HashSet<u64> =
+            primary_robust.iter().flatten().map(|c| c.seed()).collect();
+        let review_seeds: std::collections::HashSet<u64> =
+            review.iter().flatten().map(|c| c.seed()).collect();
+        let grad_seeds: std::collections::HashSet<u64> =
+            grad.iter().flatten().map(|c| c.seed()).collect();
+        assert!(train_seeds.is_disjoint(&robust_seeds));
+        assert!(train_seeds.is_disjoint(&review_seeds));
+        assert!(robust_seeds.is_disjoint(&review_seeds));
+        assert!(grad_seeds.is_disjoint(&review_seeds));
+    }
+
+    // 2. End-to-end Tier 2 run under PrimaryRobustRetention + PerPair:
+    //    records ReviewRetention on gen 1 robust check, zero review visits in
+    //    per-generation behavior, and non-zero inter/intra-island diversity.
+    let root = tempfile::tempdir().unwrap();
+    let config = TrainerConfig {
+        population: 6,
+        generations: 2,
+        tournament: 2,
+        islands: 2,
+        cases_per_generation: 2,
+        case_mix: vec![duck_pat(ClockDuckCoursePattern::Forks)],
+        auto_curriculum: true,
+        curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
+        mirror_aggregation: MirrorAggregation::PerPair,
+        workers: 1,
+        ..TrainerConfig::default()
+    };
+    let mut trainer = Trainer::new(config, root.path().to_path_buf()).unwrap();
+    let gen1 = trainer.run_generation().unwrap();
+    assert_eq!(gen1.curriculum_tier, Some(2));
+    let robust = gen1.robust.as_ref().expect("gen 1 runs robust check");
+    assert!(robust.promoted, "gen 1 always promotes initial champion");
+    let review = robust
+        .review
+        .as_ref()
+        .expect("PrimaryRobustRetention must record review retention on tier > 0");
+    assert_eq!(review.visits, 8);
+    assert_eq!(review.min_exits, 4);
+    assert_eq!(review.tiers.len(), 2);
+    assert_eq!(review.tiers[0].tier, 0);
+    assert_eq!(review.tiers[1].tier, 1);
+    let div = gen1.diversity.expect("population diversity summary");
+    assert_eq!(div.unique_genomes, 6);
+    assert!(div.within_island_distance > 0.0);
+    assert!(div.between_island_distance > 0.0);
+    assert!(div.island_leader_distance > 0.0);
+    let beh = gen1.behavior.expect("behavior summary");
+    assert_eq!(
+        beh.review_exit_fraction, 0.0,
+        "PrimaryRobustRetention trains strictly on primary courses"
+    );
+    assert!(beh.both_ways_exit_fraction >= 0.0 && beh.both_ways_exit_fraction <= 1.0);
+}
+
+#[test]
+fn per_tier_review_retention_prevents_easier_tier_subsidizing_forgetting() {
+    let make_visit = |pattern: ClockDuckCoursePattern, exited: bool| -> Visit {
+        let mut case = duck_recipe::DuckCase::seeded(1);
+        case.pattern = pattern;
+        let mut progress = scenario_clock::duck_training::DuckProgress::default();
+        progress.outcome = Some(if exited {
+            ClockDuckOutcome::Exited
+        } else {
+            ClockDuckOutcome::TimedOut
+        });
+        progress.tick = 100;
+        let cc: CreatureCase = case.into();
+        Visit {
+            case: cc,
+            reference: None,
+            progress,
+            score: Score::of_for_case(progress, cc),
+            invalid_decisions: 0,
+            decision_ticks: spacewars_ai::c3::DECISION_TICKS,
+            controls: Vec::new(),
+            behavior: None,
+        }
+    };
+    // 4/4 on Steps (tier 0) + 1/4 on Overhangs (tier 1) = 5/8 total,
+    // which would pass a pooled >= 4/8 floor, but must FAIL per-tier retention!
+    let subsidized = vec![
+        make_visit(ClockDuckCoursePattern::Steps, true),
+        make_visit(ClockDuckCoursePattern::Steps, true),
+        make_visit(ClockDuckCoursePattern::Steps, true),
+        make_visit(ClockDuckCoursePattern::Steps, true),
+        make_visit(ClockDuckCoursePattern::Overhangs, true),
+        make_visit(ClockDuckCoursePattern::Overhangs, false),
+        make_visit(ClockDuckCoursePattern::Overhangs, false),
+        make_visit(ClockDuckCoursePattern::Overhangs, false),
+    ];
+    let r = summarize_review_retention(&subsidized);
+    assert_eq!((r.exits, r.visits, r.min_exits), (5, 8, 4));
+    assert!(!r.passed, "4/4 Steps must not subsidize 1/4 Overhangs");
+    assert!(r.tiers[0].passed);
+    assert!(!r.tiers[1].passed);
+
+    // 2/4 Steps + 2/4 Overhangs passes both tiers independently.
+    let balanced = vec![
+        make_visit(ClockDuckCoursePattern::Steps, true),
+        make_visit(ClockDuckCoursePattern::Steps, true),
+        make_visit(ClockDuckCoursePattern::Steps, false),
+        make_visit(ClockDuckCoursePattern::Steps, false),
+        make_visit(ClockDuckCoursePattern::Overhangs, true),
+        make_visit(ClockDuckCoursePattern::Overhangs, true),
+        make_visit(ClockDuckCoursePattern::Overhangs, false),
+        make_visit(ClockDuckCoursePattern::Overhangs, false),
+    ];
+    let r2 = summarize_review_retention(&balanced);
+    assert_eq!((r2.exits, r2.visits, r2.min_exits), (4, 8, 4));
+    assert!(r2.passed);
+    assert!(r2.tiers.iter().all(|t| t.passed));
+}
+
+#[test]
+fn nes_invalidates_only_islands_whose_base_leader_jumped_distantly() {
+    let root = tempfile::tempdir().unwrap();
+    let mut cfg = small(56, 3);
+    cfg.islands = 2;
+    cfg.adaptive_mutation = true;
+    cfg.cases_per_generation = 1;
+    let mut trainer = Trainer::new(cfg.clone(), root.path().to_path_buf()).unwrap();
+    trainer.run_generation().unwrap();
+    trainer.run_generation().unwrap();
+    assert_eq!(trainer.nes.islands.len(), 2);
+    let dim = trainer.population[0].parameter_count();
+    // Ensure both islands hold populated NES vectors.
+    trainer.nes.update_island(0, Some(vec![1.0; dim]));
+    trainer.nes.update_island(1, Some(vec![-1.0; dim]));
+
+    // Replace island 0's previous NES base with a faraway random genome, while
+    // keeping island 1's base identical to island 1's current leader.
+    let distant = Arc::new(C3Genome::random(9999, 77));
+    assert!(distant.distance(&trainer.population[0]) >= selection::NES_BASE_JUMP_DISTANCE);
+    let isl1_base = Arc::clone(&trainer.population[28]);
+    let prev_bases = vec![Some(distant), Some(isl1_base)];
+    let plan = trainer.breed(&cfg, 3, &trainer.nes, &prev_bases).unwrap();
+    assert_eq!(plan.nes_invalidated, vec![true, false]);
+
+    // Island 0 must breed identically to having empty NES state, while Island 1
+    // must consume its preserved NES momentum (differing from empty NES state).
+    let mut isl0_cleared = trainer.nes.clone();
+    isl0_cleared.clear_island(0);
+    let expected = trainer
+        .breed(&cfg, 3, &isl0_cleared, &[None, None])
+        .unwrap();
+    assert_eq!(
+        plan.population[plan.first_child..]
+            .iter()
+            .map(|g| g.id())
+            .collect::<Vec<_>>(),
+        expected.population[expected.first_child..]
+            .iter()
+            .map(|g| g.id())
+            .collect::<Vec<_>>(),
+    );
+}
+
+#[test]
+fn swim_lesson_trains_resumes_deterministically_logs_nes_diagnostics_and_respects_water_mask() {
+    let base_dir = tempfile::tempdir().unwrap();
+    let split_dir = tempfile::tempdir().unwrap();
+    let masked_dir = tempfile::tempdir().unwrap();
+
+    let make_cfg = |mask_water_map: bool| TrainerConfig {
+        task: CreatureTask::ClockDuck,
+        population: 6,
+        islands: 2,
+        migration_interval: 0,
+        seed: 17,
+        generations: 3,
+        tournament: 2,
+        case_mix: vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)],
+        cases_per_generation: 1,
+        workers: 2,
+        auto_curriculum: true,
+        curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
+        swim_lesson: true,
+        swim_weight: 0.20,
+        mask_water_map,
+        ..TrainerConfig::default()
+    };
+
+    // Full uninterrupted 3-gen run with water vision enabled.
+    let mut reference = Trainer::new(make_cfg(false), base_dir.path().to_path_buf()).unwrap();
+    let ref_g1 = reference.run_generation().unwrap();
+    let ref_g2 = reference.run_generation().unwrap();
+    let ref_g3 = reference.run_generation().unwrap();
+    let swim3 = ref_g3.swim.as_ref().expect("swim summary recorded");
+    assert_eq!(reference.state.selection_keys.len(), 6);
+    assert!(ref_g1.swim.is_some() && ref_g2.swim.is_some());
+    assert!(swim3.nes_dry_ties <= swim3.nes_pairs);
+    assert!(swim3.nes_conflicts <= swim3.nes_pairs);
+    assert!(swim3.nes_wet_decided <= swim3.nes_pairs);
+
+    // Split run: stop after gen 2, resume from disk, and verify gen 3 matches bit-for-bit
+    // (proving Checkpoint.selection_keys reproduces exact tournament + NES bases).
+    {
+        let mut first = Trainer::new(make_cfg(false), split_dir.path().to_path_buf()).unwrap();
+        first.run_generation().unwrap();
+        first.run_generation().unwrap();
+    }
+    let mut resumed = Trainer::resume(split_dir.path().to_path_buf()).unwrap();
+    let res_g3 = resumed.run_generation().unwrap();
+    assert_eq!(res_g3.swim, ref_g3.swim);
+    assert_eq!(resumed.state.population, reference.state.population);
+    assert_eq!(resumed.state.selection_keys, reference.state.selection_keys);
+
+    // Masked water-map control arm shares the exact same 19,836-weight v8 genome shape & seed.
+    let mut masked = Trainer::new(make_cfg(true), masked_dir.path().to_path_buf()).unwrap();
+    assert_eq!(masked.population[0].parameter_count(), 19_836);
+    let m_g1 = masked.run_generation().unwrap();
+    assert!(m_g1.config.mask_water_map);
+    let m_swim = m_g1.swim.as_ref().expect("masked swim summary recorded");
+    assert_eq!(m_swim.underwater_fraction.is_some(), m_swim.submerged_case);
+    assert!(m_swim.lesson_kind.is_some());
+    assert!(m_swim.far_bank_contact_fraction.is_some());
+    assert!(m_swim.mean_max_far_bank_streak.is_some());
+    assert!(m_swim.mean_max_submerged.is_finite() && m_swim.mean_max_submerged >= 0.0);
+    assert!(m_swim.mean_dive_ticks.is_finite() && m_swim.mean_dive_ticks >= 0.0);
+    assert!(m_swim.mean_swim_strokes.is_finite() && m_swim.mean_swim_strokes >= 0.0);
+    assert!(
+        m_swim.mean_suppressed_dive_ticks.is_finite() && m_swim.mean_suppressed_dive_ticks >= 0.0
+    );
+
+    // Enabling swim_bank_exit_fraction and swim_bank_return_fraction schedules mirrored
+    // BankExit / BankReturn draws alongside full Submerged/Surface lessons and validates bounds.
+    let mut bad_cfg = make_cfg(false);
+    bad_cfg.swim_bank_exit_fraction = 0.75;
+    assert!(bad_cfg.validate().is_err());
+    let mut bad_sum = make_cfg(false);
+    bad_sum.swim_bank_exit_fraction = 0.30;
+    bad_sum.swim_bank_return_fraction = 0.25;
+    assert!(bad_sum.validate().is_err());
+    let mut bad_pool_dive = make_cfg(false);
+    bad_pool_dive.swim_bank_exit_fraction = 0.50;
+    bad_pool_dive.swim_pool_dive_fraction = 0.40;
+    assert!(bad_pool_dive.validate().is_err());
+    let mut bad_isl_len = make_cfg(false);
+    bad_isl_len.islands = 2;
+    bad_isl_len.swim_island_weights = vec![0.15, 0.35, 0.75];
+    assert!(bad_isl_len.validate().is_err());
+    let mut bad_isl_val = make_cfg(false);
+    bad_isl_val.islands = 2;
+    bad_isl_val.swim_island_weights = vec![0.15, 1.25];
+    assert!(bad_isl_val.validate().is_err());
+    let mut bad_paired = make_cfg(false);
+    bad_paired.swim_paired_bank_exit = true;
+    bad_paired.swim_bank_exit_fraction = 0.30;
+    assert!(bad_paired.validate().is_err());
+
+    // Per-island swim weights + paired BankExit run deterministically across migration and resume.
+    let het_dir = tempfile::tempdir().unwrap();
+    let mut het_cfg = make_cfg(false);
+    het_cfg.population = 4;
+    het_cfg.islands = 2;
+    het_cfg.migration_interval = 1;
+    het_cfg.tournament = 2;
+    het_cfg.generations = 2;
+    het_cfg.swim_island_weights = vec![0.75, 0.15];
+    het_cfg.swim_paired_bank_exit = true;
+    het_cfg.swim_pool_dive_fraction = 0.25;
+    assert!(het_cfg.validate().is_ok());
+    assert!(het_cfg.uses_swim_selection());
+    assert_eq!(het_cfg.island_swim_weight(0), 0.75);
+    assert_eq!(het_cfg.island_swim_weight(1), 0.15);
+    let mut het_trainer = Trainer::new(het_cfg, het_dir.path().to_path_buf()).unwrap();
+    let hg1 = het_trainer.run_generation().unwrap();
+    let hs1 = hg1.swim.as_ref().expect("gen 1 swim summary present");
+    assert_ne!(
+        hs1.lesson_kind,
+        Some(crate::duck_recipe::DuckSwimKind::BankExit)
+    );
+    assert!(hs1.paired_bank_exit_completion_fraction.is_some());
+    assert!(hs1.paired_bank_exit_both_ways_fraction.is_some());
+    assert!(hs1.paired_bank_exit_contact_fraction.is_some());
+    assert!(hs1.paired_bank_exit_mean_max_streak.is_some());
+    drop(het_trainer);
+    let mut het_resumed = Trainer::resume(het_dir.path().to_path_buf()).unwrap();
+    let hg2 = het_resumed.run_generation().unwrap();
+    let hs2 = hg2.swim.as_ref().expect("gen 2 swim summary present");
+    assert_ne!(
+        hs2.lesson_kind,
+        Some(crate::duck_recipe::DuckSwimKind::BankExit)
+    );
+    assert!(hs2.paired_bank_exit_completion_fraction.is_some());
+    assert_eq!(het_resumed.config().swim_island_weights, vec![0.75, 0.15]);
+    assert!(het_resumed.config().swim_paired_bank_exit);
+
+    let bank_seed = (1_u64..10000)
+        .find(|&s| {
+            let g1 =
+                DuckSwimCase::pair_for_seed_with_lessons(swim_gen_seed(s, 1), 0.25, 0.25, 0.20)[0]
+                    .kind;
+            let g2 =
+                DuckSwimCase::pair_for_seed_with_lessons(swim_gen_seed(s, 2), 0.25, 0.25, 0.20)[0]
+                    .kind;
+            let g3 =
+                DuckSwimCase::pair_for_seed_with_lessons(swim_gen_seed(s, 3), 0.25, 0.25, 0.20)[0]
+                    .kind;
+            let g4 =
+                DuckSwimCase::pair_for_seed_with_lessons(swim_gen_seed(s, 4), 0.25, 0.25, 0.20)[0]
+                    .kind;
+            g1 == crate::duck_recipe::DuckSwimKind::BankExit
+                && g2 == crate::duck_recipe::DuckSwimKind::BankReturn
+                && g3 == crate::duck_recipe::DuckSwimKind::PoolDive
+                && g4 == crate::duck_recipe::DuckSwimKind::Submerged
+        })
+        .expect(
+            "seed producing BankExit on gen 1, BankReturn on gen 2, PoolDive on gen 3, and Submerged on gen 4",
+        );
+    let bank_dir = tempfile::tempdir().unwrap();
+    let mut bank_cfg = make_cfg(false);
+    bank_cfg.seed = bank_seed;
+    bank_cfg.population = 2;
+    bank_cfg.islands = 1;
+    bank_cfg.tournament = 1;
+    bank_cfg.generations = 4;
+    bank_cfg.swim_bank_exit_fraction = 0.25;
+    bank_cfg.swim_bank_return_fraction = 0.25;
+    bank_cfg.swim_pool_dive_fraction = 0.20;
+    let mut bank_trainer = Trainer::new(bank_cfg, bank_dir.path().to_path_buf()).unwrap();
+    let g1 = bank_trainer.run_generation().unwrap();
+    let s1 = g1.swim.as_ref().expect("gen 1 swim summary present");
+    assert_eq!(
+        s1.lesson_kind,
+        Some(crate::duck_recipe::DuckSwimKind::BankExit)
+    );
+    assert!(!s1.submerged_case);
+    assert!(s1.underwater_fraction.is_none());
+    assert!(s1.far_bank_contact_fraction.is_some());
+    assert!(s1.mean_max_far_bank_streak.is_some());
+
+    let g2 = bank_trainer.run_generation().unwrap();
+    let s2 = g2.swim.as_ref().expect("gen 2 swim summary present");
+    assert_eq!(
+        s2.lesson_kind,
+        Some(crate::duck_recipe::DuckSwimKind::BankReturn)
+    );
+    assert!(!s2.submerged_case);
+    assert!(s2.underwater_fraction.is_none());
+    assert!(s2.far_bank_contact_fraction.is_some());
+    assert!(s2.mean_max_far_bank_streak.is_some());
+
+    let g3 = bank_trainer.run_generation().unwrap();
+    let s3 = g3.swim.as_ref().expect("gen 3 swim summary present");
+    assert_eq!(
+        s3.lesson_kind,
+        Some(crate::duck_recipe::DuckSwimKind::PoolDive)
+    );
+    assert!(s3.submerged_case);
+    assert!(s3.underwater_fraction.is_some());
+
+    let g4 = bank_trainer.run_generation().unwrap();
+    let s4 = g4.swim.as_ref().expect("gen 4 swim summary present");
+    assert_eq!(
+        s4.lesson_kind,
+        Some(crate::duck_recipe::DuckSwimKind::Submerged)
+    );
+    assert!(s4.submerged_case);
+    assert!(s4.underwater_fraction.is_some());
+}
+
+#[test]
+fn swim_zero_weight_matches_dry_selection_and_edits_do_not_rebaseline_dry_champion() {
+    let dry_dir = tempfile::tempdir().unwrap();
+    let zero_dir = tempfile::tempdir().unwrap();
+    let base_cfg = TrainerConfig {
+        task: CreatureTask::ClockDuck,
+        population: 6,
+        islands: 2,
+        migration_interval: 0,
+        seed: 23,
+        generations: 4,
+        tournament: 2,
+        case_mix: vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)],
+        cases_per_generation: 1,
+        workers: 2,
+        auto_curriculum: true,
+        curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
+        swim_lesson: false,
+        swim_weight: 0.0,
+        mask_water_map: false,
+        ..TrainerConfig::default()
+    };
+    let zero_cfg = TrainerConfig {
+        swim_lesson: true,
+        swim_weight: 0.0,
+        ..base_cfg.clone()
+    };
+
+    let mut dry_trainer = Trainer::new(base_cfg, dry_dir.path().to_path_buf()).unwrap();
+    let mut zero_trainer = Trainer::new(zero_cfg, zero_dir.path().to_path_buf()).unwrap();
+    for _ in 0..3 {
+        let d = dry_trainer.run_generation().unwrap();
+        let z = zero_trainer.run_generation().unwrap();
+        assert_eq!(z.champion, d.champion);
+        assert_eq!(z.phase, d.phase);
+        assert_eq!(zero_trainer.state.population, dry_trainer.state.population);
+        assert_eq!(zero_trainer.state.fitness, dry_trainer.state.fitness);
+        assert!(zero_trainer.state.selection_keys.is_empty());
+        let swim = z
+            .swim
+            .as_ref()
+            .expect("zero-weight still logs swim telemetry");
+        assert_eq!(swim.nes_wet_decided, 0);
+    }
+
+    // Editing only swim_weight and mask_water_map must NOT reset dry PhaseTracker or
+    // rebaseline the dry champion (champion_override stays untouched).
+    let phase_before = zero_trainer.state.phase.clone();
+    let override_before = zero_trainer.state.champion_override;
+    let champ_before = zero_trainer.latest.as_ref().unwrap().champion.clone();
+    let mut edited_cfg = zero_trainer.config().clone();
+    edited_cfg.swim_weight = 0.20;
+    edited_cfg.mask_water_map = true;
+    Trainer::submit_edit(zero_dir.path(), edited_cfg).unwrap();
+    let g4 = zero_trainer.run_generation().unwrap();
+    assert!(g4.config.mask_water_map);
+    assert!((g4.config.swim_weight - 0.20).abs() < 1e-6);
+    assert_eq!(zero_trainer.state.champion_override, override_before);
+    // Dry champion is only changed by an actual dry promotion, never rebaselined by a swim edit.
+    if g4.robust.as_ref().is_none_or(|r| !r.promoted) {
+        assert_eq!(g4.champion, champ_before);
+        assert_eq!(
+            zero_trainer.state.phase.since_improvement(),
+            phase_before.since_improvement() + 1
+        );
+    }
+}
+
+#[test]
+fn live_champion_enforces_dry_retention_revalidates_on_context_change_and_survives_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = TrainerConfig {
+        task: CreatureTask::ClockDuck,
+        population: 4,
+        islands: 1,
+        migration_interval: 0,
+        seed: 31,
+        generations: 3,
+        tournament: 2,
+        case_mix: vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)],
+        cases_per_generation: 1,
+        workers: 2,
+        auto_curriculum: true,
+        curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
+        swim_lesson: true,
+        swim_weight: 0.20,
+        mask_water_map: false,
+        ..TrainerConfig::default()
+    };
+    let mut trainer = Trainer::new(cfg.clone(), dir.path().to_path_buf()).unwrap();
+    let g1 = trainer.run_generation().unwrap();
+    // Untrained gen-1 genomes have 0 exits and no completed swims -> no LiveChampion.
+    assert!(trainer.state.live_champion.is_none());
+    assert!(Trainer::read_live_champion(dir.path()).is_err());
+
+    // Verify zero-exit swimmer is rejected even if benchmark_dry_exits == 0:
+    // min_live_dry_exits = ((0 * 3) / 4).max(1) == 1.
+    let cand = Arc::clone(&trainer.population[0]);
+    let ctx = LiveChampionContext::from_config(&cfg, Some(0));
+    let (res, visits) = trainer
+        .evaluate_live_champion(&cfg, 1, Some(0), &ctx, 0, &cand, None)
+        .unwrap();
+    assert!(visits >= 8);
+    assert!(res.is_none(), "untrained zero-exit duck must not qualify");
+
+    // Seed a valid 1-exit LiveChampion into the checkpoint with matching context and verify resume preserves it.
+    drop(trainer);
+    let mut valid_dry = g1.champion.fitness;
+    valid_dry.worse.exits = 1;
+    valid_dry.better.exits = 1;
+    let seeded_live = LiveChampion {
+        genome: g1.champion.genome.clone(),
+        generation: 1,
+        context: ctx.clone(),
+        dry_fitness: valid_dry,
+        swim_both_ways: 3,
+        swim_completed: 7,
+        swim_visits: 8,
+        swim_median: DuckSwimPairFitness::default(),
+    };
+    let mut ckpt = store::Checkpoint::load(dir.path()).unwrap();
+    ckpt.live_champion = Some(seeded_live.clone());
+    let ckpt_bytes = serde_json::to_vec(&ckpt).unwrap();
+    std::fs::write(dir.path().join("checkpoint.json"), ckpt_bytes).unwrap();
+    let (read_live, read_genome) = Trainer::read_live_champion(dir.path()).unwrap();
+    assert_eq!(read_live, seeded_live);
+    assert_eq!(read_genome.id(), g1.champion.genome);
+    let mut resumed = Trainer::resume(dir.path().to_path_buf()).unwrap();
+    assert_eq!(resumed.state.live_champion.as_ref(), Some(&seeded_live));
+
+    // Flipping mask_water_map mismatches LiveChampionContext -> read_live_champion rejects once committed,
+    // and next generation revalidates and expires the stale incumbent cleanly.
+    let mut masked_cfg = cfg.clone();
+    masked_cfg.mask_water_map = true;
+    Trainer::submit_edit(dir.path(), masked_cfg).unwrap();
+    let g2 = resumed.run_generation().unwrap();
+    assert!(g2.config.mask_water_map);
+    assert!(
+        resumed.state.live_champion.is_none(),
+        "stale LiveChampion from unmasked context must expire when revalidation fails under mask change"
+    );
+
+    // Turning swim_lesson off also clears any retained LiveChampion.
+    resumed.state.live_champion = Some(LiveChampion {
+        context: LiveChampionContext::from_config(&g2.config, Some(0)),
+        ..seeded_live
+    });
+    let mut dry_only_cfg = g2.config.clone();
+    dry_only_cfg.swim_lesson = false;
+    Trainer::submit_edit(dir.path(), dry_only_cfg).unwrap();
+    let g3 = resumed.run_generation().unwrap();
+    assert!(g3.swim.is_none());
+    assert!(resumed.state.live_champion.is_none());
+}
+
+#[test]
+fn live_champion_dry_gate_uses_ceiling_75_percent_pure_active_tier_and_expires_on_same_tier_rise() {
+    // Ceiling rounding for "at least 75%": 2->2, 3->3, 4->3, 5->4, 6->5, and 0->1.
+    assert_eq!(min_live_dry_exits(0), 1);
+    assert_eq!(min_live_dry_exits(1), 1);
+    assert_eq!(min_live_dry_exits(2), 2);
+    assert_eq!(min_live_dry_exits(3), 3);
+    assert_eq!(min_live_dry_exits(4), 3);
+    assert_eq!(min_live_dry_exits(5), 4);
+    assert_eq!(min_live_dry_exits(6), 5);
+
+    // Same-tier benchmark rise (1 exit -> 5 exits => required rises from 1 -> 4) must both
+    // block read_live_champion and force revalidation/expiry on the next resumed generation
+    // even when context fields (tier, mix, mask) are unchanged.
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = TrainerConfig {
+        task: CreatureTask::ClockDuck,
+        population: 4,
+        islands: 1,
+        migration_interval: 0,
+        seed: 101,
+        generations: 3,
+        tournament: 2,
+        case_mix: vec![CoursePattern::ClockDuck(ClockDuckCoursePattern::Overhangs)],
+        cases_per_generation: 6,
+        workers: 2,
+        auto_curriculum: true,
+        curriculum_review: CurriculumReviewMode::PrimaryRobustRetention,
+        swim_lesson: true,
+        swim_weight: 0.20,
+        mask_water_map: false,
+        ..TrainerConfig::default()
+    };
+    let mut trainer = Trainer::new(cfg.clone(), dir.path().to_path_buf()).unwrap();
+    let g1 = trainer.run_generation().unwrap();
+    let cand = Arc::clone(&trainer.population[0]);
+
+    // Positive-swim dry-gate check under Mixed mode on Tier 2 (Forks):
+    // must NOT reuse a Mixed robust result with 2 review exits and 0 Forks exits!
+    let mixed_cfg = TrainerConfig {
+        curriculum_review: CurriculumReviewMode::Mixed,
+        ..cfg.clone()
+    };
+    let mut mixed_rob_fit = Fitness::default();
+    mixed_rob_fit.worse.exits = 3;
+    mixed_rob_fit.better.exits = 3;
+    let fake_mixed_robust = RobustCheck {
+        genome: cand.id().to_owned(),
+        fitness: mixed_rob_fit,
+        samples: vec![mixed_rob_fit],
+        promoted: false,
+        review: None,
+    };
+    let (gate_res, extra_visits) = trainer
+        .check_live_champion_dry_gate(&mixed_cfg, 1, Some(2), 3, &cand, Some(&fake_mixed_robust))
+        .unwrap();
+    assert!(
+        extra_visits > 0,
+        "Mixed-mode live dry gate must re-evaluate on pure active-tier courses instead of reusing Mixed robust check"
+    );
+    assert!(
+        gate_res.is_none(),
+        "untrained duck with 0 Forks exits must not pass live dry gate under Mixed mode"
+    );
+
+    // Seed a 1-exit incumbent on Tier 0 while benchmark rises to 5 exits on the SAME tier.
+    drop(trainer);
+    let mut ckpt = store::Checkpoint::load(dir.path()).unwrap();
+    let ctx = LiveChampionContext::from_config(&ckpt.config, ckpt.curriculum_tier);
+    let mut one_exit = Fitness::default();
+    one_exit.worse.exits = 1;
+    one_exit.better.exits = 1;
+    let mut five_exits = Fitness::default();
+    five_exits.worse.exits = 5;
+    five_exits.better.exits = 5;
+    ckpt.champion_override = Some(five_exits);
+    ckpt.live_champion = Some(LiveChampion {
+        genome: g1.champion.genome.clone(),
+        generation: 1,
+        context: ctx,
+        dry_fitness: one_exit,
+        swim_both_ways: 3,
+        swim_completed: 7,
+        swim_visits: 8,
+        swim_median: DuckSwimPairFitness::default(),
+    });
+    std::fs::write(
+        dir.path().join("checkpoint.json"),
+        serde_json::to_vec(&ckpt).unwrap(),
+    )
+    .unwrap();
+
+    assert!(
+        Trainer::read_live_champion(dir.path()).is_err(),
+        "read_live_champion must reject a 1-exit incumbent when same-tier benchmark requires 4 exits"
+    );
+    let mut resumed = Trainer::resume(dir.path().to_path_buf()).unwrap();
+    resumed.run_generation().unwrap();
+    assert!(
+        resumed.state.live_champion.is_none(),
+        "resumed generation must revalidate and expire a 1-exit incumbent when same-tier required exits rose to 4"
     );
 }

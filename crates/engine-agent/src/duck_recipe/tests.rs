@@ -393,7 +393,8 @@ fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
                 && r.pattern == ClockDuckCoursePattern::Steps)
     );
 
-    for tier in 1..=4u8 {
+    let max_tier = (ClockDuckCoursePattern::CURRICULUM_2D.len() - 1) as u8;
+    for tier in 1..=max_tier {
         let primary = ClockDuckCoursePattern::from_tier_2d(tier).unwrap();
         let cases = curriculum_training_cases(7, 1, tier, 4).unwrap();
         assert_eq!(cases.len(), 4);
@@ -445,7 +446,7 @@ fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
 
     // Primary-tier graduation exams draw exclusively from the target tier with
     // seeds disjoint from training, normal robust, and qualification courses.
-    for tier in 0..=4u8 {
+    for tier in 0..=max_tier {
         let primary = ClockDuckCoursePattern::from_tier_2d(tier).unwrap();
         let exam = curriculum_graduation_cases(7, 1, tier, 8).unwrap();
         assert_eq!(exam.len(), 8);

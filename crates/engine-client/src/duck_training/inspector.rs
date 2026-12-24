@@ -11,6 +11,7 @@ use engine_agent::{
     duck_recipe,
 };
 use engine_common::CoursePattern;
+use scenario_clock::duck_swim::DuckSwimCase;
 use slint::{ModelRc, VecModel};
 use spacewars_ai::c3::{C3Genome, C3Lesion};
 use std::{
@@ -28,11 +29,43 @@ fn set_speed(w: &MainWindow, index: i32) {
     w.set_training_preview_speed_label(["1×", "2×", "4×", "Still"][index as usize].into());
 }
 
-fn splitmix64(mut x: u64) -> u64 {
+pub(super) fn splitmix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^ (x >> 31)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RandomCourse {
+    Dry(CreatureCase),
+    Swim(DuckSwimCase),
+}
+
+impl RandomCourse {
+    #[cfg(test)]
+    pub const fn seed(self) -> u64 {
+        match self {
+            Self::Dry(case) => case.seed(),
+            Self::Swim(case) => case.seed,
+        }
+    }
+
+    #[cfg(test)]
+    pub const fn entrance_right(self) -> bool {
+        match self {
+            Self::Dry(case) => case.entrance_right(),
+            Self::Swim(case) => case.entrance_right,
+        }
+    }
+}
+
+fn course_pattern_label(pattern: CoursePattern) -> String {
+    match pattern {
+        CoursePattern::ClockDuck(p) => format!("{p:?}"),
+        CoursePattern::SpacelingFlat(p) => p.label().to_owned(),
+        CoursePattern::SpacelingPlanet(p) => p.label().to_owned(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,14 +74,22 @@ pub(super) enum BestLens {
     Best,
     Challenge,
     Random,
+    Swim,
 }
 
 impl BestLens {
-    pub const fn next(self) -> Self {
+    pub const fn next(self, has_swim: bool) -> Self {
         match self {
             Self::Best => Self::Challenge,
             Self::Challenge => Self::Random,
-            Self::Random => Self::Best,
+            Self::Random => {
+                if has_swim {
+                    Self::Swim
+                } else {
+                    Self::Best
+                }
+            }
+            Self::Swim => Self::Best,
         }
     }
 
@@ -57,6 +98,7 @@ impl BestLens {
             Self::Best => "Best",
             Self::Challenge => "Challenge",
             Self::Random => "Random",
+            Self::Swim => "Swim",
         }
     }
 
@@ -65,6 +107,7 @@ impl BestLens {
             Self::Best => "Best replay",
             Self::Challenge => "Challenge replay",
             Self::Random => "Random course",
+            Self::Swim => "Swim lesson",
         }
     }
 
@@ -378,11 +421,42 @@ impl View {
     pub(super) fn sync_compare_properties(&self, w: &MainWindow) {
         w.set_duck_compare(self.compare.is_some());
         let (left_h, right_h, banner, mode_code, archive_label) = match &self.compare {
-            None => (
-                "Latest replay".into(),
-                self.best_lens.heading().into(),
-                String::new(),
-                0,
+            None => {
+                let right_heading = match self.best_lens {
+                    BestLens::Random => match self.random_course {
+                        Some(RandomCourse::Dry(case)) => {
+                            format!("Random · {}", course_pattern_label(case.pattern()))
+                        }
+                        Some(RandomCourse::Swim(case)) => {
+                            format!("Random · {}", case.kind.label())
+                        }
+                        None => self.best_lens.heading().into(),
+                    },
+                    BestLens::Swim => match self.swim_course {
+                        Some(case) => format!("Swim · {}", case.kind.label()),
+                        None => self.best_lens.heading().into(),
+                    },
+                    other => other.heading().into(),
+                };
+                (
+                    "Latest replay".into(),
+                    right_heading,
+                    String::new(),
+                    0,
+                    String::new(),
+                )
+            }
+            Some(CompareMode::BothDoors {
+                target:
+                    PlaybackTarget::LiveSwim {
+                        label, generation, ..
+                    },
+                ..
+            }) => (
+                "Left bank".into(),
+                "Right bank".into(),
+                format!("{label} G{generation} · Same swim lesson from both banks"),
+                1,
                 String::new(),
             ),
             Some(CompareMode::BothDoors { .. }) => (
@@ -576,10 +650,151 @@ impl View {
         Ok((gen_at, genome))
     }
 
+    fn cached_pane1_genome(&self, genome_id: &str) -> Option<Arc<C3Genome>> {
+        if let Some(player) = self.playing[1].as_ref() {
+            match player.target() {
+                PlaybackTarget::LiveSwim {
+                    genome_id: id,
+                    genome: Some(genome),
+                    ..
+                } if id == genome_id => {
+                    return Some(Arc::clone(genome));
+                }
+                PlaybackTarget::LiveGenome { genome, .. } if genome.id() == genome_id => {
+                    return Some(Arc::clone(genome));
+                }
+                _ => {}
+            }
+        }
+        self.pinned[1]
+            .as_ref()
+            .or(self.latest[1].as_ref())
+            .filter(|r| r.genome_id == genome_id)
+            .and_then(|r| r.live_genome())
+    }
+
+    /// Resolves a live swim target without blocking the UI thread on remote
+    /// genome RPCs. When `prefer_live_champion` is true (`Swim` lens), prefers
+    /// the dual-qualified `LiveChampion` with its qualification mask; when false
+    /// (`Random` lens), always uses the current dry champion with the committed
+    /// scored config's mask so dry and wet visits showcase the exact same brain.
+    fn resolve_swim_target_with_label(
+        &self,
+        case: DuckSwimCase,
+        label: &str,
+        prefer_live_champion: bool,
+    ) -> Result<(PlaybackTarget, bool), String> {
+        let source = self.source.as_ref().ok_or("Run source not available")?;
+        if prefer_live_champion
+            && let Some(live) = self
+                .last_swim
+                .as_ref()
+                .and_then(|s| s.live_champion.as_ref())
+        {
+            let cached = self.cached_pane1_genome(&live.genome);
+            return Ok((
+                PlaybackTarget::LiveSwim {
+                    label: "Live champ".into(),
+                    generation: live.generation,
+                    source: Some(source.clone()),
+                    genome_id: live.genome.clone(),
+                    genome: cached,
+                    case,
+                    mask_water_map: live.context.mask_water_map,
+                },
+                case.entrance_right,
+            ));
+        }
+        let mask_water_map = self
+            .scored_config
+            .as_ref()
+            .unwrap_or(&self.config)
+            .mask_water_map;
+        if let Some(replay) = self.pinned[1].as_ref().or(self.latest[1].as_ref()) {
+            let cached = self.cached_pane1_genome(&replay.genome_id);
+            return Ok((
+                PlaybackTarget::LiveSwim {
+                    label: label.into(),
+                    generation: replay.generation,
+                    source: Some(source.clone()),
+                    genome_id: replay.genome_id.clone(),
+                    genome: cached,
+                    case,
+                    mask_water_map,
+                },
+                case.entrance_right,
+            ));
+        }
+        let (gen_at, genome) = self.load_current_champion()?;
+        let genome_id = genome.id().to_owned();
+        Ok((
+            PlaybackTarget::LiveSwim {
+                label: label.into(),
+                generation: gen_at,
+                source: Some(source.clone()),
+                genome_id,
+                genome: Some(genome),
+                case,
+                mask_water_map,
+            },
+            case.entrance_right,
+        ))
+    }
+
+    fn resolve_swim_target(&self, case: DuckSwimCase) -> Result<(PlaybackTarget, bool), String> {
+        self.resolve_swim_target_with_label(case, "Swim", true)
+    }
+
+    /// Resolves either a dry or wet `Random` visit for the single current dry
+    /// champion, keeping brain identity and committed `mask_water_map` uniform.
+    fn resolve_random_target(
+        &self,
+        course: RandomCourse,
+    ) -> Result<(PlaybackTarget, bool), String> {
+        match course {
+            RandomCourse::Dry(case) => {
+                let (champ_gen, champ_genome) = self.load_current_champion()?;
+                Ok((
+                    PlaybackTarget::LiveGenome {
+                        label: "Random".into(),
+                        generation: champ_gen,
+                        genome: champ_genome,
+                        case,
+                    },
+                    case.entrance_right(),
+                ))
+            }
+            RandomCourse::Swim(case) => self.resolve_swim_target_with_label(case, "Random", false),
+        }
+    }
+
     fn save_inspected_brain_to_library(&mut self, w: &MainWindow) -> Result<String, String> {
         let source = self.source.as_ref().ok_or("Run source not available")?;
         let inspected_idx = usize::try_from(w.get_duck_inspect()).ok();
-        let (generation, genome) = if inspected_idx == Some(0)
+        let committed_mask = self
+            .scored_config
+            .as_ref()
+            .unwrap_or(&self.config)
+            .mask_water_map;
+        let (generation, genome, mask_water_map) = if let Some(PlaybackTarget::LiveSwim {
+            generation,
+            source: target_source,
+            genome_id,
+            genome,
+            mask_water_map,
+            ..
+        }) =
+            inspected_idx.and_then(|i| self.playing.get(i)?.as_ref().map(Playback::target))
+        {
+            let g = match genome {
+                Some(g) => Arc::clone(g),
+                None => target_source
+                    .as_ref()
+                    .unwrap_or(source)
+                    .read_genome(genome_id)?,
+            };
+            (*generation, g, *mask_water_map)
+        } else if inspected_idx == Some(0)
             && self.compare.is_none()
             && let Some(replay) = self.pinned[0].as_ref().or(self.latest[0].as_ref())
         {
@@ -587,9 +802,10 @@ impl View {
                 Some(g) => g,
                 None => source.read_genome(&replay.genome_id)?,
             };
-            (replay.generation, g)
+            (replay.generation, g, committed_mask)
         } else {
-            self.load_current_champion()?
+            let (generation, genome) = self.load_current_champion()?;
+            (generation, genome, committed_mask)
         };
         let task = self.config.task;
         let run_id = (!self.id.is_empty()).then(|| self.id.clone());
@@ -605,6 +821,7 @@ impl View {
                 generation: Some(generation),
                 recipe: Some(creature_task::recipe_id(task).to_owned()),
                 notes: None,
+                mask_water_map,
             },
             (*genome).clone(),
         )
@@ -612,20 +829,74 @@ impl View {
         Ok(entry.slug)
     }
 
-    pub(super) fn roll_random_course(&mut self) -> CreatureCase {
+    pub(super) fn roll_random_course(&mut self) -> RandomCourse {
         self.random_seq = self.random_seq.wrapping_add(1);
         let seed = splitmix64(self.random_salt ^ self.random_seq);
         let entrance_right = self.random_seq.is_multiple_of(2);
-        let case = creature_task::seeded_case(seed, self.active_pattern(), entrance_right);
-        self.random_course = Some(case);
+        // On runs with swimming actively enabled in the committed configuration,
+        // showcase 2/3 dry active-tier courses and 1/3 wet lessons using the
+        // run's configured lesson distribution. Across every 6-visit cycle,
+        // both dry (2L/2R) and swim (1L/1R) stay mirrored.
+        let active_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
+        let showcase_bank_exit = if active_cfg.swim_paired_bank_exit {
+            0.30
+        } else {
+            active_cfg.swim_bank_exit_fraction
+        };
+        let showcase_pool_dive = active_cfg.swim_pool_dive_fraction.min(
+            ((1.0 - showcase_bank_exit - active_cfg.swim_bank_return_fraction) * 0.75).max(0.0),
+        );
+        let course = if self.active_swim_enabled() && self.random_seq.is_multiple_of(3) {
+            let pair = DuckSwimCase::pair_for_seed_with_lessons(
+                seed,
+                showcase_bank_exit,
+                active_cfg.swim_bank_return_fraction,
+                showcase_pool_dive,
+            );
+            RandomCourse::Swim(pair[usize::from(entrance_right)])
+        } else {
+            RandomCourse::Dry(creature_task::seeded_case(
+                seed,
+                self.active_pattern(),
+                entrance_right,
+            ))
+        };
+        self.random_course = Some(course);
+        course
+    }
+
+    pub(super) fn roll_swim_course(&mut self) -> DuckSwimCase {
+        self.swim_seq = self.swim_seq.wrapping_add(1);
+        let seed = splitmix64(self.random_salt ^ 0x5357_494D_0000_0000 ^ self.swim_seq);
+        let active_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
+        let showcase_bank_exit = if active_cfg.swim_paired_bank_exit {
+            0.30
+        } else {
+            active_cfg.swim_bank_exit_fraction
+        };
+        let showcase_pool_dive = active_cfg.swim_pool_dive_fraction.min(
+            ((1.0 - showcase_bank_exit - active_cfg.swim_bank_return_fraction) * 0.75).max(0.0),
+        );
+        let pair = DuckSwimCase::pair_for_seed_with_lessons(
+            seed,
+            showcase_bank_exit,
+            active_cfg.swim_bank_return_fraction,
+            showcase_pool_dive,
+        );
+        let case = pair[usize::from(self.swim_seq.is_multiple_of(2))];
+        self.swim_course = Some(case);
         case
     }
 
     pub(super) fn advance_random_course(&mut self, w: &MainWindow) {
-        self.best_lens = BestLens::Random;
         self.pinned_live_best = None;
         self.pending_challenge_adopt = false;
-        self.roll_random_course();
+        if self.best_lens == BestLens::Swim {
+            self.roll_swim_course();
+        } else {
+            self.best_lens = BestLens::Random;
+            self.roll_random_course();
+        }
         if self.compare.is_none() {
             self.playing[1] = None;
         }
@@ -661,7 +932,7 @@ impl View {
 
     fn active_comparison_case(&self) -> CreatureCase {
         if self.best_lens == BestLens::Random
-            && let Some(case) = self.random_course
+            && let Some(RandomCourse::Dry(case)) = self.random_course
         {
             return case;
         }
@@ -796,13 +1067,19 @@ impl View {
                 if self.compare.is_some() {
                     self.end_comparison(w);
                 } else {
-                    let source = self.pinned[1]
-                        .as_ref()
-                        .or(self.latest[1].as_ref())
-                        .cloned()
-                        .ok_or("Waiting for a scored champion")?;
+                    let target = match self.playing[1].as_ref().map(Playback::target) {
+                        Some(target @ PlaybackTarget::LiveSwim { .. }) => target.clone(),
+                        _ => PlaybackTarget::Recorded {
+                            replay: self.pinned[1]
+                                .as_ref()
+                                .or(self.latest[1].as_ref())
+                                .cloned()
+                                .ok_or("Waiting for a scored champion")?,
+                            source: self.source.clone().ok_or("Run source not available")?,
+                        },
+                    };
                     self.compare = Some(CompareMode::BothDoors {
-                        champion: source,
+                        target,
                         return_mode: w.get_training_preview_mode(),
                         original: std::mem::take(&mut self.playing),
                     });
@@ -997,18 +1274,12 @@ impl View {
                                         case.entrance_right(),
                                     ))
                                 }),
-                            BestLens::Random => self.random_course.and_then(|case| {
-                                let (gen_at, genome) = self.load_current_champion().ok()?;
-                                Some((
-                                    PlaybackTarget::LiveGenome {
-                                        label: "Random".into(),
-                                        generation: gen_at,
-                                        genome,
-                                        case,
-                                    },
-                                    case.entrance_right(),
-                                ))
-                            }),
+                            BestLens::Random => self
+                                .random_course
+                                .and_then(|course| self.resolve_random_target(course).ok()),
+                            BestLens::Swim => self
+                                .swim_course
+                                .and_then(|case| self.resolve_swim_target(case).ok()),
                             BestLens::Best => None,
                         };
                         for (i, slot) in self.playing.iter_mut().enumerate() {
@@ -1116,11 +1387,21 @@ impl View {
             && self.pinned_live_best.is_none()
             && (self.random_course.is_none()
                 || (follow
-                    && self
-                        .random_course
-                        .is_some_and(|c| c.pattern() != self.active_pattern())))
+                    && self.random_course.is_some_and(|c| match c {
+                        RandomCourse::Dry(case) => case.pattern() != self.active_pattern(),
+                        RandomCourse::Swim(_) => !self.active_swim_enabled(),
+                    })))
         {
             self.roll_random_course();
+            self.sync_compare_properties(w);
+        }
+        if self.best_lens == BestLens::Swim
+            && self.compare.is_none()
+            && self.pinned_live_best.is_none()
+            && self.swim_course.is_none()
+        {
+            self.roll_swim_course();
+            self.sync_compare_properties(w);
         }
         let Some(run_source) = &self.source else {
             return;
@@ -1139,22 +1420,9 @@ impl View {
         // Resolve desired PlaybackTarget for each visible pane.
         let targets: [Option<(PlaybackTarget, bool)>; 2] = if let Some(compare) = &self.compare {
             match compare {
-                CompareMode::BothDoors { champion, .. } => [
-                    Some((
-                        PlaybackTarget::Recorded {
-                            replay: Arc::clone(champion),
-                            source: run_source.clone(),
-                        },
-                        false,
-                    )),
-                    Some((
-                        PlaybackTarget::Recorded {
-                            replay: Arc::clone(champion),
-                            source: run_source.clone(),
-                        },
-                        true,
-                    )),
-                ],
+                CompareMode::BothDoors { target, .. } => {
+                    [false, true].map(|side| Some((target.clone(), side)))
+                }
                 CompareMode::VsScripted {
                     label,
                     generation,
@@ -1289,18 +1557,33 @@ impl View {
                         *out = Some((target.clone(), *side));
                         continue;
                     }
-                    if let Some(case) = self.random_course
-                        && let Ok((champ_gen, champ_genome)) = self.load_current_champion()
+                    if let Some(course) = self.random_course
+                        && (self.active_swim_enabled() || matches!(course, RandomCourse::Dry(_)))
+                        && let Ok(resolved_random) = self.resolve_random_target(course)
+                    {
+                        *out = Some(resolved_random);
+                    } else if self.playing[1].is_none()
+                        && let Some(replay) = self.pinned[1].as_ref().or(self.latest[1].as_ref())
                     {
                         *out = Some((
-                            PlaybackTarget::LiveGenome {
-                                label: "Random".into(),
-                                generation: champ_gen,
-                                genome: champ_genome,
-                                case,
+                            PlaybackTarget::Recorded {
+                                replay: Arc::clone(replay),
+                                source: run_source.clone(),
                             },
-                            case.entrance_right(),
+                            replay.case.entrance_right(),
                         ));
+                    }
+                    continue;
+                }
+                if i == 1 && self.best_lens == BestLens::Swim {
+                    if let Some((target, side)) = &self.pinned_live_best {
+                        *out = Some((target.clone(), *side));
+                        continue;
+                    }
+                    if let Some(case) = self.swim_course
+                        && let Ok(resolved_swim) = self.resolve_swim_target(case)
+                    {
+                        *out = Some(resolved_swim);
                     } else if self.playing[1].is_none()
                         && let Some(replay) = self.pinned[1].as_ref().or(self.latest[1].as_ref())
                     {
@@ -1377,6 +1660,28 @@ impl View {
                         pane_lesion,
                         Arc::clone(&self.inspect_active),
                     ),
+                    PlaybackTarget::LiveSwim {
+                        label,
+                        generation,
+                        source,
+                        genome_id,
+                        genome,
+                        case,
+                        mask_water_map,
+                    } => Playback::new_swim_with_source(
+                        label.clone(),
+                        *generation,
+                        source.clone(),
+                        genome_id.clone(),
+                        genome.clone(),
+                        DuckSwimCase {
+                            entrance_right: *side,
+                            ..*case
+                        },
+                        *mask_water_map,
+                        pane_lesion,
+                        Arc::clone(&self.inspect_active),
+                    ),
                     PlaybackTarget::ArchiveGenome {
                         label,
                         generation,
@@ -1413,6 +1718,7 @@ impl View {
             w.set_duck_inspect_status("Waiting for a scored visit".into());
             w.set_duck_units(Default::default());
             w.set_duck_memory_units(Default::default());
+            w.set_duck_memory_gates(Default::default());
             w.set_duck_memory_summary(
                 format!("{} memory", spacewars_ai::c3::RECURRENT_UNITS).into(),
             );
@@ -1505,6 +1811,7 @@ impl View {
                     .iter()
                     .all(|p| p.as_ref().is_some_and(Playback::terminal));
             let mut advance_random = false;
+            let mut advance_swim = false;
             for (i, player) in self.playing.iter_mut().enumerate() {
                 let Some(player) = player else {
                     continue;
@@ -1526,6 +1833,14 @@ impl View {
                             && focused.is_none()
                         {
                             advance_random = true;
+                        } else if !paired
+                            && !manual
+                            && i == 1
+                            && self.best_lens == BestLens::Swim
+                            && w.get_training_preview_follow()
+                            && focused.is_none()
+                        {
+                            advance_swim = true;
                         } else {
                             player.reset();
                         }
@@ -1533,13 +1848,79 @@ impl View {
                 }
             }
             if advance_random {
-                let case = self.roll_random_course();
-                if let Ok((champ_gen, champ_genome)) = self.load_current_champion()
-                    && let Ok(next_player) = Playback::new_live(
-                        "Random".into(),
-                        champ_gen,
-                        champ_genome,
+                let course = self.roll_random_course();
+                let next_player = match self.resolve_random_target(course) {
+                    Ok((
+                        PlaybackTarget::LiveGenome {
+                            label,
+                            generation,
+                            genome,
+                            case,
+                        },
+                        _,
+                    )) => Playback::new_live(
+                        label,
+                        generation,
+                        genome,
                         case,
+                        C3Lesion::None,
+                        Arc::clone(&self.inspect_active),
+                    )
+                    .ok(),
+                    Ok((
+                        PlaybackTarget::LiveSwim {
+                            label,
+                            generation,
+                            source,
+                            genome_id,
+                            genome,
+                            case,
+                            mask_water_map,
+                        },
+                        _,
+                    )) => Playback::new_swim_with_source(
+                        label,
+                        generation,
+                        source,
+                        genome_id,
+                        genome,
+                        case,
+                        mask_water_map,
+                        C3Lesion::None,
+                        Arc::clone(&self.inspect_active),
+                    )
+                    .ok(),
+                    _ => None,
+                };
+                if let Some(next_player) = next_player {
+                    self.playing[1] = Some(next_player);
+                } else if let Some(player) = &mut self.playing[1] {
+                    player.reset();
+                }
+                self.sync_compare_properties(w);
+            }
+            if advance_swim {
+                let case = self.roll_swim_course();
+                if let Ok((
+                    PlaybackTarget::LiveSwim {
+                        label,
+                        generation,
+                        source,
+                        genome_id,
+                        genome,
+                        case,
+                        mask_water_map,
+                    },
+                    _,
+                )) = self.resolve_swim_target(case)
+                    && let Ok(next_player) = Playback::new_swim_with_source(
+                        label,
+                        generation,
+                        source,
+                        genome_id,
+                        genome,
+                        case,
+                        mask_water_map,
                         C3Lesion::None,
                         Arc::clone(&self.inspect_active),
                     )
@@ -1548,6 +1929,7 @@ impl View {
                 } else if let Some(player) = &mut self.playing[1] {
                     player.reset();
                 }
+                self.sync_compare_properties(w);
             }
             self.fraction += elapsed.as_secs_f64() * speed * 60.;
             let steps = self.fraction as usize;
@@ -1720,10 +2102,11 @@ fn publish_decision(w: &MainWindow, player: &mut Playback, save_notice: Option<&
             format!("  ·  LESION: {}", player.lesion().label())
         };
         let save_tag = save_notice.map_or_else(String::new, |msg| format!("  ·  {msg}"));
-        // Keep "Decision {tick} ..." prefix intact for inspection tests.
+        // Keep "Decision {tick} ..." prefix intact for inspection tests; place
+        // posture early so WallSlide/Ledge stays visible even at 800x480.
         w.set_duck_inspect_status(
             format!(
-                "Decision {}  ·  Bias {bias:+.2}  ·  Pre-tanh {sum:+.2}  ·  Out {:+.2}  ·  {posture}{lesion_tag}{save_tag}",
+                "Decision {}  ·  {posture}  ·  Out {:+.2}  ·  Bias {bias:+.2}  ·  Pre-tanh {sum:+.2}{lesion_tag}{save_tag}",
                 d.tick, d.outputs[action]
             )
             .into(),
@@ -1731,6 +2114,7 @@ fn publish_decision(w: &MainWindow, player: &mut Playback, save_notice: Option<&
         w.set_duck_units(ModelRc::new(VecModel::from(units.to_vec())));
         w.set_duck_unit_scale(units.iter().map(|v| v.abs()).fold(0.0001, f32::max));
         w.set_duck_memory_units(ModelRc::new(VecModel::from(d.memory_units().to_vec())));
+        w.set_duck_memory_gates(ModelRc::new(VecModel::from(d.memory_gates().to_vec())));
         w.set_duck_memory_summary(d.memory_summary().into());
         w.set_duck_signal(ModelRc::new(VecModel::from(player.signal(action))));
         w.set_duck_signal_scale(1.);
@@ -1760,6 +2144,7 @@ fn publish_decision(w: &MainWindow, player: &mut Playback, save_notice: Option<&
         );
         w.set_duck_units(Default::default());
         w.set_duck_memory_units(Default::default());
+        w.set_duck_memory_gates(Default::default());
         w.set_duck_memory_summary(format!("{} memory", spacewars_ai::c3::RECURRENT_UNITS).into());
         w.set_duck_signal(Default::default());
         w.set_duck_polar(Default::default());

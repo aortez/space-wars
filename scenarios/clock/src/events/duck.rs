@@ -31,7 +31,9 @@ mod responsive;
 #[cfg(test)]
 mod responsive_tests;
 mod shared;
-pub(crate) use shared::{end_lease, leased_terrain, prepare_vacant};
+pub mod swim_lesson;
+pub mod water_transfer;
+pub(crate) use shared::{end_lease, leased_terrain, prepare_vacant, synchronize_vacant_digits};
 #[cfg(test)]
 mod takeover_tests;
 mod terrain;
@@ -206,6 +208,7 @@ pub(crate) struct DuckEvent {
 }
 
 impl DuckEvent {
+    #[cfg(test)]
     pub fn new_player(
         layout: Layout,
         seed: u64,
@@ -213,7 +216,22 @@ impl DuckEvent {
         session_id: u64,
         seat: u8,
     ) -> Self {
-        Self::with_player(Self::new_course(layout, seed, pattern), session_id, seat)
+        Self::new_player_with_display(layout, seed, pattern, None, session_id, seat)
+    }
+
+    pub(crate) fn new_player_with_display(
+        layout: Layout,
+        seed: u64,
+        pattern: Option<engine_common::ClockDuckCoursePattern>,
+        display: Option<crate::digits::DisplaySnapshot>,
+        session_id: u64,
+        seat: u8,
+    ) -> Self {
+        Self::with_player(
+            Self::new_course_with_display(layout, seed, pattern, display),
+            session_id,
+            seat,
+        )
     }
 
     fn with_player(mut scene: Self, session_id: u64, seat: u8) -> Self {
@@ -330,6 +348,31 @@ impl DuckEvent {
         self.energy.clamp(0.0, 1.0)
     }
 
+    /// Live read-only post-step immersion fraction (`0.0..=1.0`) measured
+    /// directly against `pools` at the duck's current physics pose so water
+    /// vision and immersion never desync by a tick at the waterline.
+    pub(super) fn submerged_fraction(
+        &self,
+        world: &PhysicsWorld,
+        pools: &[engine_water::Pool],
+    ) -> f32 {
+        self.buoyant
+            .as_ref()
+            .map_or(0.0, |hull| hull.submerged_fraction(world, pools))
+    }
+
+    /// Pace-adjusted remaining dive budget (`0.0..=1.0`) and recharge lockout flag.
+    pub(super) fn dive_reserve_state(&self) -> (f32, bool) {
+        let Some(player) = &self.player else {
+            return (1.0, false);
+        };
+        let full = self.movement.ticks(player_control::DIVE_TICKS).max(1) as f32;
+        (
+            (player.dive_ticks_left as f32 / full).clamp(0.0, 1.0),
+            player.dive_recharging,
+        )
+    }
+
     /// A person's or a brain's energy while it is less than full.
     pub fn energy_meter(&self) -> Option<f32> {
         let energy = self.energy_fraction();
@@ -344,6 +387,8 @@ impl DuckEvent {
         self.terrain.radius = geometry.radius;
         self.terrain.direction = geometry.direction;
         self.terrain.course = Some(geometry.course.clone());
+        self.terrain.digits_face = geometry.digits_face;
+        self.terrain.course_body_slots.clear();
         self.adopt_frame();
         self.fit_movement();
     }
@@ -432,14 +477,244 @@ impl DuckEvent {
         seed: u64,
         pattern: Option<engine_common::ClockDuckCoursePattern>,
     ) -> Self {
+        Self::new_course_with_display(layout, seed, pattern, None)
+    }
+
+    pub(crate) fn new_course_with_display(
+        layout: Layout,
+        seed: u64,
+        pattern: Option<engine_common::ClockDuckCoursePattern>,
+        display: Option<crate::digits::DisplaySnapshot>,
+    ) -> Self {
         let mut event = Self::new(layout, seed);
-        event.terrain.course = Some(planner::Course::varied(
+        let course = planner::Course::varied_for_layout(
+            layout,
             event.width,
             event.radius,
             seed,
             pattern,
-        ));
+            display,
+        );
+        if course.pattern == engine_common::ClockDuckCoursePattern::Digits {
+            // Physical digit colliders must always stay un-mirrored so they match
+            // the rendered left-to-right clock face.
+            event.face(1.0);
+            let face = display.unwrap_or(crate::digits::DisplaySnapshot {
+                font: engine_common::ClockFont::Classic,
+                digits: [Some(1), Some(2), Some(3), Some(4)],
+                colon_lit: true,
+                meridiem: None,
+            });
+            event.terrain.digits_face = Some((face.font, face.digits));
+        }
+        event.terrain.course = Some(course);
         event
+    }
+
+    /// Synchronizes an active physical `Digits` course with a new live Clock
+    /// `display` (minute rollover, `--:--` unknown time, or font rotation).
+    ///
+    /// Returns `true` when course colliders were updated. Works both when the
+    /// visit owns the arena directly and when a non-segment-holding shared
+    /// event (Snow, Aquarium, Coins, Rain) shares the physical arena. No-op
+    /// for non-`Digits` visits, resetting visits, responsive/drain floors, or
+    /// ordinary second ticks where only the colon blinks.
+    pub(crate) fn synchronize_digits(
+        &mut self,
+        display: crate::digits::DisplaySnapshot,
+        arena: &mut ClockArena,
+        soil: Option<&mut crate::grass::SoilHabitat>,
+    ) -> bool {
+        let Some(prev_face) = self.terrain.digits_face else {
+            return false;
+        };
+        let next_face = (display.font, display.digits);
+        if prev_face == next_face
+            || self.phase == EventPhase::Resetting
+            || self.terrain.responsive_floor.is_some()
+            || self.terrain.drain_floor.is_some()
+        {
+            return false;
+        }
+        let Some(old_course) = self.terrain.course.as_ref() else {
+            return false;
+        };
+        if old_course.pattern != engine_common::ClockDuckCoursePattern::Digits {
+            return false;
+        }
+        self.terrain.digits_face = Some(next_face);
+
+        let spawned = self.phase != EventPhase::Opening;
+        let duck_local = arena
+            .world()
+            .filter(|_| arena.holds(Owner::Visit))
+            .and_then(|world| self.position(world))
+            .map(|p| (p.x, p.y - self.layout.floor_y));
+        let seed = self.terrain.seed.wrapping_add(
+            self.terrain
+                .course_revision
+                .wrapping_add(1)
+                .wrapping_mul(0x9E37_79B9),
+        );
+        let new_course = planner::courses_2d::update_digits_course(
+            old_course,
+            self.layout,
+            self.width,
+            self.radius,
+            display,
+            self.active_waypoint,
+            spawned,
+            duck_local,
+            seed,
+        );
+        let old_surfaces = old_course.surfaces.clone();
+        let old_slots = if self.terrain.course_body_slots.len() == old_surfaces.len() {
+            self.terrain.course_body_slots.clone()
+        } else {
+            (0..old_surfaces.len()).collect()
+        };
+        let new_surfaces = new_course.surfaces.clone();
+
+        self.terrain.course = Some(new_course);
+        self.terrain.course_revision = self.terrain.course_revision.wrapping_add(1);
+        self.terrain.synchronize_soil(soil);
+        self.controller.invalidate_course_plan();
+
+        if arena.holds(Owner::Visit)
+            && let Some(world) = arena.world_mut()
+        {
+            self.terrain.replace_course_bodies(world, &old_surfaces);
+            self.reconcile_course_change(&old_surfaces, &old_slots, &new_surfaces);
+            self.unembed_from_course(world, &new_surfaces);
+            if self.ledge_facing().is_none()
+                && let Some(course) = self.terrain.course.as_ref()
+                && let Some(pos) = self.position(world)
+                && let Some((ex, ey)) = planner::courses_2d::sealed_digit_escape(
+                    course,
+                    self.layout,
+                    self.width,
+                    self.radius,
+                    pos.x,
+                    pos.y - self.layout.floor_y,
+                )
+            {
+                let world_pos = self.physics_position(Vec2::new(ex, self.layout.floor_y + ey));
+                let _ = world.set_pose(DUCK_BODY, world_pos, 0.0, true);
+            }
+        } else {
+            self.reconcile_course_change(&old_surfaces, &old_slots, &new_surfaces);
+        }
+        true
+    }
+
+    /// Gently nudges the duck clear if a newly introduced digit bar or wooden
+    /// plank materialized overlapping its hull during a live minute rollover or
+    /// font change. Checks every non-floor solid and commits only strictly
+    /// clear poses.
+    fn unembed_from_course(&self, world: &mut PhysicsWorld, surfaces: &[planner::Surface]) {
+        let Some(pos) = self.position(world) else {
+            return;
+        };
+        let r = self.radius;
+        let orig_lx = pos.x;
+        let orig_ly = pos.y - self.layout.floor_y;
+        let min_x = self.layout.frame_width + r * 1.05;
+        let max_x = self.width - self.layout.frame_width - r * 1.05;
+        let min_y = r * 1.02;
+        let max_y = (self.layout.canopy_y - self.layout.floor_y) - r * 1.05;
+
+        let overlaps_slab = |x: f32, y: f32, s: planner::Surface| -> bool {
+            let bot = s.bottom.unwrap_or(-100.0);
+            let cx = x.clamp(s.start, s.end);
+            let cy = y.clamp(bot, s.height);
+            let dx = x - cx;
+            let dy = y - cy;
+            dx * dx + dy * dy < (r * 0.98) * (r * 0.98)
+        };
+        let overlaps_any =
+            |x: f32, y: f32| surfaces.iter().skip(1).any(|&s| overlaps_slab(x, y, s));
+
+        if !overlaps_any(orig_lx, orig_ly) {
+            return;
+        }
+        let in_bounds = |x: f32, y: f32| x >= min_x && x <= max_x && y >= min_y && y <= max_y;
+
+        // 1. Check cardinal and corner clearances around every overlapping slab
+        //    (both digit bars and newly introduced wooden planks), rejecting any
+        //    candidate that still overlaps another solid.
+        let mut best: Option<(f32, f32, f32)> = None;
+        for &hit in surfaces
+            .iter()
+            .skip(1)
+            .filter(|&&s| overlaps_slab(orig_lx, orig_ly, s))
+        {
+            let bot = hit.bottom.unwrap_or(0.0);
+            let mid_y = 0.5 * (bot + hit.height);
+            let top_y = hit.height + r * 1.08;
+            let bot_y = bot - r * 1.08;
+            let left_x = hit.start - r * 1.08;
+            let right_x = hit.end + r * 1.08;
+            let clamped_x = orig_lx.clamp(min_x, max_x);
+            let candidates = [
+                (clamped_x, top_y),
+                (clamped_x, bot_y),
+                (left_x, orig_ly),
+                (right_x, orig_ly),
+                (left_x, top_y),
+                (right_x, top_y),
+                (left_x, bot_y),
+                (right_x, bot_y),
+            ];
+            for (cx, cy) in candidates {
+                if !in_bounds(cx, cy) || overlaps_any(cx, cy) {
+                    continue;
+                }
+                let d = ((cx - orig_lx).powi(2) + (cy - orig_ly).powi(2)).sqrt();
+                let score = if orig_ly >= mid_y && cy > hit.height {
+                    d * 0.75
+                } else {
+                    d
+                };
+                if best.is_none_or(|(bs, _, _)| score < bs) {
+                    best = Some((score, cx, cy));
+                }
+            }
+        }
+
+        // 2. If simultaneous overlaps blocked every adjacent exit, search
+        //    expanding deterministic grid rings (0.5r step) for the nearest
+        //    strictly clear pose.
+        if best.is_none() {
+            let step = r * 0.5;
+            for ring in 1_i32..=24 {
+                for dy in -ring..=ring {
+                    for dx in -ring..=ring {
+                        if dx.abs().max(dy.abs()) != ring {
+                            continue;
+                        }
+                        let cx = orig_lx + dx as f32 * step;
+                        let cy = orig_ly + dy as f32 * step;
+                        if !in_bounds(cx, cy) || overlaps_any(cx, cy) {
+                            continue;
+                        }
+                        let d = ((cx - orig_lx).powi(2) + (cy - orig_ly).powi(2)).sqrt();
+                        let score = if cy >= orig_ly { d * 0.9 } else { d };
+                        if best.is_none_or(|(bs, _, _)| score < bs) {
+                            best = Some((score, cx, cy));
+                        }
+                    }
+                }
+                if best.is_some() {
+                    break;
+                }
+            }
+        }
+
+        if let Some((_, nx, ny)) = best {
+            debug_assert!(!overlaps_any(nx, ny));
+            let world_pos = self.physics_position(Vec2::new(nx, self.layout.floor_y + ny));
+            let _ = world.set_pose(DUCK_BODY, world_pos, 0.0, true);
+        }
     }
 
     /// Move as a duck of this frame does. A player's duck, new to it, has a
@@ -1022,7 +1297,9 @@ impl DuckEvent {
                                 .then_some(*index)
                         });
                 }
-                let index = canonical::course_surface_index(contact.collider.entity)?;
+                let index = self
+                    .terrain
+                    .surface_index_for_entity(contact.collider.entity)?;
                 if index >= course.surfaces.len() {
                     return None;
                 }

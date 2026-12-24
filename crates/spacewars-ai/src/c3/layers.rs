@@ -475,13 +475,20 @@ impl SplitRow32 {
     };
 }
 
-/// Stride-two 3×3 convolution for `conv1`: 2 dynamic cell channels (`23 × 64`
-/// split into stride-4 streams), writing directly into the split `conv2`
-/// input buffer (`8 × 12` of width 32), with constant radial coordinate
-/// channels 2 and 3 pre-folded into `coord_bias[channel][row]`.
+/// Stride-two 3×3 convolution for `conv1`: 2 solid dynamic cell channels
+/// (`23 × 64` split into stride-4 streams) plus an optional 3rd dynamic water
+/// coverage channel (`water`), writing directly into the split `conv2` input
+/// buffer (`8 × 12` of width 32), with constant radial coordinate channels
+/// pre-folded into `coord_bias[channel][row]`.
+///
+/// When `water` is `None`, the 3rd channel loop is skipped completely, which
+/// is bit-identical to passing an all-zero water plane.
+pub(super) type WaterConv1Input<'a> = (&'a [SplitRow64; 23], &'a [[[f32; 3]; 3]; 8]);
+
 pub(super) fn conv1_into(
     x: &[[SplitRow64; 23]; 2],
     weights: &[[[[f32; 3]; 3]; 2]; 8],
+    water: Option<WaterConv1Input<'_>>,
     bias: &[f32; 8],
     coord_bias: &[[f32; 12]; 8],
     out: &mut [[SplitRow32; 12]; 8],
@@ -498,6 +505,23 @@ pub(super) fn conv1_into(
             for (ic_plane, kernel) in x.iter().zip(ch_w) {
                 for (kr, &[w0, w1, w2]) in kernel.iter().enumerate().take(kr_hi).skip(kr_lo) {
                     let row = &ic_plane[r * 2 + kr - 1];
+                    let p3_lo = &row.p3[0..16];
+                    let p3_hi = &row.p3[1..17];
+                    for a in 0..16 {
+                        let p1a = row.p1[a];
+                        let so = sums_odd[a] + w0 * p3_lo[a];
+                        let so = so + w1 * row.p0[a];
+                        sums_odd[a] = so + w2 * p1a;
+                        let se = sums_even[a] + w0 * p1a;
+                        let se = se + w1 * row.p2[a];
+                        sums_even[a] = se + w2 * p3_hi[a];
+                    }
+                }
+            }
+            if let Some((water_plane, water_weights)) = water {
+                let kernel = &water_weights[ch];
+                for (kr, &[w0, w1, w2]) in kernel.iter().enumerate().take(kr_hi).skip(kr_lo) {
+                    let row = &water_plane[r * 2 + kr - 1];
                     let p3_lo = &row.p3[0..16];
                     let p3_hi = &row.p3[1..17];
                     for a in 0..16 {

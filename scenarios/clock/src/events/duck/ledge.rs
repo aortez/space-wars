@@ -146,10 +146,71 @@ impl DuckEvent {
         self.energy = 1.0;
     }
 
+    /// Reconciles active ledge hangs and pending catches after a live `Digits`
+    /// minute rollover or font change replaces course surface bodies.
+    ///
+    /// If the duck is hanging on a surface whose geometry survived unchanged,
+    /// its attachment body ID is remapped cleanly so the hang continues; if the
+    /// digit bar vanished, the hang releases naturally (`LostSupport`).
+    pub(super) fn reconcile_course_change(
+        &mut self,
+        old_surfaces: &[planner::Surface],
+        old_slots: &[usize],
+        new_surfaces: &[planner::Surface],
+    ) {
+        self.ledge.catch_target = None;
+        let remapped = self.ledge.attachment.and_then(|att| {
+            // Look up the exact surface the duck was hanging from BEFORE
+            // `replace_course_bodies`, then verify that the current body at
+            // `att.edge.body` (or remapped surface) still has `same_surface`.
+            // This prevents a recycled physical slot from keeping a stale hang.
+            let old_slot = canonical::course_surface_index(att.edge.body.entity)?;
+            let old_idx = old_slots.iter().position(|&s| s == old_slot)?;
+            let old_s = *old_surfaces.get(old_idx)?;
+            if !self.terrain.course_body_slots.is_empty() {
+                let new_idx = self
+                    .terrain
+                    .surface_index_for_entity(att.edge.body.entity)?;
+                let new_s = *new_surfaces.get(new_idx)?;
+                planner::courses_2d::same_surface(old_s, new_s).then_some(att.edge.body)
+            } else {
+                let new_idx = new_surfaces
+                    .iter()
+                    .position(|&s| planner::courses_2d::same_surface(s, old_s))?;
+                Some(BodyId::new(
+                    self.terrain.course_surface_entity(new_idx),
+                    BodyRole::PRIMARY,
+                ))
+            }
+        });
+        if let Some(att) = &mut self.ledge.attachment {
+            if canonical::course_surface_index(att.edge.body.entity).is_some() {
+                if let Some(new_body) = remapped {
+                    att.edge.body = new_body;
+                    self.ledge.stats.support_body = Some(new_body.entity.value());
+                } else {
+                    self.drop_ledge(Reason::SupportLost);
+                    self.stop_automatic_ledge();
+                }
+            }
+        } else {
+            self.stop_automatic_ledge();
+        }
+    }
+
     pub fn ledge_facing(&self) -> Option<f32> {
         self.ledge
             .attachment
             .map(|a| -a.edge.outward * self.direction)
+    }
+
+    /// Active ledge-hang side in upright screen/local X: `+1.0` when gripping a
+    /// ledge on the right (`outward = -1`), `-1.0` on the left (`outward = +1`),
+    /// `0.0` when free.
+    pub(super) fn ledge_grip_local(&self) -> f32 {
+        self.ledge
+            .attachment
+            .map_or(0.0, |a| -a.edge.outward.signum())
     }
 
     pub fn ledge_state(&self) -> ClockDuckLedgeState {

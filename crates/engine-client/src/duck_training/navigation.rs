@@ -82,7 +82,7 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
             scores
                 && !w.get_duck_compare()
                 && has_points
-                && w.get_duck_best_lens_label() == "Random"
+                && matches!(w.get_duck_best_lens_label().as_str(), "Random" | "Swim")
         }
         "training.duck.insights" => true,
         "training.duck.runs" => w.get_duck_runs_count() > 1 || runs_open,
@@ -525,7 +525,7 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
             } else if selected_best {
                 score_content.push(28);
                 score_content.push(29);
-                if w.get_duck_best_lens_label() == "Random" {
+                if matches!(w.get_duck_best_lens_label().as_str(), "Random" | "Swim") {
                     score_content.push(69);
                 }
                 score_content.push(70);

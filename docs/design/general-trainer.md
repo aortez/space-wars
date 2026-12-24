@@ -28,10 +28,11 @@ The player visit has an earlier exit and its own lifetime. Keep the choice of
 input source independent of those rules.
 
 The floor runs on past both edges of the view, and the scripted duck turns
-back by rule. Any other driver gets physical walls instead: a wall behind the
-entrance, and for a brain one at the far end. Without them a brain walked
-back out of the view and fell, or waited off screen for the exit to open.
-When the exit opens, the far wall opens at its doorway only. The opening
+back by rule. Any player- or brain-controlled visit gets physical edge walls
+aligned with the wooden frame instead (`sync_room_walls`): an entrance wall and
+a far wall. Without them a brain walked back out of the view and fell, or
+waited off screen for the exit to open. When the exit opens, the far wall opens
+at its doorway only, keeping the wooden lintel above the door solid. The opening
 flap pushes a duck that stands at the wall aside, and it walks out under the
 flap. A duck in the air above the doorway is lifted onto the flap, and has
 to come back down to leave through the door.
@@ -139,7 +140,11 @@ counts. Omit the deadline for an open-ended attempt.
 
 The [creature encoder](../../crates/engine-rapier/src/world/polar/policy/creature.rs)
 continues to project only the destination and velocity from the request into
-`creature_polar_v2`. Its 31 self fields cannot distinguish a pass from a stop at
+`creature_polar_v4` (43 self fields: the 31 motion/body/`prev_ctrl` fields,
+the 8-sector gravity-upright body-touch ring `touch_e..touch_se` and signed
+`ledge_grip`, plus live post-step `submerged_fraction`, pace-adjusted
+`dive_reserve_fraction`, and `dive_recharging`, along with an optional
+`water_coverage` polar map channel over swimmable basins). Its self fields still cannot distinguish a pass from a stop at
 the same point. Introduce a new schema when a recipe varies these requirements
 within a run. Pair optional inputs with presence bits and test a close-range
 offset in the gravity-aligned frame, divided by the requested radius and
@@ -151,12 +156,12 @@ delivery and balance alongside waypoint crossings.
 ## Evolving the polar network
 
 Use C3's polar convolution, ray encoder, masked attention over objects and
-two 64-wide fusion layers. Size the self and object inputs and the action
-head from the observation and control contracts. The existing flight model
-has 39,447 parameters. The creature has four action outputs and its own input
-widths. Store tensor shapes, schema and decoder identity with the weights and
-hash the versioned genome with SHA-256. Breed it with DirtSim's selection
-and mutation, described under [Generations](#generations). Order tensor
+two fusion layers (64-wide in the 39,447-parameter legacy flight baseline;
+leaner recurrent `48 -> 32` in the current creature model described below).
+Size the self and object inputs and the action head from the observation and
+control contracts. Store tensor shapes, schema and decoder identity with the
+weights and hash the versioned genome with SHA-256. Breed it with DirtSim's
+selection and mutation, described under [Generations](#generations). Order tensor
 traversal explicitly so a save and exact resume consume the same random
 draws. The trainer uses mutation alone.
 
@@ -179,24 +184,33 @@ lips and shortens edge-triggered re-jump latency. The genome and replay record
 the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
 · [#753](https://github.com/aortez/space-wars/issues/753)
 
-The creature C3 currently has 18,292 parameters across 15 logical layers
-(`polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-v5`, replacing the earlier
-17,012-parameter `leaky32-v4`, 47,444-parameter `leaky64x64-v3`,
-42,740-parameter MGU-16 sidecar, and 39,124-parameter stateless trunk): `cells`
-uses `conv1 -> conv2 -> pool -> map_fc (192->16)`, `rays` uses a 2-layer 1D
-circular conv with pre-folded `(sin, cos)` bearings (`ray_conv1 -> ray_conv2 ->
-16-sector max-pool -> ray_fc (128->16)`), `h1` has 48 diagonal leaky units, and
-`h2` has 32 hybrid recurrent units: 16 fast leaky units (`u00..u15`,
-`α ∈ [0.02, 0.98]`) paired with 16 Minimal Gated Unit (MGU) input-gated latches
-(`u16..u31`, `latch_gate` with closed-by-default hold biases `[-1.0, -4.5]`)
-capable of holding multi-second branch memory and writing new state in 1–2 ticks. The closed-loop benchmark drives
+The creature C3 currently has 19,836 parameters across 15 logical layers
+(`polar-conv8x8-rayconv-nearfield-diagrec48-hybrid16mgu16-topdown-water-v8`,
+building on the earlier 19,524-parameter `topdown-v7`, 18,804-parameter
+`topdown-v6`, 18,292-parameter `hybrid16mgu16-v5`, 17,012-parameter
+`leaky32-v4`, 47,444-parameter `leaky64x64-v3`, 42,740-parameter MGU-16
+sidecar, and 39,124-parameter stateless trunk): `cells` uses a 3-dynamic-channel
+`conv1` (solid sampled, solid overlap, optional `water_coverage` skipped bit-identically
+when dry) `-> conv2 -> pool -> map_fc (192->16)`,
+`rays` uses a 2-layer 1D circular conv with near-field inverse-proximity
+scaling (`hit / (1 + d_body_lengths / 2)`) and pre-folded `(sin, cos)` bearings
+(`ray_conv1 -> ray_conv2 -> 16-sector max-pool -> ray_fc (128->16)`), `objects`
+uses masked set attention whose `query` (`59->32`) reads
+`[self_goal(43), prev_latch(16)]` for top-down memory-steered object selection,
+`h1` has 48 diagonal leaky units, and `h2` has 32 hybrid recurrent units: 16
+fast leaky units (`u00..u15`, `α ∈ [0.02, 0.98]`) paired with 16 Minimal Gated
+Unit (MGU) input-gated latches (`u16..u31`, `latch_gate` with closed-by-default
+hold biases `[-1.0, -4.5]`) capable of holding multi-second branch memory and
+writing new state in 1–2 ticks. The closed-loop benchmark drives
 one random genome through two Platforms cases from both doors. In an earlier
 20 Hz (`39,028`-parameter) measurement, those four short visits took 567 physics
 ticks and 142 decisions on each host: across three single-worker runs with the
 optimized CI profile, median inference took 72–73 µs on a Ryzen 7 9800X3D and
 622–630 µs on sw-picade-2 (Pi 4), with throughput of 14.7–23.8 episodes/s on the
-desktop and 6.92–7.13 episodes/s on the Pi. At 60 Hz under the current 68-second
-visit budget, the four visits run 11,832 physics ticks (11,688 decisions):
+desktop and 6.92–7.13 episodes/s on the Pi. In the earlier 60 Hz stateless
+benchmark under the 68-second visit budget, those four visits ran 11,832 physics
+ticks (11,688 decisions; exact visit lengths vary by architecture and random
+seed, e.g. 8,642 ticks / 8,498 decisions for the v6 random seed):
 after pre-compiling packed weights, folding `conv1`'s constant radial-coordinate
 channels, vectorizing `tanh`, and optimizing the polar sensor, single-worker
 workstation throughput improved from 0.61 to 3.96 episodes/s in `ci` (~34 µs
@@ -382,8 +396,9 @@ sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
   (such as `run` or `dive`) without touching the other three controls or trunk.
 - **`unit`** (coupled single `h2` unit: `fusion2` row `u`, `rec2` row+col `u`,
   `actor` col `u`, plus `rec2.leak[u]` + `latch_gate.r_weight[*, u]` for fast
-  units or `latch_gate` row/col/bias for MGU latches): rewires one recurrent
-  feature end-to-end from sensory input through memory gate to motor output.
+  units or `latch_gate` row/col/bias + top-down `query` col for MGU latches):
+  rewires one recurrent feature end-to-end from sensory/attention input through
+  memory gate to motor output.
 - **`nes`** (per-island antithetic Rank-NES around each island's leader): pairs
   mirrored dense perturbations `leader ± δ` (`0.08 × σ × √(64/fan_in)` across
   every layer), aggregates tie-averaged centered lexicographic ranks from
@@ -393,7 +408,7 @@ sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
   an island receives `≥ 2` local NES slots (falling back to a single proposal
   or probe when an island gets only 1 slot). In generation summaries,
   `mutation.perturbations` is a rounded, share-weighted nominal budget while
-  the `nes` operator itself perturbs all 18,292 parameters densely at
+  the `nes` operator itself perturbs all 19,836 parameters densely at
   `0.08 × σ`. Per-island NES state persists atomically in `nes/<gen>.bin` and
   resets before breeding on evaluation/island-partition edits and after
   curriculum graduations.
@@ -432,9 +447,10 @@ boosting the `layer`, `head`, `unit`, and `nes` arms' reach and floors when `Stu
 [DirtSim training phase](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/TrainingPhaseTracker.cpp#L67-L110) ·
 [adaptive mutation](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/core/organisms/evolution/AdaptiveMutation.cpp#L36-L154)
 
-A population of random genomes needs steps this large. The duck jumps on a
-new press of the button, and this network has no memory, so most starting
-genomes hold their jump output on one side of zero for a whole visit. In 169
+A population of random genomes needs steps this large. In the earlier stateless
+network (before recurrent memory was added), the duck jumped on a new press of
+the button, so most starting genomes held their jump output on one side of zero
+for a whole visit. In 169
 of 200 visits by one run's 50 starting genomes the duck never jumped, and
 one genome cleared a gap, from one door. With DirtSim's budget, three
 Platforms runs had a leader clear its first gap from both doors in

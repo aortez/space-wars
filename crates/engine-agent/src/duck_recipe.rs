@@ -9,6 +9,10 @@ use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
     brain_controls::{CreatureControls, CreatureDecision},
 };
+pub use scenario_clock::duck_swim::{
+    BANK_EXIT_VISIT_TICKS, DuckSwimCase, DuckSwimEpisode, DuckSwimKind, DuckSwimPairFitness,
+    DuckSwimProgress, DuckSwimScore, SWIM_VISIT_TICKS,
+};
 pub use scenario_clock::duck_training::{DuckCase, DuckControls};
 use scenario_clock::duck_training::{DuckDriver, DuckProgress, VISIT_TICKS};
 use serde::{Deserialize, Serialize};
@@ -59,7 +63,8 @@ use std::{cmp::Ordering, ops::Add};
 /// and downward wall-slide damping while pushing into a vertical wall.
 pub const RECIPE: &str = "clock_duck_arrival_v18";
 pub const SCORE: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
-pub const PATTERNS: [ClockDuckCoursePattern; 10] = ClockDuckCoursePattern::ALL;
+pub const PATTERNS: [ClockDuckCoursePattern; ClockDuckCoursePattern::ALL.len()] =
+    ClockDuckCoursePattern::ALL;
 
 /// A visit's score, compared term by term in field order. The first four
 /// terms count what the duck achieved, and the last two measure how far it got
@@ -204,6 +209,21 @@ impl PartialOrd for Fitness {
     }
 }
 
+/// How mirrored left-door and right-door scores across a course batch are
+/// combined into [`Fitness`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorAggregation {
+    /// Sum all left-door visits and all right-door visits separately across
+    /// the batch, then take `(left.min(right), left.max(right))`.
+    #[default]
+    ByDoor,
+    /// Sum `[a.min(b), a.max(b)]` per mirrored course pair so solving a course
+    /// from only one orientation cannot cancel an opposite-orientation failure
+    /// on another course.
+    PerPair,
+}
+
 /// Totals each door's visits. Each pair is one course, left door first.
 pub fn merged(pairs: impl IntoIterator<Item = [Score; 2]>) -> Fitness {
     let [left, right] = pairs
@@ -214,6 +234,29 @@ pub fn merged(pairs: impl IntoIterator<Item = [Score; 2]>) -> Fitness {
     Fitness {
         worse: left.min(right),
         better: left.max(right),
+    }
+}
+
+/// Totals the worse and better direction of each individual mirrored course pair.
+/// Under this rule, `worse.exits` counts courses solved from both entrances and
+/// `better.exits` counts courses solved from at least one entrance.
+pub fn merged_per_pair(pairs: impl IntoIterator<Item = [Score; 2]>) -> Fitness {
+    let [worse, better] = pairs
+        .into_iter()
+        .fold([Score::default(); 2], |[worse, better], [a, b]| {
+            [worse + a.min(b), better + a.max(b)]
+        });
+    Fitness { worse, better }
+}
+
+/// Combines mirrored course pairs using the requested aggregation rule.
+pub fn merged_with(
+    pairs: impl IntoIterator<Item = [Score; 2]>,
+    mode: MirrorAggregation,
+) -> Fitness {
+    match mode {
+        MirrorAggregation::ByDoor => merged(pairs),
+        MirrorAggregation::PerPair => merged_per_pair(pairs),
     }
 }
 
@@ -297,7 +340,7 @@ fn courses(
         .collect())
 }
 
-/// Curriculum training courses at 2D tier `tier` (0..=4). For `tier > 0` and
+/// Curriculum training courses at 2D tier `tier` (0..=5). For `tier > 0` and
 /// `count >= 2`, mixes ~75% courses at `tier` with ~25% deterministic review
 /// courses drawn from earlier tiers `0..tier` so foundational skills stay sharp.
 pub fn curriculum_training_cases(
@@ -423,6 +466,10 @@ pub struct VisitBehavior {
     pub wall_jumps: u32,
     #[serde(default)]
     pub wall_slide_ticks: u32,
+    #[serde(default)]
+    pub ledge_catches: u32,
+    #[serde(default)]
+    pub ledge_dive_releases: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -491,6 +538,8 @@ pub(crate) fn record_visit_behavior(
     wall_jumps: u32,
     controls: DuckControls,
     prev_jump: &mut bool,
+    prev_ledge: &mut bool,
+    prev_ledge_dive: &mut bool,
 ) {
     let grounded = observation.self_goal[18] > 0.5;
     behavior.active_ticks = behavior.active_ticks.saturating_add(1);
@@ -501,6 +550,14 @@ pub(crate) fn record_visit_behavior(
     behavior.wall_slide_ticks = behavior.wall_slide_ticks.max(wall_slide_ticks);
     behavior.wall_jumps = behavior.wall_jumps.max(wall_jumps);
     behavior.airborne_ticks += u32::from(!grounded);
+    if ledge && !*prev_ledge {
+        behavior.ledge_catches = behavior.ledge_catches.saturating_add(1);
+    }
+    if *prev_ledge && !ledge && *prev_ledge_dive {
+        behavior.ledge_dive_releases = behavior.ledge_dive_releases.saturating_add(1);
+    }
+    *prev_ledge = ledge;
+    *prev_ledge_dive = ledge && controls.dive;
     if controls.jump && !*prev_jump {
         behavior.jump_presses += 1;
         behavior.grounded_jump_presses += u32::from(grounded || ledge);
@@ -521,6 +578,15 @@ pub fn run_model(
     model: &C3Genome,
     capture: bool,
 ) -> Result<Visit, EvolutionError> {
+    run_model_masked(case, model, capture, false)
+}
+
+pub fn run_model_masked(
+    case: impl Into<CreatureCase>,
+    model: &C3Genome,
+    capture: bool,
+    mask_water_map: bool,
+) -> Result<Visit, EvolutionError> {
     let case = case.into();
     let body = case.body_profile();
     model.binding().bind(&body).map_err(EvolutionError)?;
@@ -533,11 +599,16 @@ pub fn run_model(
     let mut state = C3State::default();
     let mut behavior = VisitBehavior::default();
     let mut prev_jump = false;
+    let mut prev_ledge = false;
+    let mut prev_ledge_dive = false;
     let (mut visit, final_wall_jumps, final_wall_slide_ticks) =
         run_with_wall_totals(episode, case, None, capture, |episode| {
             episode
                 .observation_into(&sensor, &mut observation)
                 .map_err(|e| EvolutionError(e.into()))?;
+            if mask_water_map {
+                observation.geometry.water_cells.clear();
+            }
             let output = model
                 .infer(&observation, &mut state)
                 .map_err(|e| EvolutionError(e.to_string()))?;
@@ -550,6 +621,8 @@ pub fn run_model(
                 episode.wall_jumps(),
                 decision.controls,
                 &mut prev_jump,
+                &mut prev_ledge,
+                &mut prev_ledge_dive,
             );
             Ok(decision)
         })?;
@@ -559,6 +632,43 @@ pub fn run_model(
         visit.behavior = Some(behavior);
     }
     Ok(visit)
+}
+
+/// Evaluates `model` on one 15-second composite bank-to-bank swimming case
+/// using Clock's production duck physics and `creature_polar_v4` senses.
+/// Setting `mask_water_map = true` leaves `water_cells` empty while preserving
+/// immersion, dive reserve, and recharge state for matched A/B vision studies.
+pub fn run_swim_model(
+    case: DuckSwimCase,
+    model: &C3Genome,
+    mask_water_map: bool,
+) -> Result<DuckSwimProgress, EvolutionError> {
+    let body = engine_common::brain_controls::BodyProfile::duck();
+    model.binding().bind(&body).map_err(EvolutionError)?;
+    let mut episode = DuckSwimEpisode::new(case).map_err(|e| EvolutionError(e.into()))?;
+    let sensor = episode
+        .shared_sensor()
+        .map_err(|e| EvolutionError(e.into()))?;
+    let mut observation = Default::default();
+    let mut state = C3State::default();
+    let mut controls = DuckControls::default();
+    while !episode.done() {
+        if episode
+            .progress()
+            .tick
+            .is_multiple_of(u64::from(DECISION_TICKS))
+        {
+            episode
+                .observation_with_water_map_into(&sensor, !mask_water_map, &mut observation)
+                .map_err(|e| EvolutionError(e.into()))?;
+            let output = model
+                .infer(&observation, &mut state)
+                .map_err(|e| EvolutionError(e.to_string()))?;
+            controls = CreatureControls::decode(&output, &body).controls;
+        }
+        episode.step(controls);
+    }
+    Ok(episode.progress())
 }
 
 pub fn run_reference(

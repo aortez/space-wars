@@ -1,6 +1,6 @@
 use super::{
     backend::RunSource,
-    decision::{Decision, compute_single_tick_attribution},
+    decision::{Decision, SENSORY_PATHWAY_COUNT, compute_single_tick_attribution},
 };
 use crate::{
     raster::{RasterOptions, RasterRenderer},
@@ -11,7 +11,8 @@ use engine_agent::{
     duck_recipe::DuckControls,
     trainer::Replay,
 };
-use engine_common::{ClockDuckOutcome, CreatureTask};
+use engine_common::{ClockDuckOutcome, CreatureTask, RenderFrame};
+use scenario_clock::duck_swim::{DuckSwimCase, DuckSwimEpisode};
 use spacewars_ai::c3::{C3Genome, C3Lesion, C3State, DECISION_TICKS};
 use std::{
     sync::{
@@ -40,6 +41,7 @@ pub(super) enum TimelineEventKind {
     Ledge = 1,
     Waypoint = 2,
     Terminal = 3,
+    WallJump = 4,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +64,12 @@ pub(super) struct InspectionKey {
     pub lesion: C3Lesion,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum PlaybackKey {
+    Creature(String, u32, CreatureCase),
+    Swim(String, u32, DuckSwimCase, bool),
+}
+
 #[derive(Clone)]
 pub(super) enum PlaybackTarget {
     Recorded {
@@ -73,6 +81,19 @@ pub(super) enum PlaybackTarget {
         generation: u32,
         genome: Arc<C3Genome>,
         case: CreatureCase,
+    },
+    /// Live composite bank-to-bank swim lesson with explicit water-map masking
+    /// matching the candidate's qualification or run configuration. When `genome`
+    /// is `None`, the replay worker loads `genome_id` asynchronously from `source`
+    /// so remote heads never block the UI thread.
+    LiveSwim {
+        label: String,
+        generation: u32,
+        source: Option<RunSource>,
+        genome_id: String,
+        genome: Option<Arc<C3Genome>>,
+        case: DuckSwimCase,
+        mask_water_map: bool,
     },
     /// Loads a single archived champion genome asynchronously on the playback
     /// worker thread so entering or cycling Archive never blocks the UI thread.
@@ -89,9 +110,9 @@ pub(super) enum PlaybackTarget {
 }
 
 impl PlaybackTarget {
-    pub fn key(&self, entrance_right: bool) -> (String, u32, CreatureCase) {
+    pub fn key(&self, entrance_right: bool) -> PlaybackKey {
         match self {
-            Self::Recorded { replay, .. } => (
+            Self::Recorded { replay, .. } => PlaybackKey::Creature(
                 replay.genome_id.clone(),
                 replay.generation,
                 replay.case.with_entrance_right(entrance_right),
@@ -101,28 +122,99 @@ impl PlaybackTarget {
                 genome,
                 case,
                 ..
-            } => (
+            } => PlaybackKey::Creature(
                 genome.id().to_owned(),
                 *generation,
                 case.with_entrance_right(entrance_right),
+            ),
+            Self::LiveSwim {
+                generation,
+                genome_id,
+                case,
+                mask_water_map,
+                ..
+            } => PlaybackKey::Swim(
+                genome_id.clone(),
+                *generation,
+                DuckSwimCase {
+                    entrance_right,
+                    ..*case
+                },
+                *mask_water_map,
             ),
             Self::ArchiveGenome {
                 generation,
                 genome_id,
                 case,
                 ..
-            } => (
+            } => PlaybackKey::Creature(
                 genome_id.clone(),
                 *generation,
                 case.with_entrance_right(entrance_right),
             ),
-            Self::Scripted { case } => (
+            Self::Scripted { case } => PlaybackKey::Creature(
                 "scripted".into(),
                 0,
                 case.with_entrance_right(entrance_right),
             ),
         }
     }
+}
+
+/// Worker loop for live composite swim playback, producing full Brain Inspector
+/// decisions (including quantized polar `water_cells` and `Water` attribution).
+#[allow(clippy::too_many_arguments)]
+fn trace_swim_genome(
+    model: Arc<C3Genome>,
+    case: DuckSwimCase,
+    mask_water_map: bool,
+    lesion: C3Lesion,
+    inspect: Arc<AtomicBool>,
+    seek_hint: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+    tx: &SyncSender<Result<Option<Decision>, String>>,
+) -> Result<(), String> {
+    let mut episode = DuckSwimEpisode::new(case).map_err(str::to_owned)?;
+    let sensor = episode.shared_sensor().map_err(str::to_owned)?;
+    let mut held = DuckControls::default();
+    let mut prev_jump = false;
+    let mut brain_state = C3State::default();
+    while !episode.done() {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let tick = episode.progress().tick;
+        let is_decision = tick.is_multiple_of(u64::from(DECISION_TICKS));
+        let pending_decision = if is_decision {
+            let hint = seek_hint.load(Ordering::Relaxed);
+            let compute_attr = inspect.load(Ordering::Relaxed) && (hint == 0 || tick + 2 >= hint);
+            let decision = Decision::read_swim(
+                &episode,
+                &sensor,
+                &model,
+                &mut brain_state,
+                lesion,
+                mask_water_map,
+                prev_jump,
+                compute_attr,
+            )?;
+            held = decision.applied;
+            prev_jump = held.jump;
+            Some(Some(decision))
+        } else {
+            None
+        };
+        let done = episode.step(held);
+        if let Some(decision) = pending_decision
+            && tx.send(Ok(decision)).is_err()
+        {
+            return Ok(());
+        }
+        if done.completed || done.fell || done.tick >= case.visit_ticks() {
+            return Ok(());
+        }
+    }
+    Ok(())
 }
 
 /// Each displayed visit reads its own genome and works a few decisions ahead.
@@ -148,9 +240,11 @@ fn trace_genome(
             return Ok(());
         }
         let tick = episode.progress().tick;
-        if tick.is_multiple_of(u64::from(DECISION_TICKS)) {
+        let is_decision = tick.is_multiple_of(u64::from(DECISION_TICKS));
+        let before_wall_jumps = episode.wall_jumps();
+        let pending_decision = if is_decision {
             let hint = seek_hint.load(Ordering::Relaxed);
-            // Skip expensive 8-pathway ablation on intermediate ticks during a
+            // Skip expensive 9-pathway ablation on intermediate ticks during a
             // fast-forward seek; compute it again near/at the destination tick.
             let compute_attr = inspect.load(Ordering::Relaxed) && (hint == 0 || tick + 2 >= hint);
             let decision = episode
@@ -181,11 +275,22 @@ fn trace_genome(
                     "Recomputed controls differ from the recorded decision at tick {tick}"
                 ));
             }
+            Some(decision)
+        } else {
+            None
+        };
+        let outcome = episode.step(held).outcome;
+        if let Some(mut decision) = pending_decision {
+            if let Some(d) = &mut decision {
+                let after_wall_jumps = episode.wall_jumps();
+                d.wall_jumps = after_wall_jumps;
+                d.wall_jumped = after_wall_jumps > before_wall_jumps;
+            }
             if tx.send(Ok(decision)).is_err() {
                 return Ok(());
             }
         }
-        if episode.step(held).outcome.is_some() {
+        if outcome.is_some() {
             return Ok(());
         }
     }
@@ -202,6 +307,19 @@ fn load_target_genome(target: &PlaybackTarget) -> Result<Option<Arc<C3Genome>>, 
     match target {
         PlaybackTarget::Recorded { replay, source } => load_model(replay, source).map(Some),
         PlaybackTarget::LiveGenome { genome, .. } => Ok(Some(Arc::clone(genome))),
+        PlaybackTarget::LiveSwim {
+            source,
+            genome_id,
+            genome,
+            ..
+        } => match genome {
+            Some(g) => Ok(Some(Arc::clone(g))),
+            None => source
+                .as_ref()
+                .ok_or_else(|| "Run source not available".to_owned())?
+                .read_genome(genome_id)
+                .map(Some),
+        },
         PlaybackTarget::ArchiveGenome {
             source, genome_id, ..
         } => source.read_genome(genome_id).map(Some),
@@ -209,20 +327,109 @@ fn load_target_genome(target: &PlaybackTarget) -> Result<Option<Arc<C3Genome>>, 
     }
 }
 
+enum PlaybackEpisode {
+    Creature {
+        case: CreatureCase,
+        driver: EpisodeDriver,
+        episode: CreatureEpisode,
+    },
+    Swim {
+        case: DuckSwimCase,
+        mask_water_map: bool,
+        episode: DuckSwimEpisode,
+    },
+}
+
+impl PlaybackEpisode {
+    fn tick(&self) -> u64 {
+        match self {
+            Self::Creature { episode, .. } => episode.progress().tick,
+            Self::Swim { episode, .. } => episode.progress().tick,
+        }
+    }
+
+    fn max_total_ticks(&self) -> u64 {
+        match self {
+            Self::Creature { case, .. } => case.max_total_ticks(),
+            Self::Swim { case, .. } => case.visit_ticks(),
+        }
+    }
+
+    fn width(&self) -> u16 {
+        match self {
+            Self::Creature { case, .. } => case.width(),
+            Self::Swim { case, .. } => case.width,
+        }
+    }
+
+    fn height(&self) -> u16 {
+        match self {
+            Self::Creature { case, .. } => case.height(),
+            Self::Swim { case, .. } => case.height,
+        }
+    }
+
+    fn entrance_right(&self) -> bool {
+        match self {
+            Self::Creature { case, .. } => case.entrance_right(),
+            Self::Swim { case, .. } => case.entrance_right,
+        }
+    }
+
+    fn done(&self) -> bool {
+        match self {
+            Self::Creature { episode, .. } => episode.progress().outcome.is_some(),
+            Self::Swim { episode, .. } => episode.done(),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Creature {
+                case,
+                driver,
+                episode,
+            } => {
+                *episode = CreatureEpisode::new(*case, *driver).expect("validated replay case");
+            }
+            Self::Swim { case, episode, .. } => {
+                *episode = DuckSwimEpisode::new(*case).expect("validated swim case");
+            }
+        }
+    }
+
+    fn render_frame(&self) -> RenderFrame {
+        match self {
+            Self::Creature { episode, .. } => episode.render_frame(),
+            Self::Swim { episode, .. } => episode.render(),
+        }
+    }
+
+    #[cfg(test)]
+    fn creature_progress(&self) -> scenario_clock::duck_training::DuckProgress {
+        match self {
+            Self::Creature { episode, .. } => episode.progress(),
+            Self::Swim { .. } => panic!("expected creature playback episode"),
+        }
+    }
+}
+
 struct AttributionJob {
     idx: usize,
     cancel: Arc<AtomicBool>,
-    rx: Receiver<(usize, Result<([[f32; 4]; 8], Arc<C3Genome>), String>)>,
+    rx: Receiver<(
+        usize,
+        Result<([[f32; 4]; SENSORY_PATHWAY_COUNT], Arc<C3Genome>), String>,
+    )>,
     handle: Option<JoinHandle<()>>,
 }
 
 pub(super) struct Playback {
     pub source: Option<Arc<Replay>>,
     target: PlaybackTarget,
-    case: CreatureCase,
     lesion: C3Lesion,
     driver: EpisodeDriver,
-    episode: CreatureEpisode,
+    episode: PlaybackEpisode,
     renderer: RasterRenderer,
     last_frame: Option<(u64, u32, u32)>,
     receiver: Option<Receiver<Result<Option<Decision>, String>>>,
@@ -298,10 +505,13 @@ impl Playback {
         Ok(Self::from_parts(
             Some(replay),
             target,
-            case,
             lesion,
             EpisodeDriver::External,
-            episode,
+            PlaybackEpisode::Creature {
+                case,
+                driver: EpisodeDriver::External,
+                episode,
+            },
             Some(receiver),
             trace_cancel,
             seek_hint,
@@ -342,14 +552,113 @@ impl Playback {
         Ok(Self::from_parts(
             None,
             target,
-            case,
             lesion,
             EpisodeDriver::External,
-            episode,
+            PlaybackEpisode::Creature {
+                case,
+                driver: EpisodeDriver::External,
+                episode,
+            },
             Some(receiver),
             trace_cancel,
             seek_hint,
             Some(genome),
+        ))
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn new_swim(
+        label: String,
+        generation: u32,
+        genome: Arc<C3Genome>,
+        case: DuckSwimCase,
+        mask_water_map: bool,
+        lesion: C3Lesion,
+        inspect: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
+        let genome_id = genome.id().to_owned();
+        Self::new_swim_with_source(
+            label,
+            generation,
+            None,
+            genome_id,
+            Some(genome),
+            case,
+            mask_water_map,
+            lesion,
+            inspect,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_swim_with_source(
+        label: String,
+        generation: u32,
+        source: Option<RunSource>,
+        genome_id: String,
+        genome: Option<Arc<C3Genome>>,
+        case: DuckSwimCase,
+        mask_water_map: bool,
+        lesion: C3Lesion,
+        inspect: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
+        let target = PlaybackTarget::LiveSwim {
+            label,
+            generation,
+            source: source.clone(),
+            genome_id: genome_id.clone(),
+            genome: genome.clone(),
+            case,
+            mask_water_map,
+        };
+        let episode = DuckSwimEpisode::new(case).map_err(str::to_owned)?;
+        let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
+        let worker_genome = genome.clone();
+        let trace_cancel = Arc::new(AtomicBool::new(false));
+        let seek_hint = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::clone(&trace_cancel);
+        let hint = Arc::clone(&seek_hint);
+        thread::Builder::new()
+            .name("duck-swim-replay".into())
+            .spawn(move || {
+                let model_res = match worker_genome {
+                    Some(g) => Ok(g),
+                    None => match source {
+                        Some(src) => src.read_genome(&genome_id),
+                        None => Err("Run source not available".to_owned()),
+                    },
+                };
+                let res = model_res.and_then(|model| {
+                    trace_swim_genome(
+                        model,
+                        case,
+                        mask_water_map,
+                        lesion,
+                        inspect,
+                        hint,
+                        cancel,
+                        &tx,
+                    )
+                });
+                if let Err(e) = res {
+                    let _ = tx.send(Err(e));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self::from_parts(
+            None,
+            target,
+            lesion,
+            EpisodeDriver::External,
+            PlaybackEpisode::Swim {
+                case,
+                mask_water_map,
+                episode,
+            },
+            Some(receiver),
+            trace_cancel,
+            seek_hint,
+            genome,
         ))
     }
 
@@ -389,10 +698,13 @@ impl Playback {
         Ok(Self::from_parts(
             None,
             target,
-            case,
             lesion,
             EpisodeDriver::External,
-            episode,
+            PlaybackEpisode::Creature {
+                case,
+                driver: EpisodeDriver::External,
+                episode,
+            },
             Some(receiver),
             trace_cancel,
             seek_hint,
@@ -406,10 +718,13 @@ impl Playback {
         Ok(Self::from_parts(
             None,
             target,
-            case,
             C3Lesion::None,
             EpisodeDriver::Scripted,
-            episode,
+            PlaybackEpisode::Creature {
+                case,
+                driver: EpisodeDriver::Scripted,
+                episode,
+            },
             None,
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicU64::new(0)),
@@ -431,10 +746,13 @@ impl Playback {
         Self::from_parts(
             Some(source),
             target,
-            case,
             C3Lesion::None,
             EpisodeDriver::External,
-            episode,
+            PlaybackEpisode::Creature {
+                case,
+                driver: EpisodeDriver::External,
+                episode,
+            },
             Some(receiver),
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicU64::new(0)),
@@ -446,10 +764,9 @@ impl Playback {
     fn from_parts(
         source: Option<Arc<Replay>>,
         target: PlaybackTarget,
-        case: CreatureCase,
         lesion: C3Lesion,
         driver: EpisodeDriver,
-        episode: CreatureEpisode,
+        episode: PlaybackEpisode,
         receiver: Option<Receiver<Result<Option<Decision>, String>>>,
         trace_cancel: Arc<AtomicBool>,
         seek_hint: Arc<AtomicU64>,
@@ -458,7 +775,6 @@ impl Playback {
         Self {
             source,
             target,
-            case,
             lesion,
             driver,
             episode,
@@ -493,7 +809,7 @@ impl Playback {
     }
 
     pub fn entrance_right(&self) -> bool {
-        self.case.entrance_right()
+        self.episode.entrance_right()
     }
 
     pub fn matches(&self, source: &Replay) -> bool {
@@ -515,20 +831,23 @@ impl Playback {
         lesion: C3Lesion,
     ) -> bool {
         self.lesion == lesion
-            && self.target.key(self.case.entrance_right()) == target.key(entrance_right)
+            && self.target.key(self.entrance_right()) == target.key(entrance_right)
     }
 
     /// Returns the recorded replay only when playback is intact (unlesioned)
     /// and running on the recorded side, so lesioned inspections never step
     /// physics or clamp termination against the intact recording.
     fn recorded_source(&self) -> Option<&Replay> {
+        let PlaybackEpisode::Creature { case, .. } = &self.episode else {
+            return None;
+        };
         (self.lesion == C3Lesion::None)
-            .then(|| self.source.as_deref().filter(|src| self.case == src.case))
+            .then(|| self.source.as_deref().filter(|src| *case == src.case))
             .flatten()
     }
 
     pub fn current_tick(&self) -> u64 {
-        self.episode.progress().tick
+        self.episode.tick()
     }
 
     pub fn total_ticks(&self) -> u64 {
@@ -537,7 +856,7 @@ impl Playback {
         } else if let Some((tick, _)) = self.terminal_outcome {
             tick.max(1)
         } else {
-            self.case.max_total_ticks().max(1)
+            self.episode.max_total_ticks().max(1)
         };
         if let Some(target) = self.pending_seek {
             base.max(target)
@@ -552,7 +871,7 @@ impl Playback {
         } else if let Some((term, _)) = self.terminal_outcome {
             term
         } else {
-            self.case.max_total_ticks()
+            self.episode.max_total_ticks()
         }
     }
 
@@ -579,17 +898,15 @@ impl Playback {
     }
 
     pub fn terminal(&self) -> bool {
-        let progress = self.episode.progress();
-        progress.outcome.is_some()
-            || self
-                .recorded_source()
-                .is_some_and(|s| progress.tick >= s.ticks())
+        let tick = self.episode.tick();
+        self.episode.done()
+            || self.recorded_source().is_some_and(|s| tick >= s.ticks())
             || (self.recorded_source().is_none() && self.error.is_some())
     }
 
     pub fn reset(&mut self) {
         self.cancel_navigation();
-        self.episode = CreatureEpisode::new(self.case, self.driver).expect("validated replay case");
+        self.episode.reset();
         self.invalidate_display();
         self.terminal_time = Duration::ZERO;
     }
@@ -603,7 +920,7 @@ impl Playback {
         if self.terminal() || self.driver == EpisodeDriver::Scripted {
             return true;
         }
-        let index = (self.episode.progress().tick / u64::from(DECISION_TICKS)) as usize;
+        let index = (self.episode.tick() / u64::from(DECISION_TICKS)) as usize;
         self.drain_to_index(index)
     }
 
@@ -635,7 +952,12 @@ impl Playback {
             return;
         }
         self.last_recorded_event_tick = d.tick;
-        if d.jump_rising {
+        if d.wall_jumped {
+            self.events.push(TimelineEvent {
+                tick: d.tick,
+                kind: TimelineEventKind::WallJump,
+            });
+        } else if d.jump_rising {
             self.events.push(TimelineEvent {
                 tick: d.tick,
                 kind: TimelineEventKind::Jump,
@@ -661,7 +983,7 @@ impl Playback {
         if self.terminal() {
             return;
         }
-        let tick = self.episode.progress().tick;
+        let tick = self.episode.tick();
         let controls = if self.driver == EpisodeDriver::Scripted {
             DuckControls::default()
         } else if let Some(src) = self.recorded_source() {
@@ -672,22 +994,43 @@ impl Playback {
                 .and_then(|d| d.as_ref())
                 .map_or_else(DuckControls::default, |d| d.applied)
         };
-        let progress = self.episode.step(controls);
-        if let Some(outcome) = progress.outcome {
-            if self.terminal_outcome.is_none() {
-                self.terminal_outcome = Some((progress.tick, outcome));
-                self.events.push(TimelineEvent {
-                    tick: progress.tick,
-                    kind: TimelineEventKind::Terminal,
-                });
+        match &mut self.episode {
+            PlaybackEpisode::Creature { episode, .. } => {
+                let progress = episode.step(controls);
+                if let Some(outcome) = progress.outcome {
+                    if self.terminal_outcome.is_none() {
+                        self.terminal_outcome = Some((progress.tick, outcome));
+                        self.events.push(TimelineEvent {
+                            tick: progress.tick,
+                            kind: TimelineEventKind::Terminal,
+                        });
+                    }
+                }
+                if let Some(src) = self.recorded_source()
+                    && self.terminal()
+                    && progress != src.progress
+                {
+                    self.error =
+                        Some("Terminal physics differs from the scored visit in this build".into());
+                }
             }
-        }
-        if let Some(src) = self.recorded_source()
-            && self.terminal()
-            && progress != src.progress
-        {
-            self.error =
-                Some("Terminal physics differs from the scored visit in this build".into());
+            PlaybackEpisode::Swim { episode, .. } => {
+                let progress = episode.step(controls);
+                if episode.done() && self.terminal_outcome.is_none() {
+                    let outcome = if progress.completed {
+                        ClockDuckOutcome::Exited
+                    } else if progress.fell {
+                        ClockDuckOutcome::Fell
+                    } else {
+                        ClockDuckOutcome::TimedOut
+                    };
+                    self.terminal_outcome = Some((progress.tick, outcome));
+                    self.events.push(TimelineEvent {
+                        tick: progress.tick,
+                        kind: TimelineEventKind::Terminal,
+                    });
+                }
+            }
         }
     }
 
@@ -698,14 +1041,13 @@ impl Playback {
         let target = target_tick.min(self.seek_upper_bound());
         self.pending_event_after = None;
         self.pending_seek = Some(target);
-        if target > self.episode.progress().tick {
+        if target > self.episode.tick() {
             self.seek_hint.store(target, Ordering::Relaxed);
         } else {
             self.seek_hint.store(0, Ordering::Relaxed);
         }
-        if target < self.episode.progress().tick {
-            self.episode =
-                CreatureEpisode::new(self.case, self.driver).expect("validated replay case");
+        if target < self.episode.tick() {
+            self.episode.reset();
             self.terminal_time = Duration::ZERO;
             self.invalidate_display();
         }
@@ -720,6 +1062,7 @@ impl Playback {
                 TimelineEventKind::Terminal => ev.tick.saturating_sub(30).max(1),
                 TimelineEventKind::Ledge
                 | TimelineEventKind::Waypoint
+                | TimelineEventKind::WallJump
                 | TimelineEventKind::Jump => ev.tick,
             })
             .collect();
@@ -749,7 +1092,10 @@ impl Playback {
     ///
     /// Returns `Some(dest_tick)` when a concrete destination tick has been chosen.
     pub fn request_next_event(&mut self) -> Option<u64> {
-        let after = self.episode.progress().tick + 2;
+        // Any event target `t` lands at `t + 1` (displaying decision `t`), so
+        // `after = current_tick` strictly advances past the current decision
+        // without skipping adjacent ground-jump -> wall-kick pairs two ticks apart.
+        let after = self.episode.tick();
         if let Some(dest) = self.next_buffered_event_after(after) {
             self.request_seek(dest);
             return Some(dest);
@@ -765,7 +1111,7 @@ impl Playback {
         self.pending_seek = None;
         self.pending_event_after = Some(after);
         self.seek_hint
-            .store(self.case.max_total_ticks(), Ordering::Relaxed);
+            .store(self.episode.max_total_ticks(), Ordering::Relaxed);
         self.advance_event_search_budget(SEEK_TICKS_PER_POLL)
     }
 
@@ -794,14 +1140,13 @@ impl Playback {
         let target = target.min(self.seek_upper_bound());
         self.pending_seek = Some(target);
         let mut progressed = false;
-        if target < self.episode.progress().tick {
-            self.episode =
-                CreatureEpisode::new(self.case, self.driver).expect("validated replay case");
+        if target < self.episode.tick() {
+            self.episode.reset();
             self.terminal_time = Duration::ZERO;
             progressed = true;
         }
         let mut stepped = 0;
-        while self.episode.progress().tick < target && !self.terminal() && stepped < max_ticks {
+        while self.episode.tick() < target && !self.terminal() && stepped < max_ticks {
             if !self.ready() {
                 break;
             }
@@ -809,7 +1154,7 @@ impl Playback {
             stepped += 1;
             progressed = true;
         }
-        if self.episode.progress().tick >= target || self.terminal() || self.error.is_some() {
+        if self.episode.tick() >= target || self.terminal() || self.error.is_some() {
             self.pending_seek = None;
             self.seek_hint.store(0, Ordering::Relaxed);
             progressed = true;
@@ -935,7 +1280,7 @@ impl Playback {
         {
             return;
         }
-        let Some(tick) = self.episode.progress().tick.checked_sub(1) else {
+        let Some(tick) = self.episode.tick().checked_sub(1) else {
             return;
         };
         let idx = (tick / u64::from(DECISION_TICKS)) as usize;
@@ -951,18 +1296,29 @@ impl Playback {
         let target_tick = decision.tick;
         let raw_outputs = decision.outputs;
         let prev_state = decision.prev_state;
-        let case = self.case;
+        enum AttrEpisodeSpec {
+            Creature(CreatureCase),
+            Swim(DuckSwimCase, bool),
+        }
+        let ep_spec = match &self.episode {
+            PlaybackEpisode::Creature { case, .. } => AttrEpisodeSpec::Creature(*case),
+            PlaybackEpisode::Swim {
+                case,
+                mask_water_map,
+                ..
+            } => AttrEpisodeSpec::Swim(*case, *mask_water_map),
+        };
         let lesion = self.lesion;
         let cached_model = self.loaded_genome.clone();
         let target = self.target.clone();
-        let recorded = (lesion == C3Lesion::None)
-            .then(|| {
-                self.source
-                    .as_ref()
-                    .filter(|src| self.case == src.case)
-                    .cloned()
-            })
-            .flatten();
+        let recorded = match &self.episode {
+            PlaybackEpisode::Creature { case, .. } if lesion == C3Lesion::None => self
+                .source
+                .as_ref()
+                .filter(|src| *case == src.case)
+                .cloned(),
+            _ => None,
+        };
         let controls_prefix: Vec<DuckControls> = if recorded.is_some() {
             Vec::new()
         } else {
@@ -983,47 +1339,83 @@ impl Playback {
         let handle = thread::Builder::new()
             .name("duck-attr".into())
             .spawn(move || {
-                let res = (|| -> Result<([[f32; 4]; 8], Arc<C3Genome>), String> {
-                    if worker_cancel.load(Ordering::Relaxed) {
-                        return Err("cancelled".into());
-                    }
-                    let model = match cached_model {
-                        Some(m) => m,
-                        None => load_target_genome(&target)?
-                            .ok_or_else(|| "No neural model for attribution".to_string())?,
-                    };
-                    let mut ep = CreatureEpisode::new(case, EpisodeDriver::External)?;
-                    let sensor = ep.shared_sensor()?;
-                    while ep.progress().tick < target_tick {
-                        let t = ep.progress().tick;
-                        if t.is_multiple_of(64) && worker_cancel.load(Ordering::Relaxed) {
+                let res =
+                    (|| -> Result<([[f32; 4]; SENSORY_PATHWAY_COUNT], Arc<C3Genome>), String> {
+                        if worker_cancel.load(Ordering::Relaxed) {
                             return Err("cancelled".into());
                         }
-                        let controls = if let Some(src) = &recorded {
-                            src.controls_at(t)
-                        } else {
-                            controls_prefix
-                                .get((t / u64::from(DECISION_TICKS)) as usize)
-                                .copied()
-                                .unwrap_or_default()
+                        let model = match cached_model {
+                            Some(m) => m,
+                            None => load_target_genome(&target)?
+                                .ok_or_else(|| "No neural model for attribution".to_string())?,
                         };
-                        if ep.step(controls).outcome.is_some() {
-                            return Err("Episode ended before target tick".into());
-                        }
-                    }
-                    if worker_cancel.load(Ordering::Relaxed) {
-                        return Err("cancelled".into());
-                    }
-                    let obs = ep.observation(&sensor)?;
-                    let attr = compute_single_tick_attribution(
-                        &model,
-                        &obs,
-                        &prev_state,
-                        lesion,
-                        raw_outputs,
-                    )?;
-                    Ok((attr, model))
-                })();
+                        let obs = match ep_spec {
+                            AttrEpisodeSpec::Creature(case) => {
+                                let mut ep = CreatureEpisode::new(case, EpisodeDriver::External)?;
+                                let sensor = ep.shared_sensor()?;
+                                while ep.progress().tick < target_tick {
+                                    let t = ep.progress().tick;
+                                    if t.is_multiple_of(64) && worker_cancel.load(Ordering::Relaxed)
+                                    {
+                                        return Err("cancelled".into());
+                                    }
+                                    let controls = if let Some(src) = &recorded {
+                                        src.controls_at(t)
+                                    } else {
+                                        controls_prefix
+                                            .get((t / u64::from(DECISION_TICKS)) as usize)
+                                            .copied()
+                                            .unwrap_or_default()
+                                    };
+                                    if ep.step(controls).outcome.is_some() {
+                                        return Err("Episode ended before target tick".into());
+                                    }
+                                }
+                                if worker_cancel.load(Ordering::Relaxed) {
+                                    return Err("cancelled".into());
+                                }
+                                ep.observation(&sensor)?
+                            }
+                            AttrEpisodeSpec::Swim(case, mask_water_map) => {
+                                let mut ep = DuckSwimEpisode::new(case).map_err(str::to_owned)?;
+                                let sensor = ep.shared_sensor().map_err(str::to_owned)?;
+                                while ep.progress().tick < target_tick {
+                                    let t = ep.progress().tick;
+                                    if t.is_multiple_of(64) && worker_cancel.load(Ordering::Relaxed)
+                                    {
+                                        return Err("cancelled".into());
+                                    }
+                                    let controls = controls_prefix
+                                        .get((t / u64::from(DECISION_TICKS)) as usize)
+                                        .copied()
+                                        .unwrap_or_default();
+                                    ep.step(controls);
+                                    if ep.done() {
+                                        return Err("Swim episode ended before target tick".into());
+                                    }
+                                }
+                                if worker_cancel.load(Ordering::Relaxed) {
+                                    return Err("cancelled".into());
+                                }
+                                let mut obs = Default::default();
+                                ep.observation_with_water_map_into(
+                                    &sensor,
+                                    !mask_water_map,
+                                    &mut obs,
+                                )
+                                .map_err(str::to_owned)?;
+                                obs
+                            }
+                        };
+                        let attr = compute_single_tick_attribution(
+                            &model,
+                            &obs,
+                            &prev_state,
+                            lesion,
+                            raw_outputs,
+                        )?;
+                        Ok((attr, model))
+                    })();
                 let _ = tx.send((idx, res));
             })
             .ok();
@@ -1038,19 +1430,15 @@ impl Playback {
     }
 
     pub fn decision(&self) -> Option<&Decision> {
-        self.episode
-            .progress()
-            .tick
-            .checked_sub(1)
-            .and_then(|tick| {
-                self.decisions
-                    .get((tick / u64::from(DECISION_TICKS)) as usize)?
-                    .as_ref()
-            })
+        self.episode.tick().checked_sub(1).and_then(|tick| {
+            self.decisions
+                .get((tick / u64::from(DECISION_TICKS)) as usize)?
+                .as_ref()
+        })
     }
 
     pub fn signal(&self, action: usize) -> Vec<f32> {
-        let Some(tick) = self.episode.progress().tick.checked_sub(1) else {
+        let Some(tick) = self.episode.tick().checked_sub(1) else {
             return Vec::new();
         };
         let end = self
@@ -1069,13 +1457,14 @@ impl Playback {
         max_width: u32,
         max_height: u32,
     ) -> (String, String, Option<slint::Image>) {
-        let case = self.case;
+        let case_w = u32::from(self.episode.width());
+        let case_h = u32::from(self.episode.height());
         let width = max_width
-            .min(max_height.saturating_mul(u32::from(case.width())) / u32::from(case.height()))
+            .min(max_height.saturating_mul(case_w) / case_h)
             .max(1);
-        let height = (width * u32::from(case.height()) / u32::from(case.width())).max(1);
-        let progress = self.episode.progress();
-        let key = (progress.tick, width, height);
+        let height = (width * case_h / case_w).max(1);
+        let tick = self.episode.tick();
+        let key = (tick, width, height);
         let image = if self.last_frame == Some(key) {
             None
         } else {
@@ -1102,7 +1491,13 @@ impl Playback {
                 "{label} · G{generation} · {}",
                 genome.id().chars().take(8).collect::<String>()
             ),
-            PlaybackTarget::ArchiveGenome {
+            PlaybackTarget::LiveSwim {
+                label,
+                generation,
+                genome_id,
+                ..
+            }
+            | PlaybackTarget::ArchiveGenome {
                 label,
                 generation,
                 genome_id,
@@ -1113,57 +1508,93 @@ impl Playback {
             ),
             PlaybackTarget::Scripted { .. } => "Scripted reference".into(),
         };
-        let side = if case.entrance_right() {
+        let side = if self.entrance_right() {
             "Right"
         } else {
             "Left"
         };
         let clock = if let Some(src) = self.recorded_source() {
-            format!("{} / {}", progress.tick, src.ticks())
+            format!("{tick} / {}", src.ticks())
         } else if let Some((term, _)) = self.terminal_outcome {
-            format!("{} / {}", progress.tick, term)
+            format!("{tick} / {term}")
+        } else if let PlaybackEpisode::Swim { case, .. } = &self.episode {
+            format!("{tick} / {}", case.visit_ticks())
         } else {
-            progress.tick.to_string()
+            tick.to_string()
         };
-        let posture = self
-            .decision()
-            .map(|d| format!(" · {}", d.state_badge()))
-            .unwrap_or_else(|| {
-                if self.driver == EpisodeDriver::Scripted
-                    && self.episode.controls_active()
-                    && self.episode.secondary_posture()
-                {
-                    match case.task() {
-                        CreatureTask::ClockDuck => " · Ledge".into(),
-                        CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => {
-                            " · Knocked".into()
+        let details = match &self.episode {
+            PlaybackEpisode::Creature { case, episode, .. } => {
+                let progress = episode.progress();
+                let posture = self
+                    .decision()
+                    .map(|d| format!(" · {}", d.state_badge()))
+                    .unwrap_or_else(|| {
+                        if self.driver == EpisodeDriver::Scripted
+                            && episode.controls_active()
+                            && episode.secondary_posture()
+                        {
+                            match case.task() {
+                                CreatureTask::ClockDuck => " · Ledge".into(),
+                                CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => {
+                                    " · Knocked".into()
+                                }
+                            }
+                        } else {
+                            String::new()
                         }
-                    }
+                    });
+                let terminal = progress
+                    .outcome
+                    .map_or(String::new(), |o| format!(" · {o:?}"));
+                let pattern_name = match case.pattern() {
+                    engine_common::CoursePattern::ClockDuck(p) => format!("{p:?}"),
+                    engine_common::CoursePattern::SpacelingFlat(p) => p.label().to_owned(),
+                    engine_common::CoursePattern::SpacelingPlanet(p) => p.label().to_owned(),
+                };
+                format!(
+                    "{pattern_name} · {side} door · Case {} · Tick {clock}{posture}{terminal}",
+                    case.seed()
+                )
+            }
+            PlaybackEpisode::Swim {
+                case,
+                mask_water_map,
+                episode,
+            } => {
+                let p = episode.progress();
+                let kind = case.kind.label();
+                let mask_tag = if *mask_water_map { " · Masked" } else { "" };
+                let terminal = if p.completed {
+                    " · Completed"
+                } else if p.fell {
+                    " · Fell"
+                } else if episode.done() {
+                    " · TimedOut"
                 } else {
-                    String::new()
-                }
-            });
-        let terminal = progress
-            .outcome
-            .map_or(String::new(), |o| format!(" · {o:?}"));
-        let pattern_name = match case.pattern() {
-            engine_common::CoursePattern::ClockDuck(p) => format!("{p:?}"),
-            engine_common::CoursePattern::SpacelingFlat(p) => p.label().to_owned(),
-            engine_common::CoursePattern::SpacelingPlanet(p) => p.label().to_owned(),
+                    ""
+                };
+                let live_pct = episode
+                    .kinematics()
+                    .map_or(0_u32, |(_, _, _, sub, _)| (sub * 100.0).round() as u32);
+                let max_pct = (p.max_submerged_milli + 5) / 10;
+                let sub_text = if max_pct > live_pct {
+                    format!("Sub {live_pct}% (max {max_pct}%)")
+                } else {
+                    format!("Sub {live_pct}%")
+                };
+                format!(
+                    "Swim ({kind}) · {side} bank · Seed {} · Tick {clock} · Stage {}/{} · {sub_text}{mask_tag}{terminal}",
+                    case.seed, p.stages_reached, p.total_stages,
+                )
+            }
         };
-        (
-            id,
-            format!(
-                "{pattern_name} · {side} door · Case {} · Tick {clock}{posture}{terminal}",
-                case.seed()
-            ),
-            image,
-        )
+        (id, details, image)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::decision::MEMORY_ATTRIBUTION_INDEX;
     use super::*;
     use engine_agent::{
         creature_task,
@@ -1228,7 +1659,7 @@ mod tests {
             player.step();
         }
         assert_eq!(player.error, None);
-        assert_eq!(player.episode.progress().tick, 60);
+        assert_eq!(player.current_tick(), 60);
     }
 
     #[test]
@@ -1417,9 +1848,9 @@ mod tests {
         assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
         assert!(d.attribution.is_some());
         let attr = d.attribution_for_action(0).unwrap();
-        assert_eq!(attr.len(), 8);
+        assert_eq!(attr.len(), SENSORY_PATHWAY_COUNT);
         assert_eq!(
-            attr[7], 0.0,
+            attr[MEMORY_ATTRIBUTION_INDEX], 0.0,
             "memory causal delta must be zero under NoMemory lesion"
         );
     }
@@ -1462,7 +1893,10 @@ mod tests {
         assert!(img.size().width > 0 && img.size().height > 0);
         let d = live.decision().expect("spaceling decision present");
         assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
-        assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
+        assert_eq!(
+            d.attribution_for_action(0).unwrap()[MEMORY_ATTRIBUTION_INDEX],
+            0.0
+        );
         assert!(!d.applied.run && !d.applied.dive);
 
         let mut scripted = Playback::new_scripted(case).unwrap();
@@ -1510,7 +1944,10 @@ mod tests {
         assert!(img.size().width > 0 && img.size().height > 0);
         let d = live.decision().expect("spaceling planet decision present");
         assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
-        assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
+        assert_eq!(
+            d.attribution_for_action(0).unwrap()[MEMORY_ATTRIBUTION_INDEX],
+            0.0
+        );
         assert!(!d.applied.run && !d.applied.dive);
 
         let mut scripted = Playback::new_scripted(case).unwrap();
@@ -1527,8 +1964,48 @@ mod tests {
             entrance_right: false,
             ..DuckCase::seeded(11)
         });
-        let genome = Arc::new(C3Genome::random(42, 0));
-        let visit = engine_agent::duck_recipe::run_model(case, &genome, true).unwrap();
+        let body = engine_common::brain_controls::BodyProfile::duck();
+        let (genome, visit) = (42_u64..106)
+            .find_map(|seed| {
+                let candidate = Arc::new(C3Genome::random(seed, 0));
+                let mut intact_ep = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
+                let mut lesioned_ep = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
+                let sensor = intact_ep.shared_sensor().unwrap();
+                let mut intact_state = spacewars_ai::c3::C3State::default();
+                let mut lesioned_state = spacewars_ai::c3::C3State::default();
+                for _ in 0..80 {
+                    let ctrl_i = intact_ep
+                        .observation(&sensor)
+                        .ok()
+                        .and_then(|obs| candidate.infer(&obs, &mut intact_state).ok())
+                        .map(|out| {
+                            engine_common::brain_controls::CreatureControls::decode(&out, &body)
+                                .controls
+                        })
+                        .unwrap_or_default();
+                    intact_ep.step(ctrl_i);
+                    let ctrl_l = lesioned_ep
+                        .observation(&sensor)
+                        .ok()
+                        .and_then(|obs| {
+                            candidate
+                                .infer_lesioned(&obs, &mut lesioned_state, C3Lesion::NoMemory)
+                                .ok()
+                        })
+                        .map(|out| {
+                            engine_common::brain_controls::CreatureControls::decode(&out, &body)
+                                .controls
+                        })
+                        .unwrap_or_default();
+                    lesioned_ep.step(ctrl_l);
+                }
+                (intact_ep.progress() != lesioned_ep.progress()).then(|| {
+                    let visit =
+                        engine_agent::duck_recipe::run_model(case, &candidate, true).unwrap();
+                    (candidate, visit)
+                })
+            })
+            .expect("at least one random genome should diverge under NoMemory by tick 80");
         let dir = tempfile::tempdir().unwrap();
         let genomes_dir = dir.path().join("genomes");
         std::fs::create_dir_all(&genomes_dir).unwrap();
@@ -1580,7 +2057,7 @@ mod tests {
         assert_eq!(live.error, None);
         // Verify the lesion actually diverged from the intact recorded visit.
         assert_ne!(
-            recorded.episode.progress(),
+            recorded.episode.creature_progress(),
             {
                 let mut ep = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
                 for tick in 0..80 {
@@ -1591,8 +2068,8 @@ mod tests {
             "NoMemory lesion should diverge from intact recorded controls by tick 80"
         );
         assert_eq!(
-            recorded.episode.progress(),
-            live.episode.progress(),
+            recorded.episode.creature_progress(),
+            live.episode.creature_progress(),
             "recorded playback under a lesion must step the lesioned controls, not the intact recording"
         );
         let rec_d = recorded.decision().expect("recorded decision");
@@ -1603,5 +2080,266 @@ mod tests {
             rec_d.memory_units(),
             &[0.0; spacewars_ai::c3::RECURRENT_UNITS]
         );
+    }
+
+    #[test]
+    fn wall_jump_pins_land_on_triggering_decision_survive_adjacent_jumps_rewind_and_terminal_step()
+    {
+        // Build a deterministic C3 genome that runs into the left entrance wall,
+        // alternates fresh jump edges via prev_jump, and flips Move right (+1)
+        // whenever touch_w (self_goal[35]) fires, producing genuine wall kicks
+        // in live physics through `trace_genome`.
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&C3Genome::random(7, 0).to_json().unwrap()).unwrap();
+        let weights = doc
+            .get_mut("weights")
+            .and_then(serde_json::Value::as_object_mut)
+            .unwrap();
+        for tensor in weights.values_mut() {
+            for v in tensor["values"].as_array_mut().unwrap() {
+                *v = serde_json::json!(0.0);
+            }
+        }
+        // Make h1[0..2] and fast h2[0..2] instantaneous passthroughs (alpha ~ 0.98).
+        for name in ["rec1.leak", "rec2.leak"] {
+            let vals = weights[name]["values"].as_array_mut().unwrap();
+            vals[0] = serde_json::json!(6.0);
+            vals[1] = serde_json::json!(6.0);
+        }
+        // fusion1[0] reads touch_w (35); fusion1[1] reads prev_jump (28).
+        let f1_cols = weights["fusion1.weight"]["shape"][1].as_u64().unwrap() as usize;
+        let f1 = weights["fusion1.weight"]["values"].as_array_mut().unwrap();
+        f1[35] = serde_json::json!(4.0);
+        f1[f1_cols + 28] = serde_json::json!(4.0);
+        // fusion2[0] reads h1[0], fusion2[1] reads h1[1].
+        let f2_cols = weights["fusion2.weight"]["shape"][1].as_u64().unwrap() as usize;
+        let f2 = weights["fusion2.weight"]["values"].as_array_mut().unwrap();
+        f2[0] = serde_json::json!(4.0);
+        f2[f2_cols + 1] = serde_json::json!(4.0);
+        // actor row 0 (Move): bias -1.5 (left into wall) + 4.0 * h2[0] (right on touch_w).
+        // actor row 1 (Jump): bias +1.5 - 4.0 * h2[1] (oscillates fresh Jump edges).
+        let act_cols = weights["actor.weight"]["shape"][1].as_u64().unwrap() as usize;
+        let aw = weights["actor.weight"]["values"].as_array_mut().unwrap();
+        aw[0] = serde_json::json!(4.0);
+        aw[act_cols + 1] = serde_json::json!(-4.0);
+        let ab = weights["actor.bias"]["values"].as_array_mut().unwrap();
+        ab[0] = serde_json::json!(-1.5);
+        ab[1] = serde_json::json!(1.5);
+        let genome = Arc::new(C3Genome::from_json(&serde_json::to_vec(&doc).unwrap()).unwrap());
+
+        let case = CreatureCase::ClockDuck(DuckCase {
+            pattern: ClockDuckCoursePattern::Steps,
+            entrance_right: false,
+            ..DuckCase::seeded(0)
+        });
+        let mut live = Playback::new_live(
+            "WallKick".into(),
+            1,
+            Arc::clone(&genome),
+            case,
+            C3Lesion::None,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while live.current_tick() < 260 {
+            assert!(std::time::Instant::now() < deadline);
+            if live.ready() {
+                live.step();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(live.error, None);
+        let wall_pins: Vec<u64> = live
+            .timeline_events()
+            .iter()
+            .filter(|ev| ev.kind == TimelineEventKind::WallJump)
+            .map(|ev| ev.tick)
+            .collect();
+        assert!(
+            !wall_pins.is_empty(),
+            "wall-kicking genome must emit at least one WallJump timeline pin"
+        );
+        for &pin_tick in &wall_pins {
+            assert!(
+                !live
+                    .timeline_events()
+                    .iter()
+                    .any(|ev| ev.tick == pin_tick && ev.kind == TimelineEventKind::Jump),
+                "WallJump pin at tick {pin_tick} must replace generic Jump pin"
+            );
+            let d = live.decisions[pin_tick as usize]
+                .as_ref()
+                .expect("triggering decision present");
+            assert!(
+                d.wall_jumped && d.jump_rising,
+                "WallJump pin at tick {pin_tick} must point to its rising wall-kick decision"
+            );
+        }
+
+        // Rewind to tick 0 and step via Next Event through every buffered event,
+        // confirming every WallJump pin is visited (even 2 ticks after a ground jump)
+        // and rewinding never creates duplicate pins.
+        let pin_count_before = live.timeline_events().len();
+        live.request_seek(0);
+        while live.has_pending_navigation() {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = live.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+        }
+        let mut visited_wall_kicks = Vec::new();
+        for _ in 0..pin_count_before + 4 {
+            let Some(dest) = live.request_next_event() else {
+                break;
+            };
+            while live.has_pending_navigation() {
+                assert!(std::time::Instant::now() < deadline);
+                let _ = live.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+            }
+            if let Some(d) = live.decision()
+                && d.wall_jumped
+                && d.tick <= *wall_pins.last().unwrap()
+                && !visited_wall_kicks.contains(&d.tick)
+            {
+                assert_eq!(live.current_tick(), d.tick + 1);
+                visited_wall_kicks.push(d.tick);
+            }
+            if dest > *wall_pins.last().unwrap() + 1 {
+                break;
+            }
+        }
+        assert_eq!(
+            visited_wall_kicks, wall_pins,
+            "Next Event must visit every WallJump triggering decision without skipping adjacent kicks"
+        );
+        assert_eq!(
+            live.timeline_events().len(),
+            pin_count_before,
+            "rewinding and re-navigating must not duplicate timeline pins"
+        );
+
+        // Verify a final-tick WallJump decision delivered immediately before channel
+        // close is recorded as a WallJump pin rather than dropped on termination.
+        let visit = duck_recipe::run_model(case, &genome, true).unwrap();
+        let mut value = serde_json::to_value(&visit).unwrap();
+        let obj = value.as_object_mut().unwrap();
+        obj.insert("generation".into(), serde_json::json!(1));
+        obj.insert("genome_id".into(), serde_json::json!(genome.id()));
+        let replay: Arc<Replay> = Arc::new(serde_json::from_value(value).unwrap());
+        let (tx, rx) = mpsc::sync_channel(DECISION_BUFFER);
+        let term_ep = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
+        let mut term_player = Playback::from_receiver(replay, case, term_ep, rx);
+        let mut active_ep = CreatureEpisode::new(case, EpisodeDriver::External).unwrap();
+        let final_sensor = active_ep.shared_sensor().unwrap();
+        while !active_ep.controls_active() {
+            active_ep.step(DuckControls::default());
+        }
+        let mut s2 = C3State::default();
+        let mut synth = Decision::read(
+            &active_ep,
+            &final_sensor,
+            &genome,
+            &mut s2,
+            C3Lesion::None,
+            active_ep.progress().tick,
+            false,
+            false,
+        )
+        .unwrap();
+        synth.tick = 4049;
+        synth.wall_jumped = true;
+        synth.jump_rising = true;
+        tx.send(Ok(Some(synth))).unwrap();
+        drop(tx);
+        assert!(term_player.ready());
+        assert!(
+            term_player
+                .timeline_events()
+                .iter()
+                .any(|ev| ev.tick == 4049 && ev.kind == TimelineEventKind::WallJump),
+            "terminal-tick WallJump decision delivered before channel close must be recorded"
+        );
+    }
+
+    #[test]
+    fn live_swim_playback_traces_water_vision_masking_and_attribution() {
+        let genome = Arc::new(C3Genome::random(42, 0));
+        let case = DuckSwimCase {
+            seed: 7,
+            entrance_right: false,
+            width: 800,
+            height: 480,
+            kind: scenario_clock::duck_swim::DuckSwimKind::Submerged,
+        };
+        let mut unmasked = Playback::new_swim(
+            "Swim".into(),
+            3,
+            Arc::clone(&genome),
+            case,
+            false,
+            C3Lesion::None,
+            Arc::new(AtomicBool::new(true)),
+        )
+        .unwrap();
+        let mut masked = Playback::new_swim(
+            "Swim".into(),
+            3,
+            Arc::clone(&genome),
+            case,
+            true,
+            C3Lesion::None,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while unmasked.current_tick() < 30 || masked.current_tick() < 30 {
+            assert!(std::time::Instant::now() < deadline);
+            if unmasked.current_tick() < 30 && unmasked.ready() {
+                unmasked.step();
+            }
+            if masked.current_tick() < 30 && masked.ready() {
+                masked.step();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(unmasked.error, None);
+        assert_eq!(masked.error, None);
+
+        let (id, details, img) = unmasked.frame(320, 192);
+        assert!(id.starts_with("Swim · G3"));
+        assert!(details.contains("Swim (Dive)"));
+        assert!(details.contains("Left bank"));
+        assert!(!details.contains("Masked"));
+        assert!(img.is_some());
+
+        let (_, masked_details, _) = masked.frame(320, 192);
+        assert!(masked_details.contains("Masked"));
+
+        let d_unmasked = unmasked.decision().expect("unmasked swim decision");
+        let d_masked = masked.decision().expect("masked swim decision");
+        assert!(
+            d_unmasked.water_cells().iter().any(|&v| v > 0),
+            "unmasked swim playback must populate polar water channel"
+        );
+        assert!(
+            d_masked.water_cells().iter().all(|&v| v == 0),
+            "masked swim playback must zero the polar water channel"
+        );
+        assert!(
+            d_unmasked.attribution.is_some(),
+            "swim playback with inspect enabled must compute causal attribution"
+        );
+
+        // Rewind & reset cleanly return to tick 0.
+        unmasked.request_seek(0);
+        while unmasked.has_pending_navigation() {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = unmasked.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+        }
+        assert_eq!(unmasked.current_tick(), 0);
+        unmasked.reset();
+        assert_eq!(unmasked.current_tick(), 0);
     }
 }

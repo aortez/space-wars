@@ -373,7 +373,7 @@ component DuckReplayPane inherits Rectangle {
         Text {
             horizontal-stretch: root.compact-header ? 1 : 0;
             min-width: root.compact-header ? 76px : 0px;
-            max-width: root.compact-header ? 160px : 184px;
+            max-width: root.compact-header ? 160px : 260px;
             vertical-alignment: center; overflow: elide;
             text: root.heading; color: root.accent;
             font-size: root.compact-header ? 14px : 18px; font-weight: 700;
@@ -1116,6 +1116,7 @@ export component MainWindow inherits Window {
     in property <image> duck-polar;
     in property <[float]> duck-units;
     in property <[float]> duck-memory-units;
+    in property <[float]> duck-memory-gates;
     in property <string> duck-memory-summary: "32 memory";
     in property <[float]> duck-signal;
     in property <float> duck-unit-scale: 1;
@@ -4144,7 +4145,7 @@ export component MainWindow inherits Window {
             aux-clicked => {
                 root.training-command(root.duck-compare ? "training.duck.brain.compare" : "training.duck.lens");
             }
-            show-next: !root.duck-compare && root.training-points.length > 0 && root.duck-inspect < 0 && root.duck-best-lens-label == "Random";
+            show-next: !root.duck-compare && root.training-points.length > 0 && root.duck-inspect < 0 && (root.duck-best-lens-label == "Random" || root.duck-best-lens-label == "Swim");
             next-focus: root.training-focus == 69 && root.duck-inspect < 0;
             next-clicked => { root.training-command("training.duck.random_next"); }
             show-play-toggle: root.training-points.length > 0;
@@ -4349,7 +4350,7 @@ export component MainWindow inherits Window {
             identity: root.duck-compare ? (root.duck-inspect == 0 ? root.duck-left-heading : root.duck-right-heading) : root.duck-inspect == 0 ? "Latest" : "Best";
             action: ["Move","Jump","Run","Dive"][root.duck-action];
             status: root.duck-inspect-status; polar: root.duck-polar;
-            units: root.duck-units; memory-units: root.duck-memory-units; memory-summary: root.duck-memory-summary;
+            units: root.duck-units; memory-units: root.duck-memory-units; memory-gates: root.duck-memory-gates; memory-summary: root.duck-memory-summary;
             unit-scale: root.duck-unit-scale; signal: root.duck-signal; signal-scale: root.duck-signal-scale;
             drivers: root.duck-drivers; driver-scale: root.duck-driver-scale;
             timeline-fraction: root.duck-timeline-fraction; timeline-label: root.duck-timeline-label; timeline-pins: root.duck-timeline-pins;

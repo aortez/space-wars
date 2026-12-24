@@ -4,7 +4,9 @@ use super::*;
 mod creature;
 pub use creature::{
     CREATURE_OBJECT_WIDTH, CREATURE_SELF_FEATURES, CreatureBody, CreatureContext, CreatureLandmark,
-    CreatureObservation,
+    CreatureObservation, SELF_DIVE_RECHARGING_INDEX, SELF_DIVE_RESERVE_INDEX, SELF_GOAL_RANGE,
+    SELF_LEDGE_GRIP_INDEX, SELF_PREV_CTRL_RANGE, SELF_SUBMERGED_INDEX, SELF_TOUCH_RANGE,
+    SELF_WATER_RANGE,
 };
 
 pub const BAND_EDGES_BODY_LENGTHS: [f32; 24] = [
@@ -276,6 +278,10 @@ pub struct ObjectExtent {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PolicyGeometry {
     pub cells: Vec<[f32; 2]>,
+    /// Optional per-cell water coverage (`0.0..=1.0`, matching `cells.len()`).
+    /// Left empty when no enterable water pools overlap the sensor so dry
+    /// ticks skip water sampling and convolution with bit-identical outputs.
+    pub water_cells: Vec<f32>,
     pub rays: Vec<[f32; 4]>,
     pub nearest: [f32; 6],
     /// Source identities for replay diagnostics, outside the network inputs.

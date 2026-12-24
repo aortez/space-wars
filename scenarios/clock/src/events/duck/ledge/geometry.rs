@@ -75,10 +75,7 @@ pub(super) fn edges(duck: &DuckEvent, world: &PhysicsWorld) -> [Option<Edge>; MA
         && let Some(course) = &duck.terrain.course
     {
         for index in 0..course.surfaces.len().min(planner::MAX_SURFACES) {
-            let body = BodyId::new(
-                crate::arena::ids::canonical::course_surface(index),
-                BodyRole::PRIMARY,
-            );
+            let body = BodyId::new(duck.terrain.course_surface_entity(index), BodyRole::PRIMARY);
             let Some(motion) = world.motion(body) else {
                 continue;
             };

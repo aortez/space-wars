@@ -624,6 +624,152 @@ impl PolarSensor {
         )
     }
 
+    /// Samples a scalar point-membership layer (such as swimmable water
+    /// coverage) over the exact same subcell centers as the solid occupancy
+    /// map, returning the fraction of each cell's subcells matching `contains`
+    /// (`0.0..=1.0`).
+    ///
+    /// `region_bounds` lists world-space `[min_x, max_x, min_y, max_y]` AABBs
+    /// enclosing every active region. When `region_bounds` is empty or lies
+    /// completely outside the sensor's range, `out` is cleared without
+    /// querying `contains`.
+    pub fn sample_point_coverage_into(
+        &self,
+        origin: Vec2,
+        angle: f32,
+        region_bounds: &[[f32; 4]],
+        mut contains: impl FnMut(Vec2) -> bool,
+        out: &mut Vec<f32>,
+    ) {
+        if region_bounds.is_empty()
+            || !origin.x.is_finite()
+            || !origin.y.is_finite()
+            || !angle.is_finite()
+        {
+            out.clear();
+            return;
+        }
+        let outer = self.outer_bound;
+        let (sin_a, cos_a) = if angle == 0.0 {
+            (0.0_f32, 1.0_f32)
+        } else {
+            libm::sincosf(angle)
+        };
+        let mut local_regions: Vec<[f32; 4]> = Vec::with_capacity(region_bounds.len());
+        for &[min_x, max_x, min_y, max_y] in region_bounds {
+            if ![min_x, max_x, min_y, max_y].iter().all(|v| v.is_finite())
+                || min_x > max_x
+                || min_y > max_y
+            {
+                continue;
+            }
+            let (lx0, lx1, ly0, ly1) = if angle == 0.0 {
+                (
+                    min_x - origin.x,
+                    max_x - origin.x,
+                    min_y - origin.y,
+                    max_y - origin.y,
+                )
+            } else {
+                let mut rx0 = f32::INFINITY;
+                let mut rx1 = f32::NEG_INFINITY;
+                let mut ry0 = f32::INFINITY;
+                let mut ry1 = f32::NEG_INFINITY;
+                for (wx, wy) in [
+                    (min_x, min_y),
+                    (max_x, min_y),
+                    (min_x, max_y),
+                    (max_x, max_y),
+                ] {
+                    let dx = wx - origin.x;
+                    let dy = wy - origin.y;
+                    let lx = dx * cos_a + dy * sin_a;
+                    let ly = -dx * sin_a + dy * cos_a;
+                    rx0 = rx0.min(lx);
+                    rx1 = rx1.max(lx);
+                    ry0 = ry0.min(ly);
+                    ry1 = ry1.max(ly);
+                }
+                const ROT_PAD: f32 = 1.0e-4;
+                (rx0 - ROT_PAD, rx1 + ROT_PAD, ry0 - ROT_PAD, ry1 + ROT_PAD)
+            };
+            if lx1 < -outer || lx0 > outer || ly1 < -outer || ly0 > outer {
+                continue;
+            }
+            local_regions.push([lx0, lx1, ly0, ly1]);
+        }
+        if local_regions.is_empty() {
+            out.clear();
+            return;
+        }
+        out.resize(self.cells.len(), 0.0);
+        out.fill(0.0);
+        let sectors = self.config.sectors;
+        let inv_per_cell = 1.0 / self.per_cell as f32;
+        let mut any_hit = false;
+        for (band_idx, band) in self.bands.iter().enumerate() {
+            let min_r_sq = band.min_r * band.min_r;
+            let max_r_sq = band.max_r * band.max_r;
+            let band_overlaps = local_regions.iter().any(|&[lx0, lx1, ly0, ly1]| {
+                let cx = 0.0_f32.clamp(lx0, lx1);
+                let cy = 0.0_f32.clamp(ly0, ly1);
+                let near_sq = cx * cx + cy * cy;
+                if near_sq > max_r_sq {
+                    return false;
+                }
+                let fx = lx0.abs().max(lx1.abs());
+                let fy = ly0.abs().max(ly1.abs());
+                fx * fx + fy * fy >= min_r_sq
+            });
+            if !band_overlaps {
+                continue;
+            }
+            let band_cell_base = band_idx * sectors;
+            for sector in 0..sectors {
+                let cell_idx = band_cell_base + sector;
+                let aabb = self.cells[cell_idx].aabb;
+                let cell_overlaps = local_regions.iter().any(|&[lx0, lx1, ly0, ly1]| {
+                    lx1 >= aabb.mins.x
+                        && lx0 <= aabb.maxs.x
+                        && ly1 >= aabb.mins.y
+                        && ly0 <= aabb.maxs.y
+                });
+                if !cell_overlaps {
+                    continue;
+                }
+                let sub_base = cell_idx * self.per_cell;
+                let mut hits = 0u32;
+                for sub_offset in 0..self.per_cell {
+                    let c = self.subcell_bounds[sub_base + sub_offset].center_rapier;
+                    let pt_overlaps = local_regions.iter().any(|&[lx0, lx1, ly0, ly1]| {
+                        c.x >= lx0 && c.x <= lx1 && c.y >= ly0 && c.y <= ly1
+                    });
+                    if !pt_overlaps {
+                        continue;
+                    }
+                    let world_pt = if angle == 0.0 {
+                        Vec2::new(origin.x + c.x, origin.y + c.y)
+                    } else {
+                        Vec2::new(
+                            origin.x + c.x * cos_a - c.y * sin_a,
+                            origin.y + c.x * sin_a + c.y * cos_a,
+                        )
+                    };
+                    if contains(world_pt) {
+                        hits += 1;
+                    }
+                }
+                if hits > 0 {
+                    out[cell_idx] = hits as f32 * inv_per_cell;
+                    any_hit = true;
+                }
+            }
+        }
+        if !any_hit {
+            out.clear();
+        }
+    }
+
     pub(crate) fn observe_policy_into(
         &self,
         world: &PhysicsWorld,
@@ -644,6 +790,7 @@ impl PolarSensor {
                     out.cells.resize(self.cells.len(), [0.0; 2]);
                 }
                 self.encode_cells(subcell_results, &mut out.cells);
+                out.water_cells.clear();
 
                 let fixed_rel_speed = observer.speed(Vec2::ZERO - observer.origin_velocity);
                 let ray_count = self.rays.len();
