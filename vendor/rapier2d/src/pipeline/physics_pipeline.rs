@@ -48,6 +48,7 @@ pub struct PhysicsPipeline {
     broadphase_collider_pairs: Vec<ColliderPair>,
     broad_phase_events: Vec<BroadPhasePairEvent>,
     solvers: Vec<IslandSolver>,
+    ccd_thicknesses: ThicknessCache,
 }
 
 impl Default for PhysicsPipeline {
@@ -76,6 +77,7 @@ impl PhysicsPipeline {
             joint_constraint_indices: vec![],
             broadphase_collider_pairs: vec![],
             broad_phase_events: vec![],
+            ccd_thicknesses: ThicknessCache::default(),
         }
     }
 
@@ -607,6 +609,8 @@ impl PhysicsPipeline {
         );
 
         self.counters.stages.user_changes.resume();
+        self.ccd_thicknesses
+            .begin_step(&modified_colliders, &removed_colliders, colliders);
         self.clear_modified_colliders(colliders, &mut modified_colliders);
         self.clear_modified_bodies(bodies, &mut modified_bodies);
         removed_colliders.clear();
@@ -614,9 +618,6 @@ impl PhysicsPipeline {
 
         let mut remaining_time = integration_parameters.dt;
         let mut integration_parameters = *integration_parameters;
-        // User shape edits have been applied. The substep loop only changes
-        // poses/contact data, so one cache safely covers all CCD passes here.
-        let mut thicknesses = ThicknessCache::default();
 
         let (ccd_is_enabled, mut remaining_substeps) =
             if integration_parameters.max_ccd_substeps == 0 {
@@ -653,7 +654,7 @@ impl PhysicsPipeline {
                         broad_phase,
                         narrow_phase,
                         hooks,
-                        &mut thicknesses,
+                        &mut self.ccd_thicknesses,
                     );
                     self.counters.ccd.first_impact_time.pause();
                     impact
@@ -728,6 +729,7 @@ impl PhysicsPipeline {
                     false,
                 );
                 if ccd_active {
+                    let mut thicknesses = core::mem::take(&mut self.ccd_thicknesses);
                     self.run_ccd_motion_clamping(
                         &integration_parameters,
                         islands,
@@ -740,6 +742,7 @@ impl PhysicsPipeline {
                         hooks,
                         events,
                     );
+                    self.ccd_thicknesses = thicknesses;
                 }
                 self.counters.stages.ccd_time.pause();
             }
