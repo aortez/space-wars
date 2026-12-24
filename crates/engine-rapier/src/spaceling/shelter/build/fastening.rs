@@ -1,7 +1,10 @@
 //! A held, interruptible action. Only this part of the build writes
 //! to the physics world. A player and a scripted pilot use it alike.
 use super::*;
-use crate::spaceling::joinery::GAP;
+use crate::{
+    spaceling::joinery::{GAP, LaunchCradle},
+    thruster::Thruster,
+};
 use crate::{
     spaceling::shelter::{loft::Loft, mill::MillView},
     world::{AnchorSpec, BodyId},
@@ -19,6 +22,7 @@ enum Job {
         support: BodyId,
         withdraw: bool,
     },
+    Nose(JointId, BodyId, BodyId),
     WaitForRelease,
     Brace(JointId, BraceHole),
     Cut(BodyId),
@@ -185,6 +189,74 @@ impl Fastening {
             }
         }
         self.wait_for_release();
+    }
+
+    /// Drive the reachable guide peg, then clamp the nose board. The
+    /// operator has to let go of the board before starting a press.
+    pub fn work_launch(
+        &mut self,
+        cradle: LaunchCradle,
+        jet: &Thruster,
+        pilot: &SpacelingAssembly,
+        world: &mut PhysicsWorld,
+        facing: f32,
+        held: bool,
+        dt: f32,
+    ) {
+        if !self.tool_held(held, dt) {
+            return;
+        }
+        let peg = cradle
+            .guides
+            .into_iter()
+            .filter_map(|peg| {
+                Some((
+                    peg,
+                    world.collider_body(peg.support)?,
+                    peg.fastening_point(pilot, world, facing)?,
+                ))
+            })
+            .min_by_key(|(peg, _, _)| peg.foot);
+        if let Some((peg, support, hand)) = peg {
+            self.start(Job::Board(peg.foot, peg.timber.body, support));
+            if !self.press(hand, dt) {
+                return;
+            }
+            if peg.fasten(pilot, world, facing) {
+                self.wait_for_release();
+                return;
+            }
+        } else if let Some((point, spec)) = cradle.fit(pilot, world, jet, facing) {
+            self.start(Job::Nose(cradle.clamp, spec.root_body, spec.body));
+            if !self.press(point, dt) {
+                return;
+            }
+            if world.insert_connection(cradle.clamp, spec).is_ok() {
+                self.wait_for_release();
+                return;
+            }
+        } else if let Some((head, spec)) = cradle.tie(pilot, world, jet, facing) {
+            let id = cradle.restraint;
+            let pull = cradle.restrained(world);
+            self.start(if pull {
+                Job::Withdraw(id, spec.body, spec.root_body)
+            } else {
+                Job::Board(id, spec.body, spec.root_body)
+            });
+            if !self.press(head, dt) {
+                return;
+            }
+            let finished = if pull {
+                world.remove_connection(id)
+            } else {
+                world.insert_connection(id, spec).is_ok()
+            };
+            if finished {
+                self.wait_for_release();
+                return;
+            }
+        }
+        *self = Self::default();
     }
 
     /// Assemble a test stand from loose parts, then work the mill.

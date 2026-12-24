@@ -177,7 +177,8 @@ impl TestStand {
         {
             return None;
         }
-        self.face_clamp(
+        Self::face_clamp(
+            self.timber,
             world,
             jet,
             root,

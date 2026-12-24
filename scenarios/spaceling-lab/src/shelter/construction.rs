@@ -132,7 +132,7 @@ impl SpacelingLabState {
     pub(crate) fn site(&self) -> Option<ShelterSite> {
         match &self.ground {
             Ground::Bank(trial) => trial.site(),
-            Ground::Planet(_) => None,
+            Ground::Planet(_) | Ground::Launch(_) => None,
         }
     }
 
