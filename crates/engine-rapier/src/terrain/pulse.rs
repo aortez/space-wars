@@ -219,8 +219,41 @@ unsafe fn emit_frame_row_ptr(
     half_mass: f32,
     grid: PulseGridPtrs,
 ) {
+    use wide::f32x4 as Four;
+    let v_zero = Four::ZERO;
+    let v_half_mass = Four::splat(half_mass);
+    let v_thresh = Four::splat(0.0001);
+    let mut gx = r_lo;
     unsafe {
-        for gx in r_lo..=r_hi {
+        while gx + 3 <= r_hi {
+            let slot = base + gx;
+            let sp = load4_ptr(grid.signed_peak, slot);
+            if sp.simd_ne(v_zero).any() {
+                let sp_abs = sp.abs();
+                let st = load4_ptr(grid.strain_sq, slot);
+                store4_ptr(grid.strain_sq, slot, sp_abs.simd_gt(st).select(sp_abs, st));
+                store4_ptr(grid.signed_peak, slot, v_zero);
+                let sw = sp * v_half_mass;
+                if sw.abs().simd_gt(v_thresh).any() {
+                    let sw_arr = sw.to_array();
+                    for (lane, &signed_work) in sw_arr.iter().enumerate() {
+                        if signed_work.abs() > 0.0001 {
+                            let lane_slot = slot + lane;
+                            frame.push(Sample {
+                                cell: CellCoord::new(base_cell_x + (gx + lane) as i32, cy),
+                                signed_work,
+                                velocity: Vec2::new(
+                                    *grid.vx.add(lane_slot),
+                                    *grid.vy.add(lane_slot),
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+            gx += 4;
+        }
+        while gx <= r_hi {
             let slot = base + gx;
             let sp = *grid.signed_peak.add(slot);
             if sp != 0.0 {
@@ -239,6 +272,7 @@ unsafe fn emit_frame_row_ptr(
                 }
                 *grid.signed_peak.add(slot) = 0.0;
             }
+            gx += 1;
         }
     }
 }
@@ -1037,7 +1071,7 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                                 }
                             }
                         }
-                        let split_mid = if y_hi >= y_lo + 3 && total_cells >= 900 {
+                        let split_mid = if y_hi >= y_lo + 3 && total_cells >= 200 {
                             let half = total_cells / 2;
                             let mut acc = 0usize;
                             let mut chosen = None;

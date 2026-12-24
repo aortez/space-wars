@@ -94,7 +94,7 @@ pub struct NarrowPhase {
     parallel_join: Option<fn(&mut (dyn FnMut() + Send), &mut (dyn FnMut() + Send))>,
     /// Ascending indices into `contact_graph.graph.edges` for edges that may
     /// hold active contacts after `compute_contacts`. Invalidated on any graph
-    /// edge/node removal, mutable pair borrow, or deserialization.
+    /// edge/node removal or deserialization.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     active_edge_indices: Vec<u32>,
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
@@ -362,17 +362,60 @@ impl NarrowPhase {
             .map(|c| c.2)
     }
 
-    pub(crate) fn contact_pair_mut(
+    /// Sets `restitution` on all existing solver contacts of one manifold
+    /// without altering contact-graph topology or active-contact presence,
+    /// preserving `active_edge_indices`.
+    pub(crate) fn set_manifold_restitution(
         &mut self,
         collider1: ColliderHandle,
         collider2: ColliderHandle,
-    ) -> Option<&mut ContactPair> {
-        self.active_edges_valid = false;
-        let id1 = self.graph_indices.get(collider1.0)?;
-        let id2 = self.graph_indices.get(collider2.0)?;
-        self.contact_graph
+        manifold: usize,
+        coefficient: Real,
+    ) -> bool {
+        let Some(id1) = self.graph_indices.get(collider1.0) else {
+            return false;
+        };
+        let Some(id2) = self.graph_indices.get(collider2.0) else {
+            return false;
+        };
+        let Some(manifold) = self
+            .contact_graph
             .interaction_pair_mut(id1.contact_graph_index, id2.contact_graph_index)
-            .map(|c| c.2)
+            .and_then(|(_, _, pair)| pair.manifolds.get_mut(manifold))
+        else {
+            return false;
+        };
+        for contact in &mut manifold.data.solver_contacts {
+            contact.restitution = coefficient;
+        }
+        true
+    }
+
+    /// Clears restitution and warmstart impulses on one existing solver
+    /// contact without altering contact-graph topology or active-contact
+    /// presence, preserving `active_edge_indices`.
+    #[cfg(all(feature = "alloc", feature = "dim2"))]
+    pub(crate) fn clear_solver_contact_warmstart(
+        &mut self,
+        collider1: ColliderHandle,
+        collider2: ColliderHandle,
+        manifold: usize,
+        contact: usize,
+    ) {
+        let id1 = self.graph_indices.get(collider1.0).unwrap();
+        let id2 = self.graph_indices.get(collider2.0).unwrap();
+        let pair = self
+            .contact_graph
+            .interaction_pair_mut(id1.contact_graph_index, id2.contact_graph_index)
+            .unwrap()
+            .2;
+        let manifold = &mut pair.manifolds[manifold];
+        let sc = &mut manifold.data.solver_contacts[contact];
+        sc.restitution = 0.0;
+        sc.warmstart_impulse = 0.0;
+        sc.warmstart_tangent_impulse = na::zero();
+        sc.warmstart_twist_impulse = 0.0;
+        manifold.points[sc.contact_id[0] as usize].data = Default::default();
     }
 
     /// The intersection pair involving two specific colliders.
@@ -1052,6 +1095,7 @@ impl NarrowPhase {
             const CHUNK_SIZE: usize = 64;
             let edges = &mut self.contact_graph.graph.edges;
             let edge_len = edges.len();
+            assert!(edge_len <= u32::MAX as usize);
             let num_chunks = edge_len.div_ceil(CHUNK_SIZE);
             let next_chunk = AtomicUsize::new(0);
 
@@ -1258,6 +1302,7 @@ impl NarrowPhase {
                 Option<(crate::math::Vector, Real)>,
             )> = None;
             self.active_edge_indices.clear();
+            assert!(self.contact_graph.graph.edges.len() <= u32::MAX as usize);
             for (edge_idx, edge) in self.contact_graph.graph.edges.iter_mut().enumerate() {
                 let outcome = compute_contact_pair::<true>(
                     &mut edge.weight,
