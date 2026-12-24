@@ -18,6 +18,33 @@ pub(super) struct Probes {
 }
 
 impl PhysicsWorld {
+    /// For a single solve, did this point add to the compression probe?
+    /// Only a confirmed zero can excuse motion. A missing point is unknown.
+    pub(crate) fn contact_loaded(&self, r: &loading::ContactRecord) -> Option<bool> {
+        let [Some(a), Some(b)] = r.colliders.map(|id| self.collider_handle(id)) else {
+            return None;
+        };
+        let pair = self.raw.narrow_phase.contact_pair(a, b)?;
+        let sign = if pair.collider1 == a { 1. } else { -1. };
+        let mut found = false;
+        for manifold in &pair.manifolds {
+            if from_rapier(manifold.data.normal) * sign != r.normal {
+                continue;
+            }
+            for contact in &manifold.data.solver_contacts {
+                if from_rapier(contact.point) != r.point || contact.dist != r.separation {
+                    continue;
+                }
+                let point = manifold.points.get(contact.contact_id[0] as usize)?;
+                if point.data.impulse > contact.warmstart_impulse {
+                    return Some(true);
+                }
+                found = true;
+            }
+        }
+        found.then_some(false)
+    }
+
     /// Watch the assembly for just the next step. The root's local Y axis
     /// points out of its top face. No raw handle survives an entity change.
     pub(crate) fn watch_compression(&mut self, root: BodyId, parts: [ColliderId; 3]) {

@@ -8,7 +8,7 @@ use engine_core::Vec2;
 use engine_water::{
     MAX_STEP, WaterError, WaterWorld,
     displacement::DisplacementBody,
-    immersion::{HullShape, WaterHull},
+    immersion::{HullShape, Immersion, WaterHull},
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -231,11 +231,33 @@ impl BuoyantBody {
         Self::apply_hull_forces(world, spaceling.body(), &hull, pools, config, dt)
     }
 
-    fn apply_hull_forces(
+    /// Sample an existing dynamic body with a caller-supplied hull in its
+    /// local coordinates. The same hull can serve many equal-sized grains.
+    /// Apply once per body per tick, using non-overlapping pools.
+    pub fn apply_hull_forces(
         world: &mut PhysicsWorld,
         body: BodyId,
         hull: &WaterHull,
         pools: &[engine_water::Pool],
+        config: BuoyancyConfig,
+        dt: f64,
+    ) -> Option<BuoyancyReport> {
+        let pose = world.motion(body)?;
+        let center = world.center_of_mass(body)?;
+        let sample = hull
+            .measure_pools(pools, pose.position, pose.angle, center)
+            .ok()?;
+        Self::apply_immersion_forces(world, body, sample, hull.area(), config, dt)
+    }
+
+    /// Apply a single combined sample of a compound or porous body.
+    /// All moments must be about the current world-space centre of mass.
+    /// Use a disjoint set of samples and call once per body per tick.
+    pub fn apply_immersion_forces(
+        world: &mut PhysicsWorld,
+        body: BodyId,
+        m: Immersion,
+        area: f64,
         config: BuoyancyConfig,
         dt: f64,
     ) -> Option<BuoyancyReport> {
@@ -259,18 +281,19 @@ impl BuoyantBody {
         if mass <= 0.0 || inertia <= 0.0 {
             return None;
         }
-        let m = hull
-            .measure_pools(pools, motion.position, motion.angle, center)
-            .ok()?;
         // Overlapping water regions are not meaningful pressure layers. Reject
         // obvious double-counting, rather than applying more than full lift.
-        if m.area > hull.area() * (1.0 + 1.0e-6) {
+        if !area.is_finite()
+            || area <= 0.
+            || !(0.0..=area * (1.0 + 1.0e-6)).contains(&m.area)
+            || m.polar_moment < 0.
+        {
             return None;
         }
         if m.area <= 1.0e-10 {
             return Some(BuoyancyReport::default());
         }
-        let fraction = (m.area / hull.area()).clamp(0.0, 1.0);
+        let fraction = (m.area / area).clamp(0.0, 1.0);
         let k = config.density as f64 * config.drag as f64 * dt;
         // The coupled translation/rotation block's trace bounds the eigenvalues
         // of the mass-weighted drag matrix (the other translation mode is A/m).

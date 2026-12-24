@@ -9,6 +9,7 @@ pub mod config;
 pub mod constants;
 pub mod lighting;
 pub mod math;
+pub mod parallel;
 pub mod physics;
 pub mod planning;
 pub mod plants;

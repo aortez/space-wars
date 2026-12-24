@@ -215,6 +215,9 @@ fn parse_trace_player(value: &str) -> Result<PlayerId, String> {
 }
 
 fn main() -> ExitCode {
+    // Headless training and evaluation runs parallelize across independent
+    // episodes; keep each simulation strictly single-threaded by default.
+    engine_core::parallel::set_default_single_threaded();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

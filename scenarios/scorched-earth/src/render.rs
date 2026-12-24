@@ -7,6 +7,16 @@ use engine_terrain::{ChunkGeometry, Terrain};
 use std::{collections::BTreeMap, sync::Arc};
 
 const TERRAIN_COLOR: RenderColor = RenderColor::rgb(0.38, 0.30, 0.20);
+fn rock_color(material: MaterialId) -> RenderColor {
+    use crate::response::seam::{BEDROCK, CLAY, SANDSTONE};
+    match material {
+        CLAY => RenderColor::rgb(0.73, 0.30, 0.23),
+        SANDSTONE => RenderColor::rgb(0.72, 0.49, 0.28),
+        BEDROCK => RenderColor::rgb(0.26, 0.34, 0.45),
+        _ => TERRAIN_COLOR,
+    }
+}
+
 const RIDGE_COLOR: RenderColor = RenderColor::rgb(0.10, 0.17, 0.21);
 
 /// Bounded retained-geometry cache for Scorched Earth's terrain chunks and
@@ -85,14 +95,14 @@ impl TerrainArtCache {
                     .into_iter()
                     .map(|(x, y)| point(center + Vec2::new(x * half.x, y * half.y)))
                     .collect(),
-                fill: Some(Fill::new(TERRAIN_COLOR)),
+                fill: Some(Fill::new(rock_color(r.material))),
                 stroke: None,
             });
         }
         for poly in &chunk.polygons {
             polys.push(RenderPolygon {
                 points: poly.vertices.iter().copied().map(point).collect(),
-                fill: Some(Fill::new(TERRAIN_COLOR)),
+                fill: Some(Fill::new(rock_color(poly.material))),
                 stroke: None,
             });
         }
@@ -119,6 +129,9 @@ impl TerrainArtCache {
 }
 
 const INK: RenderColor = RenderColor::rgb(0.91, 0.94, 0.89);
+mod moon;
+mod response;
+pub(super) use response::response_button;
 const TEAMS: [RenderColor; 2] = [
     RenderColor::rgb(0.38, 0.81, 0.67),
     RenderColor::rgb(0.96, 0.53, 0.31),
@@ -209,10 +222,14 @@ fn button_width(index: usize) -> f32 {
     if index >= 11 { 8.0 } else { 4.0 }
 }
 pub(super) fn button_at(at: Vec2) -> Option<Command> {
-    Command::ALL.into_iter().enumerate().find_map(|(i, c)| {
-        let d = at - button_center(i);
-        (d.x.abs() <= button_width(i) && d.y.abs() <= 1.8).then_some(c)
-    })
+    Command::ALL
+        .into_iter()
+        .take_while(|c| *c != Command::Mud)
+        .enumerate()
+        .find_map(|(i, c)| {
+            let d = at - button_center(i);
+            (d.x.abs() <= button_width(i) && d.y.abs() <= 1.8).then_some(c)
+        })
 }
 
 pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
@@ -228,44 +245,51 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
     // from the same interpolated geometry that supplies collision shapes.
     // The raster backend requires convex polygons: emit one trapezoid per ridge segment.
     let mut art_cache = state.duel.terrain_art.borrow_mut();
-    let ridge_first = frame
-        .layers
-        .iter()
-        .find(|l| l.z == -25)
-        .map_or(0, |l| l.primitives.len());
-    let ridge = |x: f32| {
-        Vec2::new(
-            x,
-            5.0 + 3.0 * libm::sinf(x * 0.16) + 2.0 * libm::cosf(x * 0.37),
-        )
-    };
-    for i in 0..26 {
-        let x = -65.0 + i as f32 * 5.0;
-        polygon(
-            &mut frame,
-            -25,
-            [
-                Vec2::new(x, -32.0),
-                Vec2::new(x + 5.0, -32.0),
-                ridge(x + 5.0),
-                ridge(x),
-            ],
-            RIDGE_COLOR,
-        );
-    }
-    if let Some(geometry) = art_cache.ridge_geometry()
-        && let Some(layer) = frame.layers.iter().position(|l| l.z == -25)
-    {
-        frame.geometry_hints.push(PolygonGeometryHint {
-            layer,
-            first: ridge_first,
-            geometry,
-            position: RenderPoint::ZERO,
-            angle: 0.0,
-        });
+    if let Some((turn, _)) = state.moon_view() {
+        moon::sky(&mut frame, turn);
+    } else {
+        let ridge_first = frame
+            .layers
+            .iter()
+            .find(|l| l.z == -25)
+            .map_or(0, |l| l.primitives.len());
+        let ridge = |x: f32| {
+            Vec2::new(
+                x,
+                5.0 + 3.0 * libm::sinf(x * 0.16) + 2.0 * libm::cosf(x * 0.37),
+            )
+        };
+        for i in 0..26 {
+            let x = -65.0 + i as f32 * 5.0;
+            polygon(
+                &mut frame,
+                -25,
+                [
+                    Vec2::new(x, -32.0),
+                    Vec2::new(x + 5.0, -32.0),
+                    ridge(x + 5.0),
+                    ridge(x),
+                ],
+                RIDGE_COLOR,
+            );
+        }
+        if let Some(geometry) = art_cache.ridge_geometry()
+            && let Some(layer) = frame.layers.iter().position(|l| l.z == -25)
+        {
+            frame.geometry_hints.push(PolygonGeometryHint {
+                layer,
+                first: ridge_first,
+                geometry,
+                position: RenderPoint::ZERO,
+                angle: 0.0,
+            });
+        }
     }
     for body in &state.terrain {
         let motion = state.physics.motion(body.assembly.body()).unwrap();
+        if state.response.is_some() {
+            response::cracks(&mut frame, &body.terrain, motion.position, motion.angle);
+        }
         for chunk in body.geometry.chunks() {
             if chunk.rectangles.is_empty() && chunk.polygons.is_empty() {
                 continue;
@@ -286,7 +310,7 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                             + (center + Vec2::new(x * half.x, y * half.y))
                                 .rotate_radians(motion.angle)
                     }),
-                    TERRAIN_COLOR,
+                    rock_color(r.material),
                 );
             }
             for poly in &chunk.polygons {
@@ -296,7 +320,7 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                     poly.vertices
                         .iter()
                         .map(|p| motion.position + p.rotate_radians(motion.angle)),
-                    TERRAIN_COLOR,
+                    rock_color(poly.material),
                 );
             }
             if let Some(geometry) = art_cache.chunk_geometry(&body.terrain, chunk)
@@ -313,9 +337,19 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
         }
     }
     drop(art_cache);
+    if let Some(trial) = &state.response {
+        response::dust(&mut frame, state, trial);
+        if let Some(water) = state.water() {
+            response::water(&mut frame, water);
+        }
+    }
     for grain in state.loose.iter() {
         let m = state.physics.motion(grain.body()).unwrap();
-        let color = RenderColor::rgb(0.77, 0.59, 0.34);
+        let color = if grain.cell().material == DIRT {
+            RenderColor::rgb(0.77, 0.59, 0.34)
+        } else {
+            rock_color(grain.cell().material)
+        };
         if let Some(vertices) = grain.shape().vertices(grain.radius()) {
             polygon(
                 &mut frame,
@@ -361,6 +395,12 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
             color,
         }
         .draw(&mut frame, 4);
+        if state.response.is_some() {
+            if state.arena().is_none() {
+                response::marker(&mut frame, state, i, m.position, color);
+            }
+            continue;
+        }
         let label = if state.config.course.is_some() && i == 1 {
             "PARKED"
         } else if state.is_cpu_controlled(i) {
@@ -395,14 +435,21 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
         }
     }
     for shell in &state.shells {
+        // In the trial the visible edge is the contact radius. The streak
+        // shortens as a shell gives up speed to a cloud of grains.
+        let (tail, radius) = if state.response.is_some() {
+            (shell.velocity * (3. * DT), cannon::ROUND_RADIUS)
+        } else {
+            (shell.velocity.normalized() * 1.4, 0.19)
+        };
         line(
             &mut frame,
-            shell.position - shell.velocity.normalized() * 1.4,
+            shell.position - tail,
             shell.position,
             TEAMS[shell.owner],
             1.6,
         );
-        circle(&mut frame, shell.position, 0.19, INK);
+        circle(&mut frame, shell.position, radius, INK);
     }
     for (position, tick) in &state.flashes {
         let t = (state.tick - tick) as f32 / 22.0;
@@ -418,6 +465,11 @@ pub(super) fn frame(state: &ScorchedState) -> RenderFrame {
                 )),
             }),
         );
+    }
+    if let Some(trial) = &state.response {
+        moon::project(&mut frame, state);
+        response::panel(&mut frame, state, trial);
+        return frame;
     }
     text(
         &mut frame,

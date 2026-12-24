@@ -1,9 +1,10 @@
 use crate::alloc_prelude::*;
 use crate::dynamics::{IntegrationParameters, RigidBodySet};
+use crate::geometry::pair_bits::PairBits;
 use crate::geometry::{Aabb, BroadPhasePairEvent, ColliderHandle, ColliderPair, ColliderSet};
 use crate::math::Real;
 use parry::partitioning::{Bvh, BvhWorkspace};
-use parry::utils::hashmap::{Entry, HashMap};
+use parry::utils::hashmap::HashMap;
 
 /// The broad-phase collision detector that quickly filters out distant object pairs.
 ///
@@ -21,14 +22,15 @@ pub struct BroadPhaseBvh {
     pub(crate) tree: Bvh,
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     workspace: BvhWorkspace,
-    #[cfg_attr(
-        feature = "serde-serialize",
-        serde(
-            serialize_with = "crate::utils::serde::serialize_to_vec_tuple",
-            deserialize_with = "crate::utils::serde::deserialize_from_vec_tuple"
-        )
-    )]
-    pairs: HashMap<(ColliderHandle, ColliderHandle), u32>,
+    pairs: Vec<((ColliderHandle, ColliderHandle), u32)>,
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    active_bits: PairBits,
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    seen_bits: PairBits,
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    overflow_pairs: HashMap<(ColliderHandle, ColliderHandle), usize>,
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    bits_synced: bool,
     frame_index: u32,
     optimization_strategy: BvhOptimizationStrategy,
 }
@@ -180,8 +182,79 @@ impl BroadPhaseBvh {
         // );
         // // println!("Tree quality: {}", self.tree.quality_metric());
 
+        if !self.bits_synced {
+            self.active_bits.clear_all();
+            self.overflow_pairs.clear();
+            for (idx, &((h0, h1), _)) in self.pairs.iter().enumerate() {
+                let s0 = h0.into_raw_parts().0;
+                let s1 = h1.into_raw_parts().0;
+                if self.active_bits.insert_raw(s0, s1).is_none() {
+                    self.overflow_pairs.insert((h0, h1), idx);
+                }
+            }
+            self.bits_synced = true;
+        }
+
+        // Purge dead pairs before BVH traversal so reused arena slots cannot
+        // collide with stale `active_bits`. Mirrors the silent drop in the
+        // outdated-pair pass below (no DeletePair emitted for removed handles).
+        if !removed_colliders.is_empty() && !self.pairs.is_empty() {
+            let active_bits = &mut self.active_bits;
+            let mut removed_any = false;
+            self.pairs.retain(|&((h0, h1), _)| {
+                if colliders.contains(h0) && colliders.contains(h1) {
+                    true
+                } else {
+                    active_bits.remove_raw(h0.into_raw_parts().0, h1.into_raw_parts().0);
+                    removed_any = true;
+                    false
+                }
+            });
+            if removed_any && !self.overflow_pairs.is_empty() {
+                self.overflow_pairs.clear();
+                for (idx, &((h0, h1), _)) in self.pairs.iter().enumerate() {
+                    let s0 = h0.into_raw_parts().0;
+                    let s1 = h1.into_raw_parts().0;
+                    if !PairBits::in_bounds_raw(s0, s1) {
+                        self.overflow_pairs.insert((h0, h1), idx);
+                    }
+                }
+            }
+        }
+
+        self.seen_bits.clear_and_match_len(&self.active_bits);
+        let frame_index = self.frame_index;
+        let has_removals = !removed_colliders.is_empty();
+        let active_bits = &mut self.active_bits;
+        let seen_bits = &mut self.seen_bits;
+        let pairs = &mut self.pairs;
+        let overflow_pairs = &mut self.overflow_pairs;
+
         let mut pairs_collector = |co1: u32, co2: u32| {
             assert_ne!(co1, co2);
+
+            if let Some(exists) = active_bits.contains_raw(co1, co2) {
+                if exists {
+                    seen_bits.set_if_capacity_raw(co1, co2);
+                    return;
+                }
+                let Some((_, mut handle1)) = colliders.get_unknown_gen(co1) else {
+                    return;
+                };
+                let Some((_, mut handle2)) = colliders.get_unknown_gen(co2) else {
+                    return;
+                };
+                if co1 > co2 {
+                    core::mem::swap(&mut handle1, &mut handle2);
+                }
+                active_bits.insert_raw(co1, co2);
+                seen_bits.set_if_capacity_raw(co1, co2);
+                pairs.push(((handle1, handle2), frame_index));
+                events.push(BroadPhasePairEvent::AddPair(ColliderPair::new(
+                    handle1, handle2,
+                )));
+                return;
+            }
 
             let Some((_, mut handle1)) = colliders.get_unknown_gen(co1) else {
                 return;
@@ -194,14 +267,15 @@ impl BroadPhaseBvh {
                 core::mem::swap(&mut handle1, &mut handle2);
             }
 
-            match self.pairs.entry((handle1, handle2)) {
-                Entry::Occupied(e) => *e.into_mut() = self.frame_index,
-                Entry::Vacant(e) => {
-                    e.insert(self.frame_index);
-                    events.push(BroadPhasePairEvent::AddPair(ColliderPair::new(
-                        handle1, handle2,
-                    )));
-                }
+            if let Some(&idx) = overflow_pairs.get(&(handle1, handle2)) {
+                pairs[idx].1 = frame_index;
+            } else {
+                let idx = pairs.len();
+                pairs.push(((handle1, handle2), frame_index));
+                overflow_pairs.insert((handle1, handle2), idx);
+                events.push(BroadPhasePairEvent::AddPair(ColliderPair::new(
+                    handle1, handle2,
+                )));
             }
         };
 
@@ -214,46 +288,69 @@ impl BroadPhaseBvh {
         // println!("Detection: {}", t0.elapsed().as_secs_f32() * 1000.0);
         // println!(">>>>>> Num events: {}", events.iter().len());
 
-        // Find outdated entries.
-        // TODO PERF:
-        // Currently, the narrow-phase isn’t capable of removing its own outdated
-        // collision pairs. So we need to run a pass here to find aabbs that are
-        // no longer overlapping. This, and the pair deduplication happening in
-        // the `pairs_collector` is expensive and should be done more efficiently
-        // by the narrow-phase itself (or islands) once we rework it.
-        //
-        // let t0 = std::time::Instant::now();
-        self.pairs.retain(|(h0, h1), timestamp| {
-            if *timestamp != self.frame_index {
-                if !colliders.contains(*h0) || !colliders.contains(*h1) {
-                    // At least one of the colliders no longer exist, don’t retain the pair.
+        // Find outdated entries in deterministic insertion order using a linear
+        // compaction pass over `self.pairs` instead of rehashing an IndexMap.
+        let mut removed_any = false;
+        let tree = &self.tree;
+        let active_bits = &mut self.active_bits;
+        let seen_bits = &self.seen_bits;
+        self.pairs.retain_mut(|((h0, h1), timestamp)| {
+            let s0 = h0.into_raw_parts().0;
+            let s1 = h1.into_raw_parts().0;
+            let seen = match seen_bits.contains_ordered_raw(s0, s1) {
+                Some(true) => {
+                    *timestamp = frame_index;
+                    true
+                }
+                Some(false) => false,
+                None => *timestamp == frame_index,
+            };
+            if !seen {
+                let (Some(node0), Some(node1)) = (tree.leaf_node(s0), tree.leaf_node(s1)) else {
+                    active_bits.remove_raw(s0, s1);
+                    removed_any = true;
                     return false;
+                };
+
+                if !has_removals
+                    && Self::CHANGE_DETECTION_ENABLED
+                    && !node0.is_changed()
+                    && !node1.is_changed()
+                {
+                    return true;
                 }
 
-                let Some(node0) = self.tree.leaf_node(h0.into_raw_parts().0) else {
+                if has_removals && (!colliders.contains(*h0) || !colliders.contains(*h1)) {
+                    active_bits.remove_raw(s0, s1);
+                    removed_any = true;
                     return false;
-                };
-                let Some(node1) = self.tree.leaf_node(h1.into_raw_parts().0) else {
-                    return false;
-                };
+                }
 
                 if (!Self::CHANGE_DETECTION_ENABLED || node0.is_changed() || node1.is_changed())
                     && !node0.intersects(node1)
                 {
+                    active_bits.remove_raw(s0, s1);
+                    removed_any = true;
                     events.push(BroadPhasePairEvent::DeletePair(ColliderPair::new(*h0, *h1)));
                     false
                 } else {
                     true
                 }
             } else {
-                // If the timestamps match, we already saw this pair during traversal.
-                // There can be rare occurrences where the timestamp will be equal
-                // even though we didn’t see the pair during traversal. This happens
-                // if the frame index overflowed. But this is fine, we’ll catch it
-                // in another frame.
                 true
             }
         });
+
+        if removed_any && !self.overflow_pairs.is_empty() {
+            self.overflow_pairs.clear();
+            for (idx, &((h0, h1), _)) in self.pairs.iter().enumerate() {
+                let s0 = h0.into_raw_parts().0;
+                let s1 = h1.into_raw_parts().0;
+                if !PairBits::in_bounds_raw(s0, s1) {
+                    self.overflow_pairs.insert((h0, h1), idx);
+                }
+            }
+        }
 
         // println!(
         //     "Post-filtering: {} (added pairs: {}, removed pairs: {})",

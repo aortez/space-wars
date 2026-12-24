@@ -9,6 +9,7 @@ pub struct QueryCounts {
     queries: u64,
     nodes: u64,
     rejected_nodes: u64,
+    polyline_misses: u64,
     leaves: u64,
     primitive_queries: u64,
     max_parts: usize,
@@ -117,6 +118,7 @@ impl Drop for Scope {
                 total.queries += current.queries;
                 total.nodes += current.nodes;
                 total.rejected_nodes += current.rejected_nodes;
+                total.polyline_misses += current.polyline_misses;
                 total.leaves += current.leaves;
                 total.primitive_queries += current.primitive_queries;
                 total.max_parts = total.max_parts.max(current.max_parts);
@@ -139,6 +141,14 @@ pub(super) fn leaf() {
     FRAME.with(|frame| {
         if let Some(frame) = frame.borrow_mut().as_mut() {
             frame.current.leaves += 1;
+        }
+    });
+}
+
+pub(super) fn polyline_miss() {
+    FRAME.with(|frame| {
+        if let Some(frame) = frame.borrow_mut().as_mut() {
+            frame.current.polyline_misses += 1;
         }
     });
 }

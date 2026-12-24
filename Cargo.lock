@@ -1775,6 +1775,7 @@ dependencies = [
  "libm",
  "rapier2d",
  "serde",
+ "wide",
 ]
 
 [[package]]
@@ -5429,9 +5430,11 @@ dependencies = [
  "clap",
  "engine-common",
  "engine-core",
+ "engine-gravity",
  "engine-material",
  "engine-rapier",
  "engine-terrain",
+ "engine-water",
  "libm",
  "serde",
  "serde_json",
@@ -5471,6 +5474,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "wide",
 ]
 
 [[package]]

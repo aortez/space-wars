@@ -191,6 +191,16 @@ impl SpacewarsState {
                 expected_colliders.insert(grain.collider());
             }
         }
+        if let Some(trial) = &self.terrain.fracture {
+            if let Err(e) = trial.audit(world, &self.terrain.planets[&0].field) {
+                result.issues.push(e.to_string());
+            }
+            for p in &trial.dust.packets {
+                expected_bodies.insert(p.grain.body());
+                expected_colliders.insert(p.grain.collider());
+            }
+            result.pending_edits += trial.pending.len();
+        }
         result.terrain_colliders = expected_colliders.len();
         for (&index, planet) in &self.terrain.planets {
             let supported = planet.footing.iter().all(|c| {
@@ -262,6 +272,10 @@ impl SpacewarsState {
                     .flat_map(|p| p.iter().map(|g| g.id().value())),
             )
             .collect::<BTreeSet<_>>();
+        let mut tracked = tracked;
+        if let Some(trial) = &self.terrain.fracture {
+            tracked.extend(trial.dust.packets.iter().map(|p| p.grain.id().value()));
+        }
         if tracked != self.physics.terrain_fragments {
             result
                 .issues

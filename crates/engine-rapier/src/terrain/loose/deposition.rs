@@ -26,7 +26,7 @@ pub struct SettlingWork {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-enum Reason {
+pub(super) enum Reason {
     Unsupported,
     Moving,
     Waiting,
@@ -49,8 +49,8 @@ pub struct SettlingDiagnostics {
     pub unstable: usize,
 }
 impl SettlingDiagnostics {
-    fn count(&mut self, reason: Reason) {
-        *match reason {
+    fn counter(&mut self, reason: Reason) -> &mut usize {
+        match reason {
             Reason::Unsupported => &mut self.unsupported,
             Reason::Moving => &mut self.moving,
             Reason::Waiting => &mut self.waiting,
@@ -58,7 +58,7 @@ impl SettlingDiagnostics {
             Reason::Obstructed => &mut self.obstructed,
             Reason::Budget => &mut self.budget,
             Reason::Unstable => &mut self.unstable,
-        } += 1;
+        }
     }
 }
 
@@ -80,6 +80,19 @@ pub struct DepositCommit {
 }
 
 impl LooseTerrain {
+    pub(super) fn retire_settling(&mut self, index: usize, id: PhysicsId) {
+        let reason = if index < self.settling_reasons.len() {
+            self.settling_reasons.remove(index)
+        } else {
+            // New grains are appended after the last classification.
+            Reason::Waiting
+        };
+        *self.settling_diagnostics.counter(reason) -= 1;
+        self.settling.remove(&id);
+        self.failed_packing
+            .retain(|_, failure| failure.inputs.retained(&self.settling));
+    }
+
     pub fn deposited_cells(&self) -> u64 {
         self.deposited_cells
     }
@@ -149,7 +162,6 @@ impl LooseTerrain {
             return Err(TerrainError("invalid settling timestep"));
         }
         let _span = crate::profile::span("settle");
-        self.settling_diagnostics = SettlingDiagnostics::default();
         self.settling_work = SettlingWork::default();
         if self.is_empty() {
             return Ok(Vec::new());
@@ -168,10 +180,14 @@ impl LooseTerrain {
         if self.grains.iter().any(|g| !world.contains_body(g.body())) {
             return Err(TerrainError("missing loose body"));
         }
+        // An invalid destination leaves the previous per-grain readings intact.
+        self.settling_diagnostics = SettlingDiagnostics::default();
         let graph = support::ContactGraph::new(world, &self.grains, &fields);
         let mut quiet = BTreeMap::new();
         let mut ready = BTreeSet::new();
-        let mut reasons = vec![Reason::Unsupported; self.len()];
+        let mut reasons = std::mem::take(&mut self.settling_reasons);
+        reasons.clear();
+        reasons.resize(self.len(), Reason::Unsupported);
         for (i, grain) in self.grains.iter().enumerate() {
             let Some(destination) = graph.destination[i] else {
                 continue;
@@ -348,17 +364,21 @@ impl LooseTerrain {
                 reasons[*i] = Reason::Budget;
             }
         }
-        for (i, reason) in reasons.into_iter().enumerate() {
-            if !retired.contains(&i) {
-                self.settling_diagnostics.count(reason);
-            }
-        }
         let mut i = 0;
+        let mut kept = 0;
         self.grains.retain(|_| {
             let keep = !retired.contains(&i);
+            if keep {
+                let reason = reasons[i];
+                *self.settling_diagnostics.counter(reason) += 1;
+                reasons[kept] = reason;
+                kept += 1;
+            }
             i += 1;
             keep
         });
+        reasons.truncate(kept);
+        self.settling_reasons = reasons;
         self.failed_packing
             .retain(|_, failure| failure.inputs.retained(&self.settling));
         Ok(commits)

@@ -114,6 +114,56 @@ fn load(world: &PhysicsWorld, index: u32) -> ConnectionLoadSample {
 }
 
 #[test]
+fn a_host_softens_the_linear_springs_and_spends_their_energy_only_once() {
+    for scale in SCALES {
+        let mut world = world(scale, 4);
+        bar(&mut world, scale, 0.);
+        damp(&mut world);
+        let w = weight(&world, scale);
+        let beam = beam(scale);
+        let stretch = 0.05 * scale.k;
+        let connection = Connection::new(
+            material(
+                stiffness_for(&world, scale, beam, stretch),
+                4. * w / beam.area(),
+                1.,
+            ),
+            beam,
+        )
+        .unwrap();
+        let mut joint = crate::world::Flexure::insert_anchor(
+            &mut world,
+            anchor_id(0),
+            AnchorSpec {
+                support: body(TRUNK),
+                body: body(BAR),
+                at: Vec2::new(0., -4. * scale.k),
+                axis: Vec2::new(3., 4.),
+                connection,
+            },
+        )
+        .unwrap();
+        run(&mut world, 10., 60.);
+        let before = joint.sample(&world).unwrap();
+        let energy = 0.5 * w * stretch;
+        assert!((before.linear_energy - energy).abs() < 0.005 * energy);
+        assert_eq!(
+            joint.soften(&mut world, 0.5),
+            Some(before.linear_energy * 0.5)
+        );
+        assert_eq!(joint.soften(&mut world, 0.5), Some(0.));
+        assert_eq!(joint.soften(&mut world, 1.), None);
+        run(&mut world, 10., 60.);
+        let after = joint.sample(&world).unwrap();
+        assert_eq!(after.stiffness, before.stiffness * 0.5);
+        assert!((after.linear_energy - 2. * energy).abs() < 0.01 * energy);
+        assert!(joint.soften(&mut world, 0.).is_some());
+        assert!(joint.sample(&world).is_none());
+        assert_eq!(joint.soften(&mut world, 0.), None);
+    }
+}
+
+#[test]
 fn an_anchor_gives_by_the_laws_elastic_extension_and_charges_its_whole_force() {
     for scale in SCALES {
         for (rate, iterations) in [(60.0, 4), (240.0, 4), (60.0, 1), (60.0, 8)] {

@@ -27,6 +27,7 @@ use spacewars_ai::{
 
 mod camera;
 mod return_trip;
+mod siege;
 mod starfield;
 pub(super) use return_trip::RETURN_REGISTRATION;
 mod comparison;
@@ -811,9 +812,14 @@ fn create_material(
     seed: u64,
     settings: &Settings,
     _viewport: Viewport,
-    _mode: ScenarioStartMode,
+    mode: ScenarioStartMode,
     _asset: &ScenarioAsset,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    if !mode.is_benchmark()
+        && let Some(trial) = siege::Trial::from_env(seed)
+    {
+        return Ok(Box::new(trial));
+    }
     Ok(Box::new(
         SurfaceSortieClientScenario::new(SurfaceSortieScenario::init_material(
             seed,

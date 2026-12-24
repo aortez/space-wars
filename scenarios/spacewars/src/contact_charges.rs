@@ -214,7 +214,7 @@ pub(super) fn capture() -> CaptureConfig {
 /// Binds each collider of a body charges price that has no region yet: a new
 /// body's, one the game rebuilt, or one whose colliders were replaced. Runs
 /// before each step.
-pub(super) fn bind(physics: &mut SpacewarsPhysics) {
+pub(super) fn bind(physics: &mut SpacewarsPhysics, terrain: &terrain::TerrainState) {
     let Some(regions) = &physics.contacts else {
         return;
     };
@@ -234,7 +234,7 @@ pub(super) fn bind(physics: &mut SpacewarsPhysics) {
     // settled before its binding and body are looked up.
     let unbound: Vec<_> = world
         .collider_ids()
-        .filter(|collider| priced(physics, collider.entity))
+        .filter(|collider| priced(physics, terrain, collider.entity))
         .filter(|&collider| world.loading_binding(collider).is_none())
         .filter_map(|collider| Some((collider, world.collider_body(collider)?)))
         .collect();
@@ -268,9 +268,9 @@ pub(super) fn bind(physics: &mut SpacewarsPhysics) {
     }
 }
 
-/// Bind fragments only while they could meet a base. Shells deliver their
+/// Bind debris fragments while they could meet a base. Shells deliver their
 /// own work. Loose terrain and the boundary still have no loading region.
-fn priced(physics: &SpacewarsPhysics, entity: PhysicsId) -> bool {
+fn priced(physics: &SpacewarsPhysics, terrain: &terrain::TerrainState, entity: PhysicsId) -> bool {
     match physics::classify_entity(entity) {
         Some(
             MechanicalEntity::Body(_)
@@ -279,6 +279,11 @@ fn priced(physics: &SpacewarsPhysics, entity: PhysicsId) -> bool {
             | MechanicalEntity::Base(_)
             | MechanicalEntity::Tank(_),
         ) => true,
+        // Only independent solid fields are load-bearing. Loose grains use
+        // the same ID range but must not consume a region apiece.
+        Some(MechanicalEntity::TerrainFragment(id)) => {
+            terrain.siege && terrain.fragments.contains_key(&id)
+        }
         Some(MechanicalEntity::Debris(id)) => match physics.debris_kind(id) {
             Some(DebrisKind::Asteroid) => true,
             Some(DebrisKind::Fragment) => !physics.bases.live.is_empty(),
@@ -505,8 +510,8 @@ struct Side {
     /// The body's health map and its health before the step. The sun and the
     /// planets have none: they are rock that no impact uses up.
     health: Option<(HealthMap, f32)>,
-    /// The radius it meets others with, `wu`.
-    radius: f32,
+    /// Radius of curvature in metres. A broken rock face is locally flat.
+    radius: Option<f32>,
     shielded: bool,
 }
 
@@ -515,7 +520,7 @@ impl Side {
     fn unharmed(map: HealthMap, radius: f32) -> Self {
         Self {
             health: Some((map, map.full_health)),
-            radius,
+            radius: Some(radius),
             shielded: true,
         }
     }
@@ -527,16 +532,21 @@ impl Surfaces<'_> {
         let key = entity(source);
         let rock = |radius| Side {
             health: None,
-            radius,
+            radius: Some(radius),
             shielded: true,
         };
         let body = |health, radius| Side {
             health: Some(health),
-            radius,
+            radius: Some(radius),
             shielded: self.bodies.shielded(key),
         };
         let health = self.bodies.health(key);
         match physics::classify_entity(PhysicsId::new(key))? {
+            MechanicalEntity::TerrainFragment(_) => Some(Side {
+                health: None,
+                radius: None,
+                shielded: true,
+            }),
             MechanicalEntity::Body(BodyId::Sun) => Some(rock(self.sun?.radius)),
             MechanicalEntity::Body(BodyId::Planet(index)) => {
                 Some(rock(self.planets.get(index)?.radius))
@@ -652,7 +662,7 @@ impl ContactSurfaces for Surfaces<'_> {
     fn surface(&self, source: ContactSource) -> Option<ContactSurface> {
         let key = entity(source);
         let side = self.side(source)?;
-        let radius = Some(side.radius);
+        let radius = side.radius;
         let Some((map, health)) = side.health else {
             return Some(ContactSurface {
                 region: Region::new(ROCK, UNWORN_VOLUME).ok()?,
