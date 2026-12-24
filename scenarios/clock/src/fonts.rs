@@ -53,12 +53,8 @@ fn dash(font: ClockFont) -> CellMask {
     }
 }
 
-/// Samples the code-native 5x7 text font into a digit slot's 6x9 grid. The
-/// Matrix face is built from this, and it is also the only route by which a
-/// glyph that is not a digit can appear in a slot: Classic composes itself from
-/// seven bar regions, and the Sans and Serif tables `build.rs` samples from the
-/// bundled outlines cover `'0'..='9'` alone.
-pub(crate) fn sampled(byte: u8) -> CellMask {
+/// Sample the 5x7 text font onto the Matrix face's 6x9 grid.
+fn sampled(byte: u8) -> CellMask {
     let Some(rows) = crate::presentation::font::glyph(byte) else {
         return CellMask(0);
     };

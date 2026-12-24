@@ -60,6 +60,7 @@ fn every_font_survives_physical_events_time_changes_and_recovery() {
             ClockEventKind::Rain,
             ClockEventKind::Marquee,
             ClockEventKind::DigitSlide,
+            ClockEventKind::SlotMachine,
         ] {
             let mut state = ready(font);
             state.preview_event(kind);
@@ -107,6 +108,7 @@ fn font_changes_wait_for_effects_and_do_not_advance_paused_physics() {
         ClockEventKind::ColorCycle,
         ClockEventKind::Marquee,
         ClockEventKind::DigitSlide,
+        ClockEventKind::SlotMachine,
     ] {
         let mut state = ready(ClockFont::Classic);
         state.preview_event(kind);

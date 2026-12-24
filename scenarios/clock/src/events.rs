@@ -483,7 +483,7 @@ impl ActiveEvent {
             // A periodic event has no previous reading either, so the
             // admission has to say whether a person asked for this one.
             ClockEventKind::SlotMachine => Self::SlotMachine(Box::new(
-                SlotMachineEvent::new(context.display, seed, preview).hold(context.surfaces),
+                SlotMachineEvent::new(context.display, preview).hold(context.surfaces),
             )),
             ClockEventKind::CellSwap => Self::CellSwap(Box::new(cell_swap::CellSwapEvent::new(
                 context.display,

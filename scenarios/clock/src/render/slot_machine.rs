@@ -6,7 +6,9 @@ use engine_common::RenderFrame;
 use engine_core::Vec2;
 
 use crate::{
-    DIGIT_SLOT_COUNT, DigitPalette, events::slot_machine::SlotMachineEvent, layout::Layout,
+    DIGIT_SLOT_COUNT, DigitPalette,
+    events::slot_machine::{LOCK_STOP, STOP_PITCH, SlotMachineEvent},
+    layout::Layout,
     presentation::content::Content,
 };
 
@@ -24,7 +26,7 @@ pub(super) fn render(
             super::render_square(
                 frame,
                 layout.room_unit(),
-                centre(layout, slot, cell),
+                layout.slot_cell_center(slot, cell),
                 layout.pitch,
                 0.0,
                 0.0,
@@ -36,24 +38,22 @@ pub(super) fn render(
         payout(frame, event, layout, palette);
         return;
     }
-    let height = 9.0 * layout.pitch;
+    let [lower, upper] = layout.digit_band();
     for slot in 0..DIGIT_SLOT_COUNT {
         let travel = event.travel(slot);
-        let settled = travel.floor();
+        let first = travel.floor() as u32;
         // A slot window is one glyph tall, so at most the glyph leaving it and
         // the one arriving are ever visible.
-        for step in 0..2 {
-            let index = settled as u32 + step;
-            let offset = Vec2::new(0.0, (index as f32 - travel) * height);
+        for index in first..=(first + 1).min(LOCK_STOP) {
+            let offset = Vec2::new(0.0, (index as f32 - travel) * STOP_PITCH * layout.pitch);
             for cell in event.glyph(slot, index).cells() {
-                let at = centre(layout, slot, cell) + offset;
+                let at = layout.slot_cell_center(slot, cell) + offset;
                 // Only a cell straddling the band's edge needs the clipped path,
                 // which costs an extra primitive and trades its stroke for two
                 // rectangles. The interior of a reel is most of it, so the
                 // ordinary cell is both cheaper and better drawn.
                 let half = layout.pitch * 0.4;
-                if at.y - half < layout.face_origin.y || at.y + half > layout.face_origin.y + height
-                {
+                if at.y - half < lower || at.y + half > upper {
                     super::digit_slide::clipped_cell(frame, at, layout, palette);
                 } else {
                     super::render_square(
@@ -96,12 +96,4 @@ fn payout(frame: &mut RenderFrame, event: &SlotMachineEvent, layout: Layout, bas
             palette,
         );
     }
-}
-
-fn centre(layout: Layout, slot: usize, cell: crate::GridCell) -> Vec2 {
-    let origin = layout.digit_origin(slot);
-    Vec2::new(
-        origin.x + (f32::from(cell.x) + 0.5) * layout.pitch,
-        origin.y + (f32::from(cell.y) + 0.5) * layout.pitch,
-    )
 }

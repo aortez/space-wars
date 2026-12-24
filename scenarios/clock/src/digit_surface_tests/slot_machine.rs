@@ -3,7 +3,10 @@
 //! texture and carry nothing.
 
 use super::*;
-use crate::events::slot_machine::{SLOT_MACHINE_TICKS, SlotMachineEvent};
+use crate::events::slot_machine::{LOCK_STOP, SLOT_MACHINE_TICKS, SlotMachineEvent};
+
+/// Nine rows of ink and one blank row between consecutive numbers.
+const ROWS_PER_STOP: f32 = 10.0;
 
 fn event(state: &ClockState) -> &SlotMachineEvent {
     match &state.active_event {
@@ -19,8 +22,8 @@ fn locked(state: &ClockState) -> [bool; DIGIT_SLOT_COUNT] {
         .locked_slots
 }
 
-/// The agreement a reel keeps. The scramble and the near misses before the
-/// lock are texture, drawn without a surface.
+/// Only the opening and landing digits carry surfaces. The intervening
+/// numbers are drawn directly on the wheel.
 fn assert_reel_agreement(state: &ClockState, context: &str) -> Vec<DigitSurface> {
     let layout = Layout::new(state.aspect_ratio());
     let event = event(state);
@@ -30,10 +33,10 @@ fn assert_reel_agreement(state: &ClockState, context: &str) -> Vec<DigitSurface>
             let travel = event.travel(slot);
             for step in 0..2 {
                 let index = travel.floor() as u32 + step;
-                if !event.texture(slot, index) {
+                if !(1..LOCK_STOP).contains(&index) {
                     continue;
                 }
-                let offset = Vec2::new(0.0, (index as f32 - travel) * 9.0 * layout.pitch);
+                let offset = Vec2::new(0.0, (index as f32 - travel) * ROWS_PER_STOP * layout.pitch);
                 texture.extend(
                     event
                         .glyph(slot, index)
@@ -91,7 +94,8 @@ fn surface_contract_a_slot_machine_carries_the_face_out_and_locks_new_surfaces_i
                     // life: the opening glyph the first, the new one the
                     // frame the reel locks on.
                     let travel = event(&state).travel(slot);
-                    let frame = (surface.origin.y - home.y) / (9.0 * layout.pitch) + travel;
+                    let frame =
+                        (surface.origin.y - home.y) / (ROWS_PER_STOP * layout.pitch) + travel;
                     assert!((frame - frame.round()).abs() < 1e-3, "{context}: {frame}");
                     // A reel carries surfaces only on the two frames it draws.
                     assert!(
