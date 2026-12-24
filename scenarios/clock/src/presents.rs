@@ -271,8 +271,11 @@ impl Presents {
     }
 
     /// Lift any present trapped inside a newly raised Duck custom-course bank
-    /// cleanly onto the bank's top surface. Presents whose center has already
-    /// been knocked past a bank's cliff edge fall freely into the pit.
+    /// cleanly onto the bank's top surface, and move any still-`Wrapped`
+    /// present sitting over a newly opened course pit onto the nearest solid
+    /// bank so overnight/unopened gifts are never swallowed before a visitor
+    /// reaches them. `Opening` and `Opened` boxes pushed past a cliff edge
+    /// fall freely into the pit.
     pub(crate) fn lift_onto_slabs(
         &self,
         arena: &mut ClockArena,
@@ -290,13 +293,18 @@ impl Presents {
             let Some(motion) = world.motion(body) else {
                 continue;
             };
-            if motion.position.y < layout.floor_y - 0.5 {
+            if motion.position.y < layout.floor_y - 0.5 && !present.is_wrapped() {
                 continue;
             }
+            let margin = present.half.x * 0.80;
             let mut target_y: Option<f32> = None;
+            let mut supported = false;
             for &(min, max) in slabs {
                 let inside_x =
                     motion.position.x >= min.x + 0.05 && motion.position.x <= max.x - 0.05;
+                if motion.position.x >= min.x + margin && motion.position.x <= max.x - margin {
+                    supported = true;
+                }
                 let trapped =
                     motion.position.y - present.half.y < max.y - 0.10 && motion.position.y > min.y;
                 if inside_x && trapped {
@@ -316,6 +324,27 @@ impl Presents {
                     motion.angular_velocity * 0.25,
                     true,
                 );
+            } else if present.is_wrapped() && !supported {
+                // Keep untouched wrapped gifts on the nearest solid ground bank
+                // instead of dropping them down a newly spawned course pit.
+                let mut best: Option<(f32, f32, f32)> = None;
+                for &(min, max) in slabs {
+                    // Prefer floor-anchored ground banks (`min.y <= floor_y`).
+                    if min.y > layout.floor_y + 1.0 {
+                        continue;
+                    }
+                    let lo = (min.x + margin + 0.35).min((min.x + max.x) * 0.5);
+                    let hi = (max.x - margin - 0.35).max((min.x + max.x) * 0.5);
+                    let clamped_x = motion.position.x.clamp(lo, hi);
+                    let dist = (clamped_x - motion.position.x).abs();
+                    if best.is_none_or(|(_, _, bd)| dist < bd) {
+                        best = Some((clamped_x, max.y + present.half.y + 0.04, dist));
+                    }
+                }
+                if let Some((safe_x, safe_y, _)) = best {
+                    world.set_pose(body, Vec2::new(safe_x, safe_y), 0.0, true);
+                    world.set_velocity(body, Vec2::ZERO, 0.0, true);
+                }
             }
         }
     }

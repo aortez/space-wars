@@ -1080,17 +1080,27 @@ mod tests {
         assert!(state.presents_state().unwrap().opened >= 1);
 
         // 3) Duck raised-bank lift keeps boxes on top of a newly raised bank,
-        //    while an opened box pushed past a cliff edge falls and retires.
+        //    moves wrapped boxes off a newly spawned pit onto the nearest bank,
+        //    while leaving opened boxes free to fall past a cliff edge.
         let bank_top = layout.floor_y + 4.5;
-        let slabs = [(
-            Vec2::new(layout.bounds_min.x, layout.bounds_min.y),
-            Vec2::new(layout.bounds_max.x, bank_top),
-        )];
+        let slabs = [
+            (
+                Vec2::new(layout.bounds_min.x, layout.bounds_min.y),
+                Vec2::new(-8.0, bank_top),
+            ),
+            (
+                Vec2::new(8.0, layout.bounds_min.y),
+                Vec2::new(layout.bounds_max.x, bank_top),
+            ),
+        ];
         state
             .presents
             .lift_onto_slabs(&mut state.arena, layout, &slabs);
         for (p, pos, _) in state.presents.poses(state.arena.world().unwrap()) {
-            assert!(pos.y - p.half.y >= bank_top - 0.05);
+            if p.is_wrapped() {
+                assert!(pos.x.abs() >= 8.0, "wrapped box must stay off pit: {pos:?}");
+                assert!(pos.y - p.half.y >= bank_top - 0.05);
+            }
         }
 
         // 4) At 2:00 PM (14:00), all remaining presents crumble and deposit
