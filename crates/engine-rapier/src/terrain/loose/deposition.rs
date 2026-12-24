@@ -188,16 +188,18 @@ impl LooseTerrain {
         let mut reasons = std::mem::take(&mut self.settling_reasons);
         reasons.clear();
         reasons.resize(self.len(), Reason::Unsupported);
-        let dest_frames: crate::world::FastMap<BodyId, (BodyMotion, crate::world::BodyFrame, f32, f32)> =
-            fields
-                .keys()
-                .map(|&id| {
-                    let support = world.motion(id).unwrap();
-                    let frame = world.body_frame(id).unwrap();
-                    let (sin, cos) = libm::sincosf(-support.angle);
-                    (id, (support, frame, sin, cos))
-                })
-                .collect();
+        let dest_frames: crate::world::FastMap<
+            BodyId,
+            (BodyMotion, crate::world::BodyFrame, f32, f32),
+        > = fields
+            .keys()
+            .map(|&id| {
+                let support = world.motion(id).unwrap();
+                let frame = world.body_frame(id).unwrap();
+                let (sin, cos) = libm::sincosf(-support.angle);
+                (id, (support, frame, sin, cos))
+            })
+            .collect();
         for (i, grain) in self.grains.iter().enumerate() {
             let Some(destination) = graph.destination[i] else {
                 continue;

@@ -96,12 +96,7 @@ fn regions_stack(t: &Terrain, base: CellCoord) -> ([StackRegion; 2], usize) {
     (out, 1)
 }
 
-fn nearest_half_stack(
-    vertices: &[Vec2],
-    owner: Vec2,
-    other: Vec2,
-    out: &mut [Vec2; 12],
-) -> usize {
+fn nearest_half_stack(vertices: &[Vec2], owner: Vec2, other: Vec2, out: &mut [Vec2; 12]) -> usize {
     let middle = (owner + other) * 0.5;
     let normal = other - owner;
     let n = vertices.len();
@@ -197,7 +192,8 @@ pub(crate) fn chunk(t: &Terrain, id: ChunkId) -> (Vec<SolidRect>, Vec<SolidPolyg
         for dx in 0..(cw + 2) {
             let gx = bounds.min.x - 1 + dx as i32;
             if gx >= 0 && gx < w {
-                solid_pad[row_dst + dx] = t.cells[row_src + gx as usize].material != MaterialId::VOID;
+                solid_pad[row_dst + dx] =
+                    t.cells[row_src + gx as usize].material != MaterialId::VOID;
             }
         }
     }
@@ -216,8 +212,7 @@ pub(crate) fn chunk(t: &Terrain, id: ChunkId) -> (Vec<SolidRect>, Vec<SolidPolyg
         let r1 = (ly + 1) * CHUNK_SIZE as usize;
         let r2 = (ly + 2) * CHUNK_SIZE as usize;
         for lx in 0..cw {
-            is_interior[r0 + lx] =
-                row_all3[r0 + lx] && row_all3[r1 + lx] && row_all3[r2 + lx];
+            is_interior[r0 + lx] = row_all3[r0 + lx] && row_all3[r1 + lx] && row_all3[r2 + lx];
         }
     }
     let min_x = bounds.min.x;

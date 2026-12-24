@@ -748,28 +748,30 @@ impl TerrainGeometry {
 
     pub fn with_surface(terrain: &Terrain, surface: TerrainSurface) -> Self {
         let count = terrain.chunk_count();
-        let chunks =
-            if count >= 2 && surface != TerrainSurface::Blocks && engine_core::parallel::enabled() {
-                let mid = count / 2;
-                let (mut left, right) = engine_core::parallel::join(
-                    || {
-                        (0..mid)
-                            .map(|i| Self::build_chunk(terrain, ChunkId(i as u32), surface))
-                            .collect::<Vec<_>>()
-                    },
-                    || {
-                        (mid..count)
-                            .map(|i| Self::build_chunk(terrain, ChunkId(i as u32), surface))
-                            .collect::<Vec<_>>()
-                    },
-                );
-                left.extend(right);
-                left
-            } else {
-                (0..count)
-                    .map(|i| Self::build_chunk(terrain, ChunkId(i as u32), surface))
-                    .collect()
-            };
+        let chunks = if count >= 2
+            && surface != TerrainSurface::Blocks
+            && engine_core::parallel::enabled()
+        {
+            let mid = count / 2;
+            let (mut left, right) = engine_core::parallel::join(
+                || {
+                    (0..mid)
+                        .map(|i| Self::build_chunk(terrain, ChunkId(i as u32), surface))
+                        .collect::<Vec<_>>()
+                },
+                || {
+                    (mid..count)
+                        .map(|i| Self::build_chunk(terrain, ChunkId(i as u32), surface))
+                        .collect::<Vec<_>>()
+                },
+            );
+            left.extend(right);
+            left
+        } else {
+            (0..count)
+                .map(|i| Self::build_chunk(terrain, ChunkId(i as u32), surface))
+                .collect()
+        };
         Self {
             chunks: Arc::new(chunks),
             surface,
