@@ -5425,64 +5425,45 @@ works even with the switch/profile Off and is reported as `preview: true`.
 
 ### Slot Machine
 
-The four digit slots turn like reels, scramble through glyphs, then decelerate
-and lock left to right onto the live reading, with a chase over the settled time.
-It is a periodic spectacle and not a replacement for the minute transition: Digit
-Slide keeps the quiet `TimeChange` roll it already owns, and the catalog does not
-permit two events over the digits at once.
+Each of the four digits becomes a number wheel in the current Clock font.
+Starting from the digit on the face, each wheel counts up through 0 to 9 twice,
+wrapping from 9 to 0. One blank row separates neighboring digits on the strip.
+The window stays nine rows tall, so the top of the next digit stays distinct
+from the bottom of the last one. Font changes wait until the spin finishes.
 
-The 300 ticks (5 seconds) are allocated as named engineering defaults:
+Slot Machine is a periodic event. Digit Slide still handles minute changes when
+the face is free. The spin takes 300 ticks (5 seconds).
 
 | Phase | Ticks | What happens |
 | --- | --- | --- |
-| `spin-up` | 60 | Every reel accelerates from rest. |
-| `spinning` | 120 | Full speed, one glyph passing every 6 ticks. |
-| `settling` | 90 | Slots 0 to 3 begin stopping 22 ticks apart and each eases down over 24. |
-| `payout` | 30 | The settled reading runs a chase. |
+| `spin-up` | 60 | Every wheel accelerates from rest. |
+| `spinning` | 120 | Each wheel holds its own speed, from about 7.4 digits per second on the left to 5.3 on the right. |
+| `settling` | 90 | The wheels brake from left to right, starting 22 ticks apart. Each eases to a stop over 24 ticks. |
+| `payout` | 30 | A light chases across the settled time. |
 
-A reel's position is sampled from the tick rather than accumulated, so a replay
-is identical and a paused event cannot drift. The natural distance a reel covers
-is rounded to a whole stop and the profile scaled to it, about one percent of its
-speed, so every reel comes to rest on a glyph instead of between two. Cells
-travel and are clipped to their own slot, reusing Digit Slide's clipping, which
-separates the fill from the edge so the slot boundary neither gains a false
-stroke nor leaks half a stroke into the arena. The dim slot anchors stay fixed
-throughout, and the colon and AM/PM follow the latest reading without spinning.
+Every wheel covers 20 stops. The later a wheel locks, the more slowly it turns.
+The event calculates position from the tick, so pausing and replaying preserve
+the motion. The renderer clips moving cells to the same band as Digit Slide.
+The dim anchors stay fixed, and the colon and AM/PM follow the live reading.
 
-**The reels scramble, they do not spell.** This is a measured limit:
-`fonts::glyph` composes Classic, the default font, from seven bar regions, so a
-seven-segment face cannot express most letters; `build.rs` samples the bundled
-DejaVu outlines for `'0'..='9'` alone; and at 6x9 cells O/0, D/Q, I/1, S/5, B/8
-and Z/2 are indistinguishable anyway. Every scramble frame is therefore drawn
-through `fonts::sampled`, the 5x7 upsample the Matrix face is built from, whoever
-the selected face font is. The **first** frame of each reel is the digit the face
-was showing, so the takeover begins by moving rather than by replacing, and the
-**last two** stops before each lock are digits in the face's own font, so a reel
-resolves out of noise into legitimate readings and never comes to rest on a
-letter.
+If the minute changes, each wheel still turning takes the new landing digit
+without restarting or changing the numbers already passing through the window.
+The `retargets` counter records the change. A wheel that has locked keeps its
+digit until the ordinary face takes over. In 12-hour mode a blank leading slot
+turns from the zero position and can land on a blank again.
 
-The reels land on live time. A reel still turning adopts a newer reading without
-restarting, so a minute rolling over mid-spin is invisible and is counted as a
-`retargets` in diagnostics; a slot that has already locked keeps what it landed
-on until the ordinary face takes over at completion. A blank leading digit in
-12-hour mode is a real stop, so that reel still turns and still locks.
+A manual preview spins the live reading even with the switch or profile Off
+and reports `preview: true`. A scheduled spin reports `false`.
 
-Preview spins and lands on the current reading and never fabricates a different
-time, works with the switch or profile Off, and reports `preview: true`. A
-scheduled admission reports `false`: a periodic event has no previous reading
-either, so unlike Digit Slide's time-change roll the flag has to come from the
-admission rather than from the snapshot. The
-event creates no physics. Its measured worst frame is **1028 draw primitives**
-across wide, narrow and portrait, held at 1100 by the contract below. That is
-well above Digit Slide's documented sub-300 for a comparable transition, and the
-difference is real rather than waste: a slide moves only the slots whose digit
-changed, through one step, while every reel here turns continuously with two
-glyph frames in its window. A cell is drawn through the cheaper unclipped path
-unless it straddles the band's edge, which also gives it a proper stroke instead
-of two rectangles. The clock's own frame ceiling is 1800.
-`render::slot_machine_contract` holds the travel, the anchors, the brightness and
-that budget; `events::slot_machine::tests` holds the phase partition, the lock
-order, retargeting and replay.
+The event creates no physics bodies. In the 10:42 rendering test across all
+four fonts and three screen shapes, the busiest frame used 1,041 draw primitives
+with Sans at 800×480. The test's 1,100 limit applies to that reading. The amount
+of ink and the AM/PM label also affect the count. For example, at 1:24 AM in
+Sans on the same screen, the busiest frame used 1,227 primitives.
+
+`render::slot_machine_contract` checks the draw count, travel, anchors and
+brightness. `events::slot_machine::tests` checks the digit sequence, timing,
+lock order and changes to the reading.
 
 Falling releases the illuminated digit pieces as compound rigid
 bodies: their square cells stay together while the bars tumble and collide
@@ -7065,7 +7046,7 @@ What each event does with the face's surfaces:
 | Marquee, clock recipes | The face's surfaces ride the recipe's transform, at the opacity the recipe draws. The fading anchored copy is presentation and owns nothing |
 | Marquee, text recipes | The face's surfaces are carried clear of the frame and brought back as themselves |
 | Cell Swap | Each surface rides its exchange to the cell it lands on. A reading that changes fades surfaces out and new ones in |
-| Slot Machine | The opening glyph rides its reel out departing. Each reel's lock glyph is admitted when it comes into the window. Scrambled frames are texture and carry nothing |
+| Slot Machine | The opening glyph rides its reel out departing. Each reel's landing digit is admitted when it comes into the window. The numbers between them carry no surfaces |
 | Color Cycle, Rain, Aquarium, visitors | The face stays anchored |
 
 An event cut short, by a preview, a resize or anything else that ends it

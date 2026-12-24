@@ -7,7 +7,7 @@ use crate::{SegmentId, digits};
 /// [`Layout::room_unit`].
 pub(crate) const ROOM_UNITS: f32 = 480.0;
 pub(crate) const FACE_WIDTH_UNITS: f32 = 30.0;
-const FACE_HEIGHT_UNITS: f32 = 9.0;
+pub(crate) const FACE_HEIGHT_UNITS: f32 = 9.0;
 /// A cell of the face, a digit block's side, in meters. The face is 120 m
 /// wide and 36 m tall on every display.
 pub(crate) const PITCH: f32 = 4.0;

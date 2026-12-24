@@ -26,7 +26,7 @@ fn run(event: &mut SlotMachineEvent, ticks: u64) -> bool {
 /// the reels agree about when it is over.
 #[test]
 fn slot_contract_the_phases_partition_the_whole_event() {
-    let mut event = SlotMachineEvent::new(at([1, 0, 4, 2]), 7, false);
+    let mut event = SlotMachineEvent::new(at([1, 0, 4, 2]), false);
     let mut seen = Vec::new();
     for tick in 0..SLOT_MACHINE_TICKS {
         let phase = event.phase();
@@ -55,7 +55,7 @@ fn slot_contract_the_phases_partition_the_whole_event() {
 #[test]
 fn slot_contract_every_reel_opens_on_the_face_and_lands_on_a_whole_glyph() {
     let opening = at([1, 0, 4, 2]);
-    let mut event = SlotMachineEvent::new(opening, 7, false);
+    let mut event = SlotMachineEvent::new(opening, false);
     for slot in 0..DIGIT_SLOT_COUNT {
         assert_eq!(event.travel(slot), 0.0, "slot {slot} starts at rest");
         assert_eq!(
@@ -95,7 +95,7 @@ fn slot_contract_every_reel_opens_on_the_face_and_lands_on_a_whole_glyph() {
 /// that actually reads as a slot machine.
 #[test]
 fn slot_contract_the_reels_lock_left_to_right_on_the_stagger() {
-    let mut event = SlotMachineEvent::new(at([1, 0, 4, 2]), 7, false);
+    let mut event = SlotMachineEvent::new(at([1, 0, 4, 2]), false);
     let mut locked = [0u64; DIGIT_SLOT_COUNT];
     for tick in 1..=SLOT_MACHINE_TICKS {
         event.step();
@@ -127,12 +127,19 @@ fn slot_contract_the_reels_lock_left_to_right_on_the_stagger() {
 /// time. This is the opposite of Digit Slide, which cancels outright.
 #[test]
 fn slot_contract_a_reading_change_mid_spin_retargets_without_disturbing_the_motion() {
-    let mut undisturbed = SlotMachineEvent::new(at([1, 0, 4, 2]), 7, false);
-    let mut retargeted = SlotMachineEvent::new(at([1, 0, 4, 2]), 7, false);
+    let mut undisturbed = SlotMachineEvent::new(at([1, 0, 4, 2]), false);
+    let mut retargeted = SlotMachineEvent::new(at([1, 0, 4, 2]), false);
     run(&mut undisturbed, 100);
     run(&mut retargeted, 100);
     retargeted.synchronize(at([1, 0, 4, 3]));
     assert_eq!(retargeted.diagnostics().retargets, 1);
+    for index in 0..20 {
+        assert_eq!(retargeted.glyph(3, index), undisturbed.glyph(3, index));
+    }
+    assert_eq!(
+        retargeted.glyph(3, 20),
+        crate::fonts::glyph(ClockFont::Classic, Some(3))
+    );
     for _ in 0..50 {
         undisturbed.step();
         retargeted.step();
@@ -156,7 +163,7 @@ fn slot_contract_a_reading_change_mid_spin_retargets_without_disturbing_the_moti
 /// takes the newer reading once the event completes.
 #[test]
 fn slot_contract_a_locked_reel_is_not_moved_by_a_later_reading() {
-    let mut event = SlotMachineEvent::new(at([1, 0, 4, 2]), 7, false);
+    let mut event = SlotMachineEvent::new(at([1, 0, 4, 2]), false);
     run(&mut event, locked_at(0));
     assert!(
         event.diagnostics().locked_slots[0],
@@ -182,7 +189,9 @@ fn slot_contract_a_locked_reel_is_not_moved_by_a_later_reading() {
 #[test]
 fn slot_contract_a_blank_leading_digit_is_a_real_stop() {
     let blank = display([None, Some(9), Some(0), Some(5)]);
-    let mut event = SlotMachineEvent::new(blank, 7, false);
+    let mut event = SlotMachineEvent::new(blank, false);
+    assert_eq!(event.glyph(0, 0), CellMask::default());
+    assert_eq!(event.glyph(0, 1), crate::fonts::glyph(blank.font, Some(1)));
     run(&mut event, SLOT_MACHINE_TICKS);
     assert_eq!(event.settled().digits[0], None);
     assert!(
@@ -197,53 +206,49 @@ fn slot_contract_a_blank_leading_digit_is_a_real_stop() {
     );
 }
 
-/// The last two stops before each lock are digits in the face's own font, so the
-/// reel resolves out of the scramble into legitimate readings and can never come
-/// to rest showing a letter.
+/// Every stop on both turns has the same shape as the corresponding digit
+/// on the resting face, including the wrap from nine to zero.
 #[test]
-fn slot_contract_the_scramble_resolves_into_digits_before_the_lock() {
-    let event = SlotMachineEvent::new(at([1, 0, 4, 2]), 7, false);
-    let digits: Vec<u64> = (0..10)
-        .map(|digit| crate::fonts::glyph(ClockFont::Classic, Some(digit)).0)
-        .collect();
-    for slot in 0..DIGIT_SLOT_COUNT {
-        let stop = stop_index(slot);
-        for index in stop.saturating_sub(2)..=stop {
-            assert!(
-                digits.contains(&event.glyph(slot, index).0),
-                "slot {slot} shows a digit at stop {index} of {stop}"
-            );
+fn slot_contract_two_ordered_turns_in_the_selected_face() {
+    for font in ClockFont::ALL {
+        let digits = [1, 9, 0, 7];
+        let mut event = SlotMachineEvent::new(DisplaySnapshot { font, ..at(digits) }, false);
+        for (slot, start) in digits.into_iter().enumerate() {
+            for index in 0..=20 {
+                let digit = (start + index) % 10;
+                assert_eq!(
+                    event.glyph(slot, u32::from(index)),
+                    crate::fonts::glyph(font, Some(digit)),
+                    "{font:?}, slot {slot}, stop {index}"
+                );
+            }
         }
-        let scrambled = (1..stop.saturating_sub(2))
-            .filter(|index| !digits.contains(&event.glyph(slot, *index).0))
-            .count();
-        assert!(
-            scrambled > 0,
-            "slot {slot} scrambles somewhere before it resolves"
-        );
+        run(&mut event, SLOT_MACHINE_TICKS);
+        let state = event.diagnostics();
+        assert_eq!(state.glyphs_passed, [20; 4]);
+        assert_eq!(state.reel_offset_milli, [0; 4]);
     }
 }
 
-/// Same seed, same reels. Every position is addressed from the tick rather than
-/// accumulated, so a replay is identical and a paused event cannot drift.
+/// The stagger gives the rightmost wheel the longest time to make its two
+/// turns. Each wheel accelerates, cruises and slows down before its lock.
 #[test]
-fn slot_contract_the_same_seed_replays_exactly() {
-    let frames = |seed: u64| {
-        let mut event = SlotMachineEvent::new(at([1, 0, 4, 2]), seed, false);
-        let mut seen = Vec::new();
-        for _ in 0..SLOT_MACHINE_TICKS {
-            event.step();
-            for slot in 0..DIGIT_SLOT_COUNT {
-                let travel = event.travel(slot);
-                seen.push((travel.to_bits(), event.glyph(slot, travel.floor() as u32).0));
-            }
-        }
-        seen
-    };
-    assert_eq!(frames(7), frames(7));
-    assert_ne!(
-        frames(7),
-        frames(8),
-        "a different seed scrambles differently"
-    );
+fn slot_contract_the_last_wheel_is_the_slowest() {
+    let mut event = SlotMachineEvent::new(at([1, 0, 4, 2]), false);
+    let mut previous_speed = f32::INFINITY;
+    for slot in 0..DIGIT_SLOT_COUNT {
+        let mut speed = |tick| {
+            event.tick = tick;
+            let before = event.travel(slot);
+            event.tick += 1;
+            event.travel(slot) - before
+        };
+        let cruise = speed(SPIN_UP_TICKS);
+        assert!(cruise < previous_speed);
+        assert!((speed(deceleration_start(slot) - 1) - cruise).abs() < 1e-5);
+        assert!(speed(0) < cruise * 0.1);
+        assert!(speed(locked_at(slot) - 1) < cruise * 0.1);
+        assert_eq!(speed(locked_at(slot)), 0.0);
+        previous_speed = cruise;
+    }
 }
