@@ -4930,6 +4930,7 @@ impl PhysicsWorld {
                     })
             });
             self.contact_events.reserve(sort_keys.len());
+            let mut has_equal_impulse_tie = false;
             for key in sort_keys.iter() {
                 let ev = raw_events[key.idx as usize];
                 if let Some(last) = self.contact_events.last_mut()
@@ -4940,6 +4941,15 @@ impl PhysicsWorld {
                         last.subshape_b,
                     ) == (ev.collider_a, ev.subshape_a, ev.collider_b, ev.subshape_b)
                 {
+                    // When two distinct occurrences share the winning impulse
+                    // magnitude, fall back to sorting `ContactEvent` directly
+                    // so unstable tie-breaking matches the unindexed path.
+                    if last.impulse_magnitude.to_bits() == ev.impulse_magnitude.to_bits()
+                        && *last != ev
+                    {
+                        has_equal_impulse_tie = true;
+                        break;
+                    }
                     last.minimum_separation = match (last.minimum_separation, ev.minimum_separation)
                     {
                         (Some(a), Some(b)) => Some(a.min(b)),
@@ -4950,7 +4960,48 @@ impl PhysicsWorld {
                     self.contact_events.push(ev);
                 }
             }
-            raw_events.clear();
+            if has_equal_impulse_tie {
+                self.contact_events.clear();
+                self.contact_events.extend(raw_events.drain(..));
+                self.contact_events.sort_unstable_by(|left, right| {
+                    (
+                        left.collider_a,
+                        left.subshape_a,
+                        left.collider_b,
+                        left.subshape_b,
+                    )
+                        .cmp(&(
+                            right.collider_a,
+                            right.subshape_a,
+                            right.collider_b,
+                            right.subshape_b,
+                        ))
+                        .then_with(|| right.impulse_magnitude.total_cmp(&left.impulse_magnitude))
+                });
+                self.contact_events.dedup_by(|removed, retained| {
+                    let same = (
+                        removed.collider_a,
+                        removed.subshape_a,
+                        removed.collider_b,
+                        removed.subshape_b,
+                    ) == (
+                        retained.collider_a,
+                        retained.subshape_a,
+                        retained.collider_b,
+                        retained.subshape_b,
+                    );
+                    if same {
+                        retained.minimum_separation = retained
+                            .minimum_separation
+                            .into_iter()
+                            .chain(removed.minimum_separation)
+                            .reduce(f32::min);
+                    }
+                    same
+                });
+            } else {
+                raw_events.clear();
+            }
         }
 
         for (_, collider_a, _, collider_b, intersecting) in self.raw.intersection_pairs() {

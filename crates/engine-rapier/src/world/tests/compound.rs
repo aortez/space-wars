@@ -27,13 +27,18 @@ fn ccd_shared_motion_rejects_before_contact_graph_lookup() {
                 &[ColliderSpec::ball(collider, 0.1)]
             ));
         }
+        // Step 1 populates the persistent thickness cache; step 2 reuses it.
+        ccd_probe::begin();
         world.step(1.0 / 60.0);
+        let first = ccd_probe::finish();
+        assert_eq!(first.primitive_thickness_calls, 2);
+
         ccd_probe::begin();
         world.step(1.0 / 60.0);
         let counts = ccd_probe::finish();
         assert!(counts.toi_calls > 0, "substeps={substeps}: {counts:?}");
         assert_eq!(counts.thickness_rejected, counts.toi_calls);
-        assert_eq!(counts.primitive_thickness_calls, 2);
+        assert_eq!(counts.primitive_thickness_calls, 0);
         assert_eq!(counts.contact_lookup_calls, 0, "{counts:?}");
         assert!(world.contact_events().is_empty());
         for id in [1, 2] {
@@ -76,6 +81,8 @@ fn ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries() {
             &[ColliderSpec::ball(collider, 0.1)]
         ));
     }
+    // Step 1 populates the 1,024-slot persistent cache; subsequent steps
+    // only measure the two overflow primitives directly (5 partners x 2 searches).
     world.step(1.0 / 60.0);
     for _ in 0..2 {
         ccd_probe::begin();
@@ -86,9 +93,7 @@ fn ccd_counts_each_swept_pair_once_per_search_across_slot_boundaries() {
         assert_eq!(counts.clamp_candidates, ROWS * WIDTH * WIDTH);
         assert_eq!(counts.toi_calls, 2 * ROWS * (WIDTH * (WIDTH - 1) / 2));
         assert_eq!(counts.thickness_rejected, counts.toi_calls);
-        // Each of the first 1,024 shapes is measured once per step. The
-        // last two use direct queries for five partners in both searches.
-        assert_eq!(counts.primitive_thickness_calls, 1024 + 2 * 5 * 2);
+        assert_eq!(counts.primitive_thickness_calls, 2 * 5 * 2);
         assert!(world.contact_events().is_empty());
     }
 }
@@ -211,7 +216,8 @@ fn ccd_rechecks_the_same_collider_after_a_radius_change() {
         world.step(dt);
         let counts = ccd_probe::finish();
         assert_eq!(counts.toi_calls, 2);
-        assert_eq!(counts.primitive_thickness_calls, 2);
+        // Ball 1 stays cached from the initial step; only edited ball 2 is re-measured.
+        assert_eq!(counts.primitive_thickness_calls, 1);
         assert_eq!(
             counts.thickness_rejected,
             if radius == 0.25 { 2 } else { 0 }
@@ -367,7 +373,7 @@ fn thickness_test_world(substeps: usize) -> PhysicsWorld {
 
 #[cfg(feature = "ccd-diagnostics")]
 #[test]
-fn ccd_compound_thickness_is_shared_across_passes_but_not_steps() {
+fn ccd_compound_thickness_persists_across_steps_until_invalidated() {
     use rapier2d::counters::ccd_probe;
 
     for substeps in [0, 1, 4] {
@@ -381,8 +387,9 @@ fn ccd_compound_thickness_is_shared_across_passes_but_not_steps() {
             world.set_pose(ball_ids(2).1, Vec2::new(-4.0, 0.0), 0.0, true);
             world.set_velocity(ball_ids(2).1, Vec2::new(100.0, 0.0), 0.0, true);
             world.step(1.0 / 60.0);
-            // Re-arm the same collision each tick, including after the first
-            // contact. A persistent cache would incorrectly report no misses.
+            // Re-arm the same collision each tick. Tick 0 populates the
+            // persistent cache; subsequent ticks reuse cached thicknesses with
+            // zero misses until a shape edit invalidates the entry.
             world.set_pose(ball_ids(2).1, Vec2::new(-1.0, 0.0), 0.0, true);
             world.set_velocity(ball_ids(2).1, Vec2::new(100.0, 0.0), 0.0, true);
             ccd_probe::begin();
@@ -393,9 +400,13 @@ fn ccd_compound_thickness_is_shared_across_passes_but_not_steps() {
                 assert_eq!(counts.compound_misses, 0);
                 assert_eq!(counts.primitive_thickness_calls, 0);
             } else {
-                assert_eq!(counts.compound_misses, 1, "tick={tick}: {counts:?}");
-                assert_eq!(counts.primitive_thickness_calls, 1);
-                assert_eq!(counts.compound_children, 2);
+                let expected_misses = u64::from(tick == 0);
+                assert_eq!(
+                    counts.compound_misses, expected_misses,
+                    "tick={tick}: {counts:?}"
+                );
+                assert_eq!(counts.primitive_thickness_calls, expected_misses);
+                assert_eq!(counts.compound_children, expected_misses * 2);
                 assert!(counts.clamp_candidates > 0);
                 if substeps > 1 {
                     assert!(world.raw.physics_pipeline.counters.ccd.num_substeps > 1);
@@ -403,6 +414,25 @@ fn ccd_compound_thickness_is_shared_across_passes_but_not_steps() {
                     assert!(counts.compound_lookups > counts.compound_misses);
                 }
             }
+        }
+        // Replacing the compound collider's shape must invalidate the cached
+        // thickness and re-measure on the next step.
+        if substeps > 0 {
+            let wall_col = ball_ids(1).2;
+            let wall_body = ball_ids(1).1;
+            assert!(world.replace_colliders(
+                wall_body,
+                wall_col.role,
+                &[thickness_wall(wall_col, 3, 0.15)],
+            ));
+            world.set_pose(ball_ids(2).1, Vec2::new(-1.0, 0.0), 0.0, true);
+            world.set_velocity(ball_ids(2).1, Vec2::new(100.0, 0.0), 0.0, true);
+            ccd_probe::begin();
+            world.step(1.0 / 60.0);
+            let counts = ccd_probe::finish();
+            assert_eq!(counts.compound_misses, 1, "substeps={substeps}: {counts:?}");
+            assert_eq!(counts.compound_children, 3);
+            assert_eq!(counts.primitive_thickness_calls, 0);
         }
     }
 }
