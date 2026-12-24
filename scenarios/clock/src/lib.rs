@@ -202,6 +202,7 @@ pub const CLOCK_ACTION_SET_TIME_UNKNOWN: u32 = 9;
 // Kind 10 carried a theme on its own (#457) until the theme became a setting
 // (#458). It is not reused.
 pub const CLOCK_ACTION_ACTIVITY: u32 = 11;
+pub const CLOCK_ACTION_PRESENTS: u32 = 12;
 pub use player::ClockDuckInput;
 pub const CLOCK_OBSERVATION_VERSION: u16 = 2;
 
@@ -270,6 +271,8 @@ pub enum ClockAction {
     PlayerDuckInput(ClockDuckInput),
     /// A numbered choice from a menu of activities (#409).
     Activity(ActivityRequest),
+    /// On-demand preview/operator lifecycle controls for Christmas presents.
+    Presents(engine_common::ClockPresentsAction),
 }
 
 impl ClockAction {
@@ -346,6 +349,12 @@ impl ClockAction {
         )
     }
 
+    pub fn presents(action: engine_common::ClockPresentsAction) -> Action {
+        let mut payload = CLOCK_ACTION_VERSION.to_le_bytes().to_vec();
+        payload.push(action.code());
+        Action::scenario(CLOCK_ACTION_PRESENTS, payload)
+    }
+
     pub fn decode(action: &Action) -> Option<Self> {
         let Action::Scenario { kind, payload } = action else {
             return None;
@@ -362,6 +371,9 @@ impl ClockAction {
                 ClockDuckInput::decode(&payload[2..]).map(Self::PlayerDuckInput)
             }
             (CLOCK_ACTION_ACTIVITY, 14) => Self::decode_activity(&payload[2..]),
+            (CLOCK_ACTION_PRESENTS, 3) => {
+                engine_common::ClockPresentsAction::from_code(payload[2]).map(Self::Presents)
+            }
             (CLOCK_ACTION_NEXT_EVENT, 2) => Some(Self::NextEvent),
             (CLOCK_ACTION_SET_TIME_UNKNOWN, 2) => Some(Self::SetTimeUnknown),
             (CLOCK_ACTION_SET_READING, 5) => {
@@ -718,6 +730,7 @@ pub struct ClockState {
     grove: Vec<evergreen::Evergreen>,
     presents: presents::Presents,
     santa_visited_year: Option<u16>,
+    presents_decayed_year: Option<u16>,
     // The spider in the arena, admitted only on request, and what became of
     // the spiders the run has had.
     spider: Option<spider::SpiderFixture>,
@@ -1513,9 +1526,138 @@ impl ClockState {
         state
     }
 
-    /// Number of wrapped Christmas presents currently resting in the arena.
+    /// Number of persistent Christmas presents currently resting in the arena.
     pub fn presents_count(&self) -> usize {
         self.presents.len()
+    }
+
+    /// Summary of persistent Christmas presents and their Christmas-day lifecycle.
+    pub fn presents_state(&self) -> Option<engine_common::ClockPresentsState> {
+        self.presents.snapshot(self.presents_can_unwrap())
+    }
+
+    fn presents_can_unwrap(&self) -> bool {
+        if self.presents.unwrap_preview_enabled() {
+            return true;
+        }
+        let Some(reading) = self.reading else {
+            return false;
+        };
+        let Some(date) = reading.date() else {
+            return false;
+        };
+        date.month() == 12
+            && date.day() == 25
+            && reading.hour() >= presents::UNWRAP_HOUR
+            && reading.hour() < presents::DIRT_HOUR
+    }
+
+    fn presents_should_turn_to_dirt(&self) -> bool {
+        if self.presents.decay_preview_requested() {
+            return true;
+        }
+        let Some(reading) = self.reading else {
+            return false;
+        };
+        let Some(date) = reading.date() else {
+            return false;
+        };
+        date.month() == 12 && date.day() == 25 && reading.hour() >= presents::DIRT_HOUR
+    }
+
+    fn evergreen_sites(&self) -> Vec<(f32, usize)> {
+        self.arena
+            .world()
+            .map(|world| {
+                self.grove
+                    .iter()
+                    .filter_map(|tree| {
+                        let x = world.motion(tree.ball())?.position.x;
+                        Some((x, tree.summary().live_wood))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn seed_christmas_presents(&mut self, placed_on: Option<ClockDate>) {
+        let layout = Layout::new(self.aspect_ratio());
+        let evergreens = self.evergreen_sites();
+        let seed = self
+            .player_seed
+            .wrapping_add(self.schedule.tick.wrapping_mul(0x9e37_79b9))
+            ^ 0x1225_5eed;
+        self.presents.clear(&mut self.arena);
+        events::santa::seed_christmas_presents(
+            &mut self.arena,
+            layout,
+            seed,
+            &evergreens,
+            placed_on,
+            &mut self.presents,
+        );
+        self.sync_event_schedule();
+    }
+
+    fn apply_presents_action(&mut self, action: engine_common::ClockPresentsAction) {
+        let placed_on = self.reading.and_then(ClockReading::date);
+        match action {
+            engine_common::ClockPresentsAction::Seed => {
+                self.seed_christmas_presents(placed_on);
+            }
+            engine_common::ClockPresentsAction::Unwrap => {
+                if self.presents.is_empty() {
+                    self.seed_christmas_presents(placed_on);
+                }
+                self.presents.enable_unwrap_preview();
+            }
+            engine_common::ClockPresentsAction::Decay => {
+                if !self.presents.is_empty() {
+                    self.presents.request_decay_preview();
+                }
+            }
+        }
+    }
+
+    fn deposit_present_dirt(&mut self, x: f32) {
+        let layout = Layout::new(self.aspect_ratio());
+        let cell = self
+            .soil
+            .as_ref()
+            .map_or(grass::SOIL_CELL_SIZE, grass::SoilHabitat::cell);
+        let reach = 2.0 * cell;
+        let inset = layout.frame_width + reach + cell;
+        let x = x.clamp(layout.bounds_min.x + inset, layout.bounds_max.x - inset);
+        self.admit_soil_where(|site| site.min.x - reach <= x && x < site.max.x + reach);
+        let Some(soil) = &self.soil else {
+            return;
+        };
+        let column = soil.column_at(x);
+        let dirt = soil
+            .terrain()
+            .cell(engine_terrain::CellCoord::new(
+                column,
+                grass::SOIL_DEPTH_CELLS as i32 - 1,
+            ))
+            .is_some_and(|cell| cell.material == grass::CLOCK_DIRT);
+        if dirt && self.config.events.grass && self.plants.grass_tissues() == 0 {
+            let _ = self.plant_grass(column);
+        }
+    }
+
+    fn active_drain_open(&self) -> bool {
+        if self.floor.mode() == engine_common::ClockFloorMode::DrainOpen {
+            return true;
+        }
+        match &self.active_event {
+            Some(ActiveEvent::Rain(rain)) => {
+                rain.responsive_floor().is_some_and(|f| f.opening > 0.01)
+            }
+            Some(ActiveEvent::Meltdown(meltdown)) => {
+                meltdown.floor.as_ref().is_some_and(|f| f.opening > 0.01)
+            }
+            _ => false,
+        }
     }
 
     /// Timings and populations from this tick's arena step, or none on a
@@ -3527,6 +3669,28 @@ impl ClockState {
         let fitted = self.arena.floor_layout(layout);
         self.arena
             .bind_floor(self.active_event.as_ref(), self.floor.geometry(fitted));
+        // Protect persistent Christmas presents from newly raised Duck course
+        // banks and (while still wrapped overnight) from open floor drains.
+        if !self.presents.is_empty() {
+            if let Some(duck) = &self.duck_visit
+                && duck.terrain.course.is_some()
+            {
+                let slabs =
+                    events::duck::arena::CourseGeometry::from_terrain(&duck.terrain).slabs();
+                self.presents
+                    .lift_onto_slabs(&mut self.arena, layout, &slabs);
+            }
+            if self.active_drain_open() {
+                let (surfaces, _) = self.soil_surfaces();
+                let spans: Vec<(f32, f32)> = surfaces
+                    .iter()
+                    .map(|s| (s.left, s.right))
+                    .filter(|(a, b)| a < b)
+                    .collect();
+                self.presents
+                    .protect_wrapped_from_drain(&mut self.arena, layout, &spans);
+            }
+        }
         // The crows' perches take the face as the step will find it, and each
         // crow's body the velocity it chose after the last step.
         if let Some(crow) = &mut self.crow_visit {
@@ -3615,7 +3779,32 @@ impl ClockState {
                 self.arena.release(arena::Owner::Evergreen);
             }
         }
-        self.presents.step(&mut self.arena, layout);
+        let mut present_visitors = Vec::new();
+        if let Some(duck) = &self.duck_visit
+            && let Some(world) = self.arena.world()
+            && let Some(pos) = duck.position(world)
+        {
+            present_visitors.push((pos, events::santa::DUCK_RADIUS + 0.45));
+        }
+        if let Some(visit) = &self.crow_visit {
+            for crow in visit.crows() {
+                present_visitors.push((crow.position, 1.15));
+            }
+        }
+        if let Some(spaceling) = &self.stranded.spaceling
+            && spaceling.is_alive()
+        {
+            present_visitors.push((spaceling.motion().position, 1.15));
+        }
+        let can_unwrap = self.presents_can_unwrap();
+        let trigger_dirt = self.presents_should_turn_to_dirt();
+        let dirt_sites = self.presents.step(
+            &mut self.arena,
+            layout,
+            &present_visitors,
+            can_unwrap,
+            trigger_dirt,
+        );
         if let Some(spider) = &mut self.spider {
             spider.observe();
         }
@@ -3635,6 +3824,18 @@ impl ClockState {
             }
             _ => false,
         };
+        for x in dirt_sites {
+            self.deposit_present_dirt(x);
+            if let Some(date) = self.reading.and_then(ClockReading::date)
+                && date.month() == 12
+                && date.day() == 25
+                && self
+                    .reading
+                    .is_some_and(|r| r.hour() >= presents::DIRT_HOUR)
+            {
+                self.presents_decayed_year = Some(date.year());
+            }
+        }
         if let Some(finished) = shared {
             let finished = self.observe_active_event(layout) || finished;
             self.take_strand(layout);
@@ -3967,6 +4168,25 @@ impl ClockState {
         }
         self.reading = Some(reading);
         self.lamp_reading = Some(reading);
+        // Automatic reboot recovery on Christmas Day (Dec 25 00:31..13:59):
+        // if the Clock starts or restarts after Santa's midnight arrival window
+        // and before 2:00 PM dirt cleanup, restore the wrapped presents under
+        // the tree so a reboot never leaves an empty room.
+        if let Some(date) = reading.date
+            && date.month() == 12
+            && date.day() == 25
+            && (reading.hour() > 0 || reading.minute() > 30)
+            && reading.hour() < presents::DIRT_HOUR
+            && self.config.event_profile != ClockEventProfile::Off
+            && self.config.events.santa
+            && self.presents.is_empty()
+            && self.santa_visited_year != Some(date.year())
+            && self.presents_decayed_year != Some(date.year())
+            && !matches!(self.active_event, Some(ActiveEvent::Santa(_)))
+        {
+            self.seed_christmas_presents(Some(date));
+            self.santa_visited_year = Some(date.year());
+        }
         // The digit events come back into the schedule, which starts a fresh
         // wait if it is idle rather than fire a deadline that passed meanwhile.
         if std::mem::take(&mut self.time_unknown) {
@@ -4139,6 +4359,7 @@ impl Scenario for ClockScenario {
             grove: Vec::new(),
             presents: presents::Presents::default(),
             santa_visited_year: None,
+            presents_decayed_year: None,
             spider: None,
             spider_visit: None,
             spider_accounting: spider::SpiderAccounting::default(),
@@ -4190,6 +4411,7 @@ impl Scenario for ClockScenario {
                 ClockAction::TogglePlayerDuck(player) => state.toggle_player_duck(player),
                 ClockAction::PlayerDuckInput(input) => state.apply_player_duck_input(input),
                 ClockAction::Activity(request) => state.apply_activity(request),
+                ClockAction::Presents(action) => state.apply_presents_action(action),
             }
         }
         // A reading or the settings may have changed the theme. Before the

@@ -18,11 +18,11 @@ use slint::Timer;
 use slint::{ComponentHandle, Rgba8Pixel, SharedPixelBuffer, TimerMode};
 #[cfg(unix)]
 use spacewars_control::{
-    CLOCK_MESSAGE_COMMAND, CLOCK_STATE_COMMAND, CLOCK_TRIGGER_COMMAND, ClockMessageRequest,
-    ClockState, ClockTriggerRequest, ControlFailure, ControlFailureCode, HOST_PAUSE_COMMAND,
-    HostPauseRequest, ProtocolError, RuntimeStatus, UI_ACTIVATE_COMMAND, UI_PRESS_COMMAND,
-    UI_STATE_COMMAND, UI_STATE_SCHEMA_VERSION, UiAction, UiActivateRequest, UiControl,
-    UiPressRequest, UiScreen, UiState, parse_runtime_status,
+    CLOCK_MESSAGE_COMMAND, CLOCK_PRESENTS_COMMAND, CLOCK_STATE_COMMAND, CLOCK_TRIGGER_COMMAND,
+    ClockMessageRequest, ClockPresentsRequest, ClockState, ClockTriggerRequest, ControlFailure,
+    ControlFailureCode, HOST_PAUSE_COMMAND, HostPauseRequest, ProtocolError, RuntimeStatus,
+    UI_ACTIVATE_COMMAND, UI_PRESS_COMMAND, UI_STATE_COMMAND, UI_STATE_SCHEMA_VERSION, UiAction,
+    UiActivateRequest, UiControl, UiPressRequest, UiScreen, UiState, parse_runtime_status,
 };
 
 #[cfg(unix)]
@@ -65,6 +65,7 @@ enum ControlCommand {
     ClockState,
     ClockTrigger(ClockTriggerRequest),
     ClockMessage(ClockMessageRequest),
+    ClockPresents(ClockPresentsRequest),
     HostBenchmark,
     RasterUpload(crate::raster::publication::UploadFormat),
     RasterTextures(crate::raster::texture_upload::Mode),
@@ -93,6 +94,7 @@ enum CommandParseError {
 enum ClockMutation {
     Trigger(ClockTriggerRequest),
     Message(ClockMessageRequest),
+    Presents(ClockPresentsRequest),
 }
 
 #[cfg(unix)]
@@ -449,6 +451,21 @@ fn parse_command(body: &str) -> Result<ControlCommand, CommandParseError> {
                 .map(ControlCommand::ClockMessage)
                 .map_err(|error| invalid_mutation_request(error.to_string()))
         }
+        Some(CLOCK_PRESENTS_COMMAND) => {
+            let payload = lines.next().ok_or_else(|| {
+                invalid_mutation_request(
+                    "clock presents requires a JSON request on the second line",
+                )
+            })?;
+            if lines.next().is_some() {
+                return Err(invalid_mutation_request(
+                    "clock presents accepts exactly one JSON request line",
+                ));
+            }
+            ClockPresentsRequest::from_json(payload)
+                .map(ControlCommand::ClockPresents)
+                .map_err(|error| invalid_mutation_request(error.to_string()))
+        }
         Some("host benchmark") => {
             if lines.next().is_some() {
                 return Err(CommandParseError::Legacy("too many command lines".into()));
@@ -749,6 +766,13 @@ fn handle_request(
         ControlCommand::ClockMessage(message) => handle_clock_request(
             window,
             Some(ClockMutation::Message(message)),
+            request.response,
+            ui_state_tracker,
+            scenario_controls,
+        ),
+        ControlCommand::ClockPresents(presents) => handle_clock_request(
+            window,
+            Some(ClockMutation::Presents(presents)),
             request.response,
             ui_state_tracker,
             scenario_controls,
@@ -1210,6 +1234,7 @@ fn handle_clock_request(
         let validation = match &mutation {
             ClockMutation::Trigger(trigger) => validate_clock_trigger(trigger, &ui, &clock),
             ClockMutation::Message(message) => validate_clock_message(message, &ui, &clock),
+            ClockMutation::Presents(presents) => validate_clock_presents(presents, &ui, &clock),
         };
         if let Err(failure) = validation {
             response.control_failure(*failure);
@@ -1223,6 +1248,7 @@ fn handle_clock_request(
                     ..clock.settings
                 })
             }
+            ClockMutation::Presents(presents) => controls.request_clock_presents(presents.action),
         };
         if !accepted {
             response.control_failure(ControlFailure::new(
@@ -1248,6 +1274,30 @@ fn clock_snapshot(window: &MainWindow, controls: &host::ScenarioControls) -> Opt
         state.settings_error = non_empty(window.get_clock_settings_error().as_str());
         state
     })
+}
+
+#[cfg(unix)]
+fn validate_clock_presents(
+    request: &ClockPresentsRequest,
+    ui: &UiState,
+    clock: &ClockState,
+) -> Result<(), Box<ControlFailure>> {
+    let failure = if request.expected_scenario_revision != clock.scenario_revision {
+        Some((ControlFailureCode::StaleRevision, "Clock instance changed"))
+    } else if ui.screen != UiScreen::Gameplay || clock.paused {
+        Some((
+            ControlFailureCode::WrongScreen,
+            "Resume Clock gameplay before updating Christmas presents",
+        ))
+    } else {
+        None
+    };
+    if let Some((code, message)) = failure {
+        let mut failure = ControlFailure::new(code, message, Some(ui.clone()));
+        failure.current_clock_state = Some(clock.clone());
+        return Err(Box::new(failure));
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -2485,6 +2535,7 @@ mod tests {
             | ControlCommand::ClockState
             | ControlCommand::ClockTrigger(_)
             | ControlCommand::ClockMessage(_)
+            | ControlCommand::ClockPresents(_)
             | ControlCommand::HostBenchmark
             | ControlCommand::ClockBenchmark(_)
             | ControlCommand::RasterTextures(_)

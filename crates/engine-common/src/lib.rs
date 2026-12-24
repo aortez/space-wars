@@ -1224,6 +1224,60 @@ impl ClockEvents {
     }
 }
 
+/// On-demand preview/operator actions for Christmas presents in the Clock room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockPresentsAction {
+    /// Place a fresh wrapped set of Christmas presents under the tree (or floor flank).
+    Seed,
+    /// Enable Christmas-morning visitor-contact unwrapping immediately (seeding
+    /// wrapped presents first if none are on the floor).
+    Unwrap,
+    /// Start the 2:00 PM turn-to-dirt crumble animation for all presents on the floor.
+    Decay,
+}
+
+impl ClockPresentsAction {
+    pub const ALL: [Self; 3] = [Self::Seed, Self::Unwrap, Self::Decay];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Seed => "seed",
+            Self::Unwrap => "unwrap",
+            Self::Decay => "decay",
+        }
+    }
+
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Seed => 0,
+            Self::Unwrap => 1,
+            Self::Decay => 2,
+        }
+    }
+
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Seed),
+            1 => Some(Self::Unwrap),
+            2 => Some(Self::Decay),
+            _ => None,
+        }
+    }
+}
+
+/// Live summary of Santa's Christmas presents in the Clock room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClockPresentsState {
+    pub total: usize,
+    pub wrapped: usize,
+    pub opening: usize,
+    pub opened: usize,
+    pub turning_to_dirt: usize,
+    /// True when Christmas-morning unwrapping is active (Dec 25 09:00–13:59 or preview).
+    pub unwrap_ready: bool,
+}
+
 /// Persistent Clock habitat and paid plant diagnostics, including between events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockGrassState {

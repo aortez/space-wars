@@ -131,6 +131,7 @@ enum ScenarioControlRequest {
     Benchmark,
     ClockBenchmark(client_scenarios::ClockBenchmarkConfig),
     ClockEvent(engine_common::ClockEventKind),
+    ClockPresents(engine_common::ClockPresentsAction),
     ClockSettings(engine_common::ClockSettings),
     /// A Clock activity chosen while the run numbered `revision` was paused.
     ClockActivity {
@@ -444,6 +445,14 @@ impl ScenarioControls {
             return false;
         }
         self.request = Some(ScenarioControlRequest::ClockEvent(event));
+        true
+    }
+
+    pub fn request_clock_presents(&mut self, action: engine_common::ClockPresentsAction) -> bool {
+        if self.request.is_some() || !self.clock_state.as_ref().is_some_and(|state| !state.paused) {
+            return false;
+        }
+        self.request = Some(ScenarioControlRequest::ClockPresents(action));
         true
     }
 
@@ -1611,6 +1620,12 @@ fn step_scenario_inner(
             ScenarioControlRequest::ClockEvent(event) => {
                 if !*paused {
                     scenario.inner.trigger_clock_event(event);
+                }
+                return HostStepResult::default();
+            }
+            ScenarioControlRequest::ClockPresents(action) => {
+                if !*paused {
+                    scenario.inner.apply_clock_presents(action);
                 }
                 return HostStepResult::default();
             }

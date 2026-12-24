@@ -8180,8 +8180,24 @@ red-and-white Santa hat and carrying a velvet gift sack. Santa sets three to
 four physical wrapped gift boxes beside the tallest resident evergreen (or on a
 clear stretch of the wooden floor), gives two celebratory hops, and leaves
 through the doorway while the presents stay behind in `ClockArena`
-(`Owner::Presents`) through December 25, bumpable by passing visitors and
-clearing automatically on December 26.
+(`Owner::Presents`).
+
+The presents follow a staged Christmas Day lifecycle:
+
+- **Overnight (`Dec 25 00:00–08:59`)**: Boxes remain wrapped and protected from
+  open floor drains (`Rain` / `Meltdown`) and newly raised `Duck` course banks.
+  If the Clock starts or restarts on Dec 25 before 14:00 (with automatic events
+  and Santa enabled), the presents are restored automatically beneath the tree.
+- **Christmas morning (`Dec 25 09:00–13:59`)**: Contact with any visiting Duck
+  (AI or player), Crow, or Stranded Spaceling pops a wrapped present open with
+  a spinning ribboned lid and confetti burst. Opened boxes remain live physical
+  rigid bodies that can be bumped around, tumbled, or knocked off cliffs/pits.
+- **Afternoon cleanup (`Dec 25 14:00+`)**: Any boxes still remaining in the
+  room crumble smoothly into `CLOCK_DIRT` deposited into `SoilHabitat` at their
+  resting positions (where grass can also sprout).
+- **On-demand preview controls**: `spacewars-cli clock presents seed|unwrap|decay`
+  places wrapped boxes, unlocks morning visitor unwrapping immediately, or
+  triggers the turn-to-dirt crumble on demand.
 
 | Santa Duck admiring the wrapped pile under the tree | Presents remaining on Christmas morning |
 | --- | --- |

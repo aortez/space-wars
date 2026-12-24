@@ -1243,6 +1243,7 @@ impl ClientScenario for ClockClientScenario {
             rain: self.state.rain_state(),
             aquarium: self.state.aquarium_state(),
             slot_machine: self.state.slot_machine_state(),
+            presents: self.state.presents_state(),
             reading: self
                 .state
                 .reading()
@@ -1272,6 +1273,12 @@ impl ClientScenario for ClockClientScenario {
         // a pause, before choosing which lit bars to release.
         let mut actions = self.actions_for_now();
         actions.push(ClockAction::trigger_event(event));
+        ClockScenario::step(&mut self.state, &actions, Duration::ZERO);
+    }
+
+    fn apply_clock_presents(&mut self, action: engine_common::ClockPresentsAction) {
+        let mut actions = self.actions_for_now();
+        actions.push(ClockAction::presents(action));
         ClockScenario::step(&mut self.state, &actions, Duration::ZERO);
     }
 

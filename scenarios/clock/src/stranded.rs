@@ -754,6 +754,10 @@ impl Stranded {
         }
     }
 
+    pub(crate) fn is_alive(&self) -> bool {
+        self.phase != Phase::Dead
+    }
+
     fn middle(&self, feet: Vec2, angle: f32) -> Vec2 {
         feet + Vec2::Y.rotate_radians(angle) * spec(self.scale).half_height()
     }

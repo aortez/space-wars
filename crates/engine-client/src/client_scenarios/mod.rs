@@ -341,6 +341,8 @@ pub trait ClientScenario {
     }
     fn trigger_clock_event(&mut self, _event: engine_common::ClockEventKind) {}
 
+    fn apply_clock_presents(&mut self, _action: engine_common::ClockPresentsAction) {}
+
     fn configure_clock(&mut self, _settings: engine_common::ClockSettings) {}
 
     /// What each of the Clock's activities would do now, for its menu.

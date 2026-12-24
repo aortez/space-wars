@@ -1,12 +1,15 @@
 //! Public Clock controls. Animation ticks deliberately do not change UI revision.
 use crate::{ControlClient, ControlClientError, ControlFailure, ControlFailureCode, ProtocolError};
-pub use engine_common::{ClockEventKind, ClockMarqueeMessage};
+pub use engine_common::{
+    ClockEventKind, ClockMarqueeMessage, ClockPresentsAction, ClockPresentsState,
+};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
 pub const CLOCK_STATE_COMMAND: &str = "clock state";
 pub const CLOCK_TRIGGER_COMMAND: &str = "clock trigger";
 pub const CLOCK_MESSAGE_COMMAND: &str = "clock message";
+pub const CLOCK_PRESENTS_COMMAND: &str = "clock presents";
 pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 39;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +138,8 @@ pub struct ClockState {
     pub aquarium: Option<engine_common::ClockAquariumState>,
     #[serde(default)]
     pub slot_machine: Option<engine_common::ClockSlotMachineState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presents: Option<engine_common::ClockPresentsState>,
     pub reading: Option<[u8; 3]>,
     /// Host-supplied local civil date, [year, month, day].
     pub date: Option<[u16; 3]>,
@@ -245,6 +250,36 @@ impl ClockMessageRequest {
         validate_version(request.schema_version)?;
         Ok(request)
     }
+    pub fn to_json(&self) -> Result<String, ProtocolError> {
+        validate_version(self.schema_version)?;
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+/// On-demand lifecycle preview control for Christmas presents (`seed`, `unwrap`, `decay`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockPresentsRequest {
+    pub schema_version: u32,
+    pub action: ClockPresentsAction,
+    pub expected_scenario_revision: u64,
+}
+
+impl ClockPresentsRequest {
+    pub fn new(state: &ClockState, action: ClockPresentsAction) -> Self {
+        Self {
+            schema_version: CLOCK_STATE_SCHEMA_VERSION,
+            action,
+            expected_scenario_revision: state.scenario_revision,
+        }
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, ProtocolError> {
+        validate_json_version(json)?;
+        let request: Self = serde_json::from_str(json)?;
+        validate_version(request.schema_version)?;
+        Ok(request)
+    }
+
     pub fn to_json(&self) -> Result<String, ProtocolError> {
         validate_version(self.schema_version)?;
         Ok(serde_json::to_string(self)?)
@@ -379,6 +414,18 @@ impl ControlClient {
     ) -> Result<ClockState, ControlClientError> {
         Ok(ClockState::from_json(&self.request_before(
             &format!("{CLOCK_MESSAGE_COMMAND}\n{}\n", request.to_json()?),
+            deadline,
+        )?)?)
+    }
+
+    /// Queues an on-demand Christmas presents lifecycle action (`seed`, `unwrap`, `decay`).
+    pub fn clock_presents_before(
+        &self,
+        request: &ClockPresentsRequest,
+        deadline: Instant,
+    ) -> Result<ClockState, ControlClientError> {
+        Ok(ClockState::from_json(&self.request_before(
+            &format!("{CLOCK_PRESENTS_COMMAND}\n{}\n", request.to_json()?),
             deadline,
         )?)?)
     }
@@ -561,6 +608,7 @@ mod tests {
             rain: None,
             aquarium: None,
             slot_machine: None,
+            presents: None,
             reading: Some([12, 34, 56]),
             date: Some([2026, 9, 25]),
             date_label: Some("FRIDAY · SEPTEMBER 25".into()),

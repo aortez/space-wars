@@ -193,7 +193,50 @@ impl SantaVisit {
     pub(crate) fn placed_count(&self) -> usize {
         self.plan.iter().filter(|g| g.placed).count()
     }
+}
 
+/// Immediately place a festive set of wrapped presents beneath the tallest
+/// resident evergreen (or on a clear floor flank), used both for Dec 25 reboot
+/// restoration before 14:00 and on-demand preview/CLI seeding.
+pub(crate) fn seed_christmas_presents(
+    arena: &mut ClockArena,
+    layout: Layout,
+    seed: u64,
+    evergreens: &[(f32, usize)],
+    placed_on: Option<ClockDate>,
+    presents: &mut Presents,
+) -> usize {
+    let mut rng = StdRng::seed_from_u64(seed ^ 0x5a4e_7a20_2026_1225);
+    let (pile_x, side) = choose_drop_stage(layout, &mut rng, evergreens);
+    let plan = build_gift_plan(layout, pile_x, side, &mut rng);
+    let floor_y = layout.floor_y;
+    let mut placed = 0;
+    for gift in plan {
+        let drop_pos = Vec2::new(
+            gift.drop_x,
+            floor_y + gift.half.y + 0.04 + gift.drop_y_offset * 0.35,
+        );
+        if presents
+            .spawn(
+                arena,
+                layout,
+                gift.half,
+                drop_pos,
+                0.0,
+                Vec2::ZERO,
+                0.0,
+                gift.style,
+                placed_on,
+            )
+            .is_some()
+        {
+            placed += 1;
+        }
+    }
+    placed
+}
+
+impl SantaVisit {
     /// Hinged wooden doorway on Santa's entry/exit side.
     pub(crate) fn door(&self) -> Option<DoorPanel> {
         if self.door_open <= 0.005 {
@@ -966,5 +1009,156 @@ mod tests {
             ClockScenario::step(&mut state, &[], DT);
         }
         assert_eq!(state.presents_count(), 4);
+    }
+
+    #[test]
+    fn christmas_day_presents_stay_wrapped_overnight_unwrap_after_9am_and_turn_to_dirt_at_2pm() {
+        use engine_common::ClockPresentsAction;
+
+        let xmas = ClockDate::new(2026, 12, 25).unwrap();
+        // Action encode/decode round-trip.
+        for action in ClockPresentsAction::ALL {
+            assert_eq!(
+                ClockAction::decode(&ClockAction::presents(action)),
+                Some(ClockAction::Presents(action))
+            );
+        }
+
+        // 1) Reboot restoration on Dec 25 at 08:30 (before 9 AM) automatically
+        //    restores wrapped presents under the tree.
+        let mut state = dated_clock(
+            ClockReading::new(8, 30, 0).unwrap().with_date(xmas),
+            ClockEventProfile::Calm,
+            16.0 / 9.0,
+            19,
+        );
+        let summary = state
+            .presents_state()
+            .expect("restored presents on Dec 25 morning");
+        assert_eq!(summary.total, 4);
+        assert_eq!(summary.wrapped, 4);
+        assert!(!summary.unwrap_ready);
+
+        // Before 9 AM, even touching a wrapped box keeps it wrapped.
+        let layout = Layout::new(state.aspect_ratio());
+        let first_pos = state
+            .arena
+            .world()
+            .and_then(|w| state.presents.poses(w).next().map(|(_, p, _)| p))
+            .unwrap();
+        let dirt = state
+            .presents
+            .step(&mut state.arena, layout, &[(first_pos, 1.5)], false, false);
+        assert!(dirt.is_empty());
+        assert_eq!(state.presents_state().unwrap().wrapped, 4);
+
+        // 2) After 9:00 AM, visitor contact pops a wrapped box open with flying
+        //    lid + confetti and transitions it to Opened.
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(9, 15, 0).unwrap().with_date(xmas),
+            )],
+            Duration::ZERO,
+        );
+        assert!(state.presents_state().unwrap().unwrap_ready);
+        let first_pos = state
+            .arena
+            .world()
+            .and_then(|w| state.presents.poses(w).next().map(|(_, p, _)| p))
+            .unwrap();
+        let _ = state
+            .presents
+            .step(&mut state.arena, layout, &[(first_pos, 1.5)], true, false);
+        assert!(!state.presents.lids.is_empty());
+        assert!(!state.presents.confetti.is_empty());
+        assert!(state.presents_state().unwrap().opening >= 1);
+        for _ in 0..crate::presents::OPENING_TICKS + 4 {
+            ClockScenario::step(&mut state, &[], DT);
+            let _ = ClockScenario::render_frame(&state);
+        }
+        assert!(state.presents_state().unwrap().opened >= 1);
+
+        // 3) Duck raised-bank lift keeps boxes on top of a newly raised bank,
+        //    while an opened box pushed past a cliff edge falls and retires.
+        let bank_top = layout.floor_y + 4.5;
+        let slabs = [(
+            Vec2::new(layout.bounds_min.x, layout.bounds_min.y),
+            Vec2::new(layout.bounds_max.x, bank_top),
+        )];
+        state
+            .presents
+            .lift_onto_slabs(&mut state.arena, layout, &slabs);
+        for (p, pos, _) in state.presents.poses(state.arena.world().unwrap()) {
+            assert!(pos.y - p.half.y >= bank_top - 0.05);
+        }
+
+        // 4) At 2:00 PM (14:00), all remaining presents crumble and deposit
+        //    real CLOCK_DIRT into SoilHabitat.
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(14, 0, 0).unwrap().with_date(xmas),
+            )],
+            Duration::ZERO,
+        );
+        let soil_before = state.grass_state().soil_added;
+        for _ in 0..(crate::presents::DIRT_TICKS as usize + 65) {
+            ClockScenario::step(&mut state, &[], DT);
+            let _ = ClockScenario::render_frame(&state);
+        }
+        assert_eq!(state.presents_count(), 0);
+        assert!(
+            state.grass_state().soil_added > soil_before,
+            "expected remaining presents to deposit real CLOCK_DIRT into soil"
+        );
+
+        // 5) Rebooting after 2:00 PM on Dec 25 does NOT re-seed presents.
+        let after_2pm = dated_clock(
+            ClockReading::new(15, 0, 0).unwrap().with_date(xmas),
+            ClockEventProfile::Calm,
+            16.0 / 9.0,
+            19,
+        );
+        assert_eq!(after_2pm.presents_count(), 0);
+    }
+
+    #[test]
+    fn manual_presents_preview_actions_seed_unwrap_and_decay_anytime() {
+        use engine_common::ClockPresentsAction;
+
+        let july = ClockDate::new(2026, 7, 10).unwrap();
+        let mut state = dated_clock(
+            ClockReading::new(12, 0, 0).unwrap().with_date(july),
+            ClockEventProfile::Off,
+            16.0 / 9.0,
+            23,
+        );
+        assert_eq!(state.presents_count(), 0);
+
+        // `Unwrap` seeds presents if none exist and enables morning contact immediately.
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::presents(ClockPresentsAction::Unwrap)],
+            Duration::ZERO,
+        );
+        let summary = state.presents_state().unwrap();
+        assert_eq!(summary.total, 4);
+        assert_eq!(summary.wrapped, 4);
+        assert!(summary.unwrap_ready);
+
+        // `Decay` turns all remaining boxes to real floor soil dirt on demand.
+        let soil_before = state.grass_state().soil_added;
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::presents(ClockPresentsAction::Decay)],
+            Duration::ZERO,
+        );
+        for _ in 0..(crate::presents::DIRT_TICKS as usize + 65) {
+            ClockScenario::step(&mut state, &[], DT);
+            let _ = ClockScenario::render_frame(&state);
+        }
+        assert_eq!(state.presents_count(), 0);
+        assert!(state.grass_state().soil_added > soil_before);
     }
 }

@@ -445,7 +445,9 @@ pub(crate) fn residents(frame: &mut RenderFrame, state: &ClockState, capture: bo
         for (at, angle) in state.stranded.fastenings(world, &state.grove) {
             stranded::inlay(frame, at, angle);
         }
-        presents::render(frame, &state.presents, world, capture, state.schedule.tick);
+        if capture {
+            presents::render(frame, &state.presents, world, true, state.schedule.tick);
+        }
     }
     for fixture in state.arena_fixtures() {
         for ball in &fixture.balls {
@@ -817,6 +819,14 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
                 flash,
             );
         }
+    }
+    // Draw persistent Christmas presents AFTER Duck custom-course banks so
+    // boxes lifted onto raised wooden banks are never occluded behind the bank
+    // sprite, while staying behind digits, shots, and creatures.
+    if let Some(world) = state.arena.world() {
+        presents::render(frame, &state.presents, world, false, state.schedule.tick);
+    } else if state.presents.has_effects() {
+        presents::render_effects(frame, &state.presents);
     }
     if let Some((_, player)) = state.player_duck_session() {
         frame.push_primitive(
