@@ -189,7 +189,7 @@ fn fixture() -> (ClockState, Crow, Environment<'static>) {
         Duration::ZERO,
     );
     let mut visit = state.crow_visit.take().unwrap();
-    let mut crow = visit.crows[0].take().unwrap();
+    let mut crow = visit.take_first();
     let env = Environment {
         ground_available: true,
         water: None,

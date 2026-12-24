@@ -76,6 +76,20 @@ pub(crate) const fn crow(member: usize) -> Bird {
     )
 }
 
+/// The body of a player- or brain-controlled Joust crow `member` in the arena.
+pub(crate) const fn joust_crow_member(member: usize) -> Bird {
+    assert!(member < MAX_CROWS, "a visit's crow");
+    Bird::new(
+        canonical::CROW.start + member as u64,
+        crate::arena::JOUST_CROW,
+    )
+}
+
+/// The body of a single player-controlled Joust crow in the arena.
+pub(crate) const fn joust_crow() -> Bird {
+    joust_crow_member(0)
+}
+
 /// The body of the crow at the chess board, in the arena.
 pub(crate) const CHESS_CROW: Bird = Bird::new(canonical::CHESS_CROW.start, crate::arena::BIRD);
 
@@ -93,6 +107,14 @@ impl Bird {
     #[cfg(test)]
     pub fn id(self) -> BodyId {
         self.id
+    }
+
+    pub(super) fn body_id(self) -> BodyId {
+        self.id
+    }
+
+    pub(super) fn collider_id(self) -> ColliderId {
+        self.collider()
     }
 
     fn collider(self) -> ColliderId {
@@ -268,6 +290,17 @@ impl Perches {
                     *groups = meets;
                 }
             }
+        }
+    }
+
+    /// Removes every placed perch from `world` (used when switching a live
+    /// visit from scripted one-way perches to solid neural Joust digits).
+    pub fn clear(&mut self, world: &mut PhysicsWorld) {
+        for (column, placed) in self.placed.iter_mut().enumerate() {
+            if placed.take().is_some() {
+                world.remove_entity(perch_entity(column));
+            }
+            self.groups[column] = CollisionGroups::ALL;
         }
     }
 

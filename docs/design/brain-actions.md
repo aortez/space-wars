@@ -70,6 +70,23 @@ Zero is neutral for every slot. Every creature brain requires move and jump,
 and can declare run or dive required too. Binding checks those requirements
 against the body's controls before its first decision.
 
+### Crow controls v1
+
+A Clock Crow brain records `crow_controls_v1` and four post-activation values
+in [−1, 1] (see [Clock Crow design](clock-crow-brain.md)). The decoder
+releases every slot and records an invalid decision if any value is outside
+that interval, non-finite, or the vector has the wrong length.
+
+| Slot | Meaning |
+| --- | --- |
+| 0 · move_x | Continuous horizontal thrust in flight or waddle/skid on a perch or floor, rounded to thousandths. |
+| 1 · flap_y | Continuous vertical flap bias in [−1, 1] sampled when a flap triggers (+1 full climb, 0 gentle neutral Joust flap, −1 full dive-flap), rounded to thousandths. |
+| 2 · flap | Held above zero; while grounded/perched a fresh press launches a Duck-style variable-height leg jump (wings folded), and releasing then pressing again midair fires discrete Joust wingbeats (no auto-repeat while held). |
+| 3 · peck | Held above zero; a fresh press triggers a ground/perch peck or a midair peck/head-bob attempt. |
+
+Zero is neutral for every slot. Every crow brain requires `move_x`, `flap_y`,
+`flap`, and `peck`.
+
 ## Goals and final controls
 
 The complete brain is accountable for the controls applied to its actor. A

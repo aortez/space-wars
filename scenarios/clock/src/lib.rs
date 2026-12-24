@@ -102,12 +102,13 @@ pub use digits::{
 };
 
 pub use chess::RemoteRole as ClockChessRemoteRole;
+pub use crow::episode as crow_training;
 use engine_common::{
-    Action, ClockAfterglow, ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventKind,
-    ClockEventProfile, ClockEvents, ClockFont, ClockFontPool, ClockFontSettings, ClockLampMode,
-    ClockLifePreset, ClockMarqueeMessage, ClockMarqueePreset, ClockRainAmount, ClockSettings,
-    ClockSnowAmount, ClockTheme, ClockThemeChoice, ClockTimeFormat, Observation, RenderFrame,
-    Scenario, StepResult, TickModel,
+    Action, ClockAfterglow, ClockCrowBrainMode, ClockCrowWaterTolerance, ClockDuckBrainMode,
+    ClockEventKind, ClockEventProfile, ClockEvents, ClockFont, ClockFontPool, ClockFontSettings,
+    ClockLampMode, ClockLifePreset, ClockMarqueeMessage, ClockMarqueePreset, ClockRainAmount,
+    ClockSettings, ClockSnowAmount, ClockTheme, ClockThemeChoice, ClockTimeFormat, Observation,
+    RenderFrame, Scenario, StepResult, TickModel,
 };
 pub use events::cell_swap::{CELL_SWAP_FADE_TICKS, CELL_SWAP_MAX_TICKS, CELL_SWAP_TICKS};
 pub use events::digit_slide::DIGIT_SLIDE_TICKS;
@@ -189,7 +190,7 @@ pub fn chess_uses_compact_face(aspect_ratio: f32) -> bool {
     Layout::new(aspect_ratio).compact_chess_face().is_some()
 }
 
-pub const CLOCK_ACTION_VERSION: u16 = 20;
+pub const CLOCK_ACTION_VERSION: u16 = 21;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
 pub const CLOCK_ACTION_CONFIGURE: u32 = 4;
@@ -201,13 +202,15 @@ pub const CLOCK_ACTION_SET_TIME_UNKNOWN: u32 = 9;
 // Kind 10 carried a theme on its own (#457) until the theme became a setting
 // (#458). It is not reused.
 pub const CLOCK_ACTION_ACTIVITY: u32 = 11;
-pub use player::ClockDuckInput;
+pub const CLOCK_ACTION_TOGGLE_PLAYER_CROW: u32 = 12;
+pub const CLOCK_ACTION_PLAYER_CROW_INPUT: u32 = 13;
+pub use player::{ClockCrowInput, ClockDuckInput};
 pub const CLOCK_OBSERVATION_VERSION: u16 = 2;
 
 const DEFAULT_ASPECT_RATIO: f32 = 800.0 / 480.0;
 const MIN_ASPECT_RATIO: f32 = 0.25;
 const MAX_ASPECT_RATIO: f32 = 4.0;
-const CONFIGURE_HEADER: usize = 21;
+const CONFIGURE_HEADER: usize = 22;
 const MIN_CONFIGURE_BYTES: usize = CONFIGURE_HEADER + 1;
 const MAX_CONFIGURE_BYTES: usize = CONFIGURE_HEADER + engine_common::MAX_CLOCK_MESSAGE_BYTES;
 
@@ -267,6 +270,8 @@ pub enum ClockAction {
     NextEvent,
     TogglePlayerDuck(u8),
     PlayerDuckInput(ClockDuckInput),
+    TogglePlayerCrow(u8),
+    PlayerCrowInput(ClockCrowInput),
     /// A numbered choice from a menu of activities (#409).
     Activity(ActivityRequest),
 }
@@ -309,6 +314,7 @@ impl ClockAction {
         payload.push(settings.snow_amount as u8);
         payload.push(settings.afterglow as u8);
         payload.push(settings.life_preset as u8);
+        payload.push(settings.crow_brains as u8);
         debug_assert_eq!(payload.len(), CONFIGURE_HEADER);
         payload.extend_from_slice(settings.marquee_message.as_str().as_bytes());
         Action::scenario(CLOCK_ACTION_CONFIGURE, payload)
@@ -359,6 +365,12 @@ impl ClockAction {
             }
             (CLOCK_ACTION_PLAYER_DUCK_INPUT, 16) => {
                 ClockDuckInput::decode(&payload[2..]).map(Self::PlayerDuckInput)
+            }
+            (CLOCK_ACTION_TOGGLE_PLAYER_CROW, 3) if (1..=2).contains(&payload[2]) => {
+                Some(Self::TogglePlayerCrow(payload[2]))
+            }
+            (CLOCK_ACTION_PLAYER_CROW_INPUT, 17) => {
+                ClockCrowInput::decode(&payload[2..]).map(Self::PlayerCrowInput)
             }
             (CLOCK_ACTION_ACTIVITY, 14) => Self::decode_activity(&payload[2..]),
             (CLOCK_ACTION_NEXT_EVENT, 2) => Some(Self::NextEvent),
@@ -437,6 +449,7 @@ impl ClockAction {
                     snow_amount: *ClockSnowAmount::ALL.get(usize::from(payload[18]))?,
                     crow_water_tolerance: *ClockCrowWaterTolerance::ALL
                         .get(usize::from(payload[14]))?,
+                    crow_brains: *ClockCrowBrainMode::ALL.get(usize::from(payload[21]))?,
                     duck_brains: *ClockDuckBrainMode::ALL.get(usize::from(payload[17]))?,
                     lamps: *ClockLampMode::ALL.get(usize::from(payload[15]))?,
                     afterglow: *ClockAfterglow::ALL.get(usize::from(payload[19]))?,
@@ -580,6 +593,7 @@ pub struct ClockConfig {
     pub rain_amount: ClockRainAmount,
     pub snow_amount: ClockSnowAmount,
     pub crow_water_tolerance: ClockCrowWaterTolerance,
+    pub crow_brains: ClockCrowBrainMode,
     pub duck_brains: ClockDuckBrainMode,
     pub lamps: ClockLampMode,
     pub afterglow: ClockAfterglow,
@@ -616,6 +630,7 @@ impl Default for ClockConfig {
             rain_amount: ClockRainAmount::default(),
             snow_amount: ClockSnowAmount::default(),
             crow_water_tolerance: ClockCrowWaterTolerance::default(),
+            crow_brains: ClockCrowBrainMode::default(),
             duck_brains: ClockDuckBrainMode::default(),
             lamps: ClockLampMode::default(),
             afterglow: ClockAfterglow::default(),
@@ -652,6 +667,7 @@ impl ClockConfig {
             rain_amount: self.rain_amount,
             snow_amount: self.snow_amount,
             crow_water_tolerance: self.crow_water_tolerance,
+            crow_brains: self.crow_brains,
             duck_brains: self.duck_brains,
             lamps: self.lamps,
             afterglow: self.afterglow,
@@ -722,6 +738,7 @@ pub struct ClockState {
     spider_visit: Option<spider::visit::SpiderVisit>,
     spider_accounting: spider::SpiderAccounting,
     crow_visit: Option<crow::CrowVisit>,
+    player_crow: Option<crow::PlayerCrow>,
     // How many crows the next crow visit brings, when `preview_crows` asks
     // for a number. Otherwise the admission draws it from the visit's seed.
     crow_visit_size: Option<usize>,
@@ -747,6 +764,7 @@ pub struct ClockState {
     /// The lamps' light along the floor, sampled every few ticks for drawing.
     floor_light: Vec<lamps::light::FloorSample>,
     player_duck_sequence: u64,
+    player_crow_sequence: u64,
     player_seed: u64,
     /// The answer to the latest activity request the run has taken.
     activity_answer: Option<ActivityAnswer>,
@@ -1170,6 +1188,7 @@ impl ClockState {
             rain_amount: self.config.rain_amount,
             snow_amount: self.config.snow_amount,
             crow_water_tolerance: self.config.crow_water_tolerance,
+            crow_brains: self.config.crow_brains,
             duck_brains: self.config.duck_brains,
             lamps: self.config.lamps,
             afterglow: self.config.afterglow,
@@ -1209,6 +1228,7 @@ impl ClockState {
         self.config.rain_amount = settings.rain_amount;
         self.config.snow_amount = settings.snow_amount;
         self.config.crow_water_tolerance = settings.crow_water_tolerance;
+        self.config.crow_brains = settings.crow_brains;
         self.config.duck_brains = settings.duck_brains;
         self.config.lamps = settings.lamps;
         self.config.afterglow = settings.afterglow;
@@ -1372,6 +1392,7 @@ impl ClockState {
         self.visitor_notice = None;
         self.chess_invite_pending_until = None;
         self.finish_crow_visit();
+        self.finish_player_crow();
         self.finish_chess_visit(Some(chess::Ending::Resized));
         self.chess_face_blend = 0.0;
         self.clear_stranded();
@@ -1780,7 +1801,7 @@ impl ClockState {
             Some(Refusal::Player)
         } else if self.duck_visit.is_some() {
             Some(Refusal::Duck)
-        } else if self.crow_visit.is_some() {
+        } else if self.crow_visit.is_some() || self.player_crow.is_some() {
             Some(Refusal::Crow)
         } else if self.spider_visit.is_some() {
             Some(Refusal::Spider)
@@ -2409,7 +2430,7 @@ impl ClockState {
                 | ClockEventKind::Chess
                 | ClockEventKind::Cocoa
                 | ClockEventKind::Life
-        ) && self.crow_visit.is_some())
+        ) && (self.crow_visit.is_some() || self.player_crow.is_some()))
             || (kind == ClockEventKind::Crow && self.event_kind() == Some(ClockEventKind::Cocoa))
     }
 
@@ -2441,6 +2462,7 @@ impl ClockState {
         kind == ClockEventKind::Spider
             && (self.duck_visit.is_some()
                 || self.crow_visit.is_some()
+                || self.player_crow.is_some()
                 || self
                     .event_kind()
                     .is_some_and(|kind| !spider::visit::compatible_event(kind)))
@@ -2475,6 +2497,7 @@ impl ClockState {
                     || self.chess_visit.is_some()
                     || self.duck_visit.is_some()
                     || self.crow_visit.is_some()
+                    || self.player_crow.is_some()
                     || self.spider.is_some()
                     || self.stranded.spaceling.is_some()
                     || self.ceiling.phase != ceiling::Phase::Closed))
@@ -3476,6 +3499,17 @@ impl ClockState {
                 self.active_event.as_ref().map(ActiveEvent::kind),
             );
         }
+        if let Some(crow) = &mut self.player_crow {
+            let world = self
+                .arena
+                .held_mut(arena::Owner::Crow)
+                .expect("the player crow's claim keeps a world");
+            crow.drive(
+                world,
+                &self.segments,
+                self.active_event.as_ref().map(ActiveEvent::kind),
+            );
+        }
         // A stranded spaceling's perch goes where it stands or is going, and
         // its body takes what it does next.
         let around = self.stranded_view();
@@ -3773,8 +3807,36 @@ impl ClockState {
         }
     }
 
+    pub(crate) fn crow_ground_available(&self) -> bool {
+        self.duck_visit.is_none()
+            && (self.floor.mode() == engine_common::ClockFloorMode::Closed
+                || (matches!(self.active_event, Some(ActiveEvent::Snow(_)))
+                    && self
+                        .arena
+                        .vacant
+                        .as_ref()
+                        .and_then(events::duck::ArenaTerrain::responsive_floor)
+                        .is_some_and(|floor| floor.opening <= 1e-6))
+                || matches!(&self.active_event, Some(ActiveEvent::Aquarium(event)) if event.floor.opening <= 1e-6)
+                || matches!(&self.active_event, Some(ActiveEvent::Rain(rain))
+                    if rain.responsive_floor().is_some_and(|floor| floor.opening <= 1e-6)))
+    }
+
     fn update_crow(&mut self, advance: bool) {
         let kind = self.event_kind();
+        if let Some(player_crow) = &mut self.player_crow {
+            let world = self
+                .arena
+                .held_mut(arena::Owner::Crow)
+                .expect("the player crow's claim keeps a world");
+            if advance {
+                player_crow.step(world, kind);
+            } else {
+                player_crow.synchronize(world, &self.segments, kind);
+            }
+            return;
+        }
+        let ground_available = self.crow_ground_available();
         let Some(crow) = &mut self.crow_visit else {
             return;
         };
@@ -3783,31 +3845,20 @@ impl ClockState {
             treetops: std::array::from_fn(|i| self.grove.get(i)?.treetop(self.arena.world()?)),
             // A course or moving panel is not the ordinary level ground. The
             // crow yields immediately instead of standing on imaginary support.
-            ground_available: self.duck_visit.is_none()
-                && (self.floor.mode() == engine_common::ClockFloorMode::Closed
-                    || (matches!(self.active_event, Some(ActiveEvent::Snow(_)))
-                        && self
-                            .arena
-                            .vacant
-                            .as_ref()
-                            .and_then(events::duck::ArenaTerrain::responsive_floor)
-                            .is_some_and(|floor| floor.opening <= 1e-6))
-                    || matches!(&self.active_event, Some(ActiveEvent::Aquarium(event)) if event.floor.opening <= 1e-6)
-                    || matches!(&self.active_event, Some(ActiveEvent::Rain(rain))
-                        if rain.responsive_floor().is_some_and(|floor| floor.opening <= 1e-6))),
+            ground_available,
             // The visit adds what each crow's companions have claimed.
             claimed: crow::Claimed::default(),
         };
+        let world = self
+            .arena
+            .held_mut(arena::Owner::Crow)
+            .expect("the crow's claim keeps a world");
         if advance {
-            let world = self
-                .arena
-                .held_mut(arena::Owner::Crow)
-                .expect("the crow's claim keeps a world");
             if crow.step(&self.segments, kind, environment, world) {
                 self.finish_crow_visit();
             }
         } else {
-            crow.synchronize(&self.segments, kind, environment);
+            crow.synchronize(&self.segments, kind, environment, world);
         }
     }
 
@@ -4064,6 +4115,7 @@ impl Scenario for ClockScenario {
             spider_visit: None,
             spider_accounting: spider::SpiderAccounting::default(),
             crow_visit: None,
+            player_crow: None,
             crow_visit_size: None,
             last_snow: None,
             chess: chess::Exhibition::with_fixture(
@@ -4078,6 +4130,7 @@ impl Scenario for ClockScenario {
             lamps: lamps::Lamps::new(seed),
             floor_light: Vec::new(),
             player_duck_sequence: 0,
+            player_crow_sequence: 0,
             player_seed: seed ^ 0x504c_4159_4455_434b,
             activity_answer: None,
             font_rng: StdRng::seed_from_u64(seed ^ 0x464f_4e54),
@@ -4110,6 +4163,8 @@ impl Scenario for ClockScenario {
                 ClockAction::NextEvent => state.next_event(),
                 ClockAction::TogglePlayerDuck(player) => state.toggle_player_duck(player),
                 ClockAction::PlayerDuckInput(input) => state.apply_player_duck_input(input),
+                ClockAction::TogglePlayerCrow(player) => state.toggle_player_crow(player),
+                ClockAction::PlayerCrowInput(input) => state.apply_player_crow_input(input),
                 ClockAction::Activity(request) => state.apply_activity(request),
             }
         }

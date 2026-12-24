@@ -3,8 +3,8 @@ use super::*;
 
 mod creature;
 pub use creature::{
-    CREATURE_OBJECT_WIDTH, CREATURE_SELF_FEATURES, CreatureBody, CreatureContext, CreatureLandmark,
-    CreatureObservation,
+    CREATURE_OBJECT_WIDTH, CREATURE_SELF_FEATURES, CROW_EXTRA_FEATURES, CreatureBody,
+    CreatureContext, CreatureLandmark, CreatureObservation,
 };
 
 pub const BAND_EDGES_BODY_LENGTHS: [f32; 24] = [

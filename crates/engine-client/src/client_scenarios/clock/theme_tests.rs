@@ -40,6 +40,7 @@ fn face(
         benchmark: None,
         stations: Default::default(),
         duck_brain: None,
+        crow_brain: None,
     }
 }
 

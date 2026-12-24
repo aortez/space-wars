@@ -258,6 +258,8 @@ pub(super) enum AnalyzeSuiteArg {
     Curriculum2d,
     #[value(name = "1d")]
     Classic1d,
+    #[value(name = "clock-crow")]
+    ClockCrow,
     #[value(name = "spaceling-flat")]
     SpacelingFlat,
     #[value(name = "spaceling-planet")]
@@ -273,6 +275,7 @@ pub(super) enum OutputFormat {
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(super) enum Recipe {
     DuckClock,
+    CrowClock,
     SpacelingFlat,
     SpacelingPlanet,
 }
@@ -281,6 +284,7 @@ impl Recipe {
     const fn task(self) -> CreatureTask {
         match self {
             Self::DuckClock => CreatureTask::ClockDuck,
+            Self::CrowClock => CreatureTask::ClockCrow,
             Self::SpacelingFlat => CreatureTask::SpacelingFlat,
             Self::SpacelingPlanet => CreatureTask::SpacelingPlanet,
         }
@@ -290,7 +294,7 @@ impl Recipe {
 fn pattern(value: &str) -> Result<CoursePattern, String> {
     CoursePattern::parse_slug(value).ok_or_else(|| {
         format!(
-            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, flat-gaps, steps-boulders, platforms-jetpack, rough-shove, planet-loop, planet-ridges, planet-jetpack or planet-shove."
+            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, crow-perches, crow-digits, crow-forage, flat-gaps, steps-boulders, platforms-jetpack, rough-shove, planet-loop, planet-ridges, planet-jetpack or planet-shove."
         )
     })
 }
@@ -513,6 +517,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let mut config = match recipe {
                 Recipe::DuckClock => TrainerConfig::default(),
+                Recipe::CrowClock => TrainerConfig::clock_crow(),
                 Recipe::SpacelingFlat => TrainerConfig::spaceling_flat(),
                 Recipe::SpacelingPlanet => TrainerConfig::spaceling_planet(),
             };
@@ -586,6 +591,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let mut default_config = match recipe {
                 Recipe::DuckClock => TrainerConfig::curriculum_2d(),
+                Recipe::CrowClock => TrainerConfig::clock_crow(),
                 Recipe::SpacelingFlat => TrainerConfig::spaceling_flat(),
                 Recipe::SpacelingPlanet => TrainerConfig::spaceling_planet(),
             };
@@ -733,6 +739,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     AnalyzeSuiteArg::Auto => AnalysisSuite::Auto,
                     AnalyzeSuiteArg::Curriculum2d => AnalysisSuite::Curriculum2d,
                     AnalyzeSuiteArg::Classic1d => AnalysisSuite::Classic1d,
+                    AnalyzeSuiteArg::ClockCrow => AnalysisSuite::ClockCrow,
                     AnalyzeSuiteArg::SpacelingFlat => AnalysisSuite::SpacelingFlat,
                     AnalyzeSuiteArg::SpacelingPlanet => AnalysisSuite::SpacelingPlanet,
                 },

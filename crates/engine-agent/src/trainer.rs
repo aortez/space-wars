@@ -148,6 +148,20 @@ impl TrainerConfig {
         }
     }
 
+    /// Preset starting a Joust-flight Clock Crow curriculum run at Tier 0
+    /// (`CrowPerches`), advancing automatically through Tier 2 (`CrowForage`).
+    pub fn clock_crow() -> Self {
+        Self {
+            task: CreatureTask::ClockCrow,
+            case_mix: vec![CoursePattern::ClockCrow(
+                engine_common::ClockCrowCoursePattern::CrowPerches,
+            )],
+            cases_per_generation: 6,
+            auto_curriculum: true,
+            ..Self::default()
+        }
+    }
+
     /// Preset starting a Spacewars-scale flat Spaceling curriculum run at Tier 0
     /// (`FlatGaps`), advancing automatically through Tier 3 (`RoughShove`).
     pub fn spaceling_flat() -> Self {
@@ -273,6 +287,9 @@ impl Replay {
     }
     pub fn controls_at(&self, tick: u64) -> DuckControls {
         self.visit.control_at(tick)
+    }
+    pub fn action_at(&self, tick: u64) -> creature_task::CreatureAction {
+        self.visit.action_at(tick)
     }
     pub fn ticks(&self) -> u64 {
         self.visit.progress.tick
@@ -634,8 +651,10 @@ impl Trainer {
         }
         let pool = EpisodePool::new(config.worker_config()).map_err(reason)?;
         store::prepare(&dir)?;
+        let binding = creature_task::binding_for_task(config.task);
         seeds.extend(
-            (seeds.len()..config.population).map(|slot| C3Genome::random(config.seed, slot)),
+            (seeds.len()..config.population)
+                .map(|slot| C3Genome::random_for_binding(config.seed, slot, binding.clone())),
         );
         let population: Vec<_> = seeds.into_iter().map(Arc::new).collect();
         let state = store::Checkpoint::new(config, &population)?;
@@ -1818,10 +1837,14 @@ impl Trainer {
                 .take(config.population)
                 .cloned()
                 .collect::<Vec<_>>();
-            result.extend(
-                (result.len()..config.population)
-                    .map(|i| Arc::new(C3Genome::random(config.seed, i))),
-            );
+            let binding = creature_task::binding_for_task(config.task);
+            result.extend((result.len()..config.population).map(|i| {
+                Arc::new(C3Genome::random_for_binding(
+                    config.seed,
+                    i,
+                    binding.clone(),
+                ))
+            }));
             let first_child = result.len();
             let parent_ranges = selection::island_ranges(first_child, config.effective_islands());
             let arm_shares = if config.adaptive_mutation {

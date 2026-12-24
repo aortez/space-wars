@@ -207,6 +207,7 @@ fn masked_objects_do_not_affect_actions_and_inputs_are_checked() {
 fn observation() -> CreatureObservation {
     CreatureObservation {
         self_goal: [0.; CREATURE_SELF_FEATURES.len()],
+        crow_extras: [0.; CROW_EXTRA_FEATURES.len()],
         geometry: PolicyGeometry {
             cells: vec![[0., 0.]; 1472],
             rays: vec![[0.; 4]; 128],
@@ -217,6 +218,40 @@ fn observation() -> CreatureObservation {
         objects: [[0.; 18]; OBJECT_CAPACITY],
         object_sources: [None; OBJECT_CAPACITY],
     }
+}
+
+#[test]
+fn crow_binding_genome_roundtrips_infers_and_respects_goal_lesion() {
+    let model = C3Genome::random_for_binding(19, 0, BrainBinding::crow());
+    assert_eq!(model.binding().profile, CROW_PROFILE);
+    assert_eq!(model.binding().senses, CROW_SENSES);
+    let bytes = model.to_json().unwrap();
+    let loaded = C3Genome::from_json(&bytes).unwrap();
+    assert_eq!(loaded.id(), model.id());
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::crow())
+            .is_ok()
+    );
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::duck())
+            .is_err()
+    );
+
+    let mut obs = observation();
+    obs.self_goal[0] = 0.6;
+    obs.crow_extras = [1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0];
+    let mut state = C3State::default();
+    let intact = loaded.infer(&obs, &mut state).unwrap();
+    assert!(intact.iter().all(|v| (-1.0..=1.0).contains(v)));
+    let mut lesioned_state = C3State::default();
+    let no_goal = loaded
+        .infer_lesioned(&obs, &mut lesioned_state, C3Lesion::NoGoal)
+        .unwrap();
+    assert_ne!(intact, no_goal, "NoGoal lesion should alter crow output");
 }
 
 #[test]

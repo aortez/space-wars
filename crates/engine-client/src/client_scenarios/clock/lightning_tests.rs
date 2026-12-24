@@ -32,6 +32,7 @@ fn showers(viewport: Viewport, seed: u64) -> [ClockClientScenario; 2] {
             benchmark: None,
             stations: Default::default(),
             duck_brain: None,
+            crow_brain: None,
         }
     })
 }

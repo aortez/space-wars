@@ -1,9 +1,10 @@
 //! Evolvable polar policy for the creature senses and held control profile.
 use crate::model::{MAX_MODEL_BYTES, ModelError};
 use engine_common::brain_controls::{
-    BrainBinding, CREATURE_PROFILE, CREATURE_SENSES, CREATURE_SLOTS,
+    BrainBinding, CREATURE_PROFILE, CREATURE_SENSES, CREATURE_SLOTS, CROW_PROFILE, CROW_SENSES,
+    CROW_SLOTS,
 };
-use engine_rapier::world::polar::policy::CREATURE_SELF_FEATURES;
+use engine_rapier::world::polar::policy::{CREATURE_SELF_FEATURES, CROW_EXTRA_FEATURES};
 pub use engine_rapier::world::polar::{
     PolarSensor,
     policy::{CREATURE_OBJECT_WIDTH, CreatureObservation},
@@ -191,7 +192,10 @@ impl C3Lesion {
             Self::NoRays => observation.geometry.rays.fill([0.0; 4]),
             Self::NoObjects => observation.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
             Self::NoPrevCtrl => observation.self_goal[27..31].fill(0.0),
-            Self::NoGoal => observation.self_goal[..2].fill(0.0),
+            Self::NoGoal => {
+                observation.self_goal[..2].fill(0.0);
+                observation.crow_extras[4..7].fill(0.0);
+            }
             Self::None | Self::NoMemory | Self::NoSlowMem | Self::NoFastMem => {}
         }
     }
@@ -217,6 +221,7 @@ pub struct C3Genome {
 
 #[derive(Debug)]
 struct CompiledGenome {
+    is_crow: bool,
     encoder: CompiledCreatureEncoder,
     fusion1: PackedLinear,
     rec1_diag: [f32; TRUNK_UNITS],
@@ -388,13 +393,29 @@ fn tanh_trunk_into(pre: &[f32; TRUNK_UNITS], out: &mut [f32; TRUNK_UNITS]) {
     fast_tanh_16_into(c, c_dst.try_into().unwrap());
 }
 
-fn shapes() -> BTreeMap<String, Vec<usize>> {
+fn self_width_for_binding(binding: &BrainBinding) -> Option<usize> {
+    if binding.profile == CREATURE_PROFILE && binding.senses == CREATURE_SENSES {
+        Some(CREATURE_SELF_FEATURES.len())
+    } else if binding.profile == CROW_PROFILE && binding.senses == CROW_SENSES {
+        Some(CREATURE_SELF_FEATURES.len() + CROW_EXTRA_FEATURES.len())
+    } else {
+        None
+    }
+}
+
+fn shapes_for_binding(binding: &BrainBinding) -> Option<BTreeMap<String, Vec<usize>>> {
+    let self_width = self_width_for_binding(binding)?;
+    let heads = if binding.profile == CROW_PROFILE {
+        CROW_SLOTS.len()
+    } else {
+        CREATURE_SLOTS.len()
+    };
     let mut expected = encoder::creature_shapes(
-        CREATURE_SELF_FEATURES.len(),
+        self_width,
         CREATURE_OBJECT_WIDTH,
         TRUNK_UNITS,
         RECURRENT_UNITS,
-        CREATURE_SLOTS.len(),
+        heads,
     );
     expected.insert("rec1.weight".into(), vec![TRUNK_UNITS]);
     expected.insert("rec1.leak".into(), vec![TRUNK_UNITS]);
@@ -406,13 +427,18 @@ fn shapes() -> BTreeMap<String, Vec<usize>> {
         vec![LATCH_UNITS, RECURRENT_UNITS],
     );
     expected.insert("latch_gate.bias".into(), vec![LATCH_UNITS]);
-    expected
+    Some(expected)
 }
 
 impl C3Genome {
     pub fn random(seed: u64, candidate: usize) -> Self {
+        Self::random_for_binding(seed, candidate, BrainBinding::creature())
+    }
+
+    pub fn random_for_binding(seed: u64, candidate: usize, binding: BrainBinding) -> Self {
         let mut rng = EvolutionDraws::new(seed, 0, candidate, b"initial");
-        let weights = shapes()
+        let expected = shapes_for_binding(&binding).expect("supported C3 brain binding");
+        let weights = expected
             .into_iter()
             .map(|(name, shape)| {
                 // A fan-in scaled uniform initialization keeps wide spatial and fusion
@@ -456,7 +482,7 @@ impl C3Genome {
         Self::from_file(GenomeFile {
             version: 1,
             architecture: ARCHITECTURE.into(),
-            binding: BrainBinding::creature(),
+            binding,
             cadence_ticks: DECISION_TICKS,
             weights,
         })
@@ -507,10 +533,12 @@ impl C3Genome {
         let actor =
             DenseLinear::from_tensors(&file.weights["actor.weight"], &file.weights["actor.bias"])
                 .expect("validated C3 actor weights");
+        let is_crow = file.binding.senses == CROW_SENSES;
         Self {
             file,
             id: format!("{:x}", hash.finalize()),
             compiled: Arc::new(CompiledGenome {
+                is_crow,
                 encoder,
                 fusion1,
                 rec1_diag,
@@ -1003,25 +1031,29 @@ impl C3Genome {
         }
         let file: GenomeFile =
             serde_json::from_slice(bytes).map_err(|e| ModelError(e.to_string()))?;
+        let expected = shapes_for_binding(&file.binding)
+            .ok_or_else(|| ModelError("incompatible C3 genome contract".into()))?;
         if file.version != 1
             || file.architecture != ARCHITECTURE
-            || file.binding.profile != CREATURE_PROFILE
-            || file.binding.senses != CREATURE_SENSES
             || file.cadence_ticks != DECISION_TICKS
         {
             return Err(ModelError("incompatible C3 genome contract".into()));
         }
-        for required in ["move", "jump"] {
+        let required: &[&str] = if file.binding.profile == CROW_PROFILE {
+            &CROW_SLOTS
+        } else {
+            &["move", "jump"]
+        };
+        for slot in required {
             if !file
                 .binding
                 .required_controls
                 .iter()
-                .any(|slot| slot == required)
+                .any(|existing| existing == slot)
             {
-                return Err(ModelError(format!("C3 genome must require {required}")));
+                return Err(ModelError(format!("C3 genome must require {slot}")));
             }
         }
-        let expected = shapes();
         if file.weights.len() != expected.len() {
             return Err(ModelError("invalid C3 tensor count".into()));
         }
@@ -1162,6 +1194,21 @@ impl C3Genome {
         })
     }
 
+    fn pack_self_goal<'a>(
+        &self,
+        observation: &CreatureObservation,
+        buf: &'a mut [f32; CREATURE_SELF_FEATURES.len() + CROW_EXTRA_FEATURES.len()],
+    ) -> &'a [f32] {
+        let base = CREATURE_SELF_FEATURES.len();
+        buf[..base].copy_from_slice(&observation.self_goal);
+        if self.compiled.is_crow {
+            buf[base..].copy_from_slice(&observation.crow_extras);
+            &buf[..]
+        } else {
+            &buf[..base]
+        }
+    }
+
     fn forward(
         &self,
         observation: &CreatureObservation,
@@ -1170,14 +1217,17 @@ impl C3Genome {
         if !all_finite(&state.h1) || !all_finite(&state.hidden) {
             return Err(ModelError("invalid C3 recurrent state".into()));
         }
-        const FEAT_WIDTH: usize = CREATURE_SELF_FEATURES.len() + CREATURE_FEATURE_EXTRAS;
+        const MAX_SELF: usize = CREATURE_SELF_FEATURES.len() + CROW_EXTRA_FEATURES.len();
+        const FEAT_WIDTH: usize = MAX_SELF + CREATURE_FEATURE_EXTRAS;
+        let mut self_buf = [0.0_f32; MAX_SELF];
+        let self_slice = self.pack_self_goal(observation, &mut self_buf);
         let mut feat = [0.0_f32; FEAT_WIDTH];
         let feat_len = self
             .compiled
             .encoder
             .encode_features(
                 Inputs {
-                    self_goal: &observation.self_goal,
+                    self_goal: self_slice,
                     cells: &observation.geometry.cells,
                     rays: &observation.geometry.rays,
                     nearest: &observation.geometry.nearest,
@@ -1293,14 +1343,17 @@ impl C3Genome {
             }
         }
 
-        const FEAT_WIDTH: usize = CREATURE_SELF_FEATURES.len() + CREATURE_FEATURE_EXTRAS;
+        const MAX_SELF: usize = CREATURE_SELF_FEATURES.len() + CROW_EXTRA_FEATURES.len();
+        const FEAT_WIDTH: usize = MAX_SELF + CREATURE_FEATURE_EXTRAS;
+        let mut self_buf = [0.0_f32; MAX_SELF];
+        let self_slice = self.pack_self_goal(obs_ref, &mut self_buf);
         let mut feat = [0.0_f32; FEAT_WIDTH];
         let feat_len = self
             .compiled
             .encoder
             .encode_features(
                 Inputs {
-                    self_goal: &obs_ref.self_goal,
+                    self_goal: self_slice,
                     cells: &obs_ref.geometry.cells,
                     rays: &obs_ref.geometry.rays,
                     nearest: &obs_ref.geometry.nearest,

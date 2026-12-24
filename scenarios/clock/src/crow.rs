@@ -5,13 +5,17 @@
 //! tree offers its own living leader, with no extra body under the crow.
 pub(crate) mod body;
 mod environment;
+pub mod episode;
 pub(crate) mod flight;
+pub(crate) mod joust;
+mod polar;
 mod water_tolerance;
 pub(crate) use engine_common::ClockCrowPhase as Phase;
 use engine_common::{ClockCrowState, ClockCrowWaterTolerance, ClockEventKind};
 use engine_core::Vec2;
 use engine_rapier::world::PhysicsWorld;
 pub(crate) use environment::Environment;
+pub(crate) use joust::PlayerCrow;
 pub(crate) use water_tolerance::WaterTolerance;
 #[cfg(test)]
 mod behavior_tests;
@@ -932,20 +936,31 @@ impl Crow {
     }
 }
 
+enum CrowVisitMode {
+    Scripted {
+        /// The crows by member, which stays a crow's identity when others leave:
+        /// a crow that has left leaves its place empty.
+        crows: [Option<Crow>; MAX_CROWS],
+        perches: body::Perches,
+    },
+    Neural(Box<polar::NeuralCrowFlock>),
+}
+
 /// A visit of crows: one admission of up to [`MAX_CROWS`] birds, and the
-/// perches they share. A flock comes in together from one side, in a loose
-/// line, and then each crow goes its own way: it has its own body, flight,
-/// target, random stream, temperament and wetness, keeps out of the others'
-/// room, and leaves when it is done, and a crow that has left is not
-/// replaced. The crows come with the visit and step with it, so all that
-/// remain start for home by its deadline and none outlasts it. The visit is
-/// over when its last crow has left.
+/// perches (or solid digits for neural Joust flocks) they share. A flock comes
+/// in together from one side, in a loose line, and then each crow goes its own
+/// way: it has its own body, flight, target, random stream, temperament and
+/// wetness, keeps out of the others' room, and leaves when it is done, and a
+/// crow that has left is not replaced. The crows come with the visit and step
+/// with it, so all that remain start for home by its deadline and none
+/// outlasts it. The visit is over when its last crow has left.
 pub(crate) struct CrowVisit {
     layout: Layout,
-    /// The crows by member, which stays a crow's identity when others leave:
-    /// a crow that has left leaves its place empty.
-    crows: [Option<Crow>; MAX_CROWS],
-    perches: body::Perches,
+    seed: u64,
+    visit_id: u64,
+    water_tolerance: ClockCrowWaterTolerance,
+    from_left: bool,
+    mode: CrowVisitMode,
 }
 
 impl CrowVisit {
@@ -990,6 +1005,7 @@ impl CrowVisit {
             from_left = Some(crow.position.x < 0.0);
             crows[member] = Some(crow);
         }
+        let entered_left = from_left.unwrap_or(true);
         if let Some(from_left) = from_left.filter(|_| size > 1) {
             // How far in from the flock's side a crow is going; a crow with
             // nowhere to go crosses the whole face, so it leads.
@@ -1011,45 +1027,167 @@ impl CrowVisit {
         }
         Self {
             layout,
-            crows,
-            perches: body::Perches::default(),
+            seed,
+            visit_id,
+            water_tolerance,
+            from_left: entered_left,
+            mode: CrowVisitMode::Scripted {
+                crows,
+                perches: body::Perches::default(),
+            },
         }
     }
 
-    /// The crows that have not left, by member.
-    pub fn crows(&self) -> impl Iterator<Item = &Crow> {
-        self.crows.iter().flatten()
+    pub fn visit_id(&self) -> u64 {
+        self.visit_id
     }
 
-    /// The crow with the lowest member of those that have not left.
+    pub fn is_brain_controlled(&self) -> bool {
+        matches!(self.mode, CrowVisitMode::Neural(_))
+    }
+
+    pub fn active_members(&self) -> Vec<usize> {
+        match &self.mode {
+            CrowVisitMode::Scripted { crows, .. } => crows
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, crow)| crow.as_ref().map(|_| idx))
+                .collect(),
+            CrowVisitMode::Neural(flock) => flock.active_member_indices(),
+        }
+    }
+
+    pub fn claim_for_brain(
+        &mut self,
+        world: &mut PhysicsWorld,
+        segments: &[SegmentState],
+        event: Option<ClockEventKind>,
+        ground_available: bool,
+    ) -> bool {
+        let members = match &mut self.mode {
+            CrowVisitMode::Neural(_) => return true,
+            CrowVisitMode::Scripted { crows, perches } => {
+                let mut members = Vec::with_capacity(MAX_CROWS);
+                for (idx, slot) in crows.iter_mut().enumerate() {
+                    if let Some(crow) = slot.take() {
+                        crow.exit(world);
+                        members.push(idx);
+                    }
+                }
+                perches.clear(world);
+                members
+            }
+        };
+        if members.is_empty() {
+            return false;
+        }
+        let flock = polar::NeuralCrowFlock::new(
+            self.layout,
+            self.visit_id,
+            self.seed,
+            &members,
+            self.from_left,
+            self.water_tolerance,
+            segments,
+            event,
+            ground_available,
+            world,
+        );
+        self.mode = CrowVisitMode::Neural(Box::new(flock));
+        true
+    }
+
+    pub fn observe_member_into(
+        &self,
+        member: usize,
+        world: &PhysicsWorld,
+        sensor: &engine_rapier::world::polar::PolarSensor,
+        prev_controls: engine_common::brain_controls::CrowControls,
+        out: &mut engine_rapier::world::polar::policy::CreatureObservation,
+    ) -> Result<(), &'static str> {
+        let CrowVisitMode::Neural(flock) = &self.mode else {
+            return Err("crow visit is not brain-controlled");
+        };
+        flock.observe_member_into(member, world, sensor, prev_controls, out)
+    }
+
+    pub fn set_brain_controls(
+        &mut self,
+        member: usize,
+        controls: engine_common::brain_controls::CrowControls,
+    ) -> bool {
+        let CrowVisitMode::Neural(flock) = &mut self.mode else {
+            return false;
+        };
+        let Some(m) = flock.member_mut(member) else {
+            return false;
+        };
+        m.crow.set_controls(controls);
+        true
+    }
+
+    pub(crate) fn neural_crows(&self) -> Option<impl Iterator<Item = &PlayerCrow>> {
+        match &self.mode {
+            CrowVisitMode::Neural(flock) => Some(flock.members().map(|m| &m.crow)),
+            CrowVisitMode::Scripted { .. } => None,
+        }
+    }
+
+    /// The scripted crows that have not left, by member.
+    pub fn crows(&self) -> impl Iterator<Item = &Crow> {
+        let slice: &[Option<Crow>] = match &self.mode {
+            CrowVisitMode::Scripted { crows, .. } => crows.as_slice(),
+            CrowVisitMode::Neural(_) => &[],
+        };
+        slice.iter().flatten()
+    }
+
+    /// The scripted crow with the lowest member of those that have not left.
     pub fn first(&self) -> &Crow {
         self.crows()
             .next()
             .expect("a visit holds a crow until it is over")
     }
 
-    /// The crow with the lowest member of those that have not left, to
+    /// The scripted crow with the lowest member of those that have not left, to
     /// change.
     #[cfg(test)]
     pub fn first_mut(&mut self) -> &mut Crow {
-        self.crows
+        let CrowVisitMode::Scripted { crows, .. } = &mut self.mode else {
+            panic!("first_mut is only valid on scripted crow visits");
+        };
+        crows
             .iter_mut()
             .flatten()
             .next()
             .expect("a visit holds a crow until it is over")
     }
 
+    #[cfg(test)]
+    pub fn take_first(&mut self) -> Crow {
+        let CrowVisitMode::Scripted { crows, .. } = &mut self.mode else {
+            panic!("take_first is only valid on scripted crow visits");
+        };
+        crows[0].take().expect("a visit holds crow 0")
+    }
+
     /// How many perches the visit has placed in the arena.
     #[cfg(test)]
     pub fn perch_count(&self) -> usize {
-        self.perches.count()
+        match &self.mode {
+            CrowVisitMode::Scripted { perches, .. } => perches.count(),
+            CrowVisitMode::Neural(_) => 0,
+        }
     }
 
     /// Sends crow `member` home at once: at its next step it has left, as a
     /// crow does at the end of its departure.
     #[cfg(test)]
     pub fn send_home(&mut self, member: usize) {
-        let crow = self.crows[member].as_mut().expect("a crow of the visit");
+        let CrowVisitMode::Scripted { crows, .. } = &mut self.mode else {
+            panic!("send_home is only valid on scripted crow visits");
+        };
+        let crow = crows[member].as_mut().expect("a crow of the visit");
         crow.leave();
         crow.phase_tick = crow.duration;
     }
@@ -1068,45 +1206,49 @@ impl CrowVisit {
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
         environment: Environment<'_>,
+        world: &mut PhysicsWorld,
     ) {
-        for member in 0..MAX_CROWS {
-            let environment = self.around(member, environment);
-            if let Some(crow) = &mut self.crows[member] {
-                crow.synchronize(segments, event, environment);
+        match &mut self.mode {
+            CrowVisitMode::Scripted { crows, .. } => {
+                for member in 0..MAX_CROWS {
+                    let env = Environment {
+                        claimed: Claimed::by_others(crows, member),
+                        ..environment
+                    };
+                    if let Some(crow) = &mut crows[member] {
+                        crow.synchronize(segments, event, env);
+                    }
+                }
             }
+            CrowVisitMode::Neural(flock) => flock.synchronize(world, segments, event),
         }
     }
 
-    /// `environment` as crow `member` finds it, with what the visit's other
-    /// crows have claimed.
-    fn around<'a>(&self, member: usize, environment: Environment<'a>) -> Environment<'a> {
-        Environment {
-            claimed: Claimed::by_others(&self.crows, member),
-            ..environment
-        }
-    }
-
-    /// The visit's part of the tick before the arena's step: its perches take
-    /// the face as it is now, each holding the crows that stand on it, and
-    /// each crow's body the velocity the crow chose.
+    /// The visit's part of the tick before the arena's step: its perches (or
+    /// solid digits for neural flocks) take the face as it is now, and each
+    /// crow's body takes the velocity the crow chose.
     pub fn drive(
         &mut self,
         world: &mut PhysicsWorld,
         segments: &[SegmentState],
         event: Option<ClockEventKind>,
     ) {
-        let feet = self
-            .crows
-            .each_ref()
-            .map(|crow| crow.as_ref().map(|crow| crow.position));
-        self.perches.place(
-            world,
-            &perches(self.layout, segments, event),
-            &feet,
-            self.layout,
-        );
-        for crow in self.crows() {
-            crow.drive(world);
+        match &mut self.mode {
+            CrowVisitMode::Scripted { crows, perches: p } => {
+                let feet = crows
+                    .each_ref()
+                    .map(|crow| crow.as_ref().map(|crow| crow.position));
+                p.place(
+                    world,
+                    &perches(self.layout, segments, event),
+                    &feet,
+                    self.layout,
+                );
+                for crow in crows.iter().flatten() {
+                    crow.drive(world);
+                }
+            }
+            CrowVisitMode::Neural(flock) => flock.drive(world, segments, event),
         }
     }
 
@@ -1122,32 +1264,44 @@ impl CrowVisit {
         environment: Environment<'_>,
         world: &mut PhysicsWorld,
     ) -> bool {
-        let mut left = [false; MAX_CROWS];
-        for (member, left) in left.iter_mut().enumerate() {
-            let environment = self.around(member, environment);
-            if let Some(crow) = &mut self.crows[member] {
-                *left = crow.step(segments, event, environment, world);
+        match &mut self.mode {
+            CrowVisitMode::Scripted { crows, .. } => {
+                let mut left = [false; MAX_CROWS];
+                for (member, left) in left.iter_mut().enumerate() {
+                    let env = Environment {
+                        claimed: Claimed::by_others(crows, member),
+                        ..environment
+                    };
+                    if let Some(crow) = &mut crows[member] {
+                        *left = crow.step(segments, event, env, world);
+                    }
+                }
+                if crows
+                    .iter()
+                    .zip(left)
+                    .all(|(crow, left)| crow.is_none() || left)
+                {
+                    return true;
+                }
+                for (crow, left) in crows.iter_mut().zip(left) {
+                    if left && let Some(crow) = crow.take() {
+                        crow.exit(world);
+                    }
+                }
+                false
             }
+            CrowVisitMode::Neural(flock) => flock.step(segments, event, world),
         }
-        if self
-            .crows
-            .iter()
-            .zip(left)
-            .all(|(crow, left)| crow.is_none() || left)
-        {
-            return true;
-        }
-        for (crow, left) in self.crows.iter_mut().zip(left) {
-            if left && let Some(crow) = crow.take() {
-                crow.exit(world);
-            }
-        }
-        false
     }
 
     /// Each crow's diagnostics, by member.
     pub fn diagnostics(&self) -> Vec<ClockCrowState> {
-        self.crows().map(Crow::diagnostics).collect()
+        match &self.mode {
+            CrowVisitMode::Scripted { crows, .. } => {
+                crows.iter().flatten().map(Crow::diagnostics).collect()
+            }
+            CrowVisitMode::Neural(flock) => flock.diagnostics(),
+        }
     }
 }
 

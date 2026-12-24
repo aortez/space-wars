@@ -662,9 +662,10 @@ pub(crate) fn plant_actor_polygons(state: &ClockState) -> Vec<Vec<Vec2>> {
     let mut frame = RenderFrame::default();
     let layout = Layout::new(state.aspect_ratio());
     if let Some(visit) = &state.crow_visit {
-        for crow in visit.crows() {
-            crow::render(&mut frame, crow, layout, 0.0);
-        }
+        crow::render_visit(&mut frame, visit, layout, 0.0);
+    }
+    if let Some(crow) = &state.player_crow {
+        crow::render_player(&mut frame, crow, layout, 0.0, true);
     }
     if let Some(visit) = &state.chess_visit {
         chess::render_crow(&mut frame, visit, 0.0);
@@ -768,9 +769,10 @@ fn filled_polygons(frame: RenderFrame, z: i32) -> Vec<Vec<Vec2>> {
 fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
     let lights = state.appearance().lights;
     if let Some(visit) = &state.crow_visit {
-        for crow in visit.crows() {
-            crow::render(frame, crow, layout, lights);
-        }
+        crow::render_visit(frame, visit, layout, lights);
+    }
+    if let Some(crow) = &state.player_crow {
+        crow::render_player(frame, crow, layout, lights, true);
     }
     stranded::render(frame, state, layout);
     if let Some(fixture) = &state.spider {
@@ -812,15 +814,32 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
             );
         }
     }
+    let mut badge_row = 0.0;
     if let Some((_, player)) = state.player_duck_session() {
         frame.push_primitive(
             100,
             RenderPrimitive::Text(RenderText {
                 position: RenderPoint::new(
                     layout.bounds_max.x - 60.0 * layout.room_unit(),
-                    layout.bounds_max.y - 24.0 * layout.room_unit(),
+                    layout.bounds_max.y - (24.0 + badge_row * 18.0) * layout.room_unit(),
                 ),
                 text: format!("P{player} DUCK"),
+                color: state.appearance().label,
+                size: 14.0,
+                anchor: TextAnchor::Center,
+            }),
+        );
+        badge_row += 1.0;
+    }
+    if let Some((_, player)) = state.player_crow_session() {
+        frame.push_primitive(
+            100,
+            RenderPrimitive::Text(RenderText {
+                position: RenderPoint::new(
+                    layout.bounds_max.x - 60.0 * layout.room_unit(),
+                    layout.bounds_max.y - (24.0 + badge_row * 18.0) * layout.room_unit(),
+                ),
+                text: format!("P{player} CROW"),
                 color: state.appearance().label,
                 size: 14.0,
                 anchor: TextAnchor::Center,

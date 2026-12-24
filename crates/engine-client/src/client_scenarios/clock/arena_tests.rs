@@ -35,6 +35,7 @@ fn settled(viewport: Viewport, fixture: FixtureStart) -> ClockClientScenario {
         benchmark: None,
         stations: Default::default(),
         duck_brain: None,
+        crow_brain: None,
     }
 }
 
@@ -175,6 +176,7 @@ fn crowded(viewport: Viewport, x: [f32; 2]) -> ClockClientScenario {
         benchmark: None,
         stations: Default::default(),
         duck_brain: None,
+        crow_brain: None,
     };
     for _ in 0..120 {
         ClockScenario::step(&mut scenario.state, &[], Duration::from_millis(16));
@@ -428,6 +430,7 @@ fn both_adapters_draw_a_crow_resting_on_the_snowy_tree() {
         benchmark: None,
         stations: Default::default(),
         duck_brain: None,
+        crow_brain: None,
     };
     ClockScenario::step(
         &mut run.state,
