@@ -85,8 +85,9 @@ pub struct Collider {
     #[cfg_attr(feature = "serde-serialize", serde(skip, default = "next_shape_version"))]
     pub(crate) shape_version: u64,
     /// Inline cached radius when `shape` is a `Ball` with a finite non-negative
-    /// radius, or `-1.0` for non-balls / in-place mutated / deserialized shapes
-    /// (which fall back to `self.shape.as_typed_shape()`).
+    /// radius (`>= 0.0`), `-1.0` for a known non-ball, or `-2.0` when invalidated
+    /// (by `shape_mut`, deserialization, or a non-finite/negative ball radius) so
+    /// callers fall back to `self.shape`.
     #[cfg_attr(feature = "serde-serialize", serde(skip, default = "unknown_ball_radius"))]
     pub(crate) ball_radius: Real,
     pub(crate) mprops: ColliderMassProps,
@@ -571,6 +572,20 @@ impl Collider {
     #[inline(always)]
     pub(crate) fn ball_radius_unknown(&self) -> bool {
         self.ball_radius < -1.5
+    }
+
+    /// Returns the `Ball` radius without virtual dispatch for cached balls and
+    /// known non-balls, falling back to `self.shape.as_ball()` only when the
+    /// inline cache has been invalidated.
+    #[inline(always)]
+    pub(crate) fn ball_radius(&self) -> Option<Real> {
+        if let Some(r) = self.ball_radius_inline() {
+            Some(r)
+        } else if self.ball_radius_unknown() {
+            self.shape.as_ball().map(|b| b.radius)
+        } else {
+            None
+        }
     }
 
     /// A mutable reference to the geometric shape of this collider.

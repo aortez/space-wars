@@ -66,6 +66,12 @@ impl ThicknessCache {
 
     #[inline]
     fn get(&mut self, handle: ColliderHandle, collider: &Collider) -> Real {
+        // A cached `Ball` has `ccd_thickness() == radius` and is never a
+        // compound, so read it inline without touching `slots` or vtables.
+        if let Some(r) = collider.ball_radius_inline() {
+            return r;
+        }
+
         #[cfg(feature = "ccd-diagnostics")]
         if collider.shape.as_compound().is_some() {
             ccd_probe::compound_lookup();
@@ -257,7 +263,10 @@ struct ComovingPartition {
     /// Minimum margin across outliers without a `clear_disk`. If
     /// `margin1 + min_non_disk_margin > 0.0`, no non-disk outlier can hit.
     min_non_disk_margin: Real,
-    has_disk_outliers: bool,
+    disk_outlier_count: usize,
+    /// When `disk_outlier_count == 1`, holds `(margin, center, r_in)` so
+    /// `fast_skip_single_ball` checks it in O(1) without scanning `outliers`.
+    single_disk_outlier: Option<(Real, Vector, Real)>,
     /// Cached first static non-sensor polyline clear disk for fast outlier filtering.
     polyline_disk: Option<(ColliderHandle, Vector, Real)>,
 }
@@ -326,7 +335,8 @@ impl ComovingPartition {
         let mut slot_margins = core::mem::take(&mut thicknesses.comoving_margins);
         let mut non_disk_aabb: Option<Aabb> = None;
         let mut min_non_disk_margin = Real::INFINITY;
-        let mut has_disk_outliers = false;
+        let mut disk_outlier_count = 0usize;
+        let mut single_disk_outlier = None;
         let mut polyline_disk = None;
         let mut comoving_ccd = 0usize;
 
@@ -337,6 +347,7 @@ impl ComovingPartition {
             if !co.is_enabled() || (skip_sensors && co.is_sensor()) {
                 continue;
             }
+            let slot = handle.into_raw_parts().0;
             let rb = co.parent.map(|p| &bodies[p.handle]);
             let linvel = rb.map(|b| b.ccd_vels.linvel).unwrap_or_default();
             let angvel = rb.map(|b| b.ccd_vels.angvel).unwrap_or(0.0);
@@ -354,7 +365,6 @@ impl ComovingPartition {
                 Real::NEG_INFINITY
             };
 
-            let slot = handle.into_raw_parts().0;
             if slot < Self::BIT_LIMIT {
                 let s = slot as usize;
                 if s >= slot_margins.len() {
@@ -394,6 +404,7 @@ impl ComovingPartition {
             let is_stationary_body =
                 rb.is_none_or(|b| b.is_fixed() && b.pos.position == b.pos.next_position);
             let clear_disk = if !co.is_sensor()
+                && co.ball_radius_inline().is_none()
                 && is_stationary_body
                 && linvel == Vector::ZERO
                 && angvel == 0.0
@@ -410,8 +421,13 @@ impl ComovingPartition {
                 None
             };
 
-            if clear_disk.is_some() {
-                has_disk_outliers = true;
+            if let Some((center, r_in)) = clear_disk {
+                disk_outlier_count += 1;
+                single_disk_outlier = if disk_outlier_count == 1 {
+                    Some((margin, center, r_in))
+                } else {
+                    None
+                };
             } else {
                 min_non_disk_margin = min_non_disk_margin.min(margin);
                 non_disk_aabb = Some(match non_disk_aabb {
@@ -442,7 +458,8 @@ impl ComovingPartition {
             slot_margins,
             non_disk_aabb,
             min_non_disk_margin,
-            has_disk_outliers,
+            disk_outlier_count,
+            single_disk_outlier,
             polyline_disk,
         })
     }
@@ -483,10 +500,10 @@ impl ComovingPartition {
         }
         let margin1 = self.margin_for(ch1, co1, rb1, dt, thicknesses);
         let need_non_disk = margin1 + self.min_non_disk_margin <= 0.0;
-        if !need_non_disk && !self.has_disk_outliers {
+        if !need_non_disk && self.disk_outlier_count == 0 {
             return true;
         }
-        let Some(ball) = co1.shape.as_ball() else {
+        let Some(radius) = co1.ball_radius() else {
             return false;
         };
         if need_non_disk {
@@ -502,7 +519,7 @@ impl ComovingPartition {
             let new_linvel = rb1.ccd_vels.linvel
                 + (rb1.forces.force * rb1.mprops.effective_inv_mass) * dt;
             let p1 = rb1.pos.position.translation + new_linvel * dt;
-            let r = Vector::splat(ball.radius);
+            let r = Vector::splat(radius);
             let aabb1 = Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r));
             if let Some(nd_aabb) = self.non_disk_aabb
                 && aabb1.intersects(&nd_aabb)
@@ -516,7 +533,13 @@ impl ComovingPartition {
                     }
                 }
             }
-            if self.has_disk_outliers {
+            if let Some((disk_margin, center, r_in)) = self.single_disk_outlier {
+                if margin1 + disk_margin <= 0.0
+                    && !aabb_inside_clear_disk(&aabb1, rb1, dt, true, center, r_in)
+                {
+                    return false;
+                }
+            } else if self.disk_outlier_count > 0 {
                 for outlier in &self.outliers {
                     if let Some((center, r_in)) = outlier.clear_disk
                         && margin1 + outlier.margin <= 0.0
@@ -528,10 +551,18 @@ impl ComovingPartition {
             }
             return true;
         }
+        if let Some((disk_margin, center, r_in)) = self.single_disk_outlier {
+            if margin1 + disk_margin <= 0.0
+                && !ball_inside_clear_disk(co1, radius, rb1, dt, include_forces, center, r_in)
+            {
+                return false;
+            }
+            return true;
+        }
         for outlier in &self.outliers {
             if let Some((center, r_in)) = outlier.clear_disk
                 && margin1 + outlier.margin <= 0.0
-                && !ball_inside_clear_disk(co1, ball, rb1, dt, include_forces, center, r_in)
+                && !ball_inside_clear_disk(co1, radius, rb1, dt, include_forces, center, r_in)
             {
                 return false;
             }
@@ -591,8 +622,8 @@ fn static_polyline_clear_disk(
 
 #[inline(always)]
 fn compute_swept_aabb_fast(co: &Collider, pos1: &crate::math::Pose) -> Aabb {
-    if let Some(ball) = co.shape.as_ball() {
-        let r = Vector::splat(ball.radius);
+    if let Some(radius) = co.ball_radius() {
+        let r = Vector::splat(radius);
         let p0 = co.pos.translation;
         let p1 = pos1.translation;
         Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r))
@@ -609,7 +640,7 @@ fn compute_ball_swept_aabb_forced(
     vels: &crate::dynamics::RigidBodyVelocity<Real>,
     dt: Real,
 ) -> Option<Aabb> {
-    let ball = co.shape.as_ball()?;
+    let radius = co.ball_radius()?;
     if co_parent.pos_wrt_parent != crate::math::Pose::IDENTITY
         || rb.mprops.local_mprops.local_com != Vector::ZERO
     {
@@ -618,7 +649,7 @@ fn compute_ball_swept_aabb_forced(
     let p0 = co.pos.translation;
     let new_linvel = vels.linvel + (rb.forces.force * rb.mprops.effective_inv_mass) * dt;
     let p1 = rb.pos.position.translation + new_linvel * dt;
-    let r = Vector::splat(ball.radius);
+    let r = Vector::splat(radius);
     Some(Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r)))
 }
 
@@ -659,7 +690,7 @@ fn aabb_inside_clear_disk(
 #[inline]
 fn ball_inside_clear_disk(
     co: &Collider,
-    ball: &parry::shape::Ball,
+    ball_radius: Real,
     rb: &crate::dynamics::RigidBody,
     dt: Real,
     include_forces: bool,
@@ -684,7 +715,7 @@ fn ball_inside_clear_disk(
     };
     let r_com = (pos - com).abs();
     let rot_disp = (r_com.x + r_com.y) * ang_bound.min(2.0);
-    let max_reach = ball.radius + lin_disp + rot_disp + 1.0e-3;
+    let max_reach = ball_radius + lin_disp + rot_disp + 1.0e-3;
     let limit = r_in - max_reach;
     limit.is_finite() && limit > 0.0 && (pos - center).length_squared() < limit * limit
 }
@@ -1146,11 +1177,21 @@ impl CCDSolver {
             if let Some(co_parent) = co.parent {
                 let rb = &bodies[co_parent.handle];
                 if rb.is_ccd_active() {
-                    let rb_next_pos = &bodies[co_parent.handle].pos.next_position;
-                    let next_position = rb_next_pos * co_parent.pos_wrt_parent;
                     #[cfg(feature = "ccd-diagnostics")]
                     let bounds_span = PhaseSpan::new(Phase::Bounds);
-                    let swept_aabb = compute_swept_aabb_fast(co, &next_position);
+                    let swept_aabb = if let Some(radius) = co.ball_radius() {
+                        let p1 = if co_parent.pos_wrt_parent == crate::math::Pose::IDENTITY {
+                            rb.pos.next_position.translation
+                        } else {
+                            rb.pos.next_position * co_parent.pos_wrt_parent.translation
+                        };
+                        let r = Vector::splat(radius);
+                        let p0 = co.pos.translation;
+                        Aabb::new((p0 - r).min(p1 - r), (p0 + r).max(p1 + r))
+                    } else {
+                        let next_position = rb.pos.next_position * co_parent.pos_wrt_parent;
+                        co.shape.compute_swept_aabb(&co.pos, &next_position)
+                    };
                     #[cfg(feature = "ccd-diagnostics")]
                     drop(bounds_span);
                     #[cfg(feature = "ccd-diagnostics")]

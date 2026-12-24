@@ -17,15 +17,25 @@ impl PairBits {
     }
 
     #[inline]
-    fn location_raw(a: u32, b: u32) -> Option<(usize, u64)> {
-        let (lo, hi) = (a.min(b), a.max(b));
+    pub(crate) fn location_raw(a: u32, b: u32) -> Option<(u32, usize, u64)> {
+        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
         if hi >= Self::SLOT_LIMIT || lo == hi {
             return None;
         }
 
         // Row hi contains exactly the hi partners in 0..hi.
         let bit = (hi * (hi - 1) / 2 + lo) as usize;
-        Some((bit / 64, 1 << (bit % 64)))
+        Some((hi, bit >> 6, 1u64 << (bit & 63)))
+    }
+
+    /// Precomputed bit location for ordered slots `lo < hi`.
+    #[inline]
+    pub(crate) fn location_ordered_raw(lo: u32, hi: u32) -> Option<(usize, u64)> {
+        if hi >= Self::SLOT_LIMIT {
+            return None;
+        }
+        let bit = (hi * (hi - 1) / 2 + lo) as usize;
+        Some((bit >> 6, 1u64 << (bit & 63)))
     }
 
     #[inline]
@@ -41,45 +51,39 @@ impl PairBits {
         }
     }
 
-    /// Fast query for ordered slots `lo < hi` when `hi < SLOT_LIMIT` is checked.
     #[inline]
-    pub(crate) fn contains_ordered_raw(&self, lo: u32, hi: u32) -> Option<bool> {
-        if hi >= Self::SLOT_LIMIT {
-            return None;
-        }
-        let bit = (hi * (hi - 1) / 2 + lo) as usize;
-        let word = bit >> 6;
-        Some(word < self.0.len() && (self.0[word] & (1u64 << (bit & 63))) != 0)
+    pub(crate) fn contains_loc(&self, word: usize, mask: u64) -> bool {
+        self.0.get(word).is_some_and(|&w| (w & mask) != 0)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow_for_slot(&mut self, hi: u32) {
+        let rows = (hi as usize + 1).next_power_of_two();
+        self.0.resize((rows * (rows - 1) / 2).div_ceil(64), 0);
     }
 
     #[inline]
-    pub(crate) fn set_if_capacity_raw(&mut self, a: u32, b: u32) {
-        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-        let bit = (hi * (hi - 1) / 2 + lo) as usize;
-        let word = bit >> 6;
-        if word < self.0.len() {
-            self.0[word] |= 1u64 << (bit & 63);
-        } else {
-            let rows = (hi as usize + 1).next_power_of_two();
-            self.0.resize((rows * (rows - 1) / 2).div_ceil(64), 0);
-            self.0[word] |= 1u64 << (bit & 63);
+    pub(crate) fn set_loc(&mut self, hi: u32, word: usize, mask: u64) {
+        if word >= self.0.len() {
+            self.grow_for_slot(hi);
         }
+        self.0[word] |= mask;
     }
 
     #[inline]
-    pub(crate) fn contains_raw(&self, a: u32, b: u32) -> Option<bool> {
-        let (word, mask) = Self::location_raw(a, b)?;
-        Some(word < self.0.len() && (self.0[word] & mask) != 0)
+    pub(crate) fn remove_loc(&mut self, word: usize, mask: u64) {
+        if let Some(entry) = self.0.get_mut(word) {
+            *entry &= !mask;
+        }
     }
 
     /// Some(true) for a first visit, Some(false) for a repeat.
     #[inline]
     pub(crate) fn insert_raw(&mut self, a: u32, b: u32) -> Option<bool> {
-        let (word, mask) = Self::location_raw(a, b)?;
+        let (hi, word, mask) = Self::location_raw(a, b)?;
         if word >= self.0.len() {
-            let hi = a.max(b);
-            let rows = (hi as usize + 1).next_power_of_two();
-            self.0.resize((rows * (rows - 1) / 2).div_ceil(64), 0);
+            self.grow_for_slot(hi);
         }
         let first = self.0[word] & mask == 0;
         self.0[word] |= mask;
@@ -94,10 +98,8 @@ impl PairBits {
 
     #[inline]
     pub(crate) fn remove_raw(&mut self, a: u32, b: u32) {
-        if let Some((word, mask)) = Self::location_raw(a, b)
-            && word < self.0.len()
-        {
-            self.0[word] &= !mask;
+        if let Some((_, word, mask)) = Self::location_raw(a, b) {
+            self.remove_loc(word, mask);
         }
     }
 
