@@ -499,6 +499,15 @@ impl SurfaceSortieState {
     }
 
     fn hand_prompt(&self, player: usize, o: &SurfaceSortieObservation) -> Option<HudPrompt> {
+        if let Some(pad) = o.heavy_launch
+            && (pad.airborne
+                || pad.burning
+                || pad.harnessed
+                || pad.hand.is_some()
+                || !matches!(o.hand, Some(SurfaceHand::Holding { .. })))
+        {
+            return Some(heavy_launch_prompt(pad));
+        }
         if let Some(pad) = o.launch
             && (pad.airborne
                 || pad.burning
@@ -835,6 +844,138 @@ fn launch_prompt(pad: LaunchObservation) -> HudPrompt {
             HudPrompt::new("Nose clamped", "Back 2 m onto bank · hold X / K to launch")
         }
     }
+}
+
+fn heavy_launch_prompt(pad: HeavyLaunchObservation) -> HudPrompt {
+    if pad.broken {
+        return HudPrompt::warning("Pad failed", "Stay clear · R restarts");
+    }
+    if pad.airborne {
+        let fuel_frac = if pad.tank.capacity > 0. {
+            (pad.tank.fuel / pad.tank.capacity).clamp(0., 1.)
+        } else {
+            0.
+        };
+        if pad.escaped {
+            let title = if pad.harnessed {
+                format!("CREWED ESCAPE  {:.0} m", pad.height.max(0.))
+            } else {
+                format!("ESCAPED (BAILED)  {:.0} m", pad.height.max(0.))
+            };
+            let prompt = HudPrompt::new(
+                title,
+                format!(
+                    "{:.1} m/s > {:.1} m/s esc · {:.0} kg fuel",
+                    pad.speed,
+                    pad.escape_speed,
+                    pad.tank.fuel * 1000.
+                ),
+            );
+            return if pad.burning {
+                prompt.progress(fuel_frac)
+            } else {
+                prompt
+            };
+        }
+        if pad.burning {
+            return HudPrompt::new(
+                format!(
+                    "Crewed burn  {:.1} m · {:.1} m/s",
+                    pad.height.max(0.),
+                    pad.speed
+                ),
+                format!(
+                    "{:.0}/{:.0} kg fuel · A/D steers · S unlatches",
+                    pad.tank.fuel * 1000.,
+                    pad.tank.capacity * 1000.
+                ),
+            )
+            .progress(fuel_frac);
+        }
+        let status = if pad.harnessed {
+            "S / Down unlatches · R restarts"
+        } else {
+            "Harness detached · Space jetpack · R restarts"
+        };
+        return HudPrompt::new(
+            format!("Suborbital  apogee {:.1} m", pad.apogee),
+            format!(
+                "Now {:.1} m · {:.1}/{:.1} m/s esc · {status}",
+                pad.height.max(0.),
+                pad.speed,
+                pad.escape_speed
+            ),
+        );
+    }
+    if pad.hand.is_some() {
+        let title = if pad.locking_sled {
+            "Locking crawler sled"
+        } else if pad.pressing_fuel {
+            "Pressing 75 kg propellant"
+        } else if pad.harnessing {
+            "Latching pilot harness"
+        } else {
+            "Clamping heavy tank"
+        };
+        return HudPrompt::new(title, "Keep holding RB / J").progress(pad.progress);
+    }
+    if pad.sills.iter().any(Option::is_none) {
+        return HudPrompt::warning("Sill footing lost", "Valve closed · R restarts");
+    }
+    if pad.harnessed {
+        if pad.ready {
+            return HudPrompt::new(
+                "Crew strapped in · ready",
+                format!(
+                    "Hold X / K to launch ({:.0} kg, {:.1} s) · A/D steers · S unlatches",
+                    pad.tank.fuel * 1000.,
+                    pad.remaining
+                ),
+            );
+        }
+        if !pad.exhaust_clear {
+            return HudPrompt::warning(
+                "Exhaust blocked",
+                "S / Down unlatches · clear the pit beneath the nozzle",
+            );
+        }
+        return HudPrompt::warning(
+            "Tank dry",
+            "S / Down unlatches · press 75 kg workshop blocks into tank",
+        );
+    }
+    if !pad.sled_locked {
+        if pad.exhaust_clear {
+            return HudPrompt::new(
+                "Sled over trench",
+                "Stand beside right runner · hold RB / J for 1 s to lock",
+            );
+        }
+        return HudPrompt::new(
+            "Roll crawler sled",
+            "135 kg booster won't lift · Down / S grips sled handle · push left to gantry",
+        );
+    }
+    if !pad.mounted {
+        return HudPrompt::new(
+            "Mount dry 45 kg tank",
+            "Hop onto gantry · Down / S slides tank onto booster · RB / J clamps",
+        );
+    }
+    if pad.tank.fuel < pad.tank.capacity - 1e-4 && pad.feedstock_count > 0 {
+        return HudPrompt::new(
+            format!(
+                "Fuel  {:.0}/{:.0} kg",
+                pad.tank.fuel * 1000.,
+                pad.tank.capacity * 1000.
+            ),
+            "Pull 75 kg blocks toward tank · stand between · face tank + RB / J",
+        );
+    }
+    HudPrompt::new(
+        "Board crew deck",
+        "Hop atop the heavy tank, center boots, and hold RB / J to latch harness",
+    )
 }
 
 fn hand_button(player: usize) -> &'static str {

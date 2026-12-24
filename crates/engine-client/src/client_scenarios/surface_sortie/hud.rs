@@ -7,7 +7,7 @@ use engine_common::{
 use scenario_spacewars::{
     bases::stores::Store,
     surface_sortie::{
-        LaunchStage, SurfaceSortieState,
+        CrewLaunchStage, LaunchStage, SurfaceSortieState,
         hud::{HudPrompt, PlayerHud},
     },
 };
@@ -21,12 +21,18 @@ const SHADOW: RenderColor = RenderColor::rgb(0.02, 0.025, 0.045);
 const CONTROLLER_OFFSET: f32 = 18.;
 const ROW_HEIGHT: f32 = 17.;
 
+#[derive(Clone, Copy)]
+pub(super) enum AutoLaunchOverlay {
+    Small(LaunchStage),
+    Crew(CrewLaunchStage),
+}
+
 pub(super) fn frame_for_seats(
     state: &SurfaceSortieState,
     viewport: Viewport,
     seats: &[usize],
     tour: Option<&super::return_trip::HatchTour>,
-    auto_launch: Option<LaunchStage>,
+    auto_launch: Option<AutoLaunchOverlay>,
 ) -> RenderFrame {
     let players: Vec<_> = seats
         .iter()
@@ -37,8 +43,15 @@ pub(super) fn frame_for_seats(
             if seat == 0 {
                 if let Some(tour) = tour {
                     tour.describe(&mut hud);
-                } else if let Some(stage) = auto_launch {
-                    describe_auto_launch(state, stage, &mut hud);
+                } else if let Some(overlay) = auto_launch {
+                    match overlay {
+                        AutoLaunchOverlay::Small(stage) => {
+                            describe_auto_launch(state, stage, &mut hud);
+                        }
+                        AutoLaunchOverlay::Crew(stage) => {
+                            describe_auto_crew_launch(state, stage, &mut hud);
+                        }
+                    }
                 }
             }
             hud
@@ -79,6 +92,65 @@ fn describe_auto_launch(state: &SurfaceSortieState, stage: LaunchStage, hud: &mu
         progress: None,
         warning: false,
     });
+}
+
+fn describe_auto_crew_launch(
+    state: &SurfaceSortieState,
+    stage: CrewLaunchStage,
+    hud: &mut PlayerHud,
+) {
+    let pad = state.heavy_launch(0);
+    hud.mode = "AUTO LAUNCH";
+    hud.note = match stage {
+        CrewLaunchStage::Launched => "Autonomous crewed flight · R restarts".into(),
+        CrewLaunchStage::Stopped => "Autopilot halted · Take over or R restarts".into(),
+        _ => format!("{} · Any key takes over", auto_crew_launch_label(stage)),
+    };
+    if pad.is_some_and(|p| p.airborne) {
+        return;
+    }
+    if stage == CrewLaunchStage::Stopped {
+        hud.prompt = Some(HudPrompt {
+            title: "Autopilot halted".into(),
+            detail: "Pad blocked or broken · Manual control or R restarts".into(),
+            progress: None,
+            warning: true,
+        });
+        return;
+    }
+    if let Some(prompt) = hud.prompt.as_mut()
+        && pad.is_some_and(|p| p.hand.is_some())
+    {
+        prompt.detail = "Autonomous work · Any control takes over".into();
+        return;
+    }
+    hud.prompt = Some(HudPrompt {
+        title: format!("Auto · {}", auto_crew_launch_label(stage)),
+        detail: "Any control takes manual command · R restarts".into(),
+        progress: None,
+        warning: false,
+    });
+}
+
+fn auto_crew_launch_label(stage: CrewLaunchStage) -> &'static str {
+    match stage {
+        CrewLaunchStage::ApproachSled => "Approaching crawler sled",
+        CrewLaunchStage::GripSled => "Gripping sled handle",
+        CrewLaunchStage::RollSled => "Rolling booster over pit",
+        CrewLaunchStage::LockSled => "Locking crawler sled",
+        CrewLaunchStage::ClimbGantry => "Climbing gantry deck",
+        CrewLaunchStage::GripTank => "Gripping dry heavy tank",
+        CrewLaunchStage::SeatTank => "Seating tank on booster",
+        CrewLaunchStage::ClampTank => "Clamping tank to booster",
+        CrewLaunchStage::FetchBlock => "Fetching 75 kg block",
+        CrewLaunchStage::CarryBlock => "Hauling block to tank",
+        CrewLaunchStage::PressBlock => "Pressing 75 kg propellant",
+        CrewLaunchStage::BoardTank => "Boarding crew deck",
+        CrewLaunchStage::LatchHarness => "Latching crew harness",
+        CrewLaunchStage::Ignite => "Firing crewed escape burn",
+        CrewLaunchStage::Launched => "Burn complete",
+        CrewLaunchStage::Stopped => "Halted",
+    }
 }
 
 fn auto_launch_label(stage: LaunchStage) -> &'static str {

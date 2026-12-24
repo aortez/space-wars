@@ -5,7 +5,9 @@ The opt-in `spacewars-escape` sortie extends
 propulsion: a spent `0.0 s` salvaged thruster, a refillable `12.5 kg`
 `PropellantTank`, and two `11.25 kg` workshop-equivalent floorboards that
 the pilot presses into real propellant mass to achieve hyperbolic planetary
-escape from Spacewars' rotating 60 m planet.
+escape from Spacewars' rotating 60 m planet. For the Tier-2 crewed heavy
+booster that carries the `250.7 kg` armored spaceling itself into space,
+see [crewed planetary escape](spacewars-crewed-escape.md).
 
 ```sh
 cargo run --locked --profile ci -p engine-client -- --scenario spacewars-escape --seed 42

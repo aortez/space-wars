@@ -29,15 +29,26 @@ pub struct VerticalFlight {
     clamp: JointId,
 }
 
-/// Follow an intact single-hop anchor from a pegged sill to its rigid ground
-/// body. Lets operators, guides, and casing lips bear either directly on
-/// terrain or on timber sills anchored to that same terrain.
-pub(in crate::spaceling) fn ground_root(world: &PhysicsWorld, body: BodyId) -> BodyId {
-    world
-        .joints_on(body)
-        .filter_map(|id| world.connection(id))
-        .find(|c| c.failure.is_none() && c.body == body)
-        .map_or(body, |c| c.root_body)
+/// Follow intact structural anchors from a pegged sill or gantry deck up to
+/// its rigid ground body. Lets operators, guides, gantry decks, and casing
+/// lips bear either directly on terrain or on multi-course timber structures
+/// anchored to that same terrain. Any broken link stops at a dynamic body.
+pub(in crate::spaceling) fn ground_root(world: &PhysicsWorld, mut body: BodyId) -> BodyId {
+    for _ in 0..8 {
+        let Some(parent) = world
+            .joints_on(body)
+            .filter_map(|id| world.connection(id))
+            .find(|c| c.failure.is_none() && c.body == body)
+            .map(|c| c.root_body)
+        else {
+            break;
+        };
+        if parent == body {
+            break;
+        }
+        body = parent;
+    }
+    body
 }
 
 impl LaunchCradle {
