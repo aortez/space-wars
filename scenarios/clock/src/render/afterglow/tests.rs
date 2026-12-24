@@ -194,6 +194,30 @@ fn light_spells_the_latest_time_in_the_active_font_even_before_the_pieces_return
 }
 
 #[test]
+fn pieces_cross_the_lit_colon_without_a_style_change_reordering_the_shade() {
+    let mut state = start(ClockEventKind::Falling, ClockFont::Classic);
+    advance(&mut state, 150);
+    assert!(state.display().colon_lit);
+    let shade = plant_face_polygons(&state);
+    for style in ClockAfterglow::ALL {
+        let settings = ClockSettings {
+            afterglow: style,
+            ..state.settings()
+        };
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::configure(settings)],
+            Duration::ZERO,
+        );
+        assert_eq!(plant_face_polygons(&state), shade);
+        assert_eq!(
+            filled_polygons(render_frame(&state), ACTIVE_CELL_LAYER),
+            shade
+        );
+    }
+}
+
+#[test]
 fn switching_styles_on_pause_only_changes_the_light() {
     let mut state = start(ClockEventKind::Falling, ClockFont::Classic);
     advance(&mut state, 150);

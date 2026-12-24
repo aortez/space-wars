@@ -58,7 +58,18 @@ fn strength(event: &ActiveEvent) -> f32 {
     }
 }
 
-pub(super) fn opacity(state: &ClockState) -> f32 {
+/// The colon sits on the wall when pieces move across it. Use the event
+/// phase even with Afterglow off, so the plant occluders keep their order
+/// when someone switches styles.
+pub(super) fn colon_behind(state: &ClockState) -> bool {
+    state.display().colon_lit
+        && state
+            .active_event
+            .as_ref()
+            .is_some_and(|e| strength(e) > 0.0)
+}
+
+fn opacity(state: &ClockState) -> f32 {
     if state.config.afterglow == ClockAfterglow::Off {
         return 0.0;
     }
