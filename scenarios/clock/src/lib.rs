@@ -761,6 +761,7 @@ pub struct ClockState {
     arena_fixtures: Vec<arena_fixture::ArenaFixture>,
     grove: Vec<evergreen::Evergreen>,
     presents: presents::Presents,
+    presents_action_sequence: u64,
     santa_visited_year: Option<u16>,
     presents_decayed_year: Option<u16>,
     new_year_celebrated_year: Option<u16>,
@@ -1642,7 +1643,33 @@ impl ClockState {
             .unwrap_or_default()
     }
 
-    fn seed_christmas_presents(&mut self, placed_on: Option<ClockDate>) {
+    pub fn presents_action_sequence(&self) -> u64 {
+        self.presents_action_sequence
+    }
+
+    /// Why claiming `Owner::Presents` would be refused right now, if it would.
+    pub fn presents_blocked_by_arena(&self) -> Option<Unavailable> {
+        if self.arena.layout_incompatible() {
+            return Some(Unavailable::LayoutIncompatible);
+        }
+        let mut owners = self.arena_owners();
+        if !owners.contains(&arena::Owner::Presents) {
+            owners.push(arena::Owner::Presents);
+        }
+        self.arena.admissible(&owners).err()
+    }
+
+    fn seed_christmas_presents(&mut self, placed_on: Option<ClockDate>) -> bool {
+        if self.life_active() {
+            return false;
+        }
+        let mut owners = self.arena_owners();
+        if !owners.contains(&arena::Owner::Presents) {
+            owners.push(arena::Owner::Presents);
+        }
+        if self.arena.layout_incompatible() || self.arena.admit(&owners).is_err() {
+            return false;
+        }
         let layout = Layout::new(self.aspect_ratio());
         let evergreens = self.evergreen_sites();
         let seed = self
@@ -1659,17 +1686,22 @@ impl ClockState {
             &mut self.presents,
         );
         self.sync_event_schedule();
+        true
     }
 
     fn apply_presents_action(&mut self, action: engine_common::ClockPresentsAction) {
+        self.presents_action_sequence = self.presents_action_sequence.wrapping_add(1);
+        if self.life_active() {
+            return;
+        }
         let placed_on = self.reading.and_then(ClockReading::date);
         match action {
             engine_common::ClockPresentsAction::Seed => {
                 self.seed_christmas_presents(placed_on);
             }
             engine_common::ClockPresentsAction::Unwrap => {
-                if self.presents.is_empty() {
-                    self.seed_christmas_presents(placed_on);
+                if self.presents.is_empty() && !self.seed_christmas_presents(placed_on) {
+                    return;
                 }
                 self.presents.enable_unwrap_preview();
             }
@@ -3725,6 +3757,19 @@ impl ClockState {
                     tree.catch_snow(self.arena.world_mut().unwrap(), false);
                 }
             }
+            if let ActiveEvent::Santa(visit) = &event {
+                if visit.placed_count() > 0
+                    && let Some(year) = self.reading.and_then(events::santa::midnight_window_year)
+                {
+                    self.santa_visited_year = Some(year);
+                }
+                if let Some(date) = self.reading.and_then(ClockReading::date)
+                    && self.presents.should_expire(date)
+                {
+                    self.presents.clear(&mut self.arena);
+                    self.sync_event_schedule();
+                }
+            }
             event.release_arena(self.duck_visit.as_deref_mut(), &mut self.arena);
             if let ActiveEvent::CountingSheep(visit) = &event {
                 self.last_sheep = Some(visit.diagnostics(true));
@@ -3832,10 +3877,10 @@ impl ClockState {
                 && self.presents.is_empty()
                 && self.santa_visited_year != Some(date.year())
                 && self.presents_decayed_year != Some(date.year())
+                && self.presents_blocked_by_arena().is_none()
+                && self.seed_christmas_presents(Some(date))
             {
-                self.seed_christmas_presents(Some(date));
                 self.santa_visited_year = Some(date.year());
-                self.sync_event_schedule();
             }
             let new_year_due = self
                 .reading
@@ -3857,6 +3902,7 @@ impl ClockState {
                         && self.config.events.santa
                         && self.chess_invite_pending_until.is_none()
                         && self.santa_visited_year != Some(year)
+                        && self.schedule.tick >= self.event_ready_at_tick(ClockEventKind::Santa)
                         && !self.event_blocked(ClockEventKind::Santa)
                 });
             let holiday_hush = self.config.event_profile != ClockEventProfile::Off
@@ -3868,11 +3914,9 @@ impl ClockState {
                         && self
                             .reading
                             .is_some_and(events::new_year::in_pre_countdown_hush)));
-            if let Some((year, _)) = new_year_due {
-                self.new_year_celebrated_year = Some(year);
+            if new_year_due.is_some() {
                 self.start_event(ClockEventKind::NewYear);
-            } else if let Some(year) = santa_year {
-                self.santa_visited_year = Some(year);
+            } else if santa_year.is_some() {
                 self.start_event(ClockEventKind::Santa);
             } else if !holiday_hush
                 && self.chess_invite_pending_until.is_none()
@@ -3964,13 +4008,8 @@ impl ClockState {
             }
             if self.active_drain_open() {
                 let (surfaces, _) = self.soil_surfaces();
-                let spans: Vec<(f32, f32)> = surfaces
-                    .iter()
-                    .map(|s| (s.left, s.right))
-                    .filter(|(a, b)| a < b)
-                    .collect();
                 self.presents
-                    .protect_wrapped_from_drain(&mut self.arena, layout, &spans);
+                    .protect_wrapped_from_drain(&mut self.arena, layout, &surfaces);
             }
         }
         // The crows' perches take the face as the step will find it, and each
@@ -4448,12 +4487,14 @@ impl ClockState {
             });
         if self.reading.and_then(ClockReading::date) != reading.date {
             self.date_label = reading.date.map(ClockDate::label);
-            if let Some(date) = reading.date
-                && self.presents.should_expire(date)
-                && !matches!(self.active_event, Some(ActiveEvent::Santa(_)))
-            {
-                self.presents.clear(&mut self.arena);
-                self.sync_event_schedule();
+            if let Some(date) = reading.date {
+                self.presents.adopt_date_if_missing(date);
+                if self.presents.should_expire(date)
+                    && !matches!(self.active_event, Some(ActiveEvent::Santa(_)))
+                {
+                    self.presents.clear(&mut self.arena);
+                    self.sync_event_schedule();
+                }
             }
         }
         let date_available_changed =
@@ -4646,6 +4687,7 @@ impl Scenario for ClockScenario {
             arena_fixtures: Vec::new(),
             grove: Vec::new(),
             presents: presents::Presents::default(),
+            presents_action_sequence: 0,
             santa_visited_year: None,
             presents_decayed_year: None,
             new_year_celebrated_year: None,

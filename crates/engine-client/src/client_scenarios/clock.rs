@@ -1303,6 +1303,8 @@ impl ClientScenario for ClockClientScenario {
             aquarium: self.state.aquarium_state(),
             slot_machine: self.state.slot_machine_state(),
             presents: self.state.presents_state(),
+            presents_blocked_by_arena: self.state.presents_blocked_by_arena(),
+            presents_action_sequence: self.state.presents_action_sequence(),
             reading: self
                 .state
                 .reading()
@@ -1322,6 +1324,7 @@ impl ClientScenario for ClockClientScenario {
             date_label: self.state.date_label().map(str::to_owned),
             can_trigger: self.state.can_trigger_event(),
             trigger_pending: false,
+            presents_pending: false,
             settings_pending: false,
             settings_error: None,
         })

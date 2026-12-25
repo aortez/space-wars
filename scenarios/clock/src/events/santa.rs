@@ -210,12 +210,22 @@ pub(crate) fn seed_christmas_presents(
     let (pile_x, side) = choose_drop_stage(layout, &mut rng, evergreens);
     let plan = build_gift_plan(layout, pile_x, side, &mut rng);
     let floor_y = layout.floor_y;
+    let mut placed_boxes: Vec<(Vec2, Vec2)> = Vec::with_capacity(plan.len());
     let mut placed = 0;
     for gift in plan {
-        let drop_pos = Vec2::new(
-            gift.drop_x,
-            floor_y + gift.half.y + 0.04 + gift.drop_y_offset * 0.35,
-        );
+        // Compute exact non-overlapping resting height: base gifts sit cleanly
+        // on `floor_y`, while stacked toppers sit atop the highest supporting
+        // box beneath their footprint with small clearance (zero penetration).
+        let mut support_top = floor_y;
+        if gift.drop_y_offset > 0.0 {
+            for &(pos, half) in &placed_boxes {
+                let horiz_overlap = (gift.drop_x - pos.x).abs() < (gift.half.x + half.x + 0.05);
+                if horiz_overlap {
+                    support_top = support_top.max(pos.y + half.y);
+                }
+            }
+        }
+        let drop_pos = Vec2::new(gift.drop_x, support_top + gift.half.y + 0.02);
         if presents
             .spawn(
                 arena,
@@ -230,6 +240,7 @@ pub(crate) fn seed_christmas_presents(
             )
             .is_some()
         {
+            placed_boxes.push((drop_pos, gift.half));
             placed += 1;
         }
     }
@@ -1218,6 +1229,227 @@ mod tests {
         assert!(
             saw_unwrapped,
             "a real visiting Duck crossing the room on Christmas morning must open presents on contact"
+        );
+    }
+
+    #[test]
+    fn seeding_respects_arena_admission_and_life_and_has_zero_overlap() {
+        use engine_common::ClockPresentsAction;
+
+        // 1) Immediately seeded gifts have zero pairwise AABB penetration.
+        let xmas = ClockDate::new(2026, 12, 25).unwrap();
+        let mut state = dated_clock(
+            ClockReading::new(8, 30, 0).unwrap().with_date(xmas),
+            ClockEventProfile::Off,
+            16.0 / 9.0,
+            77,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::presents(ClockPresentsAction::Seed)],
+            Duration::ZERO,
+        );
+        let world = state.arena.world().expect("presents world");
+        let boxes: Vec<_> = state
+            .presents
+            .poses(world)
+            .map(|(p, pos, _)| (pos, p.half))
+            .collect();
+        assert_eq!(boxes.len(), 4);
+        for i in 0..boxes.len() {
+            for j in (i + 1)..boxes.len() {
+                let dx = (boxes[i].0.x - boxes[j].0.x).abs();
+                let dy = (boxes[i].0.y - boxes[j].0.y).abs();
+                let ox = (boxes[i].1.x + boxes[j].1.x) - dx;
+                let oy = (boxes[i].1.y + boxes[j].1.y) - dy;
+                assert!(
+                    ox <= 0.0 || oy <= 0.0,
+                    "seeded gifts {i} and {j} overlap by ({ox:.3}, {oy:.3}) m"
+                );
+            }
+        }
+
+        // 2) Seeding against 3 fixture residents is cleanly refused instead of panicking.
+        let mut full = ClockScenario::init(
+            ClockConfig {
+                aspect_ratio: 16.0 / 9.0,
+                event_profile: ClockEventProfile::Calm,
+                arena_fixture: crate::arena_fixture::FixtureStart::TwoOwners,
+                ..ClockConfig::default()
+            },
+            13,
+        );
+        let full_layout = Layout::new(full.aspect_ratio());
+        full.admit_arena_fixture(&crate::arena_fixture::ArenaFixture::default_balls(
+            full_layout,
+        ))
+        .expect("third fixture resident fits alongside two");
+        ClockScenario::step(
+            &mut full,
+            &[ClockAction::set_reading(
+                ClockReading::new(8, 30, 0).unwrap().with_date(xmas),
+            )],
+            Duration::ZERO,
+        );
+        assert!(full.presents_blocked_by_arena().is_some());
+        ClockScenario::step(
+            &mut full,
+            &[ClockAction::presents(ClockPresentsAction::Seed)],
+            Duration::ZERO,
+        );
+        assert_eq!(full.presents_count(), 0);
+        // Automatic reboot restoration also skips cleanly without panicking.
+        for _ in 0..(crate::presents::REBOOT_RESTORE_DELAY_TICKS + 10) {
+            ClockScenario::step(&mut full, &[], DT);
+        }
+        assert_eq!(full.presents_count(), 0);
+
+        // 3) Seeding during Game of Life leaves the suspended arena untouched.
+        let mut life = dated_clock(
+            ClockReading::new(12, 0, 0).unwrap().with_date(xmas),
+            ClockEventProfile::Off,
+            16.0 / 9.0,
+            15,
+        );
+        ClockScenario::step(
+            &mut life,
+            &[ClockAction::preview_event(ClockEventKind::Life)],
+            Duration::ZERO,
+        );
+        assert!(life.life_active());
+        ClockScenario::step(
+            &mut life,
+            &[ClockAction::presents(ClockPresentsAction::Seed)],
+            Duration::ZERO,
+        );
+        assert_eq!(life.presents_count(), 0);
+        assert_eq!(life.body_count(), 0);
+    }
+
+    #[test]
+    fn interrupted_santa_recovers_on_christmas_morning_and_dec26_mid_visit_expires() {
+        let xmas = ClockDate::new(2026, 12, 25).unwrap();
+        let dec26 = ClockDate::new(2026, 12, 26).unwrap();
+
+        // 1) Interrupt automatic Santa at 00:00:01 before any gift is placed.
+        let mut state = dated_clock(
+            ClockReading::new(0, 0, 1).unwrap().with_date(xmas),
+            ClockEventProfile::Calm,
+            16.0 / 9.0,
+            42,
+        );
+        ClockScenario::step(&mut state, &[], DT);
+        assert_eq!(state.event_kind(), Some(ClockEventKind::Santa));
+        // Replace Santa immediately before placement completes.
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::ColorCycle)],
+            Duration::ZERO,
+        );
+        assert_eq!(state.presents_count(), 0);
+        // Step through ColorCycle until idle, then advance clock to 09:00 AM.
+        for _ in 0..900 {
+            ClockScenario::step(&mut state, &[], DT);
+            if state.event_kind().is_none() {
+                break;
+            }
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(9, 0, 0).unwrap().with_date(xmas),
+            )],
+            Duration::ZERO,
+        );
+        for _ in 0..(crate::presents::REBOOT_RESTORE_DELAY_TICKS + 10) {
+            ClockScenario::step(&mut state, &[], DT);
+        }
+        assert_eq!(
+            state.presents_count(),
+            4,
+            "Christmas morning recovery must restore gifts if midnight Santa was interrupted before delivery"
+        );
+
+        // 2) Advancing date straight to Dec 26 while Santa is placing clears expired gifts on finish.
+        let mut visit = dated_clock(
+            ClockReading::new(0, 0, 0).unwrap().with_date(xmas),
+            ClockEventProfile::Off,
+            16.0 / 9.0,
+            42,
+        );
+        ClockScenario::step(
+            &mut visit,
+            &[ClockAction::preview_event(ClockEventKind::Santa)],
+            Duration::ZERO,
+        );
+        // Step partway through placement (at least 1 gift placed).
+        for _ in 0..500 {
+            ClockScenario::step(&mut visit, &[], DT);
+        }
+        assert!(visit.presents_count() > 0);
+        ClockScenario::step(
+            &mut visit,
+            &[ClockAction::set_reading(
+                ClockReading::new(0, 0, 1).unwrap().with_date(dec26),
+            )],
+            Duration::ZERO,
+        );
+        for _ in 0..1400 {
+            ClockScenario::step(&mut visit, &[], DT);
+            if visit.event_kind().is_none() {
+                break;
+            }
+        }
+        assert_eq!(visit.event_kind(), None);
+        assert_eq!(
+            visit.presents_count(),
+            0,
+            "presents placed before a mid-visit jump to Dec 26 must expire once Santa finishes"
+        );
+    }
+
+    #[test]
+    fn drain_protection_does_not_teleport_presents_resting_on_sloped_rain_panels() {
+        use engine_common::ClockPresentsAction;
+
+        let xmas = ClockDate::new(2026, 12, 25).unwrap();
+        let mut state = dated_clock(
+            ClockReading::new(8, 30, 0).unwrap().with_date(xmas),
+            ClockEventProfile::Off,
+            16.0 / 9.0,
+            42,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::presents(ClockPresentsAction::Seed)],
+            Duration::ZERO,
+        );
+        for _ in 0..60 {
+            ClockScenario::step(&mut state, &[], DT);
+        }
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::Rain)],
+            Duration::ZERO,
+        );
+        let mut prev_ys: Vec<Option<f32>> = vec![None; 5];
+        let mut upward_jumps = 0usize;
+        for _ in 0..1500 {
+            ClockScenario::step(&mut state, &[], DT);
+            if let Some(world) = state.arena.world() {
+                for (present, pos, _) in state.presents.poses(world) {
+                    if let Some(prev_y) = prev_ys[present.slot]
+                        && pos.y - prev_y > 0.15
+                    {
+                        upward_jumps += 1;
+                    }
+                    prev_ys[present.slot] = Some(pos.y);
+                }
+            }
+        }
+        assert!(
+            upward_jumps <= 4,
+            "wrapped presents resting on sloped Rain panels must not repeatedly teleport upward (got {upward_jumps})"
         );
     }
 }

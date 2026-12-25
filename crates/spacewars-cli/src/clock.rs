@@ -248,8 +248,15 @@ pub fn run(client: &ControlClient, command: ClockCommand) -> Result<(), CliError
                     .unwrap_or(state.scenario_revision),
                 ..ClockPresentsRequest::new(&state, action)
             };
-            let state = client
+            let _queued = client
                 .clock_presents_before(&request, deadline)
+                .map_err(|e| control_error(e, json))?;
+            let state = client
+                .wait_for_clock_presents(
+                    &request,
+                    state.presents_action_sequence,
+                    deadline.saturating_duration_since(Instant::now()),
+                )
                 .map_err(|e| control_error(e, json))?;
             print_state(&state, json)
         }

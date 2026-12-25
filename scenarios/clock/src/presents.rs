@@ -46,7 +46,6 @@ pub const DIRT_HOUR: u8 = 14;
 pub const REBOOT_RESTORE_DELAY_TICKS: u64 = 5 * 60;
 
 const DT: f32 = 1.0 / 60.0;
-const EFFECT_GRAVITY: f32 = 16.0;
 const MAX_CONFETTI: usize = 72;
 const MAX_DIRT_MOTES: usize = 48;
 
@@ -354,19 +353,39 @@ impl Presents {
     }
 
     /// Protect overnight `Wrapped` presents from falling through an open
-    /// Rain or Meltdown floor drain. Once a present is `Opened` after 9 AM,
-    /// it is free to be bumped off cliffs or down pits.
+    /// Rain or Meltdown floor drain. Uses live panel poses so boxes resting on
+    /// sloped responsive panels are never teleported upward, and relocates
+    /// only when a box loses support over an open drain gap. Once `Opened`
+    /// after 9 AM, boxes remain free to be bumped off cliffs or down pits.
     pub(crate) fn protect_wrapped_from_drain(
         &self,
         arena: &mut ClockArena,
         layout: Layout,
-        solid_spans: &[(f32, f32)],
+        surfaces: &[crate::grass::surfaces::Surface],
     ) {
-        if self.items.is_empty() || solid_spans.is_empty() {
+        if self.items.is_empty() || surfaces.is_empty() {
             return;
         }
         let Some(world) = arena.held_mut(Owner::Presents) else {
             return;
+        };
+        let panels: Vec<(Vec2, Vec2)> = surfaces
+            .iter()
+            .filter(|s| s.left < s.right)
+            .map(|s| {
+                let a = s.map(Vec2::new(s.left, layout.floor_y));
+                let b = s.map(Vec2::new(s.right, layout.floor_y));
+                if a.x <= b.x { (a, b) } else { (b, a) }
+            })
+            .filter(|(a, b)| b.x - a.x > 0.2)
+            .collect();
+        if panels.is_empty() {
+            return;
+        }
+        let panel_y_at = |a: Vec2, b: Vec2, x: f32| -> f32 {
+            let span = (b.x - a.x).max(1e-4);
+            let u = ((x - a.x) / span).clamp(0.0, 1.0);
+            a.y + (b.y - a.y) * u
         };
         for present in &self.items {
             if !present.is_wrapped() {
@@ -376,31 +395,32 @@ impl Presents {
             let Some(motion) = world.motion(body) else {
                 continue;
             };
-            let margin = present.half.x * 0.85;
-            let supported = solid_spans.iter().any(|&(left, right)| {
-                motion.position.x >= left + margin && motion.position.x <= right - margin
+            let margin = present.half.x * 0.75;
+            let supported = panels.iter().any(|&(a, b)| {
+                if motion.position.x < a.x + margin || motion.position.x > b.x - margin {
+                    return false;
+                }
+                let surface_y = panel_y_at(a, b, motion.position.x);
+                motion.position.y - present.half.y >= surface_y - 0.35
             });
-            let dipping = motion.position.y - present.half.y < layout.floor_y - 0.12;
-            if supported && !dipping {
+            if supported {
                 continue;
             }
-            // Clamp onto the nearest solid floor span safely away from the drain lip.
             let mut best_x = motion.position.x;
+            let mut best_y = layout.floor_y;
             let mut best_dist = f32::INFINITY;
-            for &(left, right) in solid_spans {
-                let lo = (left + margin + 0.25).min((left + right) * 0.5);
-                let hi = (right - margin - 0.25).max((left + right) * 0.5);
+            for &(a, b) in &panels {
+                let lo = (a.x + margin + 0.25).min((a.x + b.x) * 0.5);
+                let hi = (b.x - margin - 0.25).max((a.x + b.x) * 0.5);
                 let clamped = motion.position.x.clamp(lo, hi);
                 let dist = (clamped - motion.position.x).abs();
                 if dist < best_dist {
                     best_dist = dist;
                     best_x = clamped;
+                    best_y = panel_y_at(a, b, clamped);
                 }
             }
-            let safe_y = motion
-                .position
-                .y
-                .max(layout.floor_y + present.half.y + 0.04);
+            let safe_y = motion.position.y.max(best_y + present.half.y + 0.04);
             world.set_pose(body, Vec2::new(best_x, safe_y), motion.angle * 0.4, true);
             world.set_velocity(
                 body,
@@ -557,7 +577,7 @@ impl Presents {
         let up = Vec2::new(-libm::sinf(angle), libm::cosf(angle));
         let lid_pos = pos + up * (present.half.y * 0.9);
         let lid_vx = dir * 3.8 + (self.next_unit() - 0.5) * 2.0;
-        let lid_vy = 9.2 + self.next_unit() * 2.4;
+        let lid_vy = 9.8 + self.next_unit() * 2.5;
         let lid_spin = -dir * (6.5 + self.next_unit() * 3.5);
         self.lids.push(FlyingLid {
             pos: lid_pos,
@@ -618,9 +638,10 @@ impl Presents {
     }
 
     fn step_effects(&mut self, floor_y: f32) {
+        let g = engine_rapier::SURFACE_GRAVITY;
         for lid in &mut self.lids {
             lid.age = lid.age.saturating_add(1);
-            lid.vel.y -= EFFECT_GRAVITY * DT;
+            lid.vel.y -= g * DT;
             lid.vel *= 0.985;
             lid.pos += lid.vel * DT;
             lid.angle += lid.spin * DT;
@@ -635,7 +656,7 @@ impl Presents {
 
         for c in &mut self.confetti {
             c.age = c.age.saturating_add(1);
-            c.vel.y -= EFFECT_GRAVITY * 0.55 * DT;
+            c.vel.y -= g * 0.48 * DT;
             c.vel *= 0.96;
             c.pos += c.vel * DT;
             c.angle += c.spin * DT;
@@ -645,7 +666,7 @@ impl Presents {
 
         for m in &mut self.dirt_motes {
             m.age = m.age.saturating_add(1);
-            m.vel.y -= EFFECT_GRAVITY * 0.75 * DT;
+            m.vel.y -= g * 0.68 * DT;
             m.pos += m.vel * DT;
             if m.pos.y < floor_y {
                 m.pos.y = floor_y;
@@ -653,6 +674,14 @@ impl Presents {
             }
         }
         self.dirt_motes.retain(|m| m.age < m.life);
+    }
+
+    /// Assign an expiration anchor date to presents created while time was
+    /// unknown once a trusted calendar reading arrives.
+    pub(crate) fn adopt_date_if_missing(&mut self, date: ClockDate) {
+        if !self.items.is_empty() && self.placed_on.is_none() {
+            self.placed_on = Some(date);
+        }
     }
 
     /// Whether the current calendar date is past the retention window for
