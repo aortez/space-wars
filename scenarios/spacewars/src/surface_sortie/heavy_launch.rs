@@ -274,35 +274,45 @@ fn find_isru_site(s: &SurfaceSortieState) -> Option<(Vec2, f32)> {
         let local_up = pad_up.rotate_radians(-frame.angle);
         let local_right = right.rotate_radians(-frame.angle);
 
-        // Count real exposed golden ORE cells in the left quarry zone.
+        // Require a genuine exposed surface golden ORE outcrop (`>= 4` surface
+        // samples with zero ROCK overburden) in the left quarry zone so mining
+        // harvests shallow surface ore cleanly on every seed.
         let mut ore_count = 0usize;
+        let mut surface_ore_count = 0usize;
         let mut ore_x_sum = 0.0f32;
         let mut ore_weight_sum = 0.0f32;
-        for xi in 0..=14 {
+        for xi in 0..=11 {
             let x = -8.5 + xi as f32 * 0.25;
             let Some(hit) = ray_at(x) else {
                 continue;
             };
             let hit_r = (hit.point - frame.position).dot(pad_up);
-            for d in 0..=4 {
+            let mut saw_surface_rock = false;
+            for d in 0..=3 {
                 let sample = local_up * (hit_r - 0.35 - d as f32 * 0.65) + local_right * x;
-                if let Some(coord) = terrain.field.local_to_cell(sample)
-                    && terrain
-                        .field
-                        .cell(coord)
-                        .is_some_and(|c| c.material == crate::terrain::ORE)
-                {
+                let Some(coord) = terrain.field.local_to_cell(sample) else {
+                    continue;
+                };
+                let Some(cell) = terrain.field.cell(coord) else {
+                    continue;
+                };
+                if cell.material == crate::terrain::ORE {
                     ore_count += 1;
+                    if d == 0 && !saw_surface_rock {
+                        surface_ore_count += 1;
+                    }
                     let w = 1.0 / (1.0 + d as f32);
                     ore_x_sum += x * w;
                     ore_weight_sum += w;
+                } else if cell.material != engine_terrain::MaterialId::VOID && d == 0 {
+                    saw_surface_rock = true;
                 }
             }
         }
-        if ore_count < 8 || ore_weight_sum <= 0.0 {
+        if surface_ore_count < 4 || ore_count < 8 || ore_weight_sum <= 0.0 {
             continue;
         }
-        let quarry_x = (ore_x_sum / ore_weight_sum).clamp(-8.0, -5.8);
+        let quarry_x = (ore_x_sum / ore_weight_sum).clamp(-8.0, -6.0);
 
         // Prefer sites whose blast trench directly below x = 0 is plain ROCK so
         // trench excavation stays cleanly distinct from golden ORE quarrying.
@@ -1306,31 +1316,37 @@ impl SurfaceSortieState {
         let mut best: Option<(f32, Vec2, Vec2)> = None;
         for xi in 0..=20 {
             let x = -9.5 + xi as f32 * 0.25;
-            if x > -4.8 {
+            if x > -5.6 {
                 continue;
             }
+            let mut rock_overburden = 0u32;
             for yi in 0..=20 {
                 let y = 0.2 - yi as f32 * 0.25;
                 let sample = local_origin + local_right * x + local_up * y;
                 let Some(coord) = terrain.field.local_to_cell(sample) else {
                     continue;
                 };
-                if !terrain
-                    .field
-                    .cell(coord)
-                    .is_some_and(|c| c.material == crate::terrain::ORE)
-                {
+                let Some(cell) = terrain.field.cell(coord) else {
+                    continue;
+                };
+                if cell.material == engine_terrain::MaterialId::VOID {
+                    continue;
+                }
+                if cell.material != crate::terrain::ORE {
+                    rock_overburden += 1;
                     continue;
                 }
                 let cell_local = terrain.field.cell_center(coord);
                 let cell_world = frame.position + cell_local.rotate_radians(frame.angle);
                 let rel = cell_world - pad_origin;
                 let pad_loc = Vec2::new(rel.dot(pad_right), rel.dot(pad_up));
-                if pad_loc.x > -4.9 {
+                if pad_loc.x > -5.6 {
                     continue;
                 }
-                // Prefer shallow cells near the quarry center for clean laser sightlines.
-                let score = (pad_loc.x - heavy.ore_quarry_x).abs() * 0.35 - pad_loc.y * 1.4;
+                // Strongly prefer exposed surface ORE (zero rock overburden)
+                // near the quarry center for clean, shallow bench cuts.
+                let score = (pad_loc.x - heavy.ore_quarry_x).abs() * 0.35 - pad_loc.y * 1.4
+                    + rock_overburden as f32 * 2.5;
                 if best.is_none_or(|(b, _, _)| score < b) {
                     best = Some((score, cell_world, pad_loc));
                 }

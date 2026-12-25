@@ -33,11 +33,11 @@ const MINING_STAGE_TICKS: u32 = 1_600;
 const MOVE_STAGE_TICKS: u32 = 1_800;
 const LEFT_ANCHOR_X: f32 = -3.68;
 const RIGHT_ANCHOR_X: f32 = 2.38;
-const RIM_STAND_X: f32 = 0.26;
+const RIM_STAND_X: f32 = 0.24;
 const REQUIRED_TRENCH_DEPTH: f32 = 2.15;
 const GANTRY_LEFT_EDGE_X: f32 = -3.384;
-const TANK_STAGING_X: f32 = -0.92;
-const ORE_STAGING_XS: [f32; 2] = [-1.96, -2.62];
+const TANK_STAGING_X: f32 = -0.74;
+const ORE_STAGING_XS: [f32; 2] = [-2.82, -2.18];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IsruRescueStage {
@@ -366,7 +366,11 @@ impl IsruRescueLauncher {
                     self.enter(if !obs.tank_on_gantry {
                         IsruRescueStage::SalvageTank
                     } else if obs.ore_on_gantry < needed_blocks {
-                        IsruRescueStage::MineOre
+                        if ground_ore_boulder(state).is_some() {
+                            IsruRescueStage::HaulOre
+                        } else {
+                            IsruRescueStage::MineOre
+                        }
                     } else {
                         IsruRescueStage::StageBehindSled
                     });
@@ -408,7 +412,7 @@ impl IsruRescueLauncher {
                 }
 
                 let err = RIM_STAND_X - here.x;
-                if err.abs() > 0.025 {
+                if err.abs() > 0.020 {
                     return Some(pack_action(
                         SurfaceSortieAction {
                             horizontal: (err * 3.0).clamp(-0.30, 0.30),
@@ -419,40 +423,69 @@ impl IsruRescueLauncher {
                     ));
                 }
                 let mining = state.mining_observation(0)?;
+                if !mining.armed {
+                    return Some(neutral());
+                }
                 let want_radius = if obs.trench_depth < 1.25 { 0 } else { 1 };
-                if mining.radius != want_radius && self.cycle_cooldown == 0 {
-                    self.cycle_cooldown = 4;
+                if mining.radius != want_radius {
+                    let cycle = self.cycle_cooldown == 0;
+                    if cycle {
+                        self.cycle_cooldown = 4;
+                    }
                     return Some(pack_action(
                         SurfaceSortieAction::default(),
                         false,
                         SurfaceMiningAction {
                             aim: -pad_up,
                             held: false,
-                            cycle: true,
+                            cycle,
                         },
                     ));
                 }
-                let origin = suit.motion.position + suit.up * 0.2;
-                let target_depth = (obs.trench_depth + 0.55).clamp(0.45, 3.2);
-                let sweep_dx = match self.sweep % 3 {
-                    0 => -0.07,
-                    1 => -0.10,
-                    _ => -0.04,
+                let sample_depth = |dx: f32| {
+                    state
+                        .world
+                        .physics
+                        .material_ground_ray(
+                            0,
+                            pad_origin + pad_right * dx + pad_up * SILL_TOP,
+                            -pad_up,
+                            6.0,
+                        )
+                        .map_or(6.0, |h| (h.distance - SILL_TOP).max(0.0))
                 };
-                let target = pad_origin + pad_right * sweep_dx - pad_up * target_depth;
-                let aim = (target - origin).normalized();
-                let beam_clears_sill = mining.beam.is_none_or(|(_, end)| {
-                    let e = end - pad_origin;
-                    let ex = e.dot(pad_right);
-                    let ey = e.dot(pad_up);
-                    !(ey > 0.05 && ex > 0.16)
+                let d_left = sample_depth(-0.13);
+                let d_mid = sample_depth(0.0);
+                let d_right = sample_depth(0.13);
+                let (base_x, aim_depth): (f32, f32) = if d_mid < 2.25 {
+                    (-0.08, d_mid)
+                } else if d_left <= d_right {
+                    (-0.14, d_left)
+                } else {
+                    (-0.04, d_right)
+                };
+                self.sweep = self.sweep.wrapping_add(1);
+                let wobble: f32 = match (self.sweep / 16) % 3 {
+                    1 => -0.05,
+                    2 => 0.03,
+                    _ => 0.0,
+                };
+                let clipped_right = mining.beam.is_some_and(|(_, hit)| {
+                    let h = hit - pad_origin;
+                    h.dot(pad_up) >= -0.02 && h.dot(pad_right) >= 0.18
                 });
-                let hold = suit.relative_speed.abs() <= 0.12 && beam_clears_sill;
-                if hold && self.stage_ticks % 16 == 0 {
-                    self.sweep = self.sweep.wrapping_add(1);
-                }
+                let shift = if clipped_right { -0.10 } else { 0.0 };
+                let origin = suit.motion.position + suit.up * 0.2;
+                let target_x = (base_x + wobble + shift).clamp(-0.18, 0.02);
+                let target_depth = (aim_depth + 0.45).clamp(0.45, 3.2);
+                let target = pad_origin + pad_right * target_x - pad_up * target_depth;
+                let aim = (target - origin).normalized();
+                let hold = suit.relative_speed.abs() <= 0.12 && !clipped_right;
                 Some(pack_action(
-                    SurfaceSortieAction::default(),
+                    SurfaceSortieAction {
+                        horizontal: if clipped_right { -0.15 } else { 0.0 },
+                        ..Default::default()
+                    },
                     false,
                     SurfaceMiningAction {
                         aim,
@@ -588,7 +621,11 @@ impl IsruRescueLauncher {
                     return Some(release_wrong_grip(self));
                 }
                 if obs.ore_on_gantry >= needed_blocks {
-                    self.enter(IsruRescueStage::StageBehindSled);
+                    self.enter(if !obs.tank_on_gantry {
+                        IsruRescueStage::SalvageTank
+                    } else {
+                        IsruRescueStage::StageBehindSled
+                    });
                     return Some(neutral());
                 }
                 if let Some((boulder, _)) = ground_ore_boulder(state) {
@@ -604,18 +641,29 @@ impl IsruRescueLauncher {
                     self.stage = IsruRescueStage::Stopped;
                     return Some(neutral());
                 };
-                // Stand ~1.85 m right of the target golden ORE cell (well clear
-                // of radius=1 cut reach AND safely clear of LEFT_SILL) so the
-                // beam slices diagonally into the ore vein without digging out
-                // our own boots.
-                let stand_x = (ore_loc.x + 1.85).clamp(-7.5, -4.65);
-                if on_gantry || here.x > -3.55 {
-                    let err = stand_x - here.x;
+                // Stand ~0.78 m right of the target exposed golden ORE cell so
+                // the surgical radius = 0 beam shoots steeply (~50 deg) straight
+                // into the ORE top face without grazing intermediate ROCK.
+                let stand_x = (ore_loc.x + 0.78).clamp(-8.2, -4.65);
+                if on_gantry || (here.x > -3.55 && here.y > gantry_top) {
+                    if suit.grounded() && energy < 0.70 {
+                        return Some(neutral());
+                    }
+                    let over_deck = here.x > -3.55;
+                    let climbing_clear = over_deck && here.y < gantry_top + 0.75 + half_h;
                     let brake_landing = !suit.grounded() && here.x < -3.80 && vy < -2.0;
+                    let need_lift =
+                        (over_deck && here.y < gantry_top + 0.95 + half_h) || brake_landing;
+                    let err = stand_x - here.x;
+                    let walk = if climbing_clear {
+                        0.0
+                    } else {
+                        (err * 0.90).clamp(-0.58, 0.58)
+                    };
                     return Some(pack_action(
                         SurfaceSortieAction {
-                            horizontal: (err * 0.90).clamp(-0.52, 0.52),
-                            primary_held: self.jump_if(brake_landing, suit.grounded()),
+                            horizontal: walk,
+                            primary_held: self.jump_if(need_lift, suit.grounded()),
                             ..Default::default()
                         },
                         false,
@@ -637,18 +685,21 @@ impl IsruRescueLauncher {
                     ));
                 }
                 let mining = state.mining_observation(0)?;
-                // Use radius = 1 so two pulses cleanly harvest >= 2 golden ORE
-                // cells and calve a 75 kg mineral ore boulder while our boots
-                // stay safely 1.85 m back on solid rock.
-                if mining.radius != 1 && self.cycle_cooldown == 0 {
-                    self.cycle_cooldown = 4;
+                if !mining.armed {
+                    return Some(neutral());
+                }
+                if mining.radius != 0 {
+                    let cycle = self.cycle_cooldown == 0;
+                    if cycle {
+                        self.cycle_cooldown = 4;
+                    }
                     return Some(pack_action(
                         SurfaceSortieAction::default(),
                         false,
                         SurfaceMiningAction {
                             aim: (ore_world - (suit.motion.position + suit.up * 0.2)).normalized(),
                             held: false,
-                            cycle: true,
+                            cycle,
                         },
                     ));
                 }
@@ -668,7 +719,11 @@ impl IsruRescueLauncher {
 
             IsruRescueStage::HaulOre => {
                 if obs.ore_on_gantry >= needed_blocks && holding.is_none() {
-                    self.enter(IsruRescueStage::StageBehindSled);
+                    self.enter(if !obs.tank_on_gantry {
+                        IsruRescueStage::SalvageTank
+                    } else {
+                        IsruRescueStage::StageBehindSled
+                    });
                     return Some(neutral());
                 }
                 if self.stage_ticks > MOVE_STAGE_TICKS {
@@ -720,28 +775,16 @@ impl IsruRescueLauncher {
                 self.target_ore = Some(boulder.body.entity);
                 let boulder_collider = solid(boulder);
 
-                // Descend off GANTRY_DECK if we just dropped off boulder #1.
-                if on_gantry || here.x > -3.55 {
+                // Descend off GANTRY_DECK cleanly over any staged ore boulders.
+                if on_gantry || (here.x > -3.55 && here.y > gantry_top) {
+                    let over_deck = here.x > -3.55;
+                    let climbing_clear = over_deck && here.y < gantry_top + 0.75 + half_h;
                     let brake_landing = !suit.grounded() && here.x < -3.70 && vy < -2.2;
+                    let need_lift =
+                        (over_deck && here.y < gantry_top + 0.95 + half_h) || brake_landing;
                     return Some(pack_action(
                         SurfaceSortieAction {
-                            horizontal: -0.52,
-                            primary_held: self.jump_if(brake_landing, suit.grounded()),
-                            ..Default::default()
-                        },
-                        false,
-                        SurfaceMiningAction::default(),
-                    ));
-                }
-
-                // Approach just left of the 75 kg mineral ore boulder so we
-                // grip facing right (+1.0) and airlift rightward onto the deck.
-                let approach_x = boulder_loc.x - 0.50;
-                if here.x > boulder_loc.x - 0.16 {
-                    let need_lift = here.y < boulder_loc.y + 0.50 + half_h;
-                    return Some(pack_action(
-                        SurfaceSortieAction {
-                            horizontal: -0.45,
+                            horizontal: if climbing_clear { 0.0 } else { -0.56 },
                             primary_held: self.jump_if(need_lift, suit.grounded()),
                             ..Default::default()
                         },
@@ -749,23 +792,40 @@ impl IsruRescueLauncher {
                         SurfaceMiningAction::default(),
                     ));
                 }
-                let err = approach_x - here.x;
-                if !suit.grounded() || err.abs() > 0.14 {
-                    let brake_landing = !suit.grounded() && vy < -2.2;
+
+                // Pick whichever side of the boulder has solid level footing
+                // (never stepping into an adjacent pit or against GANTRY_PIER).
+                let footing_drop = |side: f32| -> f32 {
+                    let probe = pad_origin
+                        + pad_right * (boulder_loc.x + 0.44 * side)
+                        + pad_up * (boulder_loc.y + 0.45);
+                    state
+                        .world
+                        .physics
+                        .material_ground_ray(0, probe, -pad_up, 3.0)
+                        .map_or(3.0, |h| (h.distance - 0.66).abs())
+                };
+                let approach_dir: f32 = if boulder_loc.x >= -3.72 {
+                    -1.0
+                } else if boulder_loc.x >= -4.35 {
+                    1.0
+                } else if footing_drop(1.0) <= footing_drop(-1.0) + 0.15 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let on_boulder = suit.support.is_some_and(|s| {
+                    s.normal.dot(pad_up) >= 0.75
+                        && state.world.terrain.heavy_launch.as_ref().is_some_and(|h| {
+                            h.feedstock
+                                .iter()
+                                .any(|p| p.body.entity == s.collider.entity)
+                        })
+                });
+                if on_boulder {
                     return Some(pack_action(
                         SurfaceSortieAction {
-                            horizontal: (err * 2.2).clamp(-0.50, 0.50),
-                            primary_held: self.jump_if(brake_landing, suit.grounded()),
-                            ..Default::default()
-                        },
-                        false,
-                        SurfaceMiningAction::default(),
-                    ));
-                }
-                if pilot.facing < 0.0 {
-                    return Some(pack_action(
-                        SurfaceSortieAction {
-                            horizontal: 0.14,
+                            horizontal: 0.45 * approach_dir,
                             ..Default::default()
                         },
                         false,
@@ -779,6 +839,60 @@ impl IsruRescueLauncher {
                     .motion(boulder.body)
                     .map(|m| m.linear_velocity - motion::point_velocity(frame, m.position))
                     .map_or(0.0, Vec2::length);
+                let signed_dx = (here.x - boulder_loc.x) * approach_dir;
+                let deep_below = boulder_loc.y > here.y + 0.85;
+                let need_climb = boulder_loc.y > here.y + 0.05;
+                if deep_below && suit.grounded() && energy < 0.85 {
+                    return Some(neutral());
+                }
+                if signed_dx < 0.22 {
+                    let above_boulder = here.y > boulder_loc.y + 0.45;
+                    let climbing_out = !above_boulder && here.y < boulder_loc.y + 0.35 + half_h;
+                    let need_lift = !above_boulder && here.y < boulder_loc.y + 0.50 + half_h;
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: if deep_below && climbing_out {
+                                0.0
+                            } else {
+                                0.52 * approach_dir
+                            },
+                            primary_held: self.jump_if(need_lift, suit.grounded()),
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                if !suit.grounded() || signed_dx > 0.62 || need_climb {
+                    let brake_landing = !suit.grounded() && vy < -2.2;
+                    let climbing_out = deep_below && here.y < boulder_loc.y + 0.35 + half_h;
+                    let err = (boulder_loc.x + 0.44 * approach_dir) - here.x;
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: if climbing_out {
+                                0.0
+                            } else {
+                                (err * 2.2).clamp(-0.50, 0.50)
+                            },
+                            primary_held: self
+                                .jump_if(need_climb || brake_landing, suit.grounded()),
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
+                let want_facing = -approach_dir;
+                if pilot.facing * want_facing < 0.0 {
+                    return Some(pack_action(
+                        SurfaceSortieAction {
+                            horizontal: 0.14 * want_facing,
+                            ..Default::default()
+                        },
+                        false,
+                        SurfaceMiningAction::default(),
+                    ));
+                }
                 if boulder_vel <= 0.35
                     && state.heavy_grip_ready(boulder_collider)
                     && self.grip_cooldown == 0
@@ -796,7 +910,11 @@ impl IsruRescueLauncher {
                 }
                 Some(pack_action(
                     SurfaceSortieAction {
-                        horizontal: if boulder_vel > 0.35 { 0.0 } else { 0.22 },
+                        horizontal: if boulder_vel > 0.35 {
+                            0.0
+                        } else {
+                            0.26 * want_facing
+                        },
                         ..Default::default()
                     },
                     false,
@@ -880,10 +998,11 @@ impl IsruRescueLauncher {
         // then tap Down / S to release it flat onto the gantry deck.
         if on_gantry && here.x >= GANTRY_LEFT_EDGE_X + 0.14 {
             let load_err = target_load_x - load_loc.x;
-            if load_err.abs() > 0.16 && here.x <= -0.70 {
+            let tol = if target_load_x > -1.2 { 0.06 } else { 0.08 };
+            if load_err.abs() > tol && here.x <= -0.60 {
                 self.settle_ticks = 0;
                 return pack_action(SurfaceSortieAction {
-                    horizontal: (load_err * 1.8).clamp(-0.36, 0.36),
+                    horizontal: (load_err * 2.0).clamp(-0.36, 0.36),
                     ..Default::default()
                 });
             }
@@ -910,17 +1029,21 @@ impl IsruRescueLauncher {
         let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose().expect("pad pose");
         let frame = state.planet_motion(0);
 
-        let target_pilot_x = (target_load_x - 0.44).clamp(GANTRY_LEFT_EDGE_X + 0.25, -1.25);
-        // Aim slightly above gantry deck until horizontally clear of the cliff
-        // edge so the hanging 45 kg tank / 75 kg ore boulder clears the lip.
-        let target_y = if here.x < GANTRY_LEFT_EDGE_X + 0.35 {
+        let load_offset = (load_loc.x - here.x).clamp(-0.48, 0.48);
+        let max_pilot_x = if target_load_x < -1.5 { -1.78 } else { -1.20 };
+        let target_pilot_x =
+            (target_load_x - load_offset).clamp(GANTRY_LEFT_EDGE_X + 0.50, max_pilot_x);
+        // Keep the climb goal cleanly above `gantry_top` (`0.94 m`) until the
+        // pilot crosses the left lip of `GANTRY_DECK` (`-3.384 m`) so the
+        // hanging 75 kg ore boulder clears the deck well within one jetpack tank.
+        let target_y = if here.x < GANTRY_LEFT_EDGE_X + 0.15 {
             gantry_top + half_h + 0.80
         } else {
             gantry_top + half_h
         };
         let goal_pos = pad_origin + pad_right * target_pilot_x + pad_up * target_y;
         let goal_vel = motion::point_velocity(frame, goal_pos);
-        let approach_side = -3.95 - target_pilot_x;
+        let approach_side = (-4.05 - target_pilot_x).min(-1.0);
         let carry = self
             .carry
             .get_or_insert_with(|| Carry::over_ledge(approach_side));
@@ -968,8 +1091,10 @@ fn ground_ore_boulder(state: &SurfaceSortieState) -> Option<(LooseWood, Vec2)> {
             let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
             let on_deck = (-3.42..=-0.30).contains(&loc.x)
                 && (gantry_top + 0.10..=gantry_top + 0.72).contains(&loc.y);
-            (!on_deck).then_some((piece, loc))
+            (!on_deck && loc.x >= -10.5).then_some((piece, loc))
         })
+        // Pick the rightmost ground boulder so the pilot always approaches from
+        // the open right quarry bench without stepping over another boulder.
         .max_by(|(a, la), (b, lb)| {
             la.x.total_cmp(&lb.x)
                 .then_with(|| b.body.entity.cmp(&a.body.entity))

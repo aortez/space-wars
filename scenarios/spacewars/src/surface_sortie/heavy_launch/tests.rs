@@ -909,7 +909,13 @@ fn isru_rescue_rock_mining_yields_zero_ore_while_ore_vein_calves_real_75kg_bould
 
 #[test]
 fn isru_rescue_salvages_tank_mines_real_ore_airlifts_and_boards_orbiting_starship() {
-    let mut state = SurfaceSortieScenario::init_isru_rescue_trial(42).expect("ISRU rescue trial");
+    for seed in [0_u64, 42, 7] {
+        run_isru_rescue_end_to_end(seed);
+    }
+}
+
+fn run_isru_rescue_end_to_end(seed: u64) {
+    let mut state = SurfaceSortieScenario::init_isru_rescue_trial(seed).expect("ISRU rescue trial");
     assert_eq!(state.mining_observation(0).unwrap().removed_cells, 0);
     let start = state.heavy_launch(0).unwrap();
     assert!(start.isru_mode);
@@ -987,8 +993,23 @@ fn isru_rescue_salvages_tank_mines_real_ore_airlifts_and_boards_orbiting_starshi
                 });
                 let mining = state.mining_observation(0);
                 let ore_cell = state.nearest_surface_ore_cell();
+                let boulders: Vec<Vec2> = state
+                    .world
+                    .terrain
+                    .heavy_launch
+                    .as_ref()
+                    .unwrap()
+                    .feedstock
+                    .iter()
+                    .filter_map(|p| {
+                        let m = state.world.physics.world.motion(p.body)?;
+                        let (o, u, r) = pose?;
+                        let d = m.position - o;
+                        Some(Vec2::new(d.dot(r), d.dot(u)))
+                    })
+                    .collect();
                 panic!(
-                    "IsruRescueLauncher halted at tick {tick} (prev={prev_stage:?}, stage={:?}, removed={}, local={local:?}, tank_local={tank_local:?}, suit_rel_v={:?}, grounded={:?}, mining={mining:?}, ore_cell={ore_cell:?}, obs={obs:?})",
+                    "IsruRescueLauncher(seed={seed}) halted at tick {tick} (prev={prev_stage:?}, stage={:?}, removed={}, local={local:?}, tank_local={tank_local:?}, boulders={boulders:?}, suit_rel_v={:?}, grounded={:?}, mining={mining:?}, ore_cell={ore_cell:?}, obs={obs:?})",
                     launcher.stage(),
                     state.mining_observation(0).unwrap().removed_cells,
                     suit.map(|s| s.relative_speed),

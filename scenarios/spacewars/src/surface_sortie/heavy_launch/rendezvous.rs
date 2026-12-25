@@ -276,8 +276,9 @@ impl RendezvousLauncher {
                 let rel_pos = booster_motion.position - planet_center;
                 let rel_vel = booster_motion.linear_velocity - planet_vel;
                 let apogee = kepler_apogee_radius(rel_pos, rel_vel, mu);
+                let ship_r = (ship_pos - planet_center).length().max(MECO_TARGET_APOGEE);
                 let fuel_spent = obs.airborne && self.burn_ticks > 2 && !obs.burning;
-                if fuel_spent || (obs.airborne && apogee >= MECO_TARGET_APOGEE) {
+                if fuel_spent || (obs.airborne && apogee >= ship_r) {
                     self.stage = RendezvousStage::Coast;
                     return Some(neutral());
                 }
@@ -312,11 +313,16 @@ impl RendezvousLauncher {
                 let radius = rel_pos.length();
                 let up = rel_pos / radius.max(1e-4);
                 let radial_vel = (snapshot.motion.linear_velocity - planet_vel).dot(up);
+                let ship_r = (ship_pos - planet_center).length().max(MECO_TARGET_APOGEE);
                 let dist_to_ship = snapshot.motion.position.distance_to(ship_pos);
-                // Separate once in orbital microgravity near apogee so relative
-                // radial speed is small and EVA RCS matches the starship cleanly.
+                // Separate once in orbital microgravity near the live starship
+                // altitude so relative radial speed is small and EVA RCS
+                // matches the starship cleanly.
                 let _ = dist_to_ship;
-                if radius >= 138.0 || (radius >= 122.0 && radial_vel <= 4.0) {
+                if radius >= ship_r - 10.0
+                    || (radius >= ship_r - 26.0 && radial_vel <= 4.0)
+                    || (radius >= 110.0 && radial_vel <= 1.0)
+                {
                     self.stage = RendezvousStage::Separate;
                     self.separate_pulse = false;
                     return Some(
@@ -409,12 +415,18 @@ impl RendezvousLauncher {
         } else {
             2.5
         };
-        let drop_bias = if err_r < -1.5 && rel_vr > -1.5 {
-            ((-err_r - 1.5) * 0.6).clamp(0.0, 4.5)
+        // Suit RCS has no downward radial thruster: if we are above the
+        // starship or rising fast enough to overshoot it, never burn prograde
+        // (which adds centrifugal lift and raises apogee); brake retrograde so
+        // orbital gravity arrests the climb and pulls us back down to altitude.
+        let overshoot = -(err_r - rel_vr.max(0.0) * 1.8);
+        let chase_vt = (err_t * 0.70).clamp(-max_close, max_close);
+        let des_vt = if overshoot > 1.5 && rel_vr > -1.8 {
+            let drop_vt = -((overshoot - 1.5) * 0.75).clamp(1.5, 9.5);
+            chase_vt.min(drop_vt)
         } else {
-            0.0
+            chase_vt
         };
-        let des_vt = (err_t * 0.70).clamp(-max_close, max_close) - drop_bias;
         let dv_t = des_vt - rel_vt;
         let horizontal = if dv_t.abs() < 0.20 {
             0.0
@@ -422,15 +434,16 @@ impl RendezvousLauncher {
             (dv_t * 0.45).clamp(-1.0, 1.0)
         };
 
-        // Radial outward RCS pulse when below target closing speed.
-        let des_vr = if err_r > 0.5 {
-            (err_r * 0.65).clamp(0.0, max_close)
-        } else if err_r < -0.5 {
+        // Conservative outward climb curve so gravity naturally arrests our
+        // vertical motion right at the hatch altitude without overshooting.
+        let des_vr = if err_r > 0.4 {
+            libm::sqrtf(2.0 * 0.55 * err_r).min(max_close.min(4.5))
+        } else if err_r < -0.4 {
             (err_r * 0.45).clamp(-3.5, 0.0)
         } else {
             err_r * 0.5
         };
-        let primary_held = rel_vr < des_vr - 0.30;
+        let primary_held = err_r > -0.25 && rel_vr < des_vr - 0.25;
 
         Some(
             SurfaceSortieAction {
