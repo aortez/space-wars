@@ -1,5 +1,5 @@
 //! New Year's Eve countdown, allied-tank demolition of the outgoing year,
-//! champagne-gold new year reveal, and multi-salvo fireworks rendering.
+//! mechanical champagne-gold new year arrival, and multi-salvo fireworks rendering.
 
 use std::f32::consts::TAU;
 
@@ -7,14 +7,15 @@ use engine_common::{Fill, RenderLine, Stroke};
 use engine_core::tank;
 
 use super::{
+    digit_slide::clipped_cell,
     tanks::{TEAMS, canvas, disc, faded, polygon},
     *,
 };
 use crate::{
     events::new_year::{
         AlliedTank, BurstPalette, ExplodedShard, NewYearEvent, OldYearCell, Rocket, SkyFlash,
-        SmokePuff, Spark, Stage, TANK_HULL_HALF, TANK_WHEEL_OFFSET_X, TANK_WHEEL_OFFSET_Y,
-        TANK_WHEEL_RADIUS, TankBlast, TankShell,
+        SlotPresentation, SmokePuff, Spark, Stage, TANK_HULL_HALF, TANK_WHEEL_OFFSET_X,
+        TANK_WHEEL_OFFSET_Y, TANK_WHEEL_RADIUS, TankBlast, TankShell,
     },
     fonts,
     layout::DIGIT_ORIGINS,
@@ -68,8 +69,8 @@ fn mix_color(a: RenderColor, b: RenderColor, t: f32) -> RenderColor {
 }
 
 /// Renders the custom face during the 10-second countdown (`10..1`), the
-/// outgoing year (`2026`) being blasted apart, and the celebratory incoming
-/// year (`2027`) with smooth cross-fade back to live `00:00`.
+/// solid outgoing year (`2026`) being blasted apart block-by-block, and the
+/// solid mechanical arrival & roll-back of the incoming year (`2027`).
 pub(super) fn render_face(
     frame: &mut RenderFrame,
     state: &ClockState,
@@ -200,10 +201,6 @@ fn render_year_handover(
     base_palette: DigitPalette,
 ) {
     let font = state.display.font;
-    let new_blend = event.new_year_blend();
-    let live_blend = event.live_time_blend();
-    let drop_y = event.new_year_drop_offset();
-
     let shimmer = 0.5 + 0.5 * libm::sinf(event.stage_tick as f32 * 0.22);
     let gold_palette = DigitPalette {
         fill: RenderColor::rgb(1.0, 0.87 + 0.08 * shimmer, 0.42 + 0.22 * shimmer),
@@ -211,52 +208,8 @@ fn render_year_handover(
         unlit: base_palette.unlit,
     };
 
-    // 1. Incoming new year (`2027`) gliding in and gleaming in champagne gold,
-    //    then cross-fading smoothly back into live `00:00`.
-    let year_digits = event.year_digits();
-    let live_digits = state.display.digits;
-    for (slot, &origin_x) in DIGIT_ORIGINS.iter().enumerate() {
-        if new_blend > 0.02 {
-            let mask = fonts::glyph(font, year_digits[slot]);
-            for cell in mask.cells() {
-                let center = Vec2::new(
-                    layout.face_origin.x + (origin_x + f32::from(cell.x) + 0.5) * layout.pitch,
-                    layout.face_origin.y + (f32::from(cell.y) + 0.5) * layout.pitch + drop_y,
-                );
-                render_square(
-                    frame,
-                    layout.room_unit(),
-                    center,
-                    layout.pitch,
-                    0.0,
-                    new_blend,
-                    gold_palette,
-                );
-            }
-        }
-        if live_blend > 0.02 {
-            let mask = fonts::glyph(font, live_digits[slot]);
-            for cell in mask.cells() {
-                let center = Vec2::new(
-                    layout.face_origin.x + (origin_x + f32::from(cell.x) + 0.5) * layout.pitch,
-                    layout.face_origin.y + (f32::from(cell.y) + 0.5) * layout.pitch,
-                );
-                render_square(
-                    frame,
-                    layout.room_unit(),
-                    center,
-                    layout.pitch,
-                    0.0,
-                    live_blend,
-                    base_palette,
-                );
-            }
-        }
-    }
-
-    // 2. Outgoing year (`2026`) cells — rendered in cool vintage steel-blue
-    //    shifting toward scorched hot amber around blasts so the old year
-    //    stands out clearly even while `2027` arrives behind/between them.
+    // 1. Outgoing year (`2026`): solid vintage steel-blue blocks (shifting
+    //    scorched amber near hits) that stay strictly in place until shot out.
     let cool_fill = RenderColor::rgb(0.46, 0.68, 0.86);
     let scorched_fill = RenderColor::rgb(0.96, 0.42, 0.16);
     let cool_edge = RenderColor::rgb(0.76, 0.90, 1.0);
@@ -276,6 +229,86 @@ fn render_year_handover(
             },
         );
     }
+
+    // 2. Incoming new year (`2027`) and live `HH:MM`: 100% solid full-opacity
+    //    mechanical rolls clipped to the digit band (zero alpha fading!).
+    let year_digits = event.year_digits();
+    let live_digits = state.display.digits;
+    for (slot, &origin_x) in DIGIT_ORIGINS.iter().enumerate() {
+        match event.slot_presentation(slot) {
+            SlotPresentation::DemolishingOld | SlotPresentation::Empty => {}
+            SlotPresentation::NewYearRolling { offset_pitches } => {
+                let mask = fonts::glyph(font, year_digits[slot]);
+                for cell in mask.cells() {
+                    let center = Vec2::new(
+                        layout.face_origin.x + (origin_x + f32::from(cell.x) + 0.5) * layout.pitch,
+                        layout.face_origin.y
+                            + (f32::from(cell.y) + 0.5 + offset_pitches) * layout.pitch,
+                    );
+                    clipped_cell(frame, center, layout, gold_palette);
+                }
+            }
+            SlotPresentation::NewYearLocked => {
+                let mask = fonts::glyph(font, year_digits[slot]);
+                for cell in mask.cells() {
+                    let center = Vec2::new(
+                        layout.face_origin.x + (origin_x + f32::from(cell.x) + 0.5) * layout.pitch,
+                        layout.face_origin.y + (f32::from(cell.y) + 0.5) * layout.pitch,
+                    );
+                    render_square(
+                        frame,
+                        layout.room_unit(),
+                        center,
+                        layout.pitch,
+                        0.0,
+                        1.0,
+                        gold_palette,
+                    );
+                }
+            }
+            SlotPresentation::RollingToLive {
+                outgoing_pitches,
+                incoming_pitches,
+            } => {
+                let out_mask = fonts::glyph(font, year_digits[slot]);
+                for cell in out_mask.cells() {
+                    let center = Vec2::new(
+                        layout.face_origin.x + (origin_x + f32::from(cell.x) + 0.5) * layout.pitch,
+                        layout.face_origin.y
+                            + (f32::from(cell.y) + 0.5 + outgoing_pitches) * layout.pitch,
+                    );
+                    clipped_cell(frame, center, layout, gold_palette);
+                }
+                let in_mask = fonts::glyph(font, live_digits[slot]);
+                for cell in in_mask.cells() {
+                    let center = Vec2::new(
+                        layout.face_origin.x + (origin_x + f32::from(cell.x) + 0.5) * layout.pitch,
+                        layout.face_origin.y
+                            + (f32::from(cell.y) + 0.5 + incoming_pitches) * layout.pitch,
+                    );
+                    clipped_cell(frame, center, layout, base_palette);
+                }
+            }
+            SlotPresentation::Live => {
+                let mask = fonts::glyph(font, live_digits[slot]);
+                for cell in mask.cells() {
+                    let center = Vec2::new(
+                        layout.face_origin.x + (origin_x + f32::from(cell.x) + 0.5) * layout.pitch,
+                        layout.face_origin.y + (f32::from(cell.y) + 0.5) * layout.pitch,
+                    );
+                    render_square(
+                        frame,
+                        layout.room_unit(),
+                        center,
+                        layout.pitch,
+                        0.0,
+                        1.0,
+                        base_palette,
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn render_old_year_cell(
@@ -289,7 +322,7 @@ fn render_old_year_cell(
         layout.room_unit(),
         cell.pos,
         layout.pitch,
-        cell.angle,
+        0.0,
         1.0,
         palette,
     );
@@ -308,7 +341,6 @@ pub(super) fn render_fireworks(frame: &mut RenderFrame, event: &NewYearEvent, la
         ..bounds
     };
 
-    // 1. Subtle midnight flash wash at the instant the year turns / arrives.
     if event.midnight_flash > 0.01 {
         let wash = RenderColor {
             a: (event.midnight_flash * 0.20).clamp(0.0, 0.25),
@@ -325,13 +357,10 @@ pub(super) fn render_fireworks(frame: &mut RenderFrame, event: &NewYearEvent, la
         );
     }
 
-    // 2. Soft radial sky flashes illuminating the dark wall behind bursts.
     for flash in &event.flashes {
         render_sky_flash(frame, *flash, floor_y);
     }
 
-    // 3. Allied Clock tanks on the floor flanks (using Spacewars/Clock's exact
-    //    `engine_core::tank::Drawing` silhouette and transporter beams).
     for tank_state in &event.tanks {
         if tank_state.visible {
             render_allied_tank(
@@ -345,27 +374,22 @@ pub(super) fn render_fireworks(frame: &mut RenderFrame, event: &NewYearEvent, la
         }
     }
 
-    // 4. Rising gunsmoke puffs from barrels, shells, and impact blasts.
     for puff in &event.smoke {
         render_smoke(frame, *puff, bounds);
     }
 
-    // 5. Exploding mid-air `2026` cell shards cooling from white-hot to ember.
     for shard in &event.shards {
         render_exploded_shard(frame, *shard);
     }
 
-    // 6. Arcing allied tank shells with glowing cores and amber tracer streaks.
     for shell in &event.shells {
         render_tank_shell(frame, *shell);
     }
 
-    // 7. Crisp impact fireballs and expanding shockwave rings where shells hit.
     for blast in &event.blasts {
         render_tank_blast(frame, *blast, bounds);
     }
 
-    // 8. Climbing firework launch rockets and burst sparks.
     for rocket in &event.rockets {
         render_rocket(frame, *rocket);
     }
@@ -430,7 +454,6 @@ fn render_allied_tank(
         drawing.gear(&mut c);
     }
 
-    // Brief fiery muzzle flare when firing!
     if t.muzzle_flash > 0 {
         let u = f32::from(t.muzzle_flash) / 4.0;
         let dir = Vec2::from_radians(t.barrel_angle);
@@ -490,7 +513,6 @@ fn render_tank_blast(frame: &mut RenderFrame, blast: TankBlast, bounds: Bounds) 
         return;
     }
     let inv = 1.0 - t;
-    // Expanding bright shockwave ring.
     let ring_r = blast.radius * (0.35 + 1.15 * t);
     let pts: Vec<_> = (0..22)
         .map(|k| {
@@ -512,7 +534,6 @@ fn render_tank_blast(frame: &mut RenderFrame, blast: TankBlast, bounds: Bounds) 
             )),
         }),
     );
-    // Fiery outer fireball + hot core.
     let fire_r = blast.radius * (0.52 + 0.42 * t) * libm::sqrtf(inv);
     let fire_color = mix_color(
         RenderColor::rgb(1.0, 0.84, 0.34),

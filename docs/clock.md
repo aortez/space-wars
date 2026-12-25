@@ -8211,15 +8211,16 @@ window on `Jan 1 00:00:00–05:59`, once per year; always previewable from
 switches to a centered, font-native 10-second countdown (`10..1`) with
 expanding champagne shockwave rings and anticipatory floor spark fountains on
 `3..1` while two allied Clock tanks beam down onto the floor flanks and aim
-upward. At midnight, the outgoing year (for example `2026`) lights up across
-the face and both tanks team up to blow it apart in mid-air with arcing shells,
-fireballs, shockwaves, and vaporizing cell shards. While the tanks keep hunting
-down and blasting the drifting fragments of the old year, the new year (`2027`)
-glides smoothly into place in shimmering champagne gold as an opening
-triple-salvo fireworks fan erupts overhead. After a twin skyward salute, the
-tanks beam back out and `2027` cross-fades cleanly back to live `00:00` time
-across a 42-second multi-salvo fireworks show (Chrysanthemum, Double Ring,
-Golden Willow, Palm, Crackle Peony, and a 5-rocket grand finale).
+upward. At midnight, the outgoing year (for example `2026`) lights up solid
+across the face and both tanks coordinate their fire to shoot out every single
+digit block of the old year in mid-air with arcing shells, fireballs,
+shockwaves, and vaporizing shards. Once the last block of the old year is blown
+away, the four digits of the new year (`2027`) roll mechanically into place
+slot-by-slot at full brightness in champagne gold as an opening triple-salvo
+fireworks fan erupts overhead. After a twin skyward salute, the tanks beam back
+out and `2027` rolls mechanically back to live `00:00` time across a 42-second
+multi-salvo fireworks show (Chrysanthemum, Double Ring, Golden Willow, Palm,
+Crackle Peony, and a 5-rocket grand finale).
 
 | 10-second countdown (`3`) | Midnight year reveal (`2027`) | Grand finale over live `00:00` |
 | --- | --- | --- |
