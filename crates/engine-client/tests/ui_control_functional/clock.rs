@@ -2416,6 +2416,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         let state = harness.activate_guarded("launcher.settings", &state);
         // This workflow checks explicit event IDs, not host wall-clock edges.
         let state = harness.activate_launcher_clock("launcher.settings.clock.digit-slide", &state);
+        let state = harness.activate_launcher_clock("launcher.settings.clock.santa", &state);
         harness.activate_guarded("launcher.settings.start", &state);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, state.revision);
         let initial = harness.clock_state();
@@ -2444,7 +2445,6 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             "chess",
             "cocoa",
             "evergreen",
-            "santa",
         ] {
             page = harness.change_clock_setting(&format!("pause.clock.{event}"), "Off", &page);
         }
