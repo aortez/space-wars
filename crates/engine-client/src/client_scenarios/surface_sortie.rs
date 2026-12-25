@@ -9,9 +9,9 @@ use engine_common::{
 use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
 use scenario_spacewars::PlayerId;
 use scenario_spacewars::surface_sortie::{
-    CrewLaunchStage, CrewLauncher, LaunchStage, Launcher, PilotLocation, SurfaceMiningAction,
-    SurfaceMotionPreset, SurfaceSortieAction, SurfaceSortieScenario, SurfaceSortieState,
-    SurfaceTankAction, SurfaceWingAction,
+    CrewLaunchStage, CrewLauncher, LaunchStage, Launcher, PilotLocation, RendezvousLauncher,
+    RendezvousStage, SurfaceMiningAction, SurfaceMotionPreset, SurfaceSortieAction,
+    SurfaceSortieScenario, SurfaceSortieState, SurfaceTankAction, SurfaceWingAction,
     combat::SurfaceWeaponAction,
     impact::{ImpactKind, SurfaceImpactAction},
     pilot::MaterialFlightStart,
@@ -130,8 +130,10 @@ struct SurfaceSortieClientScenario {
     tank_control_lab: bool,
     auto_escape: bool,
     auto_crewed_escape: bool,
+    auto_rendezvous: bool,
     launcher: Option<Launcher>,
     crew_launcher: Option<CrewLauncher>,
+    rendezvous_launcher: Option<RendezvousLauncher>,
     tour: Option<Box<return_trip::HatchTour>>,
     on_foot_brains: Vec<Option<SurfaceOnFootBrain>>,
 }
@@ -318,6 +320,54 @@ pub(super) const CREWED_ESCAPE_AUTO_REGISTRATION: ScenarioRegistration = Scenari
         ))
     },
     ..CREWED_ESCAPE_REGISTRATION
+};
+
+pub(super) const RENDEZVOUS_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-rendezvous",
+    controls_help: concat!(
+        "Assemble the heavy booster, launch into orbit, EVA to your orbiting Spacewars\n",
+        "starship, and board it in zero-g.\n",
+        "Pad assembly: S / Down grips, RB / J locks sled, clamps tank, presses 75 kg blocks,\n",
+        "and latches harness. Wait for the starship to rise overhead, hold X / K to ignite,\n",
+        "steer CW with D for a prograde gravity turn, and release K near apogee for MECO.\n",
+        "Tap S / Down to unlatch the crew harness, use A / D + Space for microgravity EVA\n",
+        "RCS, and press B / X within 5 m and 8 m/s of either cyan hull airlock to board.\n",
+        "Once aboard, fly your Spacewars starship freely. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_crewed_rendezvous_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-rendezvous",
+                detail: "Could not initialize orbital rendezvous launch complex".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..CREWED_ESCAPE_REGISTRATION
+};
+
+pub(super) const RENDEZVOUS_AUTO_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-rendezvous-auto",
+    controls_help: concat!(
+        "Watch the autonomous spaceling assemble and fuel the heavy booster on the rotating\n",
+        "planet, wait for the orbiting starship's launch window, fly a gimbaled gravity turn\n",
+        "to MECO, separate from the spent stage, fly microgravity EVA to a hull airlock,\n",
+        "board the live Spacewars starship, and fire its main engine into deep space.\n",
+        "Any movement, grip, tool, valve, transfer, or mining input takes manual control.\n",
+        "R restarts the autonomous run.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_crewed_rendezvous_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-rendezvous-auto",
+                detail: "Could not initialize orbital rendezvous launch complex".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new_auto_rendezvous(
+            state,
+        )))
+    },
+    ..RENDEZVOUS_REGISTRATION
 };
 
 pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -1045,6 +1095,12 @@ impl ClientScenario for SurfaceSortieClientScenario {
         if self.state.is_escape_trial() {
             return &ESCAPE_REGISTRATION;
         }
+        if self.auto_rendezvous {
+            return &RENDEZVOUS_AUTO_REGISTRATION;
+        }
+        if self.state.is_crewed_rendezvous_trial() {
+            return &RENDEZVOUS_REGISTRATION;
+        }
         if self.auto_crewed_escape {
             return &CREWED_ESCAPE_AUTO_REGISTRATION;
         }
@@ -1124,6 +1180,20 @@ impl ClientScenario for SurfaceSortieClientScenario {
             } else {
                 actions
             }
+        } else if !dt.is_zero() && self.rendezvous_launcher.is_some() {
+            if manual_override_requested(actions) {
+                self.rendezvous_launcher = None;
+                actions
+            } else if let Some(auto) = self
+                .rendezvous_launcher
+                .as_mut()
+                .and_then(|launcher| self.state.rendezvous_launcher_actions(launcher))
+            {
+                launcher_actions = auto;
+                &launcher_actions[..]
+            } else {
+                actions
+            }
         } else if !dt.is_zero() && self.on_foot_brains.iter().any(Option::is_some) {
             brain_actions = self.merge_on_foot_brain_actions(actions);
             &brain_actions[..]
@@ -1172,6 +1242,9 @@ impl ClientScenario for SurfaceSortieClientScenario {
         }
         if let Some(launcher) = self.crew_launcher {
             text.push_str(&format!("crew_launcher_stage={:?}\n", launcher.stage()));
+        }
+        if let Some(launcher) = self.rendezvous_launcher {
+            text.push_str(&format!("rendezvous_stage={:?}\n", launcher.stage()));
         }
         for player in 0..self.state.player_count() {
             let seat = player + 1;
@@ -1224,8 +1297,10 @@ impl SurfaceSortieClientScenario {
             tank_control_lab: false,
             auto_escape: false,
             auto_crewed_escape: false,
+            auto_rendezvous: false,
             launcher: None,
             crew_launcher: None,
+            rendezvous_launcher: None,
             tour: None,
             on_foot_brains: (0..player_count).map(|_| None).collect(),
         }
@@ -1244,6 +1319,14 @@ impl SurfaceSortieClientScenario {
         let mut host = Self::new(state);
         host.auto_crewed_escape = true;
         host.crew_launcher = crew_launcher;
+        host
+    }
+
+    fn new_auto_rendezvous(state: SurfaceSortieState) -> Self {
+        let rendezvous_launcher = state.rendezvous_controller();
+        let mut host = Self::new(state);
+        host.auto_rendezvous = true;
+        host.rendezvous_launcher = rendezvous_launcher;
         host
     }
 
@@ -1447,6 +1530,10 @@ impl SurfaceSortieClientScenario {
             .or_else(|| {
                 self.crew_launcher
                     .map(|l| hud::AutoLaunchOverlay::Crew(l.stage()))
+            })
+            .or_else(|| {
+                self.rendezvous_launcher
+                    .map(|l| hud::AutoLaunchOverlay::Rendezvous(l.stage()))
             });
         frames.push(hud::frame_for_seats(
             &self.state,
@@ -1876,6 +1963,99 @@ mod tests {
         assert!(!host.runtime_diagnostics().contains("crew_launcher_stage="));
 
         let restarted = CREWED_ESCAPE_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn rendezvous_registers_maps_controls_and_renders_orbiting_starship() {
+        let viewport = Viewport::new(800., 480.);
+        let mut scenario = RENDEZVOUS_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-rendezvous");
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let start = host.state.heavy_launch(0).unwrap();
+        assert!(start.orbital_target);
+        assert!(start.target_ship.is_some());
+        assert!(!start.boarded);
+        assert!(!start.sled_locked);
+
+        let restarted = RENDEZVOUS_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn rendezvous_auto_registers_advances_and_yields_to_manual_input() {
+        let viewport = Viewport::new(800., 480.);
+        let mut scenario = RENDEZVOUS_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-rendezvous-auto");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("rendezvous_stage=Assemble(ApproachSled)")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+
+        for _ in 0..420 {
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+        }
+        assert!(host.rendezvous_launcher.is_some());
+        assert!(host.state.heavy_launch(0).unwrap().sled_locked);
+        assert_ne!(
+            host.rendezvous_launcher.unwrap().stage(),
+            RendezvousStage::Assemble(CrewLaunchStage::ApproachSled)
+        );
+
+        // Any manual control yields immediately while preserving R-restart.
+        input.press(GameKey::P1TurnRight);
+        let actions = host.map_input(&mut input, false);
+        host.step(&actions, Duration::from_nanos(16_666_667));
+        assert!(host.rendezvous_launcher.is_none());
+        assert_eq!(host.registration().id, "spacewars-rendezvous-auto");
+        assert!(!host.runtime_diagnostics().contains("rendezvous_stage="));
+
+        let restarted = RENDEZVOUS_AUTO_REGISTRATION
             .create(
                 42,
                 &Settings::default(),

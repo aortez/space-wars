@@ -104,6 +104,10 @@ ordinary 60 Hz walk, jump/jetpack, grip, tool, and valve actions:
   manual command (including manual `A/D` gimbal steering or `S` bailout);
   **R** restarts the autonomous run.
 
+For the next stage — launching into an orbital gravity turn, separating in
+microgravity, flying an EVA approach, and boarding a live orbiting Spacewars
+starship — see [orbital rendezvous and zero-g EVA](spacewars-rendezvous.md).
+
 ## Verification commands
 
 ```sh

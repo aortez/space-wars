@@ -7,7 +7,7 @@ use engine_common::{
 use scenario_spacewars::{
     bases::stores::Store,
     surface_sortie::{
-        CrewLaunchStage, LaunchStage, SurfaceSortieState,
+        CrewLaunchStage, LaunchStage, RendezvousStage, SurfaceSortieState,
         hud::{HudPrompt, PlayerHud},
     },
 };
@@ -25,6 +25,7 @@ const ROW_HEIGHT: f32 = 17.;
 pub(super) enum AutoLaunchOverlay {
     Small(LaunchStage),
     Crew(CrewLaunchStage),
+    Rendezvous(RendezvousStage),
 }
 
 pub(super) fn frame_for_seats(
@@ -50,6 +51,9 @@ pub(super) fn frame_for_seats(
                         }
                         AutoLaunchOverlay::Crew(stage) => {
                             describe_auto_crew_launch(state, stage, &mut hud);
+                        }
+                        AutoLaunchOverlay::Rendezvous(stage) => {
+                            describe_auto_rendezvous(state, stage, &mut hud);
                         }
                     }
                 }
@@ -130,6 +134,69 @@ fn describe_auto_crew_launch(
         progress: None,
         warning: false,
     });
+}
+
+fn describe_auto_rendezvous(
+    state: &SurfaceSortieState,
+    stage: RendezvousStage,
+    hud: &mut PlayerHud,
+) {
+    let pad = state.heavy_launch(0);
+    hud.mode = "AUTO RENDEZVOUS";
+    hud.note = match stage {
+        RendezvousStage::Complete => "Starship boarded · Any key takes helm · R restarts".into(),
+        RendezvousStage::Stopped => "Autopilot halted · Take over or R restarts".into(),
+        _ => format!("{} · Any key takes over", auto_rendezvous_label(stage)),
+    };
+    if pad.is_some_and(|p| p.airborne || p.boarded) {
+        return;
+    }
+    if stage == RendezvousStage::Stopped {
+        hud.prompt = Some(HudPrompt {
+            title: "Autopilot halted".into(),
+            detail: "Pad blocked or broken · Manual control or R restarts".into(),
+            progress: None,
+            warning: true,
+        });
+        return;
+    }
+    if let Some(prompt) = hud.prompt.as_mut()
+        && pad.is_some_and(|p| p.hand.is_some())
+    {
+        prompt.detail = "Autonomous work · Any control takes over".into();
+        return;
+    }
+    let detail = if stage == RendezvousStage::WaitWindow
+        && let Some(pad) = pad
+    {
+        format!(
+            "Ship {:.0} m · Waiting for overhead launch window · Any key takes over",
+            pad.target_distance
+        )
+    } else {
+        "Any control takes manual command · R restarts".into()
+    };
+    hud.prompt = Some(HudPrompt {
+        title: format!("Auto · {}", auto_rendezvous_label(stage)),
+        detail,
+        progress: None,
+        warning: false,
+    });
+}
+
+fn auto_rendezvous_label(stage: RendezvousStage) -> &'static str {
+    match stage {
+        RendezvousStage::Assemble(crew) => auto_crew_launch_label(crew),
+        RendezvousStage::WaitWindow => "Waiting for launch window",
+        RendezvousStage::GravityTurn => "Firing orbital gravity turn",
+        RendezvousStage::Coast => "Coasting to starship orbit",
+        RendezvousStage::Separate => "Separating spent booster",
+        RendezvousStage::EvaApproach => "Microgravity EVA to airlock",
+        RendezvousStage::BoardShip => "Boarding orbiting starship",
+        RendezvousStage::AboardFlight => "Flying starship away",
+        RendezvousStage::Complete => "Orbital rendezvous complete",
+        RendezvousStage::Stopped => "Halted",
+    }
 }
 
 fn auto_crew_launch_label(stage: CrewLaunchStage) -> &'static str {
