@@ -1290,9 +1290,9 @@ Run `cargo test --locked --profile ci -p scenario-clock --lib events::sheep`
 for the physics and timing checks. The clear course tests run in both
 directions with every font at 800×480, 1024×768, 480×800 and 16:9.
 To replay a lineup, start a fresh Clock at 800×480 with automatic events
-off and trigger Counting Sheep first. With seed 1 the first and last
+off and trigger Counting Sheep first. With seed 57 the first and last
 crossings were at ticks 378 and 1389. Seed 26 shows the nap, and seed
-4242 shows the peek. All three visits released the fence and the last
+8 shows the peek. All three visits released the fence and the last
 claim at tick 1800. The falling obstacle test compares the same room
 with and without sheep, interrupting both before and after a takeoff.
 

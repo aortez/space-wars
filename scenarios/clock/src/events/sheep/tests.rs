@@ -399,15 +399,51 @@ fn busy_or_obstructed_admission_changes_nothing_and_skip_or_resize_releases_once
 }
 
 #[test]
+fn the_flock_waits_for_holiday_visits_and_leaves_wrapped_presents_alone() {
+    for holiday in [ClockEventKind::Santa, ClockEventKind::NewYear] {
+        let mut state = clock(5.0 / 3.0, 8);
+        state.preview_event(holiday);
+        assert_eq!(state.event_kind(), Some(holiday));
+        let id = state.event_id();
+        state.preview_event(KIND);
+        assert_eq!(state.event_kind(), Some(holiday));
+        assert_eq!(state.event_id(), id);
+        assert!(state.sheep_state().is_none());
+    }
+
+    let mut state = clock(5.0 / 3.0, 8);
+    ClockScenario::step(
+        &mut state,
+        &[ClockAction::presents(
+            engine_common::ClockPresentsAction::Seed,
+        )],
+        Duration::ZERO,
+    );
+    advance(&mut state, HZ);
+    let gifts = state.presents_state().unwrap();
+    assert!(gifts.wrapped > 0);
+    let owners = state.arena_owners();
+    assert_eq!(
+        state.activity_outlook(ClockActivity::Event(KIND)),
+        ActivityOutlook::Refused(ActivityRefusal::SheepCourse)
+    );
+    state.preview_event(KIND);
+    assert_eq!(state.event_kind(), None);
+    assert_eq!(state.presents_state(), Some(gifts));
+    assert_eq!(state.arena_owners(), owners);
+    assert!(state.sheep_state().is_none());
+}
+
+#[test]
 fn a_falling_resident_interrupts_the_flock_and_keeps_its_motion_and_identity() {
-    let mut state = clock(0.6, 40);
+    let mut state = clock(0.6, 8);
     let ground = Layout::new(0.6).floor_y;
     let visitor = FixtureBall {
         position: Vec2::new(30.0, ground + 46.0),
         velocity: Vec2::new(-1.0, 0.0),
     };
     let index = state.admit_arena_fixture(&[visitor]).unwrap();
-    let mut control = clock(0.6, 40);
+    let mut control = clock(0.6, 8);
     let other = control.admit_arena_fixture(&[visitor]).unwrap();
     play(&mut state);
     advance(&mut state, 5 * HZ);
@@ -514,16 +550,16 @@ fn the_fence_shifts_around_a_retained_overhang_in_both_directions() {
 
 #[test]
 fn a_late_obstacle_stops_admission_but_an_airborne_sheep_can_still_earn_its_point() {
-    // Seed 40 has the quicker lineup. Bring down the same ball just
+    // Seed 8 has the quicker lineup. Bring down the same ball just
     // before or just after the second sheep takes off.
     for (speed, earned) in [(74.0, (1, 3)), (76.0, (2, 4))] {
-        let mut state = clock(0.6, 40);
+        let mut state = clock(0.6, 8);
         let visitor = FixtureBall {
             position: Vec2::new(60.0, Layout::new(0.6).floor_y + 13.0),
             velocity: Vec2::new(0.0, speed),
         };
         let index = state.admit_arena_fixture(&[visitor]).unwrap();
-        let mut control = clock(0.6, 40);
+        let mut control = clock(0.6, 8);
         let other = control.admit_arena_fixture(&[visitor]).unwrap();
         play(&mut state);
         advance(&mut state, 8 * HZ);

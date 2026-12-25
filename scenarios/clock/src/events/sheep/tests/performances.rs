@@ -75,9 +75,9 @@ fn each_running_order_leaves_room_for_the_landing_and_the_last_exit() {
 fn peeking_and_napping_keep_the_same_body_and_hold_at_five() {
     for (seed, last) in [
         (13, Style::Peek),
-        (40, Style::Peek),
+        (8, Style::Peek),
         (26, Style::Doze),
-        (121, Style::Doze),
+        (15, Style::Doze),
     ] {
         let mut state = clock(0.6, seed);
         play(&mut state);
@@ -139,7 +139,7 @@ fn peeking_and_napping_keep_the_same_body_and_hold_at_five() {
 fn a_low_ceiling_keeps_the_ordinary_course_and_long_runs_still_finish() {
     // A landscape frame just short enough to rule out the big jumps.
     for aspect in [1.93, crate::MIN_ASPECT_RATIO] {
-        let mut state = clock(aspect, 40);
+        let mut state = clock(aspect, 8);
         play(&mut state);
         let flock = visit(&state);
         assert!(!flock.cast.contains(&Style::Peek));
