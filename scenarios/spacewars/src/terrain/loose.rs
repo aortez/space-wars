@@ -43,6 +43,55 @@ pub(crate) fn render_loose(
 ) {
     for wood in state.terrain.wood.values() {
         let pose = state.physics.world.motion(wood.body).expect("loose wood");
+        let is_ore = state
+            .terrain
+            .heavy_launch
+            .as_ref()
+            .is_some_and(|h| h.ore_boulders.contains(&wood.body.entity));
+        if is_ore {
+            let hx = wood.half.x;
+            let hy = wood.half.y;
+            let c = 0.62;
+            let outer = [
+                Vec2::new(-hx, -hy * c),
+                Vec2::new(-hx * c, -hy),
+                Vec2::new(hx * c, -hy),
+                Vec2::new(hx, -hy * c),
+                Vec2::new(hx, hy * c),
+                Vec2::new(hx * c, hy),
+                Vec2::new(-hx * c, hy),
+                Vec2::new(-hx, hy * c),
+            ];
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Polygon(RenderPolygon {
+                    points: outer
+                        .into_iter()
+                        .map(|p| render_point(pose.position + p.rotate_radians(pose.angle)))
+                        .collect(),
+                    fill: Some(Fill::new(RenderColor::rgb(0.24, 0.34, 0.42))),
+                    stroke: Some(Stroke::new(RenderColor::rgb(0.95, 0.82, 0.28), 1.4)),
+                }),
+            );
+            let vein = [
+                Vec2::new(-hx * 0.68, -hy * 0.18),
+                Vec2::new(-hx * 0.10, -hy * 0.58),
+                Vec2::new(hx * 0.68, hy * 0.14),
+                Vec2::new(hx * 0.12, hy * 0.58),
+            ];
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Polygon(RenderPolygon {
+                    points: vein
+                        .into_iter()
+                        .map(|p| render_point(pose.position + p.rotate_radians(pose.angle)))
+                        .collect(),
+                    fill: Some(Fill::new(RenderColor::rgb(0.80, 0.72, 0.24))),
+                    stroke: None,
+                }),
+            );
+            continue;
+        }
         engine_common::draw_loose_wood(
             frame,
             render_point(pose.position),

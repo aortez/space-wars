@@ -968,7 +968,11 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation) -> HudPrompt {
         } else if pad.locking_sled {
             "Locking crawler sled"
         } else if pad.pressing_fuel {
-            "Pressing 75 kg propellant"
+            if pad.isru_mode {
+                "Pressing 75 kg ore propellant"
+            } else {
+                "Pressing 75 kg propellant"
+            }
         } else if pad.harnessing {
             "Latching pilot harness"
         } else {
@@ -995,6 +999,31 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation) -> HudPrompt {
                 "Stand on right rim · aim down · hold RT / E (Y / T cycles width)",
             )
             .progress((pad.trench_depth / 2.2).clamp(0., 1.));
+        }
+        if pad.isru_mode && !pad.airborne && !pad.harnessed {
+            if !pad.tank_on_gantry {
+                return HudPrompt::new(
+                    "Salvage 45 kg heavy tank",
+                    "Grip tank on bare rock (Down / S) · jetpack-lift onto gantry deck",
+                );
+            }
+            let needed = ((pad.tank.capacity - pad.tank.fuel) / 0.075).round() as usize;
+            if pad.ore_on_gantry < needed {
+                let loose_ground_ore = pad.feedstock_count > pad.ore_on_gantry;
+                if loose_ground_ore {
+                    return HudPrompt::new(
+                        format!(
+                            "Airlift 75 kg ore boulder  {}/{}",
+                            pad.ore_on_gantry, needed
+                        ),
+                        "Grip mined ore (Down / S) · jetpack-lift onto gantry left of tank",
+                    );
+                }
+                return HudPrompt::new(
+                    format!("Quarry golden ore vein  {}/{}", pad.ore_on_gantry, needed),
+                    "Mine golden ORE beside left sill with RT / E (2 cells = 75 kg boulder)",
+                );
+            }
         }
     }
     if pad.sills.iter().any(Option::is_none) {

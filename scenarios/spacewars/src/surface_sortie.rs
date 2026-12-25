@@ -29,8 +29,8 @@ pub use field_trial::FieldBuildObservation;
 pub(crate) mod heavy_launch;
 pub use engine_rapier::spaceling::shelter::crew_launch::{CrewLaunchStage, CrewLauncher};
 pub use heavy_launch::{
-    FieldRescueLauncher, FieldRescueStage, HeavyLaunchObservation, RendezvousLauncher,
-    RendezvousStage,
+    FieldRescueLauncher, FieldRescueStage, HeavyLaunchObservation, IsruRescueLauncher,
+    IsruRescueStage, RendezvousLauncher, RendezvousStage,
 };
 pub(crate) mod launch;
 pub use engine_rapier::spaceling::shelter::launch::{LaunchStage, Launcher};
@@ -1341,6 +1341,7 @@ impl Scenario for SurfaceSortieScenario {
         state.update_outpost(Duration::from_secs_f32(dt));
         state.update_planet_claims(match_dt);
         state.update_recovery(Duration::from_secs_f32(dt));
+        state.spawn_mined_isru_ore();
         state.update_mining();
         state.update_construction(match_dt);
         state.finish_round(true);

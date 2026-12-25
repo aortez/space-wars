@@ -1324,6 +1324,10 @@ fn draw_heavy_launch(frame: &mut RenderFrame, pad: HeavyLaunchObservation) {
             layer.disc(target, 0.11, RenderColor::rgba(1.0, 0.78, 0.20, 0.35));
             layer.disc(target, 0.05, ORANGE);
         }
+        if let Some(ore) = pad.ore_target {
+            layer.disc(ore, 0.22, RenderColor::rgba(0.95, 0.82, 0.24, 0.30));
+            layer.disc(ore, 0.08, RenderColor::rgb(1.0, 0.88, 0.30));
+        }
     }
 }
 
