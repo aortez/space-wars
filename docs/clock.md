@@ -5973,7 +5973,9 @@ and a request for any other reports that the spider is visiting; another
 Spider admission waits for its visit to end, and the spider itself waits for a
 duck, a crow or an event it would not keep live. While the birds are at the
 chess board, Next has them pack up and starts nothing until they have gone
-([When the birds come](#when-the-birds-come)). Preferences are unchanged. During Game of Life, Next returns to the live scene. The Clock action protocol is version 20. `NextEvent`
+([When the birds come](#when-the-birds-come)). Preferences are unchanged.
+During Game of Life, Next returns to the live scene. In the
+[Clock action protocol](#public-controls-and-synchronized-captures), `NextEvent`
 (kind 6) has no payload after the version prefix.
 Physical cabinet mappings are documented in [Picade controls](picade.md).
 
@@ -8186,8 +8188,11 @@ The presents follow a staged Christmas Day lifecycle:
 
 - **Overnight (`Dec 25 00:00–08:59`)**: Boxes remain wrapped and protected from
   open floor drains (`Rain` / `Meltdown`) and newly raised `Duck` course banks.
-  If the Clock starts or restarts on Dec 25 before 14:00 (with automatic events
-  and Santa enabled), the presents are restored automatically beneath the tree.
+  When live Clock starts on December 25 between 00:31 and 13:59 with
+  automatic events and Santa enabled, it restores the presents beneath
+  the tree. A fresh Art Studio trial or Clock Launch preview starts
+  with its own floor clear of gifts. Opening Art Studio in a paused
+  Clock leaves that room and its presents intact.
 - **Christmas morning (`Dec 25 09:00–13:59`)**: Contact with any visiting Duck
   (AI or player), Crow, or Stranded Spaceling pops a wrapped present open with
   a spinning ribboned lid and confetti burst. Opened boxes remain live physical

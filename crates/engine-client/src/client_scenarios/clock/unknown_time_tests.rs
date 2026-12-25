@@ -59,6 +59,7 @@ fn a_clock_without_a_trusted_time_starts_on_dashes_and_reports_no_time() {
         17,
         &settings,
         Viewport::new(800.0, 480.0),
+        ScenarioStartMode::Normal,
         TimeSource::Unknown,
     );
     assert!(scenario.state.time_unknown());
@@ -114,6 +115,7 @@ fn the_menu_tells_the_time_its_source_vouches_for_in_the_faces_format() {
         17,
         &settings,
         Viewport::new(800.0, 480.0),
+        ScenarioStartMode::Normal,
         TimeSource::Unknown,
     );
     assert_eq!(scenario.clock_menu_time().as_deref(), Some("--:--"));
@@ -147,6 +149,7 @@ fn the_menu_follows_the_time_while_the_paused_face_keeps_its_own() {
         17,
         &settings,
         Viewport::new(800.0, 480.0),
+        ScenarioStartMode::Normal,
         TimeSource::Scripted(Arc::clone(&time)),
     );
     let shown = scenario.state.reading();
@@ -182,13 +185,25 @@ fn every_face_draws_its_dashes_in_the_rasters_pixels() {
         for font in ClockFont::ALL {
             let context = format!("{size} {font:?}");
             let twelve = settings(font, ClockTimeFormat::TwelveHour);
-            let unknown = live(7, &twelve, viewport, TimeSource::Unknown);
+            let unknown = live(
+                7,
+                &twelve,
+                viewport,
+                ScenarioStartMode::Normal,
+                TimeSource::Unknown,
+            );
             let (_, dashes) = render(&unknown, viewport);
             save(
                 &dashes,
                 &format!("unknown-time-{size}-{}.png", font.label().to_lowercase()),
             );
-            let mut known = live(7, &twelve, viewport, TimeSource::Host);
+            let mut known = live(
+                7,
+                &twelve,
+                viewport,
+                ScenarioStartMode::Normal,
+                TimeSource::Host,
+            );
             // 10:08 PM lights every bar of the 0 and the 8.
             let reading = ClockReading::new(22, 8, 0).unwrap();
             ClockScenario::step(

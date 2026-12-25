@@ -562,6 +562,9 @@ pub struct ClockConfig {
     pub water_lab: ClockWaterLab,
     /// Development-only arena fixtures, residents from the run's start.
     pub arena_fixture: arena_fixture::FixtureStart,
+    /// A live Clock may recover Christmas morning gifts after a reboot.
+    /// Caller-directed previews start on clear ground.
+    pub restore_presents: bool,
     /// Development-only: where the run's first chess match starts.
     pub chess_fixture: chess::Fixture,
     /// Explicit reproducible full-sun fixture; ordinary Clock remains dim.
@@ -612,6 +615,7 @@ impl Default for ClockConfig {
             duck_direct_flap_landing: false,
             water_lab: ClockWaterLab::Off,
             arena_fixture: arena_fixture::FixtureStart::None,
+            restore_presents: true,
             chess_fixture: chess::Fixture::None,
             favorable_grass_fixture: false,
             ceiling_sunlight: true,
@@ -648,6 +652,7 @@ impl ClockConfig {
             duck_direct_flap_landing: self.duck_direct_flap_landing,
             water_lab: self.water_lab,
             arena_fixture: self.arena_fixture,
+            restore_presents: self.restore_presents,
             chess_fixture: self.chess_fixture,
             favorable_grass_fixture: self.favorable_grass_fixture,
             ceiling_sunlight: self.ceiling_sunlight,
@@ -4172,7 +4177,8 @@ impl ClockState {
         // if the Clock starts or restarts after Santa's midnight arrival window
         // and before 2:00 PM dirt cleanup, restore the wrapped presents under
         // the tree so a reboot never leaves an empty room.
-        if let Some(date) = reading.date
+        if self.config.restore_presents
+            && let Some(date) = reading.date
             && date.month() == 12
             && date.day() == 25
             && (reading.hour() > 0 || reading.minute() > 30)
