@@ -572,3 +572,222 @@ fn orbital_boarding_gate_refuses_harnessed_far_or_fast_approaches_and_accepts_ma
     assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
     assert!(state.heavy_launch(0).unwrap().boarded);
 }
+
+#[test]
+fn field_rescue_excavates_real_trench_anchors_sills_and_boards_orbiting_starship() {
+    let mut state = SurfaceSortieScenario::init_field_rescue_trial(42).expect("field rescue trial");
+    assert!(state.is_field_rescue_trial());
+    assert!(!state.is_crewed_rendezvous_trial());
+
+    // Start on completely intact, unexcavated planetary rock with neither rail
+    // sill anchored yet.
+    assert_eq!(
+        state.mining_observation(0).unwrap().removed_cells,
+        0,
+        "planet must start 100% intact before the pilot mines"
+    );
+    let start = state.heavy_launch(0).expect("heavy launch observation");
+    assert!(start.field_prep);
+    assert!(start.orbital_target);
+    assert!(
+        !start.trench_clear,
+        "intact rock must block the blast trench"
+    );
+    assert!(
+        start.trench_depth < 0.25,
+        "expected intact surface at pit throat, got {:.2} m",
+        start.trench_depth
+    );
+    assert_eq!(
+        start.sills,
+        [None, None],
+        "both rail sills must start unanchored"
+    );
+
+    let mut launcher = state
+        .field_rescue_controller()
+        .expect("field rescue controller");
+    assert_eq!(launcher.stage(), FieldRescueStage::AnchorLeftSill);
+
+    let mut saw_mining_beam = false;
+    let mut saw_trench_clear = false;
+    let mut saw_left_anchor = false;
+    let mut saw_right_anchor = false;
+    let mut saw_assemble = false;
+    let mut saw_gravity_turn = false;
+    let mut saw_eva = false;
+    let mut saw_boarded = false;
+    let mut prev_stage = launcher.stage();
+
+    for tick in 0..10_500 {
+        let actions = state
+            .field_rescue_actions(&mut launcher)
+            .expect("field rescue actions");
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(0).unwrap();
+        if state
+            .mining_observation(0)
+            .is_some_and(|m| m.held && m.beam.is_some())
+        {
+            saw_mining_beam = true;
+        }
+        if obs.trench_clear && obs.trench_depth >= 2.15 {
+            saw_trench_clear = true;
+        }
+        if obs.sills[0].is_some() {
+            saw_left_anchor = true;
+        }
+        if obs.sills[1].is_some() {
+            saw_right_anchor = true;
+        }
+        match launcher.stage() {
+            FieldRescueStage::Rendezvous(RendezvousStage::Assemble(_)) => {
+                saw_assemble = true;
+                assert!(
+                    obs.trench_clear,
+                    "trench_clear must stay true once the sled rolls over the hand-dug pit (tick {tick}, obs={obs:?})"
+                );
+            }
+            FieldRescueStage::Rendezvous(RendezvousStage::WaitWindow) => {
+                assert!(
+                    obs.trench_clear,
+                    "trench_clear must stay true while awaiting launch window (tick {tick})"
+                );
+            }
+            FieldRescueStage::Rendezvous(RendezvousStage::GravityTurn) => saw_gravity_turn = true,
+            FieldRescueStage::Rendezvous(
+                RendezvousStage::Separate | RendezvousStage::EvaApproach,
+            ) => saw_eva = true,
+            FieldRescueStage::Rendezvous(RendezvousStage::AboardFlight) => saw_boarded = true,
+            FieldRescueStage::Stopped | FieldRescueStage::Rendezvous(RendezvousStage::Stopped) => {
+                let suit = state.spaceling_snapshot(0);
+                let pose = state.heavy_pad_pose();
+                let local = suit.zip(pose).map(|(s, (o, u, r))| {
+                    let d = s.motion.position - o;
+                    Vec2::new(d.dot(r), d.dot(u))
+                });
+                panic!(
+                    "FieldRescueLauncher halted at tick {tick} (prev={prev_stage:?}, stage={:?}, removed={}, local={local:?}, obs={obs:?})",
+                    launcher.stage(),
+                    state.mining_observation(0).unwrap().removed_cells,
+                );
+            }
+            FieldRescueStage::Rendezvous(RendezvousStage::Complete) => break,
+            _ => {}
+        }
+        prev_stage = launcher.stage();
+    }
+
+    let final_obs = state.heavy_launch(0).unwrap();
+    assert_eq!(
+        launcher.stage(),
+        FieldRescueStage::Rendezvous(RendezvousStage::Complete),
+        "did not finish field rescue: stage={:?}, saw_eva={saw_eva}, saw_boarded={saw_boarded}, obs={final_obs:?}",
+        launcher.stage(),
+    );
+    assert!(
+        saw_mining_beam,
+        "pilot must fire real SurfaceMiningAction beam"
+    );
+    assert!(
+        state.mining_observation(0).unwrap().removed_cells > 0,
+        "mining laser must actually remove real rock cells"
+    );
+    assert!(
+        saw_trench_clear,
+        "hand-mined trench must pass 2.0 m exhaust clearance"
+    );
+    assert!(
+        saw_left_anchor,
+        "pilot must anchor left sill into solid rock"
+    );
+    assert!(
+        saw_right_anchor,
+        "pilot must anchor right sill into solid rock"
+    );
+    assert!(saw_assemble, "must hand off to canonical CrewLauncher");
+    assert!(
+        saw_gravity_turn,
+        "must launch out of the hand-dug trench into gravity turn"
+    );
+    assert!(saw_eva, "must separate and fly microgravity EVA");
+    assert!(
+        saw_boarded,
+        "must board the live orbiting Spacewars starship"
+    );
+    assert!(final_obs.boarded);
+    assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
+}
+
+#[test]
+fn field_rescue_refuses_unanchored_sills_shallow_trench_and_overmined_bank() {
+    // 1. Unbolted sills refuse CrewLauncher assembly before anchoring.
+    let state = SurfaceSortieScenario::init_field_rescue_trial(42).expect("field rescue trial");
+    assert_eq!(
+        state.crew_launch_controller().unwrap().stage(),
+        CrewLaunchStage::Stopped,
+        "unbolted rail sills must fail pad_intact until anchored"
+    );
+
+    // 2. Over-mining the rock bank directly beneath LEFT_SILL refuses rock anchoring
+    //    even if the pilot stands steadily on LEFT_SILL holding J / RB for 2 seconds.
+    let mut undermined =
+        SurfaceSortieScenario::init_field_rescue_trial(42).expect("field rescue trial");
+    let (pad_origin, pad_up, pad_right) = undermined.heavy_pad_pose().unwrap();
+    let frame = undermined.planet_motion(0);
+    let crater_world = pad_origin + pad_right * -1.85 - pad_up * 0.45;
+    let crater_local = (crater_world - frame.position).rotate_radians(-frame.angle);
+    let cell = undermined
+        .world
+        .terrain
+        .planets
+        .get(&0)
+        .unwrap()
+        .field
+        .local_to_cell(crater_local)
+        .unwrap();
+    undermined
+        .world
+        .queue_planet_edit(
+            0,
+            TerrainEdit {
+                brush: Brush::Circle {
+                    center: cell,
+                    radius: 2,
+                },
+                mode: EditMode::Remove,
+            },
+        )
+        .unwrap();
+    for _ in 0..5 {
+        SurfaceSortieScenario::step(&mut undermined, &[], STEP);
+    }
+
+    // Place the pilot cleanly on the left tail of LEFT_SILL and hold J / RB for 2 s.
+    let (pad_origin, pad_up, pad_right) = undermined.heavy_pad_pose().unwrap();
+    let frame = undermined.planet_motion(0);
+    let stand = pad_origin
+        + pad_right * -3.65
+        + pad_up * (SILL_TOP + SurfaceSortieState::spec().half_height() + 0.02);
+    let pilot_body = undermined.pilots[0].body().unwrap().body();
+    assert!(undermined.world.physics.world.set_pose(
+        pilot_body,
+        stand,
+        rotation_for_direction(pad_up),
+        true
+    ));
+    assert!(undermined.world.physics.world.set_velocity(
+        pilot_body,
+        motion::point_velocity(frame, stand),
+        frame.angular_velocity,
+        true
+    ));
+    for _ in 0..120 {
+        let actions = SurfaceSortieAction::default().with_launch(PlayerId::PLAYER_1, true, false);
+        SurfaceSortieScenario::step(&mut undermined, &actions, STEP);
+    }
+    assert!(
+        undermined.heavy_launch(0).unwrap().sills[0].is_none(),
+        "over-mined rock footing must refuse sill anchoring honestly"
+    );
+}

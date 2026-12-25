@@ -963,7 +963,9 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation) -> HudPrompt {
         );
     }
     if pad.hand.is_some() {
-        let title = if pad.locking_sled {
+        let title = if pad.anchoring_sill {
+            "Anchoring rail sill to rock"
+        } else if pad.locking_sled {
             "Locking crawler sled"
         } else if pad.pressing_fuel {
             "Pressing 75 kg propellant"
@@ -973,6 +975,27 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation) -> HudPrompt {
             "Clamping heavy tank"
         };
         return HudPrompt::new(title, "Keep holding RB / J").progress(pad.progress);
+    }
+    if pad.field_prep && !pad.broken {
+        if pad.sills[0].is_none() {
+            return HudPrompt::new(
+                "Anchor left rail sill",
+                "Stand on left tail of left sill over solid rock · hold RB / J for 1 s",
+            );
+        }
+        if pad.sills[1].is_none() {
+            return HudPrompt::new(
+                "Anchor right rail sill",
+                "Hop to right sill behind crawler sled · hold RB / J for 1 s",
+            );
+        }
+        if !pad.trench_clear || pad.trench_depth < 2.15 {
+            return HudPrompt::new(
+                format!("Excavate blast trench  {:.1}/2.2 m", pad.trench_depth),
+                "Stand on right rim · aim down · hold RT / E (Y / T cycles width)",
+            )
+            .progress((pad.trench_depth / 2.2).clamp(0., 1.));
+        }
     }
     if pad.sills.iter().any(Option::is_none) {
         return HudPrompt::warning("Sill footing lost", "Valve closed · R restarts");

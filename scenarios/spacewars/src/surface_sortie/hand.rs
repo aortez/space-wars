@@ -52,11 +52,9 @@ fn handles<'a>(
     });
     let heavy_fixtures = terrain.heavy_launch.as_ref().map(|heavy| {
         [
-            heavy.sills[0]
-                .anchored(world)
+            (heavy.field_prep || heavy.sills[0].anchored(world))
                 .then_some(heavy.sills[0].timber.body.entity),
-            heavy.sills[1]
-                .anchored(world)
+            (heavy.field_prep || heavy.sills[1].anchored(world))
                 .then_some(heavy.sills[1].timber.body.entity),
             heavy
                 .pier
