@@ -39,6 +39,7 @@ mod meltdown;
 mod meridiem;
 pub(crate) mod month;
 pub(crate) mod new_year;
+mod night_sky;
 mod presents;
 mod rain;
 mod santa;
@@ -231,6 +232,9 @@ fn compose(state: &ClockState) -> RenderFrame {
             flash_level(state),
             state.schedule.tick,
         );
+    }
+    if let Some(crate::events::ActiveEvent::NightSky(event)) = &state.active_event {
+        night_sky::render(&mut frame, event, layout);
     }
     if state.spider.is_some() {
         spider::render_hatch(&mut frame, layout);

@@ -34,6 +34,7 @@ fn ready(profile: ClockEventProfile, seed: u64) -> ClockState {
                 new_year: false,
                 counting_sheep: false,
                 calendar: false,
+                night_sky: false,
             },
             ..ClockConfig::default()
         },
@@ -460,8 +461,8 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
     };
     // Chess, sheep and crows arrive before permanent scenery can occupy
     // their routes. A dated reading makes the whole periodic mix eligible.
-    let mut a = ClockScenario::init(config, 16413);
-    let mut b = ClockScenario::init(config, 16413);
+    let mut a = ClockScenario::init(config, 12272);
+    let mut b = ClockScenario::init(config, 12272);
     let reading = ClockAction::set_reading(
         ClockReading::new(23, 58, 0)
             .unwrap()
@@ -523,6 +524,7 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
         assert_eq!(a.chess_state(), b.chess_state());
         assert_eq!(a.snow_state(), b.snow_state());
         assert_eq!(a.calendar_state(), b.calendar_state());
+        assert_eq!(a.night_sky_state(), b.night_sky_state());
         if a.simulation_tick().is_multiple_of(60) {
             assert_eq!(a.evergreens(), b.evergreens());
         }
@@ -1011,6 +1013,7 @@ fn slot_machine_reports_a_preview_only_when_a_person_asked_for_one() {
         new_year: false,
         counting_sheep: false,
         calendar: false,
+        night_sky: false,
     };
     let mut state = ready(ClockEventProfile::Demo, 7);
     let mut settings = state.settings();

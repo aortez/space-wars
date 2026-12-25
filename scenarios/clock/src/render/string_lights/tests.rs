@@ -864,6 +864,7 @@ fn rain_and_the_aquarium_wear_the_theme() {
 fn color_cycle_and_the_face_events_wear_the_theme() {
     for kind in [
         ClockEventKind::ColorCycle,
+        ClockEventKind::NightSky,
         ClockEventKind::Life,
         ClockEventKind::CellSwap,
         ClockEventKind::SlotMachine,

@@ -4862,6 +4862,7 @@ mod tests {
                     new_year: false,
                     counting_sheep: false,
                     calendar: false,
+                    night_sky: false,
                 },
                 marquee_preset: engine_common::ClockMarqueePreset::TextRibbon,
                 marquee_message: "CUSTOM TEXT".parse().unwrap(),

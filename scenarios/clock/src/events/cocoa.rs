@@ -867,6 +867,7 @@ mod tests {
             new_year: false,
             counting_sheep: false,
             calendar: false,
+            night_sky: false,
         };
         let mut s = ClockScenario::init(
             ClockConfig {

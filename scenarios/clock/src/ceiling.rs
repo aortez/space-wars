@@ -51,7 +51,8 @@ pub(crate) fn compatible_event(kind: engine_common::ClockEventKind) -> bool {
     match kind {
         Meltdown | Aquarium | Tanks | Chess | Life | CountingSheep | Calendar => false,
         Falling | ColorCycle | Explosion | Duck | Marquee | DigitSlide | Rain | Crow | CellSwap
-        | Grass | SlotMachine | Spider | Coins | Snow | Evergreen | Cocoa | Santa | NewYear => true,
+        | Grass | SlotMachine | Spider | Coins | Snow | Evergreen | Cocoa | Santa | NewYear
+        | NightSky => true,
     }
 }
 impl Ceiling {

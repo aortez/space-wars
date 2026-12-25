@@ -10,7 +10,7 @@ pub const CLOCK_STATE_COMMAND: &str = "clock state";
 pub const CLOCK_TRIGGER_COMMAND: &str = "clock trigger";
 pub const CLOCK_MESSAGE_COMMAND: &str = "clock message";
 pub const CLOCK_PRESENTS_COMMAND: &str = "clock presents";
-pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 42;
+pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 43;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockEventInfo {
@@ -133,6 +133,8 @@ pub struct ClockState {
     pub life: Option<engine_common::ClockLifeState>,
     pub counting_sheep: Option<engine_common::ClockSheepState>,
     pub calendar: Option<engine_common::ClockCalendarState>,
+    #[serde(default)]
+    pub night_sky: Option<engine_common::ClockNightSkyState>,
     #[serde(default)]
     pub grass: Option<engine_common::ClockGrassState>,
     #[serde(default)]
@@ -634,6 +636,7 @@ mod tests {
             life: None,
             counting_sheep: None,
             calendar: None,
+            night_sky: None,
             grass: None,
             snow: None,
             rain: None,
@@ -2503,7 +2506,7 @@ mod tests {
 
     #[test]
     fn old_schema_version_fails_with_version_mismatch_before_enum_decode() {
-        for old in [38, 39, 41] {
+        for old in [38, 39, 41, 42] {
             let payload = format!(
                 r#"{{"schema_version":{old},"event":"future-unknown-event","expected_scenario_revision":1,"expected_event_id":0}}"#
             );

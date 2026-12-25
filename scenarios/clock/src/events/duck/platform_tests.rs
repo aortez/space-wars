@@ -756,6 +756,7 @@ fn mixed_spawns_replay_both_personalities_without_changing_courses_or_schedules(
                     new_year: false,
                     counting_sheep: false,
                     calendar: false,
+                    night_sky: false,
                 },
                 ..ClockConfig::default()
             },

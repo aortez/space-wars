@@ -91,6 +91,7 @@ fn automatic_selection_respects_enablement_and_each_events_reuse_delay() {
             new_year: kind == ClockEventKind::NewYear,
             counting_sheep: kind == ClockEventKind::CountingSheep,
             calendar: kind == ClockEventKind::Calendar,
+            night_sky: kind == ClockEventKind::NightSky,
         };
         let mut schedule = EventSchedule::new(ClockEventProfile::Demo, enabled, 2);
         let wait = schedule.next_event_tick.unwrap();
@@ -145,6 +146,7 @@ fn off_and_an_empty_enabled_set_never_schedule_automatic_events() {
                 new_year: false,
                 counting_sheep: false,
                 calendar: false,
+                night_sky: false,
             },
         ),
     ] {
@@ -207,6 +209,7 @@ fn slide_only_configuration_never_schedules_periodic_work() {
         new_year: false,
         counting_sheep: false,
         calendar: false,
+        night_sky: false,
     };
     let mut schedule = EventSchedule::new(ClockEventProfile::Calm, events, 4);
     assert_eq!(schedule.next_event_tick, None);
@@ -277,6 +280,7 @@ fn demo_smoke_seed_resident_id_does_not_imply_active_lifecycle() {
         life: false,
         counting_sheep: false,
         calendar: false,
+        night_sky: false,
         ..ClockEvents::default()
     };
     let mut schedule = EventSchedule::new(ClockEventProfile::Demo, enabled, 4242);

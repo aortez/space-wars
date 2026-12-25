@@ -620,6 +620,7 @@ enabled = true
                 new_year: false,
                 counting_sheep: false,
                 calendar: false,
+                night_sky: false,
             };
             save_settings(&loaded.settings, &path).unwrap();
             assert_eq!(
@@ -885,6 +886,7 @@ enabled = true
                         | engine_common::ClockEventKind::NewYear
                         | engine_common::ClockEventKind::CountingSheep
                         | engine_common::ClockEventKind::Calendar
+                        | engine_common::ClockEventKind::NightSky
                 )
             );
         }
@@ -924,6 +926,7 @@ enabled = true
                         | engine_common::ClockEventKind::NewYear
                         | engine_common::ClockEventKind::CountingSheep
                         | engine_common::ClockEventKind::Calendar
+                        | engine_common::ClockEventKind::NightSky
                 )
             );
         }

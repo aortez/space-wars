@@ -134,6 +134,7 @@ impl ClockState {
             new_year: enabled(ClockEventKind::NewYear),
             counting_sheep: enabled(ClockEventKind::CountingSheep),
             calendar: enabled(ClockEventKind::Calendar),
+            night_sky: enabled(ClockEventKind::NightSky),
         };
         self.schedule
             .configure(self.config.event_profile, effective);

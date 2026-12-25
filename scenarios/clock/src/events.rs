@@ -11,6 +11,7 @@ pub(crate) mod marquee;
 pub(crate) mod meltdown;
 pub(crate) mod month;
 pub(crate) mod new_year;
+pub(crate) mod night_sky;
 pub(crate) mod santa;
 pub(crate) mod sheep;
 pub(crate) mod slot_machine;
@@ -418,6 +419,13 @@ pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
         duration_ticks: month::TOTAL_TICKS,
         cooldown_ticks: 60 * FIXED_HZ as u64,
     },
+    EventDefinition {
+        kind: ClockEventKind::NightSky,
+        trigger: ClockEventTrigger::Periodic,
+        effect: EventEffect::Appearance,
+        duration_ticks: night_sky::NIGHT_SKY_TICKS,
+        cooldown_ticks: night_sky::REUSE_TICKS,
+    },
 ];
 
 pub(super) struct EventContext<'a> {
@@ -446,6 +454,7 @@ pub(super) enum ActiveEvent {
     Life(Box<life::LifeEvent>),
     CountingSheep(Box<sheep::Visit>),
     Calendar(Box<month::Calendar>),
+    NightSky(Box<night_sky::NightSkyEvent>),
     Explosion(ExplosionEvent),
     /// Explosion's batch as round pieces that drop; see `explosion::Debris`.
     Coins(ExplosionEvent),
@@ -505,6 +514,10 @@ impl ActiveEvent {
             ClockEventKind::Explosion => Self::Explosion(ExplosionEvent::new(context, seed)),
             ClockEventKind::Coins => Self::Coins(ExplosionEvent::coins(context, seed)),
             ClockEventKind::ColorCycle => Self::ColorCycle(ColorCycle::default()),
+            ClockEventKind::NightSky => Self::NightSky(Box::new(night_sky::NightSkyEvent::new(
+                context.layout,
+                seed,
+            ))),
             ClockEventKind::Meltdown => Self::Meltdown(Box::new(MeltdownEvent::new(
                 context,
                 seed,
@@ -563,6 +576,7 @@ impl ActiveEvent {
             Self::NewYear(_) => ClockEventKind::NewYear,
             Self::CountingSheep(_) => ClockEventKind::CountingSheep,
             Self::Calendar(_) => ClockEventKind::Calendar,
+            Self::NightSky(_) => ClockEventKind::NightSky,
             Self::Life(_) => ClockEventKind::Life,
             Self::Tanks(_) => ClockEventKind::Tanks,
             Self::Falling(_) => ClockEventKind::Falling,
@@ -715,6 +729,7 @@ impl ActiveEvent {
                 finished
             }
             Self::Calendar(event) => event.step(),
+            Self::NightSky(event) => event.step(context.layout),
             Self::CountingSheep(event) => {
                 event.drive(arena);
                 false
@@ -796,6 +811,7 @@ impl ActiveEvent {
             Self::Santa(event) => event.phase(),
             Self::NewYear(event) => event.phase(),
             Self::Calendar(event) => event.phase(),
+            Self::NightSky(event) => event.phase(),
             Self::CountingSheep(event) => event.phase(),
             Self::Life(event) => event.phase,
             Self::Rain(event) => event.phase(),
@@ -828,6 +844,7 @@ impl ActiveEvent {
             Self::Santa(event) => event.phase_tick(),
             Self::NewYear(event) => event.phase_tick(),
             Self::Calendar(event) => event.phase_tick(),
+            Self::NightSky(event) => event.phase_tick(),
             Self::CountingSheep(event) => event.phase_tick(),
             Self::Life(event) => event.phase_tick,
             Self::Rain(event) => event.phase_tick(),
@@ -843,6 +860,7 @@ impl ActiveEvent {
             | Self::Santa(_)
             | Self::NewYear(_)
             | Self::Calendar(_)
+            | Self::NightSky(_)
             | Self::CountingSheep(_)
             | Self::Life(_)
             | Self::Grass(_)
@@ -1148,14 +1166,18 @@ impl EventSchedule {
                     r.second(),
                 )
             });
-        if !december && !rollover {
+        let night = eligible.contains(&ClockEventKind::NightSky)
+            && reading.is_some_and(|r| crate::lamps::light::daylight(Some(r)) < 0.5);
+        if !december && !rollover && !night {
             return Some(eligible[self.rng.random_range(0..eligible.len())]);
         }
         // On December dates, weight winter Snow and Fireside Cocoa higher so
         // holiday scenes appear regularly alongside the rest of the catalog.
+        // During night hours (22:00–07:00), weight Night Sky higher too.
         let weight = |kind: ClockEventKind| match kind {
             ClockEventKind::Snow | ClockEventKind::Cocoa if december => 3usize,
             ClockEventKind::Life if rollover => 3,
+            ClockEventKind::NightSky if night => 3,
             _ => 1usize,
         };
         let total: usize = eligible.iter().map(|&kind| weight(kind)).sum();

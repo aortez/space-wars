@@ -467,6 +467,7 @@ impl ClockAction {
                         new_year: on(ClockEventKind::NewYear),
                         counting_sheep: on(ClockEventKind::CountingSheep),
                         calendar: on(ClockEventKind::Calendar),
+                        night_sky: on(ClockEventKind::NightSky),
                     },
                     marquee_preset: *ClockMarqueePreset::ALL.get(usize::from(payload[8]))?,
                     rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[9]))?,
@@ -2806,6 +2807,13 @@ impl ClockState {
         }
     }
 
+    pub fn night_sky_state(&self) -> Option<engine_common::ClockNightSkyState> {
+        match &self.active_event {
+            Some(ActiveEvent::NightSky(event)) => Some(event.diagnostics()),
+            _ => None,
+        }
+    }
+
     fn sync_calendar(&mut self) {
         if let Some(ActiveEvent::Calendar(event)) = &mut self.active_event {
             if let Some(reading) = self.reading
@@ -4693,6 +4701,7 @@ impl Scenario for ClockScenario {
                 config.event_profile,
                 ClockEvents {
                     calendar: false,
+                    night_sky: false,
                     ..config.events
                 },
                 seed,
