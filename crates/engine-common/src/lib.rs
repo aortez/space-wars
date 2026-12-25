@@ -2330,6 +2330,45 @@ pub struct ClockWorkshop {
     pub delivery: Option<ClockPlankDelivery>,
 }
 
+/// What the stranded pilot is doing on an elevated timber launch trestle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockLaunchStage {
+    PegStop,
+    CrossToTable,
+    PegTable,
+    FetchFuel,
+    CarryFuel,
+    PressFuel,
+    GripPayload,
+    SeatPayload,
+    ClampPayload,
+    UnpinProof,
+    Retreat,
+    Ignite,
+    Launched,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockLaunch {
+    pub stage: ClockLaunchStage,
+    /// Propellant currently stored in the rocket tank, in grams.
+    pub fuel_grams: u16,
+    /// Milliseconds of thrust remaining in the salvaged pod motor's own charge.
+    pub remaining_ms: u16,
+    /// The motor delivered thrust during this physics step.
+    pub firing: bool,
+    /// The vehicle has lifted off the trestle into vertical flight.
+    pub airborne: bool,
+    /// Altitude above the trestle deck in millimeters.
+    pub height_milli: i32,
+    /// Highest altitude reached above the trestle deck in millimeters.
+    pub apogee_milli: i32,
+    /// The rocket cleared the top of the Clock frame into space.
+    pub departed: bool,
+}
+
 /// A losing tank's spaceling that the hills left behind, staying on the
 /// clock for a while.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2353,6 +2392,9 @@ pub struct ClockStrandedSpaceling {
     /// Present when this pilot's pod released its auxiliary engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workshop: Option<ClockWorkshop>,
+    /// Present when this pilot is assembling or launching a rocket from the Clock floor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<ClockLaunch>,
     /// The flags it has planted.
     pub flags: u32,
     /// The times its jetpack has carried it to another place.
@@ -2409,6 +2451,9 @@ pub struct ClockStrandedAccounting {
     /// Those a blow killed.
     #[serde(default)]
     pub died: u32,
+    /// Rockets assembled, fueled, and launched out the top of the Clock frame.
+    #[serde(default)]
+    pub rockets_launched: u32,
 }
 
 /// The spaceling a Tanks fight's hills left behind, the flag one planted,

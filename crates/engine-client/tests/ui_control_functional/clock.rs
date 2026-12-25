@@ -2830,13 +2830,13 @@ impl FunctionalHarness {
 
     /// Keep the test's event IDs and empty floor independent of the host date.
     fn disable_clock_holidays(&mut self, settings: &UiState) -> UiState {
-        let state = self.activate_launcher_clock("launcher.settings.clock.santa", settings);
-        let state = self.activate_launcher_clock("launcher.settings.clock.new-year", &state);
-        for id in [
-            "launcher.settings.clock.santa",
-            "launcher.settings.clock.new-year",
-        ] {
-            assert_eq!(control_value(&state, id), Some("Off"));
+        let mut state = settings.clone();
+        for event in scenario_clock::EVENT_CATALOG {
+            if event.trigger == engine_common::ClockEventTrigger::Calendar {
+                let id = format!("launcher.settings.clock.{}", event.kind.as_str());
+                state = self.activate_launcher_clock(&id, &state);
+                assert_eq!(control_value(&state, &id), Some("Off"));
+            }
         }
         state
     }
@@ -3055,7 +3055,8 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
         let state =
             harness.activate_launcher_clock("launcher.settings.clock.event-profile.next", &state);
         // Keep the periodic schedule test independent of when a real minute
-        // rolls over. Time-change triggers are driven by injected core readings.
+        // rolls over or calendar holiday triggers fire. Time-change triggers
+        // are driven by injected core readings.
         let state = harness.activate_launcher_clock("launcher.settings.clock.digit-slide", &state);
         let state = harness.disable_clock_holidays(&state);
         // This real-time UI smoke checks timed-event cadence. Resident-actor

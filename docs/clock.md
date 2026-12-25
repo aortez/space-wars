@@ -6051,7 +6051,9 @@ and a request for any other reports that the spider is visiting; another
 Spider admission waits for its visit to end, and the spider itself waits for a
 duck, a crow or an event it would not keep live. While the birds are at the
 chess board, Next has them pack up and starts nothing until they have gone
-([When the birds come](#when-the-birds-come)). Preferences are unchanged. During Game of Life or Counting Sheep, Next returns to the live scene. The Clock action protocol is version 20. `NextEvent`
+([When the birds come](#when-the-birds-come)). Preferences are unchanged.
+During Game of Life or Counting Sheep, Next returns to the live scene. In the
+[Clock action protocol](#public-controls-and-synchronized-captures), `NextEvent`
 (kind 6) has no payload after the version prefix.
 Physical cabinet mappings are documented in [Picade controls](picade.md).
 
@@ -8268,8 +8270,12 @@ The presents follow a staged Christmas Day lifecycle:
 
 - **Overnight (`Dec 25 00:00–08:59`)**: Boxes remain wrapped and protected from
   open floor drains (`Rain` / `Meltdown`) and newly raised `Duck` course banks.
-  If the Clock starts or restarts on Dec 25 before 14:00 (with automatic events
-  and Santa enabled), the presents are restored automatically beneath the tree.
+  When live Clock starts on December 25 between 00:31 and 13:59 with
+  automatic events and Santa enabled, it restores the presents beneath
+  the tree after five seconds of play. If a timed event is running then,
+  restoration waits until it finishes. A fresh Art Studio trial or Clock
+  Launch preview starts with its own floor clear of gifts. Opening Art
+  Studio in a paused Clock leaves that room and its presents intact.
 - **Christmas morning (`Dec 25 09:00–13:59`)**: Contact with any visiting Duck
   (AI or player), Crow, or Stranded Spaceling pops a wrapped present open with
   a spinning ribboned lid and confetti burst. Opened boxes remain live physical
@@ -8299,10 +8305,14 @@ digit block of the old year in mid-air with arcing shells, fireballs,
 shockwaves, and vaporizing shards. Once the last block of the old year is blown
 away, the four digits of the new year (`2027`) roll mechanically into place
 slot-by-slot at full brightness in champagne gold as an opening triple-salvo
-fireworks fan erupts overhead. After a twin skyward salute, the tanks beam back
-out and `2027` rolls mechanically back to live `00:00` time across a 42-second
+fireworks fan erupts overhead. After a twin skyward salute and tank beam-out,
+Clock's Marquee ribbon sweeps `2027` off to the left and scrolls
+`2027, AHH YEAHHH!` once across the face while fireworks burst overhead, then
+sweeps live `00:00` time cleanly back in from the right into the 42-second
 multi-salvo fireworks show (Chrysanthemum, Double Ring, Golden Willow, Palm,
-Crackle Peony, and a 5-rocket grand finale).
+Crackle Peony with crackling sub-bursts, Brocade Cascade falling glitter rain,
+and a 5-rocket grand finale, all clipped cleanly above the floor and inside the
+cabinet frame).
 
 | 10-second countdown (`3`) | Midnight year reveal (`2027`) | Grand finale over live `00:00` |
 | --- | --- | --- |

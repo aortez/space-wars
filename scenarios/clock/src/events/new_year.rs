@@ -1,5 +1,6 @@
 //! New Year's Eve 10-second countdown, allied-tank demolition of the outgoing
-//! year, mechanical arrival of the new year, and midnight fireworks finale.
+//! year, mechanical arrival of the new year, celebratory marquee banner, and
+//! midnight fireworks finale.
 //!
 //! On December 31 at `23:59:30–49`, ordinary periodic events hold off so the
 //! room clears cleanly for the finale. At `23:59:50` (or on any date via manual
@@ -11,18 +12,20 @@
 //! arcing shells, fireballs, and vaporizing shards. Only once the last block
 //! of the old year has been shot out do the four digits of the new year
 //! (`2027`) roll mechanically into their slots at full brightness in champagne
-//! gold, followed by a twin skyward tank salute, beam-out, a solid `DigitSlide`
-//! roll back to live `00:00` time, and the multi-salvo fireworks grand finale.
+//! gold, followed by opening fireworks, a twin skyward tank salute, tank
+//! beam-out, one celebratory Marquee ribbon scroll (`"2027, AHH YEAHHH!"`)
+//! sweeping `2027` off to the left and bringing live `00:00` back in from the
+//! right while fireworks burst overhead, and the multi-salvo grand finale.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use engine_common::ClockFont;
+use engine_common::{ClockFont, ClockMarqueeMessage, ClockMarqueePreset};
 use engine_core::Vec2;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
-use super::{EventPhase, FIXED_HZ};
+use super::{EventPhase, FIXED_HZ, marquee::MarqueeEvent};
 use crate::{
-    ClockReading, DIGIT_SLOT_COUNT, fonts,
+    ClockReading, DIGIT_SLOT_COUNT, DisplaySnapshot, fonts,
     layout::{DIGIT_ORIGINS, Layout},
 };
 
@@ -47,13 +50,9 @@ pub const NEW_YEAR_ENTRY_DELAY: u64 = 18; // 0.30 s
 pub const NEW_YEAR_SLOT_STAGGER: u64 = 11; // ~0.18 s
 /// Travel duration for each `2027` digit rolling into the digit band.
 pub const NEW_YEAR_SLOT_ROLL_TICKS: u64 = 26; // ~0.43 s
-/// How long full solid `2027` holds gleaming in champagne gold before rolling
-/// mechanically back to live `HH:MM`.
-pub const NEW_YEAR_HOLD_TICKS: u64 = 340; // ~5.7 s
-/// Stagger between slots during the `2027 -> HH:MM` mechanical reel roll.
-pub const LIVE_ROLL_STAGGER: u64 = 6;
-/// Travel duration per slot for the `2027 -> HH:MM` mechanical reel roll.
-pub const LIVE_ROLL_TICKS: u64 = 36; // 0.60 s
+/// How long full solid `2027` holds gleaming in champagne gold before the
+/// celebratory `"<year>, AHH YEAHHH!"` marquee sweeps it off the face.
+pub const NEW_YEAR_HOLD_TICKS: u64 = 165; // 2.75 s
 /// Delay after `2026` is fully shot out before tanks fire their twin skyward salute.
 pub const TANKS_SALUTE_DELAY: u64 = 96; // 1.6 s (just after all 4 digits of `2027` lock in)
 /// Delay after `2026` is fully shot out before tanks begin beaming back up.
@@ -63,7 +62,7 @@ const DT: f32 = 1.0 / FIXED_HZ as f32;
 const GRAVITY: f32 = 11.5;
 const SHELL_GRAVITY: f32 = 30.0;
 const MAX_ROCKETS: usize = 12;
-const MAX_SPARKS: usize = 360;
+const MAX_SPARKS: usize = 720;
 const MAX_FLASHES: usize = 10;
 const MAX_SHELLS: usize = 14;
 const MAX_BLASTS: usize = 20;
@@ -141,16 +140,31 @@ pub(crate) enum BurstKind {
     Willow,
     Palm,
     CracklePeony,
+    BrocadeCascade,
 }
 
 impl BurstKind {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Chrysanthemum,
         Self::DoubleRing,
         Self::Willow,
         Self::Palm,
         Self::CracklePeony,
+        Self::BrocadeCascade,
     ];
+}
+
+/// Visual & aerodynamic falling behavior of a firework spark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SparkKind {
+    /// Crisp radial firework star with vivid color streak.
+    Burst,
+    /// Long-lived weeping streamer that drapes downward and sheds glitter dust.
+    Willow,
+    /// Slow-falling, high-drag twinkling stardust / brocade ember rain.
+    Glitter,
+    /// Lively star that pops into a mini cluster of falling crackle droplets.
+    Crackle,
 }
 
 /// One of the two allied Clock tanks teaming up to blow up the outgoing year.
@@ -280,7 +294,7 @@ pub(crate) struct Rocket {
     pub accent: BurstPalette,
 }
 
-/// One glowing firework ember, blast spark, or fountain spark.
+/// One glowing firework ember, weeping streamer, falling glitter mote, or fountain spark.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Spark {
     pub pos: Vec2,
@@ -291,8 +305,8 @@ pub(crate) struct Spark {
     pub drag: f32,
     pub gravity_scale: f32,
     pub palette: BurstPalette,
+    pub kind: SparkKind,
     pub secondary: bool,
-    pub crackle: bool,
     pub size: f32,
     pub seed: u16,
 }
@@ -327,12 +341,10 @@ pub(crate) enum SlotPresentation {
     NewYearRolling { offset_pitches: f32 },
     /// Solid full-opacity `2027` locked at rest in champagne gold.
     NewYearLocked,
-    /// Solid full-opacity `DigitSlide`-style vertical roll: `2027` slides down
-    /// out of the band while live `HH:MM` slides down in right behind it.
-    RollingToLive {
-        outgoing_pitches: f32,
-        incoming_pitches: f32,
-    },
+    /// Real `MarqueeEvent` scrolling `"<year>, AHH YEAHHH!"` once across the
+    /// face while sweeping `2027` off to the left and bringing live `HH:MM`
+    /// back in from the right.
+    Marquee,
     /// Solid full-opacity live `HH:MM` digit back at rest.
     Live,
 }
@@ -368,6 +380,11 @@ pub(crate) struct NewYearEvent {
     opening_fan_fired: bool,
     /// Whether the twin skyward tank victory salute has fired.
     salute_fired: bool,
+    /// Single-pass celebratory Marquee banner (`"<year>, AHH YEAHHH!"`) run
+    /// once after `2026` is fully shot out and the fireworks ceremony begins.
+    pub marquee: Option<MarqueeEvent>,
+    /// True once the celebratory marquee has completed its single scroll pass.
+    pub marquee_completed: bool,
     /// Individual solid blocks of the outgoing year (`2026`).
     pub old_cells: Vec<OldYearCell>,
     pub shells: Vec<TankShell>,
@@ -439,6 +456,8 @@ impl NewYearEvent {
             slot_locked_sparked: [false; DIGIT_SLOT_COUNT],
             opening_fan_fired: false,
             salute_fired: false,
+            marquee: None,
+            marquee_completed: false,
             old_cells: Vec::new(),
             shells: Vec::with_capacity(MAX_SHELLS),
             blasts: Vec::with_capacity(MAX_BLASTS),
@@ -468,6 +487,14 @@ impl NewYearEvent {
         self.stage_tick
     }
 
+    /// Validated Marquee banner message for the celebrated year (e.g.
+    /// `"2027, AHH YEAHHH!"`).
+    pub(crate) fn banner_message(target_year: u16) -> ClockMarqueeMessage {
+        format!("{target_year}, AHH YEAHHH!")
+            .parse()
+            .expect("New Year marquee banner fits ClockMarqueeMessage")
+    }
+
     /// Tick when all four digits of `2027` finish locking into place.
     fn all_new_year_locked_delay() -> u64 {
         NEW_YEAR_ENTRY_DELAY
@@ -475,33 +502,35 @@ impl NewYearEvent {
             + NEW_YEAR_SLOT_ROLL_TICKS
     }
 
-    /// Tick offset from `old_year_cleared_tick` when `2027 -> HH:MM` roll finishes.
-    fn live_roll_complete_delay() -> u64 {
-        Self::all_new_year_locked_delay()
-            + NEW_YEAR_HOLD_TICKS
-            + (DIGIT_SLOT_COUNT as u64 - 1) * LIVE_ROLL_STAGGER
-            + LIVE_ROLL_TICKS
+    /// Tick offset from `old_year_cleared_tick` when the single-pass marquee
+    /// banner begins sweeping `2027` out and scrolling across the face.
+    fn marquee_start_delay() -> u64 {
+        Self::all_new_year_locked_delay() + NEW_YEAR_HOLD_TICKS
     }
 
     /// True while this event draws its own custom face (countdown, `2026`
-    /// demolition, `2027` mechanical arrival & hold, or mechanical roll to live).
+    /// demolition, `2027` mechanical arrival & hold, or the single-pass
+    /// celebratory marquee scroll).
     pub(crate) fn owns_face(&self) -> bool {
         if self.stage == Stage::Countdown {
             return true;
         }
-        match self.old_year_cleared_tick {
-            None => true,
-            Some(cleared) => self.stage_tick < cleared + Self::live_roll_complete_delay(),
-        }
+        !self.marquee_completed
     }
 
     /// Exact solid mechanical presentation of `slot` during `Stage::Show` —
-    /// ZERO alpha fades; every transition is either shell demolition or a
-    /// clipped mechanical reel roll at full `1.0` opacity.
+    /// ZERO alpha fades; every transition is shell demolition, a clipped
+    /// mechanical drop-in, or Clock's full-ink Marquee sweep.
     pub(crate) fn slot_presentation(&self, slot: usize) -> SlotPresentation {
         let Some(cleared) = self.old_year_cleared_tick else {
             return SlotPresentation::DemolishingOld;
         };
+        if self.marquee.is_some() {
+            return SlotPresentation::Marquee;
+        }
+        if self.marquee_completed {
+            return SlotPresentation::Live;
+        }
         let elapsed = self.stage_tick.saturating_sub(cleared);
         let entry_start = NEW_YEAR_ENTRY_DELAY + slot as u64 * NEW_YEAR_SLOT_STAGGER;
         if elapsed < entry_start {
@@ -525,26 +554,7 @@ impl NewYearEvent {
             };
         }
 
-        let roll_start = Self::all_new_year_locked_delay()
-            + NEW_YEAR_HOLD_TICKS
-            + slot as u64 * LIVE_ROLL_STAGGER;
-        if elapsed < roll_start {
-            return SlotPresentation::NewYearLocked;
-        }
-        let roll_end = roll_start + LIVE_ROLL_TICKS;
-        if elapsed < roll_end {
-            let u = smoothstep((elapsed - roll_start) as f32 / LIVE_ROLL_TICKS as f32);
-            // Native `DigitSlide` band travel (10.5 pitches): `2027` rolls
-            // down out of the slot band while live `HH:MM` rolls down in right
-            // behind it, both at full 1.0 opacity.
-            let travel = 10.5;
-            return SlotPresentation::RollingToLive {
-                outgoing_pitches: -travel * u,
-                incoming_pitches: travel * (1.0 - u),
-            };
-        }
-
-        SlotPresentation::Live
+        SlotPresentation::NewYearLocked
     }
 
     /// Four decimal digits of `target_year` (e.g. `2027 -> [Some(2), Some(0), Some(2), Some(7)]`).
@@ -697,6 +707,8 @@ impl NewYearEvent {
         self.slot_locked_sparked = [false; DIGIT_SLOT_COUNT];
         self.opening_fan_fired = false;
         self.salute_fired = false;
+        self.marquee = None;
+        self.marquee_completed = false;
         self.next_tank_shot_tick = 6;
         self.next_shooter = 0;
         // Firework salvos start once the tanks actually finish blasting out 2026
@@ -741,8 +753,8 @@ impl NewYearEvent {
                 drag: 0.94,
                 gravity_scale: 0.45,
                 palette: BurstPalette::ChampagneGold,
+                kind: SparkKind::Glitter,
                 secondary: i % 2 == 0,
-                crackle: false,
                 size: 0.28,
                 seed,
             });
@@ -795,7 +807,7 @@ impl NewYearEvent {
                 self.midnight_flash = 0.90;
                 self.launch_fan(&[
                     (-0.34, BurstKind::Chrysanthemum, BurstPalette::ChampagneGold),
-                    (0.0, BurstKind::DoubleRing, BurstPalette::RubyCrimson),
+                    (0.0, BurstKind::BrocadeCascade, BurstPalette::RubyCrimson),
                     (0.34, BurstKind::Willow, BurstPalette::ElectricCyan),
                 ]);
                 self.push_flash(
@@ -827,6 +839,32 @@ impl NewYearEvent {
             }
 
             beam_up_start = Some(cleared + TANKS_BEAM_UP_DELAY);
+
+            // Launch ONE celebratory Marquee ribbon pass ("2027, AHH YEAHHH!")
+            // once `2027` has gleamed and the fireworks ceremony is underway.
+            if elapsed >= Self::marquee_start_delay()
+                && !self.marquee_completed
+                && self.marquee.is_none()
+            {
+                let display = DisplaySnapshot {
+                    digits: self.year_digits(),
+                    colon_lit: false,
+                    meridiem: None,
+                    font: self.font,
+                };
+                self.marquee = Some(MarqueeEvent::new(
+                    ClockMarqueePreset::TextRibbon,
+                    Self::banner_message(self.target_year),
+                    display,
+                ));
+            }
+        }
+
+        if let Some(marquee) = &mut self.marquee
+            && marquee.step()
+        {
+            self.marquee = None;
+            self.marquee_completed = true;
         }
 
         // 4. Update tank patrol motion, recoil decay, barrel smoothing, and beam-up.
@@ -916,7 +954,7 @@ impl NewYearEvent {
                 (i, neighbors)
             })
             .collect();
-        scored.sort_by(|a, b| b.1.cmp(&a.1));
+        scored.sort_by_key(|a| std::cmp::Reverse(a.1));
         let top_score = scored[0].1;
         let top_pool: Vec<usize> = scored
             .into_iter()
@@ -1085,8 +1123,8 @@ impl NewYearEvent {
                 } else {
                     BurstPalette::ChampagneGold
                 },
+                kind: SparkKind::Burst,
                 secondary: i % 2 == 0,
-                crackle: false,
                 size: 0.30,
                 seed,
             });
@@ -1126,10 +1164,10 @@ impl NewYearEvent {
         if t >= climax_tick {
             self.launch_fan(&[
                 (-0.42, BurstKind::Willow, BurstPalette::ChampagneGold),
-                (-0.20, BurstKind::DoubleRing, BurstPalette::RubyCrimson),
+                (-0.21, BurstKind::BrocadeCascade, BurstPalette::RoseGold),
                 (0.0, BurstKind::Willow, BurstPalette::ChampagneGold),
-                (0.20, BurstKind::DoubleRing, BurstPalette::ElectricCyan),
-                (0.42, BurstKind::Willow, BurstPalette::RoseGold),
+                (0.21, BurstKind::BrocadeCascade, BurstPalette::ElectricCyan),
+                (0.42, BurstKind::CracklePeony, BurstPalette::RubyCrimson),
             ]);
             self.next_salvo_tick = SHOW_TICKS;
         } else if t >= finale_start {
@@ -1197,7 +1235,7 @@ impl NewYearEvent {
 
         let accent_idx = (palette as usize + self.rng.random_range(1..BurstPalette::ALL.len()))
             % BurstPalette::ALL.len();
-        let pos = Vec2::new(launch_x, floor_y + 0.4);
+        let pos = Vec2::new(launch_x, floor_y + 0.06);
         self.rockets.push(Rocket {
             pos,
             prev: pos,
@@ -1207,6 +1245,27 @@ impl NewYearEvent {
             palette,
             accent: BurstPalette::ALL[accent_idx],
         });
+        // Crisp upward launch sparks right off the floor surface (strictly above `floor_y`).
+        for _ in 0..4 {
+            let svx = vx * 0.25 + self.rng.random_range(-3.6..=3.6);
+            let svy = self.rng.random_range(10.0..=20.0);
+            let life = self.rng.random_range(16..=28);
+            let seed = self.rng.random();
+            self.push_spark(Spark {
+                pos: Vec2::new(launch_x, floor_y + 0.08),
+                prev: Vec2::new(launch_x, floor_y + 0.02),
+                vel: Vec2::new(svx, svy),
+                age: 0,
+                life,
+                drag: 0.94,
+                gravity_scale: 1.05,
+                palette: BurstPalette::ChampagneGold,
+                kind: SparkKind::Glitter,
+                secondary: true,
+                size: 0.22,
+                seed,
+            });
+        }
     }
 
     fn emit_floor_fountains(&mut self) {
@@ -1218,20 +1277,20 @@ impl NewYearEvent {
                 let x = side * offset + self.rng.random_range(-0.6..=0.6);
                 let vx = self.rng.random_range(-6.5..=6.5);
                 let vy = self.rng.random_range(20.0..=34.0);
-                let life = self.rng.random_range(34..=52);
+                let life = self.rng.random_range(38..=56);
                 let seed = self.rng.random();
                 self.push_spark(Spark {
-                    pos: Vec2::new(x, floor_y + 0.5),
-                    prev: Vec2::new(x, floor_y + 0.2),
+                    pos: Vec2::new(x, floor_y + 0.08),
+                    prev: Vec2::new(x, floor_y + 0.02),
                     vel: Vec2::new(vx, vy),
                     age: 0,
                     life,
                     drag: 0.968,
                     gravity_scale: 1.35,
                     palette: BurstPalette::ChampagneGold,
+                    kind: SparkKind::Burst,
                     secondary: false,
-                    crackle: false,
-                    size: 0.32,
+                    size: 0.30,
                     seed,
                 });
             }
@@ -1327,18 +1386,19 @@ impl NewYearEvent {
             } else {
                 i += 1;
                 if self.stage_tick.is_multiple_of(2) {
+                    let tail_life = self.rng.random_range(26..=44);
                     self.push_spark(Spark {
                         pos: tail_pos,
                         prev: tail_pos,
                         vel: tail_vel,
                         age: 0,
-                        life: 16,
-                        drag: 0.92,
-                        gravity_scale: 0.5,
+                        life: tail_life,
+                        drag: 0.935,
+                        gravity_scale: 0.42,
                         palette: BurstPalette::ChampagneGold,
+                        kind: SparkKind::Glitter,
                         secondary: false,
-                        crackle: false,
-                        size: 0.16,
+                        size: 0.19,
                         seed,
                     });
                 }
@@ -1348,20 +1408,90 @@ impl NewYearEvent {
             self.detonate(rocket);
         }
 
-        // 4. Advance sparks with realistic drag + gravity.
+        // 4. Advance sparks with realistic drag, gentle glitter flutter,
+        //    weeping willow ember shedding, and crackle sub-bursts.
         let floor_y = self.layout.floor_y;
+        let mut shed: Vec<Spark> = Vec::new();
+        let mut crackle_pops: Vec<(Vec2, BurstPalette)> = Vec::new();
         let mut j = 0;
         while j < self.sparks.len() {
+            let spark_count = self.sparks.len();
             let s = &mut self.sparks[j];
             s.prev = s.pos;
             s.vel *= s.drag;
             s.vel.y -= GRAVITY * s.gravity_scale * DT;
+            if s.kind == SparkKind::Glitter {
+                // Soft lateral air shimmer as slow stardust drifts downward.
+                let flutter = libm::sinf(f32::from(s.age) * 0.22 + f32::from(s.seed) * 0.17);
+                s.vel.x += flutter * 0.11;
+            }
             s.pos += s.vel * DT;
             s.age = s.age.saturating_add(1);
-            if s.age >= s.life || s.pos.y < floor_y {
+
+            if s.kind == SparkKind::Willow
+                && s.age > 18
+                && s.age + 14 < s.life
+                && (s.age.wrapping_add(s.seed)).is_multiple_of(15)
+                && spark_count + shed.len() < MAX_SPARKS - 48
+            {
+                let ember_seed = s.seed.wrapping_mul(251).wrapping_add(s.age);
+                let drift_x = (f32::from(ember_seed & 0x1f) / 31.0 - 0.5) * 4.2;
+                shed.push(Spark {
+                    pos: s.pos,
+                    prev: s.pos,
+                    vel: Vec2::new(s.vel.x * 0.22 + drift_x, s.vel.y * 0.18 - 1.2),
+                    age: 0,
+                    life: 44 + (ember_seed % 34),
+                    drag: 0.946,
+                    gravity_scale: 0.42,
+                    palette: s.palette,
+                    kind: SparkKind::Glitter,
+                    secondary: ember_seed.is_multiple_of(3),
+                    size: 0.21,
+                    seed: ember_seed,
+                });
+            }
+
+            if s.pos.y <= floor_y {
                 self.sparks.swap_remove(j);
+            } else if s.age >= s.life {
+                let expired = self.sparks.swap_remove(j);
+                if expired.kind == SparkKind::Crackle
+                    && expired.pos.y > floor_y + 3.0
+                    && crackle_pops.len() < 12
+                {
+                    crackle_pops.push((expired.pos, expired.palette));
+                }
             } else {
                 j += 1;
+            }
+        }
+        for spark in shed {
+            self.push_spark(spark);
+        }
+        for (origin, pal) in crackle_pops {
+            if self.sparks.len() >= MAX_SPARKS - 18 {
+                break;
+            }
+            for _ in 0..3 {
+                let a = self.rng.random_range(0.0..TAU);
+                let speed = self.rng.random_range(4.5..=12.5);
+                let life = self.rng.random_range(28..=48);
+                let seed = self.rng.random();
+                self.push_spark(Spark {
+                    pos: origin,
+                    prev: origin,
+                    vel: Vec2::new(libm::cosf(a) * speed, libm::sinf(a) * speed - 1.5),
+                    age: 0,
+                    life,
+                    drag: 0.942,
+                    gravity_scale: 0.56,
+                    palette: pal,
+                    kind: SparkKind::Glitter,
+                    secondary: true,
+                    size: 0.24,
+                    seed,
+                });
             }
         }
 
@@ -1388,11 +1518,11 @@ impl NewYearEvent {
 
         match rocket.kind {
             BurstKind::Chrysanthemum => {
-                let count = 34usize;
+                let count = 36usize;
                 for i in 0..count {
                     let a = (i as f32 / count as f32) * TAU + self.rng.random_range(-0.07..=0.07);
                     let speed = self.rng.random_range(23.0..=38.0) * scale;
-                    let life = self.rng.random_range(48..=72);
+                    let life = self.rng.random_range(56..=82);
                     let seed = self.rng.random();
                     self.push_spark(Spark {
                         pos: origin,
@@ -1400,12 +1530,37 @@ impl NewYearEvent {
                         vel: Vec2::new(libm::cosf(a) * speed, libm::sinf(a) * speed),
                         age: 0,
                         life,
-                        drag: 0.962,
-                        gravity_scale: 0.65,
+                        drag: 0.964,
+                        gravity_scale: 0.72,
                         palette: rocket.palette,
+                        kind: SparkKind::Burst,
                         secondary: i % 5 == 0,
-                        crackle: false,
                         size: 0.36,
+                        seed,
+                    });
+                }
+                // Inner falling stardust shower drifting down after the petals open.
+                for i in 0..16usize {
+                    let a = self.rng.random_range(0.0..TAU);
+                    let speed = self.rng.random_range(6.0..=17.0) * scale;
+                    let life = self.rng.random_range(85..=135);
+                    let seed = self.rng.random();
+                    self.push_spark(Spark {
+                        pos: origin,
+                        prev: origin,
+                        vel: Vec2::new(libm::cosf(a) * speed, libm::sinf(a) * speed + 2.0),
+                        age: 0,
+                        life,
+                        drag: 0.950,
+                        gravity_scale: 0.48,
+                        palette: if i % 2 == 0 {
+                            BurstPalette::ChampagneGold
+                        } else {
+                            rocket.accent
+                        },
+                        kind: SparkKind::Glitter,
+                        secondary: i % 3 == 0,
+                        size: 0.24,
                         seed,
                     });
                 }
@@ -1419,7 +1574,7 @@ impl NewYearEvent {
                     for i in 0..ring_count {
                         let a = phase + (i as f32 / ring_count as f32) * TAU;
                         let s = speed * self.rng.random_range(0.95..=1.05);
-                        let life = self.rng.random_range(50..=66);
+                        let life = self.rng.random_range(54..=72);
                         let seed = self.rng.random();
                         self.push_spark(Spark {
                             pos: origin,
@@ -1427,66 +1582,119 @@ impl NewYearEvent {
                             vel: Vec2::new(libm::cosf(a) * s, libm::sinf(a) * s),
                             age: 0,
                             life,
-                            drag: 0.958,
-                            gravity_scale: 0.45,
+                            drag: 0.960,
+                            gravity_scale: 0.52,
                             palette: pal,
+                            kind: SparkKind::Burst,
                             secondary: sec,
-                            crackle: false,
                             size: 0.38,
                             seed,
                         });
                     }
                 }
-            }
-            BurstKind::Willow => {
-                let count = 28usize;
-                for i in 0..count {
-                    let a = (i as f32 / count as f32) * TAU + self.rng.random_range(-0.08..=0.08);
-                    let speed = self.rng.random_range(19.0..=32.0) * scale;
-                    let life = self.rng.random_range(78..=108);
+                // Trailing glitter cascade falling out of the double ring center.
+                for i in 0..18usize {
+                    let a = self.rng.random_range(0.0..TAU);
+                    let speed = self.rng.random_range(5.0..=16.0) * scale;
+                    let life = self.rng.random_range(90..=142);
                     let seed = self.rng.random();
                     self.push_spark(Spark {
                         pos: origin,
                         prev: origin,
-                        vel: Vec2::new(libm::cosf(a) * speed, libm::sinf(a) * speed + 3.0),
+                        vel: Vec2::new(libm::cosf(a) * speed, libm::sinf(a) * speed + 1.5),
                         age: 0,
                         life,
-                        drag: 0.970,
-                        gravity_scale: 0.95,
+                        drag: 0.948,
+                        gravity_scale: 0.44,
+                        palette: if i % 3 == 0 {
+                            rocket.accent
+                        } else {
+                            BurstPalette::ChampagneGold
+                        },
+                        kind: SparkKind::Glitter,
+                        secondary: i % 2 == 0,
+                        size: 0.24,
+                        seed,
+                    });
+                }
+            }
+            BurstKind::Willow => {
+                let count = 34usize;
+                for i in 0..count {
+                    let a = (i as f32 / count as f32) * TAU + self.rng.random_range(-0.08..=0.08);
+                    let speed = self.rng.random_range(18.0..=33.0) * scale;
+                    let life = self.rng.random_range(115..=165);
+                    let seed = self.rng.random();
+                    self.push_spark(Spark {
+                        pos: origin,
+                        prev: origin,
+                        vel: Vec2::new(libm::cosf(a) * speed, libm::sinf(a) * speed + 4.5),
+                        age: 0,
+                        life,
+                        drag: 0.972,
+                        gravity_scale: 0.92,
                         palette: BurstPalette::ChampagneGold,
+                        kind: SparkKind::Willow,
                         secondary: i % 4 == 0,
-                        crackle: false,
                         size: 0.36,
+                        seed,
+                    });
+                }
+                for i in 0..18usize {
+                    let a = self.rng.random_range(0.0..TAU);
+                    let speed = self.rng.random_range(5.0..=16.0) * scale;
+                    let life = self.rng.random_range(105..=155);
+                    let seed = self.rng.random();
+                    self.push_spark(Spark {
+                        pos: origin,
+                        prev: origin,
+                        vel: Vec2::new(libm::cosf(a) * speed, libm::sinf(a) * speed + 2.5),
+                        age: 0,
+                        life,
+                        drag: 0.946,
+                        gravity_scale: 0.40,
+                        palette: if i % 3 == 0 {
+                            rocket.palette
+                        } else {
+                            BurstPalette::ChampagneGold
+                        },
+                        kind: SparkKind::Glitter,
+                        secondary: i % 2 == 0,
+                        size: 0.25,
                         seed,
                     });
                 }
             }
             BurstKind::Palm => {
-                let fronds = 9usize;
+                let fronds = 10usize;
                 let phase: f32 = self.rng.random_range(0.0..TAU);
                 for f in 0..fronds {
                     let base_a = phase + (f as f32 / fronds as f32) * TAU;
-                    for step in 0..3 {
+                    for step in 0..4 {
                         let a = base_a + self.rng.random_range(-0.04..=0.04);
-                        let speed = (16.0 + step as f32 * 9.5) * scale;
-                        let life = self.rng.random_range(56..=78);
+                        let speed = (13.0 + step as f32 * 8.2) * scale;
+                        let life = self.rng.random_range(86..=126);
                         let seed = self.rng.random();
                         self.push_spark(Spark {
                             pos: origin,
                             prev: origin,
-                            vel: Vec2::new(libm::cosf(a) * speed, libm::sinf(a) * speed + 2.5),
+                            vel: Vec2::new(libm::cosf(a) * speed, libm::sinf(a) * speed + 3.5),
                             age: 0,
                             life,
-                            drag: 0.960,
-                            gravity_scale: 0.85,
-                            palette: if step == 2 {
+                            drag: 0.966,
+                            gravity_scale: 0.90,
+                            palette: if step == 3 {
                                 rocket.accent
                             } else {
                                 rocket.palette
                             },
-                            secondary: step == 2,
-                            crackle: false,
-                            size: 0.42 - step as f32 * 0.05,
+                            kind: if step >= 2 {
+                                SparkKind::Willow
+                            } else {
+                                SparkKind::Burst
+                            },
+                            secondary: step == 3,
+                            size: 0.42 - step as f32 * 0.04,
                             seed,
                         });
                     }
@@ -1497,7 +1705,7 @@ impl NewYearEvent {
                 for i in 0..count {
                     let a = self.rng.random_range(0.0..TAU);
                     let speed = self.rng.random_range(12.0..=34.0) * scale;
-                    let life = self.rng.random_range(44..=66);
+                    let life = self.rng.random_range(46..=68);
                     let seed = self.rng.random();
                     self.push_spark(Spark {
                         pos: origin,
@@ -1506,15 +1714,68 @@ impl NewYearEvent {
                         age: 0,
                         life,
                         drag: 0.954,
-                        gravity_scale: 0.55,
+                        gravity_scale: 0.58,
                         palette: if i % 3 == 0 {
                             rocket.accent
                         } else {
                             rocket.palette
                         },
+                        kind: SparkKind::Crackle,
                         secondary: i % 4 == 0,
-                        crackle: true,
                         size: 0.34,
+                        seed,
+                    });
+                }
+            }
+            BurstKind::BrocadeCascade => {
+                // Wide arching brocade dome + lush slow-falling twinkling ember curtain.
+                let crown = 26usize;
+                for i in 0..crown {
+                    let a = (i as f32 / crown as f32) * TAU + self.rng.random_range(-0.08..=0.08);
+                    let speed = self.rng.random_range(19.0..=34.0) * scale;
+                    let life = self.rng.random_range(108..=152);
+                    let seed = self.rng.random();
+                    self.push_spark(Spark {
+                        pos: origin,
+                        prev: origin,
+                        vel: Vec2::new(libm::cosf(a) * speed, libm::sinf(a) * speed + 4.0),
+                        age: 0,
+                        life,
+                        drag: 0.970,
+                        gravity_scale: 0.86,
+                        palette: if i % 3 == 0 {
+                            rocket.palette
+                        } else {
+                            BurstPalette::ChampagneGold
+                        },
+                        kind: SparkKind::Willow,
+                        secondary: i % 3 == 0,
+                        size: 0.35,
+                        seed,
+                    });
+                }
+                for i in 0..32usize {
+                    let a = self.rng.random_range(0.0..TAU);
+                    let speed = self.rng.random_range(4.0..=22.0) * scale;
+                    let life = self.rng.random_range(105..=160);
+                    let gravity_scale = self.rng.random_range(0.36..=0.60);
+                    let seed = self.rng.random();
+                    self.push_spark(Spark {
+                        pos: origin,
+                        prev: origin,
+                        vel: Vec2::new(libm::cosf(a) * speed, libm::sinf(a) * speed + 3.0),
+                        age: 0,
+                        life,
+                        drag: 0.945,
+                        gravity_scale,
+                        palette: if i % 2 == 0 {
+                            BurstPalette::ChampagneGold
+                        } else {
+                            rocket.accent
+                        },
+                        kind: SparkKind::Glitter,
+                        secondary: i % 3 == 0,
+                        size: 0.25,
                         seed,
                     });
                 }
@@ -1704,14 +1965,20 @@ mod tests {
         // Step through the entire 42 s show, confirming:
         // - tanks shoot out EVERY SINGLE 2026 block strictly via real shell impacts
         // - 2027 NEVER begins rolling in until `old_cells_alive() == 0`
-        // - 2027 rolls in mechanically, locks, then rolls mechanically to live time
+        // - 2027 rolls in mechanically and locks solidly in gold
+        // - the celebratory Marquee ("2027, AHH YEAHHH!") scrolls ONCE after
+        //   2026 is destroyed and while fireworks are active, then hands back
+        //   to live HH:MM cleanly
         // - both tanks fire their salute and beam out cleanly
         // - zero physics bodies are ever created
         let mut saw_shells = false;
         let mut saw_blasts = false;
         let mut saw_new_year_rolling = false;
         let mut saw_new_year_locked = false;
-        let mut saw_roll_to_live = false;
+        let mut marquee_starts = 0usize;
+        let mut marquee_was_active = false;
+        let mut saw_marquee_text = None;
+        let mut saw_live_after_marquee = false;
         let mut saw_tanks_gone = false;
         let mut saw_sparks = false;
         let mut cleared_at = None;
@@ -1731,6 +1998,21 @@ mod tests {
                     cleared_at = ev.old_year_cleared_tick;
                     assert_eq!(ev.old_cells_alive(), 0);
                 }
+                if let Some(marquee) = &ev.marquee {
+                    assert_eq!(
+                        ev.old_cells_alive(),
+                        0,
+                        "marquee must not start until every 2026 block is destroyed"
+                    );
+                    if !marquee_was_active {
+                        marquee_starts += 1;
+                        marquee_was_active = true;
+                    }
+                    assert_eq!(marquee.preset, ClockMarqueePreset::TextRibbon);
+                    saw_marquee_text = Some(marquee.diagnostics().content);
+                } else {
+                    marquee_was_active = false;
+                }
                 for slot in 0..DIGIT_SLOT_COUNT {
                     match ev.slot_presentation(slot) {
                         SlotPresentation::DemolishingOld => {}
@@ -1749,10 +2031,14 @@ mod tests {
                             assert_eq!(ev.old_cells_alive(), 0);
                             saw_new_year_locked = true;
                         }
-                        SlotPresentation::RollingToLive { .. } => {
-                            saw_roll_to_live = true;
+                        SlotPresentation::Marquee => {
+                            assert_eq!(ev.old_cells_alive(), 0);
                         }
-                        SlotPresentation::Live => {}
+                        SlotPresentation::Live => {
+                            assert!(ev.marquee_completed);
+                            assert!(!ev.owns_face());
+                            saw_live_after_marquee = true;
+                        }
                     }
                 }
                 if !ev.tanks[0].visible && !ev.tanks[1].visible {
@@ -1770,9 +2056,11 @@ mod tests {
         assert!(saw_blasts, "shells must detonate on 2026");
         assert!(saw_new_year_rolling, "2027 must roll in mechanically");
         assert!(saw_new_year_locked, "2027 must lock solidly in gold");
+        assert_eq!(marquee_starts, 1, "marquee banner must scroll exactly once");
+        assert_eq!(saw_marquee_text.as_deref(), Some("2027, AHH YEAHHH!"));
         assert!(
-            saw_roll_to_live,
-            "2027 must roll mechanically back to live time"
+            saw_live_after_marquee,
+            "live time must return cleanly after the single marquee scroll"
         );
         assert!(saw_tanks_gone, "tanks must beam out cleanly after salute");
         assert!(saw_sparks, "fireworks must burst into sparks");
@@ -1867,5 +2155,112 @@ mod tests {
             }
             assert_eq!(state.event_kind(), None);
         }
+    }
+
+    #[test]
+    fn fireworks_and_fountains_clip_strictly_above_floor_and_emit_falling_particles() {
+        use engine_common::RenderPrimitive;
+
+        let july = ClockDate::new(2026, 7, 10).unwrap();
+        let mut state = dated_clock(
+            ClockReading::new(23, 59, 50).unwrap().with_date(july),
+            ClockEventProfile::Off,
+            16.0 / 9.0,
+            99,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::NewYear)],
+            Duration::ZERO,
+        );
+        let layout = Layout::new(state.aspect_ratio());
+        let min_x = layout.bounds_min.x + layout.frame_width - 0.02;
+        let max_x = layout.bounds_max.x - layout.frame_width + 0.02;
+        let min_y = layout.floor_y - 0.02;
+        let max_y = layout.canopy_y + 0.02;
+
+        let mut saw_willow = false;
+        let mut saw_glitter = false;
+        let mut saw_crackle = false;
+        let mut saw_falling_ember = false;
+
+        for tick in 0..TOTAL_TICKS {
+            ClockScenario::step(&mut state, &[], STEP_DT);
+            if let Some(crate::events::ActiveEvent::NewYear(ev)) = &state.active_event {
+                for s in &ev.sparks {
+                    match s.kind {
+                        SparkKind::Willow => saw_willow = true,
+                        SparkKind::Glitter => saw_glitter = true,
+                        SparkKind::Crackle => saw_crackle = true,
+                        SparkKind::Burst => {}
+                    }
+                    if s.vel.y < -4.0 && matches!(s.kind, SparkKind::Willow | SparkKind::Glitter) {
+                        saw_falling_ember = true;
+                    }
+                }
+            }
+            // Check countdown floor fountains, rocket launches, demolition, and finale bursts.
+            if tick.is_multiple_of(20)
+                || (420..=610).contains(&tick) && tick.is_multiple_of(5)
+                || (2700..=3050).contains(&tick) && tick.is_multiple_of(8)
+            {
+                let frame = ClockScenario::render_frame(&state);
+                for layer in &frame.layers {
+                    if layer.z != crate::render::SHOT_LAYER {
+                        continue;
+                    }
+                    for prim in &layer.primitives {
+                        match prim {
+                            RenderPrimitive::Line(line) => {
+                                for pt in [line.start, line.end] {
+                                    assert!(
+                                        pt.y >= min_y
+                                            && pt.y <= max_y
+                                            && pt.x >= min_x
+                                            && pt.x <= max_x,
+                                        "tick {tick}: SHOT_LAYER line point ({}, {}) escaped room bounds [{min_x}..{max_x}] x [{min_y}..{max_y}]",
+                                        pt.x,
+                                        pt.y
+                                    );
+                                }
+                            }
+                            RenderPrimitive::Circle(circle) => {
+                                assert!(
+                                    circle.center.y - circle.radius >= min_y
+                                        && circle.center.y + circle.radius <= max_y
+                                        && circle.center.x - circle.radius >= min_x
+                                        && circle.center.x + circle.radius <= max_x,
+                                    "tick {tick}: SHOT_LAYER circle ({}, {}, r={}) escaped room bounds [{min_x}..{max_x}] x [{min_y}..{max_y}]",
+                                    circle.center.x,
+                                    circle.center.y,
+                                    circle.radius
+                                );
+                            }
+                            RenderPrimitive::Polygon(poly) => {
+                                for pt in &poly.points {
+                                    assert!(
+                                        pt.y >= min_y
+                                            && pt.y <= max_y
+                                            && pt.x >= min_x
+                                            && pt.x <= max_x,
+                                        "tick {tick}: SHOT_LAYER polygon point ({}, {}) escaped room bounds [{min_x}..{max_x}] x [{min_y}..{max_y}]",
+                                        pt.x,
+                                        pt.y
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        assert!(saw_willow, "fireworks must emit weeping willow streamers");
+        assert!(saw_glitter, "fireworks must emit falling glitter rain");
+        assert!(saw_crackle, "fireworks must emit crackling stars");
+        assert!(
+            saw_falling_ember,
+            "willow and glitter particles must genuinely cascade downward"
+        );
     }
 }

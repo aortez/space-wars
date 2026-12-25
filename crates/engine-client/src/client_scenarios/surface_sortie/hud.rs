@@ -6,7 +6,10 @@ use engine_common::{
 };
 use scenario_spacewars::{
     bases::stores::Store,
-    surface_sortie::{SurfaceSortieState, hud::PlayerHud},
+    surface_sortie::{
+        CrewLaunchStage, LaunchStage, SurfaceSortieState,
+        hud::{HudPrompt, PlayerHud},
+    },
 };
 
 use crate::render::{Viewport, player_hud_layout};
@@ -18,11 +21,18 @@ const SHADOW: RenderColor = RenderColor::rgb(0.02, 0.025, 0.045);
 const CONTROLLER_OFFSET: f32 = 18.;
 const ROW_HEIGHT: f32 = 17.;
 
+#[derive(Clone, Copy)]
+pub(super) enum AutoLaunchOverlay {
+    Small(LaunchStage),
+    Crew(CrewLaunchStage),
+}
+
 pub(super) fn frame_for_seats(
     state: &SurfaceSortieState,
     viewport: Viewport,
     seats: &[usize],
     tour: Option<&super::return_trip::HatchTour>,
+    auto_launch: Option<AutoLaunchOverlay>,
 ) -> RenderFrame {
     let players: Vec<_> = seats
         .iter()
@@ -30,15 +40,136 @@ pub(super) fn frame_for_seats(
         .filter(|&seat| seat < state.player_count())
         .map(|seat| {
             let mut hud = state.player_hud_for_viewer(seat);
-            if seat == 0
-                && let Some(tour) = tour
-            {
-                tour.describe(&mut hud);
+            if seat == 0 {
+                if let Some(tour) = tour {
+                    tour.describe(&mut hud);
+                } else if let Some(overlay) = auto_launch {
+                    match overlay {
+                        AutoLaunchOverlay::Small(stage) => {
+                            describe_auto_launch(state, stage, &mut hud);
+                        }
+                        AutoLaunchOverlay::Crew(stage) => {
+                            describe_auto_crew_launch(state, stage, &mut hud);
+                        }
+                    }
+                }
             }
             hud
         })
         .collect();
     compose(&players, state.hud_title().as_deref(), viewport)
+}
+
+fn describe_auto_launch(state: &SurfaceSortieState, stage: LaunchStage, hud: &mut PlayerHud) {
+    let pad = state.launch(0);
+    hud.mode = "AUTO LAUNCH";
+    hud.note = match stage {
+        LaunchStage::Launched => "Autonomous flight · R restarts".into(),
+        LaunchStage::Stopped => "Autopilot halted · Take over or R restarts".into(),
+        _ => format!("{} · Any key takes over", auto_launch_label(stage)),
+    };
+    if pad.is_some_and(|p| p.airborne) {
+        return;
+    }
+    if stage == LaunchStage::Stopped {
+        hud.prompt = Some(HudPrompt {
+            title: "Autopilot halted".into(),
+            detail: "Pad blocked or broken · Manual control or R restarts".into(),
+            progress: None,
+            warning: true,
+        });
+        return;
+    }
+    if let Some(prompt) = hud.prompt.as_mut()
+        && pad.is_some_and(|p| p.hand.is_some())
+    {
+        prompt.detail = "Autonomous work · Any control takes over".into();
+        return;
+    }
+    hud.prompt = Some(HudPrompt {
+        title: format!("Auto · {}", auto_launch_label(stage)),
+        detail: "Any control takes manual command · R restarts".into(),
+        progress: None,
+        warning: false,
+    });
+}
+
+fn describe_auto_crew_launch(
+    state: &SurfaceSortieState,
+    stage: CrewLaunchStage,
+    hud: &mut PlayerHud,
+) {
+    let pad = state.heavy_launch(0);
+    hud.mode = "AUTO LAUNCH";
+    hud.note = match stage {
+        CrewLaunchStage::Launched => "Autonomous crewed flight · R restarts".into(),
+        CrewLaunchStage::Stopped => "Autopilot halted · Take over or R restarts".into(),
+        _ => format!("{} · Any key takes over", auto_crew_launch_label(stage)),
+    };
+    if pad.is_some_and(|p| p.airborne) {
+        return;
+    }
+    if stage == CrewLaunchStage::Stopped {
+        hud.prompt = Some(HudPrompt {
+            title: "Autopilot halted".into(),
+            detail: "Pad blocked or broken · Manual control or R restarts".into(),
+            progress: None,
+            warning: true,
+        });
+        return;
+    }
+    if let Some(prompt) = hud.prompt.as_mut()
+        && pad.is_some_and(|p| p.hand.is_some())
+    {
+        prompt.detail = "Autonomous work · Any control takes over".into();
+        return;
+    }
+    hud.prompt = Some(HudPrompt {
+        title: format!("Auto · {}", auto_crew_launch_label(stage)),
+        detail: "Any control takes manual command · R restarts".into(),
+        progress: None,
+        warning: false,
+    });
+}
+
+fn auto_crew_launch_label(stage: CrewLaunchStage) -> &'static str {
+    match stage {
+        CrewLaunchStage::ApproachSled => "Approaching crawler sled",
+        CrewLaunchStage::GripSled => "Gripping sled handle",
+        CrewLaunchStage::RollSled => "Rolling booster over pit",
+        CrewLaunchStage::LockSled => "Locking crawler sled",
+        CrewLaunchStage::ClimbGantry => "Climbing gantry deck",
+        CrewLaunchStage::GripTank => "Gripping dry heavy tank",
+        CrewLaunchStage::SeatTank => "Seating tank on booster",
+        CrewLaunchStage::ClampTank => "Clamping tank to booster",
+        CrewLaunchStage::FetchBlock => "Fetching 75 kg block",
+        CrewLaunchStage::CarryBlock => "Hauling block to tank",
+        CrewLaunchStage::PressBlock => "Pressing 75 kg propellant",
+        CrewLaunchStage::BoardTank => "Boarding crew deck",
+        CrewLaunchStage::LatchHarness => "Latching crew harness",
+        CrewLaunchStage::Ignite => "Firing crewed escape burn",
+        CrewLaunchStage::Launched => "Burn complete",
+        CrewLaunchStage::Stopped => "Halted",
+    }
+}
+
+fn auto_launch_label(stage: LaunchStage) -> &'static str {
+    match stage {
+        LaunchStage::PegStop => "Pegging stop",
+        LaunchStage::CrossToTable => "Crossing exhaust vent",
+        LaunchStage::PegTable => "Pegging loading table",
+        LaunchStage::FetchFuel => "Fetching workshop board",
+        LaunchStage::CarryFuel => "Carrying board to press",
+        LaunchStage::PressFuel => "Pressing propellant",
+        LaunchStage::GripPayload => "Gripping fueled tank",
+        LaunchStage::SeatPayload => "Seating tank on nose",
+        LaunchStage::ClampPayload => "Clamping tank to motor",
+        LaunchStage::UnpinProof => "Pulling proof pin",
+        LaunchStage::Retreat => "Retreating to safe bank",
+        LaunchStage::Ignite => "Firing escape burn",
+        LaunchStage::Launched => "Burn complete",
+        LaunchStage::Stopped => "Halted",
+    }
 }
 
 fn compose(players: &[PlayerHud], clock: Option<&str>, viewport: Viewport) -> RenderFrame {
