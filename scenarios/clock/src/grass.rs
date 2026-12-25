@@ -23,10 +23,15 @@ pub const SEED_STARTING_RESERVES: [u64; 3] = [30; 3];
 pub const MAX_MOSS_PATCHES: usize = crate::ceiling::MAX_OPENINGS;
 /// Mat cells across every patch together, the way grass's trait bounds all of
 /// its seeds at once: the moss policy recognises its own tissue by policy and
-/// support, so each mat counts the others. Six cells a patch at the widest
-/// break. The total stays small because every mat cell is also a light
-/// receiver, and shoots and mats together have to fit `MAX_RECEIVERS`.
-pub const MAX_MOSS_TISSUES: usize = 18;
+/// support, so each mat counts the others. Light queries batch receivers in
+/// chunks of `MAX_RECEIVERS`, so moss can spread across twice its original
+/// budget and corridor reach without overflowing a single lighting query.
+pub const MAX_MOSS_TISSUES: usize = 36;
+/// Contact wear dealt per second of overlap with a dynamic body or actor
+/// silhouette. A brief brush (~0.05–0.2 s) bruises exposed grass or moss so it
+/// can heal back; walking steadily across a cell, standing/pecking, or a
+/// resting solid (~0.42 s cumulative overlap) clobbers the cell to 0 HP.
+pub const TRAMPLE_DAMAGE_PER_SECOND: u64 = 240;
 /// A mat waits longer between growth opportunities than grass does. The dim
 /// room saturates moss, but it pays only two energy a tick against upkeep, so
 /// a cell takes many ticks to fund the twenty a neighbour costs.

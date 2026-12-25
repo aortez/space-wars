@@ -206,7 +206,14 @@ impl ClockPlants {
         if transfer.released.is_empty() {
             return;
         }
-        let env = HostEnvironment::new(soil, self.availability, BTreeMap::new(), None, None);
+        let env = HostEnvironment::new(
+            soil,
+            self.availability,
+            BTreeMap::new(),
+            None,
+            None,
+            BTreeSet::new(),
+        );
         let clips = &mut self.clips;
         if !clips.active && elapsed != 0 {
             // Prime the already elapsed fraction of the host's single tick.
@@ -281,6 +288,7 @@ impl ClockPlants {
             BTreeMap::new(),
             self.lit_columns.as_deref(),
             None,
+            BTreeSet::new(),
         );
         let mut gone = Vec::new();
         clips.points.clear();
