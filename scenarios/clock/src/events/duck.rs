@@ -776,6 +776,11 @@ impl DuckEvent {
         })
     }
 
+    /// World/screen-space center of the duck body in `ClockArena`.
+    pub(crate) fn world_position(&self, world: &PhysicsWorld) -> Option<Vec2> {
+        world.motion(DUCK_BODY).map(|motion| motion.position)
+    }
+
     /// `ticks` at the duck's full pace, at its pace, as the visit counts them.
     fn paced(&self, ticks: u32) -> u64 {
         u64::from(self.movement.ticks(ticks))

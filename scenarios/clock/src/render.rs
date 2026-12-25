@@ -37,7 +37,9 @@ mod magpie;
 mod marquee;
 mod meltdown;
 mod meridiem;
+mod presents;
 mod rain;
+mod santa;
 mod slot_machine;
 #[cfg(test)]
 mod slot_machine_contract;
@@ -311,6 +313,9 @@ fn compose(state: &ClockState) -> RenderFrame {
     if let Some(crate::events::ActiveEvent::Cocoa(visit)) = &state.active_event {
         cocoa::render(&mut frame, visit);
     }
+    if let Some(crate::events::ActiveEvent::Santa(visit)) = &state.active_event {
+        santa::render(&mut frame, visit);
+    }
     if !colon_behind {
         render_colon(&mut frame, state, face);
     }
@@ -440,6 +445,9 @@ pub(crate) fn residents(frame: &mut RenderFrame, state: &ClockState, capture: bo
         }
         for (at, angle) in state.stranded.fastenings(world, &state.grove) {
             stranded::inlay(frame, at, angle);
+        }
+        if capture {
+            presents::render(frame, &state.presents, world, true, state.schedule.tick);
         }
     }
     for fixture in state.arena_fixtures() {
@@ -812,6 +820,14 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
                 flash,
             );
         }
+    }
+    // Draw persistent Christmas presents AFTER Duck custom-course banks so
+    // boxes lifted onto raised wooden banks are never occluded behind the bank
+    // sprite, while staying behind digits, shots, and creatures.
+    if let Some(world) = state.arena.world() {
+        presents::render(frame, &state.presents, world, false, state.schedule.tick);
+    } else if state.presents.has_effects() {
+        presents::render_effects(frame, &state.presents);
     }
     if let Some((_, player)) = state.player_duck_session() {
         frame.push_primitive(

@@ -106,6 +106,7 @@ fn config(aspect: f32, font: ClockFont, fixture: FixtureStart) -> ClockConfig {
             evergreen: false,
             cocoa: false,
             life: false,
+            santa: false,
         },
         time_format: ClockTimeFormat::TwentyFourHour,
         fonts: ClockFontSettings {

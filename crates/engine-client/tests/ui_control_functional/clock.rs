@@ -1199,8 +1199,10 @@ fn marquee_preview_settings_and_recovery_smoke() {
     run_functional_test("marquee-smoke", |h| {
         let ready = h.wait_until_ready();
         let launcher = h.activate_until_scenario("clock", ready);
-        h.activate_guarded("launcher.start", &launcher);
-        let game = h.wait_clock_screen(UiScreen::Gameplay, launcher.revision);
+        let settings = h.activate_guarded("launcher.settings", &launcher);
+        let settings = h.disable_clock_holidays(&settings);
+        h.activate_guarded("launcher.settings.start", &settings);
+        let game = h.wait_clock_screen(UiScreen::Gameplay, settings.revision);
         let page = h.open_clock_settings(&game, UiScreen::PauseClock);
         let page = h.activate_guarded("pause.clock.events", &page);
         let page = h.change_clock_setting("pause.clock.event-profile.previous", "Off", &page);
@@ -1567,6 +1569,23 @@ fn marquee_message_guards_validation_and_save_failure_retry() {
     });
 }
 
+/// Every event appears once, visitors stay under Invite, and Back comes last.
+fn event_controls(page: &UiState) -> Vec<&str> {
+    use scenario_clock::{ActivityGroup, ClockActivity};
+    let mut expected: BTreeSet<_> = ClockEventKind::ALL
+        .into_iter()
+        .filter(|&kind| ClockActivity::Event(kind).group() == ActivityGroup::Events)
+        .map(|kind| format!("pause.events.{}", kind.as_str()))
+        .collect();
+    let mut ids = control_ids(page);
+    assert_eq!(ids.pop(), Some("pause.events.back"));
+    for &id in &ids {
+        assert!(expected.remove(id), "unexpected or repeated event {id}");
+    }
+    assert!(expected.is_empty(), "missing events {expected:?}");
+    ids
+}
+
 /// The pause menu's activity pages, through the real client: Invite, Play as
 /// for each seat, and Events, by control ID, by the menu's keys and by each
 /// player's controller. A choice the Clock makes closes the menu; one it
@@ -1720,15 +1739,14 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
             let menu = h.wait_clock_screen(UiScreen::PauseMain, requested.revision);
             let events = h.activate_guarded("pause.events", &menu);
             assert_eq!(events.screen, UiScreen::PauseEvents);
-            let ids = control_ids(&events);
-            assert_eq!(ids.len(), 18);
+            let ids = event_controls(&events);
             assert_eq!(control_value(&events, "pause.events.life"), Some("Start"));
             assert_eq!(control_value(&events, "pause.events.snow"), Some("Start"));
             assert_eq!(
                 control_value(&events, "pause.events.evergreen"),
                 Some("Start")
             );
-            assert_eq!(ids.last(), Some(&"pause.events.back"));
+            assert_eq!(control_value(&events, "pause.events.santa"), Some("Start"));
             assert!(ids.contains(&"pause.events.rain") && !ids.contains(&"pause.events.crow"));
             assert_eq!(control_value(&events, "pause.events.rain"), Some("Start"));
             h.activate_guarded("pause.events.rain", &events);
@@ -2155,12 +2173,10 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
 
             // Plant last so the earlier events still have both banks.
             let events = open_from_play(h, "pause.events");
-            let mut ids: Vec<String> = control_ids(&events)
+            let mut ids: Vec<String> = event_controls(&events)
                 .into_iter()
-                .filter(|id| *id != "pause.events.back")
                 .map(str::to_owned)
                 .collect();
-            assert_eq!(ids.len(), 17);
             // Life needs a quiet room and was exercised before the visitors.
             ids.retain(|id| id != "pause.events.evergreen" && id != "pause.events.life");
             ids.sort_by_key(|id| id == "pause.events.tanks");
@@ -2415,6 +2431,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         let state = harness.activate_guarded("launcher.settings", &state);
         // This workflow checks explicit event IDs, not host wall-clock edges.
         let state = harness.activate_launcher_clock("launcher.settings.clock.digit-slide", &state);
+        let state = harness.disable_clock_holidays(&state);
         harness.activate_guarded("launcher.settings.start", &state);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, state.revision);
         let initial = harness.clock_state();
@@ -2705,6 +2722,19 @@ impl FunctionalHarness {
         applied
     }
 
+    /// Keep the test's event IDs and empty floor independent of the host date.
+    fn disable_clock_holidays(&mut self, settings: &UiState) -> UiState {
+        let mut state = settings.clone();
+        for event in scenario_clock::EVENT_CATALOG {
+            if event.trigger == engine_common::ClockEventTrigger::Calendar {
+                let id = format!("launcher.settings.clock.{}", event.kind.as_str());
+                state = self.activate_launcher_clock(&id, &state);
+                assert_eq!(control_value(&state, &id), Some("Off"));
+            }
+        }
+        state
+    }
+
     /// Presses a control in the launcher's Clock settings from whichever of
     /// their pages shows, first opening the page that lists it.
     fn activate_launcher_clock(&mut self, id: &str, state: &UiState) -> UiState {
@@ -2919,8 +2949,10 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
         let state =
             harness.activate_launcher_clock("launcher.settings.clock.event-profile.next", &state);
         // Keep the periodic schedule test independent of when a real minute
-        // rolls over. Time-change triggers are driven by injected core readings.
+        // rolls over or calendar holiday triggers fire. Time-change triggers
+        // are driven by injected core readings.
         let state = harness.activate_launcher_clock("launcher.settings.clock.digit-slide", &state);
+        let state = harness.disable_clock_holidays(&state);
         // This real-time UI smoke checks timed-event cadence. Resident-actor
         // scheduling/composition is covered at exact ticks in headless tests.
         let state =
@@ -3054,7 +3086,8 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                 | ClockEventKind::DigitSlide
                 | ClockEventKind::Chess
                 | ClockEventKind::Evergreen
-                | ClockEventKind::Grass => {
+                | ClockEventKind::Grass
+                | ClockEventKind::Santa => {
                     panic!("a kind this smoke switches off was admitted: {kind:?}");
                 }
             }
@@ -3098,6 +3131,7 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             "launcher.settings.clock.chess",
             "launcher.settings.clock.cocoa",
             "launcher.settings.clock.evergreen",
+            "launcher.settings.clock.santa",
         ] {
             assert_eq!(control_value(&state, id), Some("On"));
             state = harness.activate_guarded(id, &state);
@@ -4502,6 +4536,7 @@ fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
         evergreen: false,
         cocoa: false,
         life: false,
+        santa: false,
     };
     run_functional_test_with_settings(
         "clock-chess-schedule",

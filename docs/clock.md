@@ -1170,7 +1170,7 @@ restart and a relaunch.
 
 Choose **Clock → Settings → Event Profile** using touch, keyboard, or gamepad.
 The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, **Snow**, **Evergreen**, **Cocoa** and **Game of Life** controls select the periodic event mix.
-**Digit Slide** enables minute-change transitions. All switches
+**Digit Slide** enables minute-change transitions, and **Santa** enables the calendar-triggered Christmas Eve midnight visit. All switches
 default to On and are saved with the other Clock settings. These values
 can also be changed live through **Pause → Settings → Events**, without relaunching.
 
@@ -5973,7 +5973,9 @@ and a request for any other reports that the spider is visiting; another
 Spider admission waits for its visit to end, and the spider itself waits for a
 duck, a crow or an event it would not keep live. While the birds are at the
 chess board, Next has them pack up and starts nothing until they have gone
-([When the birds come](#when-the-birds-come)). Preferences are unchanged. During Game of Life, Next returns to the live scene. The Clock action protocol is version 20. `NextEvent`
+([When the birds come](#when-the-birds-come)). Preferences are unchanged.
+During Game of Life, Next returns to the live scene. In the
+[Clock action protocol](#public-controls-and-synchronized-captures), `NextEvent`
 (kind 6) has no payload after the version prefix.
 Physical cabinet mappings are documented in [Picade controls](picade.md).
 
@@ -8103,10 +8105,10 @@ reading older payloads. Use matching client and CLI builds. Version 39 adds Game
 adds the Fireside Cocoa event, the `snow_amount` setting, and deep snowpack
 diagnostics (`deep_drift` and `peak_drift_milli`).
 Clock requests and replies must use the current schema. The internal
-Clock action payload is version 20.
+Clock action payload is version 21.
 Event ordinals 0–9 are unchanged. Cell Swap is 10, Snow is 17, Evergreen is
-18, Cocoa is 19 and Game of Life is 20. Configure contains a little-endian u32 switch mask
-(bits 0–20, one per event, with unknown bits rejected),
+18, Cocoa is 19, Game of Life is 20 and Santa is 21. Configure contains a little-endian u32 switch mask
+(bits 0–21, one per event, with unknown bits rejected),
 validated recipe and rain-amount bytes, a `show_date` byte (0/1),
 font ID, rotation (0/1) and nonempty four-bit font-pool bytes, a crow-water-tolerance
 byte (0 Varied, 1 Shy, 2 Hardy), a lamps byte (0 Steady, 1 Lively), a theme byte
@@ -8167,8 +8169,45 @@ Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
 tick. A raw `clock trigger` request must include schema version 39, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`,
 `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`,
-`tanks`, `chess`, `snow`, `evergreen`, `cocoa` or `life`), `expected_scenario_revision`, and
+`tanks`, `chess`, `snow`, `evergreen`, `cocoa`, `life` or `santa`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
+
+### Santa Duck and Christmas presents
+
+Around midnight on Christmas Eve (`Dec 24 23:59:15–59` hush, arriving at
+`Dec 25 00:00:00` with a catch-up window through `00:30:59`, once per year;
+always previewable from **Events → Santa** or `spacewars-cli clock trigger santa`),
+Santa Duck enters through the room's hinged wooden door wearing a pixel-art
+red-and-white Santa hat and carrying a velvet gift sack. Santa sets three to
+four physical wrapped gift boxes beside the tallest resident evergreen (or on a
+clear stretch of the wooden floor), gives two celebratory hops, and leaves
+through the doorway while the presents stay behind in `ClockArena`
+(`Owner::Presents`).
+
+The presents follow a staged Christmas Day lifecycle:
+
+- **Overnight (`Dec 25 00:00–08:59`)**: Boxes remain wrapped and protected from
+  open floor drains (`Rain` / `Meltdown`) and newly raised `Duck` course banks.
+  When live Clock starts on December 25 between 00:31 and 13:59 with
+  automatic events and Santa enabled, it restores the presents beneath
+  the tree after five seconds of play. If a timed event is running then,
+  restoration waits until it finishes. A fresh Art Studio trial or Clock
+  Launch preview starts with its own floor clear of gifts. Opening Art
+  Studio in a paused Clock leaves that room and its presents intact.
+- **Christmas morning (`Dec 25 09:00–13:59`)**: Contact with any visiting Duck
+  (AI or player), Crow, or Stranded Spaceling pops a wrapped present open with
+  a spinning ribboned lid and confetti burst. Opened boxes remain live physical
+  rigid bodies that can be bumped around, tumbled, or knocked off cliffs/pits.
+- **Afternoon cleanup (`Dec 25 14:00+`)**: Any boxes still remaining in the
+  room crumble smoothly into `CLOCK_DIRT` deposited into `SoilHabitat` at their
+  resting positions (where grass can also sprout).
+- **On-demand preview controls**: `spacewars-cli clock presents seed|unwrap|decay`
+  places wrapped boxes, unlocks morning visitor unwrapping immediately, or
+  triggers the turn-to-dirt crumble on demand.
+
+| Santa Duck admiring the wrapped pile under the tree | Presents remaining on Christmas morning |
+| --- | --- |
+| ![Santa Duck with hat, gift sack, and presents](screenshots/clock/santa-duck.png) | ![Wrapped physical presents beneath the lit evergreen](screenshots/clock/santa-presents.png) |
 
 ## Verification
 

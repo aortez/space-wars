@@ -863,6 +863,7 @@ mod tests {
             evergreen: false,
             cocoa: true,
             life: false,
+            santa: false,
         };
         let mut s = ClockScenario::init(
             ClockConfig {

@@ -30,6 +30,7 @@ fn ready(profile: ClockEventProfile, seed: u64) -> ClockState {
                 evergreen: false,
                 cocoa: false,
                 life: false,
+                santa: false,
             },
             ..ClockConfig::default()
         },
@@ -265,7 +266,8 @@ fn arena_side_walls_keep_falling_cell_geometry_inside_the_view() {
     }
 }
 
-/// At the end of an event only the resident grove and its floor may remain.
+/// At the end of an event only resident evergreens, Santa's presents, and
+/// their floor may remain.
 pub(crate) fn assert_cleanup(state: &ClockState, kind: ClockEventKind) {
     if kind == ClockEventKind::Evergreen {
         assert_eq!(state.arena.owners(), [arena::Owner::Evergreen]);
@@ -277,16 +279,27 @@ pub(crate) fn assert_cleanup(state: &ClockState, kind: ClockEventKind) {
             .count();
         let parts = trees.iter().map(|t| t.wood.len() + 2).sum::<usize>() + floor;
         assert_eq!((state.body_count(), state.collider_count()), (parts, parts));
+    } else if kind == ClockEventKind::Santa && state.presents_count() > 0 {
+        assert_eq!(state.arena.owners(), [arena::Owner::Presents]);
+        let world = state.arena.world().unwrap();
+        let floor = world
+            .body_ids()
+            .filter(|body| arena::ids::canonical::ARENA_FLOOR.contains(&body.entity.value()))
+            .count();
+        let parts = state.presents_count() + floor;
+        assert_eq!((state.body_count(), state.collider_count()), (parts, parts));
     } else {
         assert_eq!((state.body_count(), state.collider_count()), (0, 0));
     }
 }
 
-/// Compare the entire face with a bare Clock, even after planting.
+/// Compare the entire face with a bare Clock, even after planting or gifts.
 pub(crate) fn bare_frame(state: &mut ClockState) -> RenderFrame {
     let resident = std::mem::take(&mut state.grove);
+    let presents = std::mem::take(&mut state.presents);
     let frame = ClockScenario::render_frame(state);
     state.grove = resident;
+    state.presents = presents;
     frame
 }
 
@@ -978,6 +991,7 @@ fn slot_machine_reports_a_preview_only_when_a_person_asked_for_one() {
         evergreen: false,
         cocoa: false,
         life: false,
+        santa: false,
     };
     let mut state = ready(ClockEventProfile::Demo, 7);
     let mut settings = state.settings();

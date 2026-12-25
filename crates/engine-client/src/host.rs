@@ -131,6 +131,7 @@ enum ScenarioControlRequest {
     Benchmark,
     ClockBenchmark(client_scenarios::ClockBenchmarkConfig),
     ClockEvent(engine_common::ClockEventKind),
+    ClockPresents(engine_common::ClockPresentsAction),
     ClockSettings(engine_common::ClockSettings),
     /// A Clock activity chosen while the run numbered `revision` was paused.
     ClockActivity {
@@ -444,6 +445,14 @@ impl ScenarioControls {
             return false;
         }
         self.request = Some(ScenarioControlRequest::ClockEvent(event));
+        true
+    }
+
+    pub fn request_clock_presents(&mut self, action: engine_common::ClockPresentsAction) -> bool {
+        if self.request.is_some() || !self.clock_state.as_ref().is_some_and(|state| !state.paused) {
+            return false;
+        }
+        self.request = Some(ScenarioControlRequest::ClockPresents(action));
         true
     }
 
@@ -834,8 +843,13 @@ pub fn start_scenario_loop(
     let scenario_name = scenario.to_string();
     let mut seed = seed;
     let initial_viewport = Viewport::from_window(window.window());
+    let art_trial = scenario_name == "clock" && window.get_art_trial();
     let start_mode = if start_benchmark {
         ScenarioStartMode::Benchmark(benchmark_configuration)
+    } else if art_trial {
+        // The studio chooses the first activity. Like a probe, it needs a
+        // fresh scene even on mornings when Clock would restore presents.
+        ScenarioStartMode::Normal
     } else {
         ScenarioStartMode::Live
     };
@@ -880,7 +894,7 @@ pub fn start_scenario_loop(
     let controls = controls.unwrap_or_else(new_scenario_controls);
     // A new art trial starts in an empty Clock. Make the same numbered
     // choice used by a paused studio before publishing the first frame.
-    if scenario_name == "clock" && window.get_art_trial() {
+    if art_trial {
         let request = controls.borrow_mut().next_clock_activity(
             crate::clock_art::visit(window),
             Some(scenario_clock::ActivityOutcome::Start),
@@ -1611,6 +1625,12 @@ fn step_scenario_inner(
             ScenarioControlRequest::ClockEvent(event) => {
                 if !*paused {
                     scenario.inner.trigger_clock_event(event);
+                }
+                return HostStepResult::default();
+            }
+            ScenarioControlRequest::ClockPresents(action) => {
+                if !*paused {
+                    scenario.inner.apply_clock_presents(action);
                 }
                 return HostStepResult::default();
             }

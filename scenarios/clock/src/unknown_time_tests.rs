@@ -29,6 +29,7 @@ fn events(enabled: impl Fn(ClockEventKind) -> bool) -> ClockEvents {
         evergreen: enabled(ClockEventKind::Evergreen),
         cocoa: enabled(ClockEventKind::Cocoa),
         life: enabled(ClockEventKind::Life),
+        santa: enabled(ClockEventKind::Santa),
     }
 }
 

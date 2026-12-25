@@ -6,8 +6,8 @@ use engine_common::{
     ClockSurfaceRetirement, ClockThemeChoice, ClockThemeState,
 };
 use spacewars_control::{
-    ClockEventKind, ClockMarqueeMessage, ClockMessageRequest, ClockState, ClockStatePredicate,
-    ClockTriggerRequest, ControlClient,
+    ClockEventKind, ClockMarqueeMessage, ClockMessageRequest, ClockPresentsAction,
+    ClockPresentsRequest, ClockState, ClockStatePredicate, ClockTriggerRequest, ControlClient,
 };
 use std::time::{Duration, Instant};
 
@@ -38,8 +38,7 @@ pub enum ClockCommand {
     },
     /// Preview an event from idle, including with Off or that event disabled.
     Trigger {
-        /// Event ID: falling, color-cycle, meltdown, duck, marquee, digit-slide, rain, crow, explosion, aquarium, cell-swap, grass, slot-machine, spider, coins, tanks, chess, snow, evergreen, cocoa or life.
-        #[arg(value_parser = parse_event)]
+        #[arg(value_parser = parse_event, help = format!("Event ID ({})", event_names()))]
         event: ClockEventKind,
         /// Reject a stale Clock instance; defaults to the current instance.
         #[arg(long)]
@@ -47,6 +46,19 @@ pub enum ClockCommand {
         /// Reject a stale event; defaults to the current event ID.
         #[arg(long)]
         expect_event_id: Option<u64>,
+        #[arg(long, default_value = "3s", value_parser = parse_timeout)]
+        timeout: Duration,
+        #[arg(long)]
+        json: bool,
+    },
+    /// On-demand preview controls for Christmas presents (`seed`, `unwrap`, `decay`).
+    Presents {
+        /// Lifecycle action: seed (place wrapped boxes), unwrap (enable morning visitor unwrapping), or decay (turn remaining boxes to soil dirt).
+        #[arg(value_parser = parse_presents_action)]
+        action: ClockPresentsAction,
+        /// Reject a stale Clock instance; defaults to the current instance.
+        #[arg(long)]
+        expect_scenario_revision: Option<u64>,
         #[arg(long, default_value = "3s", value_parser = parse_timeout)]
         timeout: Duration,
         #[arg(long)]
@@ -81,14 +93,32 @@ pub enum ClockCommand {
     },
 }
 
+fn event_names() -> String {
+    ClockEventKind::ALL.map(ClockEventKind::as_str).join(", ")
+}
+
 fn parse_event(value: &str) -> Result<ClockEventKind, String> {
     ClockEventKind::ALL
         .into_iter()
         .find(|kind| kind.as_str() == value)
         .ok_or_else(|| {
             format!(
-                "Unknown Clock event {value:?}; choose {}",
-                ClockEventKind::ALL.map(ClockEventKind::as_str).join(", ")
+                "Unknown Clock event {value:?}. Choose from {}",
+                event_names()
+            )
+        })
+}
+
+fn parse_presents_action(value: &str) -> Result<ClockPresentsAction, String> {
+    ClockPresentsAction::ALL
+        .into_iter()
+        .find(|action| action.as_str() == value)
+        .ok_or_else(|| {
+            format!(
+                "Unknown presents action {value:?}; choose {}",
+                ClockPresentsAction::ALL
+                    .map(ClockPresentsAction::as_str)
+                    .join(", ")
             )
         })
 }
@@ -198,6 +228,26 @@ pub fn run(client: &ControlClient, command: ClockCommand) -> Result<(), CliError
                 );
                 Ok(())
             }
+        }
+        ClockCommand::Presents {
+            action,
+            expect_scenario_revision,
+            timeout,
+            json,
+        } => {
+            let deadline = deadline(timeout)?;
+            let state = client
+                .clock_state_before(deadline)
+                .map_err(|e| control_error(e, json))?;
+            let request = ClockPresentsRequest {
+                expected_scenario_revision: expect_scenario_revision
+                    .unwrap_or(state.scenario_revision),
+                ..ClockPresentsRequest::new(&state, action)
+            };
+            let state = client
+                .clock_presents_before(&request, deadline)
+                .map_err(|e| control_error(e, json))?;
+            print_state(&state, json)
         }
         ClockCommand::Wait {
             lifecycle,
@@ -372,6 +422,17 @@ fn print_state(state: &ClockState, json: bool) -> Result<(), CliError> {
         }
         if let Some(theme) = &state.theme {
             println!("{}", theme_line(theme, state.settings.theme));
+        }
+        if let Some(presents) = &state.presents {
+            println!(
+                "Presents: {} total (wrapped={}, opening={}, opened={}, turning_to_dirt={}, unwrap_ready={})",
+                presents.total,
+                presents.wrapped,
+                presents.opening,
+                presents.opened,
+                presents.turning_to_dirt,
+                presents.unwrap_ready
+            );
         }
         if let Some(arena) = &state.arena {
             print_arena(arena);
@@ -951,6 +1012,7 @@ fn print_arena(arena: &ClockArenaState) {
                 ClockArenaOwner::Visit => "visit".into(),
                 ClockArenaOwner::Event { event } => format!("event {}", event.as_str()),
                 ClockArenaOwner::Evergreen => "evergreen".into(),
+                ClockArenaOwner::Presents => "presents".into(),
                 ClockArenaOwner::Soil => "soil".into(),
                 ClockArenaOwner::Fixture { index } => format!("fixture {index}"),
                 ClockArenaOwner::Spider => "spider".into(),
@@ -1589,6 +1651,18 @@ mod tests {
                 phase.as_str()
             );
         }
+    }
+
+    #[test]
+    fn presents_cli_parses_seed_unwrap_and_decay() {
+        for action in ["seed", "unwrap", "decay"] {
+            assert!(
+                Args::try_parse_from(["spacewars-cli", "clock", "presents", action, "--json"])
+                    .is_ok(),
+                "{action}"
+            );
+        }
+        assert!(Args::try_parse_from(["spacewars-cli", "clock", "presents", "nope"]).is_err());
     }
 
     #[test]

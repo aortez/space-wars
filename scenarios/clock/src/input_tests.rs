@@ -66,6 +66,7 @@ fn next_cycles_enabled_events_in_all_profiles_without_changing_preferences() {
                             | ClockEventKind::Chess
                             | ClockEventKind::Cocoa
                             | ClockEventKind::Life
+                            | ClockEventKind::Santa
                     )
             })
             .collect();
@@ -114,6 +115,7 @@ fn no_enabled_events_is_a_bounded_noop_and_feedback_expires_only_while_running()
         evergreen: false,
         cocoa: false,
         life: false,
+        santa: false,
     };
     next(&mut state);
     assert_eq!(state.event_id(), 0);
@@ -172,6 +174,7 @@ fn replacing_each_live_event_recovers_its_resources_and_keeps_the_latest_time() 
             evergreen: false,
             cocoa: false,
             life: false,
+            santa: false,
         };
         ClockScenario::step(
             &mut state,
@@ -286,6 +289,7 @@ fn next_after_automatic_or_preview_events_follows_the_last_started_kind() {
             evergreen: true,
             cocoa: true,
             life: true,
+            santa: true,
         };
         ClockScenario::step(
             &mut state,
@@ -302,8 +306,9 @@ fn next_after_automatic_or_preview_events_follows_the_last_started_kind() {
             ClockEventKind::Spider => ClockEventKind::ColorCycle,
             ClockEventKind::Tanks => ClockEventKind::Snow,
             ClockEventKind::Chess => ClockEventKind::Chess,
-            ClockEventKind::Cocoa => ClockEventKind::Falling,
+            ClockEventKind::Cocoa => ClockEventKind::Santa,
             ClockEventKind::Life => ClockEventKind::Life,
+            ClockEventKind::Santa => ClockEventKind::Falling,
             _ => ClockEventKind::ALL[(kind as usize + 1) % ClockEventKind::ALL.len()],
         };
         assert_eq!(state.last_started_event, Some(expected), "after {kind:?}");

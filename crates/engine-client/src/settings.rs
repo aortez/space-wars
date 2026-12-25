@@ -616,6 +616,7 @@ enabled = true
                 evergreen: false,
                 cocoa: false,
                 life: false,
+                santa: false,
             };
             save_settings(&loaded.settings, &path).unwrap();
             assert_eq!(
@@ -849,6 +850,7 @@ enabled = true
                         | engine_common::ClockEventKind::Evergreen
                         | engine_common::ClockEventKind::Cocoa
                         | engine_common::ClockEventKind::Life
+                        | engine_common::ClockEventKind::Santa
                 )
             );
         }
@@ -884,6 +886,7 @@ enabled = true
                         | engine_common::ClockEventKind::Evergreen
                         | engine_common::ClockEventKind::Cocoa
                         | engine_common::ClockEventKind::Life
+                        | engine_common::ClockEventKind::Santa
                 )
             );
         }
