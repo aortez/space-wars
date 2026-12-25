@@ -10,7 +10,10 @@ use engine_common::{
     brain_controls::{CrowControls, TankControls},
 };
 pub use scenario_clock::duck_training::{DuckCase, DuckControls};
-use scenario_clock::duck_training::{DuckDriver, DuckProgress, VISIT_TICKS};
+use scenario_clock::{
+    duck_training::{DuckDriver, DuckProgress, VISIT_TICKS},
+    tank_training::TankOpponentDriver,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use spacewars_ai::{
@@ -442,10 +445,24 @@ pub struct Visit {
     /// Entry n applies before stepping tick n * decision_ticks (for Clock Tank).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tank_controls: Vec<TankControls>,
+    /// Entry n applies to the opposing neural tank before stepping tick
+    /// n * decision_ticks during head-to-head self-play duels (empty for CPU /
+    /// scripted / single-seat visits).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enemy_tank_controls: Vec<TankControls>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behavior: Option<VisitBehavior>,
 }
 impl Visit {
+    pub fn is_tank_dual_seat(&self) -> bool {
+        self.case.task() == CreatureTask::ClockTank && !self.enemy_tank_controls.is_empty()
+    }
+    pub fn enemy_tank_control_at(&self, tick: u64) -> TankControls {
+        self.enemy_tank_controls
+            .get((tick / u64::from(self.decision_ticks)) as usize)
+            .copied()
+            .unwrap_or_default()
+    }
     pub fn control_at(&self, tick: u64) -> DuckControls {
         self.controls
             .get((tick / u64::from(self.decision_ticks)) as usize)
@@ -481,15 +498,24 @@ impl Visit {
                 self.crow_controls.len() == expected
                     && self.controls.is_empty()
                     && self.tank_controls.is_empty()
+                    && self.enemy_tank_controls.is_empty()
                     && self.crow_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.move_x_milli)
                             && (-1000..=1000).contains(&c.flap_y_milli)
                     })
             }
             CreatureTask::ClockTank => {
+                let enemy_ok = self.enemy_tank_controls.is_empty()
+                    || (self.enemy_tank_controls.len() == expected
+                        && self.enemy_tank_controls.iter().all(|c| {
+                            (-1000..=1000).contains(&c.drive_milli)
+                                && (-1000..=1000).contains(&c.aim_milli)
+                                && (-1000..=1000).contains(&c.power_milli)
+                        }));
                 self.tank_controls.len() == expected
                     && self.controls.is_empty()
                     && self.crow_controls.is_empty()
+                    && enemy_ok
                     && self.tank_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.drive_milli)
                             && (-1000..=1000).contains(&c.aim_milli)
@@ -502,6 +528,7 @@ impl Visit {
                 self.controls.len() == expected
                     && self.crow_controls.is_empty()
                     && self.tank_controls.is_empty()
+                    && self.enemy_tank_controls.is_empty()
                     && self
                         .controls
                         .iter()
@@ -611,6 +638,108 @@ pub fn run_model(
     Ok(visit)
 }
 
+/// Runs a head-to-head Clock Tank duel where `model` pilots `own_slot` and
+/// `opponent` pilots `enemy_slot` synchronously inside the same `HostedDuel`.
+/// When `capture` is true, both `tank_controls` and `enemy_tank_controls` are
+/// recorded for deterministic dual-seat replay.
+pub fn run_model_against_tank(
+    case: impl Into<CreatureCase>,
+    model: &C3Genome,
+    opponent: &C3Genome,
+    capture: bool,
+) -> Result<Visit, EvolutionError> {
+    let case = case.into();
+    let CreatureCase::ClockTank(tank_case) = case else {
+        return Err(EvolutionError(
+            "Head-to-head tank duel requires a ClockTank case".into(),
+        ));
+    };
+    let body = case.body_profile();
+    model.binding().bind(&body).map_err(EvolutionError)?;
+    opponent.binding().bind(&body).map_err(EvolutionError)?;
+    let mut episode = CreatureEpisode::new_tank_with_opponent(
+        tank_case,
+        EpisodeDriver::External,
+        TankOpponentDriver::External,
+    )
+    .map_err(|e| EvolutionError(e.into()))?;
+    let sensor = episode
+        .shared_sensor()
+        .map_err(|e| EvolutionError(e.into()))?;
+    let mut own_obs = Default::default();
+    let mut enemy_obs = Default::default();
+    let mut own_state = C3State::default();
+    let mut enemy_state = C3State::default();
+    let mut behavior = VisitBehavior::default();
+    let mut prev_jump = false;
+    let mut own_ctrl = TankControls::default();
+    let mut enemy_ctrl = TankControls::default();
+    let mut tank_trace = Vec::new();
+    let mut enemy_tank_trace = Vec::new();
+    let mut invalid_decisions = 0u32;
+
+    let progress = loop {
+        if episode
+            .progress()
+            .tick
+            .is_multiple_of(u64::from(DECISION_TICKS))
+        {
+            if episode.controls_active() {
+                episode
+                    .observation_into(&sensor, &mut own_obs)
+                    .map_err(|e| EvolutionError(e.into()))?;
+                let own_out = model
+                    .infer(&own_obs, &mut own_state)
+                    .map_err(|e| EvolutionError(e.to_string()))?;
+                let own_decision = TankControls::decode(&own_out, &body);
+                own_ctrl = own_decision.controls;
+                invalid_decisions += u32::from(own_decision.invalid);
+                record_visit_behavior(
+                    &mut behavior,
+                    &own_obs,
+                    episode.secondary_posture(),
+                    0,
+                    0,
+                    CreatureAction::Tank(own_ctrl).as_telemetry_controls(),
+                    &mut prev_jump,
+                );
+
+                episode
+                    .enemy_observation_into(&sensor, &mut enemy_obs)
+                    .map_err(|e| EvolutionError(e.into()))?;
+                let enemy_out = opponent
+                    .infer(&enemy_obs, &mut enemy_state)
+                    .map_err(|e| EvolutionError(e.to_string()))?;
+                enemy_ctrl = TankControls::decode(&enemy_out, &body).controls;
+            }
+            if capture {
+                tank_trace.push(own_ctrl);
+                enemy_tank_trace.push(enemy_ctrl);
+            }
+        }
+        let progress = episode
+            .step_tank_pair(own_ctrl, enemy_ctrl)
+            .map_err(|e| EvolutionError(e.into()))?;
+        if progress.outcome.is_some() {
+            break progress;
+        }
+    };
+
+    Ok(Visit {
+        case,
+        reference: None,
+        progress,
+        score: Score::of_for_case(progress, case),
+        invalid_decisions,
+        decision_ticks: DECISION_TICKS,
+        controls: Vec::new(),
+        crow_controls: Vec::new(),
+        tank_controls: tank_trace,
+        enemy_tank_controls: enemy_tank_trace,
+        behavior: (behavior.active_ticks > 0).then_some(behavior),
+    })
+}
+
 pub fn run_reference(
     case: impl Into<CreatureCase>,
     policy: Reference,
@@ -695,6 +824,7 @@ fn run_with_wall_totals(
             controls: trace,
             crow_controls: crow_trace,
             tank_controls: tank_trace,
+            enemy_tank_controls: Vec::new(),
             behavior: None,
         },
         final_wall_jumps,

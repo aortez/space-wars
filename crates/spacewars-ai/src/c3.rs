@@ -197,6 +197,8 @@ impl C3Lesion {
             Self::NoGoal => {
                 observation.self_goal[..2].fill(0.0);
                 observation.crow_extras[4..7].fill(0.0);
+                observation.tank_extras[5] = 0.0;
+                observation.tank_extras[10..12].fill(0.0);
             }
             Self::None | Self::NoMemory | Self::NoSlowMem | Self::NoFastMem => {}
         }

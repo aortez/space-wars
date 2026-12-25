@@ -342,6 +342,7 @@ impl SensoryPathway {
                 dst.self_goal[..2].copy_from_slice(&src.self_goal[..2]);
                 dst.crow_extras[4..7].copy_from_slice(&src.crow_extras[4..7]);
                 dst.tank_extras[5] = src.tank_extras[5];
+                dst.tank_extras[10..12].copy_from_slice(&src.tank_extras[10..12]);
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].copy_from_slice(&src.self_goal[2..27]);
@@ -364,6 +365,7 @@ impl SensoryPathway {
                 dst.self_goal[..2].fill(0.0);
                 dst.crow_extras[4..7].fill(0.0);
                 dst.tank_extras[5] = 0.0;
+                dst.tank_extras[10..12].fill(0.0);
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].fill(0.0);
@@ -880,6 +882,7 @@ pub fn run_profiled_reference(
             controls: Vec::new(),
             crow_controls: Vec::new(),
             tank_controls: Vec::new(),
+            enemy_tank_controls: Vec::new(),
             behavior: None,
         },
         telemetry: state.finish(),
@@ -937,6 +940,7 @@ fn run_profiled(
             controls: Vec::new(),
             crow_controls: Vec::new(),
             tank_controls: Vec::new(),
+            enemy_tank_controls: Vec::new(),
             behavior: None,
         },
         state.finish(),

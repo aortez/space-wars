@@ -284,7 +284,9 @@ fn tank_binding_genome_roundtrips_infers_and_respects_goal_lesion() {
 
     let mut obs = observation();
     obs.self_goal[0] = 0.55;
-    obs.tank_extras = [0.707, 0.707, 0.6, 1.0, 1.0, 0.8, 0.25, 0.0, 0.5, 0.0];
+    obs.tank_extras = [
+        0.707, 0.707, 0.6, 1.0, 1.0, 0.8, 0.25, 0.0, 0.5, 0.0, 0.0, 1.0,
+    ];
     let mut state = C3State::default();
     let intact = loaded.infer(&obs, &mut state).unwrap();
     assert!(intact.iter().all(|v| (-1.0..=1.0).contains(v)));

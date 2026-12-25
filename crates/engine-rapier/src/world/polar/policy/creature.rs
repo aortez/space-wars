@@ -50,19 +50,22 @@ pub const CROW_EXTRA_FEATURES: [&str; 7] = [
     "goal_is_exit",
 ];
 
-/// Extra tank-specific turret, reload, and combat-readiness features appended
-/// after `CREATURE_SELF_FEATURES` under the `tank_polar_v1` schema (`31 + 10 = 41`).
-pub const TANK_EXTRA_FEATURES: [&str; 10] = [
+/// Extra tank-specific turret, reload, combat-readiness, and optional
+/// move/fire order flags appended after `CREATURE_SELF_FEATURES` under the
+/// `tank_polar_v2` schema (`31 + 12 = 43`).
+pub const TANK_EXTRA_FEATURES: [&str; 12] = [
     "barrel_world_sin",
     "barrel_world_cos",
     "power_fraction",
     "reload_ready",
     "reload_progress",
-    "enemy_health_fraction",
+    "target_health_fraction",
     "own_shells_fraction",
     "enemy_shells_fraction",
     "last_shot_age",
     "took_hit_recently",
+    "has_move_goal",
+    "has_fire_target",
 ];
 
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
@@ -118,10 +121,11 @@ pub struct CreatureObservation {
     /// `wings_open`, `peck_ready`, `goal_is_perch`, `goal_is_peck`, `goal_is_exit`).
     /// Ignored by `creature_polar_v2` and `tank_polar_v1` encoders.
     pub crow_extras: [f32; CROW_EXTRA_FEATURES.len()],
-    /// Populated for `tank_polar_v1` (`barrel_world_sin`, `barrel_world_cos`,
+    /// Populated for `tank_polar_v2` (`barrel_world_sin`, `barrel_world_cos`,
     /// `power_fraction`, `reload_ready`, `reload_progress`,
-    /// `enemy_health_fraction`, `own_shells_fraction`, `enemy_shells_fraction`,
-    /// `last_shot_age`, `took_hit_recently`). Ignored by non-tank encoders.
+    /// `target_health_fraction`, `own_shells_fraction`, `enemy_shells_fraction`,
+    /// `last_shot_age`, `took_hit_recently`, `has_move_goal`, `has_fire_target`).
+    /// Ignored by non-tank encoders.
     pub tank_extras: [f32; TANK_EXTRA_FEATURES.len()],
     pub geometry: PolicyGeometry,
     /// Presence, six kind flags in ObjectKind order, then the eleven object

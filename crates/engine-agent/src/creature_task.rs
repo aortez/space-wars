@@ -19,7 +19,7 @@ use engine_core::Vec2;
 use scenario_clock::{
     crow_training::{CrowCase, CrowDriver, CrowEpisode},
     duck_training::{DuckCase, DuckDriver, DuckEpisode, DuckProgress},
-    tank_training::{TankCase, TankDriver, TankEpisode},
+    tank_training::{TankCase, TankDriver, TankEpisode, TankOpponentDriver},
 };
 use scenario_spaceling_lab::{
     planet_training::{SpacelingPlanetCase, SpacelingPlanetEpisode},
@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 pub const CLOCK_DUCK_RECIPE: &str = crate::duck_recipe::RECIPE;
 pub const CLOCK_CROW_RECIPE: &str = "clock_crow_joust_v1";
-pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v1";
+pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v2";
 /// Both v3 tasks recover jump and jetpack energy while walking, including
 /// at full speed. This changes when a pilot can launch again.
 pub const SPACELING_FLAT_RECIPE: &str = "spaceling_flat_arrival_v3";
@@ -392,6 +392,42 @@ impl CreatureEpisode {
         }
     }
 
+    pub fn new_tank_with_opponent(
+        case: TankCase,
+        driver: EpisodeDriver,
+        opponent: TankOpponentDriver,
+    ) -> Result<Self, &'static str> {
+        let d = match driver {
+            EpisodeDriver::External => TankDriver::External,
+            EpisodeDriver::Scripted => TankDriver::Scripted,
+        };
+        Ok(Self::ClockTank(Box::new(TankEpisode::new_with_opponent(
+            case, d, opponent,
+        )?)))
+    }
+
+    pub fn enemy_observation_into(
+        &self,
+        sensor: &PolarSensor,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
+        match self {
+            Self::ClockTank(ep) => ep.enemy_observation_into(sensor, out),
+            _ => Err("enemy observation is only supported for dual-seat tank duels"),
+        }
+    }
+
+    pub fn step_tank_pair(
+        &mut self,
+        own: TankControls,
+        enemy: TankControls,
+    ) -> Result<DuckProgress, &'static str> {
+        match self {
+            Self::ClockTank(ep) => Ok(ep.step_pair(own, enemy)),
+            _ => Err("step_tank_pair is only supported for Clock Tank episodes"),
+        }
+    }
+
     pub const fn task(&self) -> CreatureTask {
         match self {
             Self::ClockDuck(_) => CreatureTask::ClockDuck,
@@ -585,7 +621,7 @@ impl CreatureEpisode {
             Self::ClockTank(ep) => ep.tick_sample().map(|s| CreatureTickSample {
                 position: s.position,
                 velocity: s.velocity,
-                goal: s.enemy_position,
+                goal: s.move_goal.unwrap_or(s.enemy_position),
                 radius: 2.0,
                 grounded: s.supported,
                 ledge_attached: s.reload_ready,

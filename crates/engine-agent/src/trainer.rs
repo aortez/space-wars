@@ -7,8 +7,8 @@ use crate::{
     training_workers::{EpisodePool, WorkerConfig, WorkerControl},
 };
 use engine_common::{
-    ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask, SpacelingCoursePattern,
-    SpacelingPlanetCoursePattern,
+    ClockDuckCoursePattern, ClockDuckOutcome, ClockTankCoursePattern, CoursePattern, CreatureTask,
+    SpacelingCoursePattern, SpacelingPlanetCoursePattern,
 };
 use serde::{Deserialize, Serialize};
 use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
@@ -164,13 +164,13 @@ impl TrainerConfig {
 
     /// Preset starting a Clock Tanks & Scorched Earth artillery curriculum run
     /// at Tier 0 (`TankRange`), advancing automatically through Tier 2
-    /// (`TankDuel`) with 4 islands for style diversity.
+    /// (`TankDuel`) with 100 genomes across 4 islands for style diversity and
+    /// cross-island self-play sparring.
     pub fn clock_tank() -> Self {
         Self {
             task: CreatureTask::ClockTank,
-            case_mix: vec![CoursePattern::ClockTank(
-                engine_common::ClockTankCoursePattern::TankRange,
-            )],
+            population: 100,
+            case_mix: vec![CoursePattern::ClockTank(ClockTankCoursePattern::TankRange)],
             cases_per_generation: 4,
             islands: 4,
             auto_curriculum: true,
@@ -1263,6 +1263,7 @@ impl Trainer {
         .into_iter()
         .flatten()
         .collect();
+        let tank_league = self.build_tank_league(&config, &cases, &population, &plan.parent_ranges);
         let tasks: Vec<_> = (0..population.len())
             .flat_map(|slot| (0..cases.len()).map(move |case| (slot, case)))
             .collect();
@@ -1279,8 +1280,25 @@ impl Trainer {
             cancel,
             || on_start(generation, &config, latest.clone()),
             |&(slot, case)| {
-                let visit =
-                    duck_recipe::run_model(cases[case], &population[slot], true).map_err(reason)?;
+                let cand_island = if slot < first_child {
+                    selection::island_of(&plan.parent_ranges, slot)
+                } else {
+                    plan.children[slot - first_child].island
+                };
+                let visit = if let Some(opponent) = tank_league
+                    .as_ref()
+                    .and_then(|league| league.opponent_for(cand_island, case, generation))
+                {
+                    duck_recipe::run_model_against_tank(
+                        cases[case],
+                        &population[slot],
+                        opponent,
+                        true,
+                    )
+                    .map_err(reason)?
+                } else {
+                    duck_recipe::run_model(cases[case], &population[slot], true).map_err(reason)?
+                };
                 let replay = Arc::new(Replay {
                     generation,
                     genome_id: population[slot].id().into(),
@@ -1669,6 +1687,69 @@ impl Trainer {
         self.pending = self.state.edit(&self.dir)?;
         self.state.prune(&self.dir)?;
         Ok(Some(record))
+    }
+
+    /// Builds a frozen per-generation sparring league for T2 `TankDuel`
+    /// head-to-head self-play (cross-island leaders + evenly sampled
+    /// Hall-of-Fame archived champions), keeping the last `TankDuel` slot as a
+    /// stationary CPU anchor so fitness never cycles passively.
+    fn build_tank_league(
+        &self,
+        config: &TrainerConfig,
+        cases: &[CreatureCase],
+        population: &[Arc<C3Genome>],
+        parent_ranges: &[std::ops::Range<usize>],
+    ) -> Option<TankLeague> {
+        if config.task != CreatureTask::ClockTank {
+            return None;
+        }
+        let pair_count = cases.len() / 2;
+        let duel_pairs: Vec<usize> = (0..pair_count)
+            .filter(|&pair| {
+                cases[pair * 2].pattern()
+                    == CoursePattern::ClockTank(ClockTankCoursePattern::TankDuel)
+            })
+            .collect();
+        if duel_pairs.len() < 2 {
+            return None;
+        }
+        // Reserve the final TankDuel pair as a stationary CPU anchor.
+        let mut duel_slot_rank = vec![None; pair_count];
+        for (rank, &pair) in duel_pairs[..duel_pairs.len() - 1].iter().enumerate() {
+            duel_slot_rank[pair] = Some(rank);
+        }
+        let island_leaders: Vec<Arc<C3Genome>> = parent_ranges
+            .iter()
+            .filter_map(|range| population.get(range.start).cloned())
+            .collect();
+        let mut hof_ids: Vec<String> = Vec::new();
+        for entry in self.state.archive() {
+            if !hof_ids.contains(&entry.genome) {
+                hof_ids.push(entry.genome.clone());
+            }
+        }
+        // Sample up to 6 evenly spaced archived champions (always keeping newest).
+        const MAX_HOF: usize = 6;
+        let sampled_ids: Vec<&String> = if hof_ids.len() <= MAX_HOF {
+            hof_ids.iter().collect()
+        } else {
+            let last = hof_ids.len() - 1;
+            (0..MAX_HOF)
+                .map(|i| &hof_ids[(i * last) / (MAX_HOF - 1)])
+                .collect()
+        };
+        let hall_of_fame: Vec<Arc<C3Genome>> = sampled_ids
+            .into_iter()
+            .filter_map(|id| store::load_genome(&self.dir, id).ok().map(Arc::new))
+            .collect();
+        if island_leaders.len() < 2 && hall_of_fame.is_empty() {
+            return None;
+        }
+        Some(TankLeague {
+            duel_slot_rank,
+            island_leaders,
+            hall_of_fame,
+        })
     }
 
     /// DirtSim's robust check. When the leader's fitness beats the champion's,
@@ -2138,4 +2219,49 @@ struct BreedPlan {
     nes_pairs: Vec<NesPair>,
     effective_mutation: Mutation,
     arm_shares: [f64; MutationArm::COUNT],
+}
+
+/// Frozen per-generation opponent pool for T2 `TankDuel` neural-vs-neural
+/// self-play. Within each island, every candidate fights the exact same frozen
+/// opponents from both mirrored hills, while the final `TankDuel` slot stays a
+/// stationary CPU anchor.
+struct TankLeague {
+    duel_slot_rank: Vec<Option<usize>>,
+    island_leaders: Vec<Arc<C3Genome>>,
+    hall_of_fame: Vec<Arc<C3Genome>>,
+}
+
+impl TankLeague {
+    fn opponent_for(
+        &self,
+        cand_island: usize,
+        case_index: usize,
+        generation: u32,
+    ) -> Option<&Arc<C3Genome>> {
+        let rank = self.duel_slot_rank.get(case_index / 2).copied().flatten()?;
+        let gen_idx = generation as usize;
+        if rank == 0 {
+            if self.island_leaders.len() >= 2 {
+                let n = self.island_leaders.len();
+                let offset = 1 + (gen_idx % (n - 1));
+                return Some(&self.island_leaders[(cand_island + offset) % n]);
+            }
+            if !self.hall_of_fame.is_empty() {
+                return Some(&self.hall_of_fame[gen_idx % self.hall_of_fame.len()]);
+            }
+            return None;
+        }
+        if !self.hall_of_fame.is_empty() {
+            return Some(&self.hall_of_fame[(gen_idx + rank - 1) % self.hall_of_fame.len()]);
+        }
+        if self.island_leaders.len() >= 3 {
+            let n = self.island_leaders.len();
+            let offset = 1 + ((gen_idx + rank) % (n - 1));
+            return Some(&self.island_leaders[(cand_island + offset) % n]);
+        }
+        if self.island_leaders.len() == 2 {
+            return Some(&self.island_leaders[1 - cand_island.min(1)]);
+        }
+        None
+    }
 }

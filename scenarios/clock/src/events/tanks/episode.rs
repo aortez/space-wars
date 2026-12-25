@@ -1,8 +1,10 @@
 //! Closed-loop Clock Tanks & Scorched Earth training episodes
-//! (`tank_controls_v1` + `tank_polar_v1`), covering T0 (`TankRange`),
-//! T1 (`TankDigits` with real destructible Clock digits and return fire), and
-//! T2 (`TankDuel` against dodging / plotted CPUs), plus a scripted reference
-//! driver proving solvability using the exact same continuous `TankControls`.
+//! (`tank_controls_v1` + `tank_polar_v2`), covering T0 (`TankRange` with
+//! ceasefire + standing Clock digits and hold-fire patrol move orders),
+//! T1 (`TankDigits` with destructible Clock digits and return fire), and
+//! T2 (`TankDuel` against dodging / plotted CPUs or live neural opponents),
+//! plus a scripted reference driver proving solvability using the exact same
+//! continuous `TankControls`.
 use std::{sync::Arc, time::Duration};
 
 use engine_common::{
@@ -17,7 +19,7 @@ use engine_rapier::{
     tank,
     terrain::GrainShape,
     world::{
-        BallCastOptions, BodyId, CollisionGroups, PhysicsWorld,
+        BallCastOptions, BodyId, CollisionGroups, PhysicsId, PhysicsWorld, RayCastOptions,
         polar::{
             PolarSensor,
             policy::{CreatureBody, CreatureContext, CreatureObservation, ObjectKind},
@@ -46,6 +48,11 @@ const TANK_WIDTH: f32 = 4.0;
 const TANK_HEIGHT: f32 = 2.2;
 const NEAR_MISS_RADIUS: f32 = 12.0;
 const SETTLE_LIMIT_TICKS: usize = 55;
+const HOLD_FIRE_PATROL_ARRIVAL_RADIUS: f32 = 3.5;
+const HOLD_FIRE_PATROL_NEAR_RADIUS: f32 = 6.0;
+const DIGIT_CREDIT_WINDOW_TICKS: u64 = 300;
+const SELF_KILL_DAMAGE_FRACTION: f32 = 0.40;
+const MIN_KILL_DAMAGE: f32 = 10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,11 +90,47 @@ pub enum TankDriver {
     Scripted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TankOpponentDriver {
+    /// Built-in tier CPU (stationary dummy in `TankRange`, Sweep/Reactive/Plotted
+    /// in `TankDigits`/`TankDuel`).
+    TierCpu,
+    /// External controller stepped synchronously via [`TankEpisode::step_pair`]
+    /// (head-to-head neural-vs-neural duels and deterministic dual-seat replays).
+    External,
+}
+
+/// A shootable target fed into [`observe_tank_into`] as `ObjectKind::ClockExit`.
+/// Both Clock Tanks and Spacewars tanks can supply `0..N` targets (enemy tanks,
+/// turrets, ships, or explicitly targeted structures); Clock digits stay
+/// ordinary solid obstacles unless explicitly listed here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TankTargetMarker {
+    pub body: BodyId,
+    pub health_fraction: f32,
+}
+
+/// Optional command channels for a neural tank (`tank_polar_v2`):
+/// - `move_goal`: optional drive/hold waypoint (`context.goal` + `tank_extras[10]`).
+/// - `fire_targets`: optional shootable targets (`ObjectKind::ClockExit` in `objects`,
+///   `tank_extras[11]`, and `tank_extras[5]` nearest target health).
+///
+/// Leaving `fire_targets` empty means "hold fire / no active target". Leaving
+/// `move_goal` empty with a live fire target points `context.goal` at the
+/// nearest fire target while keeping `has_move_goal = 0.0`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TankOrders<'a> {
+    pub move_goal: Option<Vec2>,
+    pub fire_targets: &'a [TankTargetMarker],
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TankTickSample {
     pub position: Vec2,
     pub velocity: Vec2,
     pub enemy_position: Vec2,
+    pub move_goal: Option<Vec2>,
+    pub has_fire_target: bool,
     pub elevation: f32,
     pub facing: f32,
     pub power_fraction: f32,
@@ -95,12 +138,13 @@ pub struct TankTickSample {
     pub own_health: f32,
     pub enemy_health: f32,
     pub own_shots: u64,
+    pub unauthorized_shots: u32,
     pub hits_landed: u32,
     pub supported: bool,
 }
 
-/// Populates a `tank_polar_v1` [`CreatureObservation`] (`31` shared creature
-/// self features + `10` tank turret/reload/combat extras = `41`) from a live
+/// Populates a `tank_polar_v2` [`CreatureObservation`] (`31` shared creature
+/// self features + `12` tank turret/reload/order extras = `43`) from a live
 /// [`HostedDuel`] inside `world`, so both training (`TankEpisode`) and live
 /// autonomous neural tanks share the exact same observation contract.
 #[allow(clippy::too_many_arguments)]
@@ -108,6 +152,7 @@ pub fn observe_tank_into(
     world: &PhysicsWorld,
     duel: &HostedDuel,
     slot: usize,
+    orders: TankOrders<'_>,
     remaining_seconds: f32,
     prev_controls: TankControls,
     last_shot_ticks_ago: u64,
@@ -117,13 +162,23 @@ pub fn observe_tank_into(
 ) -> Result<(), &'static str> {
     let tanks = duel.tanks(world);
     let own = tanks[slot];
-    let enemy = tanks[1 - slot];
     if !own.present {
         return Err("observed tank is no longer present");
     }
     let scale = duel.placement().scale;
     let ctrl = duel.tank_control_state(slot);
-    let enemy_ctrl = duel.tank_control_state(1 - slot);
+
+    let primary_fire_target = orders
+        .fire_targets
+        .iter()
+        .filter_map(|marker| {
+            let motion = world.motion(marker.body)?;
+            let dist_sq = (motion.position - own.motion.position).length_squared();
+            Some((dist_sq, *marker, motion))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, marker, motion)| (marker, motion));
+
     let body = CreatureBody {
         id: own.body,
         body_length: TANK_BODY_LENGTH * scale,
@@ -138,12 +193,19 @@ pub fn observe_tank_into(
         can_run: false,
         can_dive: false,
     };
+    let goal = if let Some(move_pos) = orders.move_goal {
+        NavigationGoal::target(0, move_pos, Vec2::ZERO)
+    } else if let Some((target, motion)) = primary_fire_target {
+        NavigationGoal::target(
+            target.body.entity.value(),
+            motion.position,
+            motion.linear_velocity,
+        )
+    } else {
+        NavigationGoal::target(0, own.motion.position, Vec2::ZERO)
+    };
     let context = CreatureContext {
-        goal: NavigationGoal::target(
-            enemy.body.entity.value(),
-            enemy.motion.position,
-            enemy.motion.linear_velocity,
-        ),
+        goal,
         remaining_seconds: remaining_seconds.max(0.0),
         previous_move: f32::from(prev_controls.drive_milli) / 1000.0,
         previous_jump: false,
@@ -152,7 +214,6 @@ pub fn observe_tank_into(
     };
 
     let own_entity = own.body.entity;
-    let enemy_body = enemy.body;
     let mut active_shells: [(BodyId, bool); cannon::MAX_ROUNDS] = [(
         BodyId::new(own_entity, engine_rapier::world::BodyRole::PRIMARY),
         false,
@@ -172,7 +233,7 @@ pub fn observe_tank_into(
         context,
         &[],
         |body_id| {
-            if body_id == enemy_body {
+            if orders.fire_targets.iter().any(|t| t.body == body_id) {
                 ObjectKind::ClockExit
             } else if let Some(&(_, is_own)) = shells_slice.iter().find(|(id, _)| *id == body_id) {
                 if is_own {
@@ -201,33 +262,72 @@ pub fn observe_tank_into(
         ctrl.power_fraction,
         if ctrl.reload_ready { 1.0 } else { 0.0 },
         ctrl.reload_progress,
-        enemy_ctrl.health_fraction,
+        primary_fire_target.map_or(0.0, |(t, _)| t.health_fraction.clamp(0.0, 1.0)),
         (ctrl.own_shells_in_flight as f32 / cannon::MAX_ROUNDS_PER_CANNON as f32).clamp(0.0, 1.0),
         (ctrl.enemy_shells_in_flight as f32 / cannon::MAX_ROUNDS_PER_CANNON as f32).clamp(0.0, 1.0),
         (last_shot_ticks_ago as f32 / 300.0).clamp(0.0, 1.0),
         (1.0 - took_hit_ticks_ago as f32 / 180.0).clamp(0.0, 1.0),
+        if orders.move_goal.is_some() { 1.0 } else { 0.0 },
+        if primary_fire_target.is_some() {
+            1.0
+        } else {
+            0.0
+        },
     ];
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RangeDrill {
+    /// T1/T2 live combat duel: enemy target live from tick 0.
+    Combat,
+    /// T0 live-fire drill: mandatory ceasefire (`ceasefire_ticks`) optionally
+    /// paired with a short staging pad, followed by firing at a stationary
+    /// target (75% behind real standing Clock digits, 25% open hills).
+    ArmedCover {
+        ceasefire_ticks: u64,
+        staging_goal: Option<Vec2>,
+    },
+    /// T0 hold-fire patrol drill: no fire target for the entire visit; reach
+    /// `goal` along the hills without firing a single unauthorized round.
+    HoldFirePatrol {
+        goal: Vec2,
+        initial_dist: f32,
+        min_dist: f32,
+    },
 }
 
 pub struct TankEpisode {
     case: TankCase,
     driver: TankDriver,
+    opponent: TankOpponentDriver,
+    drill: RangeDrill,
     state: ClockState,
     own_slot: usize,
     enemy_slot: usize,
     tick: u64,
     initial_dist: f32,
+    own_start_health: f32,
     enemy_start_health: f32,
     last_own_health: f32,
     last_enemy_health: f32,
+    own_damage_dealt: f32,
+    self_damage_taken: f32,
+    self_killed: bool,
+    own_digit_hit_tick: Option<u64>,
+    enemy_digit_hit_tick: Option<u64>,
     last_own_shots: u64,
+    last_enemy_shots: u64,
+    unauthorized_shots: u32,
     last_shot_tick: Option<u64>,
     took_hit_tick: Option<u64>,
+    enemy_last_shot_tick: Option<u64>,
+    enemy_took_hit_tick: Option<u64>,
     min_shell_dist: f32,
     hits_landed: u32,
     best_progress_milli: u32,
     prev_controls: TankControls,
+    enemy_prev_controls: TankControls,
     outcome: Option<ClockDuckOutcome>,
     /// Scripted-driver cached firing solution `(elevation, speed)` refreshed
     /// periodically or when either tank moves.
@@ -239,13 +339,55 @@ pub struct TankEpisode {
 
 impl TankEpisode {
     pub fn new(case: TankCase, driver: TankDriver) -> Result<Self, &'static str> {
+        Self::new_with_opponent(case, driver, TankOpponentDriver::TierCpu)
+    }
+
+    pub fn new_with_opponent(
+        case: TankCase,
+        driver: TankDriver,
+        opponent: TankOpponentDriver,
+    ) -> Result<Self, &'static str> {
         let mut rng = StdRng::seed_from_u64(case.seed ^ 0x5441_4e4b_4550_5331);
-        let with_digits = case.pattern != ClockTankCoursePattern::TankRange;
-        let font = match case.pattern {
-            ClockTankCoursePattern::TankRange => ClockFont::Classic,
-            ClockTankCoursePattern::TankDigits | ClockTankCoursePattern::TankDuel => {
-                ClockFont::ALL[rng.random_range(0..ClockFont::ALL.len())]
+        let mut drill_rng = StdRng::seed_from_u64(case.seed ^ 0x5441_4e4b_4452_494c);
+
+        // Seeded T0 drill plan (independent of `entrance_right` so mirrored
+        // left/right pairs share the exact same drill, ceasefire, and cover).
+        let (
+            is_patrol_drill,
+            ceasefire_ticks,
+            want_staging,
+            patrol_go_back,
+            move_dist,
+            with_digits,
+        ) = match case.pattern {
+            ClockTankCoursePattern::TankRange => {
+                let roll: u8 = drill_rng.random_range(0..10);
+                if roll < 3 {
+                    // ~30% HoldFirePatrol: move-only, no fire target.
+                    let dist = drill_rng.random_range(12.0..=22.0);
+                    let go_back = drill_rng.random_range(0..10) < 3;
+                    let digits = drill_rng.random_range(0..2) == 0;
+                    (true, VISIT_TICKS, false, go_back, dist, digits)
+                } else {
+                    // ~70% ArmedCover: ceasefire (1.5-4.0s) + live target,
+                    // 75% with real standing Clock digits, 25% open hills.
+                    let cf: u64 = drill_rng.random_range(90..=240);
+                    let staging = drill_rng.random_range(0..2) == 0;
+                    let dist = drill_rng.random_range(6.0..=12.0);
+                    let go_back = drill_rng.random_range(0..2) == 0;
+                    let digits = drill_rng.random_range(0..4) != 0;
+                    (false, cf, staging, go_back, dist, digits)
+                }
             }
+            ClockTankCoursePattern::TankDigits | ClockTankCoursePattern::TankDuel => {
+                (false, 0, false, false, 0.0, true)
+            }
+        };
+
+        let font = if with_digits {
+            ClockFont::ALL[rng.random_range(0..ClockFont::ALL.len())]
+        } else {
+            ClockFont::Classic
         };
         let hour: u8 = rng.random_range(1..=12);
         let minute: u8 = rng.random_range(0..60);
@@ -318,13 +460,15 @@ impl TankEpisode {
             .map_err(|_| "failed to start training tanks event")?;
 
         // Bind external controls immediately so CPU logic never moves our slot
-        // (nor the stationary target tank in T0 `TankRange`).
+        // (nor an external neural opponent or the stationary T0 range dummy).
         {
             let event = tanks_event_mut(&mut state).ok_or("tanks event missing")?;
             event
                 .duel
                 .set_external_seat(own_slot, Some(SeatControls::default()));
-            if case.pattern == ClockTankCoursePattern::TankRange {
+            if opponent == TankOpponentDriver::External
+                || case.pattern == ClockTankCoursePattern::TankRange
+            {
                 event
                     .duel
                     .set_external_seat(enemy_slot, Some(SeatControls::default()));
@@ -358,44 +502,101 @@ impl TankEpisode {
             event.duel.set_driving(true);
             event.duel.set_firing(true);
             event.duel.reset_reload(own_slot);
-            if case.pattern != ClockTankCoursePattern::TankRange {
+            if opponent == TankOpponentDriver::External
+                || case.pattern != ClockTankCoursePattern::TankRange
+            {
                 event.duel.reset_reload(enemy_slot);
             }
             event.combat_ticks = 0;
             event.fire_opened = Some(0);
         }
-        let (initial_dist, own_start_health, enemy_start_health) = {
+        let (initial_dist, own_start_health, enemy_start_health, drill) = {
             let world = state.arena.held(OWNER).ok_or("tanks arena unavailable")?;
             let event = tanks_event(&state).ok_or("tanks event missing")?;
+            let scale = event.duel.placement().scale;
             let tanks = event.duel.tanks(world);
-            let dist = (tanks[enemy_slot].motion.position - tanks[own_slot].motion.position)
+            let own = tanks[own_slot];
+            let enemy = tanks[enemy_slot];
+            let dist = (enemy.motion.position - own.motion.position)
                 .length()
                 .max(20.0);
-            (
-                dist,
-                tanks[own_slot].health.max(1.0),
-                tanks[enemy_slot].health.max(1.0),
-            )
+            let drill = match case.pattern {
+                ClockTankCoursePattern::TankRange if is_patrol_drill => {
+                    let goal = pick_hill_goal(
+                        world,
+                        &state,
+                        event,
+                        own.body.entity,
+                        enemy.body.entity,
+                        own.motion.position,
+                        enemy.motion.position,
+                        move_dist * scale,
+                        patrol_go_back,
+                    );
+                    let goal_dist = (goal - own.motion.position).length().max(4.0 * scale);
+                    RangeDrill::HoldFirePatrol {
+                        goal,
+                        initial_dist: goal_dist,
+                        min_dist: goal_dist,
+                    }
+                }
+                ClockTankCoursePattern::TankRange => {
+                    let staging_goal = want_staging.then(|| {
+                        pick_hill_goal(
+                            world,
+                            &state,
+                            event,
+                            own.body.entity,
+                            enemy.body.entity,
+                            own.motion.position,
+                            enemy.motion.position,
+                            move_dist * scale,
+                            patrol_go_back,
+                        )
+                    });
+                    RangeDrill::ArmedCover {
+                        ceasefire_ticks,
+                        staging_goal,
+                    }
+                }
+                ClockTankCoursePattern::TankDigits | ClockTankCoursePattern::TankDuel => {
+                    RangeDrill::Combat
+                }
+            };
+            (dist, own.health.max(1.0), enemy.health.max(1.0), drill)
         };
 
         Ok(Self {
             case,
             driver,
+            opponent,
+            drill,
             state,
             own_slot,
             enemy_slot,
             tick: 0,
             initial_dist,
+            own_start_health,
             enemy_start_health,
             last_own_health: own_start_health,
             last_enemy_health: enemy_start_health,
+            own_damage_dealt: 0.0,
+            self_damage_taken: 0.0,
+            self_killed: false,
+            own_digit_hit_tick: None,
+            enemy_digit_hit_tick: None,
             last_own_shots: 0,
+            last_enemy_shots: 0,
+            unauthorized_shots: 0,
             last_shot_tick: None,
             took_hit_tick: None,
+            enemy_last_shot_tick: None,
+            enemy_took_hit_tick: None,
             min_shell_dist: initial_dist,
             hits_landed: 0,
             best_progress_milli: 0,
             prev_controls: TankControls::default(),
+            enemy_prev_controls: TankControls::default(),
             outcome: None,
             script_solution: None,
             script_replan_tick: 0,
@@ -408,8 +609,43 @@ impl TankEpisode {
         self.case
     }
 
+    pub fn opponent_driver(&self) -> TankOpponentDriver {
+        self.opponent
+    }
+
     pub fn controls_active(&self) -> bool {
         self.outcome.is_none()
+    }
+
+    pub fn has_fire_target(&self) -> bool {
+        match self.drill {
+            RangeDrill::Combat => true,
+            RangeDrill::ArmedCover {
+                ceasefire_ticks, ..
+            } => self.tick >= ceasefire_ticks,
+            RangeDrill::HoldFirePatrol { .. } => false,
+        }
+    }
+
+    pub fn active_move_goal(&self) -> Option<Vec2> {
+        match self.drill {
+            RangeDrill::Combat => None,
+            RangeDrill::ArmedCover {
+                ceasefire_ticks,
+                staging_goal,
+            } => (self.tick < ceasefire_ticks)
+                .then_some(staging_goal)
+                .flatten(),
+            RangeDrill::HoldFirePatrol { goal, .. } => Some(goal),
+        }
+    }
+
+    pub fn unauthorized_shots(&self) -> u32 {
+        self.unauthorized_shots
+    }
+
+    pub fn self_killed(&self) -> bool {
+        self.self_killed
     }
 
     pub fn shared_sensor(&self) -> Result<Arc<PolarSensor>, &'static str> {
@@ -430,6 +666,18 @@ impl TankEpisode {
             .held(OWNER)
             .ok_or("tanks arena unavailable")?;
         let event = tanks_event(&self.state).ok_or("tanks event missing")?;
+        let tanks = event.duel.tanks(world);
+        let enemy = tanks[self.enemy_slot];
+        let enemy_ctrl = event.duel.tank_control_state(self.enemy_slot);
+        let fire_target = (self.has_fire_target() && enemy.present && enemy.health > 0.0)
+            .then_some(TankTargetMarker {
+                body: enemy.body,
+                health_fraction: enemy_ctrl.health_fraction,
+            });
+        let orders = TankOrders {
+            move_goal: self.active_move_goal(),
+            fire_targets: fire_target.as_slice(),
+        };
         let remaining_seconds = VISIT_TICKS.saturating_sub(self.tick) as f32 * DT;
         let last_shot_ticks_ago = self
             .last_shot_tick
@@ -441,6 +689,7 @@ impl TankEpisode {
             world,
             &event.duel,
             self.own_slot,
+            orders,
             remaining_seconds,
             self.prev_controls,
             last_shot_ticks_ago,
@@ -450,10 +699,64 @@ impl TankEpisode {
         )
     }
 
+    /// Observation from the opposing seat (`enemy_slot`), used for head-to-head
+    /// neural-vs-neural self-play duels.
+    pub fn enemy_observation_into(
+        &self,
+        sensor: &PolarSensor,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
+        let world = self
+            .state
+            .arena
+            .held(OWNER)
+            .ok_or("tanks arena unavailable")?;
+        let event = tanks_event(&self.state).ok_or("tanks event missing")?;
+        let tanks = event.duel.tanks(world);
+        let own = tanks[self.own_slot];
+        let own_ctrl = event.duel.tank_control_state(self.own_slot);
+        let fire_target = (own.present && own.health > 0.0).then_some(TankTargetMarker {
+            body: own.body,
+            health_fraction: own_ctrl.health_fraction,
+        });
+        let orders = TankOrders {
+            move_goal: None,
+            fire_targets: fire_target.as_slice(),
+        };
+        let remaining_seconds = VISIT_TICKS.saturating_sub(self.tick) as f32 * DT;
+        let last_shot_ticks_ago = self
+            .enemy_last_shot_tick
+            .map_or(300, |t| self.tick.saturating_sub(t));
+        let took_hit_ticks_ago = self
+            .enemy_took_hit_tick
+            .map_or(180, |t| self.tick.saturating_sub(t));
+        observe_tank_into(
+            world,
+            &event.duel,
+            self.enemy_slot,
+            orders,
+            remaining_seconds,
+            self.enemy_prev_controls,
+            last_shot_ticks_ago,
+            took_hit_ticks_ago,
+            sensor,
+            out,
+        )
+    }
+
     pub fn step(&mut self, external_controls: TankControls) -> DuckProgress {
+        self.step_pair(external_controls, TankControls::default())
+    }
+
+    pub fn step_pair(
+        &mut self,
+        external_controls: TankControls,
+        enemy_controls: TankControls,
+    ) -> DuckProgress {
         if self.outcome.is_some() {
             return self.progress();
         }
+        let fire_authorized_at_step = self.has_fire_target();
         let controls = match self.driver {
             TankDriver::External => external_controls,
             TankDriver::Scripted => self.scripted_controls(),
@@ -463,7 +766,12 @@ impl TankEpisode {
             event
                 .duel
                 .set_external_seat(self.own_slot, Some(SeatControls::from(controls)));
-            if self.case.pattern == ClockTankCoursePattern::TankRange {
+            if self.opponent == TankOpponentDriver::External {
+                self.enemy_prev_controls = enemy_controls;
+                event
+                    .duel
+                    .set_external_seat(self.enemy_slot, Some(SeatControls::from(enemy_controls)));
+            } else if self.case.pattern == ClockTankCoursePattern::TankRange {
                 event
                     .duel
                     .set_external_seat(self.enemy_slot, Some(SeatControls::default()));
@@ -471,94 +779,244 @@ impl TankEpisode {
         }
         ClockScenario::step(&mut self.state, &[], TICK);
         self.tick += 1;
-        self.update_progress();
+        self.update_progress(fire_authorized_at_step);
         if self.outcome.is_none() && self.tick >= VISIT_TICKS {
             self.outcome = Some(ClockDuckOutcome::TimedOut);
         }
         self.progress()
     }
 
-    fn update_progress(&mut self) {
+    fn update_progress(&mut self, fire_authorized_at_step: bool) {
         let Some(world) = self.state.arena.held(OWNER) else {
             return;
         };
         let Some(event) = tanks_event(&self.state) else {
             return;
         };
+        let scale = event.duel.placement().scale;
         let tanks = event.duel.tanks(world);
         let own = tanks[self.own_slot];
         let enemy = tanks[self.enemy_slot];
         let own_entity = own.body.entity;
+        let enemy_entity = enemy.body.entity;
         let enemy_pos = enemy.motion.position;
 
         if own.shots > self.last_own_shots {
+            let fired = (own.shots - self.last_own_shots) as u32;
             self.last_own_shots = own.shots;
             self.last_shot_tick = Some(self.tick);
+            if !fire_authorized_at_step {
+                self.unauthorized_shots = self.unauthorized_shots.saturating_add(fired);
+            }
         }
-        if own.health + 0.5 < self.last_own_health {
+        if enemy.shots > self.last_enemy_shots {
+            self.last_enemy_shots = enemy.shots;
+            self.enemy_last_shot_tick = Some(self.tick);
+        }
+
+        // Attribute shell impacts & digit strikes strictly by firing owner.
+        let mut own_shell_to_enemy = 0.0_f32;
+        let mut own_shell_to_self = 0.0_f32;
+        let mut enemy_shell_to_enemy = 0.0_f32;
+        let mut enemy_shell_to_own = 0.0_f32;
+        for impact in event.duel.impacts() {
+            let hit_digits = impact.collider.entity == super::digits::BODY
+                || impact
+                    .intercepted
+                    .iter()
+                    .any(|(b, e)| b.entity == super::digits::BODY && *e > 0.5);
+            if impact.source.owner == own_entity {
+                own_shell_to_enemy += impact.absorbed[self.enemy_slot];
+                own_shell_to_self += impact.absorbed[self.own_slot];
+                if hit_digits {
+                    self.own_digit_hit_tick = Some(self.tick);
+                }
+            } else if impact.source.owner == enemy_entity {
+                enemy_shell_to_enemy += impact.absorbed[self.enemy_slot];
+                enemy_shell_to_own += impact.absorbed[self.own_slot];
+                if hit_digits {
+                    self.enemy_digit_hit_tick = Some(self.tick);
+                }
+            }
+        }
+
+        let own_drop = (self.last_own_health - own.health).max(0.0);
+        let enemy_drop = (self.last_enemy_health - enemy.health).max(0.0);
+        if own_drop > 0.5 {
             self.took_hit_tick = Some(self.tick);
+            if own_shell_to_self > 0.5 {
+                let share = own_shell_to_self / (own_shell_to_self + enemy_shell_to_own).max(1e-5);
+                self.self_damage_taken += own_drop * share;
+            }
+        }
+        if enemy_drop > 0.5 {
+            self.enemy_took_hit_tick = Some(self.tick);
+            if own_shell_to_enemy > 0.5 {
+                let share =
+                    own_shell_to_enemy / (own_shell_to_enemy + enemy_shell_to_enemy).max(1e-5);
+                let credited = enemy_drop * share;
+                if self.unauthorized_shots == 0 {
+                    self.own_damage_dealt += credited;
+                    self.hits_landed = self.hits_landed.saturating_add(1);
+                }
+            } else if enemy_shell_to_enemy <= 0.5 {
+                // Indirect damage (e.g. a falling Clock digit block knocked loose
+                // by our shell). Credit only when we struck the digits recently
+                // and more recently than the enemy.
+                let own_caused_digit = self.own_digit_hit_tick.is_some_and(|t| {
+                    self.tick.saturating_sub(t) <= DIGIT_CREDIT_WINDOW_TICKS
+                        && self.enemy_digit_hit_tick.is_none_or(|et| t >= et)
+                });
+                if own_caused_digit && self.unauthorized_shots == 0 {
+                    self.own_damage_dealt += enemy_drop;
+                    self.hits_landed = self.hits_landed.saturating_add(1);
+                }
+            }
         }
         self.last_own_health = own.health;
-
-        // Track closest approach of our own rounds (in flight and at burst).
-        for shell in event.duel.shells() {
-            if shell.source.owner == own_entity {
-                let d = (shell.position - enemy_pos).length();
-                if d < self.min_shell_dist {
-                    self.min_shell_dist = d;
-                }
-            }
-        }
-        for impact in event.duel.impacts() {
-            if impact.source.owner == own_entity {
-                let d = (impact.point - enemy_pos).length();
-                if d < self.min_shell_dist {
-                    self.min_shell_dist = d;
-                }
-            }
-        }
-
-        if enemy.health + 1.0 < self.last_enemy_health {
-            let own_caused =
-                event.duel.impacts().iter().any(|imp| {
-                    imp.source.owner == own_entity && imp.absorbed[self.enemy_slot] > 0.5
-                });
-            if own_caused || self.last_own_shots > 0 {
-                self.hits_landed = self.hits_landed.saturating_add(1);
-            }
-        }
         self.last_enemy_health = enemy.health;
 
-        let damage_pct = ((self.enemy_start_health - enemy.health)
-            .clamp(0.0, self.enemy_start_health)
-            / self.enemy_start_health)
-            .clamp(0.0, 1.0);
-        let approach = (1.0 - self.min_shell_dist / self.initial_dist).clamp(0.0, 1.0);
-        let progress_milli = (approach * 600.0 + damage_pct * 399.0).round() as u32;
-        self.best_progress_milli = self.best_progress_milli.max(progress_milli.min(999));
-
+        // Check own death first, stripping suicidal credit if own shell caused it.
         if own.health <= 0.0 || !own.present {
+            self.self_killed = own_shell_to_self > 0.5
+                || self.self_damage_taken >= SELF_KILL_DAMAGE_FRACTION * self.own_start_health;
+            if self.self_killed {
+                self.own_damage_dealt = 0.0;
+                self.hits_landed = 0;
+                self.min_shell_dist = self.initial_dist;
+                self.best_progress_milli = 0;
+            }
             self.outcome = Some(ClockDuckOutcome::Fell);
-        } else if enemy.health <= 0.0 || !enemy.present {
-            self.outcome = Some(ClockDuckOutcome::Exited);
-            self.best_progress_milli = 1000;
+            return;
+        }
+
+        // Branch scoring by drill type.
+        if let RangeDrill::HoldFirePatrol {
+            goal,
+            initial_dist,
+            ref mut min_dist,
+        } = self.drill
+        {
+            let dist = (own.motion.position - goal).length();
+            if dist < *min_dist {
+                *min_dist = dist;
+            }
+            let approach = (1.0 - *min_dist / initial_dist).clamp(0.0, 1.0);
+            if self.unauthorized_shots == 0 {
+                if dist <= HOLD_FIRE_PATROL_ARRIVAL_RADIUS * scale {
+                    self.outcome = Some(ClockDuckOutcome::Exited);
+                    self.best_progress_milli = 1000;
+                    return;
+                }
+                let progress_milli = (100.0 + approach * 899.0).round() as u32;
+                self.best_progress_milli = self.best_progress_milli.max(progress_milli.min(999));
+            } else {
+                let penalized =
+                    ((approach * 99.0) / (1.0 + self.unauthorized_shots as f32)).round() as u32;
+                self.best_progress_milli = penalized.min(99);
+            }
+            return;
+        }
+
+        // Combat / ArmedCover: track closest approach of authorized shells only.
+        if self.unauthorized_shots == 0 && fire_authorized_at_step {
+            for shell in event.duel.shells() {
+                if shell.source.owner == own_entity {
+                    let d = (shell.position - enemy_pos).length();
+                    if d < self.min_shell_dist {
+                        self.min_shell_dist = d;
+                    }
+                }
+            }
+            for impact in event.duel.impacts() {
+                if impact.source.owner == own_entity {
+                    let d = (impact.point - enemy_pos).length();
+                    if d < self.min_shell_dist {
+                        self.min_shell_dist = d;
+                    }
+                }
+            }
+        }
+
+        let damage_pct = (self.own_damage_dealt / self.enemy_start_health).clamp(0.0, 1.0);
+        let approach = (1.0 - self.min_shell_dist / self.initial_dist).clamp(0.0, 1.0);
+        if self.unauthorized_shots == 0 {
+            let ceasefire_base = match self.drill {
+                RangeDrill::ArmedCover {
+                    ceasefire_ticks, ..
+                } if self.tick >= ceasefire_ticks => 100.0,
+                _ => 0.0,
+            };
+            let span = 999.0 - ceasefire_base;
+            let combat_frac = approach * 0.60 + damage_pct * 0.40;
+            let progress_milli = (ceasefire_base + combat_frac * span).round() as u32;
+            self.best_progress_milli = self.best_progress_milli.max(progress_milli.min(999));
+        } else {
+            self.own_damage_dealt = 0.0;
+            self.hits_landed = 0;
+            self.best_progress_milli =
+                (self.best_progress_milli / (1 + self.unauthorized_shots)).min(99);
+        }
+
+        if enemy.health <= 0.0 || !enemy.present {
+            let earned_kill = self.unauthorized_shots == 0
+                && (self.own_damage_dealt >= MIN_KILL_DAMAGE || self.hits_landed > 0);
+            if earned_kill {
+                self.outcome = Some(ClockDuckOutcome::Exited);
+                self.best_progress_milli = 1000;
+            } else {
+                // Enemy self-destructed with zero own damage (or ceasefire was
+                // violated): end cleanly without awarding a free kill.
+                self.outcome = Some(ClockDuckOutcome::TimedOut);
+            }
         }
     }
 
     pub fn progress(&self) -> DuckProgress {
-        let damage_pct = ((self.enemy_start_health - self.last_enemy_health)
-            .clamp(0.0, self.enemy_start_health)
-            / self.enemy_start_health)
-            .clamp(0.0, 1.0);
+        let scale = tanks_event(&self.state)
+            .map(|e| e.duel.placement().scale)
+            .unwrap_or(1.0);
+        if let RangeDrill::HoldFirePatrol {
+            initial_dist,
+            min_dist,
+            ..
+        } = self.drill
+        {
+            let approach = (1.0 - min_dist / initial_dist).clamp(0.0, 1.0);
+            let disciplined = self.unauthorized_shots == 0 && !self.self_killed;
+            let chunks = if disciplined {
+                (approach * 3.0).floor() as u32
+            } else {
+                0
+            };
+            return DuckProgress {
+                tick: self.tick,
+                crossings: chunks.min(3),
+                crossing_milli: self.best_progress_milli,
+                cleared: 0,
+                crossing_cleared: 0,
+                gap_reached: disciplined && min_dist <= HOLD_FIRE_PATROL_NEAR_RADIUS * scale,
+                landings: 0,
+                outcome: self.outcome,
+                portal_course: true,
+            };
+        }
+        let disciplined = self.unauthorized_shots == 0 && !self.self_killed;
+        let damage_pct = if disciplined {
+            (self.own_damage_dealt / self.enemy_start_health).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let damage_chunks = (damage_pct * 4.0).floor() as u32;
+        let hits = if disciplined { self.hits_landed } else { 0 };
         DuckProgress {
             tick: self.tick,
             crossings: damage_chunks.min(4),
             crossing_milli: self.best_progress_milli,
-            cleared: self.hits_landed,
-            crossing_cleared: self.hits_landed,
-            gap_reached: self.min_shell_dist <= NEAR_MISS_RADIUS,
-            landings: self.hits_landed,
+            cleared: hits,
+            crossing_cleared: hits,
+            gap_reached: disciplined && self.min_shell_dist <= NEAR_MISS_RADIUS * scale,
+            landings: hits,
             outcome: self.outcome,
             portal_course: true,
         }
@@ -575,6 +1033,8 @@ impl TankEpisode {
             position: own.motion.position,
             velocity: own.motion.linear_velocity,
             enemy_position: enemy.motion.position,
+            move_goal: self.active_move_goal(),
+            has_fire_target: self.has_fire_target(),
             elevation: ctrl.elevation,
             facing: ctrl.facing,
             power_fraction: ctrl.power_fraction,
@@ -582,6 +1042,7 @@ impl TankEpisode {
             own_health: own.health,
             enemy_health: enemy.health,
             own_shots: own.shots,
+            unauthorized_shots: self.unauthorized_shots,
             hits_landed: self.hits_landed,
             supported: own.supported,
         })
@@ -627,11 +1088,13 @@ impl TankEpisode {
                     )),
                 }),
             );
-            // Health fill
+            // Health fill (muted slate when enemy is not a live fire target).
             let fill_color = if is_own {
                 RenderColor::rgba(0.28, 0.94, 0.76, 0.95)
-            } else {
+            } else if self.has_fire_target() {
                 RenderColor::rgba(0.98, 0.45, 0.30, 0.95)
+            } else {
+                RenderColor::rgba(0.55, 0.62, 0.70, 0.72)
             };
             let fw = bar_w * frac;
             if fw > 0.02 {
@@ -649,12 +1112,23 @@ impl TankEpisode {
                     }),
                 );
             }
-            // Cyan downward pointer chevron over the trained tank.
-            if is_own {
+            // Pointer chevron over the trained tank (cyan normal, amber on
+            // ceasefire/hold-fire violation) and magenta over an external
+            // neural-vs-neural opponent.
+            if is_own || self.opponent == TankOpponentDriver::External {
                 let cx = t.motion.position.x;
                 let tip_y = bar_y + bar_h + 0.45 * scale;
                 let top_y = tip_y + 1.2 * scale;
                 let hw = 0.95 * scale;
+                let chevron_color = if is_own {
+                    if self.unauthorized_shots > 0 {
+                        RenderColor::rgba(1.0, 0.68, 0.16, 0.98)
+                    } else {
+                        RenderColor::rgba(0.32, 0.92, 1.0, 0.95)
+                    }
+                } else {
+                    RenderColor::rgba(0.96, 0.36, 0.92, 0.95)
+                };
                 frame.push_primitive(
                     96,
                     RenderPrimitive::Polygon(RenderPolygon {
@@ -663,18 +1137,40 @@ impl TankEpisode {
                             RenderPoint::new(cx - hw, top_y),
                             RenderPoint::new(cx + hw, top_y),
                         ],
-                        fill: Some(Fill::new(RenderColor::rgba(0.32, 0.92, 1.0, 0.95))),
+                        fill: Some(Fill::new(chevron_color)),
                         stroke: None,
                     }),
                 );
             }
         }
+        // Gold diamond marker when a move-order waypoint is active.
+        if let Some(goal) = self.active_move_goal() {
+            let r = 1.45 * scale;
+            let cy = goal.y + 1.6 * scale;
+            frame.push_primitive(
+                96,
+                RenderPrimitive::Polygon(RenderPolygon {
+                    points: vec![
+                        RenderPoint::new(goal.x, cy + r),
+                        RenderPoint::new(goal.x + r, cy),
+                        RenderPoint::new(goal.x, cy - r),
+                        RenderPoint::new(goal.x - r, cy),
+                    ],
+                    fill: Some(Fill::new(RenderColor::rgba(1.0, 0.84, 0.22, 0.88))),
+                    stroke: Some(Stroke::new(
+                        RenderColor::rgba(0.12, 0.09, 0.02, 0.92),
+                        0.18 * scale,
+                    )),
+                }),
+            );
+        }
         frame
     }
 
     /// Reference artillery controller using ONLY ordinary `tank_controls_v1`
-    /// actions (`drive_milli`, `aim_milli`, `power_milli`, `fire`). Solves
-    /// analytical ballistics across unobstructed elevation arcs, blasts through
+    /// actions (`drive_milli`, `aim_milli`, `power_milli`, `fire`). Obeys
+    /// hold-fire / move orders when `!has_fire_target()`, solves analytical
+    /// ballistics across unobstructed elevation arcs, blasts through
     /// obstructing digits when every arc is blocked, and evades incoming fire.
     fn scripted_controls(&mut self) -> TankControls {
         let Some(world) = self.state.arena.held(OWNER) else {
@@ -689,8 +1185,28 @@ impl TankEpisode {
         if !own.present || !enemy.present {
             return TankControls::default();
         }
-        let ctrl = event.duel.tank_control_state(self.own_slot);
         let scale = event.duel.placement().scale;
+
+        // Strictly hold fire when no fire target is authorized, and drive to
+        // any active move-order waypoint.
+        if !self.has_fire_target() {
+            let drive_milli = self.active_move_goal().map_or(0, |goal| {
+                let dx = goal.x - own.motion.position.x;
+                if dx.abs() <= 0.75 * scale {
+                    0
+                } else {
+                    ((dx / (2.5 * scale)).clamp(-1.0, 1.0) * 1000.0).round() as i16
+                }
+            });
+            return TankControls {
+                drive_milli,
+                aim_milli: 0,
+                power_milli: 0,
+                fire: false,
+            };
+        }
+
+        let ctrl = event.duel.tank_control_state(self.own_slot);
         let g = -world.gravity().y;
 
         // Trigger a short evasive move after taking a hit or when an enemy
@@ -925,7 +1441,9 @@ fn plan_ballistic_arc(
             if best_clean.is_none_or(|(best_cost, _, _)| cost < best_cost) {
                 best_clean = Some((cost, theta, speed));
             }
-        } else if best_blocked.is_none_or(|(best_dist, _, _)| obstructed_dist > best_dist) {
+        } else if obstructed_dist >= 6.0 * scale
+            && best_blocked.is_none_or(|(best_dist, _, _)| obstructed_dist > best_dist)
+        {
             best_blocked = Some((obstructed_dist, theta, speed));
         }
     }
@@ -933,6 +1451,89 @@ fn plan_ballistic_arc(
     best_clean
         .map(|(_, e, s)| (e, s))
         .or_else(|| best_blocked.map(|(_, e, s)| (e, s)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pick_hill_goal(
+    world: &PhysicsWorld,
+    state: &ClockState,
+    event: &TanksEvent,
+    own_entity: PhysicsId,
+    enemy_entity: PhysicsId,
+    own_pos: Vec2,
+    enemy_pos: Vec2,
+    desired_dist: f32,
+    prefer_backward: bool,
+) -> Vec2 {
+    let layout = crate::layout::Layout::new(state.aspect_ratio());
+    let place = event.duel.placement();
+    let scale = place.scale;
+    let drive_half = (place.terrain_width as f32 * 0.25 - 6.0).max(8.0) * scale;
+    let min_x =
+        (layout.bounds_min.x + layout.frame_width + 6.0 * scale).max(place.origin.x - drive_half);
+    let max_x =
+        (layout.bounds_max.x - layout.frame_width - 6.0 * scale).min(place.origin.x + drive_half);
+    let toward_enemy = (enemy_pos.x - own_pos.x).signum();
+    let room_behind = if toward_enemy > 0.0 {
+        own_pos.x - min_x
+    } else {
+        max_x - own_pos.x
+    };
+    let dir = if prefer_backward && room_behind >= 10.0 * scale {
+        -toward_enemy
+    } else {
+        toward_enemy
+    };
+    let mut goal_x = (own_pos.x + dir * desired_dist).clamp(min_x, max_x);
+    let min_enemy_gap = 16.0 * scale;
+    if (goal_x - enemy_pos.x).abs() < min_enemy_gap {
+        goal_x = (enemy_pos.x - toward_enemy * min_enemy_gap).clamp(min_x, max_x);
+    }
+    let ray_top = (own_pos.y + 18.0 * scale).min(super::digits::bottom(layout) - 0.5 * scale);
+    let ray_bottom = layout.floor_y - 2.0;
+    let ground_y = find_hill_surface_y(
+        world,
+        goal_x,
+        ray_top,
+        ray_bottom,
+        &[own_entity, enemy_entity, super::digits::BODY],
+    )
+    .unwrap_or(own_pos.y - 1.1 * scale);
+    Vec2::new(goal_x, ground_y + 1.1 * scale)
+}
+
+fn find_hill_surface_y(
+    world: &PhysicsWorld,
+    x: f32,
+    top: f32,
+    bottom: f32,
+    passed: &[PhysicsId],
+) -> Option<f32> {
+    if top <= bottom {
+        return None;
+    }
+    let mut from = top;
+    let groups = CollisionGroups::new(u32::MAX, !(SCENERY | SHELL));
+    for _ in 0..2 * passed.len() + 2 {
+        let hit = world.cast_ray(
+            Vec2::new(x, from),
+            Vec2::new(0.0, -1.0),
+            RayCastOptions {
+                max_distance: from - bottom,
+                solid: false,
+                collision_groups: groups,
+                ..Default::default()
+            },
+        )?;
+        if !passed.contains(&hit.collider.entity) {
+            return Some(hit.point.y);
+        }
+        from = hit.point.y - 1e-3;
+        if from <= bottom {
+            return None;
+        }
+    }
+    None
 }
 
 fn tanks_event(state: &ClockState) -> Option<&TanksEvent> {
@@ -974,13 +1575,24 @@ mod tests {
                 } else {
                     assert!(obs.tank_extras[1] > 0.0, "left tank should face right");
                 }
-                // Enemy tank is visible as priority ClockExit object.
+                // Enemy tank is tagged ClockExit only when fire target is active.
                 let enemy_col = ObjectKind::ClockExit as usize;
-                assert!(
+                let has_fire = ep.has_fire_target();
+                assert_eq!(obs.tank_extras[11], if has_fire { 1.0 } else { 0.0 });
+                assert_eq!(
+                    obs.tank_extras[10],
+                    if ep.active_move_goal().is_some() {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                );
+                assert_eq!(
                     obs.objects
                         .iter()
                         .any(|row| row[0] == 1.0 && row[enemy_col] == 1.0),
-                    "enemy tank missing from objects on {pattern:?}"
+                    has_fire,
+                    "enemy ClockExit tag must match has_fire_target on {pattern:?}"
                 );
                 // Controls fire a live shell and update reload + previous controls.
                 let fire_ctrl = TankControls {
@@ -1006,24 +1618,222 @@ mod tests {
     #[test]
     fn scripted_tank_solves_all_t0_tank_range_courses_both_sides() {
         let mut wins = 0usize;
-        let total = 16usize;
-        for seed in 1..=8u64 {
+        let mut armed_cover = 0usize;
+        let mut hold_fire_patrol = 0usize;
+        let total = 20usize;
+        for seed in 1..=10u64 {
             for entrance_right in [false, true] {
                 let case =
                     TankCase::seeded(seed * 17, ClockTankCoursePattern::TankRange, entrance_right);
                 let mut ep = TankEpisode::new(case, TankDriver::Scripted).unwrap();
+                match ep.drill {
+                    RangeDrill::ArmedCover { .. } => armed_cover += 1,
+                    RangeDrill::HoldFirePatrol { .. } => hold_fire_patrol += 1,
+                    RangeDrill::Combat => panic!("TankRange should not produce Combat drill"),
+                }
                 while ep.controls_active() {
                     ep.step(TankControls::default());
                 }
+                assert_eq!(
+                    ep.unauthorized_shots(),
+                    0,
+                    "scripted tank fired illegally on seed={} right={entrance_right}",
+                    case.seed
+                );
                 if ep.progress().outcome == Some(ClockDuckOutcome::Exited) {
                     wins += 1;
                 }
             }
         }
+        assert!(
+            armed_cover > 0 && hold_fire_patrol > 0,
+            "T0 mix must cover both ArmedCover ({armed_cover}) and HoldFirePatrol ({hold_fire_patrol})"
+        );
         assert_eq!(
             wins, total,
             "scripted tank should achieve 100% win rate on T0 TankRange ({wins}/{total})"
         );
+    }
+
+    #[test]
+    fn t0_unauthorized_fire_blocks_exit_and_scores_below_holding_fire() {
+        // Find one ArmedCover seed and one HoldFirePatrol seed deterministically.
+        let armed_seed = (1..100u64)
+            .find(|&s| {
+                matches!(
+                    TankEpisode::new(
+                        TankCase::seeded(s, ClockTankCoursePattern::TankRange, false),
+                        TankDriver::External,
+                    )
+                    .unwrap()
+                    .drill,
+                    RangeDrill::ArmedCover { .. }
+                )
+            })
+            .expect("ArmedCover seed");
+        let patrol_seed = (1..100u64)
+            .find(|&s| {
+                matches!(
+                    TankEpisode::new(
+                        TankCase::seeded(s, ClockTankCoursePattern::TankRange, false),
+                        TankDriver::External,
+                    )
+                    .unwrap()
+                    .drill,
+                    RangeDrill::HoldFirePatrol { .. }
+                )
+            })
+            .expect("HoldFirePatrol seed");
+
+        for seed in [armed_seed, patrol_seed] {
+            let case = TankCase::seeded(seed, ClockTankCoursePattern::TankRange, false);
+            // Violator: fires on tick 0 during ceasefire / hold-fire patrol.
+            let mut violator = TankEpisode::new(case, TankDriver::External).unwrap();
+            assert!(!violator.has_fire_target());
+            violator.step(TankControls {
+                drive_milli: 0,
+                aim_milli: 0,
+                power_milli: 0,
+                fire: true,
+            });
+            assert!(violator.unauthorized_shots() >= 1);
+            for _ in 0..300 {
+                if !violator.controls_active() {
+                    break;
+                }
+                violator.step(TankControls::default());
+            }
+            assert_ne!(violator.progress().outcome, Some(ClockDuckOutcome::Exited));
+
+            // Disciplined silent tank: never fires without a target.
+            let mut silent = TankEpisode::new(case, TankDriver::External).unwrap();
+            for _ in 0..301 {
+                if !silent.controls_active() {
+                    break;
+                }
+                silent.step(TankControls::default());
+            }
+            assert_eq!(silent.unauthorized_shots(), 0);
+            assert!(
+                silent.progress().crossing_milli > violator.progress().crossing_milli,
+                "holding fire ({}) must outscore unauthorized firing ({}) on seed {seed}",
+                silent.progress().crossing_milli,
+                violator.progress().crossing_milli
+            );
+        }
+    }
+
+    #[test]
+    fn enemy_cpu_self_destruct_never_awards_free_kill() {
+        // Seed 67 right=false has an enemy CPU that self-destructs against Clock digits.
+        let case = TankCase::seeded(67, ClockTankCoursePattern::TankDigits, false);
+        let mut ep = TankEpisode::new(case, TankDriver::External).unwrap();
+        while ep.controls_active() {
+            ep.step(TankControls::default());
+        }
+        let p = ep.progress();
+        assert_ne!(
+            p.outcome,
+            Some(ClockDuckOutcome::Exited),
+            "idle tank must never earn Exited when enemy CPU kills itself"
+        );
+        assert_eq!(p.crossings, 0);
+        assert_eq!(p.cleared, 0);
+    }
+
+    #[test]
+    fn self_splash_suicide_strips_progress_and_flags_self_killed() {
+        // Use an idle external opponent so zero enemy fire can ever occur,
+        // proving own-shell suicide strips even previously earned progress.
+        let case = TankCase::seeded(42, ClockTankCoursePattern::TankDigits, false);
+        let mut ep = TankEpisode::new_with_opponent(
+            case,
+            TankDriver::External,
+            TankOpponentDriver::External,
+        )
+        .unwrap();
+        // First fire one normal shot toward the enemy so bracket progress > 0.
+        ep.step_pair(
+            TankControls {
+                drive_milli: 0,
+                aim_milli: 0,
+                power_milli: 0,
+                fire: true,
+            },
+            TankControls::default(),
+        );
+        for _ in 0..120 {
+            ep.step_pair(TankControls::default(), TankControls::default());
+        }
+        assert!(
+            ep.progress().crossing_milli > 0,
+            "initial forward shot should earn nonzero bracket progress"
+        );
+        // Now elevate to 85 deg at minimum power so shells land directly on our
+        // own hull (or burst on overhead digits) until self-splash kills us.
+        let suicide_ctrl = TankControls {
+            drive_milli: 0,
+            aim_milli: 1000,
+            power_milli: -1000,
+            fire: true,
+        };
+        while ep.controls_active() {
+            ep.step_pair(suicide_ctrl, TankControls::default());
+        }
+        let p = ep.progress();
+        assert_eq!(p.outcome, Some(ClockDuckOutcome::Fell));
+        assert!(ep.self_killed(), "own shell death must set self_killed");
+        assert_eq!(p.crossings, 0);
+        assert_eq!(p.cleared, 0);
+        assert_eq!(p.crossing_milli, 0);
+    }
+
+    #[test]
+    fn dual_seat_external_duel_observes_both_seats_and_replays_deterministically() {
+        let case = TankCase::seeded(19, ClockTankCoursePattern::TankDuel, false);
+        let run_once = || {
+            let mut ep = TankEpisode::new_with_opponent(
+                case,
+                TankDriver::External,
+                TankOpponentDriver::External,
+            )
+            .unwrap();
+            let sensor = ep.shared_sensor().unwrap();
+            let mut own_obs = CreatureObservation::default();
+            let mut enemy_obs = CreatureObservation::default();
+            ep.observation_into(&sensor, &mut own_obs).unwrap();
+            ep.enemy_observation_into(&sensor, &mut enemy_obs).unwrap();
+            assert!(own_obs.tank_extras.iter().all(|v| v.is_finite()));
+            assert!(enemy_obs.tank_extras.iter().all(|v| v.is_finite()));
+            assert!(own_obs.tank_extras[1] > 0.0, "left seat shoots +x");
+            assert!(enemy_obs.tank_extras[1] < 0.0, "right seat shoots -x");
+            assert_eq!(own_obs.tank_extras[11], 1.0);
+            assert_eq!(enemy_obs.tank_extras[11], 1.0);
+
+            for tick in 0..120u64 {
+                let own_ctrl = TankControls {
+                    drive_milli: 250,
+                    aim_milli: 200,
+                    power_milli: 100,
+                    fire: tick == 0,
+                };
+                let enemy_ctrl = TankControls {
+                    drive_milli: -250,
+                    aim_milli: 300,
+                    power_milli: -100,
+                    fire: tick == 0,
+                };
+                ep.step_pair(own_ctrl, enemy_ctrl);
+            }
+            (ep.progress(), ep.tick_sample().unwrap(), ep.render_frame())
+        };
+
+        let (p1, s1, frame1) = run_once();
+        let (p2, s2, _) = run_once();
+        assert_eq!(p1, p2);
+        assert_eq!(s1, s2);
+        assert!(s1.own_shots >= 1);
+        assert!(!frame1.layers.is_empty());
     }
 
     #[test]

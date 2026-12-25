@@ -262,6 +262,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
             controls: vec![DuckControls::default()],
             crow_controls: Vec::new(),
             tank_controls: Vec::new(),
+            enemy_tank_controls: Vec::new(),
             behavior: None,
         };
         Replay {
@@ -1272,6 +1273,7 @@ fn pick_best_replay_prefers_active_primary_tier_over_higher_scoring_review_visit
             controls: vec![DuckControls::default()],
             crow_controls: Vec::new(),
             tank_controls: Vec::new(),
+            enemy_tank_controls: Vec::new(),
             behavior: None,
         };
         Replay {
@@ -1627,6 +1629,58 @@ fn clock_tank_curriculum_runs_resumes_validates_replays_and_analyzes() {
     assert_eq!(report.recipe, creature_task::CLOCK_TANK_RECIPE);
     assert_eq!(report.scripted.exit_rate, 1.0);
     assert_eq!(report.runs[0].tier_ladder.len(), 3);
+}
+
+#[test]
+fn clock_tank_t2_duel_runs_self_play_league_and_validates_dual_seat_replays() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 2,
+        cases_per_generation: 2,
+        workers: 2,
+        auto_curriculum: false,
+        case_mix: vec![CoursePattern::ClockTank(
+            engine_common::ClockTankCoursePattern::TankDuel,
+        )],
+        ..TrainerConfig::clock_tank()
+    };
+    let mut job = Trainer::new(config, dir.clone()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    // Slot 0 of a 2-slot T2 TankDuel batch runs cross-island neural self-play
+    // while slot 1 stays a stationary CPU anchor; `current` samples case 0.
+    assert!(
+        g1.current.is_tank_dual_seat(),
+        "T2 TankDuel case 0 must record dual-seat enemy_tank_controls"
+    );
+    assert_eq!(
+        g1.current.enemy_tank_controls.len(),
+        g1.current.tank_controls.len()
+    );
+    g1.current.validate_replay().unwrap();
+    g1.best.validate_replay().unwrap();
+
+    let g2 = job.run_generation().unwrap();
+    assert!(g2.current.is_tank_dual_seat());
+    g2.current.validate_replay().unwrap();
+    g2.best.validate_replay().unwrap();
+
+    // Direct run_model_against_tank determinism check.
+    let g_a =
+        C3Genome::random_for_binding(101, 0, engine_common::brain_controls::BrainBinding::tank());
+    let g_b =
+        C3Genome::random_for_binding(202, 0, engine_common::brain_controls::BrainBinding::tank());
+    let case = g1.current.case;
+    let v1 = duck_recipe::run_model_against_tank(case, &g_a, &g_b, true).unwrap();
+    let v2 = duck_recipe::run_model_against_tank(case, &g_a, &g_b, true).unwrap();
+    assert!(v1.is_tank_dual_seat());
+    assert_eq!(v1.progress, v2.progress);
+    assert_eq!(v1.tank_controls, v2.tank_controls);
+    assert_eq!(v1.enemy_tank_controls, v2.enemy_tank_controls);
+    v1.validate_replay().unwrap();
 }
 
 #[test]

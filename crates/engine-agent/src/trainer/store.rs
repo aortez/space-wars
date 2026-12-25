@@ -611,6 +611,7 @@ mod tests {
             controls: vec![worst_control; control_count],
             crow_controls: Vec::new(),
             tank_controls: Vec::new(),
+            enemy_tank_controls: Vec::new(),
             behavior: None,
         };
         let genome_id = "a".repeat(64);

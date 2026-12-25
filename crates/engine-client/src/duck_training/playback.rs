@@ -12,6 +12,7 @@ use engine_agent::{
     trainer::Replay,
 };
 use engine_common::{ClockDuckOutcome, CreatureTask};
+use scenario_clock::tank_training::TankOpponentDriver;
 use spacewars_ai::c3::{C3Genome, C3Lesion, C3State, DECISION_TICKS};
 use std::{
     sync::{
@@ -125,6 +126,39 @@ impl PlaybackTarget {
     }
 }
 
+fn make_playback_episode(
+    case: CreatureCase,
+    driver: EpisodeDriver,
+    recorded: Option<&Replay>,
+) -> Result<CreatureEpisode, &'static str> {
+    if let (CreatureCase::ClockTank(tank_case), Some(src)) = (case, recorded)
+        && src.is_tank_dual_seat()
+        && case == src.case
+    {
+        return CreatureEpisode::new_tank_with_opponent(
+            tank_case,
+            driver,
+            TankOpponentDriver::External,
+        );
+    }
+    CreatureEpisode::new(case, driver)
+}
+
+fn step_playback_episode(
+    episode: &mut CreatureEpisode,
+    action: CreatureAction,
+    enemy_tank_control: Option<engine_common::brain_controls::TankControls>,
+) -> scenario_clock::duck_training::DuckProgress {
+    if let (CreatureAction::Tank(own), Some(enemy)) = (action, enemy_tank_control)
+        && episode.task() == CreatureTask::ClockTank
+    {
+        return episode
+            .step_tank_pair(own, enemy)
+            .expect("tank dual-seat replay step");
+    }
+    episode.step_action(action)
+}
+
 /// Each displayed visit reads its own genome and works a few decisions ahead.
 /// Dropping the receiver or setting `cancel` stops the worker immediately.
 #[allow(clippy::too_many_arguments)]
@@ -138,7 +172,10 @@ fn trace_genome(
     cancel: Arc<AtomicBool>,
     tx: &SyncSender<Result<Option<Decision>, String>>,
 ) -> Result<(), String> {
-    let mut episode = CreatureEpisode::new(case, EpisodeDriver::External)?;
+    let dual_src = recorded
+        .as_deref()
+        .filter(|src| src.is_tank_dual_seat() && case == src.case);
+    let mut episode = make_playback_episode(case, EpisodeDriver::External, dual_src)?;
     let sensor = episode.shared_sensor()?;
     let mut held = CreatureAction::neutral_for(case.task());
     let mut prev_jump = false;
@@ -185,7 +222,14 @@ fn trace_genome(
                 return Ok(());
             }
         }
-        if episode.step_action(held).outcome.is_some() {
+        if step_playback_episode(
+            &mut episode,
+            held,
+            dual_src.map(|src| src.enemy_tank_control_at(tick)),
+        )
+        .outcome
+        .is_some()
+        {
             return Ok(());
         }
     }
@@ -268,7 +312,11 @@ impl Playback {
             replay: Arc::clone(&replay),
             source: source.clone(),
         };
-        let episode = CreatureEpisode::new(case, EpisodeDriver::External)?;
+        let dual_src = replay
+            .is_tank_dual_seat()
+            .then_some(replay.as_ref())
+            .filter(|src| case == src.case);
+        let episode = make_playback_episode(case, EpisodeDriver::External, dual_src)?;
         let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
         let replay_bg = Arc::clone(&replay);
         let trace_cancel = Arc::new(AtomicBool::new(false));
@@ -531,6 +579,15 @@ impl Playback {
             .flatten()
     }
 
+    /// Returns the recorded replay when this playback matches the recorded
+    /// dual-seat tank case (even under lesions, so causal ablations test the
+    /// trained tank against the exact same opposing neural tank actions).
+    fn dual_seat_source(&self) -> Option<&Replay> {
+        self.source
+            .as_deref()
+            .filter(|src| src.is_tank_dual_seat() && self.case == src.case)
+    }
+
     pub fn current_tick(&self) -> u64 {
         self.episode.progress().tick
     }
@@ -593,7 +650,8 @@ impl Playback {
 
     pub fn reset(&mut self) {
         self.cancel_navigation();
-        self.episode = CreatureEpisode::new(self.case, self.driver).expect("validated replay case");
+        self.episode = make_playback_episode(self.case, self.driver, self.dual_seat_source())
+            .expect("validated replay case");
         self.invalidate_display();
         self.terminal_time = Duration::ZERO;
     }
@@ -677,7 +735,10 @@ impl Playback {
                 .and_then(|d| d.as_ref())
                 .map_or_else(|| CreatureAction::neutral_for(task), |d| d.action)
         };
-        let progress = self.episode.step_action(action);
+        let enemy_ctrl = self
+            .dual_seat_source()
+            .map(|src| src.enemy_tank_control_at(tick));
+        let progress = step_playback_episode(&mut self.episode, action, enemy_ctrl);
         if let Some(outcome) = progress.outcome {
             if self.terminal_outcome.is_none() {
                 self.terminal_outcome = Some((progress.tick, outcome));
@@ -709,8 +770,8 @@ impl Playback {
             self.seek_hint.store(0, Ordering::Relaxed);
         }
         if target < self.episode.progress().tick {
-            self.episode =
-                CreatureEpisode::new(self.case, self.driver).expect("validated replay case");
+            self.episode = make_playback_episode(self.case, self.driver, self.dual_seat_source())
+                .expect("validated replay case");
             self.terminal_time = Duration::ZERO;
             self.invalidate_display();
         }
@@ -800,8 +861,8 @@ impl Playback {
         self.pending_seek = Some(target);
         let mut progressed = false;
         if target < self.episode.progress().tick {
-            self.episode =
-                CreatureEpisode::new(self.case, self.driver).expect("validated replay case");
+            self.episode = make_playback_episode(self.case, self.driver, self.dual_seat_source())
+                .expect("validated replay case");
             self.terminal_time = Duration::ZERO;
             progressed = true;
         }
@@ -968,6 +1029,11 @@ impl Playback {
                     .cloned()
             })
             .flatten();
+        let dual_source = self
+            .source
+            .as_ref()
+            .filter(|src| src.is_tank_dual_seat() && self.case == src.case)
+            .cloned();
         let task = self.case.task();
         let controls_prefix: Vec<CreatureAction> = if recorded.is_some() {
             Vec::new()
@@ -998,7 +1064,11 @@ impl Playback {
                         None => load_target_genome(&target)?
                             .ok_or_else(|| "No neural model for attribution".to_string())?,
                     };
-                    let mut ep = CreatureEpisode::new(case, EpisodeDriver::External)?;
+                    let mut ep = make_playback_episode(
+                        case,
+                        EpisodeDriver::External,
+                        dual_source.as_deref(),
+                    )?;
                     let sensor = ep.shared_sensor()?;
                     while ep.progress().tick < target_tick {
                         let t = ep.progress().tick;
@@ -1013,7 +1083,16 @@ impl Playback {
                                 .copied()
                                 .unwrap_or_else(|| CreatureAction::neutral_for(case.task()))
                         };
-                        if ep.step_action(action).outcome.is_some() {
+                        if step_playback_episode(
+                            &mut ep,
+                            action,
+                            dual_source
+                                .as_deref()
+                                .map(|src| src.enemy_tank_control_at(t)),
+                        )
+                        .outcome
+                        .is_some()
+                        {
                             return Err("Episode ended before target tick".into());
                         }
                     }
@@ -1161,10 +1240,15 @@ impl Playback {
             engine_common::CoursePattern::SpacelingFlat(p) => p.label().to_owned(),
             engine_common::CoursePattern::SpacelingPlanet(p) => p.label().to_owned(),
         };
+        let vs_tag = if self.dual_seat_source().is_some() {
+            " · vs Neural"
+        } else {
+            ""
+        };
         (
             id,
             format!(
-                "{pattern_name} · {side} door · Case {} · Tick {clock}{posture}{terminal}",
+                "{pattern_name}{vs_tag} · {side} door · Case {} · Tick {clock}{posture}{terminal}",
                 case.seed()
             ),
             image,
@@ -1214,6 +1298,7 @@ mod tests {
             ],
             crow_controls: Vec::new(),
             tank_controls: Vec::new(),
+            enemy_tank_controls: Vec::new(),
             behavior: None,
         };
         let mut value = serde_json::to_value(&visit).unwrap();
@@ -1634,6 +1719,81 @@ mod tests {
             scripted.step();
         }
         assert_eq!(scripted.current_tick(), 30);
+    }
+
+    #[test]
+    fn recorded_dual_seat_tank_replay_matches_scored_physics_and_shows_vs_neural() {
+        let case = creature_task::qualification_cases(
+            CreatureTask::ClockTank,
+            29,
+            1,
+            &[CoursePattern::ClockTank(
+                engine_common::ClockTankCoursePattern::TankDuel,
+            )],
+        )[0][0];
+        let own = Arc::new(C3Genome::random_for_binding(
+            301,
+            0,
+            engine_common::brain_controls::BrainBinding::tank(),
+        ));
+        let opp = Arc::new(C3Genome::random_for_binding(
+            302,
+            0,
+            engine_common::brain_controls::BrainBinding::tank(),
+        ));
+        let visit =
+            engine_agent::duck_recipe::run_model_against_tank(case, &own, &opp, true).unwrap();
+        assert!(visit.is_tank_dual_seat());
+        let dir = tempfile::tempdir().unwrap();
+        let genomes_dir = dir.path().join("genomes");
+        std::fs::create_dir_all(&genomes_dir).unwrap();
+        std::fs::write(
+            genomes_dir.join(format!("{}.json", own.id())),
+            own.to_json().unwrap(),
+        )
+        .unwrap();
+        let mut raw = serde_json::to_value(&visit).unwrap();
+        raw.as_object_mut()
+            .unwrap()
+            .insert("generation".into(), 1.into());
+        raw.as_object_mut()
+            .unwrap()
+            .insert("genome_id".into(), own.id().into());
+        let replay: Arc<Replay> = Arc::new(serde_json::from_value(raw).unwrap());
+        let source = RunSource::Local(dir.path().to_path_buf());
+
+        let mut player = Playback::new(
+            Arc::clone(&replay),
+            case.entrance_right(),
+            source,
+            C3Lesion::None,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let target_ticks = visit.progress.tick.min(40);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while player.current_tick() < target_ticks && !player.terminal() {
+            assert!(std::time::Instant::now() < deadline);
+            if player.ready() {
+                player.step();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(player.error, None);
+        let (_, details, image) = player.frame(320, 240);
+        assert!(details.contains("vs Neural"), "details={details}");
+        assert!(image.is_some());
+
+        // Rewind and step forward again cleanly.
+        player.request_seek(10);
+        while player.has_pending_navigation() {
+            assert!(std::time::Instant::now() < deadline);
+            player.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(player.error, None);
+        assert_eq!(player.current_tick(), 10.min(visit.progress.tick));
     }
 
     #[test]

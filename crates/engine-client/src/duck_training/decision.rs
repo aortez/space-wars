@@ -350,11 +350,12 @@ pub(super) fn compute_single_tick_attribution(
                 }
                 // Cells
                 2 => scratch.geometry.cells.fill([0.0; 2]),
-                // Goal (target vector + crow stage-mode flags + enemy tank health)
+                // Goal (target vector + crow stage-mode flags + tank target/order flags)
                 3 => {
                     scratch.self_goal[..2].fill(0.0);
                     scratch.crow_extras[4..7].fill(0.0);
                     scratch.tank_extras[5] = 0.0;
+                    scratch.tank_extras[10..12].fill(0.0);
                 }
                 // Objects
                 4 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
