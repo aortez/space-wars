@@ -112,12 +112,17 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
         return;
     };
     let world = state.arena.world();
+    let launch_bounds = Bounds {
+        min: Vec2::new(bounds.min.x, layout.bounds_min.y),
+        max: Vec2::new(bounds.max.x, layout.bounds_max.y + 4.0),
+    };
     if let Some(world) = world {
         // A motor on a tilting panel can lie below the closed bank.
         // Follow it to the edge of the display, like its timber.
         let mut workshop_bounds = bounds;
         workshop_bounds.min.y = layout.bounds_min.y;
         workshop::render(frame, world, spaceling, workshop_bounds);
+        launch::render(frame, world, spaceling, launch_bounds);
     }
     let scale = spaceling.scale;
     let color = TEAMS[spaceling.slot];
@@ -138,13 +143,18 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
             bounds,
         );
     }
+    let trail_bounds = if spaceling.launch.is_some() {
+        launch_bounds
+    } else {
+        bounds
+    };
     trail(
         frame,
         CREATURE_LAYER,
         &spaceling.puffs,
         spaceling.age,
         scale,
-        bounds,
+        trail_bounds,
     );
     if let Some((feet, descent)) = spaceling.beam() {
         let mut beam = color;
