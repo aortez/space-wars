@@ -23,7 +23,7 @@
 
 use super::{
     NesGameAdapter,
-    polar::{NesObject, NesSelfState, SolidBox, encode_observation},
+    polar::{MAX_TILE_GRID_ROWS, NesObject, NesSelfState, TileGrid, encode_tile_grid_observation},
 };
 use crate::creature_task::CreatureTickSample;
 use engine_common::{
@@ -288,8 +288,12 @@ pub fn resolve_rom() -> Result<Arc<CartridgeImage>, String> {
     {
         return register_rom_path(Path::new(&env_path));
     }
-    if let Some(roms_dir) = default_roms_dir()
-        && let Some(found) = discover_smb_rom_in_dir(&roms_dir)
+    resolve_rom_in_dir(default_roms_dir().as_deref())
+}
+
+pub(crate) fn resolve_rom_in_dir(roms_dir: Option<&Path>) -> Result<Arc<CartridgeImage>, String> {
+    if let Some(dir) = roms_dir
+        && let Some(found) = discover_smb_rom_in_dir(dir)
     {
         register_rom_image(Arc::clone(&found));
         return Ok(found);
@@ -339,7 +343,11 @@ pub struct SmbAdapter {
     pending_new_level_start: bool,
     stage_offset_px: u32,
     max_progress_px: u32,
-    area_max_x: u32,
+    /// Anchor for stall detection: only advances once Mario moves >= 8 px past
+    /// it, so steady 1–3 px/frame running resets the stall timer instead of
+    /// falsely timing out at `stall_ticks`.
+    stage_stall_anchor_px: u32,
+    area_stall_anchor_x: u32,
     active_stall_ticks: u64,
     cleared: bool,
 }
@@ -355,7 +363,8 @@ impl SmbAdapter {
             pending_new_level_start: false,
             stage_offset_px: 0,
             max_progress_px: 0,
-            area_max_x: 0,
+            stage_stall_anchor_px: 0,
+            area_stall_anchor_x: 0,
             active_stall_ticks: 0,
             cleared: false,
         }
@@ -429,54 +438,44 @@ impl SmbAdapter {
         let cam_x = usize::from(ram[ADDR_CAM_PAGE]) * 256 + usize::from(ram[ADDR_CAM_X]);
         let left_col = cam_x / 16;
 
-        let mut solids = Vec::with_capacity(48);
-        let mut objects = Vec::with_capacity(16);
+        let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
+        let mut obj_buf = [NesObject {
+            kind: ObjectKind::OtherSolid,
+            position: Vec2::ZERO,
+            velocity: Vec2::ZERO,
+            radius: 0.0,
+            hazard_radius: 0.0,
+            hazard_enabled: false,
+            active_frame: false,
+        }; 40];
+        let mut obj_len = 0_usize;
+        let mut push_obj = |obj: NesObject| {
+            if obj_len < obj_buf.len() {
+                obj_buf[obj_len] = obj;
+                obj_len += 1;
+            }
+        };
         let mut flagpole_pos: Option<Vec2> = None;
 
-        // Horizontal run-length merge of solid tiles in the 2-screen (32×13) ring buffer.
+        // Pack SMB1's 2-screen (32×13) collision ring buffer into a 52-byte bitmask
+        // grid (r = 0 is bottom row 12 at world Y 0..16; r = 12 is top row 0 at 192..208).
         for row in 0..SMB_GRID_ROWS {
+            let grid_row = SMB_GRID_ROWS - 1 - row;
             let screen_top = SMB_GRID_TOP_Y + row as f32 * SMB_TILE_PX;
-            let min_y = screen_to_world_y(screen_top + SMB_TILE_PX);
-            let max_y = screen_to_world_y(screen_top);
-            let mut run_start: Option<usize> = None;
+            let mid_y = screen_to_world_y(screen_top + SMB_TILE_PX * 0.5);
+            let mut row_bits = 0_u32;
             for dc in 0..(SMB_GRID_COLS * 2) {
                 let col = left_col + dc;
                 let tile = Self::block_buffer_tile(ram, col, row);
                 match classify_metatile(tile) {
                     SmbTileKind::Solid => {
-                        if run_start.is_none() {
-                            run_start = Some(col);
-                        }
+                        row_bits |= 1_u32 << dc;
                     }
-                    SmbTileKind::Empty => {
-                        if let Some(start) = run_start.take() {
-                            solids.push(SolidBox {
-                                min_x: start as f32 * SMB_TILE_PX,
-                                min_y,
-                                max_x: col as f32 * SMB_TILE_PX,
-                                max_y,
-                                vx: 0.0,
-                                vy: 0.0,
-                            });
-                        }
-                    }
+                    SmbTileKind::Empty => {}
                     SmbTileKind::Coin => {
-                        if let Some(start) = run_start.take() {
-                            solids.push(SolidBox {
-                                min_x: start as f32 * SMB_TILE_PX,
-                                min_y,
-                                max_x: col as f32 * SMB_TILE_PX,
-                                max_y,
-                                vx: 0.0,
-                                vy: 0.0,
-                            });
-                        }
-                        objects.push(NesObject {
+                        push_obj(NesObject {
                             kind: ObjectKind::ClockEntrance,
-                            position: Vec2::new(
-                                (col as f32 + 0.5) * SMB_TILE_PX,
-                                (min_y + max_y) * 0.5,
-                            ),
+                            position: Vec2::new((col as f32 + 0.5) * SMB_TILE_PX, mid_y),
                             velocity: Vec2::ZERO,
                             radius: 8.0,
                             hazard_radius: 0.0,
@@ -485,38 +484,26 @@ impl SmbAdapter {
                         });
                     }
                     SmbTileKind::Flagpole => {
-                        if let Some(start) = run_start.take() {
-                            solids.push(SolidBox {
-                                min_x: start as f32 * SMB_TILE_PX,
-                                min_y,
-                                max_x: col as f32 * SMB_TILE_PX,
-                                max_y,
-                                vx: 0.0,
-                                vy: 0.0,
-                            });
-                        }
-                        let pos =
-                            Vec2::new((col as f32 + 0.5) * SMB_TILE_PX, (min_y + max_y) * 0.5);
+                        let pos = Vec2::new((col as f32 + 0.5) * SMB_TILE_PX, mid_y);
                         if flagpole_pos.is_none_or(|p| pos.y > p.y) {
                             flagpole_pos = Some(pos);
                         }
                     }
                 }
             }
-            if let Some(start) = run_start {
-                solids.push(SolidBox {
-                    min_x: start as f32 * SMB_TILE_PX,
-                    min_y,
-                    max_x: (left_col + SMB_GRID_COLS * 2) as f32 * SMB_TILE_PX,
-                    max_y,
-                    vx: 0.0,
-                    vy: 0.0,
-                });
-            }
+            solid_rows[grid_row] = row_bits;
         }
+        let grid = TileGrid {
+            origin_x: left_col as f32 * SMB_TILE_PX,
+            origin_y: 0.0,
+            tile_size: SMB_TILE_PX,
+            cols: SMB_GRID_COLS * 2,
+            rows: SMB_GRID_ROWS,
+            solid_rows,
+        };
 
         if let Some(fp) = flagpole_pos {
-            objects.push(NesObject {
+            push_obj(NesObject {
                 kind: ObjectKind::ClockExit,
                 position: fp,
                 velocity: Vec2::ZERO,
@@ -547,7 +534,7 @@ impl SmbAdapter {
             let evy = -f32::from(ram[ADDR_ENEMY_VY + slot] as i8) * 60.0;
             let enemy_id = ram[ADDR_ENEMY_ID + slot];
             let is_tall = matches!(enemy_id, 0x00 | 0x01 | 0x05 | 0x0d);
-            objects.push(NesObject {
+            push_obj(NesObject {
                 kind: ObjectKind::OtherSolid,
                 position: Vec2::new(ex, ey),
                 velocity: Vec2::new(evx, evy),
@@ -567,7 +554,7 @@ impl SmbAdapter {
                 Self::signed_screen_y(ram[ADDR_POWERUP_Y_HI], ram[ADDR_POWERUP_Y]) + 8.0,
             );
             let _ = ram[ADDR_POWERUP_TYPE];
-            objects.push(NesObject {
+            push_obj(NesObject {
                 kind: ObjectKind::Planet,
                 position: Vec2::new(px, py),
                 velocity: Vec2::ZERO,
@@ -616,7 +603,7 @@ impl SmbAdapter {
             can_dive: true,
             prev_controls,
         };
-        encode_observation(&state, &solids, &objects, out)
+        encode_tile_grid_observation(&state, &grid, &obj_buf[..obj_len], out)
     }
 
     pub fn update_from_ram(&mut self, ram: &[u8], tick: u64) -> DuckProgress {
@@ -632,7 +619,8 @@ impl SmbAdapter {
             self.prev_world_level = world_level;
             self.prev_area = area;
             self.pending_new_level_start = true;
-            self.area_max_x = 0;
+            self.stage_stall_anchor_px = self.stage_offset_px;
+            self.area_stall_anchor_x = 0;
             self.active_stall_ticks = 0;
             if self.pattern != NesSmbCoursePattern::Smb1_2 {
                 self.cleared = true;
@@ -642,7 +630,7 @@ impl SmbAdapter {
             // 1-2 overworld intro -> underground). Reset local area stall tracking
             // and re-latch `start_x` if we were still entering a new level.
             self.prev_area = area;
-            self.area_max_x = current_x;
+            self.area_stall_anchor_x = current_x;
             self.active_stall_ticks = 0;
             if self.pending_new_level_start {
                 self.start_x = current_x;
@@ -652,21 +640,26 @@ impl SmbAdapter {
         if gameplay_active {
             if self.pending_new_level_start {
                 self.start_x = current_x;
-                self.area_max_x = current_x;
+                self.stage_stall_anchor_px = self.max_progress_px;
+                self.area_stall_anchor_x = current_x;
                 self.pending_new_level_start = false;
                 self.active_stall_ticks = 0;
             }
             let stage_delta = current_x.saturating_sub(self.start_x);
             let total_progress = self.stage_offset_px.saturating_add(stage_delta);
-            let made_stage_progress = total_progress >= self.max_progress_px + 8;
-            let made_area_progress = current_x >= self.area_max_x + 8;
             if total_progress > self.max_progress_px {
                 self.max_progress_px = total_progress;
             }
-            if current_x > self.area_max_x {
-                self.area_max_x = current_x;
+            let mut made_progress = false;
+            if total_progress >= self.stage_stall_anchor_px.saturating_add(8) {
+                self.stage_stall_anchor_px = total_progress;
+                made_progress = true;
             }
-            if made_stage_progress || made_area_progress {
+            if current_x >= self.area_stall_anchor_x.saturating_add(8) {
+                self.area_stall_anchor_x = current_x;
+                made_progress = true;
+            }
+            if made_progress {
                 self.active_stall_ticks = 0;
             } else {
                 self.active_stall_ticks = self.active_stall_ticks.saturating_add(1);
@@ -814,7 +807,8 @@ impl NesGameAdapter for SmbAdapter {
         self.pending_new_level_start = false;
         self.stage_offset_px = 0;
         self.max_progress_px = 0;
-        self.area_max_x = self.start_x;
+        self.stage_stall_anchor_px = 0;
+        self.area_stall_anchor_x = self.start_x;
         self.active_stall_ticks = 0;
         self.cleared = false;
     }

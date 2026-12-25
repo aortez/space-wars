@@ -20,6 +20,9 @@ const ANGULAR_SAMPLES: usize = 2;
 const RADIAL_SAMPLES: usize = 2;
 const RAYS: usize = SECTORS * ANGULAR_SAMPLES;
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
+const MAX_STACK_BOXES: usize = 128;
+const MAX_STACK_OBJECTS: usize = 64;
+pub const MAX_TILE_GRID_ROWS: usize = 16;
 
 /// Axis-aligned solid obstacle in world Y-up coordinates (e.g. pixels).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -30,6 +33,19 @@ pub struct SolidBox {
     pub max_y: f32,
     pub vx: f32,
     pub vy: f32,
+}
+
+/// Compact static bitmask tile grid (up to 32 columns × `MAX_TILE_GRID_ROWS` rows)
+/// in world Y-up coordinates for O(1)-per-subcell occupancy and DDA raycasting.
+#[derive(Debug, Clone, Copy)]
+pub struct TileGrid {
+    pub origin_x: f32,
+    pub origin_y: f32,
+    pub tile_size: f32,
+    pub cols: usize,
+    pub rows: usize,
+    /// `solid_rows[r]` has bit `c` set iff tile `(c, r)` is solid (`r = 0` is bottom row).
+    pub solid_rows: [u32; MAX_TILE_GRID_ROWS],
 }
 
 /// Ego-centric non-static entity or landmark surfaced in `CreatureObservation::objects`.
@@ -74,14 +90,24 @@ struct SubcellSpec {
 }
 
 #[derive(Clone, Copy)]
+struct CellAabb {
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+}
+
+#[derive(Clone, Copy)]
 struct BandRange {
     min_r: f32,
     max_r: f32,
 }
 
 struct PolarLookup {
+    ray_dir: [(f32, f32); RAYS],
     ray_inv: [(f32, f32); RAYS],
     bands: [BandRange; BANDS],
+    cell_aabbs: Vec<CellAabb>,
     /// Indexed as `((band * SECTORS + sector) * 4) + sub`.
     subcells: Vec<SubcellSpec>,
 }
@@ -104,6 +130,7 @@ fn lookup() -> &'static PolarLookup {
             min_r: 0.0,
             max_r: 0.0,
         }; BANDS];
+        let mut cell_aabbs = Vec::with_capacity(CELLS);
         let mut subcells = Vec::with_capacity(CELLS * ANGULAR_SAMPLES * RADIAL_SAMPLES);
         for (band_idx, edge) in BAND_EDGES_BODY_LENGTHS.windows(2).enumerate() {
             let b0 = f64::from(edge[0]);
@@ -112,6 +139,10 @@ fn lookup() -> &'static PolarLookup {
             let mut max_r = edge[1];
             let mut min_r = edge[0];
             for sector in 0..SECTORS {
+                let mut c_min_x = f32::INFINITY;
+                let mut c_min_y = f32::INFINITY;
+                let mut c_max_x = f32::NEG_INFINITY;
+                let mut c_max_y = f32::NEG_INFINITY;
                 for r in 0..RADIAL_SAMPLES {
                     let inner = radius(r as f64 / RADIAL_SAMPLES as f64);
                     let outer = radius((r + 1) as f64 / RADIAL_SAMPLES as f64);
@@ -122,19 +153,29 @@ fn lookup() -> &'static PolarLookup {
                     max_r = max_r.max(outer + half_ext);
                     for a in 0..ANGULAR_SAMPLES {
                         let (cx, cy) = ray_dir[sector * ANGULAR_SAMPLES + a];
-                        subcells.push(SubcellSpec {
-                            dx: cx * middle,
-                            dy: cy * middle,
-                            half_ext,
-                        });
+                        let dx = cx * middle;
+                        let dy = cy * middle;
+                        c_min_x = c_min_x.min(dx - half_ext);
+                        c_min_y = c_min_y.min(dy - half_ext);
+                        c_max_x = c_max_x.max(dx + half_ext);
+                        c_max_y = c_max_y.max(dy + half_ext);
+                        subcells.push(SubcellSpec { dx, dy, half_ext });
                     }
                 }
+                cell_aabbs.push(CellAabb {
+                    min_x: c_min_x,
+                    min_y: c_min_y,
+                    max_x: c_max_x,
+                    max_y: c_max_y,
+                });
             }
             bands[band_idx] = BandRange { min_r, max_r };
         }
         PolarLookup {
+            ray_dir,
             ray_inv,
             bands,
+            cell_aabbs,
             subcells,
         }
     })
@@ -173,13 +214,12 @@ fn all_finite(values: &[f32]) -> bool {
     values.iter().all(|v| v.is_finite())
 }
 
-/// Populates `out` with a complete `creature_polar_v2` observation.
-pub fn encode_observation(
+#[inline]
+fn encode_self_and_objects(
     self_state: &NesSelfState,
-    solids: &[SolidBox],
     objects: &[NesObject],
     out: &mut CreatureObservation,
-) -> Result<(), &'static str> {
+) -> Result<(f32, f32, f32), &'static str> {
     let bl = self_state.body_length;
     if !bl.is_finite() || bl <= 0.0 {
         return Err("invalid NES body length");
@@ -190,7 +230,6 @@ pub fn encode_observation(
     let inv_speed_scale = 1.0 / (SPEED_SCALE * bl);
     let inv_accel_scale = 1.0 / (ACCELERATION_SCALE * bl);
 
-    // 1. Self & goal vector (31 features matching CREATURE_SELF_FEATURES).
     let goal_rel = (self_state.goal - self_state.origin) * inv_dist_scale;
     let approach = (self_state.goal_velocity - self_state.velocity) * inv_speed_scale;
     let vel = self_state.velocity * inv_speed_scale;
@@ -204,10 +243,8 @@ pub fn encode_observation(
     self_goal[5] = vel.y;
     self_goal[6] = vel.x;
     self_goal[7] = vel.y;
-    // com_offset (8,9), spin (10) = 0
     self_goal[11] = gravity.x;
     self_goal[12] = gravity.y;
-    // control_frame_velocity (13,14), control_frame_spin (15) = 0
     self_goal[16] = self_state.remaining_seconds.max(0.0) / TIME_SCALE;
     self_goal[17] = self_state.health_fraction.clamp(0.0, 1.0);
     self_goal[18] = f32::from(self_state.grounded);
@@ -223,11 +260,90 @@ pub fn encode_observation(
     self_goal[28] = f32::from(self_state.prev_controls.jump);
     self_goal[29] = f32::from(self_state.can_run && self_state.prev_controls.run);
     self_goal[30] = f32::from(self_state.can_dive && self_state.prev_controls.dive);
+    out.self_goal = self_goal;
 
-    // 2. Transform and range-cull solid AABBs into local body-length coordinates.
+    // Ego-centric object list (up to 32 rows, prioritizing non-OtherSolid landmarks first)
+    // using a zero-allocation stack buffer for typical NES entity counts.
+    let count = objects.len().min(MAX_STACK_OBJECTS);
+    let mut ranked = [(0_usize, 0.0_f32); MAX_STACK_OBJECTS];
+    for (idx, obj) in objects.iter().take(count).enumerate() {
+        let clearance = (obj.position - self_state.origin).length() - obj.radius;
+        ranked[idx] = (idx, clearance);
+    }
+    let ranked_slice = &mut ranked[..count];
+    ranked_slice.sort_unstable_by(|&(ia, ca), &(ib, cb)| {
+        (objects[ia].kind == ObjectKind::OtherSolid)
+            .cmp(&(objects[ib].kind == ObjectKind::OtherSolid))
+            .then_with(|| ca.total_cmp(&cb))
+            .then_with(|| ia.cmp(&ib))
+    });
+
+    out.objects = [[0.0; CREATURE_OBJECT_WIDTH]; OBJECT_CAPACITY];
+    out.object_sources = [None; OBJECT_CAPACITY];
+    for (slot, &(idx, _)) in ranked_slice.iter().take(OBJECT_CAPACITY).enumerate() {
+        let obj = objects[idx];
+        let rel_pos = (obj.position - self_state.origin) * inv_dist_scale;
+        let rel_vel = (obj.velocity - self_state.velocity) * inv_speed_scale;
+        let row = &mut out.objects[slot];
+        row[0] = 1.0;
+        row[obj.kind as usize] = 1.0;
+        row[OBJECT_MOTION_START..].copy_from_slice(&[
+            rel_pos.x,
+            rel_pos.y,
+            rel_vel.x,
+            rel_vel.y,
+            0.0,
+            1.0,
+            0.0,
+            obj.radius * inv_dist_scale,
+            obj.hazard_radius * inv_dist_scale,
+            f32::from(obj.hazard_enabled),
+            f32::from(obj.active_frame),
+        ]);
+    }
+    Ok((inv_bl, inv_dist_scale, inv_speed_scale))
+}
+
+#[inline]
+fn validate_finite(out: &CreatureObservation) -> Result<(), &'static str> {
+    if !(all_finite(&out.self_goal)
+        && all_finite(out.geometry.cells.as_flattened())
+        && all_finite(out.geometry.rays.as_flattened())
+        && all_finite(&out.geometry.nearest)
+        && all_finite(out.objects.as_flattened()))
+    {
+        return Err("non-finite NES creature observation");
+    }
+    Ok(())
+}
+
+/// Populates `out` with a complete `creature_polar_v2` observation from arbitrary
+/// moving/static solid AABBs (used by Falling and general sprite/box adapters).
+pub fn encode_observation(
+    self_state: &NesSelfState,
+    solids: &[SolidBox],
+    objects: &[NesObject],
+    out: &mut CreatureObservation,
+) -> Result<(), &'static str> {
+    let (inv_bl, _, inv_speed_scale) = encode_self_and_objects(self_state, objects, out)?;
+
+    // Transform and range-cull solid AABBs into local body-length coordinates on the stack.
     let cull_r = DISTANCE_SCALE + 2.0;
-    let mut local_boxes: Vec<LocalBox> = Vec::with_capacity(solids.len());
+    let mut local_buf = [LocalBox {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: 0.0,
+        max_y: 0.0,
+        min_r: 0.0,
+        max_r: 0.0,
+        rel_vx: 0.0,
+        rel_vy: 0.0,
+    }; MAX_STACK_BOXES];
+    let mut local_len = 0_usize;
     for s in solids {
+        if local_len >= MAX_STACK_BOXES {
+            break;
+        }
         let min_x = (s.min_x - self_state.origin.x) * inv_bl;
         let max_x = (s.max_x - self_state.origin.x) * inv_bl;
         let min_y = (s.min_y - self_state.origin.y) * inv_bl;
@@ -244,7 +360,7 @@ pub fn encode_observation(
         let fx = min_x.abs().max(max_x.abs());
         let fy = min_y.abs().max(max_y.abs());
         let max_r = libm::hypotf(fx, fy);
-        local_boxes.push(LocalBox {
+        local_buf[local_len] = LocalBox {
             min_x,
             min_y,
             max_x,
@@ -253,30 +369,48 @@ pub fn encode_observation(
             max_r,
             rel_vx: (s.vx - self_state.velocity.x) * inv_speed_scale,
             rel_vy: (s.vy - self_state.velocity.y) * inv_speed_scale,
-        });
+        };
+        local_len += 1;
     }
-
+    let local_boxes = &local_buf[..local_len];
     let tbl = lookup();
 
-    // 3. Polar cells (23 × 64): point occupancy + conservative overlap coverage.
+    // Polar cells (23 × 64): band cull -> per-cell AABB cull -> 4 subcells.
     if out.geometry.cells.len() != CELLS {
         out.geometry.cells.resize(CELLS, [0.0; 2]);
     }
-    let mut band_boxes: Vec<&LocalBox> = Vec::with_capacity(local_boxes.len());
+    let mut band_idx_buf = [0_usize; MAX_STACK_BOXES];
     for (band_idx, br) in tbl.bands.iter().enumerate() {
-        band_boxes.clear();
-        for b in &local_boxes {
+        let mut band_len = 0_usize;
+        let mut b_min_x = f32::INFINITY;
+        let mut b_min_y = f32::INFINITY;
+        let mut b_max_x = f32::NEG_INFINITY;
+        let mut b_max_y = f32::NEG_INFINITY;
+        for (i, b) in local_boxes.iter().enumerate() {
             if b.max_r >= br.min_r && b.min_r <= br.max_r {
-                band_boxes.push(b);
+                band_idx_buf[band_len] = i;
+                band_len += 1;
+                b_min_x = b_min_x.min(b.min_x);
+                b_min_y = b_min_y.min(b.min_y);
+                b_max_x = b_max_x.max(b.max_x);
+                b_max_y = b_max_y.max(b.max_y);
             }
         }
-        let row = &mut out.geometry.cells[band_idx * SECTORS..(band_idx + 1) * SECTORS];
-        if band_boxes.is_empty() {
+        let cell_base = band_idx * SECTORS;
+        let row = &mut out.geometry.cells[cell_base..cell_base + SECTORS];
+        if band_len == 0 {
             row.fill([0.0; 2]);
             continue;
         }
-        let sub_base = band_idx * SECTORS * 4;
+        let active = &band_idx_buf[..band_len];
+        let sub_base = cell_base * 4;
         for (sector, dst) in row.iter_mut().enumerate() {
+            let ca = tbl.cell_aabbs[cell_base + sector];
+            if ca.max_x < b_min_x || ca.min_x > b_max_x || ca.max_y < b_min_y || ca.min_y > b_max_y
+            {
+                *dst = [0.0; 2];
+                continue;
+            }
             let mut pts = 0_u32;
             let mut ovl = 0_u32;
             let base = sub_base + sector * 4;
@@ -284,7 +418,8 @@ pub fn encode_observation(
                 let sc = tbl.subcells[base + sub];
                 let mut hit_pt = false;
                 let mut hit_ovl = false;
-                for b in &band_boxes {
+                for &bi in active {
+                    let b = &local_boxes[bi];
                     if sc.dx >= b.min_x - sc.half_ext
                         && sc.dx <= b.max_x + sc.half_ext
                         && sc.dy >= b.min_y - sc.half_ext
@@ -308,7 +443,7 @@ pub fn encode_observation(
         }
     }
 
-    // 4. Depth rays (128): exact first slab hit up to DISTANCE_SCALE body lengths.
+    // Depth rays (128): exact first slab hit up to DISTANCE_SCALE body lengths.
     if out.geometry.rays.len() != RAYS {
         out.geometry.rays.resize(RAYS, [0.0; 4]);
     }
@@ -321,7 +456,7 @@ pub fn encode_observation(
         let mut best_t = DISTANCE_SCALE;
         let mut best_vel = (0.0_f32, 0.0_f32);
         let mut hit = false;
-        for b in &local_boxes {
+        for b in local_boxes {
             if b.min_r > best_t {
                 continue;
             }
@@ -339,9 +474,9 @@ pub fn encode_observation(
         out.geometry.ray_sources[i] = None;
     }
 
-    // 5. Nearest solid point within sensor range.
+    // Nearest solid point within sensor range.
     let mut best_nearest: Option<(f32, f32, f32, f32, f32)> = None;
-    for b in &local_boxes {
+    for b in local_boxes {
         let cx = 0.0_f32.clamp(b.min_x, b.max_x);
         let cy = 0.0_f32.clamp(b.min_y, b.max_y);
         let d = libm::hypotf(cx, cy);
@@ -356,55 +491,266 @@ pub fn encode_observation(
         None => [0.0; 6],
     };
     out.geometry.nearest_source = None;
+    validate_finite(out)
+}
 
-    // 6. Ego-centric object list (up to 32 rows, prioritizing non-OtherSolid landmarks first).
-    let mut ranked: Vec<(usize, f32)> = objects
-        .iter()
-        .enumerate()
-        .map(|(idx, obj)| {
-            let clearance = (obj.position - self_state.origin).length() - obj.radius;
-            (idx, clearance)
-        })
-        .collect();
-    ranked.sort_by(|&(ia, ca), &(ib, cb)| {
-        (objects[ia].kind == ObjectKind::OtherSolid)
-            .cmp(&(objects[ib].kind == ObjectKind::OtherSolid))
-            .then_with(|| ca.total_cmp(&cb))
-            .then_with(|| ia.cmp(&ib))
-    });
-
-    out.objects = [[0.0; CREATURE_OBJECT_WIDTH]; OBJECT_CAPACITY];
-    out.object_sources = [None; OBJECT_CAPACITY];
-    for (slot, (idx, _)) in ranked.into_iter().take(OBJECT_CAPACITY).enumerate() {
-        let obj = objects[idx];
-        let rel_pos = (obj.position - self_state.origin) * inv_dist_scale;
-        let rel_vel = (obj.velocity - self_state.velocity) * inv_speed_scale;
-        let row = &mut out.objects[slot];
-        row[0] = 1.0;
-        row[obj.kind as usize] = 1.0;
-        row[OBJECT_MOTION_START..].copy_from_slice(&[
-            rel_pos.x,
-            rel_pos.y,
-            rel_vel.x,
-            rel_vel.y,
-            0.0, // sin(angle)
-            1.0, // cos(angle)
-            0.0, // angular_velocity
-            obj.radius * inv_dist_scale,
-            obj.hazard_radius * inv_dist_scale,
-            f32::from(obj.hazard_enabled),
-            f32::from(obj.active_frame),
-        ]);
-    }
-    out.self_goal = self_goal;
-
-    if !(all_finite(&out.self_goal)
-        && all_finite(out.geometry.cells.as_flattened())
-        && all_finite(out.geometry.rays.as_flattened())
-        && all_finite(&out.geometry.nearest)
-        && all_finite(out.objects.as_flattened()))
+/// Fast O(1)-per-subcell + DDA raycast encoder for static tile-grid NES worlds
+/// (such as SMB1's 2-screen 32×13 metatile buffer). Produces mathematically
+/// equivalent polar cells, depth rays, and nearest-surface readouts to
+/// [`encode_observation`] without building boxes or heap-allocating.
+pub fn encode_tile_grid_observation(
+    self_state: &NesSelfState,
+    grid: &TileGrid,
+    objects: &[NesObject],
+    out: &mut CreatureObservation,
+) -> Result<(), &'static str> {
+    if !grid.tile_size.is_finite()
+        || grid.tile_size <= 0.0
+        || grid.cols == 0
+        || grid.cols > 32
+        || grid.rows == 0
+        || grid.rows > MAX_TILE_GRID_ROWS
     {
-        return Err("non-finite NES creature observation");
+        return Err("invalid NES tile grid");
     }
-    Ok(())
+    let (_, _, inv_speed_scale) = encode_self_and_objects(self_state, objects, out)?;
+
+    let tbl = lookup();
+    let tile_size = grid.tile_size;
+    let inv_tile = 1.0 / tile_size;
+    let bl_in_tiles = self_state.body_length * inv_tile;
+    let tiles_to_bl = tile_size / self_state.body_length;
+    let gx0 = (self_state.origin.x - grid.origin_x) * inv_tile;
+    let gy0 = (self_state.origin.y - grid.origin_y) * inv_tile;
+    let cols_f = grid.cols as f32;
+    let rows_f = grid.rows as f32;
+    let max_col = grid.cols - 1;
+    let max_row = grid.rows - 1;
+    let static_rel_vx = -self_state.velocity.x * inv_speed_scale;
+    let static_rel_vy = -self_state.velocity.y * inv_speed_scale;
+
+    // Grid bounds in local body-length coordinates for rapid band/cell culling.
+    let g_min_x_bl = -gx0 * tiles_to_bl;
+    let g_max_x_bl = (cols_f - gx0) * tiles_to_bl;
+    let g_min_y_bl = -gy0 * tiles_to_bl;
+    let g_max_y_bl = (rows_f - gy0) * tiles_to_bl;
+    let grid_max_r_bl = libm::hypotf(
+        g_min_x_bl.abs().max(g_max_x_bl.abs()),
+        g_min_y_bl.abs().max(g_max_y_bl.abs()),
+    );
+
+    // 1. Polar cells (23 × 64): O(1) bitmask overlap & point lookup per subcell.
+    if out.geometry.cells.len() != CELLS {
+        out.geometry.cells.resize(CELLS, [0.0; 2]);
+    }
+    for (band_idx, br) in tbl.bands.iter().enumerate() {
+        let cell_base = band_idx * SECTORS;
+        let row = &mut out.geometry.cells[cell_base..cell_base + SECTORS];
+        if br.min_r > grid_max_r_bl {
+            row.fill([0.0; 2]);
+            continue;
+        }
+        let sub_base = cell_base * 4;
+        for (sector, dst) in row.iter_mut().enumerate() {
+            let ca = tbl.cell_aabbs[cell_base + sector];
+            if ca.max_x < g_min_x_bl
+                || ca.min_x > g_max_x_bl
+                || ca.max_y < g_min_y_bl
+                || ca.min_y > g_max_y_bl
+            {
+                *dst = [0.0; 2];
+                continue;
+            }
+            let mut pts = 0_u32;
+            let mut ovl = 0_u32;
+            let base = sub_base + sector * 4;
+            for sub in 0..4 {
+                let sc = tbl.subcells[base + sub];
+                let px = gx0 + sc.dx * bl_in_tiles;
+                let py = gy0 + sc.dy * bl_in_tiles;
+                let h = sc.half_ext * bl_in_tiles;
+                if px + h < 0.0 || px - h >= cols_f || py + h < 0.0 || py - h >= rows_f {
+                    continue;
+                }
+                let c0 = ((px - h).max(0.0) as usize).min(max_col);
+                let c1 = ((px + h).min(cols_f - 1e-4) as usize).min(max_col);
+                let r0 = ((py - h).max(0.0) as usize).min(max_row);
+                let r1 = ((py + h).min(rows_f - 1e-4) as usize).min(max_row);
+                let span = c1 - c0 + 1;
+                let col_mask: u32 = if span >= 32 {
+                    u32::MAX
+                } else {
+                    ((1_u32 << span) - 1) << c0
+                };
+                let mut hit_ovl = false;
+                for r in r0..=r1 {
+                    if (grid.solid_rows[r] & col_mask) != 0 {
+                        hit_ovl = true;
+                        break;
+                    }
+                }
+                if hit_ovl {
+                    ovl += 1;
+                    if px >= 0.0 && px < cols_f && py >= 0.0 && py < rows_f {
+                        let pc = (px as usize).min(max_col);
+                        let pr = (py as usize).min(max_row);
+                        if ((grid.solid_rows[pr] >> pc) & 1) != 0 {
+                            pts += 1;
+                        }
+                    }
+                }
+            }
+            *dst = [pts as f32 * 0.25, ovl as f32 * 0.25];
+        }
+    }
+
+    // 2. Depth rays (128): exact 2D DDA over the tile grid up to DISTANCE_SCALE body lengths.
+    if out.geometry.rays.len() != RAYS {
+        out.geometry.rays.resize(RAYS, [0.0; 4]);
+    }
+    if out.geometry.ray_sources.len() != RAYS {
+        out.geometry.ray_sources.resize(RAYS, None);
+    }
+    let max_t_tiles = DISTANCE_SCALE * bl_in_tiles;
+    let inv_range_tiles = 1.0 / max_t_tiles;
+    for i in 0..RAYS {
+        let (dx, dy) = tbl.ray_dir[i];
+        let (inv_x, inv_y) = tbl.ray_inv[i];
+        let tx1 = (0.0 - gx0) * inv_x;
+        let tx2 = (cols_f - gx0) * inv_x;
+        let t_enter = tx1.min(tx2).max(0.0);
+        let t_exit = tx1.max(tx2).min(max_t_tiles);
+        if t_exit < t_enter {
+            out.geometry.rays[i] = [0.0; 4];
+            out.geometry.ray_sources[i] = None;
+            continue;
+        }
+        let ty1 = (0.0 - gy0) * inv_y;
+        let ty2 = (rows_f - gy0) * inv_y;
+        let t_enter = t_enter.max(ty1.min(ty2));
+        let t_exit = t_exit.min(ty1.max(ty2));
+        if t_exit < t_enter {
+            out.geometry.rays[i] = [0.0; 4];
+            out.geometry.ray_sources[i] = None;
+            continue;
+        }
+
+        // Start point clipped onto or just inside the grid AABB.
+        let sx = (gx0 + dx * t_enter).clamp(0.0, cols_f - 1e-4);
+        let sy = (gy0 + dy * t_enter).clamp(0.0, rows_f - 1e-4);
+        let mut c = sx as i32;
+        let mut r = sy as i32;
+        let step_c: i32 = if dx > 0.0 { 1 } else { -1 };
+        let step_r: i32 = if dy > 0.0 { 1 } else { -1 };
+        let t_delta_x = inv_x.abs();
+        let t_delta_y = inv_y.abs();
+        let mut t_max_x = if dx > 0.0 {
+            ((c + 1) as f32 - gx0) * inv_x
+        } else {
+            (c as f32 - gx0) * inv_x
+        };
+        let mut t_max_y = if dy > 0.0 {
+            ((r + 1) as f32 - gy0) * inv_y
+        } else {
+            (r as f32 - gy0) * inv_y
+        };
+        if t_max_x < t_enter {
+            t_max_x = t_enter;
+        }
+        if t_max_y < t_enter {
+            t_max_y = t_enter;
+        }
+
+        let mut t_cur = t_enter;
+        let mut hit_t: Option<f32> = None;
+        while c >= 0 && (c as usize) < grid.cols && r >= 0 && (r as usize) < grid.rows {
+            if ((grid.solid_rows[r as usize] >> (c as usize)) & 1) != 0 {
+                hit_t = Some(t_cur);
+                break;
+            }
+            if t_max_x < t_max_y {
+                t_cur = t_max_x;
+                t_max_x += t_delta_x;
+                c += step_c;
+            } else {
+                t_cur = t_max_y;
+                t_max_y += t_delta_y;
+                r += step_r;
+            }
+            if t_cur > t_exit {
+                break;
+            }
+        }
+        out.geometry.rays[i] = match hit_t {
+            Some(t) => [1.0, t * inv_range_tiles, static_rel_vx, static_rel_vy],
+            None => [0.0; 4],
+        };
+        out.geometry.ray_sources[i] = None;
+    }
+
+    // 3. Nearest solid point: at most 2 candidate solid columns per row (left & right of gx0).
+    let mut best_d2 = max_t_tiles * max_t_tiles;
+    let mut best_pt: Option<(f32, f32)> = None;
+    let c_clamped = (gx0.floor() as i32).clamp(0, max_col as i32) as usize;
+    for r in 0..grid.rows {
+        let mask = grid.solid_rows[r];
+        if mask == 0 {
+            continue;
+        }
+        let ry_min = r as f32;
+        let ry_max = (r + 1) as f32;
+        let cy = gy0.clamp(ry_min, ry_max);
+        let dy = cy - gy0;
+        let dy2 = dy * dy;
+        if dy2 > best_d2 {
+            continue;
+        }
+        // Check closest solid tile at or to the left of `c_clamped`, and at or to the right.
+        let left_mask = if c_clamped == 31 {
+            mask
+        } else {
+            mask & ((1_u32 << (c_clamped + 1)) - 1)
+        };
+        if left_mask != 0 {
+            let lc = 31 - left_mask.leading_zeros() as usize;
+            let cx = gx0.clamp(lc as f32, (lc + 1) as f32);
+            let dx = cx - gx0;
+            let d2 = dx * dx + dy2;
+            if d2 <= best_d2 {
+                best_d2 = d2;
+                best_pt = Some((dx, dy));
+            }
+        }
+        let right_mask = mask & (u32::MAX << c_clamped);
+        if right_mask != 0 {
+            let rc = right_mask.trailing_zeros() as usize;
+            let cx = gx0.clamp(rc as f32, (rc + 1) as f32);
+            let dx = cx - gx0;
+            let d2 = dx * dx + dy2;
+            if d2 <= best_d2 {
+                best_d2 = d2;
+                best_pt = Some((dx, dy));
+            }
+        }
+    }
+    out.geometry.nearest = match best_pt {
+        Some((dx, dy)) => {
+            let d = libm::hypotf(dx, dy);
+            if d <= max_t_tiles {
+                [
+                    1.0,
+                    d * inv_range_tiles,
+                    dx * inv_range_tiles,
+                    dy * inv_range_tiles,
+                    static_rel_vx,
+                    static_rel_vy,
+                ]
+            } else {
+                [0.0; 6]
+            }
+        }
+        None => [0.0; 6],
+    };
+    out.geometry.nearest_source = None;
+    validate_finite(out)
 }

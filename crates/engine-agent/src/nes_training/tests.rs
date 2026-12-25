@@ -3,7 +3,7 @@ use super::{
     smb::{self, SmbTileKind},
 };
 use crate::{
-    creature_task::{CreatureCase, CreatureEpisode, EpisodeDriver},
+    creature_task::{CreatureCase, EpisodeDriver},
     duck_recipe::{self, Reference},
     trainer::{Trainer, TrainerConfig},
 };
@@ -457,13 +457,146 @@ fn smb_controls_and_case_serde_and_rom_detection_work() {
             .contains("revision mismatch")
     );
 
-    // Missing ROM returns an actionable error message when no ROM is registered.
+    // Missing ROM returns an actionable error message even when the developer's
+    // host `~/.config/spacewars/roms` contains a real cartridge (hermetic test).
     smb::clear_registered_rom();
-    let err = CreatureEpisode::new(case, EpisodeDriver::External)
+    let empty_roms = tempfile::tempdir().unwrap();
+    let err = smb::resolve_rom_in_dir(Some(empty_roms.path()))
         .err()
         .expect("missing SMB ROM should error cleanly");
     assert!(
         err.contains("Super Mario Bros. ROM not found") || err.contains("SMB"),
         "unexpected error: {err}"
     );
+}
+
+#[test]
+fn smb_steady_walking_resets_stall_anchor_and_never_falsely_times_out() {
+    let mut ram = [0_u8; 0x800];
+    ram[0x000e] = 0x08;
+    ram[0x00b5] = 1;
+    ram[0x075a] = 2;
+    ram[0x0770] = 1;
+    ram[0x0772] = 3;
+
+    let mut adapter = SmbAdapter::new(NesSmbCoursePattern::Smb1_1);
+    let mut x = 40_u32;
+    // Steady 2 px/frame forward motion for 600 ticks (2.5x the 240-tick stall limit)
+    // must keep resetting the stall anchor rather than timing out at tick 240.
+    for tick in 1..=600 {
+        x += 2;
+        ram[0x006d] = (x / 256) as u8;
+        ram[0x0086] = (x % 256) as u8;
+        let p = adapter.update_from_ram(&ram, tick);
+        assert_eq!(
+            p.outcome, None,
+            "steady walking must not falsely stall at tick {tick} (x={x})"
+        );
+    }
+
+    // Now stop moving for 240 ticks -> must cleanly terminate with TimedOut.
+    let mut timed_out_tick = None;
+    for tick in 601..=900 {
+        let p = adapter.update_from_ram(&ram, tick);
+        if p.outcome == Some(ClockDuckOutcome::TimedOut) {
+            timed_out_tick = Some(tick);
+            break;
+        }
+    }
+    assert!(
+        timed_out_tick.is_some_and(|t| (835..=845).contains(&t)),
+        "standing still should stall ~240 ticks after stopping, got {timed_out_tick:?}"
+    );
+}
+
+#[test]
+fn tile_grid_polar_encoder_matches_box_encoder_on_smb_scene() {
+    use super::polar::{
+        MAX_TILE_GRID_ROWS, NesSelfState, SolidBox, TileGrid, encode_observation,
+        encode_tile_grid_observation,
+    };
+    use engine_core::Vec2;
+
+    // Build a realistic SMB1-like 32x13 tile grid: ground with pit, pipe, floating bricks.
+    let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
+    let mut boxes = Vec::new();
+    for r in 0..13 {
+        for c in 0..32 {
+            let is_solid = (r <= 1 && !(10..=11).contains(&c)) // ground with 2-tile pit
+                || ((2..=4).contains(&r) && (14..=15).contains(&c)) // 3-tile tall pipe
+                || (r == 5 && (6..=9).contains(&c)); // floating brick platform
+            if is_solid {
+                solid_rows[r] |= 1_u32 << c;
+                boxes.push(SolidBox {
+                    min_x: c as f32 * 16.0,
+                    min_y: r as f32 * 16.0,
+                    max_x: (c + 1) as f32 * 16.0,
+                    max_y: (r + 1) as f32 * 16.0,
+                    vx: 0.0,
+                    vy: 0.0,
+                });
+            }
+        }
+    }
+    let grid = TileGrid {
+        origin_x: 0.0,
+        origin_y: 0.0,
+        tile_size: 16.0,
+        cols: 32,
+        rows: 13,
+        solid_rows,
+    };
+    let state = NesSelfState {
+        origin: Vec2::new(88.0, 40.0),
+        velocity: Vec2::new(90.0, 0.0),
+        goal: Vec2::new(280.0, 40.0),
+        goal_velocity: Vec2::ZERO,
+        gravity: Vec2::new(0.0, -512.0),
+        remaining_seconds: 50.0,
+        health_fraction: 0.5,
+        grounded: true,
+        energy_fraction: 1.0,
+        body_length: 16.0,
+        width: 14.0,
+        height: 16.0,
+        top_speed: 150.0,
+        jump_height: 68.0,
+        can_run: true,
+        can_dive: true,
+        prev_controls: CreatureControls::default(),
+    };
+
+    let mut obs_box = CreatureObservation::default();
+    let mut obs_grid = CreatureObservation::default();
+    encode_observation(&state, &boxes, &[], &mut obs_box).unwrap();
+    encode_tile_grid_observation(&state, &grid, &[], &mut obs_grid).unwrap();
+
+    assert_eq!(obs_box.self_goal, obs_grid.self_goal);
+    assert_eq!(obs_box.geometry.cells, obs_grid.geometry.cells);
+    for (i, (rb, rg)) in obs_box
+        .geometry
+        .rays
+        .iter()
+        .zip(&obs_grid.geometry.rays)
+        .enumerate()
+    {
+        assert_eq!(
+            rb[0], rg[0],
+            "ray {i} hit flag mismatch: box={rb:?} grid={rg:?}"
+        );
+        for k in 1..4 {
+            assert!(
+                (rb[k] - rg[k]).abs() < 1e-4,
+                "ray {i} channel {k} mismatch: box={rb:?} grid={rg:?}"
+            );
+        }
+    }
+    for k in 0..6 {
+        assert!(
+            (obs_box.geometry.nearest[k] - obs_grid.geometry.nearest[k]).abs() < 1e-4,
+            "nearest[{k}] mismatch: box={:?} grid={:?}",
+            obs_box.geometry.nearest,
+            obs_grid.geometry.nearest
+        );
+    }
 }

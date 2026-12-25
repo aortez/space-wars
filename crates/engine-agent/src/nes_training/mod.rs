@@ -17,6 +17,7 @@ use engine_nes::{
 use scenario_clock::duck_training::DuckProgress;
 use spacewars_ai::c3::{CreatureObservation, PolarSensor};
 use std::{
+    cell::RefCell,
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -107,12 +108,32 @@ fn cached_boot_slot(
 /// [`NesGameAdapter`]. Runs headlessly (`VideoOutput::Disabled`) during training
 /// and optionally with `VideoOutput::Enabled` for live UI replay rendering.
 pub struct NesEpisode {
-    machine: NesMachine,
+    machine: Option<NesMachine>,
+    video: VideoOutput,
     adapter: Box<dyn NesGameAdapter>,
     driver: EpisodeDriver,
     progress: DuckProgress,
     prev_controls: CreatureControls,
     next_input_seq: u64,
+}
+
+thread_local! {
+    /// Per-worker reusable headless `NesMachine` avoiding repeated 76 KiB buffer
+    /// allocations (framebuffer, nametables, RAM) across training episodes.
+    static HEADLESS_MACHINE_CACHE: RefCell<Option<(u64, u64, NesMachine)>> = const { RefCell::new(None) };
+}
+
+impl Drop for NesEpisode {
+    fn drop(&mut self) {
+        if matches!(self.video, VideoOutput::Disabled)
+            && let Some(machine) = self.machine.take()
+        {
+            let id = machine.cartridge_identity();
+            let _ = HEADLESS_MACHINE_CACHE.try_with(|slot| {
+                *slot.borrow_mut() = Some((id.byte_len as u64, id.fnv1a64, machine));
+            });
+        }
+    }
 }
 
 impl NesEpisode {
@@ -124,31 +145,54 @@ impl NesEpisode {
         driver: EpisodeDriver,
         video: VideoOutput,
     ) -> Result<Self, String> {
-        let mut machine = NesMachine::power_on(
-            (*image).clone(),
-            MachineConfig {
-                video,
-                audio: AudioOutput::Disabled,
-                ..MachineConfig::default()
-            },
-        );
-        match video {
+        let machine = match video {
             VideoOutput::Disabled => {
+                let id = image.identity();
+                let key = (id.byte_len as u64, id.fnv1a64);
+                let cached = HEADLESS_MACHINE_CACHE.with(|slot| {
+                    let mut guard = slot.borrow_mut();
+                    match guard.as_ref() {
+                        Some((len, hash, _)) if (*len, *hash) == key => {
+                            guard.take().map(|(_, _, m)| m)
+                        }
+                        _ => None,
+                    }
+                });
+                let mut m = cached.unwrap_or_else(|| {
+                    NesMachine::power_on(
+                        (*image).clone(),
+                        MachineConfig {
+                            video: VideoOutput::Disabled,
+                            audio: AudioOutput::Disabled,
+                            ..MachineConfig::default()
+                        },
+                    )
+                });
                 let slot = cached_boot_slot(&image, adapter.as_ref(), seed, variant)?;
-                machine
-                    .restore_rollback(&slot)
+                m.restore_rollback(&slot)
                     .map_err(|e| format!("failed to restore NES boot snapshot: {e}"))?;
+                m
             }
             VideoOutput::Enabled => {
                 // Full video boot populates the initial PPU framebuffer with bit-identical
                 // hardware state to the headless rollback snapshot.
-                adapter.boot_to_gameplay(&mut machine, seed, variant)?;
+                let mut m = NesMachine::power_on(
+                    (*image).clone(),
+                    MachineConfig {
+                        video: VideoOutput::Enabled,
+                        audio: AudioOutput::Disabled,
+                        ..MachineConfig::default()
+                    },
+                );
+                adapter.boot_to_gameplay(&mut m, seed, variant)?;
+                m
             }
-        }
+        };
         adapter.reset_episode_tracker(&machine);
         let next_input_seq = machine.last_applied_input().sequence_id.wrapping_add(1);
         Ok(Self {
-            machine,
+            machine: Some(machine),
+            video,
             adapter,
             driver,
             progress: DuckProgress::default(),
@@ -194,12 +238,12 @@ impl NesEpisode {
     }
 
     pub fn controls_active(&self) -> bool {
-        self.progress.outcome.is_none() && self.adapter.is_gameplay_active(&self.machine)
+        self.progress.outcome.is_none() && self.adapter.is_gameplay_active(self.machine())
     }
 
     pub fn secondary_posture(&self) -> bool {
         self.adapter
-            .tick_sample(&self.machine)
+            .tick_sample(self.machine())
             .is_some_and(|s| s.ledge_attached)
     }
 
@@ -209,7 +253,7 @@ impl NesEpisode {
 
     pub fn observation_into(&self, out: &mut CreatureObservation) -> Result<(), &'static str> {
         self.adapter
-            .observe_into(&self.machine, self.progress.tick, self.prev_controls, out)
+            .observe_into(self.machine(), self.progress.tick, self.prev_controls, out)
     }
 
     pub fn step(&mut self, external_controls: CreatureControls) -> DuckProgress {
@@ -218,41 +262,48 @@ impl NesEpisode {
         }
         let controls = match self.driver {
             EpisodeDriver::External => external_controls,
-            EpisodeDriver::Scripted => self.adapter.scripted_controls(&self.machine),
+            EpisodeDriver::Scripted => self.adapter.scripted_controls(self.machine()),
         };
         let buttons = self.adapter.controls_to_buttons(controls);
         let input = FrameInput::new(self.next_input_seq, [buttons, ControllerButtons::NONE]);
         self.next_input_seq = self.next_input_seq.wrapping_add(1);
-        if self.machine.run_frame_with_input(input).is_err() {
+        let step_result = self
+            .machine
+            .as_mut()
+            .expect("machine present until drop")
+            .run_frame_with_input(input);
+        if step_result.is_err() {
             self.progress.tick = self.progress.tick.saturating_add(1);
             self.progress.outcome = Some(engine_common::ClockDuckOutcome::Fell);
             return self.progress;
         }
         self.prev_controls = controls;
         let next_tick = self.progress.tick.saturating_add(1);
+        let machine_ref = self.machine.as_ref().expect("machine present until drop");
         self.progress = self
             .adapter
-            .update_after_step(&self.machine, next_tick, controls);
+            .update_after_step(machine_ref, next_tick, controls);
         self.progress
     }
 
     pub fn tick_sample(&self) -> Option<CreatureTickSample> {
-        self.adapter.tick_sample(&self.machine)
+        self.adapter.tick_sample(self.machine())
     }
 
     pub fn native_video_frame(&self) -> Option<NativeVideoFrame<'_>> {
-        let pixels = self.machine.ppu().framebuffer()?;
+        let machine = self.machine();
+        let pixels = machine.ppu().framebuffer()?;
         Some(NativeVideoFrame {
             width: FRAME_WIDTH as u32,
             height: FRAME_HEIGHT as u32,
             visible_crop: self.adapter.visible_crop(),
             pixel_format: NativePixelFormat::Indexed8Rgb565,
-            frame_id: self.machine.ppu().frame_id(),
+            frame_id: machine.ppu().frame_id(),
             pixels,
             palette_rgb565: &NES_PALETTE_RGB565,
             timing: Some(NativeVideoTiming {
-                emulated_ticks: self.machine.ppu().timing().clocks,
-                input_sequence_id: self.machine.last_applied_input().sequence_id,
+                emulated_ticks: machine.ppu().timing().clocks,
+                input_sequence_id: machine.last_applied_input().sequence_id,
             }),
         })
     }
@@ -262,7 +313,7 @@ impl NesEpisode {
     }
 
     pub fn machine(&self) -> &NesMachine {
-        &self.machine
+        self.machine.as_ref().expect("machine present until drop")
     }
 }
 
