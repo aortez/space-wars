@@ -641,7 +641,19 @@ fn field_rescue_excavates_real_trench_anchors_sills_and_boards_orbiting_starship
             saw_right_anchor = true;
         }
         match launcher.stage() {
-            FieldRescueStage::Rendezvous(RendezvousStage::Assemble(_)) => saw_assemble = true,
+            FieldRescueStage::Rendezvous(RendezvousStage::Assemble(_)) => {
+                saw_assemble = true;
+                assert!(
+                    obs.trench_clear,
+                    "trench_clear must stay true once the sled rolls over the hand-dug pit (tick {tick}, obs={obs:?})"
+                );
+            }
+            FieldRescueStage::Rendezvous(RendezvousStage::WaitWindow) => {
+                assert!(
+                    obs.trench_clear,
+                    "trench_clear must stay true while awaiting launch window (tick {tick})"
+                );
+            }
             FieldRescueStage::Rendezvous(RendezvousStage::GravityTurn) => saw_gravity_turn = true,
             FieldRescueStage::Rendezvous(
                 RendezvousStage::Separate | RendezvousStage::EvaApproach,

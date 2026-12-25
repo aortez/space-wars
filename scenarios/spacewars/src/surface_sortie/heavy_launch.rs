@@ -1071,7 +1071,7 @@ impl SurfaceSortieState {
             upright_angle,
             Vec2::new(half_len, ThrusterSpec::HEAVY.nozzle_radius),
             engine_rapier::world::CollisionGroups::ALL,
-            &[pilot_physics_id(PlayerId::PLAYER_1)],
+            &[pilot_physics_id(PlayerId::PLAYER_1), BOOSTER, SLED],
         );
         (clear, depth)
     }
