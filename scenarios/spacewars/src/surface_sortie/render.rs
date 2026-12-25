@@ -1319,6 +1319,12 @@ fn draw_heavy_launch(frame: &mut RenderFrame, pad: HeavyLaunchObservation) {
         layer.disc(pin, 0.07, LIGHT);
         layer.disc(pin, 0.05, ORANGE);
     }
+    if pad.field_prep && !pad.airborne {
+        for target in pad.sill_targets.into_iter().flatten() {
+            layer.disc(target, 0.11, RenderColor::rgba(1.0, 0.78, 0.20, 0.35));
+            layer.disc(target, 0.05, ORANGE);
+        }
+    }
 }
 
 fn draw_orbital_rendezvous_guides(

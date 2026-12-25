@@ -28,7 +28,10 @@ mod field_trial;
 pub use field_trial::FieldBuildObservation;
 pub(crate) mod heavy_launch;
 pub use engine_rapier::spaceling::shelter::crew_launch::{CrewLaunchStage, CrewLauncher};
-pub use heavy_launch::{HeavyLaunchObservation, RendezvousLauncher, RendezvousStage};
+pub use heavy_launch::{
+    FieldRescueLauncher, FieldRescueStage, HeavyLaunchObservation, RendezvousLauncher,
+    RendezvousStage,
+};
 pub(crate) mod launch;
 pub use engine_rapier::spaceling::shelter::launch::{LaunchStage, Launcher};
 pub use launch::{LaunchObservation, TankObservation};

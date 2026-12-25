@@ -9,9 +9,10 @@ use engine_common::{
 use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
 use scenario_spacewars::PlayerId;
 use scenario_spacewars::surface_sortie::{
-    CrewLaunchStage, CrewLauncher, LaunchStage, Launcher, PilotLocation, RendezvousLauncher,
-    RendezvousStage, SurfaceMiningAction, SurfaceMotionPreset, SurfaceSortieAction,
-    SurfaceSortieScenario, SurfaceSortieState, SurfaceTankAction, SurfaceWingAction,
+    CrewLaunchStage, CrewLauncher, FieldRescueLauncher, LaunchStage, Launcher, PilotLocation,
+    RendezvousLauncher, RendezvousStage, SurfaceMiningAction, SurfaceMotionPreset,
+    SurfaceSortieAction, SurfaceSortieScenario, SurfaceSortieState, SurfaceTankAction,
+    SurfaceWingAction,
     combat::SurfaceWeaponAction,
     impact::{ImpactKind, SurfaceImpactAction},
     pilot::MaterialFlightStart,
@@ -131,9 +132,11 @@ struct SurfaceSortieClientScenario {
     auto_escape: bool,
     auto_crewed_escape: bool,
     auto_rendezvous: bool,
+    auto_field_rescue: bool,
     launcher: Option<Launcher>,
     crew_launcher: Option<CrewLauncher>,
     rendezvous_launcher: Option<RendezvousLauncher>,
+    field_rescue_launcher: Option<FieldRescueLauncher>,
     tour: Option<Box<return_trip::HatchTour>>,
     on_foot_brains: Vec<Option<SurfaceOnFootBrain>>,
 }
@@ -368,6 +371,53 @@ pub(super) const RENDEZVOUS_AUTO_REGISTRATION: ScenarioRegistration = ScenarioRe
         )))
     },
     ..RENDEZVOUS_REGISTRATION
+};
+
+pub(super) const FIELD_RESCUE_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-field-rescue",
+    controls_help: concat!(
+        "Stranded on intact rotating rock with your Spacewars starship orbiting overhead.\n",
+        "1. Anchor both unbolted rail sills into intact solid rock with RB / J (1 s each):\n",
+        "   first the left rail tail, then the right sill behind the crawler sled.\n",
+        "2. Stand on the right rail rim beside the open throat, aim down, and mine a 2.2 m\n",
+        "   blast trench with RT / E (Y / T cycles cut width: 1-cell throat, radius-1 chamber).\n",
+        "3. Roll the 135 kg booster sled over your trench, lock, clamp & fuel the heavy tank,\n",
+        "   latch harness, launch into a gravity turn, EVA to a cyan hull airlock, and board.\n",
+        "R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_field_rescue_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-field-rescue",
+                detail: "Could not stage field rescue pad on intact planetary rock".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..RENDEZVOUS_REGISTRATION
+};
+
+pub(super) const FIELD_RESCUE_AUTO_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-field-rescue-auto",
+    controls_help: concat!(
+        "Watch the autonomous spaceling anchor both rail sills into intact rotating rock,\n",
+        "mine its own 2.2 m exhaust trench between them, assemble and fuel the heavy booster,\n",
+        "launch into orbit, EVA to its orbiting starship, and fly away.\n",
+        "Any movement, grip, tool, valve, transfer, or mining input takes manual control.\n",
+        "R restarts the autonomous run.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_field_rescue_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-field-rescue-auto",
+                detail: "Could not stage field rescue pad on intact planetary rock".into(),
+            }
+        })?;
+        Ok(Box::new(
+            SurfaceSortieClientScenario::new_auto_field_rescue(state),
+        ))
+    },
+    ..FIELD_RESCUE_REGISTRATION
 };
 
 pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -1095,6 +1145,12 @@ impl ClientScenario for SurfaceSortieClientScenario {
         if self.state.is_escape_trial() {
             return &ESCAPE_REGISTRATION;
         }
+        if self.auto_field_rescue {
+            return &FIELD_RESCUE_AUTO_REGISTRATION;
+        }
+        if self.state.is_field_rescue_trial() {
+            return &FIELD_RESCUE_REGISTRATION;
+        }
         if self.auto_rendezvous {
             return &RENDEZVOUS_AUTO_REGISTRATION;
         }
@@ -1145,6 +1201,7 @@ impl ClientScenario for SurfaceSortieClientScenario {
     fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
         let automatic;
         let launcher_actions;
+        let field_actions;
         let brain_actions;
         let actions = if self.tour.is_some() && !dt.is_zero() {
             let Some(action) = self.tour_action(actions) else {
@@ -1177,6 +1234,20 @@ impl ClientScenario for SurfaceSortieClientScenario {
             {
                 launcher_actions = auto;
                 &launcher_actions[..]
+            } else {
+                actions
+            }
+        } else if !dt.is_zero() && self.field_rescue_launcher.is_some() {
+            if manual_override_requested(actions) {
+                self.field_rescue_launcher = None;
+                actions
+            } else if let Some(auto) = self
+                .field_rescue_launcher
+                .as_mut()
+                .and_then(|launcher| self.state.field_rescue_actions(launcher))
+            {
+                field_actions = auto;
+                &field_actions[..]
             } else {
                 actions
             }
@@ -1246,6 +1317,9 @@ impl ClientScenario for SurfaceSortieClientScenario {
         if let Some(launcher) = self.rendezvous_launcher {
             text.push_str(&format!("rendezvous_stage={:?}\n", launcher.stage()));
         }
+        if let Some(launcher) = self.field_rescue_launcher {
+            text.push_str(&format!("field_rescue_stage={:?}\n", launcher.stage()));
+        }
         for player in 0..self.state.player_count() {
             let seat = player + 1;
             let Some(pilot) = self.state.spaceling_snapshot(player) else {
@@ -1298,9 +1372,11 @@ impl SurfaceSortieClientScenario {
             auto_escape: false,
             auto_crewed_escape: false,
             auto_rendezvous: false,
+            auto_field_rescue: false,
             launcher: None,
             crew_launcher: None,
             rendezvous_launcher: None,
+            field_rescue_launcher: None,
             tour: None,
             on_foot_brains: (0..player_count).map(|_| None).collect(),
         }
@@ -1327,6 +1403,14 @@ impl SurfaceSortieClientScenario {
         let mut host = Self::new(state);
         host.auto_rendezvous = true;
         host.rendezvous_launcher = rendezvous_launcher;
+        host
+    }
+
+    fn new_auto_field_rescue(state: SurfaceSortieState) -> Self {
+        let field_rescue_launcher = state.field_rescue_controller();
+        let mut host = Self::new(state);
+        host.auto_field_rescue = true;
+        host.field_rescue_launcher = field_rescue_launcher;
         host
     }
 
@@ -2056,6 +2140,91 @@ mod tests {
         assert!(!host.runtime_diagnostics().contains("rendezvous_stage="));
 
         let restarted = RENDEZVOUS_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn field_rescue_registers_excavates_and_yields_to_manual_input() {
+        let viewport = Viewport::new(800., 480.);
+        let manual = FIELD_RESCUE_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(manual.registration().id, "spacewars-field-rescue");
+        assert!(!manual.render_frames(viewport).is_empty());
+
+        let mut scenario = FIELD_RESCUE_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-field-rescue-auto");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("field_rescue_stage=AnchorLeftSill")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        assert_eq!(host.state.mining_observation(0).unwrap().removed_cells, 0);
+        assert_eq!(host.state.heavy_launch(0).unwrap().sills, [None, None]);
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+
+        for _ in 0..900 {
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+            if host
+                .state
+                .heavy_launch(0)
+                .is_some_and(|obs| obs.sills[0].is_some() && obs.sills[1].is_some())
+                && host
+                    .state
+                    .mining_observation(0)
+                    .is_some_and(|m| m.removed_cells > 0)
+            {
+                break;
+            }
+        }
+        assert!(host.field_rescue_launcher.is_some());
+        let obs = host.state.heavy_launch(0).unwrap();
+        assert!(
+            obs.sills[0].is_some() && obs.sills[1].is_some(),
+            "spacewars-field-rescue-auto should anchor both rail sills unassisted"
+        );
+        assert!(
+            host.state.mining_observation(0).unwrap().removed_cells > 0,
+            "spacewars-field-rescue-auto should mine real rock cells unassisted"
+        );
+
+        // Any manual control yields immediately while preserving R-restart.
+        input.press(GameKey::P1TurnLeft);
+        let actions = host.map_input(&mut input, false);
+        host.step(&actions, Duration::from_nanos(16_666_667));
+        assert!(host.field_rescue_launcher.is_none());
+        assert_eq!(host.registration().id, "spacewars-field-rescue-auto");
+        assert!(!host.runtime_diagnostics().contains("field_rescue_stage="));
+
+        let restarted = FIELD_RESCUE_AUTO_REGISTRATION
             .create(
                 42,
                 &Settings::default(),
