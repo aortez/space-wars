@@ -2617,6 +2617,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             "counting-sheep",
             "calendar",
             "evergreen",
+            "night-sky",
         ] {
             page = harness.change_clock_setting(&format!("pause.clock.{event}"), "Off", &page);
         }
