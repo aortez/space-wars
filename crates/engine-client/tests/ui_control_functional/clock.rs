@@ -2949,7 +2949,8 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
         let state =
             harness.activate_launcher_clock("launcher.settings.clock.event-profile.next", &state);
         // Keep the periodic schedule test independent of when a real minute
-        // rolls over. Time-change triggers are driven by injected core readings.
+        // rolls over or calendar holiday triggers fire. Time-change triggers
+        // are driven by injected core readings.
         let state = harness.activate_launcher_clock("launcher.settings.clock.digit-slide", &state);
         let state = harness.disable_clock_holidays(&state);
         // This real-time UI smoke checks timed-event cadence. Resident-actor

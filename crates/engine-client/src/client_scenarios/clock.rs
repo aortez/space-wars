@@ -1474,12 +1474,21 @@ mod tests {
             ScenarioStartMode::Live,
             time.clone(),
         );
+        let mut trial = live(42, &settings, viewport, ScenarioStartMode::Normal, time);
+        // A time sync has no physical effects. Only the live room should
+        // restore gifts once five seconds of simulation have elapsed.
+        let tick = Duration::from_nanos(16_666_667);
+        for _ in 0..5 * 60 {
+            assert_eq!(room.state.presents_count(), 0);
+            assert_eq!(trial.state.presents_count(), 0);
+            room.step(&[], tick);
+            trial.step(&[], tick);
+        }
         assert!((3..=4).contains(&room.state.presents_count()));
         let gifts = room.state.presents_state();
         room.step(&[ClockAction::configure(settings.clock)], Duration::ZERO);
         assert_eq!(room.state.presents_state(), gifts);
 
-        let mut trial = live(42, &settings, viewport, ScenarioStartMode::Normal, time);
         assert_eq!(trial.state.presents_count(), 0);
         let aquarium = ClockEventKind::Aquarium;
         trial.step(&[ClockAction::preview_event(aquarium)], Duration::ZERO);

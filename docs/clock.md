@@ -8190,9 +8190,10 @@ The presents follow a staged Christmas Day lifecycle:
   open floor drains (`Rain` / `Meltdown`) and newly raised `Duck` course banks.
   When live Clock starts on December 25 between 00:31 and 13:59 with
   automatic events and Santa enabled, it restores the presents beneath
-  the tree. A fresh Art Studio trial or Clock Launch preview starts
-  with its own floor clear of gifts. Opening Art Studio in a paused
-  Clock leaves that room and its presents intact.
+  the tree after five seconds of play. If a timed event is running then,
+  restoration waits until it finishes. A fresh Art Studio trial or Clock
+  Launch preview starts with its own floor clear of gifts. Opening Art
+  Studio in a paused Clock leaves that room and its presents intact.
 - **Christmas morning (`Dec 25 09:00–13:59`)**: Contact with any visiting Duck
   (AI or player), Crow, or Stranded Spaceling pops a wrapped present open with
   a spinning ribboned lid and confetti burst. Opened boxes remain live physical

@@ -40,6 +40,10 @@ pub const DIRT_TICKS: u16 = 60;
 pub const UNWRAP_HOUR: u8 = 9;
 /// Local hour on December 25 when remaining presents turn into soil dirt.
 pub const DIRT_HOUR: u8 = 14;
+/// Live-clock settle delay (5 s at 60 Hz) before Dec 25 reboot restoration
+/// claims `Owner::Presents`, keeping initial `Duration::ZERO` syncs and
+/// immediate startup pause/configuration changes arena-free.
+pub const REBOOT_RESTORE_DELAY_TICKS: u64 = 5 * 60;
 
 const DT: f32 = 1.0 / 60.0;
 const EFFECT_GRAVITY: f32 = 16.0;
