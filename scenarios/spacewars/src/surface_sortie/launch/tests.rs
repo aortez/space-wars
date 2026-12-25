@@ -985,3 +985,231 @@ fn escape_safety_cratering_blocked_exhaust_and_lost_clamp_save_tank_propellant()
         "breaking clamp mid-flight must save remaining tank fuel"
     );
 }
+
+#[test]
+fn canonical_launcher_assembles_and_launches_spacewars_launch_unassisted() {
+    // 1. From scratch on the sealed-motor `spacewars-launch` pad, canonical
+    // `Launcher` skips refueling stages, pegs both guides, clamps the nose
+    // board, retreats clear, and ignites through ordinary 60 Hz controls.
+    let mut s = SurfaceSortieScenario::init_launch_trial(42).unwrap();
+    let mut launcher = s.launch_controller().unwrap();
+    for _ in 0..2000 {
+        let actions = s.launcher_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut s, &actions, STEP);
+        assert!(
+            !matches!(
+                launcher.stage(),
+                LaunchStage::FetchFuel | LaunchStage::CarryFuel | LaunchStage::PressFuel
+            ),
+            "sealed-motor spacewars-launch must skip refueling stages"
+        );
+        if launcher.stage() == LaunchStage::Launched {
+            break;
+        }
+    }
+    assert_eq!(
+        launcher.stage(),
+        LaunchStage::Launched,
+        "canonical Launcher stalled on spacewars-launch at {:?}",
+        launcher.stage()
+    );
+    let from_scratch = s.launch(0).unwrap();
+    assert!(
+        from_scratch.guides.iter().all(Option::is_some)
+            && from_scratch.mounted
+            && from_scratch.airborne
+            && from_scratch.remaining < thruster::BURN_SECONDS,
+        "expected unassisted assembly and liftoff on spacewars-launch: {from_scratch:?}"
+    );
+
+    // 2. Handing off an assembled `spacewars-launch` pad to `Launcher::resume`
+    // retreats clear, fires the full 1.0 s ungimbaled burn, and coasts to ~29 m.
+    let mut handoff = assembled();
+    let mut resumed = handoff.launch_controller().unwrap();
+    assert_eq!(resumed.stage(), LaunchStage::Retreat);
+    for _ in 0..600 {
+        let actions = handoff.launcher_actions(&mut resumed).unwrap();
+        SurfaceSortieScenario::step(&mut handoff, &actions, STEP);
+        if resumed.stage() == LaunchStage::Launched {
+            break;
+        }
+    }
+    assert_eq!(resumed.stage(), LaunchStage::Launched);
+    for _ in 0..240 {
+        hold(&mut handoff, 1, false, false);
+    }
+    let pad = handoff.launch(0).unwrap();
+    assert!(
+        pad.airborne && pad.remaining == 0.0,
+        "expected full resumed launch burn: {pad:?}"
+    );
+    assert!(
+        pad.apogee > 20.0 && pad.apogee < 40.0,
+        "unexpected resumed spacewars-launch apogee: {:.2} m",
+        pad.apogee
+    );
+}
+
+#[test]
+fn canonical_launcher_refuels_and_escapes_planet_unassisted() {
+    let mut s = SurfaceSortieScenario::init_escape_trial(42).unwrap();
+    let mut launcher = s.launch_controller().unwrap();
+    let mut saw_press = false;
+    let mut saw_ignite = false;
+    for _ in 0..2600 {
+        let actions = s.launcher_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut s, &actions, STEP);
+        if launcher.stage() == LaunchStage::PressFuel {
+            saw_press = true;
+        }
+        if launcher.stage() == LaunchStage::Ignite {
+            saw_ignite = true;
+        }
+        if launcher.stage() == LaunchStage::Launched {
+            break;
+        }
+    }
+    assert!(saw_press && saw_ignite);
+    assert_eq!(
+        launcher.stage(),
+        LaunchStage::Launched,
+        "canonical Launcher stalled on spacewars-escape at {:?}",
+        launcher.stage()
+    );
+    let burnout = s.launch(0).unwrap();
+    assert!(burnout.airborne && !burnout.burning);
+    assert_eq!(burnout.feedstock_count, 0, "both boards pressed into fuel");
+    assert_eq!(burnout.tank.unwrap().fuel, 0.0, "full 3.0 s burn spent");
+    let dry_mass = s
+        .world
+        .physics
+        .world
+        .body_mass(physics::primary_body(TANK))
+        .unwrap();
+    assert!((dry_mass - tank::DRY_MASS).abs() < 1e-6);
+    assert!(
+        burnout.escaped && burnout.specific_energy > 0.0 && burnout.speed > burnout.escape_speed,
+        "autonomous escape failed: h={:.2} m, v={:.2} m/s, v_esc={:.2} m/s, E={:.1}",
+        burnout.height,
+        burnout.speed,
+        burnout.escape_speed,
+        burnout.specific_energy
+    );
+    // Coast 3.0 s post-burnout and verify continuous hyperbolic departure.
+    let mut prev_h = burnout.height;
+    for _ in 0..180 {
+        hold(&mut s, 1, false, false);
+        let pad = s.launch(0).unwrap();
+        assert!(pad.height > prev_h);
+        assert!(pad.escaped && pad.specific_energy > 0.0);
+        prev_h = pad.height;
+    }
+    assert!(s.launch(0).unwrap().height > burnout.height + 100.0);
+}
+
+#[test]
+fn canonical_launcher_resumes_mid_assembly_and_halts_on_cratered_pad() {
+    // 1. Hand off mid-assembly after 1 board is already pressed and clamped.
+    let mut half = escape_assembled(1);
+    let mut launcher = half.launch_controller().unwrap();
+    assert_eq!(launcher.stage(), LaunchStage::Retreat);
+    for _ in 0..900 {
+        let actions = half.launcher_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut half, &actions, STEP);
+        if launcher.stage() == LaunchStage::Launched {
+            break;
+        }
+    }
+    assert_eq!(launcher.stage(), LaunchStage::Launched);
+    for _ in 0..320 {
+        hold(&mut half, 1, false, false);
+    }
+    let half_pad = half.launch(0).unwrap();
+    assert!(
+        half_pad.airborne && !half_pad.escaped && half_pad.apogee > 45.0,
+        "resumed 1-board launch should reach suborbital apogee, got {half_pad:?}"
+    );
+
+    // 2. Crater a sill on a ready pad: Launcher must halt cleanly without
+    // spending any pressed propellant.
+    let mut cratered = escape_assembled(1);
+    retreat_clear(&mut cratered);
+    let fuel_before = cratered.launch(0).unwrap().tank.unwrap().fuel;
+    let frame = cratered.planet_motion(0);
+    let root = cratered.launch(0).unwrap().sills[0].unwrap();
+    let local = (root - frame.position).rotate_radians(-frame.angle);
+    cratered.world.queue_fixture_release(0, local, 2).unwrap();
+    hold(&mut cratered, 3, false, false);
+    let mut halted = cratered.launch_controller().unwrap();
+    for _ in 0..240 {
+        let actions = cratered.launcher_actions(&mut halted).unwrap();
+        SurfaceSortieScenario::step(&mut cratered, &actions, STEP);
+        if halted.stage() == LaunchStage::Stopped {
+            break;
+        }
+    }
+    assert_eq!(halted.stage(), LaunchStage::Stopped);
+    let cpad = cratered.launch(0).unwrap();
+    assert!(!cpad.airborne);
+    assert_eq!(cpad.tank.unwrap().fuel, fuel_before);
+}
+
+#[test]
+fn sawyer_milled_boards_match_escape_feedstock_for_autonomous_escape() {
+    // 1. Canonical Sawyer mills two real floorboards from raw timber in Spacewars'
+    // powered workshop without any manual input.
+    let mut shop = workshop_tests::low_mill_ready();
+    let mut sawyer = shop.workshop_sawyer().unwrap();
+    for _ in 0..2400 {
+        let actions = shop.sawyer_actions(&mut sawyer).unwrap();
+        SurfaceSortieScenario::step(&mut shop, &actions, STEP);
+        if shop.workshop(0).unwrap().cuts >= 2 {
+            break;
+        }
+    }
+    let mill = &shop.world.terrain.workshop.as_ref().unwrap().mill;
+    assert!(mill.planks.len() >= 2, "expected at least 2 Sawyer cuts");
+
+    // 2. Verify both real Sawyer cuts match the two staged feedstock boards in
+    // spacewars-escape in exact dimensions, mass (11.25 kg each), and inertia.
+    let mut esc = SurfaceSortieScenario::init_escape_trial(42).unwrap();
+    for i in 0..2 {
+        let cut = mill.planks[i];
+        let cut_mass = shop.world.physics.world.body_mass(cut.body).unwrap();
+        let cut_inertia = shop
+            .world
+            .physics
+            .world
+            .dynamic_body_inertia(cut.body)
+            .unwrap();
+        let staged = esc.world.terrain.wood[&FEEDSTOCK[i]];
+        let staged_mass = esc.world.physics.world.body_mass(staged.body).unwrap();
+        let staged_inertia = esc
+            .world
+            .physics
+            .world
+            .dynamic_body_inertia(staged.body)
+            .unwrap();
+        assert!((cut.half.x - staged.half.y).abs() < 1e-5);
+        assert!((cut.half.y - staged.half.x).abs() < 1e-5);
+        assert!((cut_mass - staged_mass).abs() < 1e-5);
+        assert!((cut_inertia - staged_inertia).abs() < 1e-5);
+    }
+
+    // 3. Canonical Launcher presses both Sawyer-equivalent boards into propellant
+    // and launches to hyperbolic planetary escape unassisted.
+    let mut launcher = esc.launch_controller().unwrap();
+    for _ in 0..2600 {
+        let actions = esc.launcher_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut esc, &actions, STEP);
+        if launcher.stage() == LaunchStage::Launched {
+            break;
+        }
+    }
+    assert_eq!(launcher.stage(), LaunchStage::Launched);
+    let pad = esc.launch(0).unwrap();
+    assert!(
+        pad.escaped && pad.specific_energy > 0.0 && pad.feedstock_count == 0,
+        "expected autonomous escape after Sawyer-equivalent feedstock: {pad:?}"
+    );
+}

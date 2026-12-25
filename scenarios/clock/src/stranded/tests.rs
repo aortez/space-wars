@@ -13,6 +13,7 @@ use engine_common::{
 use std::time::Duration;
 
 mod jetpack;
+mod launch;
 mod wood;
 
 const DIGIT_SLIDE_ONLY: ClockEvents = ClockEvents {

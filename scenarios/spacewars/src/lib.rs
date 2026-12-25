@@ -1628,6 +1628,10 @@ impl SpacewarsScenario {
             let center = state.planets[0].position;
             pad.burn(surface_pilots.first(), &mut state.physics.world, center, dt);
         }
+        if let Some(heavy) = &mut state.terrain.heavy_launch {
+            let center = state.planets[0].position;
+            heavy.burn(surface_pilots.first(), &mut state.physics.world, center, dt);
+        }
 
         let mut thruster_outputs = [thrusters::ThrusterOutput::default(); MAX_SPACEWARS_SEATS];
         for pilot in surface_pilots.iter_mut().filter(|_| !passive_pilots) {
@@ -1664,6 +1668,20 @@ impl SpacewarsScenario {
                 .motion(state.physics.planet_body(0))
                 .map_or(Vec2::ZERO, |m| m.linear_velocity);
             pad.record_flight(
+                &state.physics.world,
+                &state.planets[0],
+                planet_vel,
+                state.config.delta_time(),
+            );
+        }
+        if let Some(heavy) = &mut state.terrain.heavy_launch {
+            state.physics.world.clear_body_forces(heavy.booster.body());
+            let planet_vel = state
+                .physics
+                .world
+                .motion(state.physics.planet_body(0))
+                .map_or(Vec2::ZERO, |m| m.linear_velocity);
+            heavy.record_flight(
                 &state.physics.world,
                 &state.planets[0],
                 planet_vel,
@@ -3037,6 +3055,13 @@ fn apply_world_gravity_with_pilots(
             pad.tank
                 .as_ref()
                 .map(engine_rapier::thruster::PropellantTank::body)
+        }))
+        .chain(terrain.heavy_launch.iter().flat_map(|heavy| {
+            [
+                heavy.pad.sled.body(),
+                heavy.booster.body(),
+                heavy.tank.body(),
+            ]
         }))
         .chain(
             terrain

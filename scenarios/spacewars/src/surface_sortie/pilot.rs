@@ -126,6 +126,8 @@ pub struct PilotObservationV1 {
     pub workshop: Option<WorkshopObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub launch: Option<LaunchObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heavy_launch: Option<HeavyLaunchObservation>,
     pub actor_up: Vec2,
     pub supported_planet: Option<usize>,
     pub balanced: bool,
@@ -271,6 +273,7 @@ impl SurfaceSortieState {
             field_build: self.field_build(player),
             workshop: self.workshop(player),
             launch: self.launch(player),
+            heavy_launch: self.heavy_launch(player),
             actor_up: snapshot.map_or(Vec2::Y, |s| s.up),
             supported_planet: self.pilot_support_planet(player),
             balanced: snapshot.is_some_and(|s| s.balance == SpacelingBalance::Balanced),

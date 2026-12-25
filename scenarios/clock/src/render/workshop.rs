@@ -28,7 +28,7 @@ pub(super) fn engine(
     );
 }
 
-fn exhaust(frame: &mut RenderFrame, bounds: Bounds, nozzle: Vec2, out: Vec2, tick: u64) {
+pub(super) fn exhaust(frame: &mut RenderFrame, bounds: Bounds, nozzle: Vec2, out: Vec2, tick: u64) {
     let t = tick as f32;
     let across = Vec2::new(-out.y, out.x);
     let height =

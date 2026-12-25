@@ -26,7 +26,11 @@ pub mod compatibility;
 pub mod destination_cover;
 mod field_trial;
 pub use field_trial::FieldBuildObservation;
+pub(crate) mod heavy_launch;
+pub use engine_rapier::spaceling::shelter::crew_launch::{CrewLaunchStage, CrewLauncher};
+pub use heavy_launch::HeavyLaunchObservation;
 pub(crate) mod launch;
+pub use engine_rapier::spaceling::shelter::launch::{LaunchStage, Launcher};
 pub use launch::{LaunchObservation, TankObservation};
 pub(crate) mod workshop;
 pub use workshop::WorkshopObservation;
@@ -539,6 +543,8 @@ pub struct SurfaceSortieObservation {
     pub workshop: Option<WorkshopObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub launch: Option<LaunchObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heavy_launch: Option<HeavyLaunchObservation>,
     pub ship_position: Vec2,
     pub ship_health: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -683,6 +689,7 @@ impl SurfaceSortieState {
             field_build: self.field_build(player),
             workshop: self.workshop(player),
             launch: self.launch(player),
+            heavy_launch: self.heavy_launch(player),
             ship_position: ship.position,
             ship_health: ship.life,
             pilot_vitals: self.pilots[player].vitals,
@@ -1175,6 +1182,8 @@ impl Scenario for SurfaceSortieScenario {
                 state.control_workshop(player, dt.as_secs_f32());
             } else if state.is_launch_trial() {
                 state.control_launch(player, dt.as_secs_f32());
+            } else if state.is_crewed_escape_trial() {
+                state.control_heavy_launch(player, dt.as_secs_f32());
             }
         }
         state.update_base_doors();

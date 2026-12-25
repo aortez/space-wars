@@ -266,6 +266,7 @@ impl SpacelingAssembly {
             || collider.entity == self.body.entity
             || !facing.is_finite()
             || facing == 0.0
+            || self.harness(world).is_some()
             || self.grip(world).is_some()
         {
             return None;

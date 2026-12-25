@@ -563,6 +563,9 @@ pub struct ClockConfig {
     pub water_lab: ClockWaterLab,
     /// Development-only arena fixtures, residents from the run's start.
     pub arena_fixture: arena_fixture::FixtureStart,
+    /// A live Clock may recover Christmas morning gifts after a reboot.
+    /// Caller-directed previews start on clear ground.
+    pub restore_presents: bool,
     /// Development-only: where the run's first chess match starts.
     pub chess_fixture: chess::Fixture,
     /// Explicit reproducible full-sun fixture; ordinary Clock remains dim.
@@ -613,6 +616,7 @@ impl Default for ClockConfig {
             duck_direct_flap_landing: false,
             water_lab: ClockWaterLab::Off,
             arena_fixture: arena_fixture::FixtureStart::None,
+            restore_presents: true,
             chess_fixture: chess::Fixture::None,
             favorable_grass_fixture: false,
             ceiling_sunlight: true,
@@ -649,6 +653,7 @@ impl ClockConfig {
             duck_direct_flap_landing: self.duck_direct_flap_landing,
             water_lab: self.water_lab,
             arena_fixture: self.arena_fixture,
+            restore_presents: self.restore_presents,
             chess_fixture: self.chess_fixture,
             favorable_grass_fixture: self.favorable_grass_fixture,
             ceiling_sunlight: self.ceiling_sunlight,
@@ -3594,7 +3599,8 @@ impl ClockState {
             // before restoring the wrapped presents under the tree so initial
             // `Duration::ZERO` syncs and immediate startup pause/configuration
             // changes never leave unexpected bodies in `ClockArena`.
-            if let Some(reading) = self.reading
+            if self.config.restore_presents
+                && let Some(reading) = self.reading
                 && let Some(date) = reading.date
                 && self.heard_the_time()
                 && self.schedule.tick >= presents::REBOOT_RESTORE_DELAY_TICKS

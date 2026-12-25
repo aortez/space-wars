@@ -2072,6 +2072,7 @@ mod tests {
                 perch: None,
                 wood_trip: None,
                 workshop: None,
+                launch: None,
                 flags: 0,
                 flights: 0,
                 energy_milli: 1000,

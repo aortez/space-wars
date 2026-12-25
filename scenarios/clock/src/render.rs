@@ -30,6 +30,7 @@ mod frame;
 mod glow;
 pub(crate) mod grass_inspection;
 mod lamp;
+mod launch;
 mod life;
 pub(crate) mod lightning;
 mod magpie;

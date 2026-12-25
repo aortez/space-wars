@@ -37,7 +37,19 @@ pub(super) fn target(
     let (center, height) = if let Some(snapshot) = snapshot {
         let pilot = snapshot.motion.position;
         let ship_center = ship.position + physics::ship_pivot(ship.form);
-        if let Some(pad) = state.launch(player) {
+        if let Some(pad) = state.heavy_launch(player) {
+            if pad.airborne {
+                let focus_pos = if pad.harnessed {
+                    pad.tank.position
+                } else {
+                    pilot
+                };
+                let height = (10.0 + pad.height.max(0.0) * 0.85).clamp(10.0, 210.0);
+                (focus_pos, height)
+            } else {
+                (pilot + snapshot.up * 0.8, 10.0)
+            }
+        } else if let Some(pad) = state.launch(player) {
             if pad.airborne {
                 let max_height = if pad.tank.is_some() { 180.0 } else { 48.0 };
                 let scale = if pad.tank.is_some() { 0.85 } else { 0.65 };
@@ -146,7 +158,15 @@ pub(super) fn target(
             )
         }
     };
-    let anchor = if let Some(pad) = state.launch(player)
+    let anchor = if let Some(pad) = state.heavy_launch(player)
+        && pad.airborne
+    {
+        render_point(if pad.harnessed {
+            pad.tank.position
+        } else {
+            snapshot.map_or(pad.tank.position, |s| s.motion.position)
+        })
+    } else if let Some(pad) = state.launch(player)
         && pad.airborne
     {
         render_point(pad.motor)

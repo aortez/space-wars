@@ -6,7 +6,10 @@ use engine_material::{Beam, Connection, WOOD};
 use engine_rapier::{
     spaceling::{
         joinery::{LaunchCradle, TimberPeg, VerticalFlight},
-        shelter::build::{FLOORBOARD_HALF, Fastening},
+        shelter::{
+            build::{FLOORBOARD_HALF, Fastening},
+            launch::{LaunchView, Launcher},
+        },
     },
     thruster::{self, PropellantTank, Thruster, tank},
     tree::{DRAG, LooseWood},
@@ -579,6 +582,47 @@ impl SurfaceSortieState {
             .launch
             .as_ref()
             .is_some_and(|pad| pad.tank.is_some())
+    }
+
+    fn launch_view(&self) -> Option<LaunchView<'_>> {
+        let pad = self.world.terrain.launch.as_ref()?;
+        Some(LaunchView {
+            cradle: pad.cradle,
+            jet: &pad.jet,
+            tank: pad.tank.as_ref(),
+            feedstock: &pad.feedstock,
+            airborne: pad.flight.is_some(),
+        })
+    }
+
+    /// Hand off a launch or escape pad to the canonical autonomous `Launcher`
+    /// controller without altering the pilot's grip or the physics world.
+    pub fn launch_controller(&self) -> Option<Launcher> {
+        let view = self.launch_view()?;
+        Some(Launcher::resume(
+            view,
+            self.pilots.first()?.body()?,
+            &self.world.physics.world,
+        ))
+    }
+
+    /// Compute one 60 Hz action packet from the canonical `Launcher` using
+    /// only ordinary on-foot hand, tool, and valve controls.
+    pub fn launcher_actions(&self, launcher: &mut Launcher) -> Option<[Action; 3]> {
+        let view = self.launch_view()?;
+        let pilot = self.pilots.first()?;
+        let input = launcher.decide(
+            view,
+            pilot.body()?,
+            &self.world.physics.world,
+            pilot.facing,
+            STEP.as_secs_f32(),
+        );
+        Some(SurfaceSortieAction::from_hand(input).with_launch(
+            pilot.owner,
+            launcher.tool_held(),
+            launcher.fire_held(),
+        ))
     }
 
     pub fn launch(&self, player: usize) -> Option<LaunchObservation> {
