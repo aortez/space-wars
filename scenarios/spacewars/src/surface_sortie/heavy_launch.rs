@@ -28,6 +28,9 @@ use engine_rapier::{
 };
 use engine_terrain::{Brush, EditMode, TerrainEdit};
 
+mod rendezvous;
+pub use rendezvous::{RendezvousLauncher, RendezvousStage};
+
 pub(crate) const LEFT_SILL: PhysicsId = PhysicsId::new(44_000);
 pub(crate) const RIGHT_SILL: PhysicsId = PhysicsId::new(44_001);
 pub(crate) const GANTRY_PIER: PhysicsId = PhysicsId::new(44_002);
@@ -42,6 +45,13 @@ const SILL_TOP: f32 = 2.0 * SILL_HALF_Y;
 const VENT_HALF: f32 = 0.21;
 const GANTRY_PIER_HEIGHT: f32 = 0.56;
 const STEP: Duration = Duration::from_nanos(16_666_667);
+/// Circular prograde (clockwise) starship orbit radius (`88 m` above the 60 m
+/// planet surface, where `v_circ ≈ 20.92 m/s` and `g ≈ 2.96 m/s²`).
+pub(crate) const RENDEZVOUS_ORBIT_RADIUS: f32 = 148.0;
+/// Starting phase offset (radians CCW of `pad_up` after pad settle) so the
+/// orbiting starship sweeps around the planet during assembly and enters the
+/// overhead prograde launch window on the very first pass after harness latch.
+const INITIAL_ORBIT_PHASE: f32 = -1.35;
 
 #[derive(Debug, Clone)]
 pub(crate) struct HeavyLaunch {
@@ -53,6 +63,7 @@ pub(crate) struct HeavyLaunch {
     pub(crate) tank: PropellantTank,
     pub(crate) feedstock: Vec<LooseWood>,
     pub(crate) flight: Option<CrewedFlight>,
+    pub(crate) orbital_target: bool,
     tool: Fastening,
     trigger: bool,
     steer: f32,
@@ -98,6 +109,13 @@ pub struct HeavyLaunchObservation {
     pub escape_speed: f32,
     pub specific_energy: f32,
     pub escaped: bool,
+    pub orbital_target: bool,
+    pub target_ship: Option<Vec2>,
+    pub target_hatch: Option<Vec2>,
+    pub target_distance: f32,
+    pub target_rel_speed: f32,
+    pub orbital_ready: bool,
+    pub boarded: bool,
 }
 
 fn solid(wood: LooseWood) -> ColliderId {
@@ -132,6 +150,41 @@ fn insert_wood_at(
     Some(wood)
 }
 
+fn place_ship_in_prograde_orbit(
+    s: &mut SurfaceSortieState,
+    pad_up: Vec2,
+    phase_ccw: f32,
+    radius: f32,
+) {
+    let dt = STEP.as_secs_f32();
+    let planet = &s.world.planets[0];
+    let mu = crate::GRAVITY * planet.mass / dt;
+    let radial = pad_up.rotate_radians(phase_ccw).normalized();
+    let center = planet.position + radial * radius;
+    let grav_pos = center - crate::SHIP_PIVOT;
+    let grav_r = (grav_pos - planet.position).length().max(1.0);
+    let grav_up = (grav_pos - planet.position) / grav_r;
+    // Clockwise prograde tangent matching exact orbital gravity radius.
+    let prograde = Vec2::new(grav_up.y, -grav_up.x);
+    let speed = libm::sqrtf(mu / grav_r);
+    let ship = &mut s.world.ships[0];
+    ship.dead = false;
+    ship.life = ship.life_max;
+    ship.form = ShipForm::Ship;
+    ship.position = center - crate::SHIP_PIVOT;
+    ship.velocity = prograde * speed;
+    ship.rotation_radians = rotation_for_direction(prograde);
+    ship.direction = prograde;
+    ship.omega = 0.0;
+    ship.set_thrust(0.0);
+    ship.set_turn(0.0);
+    ship.set_brake(0.0);
+    s.pilots[0].landing.phase = LandingPhase::Flying;
+    s.world
+        .physics
+        .reconcile_surface_vehicle(0, &s.world.ships[0]);
+}
+
 impl SurfaceSortieScenario {
     /// Start the opt-in Tier-2 crewed planetary escape trial on the rotating,
     /// destructible 60 m planet with an excavated exhaust trench, pegged timber
@@ -140,14 +193,36 @@ impl SurfaceSortieScenario {
     /// 45 kg heavy tank, two 75 kg workshop blocks, and a real structural crew
     /// harness so the 250.7 kg armored spaceling rides off the planet itself.
     pub fn init_crewed_escape_trial(seed: u64) -> Option<SurfaceSortieState> {
+        Self::init_heavy_launch_base(seed, false)
+    }
+
+    /// Start the opt-in orbital rendezvous and zero-g EVA starship boarding
+    /// trial: the exact same rotating heavy launch complex as
+    /// `init_crewed_escape_trial`, plus a live Spacewars starship orbiting in
+    /// a real circular prograde Keplerian orbit at `r = 148 m` (`88 m` above
+    /// the surface), phased upstream to pass overhead right as assembly ends.
+    pub fn init_crewed_rendezvous_trial(seed: u64) -> Option<SurfaceSortieState> {
+        Self::init_heavy_launch_base(seed, true)
+    }
+
+    fn init_heavy_launch_base(seed: u64, orbital_target: bool) -> Option<SurfaceSortieState> {
         let mut s =
             Self::init_material_surface(seed, 1, engine_terrain::TerrainSurface::Interpolated);
         s.world.physics.world.set_length_unit(1.0);
         s.claims.clear();
         s.enable_loose_terrain();
         s.pilots[0].recovery = None;
-        s.world.ships[0].dead = true;
-        s.world.ships[0].life = 0.;
+        if orbital_target {
+            place_ship_in_prograde_orbit(
+                &mut s,
+                Vec2::new(0.8, 0.6),
+                INITIAL_ORBIT_PHASE,
+                RENDEZVOUS_ORBIT_RADIUS,
+            );
+        } else {
+            s.world.ships[0].dead = true;
+            s.world.ships[0].life = 0.;
+        }
         Self::step(&mut s, &[], STEP);
 
         // Excavate a real rock exhaust trench + deep blast chamber so the
@@ -438,6 +513,7 @@ impl SurfaceSortieScenario {
             tank,
             feedstock,
             flight: None,
+            orbital_target,
             tool: Fastening::default(),
             trigger: false,
             steer: 0.0,
@@ -453,6 +529,16 @@ impl SurfaceSortieScenario {
         s.world.physics.material_queries_dirty = true;
         for _ in 0..45 {
             Self::step(&mut s, &[], STEP);
+        }
+        if orbital_target {
+            let settled_frame = s.planet_motion(0);
+            let settled_pad_up = local_up.rotate_radians(settled_frame.angle);
+            place_ship_in_prograde_orbit(
+                &mut s,
+                settled_pad_up,
+                INITIAL_ORBIT_PHASE,
+                RENDEZVOUS_ORBIT_RADIUS,
+            );
         }
         Some(s)
     }
@@ -532,6 +618,14 @@ impl SurfaceSortieState {
         self.world.terrain.heavy_launch.is_some()
     }
 
+    pub fn is_crewed_rendezvous_trial(&self) -> bool {
+        self.world
+            .terrain
+            .heavy_launch
+            .as_ref()
+            .is_some_and(|h| h.orbital_target)
+    }
+
     fn crew_launch_view(&self) -> Option<CrewLaunchView<'_>> {
         let heavy = self.world.terrain.heavy_launch.as_ref()?;
         Some(CrewLaunchView {
@@ -573,18 +667,38 @@ impl SurfaceSortieState {
         ))
     }
 
+    /// Hand off the orbital rendezvous mission to the closed-loop
+    /// `RendezvousLauncher` without altering the pilot or physics world.
+    pub fn rendezvous_controller(&self) -> Option<RendezvousLauncher> {
+        RendezvousLauncher::resume(self)
+    }
+
+    /// Compute one 60 Hz action packet from `RendezvousLauncher` using only
+    /// ordinary surface, tool, valve, transfer, and ship flight controls.
+    pub fn rendezvous_launcher_actions(
+        &self,
+        launcher: &mut RendezvousLauncher,
+    ) -> Option<[Action; 3]> {
+        launcher.actions(self)
+    }
+
     pub fn heavy_launch(&self, player: usize) -> Option<HeavyLaunchObservation> {
         let heavy = self.world.terrain.heavy_launch.as_ref()?;
         let world = &self.world.physics.world;
         let sled_pose = world.motion(heavy.pad.sled.body())?;
         let booster_pose = world.motion(heavy.booster.body())?;
         let tank_pose = world.motion(heavy.tank.body())?;
-        let pilot = self.pilots.get(player)?.body()?;
+        let pilot_seat = self.pilots.get(player)?;
+        let pilot = pilot_seat.body();
+        let boarded = pilot_seat.aboard_ship();
+        if pilot.is_none() && !boarded {
+            return None;
+        }
         let planet_center = self.world.planets[0].position;
         let queries_ok = !self.world.physics.material_queries_dirty;
         let sled_locked = heavy.pad.sled_locked(world);
         let mounted = heavy.pad.mounted(world, &heavy.booster, &heavy.tank);
-        let harnessed = heavy.pad.harnessed(pilot, world, &heavy.tank);
+        let harnessed = pilot.is_some_and(|body| heavy.pad.harnessed(body, world, &heavy.tank));
         let all_joints = [
             heavy.sills[0].foot,
             heavy.sills[1].foot,
@@ -603,6 +717,22 @@ impl SurfaceSortieState {
             burn_seconds: heavy.tank.burn_seconds(),
         };
         let remaining = heavy.booster.remaining() + heavy.tank.burn_seconds();
+        let ship = &self.world.ships[pilot_seat.vehicle.0];
+        let target_ship = (heavy.orbital_target && !ship.dead).then(|| {
+            world
+                .motion(self.world.physics.ship_body(pilot_seat.vehicle.0))
+                .map_or(ship.position + physics::ship_pivot(ship.form), |m| {
+                    m.position
+                })
+        });
+        let approach = if heavy.orbital_target {
+            self.orbital_hatch_approach(player)
+        } else {
+            None
+        };
+        let orbital_ready = heavy.orbital_target
+            && !boarded
+            && self.ship_readiness(player) == TransferResult::Ready;
         Some(HeavyLaunchObservation {
             sled: sled_pose.position,
             sled_angle: sled_pose.angle,
@@ -622,7 +752,8 @@ impl SurfaceSortieState {
             harnessed,
             ready: queries_ok
                 && heavy.flight.is_none()
-                && heavy.pad.ready(pilot, world, &heavy.booster, &heavy.tank),
+                && pilot
+                    .is_some_and(|body| heavy.pad.ready(body, world, &heavy.booster, &heavy.tank)),
             exhaust_clear: queries_ok && heavy.booster.exhaust_clear(world),
             broken: all_joints
                 .into_iter()
@@ -645,6 +776,13 @@ impl SurfaceSortieState {
             escape_speed: heavy.escape_speed,
             specific_energy: heavy.specific_energy,
             escaped: heavy.escaped,
+            orbital_target: heavy.orbital_target,
+            target_ship,
+            target_hatch: approach.map(|(h, _, _, _)| h),
+            target_distance: approach.map_or(0.0, |(_, d, _, _)| d),
+            target_rel_speed: approach.map_or(0.0, |(_, _, _, v)| v),
+            orbital_ready,
+            boarded,
         })
     }
 
