@@ -494,7 +494,10 @@ impl SurfaceSortieState {
                 "Landing assist",
                 "Rear first; ease onto both feet",
             )),
-            LandingPhase::Flying => None,
+            LandingPhase::Flying => o
+                .heavy_launch
+                .filter(|pad| pad.orbital_target && pad.boarded)
+                .map(heavy_launch_prompt),
         }
     }
 
@@ -847,6 +850,12 @@ fn launch_prompt(pad: LaunchObservation) -> HudPrompt {
 }
 
 fn heavy_launch_prompt(pad: HeavyLaunchObservation) -> HudPrompt {
+    if pad.orbital_target && pad.boarded {
+        return HudPrompt::new(
+            "STARSHIP BOARDED",
+            "Space / A thrusts · A/D turns · S brakes · R restarts",
+        );
+    }
     if pad.broken {
         return HudPrompt::warning("Pad failed", "Stay clear · R restarts");
     }
@@ -856,6 +865,52 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation) -> HudPrompt {
         } else {
             0.
         };
+        if pad.orbital_target {
+            if pad.orbital_ready {
+                return HudPrompt::new(
+                    format!("AIRLOCK READY  {:.1} m", pad.target_distance),
+                    format!(
+                        "Press X / B to board starship · Rel {:.1} m/s",
+                        pad.target_rel_speed
+                    ),
+                );
+            }
+            if !pad.harnessed {
+                return HudPrompt::new(
+                    format!(
+                        "ORBITAL EVA  {:.1} m · {:.1} m/s",
+                        pad.target_distance, pad.target_rel_speed
+                    ),
+                    "A/D + Space suit RCS · X / B boards within 5 m & 8 m/s · R restarts",
+                );
+            }
+            if pad.burning {
+                return HudPrompt::new(
+                    format!(
+                        "Orbital burn  {:.0} m · Ship {:.0} m",
+                        pad.height.max(0.),
+                        pad.target_distance
+                    ),
+                    format!(
+                        "{:.0}/{:.0} kg fuel · D pitches CW · Release K for MECO",
+                        pad.tank.fuel * 1000.,
+                        pad.tank.capacity * 1000.
+                    ),
+                )
+                .progress(fuel_frac);
+            }
+            return HudPrompt::new(
+                format!(
+                    "Orbital coast  {:.0} m · Ship {:.0} m",
+                    pad.height.max(0.),
+                    pad.target_distance
+                ),
+                format!(
+                    "Rel {:.1} m/s · Tap S / Down near apogee to separate for EVA",
+                    pad.target_rel_speed
+                ),
+            );
+        }
         if pad.escaped {
             let title = if pad.harnessed {
                 format!("CREWED ESCAPE  {:.0} m", pad.height.max(0.))
@@ -924,6 +979,15 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation) -> HudPrompt {
     }
     if pad.harnessed {
         if pad.ready {
+            if pad.orbital_target {
+                return HudPrompt::new(
+                    format!("Crew strapped in · Ship {:.0} m", pad.target_distance),
+                    format!(
+                        "Wait for overhead pass · Hold X / K ({:.0} kg) · D pitches CW",
+                        pad.tank.fuel * 1000.
+                    ),
+                );
+            }
             return HudPrompt::new(
                 "Crew strapped in · ready",
                 format!(

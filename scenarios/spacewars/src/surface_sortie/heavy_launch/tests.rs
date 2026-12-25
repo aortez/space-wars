@@ -276,3 +276,299 @@ fn crewed_gimbal_steering_and_cratered_pad_halt_work_honestly() {
     let resumed = cratered.crew_launch_controller().unwrap();
     assert_eq!(resumed.stage(), CrewLaunchStage::Stopped);
 }
+
+#[test]
+fn autonomous_orbital_rendezvous_separates_performs_eva_boards_starship_and_flies_away() {
+    let mut state = SurfaceSortieScenario::init_crewed_rendezvous_trial(42)
+        .expect("orbital rendezvous pad initializes");
+    assert!(state.is_crewed_rendezvous_trial());
+    assert!(!state.world.ships[0].dead);
+    assert_eq!(state.location(0), PilotLocation::OnFoot);
+
+    let start = state.heavy_launch(0).expect("heavy launch observation");
+    assert!(start.orbital_target);
+    assert!(!start.boarded);
+    let planet_center = state.world.planets[0].position;
+    let ship0 = start.target_ship.expect("orbiting starship present");
+    let start_orbit_r = ship0.distance_to(planet_center);
+    assert!(
+        (start_orbit_r - RENDEZVOUS_ORBIT_RADIUS).abs() < 1.0,
+        "expected circular orbit at r={RENDEZVOUS_ORBIT_RADIUS}, got {start_orbit_r:.2}"
+    );
+
+    let mut launcher = state
+        .rendezvous_controller()
+        .expect("rendezvous controller initializes");
+    assert!(matches!(launcher.stage(), RendezvousStage::Assemble(_)));
+
+    let mut saw_wait = false;
+    let mut saw_turn = false;
+    let mut saw_coast = false;
+    let mut saw_separate = false;
+    let mut saw_eva = false;
+    let mut saw_board = false;
+    let mut saw_aboard = false;
+    let mut energy_before_eva = 1.0_f32;
+    let mut energy_at_board = 1.0_f32;
+    let mut wait_start_tick = 0_u64;
+    let mut liftoff_tick = 0_u64;
+    let mut sep_info = String::new();
+    let mut min_eva_dist = f32::INFINITY;
+    let mut min_eva_rel_speed = f32::INFINITY;
+
+    for _ in 0..8500 {
+        let prev = launcher.stage();
+        let actions = state
+            .rendezvous_launcher_actions(&mut launcher)
+            .expect("rendezvous actions");
+        let stage = launcher.stage();
+        if stage != prev {
+            match stage {
+                RendezvousStage::WaitWindow => {
+                    saw_wait = true;
+                    wait_start_tick = state.tick();
+                }
+                RendezvousStage::GravityTurn => {
+                    saw_turn = true;
+                    liftoff_tick = state.tick();
+                }
+                RendezvousStage::Coast => saw_coast = true,
+                RendezvousStage::Separate => {
+                    saw_separate = true;
+                    if let Some(snap) = state.spaceling_snapshot(0) {
+                        energy_before_eva = snap.energy;
+                        let obs = state.heavy_launch(0).unwrap();
+                        let rel = snap.motion.position - planet_center;
+                        let r = rel.length();
+                        let up = rel / r;
+                        let tang = Vec2::new(up.y, -up.x);
+                        let vr = snap.motion.linear_velocity.dot(up);
+                        let vt = snap.motion.linear_velocity.dot(tang);
+                        let ship_p = obs.target_ship.unwrap() - planet_center;
+                        let phase_ccw =
+                            libm::atan2f(rel.x * ship_p.y - rel.y * ship_p.x, rel.dot(ship_p));
+                        sep_info = format!(
+                            "sep@tick={} r={r:.1} vr={vr:.1} vt={vt:.1} phase_ccw={phase_ccw:+.2} dist={:.1} rel_v={:.1} fuel={:.3}",
+                            state.tick(),
+                            obs.target_distance,
+                            obs.target_rel_speed,
+                            obs.tank.fuel
+                        );
+                    }
+                }
+                RendezvousStage::EvaApproach => saw_eva = true,
+                RendezvousStage::BoardShip => {
+                    saw_board = true;
+                    if let Some(snap) = state.spaceling_snapshot(0) {
+                        energy_at_board = snap.energy;
+                    }
+                }
+                RendezvousStage::AboardFlight => saw_aboard = true,
+                _ => {}
+            }
+        }
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        assert_ne!(
+            launcher.stage(),
+            RendezvousStage::Stopped,
+            "RendezvousLauncher halted unexpectedly at tick {} (prev={:?}, obs={:?}, ship_dead={})",
+            state.tick(),
+            prev,
+            state.heavy_launch(0),
+            state.world.ships[0].dead
+        );
+        if matches!(
+            launcher.stage(),
+            RendezvousStage::EvaApproach | RendezvousStage::BoardShip
+        ) {
+            let obs = state.heavy_launch(0).unwrap();
+            min_eva_dist = min_eva_dist.min(obs.target_distance);
+            min_eva_rel_speed = min_eva_rel_speed.min(obs.target_rel_speed);
+        }
+        if launcher.stage() == RendezvousStage::Complete {
+            break;
+        }
+    }
+
+    let end = state
+        .heavy_launch(0)
+        .expect("heavy launch remains observable after boarding");
+    let final_ship_r = state
+        .world
+        .physics
+        .world
+        .motion(state.world.physics.ship_body(0))
+        .unwrap()
+        .position
+        .distance_to(state.world.planets[0].position);
+    let booster_r = end.booster.distance_to(state.world.planets[0].position);
+
+    assert_eq!(
+        launcher.stage(),
+        RendezvousStage::Complete,
+        "did not finish orbital rendezvous: stage={:?}, tick={}, wait_start={}, liftoff={}, {sep_info}, min_eva_dist={:.2} m, min_eva_rel_v={:.2} m/s, obs={:?}",
+        launcher.stage(),
+        state.tick(),
+        wait_start_tick,
+        liftoff_tick,
+        min_eva_dist,
+        min_eva_rel_speed,
+        end
+    );
+    assert!(
+        saw_wait && saw_turn && saw_coast && saw_separate && saw_eva && saw_board && saw_aboard,
+        "expected every mission stage: wait={saw_wait} turn={saw_turn} coast={saw_coast} sep={saw_separate} eva={saw_eva} board={saw_board} aboard={saw_aboard}"
+    );
+    assert!(
+        liftoff_tick.saturating_sub(wait_start_tick) < 900,
+        "starship should pass into launch window on the first pass after assembly (waited {} ticks)",
+        liftoff_tick.saturating_sub(wait_start_tick)
+    );
+    assert!(
+        energy_at_board < energy_before_eva && energy_at_board > 0.05,
+        "microgravity EVA should spend real suit energy with margin: before={energy_before_eva:.3}, at_board={energy_at_board:.3}"
+    );
+    assert!(end.boarded && !end.harnessed);
+    assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
+    assert!(state.spaceling_snapshot(0).is_none());
+    assert!(
+        booster_r > 85.0,
+        "spent booster should remain drifting in space after separation, r={booster_r:.1} m"
+    );
+    assert!(
+        final_ship_r > RENDEZVOUS_ORBIT_RADIUS + 18.0,
+        "boarded starship should climb away under its own engine, final r={final_ship_r:.1} m"
+    );
+}
+
+#[test]
+fn orbital_boarding_gate_refuses_harnessed_far_or_fast_approaches_and_accepts_matched_eva() {
+    let mut state = SurfaceSortieScenario::init_crewed_rendezvous_trial(42)
+        .expect("orbital rendezvous pad initializes");
+
+    // 1. On the ground, the orbiting ship is not landed -> ShipNotSettled.
+    assert_eq!(state.try_transfer(0), TransferResult::ShipNotSettled);
+
+    // 2. While strapped into the booster harness at orbital altitude right
+    //    beside a real hull hatch, the orbital boarding gate refuses boarding
+    //    (MustBeSupported) until the pilot explicitly unlatches the harness.
+    let hatches = state.ship_hatches(0).expect("orbiting hatches");
+    let ship_motion = state
+        .world
+        .physics
+        .world
+        .motion(state.world.physics.ship_body(0))
+        .unwrap();
+    let pilot_body = state.pilots[0].body().unwrap().body();
+    let tank_body = state
+        .world
+        .terrain
+        .heavy_launch
+        .as_ref()
+        .unwrap()
+        .tank
+        .body();
+    let harness_joint = state
+        .world
+        .terrain
+        .heavy_launch
+        .as_ref()
+        .unwrap()
+        .pad
+        .harness;
+    assert!(state.world.physics.world.set_pose(
+        tank_body,
+        hatches[0] + Vec2::new(1.0, -0.8),
+        0.0,
+        true
+    ));
+    assert!(state.world.physics.world.set_pose(
+        pilot_body,
+        hatches[0] + Vec2::new(1.0, 0.0),
+        0.0,
+        true
+    ));
+    assert!(state.world.physics.world.set_velocity(
+        pilot_body,
+        ship_motion.linear_velocity,
+        0.0,
+        true
+    ));
+    state
+        .world
+        .physics
+        .world
+        .insert_connection(
+            harness_joint,
+            engine_rapier::world::ConnectionSpec {
+                root_body: tank_body,
+                body: pilot_body,
+                root: hatches[0] + Vec2::new(1.0, -0.4),
+                axis: Vec2::Y,
+                connection: engine_material::Connection::new(
+                    engine_material::HULL,
+                    engine_material::Beam::new(0.25, 0.25, 0.4),
+                )
+                .unwrap(),
+                bends: false,
+            },
+        )
+        .unwrap();
+    assert!(
+        state.pilots[0]
+            .body_mut()
+            .unwrap()
+            .attach_harness(&mut state.world.physics.world, harness_joint)
+    );
+    assert_eq!(state.try_transfer(0), TransferResult::MustBeSupported);
+    assert!(
+        state.pilots[0]
+            .body_mut()
+            .unwrap()
+            .detach_harness(&mut state.world.physics.world)
+    );
+
+    // 3. Unharnessed at orbital altitude, 15 m away (> 5.0 m) -> TooFar.
+    assert!(state.world.physics.world.set_pose(
+        pilot_body,
+        hatches[0] + Vec2::new(15.0, 0.0),
+        0.0,
+        true
+    ));
+    assert!(state.world.physics.world.set_velocity(
+        pilot_body,
+        ship_motion.linear_velocity,
+        0.0,
+        true
+    ));
+    assert_eq!(state.try_transfer(0), TransferResult::TooFar);
+
+    // 4. Within 2.0 m of real hull hatch, but flying past at 14 m/s (> 8.0 m/s)
+    //    -> MustBeSupported.
+    assert!(state.world.physics.world.set_pose(
+        pilot_body,
+        hatches[0] + Vec2::new(2.0, 0.0),
+        0.0,
+        true
+    ));
+    assert!(state.world.physics.world.set_velocity(
+        pilot_body,
+        ship_motion.linear_velocity + Vec2::new(14.0, 0.0),
+        0.0,
+        true
+    ));
+    assert_eq!(state.try_transfer(0), TransferResult::MustBeSupported);
+
+    // 5. Within 2.0 m of real hull hatch AND velocity matched (1.5 m/s <= 8.0 m/s)
+    //    -> Boarded into PilotLocation::Aboard(VehicleId(0))!
+    assert!(state.world.physics.world.set_velocity(
+        pilot_body,
+        ship_motion.linear_velocity + Vec2::new(1.5, 0.0),
+        0.0,
+        true
+    ));
+    assert!(state.heavy_launch(0).unwrap().orbital_ready);
+    assert_eq!(state.try_transfer(0), TransferResult::Boarded);
+    assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
+    assert!(state.heavy_launch(0).unwrap().boarded);
+}

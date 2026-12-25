@@ -355,3 +355,99 @@ fn a_tapped_jump_keeps_its_height_and_jetpack_clone_replays() {
         assert_eq!(actor.jetpack(), copy.jetpack());
     }
 }
+
+#[test]
+fn microgravity_eva_applies_newtonian_rcs_without_phantom_drag_or_speed_caps() {
+    let mut world = PhysicsWorld::new(PhysicsWorldConfig::default());
+    let spec = SpacelingSpec::default();
+    let mut actor = SpacelingAssembly::insert(
+        &mut world,
+        PhysicsId::new(9),
+        Vec2::new(0.0, 148.0),
+        0.0,
+        spec,
+    )
+    .unwrap();
+    assert!(actor.equip_jetpack(1.0));
+    let initial_vel = Vec2::new(21.0, 12.0);
+    assert!(world.set_velocity(actor.body(), initial_vel, 0.0, true));
+
+    // Weak orbital gravity (~2.96 m/s², below MICROGRAVITY_EVA_MAX_G).
+    let orbital_gravity = Vec2::new(0.0, -3.0);
+
+    // Coasting with zero control keeps tangential velocity strictly unchanged
+    // (no braking back toward stale launch-pad reference velocity).
+    for _ in 0..30 {
+        tick(
+            &mut world,
+            &mut actor,
+            SpacelingControl::default(),
+            orbital_gravity,
+        );
+    }
+    let coast_vel = world.motion(actor.body()).unwrap().linear_velocity;
+    assert!(
+        (coast_vel.x - initial_vel.x).abs() < 1e-4,
+        "tangential velocity must not damp in microgravity: {coast_vel:?}"
+    );
+    assert!(
+        (coast_vel.y - (initial_vel.y + orbital_gravity.y * 30.0 * DT)).abs() < 1e-3,
+        "radial velocity should follow pure gravity: {coast_vel:?}"
+    );
+    assert_eq!(actor.energy(), 1.0);
+    assert!(!actor.jetpack().unwrap().active);
+
+    // Firing radial + tangential EVA RCS adds real Newtonian Δv beyond
+    // surface RISE_SPEED / AIR_SPEED caps and drains suit energy proportionally.
+    let burn_ticks = 30;
+    let eva_cmd = SpacelingControl {
+        walk: 1.0,
+        jump_held: true,
+    };
+    for _ in 0..burn_ticks {
+        tick(&mut world, &mut actor, eva_cmd, orbital_gravity);
+        assert!(actor.jetpack().unwrap().active);
+    }
+    let after_vel = world.motion(actor.body()).unwrap().linear_velocity;
+    let burn_t = burn_ticks as f32 * DT;
+    let expected_dv_x = crate::spaceling::jetpack::AIR_ACCELERATION * burn_t;
+    let expected_dv_y = (crate::spaceling::jetpack::THRUST + orbital_gravity.y) * burn_t;
+    assert!(
+        (after_vel.x - (coast_vel.x + expected_dv_x)).abs() < 0.05,
+        "after_vel.x={} expected={}",
+        after_vel.x,
+        coast_vel.x + expected_dv_x
+    );
+    assert!(
+        (after_vel.y - (coast_vel.y + expected_dv_y)).abs() < 0.05,
+        "after_vel.y={} expected={}",
+        after_vel.y,
+        coast_vel.y + expected_dv_y
+    );
+    let expected_dv_mag = Vec2::new(
+        crate::spaceling::jetpack::AIR_ACCELERATION,
+        crate::spaceling::jetpack::THRUST,
+    )
+    .length()
+        * burn_t;
+    let expected_energy_used = expected_dv_mag
+        / (crate::spaceling::jetpack::THRUST * crate::spaceling::jetpack::BURN_SECONDS);
+    assert!(
+        (1.0 - actor.energy() - expected_energy_used).abs() < 0.01,
+        "energy_used={} expected={expected_energy_used}",
+        1.0 - actor.energy()
+    );
+
+    // Once energy is depleted, microgravity RCS produces zero phantom steering.
+    assert!(actor.set_energy(0.0));
+    let depleted_vel = world.motion(actor.body()).unwrap().linear_velocity;
+    for _ in 0..15 {
+        tick(&mut world, &mut actor, eva_cmd, orbital_gravity);
+        assert!(!actor.jetpack().unwrap().active);
+    }
+    let drift_vel = world.motion(actor.body()).unwrap().linear_velocity;
+    assert!(
+        (drift_vel.x - depleted_vel.x).abs() < 1e-4,
+        "depleted suit must not air-swim in vacuum: {drift_vel:?} vs {depleted_vel:?}"
+    );
+}

@@ -395,6 +395,14 @@ impl SpacelingAssembly {
         self.expected_velocity = None;
         self.jump_cut_armed = false;
         self.pending_get_up = false;
+        if let Some(motion) = world.motion(self.body) {
+            self.air_reference_velocity = motion.linear_velocity;
+            if let Some(pack) = &mut self.jetpack {
+                pack.reference_velocity = motion.linear_velocity;
+                pack.active = false;
+                pack.armed = false;
+            }
+        }
         removed
     }
 
@@ -544,6 +552,12 @@ impl SpacelingAssembly {
             // The harness connection failed or was externally removed; resume
             // ordinary rigid-body balance and flight from the live state.
             self.harness = None;
+            if let Some(motion) = physics.motion(self.body) {
+                self.air_reference_velocity = motion.linear_velocity;
+                if let Some(pack) = &mut self.jetpack {
+                    pack.reference_velocity = motion.linear_velocity;
+                }
+            }
         }
         let Some(snapshot) = self.snapshot(physics) else {
             return false;
@@ -659,6 +673,43 @@ impl SpacelingAssembly {
         };
         let normal = snapshot.support.map_or(self.up, |contact| contact.normal);
         let tangent = right(normal);
+        let microgravity_eva = !snapshot.grounded()
+            && !recovering
+            && !self.swim.active
+            && !self.swim.blocks_jetpack()
+            && gravity.length() < jetpack::MICROGRAVITY_EVA_MAX_G
+            && self.jetpack.is_some();
+        if microgravity_eva {
+            // Orbital / microgravity EVA suit RCS: apply pure Newtonian thrust
+            // deltas along local tangent (`walk`) and local outward radial
+            // (`jump_held`), consuming real suit energy with zero phantom drag
+            // or launch-pad speed caps when coasting.
+            if let Some(pack) = &mut self.jetpack {
+                let tangent_accel = tangent * (walk * jetpack::AIR_ACCELERATION);
+                let radial_accel = if control.jump_held {
+                    self.up * jetpack::THRUST
+                } else {
+                    Vec2::ZERO
+                };
+                let desired_dv = (tangent_accel + radial_accel) * dt;
+                let dv_mag = desired_dv.length();
+                let max_dv = self.energy * jetpack::THRUST * jetpack::BURN_SECONDS;
+                if dv_mag > 1e-6 && max_dv > 0.0 {
+                    let scale = (max_dv / dv_mag).min(1.0);
+                    physics.apply_velocity_delta(self.body, desired_dv * scale, true);
+                    let burn = (dv_mag * scale) / jetpack::THRUST;
+                    self.energy = (self.energy - burn / jetpack::BURN_SECONDS).max(0.0);
+                    pack.burn_seconds += burn;
+                    pack.active = true;
+                    pack.armed = true;
+                    self.jump_cut_armed = false;
+                }
+            }
+            self.expected_velocity = physics
+                .motion(self.body)
+                .map(|motion| motion.linear_velocity + gravity * dt);
+            return false;
+        }
         let acceleration = if snapshot.grounded() {
             if self.held.is_some() && walk != 0.0 {
                 // Ease into a pull. Full acceleration jerks a heavy load

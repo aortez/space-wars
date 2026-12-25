@@ -44,8 +44,22 @@ pub(super) fn target(
                 } else {
                     pilot
                 };
-                let height = (10.0 + pad.height.max(0.0) * 0.85).clamp(10.0, 210.0);
-                (focus_pos, height)
+                if pad.orbital_target
+                    && let Some(target) = pad.target_ship
+                {
+                    let dist = focus_pos.distance_to(target);
+                    if !pad.harnessed || dist < 110.0 {
+                        let mid = (focus_pos + target) * 0.5;
+                        let height = (dist * 1.45 + 18.0).clamp(26.0, 210.0);
+                        (mid, height)
+                    } else {
+                        let height = (10.0 + pad.height.max(0.0) * 0.85).clamp(10.0, 210.0);
+                        (focus_pos, height)
+                    }
+                } else {
+                    let height = (10.0 + pad.height.max(0.0) * 0.85).clamp(10.0, 210.0);
+                    (focus_pos, height)
+                }
             } else {
                 (pilot + snapshot.up * 0.8, 10.0)
             }
@@ -160,6 +174,7 @@ pub(super) fn target(
     };
     let anchor = if let Some(pad) = state.heavy_launch(player)
         && pad.airborne
+        && !pad.boarded
     {
         render_point(if pad.harnessed {
             pad.tank.position
