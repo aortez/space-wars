@@ -2432,6 +2432,53 @@ pub struct ClockLaunch {
     pub departed: bool,
 }
 
+/// What the stranded pilot is doing on an elevated Tier-2 heavy launch complex
+/// and two-stage crewed escape out the top of the Clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockCrewLaunchStage {
+    ApproachSled,
+    GripSled,
+    RollSled,
+    LockSled,
+    ClimbGantry,
+    GripTank,
+    SeatTank,
+    ClampTank,
+    FetchBlock,
+    CarryBlock,
+    PressBlock,
+    BoardTank,
+    LatchHarness,
+    Ignite,
+    BoosterBurn,
+    StageSeparation,
+    JetpackClimb,
+    Escaped,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockCrewLaunch {
+    pub stage: ClockCrewLaunchStage,
+    /// Propellant currently stored in the heavy rocket tank, in grams.
+    pub fuel_grams: u32,
+    /// The heavy booster delivered thrust during this physics step.
+    pub firing: bool,
+    /// The pilot's real structural crew harness is bolted to the heavy tank.
+    pub harnessed: bool,
+    /// The crewed stack has lifted off the heavy trestle into vertical flight.
+    pub airborne: bool,
+    /// Stage 1 burned out and the pilot unlatched into Stage-2 suit-jetpack climb.
+    pub separated: bool,
+    /// Pilot altitude above the heavy trestle deck in millimeters.
+    pub height_milli: i32,
+    /// Highest altitude reached above the heavy trestle deck in millimeters.
+    pub apogee_milli: i32,
+    /// The spaceling cleared the top of the Clock frame under its own power.
+    pub escaped: bool,
+}
+
 /// A losing tank's spaceling that the hills left behind, staying on the
 /// clock for a while.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2458,6 +2505,10 @@ pub struct ClockStrandedSpaceling {
     /// Present when this pilot is assembling or launching a rocket from the Clock floor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<ClockLaunch>,
+    /// Present when this pilot is assembling or riding a Tier-2 crewed heavy
+    /// rocket out of the Clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew_launch: Option<ClockCrewLaunch>,
     /// The flags it has planted.
     pub flags: u32,
     /// The times its jetpack has carried it to another place.
@@ -2517,6 +2568,10 @@ pub struct ClockStrandedAccounting {
     /// Rockets assembled, fueled, and launched out the top of the Clock frame.
     #[serde(default)]
     pub rockets_launched: u32,
+    /// Stranded spacelings that built and rode a crewed rocket out the top of
+    /// the Clock frame under their own power.
+    #[serde(default)]
+    pub escaped_by_rocket: u32,
 }
 
 /// The spaceling a Tanks fight's hills left behind, the flag one planted,

@@ -2120,6 +2120,7 @@ mod tests {
                 wood_trip: None,
                 workshop: None,
                 launch: None,
+                crew_launch: None,
                 flags: 0,
                 flights: 0,
                 energy_milli: 1000,

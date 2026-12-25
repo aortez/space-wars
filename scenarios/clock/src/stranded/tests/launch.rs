@@ -1,9 +1,9 @@
 use super::wood::drop_tree;
 use super::wood::step::{advance_clock, first_shower_after};
 use super::*;
-use crate::stranded::launch::{self, POST_PROOF_CHARGE, PadLaunch, PrepStage};
+use crate::stranded::launch::{self, HeavyPadLaunch, POST_PROOF_CHARGE, PadLaunch, PrepStage};
 use crate::stranded::workshop::Stage as WorkshopStage;
-use engine_common::{ClockLaunchStage, ClockRainAmount};
+use engine_common::{ClockCrewLaunchStage, ClockLaunchStage, ClockRainAmount};
 use engine_rapier::{
     spaceling::{
         joinery::PlankCut,
@@ -768,4 +768,433 @@ fn living_clock_launch_prep_pauses_for_event_and_resumes_cleanly() {
         "LaunchPrep should resume after event and complete rocket departure"
     );
     assert_eq!(state.stranded.accounting.rockets_launched, 1);
+}
+
+fn crewed_launch_clock(aspect: f32, seed: u64) -> ClockState {
+    let mut state = ready_with(aspect, seed, [12, 34, 50], false);
+    assert!(
+        state.start_spaceling_crewed_launch(),
+        "elevated heavy launch complex should initialize on clean Clock floor"
+    );
+    state
+}
+
+fn heavy_pad(state: &ClockState) -> &HeavyPadLaunch {
+    spaceling(state)
+        .heavy_launch
+        .as_ref()
+        .expect("active Clock heavy launch pad")
+}
+
+#[test]
+fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_frames() {
+    for (label, aspect) in [
+        ("4:3 cabinet", 4.0 / 3.0),
+        ("5:3 widescreen", 800.0 / 480.0),
+        ("16:9 widescreen", 16.0 / 9.0),
+    ] {
+        let mut state = crewed_launch_clock(aspect, 42);
+        let init_diag = spaceling(&state).diagnostics().crew_launch.unwrap();
+        assert_eq!(init_diag.stage, ClockCrewLaunchStage::ApproachSled);
+        assert_eq!(init_diag.fuel_grams, 0);
+        assert!(!init_diag.harnessed);
+        assert!(!init_diag.airborne);
+        assert!(!init_diag.separated);
+        assert!(!init_diag.escaped);
+
+        let mut saw_sled_locked = false;
+        let mut saw_press_one = false;
+        let mut saw_press_two = false;
+        let mut saw_harnessed = false;
+        let mut saw_booster_burn = false;
+        let mut saw_separation = false;
+        let mut saw_jetpack_climb = false;
+        let mut peak_height_milli = 0;
+        let mut escaped_tick = None;
+
+        let mut last_stage = init_diag.stage;
+        for step in 0..55 * SECOND {
+            tick(&mut state);
+            if state.stranded.spaceling.is_none() {
+                escaped_tick = Some(step);
+                break;
+            }
+            let diag = spaceling(&state).diagnostics().crew_launch.unwrap();
+            if diag.stage == ClockCrewLaunchStage::Stopped {
+                let w = state.arena.world().unwrap();
+                let hp = heavy_pad(&state);
+                panic!(
+                    "{label}: CrewLauncher halted unexpectedly at tick {step} from {last_stage:?} ({diag:?}, pilot={:?}, sled={:?}, booster={:?}, tank={:?}, deck={:?})",
+                    spaceling(&state).feet,
+                    w.motion(hp.pad.sled.body()).map(|m| (m.position, m.angle)),
+                    w.motion(hp.booster.body()).map(|m| (m.position, m.angle)),
+                    w.motion(hp.tank.body()).map(|m| (m.position, m.angle)),
+                    w.motion(hp.pad.gantry_deck.body)
+                        .map(|m| (m.position, m.angle)),
+                );
+            }
+            last_stage = diag.stage;
+            if matches!(
+                diag.stage,
+                ClockCrewLaunchStage::ClimbGantry
+                    | ClockCrewLaunchStage::GripTank
+                    | ClockCrewLaunchStage::SeatTank
+                    | ClockCrewLaunchStage::ClampTank
+            ) {
+                saw_sled_locked = true;
+            }
+            if diag.fuel_grams >= 74_000 {
+                saw_press_one = true;
+            }
+            if diag.fuel_grams >= 149_000 {
+                saw_press_two = true;
+            }
+            if diag.harnessed {
+                saw_harnessed = true;
+            }
+            if diag.stage == ClockCrewLaunchStage::BoosterBurn {
+                saw_booster_burn = true;
+            }
+            if diag.separated {
+                saw_separation = true;
+            }
+            if diag.stage == ClockCrewLaunchStage::JetpackClimb {
+                saw_jetpack_climb = true;
+            }
+            peak_height_milli = peak_height_milli.max(diag.height_milli);
+        }
+
+        let escaped_tick = escaped_tick.unwrap_or_else(|| {
+            panic!(
+                "{label}: expected spaceling to escape out top of Clock, ended at {:?}",
+                state
+                    .stranded
+                    .spaceling
+                    .as_ref()
+                    .and_then(|s| s.diagnostics().crew_launch)
+            )
+        });
+        assert!(saw_sled_locked, "{label}: expected crawler sled locked");
+        assert!(saw_press_one, "{label}: expected 1st 75 kg block pressed");
+        assert!(saw_press_two, "{label}: expected 2nd 75 kg block pressed");
+        assert!(saw_harnessed, "{label}: expected structural crew harness");
+        assert!(
+            saw_booster_burn,
+            "{label}: expected 14.4 kN Stage-1 booster burn"
+        );
+        assert!(
+            saw_separation,
+            "{label}: expected burnout stage separation (detach_harness)"
+        );
+        assert!(
+            saw_jetpack_climb,
+            "{label}: expected Stage-2 suit jetpack climb out top of Clock"
+        );
+        assert!(
+            peak_height_milli > 65_000,
+            "{label}: expected > 65 m climb before exiting top of Clock, got {peak_height_milli} mm (tick {escaped_tick})"
+        );
+        assert_eq!(state.stranded.accounting.escaped_by_rocket, 1);
+        assert_eq!(state.stranded.accounting.rockets_launched, 1);
+        assert!(state.stranded.spaceling.is_none());
+
+        // Heavy gantry, trestles, and locked crawler sled stay standing as a
+        // live physical monument on the Clock floor even after the pilot leaves.
+        let monument = state
+            .stranded
+            .monument
+            .as_ref()
+            .expect("persistent heavy launch monument after crewed escape");
+        let world = state.arena.world().expect("monument keeps Stranded world");
+        assert!(world.contains_body(monument.trestles[0]));
+        assert!(world.contains_body(monument.trestles[1]));
+        assert!(world.contains_body(monument.sled.body()));
+        assert!(!world.contains_entity(PhysicsId::new(canonical::STRANDED.start)));
+
+        // Let the spent Stage-1 booster coast/settle cleanly for 6 seconds.
+        for _ in 0..6 * SECOND {
+            tick(&mut state);
+        }
+        assert!(state.stranded.monument.is_some());
+    }
+}
+
+#[test]
+fn crewed_clock_launch_pauses_for_event_and_resumes_with_preserved_fuel() {
+    let mut state = crewed_launch_clock(4.0 / 3.0, 42);
+
+    // Run until the 1st 75 kg block has been pressed into TankSpec::HEAVY.
+    let mut pressed_first = false;
+    for _ in 0..35 * SECOND {
+        tick(&mut state);
+        if heavy_pad(&state).tank.fuel() >= 0.074 {
+            pressed_first = true;
+            break;
+        }
+    }
+    assert!(
+        pressed_first,
+        "expected 1st 75 kg fuel block pressed before interruption"
+    );
+    let saved_fuel = heavy_pad(&state).tank.fuel();
+
+    // Trigger live ColorCycle mid-build -> pauses without losing pressed fuel.
+    state.preview_event(ClockEventKind::ColorCycle);
+    assert_eq!(state.event_kind(), Some(ClockEventKind::ColorCycle));
+
+    let mut saw_paused = false;
+    for _ in 0..30 * SECOND {
+        tick(&mut state);
+        if heavy_pad(&state).paused {
+            saw_paused = true;
+        }
+        if state.event_kind().is_none() {
+            break;
+        }
+    }
+    assert!(
+        saw_paused,
+        "Clock event should pause crewed launch assembly"
+    );
+    assert!(state.event_kind().is_none(), "ColorCycle should finish");
+    assert!(
+        (heavy_pad(&state).tank.fuel() - saved_fuel).abs() < 1e-6,
+        "pressed heavy propellant must survive Clock event interruption"
+    );
+
+    // Resumes cleanly, presses the 2nd 75 kg block, launches, stages, and escapes.
+    let mut escaped = false;
+    for _ in 0..50 * SECOND {
+        tick(&mut state);
+        if state.stranded.spaceling.is_none() {
+            escaped = true;
+            break;
+        }
+    }
+    assert!(
+        escaped,
+        "CrewLauncher should resume after ColorCycle and complete crewed escape"
+    );
+    assert_eq!(state.stranded.accounting.escaped_by_rocket, 1);
+}
+
+#[test]
+fn broken_heavy_pier_or_blocked_exhaust_halts_crewed_clock_launch_honestly() {
+    // 1. Breaking a heavy trestle floor anchor halts CrewLauncher with 0 fuel burned.
+    let mut broken = crewed_launch_clock(4.0 / 3.0, 42);
+    let pin = heavy_pad(&broken).trestle_pins[0];
+    assert!(broken.arena.world_mut().unwrap().remove_connection(pin));
+    for _ in 0..3 * SECOND {
+        tick(&mut broken);
+    }
+    let diag = spaceling(&broken).diagnostics().crew_launch.unwrap();
+    assert_eq!(
+        diag.stage,
+        ClockCrewLaunchStage::Stopped,
+        "broken heavy trestle floor anchor must halt CrewLauncher honestly"
+    );
+    assert!(!diag.airborne);
+    assert_eq!(broken.stranded.accounting.escaped_by_rocket, 0);
+
+    // 2. Obstructing the 2.20 m open blast shaft right after harness latch
+    //    blocks ignition honestly without spending the 150 kg pressed fuel.
+    let mut blocked = crewed_launch_clock(4.0 / 3.0, 42);
+    let pad_x = heavy_pad(&blocked).pad_x;
+    let floor_y = Layout::new(blocked.aspect_ratio()).floor_y;
+    let blocker = PhysicsId::new(canonical::STRANDED_HEAVY_LAUNCH.end - 1);
+    let blocker_body = BodyId::new(blocker, BodyRole::PRIMARY);
+    let blocker_col = ColliderId::new(blocker, ColliderRole::PRIMARY, 0);
+    let mut placed_blocker = false;
+    let mut reached_ignite = false;
+    for _ in 0..45 * SECOND {
+        tick(&mut blocked);
+        let Some(pilot) = &blocked.stranded.spaceling else {
+            panic!("blocked heavy exhaust must never allow liftoff");
+        };
+        let diag = pilot.diagnostics().crew_launch.unwrap();
+        if !placed_blocker && diag.harnessed && diag.fuel_grams >= 149_000 {
+            assert!(blocked.arena.world_mut().unwrap().insert_body(
+                blocker_body,
+                BodySpec {
+                    kind: BodyKind::Fixed,
+                    position: Vec2::new(pad_x, floor_y + 1.35),
+                    ..Default::default()
+                },
+                &[ColliderSpec::cuboid(blocker_col, 0.35, 0.25)],
+            ));
+            placed_blocker = true;
+        }
+        assert!(!diag.airborne, "blocked exhaust must never ignite");
+        if diag.stage == ClockCrewLaunchStage::Ignite {
+            reached_ignite = true;
+        }
+        if diag.stage == ClockCrewLaunchStage::Stopped {
+            break;
+        }
+    }
+    assert!(
+        placed_blocker && reached_ignite,
+        "CrewLauncher should finish assembly, harness up, and then fail exhaust clearance at Ignite"
+    );
+    assert_eq!(blocked.stranded.accounting.escaped_by_rocket, 0);
+    assert!(
+        heavy_pad(&blocked).tank.fuel() >= 0.149,
+        "blocked exhaust must not consume pressed propellant"
+    );
+}
+
+#[test]
+fn living_clock_beacon_triggers_recovery_drop_and_crewed_escape_from_combat() {
+    let (mut state, _, _, loft_pins, _) = combat_treehouse_ready_for_launch();
+    spaceling_mut(&mut state).fast_forward_home_dwell();
+
+    let mut saw_beacon_launch = false;
+    let mut saw_recovery_drop = false;
+    let mut saw_heavy_pad = false;
+    let mut saw_separation = false;
+    let mut escaped = false;
+
+    for step in 0..240 * SECOND {
+        advance_clock(&mut state);
+        if state.stranded.accounting.rockets_launched >= 1 {
+            saw_beacon_launch = true;
+        }
+        if state.stranded.recovery_drop.is_some() {
+            saw_recovery_drop = true;
+        }
+        if let Some(pilot) = &state.stranded.spaceling
+            && let Some(heavy) = &pilot.heavy_launch
+        {
+            saw_heavy_pad = true;
+            let diag = heavy.diagnostics();
+            assert_ne!(
+                diag.stage,
+                ClockCrewLaunchStage::Stopped,
+                "living Clock Stage-2 CrewLauncher halted at tick {step}: {diag:?}"
+            );
+            if diag.separated {
+                saw_separation = true;
+            }
+        }
+        if state.stranded.accounting.escaped_by_rocket == 1 {
+            escaped = true;
+            break;
+        }
+    }
+
+    assert!(
+        saw_beacon_launch,
+        "Act I: expected living Clock spaceling to launch Tier-1 beacon rocket"
+    );
+    assert!(
+        saw_recovery_drop,
+        "Act II: expected retro-braked orbital recovery pod to answer the beacon"
+    );
+    assert!(
+        saw_heavy_pad,
+        "Act II: expected recovery pod to unpack the Tier-2 heavy launch complex"
+    );
+    assert!(
+        saw_separation,
+        "Act II: expected Stage-1 burnout separation into suit-jetpack ascent"
+    );
+    assert!(
+        escaped,
+        "Act II: expected living Clock spaceling to truly escape out the top of the Clock"
+    );
+    assert_eq!(state.stranded.accounting.rockets_launched, 2);
+    assert_eq!(state.stranded.accounting.escaped_by_rocket, 1);
+    assert!(state.stranded.spaceling.is_none());
+    assert!(state.stranded.monument.is_some());
+
+    // Both the treehouse in the evergreen boughs AND the heavy launch gantry
+    // remain standing as persistent monuments after the spaceling leaves!
+    let world = state.arena.world().expect("live world with monuments");
+    assert!(
+        world
+            .connection(loft_pins[0])
+            .is_some_and(|c| c.failure.is_none())
+            && world
+                .connection(loft_pins[1])
+                .is_some_and(|c| c.failure.is_none()),
+        "treehouse should stay standing intact after the spaceling leaves the Clock"
+    );
+    let monument = state.stranded.monument.as_ref().unwrap();
+    assert!(world.contains_body(monument.trestles[0]));
+    assert!(world.contains_body(monument.sled.body()));
+
+    // Post-escape frame renders cleanly with persistent monuments and no pilot.
+    let frame = ClockScenario::render_frame(&state);
+    assert!(
+        frame
+            .layers
+            .iter()
+            .map(|l| l.primitives.len())
+            .sum::<usize>()
+            > 50
+    );
+}
+
+#[test]
+fn crewed_clock_launch_renders_assembly_staging_and_persistent_monument() {
+    let mut state = crewed_launch_clock(4.0 / 3.0, 42);
+    let pad_frame = ClockScenario::render_frame(&state);
+    assert!(
+        pad_frame
+            .layers
+            .iter()
+            .map(|l| l.primitives.len())
+            .sum::<usize>()
+            > 50
+    );
+
+    let mut burned = false;
+    let mut separated = false;
+    let mut escaped = false;
+    for _ in 0..55 * SECOND {
+        tick(&mut state);
+        if state.stranded.spaceling.is_none() {
+            escaped = true;
+            break;
+        }
+        let diag = spaceling(&state).diagnostics().crew_launch.unwrap();
+        if diag.stage == ClockCrewLaunchStage::BoosterBurn && !burned {
+            burned = true;
+            let frame = ClockScenario::render_frame(&state);
+            assert!(
+                frame
+                    .layers
+                    .iter()
+                    .map(|l| l.primitives.len())
+                    .sum::<usize>()
+                    > 50
+            );
+        }
+        if diag.stage == ClockCrewLaunchStage::JetpackClimb && !separated {
+            separated = true;
+            let frame = ClockScenario::render_frame(&state);
+            assert!(
+                frame
+                    .layers
+                    .iter()
+                    .map(|l| l.primitives.len())
+                    .sum::<usize>()
+                    > 50
+            );
+        }
+    }
+    assert!(burned);
+    assert!(separated);
+    assert!(escaped);
+
+    // Monument still renders cleanly with no active spaceling.
+    let after_frame = ClockScenario::render_frame(&state);
+    assert!(
+        after_frame
+            .layers
+            .iter()
+            .map(|l| l.primitives.len())
+            .sum::<usize>()
+            > 50
+    );
 }
