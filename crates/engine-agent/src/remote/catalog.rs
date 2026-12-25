@@ -312,7 +312,7 @@ pub fn continuous_progress_percent(g: &GenerationSummary) -> f32 {
     let crossings = g.best_terms[1];
     let progress = g.best_terms[4];
     let legs_per_visit = match g.config.task {
-        CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => 2.0,
+        CreatureTask::Spaceling => 2.0,
         CreatureTask::ClockCrow => 3.0,
         CreatureTask::ClockTank => 4.0,
         CreatureTask::ClockDuck => {
@@ -357,21 +357,15 @@ fn short_mix_label(
             CreatureTask::ClockTank => engine_common::ClockTankCoursePattern::from_tier(tier)
                 .unwrap_or(engine_common::ClockTankCoursePattern::TankDuel)
                 .label(),
-            CreatureTask::SpacelingFlat => SpacelingCoursePattern::from_tier(tier)
-                .unwrap_or(SpacelingCoursePattern::RoughShove)
+            CreatureTask::Spaceling => SpacelingCoursePattern::from_tier(tier)
+                .unwrap_or(SpacelingCoursePattern::SpacelingCarry)
                 .short_label(),
-            CreatureTask::SpacelingPlanet => {
-                engine_common::SpacelingPlanetCoursePattern::from_tier(tier)
-                    .unwrap_or(engine_common::SpacelingPlanetCoursePattern::PlanetShove)
-                    .short_label()
-            }
         };
         return match task {
             CreatureTask::ClockDuck => format!("T{tier} {name}"),
             CreatureTask::ClockCrow => format!("CR T{tier} {name}"),
             CreatureTask::ClockTank => format!("TK T{tier} {name}"),
-            CreatureTask::SpacelingFlat => format!("SL T{tier} {name}"),
-            CreatureTask::SpacelingPlanet => format!("PL T{tier} {name}"),
+            CreatureTask::Spaceling => format!("SL T{tier} {name}"),
         };
     }
     if mix.len() == 1 {
@@ -388,8 +382,7 @@ fn short_mix_label(
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Dense2d) => "Dense 2D",
             CoursePattern::ClockCrow(p) => p.label(),
             CoursePattern::ClockTank(p) => p.label(),
-            CoursePattern::SpacelingFlat(p) => p.short_label(),
-            CoursePattern::SpacelingPlanet(p) => p.short_label(),
+            CoursePattern::Spaceling(p) => p.short_label(),
         }
         .to_string();
     }

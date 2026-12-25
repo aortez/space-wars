@@ -2,10 +2,11 @@
 use crate::model::{MAX_MODEL_BYTES, ModelError};
 use engine_common::brain_controls::{
     BrainBinding, CREATURE_PROFILE, CREATURE_SENSES, CREATURE_SLOTS, CROW_PROFILE, CROW_SENSES,
-    CROW_SLOTS, TANK_PROFILE, TANK_SENSES, TANK_SLOTS,
+    CROW_SLOTS, SPACELING_PROFILE, SPACELING_SENSES, SPACELING_SLOTS, TANK_PROFILE, TANK_SENSES,
+    TANK_SLOTS,
 };
 use engine_rapier::world::polar::policy::{
-    CREATURE_SELF_FEATURES, CROW_EXTRA_FEATURES, TANK_EXTRA_FEATURES,
+    CREATURE_SELF_FEATURES, CROW_EXTRA_FEATURES, SPACELING_EXTRA_FEATURES, TANK_EXTRA_FEATURES,
 };
 pub use engine_rapier::world::polar::{
     PolarSensor,
@@ -199,6 +200,8 @@ impl C3Lesion {
                 observation.crow_extras[4..7].fill(0.0);
                 observation.tank_extras[5] = 0.0;
                 observation.tank_extras[10..12].fill(0.0);
+                observation.spaceling_extras[4..6].fill(0.0);
+                observation.spaceling_extras[9] = 0.0;
             }
             Self::None | Self::NoMemory | Self::NoSlowMem | Self::NoFastMem => {}
         }
@@ -228,6 +231,7 @@ enum SensesSchema {
     Creature,
     Crow,
     Tank,
+    Spaceling,
 }
 
 #[derive(Debug)]
@@ -411,6 +415,8 @@ fn self_width_for_binding(binding: &BrainBinding) -> Option<usize> {
         Some(CREATURE_SELF_FEATURES.len() + CROW_EXTRA_FEATURES.len())
     } else if binding.profile == TANK_PROFILE && binding.senses == TANK_SENSES {
         Some(CREATURE_SELF_FEATURES.len() + TANK_EXTRA_FEATURES.len())
+    } else if binding.profile == SPACELING_PROFILE && binding.senses == SPACELING_SENSES {
+        Some(CREATURE_SELF_FEATURES.len() + SPACELING_EXTRA_FEATURES.len())
     } else {
         None
     }
@@ -422,6 +428,8 @@ fn shapes_for_binding(binding: &BrainBinding) -> Option<BTreeMap<String, Vec<usi
         CROW_SLOTS.len()
     } else if binding.profile == TANK_PROFILE {
         TANK_SLOTS.len()
+    } else if binding.profile == SPACELING_PROFILE {
+        SPACELING_SLOTS.len()
     } else {
         CREATURE_SLOTS.len()
     };
@@ -552,6 +560,8 @@ impl C3Genome {
             SensesSchema::Crow
         } else if file.binding.senses == TANK_SENSES {
             SensesSchema::Tank
+        } else if file.binding.senses == SPACELING_SENSES {
+            SensesSchema::Spaceling
         } else {
             SensesSchema::Creature
         };
@@ -1064,6 +1074,8 @@ impl C3Genome {
             &CROW_SLOTS
         } else if file.binding.profile == TANK_PROFILE {
             &TANK_SLOTS
+        } else if file.binding.profile == SPACELING_PROFILE {
+            &SPACELING_SLOTS
         } else {
             &["move", "jump"]
         };
@@ -1234,6 +1246,11 @@ impl C3Genome {
             SensesSchema::Tank => {
                 let end = base + TANK_EXTRA_FEATURES.len();
                 buf[base..end].copy_from_slice(&observation.tank_extras);
+                &buf[..end]
+            }
+            SensesSchema::Spaceling => {
+                let end = base + SPACELING_EXTRA_FEATURES.len();
+                buf[base..end].copy_from_slice(&observation.spaceling_extras);
                 &buf[..end]
             }
         }

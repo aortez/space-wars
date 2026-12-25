@@ -61,10 +61,8 @@ pub enum AnalysisSuite {
     ClockCrow,
     /// Evaluate all three Clock Tank artillery curriculum tiers (`tank-range..tank-duel`).
     ClockTank,
-    /// Evaluate all four flat Spaceling curriculum tiers (`flat-gaps..rough-shove`).
-    SpacelingFlat,
-    /// Evaluate all four curved rotating-planet Spaceling curriculum tiers (`planet-loop..planet-shove`).
-    SpacelingPlanet,
+    /// Evaluate all five unified Spaceling curriculum tiers (`spaceling-footing..spaceling-carry`).
+    Spaceling,
     /// Restrict the suite to a single course pattern.
     Pattern(CoursePattern),
 }
@@ -343,12 +341,16 @@ impl SensoryPathway {
                 dst.crow_extras[4..7].copy_from_slice(&src.crow_extras[4..7]);
                 dst.tank_extras[5] = src.tank_extras[5];
                 dst.tank_extras[10..12].copy_from_slice(&src.tank_extras[10..12]);
+                dst.spaceling_extras[4..6].copy_from_slice(&src.spaceling_extras[4..6]);
+                dst.spaceling_extras[9] = src.spaceling_extras[9];
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].copy_from_slice(&src.self_goal[2..27]);
                 dst.crow_extras[..4].copy_from_slice(&src.crow_extras[..4]);
                 dst.tank_extras[..5].copy_from_slice(&src.tank_extras[..5]);
                 dst.tank_extras[6..10].copy_from_slice(&src.tank_extras[6..10]);
+                dst.spaceling_extras[..4].copy_from_slice(&src.spaceling_extras[..4]);
+                dst.spaceling_extras[6..9].copy_from_slice(&src.spaceling_extras[6..9]);
             }
             Self::PrevControls => dst.self_goal[27..31].copy_from_slice(&src.self_goal[27..31]),
             Self::Cells => dst.geometry.cells.clone_from(&src.geometry.cells),
@@ -366,12 +368,16 @@ impl SensoryPathway {
                 dst.crow_extras[4..7].fill(0.0);
                 dst.tank_extras[5] = 0.0;
                 dst.tank_extras[10..12].fill(0.0);
+                dst.spaceling_extras[4..6].fill(0.0);
+                dst.spaceling_extras[9] = 0.0;
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].fill(0.0);
                 dst.crow_extras[..4].fill(0.0);
                 dst.tank_extras[..5].fill(0.0);
                 dst.tank_extras[6..10].fill(0.0);
+                dst.spaceling_extras[..4].fill(0.0);
+                dst.spaceling_extras[6..9].fill(0.0);
             }
             Self::PrevControls => dst.self_goal[27..31].fill(0.0),
             Self::Cells => dst.geometry.cells.fill([0.0; 2]),
@@ -829,10 +835,8 @@ pub fn run_profiled_reference(
 
     let mut action = CreatureAction::neutral_for(case.task());
     let mut invalid_decisions = 0_u32;
-    let mut state = RolloutAccumulator::new(
-        policy != Reference::Scripted,
-        case.task() == CreatureTask::SpacelingPlanet,
-    );
+    let mut state =
+        RolloutAccumulator::new(policy != Reference::Scripted, episode.is_spaceling_planet());
 
     let mut episode = episode;
     let progress = loop {
@@ -883,6 +887,7 @@ pub fn run_profiled_reference(
             crow_controls: Vec::new(),
             tank_controls: Vec::new(),
             enemy_tank_controls: Vec::new(),
+            spaceling_controls: Vec::new(),
             behavior: None,
         },
         telemetry: state.finish(),
@@ -902,7 +907,7 @@ fn run_profiled(
     let mut invalid_decisions = 0_u32;
     let mut state = RolloutAccumulator::new(
         reference != Some(Reference::Scripted),
-        case.task() == CreatureTask::SpacelingPlanet,
+        episode.is_spaceling_planet(),
     );
     let progress = loop {
         let active = episode.controls_active();
@@ -941,6 +946,7 @@ fn run_profiled(
             crow_controls: Vec::new(),
             tank_controls: Vec::new(),
             enemy_tank_controls: Vec::new(),
+            spaceling_controls: Vec::new(),
             behavior: None,
         },
         state.finish(),
@@ -2164,8 +2170,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
         ],
         AnalysisSuite::ClockCrow => CreatureTask::ClockCrow.curriculum_tiers(),
         AnalysisSuite::ClockTank => CreatureTask::ClockTank.curriculum_tiers(),
-        AnalysisSuite::SpacelingFlat => CreatureTask::SpacelingFlat.curriculum_tiers(),
-        AnalysisSuite::SpacelingPlanet => CreatureTask::SpacelingPlanet.curriculum_tiers(),
+        AnalysisSuite::Spaceling => CreatureTask::Spaceling.curriculum_tiers(),
         AnalysisSuite::Auto => {
             let task = snapshots
                 .first()
@@ -2175,10 +2180,9 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
                     .into_iter()
                     .map(CoursePattern::ClockDuck)
                     .collect(),
-                CreatureTask::ClockCrow
-                | CreatureTask::ClockTank
-                | CreatureTask::SpacelingFlat
-                | CreatureTask::SpacelingPlanet => task.curriculum_tiers(),
+                CreatureTask::ClockCrow | CreatureTask::ClockTank | CreatureTask::Spaceling => {
+                    task.curriculum_tiers()
+                }
             };
             let mut present = Vec::new();
             for pattern in candidates {

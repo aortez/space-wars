@@ -213,6 +213,12 @@ impl Decision {
                 f32::from(c.power_milli) / 1000.0,
                 f32::from(u8::from(c.fire)),
             ],
+            CreatureAction::Spaceling(c) => [
+                f32::from(c.move_milli) / 1000.0,
+                f32::from(u8::from(c.jump)),
+                f32::from(u8::from(c.grip)),
+                f32::from(u8::from(c.tool)),
+            ],
         }
     }
 
@@ -221,6 +227,7 @@ impl Decision {
             CreatureAction::Creature(_) => 1,
             CreatureAction::Crow(_) => 2,
             CreatureAction::Tank(_) => 3,
+            CreatureAction::Spaceling(_) => 1,
         }
     }
 
@@ -230,7 +237,7 @@ impl Decision {
                 CreatureTask::ClockDuck => "Ledge",
                 CreatureTask::ClockCrow => "Flight",
                 CreatureTask::ClockTank => "Ready",
-                CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => "Knocked",
+                CreatureTask::Spaceling => "Knocked",
             }
         } else if self.grounded {
             "Ground"
@@ -347,15 +354,19 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.crow_extras[..4].fill(0.0);
                     scratch.tank_extras[..5].fill(0.0);
                     scratch.tank_extras[6..10].fill(0.0);
+                    scratch.spaceling_extras[..4].fill(0.0);
+                    scratch.spaceling_extras[6..9].fill(0.0);
                 }
                 // Cells
                 2 => scratch.geometry.cells.fill([0.0; 2]),
-                // Goal (target vector + crow stage-mode flags + tank target/order flags)
+                // Goal (target vector + crow stage-mode flags + tank target/order flags + spaceling dwell/grip flags)
                 3 => {
                     scratch.self_goal[..2].fill(0.0);
                     scratch.crow_extras[4..7].fill(0.0);
                     scratch.tank_extras[5] = 0.0;
                     scratch.tank_extras[10..12].fill(0.0);
+                    scratch.spaceling_extras[4..6].fill(0.0);
+                    scratch.spaceling_extras[9] = 0.0;
                 }
                 // Objects
                 4 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],

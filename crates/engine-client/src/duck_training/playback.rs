@@ -8,7 +8,6 @@ use crate::{
 };
 use engine_agent::{
     creature_task::{CreatureAction, CreatureCase, CreatureEpisode, EpisodeDriver},
-    duck_recipe::DuckControls,
     trainer::Replay,
 };
 use engine_common::{ClockDuckOutcome, CreatureTask};
@@ -1222,9 +1221,7 @@ impl Playback {
                         CreatureTask::ClockDuck => " · Ledge".into(),
                         CreatureTask::ClockCrow => " · Flight".into(),
                         CreatureTask::ClockTank => " · Ready".into(),
-                        CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => {
-                            " · Knocked".into()
-                        }
+                        CreatureTask::Spaceling => " · Knocked".into(),
                     }
                 } else {
                     String::new()
@@ -1237,8 +1234,7 @@ impl Playback {
             engine_common::CoursePattern::ClockDuck(p) => format!("{p:?}"),
             engine_common::CoursePattern::ClockCrow(p) => p.label().to_owned(),
             engine_common::CoursePattern::ClockTank(p) => p.label().to_owned(),
-            engine_common::CoursePattern::SpacelingFlat(p) => p.label().to_owned(),
-            engine_common::CoursePattern::SpacelingPlanet(p) => p.label().to_owned(),
+            engine_common::CoursePattern::Spaceling(p) => p.label().to_owned(),
         };
         let vs_tag = if self.dual_seat_source().is_some() {
             " · vs Neural"
@@ -1261,7 +1257,7 @@ mod tests {
     use super::*;
     use engine_agent::{
         creature_task,
-        duck_recipe::{self, DuckCase, Visit},
+        duck_recipe::{self, DuckCase, DuckControls, Visit},
     };
     use engine_common::{
         ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, SpacelingCoursePattern,
@@ -1299,6 +1295,7 @@ mod tests {
             crow_controls: Vec::new(),
             tank_controls: Vec::new(),
             enemy_tank_controls: Vec::new(),
+            spaceling_controls: Vec::new(),
             behavior: None,
         };
         let mut value = serde_json::to_value(&visit).unwrap();
@@ -1522,99 +1519,80 @@ mod tests {
     }
 
     #[test]
-    fn spaceling_flat_live_playback_renders_and_supports_memory_lesion() {
-        let case = creature_task::qualification_cases(
-            CreatureTask::SpacelingFlat,
+    fn spaceling_live_playback_renders_flat_and_planet_and_supports_memory_lesion() {
+        let cases = creature_task::qualification_cases(
+            CreatureTask::Spaceling,
             7,
-            1,
-            &[CoursePattern::SpacelingFlat(
-                SpacelingCoursePattern::PlatformsJetpack,
+            6,
+            &[CoursePattern::Spaceling(
+                SpacelingCoursePattern::SpacelingJetpack,
             )],
-        )[0][0];
-        let genome = Arc::new(C3Genome::random(99, 0));
-        let inspect = Arc::new(AtomicBool::new(true));
-        let mut live = Playback::new_live(
-            "Spaceling".into(),
-            1,
-            Arc::clone(&genome),
-            case,
-            C3Lesion::NoMemory,
-            inspect,
-        )
-        .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while live.current_tick() < 20 {
-            assert!(std::time::Instant::now() < deadline);
-            if live.ready() {
-                live.step();
-            } else {
-                std::thread::sleep(Duration::from_millis(1));
+        );
+        let flat_case = cases
+            .iter()
+            .map(|pair| pair[0])
+            .find(|c| {
+                !scenario_spaceling_lab::training::case_uses_planet(
+                    c.seed(),
+                    SpacelingCoursePattern::SpacelingJetpack,
+                )
+            })
+            .expect("flat jetpack case");
+        let planet_case = cases
+            .iter()
+            .map(|pair| pair[0])
+            .find(|c| {
+                scenario_spaceling_lab::training::case_uses_planet(
+                    c.seed(),
+                    SpacelingCoursePattern::SpacelingJetpack,
+                )
+            })
+            .expect("planet jetpack case");
+        let genome = Arc::new(C3Genome::random_for_binding(
+            99,
+            0,
+            engine_common::brain_controls::BrainBinding::spaceling(),
+        ));
+        for (label, case) in [
+            ("Spaceling Flat", flat_case),
+            ("Spaceling Planet", planet_case),
+        ] {
+            let inspect = Arc::new(AtomicBool::new(true));
+            let mut live = Playback::new_live(
+                label.into(),
+                1,
+                Arc::clone(&genome),
+                case,
+                C3Lesion::NoMemory,
+                inspect,
+            )
+            .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while live.current_tick() < 20 {
+                assert!(std::time::Instant::now() < deadline);
+                if live.ready() {
+                    live.step();
+                } else {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
             }
-        }
-        assert_eq!(live.error, None);
-        let (id, details, image) = live.frame(320, 180);
-        assert!(id.contains("Spaceling"));
-        assert!(details.contains("Jetpack"), "details={details}");
-        let img = image.expect("spaceling playback must render a frame");
-        assert!(img.size().width > 0 && img.size().height > 0);
-        let d = live.decision().expect("spaceling decision present");
-        assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
-        assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
-        assert!(!d.applied.run && !d.applied.dive);
+            assert_eq!(live.error, None);
+            let (id, details, image) = live.frame(320, 180);
+            assert!(id.contains(label), "id={id}");
+            assert!(details.contains("Jetpack"), "details={details}");
+            let img = image.expect("spaceling playback must render a frame");
+            assert!(img.size().width > 0 && img.size().height > 0);
+            let d = live.decision().expect("spaceling decision present");
+            assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
+            assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
+            assert!(matches!(d.action, CreatureAction::Spaceling(_)));
 
-        let mut scripted = Playback::new_scripted(case).unwrap();
-        for _ in 0..30 {
-            scripted.step();
-        }
-        assert_eq!(scripted.current_tick(), 30);
-    }
-
-    #[test]
-    fn spaceling_planet_live_playback_renders_and_supports_memory_lesion() {
-        let case = creature_task::qualification_cases(
-            CreatureTask::SpacelingPlanet,
-            11,
-            1,
-            &[CoursePattern::SpacelingPlanet(
-                engine_common::SpacelingPlanetCoursePattern::PlanetJetpack,
-            )],
-        )[0][0];
-        let genome = Arc::new(C3Genome::random(77, 0));
-        let inspect = Arc::new(AtomicBool::new(true));
-        let mut live = Playback::new_live(
-            "Planet".into(),
-            1,
-            Arc::clone(&genome),
-            case,
-            C3Lesion::NoMemory,
-            inspect,
-        )
-        .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while live.current_tick() < 20 {
-            assert!(std::time::Instant::now() < deadline);
-            if live.ready() {
-                live.step();
-            } else {
-                std::thread::sleep(Duration::from_millis(1));
+            let mut scripted = Playback::new_scripted(case).unwrap();
+            for _ in 0..30 {
+                scripted.step();
             }
+            assert_eq!(scripted.current_tick(), 30);
         }
-        assert_eq!(live.error, None);
-        let (id, details, image) = live.frame(320, 180);
-        assert!(id.contains("Planet"));
-        assert!(details.contains("Planet Jetpack"), "details={details}");
-        let img = image.expect("spaceling planet playback must render a frame");
-        assert!(img.size().width > 0 && img.size().height > 0);
-        let d = live.decision().expect("spaceling planet decision present");
-        assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
-        assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
-        assert!(!d.applied.run && !d.applied.dive);
-
-        let mut scripted = Playback::new_scripted(case).unwrap();
-        for _ in 0..30 {
-            scripted.step();
-        }
-        assert_eq!(scripted.current_tick(), 30);
     }
 
     #[test]

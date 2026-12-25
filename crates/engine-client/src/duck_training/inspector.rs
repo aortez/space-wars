@@ -501,10 +501,13 @@ impl View {
         };
         w.set_duck_is_crow(inspect_task == CreatureTask::ClockCrow);
         w.set_duck_is_tank(inspect_task == CreatureTask::ClockTank);
+        w.set_duck_is_spaceling(inspect_task == CreatureTask::Spaceling);
         w.set_duck_left_is_crow(left_task == CreatureTask::ClockCrow);
         w.set_duck_left_is_tank(left_task == CreatureTask::ClockTank);
+        w.set_duck_left_is_spaceling(left_task == CreatureTask::Spaceling);
         w.set_duck_right_is_crow(right_task == CreatureTask::ClockCrow);
         w.set_duck_right_is_tank(right_task == CreatureTask::ClockTank);
+        w.set_duck_right_is_spaceling(right_task == CreatureTask::Spaceling);
     }
 
     pub(super) fn close_inspector(&mut self, w: &MainWindow) {

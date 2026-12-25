@@ -13,6 +13,10 @@ pub const TANK_PROFILE: &str = "tank_controls_v1";
 pub const TANK_SENSES: &str = "tank_polar_v2";
 pub const TANK_SLOTS: [&str; 4] = ["drive", "aim", "power", "fire"];
 
+pub const SPACELING_PROFILE: &str = "spaceling_controls_v1";
+pub const SPACELING_SENSES: &str = "spaceling_polar_v1";
+pub const SPACELING_SLOTS: [&str; 4] = ["move", "jump", "grip", "tool"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrainBinding {
@@ -39,9 +43,9 @@ impl BodyProfile<'static> {
 
     pub const fn spaceling() -> Self {
         Self {
-            profile: CREATURE_PROFILE,
-            senses: CREATURE_SENSES,
-            controls: &["move", "jump"],
+            profile: SPACELING_PROFILE,
+            senses: SPACELING_SENSES,
+            controls: &SPACELING_SLOTS,
         }
     }
 
@@ -84,6 +88,14 @@ impl BrainBinding {
             profile: TANK_PROFILE.into(),
             senses: TANK_SENSES.into(),
             required_controls: TANK_SLOTS.iter().map(|slot| (*slot).into()).collect(),
+        }
+    }
+
+    pub fn spaceling() -> Self {
+        Self {
+            profile: SPACELING_PROFILE.into(),
+            senses: SPACELING_SENSES.into(),
+            required_controls: SPACELING_SLOTS.iter().map(|slot| (*slot).into()).collect(),
         }
     }
 
@@ -229,6 +241,53 @@ impl TankControls {
                 aim_milli: (output[1] * 1000.0).round() as i16,
                 power_milli: (output[2] * 1000.0).round() as i16,
                 fire: output[3] > 0.0 && body.controls.contains(&"fire"),
+            },
+            invalid: false,
+        }
+    }
+}
+
+/// Continuous tangential movement, variable jump/jetpack/swim-kick/get-up,
+/// physical hand grip toggle, and reserved tool/interact slot matching
+/// `engine_rapier::spaceling`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpacelingControls {
+    /// Continuous walk / air-steer / swim-paddle intent in -1000..=1000.
+    pub move_milli: i16,
+    /// Held above zero: jump (early release cuts height), airborne jetpack lift,
+    /// fresh-press get-up when knocked down, or swim upward kick.
+    pub jump: bool,
+    /// Held above zero; fresh rising edge toggles the physical hand grip.
+    pub grip: bool,
+    /// Reserved tool / interact slot (saw, peg, clamp, board, valve).
+    pub tool: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpacelingDecision {
+    pub controls: SpacelingControls,
+    pub invalid: bool,
+}
+
+impl SpacelingControls {
+    /// The four signed outputs are post-activation in [-1, 1]. Zero is neutral
+    /// for every slot. Reject the entire decision on any malformed slot.
+    pub fn decode(output: &[f32], body: &BodyProfile<'_>) -> SpacelingDecision {
+        if body.profile != SPACELING_PROFILE
+            || output.len() != SPACELING_SLOTS.len()
+            || output.iter().any(|value| !(-1.0..=1.0).contains(value))
+        {
+            return SpacelingDecision {
+                invalid: true,
+                ..Default::default()
+            };
+        }
+        SpacelingDecision {
+            controls: Self {
+                move_milli: (output[0] * 1000.0).round() as i16,
+                jump: output[1] > 0.0 && body.controls.contains(&"jump"),
+                grip: output[2] > 0.0 && body.controls.contains(&"grip"),
+                tool: output[3] > 0.0 && body.controls.contains(&"tool"),
             },
             invalid: false,
         }
@@ -383,5 +442,40 @@ mod tests {
         assert!(binding.bind(&tank).is_ok());
         assert!(binding.bind(&BodyProfile::duck()).is_err());
         assert!(binding.bind(&BodyProfile::crow()).is_err());
+    }
+
+    #[test]
+    fn spaceling_decode_and_binding_validate_all_four_slots() {
+        let spaceling = BodyProfile::spaceling();
+        assert_eq!(
+            SpacelingControls::decode(&[0.0; 4], &spaceling),
+            SpacelingDecision::default()
+        );
+        let decoded = SpacelingControls::decode(&[-0.6, 0.2, 0.8, -0.1], &spaceling);
+        assert!(!decoded.invalid);
+        assert_eq!(
+            decoded.controls,
+            SpacelingControls {
+                move_milli: -600,
+                jump: true,
+                grip: true,
+                tool: false,
+            }
+        );
+        for invalid in [
+            &[0.0, 0.0, f32::NAN, 0.0][..],
+            &[0.0, f32::INFINITY, 0.0, 0.0],
+            &[1.05, 0.0, 0.0, 0.0],
+            &[0.0, 0.0, 1.0],
+        ] {
+            let decision = SpacelingControls::decode(invalid, &spaceling);
+            assert!(decision.invalid);
+            assert_eq!(decision.controls, SpacelingControls::default());
+        }
+        assert!(SpacelingControls::decode(&[0.0; 4], &BodyProfile::duck()).invalid);
+        let binding = BrainBinding::spaceling();
+        assert!(binding.bind(&spaceling).is_ok());
+        assert!(binding.bind(&BodyProfile::duck()).is_err());
+        assert!(binding.bind(&BodyProfile::tank()).is_err());
     }
 }

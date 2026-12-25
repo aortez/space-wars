@@ -209,6 +209,7 @@ fn observation() -> CreatureObservation {
         self_goal: [0.; CREATURE_SELF_FEATURES.len()],
         crow_extras: [0.; CROW_EXTRA_FEATURES.len()],
         tank_extras: [0.; TANK_EXTRA_FEATURES.len()],
+        spaceling_extras: [0.; SPACELING_EXTRA_FEATURES.len()],
         geometry: PolicyGeometry {
             cells: vec![[0., 0.]; 1472],
             rays: vec![[0.; 4]; 128],
@@ -295,6 +296,49 @@ fn tank_binding_genome_roundtrips_infers_and_respects_goal_lesion() {
         .infer_lesioned(&obs, &mut lesioned_state, C3Lesion::NoGoal)
         .unwrap();
     assert_ne!(intact, no_goal, "NoGoal lesion should alter tank output");
+}
+
+#[test]
+fn spaceling_binding_genome_roundtrips_infers_and_respects_goal_lesion() {
+    let model = C3Genome::random_for_binding(29, 0, BrainBinding::spaceling());
+    assert_eq!(model.binding().profile, SPACELING_PROFILE);
+    assert_eq!(model.binding().senses, SPACELING_SENSES);
+    let bytes = model.to_json().unwrap();
+    let loaded = C3Genome::from_json(&bytes).unwrap();
+    assert_eq!(loaded.id(), model.id());
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::spaceling())
+            .is_ok()
+    );
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::duck())
+            .is_err()
+    );
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::tank())
+            .is_err()
+    );
+
+    let mut obs = observation();
+    obs.self_goal[0] = 0.45;
+    obs.spaceling_extras = [1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0];
+    let mut state = C3State::default();
+    let intact = loaded.infer(&obs, &mut state).unwrap();
+    assert!(intact.iter().all(|v| (-1.0..=1.0).contains(v)));
+    let mut lesioned_state = C3State::default();
+    let no_goal = loaded
+        .infer_lesioned(&obs, &mut lesioned_state, C3Lesion::NoGoal)
+        .unwrap();
+    assert_ne!(
+        intact, no_goal,
+        "NoGoal lesion should alter spaceling output"
+    );
 }
 
 #[test]

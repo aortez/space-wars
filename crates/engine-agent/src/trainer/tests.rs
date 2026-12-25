@@ -263,6 +263,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
             crow_controls: Vec::new(),
             tank_controls: Vec::new(),
             enemy_tank_controls: Vec::new(),
+            spaceling_controls: Vec::new(),
             behavior: None,
         };
         Replay {
@@ -1274,6 +1275,7 @@ fn pick_best_replay_prefers_active_primary_tier_over_higher_scoring_review_visit
             crow_controls: Vec::new(),
             tank_controls: Vec::new(),
             enemy_tank_controls: Vec::new(),
+            spaceling_controls: Vec::new(),
             behavior: None,
         };
         Replay {
@@ -1382,38 +1384,44 @@ fn rebaseline_refreshes_best_replay_onto_new_tier_and_keeps_valid_record() {
 }
 
 #[test]
-fn spaceling_flat_task_trains_resumes_analyzes_and_supports_cross_body_evaluation() {
+fn spaceling_unified_curriculum_runs_resumes_validates_replays_and_analyzes() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().to_path_buf();
     let config = TrainerConfig {
         population: 4,
         tournament: 2,
+        islands: 2,
         generations: 2,
         cases_per_generation: 1,
         workers: 2,
-        ..TrainerConfig::spaceling_flat()
+        ..TrainerConfig::spaceling()
     };
-    assert_eq!(config.task, CreatureTask::SpacelingFlat);
+    assert_eq!(config.task, CreatureTask::Spaceling);
     let mut job = Trainer::new(config, dir.clone()).unwrap();
     let g1 = job.run_generation().unwrap();
-    assert_eq!(g1.config.task, CreatureTask::SpacelingFlat);
+    assert_eq!(g1.config.task, CreatureTask::Spaceling);
     assert_eq!(g1.curriculum_tier, Some(0));
     assert_eq!(
         g1.best.case.pattern(),
-        CoursePattern::SpacelingFlat(SpacelingCoursePattern::FlatGaps)
+        CoursePattern::Spaceling(SpacelingCoursePattern::SpacelingFooting)
+    );
+    assert!(
+        !g1.best.spaceling_controls.is_empty() && g1.best.controls.is_empty(),
+        "spaceling replay must store spaceling_controls_v1 trace"
     );
     g1.best.validate_replay().unwrap();
     drop(job);
 
-    // Exact resume + generation 2 on SpacelingFlat.
+    // Exact resume + generation 2 on unified Spaceling.
     let mut resumed = Trainer::resume(dir.clone()).unwrap();
     let g2 = resumed.run_generation().unwrap();
     assert_eq!(g2.generation, 2);
-    assert_eq!(g2.config.task, CreatureTask::SpacelingFlat);
+    assert_eq!(g2.config.task, CreatureTask::Spaceling);
+    g2.best.validate_replay().unwrap();
     drop(resumed);
 
-    // Offline analysis (including closed-loop lesions + Leaky-64 dynamics + 4-tier ladder)
-    // works directly on a SpacelingFlat run.
+    // Offline analysis (including closed-loop lesions + Leaky-64 dynamics + 5-tier ladder)
+    // works directly on a unified Spaceling run.
     let report = crate::duck_analysis::analyze_runs(
         std::slice::from_ref(&dir),
         &crate::duck_analysis::AnalysisConfig {
@@ -1429,93 +1437,15 @@ fn spaceling_flat_task_trains_resumes_analyzes_and_supports_cross_body_evaluatio
         None,
     )
     .unwrap();
-    assert_eq!(report.recipe, creature_task::SPACELING_FLAT_RECIPE);
+    assert_eq!(report.recipe, creature_task::SPACELING_RECIPE);
     assert_eq!(report.scripted.exit_rate, 1.0);
     let run = &report.runs[0];
-    assert_eq!(run.tier_ladder.len(), 4);
+    assert_eq!(run.tier_ladder.len(), 5);
     assert_eq!(
         run.lesions.len(),
         spacewars_ai::c3::C3Lesion::KNOCKOUTS.len()
     );
     assert_eq!(run.memory_units.len(), spacewars_ai::c3::RECURRENT_UNITS);
-
-    // Cross-body transfer: the exact same C3Genome evaluates cleanly on ClockDuck too!
-    let champ = Trainer::read_champion(&dir).unwrap();
-    let transfer = duck_recipe::evaluate_held_out_for_task(
-        CreatureTask::ClockDuck,
-        &champ,
-        1,
-        1,
-        Some(CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)),
-        None,
-    )
-    .unwrap();
-    assert_eq!(transfer.candidate.episodes, 2);
-}
-
-#[test]
-fn spaceling_planet_task_trains_resumes_analyzes_and_transfers_from_flat() {
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().to_path_buf();
-    let config = TrainerConfig {
-        population: 4,
-        tournament: 2,
-        generations: 2,
-        cases_per_generation: 1,
-        workers: 2,
-        ..TrainerConfig::spaceling_planet()
-    };
-    assert_eq!(config.task, CreatureTask::SpacelingPlanet);
-    let mut job = Trainer::new(config, dir.clone()).unwrap();
-    let g1 = job.run_generation().unwrap();
-    assert_eq!(g1.config.task, CreatureTask::SpacelingPlanet);
-    assert_eq!(g1.curriculum_tier, Some(0));
-    assert_eq!(
-        g1.best.case.pattern(),
-        CoursePattern::SpacelingPlanet(SpacelingPlanetCoursePattern::PlanetLoop)
-    );
-    g1.best.validate_replay().unwrap();
-    drop(job);
-
-    let mut resumed = Trainer::resume(dir.clone()).unwrap();
-    let g2 = resumed.run_generation().unwrap();
-    assert_eq!(g2.generation, 2);
-    assert_eq!(g2.config.task, CreatureTask::SpacelingPlanet);
-    drop(resumed);
-
-    let report = crate::duck_analysis::analyze_runs(
-        std::slice::from_ref(&dir),
-        &crate::duck_analysis::AnalysisConfig {
-            suite: crate::duck_analysis::AnalysisSuite::Auto,
-            seed: 9,
-            cases_per_pattern: 1,
-            population_sample: 2,
-            archive_points: 2,
-            untrained_count: 1,
-            probe_observations: 12,
-            include_lesions: true,
-        },
-        None,
-    )
-    .unwrap();
-    assert_eq!(report.recipe, creature_task::SPACELING_PLANET_RECIPE);
-    assert_eq!(report.scripted.exit_rate, 1.0);
-    assert_eq!(report.runs[0].tier_ladder.len(), 4);
-
-    // Cross-task transfer: a planet champion evaluates cleanly on SpacelingFlat and ClockDuck.
-    let champ = Trainer::read_champion(&dir).unwrap();
-    let transfer = duck_recipe::evaluate_held_out_for_task(
-        CreatureTask::SpacelingFlat,
-        &champ,
-        1,
-        1,
-        Some(CoursePattern::SpacelingFlat(
-            SpacelingCoursePattern::FlatGaps,
-        )),
-        None,
-    )
-    .unwrap();
-    assert_eq!(transfer.candidate.episodes, 2);
 }
 
 #[test]

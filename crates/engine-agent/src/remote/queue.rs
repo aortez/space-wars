@@ -991,8 +991,7 @@ fn normalize_label(raw: Option<&str>, spec: &QueueJobSpec, id: u64) -> Result<St
                 CreatureTask::ClockDuck => "duck",
                 CreatureTask::ClockCrow => "crow",
                 CreatureTask::ClockTank => "tank",
-                CreatureTask::SpacelingFlat => "spaceling",
-                CreatureTask::SpacelingPlanet => "planet",
+                CreatureTask::Spaceling => "spaceling",
             };
             format!("{short}-g{}-s{}", config.generations, config.seed)
         }
@@ -1295,7 +1294,7 @@ mod tests {
             .enqueue(
                 Some("space-d".into()),
                 QueueJobSpec::Train {
-                    config: TrainerConfig::spaceling_flat(),
+                    config: TrainerConfig::spaceling(),
                     seed: None,
                 },
                 QueueStopConditions::default(),

@@ -7,7 +7,7 @@ use crate::{
 };
 use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
-    brain_controls::{CrowControls, TankControls},
+    brain_controls::{CrowControls, SpacelingControls, TankControls},
 };
 pub use scenario_clock::duck_training::{DuckCase, DuckControls};
 use scenario_clock::{
@@ -450,6 +450,9 @@ pub struct Visit {
     /// scripted / single-seat visits).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enemy_tank_controls: Vec<TankControls>,
+    /// Entry n applies before stepping tick n * decision_ticks (for unified Spaceling).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spaceling_controls: Vec<SpacelingControls>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behavior: Option<VisitBehavior>,
 }
@@ -478,9 +481,13 @@ impl Visit {
             CreatureTask::ClockTank => {
                 CreatureAction::Tank(self.tank_controls.get(index).copied().unwrap_or_default())
             }
-            CreatureTask::ClockDuck
-            | CreatureTask::SpacelingFlat
-            | CreatureTask::SpacelingPlanet => {
+            CreatureTask::Spaceling => CreatureAction::Spaceling(
+                self.spaceling_controls
+                    .get(index)
+                    .copied()
+                    .unwrap_or_default(),
+            ),
+            CreatureTask::ClockDuck => {
                 CreatureAction::Creature(self.controls.get(index).copied().unwrap_or_default())
             }
         }
@@ -499,6 +506,7 @@ impl Visit {
                     && self.controls.is_empty()
                     && self.tank_controls.is_empty()
                     && self.enemy_tank_controls.is_empty()
+                    && self.spaceling_controls.is_empty()
                     && self.crow_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.move_x_milli)
                             && (-1000..=1000).contains(&c.flap_y_milli)
@@ -515,6 +523,7 @@ impl Visit {
                 self.tank_controls.len() == expected
                     && self.controls.is_empty()
                     && self.crow_controls.is_empty()
+                    && self.spaceling_controls.is_empty()
                     && enemy_ok
                     && self.tank_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.drive_milli)
@@ -522,13 +531,23 @@ impl Visit {
                             && (-1000..=1000).contains(&c.power_milli)
                     })
             }
-            CreatureTask::ClockDuck
-            | CreatureTask::SpacelingFlat
-            | CreatureTask::SpacelingPlanet => {
+            CreatureTask::Spaceling => {
+                self.spaceling_controls.len() == expected
+                    && self.controls.is_empty()
+                    && self.crow_controls.is_empty()
+                    && self.tank_controls.is_empty()
+                    && self.enemy_tank_controls.is_empty()
+                    && self
+                        .spaceling_controls
+                        .iter()
+                        .all(|c| (-1000..=1000).contains(&c.move_milli))
+            }
+            CreatureTask::ClockDuck => {
                 self.controls.len() == expected
                     && self.crow_controls.is_empty()
                     && self.tank_controls.is_empty()
                     && self.enemy_tank_controls.is_empty()
+                    && self.spaceling_controls.is_empty()
                     && self
                         .controls
                         .iter()
@@ -736,6 +755,7 @@ pub fn run_model_against_tank(
         crow_controls: Vec::new(),
         tank_controls: tank_trace,
         enemy_tank_controls: enemy_tank_trace,
+        spaceling_controls: Vec::new(),
         behavior: (behavior.active_ticks > 0).then_some(behavior),
     })
 }
@@ -785,6 +805,7 @@ fn run_with_wall_totals(
     let mut trace = Vec::new();
     let mut crow_trace = Vec::new();
     let mut tank_trace = Vec::new();
+    let mut spaceling_trace = Vec::new();
     let mut invalid_decisions = 0;
     let progress = loop {
         if episode
@@ -803,6 +824,7 @@ fn run_with_wall_totals(
                     CreatureAction::Creature(c) => trace.push(c),
                     CreatureAction::Crow(c) => crow_trace.push(c),
                     CreatureAction::Tank(c) => tank_trace.push(c),
+                    CreatureAction::Spaceling(c) => spaceling_trace.push(c),
                 }
             }
         }
@@ -825,6 +847,7 @@ fn run_with_wall_totals(
             crow_controls: crow_trace,
             tank_controls: tank_trace,
             enemy_tank_controls: Vec::new(),
+            spaceling_controls: spaceling_trace,
             behavior: None,
         },
         final_wall_jumps,
@@ -921,10 +944,9 @@ pub fn evaluate_held_out_for_task(
     let patterns = pattern.map_or_else(
         || match task {
             CreatureTask::ClockDuck => PATTERNS.into_iter().map(CoursePattern::ClockDuck).collect(),
-            CreatureTask::ClockCrow
-            | CreatureTask::ClockTank
-            | CreatureTask::SpacelingFlat
-            | CreatureTask::SpacelingPlanet => task.curriculum_tiers(),
+            CreatureTask::ClockCrow | CreatureTask::ClockTank | CreatureTask::Spaceling => {
+                task.curriculum_tiers()
+            }
         },
         |p| vec![p],
     );

@@ -210,9 +210,7 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
         "Clock crow · Joust Flight"
     );
     activate("training.recipe.previous");
-    assert_eq!(window.get_training_recipe_label(), "Spaceling · Planet Lab");
-    activate("training.recipe.previous");
-    assert_eq!(window.get_training_recipe_label(), "Spaceling · Flat Lab");
+    assert_eq!(window.get_training_recipe_label(), "Spaceling · Parkour");
     activate("training.recipe.previous");
     assert_eq!(window.get_training_recipe_label(), "Clock duck · Parkour");
     window.set_training_population(4);

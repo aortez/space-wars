@@ -1,4 +1,5 @@
-//! Curved rotating-planet Spacewars-scale renderer for Stage 1B Spaceling episodes.
+//! Curved rotating-planet Spacewars-scale renderer for unified Spaceling
+//! episodes (rotating ridges, dwell bar, dynamic cargo crate, grip tether).
 
 use engine_common::{
     Camera2, Fill, RenderCircle, RenderColor, RenderFrame, RenderLine, RenderPoint, RenderPolygon,
@@ -7,13 +8,15 @@ use engine_common::{
 use engine_core::Vec2;
 use engine_rapier::spaceling::SpacelingBalance;
 
-use super::SpacelingPlanetEpisode;
+use super::PlanetEpisode;
 
 const BG_SPACE: RenderColor = RenderColor::rgb(0.04, 0.06, 0.11);
 const PLANET_FILL: RenderColor = RenderColor::rgb(0.10, 0.18, 0.27);
 const PLANET_RIM: RenderColor = RenderColor::rgb(0.32, 0.62, 0.72);
 const BUMP_FILL: RenderColor = RenderColor::rgb(0.17, 0.28, 0.38);
 const BUMP_EDGE: RenderColor = RenderColor::rgb(0.45, 0.72, 0.80);
+const CARGO_FILL: RenderColor = RenderColor::rgb(0.76, 0.52, 0.24);
+const CARGO_EDGE: RenderColor = RenderColor::rgb(1.0, 0.82, 0.44);
 const SUIT: RenderColor = RenderColor::rgb(1.0, 0.58, 0.23);
 const LIGHT: RenderColor = RenderColor::rgb(0.88, 0.94, 0.98);
 const CYAN: RenderColor = RenderColor::rgb(0.25, 0.93, 0.80);
@@ -25,7 +28,7 @@ const FLAME_CORE: RenderColor = RenderColor::rgb(1.0, 0.95, 0.65);
 const DARK: RenderColor = RenderColor::rgb(0.07, 0.12, 0.18);
 const SUIT_SCALE: f32 = 0.5;
 
-pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
+pub(super) fn render_episode(ep: &PlanetEpisode) -> RenderFrame {
     let snap = ep.spaceling.snapshot(&ep.physics);
     let pos = snap.map_or_else(
         || {
@@ -37,7 +40,6 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
     let view_height = 14.0_f32;
     let mut frame = RenderFrame::new(Camera2::new(RenderPoint::new(pos.x, pos.y), view_height));
 
-    // Space backdrop covering the entire viewport around the spaceling.
     let pad = view_height * 2.5;
     rect(
         &mut frame,
@@ -50,7 +52,6 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
         None,
     );
 
-    // Rotating planet disc.
     let r = ep.course.planet.radius;
     frame.push_primitive(
         -3,
@@ -62,7 +63,6 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
         }),
     );
 
-    // Subtle radial spin spokes inside the planet so rotation is visibly clear.
     for i in 0..12 {
         let angle = ep.planet_angle + i as f32 * (std::f32::consts::TAU / 12.0);
         let dir = Vec2::new(libm::cosf(angle), libm::sinf(angle));
@@ -76,7 +76,6 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
         );
     }
 
-    // Curved-surface bumps / ridges.
     for bump in &ep.course.bumps {
         let world_angle = ep.planet_angle + bump.surface_angle;
         let up = Vec2::new(libm::cosf(world_angle), libm::sinf(world_angle));
@@ -97,32 +96,78 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
         );
     }
 
-    // Start / Exit portal beacon & far turnaround beacon.
-    let start_pos = ep
-        .course
-        .world_surface_point(ep.planet_angle, ep.course.start_angle, 0.65);
-    let waypoint_pos =
-        ep.course
-            .world_surface_point(ep.planet_angle, ep.course.waypoint_angle, 0.65);
-    let exit_open = ep.progress.crossings >= 1;
-    draw_beacon(
-        &mut frame,
-        start_pos,
-        if exit_open { GREEN } else { CYAN },
-        exit_open,
-    );
-    draw_beacon(
-        &mut frame,
-        waypoint_pos,
-        if !exit_open {
-            GOLD
-        } else {
-            RenderColor::rgb(0.28, 0.38, 0.42)
-        },
-        !exit_open,
-    );
+    // Beacons or T4 cargo + drop zone.
+    if let Some(cargo) = ep.course.cargo {
+        let drop_pos = ep
+            .course
+            .world_surface_point(ep.planet_angle, cargo.drop_angle, 0.65);
+        draw_beacon(&mut frame, drop_pos, GREEN, true);
+        if let Some(body) = ep.cargo_body
+            && let Some(motion) = ep.physics.motion(body)
+        {
+            let h = cargo.half_size;
+            let pts = [(-h, -h), (h, -h), (h, h), (-h, h)]
+                .into_iter()
+                .map(|(x, y)| pt(motion.position + Vec2::new(x, y).rotate_radians(motion.angle)))
+                .collect();
+            frame.push_primitive(
+                2,
+                RenderPrimitive::Polygon(RenderPolygon {
+                    points: pts,
+                    fill: Some(Fill::new(CARGO_FILL)),
+                    stroke: Some(Stroke::new(CARGO_EDGE, 1.8)),
+                }),
+            );
+        }
+    } else {
+        let start_pos = ep
+            .course
+            .world_surface_point(ep.planet_angle, ep.course.start_angle, 0.65);
+        let waypoint_pos =
+            ep.course
+                .world_surface_point(ep.planet_angle, ep.course.waypoint_angle, 0.65);
+        let exit_open = ep.progress.crossings >= 1;
+        draw_beacon(
+            &mut frame,
+            start_pos,
+            if exit_open { GREEN } else { CYAN },
+            exit_open,
+        );
+        draw_beacon(
+            &mut frame,
+            waypoint_pos,
+            if !exit_open {
+                GOLD
+            } else {
+                RenderColor::rgb(0.28, 0.38, 0.42)
+            },
+            !exit_open,
+        );
+        if ep.goal_is_dwell() && ep.dwell_ticks > 0 {
+            let up = (waypoint_pos - ep.course.planet.center).normalized();
+            let right = Vec2::new(up.y, -up.x);
+            let bar_c = waypoint_pos + up * 1.1;
+            let hw = 0.8;
+            line(
+                &mut frame,
+                8,
+                bar_c - right * hw,
+                bar_c + right * hw,
+                DARK,
+                3.0,
+            );
+            line(
+                &mut frame,
+                9,
+                bar_c - right * hw,
+                bar_c + right * (-hw + 2.0 * hw * ep.dwell_progress()),
+                GREEN,
+                2.4,
+            );
+        }
+    }
 
-    // Active goal directional indicator near the spaceling when the goal is far around the curve.
+    let exit_open = ep.progress.crossings >= 1;
     let goal = ep.goal();
     let to_goal = goal - pos;
     if to_goal.length() > 4.0 {
@@ -145,7 +190,6 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
         );
     }
 
-    // Shove burst flash.
     if let Some((tick, point, _dir)) = ep.last_shove
         && ep.progress.tick.saturating_sub(tick) < 24
     {
@@ -160,7 +204,6 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
         );
     }
 
-    // Spaceling avatar (same Spacewars capsule proportions and jetpack flame as flat lab).
     if let Some(snap) = snap {
         let center = snap.motion.position;
         let local = |x: f32, y: f32| {
@@ -171,6 +214,17 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
             SpacelingBalance::KnockedDown => RED,
             SpacelingBalance::Recovering => GOLD,
         };
+        if let Some(grip) = ep.spaceling.grip(&ep.physics) {
+            line(
+                &mut frame,
+                4,
+                local(grip.side * 0.24, 0.16),
+                grip.point,
+                GOLD,
+                2.2,
+            );
+            circle(&mut frame, 5, grip.point, 0.10, GOLD);
+        }
         if let Some(pack) = ep.spaceling.jetpack() {
             let nozzle = local(-ep.facing * 0.26, -0.05);
             circle(&mut frame, 3, nozzle, 0.08, LIGHT);
@@ -205,7 +259,6 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
             let hand = local(side * 0.34, -0.05 - swing * 0.18);
             line(&mut frame, 4, shoulder, hand, suit, 1.8);
         }
-        // Torso & helmet.
         line(
             &mut frame,
             5,
@@ -217,7 +270,6 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
         circle(&mut frame, 6, local(0.0, 0.56), 0.19, LIGHT);
         circle(&mut frame, 7, local(ep.facing * 0.07, 0.58), 0.10, DARK);
 
-        // Compact floating energy gauge above helmet when jetpack equipped or energy < 1.0.
         if ep.spaceling.jetpack().is_some() || snap.energy < 0.999 {
             let up = snap.up;
             let right = Vec2::new(up.y, -up.x);
@@ -242,14 +294,20 @@ pub(super) fn render_episode(ep: &SpacelingPlanetEpisode) -> RenderFrame {
         }
     }
 
-    // Minimal HUD text pinned near top-left of camera frame.
     let hud_pos = Vec2::new(pos.x - view_height * 0.65, pos.y + view_height * 0.43);
+    let mode_tag = if ep.course.cargo.is_some() {
+        "Carry"
+    } else if ep.goal_is_dwell() {
+        "Hold"
+    } else {
+        "Reach"
+    };
     frame.push_primitive(
         10,
         RenderPrimitive::Text(RenderText {
             position: pt(hud_pos),
             text: format!(
-                "{} · R={:.0}m · Leg {}/2",
+                "{} ({mode_tag}) · R={:.0}m · Leg {}/2",
                 ep.course.pattern.short_label(),
                 r,
                 (ep.progress.crossings + 1).min(2),

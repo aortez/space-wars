@@ -177,8 +177,7 @@ impl InsightsState {
                 CreatureTask::ClockDuck => AnalysisSuite::Curriculum2d,
                 CreatureTask::ClockCrow => AnalysisSuite::ClockCrow,
                 CreatureTask::ClockTank => AnalysisSuite::ClockTank,
-                CreatureTask::SpacelingFlat => AnalysisSuite::SpacelingFlat,
-                CreatureTask::SpacelingPlanet => AnalysisSuite::SpacelingPlanet,
+                CreatureTask::Spaceling => AnalysisSuite::Spaceling,
             }
         } else {
             AnalysisSuite::Auto

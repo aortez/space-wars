@@ -8,7 +8,7 @@ use crate::{
 };
 use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, ClockTankCoursePattern, CoursePattern, CreatureTask,
-    SpacelingCoursePattern, SpacelingPlanetCoursePattern,
+    SpacelingCoursePattern,
 };
 use serde::{Deserialize, Serialize};
 use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
@@ -178,27 +178,18 @@ impl TrainerConfig {
         }
     }
 
-    /// Preset starting a Spacewars-scale flat Spaceling curriculum run at Tier 0
-    /// (`FlatGaps`), advancing automatically through Tier 3 (`RoughShove`).
-    pub fn spaceling_flat() -> Self {
+    /// Preset starting a unified flat + rotating-planet Spaceling curriculum run
+    /// at Tier 0 (`SpacelingFooting`), advancing automatically through Tier 4
+    /// (`SpacelingCarry`) with 100 genomes across 4 islands.
+    pub fn spaceling() -> Self {
         Self {
-            task: CreatureTask::SpacelingFlat,
-            case_mix: vec![CoursePattern::SpacelingFlat(
-                SpacelingCoursePattern::FlatGaps,
+            task: CreatureTask::Spaceling,
+            population: 100,
+            case_mix: vec![CoursePattern::Spaceling(
+                SpacelingCoursePattern::SpacelingFooting,
             )],
-            auto_curriculum: true,
-            ..Self::default()
-        }
-    }
-
-    /// Preset starting a Stage 1B curved rotating-planet Spaceling curriculum run
-    /// at Tier 0 (`PlanetLoop`), advancing automatically through Tier 3 (`PlanetShove`).
-    pub fn spaceling_planet() -> Self {
-        Self {
-            task: CreatureTask::SpacelingPlanet,
-            case_mix: vec![CoursePattern::SpacelingPlanet(
-                SpacelingPlanetCoursePattern::PlanetLoop,
-            )],
+            cases_per_generation: 6,
+            islands: 4,
             auto_curriculum: true,
             ..Self::default()
         }

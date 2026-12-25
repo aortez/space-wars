@@ -1118,18 +1118,19 @@ impl SurfaceSortieClientScenario {
                     player,
                     &brain.sensor,
                     None,
-                    brain.driver.last_controls(),
+                    brain.driver.last_spaceling_controls(),
                     &mut brain.obs,
                 )
                 .is_ok()
             {
-                let controls = brain.driver.decide(&brain.obs);
+                let controls = brain.driver.decide_spaceling(&brain.obs);
                 brain.decisions += 1;
                 brain_seats[player] = true;
                 injected.push(
                     SurfaceSortieAction {
                         horizontal: f32::from(controls.move_milli) / 1000.0,
                         primary_held: controls.jump,
+                        brake_held: controls.grip,
                         ..SurfaceSortieAction::default()
                     }
                     .encode(owner),
@@ -3097,7 +3098,11 @@ mod tests {
             SurfaceSortieScenario::step(&mut state, &[], dt);
         }
 
-        let genome = Arc::new(spacewars_ai::c3::C3Genome::random(23, 0));
+        let genome = Arc::new(spacewars_ai::c3::C3Genome::random_for_binding(
+            23,
+            0,
+            engine_common::brain_controls::BrainBinding::spaceling(),
+        ));
         let driver = LiveCreatureDriver::from_genome(
             "sortie-sp",
             "Sortie SP",

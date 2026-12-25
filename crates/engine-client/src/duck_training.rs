@@ -29,7 +29,6 @@ use engine_agent::{
 };
 use engine_common::{
     ClockDuckCoursePattern as Pattern, CoursePattern, CreatureTask, SpacelingCoursePattern,
-    SpacelingPlanetCoursePattern,
 };
 pub(crate) use navigation::{handle_action, inventory, selected_id};
 use owner::{Command, Event};
@@ -57,15 +56,13 @@ use std::{
 
 pub(super) const RECIPE: i32 = 2;
 pub(super) const RECIPE_SPACELING: i32 = 3;
-pub(super) const RECIPE_SPACELING_PLANET: i32 = 4;
-pub(super) const RECIPE_CLOCK_CROW: i32 = 5;
-pub(super) const RECIPE_CLOCK_TANK: i32 = 6;
+pub(super) const RECIPE_CLOCK_CROW: i32 = 4;
+pub(super) const RECIPE_CLOCK_TANK: i32 = 5;
 
 pub(super) const fn task_for_recipe(recipe: i32) -> Option<CreatureTask> {
     match recipe {
         RECIPE => Some(CreatureTask::ClockDuck),
-        RECIPE_SPACELING => Some(CreatureTask::SpacelingFlat),
-        RECIPE_SPACELING_PLANET => Some(CreatureTask::SpacelingPlanet),
+        RECIPE_SPACELING => Some(CreatureTask::Spaceling),
         RECIPE_CLOCK_CROW => Some(CreatureTask::ClockCrow),
         RECIPE_CLOCK_TANK => Some(CreatureTask::ClockTank),
         _ => None,
@@ -908,8 +905,7 @@ impl Client {
             CreatureTask::ClockDuck => TrainerConfig::default(),
             CreatureTask::ClockCrow => TrainerConfig::clock_crow(),
             CreatureTask::ClockTank => TrainerConfig::clock_tank(),
-            CreatureTask::SpacelingFlat => TrainerConfig::spaceling_flat(),
-            CreatureTask::SpacelingPlanet => TrainerConfig::spaceling_planet(),
+            CreatureTask::Spaceling => TrainerConfig::spaceling(),
         };
         #[cfg(test)]
         let cases_per_generation = self
@@ -3170,17 +3166,12 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
             1 => "Digits",
             _ => "Duel",
         },
-        CreatureTask::SpacelingFlat => match tier {
-            0 => "Flat Gaps",
-            1 => "Steps+Boulders",
+        CreatureTask::Spaceling => match tier {
+            0 => "Footing",
+            1 => "Gaps",
             2 => "Jetpack",
-            _ => "Rough+Shove",
-        },
-        CreatureTask::SpacelingPlanet => match tier {
-            0 => "Planet Loop",
-            1 => "Planet Ridges",
-            2 => "Planet Jetpack",
-            _ => "Planet Shove",
+            3 => "Recovery",
+            _ => "Carry",
         },
     }
 }
@@ -3264,7 +3255,7 @@ fn behavior_summary_and_alert(
             b.ledge_fraction * 100.0,
             b.fall_fraction * 100.0,
         ),
-        CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => format!(
+        CreatureTask::Spaceling => format!(
             "Pop · Jmp {:.1}/s ({:.0}%g) · Air {:.0}% · Knock {:.0}% · Goal {:.0}% · Fall {:.0}%",
             b.jump_press_hz,
             b.grounded_jump_fraction * 100.0,
@@ -3352,8 +3343,7 @@ fn curriculum_badge(
         CreatureTask::ClockDuck => "2D",
         CreatureTask::ClockCrow => "Crow",
         CreatureTask::ClockTank => "Tank",
-        CreatureTask::SpacelingFlat => "Spaceling",
-        CreatureTask::SpacelingPlanet => "Planet",
+        CreatureTask::Spaceling => "Spaceling",
     };
     let max_tier = (task.tier_count() - 1) as u8;
     if config.auto_curriculum {
@@ -3380,10 +3370,7 @@ fn curriculum_badge(
     }
     if matches!(
         task,
-        CreatureTask::ClockCrow
-            | CreatureTask::ClockTank
-            | CreatureTask::SpacelingFlat
-            | CreatureTask::SpacelingPlanet
+        CreatureTask::ClockCrow | CreatureTask::ClockTank | CreatureTask::Spaceling
     ) || is_2d_config(config)
     {
         if config.case_mix.len() == 1
@@ -3442,8 +3429,7 @@ fn door_caption(record: &GenerationSummary) -> String {
     let (cross_word, gap_word) = match record.config.task {
         CreatureTask::ClockCrow => ("stops", "milestones"),
         CreatureTask::ClockTank => ("damage", "hits"),
-        CreatureTask::SpacelingFlat => ("legs", "segments"),
-        CreatureTask::SpacelingPlanet => ("legs", "ridges"),
+        CreatureTask::Spaceling => ("legs", "obstacles"),
         CreatureTask::ClockDuck if is_2d => ("waypoints", "hops"),
         CreatureTask::ClockDuck => ("crossings", "gaps"),
     };
@@ -3474,15 +3460,13 @@ fn mix_label(config: &TrainerConfig) -> String {
             CreatureTask::ClockDuck => "Steps (2D T0)",
             CreatureTask::ClockCrow => "Perches (T0)",
             CreatureTask::ClockTank => "Range (T0)",
-            CreatureTask::SpacelingFlat => "Flat Gaps (T0)",
-            CreatureTask::SpacelingPlanet => "Planet Loop (T0)",
+            CreatureTask::Spaceling => "Footing (T0)",
         };
         let prefix = match config.task {
             CreatureTask::ClockDuck => "2D Auto",
             CreatureTask::ClockCrow => "Crow Auto",
             CreatureTask::ClockTank => "Tank Auto",
-            CreatureTask::SpacelingFlat => "Spaceling Auto",
-            CreatureTask::SpacelingPlanet => "Planet Auto",
+            CreatureTask::Spaceling => "Spaceling Auto",
         };
         let tier = config.case_mix.first().map_or(fallback, |p| p.label());
         return format!("{prefix} · {tier}");
@@ -3508,19 +3492,9 @@ fn mix_label(config: &TrainerConfig) -> String {
             .collect::<Vec<_>>()
             .join(" + ");
     }
-    if config.task == CreatureTask::SpacelingFlat {
+    if config.task == CreatureTask::Spaceling {
         if patterns.len() == SpacelingCoursePattern::ALL.len() {
             return "All Spaceling courses".into();
-        }
-        return patterns
-            .iter()
-            .map(|p| p.label())
-            .collect::<Vec<_>>()
-            .join(" + ");
-    }
-    if config.task == CreatureTask::SpacelingPlanet {
-        if patterns.len() == SpacelingPlanetCoursePattern::ALL.len() {
-            return "All Planet courses".into();
         }
         return patterns
             .iter()
@@ -3671,7 +3645,7 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                     };
                 }
             }
-            CreatureTask::SpacelingFlat => {
+            CreatureTask::Spaceling => {
                 // Choices: 0 = All Spaceling, 1..=ALL.len() = single tier, last = Auto Curriculum.
                 let all = SpacelingCoursePattern::ALL;
                 let auto_index = all.len() as i32 + 1;
@@ -3682,7 +3656,7 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                     1 + all
                         .iter()
                         .position(|p| {
-                            Some(&CoursePattern::SpacelingFlat(*p)) == config.case_mix.first()
+                            Some(&CoursePattern::Spaceling(*p)) == config.case_mix.first()
                         })
                         .unwrap_or(0) as i32
                 } else {
@@ -3691,52 +3665,15 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                 let new = (i + direction).rem_euclid(total);
                 if new == auto_index {
                     config.auto_curriculum = true;
-                    config.case_mix = vec![CoursePattern::SpacelingFlat(
-                        SpacelingCoursePattern::FlatGaps,
+                    config.case_mix = vec![CoursePattern::Spaceling(
+                        SpacelingCoursePattern::SpacelingFooting,
                     )];
                 } else {
                     config.auto_curriculum = false;
                     config.case_mix = if new == 0 {
-                        all.iter()
-                            .copied()
-                            .map(CoursePattern::SpacelingFlat)
-                            .collect()
+                        all.iter().copied().map(CoursePattern::Spaceling).collect()
                     } else {
-                        vec![CoursePattern::SpacelingFlat(all[(new - 1) as usize])]
-                    };
-                }
-            }
-            CreatureTask::SpacelingPlanet => {
-                let all = SpacelingPlanetCoursePattern::ALL;
-                let auto_index = all.len() as i32 + 1;
-                let total = auto_index + 1;
-                let i = if config.auto_curriculum {
-                    auto_index
-                } else if config.case_mix.len() == 1 {
-                    1 + all
-                        .iter()
-                        .position(|p| {
-                            Some(&CoursePattern::SpacelingPlanet(*p)) == config.case_mix.first()
-                        })
-                        .unwrap_or(0) as i32
-                } else {
-                    0
-                };
-                let new = (i + direction).rem_euclid(total);
-                if new == auto_index {
-                    config.auto_curriculum = true;
-                    config.case_mix = vec![CoursePattern::SpacelingPlanet(
-                        SpacelingPlanetCoursePattern::PlanetLoop,
-                    )];
-                } else {
-                    config.auto_curriculum = false;
-                    config.case_mix = if new == 0 {
-                        all.iter()
-                            .copied()
-                            .map(CoursePattern::SpacelingPlanet)
-                            .collect()
-                    } else {
-                        vec![CoursePattern::SpacelingPlanet(all[(new - 1) as usize])]
+                        vec![CoursePattern::Spaceling(all[(new - 1) as usize])]
                     };
                 }
             }
@@ -5386,7 +5323,7 @@ mod tests {
     fn brain_inspector_save_exports_champion_to_creature_brain_library() {
         let root = tempfile::tempdir().unwrap();
         let run_dir = root.path().join("duck-clock").join("run-save-test");
-        let mut config = TrainerConfig::spaceling_flat();
+        let mut config = TrainerConfig::spaceling();
         config.population = 4;
         config.cases_per_generation = 1;
         config.generations = 1;
@@ -5414,7 +5351,7 @@ mod tests {
         assert!(catalog.warnings.is_empty());
         assert_eq!(catalog.entries.len(), 1);
         assert_eq!(catalog.entries[0].genome_id, expected_id);
-        assert_eq!(catalog.entries[0].origin.task, CreatureTask::SpacelingFlat);
+        assert_eq!(catalog.entries[0].origin.task, CreatureTask::Spaceling);
         assert_eq!(catalog.entries[0].origin.generation, Some(1));
         assert!(
             view.brain_save_notice

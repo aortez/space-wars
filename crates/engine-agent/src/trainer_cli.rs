@@ -64,7 +64,7 @@ pub(super) enum Command {
     },
     /// Run a persistent headless trainer daemon that remote UI heads can attach to.
     Serve {
-        /// Default training task when starting a fresh run (`duck-clock` or `spaceling-flat`).
+        /// Default training task when starting a fresh run (`duck-clock`, `crow-clock`, `tank-clock`, or `spaceling`).
         #[arg(long, value_enum, default_value_t = Recipe::DuckClock)]
         recipe: Recipe,
         /// Root directory where managed runs (`run-*`) and `last-run` are stored.
@@ -120,8 +120,8 @@ pub(super) enum Command {
     /// doors of qualification courses, which no run trains or checks on.
     Evaluate {
         directory: PathBuf,
-        /// Override evaluation task (enables cross-body transfer tests such as
-        /// evaluating a Clock Duck genome on `spaceling-flat`).
+        /// Override evaluation task (enables cross-task evaluation for compatible
+        /// genome bindings).
         #[arg(long, value_enum)]
         task: Option<Recipe>,
         /// Saved genome file or ID in the run's store. Defaults to the latest champion.
@@ -395,10 +395,8 @@ pub(super) enum AnalyzeSuiteArg {
     ClockCrow,
     #[value(name = "clock-tank")]
     ClockTank,
-    #[value(name = "spaceling-flat")]
-    SpacelingFlat,
-    #[value(name = "spaceling-planet")]
-    SpacelingPlanet,
+    #[value(name = "spaceling")]
+    Spaceling,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -412,8 +410,7 @@ pub(super) enum Recipe {
     DuckClock,
     CrowClock,
     TankClock,
-    SpacelingFlat,
-    SpacelingPlanet,
+    Spaceling,
 }
 
 impl Recipe {
@@ -422,8 +419,7 @@ impl Recipe {
             Self::DuckClock => CreatureTask::ClockDuck,
             Self::CrowClock => CreatureTask::ClockCrow,
             Self::TankClock => CreatureTask::ClockTank,
-            Self::SpacelingFlat => CreatureTask::SpacelingFlat,
-            Self::SpacelingPlanet => CreatureTask::SpacelingPlanet,
+            Self::Spaceling => CreatureTask::Spaceling,
         }
     }
 }
@@ -431,7 +427,7 @@ impl Recipe {
 fn pattern(value: &str) -> Result<CoursePattern, String> {
     CoursePattern::parse_slug(value).ok_or_else(|| {
         format!(
-            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, crow-perches, crow-digits, crow-forage, tank-range, tank-digits, tank-duel, flat-gaps, steps-boulders, platforms-jetpack, rough-shove, planet-loop, planet-ridges, planet-jetpack or planet-shove."
+            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, crow-perches, crow-digits, crow-forage, tank-range, tank-digits, tank-duel, spaceling-footing, spaceling-gaps, spaceling-jetpack, spaceling-recovery or spaceling-carry."
         )
     })
 }
@@ -656,8 +652,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Recipe::DuckClock => TrainerConfig::default(),
                 Recipe::CrowClock => TrainerConfig::clock_crow(),
                 Recipe::TankClock => TrainerConfig::clock_tank(),
-                Recipe::SpacelingFlat => TrainerConfig::spaceling_flat(),
-                Recipe::SpacelingPlanet => TrainerConfig::spaceling_planet(),
+                Recipe::Spaceling => TrainerConfig::spaceling(),
             };
             if let Some(seed) = seed {
                 config.seed = seed;
@@ -731,8 +726,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Recipe::DuckClock => TrainerConfig::curriculum_2d(),
                 Recipe::CrowClock => TrainerConfig::clock_crow(),
                 Recipe::TankClock => TrainerConfig::clock_tank(),
-                Recipe::SpacelingFlat => TrainerConfig::spaceling_flat(),
-                Recipe::SpacelingPlanet => TrainerConfig::spaceling_planet(),
+                Recipe::Spaceling => TrainerConfig::spaceling(),
             };
             default_config.generations = 25_000;
             if let Some(seed) = seed {
@@ -880,8 +874,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     AnalyzeSuiteArg::Classic1d => AnalysisSuite::Classic1d,
                     AnalyzeSuiteArg::ClockCrow => AnalysisSuite::ClockCrow,
                     AnalyzeSuiteArg::ClockTank => AnalysisSuite::ClockTank,
-                    AnalyzeSuiteArg::SpacelingFlat => AnalysisSuite::SpacelingFlat,
-                    AnalyzeSuiteArg::SpacelingPlanet => AnalysisSuite::SpacelingPlanet,
+                    AnalyzeSuiteArg::Spaceling => AnalysisSuite::Spaceling,
                 },
             };
             let config = AnalysisConfig {
@@ -949,8 +942,7 @@ fn run_queue_command(
                 Recipe::DuckClock => TrainerConfig::curriculum_2d(),
                 Recipe::CrowClock => TrainerConfig::clock_crow(),
                 Recipe::TankClock => TrainerConfig::clock_tank(),
-                Recipe::SpacelingFlat => TrainerConfig::spaceling_flat(),
-                Recipe::SpacelingPlanet => TrainerConfig::spaceling_planet(),
+                Recipe::Spaceling => TrainerConfig::spaceling(),
             };
             if let Some(seed) = seed {
                 config.seed = seed;

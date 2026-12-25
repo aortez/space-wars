@@ -68,6 +68,22 @@ pub const TANK_EXTRA_FEATURES: [&str; 12] = [
     "has_fire_target",
 ];
 
+/// Extra spaceling-specific suit, water, executive-order, and physical-hand
+/// features appended after `CREATURE_SELF_FEATURES` under the
+/// `spaceling_polar_v1` schema (`31 + 10 = 41`).
+pub const SPACELING_EXTRA_FEATURES: [&str; 10] = [
+    "has_jetpack",
+    "jetpack_active",
+    "knockdown_state",
+    "submerged_fraction",
+    "goal_is_dwell",
+    "dwell_progress",
+    "hand_reachable",
+    "hand_holding",
+    "hand_stalled",
+    "goal_is_grip_target",
+];
+
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 /// Presence, the object-kind vocabulary, then eleven motion/extent features.
 pub const CREATURE_OBJECT_WIDTH: usize = OBJECT_MOTION_START + 11;
@@ -127,6 +143,11 @@ pub struct CreatureObservation {
     /// `last_shot_age`, `took_hit_recently`, `has_move_goal`, `has_fire_target`).
     /// Ignored by non-tank encoders.
     pub tank_extras: [f32; TANK_EXTRA_FEATURES.len()],
+    /// Populated for `spaceling_polar_v1` (`has_jetpack`, `jetpack_active`,
+    /// `knockdown_state`, `submerged_fraction`, `goal_is_dwell`,
+    /// `dwell_progress`, `hand_reachable`, `hand_holding`, `hand_stalled`,
+    /// `goal_is_grip_target`). Ignored by non-spaceling encoders.
+    pub spaceling_extras: [f32; SPACELING_EXTRA_FEATURES.len()],
     pub geometry: PolicyGeometry,
     /// Presence, six kind flags in ObjectKind order, then the eleven object
     /// motion/extent values. Empty rows are zero including their presence.

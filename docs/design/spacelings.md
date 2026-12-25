@@ -30,10 +30,13 @@ rate. Pushing into a wall at full input gets the walking rate. The
 also cover releasing the control while coasting, short hops, jump
 fatigue and holding Jump through touchdown.
 
-The [flat and planet training recipes](../../crates/engine-agent/src/creature_task.rs)
-use `spaceling_flat_arrival_v3` and `spaceling_planet_arrival_v3`.
-Start new runs for those tasks. Their v2 recipes used different recovery
-timing. The observation and control formats are unchanged.
+The [unified Spaceling training recipe](../../crates/engine-agent/src/creature_task.rs)
+uses `spaceling_parkour_v1` with `spaceling_controls_v1` and `spaceling_polar_v1`,
+combining flat Spacewars/Clock decks (including water basins and overhangs) and
+curved rotating planets under one gravity-aligned motor brain across five tiers
+(`Footing`, `Gaps`, `Jetpack`, `Recovery`, and `Carry`). Start fresh runs for
+that recipe; older split `spaceling-flat` and `spaceling-planet` runs are not
+carried forward.
 
 ## First slice
 

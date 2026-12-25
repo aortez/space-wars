@@ -149,12 +149,11 @@ pub(super) struct RunsDashboardState {
     dirty_queue: bool,
 }
 
-const QUEUE_DRAFT_TASKS: [CreatureTask; 5] = [
+const QUEUE_DRAFT_TASKS: [CreatureTask; 4] = [
     CreatureTask::ClockTank,
     CreatureTask::ClockCrow,
     CreatureTask::ClockDuck,
-    CreatureTask::SpacelingFlat,
-    CreatureTask::SpacelingPlanet,
+    CreatureTask::Spaceling,
 ];
 const QUEUE_DRAFT_GENS: [u32; 6] = [500, 1_000, 2_000, 4_000, 8_000, 25_000];
 const QUEUE_DRAFT_BUDGETS_MIN: [Option<u32>; 5] = [None, Some(60), Some(120), Some(240), Some(480)];
@@ -370,8 +369,7 @@ impl RunsDashboardState {
             CreatureTask::ClockDuck => TrainerConfig::curriculum_2d(),
             CreatureTask::ClockCrow => TrainerConfig::clock_crow(),
             CreatureTask::ClockTank => TrainerConfig::clock_tank(),
-            CreatureTask::SpacelingFlat => TrainerConfig::spaceling_flat(),
-            CreatureTask::SpacelingPlanet => TrainerConfig::spaceling_planet(),
+            CreatureTask::Spaceling => TrainerConfig::spaceling(),
         };
         config.generations = self.draft_gens();
         let stop = QueueStopConditions {
