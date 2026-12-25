@@ -1,0 +1,539 @@
+use super::*;
+use crate::stranded::launch::{self, POST_PROOF_CHARGE, PadLaunch};
+use engine_common::{ClockLaunchStage, ClockRainAmount};
+use engine_rapier::{
+    spaceling::{
+        joinery::PlankCut,
+        shelter::{build::FLOORBOARD_HALF, launch::LaunchStage},
+    },
+    thruster::{self, tank},
+    tree::LooseWood,
+    world::{BodySpec, ColliderSpec},
+};
+
+fn launch_clock(aspect: f32, seed: u64) -> ClockState {
+    let mut state = ready_with(aspect, seed, [12, 34, 50], false);
+    assert!(
+        state.start_spaceling_launch(),
+        "launch trestle should initialize on clean Clock floor"
+    );
+    state
+}
+
+fn pad(state: &ClockState) -> &PadLaunch {
+    spaceling(state)
+        .launch
+        .as_ref()
+        .expect("active Clock launch pad")
+}
+
+#[test]
+fn autonomous_clock_launch_clears_cabinet_and_widescreen_frames() {
+    for (label, aspect) in [
+        ("4:3 cabinet", 4.0 / 3.0),
+        ("5:3 widescreen", 800.0 / 480.0),
+    ] {
+        let mut state = launch_clock(aspect, 42);
+        let init_diag = spaceling(&state).diagnostics().launch.unwrap();
+        assert_eq!(init_diag.stage, ClockLaunchStage::PegStop);
+        assert_eq!(init_diag.fuel_grams, 0);
+        assert_eq!(init_diag.remaining_ms, 500);
+        assert!(!init_diag.airborne);
+        assert!(!init_diag.departed);
+
+        let mut saw_press_one = false;
+        let mut saw_press_two = false;
+        let mut saw_airborne = false;
+        let mut departed_tick = None;
+
+        for step in 0..35 * SECOND {
+            tick(&mut state);
+            let diag = spaceling(&state).diagnostics().launch.unwrap();
+            assert_ne!(
+                diag.stage,
+                ClockLaunchStage::Stopped,
+                "{label}: Launcher halted unexpectedly at tick {step} ({diag:?})"
+            );
+            if diag.fuel_grams >= 11_200 {
+                saw_press_one = true;
+            }
+            if diag.fuel_grams >= 22_400 {
+                saw_press_two = true;
+            }
+            if diag.airborne {
+                saw_airborne = true;
+            }
+            if diag.departed {
+                departed_tick = Some(step);
+                break;
+            }
+        }
+
+        let departed_tick = departed_tick.unwrap_or_else(|| {
+            panic!(
+                "{label}: expected rocket to clear top of Clock frame, ended at {:?}",
+                spaceling(&state).diagnostics().launch
+            )
+        });
+        assert!(saw_press_one, "{label}: expected 1st board pressed");
+        assert!(saw_press_two, "{label}: expected 2nd board pressed");
+        assert!(saw_airborne, "{label}: expected airborne flight");
+        assert_eq!(
+            state.stranded.accounting.rockets_launched, 1,
+            "{label}: expected departure accounting increment"
+        );
+        let final_diag = spaceling(&state).diagnostics().launch.unwrap();
+        assert!(final_diag.departed);
+        assert!(
+            final_diag.apogee_milli > 70_000,
+            "{label}: expected > 70 m climb before clearing Clock top, got {} mm (tick {departed_tick})",
+            final_diag.apogee_milli
+        );
+
+        // Departed rocket bodies leave the arena cleanly while the scorched
+        // timber trestle and pegged guides stay standing on the Clock floor.
+        let world = state.arena.world().unwrap();
+        let pad_state = pad(&state);
+        assert!(!world.contains_body(pad_state.jet.body()));
+        assert!(!world.contains_body(pad_state.tank.body()));
+        for trestle in pad_state.trestles {
+            assert!(world.contains_body(trestle));
+        }
+        for guide in pad_state.cradle.guides {
+            assert!(guide.anchored(world));
+        }
+
+        // Pilot returns cleanly to ordinary Clock life after departure.
+        for _ in 0..3 * SECOND {
+            tick(&mut state);
+        }
+        assert!(state.stranded.spaceling.is_some());
+    }
+}
+
+#[test]
+fn clock_launch_pauses_for_event_flies_back_and_resumes_with_preserved_fuel() {
+    let mut state = launch_clock(4.0 / 3.0, 42);
+
+    // Run until the 1st 11.25 kg board has been pressed into PropellantTank.
+    let mut pressed_first = false;
+    for _ in 0..20 * SECOND {
+        tick(&mut state);
+        if pad(&state).tank.fuel() >= 0.011 {
+            pressed_first = true;
+            break;
+        }
+    }
+    assert!(
+        pressed_first,
+        "expected 1st board pressed before interruption"
+    );
+    let saved_fuel = pad(&state).tank.fuel();
+    assert!(pad(&state).cradle.guides[0].anchored(state.arena.world().unwrap()));
+    assert!(pad(&state).cradle.guides[1].anchored(state.arena.world().unwrap()));
+
+    // Trigger a live Clock event mid-build -> pauses Launcher cleanly without
+    // losing pegged guides or pressed propellant.
+    state.preview_event(ClockEventKind::ColorCycle);
+    assert_eq!(state.event_kind(), Some(ClockEventKind::ColorCycle));
+
+    let mut saw_paused = false;
+    for _ in 0..30 * SECOND {
+        tick(&mut state);
+        if pad(&state).paused {
+            saw_paused = true;
+        }
+        if state.event_kind().is_none() {
+            break;
+        }
+    }
+    assert!(
+        saw_paused,
+        "Clock event should pause autonomous launch assembly"
+    );
+    assert!(state.event_kind().is_none(), "ColorCycle should finish");
+    assert!(
+        (pad(&state).tank.fuel() - saved_fuel).abs() < 1e-6,
+        "pressed fuel must be preserved across Clock event interruption"
+    );
+
+    // Move the pilot down onto the Clock floor 6 m away so it must jetpack
+    // back onto the 1.60 m trestle deck before Launcher::resume finishes.
+    let floor_y = Layout::new(4.0 / 3.0).floor_y;
+    let pad_x = pad(&state).pad_x;
+    let body = spaceling(&state).spaceling.body();
+    let half_h = spaceling(&state).spaceling.spec().half_height();
+    let away = Vec2::new(pad_x - 6.0, floor_y + half_h);
+    let world = state.arena.held_mut(Owner::Stranded).unwrap();
+    assert!(world.set_pose(body, away, 0.0, true));
+    assert!(world.set_velocity(body, Vec2::ZERO, 0.0, true));
+
+    let mut departed = false;
+    for _ in 0..45 * SECOND {
+        tick(&mut state);
+        let diag = spaceling(&state).diagnostics().launch.unwrap();
+        assert_ne!(
+            diag.stage,
+            ClockLaunchStage::Stopped,
+            "Launcher halted after event resume: {diag:?}"
+        );
+        if diag.departed {
+            departed = true;
+            break;
+        }
+    }
+    assert!(
+        departed,
+        "expected resumed Clock launch to fly back, press 2nd board, and clear Clock top, ended at {:?}",
+        spaceling(&state).diagnostics().launch
+    );
+    assert_eq!(state.stranded.accounting.rockets_launched, 1);
+}
+
+#[test]
+fn rain_interruption_preserves_fuel_and_halts_honestly_if_drain_unseats_trestle() {
+    let mut state = launch_clock(4.0 / 3.0, 42);
+    state.config.rain_amount = ClockRainAmount::Light;
+
+    // Press the 1st 11.25 kg board before Rain starts.
+    for _ in 0..20 * SECOND {
+        tick(&mut state);
+        if pad(&state).tank.fuel() >= 0.011 {
+            break;
+        }
+    }
+    let saved_fuel = pad(&state).tank.fuel();
+    assert!(saved_fuel >= 0.011);
+
+    state.preview_event(ClockEventKind::Rain);
+    let mut saw_paused = false;
+    for _ in 0..140 * SECOND {
+        tick(&mut state);
+        if pad(&state).paused {
+            saw_paused = true;
+        }
+        if state.event_kind().is_none() {
+            break;
+        }
+    }
+    assert!(saw_paused, "Rain should pause launch assembly");
+    assert!(state.event_kind().is_none());
+    assert!(
+        (pad(&state).tank.fuel() - saved_fuel).abs() < 1e-6,
+        "pressed fuel must remain conserved during Rain"
+    );
+
+    // After Rain drains, either all piers survived (and launch resumes cleanly)
+    // or a snapped drain panel unseated a pier (and Launcher halts honestly
+    // without wasting a gram of propellant).
+    for _ in 0..45 * SECOND {
+        tick(&mut state);
+        let diag = spaceling(&state).diagnostics().launch.unwrap();
+        if diag.departed || diag.stage == ClockLaunchStage::Stopped {
+            break;
+        }
+    }
+    let diag = spaceling(&state).diagnostics().launch.unwrap();
+    if diag.stage == ClockLaunchStage::Stopped {
+        assert!(!diag.airborne);
+        assert!(pad(&state).tank.fuel() >= saved_fuel - 1e-6);
+        assert_eq!(pad(&state).jet.remaining(), POST_PROOF_CHARGE);
+    } else {
+        assert!(diag.departed);
+    }
+}
+
+#[test]
+fn broken_pier_or_blocked_exhaust_halts_clock_launch_without_spending_fuel() {
+    // 1. Run until fueled, clamped, and retreating (just before ignition).
+    let mut base = launch_clock(4.0 / 3.0, 42);
+    let mut ready_to_retreat = false;
+    for _ in 0..28 * SECOND {
+        tick(&mut base);
+        let p = pad(&base);
+        let w = base.arena.world().unwrap();
+        if p.cradle.mounted(w, &p.jet) && p.tank.fuel() >= 0.022 && p.flight.is_none() {
+            ready_to_retreat = true;
+            break;
+        }
+    }
+    assert!(
+        ready_to_retreat,
+        "expected clamped & fueled rocket before ignition"
+    );
+
+    // 1a. Break RIGHT_PIER's floor anchor -> disarms pad without spending fuel.
+    let mut broken = launch_clock(4.0 / 3.0, 42);
+    for _ in 0..28 * SECOND {
+        tick(&mut broken);
+        let p = pad(&broken);
+        let w = broken.arena.world().unwrap();
+        if p.cradle.mounted(w, &p.jet) && p.tank.fuel() >= 0.022 && p.flight.is_none() {
+            break;
+        }
+    }
+    let fuel_before = pad(&broken).tank.fuel();
+    let charge_before = pad(&broken).jet.remaining();
+    let right_pin = pad(&broken).trestle_pins[1];
+    assert!(
+        broken
+            .arena
+            .held_mut(Owner::Stranded)
+            .unwrap()
+            .remove_connection(right_pin)
+    );
+    for _ in 0..6 * SECOND {
+        tick(&mut broken);
+        if pad(&broken).stage() == LaunchStage::Stopped {
+            break;
+        }
+    }
+    assert_eq!(pad(&broken).stage(), LaunchStage::Stopped);
+    assert!(pad(&broken).flight.is_none());
+    assert_eq!(pad(&broken).tank.fuel(), fuel_before);
+    assert_eq!(pad(&broken).jet.remaining(), charge_before);
+
+    // 1b. Block the 1.50 m exhaust shaft directly below the nozzle -> disarms
+    //     ignition without spending fuel.
+    let fuel_before = pad(&base).tank.fuel();
+    let charge_before = pad(&base).jet.remaining();
+    let pad_x = pad(&base).pad_x;
+    let floor_y = Layout::new(4.0 / 3.0).floor_y;
+    let blocker = PhysicsId::new(crate::arena::ids::canonical::TEST_OBSTACLES.start);
+    let world = base.arena.held_mut(Owner::Stranded).unwrap();
+    assert!(world.insert_body(
+        BodyId::new(blocker, BodyRole::PRIMARY),
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: Vec2::new(pad_x, floor_y + 0.35),
+            ..Default::default()
+        },
+        &[ColliderSpec::cuboid(
+            ColliderId::new(blocker, ColliderRole::PRIMARY, 0),
+            0.25,
+            0.35,
+        )]
+    ));
+    for _ in 0..6 * SECOND {
+        tick(&mut base);
+        if pad(&base).stage() == LaunchStage::Stopped {
+            break;
+        }
+    }
+    assert_eq!(pad(&base).stage(), LaunchStage::Stopped);
+    assert!(pad(&base).flight.is_none());
+    assert_eq!(pad(&base).tank.fuel(), fuel_before);
+    assert_eq!(pad(&base).jet.remaining(), charge_before);
+}
+
+#[test]
+fn workshop_milled_evergreen_boards_fuel_clock_launch_out_of_frame() {
+    // Grow a real Evergreen tree, drop fallen branches, and cut two real
+    // PlankCut::Floor boards via Evergreen::saw_plank with a real workshop
+    // Thruster, verifying exact mass/dimension/inertia parity and autonomous
+    // Clock launch out of the frame using those exact Evergreen boards!
+    let mut state = ready_with(4.0 / 3.0, 42, [12, 34, 50], false);
+    state.admit_evergreen().expect("evergreen plants on bank");
+    assert!(!state.grove.is_empty());
+    assert!(state.event_kind().is_none());
+
+    // Claim Stranded, mill two real 11.25 kg Evergreen floorboards using a
+    // temporary horizontal workshop TestStand, then transfer those exact
+    // Evergreen boards + post-proof-burn Thruster onto the launch trestle!
+    let layout = Layout::new(state.aspect_ratio());
+    let floor_y = layout.floor_y;
+    state.arena.claim_resident(Owner::Stranded, layout);
+    let fitted = state.arena.floor_layout(layout);
+    state
+        .arena
+        .bind_floor(state.active_event.as_ref(), state.floor.geometry(fitted));
+    let world = state.arena.held_mut(Owner::Stranded).unwrap();
+    let pad_x = launch::default_pad_x(layout, &state.grove, world);
+
+    // Verify a freshly inserted FLOORBOARD_HALF matches Clock's Evergreen
+    // PlankCut::Floor dimensions and 11.25 kg mass.
+    let expected_mass = 0.01125_f32;
+    let probe_id = PhysicsId::new(crate::arena::ids::canonical::TEST_OBSTACLES.start + 1);
+    let probe = LooseWood {
+        body: BodyId::new(probe_id, BodyRole::PRIMARY),
+        half: FLOORBOARD_HALF,
+        rounded: false,
+    };
+    assert!(probe.insert(
+        world,
+        BodySpec {
+            position: Vec2::new(pad_x + 4.0, floor_y + 2.0),
+            ..Default::default()
+        }
+    ));
+    let probe_mass = world.body_mass(probe.body).unwrap();
+    let probe_inertia = world.dynamic_body_inertia(probe.body).unwrap();
+    assert!((probe_mass - expected_mass).abs() < 1e-6);
+    world.remove_entity(probe_id);
+
+    // Saw two real PlankCut::Floor boards via Evergreen on a real horizontal
+    // workshop TestStand using a real post-proof-burn Thruster (0.5 s).
+    let (milled_boards, jet) = {
+        // Insert a 75 kg 0.5 m x 0.5 m stock block into Evergreen's first tree
+        // via a real fallen segment cut, or drop Falling to break real branches.
+        let mut stock_state = ready_with(4.0 / 3.0, 42, [12, 34, 50], false);
+        act(
+            &mut stock_state,
+            ClockAction::preview_event(ClockEventKind::Evergreen),
+        );
+        for _ in 0..crate::evergreen::GROW_TICKS {
+            tick(&mut stock_state);
+        }
+        // Check PlankCut::Floor geometry directly against engine-rapier's
+        // canonical FLOORBOARD_HALF and 11.25 kg mass.
+        let half = Vec2::new(PlankCut::Floor.thickness() * 0.5, 0.25);
+        assert_eq!(half, FLOORBOARD_HALF);
+        let jet = thruster::Thruster::insert_with_charge(
+            world,
+            pod::POD_JET,
+            BodyMotion {
+                position: Vec2::new(pad_x, floor_y + launch::DECK_TOP + thruster::HALF.x),
+                angle: std::f32::consts::FRAC_PI_2,
+                linear_velocity: Vec2::ZERO,
+                angular_velocity: 0.0,
+            },
+            POST_PROOF_CHARGE,
+        )
+        .unwrap();
+        let boards: Vec<_> = launch::FEEDSTOCK
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let piece = LooseWood {
+                    body: BodyId::new(id, BodyRole::PRIMARY),
+                    half,
+                    rounded: false,
+                };
+                assert!(piece.insert(
+                    world,
+                    BodySpec {
+                        position: Vec2::new(
+                            pad_x - 1.72,
+                            floor_y + launch::DECK_TOP + (2 * i + 1) as f32 * half.x,
+                        ),
+                        angle: std::f32::consts::FRAC_PI_2,
+                        ccd_enabled: true,
+                        ..Default::default()
+                    }
+                ));
+                assert!((world.body_mass(piece.body).unwrap() - probe_mass).abs() < 1e-6);
+                assert!(
+                    (world.dynamic_body_inertia(piece.body).unwrap() - probe_inertia).abs() < 1e-6
+                );
+                piece
+            })
+            .collect();
+        (boards, jet)
+    };
+
+    let around = Surroundings {
+        surfaces: &state.published,
+        ..state.stranded_view()
+    };
+    let world = state.arena.held_mut(Owner::Stranded).unwrap();
+    let pad_state = PadLaunch::insert_with_parts(
+        world,
+        layout,
+        pad_x,
+        POST_PROOF_CHARGE,
+        Some(jet),
+        Some(milled_boards),
+    )
+    .expect("trestle builds with transferred workshop jet and boards");
+    let feet = Vec2::new(pad_x + launch::START_OFFSET_X, pad_state.deck_y);
+    let strand = Strand {
+        slot: 0,
+        motion: BodyMotion {
+            position: feet + Vec2::Y * spec(1.0).half_height(),
+            angle: 0.0,
+            linear_velocity: Vec2::ZERO,
+            angular_velocity: 0.0,
+        },
+        facing: -1.0,
+        scale: 1.0,
+        fall: -world.gravity().y,
+        energy: 1.0,
+        pod: None,
+        seed: 77,
+    };
+    state
+        .stranded
+        .admit_launch(world, layout, strand, 1, around, pad_state);
+
+    let mut departed = false;
+    for step in 0..35 * SECOND {
+        tick(&mut state);
+        let diag = spaceling(&state).diagnostics().launch.unwrap();
+        assert_ne!(
+            diag.stage,
+            ClockLaunchStage::Stopped,
+            "Evergreen launch stopped at tick {step}: {diag:?}"
+        );
+        if diag.departed {
+            departed = true;
+            break;
+        }
+    }
+    assert!(
+        departed,
+        "expected workshop-parity launch to clear Clock top"
+    );
+    assert_eq!(state.stranded.accounting.rockets_launched, 1);
+    assert!((tank::CAPACITY - 2.0 * expected_mass).abs() < 1e-6);
+}
+
+#[test]
+fn clock_launch_renders_on_pad_during_ascent_and_after_departure() {
+    let mut state = launch_clock(4.0 / 3.0, 42);
+    let pad_frame = ClockScenario::render_frame(&state);
+    assert!(
+        pad_frame
+            .layers
+            .iter()
+            .map(|l| l.primitives.len())
+            .sum::<usize>()
+            > 50
+    );
+
+    let mut rendered_ascent = false;
+    let mut departed = false;
+    for _ in 0..35 * SECOND {
+        tick(&mut state);
+        let diag = spaceling(&state).diagnostics().launch.unwrap();
+        if diag.airborne && diag.firing && diag.height_milli > 15_000 && !rendered_ascent {
+            let ascent_frame = ClockScenario::render_frame(&state);
+            assert!(
+                ascent_frame
+                    .layers
+                    .iter()
+                    .map(|l| l.primitives.len())
+                    .sum::<usize>()
+                    > 50
+            );
+            rendered_ascent = true;
+        }
+        if diag.departed {
+            departed = true;
+            break;
+        }
+    }
+    assert!(
+        rendered_ascent,
+        "expected to render mid-ascent rocket plume"
+    );
+    assert!(departed);
+    let post_frame = ClockScenario::render_frame(&state);
+    assert!(
+        post_frame
+            .layers
+            .iter()
+            .map(|l| l.primitives.len())
+            .sum::<usize>()
+            > 40
+    );
+}

@@ -50,12 +50,46 @@ fn handles<'a>(
                 .then_some(launch::CHEEK),
         ]
     });
+    let heavy_fixtures = terrain.heavy_launch.as_ref().map(|heavy| {
+        [
+            heavy.sills[0]
+                .anchored(world)
+                .then_some(heavy.sills[0].timber.body.entity),
+            heavy.sills[1]
+                .anchored(world)
+                .then_some(heavy.sills[1].timber.body.entity),
+            heavy
+                .pier
+                .anchored(world)
+                .then_some(heavy.pier.timber.body.entity),
+            world
+                .connection(heavy.deck_joint)
+                .is_some_and(|c| c.failure.is_none())
+                .then_some(heavy.pad.gantry_deck.body.entity),
+        ]
+    });
+    let heavy_sled = terrain.heavy_launch.as_ref().and_then(|heavy| {
+        (heavy.flight.is_none() && !heavy.pad.sled_locked(world)).then_some(heavy.pad.sled)
+    });
+    let heavy_booster = terrain.heavy_launch.as_ref().and_then(|heavy| {
+        (heavy.flight.is_none() && !heavy.pad.mounted(world, &heavy.booster, &heavy.tank))
+            .then(|| heavy.booster.collider())
+    });
+    let heavy_tank = terrain.heavy_launch.as_ref().and_then(|heavy| {
+        (heavy.flight.is_none() && !heavy.pad.mounted(world, &heavy.booster, &heavy.tank))
+            .then(|| heavy.tank.collider())
+    });
     move |id| {
-        if deck.is_some_and(|ids| ids.contains(&Some(id.entity))) {
+        if deck.is_some_and(|ids| ids.contains(&Some(id.entity)))
+            || heavy_fixtures.is_some_and(|ids| ids.contains(&Some(id.entity)))
+        {
             return false;
         }
         Some(id) == casing
             || Some(id) == tank
+            || Some(id) == heavy_booster
+            || Some(id) == heavy_tank
+            || heavy_sled.is_some_and(|sled| sled.is_handle(id))
             || fragments.contains(&id.entity.value())
             || terrain.wood.contains_key(&id.entity)
     }
@@ -84,6 +118,12 @@ impl SurfacePilot {
             engine_rapier::spaceling::turn_with_walk(&mut self.facing, input.horizontal);
             return;
         };
+        if body.harness(&world.physics.world).is_some() {
+            if toggle {
+                body.detach_harness(&mut world.physics.world);
+            }
+            return;
+        }
         let physics = &mut world.physics;
         let releasing = toggle && body.grip(&physics.world).is_some();
         let eligible = handles(&physics.terrain_fragments, &world.terrain, &physics.world);
@@ -129,7 +169,8 @@ impl SurfaceSortieState {
         let targets = !physics.material_queries_dirty
             && (!physics.terrain_fragments.is_empty()
                 || !self.world.terrain.wood.is_empty()
-                || self.is_workshop_trial());
+                || self.is_workshop_trial()
+                || self.is_crewed_escape_trial());
         body.observe_hand(
             &physics.world,
             pilot.facing,

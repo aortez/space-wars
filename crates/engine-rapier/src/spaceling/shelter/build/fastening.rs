@@ -2,7 +2,7 @@
 //! to the physics world. A player and a scripted pilot use it alike.
 use super::*;
 use crate::{
-    spaceling::joinery::{FuelPress, GAP, LaunchCradle},
+    spaceling::joinery::{FuelPress, GAP, HeavyLaunchPad, LaunchCradle},
     thruster::{PropellantTank, Thruster},
 };
 use crate::{
@@ -24,6 +24,8 @@ enum Job {
     },
     Nose(JointId, BodyId, BodyId),
     PressFuel(BodyId, BodyId),
+    LockSled(JointId, BodyId, BodyId),
+    Harness(JointId, BodyId, BodyId),
     WaitForRelease,
     Brace(JointId, BraceHole),
     Cut(BodyId),
@@ -53,6 +55,14 @@ impl Fastening {
 
     pub fn pressing_fuel(&self) -> bool {
         matches!(self.job, Some(Job::PressFuel(..)))
+    }
+
+    pub fn locking_sled(&self) -> bool {
+        matches!(self.job, Some(Job::LockSled(..)))
+    }
+
+    pub fn harnessing(&self) -> bool {
+        matches!(self.job, Some(Job::Harness(..)))
     }
 
     pub fn withdrawing(&self) -> bool {
@@ -291,6 +301,73 @@ impl Fastening {
             if finished {
                 self.wait_for_release();
                 return None;
+            }
+        }
+        *self = Self::default();
+        None
+    }
+
+    /// Single-tool workflow for [`HeavyLaunchPad`]: lock the crawler sled over
+    /// the exhaust pit, clamp the heavy tank onto the booster nose, press
+    /// workshop blocks into live propellant, or latch the pilot harness while
+    /// standing on the tank's crew deck. Returns the consumed feedstock entity
+    /// ID when a fuel press completes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn work_heavy_launch(
+        &mut self,
+        pad: HeavyLaunchPad,
+        booster: &Thruster,
+        tank: &mut PropellantTank,
+        feedstock: &[LooseWood],
+        pilot: &mut SpacelingAssembly,
+        world: &mut PhysicsWorld,
+        facing: f32,
+        held: bool,
+        dt: f32,
+    ) -> Option<PhysicsId> {
+        if !self.tool_held(held, dt) {
+            return None;
+        }
+        if let Some((hand, spec)) = pad.lock_fit(pilot, world, booster, facing) {
+            self.start(Job::LockSled(pad.sled_lock, spec.body, spec.root_body));
+            if !self.press(hand, dt) {
+                return None;
+            }
+            if world.insert_connection(pad.sled_lock, spec).is_ok() {
+                self.wait_for_release();
+                return None;
+            }
+        } else if let Some((hand, spec)) = pad.clamp_fit(pilot, world, booster, tank, facing) {
+            self.start(Job::Nose(pad.clamp, spec.root_body, spec.body));
+            if !self.press(hand, dt) {
+                return None;
+            }
+            if world.insert_connection(pad.clamp, spec).is_ok() {
+                self.wait_for_release();
+                return None;
+            }
+        } else if let Some((index, hand)) =
+            (FuelPress { feedstock }).candidate(tank, pilot, world, facing)
+        {
+            self.start(Job::PressFuel(tank.body(), feedstock[index].body));
+            if !self.press(hand, dt) {
+                return None;
+            }
+            if let Some(consumed) = (FuelPress { feedstock }).press(tank, pilot, world, facing) {
+                self.wait_for_release();
+                return Some(consumed);
+            }
+        } else if let Some((hand, spec)) = pad.harness_fit(pilot, world, booster, tank) {
+            self.start(Job::Harness(pad.harness, spec.root_body, spec.body));
+            if !self.press(hand, dt) {
+                return None;
+            }
+            if world.insert_connection(pad.harness, spec).is_ok() {
+                if pilot.attach_harness(world, pad.harness) {
+                    self.wait_for_release();
+                    return None;
+                }
+                world.remove_connection(pad.harness);
             }
         }
         *self = Self::default();

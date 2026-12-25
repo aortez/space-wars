@@ -216,16 +216,17 @@ impl Owner {
                 let bodies = count(&ids::canonical::CROW) + count(&ids::canonical::CROW_PERCHES);
                 Population::new(bodies, bodies)
             }
-            // Suit, perch and optional pod jet. The hand, peg and clamp
-            // can all be connected until the pilot lets go.
+            // Suit, perch, optional pod jet, and optional elevated launch trestle
+            // (compound timber bents, guides, propellant tank, and boards).
             Self::Stranded => {
                 let bodies = count(&ids::canonical::STRANDED)
                     + count(&ids::canonical::STRANDED_PERCHES)
-                    + count(&ids::canonical::STRANDED_THRUSTER);
+                    + count(&ids::canonical::STRANDED_THRUSTER)
+                    + count(&ids::canonical::STRANDED_LAUNCH);
                 Population {
                     bodies,
-                    colliders: bodies,
-                    joints: 3,
+                    colliders: bodies + 4,
+                    joints: 15,
                 }
             }
             // The board, packed or set up, the duck and the crow, each with
@@ -290,7 +291,12 @@ impl Owner {
             Self::Fixture(index) => &FIXTURE_OWNER_BALLS[index as usize],
             Self::Spider => &[SPIDER, SPIDER_FRAME, SPIDER_SURFACES],
             Self::Crow => &[CROW, CROW_PERCHES],
-            Self::Stranded => &[STRANDED, STRANDED_PERCHES, STRANDED_THRUSTER],
+            Self::Stranded => &[
+                STRANDED,
+                STRANDED_PERCHES,
+                STRANDED_THRUSTER,
+                STRANDED_LAUNCH,
+            ],
             Self::Chess => &[CHESS_BOARD, CHESS_CROW, CHESS_DUCK],
         }
     }
@@ -638,7 +644,8 @@ fn replace_floor(
             for pin in world.joints_on(old) {
                 if let Some(joint) = world.connection(pin)
                     && joint.root_body == old
-                    && ids::canonical::EVERGREEN.contains(&joint.body.entity.value())
+                    && (ids::canonical::EVERGREEN.contains(&joint.body.entity.value())
+                        || ids::canonical::STRANDED_LAUNCH.contains(&joint.body.entity.value()))
                     && pin == crate::evergreen::house_pin(joint.body)
                     && let Some((at, _)) = world.connection_pose(pin)
                 {
@@ -1984,6 +1991,8 @@ pub(crate) mod ids {
         /// the one it is going to.
         pub(crate) const STRANDED_PERCHES: Range<u64> =
             8710..8710 + crate::stranded::PERCHES as u64;
+        /// Elevated timber launch trestle, guides, propellant tank, and boards.
+        pub(crate) const STRANDED_LAUNCH: Range<u64> = 8720..8732;
         /// The chess board, packed or set up.
         pub(crate) const CHESS_BOARD: Range<u64> = 8801..8802;
         /// The duck that carries the chess board in and out, and plays at it.
@@ -2106,6 +2115,7 @@ pub(crate) mod ids {
             ("STRANDED", STRANDED),
             ("STRANDED_THRUSTER", STRANDED_THRUSTER),
             ("STRANDED_PERCHES", STRANDED_PERCHES),
+            ("STRANDED_LAUNCH", STRANDED_LAUNCH),
             ("CHESS_BOARD", CHESS_BOARD),
             ("CHESS_DUCK", CHESS_DUCK),
             ("CHESS_CROW", CHESS_CROW),

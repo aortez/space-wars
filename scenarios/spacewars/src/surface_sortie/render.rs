@@ -153,7 +153,8 @@ pub(super) fn frame_with_storage(
             || (!state.is_grip_trial()
                 && observation.field_build.is_none()
                 && observation.workshop.is_none()
-                && observation.launch.is_none()))
+                && observation.launch.is_none()
+                && observation.heavy_launch.is_none()))
         && let Some((start, end)) = mining.beam
     {
         line(
@@ -223,6 +224,9 @@ pub(super) fn frame_with_storage(
     }
     if let Some(pad) = observation.launch {
         draw_launch(&mut frame, pad);
+    }
+    if let Some(pad) = observation.heavy_launch {
+        draw_heavy_launch(&mut frame, pad);
     }
     if state.surface_comparison.is_some() {
         for (&index, terrain) in &state.world.terrain.planets {
@@ -1125,5 +1129,186 @@ fn draw_launch(frame: &mut RenderFrame, pad: LaunchObservation) {
     {
         layer.disc(pin, 0.065, LIGHT);
         layer.disc(pin, 0.045, ORANGE);
+    }
+}
+
+fn draw_heavy_launch(frame: &mut RenderFrame, pad: HeavyLaunchObservation) {
+    use engine_core::{
+        canvas::{Canvas, Layer},
+        workshop,
+    };
+    use engine_rapier::{
+        spaceling::joinery::heavy_launch::SLED_COLLIDER_BOXES,
+        thruster::{TankSpec, ThrusterSpec},
+    };
+    let mut layer = Layer(frame, 6);
+    let band = |layer: &mut Layer<'_>, a: Vec2, b: Vec2, width: f32, color: RenderColor| {
+        let dir = (b - a).normalized();
+        let n = Vec2::new(-dir.y, dir.x) * (width * 0.5);
+        layer.polygon(&[a - n, b - n, b + n, a + n], color);
+    };
+    let sled_right = Vec2::from_radians(pad.sled_angle);
+    let sled_up = Vec2::new(-sled_right.y, sled_right.x);
+    let sled_box = |center: Vec2, half: Vec2| {
+        let p = |x, y| pad.sled + sled_right * (center.x + x) + sled_up * (center.y + y);
+        [
+            p(-half.x, -half.y),
+            p(half.x, -half.y),
+            p(half.x, half.y),
+            p(-half.x, half.y),
+        ]
+    };
+    for (part, (center, half)) in SLED_COLLIDER_BOXES.into_iter().enumerate() {
+        let color = if part < 2 {
+            workshop::STEEL
+        } else if part < 4 {
+            RenderColor::rgb(0.28, 0.35, 0.42)
+        } else if part == 6 {
+            workshop::BRASS
+        } else {
+            RenderColor::rgb(0.22, 0.29, 0.36)
+        };
+        layer.polygon(&sled_box(center, half), color);
+    }
+
+    // Heavy Tier-2 booster exhaust plume (shows live ±5 deg gimbal deflection!).
+    let spec = ThrusterSpec::HEAVY;
+    let axis = Vec2::from_radians(pad.booster_angle);
+    let plume_axis = Vec2::from_radians(pad.booster_angle + pad.gimbal);
+    if pad.burning {
+        let bell = pad.booster - axis * spec.half.x;
+        let edge = Vec2::new(-plume_axis.y, plume_axis.x) * (spec.nozzle_radius * 1.15);
+        for (scale, color) in [(1.0, ORANGE), (0.62, LIGHT)] {
+            layer.polygon(
+                &[
+                    bell - edge * scale,
+                    bell + edge * scale,
+                    bell - plume_axis * (spec.exhaust_length * scale),
+                ],
+                color,
+            );
+        }
+    }
+
+    // Heavy Tier-2 booster casing and wide flared de Laval nozzle bell.
+    let at = |x: f32, y: f32| pad.booster + Vec2::new(x, y).rotate_radians(pad.booster_angle);
+    layer.polygon(
+        &[
+            at(-spec.half.x, -spec.nozzle_radius * 1.1),
+            at(-0.08, -spec.half.y * 0.65),
+            at(-0.08, spec.half.y * 0.65),
+            at(-spec.half.x, spec.nozzle_radius * 1.1),
+        ],
+        workshop::STEEL,
+    );
+    layer.polygon(
+        &[
+            at(-0.10, -spec.half.y),
+            at(spec.half.x, -spec.half.y),
+            at(spec.half.x, spec.half.y),
+            at(-0.10, spec.half.y),
+        ],
+        RenderColor::rgb(0.24, 0.30, 0.37),
+    );
+    layer.polygon(
+        &[
+            at(-0.05, -spec.half.y + 0.04),
+            at(spec.half.x - 0.03, -spec.half.y + 0.04),
+            at(spec.half.x - 0.03, spec.half.y - 0.04),
+            at(-0.05, spec.half.y - 0.04),
+        ],
+        RenderColor::rgb(0.84, 0.32, 0.11),
+    );
+    band(
+        &mut layer,
+        at(-spec.half.x + 0.02, -spec.nozzle_radius * 1.08),
+        at(-spec.half.x + 0.02, spec.nozzle_radius * 1.08),
+        0.045,
+        if pad.burning {
+            workshop::BRASS
+        } else {
+            workshop::EDGE
+        },
+    );
+    band(
+        &mut layer,
+        at(spec.half.x - 0.02, -spec.half.y),
+        at(spec.half.x - 0.02, spec.half.y),
+        0.04,
+        workshop::EDGE,
+    );
+
+    // Heavy propellant tank + crew saddle + live cyan propellant sight glass.
+    let t_spec = TankSpec::HEAVY;
+    let vessel = pad.tank;
+    let up = Vec2::from_radians(vessel.angle);
+    let side = Vec2::new(-up.y, up.x);
+    let rect = |x0: f32, x1: f32, y: f32| {
+        [
+            vessel.position + up * x0 - side * y,
+            vessel.position + up * x1 - side * y,
+            vessel.position + up * x1 + side * y,
+            vessel.position + up * x0 + side * y,
+        ]
+    };
+    layer.polygon(
+        &rect(-t_spec.half.x, t_spec.half.x, t_spec.half.y),
+        RenderColor::rgb(0.28, 0.35, 0.42),
+    );
+    layer.polygon(
+        &rect(
+            -t_spec.half.x + 0.025,
+            t_spec.half.x - 0.025,
+            t_spec.half.y - 0.028,
+        ),
+        RenderColor::rgb(0.48, 0.56, 0.65),
+    );
+    let gx0 = -t_spec.half.x + 0.05;
+    let gx1 = t_spec.half.x - 0.05;
+    let gy = t_spec.half.y - 0.08;
+    layer.polygon(&rect(gx0, gx1, gy), RenderColor::rgb(0.08, 0.12, 0.17));
+    let frac = if vessel.capacity > 0. {
+        (vessel.fuel / vessel.capacity).clamp(0., 1.)
+    } else {
+        0.
+    };
+    if frac > 0.005 {
+        let fill = gx0 + (gx1 - gx0) * frac;
+        layer.polygon(&rect(gx0, fill, gy - 0.015), CYAN);
+    }
+    // Crew saddle bulkhead rail along top of the heavy tank.
+    band(
+        &mut layer,
+        vessel.position + up * (t_spec.half.x + 0.015) - side * (t_spec.half.y - 0.02),
+        vessel.position + up * (t_spec.half.x + 0.015) + side * (t_spec.half.y - 0.02),
+        0.04,
+        if pad.harnessed { CYAN } else { workshop::BRASS },
+    );
+
+    if let Some((root, angle)) = pad.clamp {
+        workshop::clamp(&mut layer, root, angle, pad.booster_angle, spec.half);
+    }
+    // Structural crew harness straps flanking the seated pilot when latched.
+    if let Some((root, angle)) = pad.harness_pin {
+        let h_up = Vec2::from_radians(angle);
+        let h_side = Vec2::new(-h_up.y, h_up.x);
+        for s in [-1.0_f32, 1.0] {
+            band(
+                &mut layer,
+                root + h_side * (s * 0.22),
+                root + h_side * (s * 0.14) + h_up * 0.42,
+                0.04,
+                workshop::BRASS,
+            );
+        }
+        layer.disc(root + h_up * 0.34, 0.06, CYAN);
+    }
+    if let Some(point) = pad.hand {
+        layer.disc(point, 0.09, LIGHT);
+        layer.disc(point, 0.09 * pad.progress, CYAN);
+    }
+    for pin in pad.sills.into_iter().chain([pad.lock_pin]).flatten() {
+        layer.disc(pin, 0.07, LIGHT);
+        layer.disc(pin, 0.05, ORANGE);
     }
 }

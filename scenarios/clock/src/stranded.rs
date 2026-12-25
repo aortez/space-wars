@@ -72,6 +72,7 @@ use crate::{
 };
 
 mod flight;
+pub(crate) mod launch;
 mod ledges;
 use flight::Flight;
 mod shelter;
@@ -633,6 +634,7 @@ pub(crate) struct Stranded {
     dodges: u32,
     trip: Option<scavenging::Trip>,
     pub workshop: Option<workshop::Workshop>,
+    pub launch: Option<launch::PadLaunch>,
     /// Last fastened step and the block used to secure it. Keep the
     /// search mark separately from the shelters we can still land on.
     fastened: Option<(scavenging::StepMark, BodyId)>,
@@ -710,6 +712,7 @@ impl Stranded {
                 .pod
                 .and_then(|pod| pod::release_thruster(world, pod, strand.scale))
                 .map(|jet| workshop::Workshop::new(jet, world)),
+            launch: None,
             fastened: None,
         };
         let nearest = blocks(layout, around.surfaces)
@@ -731,10 +734,77 @@ impl Stranded {
         stranded
     }
 
+    /// Start a stranded spaceling directly on an elevated timber launch
+    /// trestle with its canonical `Launcher` ready to work.
+    pub(crate) fn new_at_launch(
+        world: &mut PhysicsWorld,
+        layout: Layout,
+        strand: Strand,
+        fight_id: u64,
+        around: Surroundings<'_>,
+        pad: launch::PadLaunch,
+    ) -> Self {
+        let spec = spec(strand.scale);
+        let BodyMotion {
+            position, angle, ..
+        } = strand.motion;
+        let feet = position - Vec2::Y.rotate_radians(angle) * spec.half_height();
+        let mut spaceling = SpacelingAssembly::insert(world, body().entity, position, angle, spec)
+            .expect("the room kept for a stranded spaceling");
+        assert!(spaceling.equip_jetpack(strand.energy));
+        Self {
+            layout,
+            scale: strand.scale,
+            fall: strand.fall,
+            slot: strand.slot,
+            fight_id,
+            home: false,
+            rng: StdRng::seed_from_u64(strand.seed ^ 0x5354_5241_4e44_4544),
+            age: 0,
+            phase: Phase::Standing,
+            since: 0,
+            spaceling,
+            control: SpacelingControl::default(),
+            swim: swimming::Swim::default(),
+            shelter: shelter::Shelter::default(),
+            feet,
+            angle,
+            facing: strand.facing,
+            place: Place::Floor(feet),
+            flight: None,
+            perch: None,
+            until: 0,
+            look: 0,
+            walks: 0,
+            headway: (0, feet.x),
+            wary: 0,
+            pressed: None,
+            still: 0,
+            digits: around.digits,
+            expected: None,
+            hardest: 0.0,
+            bars_since: None,
+            looked: 0,
+            burial: None,
+            crumbling: None,
+            leaving: None,
+            puffs: Vec::new(),
+            flights: 0,
+            flags: 0,
+            knockdowns: 0,
+            dodges: 0,
+            trip: None,
+            workshop: None,
+            launch: Some(pad),
+            fastened: None,
+        }
+    }
+
     /// Drop any load before leaving a job to seek safety.
     fn abandon_work(&mut self, world: &mut PhysicsWorld) {
         self.abandon_wood(world);
         self.interrupt_workshop(world);
+        self.pause_launch(world);
     }
 
     fn enter(&mut self, phase: Phase) {
@@ -1264,6 +1334,7 @@ impl Stranded {
     pub fn drive(&mut self, world: &mut PhysicsWorld, around: Surroundings<'_>) {
         let body = self.spaceling.body();
         self.run_engine(world, around);
+        self.run_launch_engine(world, around);
         if let Some((_, from)) = self.leaving {
             self.bring_perch(world);
             let feet =
@@ -1341,6 +1412,9 @@ impl Stranded {
             } else {
                 world.clear_body_forces(motor);
             }
+        }
+        if let Some(pad) = &mut self.launch {
+            pad.post_step(world, self.layout, &mut self.puffs, self.age + 1);
         }
         self.age += 1;
         let age = self.age;
@@ -1465,7 +1539,10 @@ impl Stranded {
         {
             return self.dodge(world, around);
         }
-        if self.tend_workshop(world, snapshot, around) || self.tend_wood(world, snapshot, around) {
+        if self.tend_launch(world, snapshot, around)
+            || self.tend_workshop(world, snapshot, around)
+            || self.tend_wood(world, snapshot, around)
+        {
             return;
         }
         match self.phase {
@@ -1796,6 +1873,7 @@ impl Stranded {
                 .workshop
                 .as_ref()
                 .map(|shop| shop.diagnostics(self.age)),
+            launch: self.launch.as_ref().map(launch::PadLaunch::diagnostics),
             flags: self.flags,
             flights: self.flights,
             energy_milli: (self.spaceling.energy() * 1000.).round() as u16,
@@ -1817,6 +1895,7 @@ pub(crate) struct Scene {
     /// Digit cells still supporting offcuts, even after a visit ends.
     ledges: Vec<Block>,
     pub accounting: ClockStrandedAccounting,
+    pub launch_preview: bool,
 }
 
 impl Scene {
@@ -1833,6 +1912,23 @@ impl Scene {
         assert!(self.spaceling.is_none(), "one stranded spaceling at a time");
         self.spaceling = Some(Stranded::new(world, layout, strand, fight_id, around));
         self.accounting.stranded += 1;
+    }
+
+    pub(crate) fn admit_launch(
+        &mut self,
+        world: &mut PhysicsWorld,
+        layout: Layout,
+        strand: Strand,
+        fight_id: u64,
+        around: Surroundings<'_>,
+        pad: launch::PadLaunch,
+    ) {
+        assert!(self.spaceling.is_none(), "one stranded spaceling at a time");
+        self.spaceling = Some(Stranded::new_at_launch(
+            world, layout, strand, fight_id, around, pad,
+        ));
+        self.accounting.stranded += 1;
+        self.launch_preview = true;
     }
 
     /// The flag stands until its block goes: until its digit changes, or an
@@ -1853,7 +1949,13 @@ impl Scene {
         let Some(spaceling) = &mut self.spaceling else {
             return false;
         };
-        let Some(gone) = spaceling.step(world, around, &mut self.flag) else {
+        let gone = spaceling.step(world, around, &mut self.flag);
+        if let Some(pad) = &mut spaceling.launch
+            && std::mem::take(&mut pad.departure_pending)
+        {
+            self.accounting.rockets_launched += 1;
+        }
+        let Some(gone) = gone else {
             return false;
         };
         self.end(world, gone);
