@@ -809,6 +809,42 @@ fn managed_server_reorder_above_live_parks_and_resumes_original_run() {
     assert_eq!(item_a.completed_generations, 2);
     assert_eq!(item_a.run_dir_name.as_deref(), Some(orig_dir_a.as_str()));
 
+    // Manual Start via `start_seeded_with_options` must also register as a tracked
+    // QueueItem and inherit `default_config.workers` when `workers == 0`.
+    let zero_workers_cfg = TrainerConfig {
+        workers: 0,
+        generations: 1,
+        ..fast_config(1)
+    };
+    handle
+        .start_seeded_with_options(
+            zero_workers_cfg,
+            None,
+            QueueStopConditions {
+                max_minutes: Some(60),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let started_evt = wait_event(&client, Duration::from_secs(60), |e| {
+        matches!(
+            e,
+            RemoteEvent::Queue(q)
+                if q.items.len() >= 3
+                    && q.items.iter().any(|i| i.id > id_b && i.status == QueueJobStatus::Completed)
+        )
+    });
+    let RemoteEvent::Queue(started_q) = started_evt else {
+        unreachable!();
+    };
+    let manual_item = started_q.items.iter().find(|i| i.id > id_b).unwrap();
+    assert_eq!(manual_item.stop.max_minutes, Some(60));
+    match &manual_item.spec {
+        QueueJobSpec::Train { config, .. } => assert_eq!(config.workers, 4),
+        other => panic!("expected tracked Train spec, got {other:?}"),
+    }
+
     client.disconnect();
     server.shutdown();
 }

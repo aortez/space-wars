@@ -1864,6 +1864,33 @@ fn remote_fifo_queue_ui_enqueues_reorders_removes_and_syncs_live() {
     assert_eq!(viewer.get_duck_queue_count(), 0);
     assert!(!viewer.get_duck_queue_items().row_data(0).unwrap().end_armed);
 
+    // `New run` stays enabled while a managed run is live and routes through `Add to queue`
+    // with the optional Time cap row, returning straight to the Queue tab.
+    assert!(viewer.get_training_can_start());
+    assert!(ui_activation::activate(&viewer, "training.new"));
+    assert!(viewer.get_training_setup());
+    assert!(!viewer.get_duck_runs_open());
+    assert!(ui_activation::activate(&viewer, "training.time_cap.next"));
+    assert_eq!(viewer.get_training_time_cap_minutes(), 60);
+    assert_eq!(viewer.get_training_time_cap_label(), "1h cap");
+    assert!(ui_activation::activate(&viewer, "training.start"));
+    assert!(!viewer.get_training_setup());
+    assert!(viewer.get_duck_runs_open());
+    assert!(viewer.get_duck_queue_tab());
+    assert_eq!(viewer.get_duck_queue_count(), 1);
+    let added = viewer.get_duck_queue_items().row_data(1).unwrap();
+    assert!(added.detail_line.contains("1h"));
+
+    // Verify `+Q` is hidden on the LIVE run card in the Runs tab.
+    assert!(ui_activation::activate(&viewer, "training.duck.runs.tab"));
+    assert!(!viewer.get_duck_queue_tab());
+    for i in 0..viewer.get_duck_runs_cards().row_count() {
+        let card = viewer.get_duck_runs_cards().row_data(i).unwrap();
+        if card.status_label == "LIVE" {
+            assert!(!card.can_queue_resume);
+        }
+    }
+
     drop(_job);
     server.shutdown();
 }

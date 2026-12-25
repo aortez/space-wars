@@ -370,6 +370,56 @@ impl QueueSnapshot {
         self.items.iter_mut().find(|i| i.id == id)
     }
 
+    /// Inserts a newly started `Running` job at slot 0 of the active+pending
+    /// list so runs started via `New run`, `Resume`, or server auto-start are
+    /// tracked as first-class queue entries alongside FIFO-queued jobs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_running_front(
+        &mut self,
+        label: Option<String>,
+        spec: QueueJobSpec,
+        stop: QueueStopConditions,
+        auto_analyze: bool,
+        task: CreatureTask,
+        run_dir_name: String,
+        completed: u32,
+        target: u32,
+        tier: Option<u8>,
+    ) -> Result<u64, String> {
+        spec.validate()?;
+        stop.validate()?;
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        let label = normalize_label(label.as_deref(), &spec, id)?;
+        let insert_at = self
+            .active_and_queued_indices()
+            .first()
+            .copied()
+            .unwrap_or(self.items.len());
+        self.items.insert(
+            insert_at,
+            QueueItem {
+                id,
+                label,
+                spec,
+                stop,
+                auto_analyze,
+                status: QueueJobStatus::Running,
+                task: Some(task),
+                run_dir_name: Some(run_dir_name),
+                started_at_unix: Some(now_unix()),
+                finished_at_unix: None,
+                elapsed_seconds: 0,
+                completed_generations: completed,
+                target_generations: target,
+                curriculum_tier: tier,
+                reason: None,
+                report_path: None,
+            },
+        );
+        Ok(id)
+    }
+
     pub fn enqueue(
         &mut self,
         label: Option<String>,

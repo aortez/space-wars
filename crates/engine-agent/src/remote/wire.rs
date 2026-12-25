@@ -320,6 +320,10 @@ pub enum ClientMsg {
         config: TrainerConfig,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<RunSeedSource>,
+        #[serde(default)]
+        stop: QueueStopConditions,
+        #[serde(default)]
+        auto_analyze: bool,
     },
     Pause {
         request_id: u64,
@@ -836,6 +840,11 @@ mod tests {
                 run_name: "run-42".into(),
                 mode: RunSeedMode::Population,
             }),
+            stop: QueueStopConditions {
+                max_minutes: Some(120),
+                ..Default::default()
+            },
+            auto_analyze: true,
         };
         let frame = encode_frame(&seeded).unwrap();
         let mut cursor = Cursor::new(frame);

@@ -9,7 +9,8 @@ use super::{
     catalog::{CatalogEntry, RunCatalog, classify_probe_state},
     discovery::{MdnsPublisher, default_host_name},
     queue::{
-        QueueItem, QueueJobSpec, QueueJobStatus, QueueSnapshot, evaluate_stop_reason, safe_slug,
+        QueueItem, QueueJobSpec, QueueJobStatus, QueueSnapshot, QueueStopConditions,
+        evaluate_stop_reason, safe_slug,
     },
     wire::{
         ClientMsg, EditPatch, MAX_WIRE_HISTORY, PROTOCOL_VERSION, RemoteEditOutcome,
@@ -357,7 +358,10 @@ impl HubState {
 enum OwnerCmd {
     Start {
         config: TrainerConfig,
+        seed_source: Option<RunSeedSource>,
         seeds: Vec<C3Genome>,
+        stop: QueueStopConditions,
+        auto_analyze: bool,
         reply: Sender<Result<(), String>>,
     },
     Pause {
@@ -1672,6 +1676,8 @@ fn client_reader_loop(
                 request_id,
                 mut config,
                 seed,
+                stop,
+                auto_analyze,
             } => {
                 let (target, _) = hub.client_target_and_dir(client_id);
                 if !hub
@@ -1687,6 +1693,11 @@ fn client_reader_loop(
                     );
                     continue;
                 }
+                if let Err(message) = stop.validate() {
+                    send_response(&tx, request_id, ResponsePayload::Error { message });
+                    continue;
+                }
+                let seed_source = seed.clone();
                 let seeds = match seed {
                     None => Vec::new(),
                     Some(RunSeedSource::Run { run_name, mode }) => {
@@ -1714,7 +1725,10 @@ fn client_reader_loop(
                 };
                 let payload = dispatch_owner_cmd(hub, |reply| OwnerCmd::Start {
                     config,
+                    seed_source,
                     seeds,
+                    stop,
+                    auto_analyze,
                     reply,
                 });
                 send_response(&tx, request_id, payload);
@@ -2507,6 +2521,7 @@ fn managed_owner_loop(
     commands: Receiver<OwnerCmd>,
 ) {
     let pointer = root.join("last-run");
+    let default_workers = default_config.workers;
     delete_stale_runs(&root);
 
     let mut active: Option<Trainer> = None;
@@ -2629,6 +2644,7 @@ fn managed_owner_loop(
             &hub,
             &root,
             &pointer,
+            default_workers,
             &mut active,
             &mut directory,
             &mut active_queue_id,
@@ -2638,11 +2654,36 @@ fn managed_owner_loop(
     {
         // Started directly from queue.
     } else if directory.is_none() && active.is_none() && auto_start {
-        match create_managed_run(&root, &pointer, default_config, Vec::new()) {
+        let auto_cfg = default_config;
+        match create_managed_run(&root, &pointer, auto_cfg.clone(), Vec::new()) {
             Ok((trainer, path)) => {
                 if let Err(err) = hub.set_loaded_trainer(&trainer, RemoteRunState::Running) {
                     hub.set_state(RemoteRunState::Failed, Some(err), true);
                 } else {
+                    let dir_name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("run")
+                        .to_string();
+                    let tier = trainer_active_tier(&trainer);
+                    if let Ok((qid, _)) = hub.mutate_queue(|q| {
+                        q.insert_running_front(
+                            None,
+                            QueueJobSpec::Train {
+                                config: auto_cfg,
+                                seed: None,
+                            },
+                            QueueStopConditions::default(),
+                            false,
+                            trainer.config().task,
+                            dir_name,
+                            trainer.completed(),
+                            trainer.effective_generations(),
+                            tier,
+                        )
+                    }) {
+                        active_queue_id = Some(qid);
+                    }
                     directory = Some(path);
                     active = Some(trainer);
                     running = true;
@@ -2673,8 +2714,11 @@ fn managed_owner_loop(
             match cmd {
                 OwnerCmd::Shutdown => return,
                 OwnerCmd::Start {
-                    config,
+                    mut config,
+                    seed_source,
                     seeds,
+                    stop,
+                    auto_analyze,
                     reply,
                 } => {
                     if running {
@@ -2682,6 +2726,9 @@ fn managed_owner_loop(
                             "Pause or stop the active run before starting a new one".into(),
                         ));
                         continue;
+                    }
+                    if config.workers == 0 && default_workers > 0 {
+                        config.workers = default_workers;
                     }
                     if let Some(qid) = active_queue_id.take() {
                         let _ = hub.mutate_queue(|q| {
@@ -2694,6 +2741,7 @@ fn managed_owner_loop(
                             Ok(())
                         });
                     }
+                    let spec_cfg = config.clone();
                     let res = config
                         .validate()
                         .and_then(|()| create_managed_run(&root, &pointer, config, seeds))
@@ -2703,6 +2751,32 @@ fn managed_owner_loop(
                         });
                     match res {
                         Ok((trainer, path)) => {
+                            let dir_name = path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("run")
+                                .to_string();
+                            let tier = trainer_active_tier(&trainer);
+                            if let Ok((qid, _)) = hub.mutate_queue(|q| {
+                                q.insert_running_front(
+                                    None,
+                                    QueueJobSpec::Train {
+                                        config: spec_cfg,
+                                        seed: seed_source,
+                                    },
+                                    stop,
+                                    auto_analyze,
+                                    trainer.config().task,
+                                    dir_name,
+                                    trainer.completed(),
+                                    trainer.effective_generations(),
+                                    tier,
+                                )
+                            }) {
+                                active_queue_id = Some(qid);
+                            }
+                            hub.abort_generation_requested
+                                .store(false, Ordering::Release);
                             active = Some(trainer);
                             directory = Some(path);
                             running = true;
@@ -2778,26 +2852,6 @@ fn managed_owner_loop(
                     let _ = reply.send(Ok(()));
                 }
                 OwnerCmd::Resume { reply } => {
-                    if active.is_none()
-                        && let Some(path) = &directory
-                    {
-                        match Trainer::resume(path.clone()) {
-                            Ok(trainer) => {
-                                if let Err(err) =
-                                    hub.set_loaded_trainer(&trainer, RemoteRunState::Running)
-                                {
-                                    let _ = reply.send(Err(err));
-                                    continue;
-                                }
-                                active = Some(trainer);
-                            }
-                            Err(err) => {
-                                hub.set_state(RemoteRunState::Failed, Some(err.clone()), true);
-                                let _ = reply.send(Err(err));
-                                continue;
-                            }
-                        }
-                    }
                     if active.is_some() {
                         running = true;
                         hub.set_state(RemoteRunState::Running, None, false);
@@ -2811,6 +2865,7 @@ fn managed_owner_loop(
                             &hub,
                             &root,
                             &pointer,
+                            default_workers,
                             &mut active,
                             &mut directory,
                             &mut active_queue_id,
@@ -2820,6 +2875,51 @@ fn managed_owner_loop(
                             let _ = reply.send(Ok(()));
                         } else {
                             let _ = reply.send(Err("No queued run could be started".into()));
+                        }
+                    } else if let Some(path) = directory.clone() {
+                        match Trainer::resume(path.clone()) {
+                            Ok(trainer) => {
+                                if let Err(err) =
+                                    hub.set_loaded_trainer(&trainer, RemoteRunState::Running)
+                                {
+                                    let _ = reply.send(Err(err));
+                                    continue;
+                                }
+                                let dir_name = path
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("run")
+                                    .to_string();
+                                let tier = trainer_active_tier(&trainer);
+                                if let Ok((qid, _)) = hub.mutate_queue(|q| {
+                                    q.insert_running_front(
+                                        None,
+                                        QueueJobSpec::Resume {
+                                            run_name: dir_name.clone(),
+                                            target_generations: None,
+                                            add_generations: None,
+                                        },
+                                        QueueStopConditions::default(),
+                                        false,
+                                        trainer.config().task,
+                                        dir_name,
+                                        trainer.completed(),
+                                        trainer.effective_generations(),
+                                        tier,
+                                    )
+                                }) {
+                                    active_queue_id = Some(qid);
+                                }
+                                hub.abort_generation_requested
+                                    .store(false, Ordering::Release);
+                                active = Some(trainer);
+                                running = true;
+                                let _ = reply.send(Ok(()));
+                            }
+                            Err(err) => {
+                                hub.set_state(RemoteRunState::Failed, Some(err.clone()), true);
+                                let _ = reply.send(Err(err));
+                            }
                         }
                     } else {
                         let _ = reply.send(Err("No saved run to resume".into()));
@@ -2831,6 +2931,7 @@ fn managed_owner_loop(
                             &hub,
                             &root,
                             &pointer,
+                            default_workers,
                             &mut active,
                             &mut directory,
                             &mut active_queue_id,
@@ -2844,6 +2945,7 @@ fn managed_owner_loop(
                         hub.abort_generation_requested
                             .store(false, Ordering::Release);
                         active = None;
+                        directory = None;
                         if let Some(qid) = active_queue_id.take() {
                             let _ = hub.mutate_queue(|q| {
                                 q.park_running(qid);
@@ -2878,6 +2980,7 @@ fn managed_owner_loop(
                         &hub,
                         &root,
                         &pointer,
+                        default_workers,
                         &mut active,
                         &mut directory,
                         &mut active_queue_id,
@@ -2913,6 +3016,7 @@ fn managed_owner_loop(
                 &hub,
                 &root,
                 &pointer,
+                default_workers,
                 &mut active,
                 &mut directory,
                 &mut active_queue_id,
@@ -2946,6 +3050,7 @@ fn managed_owner_loop(
                 &hub,
                 &root,
                 &pointer,
+                default_workers,
                 &mut active,
                 &mut directory,
                 &mut active_queue_id,
@@ -3018,6 +3123,7 @@ fn managed_owner_loop(
                             &hub,
                             &root,
                             &pointer,
+                            default_workers,
                             &mut active,
                             &mut directory,
                             &mut active_queue_id,
@@ -3047,6 +3153,7 @@ fn managed_owner_loop(
                             &hub,
                             &root,
                             &pointer,
+                            default_workers,
                             &mut active,
                             &mut directory,
                             &mut active_queue_id,
@@ -3067,6 +3174,7 @@ fn managed_owner_loop(
                             &hub,
                             &root,
                             &pointer,
+                            default_workers,
                             &mut active,
                             &mut directory,
                             &mut active_queue_id,
@@ -3109,6 +3217,7 @@ fn managed_owner_loop(
                         &hub,
                         &root,
                         &pointer,
+                        default_workers,
                         &mut active,
                         &mut directory,
                         &mut active_queue_id,
@@ -3130,6 +3239,7 @@ fn managed_owner_loop(
                         &hub,
                         &root,
                         &pointer,
+                        default_workers,
                         &mut active,
                         &mut directory,
                         &mut active_queue_id,
@@ -3159,6 +3269,7 @@ fn managed_owner_loop(
                         &hub,
                         &root,
                         &pointer,
+                        default_workers,
                         &mut active,
                         &mut directory,
                         &mut active_queue_id,
@@ -3173,6 +3284,19 @@ fn managed_owner_loop(
             }
         }
     }
+}
+
+fn trainer_active_tier(trainer: &Trainer) -> Option<u8> {
+    trainer
+        .latest()
+        .and_then(|g| g.curriculum_tier)
+        .or_else(|| {
+            trainer
+                .config()
+                .case_mix
+                .first()
+                .and_then(|p| p.curriculum_tier())
+        })
 }
 
 fn finish_queue_item(
@@ -3204,6 +3328,7 @@ fn launch_next_queued(
     hub: &Arc<RemoteHub>,
     root: &Path,
     pointer: &Path,
+    default_workers: usize,
     active: &mut Option<Trainer>,
     directory: &mut Option<PathBuf>,
     active_queue_id: &mut Option<u64>,
@@ -3221,21 +3346,12 @@ fn launch_next_queued(
         let Some(item) = q.item(qid).cloned() else {
             return false;
         };
-        match start_queue_item(hub, root, pointer, &q, &item) {
+        match start_queue_item(hub, root, pointer, default_workers, &q, &item) {
             Ok((trainer, path, dir_name)) => {
                 let task = trainer.config().task;
                 let completed = trainer.completed();
                 let target = trainer.effective_generations();
-                let tier = trainer
-                    .latest()
-                    .and_then(|g| g.curriculum_tier)
-                    .or_else(|| {
-                        trainer
-                            .config()
-                            .case_mix
-                            .first()
-                            .and_then(|p| p.curriculum_tier())
-                    });
+                let tier = trainer_active_tier(&trainer);
                 if let Err(err) = hub.set_loaded_trainer(&trainer, RemoteRunState::Running) {
                     let _ = hub.mutate_queue(|q| {
                         q.mark_finished(qid, QueueJobStatus::Failed, Some(err), None);
@@ -3270,6 +3386,7 @@ fn start_queue_item(
     hub: &Arc<RemoteHub>,
     root: &Path,
     pointer: &Path,
+    default_workers: usize,
     queue: &QueueSnapshot,
     item: &QueueItem,
 ) -> Result<(Trainer, PathBuf, String), String> {
@@ -3298,6 +3415,9 @@ fn start_queue_item(
     match &item.spec {
         QueueJobSpec::Train { config, seed } => {
             let mut config = config.clone();
+            if config.workers == 0 && default_workers > 0 {
+                config.workers = default_workers;
+            }
             config.validate()?;
             let seeds = match seed {
                 None => Vec::new(),

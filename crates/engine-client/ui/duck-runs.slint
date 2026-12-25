@@ -16,6 +16,7 @@ export struct DuckRunCardRow {
     /// 0 = normal ("Cmp"), 1 = picked as A ("A ✓"), 2 = ready as B ("Vs A")
     compare-role: int,
     can-compare: bool,
+    can-queue-resume: bool,
 }
 
 export struct DuckRaceLegendRow {
@@ -46,6 +47,7 @@ export struct DuckQueueItemRow {
     can-move-up: bool,
     can-move-down: bool,
     can-remove: bool,
+    can-open: bool,
     end-armed: bool,
 }
 
@@ -91,7 +93,6 @@ component RunsActionButton inherits Rectangle {
 component RunCardItem inherits Rectangle {
     in property <DuckRunCardRow> card;
     in property <bool> compact: false;
-    in property <bool> can-queue-resume: false;
     in property <int> card-index: 0;
     in property <int> focus-index: -1;
     callback open-clicked();
@@ -219,7 +220,7 @@ component RunCardItem inherits Rectangle {
                 selected: root.card-index < 6 && root.focus-index == 60 + root.card-index;
                 activated => { root.compare-clicked(); }
             }
-            if root.can-queue-resume: RunsActionButton {
+            if root.card.can-queue-resume: RunsActionButton {
                 width: 40px; height: 23px;
                 text: "+Q";
                 activated => { root.queue-resume-clicked(); }
@@ -237,6 +238,7 @@ component QueueItemCard inherits Rectangle {
     callback move-up();
     callback move-down();
     callback remove-clicked();
+    callback open-clicked();
     callback cancel-yield();
     callback switch-now();
 
@@ -300,21 +302,26 @@ component QueueItemCard inherits Rectangle {
                 background: #09121c; border-radius: 3px; border-width: 1px; border-color: #1c2d3d;
                 Image { width: parent.width; height: parent.height; source: root.item.sparkline; image-fit: fill; }
             }
-            if root.show-row-actions && !root.item.has-progress: HorizontalLayout {
+            if (root.show-row-actions || root.item.can-open) && !root.item.has-progress: HorizontalLayout {
                 horizontal-stretch: 0; spacing: 4px; alignment: center;
-                RunsActionButton {
+                if root.item.can-open: RunsActionButton {
+                    width: 48px; height: 24px; text: "Watch";
+                    selected: root.row-index < 6 && root.focus-index == 99 + root.row-index;
+                    activated => { root.open-clicked(); }
+                }
+                if root.show-row-actions: RunsActionButton {
                     width: 26px; height: 24px; text: "↑";
                     enabled: root.item.can-move-up;
                     selected: root.row-index < 6 && root.focus-index == 79 + root.row-index;
                     activated => { root.move-up(); }
                 }
-                RunsActionButton {
+                if root.show-row-actions: RunsActionButton {
                     width: 26px; height: 24px; text: "↓";
                     enabled: root.item.can-move-down;
                     selected: root.row-index < 6 && root.focus-index == 85 + root.row-index;
                     activated => { root.move-down(); }
                 }
-                RunsActionButton {
+                if root.show-row-actions: RunsActionButton {
                     width: root.item.end-armed ? 44px : 26px; height: 24px;
                     text: root.item.end-armed ? "End?" : "×";
                     warn: root.item.end-armed;
@@ -346,34 +353,39 @@ component QueueItemCard inherits Rectangle {
                 text: root.item.progress-label;
                 color: #d7e7f2; font-size: 10.5px; font-weight: 600;
             }
-            if root.show-row-actions: HorizontalLayout {
+            if root.show-row-actions || root.item.can-open: HorizontalLayout {
                 horizontal-stretch: 0; spacing: 4px; alignment: center;
-                if root.item.is-yielding: RunsActionButton {
+                if root.item.can-open: RunsActionButton {
+                    width: 48px; height: 24px; text: "Watch";
+                    selected: root.row-index < 6 && root.focus-index == 99 + root.row-index;
+                    activated => { root.open-clicked(); }
+                }
+                if root.show-row-actions && root.item.is-yielding: RunsActionButton {
                     width: root.compact ? 68px : 78px; height: 24px;
                     text: "Switch now";
                     warn: true;
                     selected: root.focus-index == 98;
                     activated => { root.switch-now(); }
                 }
-                if root.item.is-yielding: RunsActionButton {
+                if root.show-row-actions && root.item.is-yielding: RunsActionButton {
                     width: 54px; height: 24px;
                     text: "Cancel";
                     selected: root.focus-index == 97;
                     activated => { root.cancel-yield(); }
                 }
-                RunsActionButton {
+                if root.show-row-actions: RunsActionButton {
                     width: 26px; height: 24px; text: "↑";
                     enabled: root.item.can-move-up;
                     selected: root.row-index < 6 && root.focus-index == 79 + root.row-index;
                     activated => { root.move-up(); }
                 }
-                RunsActionButton {
+                if root.show-row-actions: RunsActionButton {
                     width: 26px; height: 24px; text: "↓";
                     enabled: root.item.can-move-down;
                     selected: root.row-index < 6 && root.focus-index == 85 + root.row-index;
                     activated => { root.move-down(); }
                 }
-                RunsActionButton {
+                if root.show-row-actions: RunsActionButton {
                     width: root.item.end-armed ? 44px : 26px; height: 24px;
                     text: root.item.end-armed ? "End?" : "×";
                     warn: root.item.end-armed;
@@ -451,6 +463,8 @@ export component DuckRunsPanel inherits Rectangle {
     callback queue-move-up(int);
     callback queue-move-down(int);
     callback queue-remove(int);
+    callback queue-open-run(int);
+    callback queue-custom-new();
     callback close();
 
     private property <bool> wide: self.width >= 760px;
@@ -486,8 +500,9 @@ export component DuckRunsPanel inherits Rectangle {
             }
             let limit = max(0px, cards-scroll.viewport-height - cards-scroll.height);
             cards-scroll.viewport-y = max(-limit, min(0px, cards-scroll.viewport-y));
-        } else if (root.focus-index >= 79 && root.focus-index <= 96) {
-            let idx = root.focus-index >= 91 ? root.focus-index - 91
+        } else if (root.focus-index >= 79 && root.focus-index <= 104 && root.focus-index != 97 && root.focus-index != 98) {
+            let idx = root.focus-index >= 99 ? root.focus-index - 99
+                : root.focus-index >= 91 ? root.focus-index - 91
                 : root.focus-index >= 85 ? root.focus-index - 85
                 : root.focus-index - 79;
             let approx-row-h = 84px;
@@ -673,7 +688,6 @@ export component DuckRunsPanel inherits Rectangle {
             height: root.card-h;
             card: card;
             compact: !root.wide;
-            can-queue-resume: root.queue-can-edit;
             card-index: index;
             focus-index: root.focus-index;
             open-clicked => { root.open-run(index); }
@@ -769,12 +783,19 @@ export component DuckRunsPanel inherits Rectangle {
                     activated => { root.queue-toggle-analyze(); }
                 }
                 RunsActionButton {
-                    width: root.wide ? 94px : 72px; height: 24px;
+                    width: root.wide ? 86px : 66px; height: 24px;
                     text: "+ Enqueue";
                     primary: true;
                     enabled: root.queue-can-edit;
                     selected: root.focus-index == 78;
                     activated => { root.queue-add-train(); }
+                }
+                RunsActionButton {
+                    width: root.wide ? 78px : 62px; height: 24px;
+                    text: "+ Custom…";
+                    enabled: root.queue-can-edit;
+                    selected: root.focus-index == 105;
+                    activated => { root.queue-custom-new(); }
                 }
             }
         }
@@ -812,6 +833,7 @@ export component DuckRunsPanel inherits Rectangle {
                 move-up => { root.queue-move-up(index); }
                 move-down => { root.queue-move-down(index); }
                 remove-clicked => { root.queue-remove(index); }
+                open-clicked => { root.queue-open-run(index); }
                 cancel-yield => { root.queue-cancel-yield(); }
                 switch-now => { root.queue-switch-now(); }
             }

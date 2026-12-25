@@ -1002,6 +1002,8 @@ export component MainWindow inherits Window {
     in-out property <int> training-generations: 48;
     in-out property <int> training-seed: 1;
     in property <string> training-recipe-label: "Stationary";
+    in-out property <int> training-time-cap-minutes: 0;
+    in property <string> training-time-cap-label: "No limit";
     in property <string> training-setup-detail;
     in property <string> training-budget;
     in property <string> training-status;
@@ -1092,6 +1094,7 @@ export component MainWindow inherits Window {
     callback duck-queue-move-up(int);
     callback duck-queue-move-down(int);
     callback duck-queue-remove(int);
+    callback duck-queue-open-run(int);
     in property <bool> duck-insights-loading;
     in property <string> duck-insights-status;
     in property <string> duck-insights-error;
@@ -3616,8 +3619,17 @@ export component MainWindow inherits Window {
                     previous => { root.training-focus = 4; root.training-command("training.initial.previous"); }
                     next => { root.training-focus = 4; root.training-command("training.initial.next"); }
                 }
+                if root.duck-queue-can-edit && root.training-recipe >= 2: ChoiceRow {
+                    x: 0px; y: 252px; width: parent.width; height: 40px;
+                    label: "Time cap"; value: root.training-time-cap-label;
+                    label-fraction: 0.30; enabled: root.training-can-start;
+                    selected: root.training-focus == 11;
+                    previous => { root.training-focus = 11; root.training-command("training.time_cap.previous"); }
+                    next => { root.training-focus = 11; root.training-command("training.time_cap.next"); }
+                }
                 Text {
-                    x: 0px; y: 252px; width: parent.width; height: 36px;
+                    x: 0px; y: (root.duck-queue-can-edit && root.training-recipe >= 2) ? 296px : 252px;
+                    width: parent.width; height: 36px;
                     text: root.training-error != "" ? root.training-error : root.training-setup-detail;
                     color: root.training-error != "" ? #ffb0a0 : #c7d0dc;
                     font-size: 14px; wrap: word-wrap; overflow: elide;
@@ -3717,7 +3729,8 @@ export component MainWindow inherits Window {
                 x: 24px; y: parent.height - 80px; width: parent.width - 48px; height: 48px;
                 MenuButton {
                     x: 0px; y: 0px; width: root.training-has-job ? (parent.width - 20px) / 3 : (parent.width - 10px) / 2; height: parent.height;
-                    text: "Start training"; primary: true; enabled: root.training-can-start;
+                    text: (root.duck-queue-can-edit && root.duck-queue-has-active && root.training-recipe >= 2) ? "Add to queue" : "Start training";
+                    primary: true; enabled: root.training-can-start;
                     selected: root.training-focus == 5;
                     activated => { root.training-command("training.start"); }
                 }
@@ -3729,7 +3742,8 @@ export component MainWindow inherits Window {
                 }
                 if root.training-has-job: MenuButton {
                     y: 0px; x: 2 * (parent.width + 10px) / 3; width: (parent.width - 20px) / 3; height: parent.height;
-                    text: "View saved run"; selected: root.training-focus == 7;
+                    text: (root.duck-queue-can-edit && root.duck-queue-has-active) ? "Back to live" : "View saved run";
+                    selected: root.training-focus == 7;
                     activated => { root.training-command("training.current"); }
                 }
             }
@@ -4483,6 +4497,8 @@ export component MainWindow inherits Window {
             queue-move-up(idx) => { root.duck-queue-move-up(idx); }
             queue-move-down(idx) => { root.duck-queue-move-down(idx); }
             queue-remove(idx) => { root.duck-queue-remove(idx); }
+            queue-open-run(idx) => { root.duck-queue-open-run(idx); }
+            queue-custom-new => { root.training-command("training.new"); }
             close => { root.training-command("training.duck.runs"); }
         }
         if root.duck-steering: Rectangle {

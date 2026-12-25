@@ -198,11 +198,23 @@ impl RemoteHandle {
         config: TrainerConfig,
         seed: Option<RunSeedSource>,
     ) -> Result<(), String> {
+        self.start_seeded_with_options(config, seed, QueueStopConditions::default(), false)
+    }
+
+    pub fn start_seeded_with_options(
+        &self,
+        config: TrainerConfig,
+        seed: Option<RunSeedSource>,
+        stop: QueueStopConditions,
+        auto_analyze: bool,
+    ) -> Result<(), String> {
         match self.shared.rpc(
             |request_id| ClientMsg::Start {
                 request_id,
                 config,
                 seed,
+                stop,
+                auto_analyze,
             },
             RPC_TIMEOUT,
         )? {

@@ -561,6 +561,25 @@ impl Client {
         Ok(())
     }
 
+    pub(super) fn queue_open_row(&self, w: &MainWindow, index: i32) -> Result<(), String> {
+        if index < 0 {
+            return Ok(());
+        }
+        let mut view = self.view.borrow_mut();
+        let Some(run_name) = view
+            .runs_dash
+            .queue_item_run_name_at(index as usize)
+            .map(str::to_owned)
+        else {
+            return Ok(());
+        };
+        view.open_run_by_name(w, run_name)
+    }
+
+    pub(super) fn close_runs_dash(&self, w: &MainWindow) {
+        self.view.borrow_mut().close_runs_dash(w);
+    }
+
     pub(super) fn scrub(&self, w: &MainWindow, fraction: f32) {
         if let Ok(mut view) = self.view.try_borrow_mut() {
             view.scrub(w, fraction);
@@ -832,21 +851,56 @@ impl Client {
             cases_per_generation,
             ..base
         };
-        let (remote_handle, seed_choice) = {
+        let (remote_handle, seed_choice, queue_can_edit, enqueue_instead) = {
             let view = self.view.borrow();
+            let busy = matches!(
+                view.state,
+                State::Starting | State::Running | State::Pausing | State::Stopping
+            );
             (
                 view.remote.as_ref().map(|r| r.handle.clone()),
                 view.seed_choice.clone(),
+                view.runs_dash.queue_can_edit,
+                view.runs_dash.queue_can_edit
+                    && (busy || view.runs_dash.queue.running_id().is_some()),
             )
         };
         if let Some(handle) = remote_handle {
+            // Let a managed remote host apply its configured `--workers` default
+            // rather than overriding it with this workstation's local worker cap.
+            if queue_can_edit {
+                config.workers = 0;
+            }
             let seed = match seed_choice {
                 SeedChoice::RemoteRun { run_name, mode, .. } => {
                     Some(RunSeedSource::Run { run_name, mode })
                 }
                 _ => None,
             };
-            handle.start_seeded(config.clone(), seed)?;
+            let cap_mins = w.get_training_time_cap_minutes();
+            let stop = engine_agent::remote::QueueStopConditions {
+                max_minutes: (cap_mins > 0).then_some(cap_mins as u32),
+                ..Default::default()
+            };
+            if enqueue_instead {
+                let snap = handle.queue_enqueue(
+                    None,
+                    engine_agent::remote::QueueJobSpec::Train { config, seed },
+                    stop,
+                    true,
+                )?;
+                let mut view = self.view.borrow_mut();
+                view.seed_choice = SeedChoice::Fresh;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.queue_tab = true;
+                view.runs_dash.set_open(true);
+                w.set_training_setup(false);
+                w.set_training_focus(71);
+                view.runs_dash.publish(w);
+                view.publish(w);
+                return Ok(());
+            }
+            handle.start_seeded_with_options(config.clone(), seed, stop, queue_can_edit)?;
             let mut view = self.view.borrow_mut();
             let keep_source = Some(RunSource::Remote(handle));
             view.seed_choice = SeedChoice::Fresh;
@@ -1059,7 +1113,11 @@ impl Client {
                     let next = !remote.requested_read_only;
                     remote.requested_read_only = next;
                     remote.effective_read_only = next;
+                    let can_queue = remote.capabilities.can_queue;
                     remote.handle.set_read_only(next)?;
+                    view.runs_dash
+                        .set_queue_capabilities(can_queue, can_queue && !next);
+                    view.runs_dash.publish_counts(w);
                     view.error.clear();
                 }
             }
@@ -1239,6 +1297,16 @@ impl Client {
                 {
                     drop(view);
                     self.queue_remove_row(w, idx as i32)?;
+                    return Ok(());
+                }
+            }
+            id if id.starts_with("training.duck.queue.open.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.queue.open.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    drop(view);
+                    self.queue_open_row(w, idx as i32)?;
                     return Ok(());
                 }
             }
@@ -2207,9 +2275,21 @@ impl View {
                 .as_ref()
                 .is_some_and(|r| r.last_worker_snapshot.is_some());
         w.set_training_active(busy);
-        w.set_training_status(self.state.label().into());
+        let status_label = if self.state == State::Stopped
+            && self.runs_dash.queue.pause_after_current
+            && self.runs_dash.queue.queued_count() > 0
+        {
+            "Stopped · Queue held (Auto-next OFF)"
+        } else {
+            self.state.label()
+        };
+        let remote_can_queue_edit = self
+            .remote
+            .as_ref()
+            .is_some_and(|r| r.connected && !r.effective_read_only && r.capabilities.can_queue);
+        w.set_training_status(status_label.into());
         w.set_training_status_code(self.state.code().into());
-        w.set_training_can_start(!busy && remote_can_start);
+        w.set_training_can_start((!busy && remote_can_start) || remote_can_queue_edit);
         w.set_training_can_pause(self.state == State::Running && remote_can_control);
         let effective_generations = self
             .pending
@@ -2232,11 +2312,17 @@ impl View {
                 && remote_can_edit,
         );
         w.set_training_can_resume(
-            matches!(
-                self.state,
-                State::Paused | State::Stopped | State::Completed
-            ) && self.completed < effective_generations
-                && remote_can_control,
+            remote_can_control
+                && ((matches!(
+                    self.state,
+                    State::Paused | State::Stopped | State::Completed
+                ) && self.completed < effective_generations)
+                    || (self.runs_dash.queue_can_edit
+                        && self.runs_dash.queue.queued_count() > 0
+                        && matches!(
+                            self.state,
+                            State::Paused | State::Stopped | State::Completed | State::RemoteIdle
+                        ))),
         );
         let can_stop = matches!(self.state, State::Running | State::Paused) && remote_can_control;
         w.set_training_can_stop(can_stop);
@@ -2638,6 +2724,7 @@ impl View {
         if !watching_managed {
             return LiveQueueTelemetry::default();
         }
+        let is_paused = matches!(self.state, State::Paused | State::Pausing);
         let scoring_generation = matches!(
             self.state,
             State::Running | State::Pausing | State::Stopping
@@ -2646,6 +2733,7 @@ impl View {
         .filter(|&g| g > 0);
         let Some(ws) = &remote.last_worker_snapshot else {
             return LiveQueueTelemetry {
+                is_paused,
                 scoring_generation,
                 ..Default::default()
             };
@@ -2657,6 +2745,7 @@ impl View {
         let eta_seconds = (remaining > 0 && ws.episodes_per_second >= 0.25)
             .then(|| ((remaining as f64 / ws.episodes_per_second).ceil() as u32).max(1));
         LiveQueueTelemetry {
+            is_paused,
             scoring_generation,
             batch_percent,
             eta_seconds,
@@ -2677,6 +2766,10 @@ impl View {
         let Some(name) = self.runs_dash.run_name_at(index).map(str::to_string) else {
             return Ok(());
         };
+        self.open_run_by_name(w, name)
+    }
+
+    fn open_run_by_name(&mut self, w: &MainWindow, name: String) -> Result<(), String> {
         if let Some(remote) = &self.remote {
             remote.handle.select_run(name)?;
             self.close_runs_dash(w);

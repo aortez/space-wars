@@ -54,6 +54,7 @@ pub(super) enum DashboardBackend {
 /// Queue tab's `LIVE` / `YIELDING` row without extra network round-trips.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct LiveQueueTelemetry {
+    pub is_paused: bool,
     pub scoring_generation: Option<u32>,
     pub batch_percent: Option<u8>,
     pub eta_seconds: Option<u32>,
@@ -284,6 +285,11 @@ impl RunsDashboardState {
 
     pub fn queue_item_id_at(&self, index: usize) -> Option<u64> {
         self.displayed_queue_ids.get(index).copied()
+    }
+
+    pub fn queue_item_run_name_at(&self, index: usize) -> Option<&str> {
+        let id = self.queue_item_id_at(index)?;
+        self.queue.item(id)?.run_dir_name.as_deref()
     }
 
     pub fn set_remote_runs(&mut self, host_name: &str, runs: Vec<RunCardSummary>) {
@@ -764,6 +770,9 @@ impl RunsDashboardState {
                     race_color,
                     compare_role,
                     can_compare: card.completed > 0 && self.compare_loading.is_none(),
+                    can_queue_resume: self.queue_can_edit
+                        && !card.is_live
+                        && card.state != RemoteRunState::Running,
                 });
             }
             w.set_duck_runs_cards(ModelRc::new(VecModel::from(rows)));
@@ -809,6 +818,7 @@ impl RunsDashboardState {
             .and_then(|id| self.queue.item(id))
             .map(|i| i.label.clone());
         let queued_n = self.queue.queued_count();
+        let active_paused = self.live_telemetry.is_paused && !yielding;
         let summary = if yielding {
             format!(
                 "Switching to {} after {} finishes current gen · Use Switch now to abort gen early",
@@ -823,6 +833,12 @@ impl RunsDashboardState {
                 queued_n,
                 self.queue.pause_after_current,
             ) {
+                (Some(name), q, true) if active_paused => {
+                    format!("Paused: {name} · {q} queued · Auto-next OFF (holding after current)")
+                }
+                (Some(name), q, false) if active_paused => {
+                    format!("Paused: {name} · {q} queued · Auto-next ON")
+                }
                 (Some(name), q, true) => {
                     format!("Active: {name} · {q} queued · Auto-next OFF (holding after current)")
                 }
@@ -874,6 +890,7 @@ impl RunsDashboardState {
 
             let (status_label, status_tone) = match item.status {
                 QueueJobStatus::Running if is_yielding_row => ("YIELDING".to_string(), 3),
+                QueueJobStatus::Running if active_paused => ("PAUSED".to_string(), 3),
                 QueueJobStatus::Running => ("LIVE".to_string(), 0),
                 QueueJobStatus::Queued if is_next_row => ("NEXT".to_string(), 6),
                 QueueJobStatus::Queued => {
@@ -902,6 +919,8 @@ impl RunsDashboardState {
                     }
                 })
                 .cloned();
+            let can_open =
+                item.run_dir_name.is_some() && matched_card.as_ref().is_some_and(|c| !c.selected);
 
             let task_label = item
                 .task
@@ -1042,6 +1061,7 @@ impl RunsDashboardState {
                 can_move_up: can_up,
                 can_move_down: can_down,
                 can_remove,
+                can_open,
                 end_armed: is_active && end_armed_now,
             });
         }

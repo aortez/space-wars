@@ -153,6 +153,16 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
                     .and_then(|idx| w.get_duck_queue_items().row_data(idx))
                     .is_some_and(|row| row.can_remove)
         }
+        id if id.starts_with("training.duck.queue.open.") => {
+            runs_open
+                && w.get_duck_queue_tab()
+                && id
+                    .rsplit('.')
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .and_then(|idx| w.get_duck_queue_items().row_data(idx))
+                    .is_some_and(|row| row.can_open)
+        }
         "training.duck.runs.metric" | "training.duck.runs.race_reset" => {
             runs_open && !w.get_duck_queue_tab()
         }
@@ -431,6 +441,7 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
             let count = w.get_duck_queue_items().row_count().min(6);
             for idx in 0..count {
                 for (prefix, label) in [
+                    ("training.duck.queue.open.", "Watch queue run"),
                     ("training.duck.queue.up.", "Move queue item up"),
                     ("training.duck.queue.down.", "Move queue item down"),
                     ("training.duck.queue.remove.", "Remove or end queue item"),
@@ -567,6 +578,13 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
         96 => return "training.duck.queue.remove.5",
         97 => return "training.duck.queue.cancel_yield",
         98 => return "training.duck.queue.switch_now",
+        99 => return "training.duck.queue.open.0",
+        100 => return "training.duck.queue.open.1",
+        101 => return "training.duck.queue.open.2",
+        102 => return "training.duck.queue.open.3",
+        103 => return "training.duck.queue.open.4",
+        104 => return "training.duck.queue.open.5",
+        105 => return "training.new",
         _ => {}
     }
     let focus = focus as usize;
@@ -638,12 +656,13 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                 replay_rail.insert(pos + 1, 43);
             }
             let runs_content = if w.get_duck_queue_tab() {
-                let mut content = vec![71, 46, 72, 73, 74, 75, 76, 77, 78];
+                let mut content = vec![71, 46, 72, 73, 74, 75, 76, 77, 78, 105];
                 let q_rows = w.get_duck_queue_items();
                 let count = q_rows.row_count().min(6);
                 for i in 0..count {
                     let row = q_rows.row_data(i);
                     let idx = i as i32;
+                    content.push(99 + idx);
                     if row.as_ref().is_some_and(|r| r.is_yielding) {
                         content.push(98);
                         content.push(97);
