@@ -29,8 +29,10 @@ use engine_rapier::{
 use engine_terrain::{Brush, EditMode, TerrainEdit};
 
 mod field_rescue;
+mod isru_rescue;
 mod rendezvous;
 pub use field_rescue::{FieldRescueLauncher, FieldRescueStage};
+pub use isru_rescue::{IsruRescueLauncher, IsruRescueStage};
 pub use rendezvous::{RendezvousLauncher, RendezvousStage};
 
 pub(crate) const LEFT_SILL: PhysicsId = PhysicsId::new(44_000);
@@ -41,11 +43,18 @@ pub(crate) const SLED: PhysicsId = PhysicsId::new(44_004);
 pub(crate) const BOOSTER: PhysicsId = PhysicsId::new(44_005);
 pub(crate) const HEAVY_TANK: PhysicsId = PhysicsId::new(44_006);
 pub(crate) const FEEDSTOCK: [PhysicsId; 2] = [PhysicsId::new(44_007), PhysicsId::new(44_008)];
+const ORE_BOULDER_BASE: u64 = 44_020;
 
 const SILL_HALF_Y: f32 = 0.10;
 const SILL_TOP: f32 = 2.0 * SILL_HALF_Y;
 const VENT_HALF: f32 = 0.21;
 const GANTRY_PIER_HEIGHT: f32 = 0.56;
+pub(crate) const ORE_BOULDER_HALF: f32 = 0.21;
+pub(crate) const ORE_CELLS_PER_BOULDER: u32 = 2;
+const MAX_LIVE_ISRU_ORE: usize = 4;
+const MAX_TOTAL_ISRU_ORE: u32 = 6;
+const ISRU_TANK_START_X: f32 = -5.15;
+const ISRU_PILOT_START_X: f32 = -5.95;
 const STEP: Duration = Duration::from_nanos(16_666_667);
 /// Circular prograde (clockwise) starship orbit radius (`88 m` above the 60 m
 /// planet surface, where `v_circ ≈ 20.92 m/s` and `g ≈ 2.96 m/s²`).
@@ -70,6 +79,12 @@ pub(crate) struct HeavyLaunch {
     pub(crate) flight: Option<CrewedFlight>,
     pub(crate) orbital_target: bool,
     pub(crate) field_prep: bool,
+    pub(crate) isru_mode: bool,
+    pub(crate) ore_quarry_x: f32,
+    pub(crate) mined_ore_cells: u32,
+    pub(crate) total_ore_cells_mined: u32,
+    pub(crate) ore_spawned_total: u32,
+    pub(crate) ore_boulders: std::collections::BTreeSet<PhysicsId>,
     pub(crate) pad_local_origin: Vec2,
     pub(crate) pad_local_up: Vec2,
     pub(crate) sill_anchor_xs: [f32; 2],
@@ -106,6 +121,12 @@ pub struct HeavyLaunchObservation {
     pub exhaust_clear: bool,
     pub broken: bool,
     pub field_prep: bool,
+    pub isru_mode: bool,
+    pub ore_cells_mined: u32,
+    pub ore_spawned: u32,
+    pub tank_on_gantry: bool,
+    pub ore_on_gantry: usize,
+    pub ore_target: Option<Vec2>,
     pub trench_clear: bool,
     pub trench_depth: f32,
     pub anchoring_sill: bool,
@@ -165,6 +186,142 @@ fn insert_wood_at(
     }
     state.world.terrain.wood.insert(id, wood);
     Some(wood)
+}
+
+/// Insert a real 75.0 kg mineral ore boulder calved from planetary `ORE`.
+/// Uses dense rock proportions (`0.42 m × 0.42 m`, exact 75 kg mass) wrapped
+/// in `LooseWood` so canonical `FuelPress` and `CrewLauncher` handle it cleanly.
+fn insert_ore_boulder(
+    state: &mut SurfaceSortieState,
+    id: PhysicsId,
+    position: Vec2,
+    angle: f32,
+    velocity: Vec2,
+    angular_velocity: f32,
+) -> Option<LooseWood> {
+    use engine_rapier::world::ColliderSpec;
+    let body = physics::primary_body(id);
+    let half = Vec2::splat(ORE_BOULDER_HALF);
+    let mut collider = ColliderSpec::cuboid(
+        ColliderId::new(id, ColliderRole::PRIMARY, 0),
+        half.x,
+        half.y,
+    );
+    collider.density = 0.075 / (4.0 * half.x * half.y);
+    collider.friction = 0.9;
+    collider.restitution = 0.0;
+    let spec = BodySpec {
+        position,
+        angle,
+        linear_velocity: velocity,
+        angular_velocity,
+        linear_damping: DRAG,
+        angular_damping: DRAG,
+        ccd_enabled: true,
+        ..Default::default()
+    };
+    if !state
+        .world
+        .physics
+        .world
+        .insert_body(body, spec, &[collider])
+    {
+        return None;
+    }
+    let piece = LooseWood {
+        body,
+        half,
+        rounded: false,
+    };
+    state.world.terrain.wood.insert(id, piece);
+    Some(piece)
+}
+
+/// Scout planet 0's real generated terrain for a solid launch shelf adjacent to
+/// a natural exposed golden `ORE` (`MaterialId(2)`) deposit on the left quarry
+/// bank (`x in [-9.0, -5.2]`). Tries `(0.8, 0.6)` first so seed 42 keeps the
+/// canonical pad orientation.
+fn find_isru_site(s: &SurfaceSortieState) -> Option<(Vec2, f32)> {
+    let terrain = s.world.terrain.planets.get(&0)?;
+    let frame = s.planet_motion(0);
+    let default_up = Vec2::new(0.8, 0.6).normalized();
+    let mut best_fallback: Option<(Vec2, f32, usize)> = None;
+
+    for step in 0..73 {
+        let pad_up = if step == 0 {
+            default_up
+        } else {
+            let theta = (step - 1) as f32 * std::f32::consts::TAU / 72.0;
+            Vec2::new(libm::cosf(theta), libm::sinf(theta))
+        };
+        let right = Vec2::new(pad_up.y, -pad_up.x);
+        let ray_at = |x: f32| {
+            s.world.physics.material_ground_ray(
+                0,
+                frame.position + pad_up * (SURFACE_RADIUS + 3.0) + right * x,
+                -pad_up,
+                6.0,
+            )
+        };
+        let check_xs = [-7.5_f32, -5.95, -5.15, -3.95, -0.55, 0.0, 0.55, 2.85];
+        if check_xs.iter().any(|&x| ray_at(x).is_none()) {
+            continue;
+        }
+        let Some(center_hit) = ray_at(0.0) else {
+            continue;
+        };
+        let base_r = (center_hit.point - frame.position).dot(pad_up);
+        let local_up = pad_up.rotate_radians(-frame.angle);
+        let local_right = right.rotate_radians(-frame.angle);
+
+        // Count real exposed golden ORE cells in the left quarry zone.
+        let mut ore_count = 0usize;
+        let mut ore_x_sum = 0.0f32;
+        let mut ore_weight_sum = 0.0f32;
+        for xi in 0..=14 {
+            let x = -8.5 + xi as f32 * 0.25;
+            let Some(hit) = ray_at(x) else {
+                continue;
+            };
+            let hit_r = (hit.point - frame.position).dot(pad_up);
+            for d in 0..=4 {
+                let sample = local_up * (hit_r - 0.35 - d as f32 * 0.65) + local_right * x;
+                if let Some(coord) = terrain.field.local_to_cell(sample)
+                    && terrain
+                        .field
+                        .cell(coord)
+                        .is_some_and(|c| c.material == crate::terrain::ORE)
+                {
+                    ore_count += 1;
+                    let w = 1.0 / (1.0 + d as f32);
+                    ore_x_sum += x * w;
+                    ore_weight_sum += w;
+                }
+            }
+        }
+        if ore_count < 8 || ore_weight_sum <= 0.0 {
+            continue;
+        }
+        let quarry_x = (ore_x_sum / ore_weight_sum).clamp(-8.0, -5.8);
+
+        // Prefer sites whose blast trench directly below x = 0 is plain ROCK so
+        // trench excavation stays cleanly distinct from golden ORE quarrying.
+        let trench_has_ore = (0..=4).any(|d| {
+            let sample = local_up * (base_r - 0.45 - d as f32 * 0.55);
+            terrain
+                .field
+                .local_to_cell(sample)
+                .and_then(|c| terrain.field.cell(c))
+                .is_some_and(|cell| cell.material == crate::terrain::ORE)
+        });
+        if !trench_has_ore {
+            return Some((pad_up, quarry_x));
+        }
+        if best_fallback.is_none_or(|(_, _, best)| ore_count > best) {
+            best_fallback = Some((pad_up, quarry_x, ore_count));
+        }
+    }
+    best_fallback.map(|(up, x, _)| (up, x))
 }
 
 fn place_ship_in_prograde_orbit(
@@ -292,6 +449,23 @@ impl SurfaceSortieScenario {
     /// Tier-2 heavy booster, launch into a gravity turn, stage separate, EVA
     /// to its live orbiting Spacewars starship, board, and fly away.
     pub fn init_field_rescue_trial(seed: u64) -> Option<SurfaceSortieState> {
+        Self::init_field_rescue_inner(seed, false)
+    }
+
+    /// Start the opt-in In-Situ Resource Utilization (ISRU) planetary rescue
+    /// trial on an intact, unexcavated rotating 60 m planet with **zero**
+    /// pre-staged propellant blocks and a bare gantry: the salvaged dry 45 kg
+    /// heavy tank rests out on bare planetary rock beside a natural golden
+    /// `ORE` deposit. The pilot must anchor both rail sills, mine the 2.2 m
+    /// blast trench, jetpack-airlift the salvaged tank onto the gantry, quarry
+    /// real golden `ORE` cells to calve two 75 kg mineral ore boulders, airlift
+    /// both ore boulders onto the gantry, assemble and press 150 kg of ore
+    /// propellant, launch into orbit, EVA, and board the orbiting starship.
+    pub fn init_isru_rescue_trial(seed: u64) -> Option<SurfaceSortieState> {
+        Self::init_field_rescue_inner(seed, true)
+    }
+
+    fn init_field_rescue_inner(seed: u64, isru_mode: bool) -> Option<SurfaceSortieState> {
         let mut s =
             Self::init_material_surface(seed, 1, engine_terrain::TerrainSurface::Interpolated);
         s.world.physics.world.set_length_unit(1.0);
@@ -309,7 +483,11 @@ impl SurfaceSortieScenario {
         // Zero pre-excavated terrain edits: sample intact surface rock to crib
         // both unbolted rail sills dead-level on the curved 60 m planet.
         let frame = s.planet_motion(0);
-        let pad_up = Vec2::new(0.8, 0.6).normalized();
+        let (pad_up, ore_quarry_x) = if isru_mode {
+            find_isru_site(&s)?
+        } else {
+            (Vec2::new(0.8, 0.6).normalized(), -6.5)
+        };
         let right = Vec2::new(pad_up.y, -pad_up.x);
         let left_sill_half = Vec2::new(2.05, SILL_HALF_Y);
         let right_sill_half = Vec2::new(1.50, SILL_HALF_Y);
@@ -491,41 +669,64 @@ impl SurfaceSortieScenario {
             ThrusterSpec::HEAVY,
             0.0,
         )?;
-        let tank_pos = pad_origin + right * -0.86 + pad_up * (gantry_top + TankSpec::HEAVY.half.x);
+        let (tank_pos, tank_angle, feedstock, pilot_pos) = if isru_mode {
+            let tank_hit = ray_at(&s, ISRU_TANK_START_X)?;
+            let tank_up = (tank_hit.point - frame.position).normalized();
+            let pilot_hit = ray_at(&s, ISRU_PILOT_START_X)?;
+            let pilot_up = (pilot_hit.point - frame.position).normalized();
+            let spec = SurfaceSortieState::spec();
+            (
+                tank_hit.point + tank_up * (TankSpec::HEAVY.half.x + 0.015),
+                libm::atan2f(tank_up.y, tank_up.x),
+                Vec::new(),
+                pilot_hit.point + pilot_up * (spec.half_height() + 0.03),
+            )
+        } else {
+            let mut blocks = Vec::with_capacity(FEEDSTOCK.len());
+            for (id, x) in FEEDSTOCK.into_iter().zip([-2.05_f32, -2.75]) {
+                let block = insert_wood_at(
+                    &mut s,
+                    id,
+                    Vec2::splat(0.25),
+                    pad_origin + right * x + pad_up * (gantry_top + 0.25),
+                    pad_angle,
+                    frame,
+                )?;
+                blocks.push(block);
+            }
+            let spec = SurfaceSortieState::spec();
+            (
+                pad_origin + right * -0.86 + pad_up * (gantry_top + TankSpec::HEAVY.half.x),
+                upright_angle,
+                blocks,
+                pad_origin + right * -3.68 + pad_up * (SILL_TOP + spec.half_height() + 0.02),
+            )
+        };
         let tank = PropellantTank::insert_with_spec(
             &mut s.world.physics.world,
             HEAVY_TANK,
             BodyMotion {
                 position: tank_pos,
-                angle: upright_angle,
+                angle: tank_angle,
                 linear_velocity: motion::point_velocity(frame, tank_pos),
                 angular_velocity: frame.angular_velocity,
             },
             TankSpec::HEAVY,
             0.0,
         )?;
-        let mut feedstock = Vec::with_capacity(FEEDSTOCK.len());
-        for (id, x) in FEEDSTOCK.into_iter().zip([-2.05_f32, -2.75]) {
-            let block = insert_wood_at(
-                &mut s,
-                id,
-                Vec2::splat(0.25),
-                pad_origin + right * x + pad_up * (gantry_top + 0.25),
-                pad_angle,
-                frame,
-            )?;
-            feedstock.push(block);
-        }
 
         let spec = SurfaceSortieState::spec();
         let pilot_id = pilot_physics_id(PlayerId::PLAYER_1);
-        let pilot_pos =
-            pad_origin + right * -3.68 + pad_up * (SILL_TOP + spec.half_height() + 0.02);
+        let pilot_angle = if isru_mode {
+            rotation_for_direction((pilot_pos - frame.position).normalized())
+        } else {
+            pad_angle
+        };
         let body = SpacelingAssembly::insert(
             &mut s.world.physics.world,
             pilot_id,
             pilot_pos,
-            pad_angle,
+            pilot_angle,
             spec,
         )?;
         s.world.physics.world.set_velocity(
@@ -558,6 +759,12 @@ impl SurfaceSortieScenario {
             flight: None,
             orbital_target: true,
             field_prep: true,
+            isru_mode,
+            ore_quarry_x,
+            mined_ore_cells: 0,
+            total_ore_cells_mined: 0,
+            ore_spawned_total: 0,
+            ore_boulders: std::collections::BTreeSet::new(),
             pad_local_origin,
             pad_local_up,
             sill_anchor_xs: [-1.85, 1.35],
@@ -903,6 +1110,12 @@ impl SurfaceSortieScenario {
             flight: None,
             orbital_target,
             field_prep: false,
+            isru_mode: false,
+            ore_quarry_x: -6.5,
+            mined_ore_cells: 0,
+            total_ore_cells_mined: 0,
+            ore_spawned_total: 0,
+            ore_boulders: std::collections::BTreeSet::new(),
             pad_local_origin,
             pad_local_up,
             sill_anchor_xs: [-1.85, 1.05],
@@ -1026,12 +1239,20 @@ impl SurfaceSortieState {
             .terrain
             .heavy_launch
             .as_ref()
-            .is_some_and(|h| h.field_prep)
+            .is_some_and(|h| h.field_prep && !h.isru_mode)
     }
 
-    /// Hand off the field-engineered orbital rescue mission (excavate trench ->
-    /// anchor both rail sills -> assemble & launch -> orbital EVA boarding) to
-    /// `FieldRescueLauncher` without mutating physics.
+    pub fn is_isru_rescue_trial(&self) -> bool {
+        self.world
+            .terrain
+            .heavy_launch
+            .as_ref()
+            .is_some_and(|h| h.field_prep && h.isru_mode)
+    }
+
+    /// Hand off the field-engineered orbital rescue mission (anchor both rail
+    /// sills -> excavate trench -> assemble & launch -> orbital EVA boarding)
+    /// to `FieldRescueLauncher` without mutating physics.
     pub fn field_rescue_controller(&self) -> Option<FieldRescueLauncher> {
         FieldRescueLauncher::resume(self)
     }
@@ -1040,6 +1261,168 @@ impl SurfaceSortieState {
     /// ordinary surface, mining, tool, valve, transfer, and ship controls.
     pub fn field_rescue_actions(&self, launcher: &mut FieldRescueLauncher) -> Option<Vec<Action>> {
         launcher.actions(self)
+    }
+
+    /// Hand off the full ISRU planetary rescue mission (anchor sills -> dig
+    /// blast trench -> airlift salvaged tank -> mine golden `ORE` boulders ->
+    /// airlift ore -> assemble & fuel -> orbital EVA starship boarding) to
+    /// `IsruRescueLauncher` without mutating physics.
+    pub fn isru_rescue_controller(&self) -> Option<IsruRescueLauncher> {
+        IsruRescueLauncher::resume(self)
+    }
+
+    /// Compute one 60 Hz action packet from `IsruRescueLauncher` using only
+    /// ordinary surface, mining, grip, tool, valve, transfer, and ship controls.
+    pub fn isru_rescue_actions(&self, launcher: &mut IsruRescueLauncher) -> Option<Vec<Action>> {
+        launcher.actions(self)
+    }
+
+    pub(super) fn heavy_gantry_top(&self) -> f32 {
+        SILL_TOP + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002
+    }
+
+    pub(super) fn heavy_grip_ready(&self, collider: ColliderId) -> bool {
+        let Some(pilot) = self.pilots.first() else {
+            return false;
+        };
+        let Some(body) = pilot.body() else {
+            return false;
+        };
+        body.grip_point(&self.world.physics.world, collider, pilot.facing)
+            .is_some()
+    }
+
+    /// Return the world position and pad-local `(x, y)` of the shallowest
+    /// intact natural golden `ORE` cell in planet 0's left quarry zone.
+    pub(super) fn nearest_surface_ore_cell(&self) -> Option<(Vec2, Vec2)> {
+        let heavy = self.world.terrain.heavy_launch.as_ref()?;
+        let terrain = self.world.terrain.planets.get(&0)?;
+        let (pad_origin, pad_up, pad_right) = self.heavy_pad_pose()?;
+        let frame = self.planet_motion(0);
+        let local_origin = (pad_origin - frame.position).rotate_radians(-frame.angle);
+        let local_up = pad_up.rotate_radians(-frame.angle);
+        let local_right = pad_right.rotate_radians(-frame.angle);
+
+        let mut best: Option<(f32, Vec2, Vec2)> = None;
+        for xi in 0..=20 {
+            let x = -9.5 + xi as f32 * 0.25;
+            if x > -4.8 {
+                continue;
+            }
+            for yi in 0..=20 {
+                let y = 0.2 - yi as f32 * 0.25;
+                let sample = local_origin + local_right * x + local_up * y;
+                let Some(coord) = terrain.field.local_to_cell(sample) else {
+                    continue;
+                };
+                if !terrain
+                    .field
+                    .cell(coord)
+                    .is_some_and(|c| c.material == crate::terrain::ORE)
+                {
+                    continue;
+                }
+                let cell_local = terrain.field.cell_center(coord);
+                let cell_world = frame.position + cell_local.rotate_radians(frame.angle);
+                let rel = cell_world - pad_origin;
+                let pad_loc = Vec2::new(rel.dot(pad_right), rel.dot(pad_up));
+                if pad_loc.x > -4.9 {
+                    continue;
+                }
+                // Prefer shallow cells near the quarry center for clean laser sightlines.
+                let score = (pad_loc.x - heavy.ore_quarry_x).abs() * 0.35 - pad_loc.y * 1.4;
+                if best.is_none_or(|(b, _, _)| score < b) {
+                    best = Some((score, cell_world, pad_loc));
+                }
+                break;
+            }
+        }
+        best.map(|(_, world_pos, pad_loc)| (world_pos, pad_loc))
+    }
+
+    /// Calve real 75.0 kg mineral ore boulders whenever mining edits excavate
+    /// natural golden `ORE` (`MaterialId(2)`) cells on planet 0 in ISRU mode.
+    pub(super) fn spawn_mined_isru_ore(&mut self) {
+        let sites = std::mem::take(&mut self.world.terrain.mined_ore_sites);
+        if sites.is_empty() {
+            return;
+        }
+        let Some(heavy) = self.world.terrain.heavy_launch.as_ref() else {
+            return;
+        };
+        if !heavy.isru_mode {
+            return;
+        }
+        let planet0 = physics::planet_entity(0);
+        let frame = self.planet_motion(0);
+        let mut to_spawn = Vec::new();
+        {
+            let heavy = self.world.terrain.heavy_launch.as_mut().unwrap();
+            for (body, center, cells) in sites {
+                if body != planet0 {
+                    continue;
+                }
+                heavy.mined_ore_cells = heavy.mined_ore_cells.saturating_add(cells);
+                heavy.total_ore_cells_mined = heavy.total_ore_cells_mined.saturating_add(cells);
+                while heavy.mined_ore_cells >= ORE_CELLS_PER_BOULDER
+                    && heavy.feedstock.len() + to_spawn.len() < MAX_LIVE_ISRU_ORE
+                    && heavy.ore_spawned_total + to_spawn.len() as u32 <= MAX_TOTAL_ISRU_ORE
+                {
+                    heavy.mined_ore_cells -= ORE_CELLS_PER_BOULDER;
+                    to_spawn.push(center);
+                }
+            }
+        }
+        if to_spawn.is_empty() {
+            return;
+        }
+        for center in to_spawn {
+            let Some(cell_local) = self
+                .world
+                .terrain
+                .planets
+                .get(&0)
+                .map(|p| p.field.cell_center(center))
+            else {
+                continue;
+            };
+            let cell_world = frame.position + cell_local.rotate_radians(frame.angle);
+            let local_up = (cell_world - frame.position).normalized();
+            let angle = rotation_for_direction(local_up);
+            let clear_half = Vec2::splat(ORE_BOULDER_HALF + 0.03);
+            let mut spawn_pos = cell_world + local_up * 0.55;
+            for step in 0..14 {
+                let candidate = cell_world + local_up * (0.55 + step as f32 * 0.25);
+                if self.world.physics.world.current_cuboid_is_clear(
+                    candidate,
+                    angle,
+                    clear_half,
+                    engine_rapier::world::CollisionGroups::ALL,
+                    &[],
+                ) {
+                    spawn_pos = candidate;
+                    break;
+                }
+            }
+            let seq = self
+                .world
+                .terrain
+                .heavy_launch
+                .as_ref()
+                .unwrap()
+                .ore_spawned_total;
+            let id = PhysicsId::new(ORE_BOULDER_BASE + u64::from(seq));
+            let vel = motion::point_velocity(frame, spawn_pos) + local_up * 1.4;
+            if let Some(piece) =
+                insert_ore_boulder(self, id, spawn_pos, angle, vel, frame.angular_velocity)
+            {
+                let heavy = self.world.terrain.heavy_launch.as_mut().unwrap();
+                heavy.ore_spawned_total += 1;
+                heavy.feedstock.push(piece);
+                heavy.ore_boulders.insert(id);
+                self.world.physics.material_queries_dirty = true;
+            }
+        }
     }
 
     pub(super) fn heavy_pad_pose(&self) -> Option<(Vec2, Vec2, Vec2)> {
@@ -1185,6 +1568,44 @@ impl SurfaceSortieState {
             && self.ship_readiness(player) == TransferResult::Ready;
         let (trench_clear, trench_depth) = self.heavy_trench_status();
         let pad_pose = self.heavy_pad_pose();
+        let gantry_top = self.heavy_gantry_top();
+        let held_collider = pilot.and_then(|body| body.grip(world).map(|g| g.collider));
+        let tank_on_gantry = mounted
+            || pad_pose.is_some_and(|(origin, up, right)| {
+                if held_collider == Some(heavy.tank.collider()) {
+                    return false;
+                }
+                let d = tank_pose.position - origin;
+                let loc = Vec2::new(d.dot(right), d.dot(up));
+                let upright = Vec2::from_radians(tank_pose.angle).dot(up) >= 0.85;
+                (-3.36..=-0.28).contains(&loc.x)
+                    && (gantry_top + 0.14..=gantry_top + 0.58).contains(&loc.y)
+                    && upright
+            });
+        let ore_on_gantry = pad_pose.map_or(0, |(origin, up, right)| {
+            heavy
+                .feedstock
+                .iter()
+                .filter(|piece| {
+                    if held_collider == Some(solid(**piece)) {
+                        return false;
+                    }
+                    world.motion(piece.body).is_some_and(|m| {
+                        let d = m.position - origin;
+                        let loc = Vec2::new(d.dot(right), d.dot(up));
+                        (-3.42..=-0.30).contains(&loc.x)
+                            && (gantry_top + 0.10..=gantry_top + 0.72).contains(&loc.y)
+                    })
+                })
+                .count()
+        });
+        let needed_blocks = ((heavy.tank.remaining_capacity() / 0.075).round() as usize)
+            .saturating_sub(ore_on_gantry);
+        let ore_target = if heavy.isru_mode && heavy.flight.is_none() && needed_blocks > 0 {
+            self.nearest_surface_ore_cell().map(|(w, _)| w)
+        } else {
+            None
+        };
         let sill_targets = [0, 1].map(|i| {
             if world.connection_pose(heavy.sills[i].foot).is_some() {
                 None
@@ -1228,6 +1649,12 @@ impl SurfaceSortieState {
                 .into_iter()
                 .any(|id| world.connection(id).is_some_and(|c| c.failure.is_some())),
             field_prep: heavy.field_prep,
+            isru_mode: heavy.isru_mode,
+            ore_cells_mined: heavy.total_ore_cells_mined,
+            ore_spawned: heavy.ore_spawned_total,
+            tank_on_gantry,
+            ore_on_gantry,
+            ore_target,
             trench_clear,
             trench_depth,
             anchoring_sill,
@@ -1410,6 +1837,7 @@ impl SurfaceSortieState {
             dt,
         ) {
             heavy.feedstock.retain(|p| p.body.entity != consumed);
+            heavy.ore_boulders.remove(&consumed);
             terrain.wood.remove(&consumed);
         }
     }

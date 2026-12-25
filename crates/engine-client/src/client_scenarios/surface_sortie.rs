@@ -9,8 +9,8 @@ use engine_common::{
 use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
 use scenario_spacewars::PlayerId;
 use scenario_spacewars::surface_sortie::{
-    CrewLaunchStage, CrewLauncher, FieldRescueLauncher, LaunchStage, Launcher, PilotLocation,
-    RendezvousLauncher, RendezvousStage, SurfaceMiningAction, SurfaceMotionPreset,
+    CrewLaunchStage, CrewLauncher, FieldRescueLauncher, IsruRescueLauncher, LaunchStage, Launcher,
+    PilotLocation, RendezvousLauncher, RendezvousStage, SurfaceMiningAction, SurfaceMotionPreset,
     SurfaceSortieAction, SurfaceSortieScenario, SurfaceSortieState, SurfaceTankAction,
     SurfaceWingAction,
     combat::SurfaceWeaponAction,
@@ -133,10 +133,12 @@ struct SurfaceSortieClientScenario {
     auto_crewed_escape: bool,
     auto_rendezvous: bool,
     auto_field_rescue: bool,
+    auto_isru_rescue: bool,
     launcher: Option<Launcher>,
     crew_launcher: Option<CrewLauncher>,
     rendezvous_launcher: Option<RendezvousLauncher>,
     field_rescue_launcher: Option<FieldRescueLauncher>,
+    isru_rescue_launcher: Option<IsruRescueLauncher>,
     tour: Option<Box<return_trip::HatchTour>>,
     on_foot_brains: Vec<Option<SurfaceOnFootBrain>>,
 }
@@ -418,6 +420,53 @@ pub(super) const FIELD_RESCUE_AUTO_REGISTRATION: ScenarioRegistration = Scenario
         ))
     },
     ..FIELD_RESCUE_REGISTRATION
+};
+
+pub(super) const ISRU_RESCUE_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-isru-rescue",
+    controls_help: concat!(
+        "Stranded on intact rotating rock with zero pre-staged fuel blocks and an empty gantry.\n",
+        "1. Anchor both unbolted rail sills into intact rock with RB / J (1 s each).\n",
+        "2. Excavate a 2.2 m blast trench down the throat with RT / E (Y / T cycles cut width).\n",
+        "3. Grip the salvaged 45 kg heavy tank on bare planetary rock (Down / S) and jetpack-lift\n",
+        "   it onto the cantilevered gantry deck.\n",
+        "4. Quarry the golden ORE vein left of the pad (RT / E) to calve two 75 kg mineral ore\n",
+        "   boulders, jetpack-lift both onto the gantry, press them into 150 kg of live propellant,\n",
+        "   launch into orbit, EVA to your orbiting Spacewars starship, and board. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_isru_rescue_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-isru-rescue",
+                detail: "Could not stage ISRU planetary rescue site beside natural ore vein".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..FIELD_RESCUE_REGISTRATION
+};
+
+pub(super) const ISRU_RESCUE_AUTO_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-isru-rescue-auto",
+    controls_help: concat!(
+        "Watch the autonomous spaceling anchor both rail sills into intact rotating rock,\n",
+        "excavate its 2.2 m blast trench, jetpack-airlift its salvaged 45 kg tank from bare rock\n",
+        "onto the empty gantry, mine two 75 kg golden ORE boulders straight out of the planet,\n",
+        "airlift both onto the gantry, press 150 kg of ore propellant, launch into orbit, EVA to\n",
+        "its orbiting starship, and fly away. Any manual input takes control; R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_isru_rescue_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-isru-rescue-auto",
+                detail: "Could not stage ISRU planetary rescue site beside natural ore vein".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new_auto_isru_rescue(
+            state,
+        )))
+    },
+    ..ISRU_RESCUE_REGISTRATION
 };
 
 pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -1145,6 +1194,12 @@ impl ClientScenario for SurfaceSortieClientScenario {
         if self.state.is_escape_trial() {
             return &ESCAPE_REGISTRATION;
         }
+        if self.auto_isru_rescue {
+            return &ISRU_RESCUE_AUTO_REGISTRATION;
+        }
+        if self.state.is_isru_rescue_trial() {
+            return &ISRU_RESCUE_REGISTRATION;
+        }
         if self.auto_field_rescue {
             return &FIELD_RESCUE_AUTO_REGISTRATION;
         }
@@ -1237,6 +1292,20 @@ impl ClientScenario for SurfaceSortieClientScenario {
             } else {
                 actions
             }
+        } else if !dt.is_zero() && self.isru_rescue_launcher.is_some() {
+            if manual_override_requested(actions) {
+                self.isru_rescue_launcher = None;
+                actions
+            } else if let Some(auto) = self
+                .isru_rescue_launcher
+                .as_mut()
+                .and_then(|launcher| self.state.isru_rescue_actions(launcher))
+            {
+                field_actions = auto;
+                &field_actions[..]
+            } else {
+                actions
+            }
         } else if !dt.is_zero() && self.field_rescue_launcher.is_some() {
             if manual_override_requested(actions) {
                 self.field_rescue_launcher = None;
@@ -1320,6 +1389,9 @@ impl ClientScenario for SurfaceSortieClientScenario {
         if let Some(launcher) = self.field_rescue_launcher {
             text.push_str(&format!("field_rescue_stage={:?}\n", launcher.stage()));
         }
+        if let Some(launcher) = self.isru_rescue_launcher {
+            text.push_str(&format!("isru_rescue_stage={:?}\n", launcher.stage()));
+        }
         for player in 0..self.state.player_count() {
             let seat = player + 1;
             let Some(pilot) = self.state.spaceling_snapshot(player) else {
@@ -1373,10 +1445,12 @@ impl SurfaceSortieClientScenario {
             auto_crewed_escape: false,
             auto_rendezvous: false,
             auto_field_rescue: false,
+            auto_isru_rescue: false,
             launcher: None,
             crew_launcher: None,
             rendezvous_launcher: None,
             field_rescue_launcher: None,
+            isru_rescue_launcher: None,
             tour: None,
             on_foot_brains: (0..player_count).map(|_| None).collect(),
         }
@@ -1411,6 +1485,14 @@ impl SurfaceSortieClientScenario {
         let mut host = Self::new(state);
         host.auto_field_rescue = true;
         host.field_rescue_launcher = field_rescue_launcher;
+        host
+    }
+
+    fn new_auto_isru_rescue(state: SurfaceSortieState) -> Self {
+        let isru_rescue_launcher = state.isru_rescue_controller();
+        let mut host = Self::new(state);
+        host.auto_isru_rescue = true;
+        host.isru_rescue_launcher = isru_rescue_launcher;
         host
     }
 
@@ -2225,6 +2307,88 @@ mod tests {
         assert!(!host.runtime_diagnostics().contains("field_rescue_stage="));
 
         let restarted = FIELD_RESCUE_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn isru_rescue_registers_anchors_and_yields_to_manual_input() {
+        let viewport = Viewport::new(800., 480.);
+        let manual = ISRU_RESCUE_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(manual.registration().id, "spacewars-isru-rescue");
+        assert!(!manual.render_frames(viewport).is_empty());
+
+        let mut scenario = ISRU_RESCUE_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-isru-rescue-auto");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("isru_rescue_stage=AnchorLeftSill")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        assert_eq!(host.state.mining_observation(0).unwrap().removed_cells, 0);
+        let start_obs = host.state.heavy_launch(0).unwrap();
+        assert!(start_obs.isru_mode);
+        assert_eq!(start_obs.feedstock_count, 0);
+        assert!(!start_obs.tank_on_gantry);
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+
+        for _ in 0..900 {
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+            if host
+                .state
+                .heavy_launch(0)
+                .is_some_and(|obs| obs.sills[0].is_some() && obs.sills[1].is_some())
+                && host
+                    .state
+                    .mining_observation(0)
+                    .is_some_and(|m| m.removed_cells > 0)
+            {
+                break;
+            }
+        }
+        assert!(host.isru_rescue_launcher.is_some());
+        let obs = host.state.heavy_launch(0).unwrap();
+        assert!(obs.sills[0].is_some() && obs.sills[1].is_some());
+        assert!(host.state.mining_observation(0).unwrap().removed_cells > 0);
+
+        // Any manual control yields immediately while preserving R-restart.
+        input.press(GameKey::P1TurnLeft);
+        let actions = host.map_input(&mut input, false);
+        host.step(&actions, Duration::from_nanos(16_666_667));
+        assert!(host.isru_rescue_launcher.is_none());
+        assert_eq!(host.registration().id, "spacewars-isru-rescue-auto");
+        assert!(!host.runtime_diagnostics().contains("isru_rescue_stage="));
+
+        let restarted = ISRU_RESCUE_AUTO_REGISTRATION
             .create(
                 42,
                 &Settings::default(),

@@ -791,3 +791,247 @@ fn field_rescue_refuses_unanchored_sills_shallow_trench_and_overmined_bank() {
         "over-mined rock footing must refuse sill anchoring honestly"
     );
 }
+
+#[test]
+fn isru_rescue_rock_mining_yields_zero_ore_while_ore_vein_calves_real_75kg_boulders() {
+    for seed in [42_u64, 7, 13] {
+        let state = SurfaceSortieScenario::init_isru_rescue_trial(seed)
+            .expect("ISRU rescue trial finds a natural golden ORE deposit");
+        let obs = state.heavy_launch(0).unwrap();
+        assert!(obs.isru_mode);
+        assert_eq!(state.mining_observation(0).unwrap().removed_cells, 0);
+        assert_eq!(obs.sills, [None, None]);
+        assert_eq!(obs.feedstock_count, 0, "zero pre-staged propellant blocks");
+        assert!(!obs.tank_on_gantry, "salvaged 45 kg tank starts off gantry");
+        assert!(
+            obs.ore_target.is_some(),
+            "natural golden ORE vein must be exposed on seed {seed}"
+        );
+    }
+
+    // Mining plain ROCK beneath the blast throat removes rock cells without
+    // calving any mineral ORE boulders.
+    let mut state = SurfaceSortieScenario::init_isru_rescue_trial(42).expect("ISRU rescue trial");
+    let (pad_origin, pad_up, _) = state.heavy_pad_pose().unwrap();
+    let frame = state.planet_motion(0);
+    let rock_world = pad_origin - pad_up * 0.85;
+    let rock_local = (rock_world - frame.position).rotate_radians(-frame.angle);
+    let rock_cell = state
+        .world
+        .terrain
+        .planets
+        .get(&0)
+        .unwrap()
+        .field
+        .local_to_cell(rock_local)
+        .unwrap();
+    state
+        .world
+        .queue_planet_edit(
+            0,
+            TerrainEdit {
+                brush: Brush::Circle {
+                    center: rock_cell,
+                    radius: 1,
+                },
+                mode: EditMode::Damage(100),
+            },
+        )
+        .unwrap();
+    for _ in 0..3 {
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    let after_rock = state.heavy_launch(0).unwrap();
+    assert!(
+        state.mining_observation(0).unwrap().removed_cells > 0,
+        "rock edit must excavate planetary cells"
+    );
+    assert_eq!(
+        after_rock.ore_spawned, 0,
+        "plain ROCK excavation must not spawn golden ORE boulders"
+    );
+    assert_eq!(after_rock.feedstock_count, 0);
+
+    // Mining real golden ORE cells (hardness 180 -> 2 laser pulses of 100)
+    // physically calves a real dynamic 75.0 kg mineral ore boulder.
+    let (ore_world, _) = state
+        .nearest_surface_ore_cell()
+        .expect("exposed golden ORE cell");
+    let frame = state.planet_motion(0);
+    let ore_local = (ore_world - frame.position).rotate_radians(-frame.angle);
+    let ore_cell = state
+        .world
+        .terrain
+        .planets
+        .get(&0)
+        .unwrap()
+        .field
+        .local_to_cell(ore_local)
+        .unwrap();
+    for _ in 0..2 {
+        state
+            .world
+            .queue_planet_edit(
+                0,
+                TerrainEdit {
+                    brush: Brush::Circle {
+                        center: ore_cell,
+                        radius: 1,
+                    },
+                    mode: EditMode::Damage(100),
+                },
+            )
+            .unwrap();
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    let after_ore = state.heavy_launch(0).unwrap();
+    assert!(
+        after_ore.ore_cells_mined >= ORE_CELLS_PER_BOULDER,
+        "expected >= 2 golden ORE cells excavated, got {}",
+        after_ore.ore_cells_mined
+    );
+    assert!(
+        after_ore.ore_spawned >= 1 && after_ore.feedstock_count >= 1,
+        "excavated golden ORE cells must calve a real mineral ore boulder"
+    );
+    let boulder = state.world.terrain.heavy_launch.as_ref().unwrap().feedstock[0];
+    let mass = state
+        .world
+        .physics
+        .world
+        .body_mass(boulder.body)
+        .expect("ore boulder mass");
+    assert!(
+        (mass - 0.075).abs() < 1e-4,
+        "mined ore boulder must weigh exactly 75.0 kg (0.075 t), got {mass}"
+    );
+}
+
+#[test]
+fn isru_rescue_salvages_tank_mines_real_ore_airlifts_and_boards_orbiting_starship() {
+    let mut state = SurfaceSortieScenario::init_isru_rescue_trial(42).expect("ISRU rescue trial");
+    assert_eq!(state.mining_observation(0).unwrap().removed_cells, 0);
+    let start = state.heavy_launch(0).unwrap();
+    assert!(start.isru_mode);
+    assert_eq!(start.sills, [None, None]);
+    assert_eq!(start.feedstock_count, 0);
+    assert!(!start.tank_on_gantry);
+    assert_eq!(start.ore_on_gantry, 0);
+
+    let mut launcher = state
+        .isru_rescue_controller()
+        .expect("ISRU rescue controller");
+    assert_eq!(launcher.stage(), IsruRescueStage::AnchorLeftSill);
+
+    let mut saw_trench_clear = false;
+    let mut saw_tank_airlifted = false;
+    let mut saw_ore_mined = false;
+    let mut saw_ore_staged = false;
+    let mut saw_assemble = false;
+    let mut saw_fuel_full = false;
+    let mut saw_gravity_turn = false;
+    let mut saw_eva = false;
+    let mut saw_boarded = false;
+    let mut prev_stage = launcher.stage();
+
+    for tick in 0..16_000 {
+        let actions = state
+            .isru_rescue_actions(&mut launcher)
+            .expect("ISRU rescue actions");
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(0).unwrap();
+        if obs.trench_clear && obs.trench_depth >= 2.15 {
+            saw_trench_clear = true;
+        }
+        if obs.tank_on_gantry {
+            saw_tank_airlifted = true;
+        }
+        if obs.ore_cells_mined >= 2 * ORE_CELLS_PER_BOULDER && obs.ore_spawned >= 2 {
+            saw_ore_mined = true;
+        }
+        if obs.ore_on_gantry >= 2 {
+            saw_ore_staged = true;
+        }
+        if obs.tank.fuel >= 0.149 {
+            saw_fuel_full = true;
+        }
+        match launcher.stage() {
+            IsruRescueStage::Rendezvous(RendezvousStage::Assemble(_)) => {
+                saw_assemble = true;
+                assert!(
+                    obs.trench_clear,
+                    "trench_clear must remain true during assembly (tick {tick})"
+                );
+            }
+            IsruRescueStage::Rendezvous(RendezvousStage::WaitWindow) => {
+                assert!(
+                    obs.trench_clear,
+                    "trench_clear must remain true while waiting for starship window (tick {tick})"
+                );
+            }
+            IsruRescueStage::Rendezvous(RendezvousStage::GravityTurn) => saw_gravity_turn = true,
+            IsruRescueStage::Rendezvous(
+                RendezvousStage::Separate | RendezvousStage::EvaApproach,
+            ) => saw_eva = true,
+            IsruRescueStage::Rendezvous(RendezvousStage::AboardFlight) => saw_boarded = true,
+            IsruRescueStage::Stopped | IsruRescueStage::Rendezvous(RendezvousStage::Stopped) => {
+                let suit = state.spaceling_snapshot(0);
+                let pose = state.heavy_pad_pose();
+                let local = suit.zip(pose).map(|(s, (o, u, r))| {
+                    let d = s.motion.position - o;
+                    Vec2::new(d.dot(r), d.dot(u))
+                });
+                let tank_local = pose.map(|(o, u, r)| {
+                    let d = obs.tank.position - o;
+                    Vec2::new(d.dot(r), d.dot(u))
+                });
+                let mining = state.mining_observation(0);
+                let ore_cell = state.nearest_surface_ore_cell();
+                panic!(
+                    "IsruRescueLauncher halted at tick {tick} (prev={prev_stage:?}, stage={:?}, removed={}, local={local:?}, tank_local={tank_local:?}, suit_rel_v={:?}, grounded={:?}, mining={mining:?}, ore_cell={ore_cell:?}, obs={obs:?})",
+                    launcher.stage(),
+                    state.mining_observation(0).unwrap().removed_cells,
+                    suit.map(|s| s.relative_speed),
+                    suit.map(|s| s.grounded()),
+                );
+            }
+            IsruRescueStage::Rendezvous(RendezvousStage::Complete) => break,
+            _ => {}
+        }
+        prev_stage = launcher.stage();
+    }
+
+    let final_obs = state.heavy_launch(0).unwrap();
+    assert_eq!(
+        launcher.stage(),
+        IsruRescueStage::Rendezvous(RendezvousStage::Complete),
+        "did not finish ISRU rescue: stage={:?}, saw_tank={saw_tank_airlifted}, saw_ore={saw_ore_mined}, saw_staged={saw_ore_staged}, saw_eva={saw_eva}, obs={final_obs:?}",
+        launcher.stage(),
+    );
+    assert!(saw_trench_clear, "must excavate real 2.2 m blast trench");
+    assert!(
+        saw_tank_airlifted,
+        "must jetpack-airlift salvaged 45 kg tank from bare rock onto gantry"
+    );
+    assert!(
+        saw_ore_mined,
+        "must mine real golden ORE cells to calve >= 2 mineral ore boulders"
+    );
+    assert!(
+        saw_ore_staged,
+        "must airlift both self-mined 75 kg ore boulders onto gantry"
+    );
+    assert!(saw_assemble, "must hand off to canonical CrewLauncher");
+    assert!(
+        saw_fuel_full,
+        "must press both mined ore boulders into 150 kg of live propellant"
+    );
+    assert!(
+        saw_gravity_turn,
+        "must launch out of hand-dug trench into orbit"
+    );
+    assert!(saw_eva, "must separate and fly microgravity EVA");
+    assert!(saw_boarded, "must board the orbiting Spacewars starship");
+    assert!(final_obs.boarded);
+    assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
+}
