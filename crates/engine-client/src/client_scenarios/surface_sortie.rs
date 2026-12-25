@@ -1565,7 +1565,8 @@ impl SurfaceSortieClientScenario {
         let mut frames = Vec::with_capacity(count * 2 + 1);
         for &viewer in &visible {
             let viewed = self.state.spectate_target(viewer).unwrap_or(viewer);
-            let mut camera = self.cameras[viewer].displayed(aspect);
+            let player_camera = &self.cameras[viewer];
+            let mut camera = player_camera.displayed(aspect);
             if self.tour.is_some() && aspect > 0. {
                 // Keep the full log in view when the pilot turns away
                 // from the hatch, even on a narrow portrait display.
@@ -1595,7 +1596,7 @@ impl SurfaceSortieClientScenario {
                 ),
             };
             if let Some(stars) = &self.starfield {
-                stars.draw(&mut frame, aspect);
+                stars.draw(&mut frame, aspect, player_camera.sky_anchor());
             }
             frames.push(frame);
         }
