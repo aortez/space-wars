@@ -3157,8 +3157,9 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
             _ => "Dense 2D",
         },
         CreatureTask::ClockCrow => match tier {
-            0 => "Perches",
-            1 => "Digits",
+            0 => "Flight",
+            1 => "Perches",
+            2 => "Digits",
             _ => "Forage",
         },
         CreatureTask::ClockTank => match tier {
@@ -3458,7 +3459,7 @@ fn mix_label(config: &TrainerConfig) -> String {
     if config.auto_curriculum {
         let fallback = match config.task {
             CreatureTask::ClockDuck => "Steps (2D T0)",
-            CreatureTask::ClockCrow => "Perches (T0)",
+            CreatureTask::ClockCrow => "Flight (T0)",
             CreatureTask::ClockTank => "Range (T0)",
             CreatureTask::Spaceling => "Footing (T0)",
         };
@@ -3603,7 +3604,7 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                 if new == auto_index {
                     config.auto_curriculum = true;
                     config.case_mix = vec![CoursePattern::ClockCrow(
-                        engine_common::ClockCrowCoursePattern::CrowPerches,
+                        engine_common::ClockCrowCoursePattern::CrowFlight,
                     )];
                 } else {
                     config.auto_curriculum = false;

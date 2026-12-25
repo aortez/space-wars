@@ -197,7 +197,7 @@ impl C3Lesion {
             Self::NoPrevCtrl => observation.self_goal[27..31].fill(0.0),
             Self::NoGoal => {
                 observation.self_goal[..2].fill(0.0);
-                observation.crow_extras[4..7].fill(0.0);
+                observation.crow_extras[4..10].fill(0.0);
                 observation.tank_extras[5] = 0.0;
                 observation.tank_extras[10..12].fill(0.0);
                 observation.spaceling_extras[4..6].fill(0.0);

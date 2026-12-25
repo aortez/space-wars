@@ -57,7 +57,7 @@ pub enum AnalysisSuite {
     Curriculum2d,
     /// Evaluate all five classic 1D Clock duck patterns (`platforms..parkour`).
     Classic1d,
-    /// Evaluate all three Joust Clock Crow curriculum tiers (`crow-perches..crow-forage`).
+    /// Evaluate all four Joust Clock Crow curriculum tiers (`crow-flight..crow-forage`).
     ClockCrow,
     /// Evaluate all three Clock Tank artillery curriculum tiers (`tank-range..tank-duel`).
     ClockTank,
@@ -338,7 +338,7 @@ impl SensoryPathway {
         match self {
             Self::Goal => {
                 dst.self_goal[..2].copy_from_slice(&src.self_goal[..2]);
-                dst.crow_extras[4..7].copy_from_slice(&src.crow_extras[4..7]);
+                dst.crow_extras[4..10].copy_from_slice(&src.crow_extras[4..10]);
                 dst.tank_extras[5] = src.tank_extras[5];
                 dst.tank_extras[10..12].copy_from_slice(&src.tank_extras[10..12]);
                 dst.spaceling_extras[4..6].copy_from_slice(&src.spaceling_extras[4..6]);
@@ -365,7 +365,7 @@ impl SensoryPathway {
         match self {
             Self::Goal => {
                 dst.self_goal[..2].fill(0.0);
-                dst.crow_extras[4..7].fill(0.0);
+                dst.crow_extras[4..10].fill(0.0);
                 dst.tank_extras[5] = 0.0;
                 dst.tank_extras[10..12].fill(0.0);
                 dst.spaceling_extras[4..6].fill(0.0);

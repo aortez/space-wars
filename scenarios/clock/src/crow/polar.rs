@@ -41,7 +41,7 @@ const PECK_REACH_PITCHES: f32 = 2.15;
 const EXIT_REACH_PITCHES: f32 = 2.40;
 const FLOOR_PECK_CHANCE: f64 = 0.25;
 
-/// Populates a `crow_polar_v1` [`CreatureObservation`] for any Joust-controlled
+/// Populates a `crow_polar_v2` [`CreatureObservation`] for any Joust-controlled
 /// crow (`CrowEpisode` during training or live [`NeuralCrowFlock`] in Clock) so
 /// both share the exact same sensor contract.
 #[allow(clippy::too_many_arguments)]
@@ -52,6 +52,7 @@ pub(crate) fn observe_joust_crow_into(
     stage_kind: StageKind,
     stage_index: usize,
     stage_target: Vec2,
+    settle_progress: f32,
     remaining_seconds: f32,
     prev_controls: CrowControls,
     sensor: &PolarSensor,
@@ -108,7 +109,12 @@ pub(crate) fn observe_joust_crow_into(
     out.self_goal[28] = f32::from(prev_controls.flap_y_milli) / 1000.0;
     out.self_goal[29] = if prev_controls.flap { 1.0 } else { 0.0 };
     out.self_goal[30] = if prev_controls.peck { 1.0 } else { 0.0 };
-    // Populate `crow_polar_v1` extra readiness + goal-kind channels.
+    // Populate `crow_polar_v2` extra readiness, goal-kind, near-target offset,
+    // and perch-settle progress channels.
+    let crow_center = crow.position + Vec2::new(0.0, radius);
+    let near_scale = (4.0 * layout.pitch).max(1.0);
+    let goal_near_x = libm::tanhf((goal_point.x - crow_center.x) / near_scale);
+    let goal_near_y = libm::tanhf((goal_point.y - crow_center.y) / near_scale);
     out.crow_extras = [
         if crow.stroke_ready() { 1.0 } else { 0.0 },
         crow.stroke_progress(),
@@ -129,6 +135,9 @@ pub(crate) fn observe_joust_crow_into(
         } else {
             0.0
         },
+        goal_near_x,
+        goal_near_y,
+        settle_progress.clamp(0.0, 1.0),
     ];
     Ok(())
 }
@@ -475,6 +484,9 @@ impl NeuralCrowFlock {
         let m = self.member(member).ok_or("no active neural crow member")?;
         let stage = m.current_stage();
         let remaining_seconds = CROW_TICKS.saturating_sub(m.crow.age) as f32 / 60.0;
+        let settle_progress = (f32::from(m.settle_ticks)
+            / f32::from(SETTLE_TICKS + LIVE_DWELL_TICKS))
+        .clamp(0.0, 1.0);
         observe_joust_crow_into(
             self.layout,
             world,
@@ -482,6 +494,7 @@ impl NeuralCrowFlock {
             stage.kind,
             m.stage_index,
             stage.target,
+            settle_progress,
             remaining_seconds,
             prev_controls,
             sensor,

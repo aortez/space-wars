@@ -30,7 +30,7 @@ use spacewars_ai::c3::{CreatureObservation, PolarSensor};
 use std::sync::Arc;
 
 pub const CLOCK_DUCK_RECIPE: &str = crate::duck_recipe::RECIPE;
-pub const CLOCK_CROW_RECIPE: &str = "clock_crow_joust_v1";
+pub const CLOCK_CROW_RECIPE: &str = "clock_crow_joust_v2";
 pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v2";
 /// Unified flat + rotating-planet Spaceling parkour/survival/grip motor brain.
 pub const SPACELING_RECIPE: &str = "spaceling_parkour_v1";
@@ -190,7 +190,7 @@ impl CreatureCase {
             }),
             CreatureTask::ClockCrow => Self::ClockCrow(CrowCase::seeded(
                 seed,
-                ClockCrowCoursePattern::CrowPerches,
+                ClockCrowCoursePattern::CrowFlight,
                 false,
             )),
             CreatureTask::ClockTank => Self::ClockTank(TankCase::seeded(

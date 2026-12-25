@@ -149,14 +149,17 @@ impl TrainerConfig {
     }
 
     /// Preset starting a Joust-flight Clock Crow curriculum run at Tier 0
-    /// (`CrowPerches`), advancing automatically through Tier 2 (`CrowForage`).
+    /// (`CrowFlight`), advancing automatically through Tier 3 (`CrowForage`)
+    /// with 100 genomes across 4 islands to prevent premature convergence.
     pub fn clock_crow() -> Self {
         Self {
             task: CreatureTask::ClockCrow,
+            population: 100,
             case_mix: vec![CoursePattern::ClockCrow(
-                engine_common::ClockCrowCoursePattern::CrowPerches,
+                engine_common::ClockCrowCoursePattern::CrowFlight,
             )],
             cases_per_generation: 6,
+            islands: 4,
             auto_curriculum: true,
             ..Self::default()
         }

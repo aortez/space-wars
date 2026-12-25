@@ -2782,7 +2782,7 @@ impl CreatureTask {
     pub fn default_pattern(self) -> CoursePattern {
         match self {
             Self::ClockDuck => CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps),
-            Self::ClockCrow => CoursePattern::ClockCrow(ClockCrowCoursePattern::CrowPerches),
+            Self::ClockCrow => CoursePattern::ClockCrow(ClockCrowCoursePattern::CrowFlight),
             Self::ClockTank => CoursePattern::ClockTank(ClockTankCoursePattern::TankRange),
             Self::Spaceling => CoursePattern::Spaceling(SpacelingCoursePattern::SpacelingFooting),
         }
@@ -2795,39 +2795,49 @@ impl CreatureTask {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClockCrowCoursePattern {
-    /// Tier 0: jump-to-flap takeoff, cruise energy balance, soft top-digit perch landings, exit.
+    /// Tier 0: jump-to-flap takeoff, horizontal steering, precision perch landing, reverse takeoff, exit.
     #[default]
+    CrowFlight,
+    /// Tier 1: multi-perch cross-room circuit across both sides of the digit face before exit.
     CrowPerches,
-    /// Tier 1: all four Clock fonts, solid-digit obstacles, under/between-digit perches, mid-visit rollover.
+    /// Tier 2: all four Clock fonts, solid-digit obstacles, floor dive/climb, mid-visit rollover.
     CrowDigits,
-    /// Tier 2: mixed perch and ground/midair forage peck visits without peck-spamming on perches.
+    /// Tier 3: mixed perch and ground/midair forage peck visits without peck-spamming on perches.
     CrowForage,
 }
 
 impl ClockCrowCoursePattern {
-    pub const CURRICULUM: [Self; 3] = [Self::CrowPerches, Self::CrowDigits, Self::CrowForage];
+    pub const CURRICULUM: [Self; 4] = [
+        Self::CrowFlight,
+        Self::CrowPerches,
+        Self::CrowDigits,
+        Self::CrowForage,
+    ];
 
-    pub const ALL: [Self; 3] = Self::CURRICULUM;
+    pub const ALL: [Self; 4] = Self::CURRICULUM;
 
     pub const fn tier(self) -> u8 {
         match self {
-            Self::CrowPerches => 0,
-            Self::CrowDigits => 1,
-            Self::CrowForage => 2,
+            Self::CrowFlight => 0,
+            Self::CrowPerches => 1,
+            Self::CrowDigits => 2,
+            Self::CrowForage => 3,
         }
     }
 
     pub const fn from_tier(tier: u8) -> Option<Self> {
         match tier {
-            0 => Some(Self::CrowPerches),
-            1 => Some(Self::CrowDigits),
-            2 => Some(Self::CrowForage),
+            0 => Some(Self::CrowFlight),
+            1 => Some(Self::CrowPerches),
+            2 => Some(Self::CrowDigits),
+            3 => Some(Self::CrowForage),
             _ => None,
         }
     }
 
     pub const fn slug(self) -> &'static str {
         match self {
+            Self::CrowFlight => "crow-flight",
             Self::CrowPerches => "crow-perches",
             Self::CrowDigits => "crow-digits",
             Self::CrowForage => "crow-forage",
@@ -2836,6 +2846,7 @@ impl ClockCrowCoursePattern {
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::CrowFlight => "Flight",
             Self::CrowPerches => "Perches",
             Self::CrowDigits => "Digits",
             Self::CrowForage => "Forage",
@@ -2844,6 +2855,7 @@ impl ClockCrowCoursePattern {
 
     pub fn parse_slug(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
+            "crow-flight" | "crow_flight" | "flight" => Some(Self::CrowFlight),
             "crow-perches" | "crow_perches" | "perches" => Some(Self::CrowPerches),
             "crow-digits" | "crow_digits" => Some(Self::CrowDigits),
             "crow-forage" | "crow_forage" | "forage" => Some(Self::CrowForage),

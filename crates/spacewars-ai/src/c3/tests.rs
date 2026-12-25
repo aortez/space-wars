@@ -245,7 +245,7 @@ fn crow_binding_genome_roundtrips_infers_and_respects_goal_lesion() {
 
     let mut obs = observation();
     obs.self_goal[0] = 0.6;
-    obs.crow_extras = [1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0];
+    obs.crow_extras = [1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.4, -0.2, 0.0];
     let mut state = C3State::default();
     let intact = loaded.infer(&obs, &mut state).unwrap();
     assert!(intact.iter().all(|v| (-1.0..=1.0).contains(v)));

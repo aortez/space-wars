@@ -6,7 +6,7 @@ pub const CREATURE_SENSES: &str = "creature_polar_v2";
 pub const CREATURE_SLOTS: [&str; 4] = ["move", "jump", "run", "dive"];
 
 pub const CROW_PROFILE: &str = "crow_controls_v1";
-pub const CROW_SENSES: &str = "crow_polar_v1";
+pub const CROW_SENSES: &str = "crow_polar_v2";
 pub const CROW_SLOTS: [&str; 4] = ["move_x", "flap_y", "flap", "peck"];
 
 pub const TANK_PROFILE: &str = "tank_controls_v1";

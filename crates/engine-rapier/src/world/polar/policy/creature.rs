@@ -38,9 +38,10 @@ pub const CREATURE_SELF_FEATURES: [&str; 31] = [
     "previous_dive",
 ];
 
-/// Extra crow-specific readiness and goal-kind features appended after
-/// `CREATURE_SELF_FEATURES` under the `crow_polar_v1` schema (`31 + 7 = 38`).
-pub const CROW_EXTRA_FEATURES: [&str; 7] = [
+/// Extra crow-specific readiness, goal-kind, and near-target approach features
+/// appended after `CREATURE_SELF_FEATURES` under the `crow_polar_v2` schema
+/// (`31 + 10 = 41`).
+pub const CROW_EXTRA_FEATURES: [&str; 10] = [
     "stroke_ready",
     "stroke_progress",
     "wings_open",
@@ -48,6 +49,9 @@ pub const CROW_EXTRA_FEATURES: [&str; 7] = [
     "goal_is_perch",
     "goal_is_peck",
     "goal_is_exit",
+    "goal_near_x",
+    "goal_near_y",
+    "settle_progress",
 ];
 
 /// Extra tank-specific turret, reload, combat-readiness, and optional
@@ -133,9 +137,10 @@ pub struct CreatureLandmark {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CreatureObservation {
     pub self_goal: [f32; CREATURE_SELF_FEATURES.len()],
-    /// Populated for `crow_polar_v1` (`stroke_ready`, `stroke_progress`,
-    /// `wings_open`, `peck_ready`, `goal_is_perch`, `goal_is_peck`, `goal_is_exit`).
-    /// Ignored by `creature_polar_v2` and `tank_polar_v1` encoders.
+    /// Populated for `crow_polar_v2` (`stroke_ready`, `stroke_progress`,
+    /// `wings_open`, `peck_ready`, `goal_is_perch`, `goal_is_peck`,
+    /// `goal_is_exit`, `goal_near_x`, `goal_near_y`, `settle_progress`).
+    /// Ignored by non-crow encoders.
     pub crow_extras: [f32; CROW_EXTRA_FEATURES.len()],
     /// Populated for `tank_polar_v2` (`barrel_world_sin`, `barrel_world_cos`,
     /// `power_fraction`, `reload_ready`, `reload_progress`,

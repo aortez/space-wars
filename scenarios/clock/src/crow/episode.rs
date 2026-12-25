@@ -1,7 +1,8 @@
-//! Closed-loop Joust Crow training episodes (`crow_controls_v1` + `crow_polar_v1`),
-//! covering T0 (`Perches`), T1 (`Digits` + live minute rollover), and T2
-//! (`Forage` with ground + midair/digit peck targets), plus a scripted reference
-//! driver proving 100% solvability on every tier using the exact same controls.
+//! Closed-loop Joust Crow training episodes (`crow_controls_v1` + `crow_polar_v2`),
+//! covering T0 (`Flight`), T1 (`Perches`), T2 (`Digits` + live minute rollover),
+//! and T3 (`Forage` with ground + midair/digit peck targets), plus a scripted
+//! reference driver proving 100% solvability on every tier using the exact same
+//! controls.
 use std::{sync::Arc, time::Duration};
 
 use engine_common::{
@@ -20,9 +21,9 @@ use crate::{
     arena::Owner, events::duck::episode::DuckProgress, layout::Layout,
 };
 
-/// Maximum duration of a single Clock Crow training visit (`26 s` at 60 Hz,
-/// leaving comfortable room for multi-stop dive/forage/perch/exit visits).
-pub const VISIT_TICKS: u64 = 26 * 60;
+/// Maximum duration of a single Clock Crow training visit (`32 s` at 60 Hz,
+/// leaving room for recovery climbs and multi-stop dive/forage/perch visits).
+pub const VISIT_TICKS: u64 = 32 * 60;
 const TICK: Duration = Duration::from_nanos(16_666_667);
 
 /// Consecutive grounded ticks required on a `Perch` goal (0.20 s) so high-speed
@@ -133,7 +134,9 @@ impl CrowEpisode {
     pub fn new(case: CrowCase, driver: CrowDriver) -> Result<Self, &'static str> {
         let mut rng = StdRng::seed_from_u64(case.seed ^ 0x4352_4f57_4550_5331);
         let font = match case.pattern {
-            ClockCrowCoursePattern::CrowPerches => ClockFont::Classic,
+            ClockCrowCoursePattern::CrowFlight | ClockCrowCoursePattern::CrowPerches => {
+                ClockFont::Classic
+            }
             ClockCrowCoursePattern::CrowDigits | ClockCrowCoursePattern::CrowForage => {
                 ClockFont::ALL[rng.random_range(0..ClockFont::ALL.len())]
             }
@@ -264,6 +267,7 @@ impl CrowEpisode {
             .ok_or("crow arena unavailable")?;
         let stage = self.current_stage();
         let remaining_seconds = VISIT_TICKS.saturating_sub(self.tick) as f32 / 60.0;
+        let settle_progress = f32::from(self.settle_ticks) / f32::from(SETTLE_TICKS);
         super::polar::observe_joust_crow_into(
             self.layout,
             world,
@@ -271,6 +275,7 @@ impl CrowEpisode {
             stage.kind,
             self.stage_index,
             stage.target,
+            settle_progress,
             remaining_seconds,
             self.prev_controls,
             sensor,
@@ -339,9 +344,10 @@ impl CrowEpisode {
                     && (feet.y - stage.target.y).abs() <= pitch * PERCH_REACH_Y_PITCHES;
                 if on_target {
                     self.reached_current_zone = true;
-                    // Anti-peck-spam rule: pecking while settling on a perch
-                    // interrupts the settle timer.
-                    if pecked_this_tick {
+                    // Anti-peck-latch rule: pecking or holding peck while
+                    // settling interrupts the calm-perch timer so T0/T1 brains
+                    // keep the peck output released until T3 Forage.
+                    if pecked_this_tick || self.prev_controls.peck {
                         self.settle_ticks = 0;
                     } else {
                         self.settle_ticks = self.settle_ticks.saturating_add(1);
@@ -882,6 +888,27 @@ fn build_stages(
     };
 
     match pattern {
+        ClockCrowCoursePattern::CrowFlight => {
+            // T0: single cross-room perch landing followed by a reverse-direction
+            // exit on the spawn side, teaching takeoff, precision perch braking,
+            // calm settling, and bidirectional flight before chaining multiple perches.
+            let p1 = pick_side_perch(perches, -side, rng, Some(spawn.feet.x));
+            let return_exit = StageGoal {
+                kind: StageKind::Exit,
+                target: Vec2::new(-exit_x, exit_y),
+                on_floor: false,
+                midair: true,
+            };
+            vec![
+                StageGoal {
+                    kind: StageKind::Perch,
+                    target: p1.feet,
+                    on_floor: false,
+                    midair: false,
+                },
+                return_exit,
+            ]
+        }
         ClockCrowCoursePattern::CrowPerches => {
             let p1 = pick_side_perch(perches, -side, rng, Some(spawn.feet.x));
             let p2 = pick_side_perch(perches, side, rng, Some(p1.feet.x));
@@ -1054,6 +1081,12 @@ mod tests {
         assert_eq!(obs.crow_extras[5], 1.0, "forage stage 0 is a peck goal");
         assert_eq!(obs.crow_extras[4], 0.0);
         assert_eq!(obs.crow_extras[6], 0.0);
+        assert!(
+            obs.crow_extras[7].abs() > 0.1 && obs.crow_extras[8].abs() > 0.1,
+            "near-goal channels should carry strong signed direction: {:?}",
+            &obs.crow_extras[7..10]
+        );
+        assert_eq!(obs.crow_extras[9], 0.0, "not settling on forage start");
         let frame = ep.render_frame();
         assert!(frame.layers.iter().any(|l| !l.primitives.is_empty()));
         // Step with a grounded jump and verify previous control slots match crow_controls_v1.

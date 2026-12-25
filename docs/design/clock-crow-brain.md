@@ -191,28 +191,36 @@ physical, not just one-way top perches:
 
 ### Slice 2 — Crow Senses, Curriculum & Multi-Island Training (implemented)
 
-1. **Senses (`crow_polar_v1`):** Reuses `PolarSensor::shared_for_body_length(3.2)`
+1. **Senses (`crow_polar_v2`):** Reuses `PolarSensor::shared_for_body_length(3.2)`
    (`120 m` full Clock-face reach, `0.8 m` inner ring) plus `31` shared
-   `CREATURE_SELF_FEATURES` and `7` `CROW_EXTRA_FEATURES` (`stroke_ready`,
+   `CREATURE_SELF_FEATURES` and `10` `CROW_EXTRA_FEATURES` (`stroke_ready`,
    `stroke_progress`, `wings_open`, `peck_ready`, `goal_is_perch`,
-   `goal_is_peck`, `goal_is_exit`) packed into `C3Genome` (`self_width = 38`).
+   `goal_is_peck`, `goal_is_exit`, `goal_near_x`, `goal_near_y`,
+   `settle_progress`) packed into `C3Genome` (`self_width = 41`). The near-goal
+   offset channels (`tanh(Δ / 4 pitch)`) preserve crisp sub-cell alignment near
+   4 m digit tops where room-scale `Δ / 120 m` shrinks below 0.03.
    `C3Lesion::NoGoal` and causal sensory attribution cover both the goal vector
-   and the stage-mode flags (`crow_extras[4..7]`), while body attribution covers
-   the crow's wing/peck timing flags (`crow_extras[..4]`).
-2. **Launch curriculum (`CreatureTask::ClockCrow`, recipe `clock_crow_joust_v1`,
-   CLI `--recipe crow-clock`, 4 islands, `26 s` visits, mirrored left/right):**
-   - **T0 · Perches (`crow-perches`):** Quiet face with clean elevated and
-     floor perch stops followed by an upper exit (`12`-tick grounded settle
-     required on each perch so grazing does not credit a landing).
-   - **T1 · Solid Digits & Rollovers (`crow-digits`):** All four Clock fonts
+   and `crow_extras[4..10]`, while body attribution covers the crow's wing/peck
+   timing flags (`crow_extras[..4]`).
+2. **Curriculum (`CreatureTask::ClockCrow`, recipe `clock_crow_joust_v2`,
+   CLI `--recipe crow-clock`, 100 genomes / 4 islands, `32 s` visits, mirrored
+   left/right):**
+   - **T0 · Flight (`crow-flight`):** Single cross-room digit perch landing
+     (`12`-tick calm settle with `peck` released so T0 brains cannot latch
+     `peck = 100%`) followed by a reverse-direction upper exit on the spawn
+     side. Teaches takeoff, horizontal braking, precision perch landings, and
+     bidirectional flight cleanly before chaining multiple perches.
+   - **T1 · Perches (`crow-perches`):** Quiet face with two elevated perch
+     stops on opposite sides followed by an upper exit.
+   - **T2 · Solid Digits & Rollovers (`crow-digits`):** All four Clock fonts
      (`Classic`, `Matrix`, `Sans`, `Serif`) with solid digit cuboids, Joust
-     side/underside rebounds, and a live mid-visit minute rollover.
-   - **T2 · Forage & Peck (`crow-forage`):** Swoop to ground, digit-top, and
-     midair hover-peck targets, trigger an explicit `peck`, perch cleanly
-     (peck inputs reset perch settle dwell so peck-spam cannot satisfy both),
-     and climb back out through the central colon corridor or outer aisles.
+     side/underside rebounds, floor dive/climb, and a live mid-visit minute
+     rollover.
+   - **T3 · Forage & Peck (`crow-forage`):** Swoop to ground, digit-top, and
+     midair hover-peck targets, trigger an explicit `peck`, perch calmly, and
+     climb back out through the central colon corridor or outer aisles.
    - A scripted reference crow using only ordinary `crow_controls_v1` inputs
-     solves 100% (`144/144`) of fresh mirrored seeds across T0, T1, and T2.
+     solves 100% (`192/192`) of fresh mirrored seeds across T0–T3.
 3. **Training UI, Brain Inspector & Analysis (`engine-agent` + `engine-client`):**
    - Selectable as **Clock crow · Joust Flight** in Training setup, headless
      `engine-agent --recipe crow-clock`, and remote `:7878` watch/control.

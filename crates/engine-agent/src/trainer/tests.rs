@@ -1455,6 +1455,7 @@ fn clock_crow_curriculum_runs_resumes_validates_replays_and_analyzes() {
     let config = TrainerConfig {
         population: 4,
         tournament: 2,
+        islands: 2,
         generations: 2,
         cases_per_generation: 1,
         workers: 2,
@@ -1467,7 +1468,7 @@ fn clock_crow_curriculum_runs_resumes_validates_replays_and_analyzes() {
     assert_eq!(g1.curriculum_tier, Some(0));
     assert_eq!(
         g1.best.case.pattern(),
-        CoursePattern::ClockCrow(engine_common::ClockCrowCoursePattern::CrowPerches)
+        CoursePattern::ClockCrow(engine_common::ClockCrowCoursePattern::CrowFlight)
     );
     assert!(
         !g1.best.crow_controls.is_empty() && g1.best.controls.is_empty(),
@@ -1500,7 +1501,7 @@ fn clock_crow_curriculum_runs_resumes_validates_replays_and_analyzes() {
     .unwrap();
     assert_eq!(report.recipe, creature_task::CLOCK_CROW_RECIPE);
     assert_eq!(report.scripted.exit_rate, 1.0);
-    assert_eq!(report.runs[0].tier_ladder.len(), 3);
+    assert_eq!(report.runs[0].tier_ladder.len(), 4);
 }
 
 #[test]

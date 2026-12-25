@@ -362,7 +362,7 @@ pub(super) fn compute_single_tick_attribution(
                 // Goal (target vector + crow stage-mode flags + tank target/order flags + spaceling dwell/grip flags)
                 3 => {
                     scratch.self_goal[..2].fill(0.0);
-                    scratch.crow_extras[4..7].fill(0.0);
+                    scratch.crow_extras[4..10].fill(0.0);
                     scratch.tank_extras[5] = 0.0;
                     scratch.tank_extras[10..12].fill(0.0);
                     scratch.spaceling_extras[4..6].fill(0.0);
