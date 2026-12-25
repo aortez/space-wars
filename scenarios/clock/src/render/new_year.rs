@@ -71,7 +71,7 @@ fn mix_color(a: RenderColor, b: RenderColor, t: f32) -> RenderColor {
 /// Renders the custom face during the 10-second countdown (`10..1`), the
 /// solid outgoing year (`2026`) being blasted apart block-by-block, and the
 /// solid mechanical arrival & roll-back of the incoming year (`2027`).
-pub(super) fn render_face(
+pub(crate) fn render_face(
     frame: &mut RenderFrame,
     state: &ClockState,
     event: &NewYearEvent,
@@ -142,29 +142,49 @@ fn render_countdown_digits(
             a: alpha.clamp(0.0, 0.6),
             ..RenderColor::rgb(1.0, 0.84, 0.36)
         };
-        let pts: Vec<_> = (0..28)
-            .map(|k| {
-                let a = k as f32 * TAU / 28.0;
-                RenderPoint::new(
+        let stroke_w = layout.pitch * (0.24 + 0.16 * pulse);
+        let pad = stroke_w * 0.5;
+        let ring_bounds = Bounds {
+            min: Vec2::new(
+                layout.bounds_min.x + layout.frame_width + pad,
+                layout.floor_y + pad,
+            ),
+            max: Vec2::new(
+                layout.bounds_max.x - layout.frame_width - pad,
+                layout.canopy_y - pad,
+            ),
+        };
+        if ring_bounds.min.x < ring_bounds.max.x && ring_bounds.min.y < ring_bounds.max.y {
+            let stroke = Stroke::new(ring_color, stroke_w);
+            let steps = 28usize;
+            let mut prev = Vec2::new(face_center.x + ring_r, face_center.y);
+            for k in 1..=steps {
+                let a = k as f32 * TAU / steps as f32;
+                let next = Vec2::new(
                     face_center.x + libm::cosf(a) * ring_r,
                     face_center.y + libm::sinf(a) * ring_r,
-                )
-            })
-            .collect();
-        frame.push_primitive(
-            GLOW_LAYER,
-            RenderPrimitive::Polygon(RenderPolygon {
-                points: pts,
-                fill: None,
-                stroke: Some(Stroke::new(
-                    ring_color,
-                    layout.pitch * (0.24 + 0.16 * pulse),
-                )),
-            }),
-        );
+                );
+                if let Some((s, e)) = clip_segment(prev, next, ring_bounds) {
+                    frame.push_primitive(
+                        GLOW_LAYER,
+                        RenderPrimitive::Line(RenderLine::new(
+                            RenderPoint::new(s.x, s.y),
+                            RenderPoint::new(e.x, e.y),
+                            stroke,
+                        )),
+                    );
+                }
+                prev = next;
+            }
+        }
     }
 
-    let cell_pitch = layout.pitch * (if num == 10 { 1.06 } else { 1.24 } + 0.10 * pulse);
+    let room_h = (layout.canopy_y - layout.floor_y).max(layout.pitch * 9.0);
+    // Keep countdown digits and their 2.4x outer glow halos strictly inside
+    // ultra-wide (e.g. 4:1) room heights while staying bold on 16:9 / 4:3.
+    let max_cell_pitch = (room_h / 10.6).max(layout.pitch * 0.8);
+    let cell_pitch =
+        (layout.pitch * (if num == 10 { 1.06 } else { 1.24 } + 0.10 * pulse)).min(max_cell_pitch);
     let digits: &[u8] = if num == 10 { &[1, 0] } else { &[num] };
     let glyph_w = 6.0 * cell_pitch;
     let gap = 1.6 * cell_pitch;
@@ -392,7 +412,7 @@ fn render_old_year_cell(
 
 /// Renders the two allied tanks, transporter beams, shells, blasts, mid-air
 /// exploded old-year shards, gunsmoke, and firework salvos.
-pub(super) fn render_fireworks(frame: &mut RenderFrame, event: &NewYearEvent, layout: Layout) {
+pub(crate) fn render_fireworks(frame: &mut RenderFrame, event: &NewYearEvent, layout: Layout) {
     let floor_y = layout.floor_y;
     let bounds = Bounds {
         min: Vec2::new(layout.bounds_min.x + layout.frame_width, floor_y),
@@ -602,17 +622,26 @@ fn render_allied_tank(
     }
 }
 
+fn inset_bounds(bounds: Bounds, pad: f32) -> Bounds {
+    Bounds {
+        min: Vec2::new(bounds.min.x + pad, bounds.min.y + pad),
+        max: Vec2::new(bounds.max.x - pad, bounds.max.y - pad),
+    }
+}
+
 fn render_tank_shell(frame: &mut RenderFrame, shell: TankShell, bounds: Bounds) {
     let delta = shell.pos - shell.prev;
     let tail = shell.pos - delta * 4.5;
     let team = TEAMS[shell.slot % TEAMS.len()];
-    if let Some((start, end)) = clip_segment(tail, shell.pos, bounds) {
+    let stroke_w = 0.38;
+    if let Some((start, end)) = clip_segment(tail, shell.pos, inset_bounds(bounds, stroke_w * 0.5))
+    {
         frame.push_primitive(
             SHOT_LAYER,
             RenderPrimitive::Line(RenderLine::new(
                 RenderPoint::new(start.x, start.y),
                 RenderPoint::new(end.x, end.y),
-                Stroke::new(RenderColor::rgba(1.0, 0.68, 0.22, 0.85), 0.38),
+                Stroke::new(RenderColor::rgba(1.0, 0.68, 0.22, 0.85), stroke_w),
             )),
         );
     }
@@ -641,10 +670,12 @@ fn render_tank_blast(frame: &mut RenderFrame, blast: TankBlast, bounds: Bounds) 
     }
     let inv = 1.0 - t;
     let ring_r = blast.radius * (0.35 + 1.15 * t);
+    let stroke_w = 0.30 * inv + 0.10;
     let ring_stroke = Stroke::new(
         RenderColor::rgba(1.0, 0.78, 0.28, (0.72 * inv).clamp(0.0, 1.0)),
-        0.30 * inv + 0.10,
+        stroke_w,
     );
+    let ring_bounds = inset_bounds(bounds, stroke_w * 0.5);
     let steps = 22usize;
     let mut prev = Vec2::new(blast.origin.x + ring_r, blast.origin.y);
     for k in 1..=steps {
@@ -653,7 +684,7 @@ fn render_tank_blast(frame: &mut RenderFrame, blast: TankBlast, bounds: Bounds) 
             blast.origin.x + libm::cosf(a) * ring_r,
             blast.origin.y + libm::sinf(a) * ring_r,
         );
-        if let Some((s, e)) = clip_segment(prev, next, bounds) {
+        if let Some((s, e)) = clip_segment(prev, next, ring_bounds) {
             frame.push_primitive(
                 SHOT_LAYER,
                 RenderPrimitive::Line(RenderLine::new(
@@ -784,7 +815,10 @@ fn render_sky_flash(frame: &mut RenderFrame, flash: SkyFlash, bounds: Bounds) {
 fn render_rocket(frame: &mut RenderFrame, rocket: Rocket, bounds: Bounds) {
     let dir = rocket.pos - rocket.prev;
     let tail_end = rocket.pos - dir * 3.6;
-    if let Some((start, end)) = clip_segment(tail_end, rocket.pos, bounds) {
+    let stroke_w = 0.28;
+    if let Some((start, end)) =
+        clip_segment(tail_end, rocket.pos, inset_bounds(bounds, stroke_w * 0.5))
+    {
         frame.push_primitive(
             SHOT_LAYER,
             RenderPrimitive::Line(RenderLine::new(
@@ -795,7 +829,7 @@ fn render_rocket(frame: &mut RenderFrame, rocket: Rocket, bounds: Bounds) {
                         a: 0.82,
                         ..RenderColor::rgb(1.0, 0.78, 0.30)
                     },
-                    0.28,
+                    stroke_w,
                 ),
             )),
         );
@@ -871,13 +905,16 @@ fn render_spark(frame: &mut RenderFrame, spark: Spark, bounds: Bounds) {
         .clamp(0.0, 1.0),
         ..if spark.secondary { core } else { main }
     };
-    if let Some((start, end)) = clip_segment(trail_start, spark.pos, bounds) {
+    let stroke_w = (spark.size * 1.18).max(0.20);
+    if let Some((start, end)) =
+        clip_segment(trail_start, spark.pos, inset_bounds(bounds, stroke_w * 0.5))
+    {
         frame.push_primitive(
             SHOT_LAYER,
             RenderPrimitive::Line(RenderLine::new(
                 RenderPoint::new(start.x, start.y),
                 RenderPoint::new(end.x, end.y),
-                Stroke::new(trail_color, (spark.size * 1.18).max(0.20)),
+                Stroke::new(trail_color, stroke_w),
             )),
         );
     }

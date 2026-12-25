@@ -10,7 +10,7 @@ pub const CLOCK_STATE_COMMAND: &str = "clock state";
 pub const CLOCK_TRIGGER_COMMAND: &str = "clock trigger";
 pub const CLOCK_MESSAGE_COMMAND: &str = "clock message";
 pub const CLOCK_PRESENTS_COMMAND: &str = "clock presents";
-pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 41;
+pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 42;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockEventInfo {
@@ -144,6 +144,10 @@ pub struct ClockState {
     pub slot_machine: Option<engine_common::ClockSlotMachineState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presents: Option<engine_common::ClockPresentsState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presents_blocked_by_arena: Option<engine_common::ClockArenaUnavailable>,
+    #[serde(default)]
+    pub presents_action_sequence: u64,
     pub reading: Option<[u8; 3]>,
     /// Host-supplied local civil date, [year, month, day].
     pub date: Option<[u16; 3]>,
@@ -157,6 +161,8 @@ pub struct ClockState {
     pub time_unknown: bool,
     pub can_trigger: bool,
     pub trigger_pending: bool,
+    #[serde(default)]
+    pub presents_pending: bool,
     pub settings_pending: bool,
     /// The settings are effective for this session, but persistence failed.
     pub settings_error: Option<String>,
@@ -434,6 +440,25 @@ impl ControlClient {
         )?)?)
     }
 
+    /// Waits until a queued Christmas presents action has been applied on the
+    /// simulation thread and returns the resulting `ClockState`.
+    pub fn wait_for_clock_presents(
+        &self,
+        request: &ClockPresentsRequest,
+        previous_sequence: u64,
+        timeout: Duration,
+    ) -> Result<ClockState, ControlClientError> {
+        wait_for_clock_with(
+            request.expected_scenario_revision,
+            "Christmas presents action to be applied",
+            |state| !state.presents_pending && state.presents_action_sequence > previous_sequence,
+            timeout,
+            Instant::now,
+            |deadline| self.clock_state_before(deadline),
+            std::thread::sleep,
+        )
+    }
+
     pub fn wait_for_clock_message(
         &self,
         request: &ClockMessageRequest,
@@ -615,6 +640,8 @@ mod tests {
             aquarium: None,
             slot_machine: None,
             presents: None,
+            presents_blocked_by_arena: None,
+            presents_action_sequence: 0,
             reading: Some([12, 34, 56]),
             date: Some([2026, 9, 25]),
             date_label: Some("FRIDAY · SEPTEMBER 25".into()),
@@ -622,6 +649,7 @@ mod tests {
             time_unknown: false,
             can_trigger: false,
             trigger_pending: false,
+            presents_pending: false,
             settings_pending: false,
             settings_error: None,
         }
@@ -2475,15 +2503,19 @@ mod tests {
 
     #[test]
     fn old_schema_version_fails_with_version_mismatch_before_enum_decode() {
-        let payload = r#"{"schema_version":38,"event":"future-unknown-event","expected_scenario_revision":1,"expected_event_id":0}"#;
-        let err = ClockTriggerRequest::from_json(payload).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            ProtocolError::UnsupportedSchemaVersion {
-                found: 38,
-                supported: CLOCK_STATE_SCHEMA_VERSION,
-            }
-            .to_string()
-        );
+        for old in [38, 39, 41] {
+            let payload = format!(
+                r#"{{"schema_version":{old},"event":"future-unknown-event","expected_scenario_revision":1,"expected_event_id":0}}"#
+            );
+            let err = ClockTriggerRequest::from_json(&payload).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                ProtocolError::UnsupportedSchemaVersion {
+                    found: old,
+                    supported: CLOCK_STATE_SCHEMA_VERSION,
+                }
+                .to_string()
+            );
+        }
     }
 }

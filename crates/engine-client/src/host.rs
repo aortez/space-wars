@@ -421,6 +421,8 @@ impl ScenarioControls {
                 )
             );
             state.can_trigger &= self.request.is_none();
+            state.presents_pending =
+                matches!(self.request, Some(ScenarioControlRequest::ClockPresents(_)));
             state.settings_pending =
                 matches!(self.request, Some(ScenarioControlRequest::ClockSettings(_)));
             state
@@ -449,7 +451,16 @@ impl ScenarioControls {
     }
 
     pub fn request_clock_presents(&mut self, action: engine_common::ClockPresentsAction) -> bool {
-        if self.request.is_some() || !self.clock_state.as_ref().is_some_and(|state| !state.paused) {
+        if self.request.is_some()
+            || !self.clock_state.as_ref().is_some_and(|state| {
+                !state.paused
+                    && state.life.is_none()
+                    && (action == engine_common::ClockPresentsAction::Decay
+                        || (action == engine_common::ClockPresentsAction::Unwrap
+                            && state.presents.as_ref().is_some_and(|p| p.total > 0))
+                        || state.presents_blocked_by_arena.is_none())
+            })
+        {
             return false;
         }
         self.request = Some(ScenarioControlRequest::ClockPresents(action));

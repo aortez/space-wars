@@ -703,7 +703,17 @@ impl ActiveEvent {
             Self::Snow(event) => event.step(visit, arena),
             Self::Cocoa(event) => event.step(arena),
             Self::Santa(_) => unreachable!("Santa advances with persistent presents"),
-            Self::NewYear(event) => event.step(),
+            Self::NewYear(event) => {
+                let finished = event.step();
+                if !event.owns_face() {
+                    for slot in 0..crate::DIGIT_SLOT_COUNT {
+                        if context.surfaces.held(slot) {
+                            context.surfaces.release(slot);
+                        }
+                    }
+                }
+                finished
+            }
             Self::Calendar(event) => event.step(),
             Self::CountingSheep(event) => {
                 event.drive(arena);
@@ -1192,5 +1202,11 @@ impl EventSchedule {
             })
             .flatten()
             .map(|event| event.kind)
+    }
+
+    /// Clears a reuse cooldown when an automatic countdown is aborted before
+    /// its celebration actually began (e.g. lost time or clock correction).
+    pub fn clear_cooldown(&mut self, kind: ClockEventKind) {
+        self.ready_at[kind as usize] = self.tick;
     }
 }

@@ -1282,6 +1282,13 @@ fn validate_clock_presents(
     ui: &UiState,
     clock: &ClockState,
 ) -> Result<(), Box<ControlFailure>> {
+    let needs_seed = match request.action {
+        engine_common::ClockPresentsAction::Seed => true,
+        engine_common::ClockPresentsAction::Unwrap => {
+            clock.presents.as_ref().is_none_or(|p| p.total == 0)
+        }
+        engine_common::ClockPresentsAction::Decay => false,
+    };
     let failure = if request.expected_scenario_revision != clock.scenario_revision {
         Some((ControlFailureCode::StaleRevision, "Clock instance changed"))
     } else if ui.screen != UiScreen::Gameplay || clock.paused {
@@ -1289,6 +1296,13 @@ fn validate_clock_presents(
             ControlFailureCode::WrongScreen,
             "Resume Clock gameplay before updating Christmas presents",
         ))
+    } else if clock.life.is_some() {
+        Some((
+            ControlFailureCode::ActionUnavailable,
+            "Game of Life is running",
+        ))
+    } else if needs_seed && let Some(unavailable) = clock.presents_blocked_by_arena {
+        Some((ControlFailureCode::ActionUnavailable, unavailable.notice()))
     } else {
         None
     };
