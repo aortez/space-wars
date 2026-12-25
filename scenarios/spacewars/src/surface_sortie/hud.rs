@@ -965,6 +965,8 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation) -> HudPrompt {
     if pad.hand.is_some() {
         let title = if pad.anchoring_sill {
             "Anchoring rail sill to rock"
+        } else if pad.bolting_gantry {
+            "Bolting gantry structure"
         } else if pad.locking_sled {
             "Locking crawler sled"
         } else if pad.pressing_fuel {
@@ -992,6 +994,26 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation) -> HudPrompt {
                 "Anchor right rail sill",
                 "Hop to right sill behind crawler sled · hold RB / J for 1 s",
             );
+        }
+        if pad.scratch_pad {
+            if pad.piers[0].is_none() {
+                return HudPrompt::new(
+                    "Erect front gantry pier (72 kg)",
+                    "Carry crib pier onto left sill stop mark · hold RB / J for 1 s",
+                );
+            }
+            if pad.piers[1].is_none() {
+                return HudPrompt::new(
+                    "Erect rear gantry pier (72 kg)",
+                    "Carry rear crib pier onto left sill mark · hold RB / J for 1 s",
+                );
+            }
+            if !pad.deck_bolted {
+                return HudPrompt::new(
+                    "Hoist 3.1 m alloy truss deck (72 kg)",
+                    "Launch truss girder across both bolted piers · hold RB / J for 1 s",
+                );
+            }
         }
         if !pad.trench_clear || pad.trench_depth < 2.15 {
             return HudPrompt::new(

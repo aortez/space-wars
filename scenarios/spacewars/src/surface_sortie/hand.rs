@@ -60,6 +60,9 @@ fn handles<'a>(
                 .pier
                 .anchored(world)
                 .then_some(heavy.pier.timber.body.entity),
+            heavy
+                .rear_pier
+                .and_then(|rear| rear.anchored(world).then_some(rear.timber.body.entity)),
             world
                 .connection(heavy.deck_joint)
                 .is_some_and(|c| c.failure.is_none())

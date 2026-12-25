@@ -30,7 +30,7 @@ use crate::surface_sortie::material::SurfaceMiningAction;
 use engine_rapier::{navigation::NavigationGoal, spaceling::jetpack::Carry};
 
 const MINING_STAGE_TICKS: u32 = 1_600;
-const MOVE_STAGE_TICKS: u32 = 1_800;
+const MOVE_STAGE_TICKS: u32 = 2_800;
 const LEFT_ANCHOR_X: f32 = -3.68;
 const RIGHT_ANCHOR_X: f32 = 2.38;
 const RIM_STAND_X: f32 = 0.24;
@@ -517,12 +517,17 @@ impl IsruRescueLauncher {
                     if g.collider != tank_collider {
                         return Some(release_wrong_grip(self));
                     }
+                    let tank_target_x = if obs.scratch_pad {
+                        -0.70
+                    } else {
+                        TANK_STAGING_X
+                    };
                     return Some(self.airlift_to_gantry(
                         state,
                         &suit,
                         here,
                         tank_loc,
-                        TANK_STAGING_X,
+                        tank_target_x,
                         on_gantry,
                         gantry_top,
                         half_h,
@@ -559,8 +564,26 @@ impl IsruRescueLauncher {
                     ));
                 }
 
-                // Hop cleanly over the tank if we ended up on its right side.
-                if here.x > tank_loc.x - 0.20 {
+                // Hop cleanly over the tank if we are right next to its right side.
+                if obs.scratch_pad {
+                    if here.x > tank_loc.x - 0.35 && here.x < tank_loc.x + 1.15 {
+                        if suit.grounded() && here.x > tank_loc.x + 0.45 && energy < 0.65 {
+                            return Some(neutral());
+                        }
+                        let climbing =
+                            here.x > tank_loc.x + 0.35 && here.y < tank_loc.y + 0.72 + half_h;
+                        let need_lift = here.y < tank_loc.y + 0.92 + half_h;
+                        return Some(pack_action(
+                            SurfaceSortieAction {
+                                horizontal: if climbing { 0.0 } else { -0.48 },
+                                primary_held: self.jump_if(need_lift, suit.grounded()),
+                                ..Default::default()
+                            },
+                            false,
+                            SurfaceMiningAction::default(),
+                        ));
+                    }
+                } else if here.x > tank_loc.x - 0.20 {
                     let need_lift = here.y < tank_loc.y + 0.55 + half_h;
                     return Some(pack_action(
                         SurfaceSortieAction {
@@ -993,16 +1016,45 @@ impl IsruRescueLauncher {
             out.push(SurfaceMiningAction::default().encode(owner));
             out
         };
-        // Once grounded on GANTRY_DECK with the load in hand, walk smoothly
-        // until the load sits inside its target slot, pause to damp swing,
-        // then tap Down / S to release it flat onto the gantry deck.
-        if on_gantry && here.x >= GANTRY_LEFT_EDGE_X + 0.14 {
+        let is_scratch = state.is_scratch_pad_trial();
+        // Once grounded on GANTRY_DECK (or, in scratch-pad fallback, atop an
+        // already-staged boulder on deck) with the load in hand, walk smoothly
+        // until the load sits inside its target slot, pause, then release.
+        let is_ore_load = target_load_x < -1.5;
+        let grounded_on_deck_area = on_gantry
+            || (is_scratch
+                && is_ore_load
+                && self.stage_ticks > 400
+                && suit.grounded()
+                && here.x >= GANTRY_LEFT_EDGE_X + 0.05
+                && here.x <= -0.60
+                && here.y >= gantry_top + half_h - 0.10
+                && load_loc.x >= GANTRY_LEFT_EDGE_X + 0.25
+                && load_loc.x <= -0.55);
+        let min_x = if is_scratch {
+            GANTRY_LEFT_EDGE_X + 0.02
+        } else {
+            GANTRY_LEFT_EDGE_X + 0.14
+        };
+        if grounded_on_deck_area && here.x >= min_x {
             let load_err = target_load_x - load_loc.x;
-            let tol = if target_load_x > -1.2 { 0.06 } else { 0.08 };
+            let tol = if !is_ore_load {
+                if is_scratch { 0.04 } else { 0.06 }
+            } else if is_scratch && self.stage_ticks > 600 {
+                0.14
+            } else {
+                0.08
+            };
             if load_err.abs() > tol && here.x <= -0.60 {
                 self.settle_ticks = 0;
+                let walk = if is_scratch && self.stage_ticks > 400 {
+                    let floor = if is_ore_load { 0.34 } else { 0.30 };
+                    (load_err * 2.4).abs().clamp(floor, 0.42).copysign(load_err)
+                } else {
+                    (load_err * 2.0).clamp(-0.36, 0.36)
+                };
                 return pack_action(SurfaceSortieAction {
-                    horizontal: (load_err * 2.0).clamp(-0.36, 0.36),
+                    horizontal: walk,
                     ..Default::default()
                 });
             }
@@ -1031,19 +1083,40 @@ impl IsruRescueLauncher {
 
         let load_offset = (load_loc.x - here.x).clamp(-0.48, 0.48);
         let max_pilot_x = if target_load_x < -1.5 { -1.78 } else { -1.20 };
-        let target_pilot_x =
-            (target_load_x - load_offset).clamp(GANTRY_LEFT_EDGE_X + 0.50, max_pilot_x);
-        // Keep the climb goal cleanly above `gantry_top` (`0.94 m`) until the
-        // pilot crosses the left lip of `GANTRY_DECK` (`-3.384 m`) so the
-        // hanging 75 kg ore boulder clears the deck well within one jetpack tank.
-        let target_y = if here.x < GANTRY_LEFT_EDGE_X + 0.15 {
-            gantry_top + half_h + 0.80
+        let distant_tank = target_load_x > -1.2 && here.x < -6.20;
+        let (target_pilot_x, target_y, approach_side) = if distant_tank {
+            // Two-hop closed-loop ferry for distant salvage (-10.85 m): first
+            // hop to the -5.25 m staging bench, then lift onto GANTRY_DECK.
+            (-5.25, half_h - 0.15, -0.60)
         } else {
-            gantry_top + half_h
+            let tx = (target_load_x - load_offset).clamp(GANTRY_LEFT_EDGE_X + 0.50, max_pilot_x);
+            // Keep the climb goal cleanly above `gantry_top` (`0.94 m`) until the
+            // pilot crosses the left lip of `GANTRY_DECK` (`-3.384 m`) so the
+            // hanging 75 kg ore boulder clears the deck well within one jetpack tank.
+            let ty = if here.x < GANTRY_LEFT_EDGE_X + 0.15 {
+                gantry_top + half_h + 0.80
+            } else {
+                gantry_top + half_h
+            };
+            (tx, ty, (-4.05 - tx).min(-1.0))
         };
+        // If still hovering low right over the gantry deck target after a long
+        // lift with the carried boulder touching deck, cut thrust to touch down.
+        if is_scratch
+            && is_ore_load
+            && self.stage_ticks > 400
+            && !distant_tank
+            && !suit.grounded()
+            && here.x >= GANTRY_LEFT_EDGE_X + 0.25
+            && here.x <= -0.65
+            && (here.x - target_pilot_x).abs() <= 0.35
+            && here.y <= gantry_top + half_h + 0.22
+            && load_loc.x >= GANTRY_LEFT_EDGE_X + 0.25
+        {
+            return pack_action(SurfaceSortieAction::default());
+        }
         let goal_pos = pad_origin + pad_right * target_pilot_x + pad_up * target_y;
         let goal_vel = motion::point_velocity(frame, goal_pos);
-        let approach_side = (-4.05 - target_pilot_x).min(-1.0);
         let carry = self
             .carry
             .get_or_insert_with(|| Carry::over_ledge(approach_side));

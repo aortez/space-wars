@@ -30,7 +30,7 @@ pub(crate) mod heavy_launch;
 pub use engine_rapier::spaceling::shelter::crew_launch::{CrewLaunchStage, CrewLauncher};
 pub use heavy_launch::{
     FieldRescueLauncher, FieldRescueStage, HeavyLaunchObservation, IsruRescueLauncher,
-    IsruRescueStage, RendezvousLauncher, RendezvousStage,
+    IsruRescueStage, RendezvousLauncher, RendezvousStage, ScratchPadLauncher, ScratchPadStage,
 };
 pub(crate) mod launch;
 pub use engine_rapier::spaceling::shelter::launch::{LaunchStage, Launcher};

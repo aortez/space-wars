@@ -43,11 +43,8 @@ pub(crate) fn render_loose(
 ) {
     for wood in state.terrain.wood.values() {
         let pose = state.physics.world.motion(wood.body).expect("loose wood");
-        let is_ore = state
-            .terrain
-            .heavy_launch
-            .as_ref()
-            .is_some_and(|h| h.ore_boulders.contains(&wood.body.entity));
+        let heavy = state.terrain.heavy_launch.as_ref();
+        let is_ore = heavy.is_some_and(|h| h.ore_boulders.contains(&wood.body.entity));
         if is_ore {
             let hx = wood.half.x;
             let hy = wood.half.y;
@@ -91,6 +88,91 @@ pub(crate) fn render_loose(
                 }),
             );
             continue;
+        }
+        // In scratch-pad mode, render the 72 kg modular 3.10 m hollow alloy
+        // truss bridge and 72 kg square crib piers distinctly from solid wood.
+        if let Some(h) = heavy.filter(|h| h.scratch_pad) {
+            let entity = wood.body.entity;
+            let to_world = |p: Vec2| render_point(pose.position + p.rotate_radians(pose.angle));
+            if entity == h.pad.gantry_deck.body.entity {
+                let hx = wood.half.x;
+                let hy = wood.half.y;
+                let box_pts = [
+                    Vec2::new(-hx, -hy),
+                    Vec2::new(hx, -hy),
+                    Vec2::new(hx, hy),
+                    Vec2::new(-hx, hy),
+                ];
+                frame.push_primitive(
+                    PLANET_LAYER + 2,
+                    RenderPrimitive::Polygon(RenderPolygon {
+                        points: box_pts.into_iter().map(to_world).collect(),
+                        fill: Some(Fill::new(RenderColor::rgb(0.20, 0.28, 0.34))),
+                        stroke: Some(Stroke::new(RenderColor::rgb(0.55, 0.82, 0.90), 1.6)),
+                    }),
+                );
+                // Diagonal lattice truss struts along the 3.10 m girder span.
+                let bays = 8usize;
+                for i in 0..bays {
+                    let x0 = -hx + (i as f32) * (2.0 * hx / bays as f32);
+                    let x1 = -hx + ((i + 1) as f32) * (2.0 * hx / bays as f32);
+                    let (a, b) = if i % 2 == 0 {
+                        (Vec2::new(x0, -hy * 0.85), Vec2::new(x1, hy * 0.85))
+                    } else {
+                        (Vec2::new(x0, hy * 0.85), Vec2::new(x1, -hy * 0.85))
+                    };
+                    frame.push_primitive(
+                        PLANET_LAYER + 2,
+                        RenderPrimitive::Line(engine_common::RenderLine::new(
+                            to_world(a),
+                            to_world(b),
+                            Stroke::new(RenderColor::rgb(0.45, 0.72, 0.82), 1.2),
+                        )),
+                    );
+                }
+                continue;
+            }
+            if entity == h.pier.timber.body.entity
+                || h.rear_pier
+                    .is_some_and(|rear| entity == rear.timber.body.entity)
+            {
+                let hx = wood.half.x;
+                let hy = wood.half.y;
+                let box_pts = [
+                    Vec2::new(-hx, -hy),
+                    Vec2::new(hx, -hy),
+                    Vec2::new(hx, hy),
+                    Vec2::new(-hx, hy),
+                ];
+                frame.push_primitive(
+                    PLANET_LAYER + 2,
+                    RenderPrimitive::Polygon(RenderPolygon {
+                        points: box_pts.into_iter().map(to_world).collect(),
+                        fill: Some(Fill::new(RenderColor::rgb(0.42, 0.30, 0.20))),
+                        stroke: Some(Stroke::new(RenderColor::rgb(0.82, 0.76, 0.54), 1.6)),
+                    }),
+                );
+                for (a, b) in [
+                    (
+                        Vec2::new(-hx * 0.82, -hy * 0.82),
+                        Vec2::new(hx * 0.82, hy * 0.82),
+                    ),
+                    (
+                        Vec2::new(-hx * 0.82, hy * 0.82),
+                        Vec2::new(hx * 0.82, -hy * 0.82),
+                    ),
+                ] {
+                    frame.push_primitive(
+                        PLANET_LAYER + 2,
+                        RenderPrimitive::Line(engine_common::RenderLine::new(
+                            to_world(a),
+                            to_world(b),
+                            Stroke::new(RenderColor::rgb(0.60, 0.70, 0.76), 1.3),
+                        )),
+                    );
+                }
+                continue;
+            }
         }
         engine_common::draw_loose_wood(
             frame,

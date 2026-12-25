@@ -10,9 +10,9 @@ use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
 use scenario_spacewars::PlayerId;
 use scenario_spacewars::surface_sortie::{
     CrewLaunchStage, CrewLauncher, FieldRescueLauncher, IsruRescueLauncher, LaunchStage, Launcher,
-    PilotLocation, RendezvousLauncher, RendezvousStage, SurfaceMiningAction, SurfaceMotionPreset,
-    SurfaceSortieAction, SurfaceSortieScenario, SurfaceSortieState, SurfaceTankAction,
-    SurfaceWingAction,
+    PilotLocation, RendezvousLauncher, RendezvousStage, ScratchPadLauncher, SurfaceMiningAction,
+    SurfaceMotionPreset, SurfaceSortieAction, SurfaceSortieScenario, SurfaceSortieState,
+    SurfaceTankAction, SurfaceWingAction,
     combat::SurfaceWeaponAction,
     impact::{ImpactKind, SurfaceImpactAction},
     pilot::MaterialFlightStart,
@@ -134,11 +134,13 @@ struct SurfaceSortieClientScenario {
     auto_rendezvous: bool,
     auto_field_rescue: bool,
     auto_isru_rescue: bool,
+    auto_scratch_pad: bool,
     launcher: Option<Launcher>,
     crew_launcher: Option<CrewLauncher>,
     rendezvous_launcher: Option<RendezvousLauncher>,
     field_rescue_launcher: Option<FieldRescueLauncher>,
     isru_rescue_launcher: Option<IsruRescueLauncher>,
+    scratch_pad_launcher: Option<ScratchPadLauncher>,
     tour: Option<Box<return_trip::HatchTour>>,
     on_foot_brains: Vec<Option<SurfaceOnFootBrain>>,
 }
@@ -467,6 +469,54 @@ pub(super) const ISRU_RESCUE_AUTO_REGISTRATION: ScenarioRegistration = ScenarioR
         )))
     },
     ..ISRU_RESCUE_REGISTRATION
+};
+
+pub(super) const SCRATCH_PAD_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-scratch-pad",
+    controls_help: concat!(
+        "Zero pre-built gantry, zero pre-staged fuel, intact rotating rock.\n",
+        "1. Anchor both rail sills into solid bedrock with RB / J (1 s each).\n",
+        "2. Carry both 72 kg square crib piers onto the left rail sill marks and bolt them.\n",
+        "3. Incrementally launch the 72 kg 3.10 m alloy truss deck across both piers and bolt it.\n",
+        "4. Mine a 2.2 m blast trench (RT / E), airlift the salvaged 45 kg tank onto your gantry,\n",
+        "   quarry golden ORE into two 75 kg boulders, press 150 kg propellant, launch into orbit,\n",
+        "   EVA to your orbiting Spacewars starship, and board. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_scratch_pad_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-scratch-pad",
+                detail: "Could not stage from-scratch launch pad site beside natural ore vein"
+                    .into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..ISRU_RESCUE_REGISTRATION
+};
+
+pub(super) const SCRATCH_PAD_AUTO_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-scratch-pad-auto",
+    controls_help: concat!(
+        "Watch the autonomous spaceling build its entire Tier-2 launch gantry from scratch on\n",
+        "intact rotating rock: bolt both rail sills, erect and bolt both 72 kg crib piers,\n",
+        "incrementally launch and bolt the 3.10 m alloy truss deck, mine the 2.2 m blast trench,\n",
+        "salvage the 45 kg tank, mine two 75 kg golden ORE boulders, fuel the booster, launch\n",
+        "into orbit, EVA to its orbiting starship, and fly away. Any manual input takes control; R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_scratch_pad_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-scratch-pad-auto",
+                detail: "Could not stage from-scratch launch pad site beside natural ore vein"
+                    .into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new_auto_scratch_pad(
+            state,
+        )))
+    },
+    ..SCRATCH_PAD_REGISTRATION
 };
 
 pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -1194,6 +1244,12 @@ impl ClientScenario for SurfaceSortieClientScenario {
         if self.state.is_escape_trial() {
             return &ESCAPE_REGISTRATION;
         }
+        if self.auto_scratch_pad {
+            return &SCRATCH_PAD_AUTO_REGISTRATION;
+        }
+        if self.state.is_scratch_pad_trial() {
+            return &SCRATCH_PAD_REGISTRATION;
+        }
         if self.auto_isru_rescue {
             return &ISRU_RESCUE_AUTO_REGISTRATION;
         }
@@ -1289,6 +1345,20 @@ impl ClientScenario for SurfaceSortieClientScenario {
             {
                 launcher_actions = auto;
                 &launcher_actions[..]
+            } else {
+                actions
+            }
+        } else if !dt.is_zero() && self.scratch_pad_launcher.is_some() {
+            if manual_override_requested(actions) {
+                self.scratch_pad_launcher = None;
+                actions
+            } else if let Some(auto) = self
+                .scratch_pad_launcher
+                .as_mut()
+                .and_then(|launcher| self.state.scratch_pad_actions(launcher))
+            {
+                field_actions = auto;
+                &field_actions[..]
             } else {
                 actions
             }
@@ -1392,6 +1462,9 @@ impl ClientScenario for SurfaceSortieClientScenario {
         if let Some(launcher) = self.isru_rescue_launcher {
             text.push_str(&format!("isru_rescue_stage={:?}\n", launcher.stage()));
         }
+        if let Some(launcher) = self.scratch_pad_launcher {
+            text.push_str(&format!("scratch_pad_stage={:?}\n", launcher.stage()));
+        }
         for player in 0..self.state.player_count() {
             let seat = player + 1;
             let Some(pilot) = self.state.spaceling_snapshot(player) else {
@@ -1446,11 +1519,13 @@ impl SurfaceSortieClientScenario {
             auto_rendezvous: false,
             auto_field_rescue: false,
             auto_isru_rescue: false,
+            auto_scratch_pad: false,
             launcher: None,
             crew_launcher: None,
             rendezvous_launcher: None,
             field_rescue_launcher: None,
             isru_rescue_launcher: None,
+            scratch_pad_launcher: None,
             tour: None,
             on_foot_brains: (0..player_count).map(|_| None).collect(),
         }
@@ -1493,6 +1568,14 @@ impl SurfaceSortieClientScenario {
         let mut host = Self::new(state);
         host.auto_isru_rescue = true;
         host.isru_rescue_launcher = isru_rescue_launcher;
+        host
+    }
+
+    fn new_auto_scratch_pad(state: SurfaceSortieState) -> Self {
+        let scratch_pad_launcher = state.scratch_pad_controller();
+        let mut host = Self::new(state);
+        host.auto_scratch_pad = true;
+        host.scratch_pad_launcher = scratch_pad_launcher;
         host
     }
 
@@ -2390,6 +2473,82 @@ mod tests {
         assert!(!host.runtime_diagnostics().contains("isru_rescue_stage="));
 
         let restarted = ISRU_RESCUE_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn scratch_pad_registers_erects_and_yields_to_manual_input() {
+        let viewport = Viewport::new(800., 480.);
+        let manual = SCRATCH_PAD_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(manual.registration().id, "spacewars-scratch-pad");
+        assert!(!manual.render_frames(viewport).is_empty());
+
+        let mut scenario = SCRATCH_PAD_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-scratch-pad-auto");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("scratch_pad_stage=AnchorLeftSill")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let start_obs = host.state.heavy_launch(0).unwrap();
+        assert!(start_obs.scratch_pad);
+        assert_eq!(start_obs.piers, [None, None]);
+        assert!(!start_obs.deck_bolted);
+        assert_eq!(start_obs.feedstock_count, 0);
+
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        for _ in 0..700 {
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+            if host
+                .state
+                .heavy_launch(0)
+                .is_some_and(|obs| obs.sills[0].is_some() && obs.sills[1].is_some())
+            {
+                break;
+            }
+        }
+        assert!(host.scratch_pad_launcher.is_some());
+        let obs = host.state.heavy_launch(0).unwrap();
+        assert!(obs.sills[0].is_some() && obs.sills[1].is_some());
+
+        input.press(GameKey::P1TurnLeft);
+        let actions = host.map_input(&mut input, false);
+        host.step(&actions, Duration::from_nanos(16_666_667));
+        assert!(host.scratch_pad_launcher.is_none());
+        assert_eq!(host.registration().id, "spacewars-scratch-pad-auto");
+        assert!(!host.runtime_diagnostics().contains("scratch_pad_stage="));
+
+        let restarted = SCRATCH_PAD_AUTO_REGISTRATION
             .create(
                 42,
                 &Settings::default(),
