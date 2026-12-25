@@ -1,18 +1,18 @@
 //! New Year's Eve 10-second countdown, allied-tank demolition of the outgoing
-//! year, celebratory arrival of the new year, and midnight fireworks finale.
+//! year, mechanical arrival of the new year, and midnight fireworks finale.
 //!
 //! On December 31 at `23:59:30–49`, ordinary periodic events hold off so the
 //! room clears cleanly for the finale. At `23:59:50` (or on any date via manual
 //! preview), the face switches to a pulsing 10-second countdown (`10..1`) while
 //! two allied Clock tanks beam down onto the floor flanks and elevate their
 //! barrels. At midnight (`Jan 1 00:00:00`), the outgoing year (for example
-//! `2026`) lights up across the face and both tanks team up to blow it apart in
-//! mid-air with arcing shells, fireballs, and vaporizing cell shards. While the
-//! tanks continue hunting down and blowing up the remaining battered fragments
-//! of the old year, the new year (`2027`) glides into place in champagne gold
-//! as fireworks erupt overhead. After a twin skyward salute, the tanks beam
-//! back out and `2027` cross-fades cleanly back to live `00:00` time as the
-//! 42-second multi-salvo fireworks finale concludes.
+//! `2026`) lights up solid across the face and both tanks coordinate their
+//! shots to blow out every single digit block of the old year in mid-air with
+//! arcing shells, fireballs, and vaporizing shards. Only once the last block
+//! of the old year has been shot out do the four digits of the new year
+//! (`2027`) roll mechanically into their slots at full brightness in champagne
+//! gold, followed by a twin skyward tank salute, beam-out, a solid `DigitSlide`
+//! roll back to live `00:00` time, and the multi-salvo fireworks grand finale.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -22,8 +22,8 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use super::{EventPhase, FIXED_HZ};
 use crate::{
-    ClockReading, fonts,
-    layout::{DIGIT_ORIGINS, FACE_WIDTH_UNITS, Layout},
+    ClockReading, DIGIT_SLOT_COUNT, fonts,
+    layout::{DIGIT_ORIGINS, Layout},
 };
 
 /// 10-second countdown (`Warning` phase).
@@ -39,30 +39,36 @@ pub const REUSE_TICKS: u64 = 60 * FIXED_HZ as u64;
 pub const TANKS_BEAM_DOWN_START: u64 = 240; // 4.0 s into countdown (at `6`)
 /// Duration of tank transporter beam-down / beam-up.
 pub const TANKS_BEAM_TICKS: u64 = 110; // ~1.8 s
-/// Tick into `Stage::Show` when the new year (`2027`) begins gliding in while
-/// tanks continue blowing up drifting fragments of the outgoing year (`2026`).
-pub const NEW_YEAR_ARRIVE_TICK: u64 = 168; // 2.8 s
-/// Duration of the new year's smooth drop-and-lock arrival.
-pub const NEW_YEAR_GLIDE_TICKS: u64 = 84; // 1.4 s
-/// Tick into `Stage::Show` when both tanks fire their twin skyward fireworks salute.
-pub const TANKS_SALUTE_TICK: u64 = 540; // 9.0 s
-/// Tick into `Stage::Show` when both tanks begin beaming back out.
-pub const TANKS_BEAM_UP_START: u64 = 576; // 9.6 s
-/// End of full gold year reveal (`2027`) before cross-fade back to live `00:00`.
-pub const YEAR_REVEAL_TICKS: u64 = 660; // 11.0 s
-/// Duration of the cross-fade from the year digits back to live `00:00`.
-pub const YEAR_FADE_TICKS: u64 = 60; // 1.0 s
+
+/// Beat of clear smoking sky after the last `2026` block is shot out before
+/// `2027` begins rolling into the digit slots.
+pub const NEW_YEAR_ENTRY_DELAY: u64 = 18; // 0.30 s
+/// Stagger between adjacent digit slots during `2027` mechanical arrival.
+pub const NEW_YEAR_SLOT_STAGGER: u64 = 11; // ~0.18 s
+/// Travel duration for each `2027` digit rolling into the digit band.
+pub const NEW_YEAR_SLOT_ROLL_TICKS: u64 = 26; // ~0.43 s
+/// How long full solid `2027` holds gleaming in champagne gold before rolling
+/// mechanically back to live `HH:MM`.
+pub const NEW_YEAR_HOLD_TICKS: u64 = 340; // ~5.7 s
+/// Stagger between slots during the `2027 -> HH:MM` mechanical reel roll.
+pub const LIVE_ROLL_STAGGER: u64 = 6;
+/// Travel duration per slot for the `2027 -> HH:MM` mechanical reel roll.
+pub const LIVE_ROLL_TICKS: u64 = 36; // 0.60 s
+/// Delay after `2026` is fully shot out before tanks fire their twin skyward salute.
+pub const TANKS_SALUTE_DELAY: u64 = 96; // 1.6 s (just after all 4 digits of `2027` lock in)
+/// Delay after `2026` is fully shot out before tanks begin beaming back up.
+pub const TANKS_BEAM_UP_DELAY: u64 = 132; // 2.2 s
 
 const DT: f32 = 1.0 / FIXED_HZ as f32;
 const GRAVITY: f32 = 11.5;
-const SHELL_GRAVITY: f32 = 28.0;
+const SHELL_GRAVITY: f32 = 30.0;
 const MAX_ROCKETS: usize = 12;
 const MAX_SPARKS: usize = 360;
 const MAX_FLASHES: usize = 10;
-const MAX_SHELLS: usize = 10;
-const MAX_BLASTS: usize = 16;
-const MAX_SHARDS: usize = 160;
-const MAX_SMOKE: usize = 64;
+const MAX_SHELLS: usize = 14;
+const MAX_BLASTS: usize = 20;
+const MAX_SHARDS: usize = 180;
+const MAX_SMOKE: usize = 72;
 
 /// Standard Clock/Scorched tank geometry at Spacewars 1:1 world scale.
 pub(crate) const TANK_HULL_HALF: Vec2 = Vec2::new(1.6, 0.45);
@@ -208,20 +214,18 @@ impl AlliedTank {
     }
 }
 
-/// One cell of the outgoing year (`2026`) targeted and blown apart in mid-air.
+/// One solid digit block of the outgoing year (`2026`) sitting on the face
+/// until an allied tank shell actually hits and blows it up in mid-air.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OldYearCell {
     pub slot: u8,
     pub pos: Vec2,
-    pub vel: Vec2,
-    pub angle: f32,
-    pub spin: f32,
     pub alive: bool,
     /// Scorched heat from nearby explosions (`0.0..=1.0`).
     pub charred: f32,
 }
 
-/// Ballistic shell fired by an allied tank at an outgoing-year cell.
+/// Ballistic shell fired by an allied tank at a specific outgoing-year block.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TankShell {
     pub slot: usize,
@@ -232,7 +236,7 @@ pub(crate) struct TankShell {
     pub target_cell: usize,
 }
 
-/// Crisp mid-air explosion burst where a tank shell blows up old-year cells.
+/// Crisp mid-air explosion burst where a tank shell blows up old-year blocks.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TankBlast {
     pub origin: Vec2,
@@ -309,6 +313,30 @@ pub(crate) enum Stage {
     Show,
 }
 
+/// What a single digit slot should draw on the face during `Stage::Show`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SlotPresentation {
+    /// Outgoing year (`2026`) is still being shot out; `old_cells` draws the
+    /// surviving blocks directly.
+    DemolishingOld,
+    /// Brief empty smoking slot after the last `2026` block exploded, waiting
+    /// for this slot's mechanical roll-in stagger.
+    Empty,
+    /// Solid full-opacity `2027` digit rolling mechanically into the slot band
+    /// from above (`offset_pitches` = vertical shift in pitch units, `0.0` at rest).
+    NewYearRolling { offset_pitches: f32 },
+    /// Solid full-opacity `2027` locked at rest in champagne gold.
+    NewYearLocked,
+    /// Solid full-opacity `DigitSlide`-style vertical roll: `2027` slides down
+    /// out of the band while live `HH:MM` slides down in right behind it.
+    RollingToLive {
+        outgoing_pitches: f32,
+        incoming_pitches: f32,
+    },
+    /// Solid full-opacity live `HH:MM` digit back at rest.
+    Live,
+}
+
 /// Active New Year's Eve countdown, allied-tank demolition, and fireworks event.
 pub(crate) struct NewYearEvent {
     layout: Layout,
@@ -318,7 +346,7 @@ pub(crate) struct NewYearEvent {
     pub stage_tick: u64,
     /// Target calendar year celebrated at midnight (e.g. `2027`).
     pub target_year: u16,
-    /// Outgoing calendar year blown apart by the allied tanks (e.g. `2026`).
+    /// Outgoing calendar year blown apart block-by-block by allied tanks (e.g. `2026`).
     pub old_year: u16,
     /// True when synchronized directly to live `Dec 31 23:59:50..59` readings.
     live_sync: bool,
@@ -331,11 +359,16 @@ pub(crate) struct NewYearEvent {
     /// Next show tick when one of the allied tanks fires at the outgoing year.
     next_tank_shot_tick: u64,
     next_shooter: usize,
-    /// Whether the surviving old-year cells have broken loose into drifting chunks.
-    old_year_scattered: bool,
-    /// Whether the twin skyward fireworks salute has fired.
+    /// Exact `stage_tick` when the final real shell blew up the very last
+    /// `2026` block. `None` until `old_cells_alive() == 0`.
+    pub old_year_cleared_tick: Option<u64>,
+    /// Tracks which slots of `2027` already fired their mechanical lock-in spark pop.
+    slot_locked_sparked: [bool; DIGIT_SLOT_COUNT],
+    /// Whether the opening fireworks fan (when all 4 `2027` digits lock in) has fired.
+    opening_fan_fired: bool,
+    /// Whether the twin skyward tank victory salute has fired.
     salute_fired: bool,
-    /// Individual cells of the outgoing year (`2026`) being blasted apart in mid-air.
+    /// Individual solid blocks of the outgoing year (`2026`).
     pub old_cells: Vec<OldYearCell>,
     pub shells: Vec<TankShell>,
     pub blasts: Vec<TankBlast>,
@@ -352,13 +385,6 @@ pub(crate) struct NewYearEvent {
 
 impl NewYearEvent {
     /// Start a New Year celebration.
-    ///
-    /// - When `preview` is true (or on a non-NYE date), plays a full 10-second
-    ///   countdown (`10..1`) followed by the 42-second demolition & fireworks show.
-    /// - When triggered live on `Dec 31 23:59:50..59`, syncs the countdown to
-    ///   the host clock's live seconds until `Jan 1 00:00:00`.
-    /// - When triggered live on `Jan 1 00:00:00..00:05:59`, jumps straight into
-    ///   the midnight demolition, year reveal, and fireworks show.
     pub(crate) fn new(
         layout: Layout,
         seed: u64,
@@ -409,14 +435,16 @@ impl NewYearEvent {
             tanks,
             next_tank_shot_tick: 0,
             next_shooter: 0,
-            old_year_scattered: false,
+            old_year_cleared_tick: None,
+            slot_locked_sparked: [false; DIGIT_SLOT_COUNT],
+            opening_fan_fired: false,
             salute_fired: false,
             old_cells: Vec::new(),
             shells: Vec::with_capacity(MAX_SHELLS),
             blasts: Vec::with_capacity(MAX_BLASTS),
             shards: Vec::with_capacity(MAX_SHARDS),
             smoke: Vec::with_capacity(MAX_SMOKE),
-            next_salvo_tick: 0,
+            next_salvo_tick: u64::MAX,
             salvo_index: 0,
             rockets: Vec::with_capacity(MAX_ROCKETS),
             sparks: Vec::with_capacity(MAX_SPARKS),
@@ -440,60 +468,83 @@ impl NewYearEvent {
         self.stage_tick
     }
 
-    /// True while this event draws its own custom face (countdown digits, the
-    /// outgoing year being blown apart, or the celebratory new year reveal).
+    /// Tick when all four digits of `2027` finish locking into place.
+    fn all_new_year_locked_delay() -> u64 {
+        NEW_YEAR_ENTRY_DELAY
+            + (DIGIT_SLOT_COUNT as u64 - 1) * NEW_YEAR_SLOT_STAGGER
+            + NEW_YEAR_SLOT_ROLL_TICKS
+    }
+
+    /// Tick offset from `old_year_cleared_tick` when `2027 -> HH:MM` roll finishes.
+    fn live_roll_complete_delay() -> u64 {
+        Self::all_new_year_locked_delay()
+            + NEW_YEAR_HOLD_TICKS
+            + (DIGIT_SLOT_COUNT as u64 - 1) * LIVE_ROLL_STAGGER
+            + LIVE_ROLL_TICKS
+    }
+
+    /// True while this event draws its own custom face (countdown, `2026`
+    /// demolition, `2027` mechanical arrival & hold, or mechanical roll to live).
     pub(crate) fn owns_face(&self) -> bool {
-        self.stage == Stage::Countdown || self.stage_tick < YEAR_REVEAL_TICKS + YEAR_FADE_TICKS
-    }
-
-    /// Visibility blend of the incoming new year (`2027`) in champagne gold:
-    /// `0.0` before `NEW_YEAR_ARRIVE_TICK`, eases smoothly to `1.0` as `2027`
-    /// glides in while tanks keep destroying `2026`, holds at `1.0`, then
-    /// cross-fades to `0.0` as live `00:00` returns.
-    pub(crate) fn new_year_blend(&self) -> f32 {
-        if self.stage != Stage::Show || self.stage_tick < NEW_YEAR_ARRIVE_TICK {
-            return 0.0;
+        if self.stage == Stage::Countdown {
+            return true;
         }
-        if self.stage_tick < NEW_YEAR_ARRIVE_TICK + NEW_YEAR_GLIDE_TICKS {
-            let u = (self.stage_tick - NEW_YEAR_ARRIVE_TICK) as f32 / NEW_YEAR_GLIDE_TICKS as f32;
-            smoothstep(u)
-        } else if self.stage_tick < YEAR_REVEAL_TICKS {
-            1.0
-        } else if self.stage_tick < YEAR_REVEAL_TICKS + YEAR_FADE_TICKS {
-            let u = (self.stage_tick - YEAR_REVEAL_TICKS) as f32 / YEAR_FADE_TICKS as f32;
-            1.0 - smoothstep(u)
-        } else {
-            0.0
+        match self.old_year_cleared_tick {
+            None => true,
+            Some(cleared) => self.stage_tick < cleared + Self::live_roll_complete_delay(),
         }
     }
 
-    /// Vertical glide-in offset (in world meters) as `2027` descends cleanly
-    /// into the digit slots while `2026` fragments are being blown up.
-    pub(crate) fn new_year_drop_offset(&self) -> f32 {
-        if self.stage != Stage::Show || self.stage_tick < NEW_YEAR_ARRIVE_TICK {
-            return self.layout.pitch * 4.5;
+    /// Exact solid mechanical presentation of `slot` during `Stage::Show` —
+    /// ZERO alpha fades; every transition is either shell demolition or a
+    /// clipped mechanical reel roll at full `1.0` opacity.
+    pub(crate) fn slot_presentation(&self, slot: usize) -> SlotPresentation {
+        let Some(cleared) = self.old_year_cleared_tick else {
+            return SlotPresentation::DemolishingOld;
+        };
+        let elapsed = self.stage_tick.saturating_sub(cleared);
+        let entry_start = NEW_YEAR_ENTRY_DELAY + slot as u64 * NEW_YEAR_SLOT_STAGGER;
+        if elapsed < entry_start {
+            return SlotPresentation::Empty;
         }
-        let elapsed = self.stage_tick - NEW_YEAR_ARRIVE_TICK;
-        if elapsed >= NEW_YEAR_GLIDE_TICKS {
-            return 0.0;
+        let entry_end = entry_start + NEW_YEAR_SLOT_ROLL_TICKS;
+        if elapsed < entry_end {
+            let u = (elapsed - entry_start) as f32 / NEW_YEAR_SLOT_ROLL_TICKS as f32;
+            // Snappy ease-out drop from above the digit band (`+10.0` pitches)
+            // with a subtle mechanical lock-in bounce (`-0.28` -> `0.0`).
+            let offset = if u < 0.82 {
+                let k = u / 0.82;
+                let ease = 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k);
+                10.0 * (1.0 - ease) - 0.28 * ease
+            } else {
+                let k = (u - 0.82) / 0.18;
+                -0.28 * (1.0 - smoothstep(k))
+            };
+            return SlotPresentation::NewYearRolling {
+                offset_pitches: offset,
+            };
         }
-        let u = elapsed as f32 / NEW_YEAR_GLIDE_TICKS as f32;
-        let ease = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u);
-        self.layout.pitch * 4.5 * (1.0 - ease)
-    }
 
-    /// Visibility blend of the live `HH:MM` digits (`0.0` during demolition &
-    /// full year reveal, ramping smoothly to `1.0` during `YEAR_FADE_TICKS`).
-    pub(crate) fn live_time_blend(&self) -> f32 {
-        if self.stage != Stage::Show || self.stage_tick < YEAR_REVEAL_TICKS {
-            return 0.0;
+        let roll_start = Self::all_new_year_locked_delay()
+            + NEW_YEAR_HOLD_TICKS
+            + slot as u64 * LIVE_ROLL_STAGGER;
+        if elapsed < roll_start {
+            return SlotPresentation::NewYearLocked;
         }
-        if self.stage_tick < YEAR_REVEAL_TICKS + YEAR_FADE_TICKS {
-            let u = (self.stage_tick - YEAR_REVEAL_TICKS) as f32 / YEAR_FADE_TICKS as f32;
-            smoothstep(u)
-        } else {
-            1.0
+        let roll_end = roll_start + LIVE_ROLL_TICKS;
+        if elapsed < roll_end {
+            let u = smoothstep((elapsed - roll_start) as f32 / LIVE_ROLL_TICKS as f32);
+            // Native `DigitSlide` band travel (10.5 pitches): `2027` rolls
+            // down out of the slot band while live `HH:MM` rolls down in right
+            // behind it, both at full 1.0 opacity.
+            let travel = 10.5;
+            return SlotPresentation::RollingToLive {
+                outgoing_pitches: -travel * u,
+                incoming_pitches: travel * (1.0 - u),
+            };
         }
+
+        SlotPresentation::Live
     }
 
     /// Four decimal digits of `target_year` (e.g. `2027 -> [Some(2), Some(0), Some(2), Some(7)]`).
@@ -516,7 +567,7 @@ impl NewYearEvent {
         ]
     }
 
-    /// Number of outgoing-year cells still intact in the air.
+    /// Number of outgoing-year blocks still intact on the face.
     pub(crate) fn old_cells_alive(&self) -> usize {
         self.old_cells.iter().filter(|c| c.alive).count()
     }
@@ -563,12 +614,10 @@ impl NewYearEvent {
                         self.beat_tick = 0;
                     }
                 } else if self.stage_tick >= COUNTDOWN_TICKS + u64::from(FIXED_HZ) * 2 {
-                    // Safety bound if host stops sending readings mid-countdown.
                     self.begin_midnight_show();
                     return false;
                 }
 
-                // Anticipatory golden spark fountains along the floor during 3..1.
                 if self.countdown_number <= 3 && self.stage_tick.is_multiple_of(3) {
                     self.emit_floor_fountains();
                 }
@@ -610,7 +659,6 @@ impl NewYearEvent {
                 let dx = goal_x - tank.x;
                 tank.x = goal_x;
                 tank.wheel_angle -= dx / TANK_WHEEL_RADIUS;
-                // Aim barrels up toward the incoming midnight targets.
                 let aim = if tank.slot == 0 { 1.08 } else { PI - 1.08 };
                 tank.barrel_angle += (aim - tank.barrel_angle) * 0.08;
             }
@@ -631,9 +679,6 @@ impl NewYearEvent {
                 self.old_cells.push(OldYearCell {
                     slot: slot as u8,
                     pos: center,
-                    vel: Vec2::ZERO,
-                    angle: 0.0,
-                    spin: 0.0,
                     alive: true,
                     charred: 0.0,
                 });
@@ -646,15 +691,17 @@ impl NewYearEvent {
         self.stage_tick = 0;
         self.countdown_number = 0;
         self.beat_tick = 0;
-        self.midnight_flash = 0.85;
+        self.midnight_flash = 0.70;
         self.salvo_index = 0;
-        self.old_year_scattered = false;
+        self.old_year_cleared_tick = None;
+        self.slot_locked_sparked = [false; DIGIT_SLOT_COUNT];
+        self.opening_fan_fired = false;
         self.salute_fired = false;
-        self.next_tank_shot_tick = 8;
+        self.next_tank_shot_tick = 6;
         self.next_shooter = 0;
-        // Firework salvos begin right as `2027` locks into position while the
-        // allied tanks finish blowing up the remaining `2026` fragments.
-        self.next_salvo_tick = NEW_YEAR_ARRIVE_TICK + NEW_YEAR_GLIDE_TICKS - 10;
+        // Firework salvos start once the tanks actually finish blasting out 2026
+        // and 2027 locks into place.
+        self.next_salvo_tick = u64::MAX;
 
         // Ensure both allied tanks are positioned and ready (handles direct
         // Jan 1 catch-up starts that skipped the countdown).
@@ -672,155 +719,125 @@ impl NewYearEvent {
         }
 
         self.populate_old_year_cells();
-        self.push_flash(
-            Vec2::new(0.0, self.layout.face_origin.y + self.layout.pitch * 4.5),
-            self.layout.pitch * 11.0,
-            34,
-            BurstPalette::ChampagneGold,
-        );
     }
 
-    fn scatter_remaining_old_year(&mut self) {
-        let face_center = Vec2::new(
-            self.layout.face_origin.x + FACE_WIDTH_UNITS * 0.5 * self.layout.pitch,
-            self.layout.face_origin.y + 4.5 * self.layout.pitch,
-        );
-        for cell in &mut self.old_cells {
-            if !cell.alive {
-                continue;
-            }
-            let away = cell.pos - face_center;
-            let dir = if away.length() > 0.1 {
-                away.normalized()
-            } else {
-                Vec2::new(if cell.slot < 2 { -1.0 } else { 1.0 }, 0.45).normalized()
-            };
-            let speed = self.rng.random_range(3.2..=6.2);
-            cell.vel = Vec2::new(
-                dir.x * speed + self.rng.random_range(-1.4..=1.4),
-                dir.y * speed * 0.65 + self.rng.random_range(0.6..=2.2),
-            );
-            cell.spin = self.rng.random_range(-1.6..=1.6);
-            cell.charred = (cell.charred + 0.25).min(1.0);
+    fn emit_slot_lock_sparks(&mut self, slot: usize) {
+        let cx = self.layout.face_origin.x + (DIGIT_ORIGINS[slot] + 3.0) * self.layout.pitch;
+        let cy = self.layout.face_origin.y + 4.5 * self.layout.pitch;
+        let origin = Vec2::new(cx, cy);
+        for i in 0..10u8 {
+            let a = (f32::from(i) / 10.0) * TAU + self.rng.random_range(-0.2..=0.2);
+            let speed = self.rng.random_range(12.0..=24.0);
+            let life = self.rng.random_range(20..=34);
+            let seed = self.rng.random();
+            let ox = self.rng.random_range(-6.0..=6.0);
+            let oy = self.rng.random_range(-10.0..=10.0);
+            self.push_spark(Spark {
+                pos: origin + Vec2::new(ox, oy),
+                prev: origin,
+                vel: Vec2::new(libm::cosf(a) * speed, libm::sinf(a) * speed),
+                age: 0,
+                life,
+                drag: 0.94,
+                gravity_scale: 0.45,
+                palette: BurstPalette::ChampagneGold,
+                secondary: i % 2 == 0,
+                crackle: false,
+                size: 0.28,
+                seed,
+            });
         }
     }
 
     fn step_show_tanks_and_old_year(&mut self) {
         let t = self.stage_tick;
 
-        // 1. At `NEW_YEAR_ARRIVE_TICK`, break remaining `2026` cells loose into
-        //    gently drifting battered fragments so `2027` glides cleanly into
-        //    the digit slots while the tanks keep blasting the drifting `2026`.
-        if t == NEW_YEAR_ARRIVE_TICK && !self.old_year_scattered {
-            self.old_year_scattered = true;
-            self.scatter_remaining_old_year();
-        }
-        // Celebratory midnight flash + opening firework triple-fan right as
-        // `2027` locks into position.
-        if t == NEW_YEAR_ARRIVE_TICK + NEW_YEAR_GLIDE_TICKS - 12 {
-            self.midnight_flash = 0.95;
-            self.launch_fan(&[
-                (-0.34, BurstKind::Chrysanthemum, BurstPalette::ChampagneGold),
-                (0.0, BurstKind::DoubleRing, BurstPalette::RubyCrimson),
-                (0.34, BurstKind::Willow, BurstPalette::ElectricCyan),
-            ]);
-            self.push_flash(
-                Vec2::new(0.0, self.layout.face_origin.y + self.layout.pitch * 4.5),
-                self.layout.pitch * 12.0,
-                40,
-                BurstPalette::ChampagneGold,
-            );
+        // 1. Detect the exact tick when the final real tank shell blows up the
+        //    very last surviving block of the outgoing year (`2026`).
+        if self.old_year_cleared_tick.is_none() && self.old_cells_alive() == 0 {
+            self.old_year_cleared_tick = Some(t);
         }
 
-        // 2. Drift any loose battered `2026` cells gently inside the room walls.
-        let min_x = self.layout.bounds_min.x + self.layout.frame_width + self.layout.pitch;
-        let max_x = self.layout.bounds_max.x - self.layout.frame_width - self.layout.pitch;
-        let min_y = self.layout.floor_y + 9.5;
-        let max_y = self.layout.canopy_y - self.layout.pitch;
-        for cell in &mut self.old_cells {
-            if !cell.alive {
-                continue;
-            }
-            if self.old_year_scattered {
-                cell.pos += cell.vel * DT;
-                cell.vel *= 0.992;
-                cell.angle += cell.spin * DT;
-                if cell.pos.x < min_x {
-                    cell.pos.x = min_x;
-                    cell.vel.x = cell.vel.x.abs() * 0.7;
-                } else if cell.pos.x > max_x {
-                    cell.pos.x = max_x;
-                    cell.vel.x = -cell.vel.x.abs() * 0.7;
-                }
-                if cell.pos.y < min_y {
-                    cell.pos.y = min_y;
-                    cell.vel.y = cell.vel.y.abs() * 0.7;
-                } else if cell.pos.y > max_y {
-                    cell.pos.y = max_y;
-                    cell.vel.y = -cell.vel.y.abs() * 0.7;
-                }
-            }
-        }
-
-        // 3. Coordinated allied tank barrage blowing up `2026`!
-        if t < TANKS_SALUTE_TICK - 14 && t >= self.next_tank_shot_tick {
-            if self.old_cells_alive() > 0 {
-                let shooter = self.next_shooter;
-                self.next_shooter = 1 - self.next_shooter;
-                self.fire_tank_at_old_year(shooter);
-                // Fast opening salvo, brisk clean-up barrage while `2027` arrives.
-                let cadence = if t < NEW_YEAR_ARRIVE_TICK {
-                    self.rng.random_range(11..=15)
-                } else {
-                    self.rng.random_range(12..=17)
-                };
+        // 2. While ANY block of `2026` still survives, both allied tanks keep
+        //    coordinating real shots until every last block has been blown up!
+        if self.old_year_cleared_tick.is_none() && t >= self.next_tank_shot_tick {
+            let shooter = self.next_shooter;
+            self.next_shooter = 1 - self.next_shooter;
+            if self.fire_tank_at_old_year(shooter) || self.fire_tank_at_old_year(1 - shooter) {
+                let cadence = self.rng.random_range(7..=10);
                 self.next_tank_shot_tick = t + cadence;
             } else {
-                self.next_tank_shot_tick = TANKS_SALUTE_TICK;
+                // Every remaining cell already has an in-flight shell heading for it;
+                // re-check quickly in case anything survives an impact.
+                self.next_tank_shot_tick = t + 4;
             }
         }
 
-        // Guarantee any final straggler old-year cells detonate cleanly before salute.
-        if t == TANKS_SALUTE_TICK - 16 {
-            let stragglers: Vec<usize> = self
-                .old_cells
-                .iter()
-                .enumerate()
-                .filter_map(|(i, c)| c.alive.then_some(i))
-                .collect();
-            for idx in stragglers {
-                if self.old_cells[idx].alive {
-                    let origin = self.old_cells[idx].pos;
-                    self.detonate_shell_at(origin, idx);
+        // 3. Once `2026` is 100% shot out, run the crisp mechanical arrival of
+        //    `2027`, opening firework fan, twin tank salute, and beam-out!
+        let mut beam_up_start: Option<u64> = None;
+        let mut salute_tick: Option<u64> = None;
+        if let Some(cleared) = self.old_year_cleared_tick {
+            let elapsed = t.saturating_sub(cleared);
+            for slot in 0..DIGIT_SLOT_COUNT {
+                let lock_at = NEW_YEAR_ENTRY_DELAY
+                    + slot as u64 * NEW_YEAR_SLOT_STAGGER
+                    + NEW_YEAR_SLOT_ROLL_TICKS;
+                if elapsed >= lock_at && !self.slot_locked_sparked[slot] {
+                    self.slot_locked_sparked[slot] = true;
+                    self.emit_slot_lock_sparks(slot);
                 }
             }
-        }
 
-        // 4. Twin skyward victory salute once `2026` is gone!
-        if t == TANKS_SALUTE_TICK && !self.salute_fired {
-            self.salute_fired = true;
-            for slot in 0..2 {
-                let aim = if slot == 0 { 1.32 } else { PI - 1.32 };
-                self.tanks[slot].barrel_angle = aim;
-                self.tanks[slot].target_barrel_angle = aim;
-                self.tanks[slot].recoil = 1.0;
-                self.tanks[slot].muzzle_flash = 6;
-                let muzzle = self.tanks[slot].muzzle(self.layout.floor_y);
-                self.push_smoke(muzzle, Vec2::new(0.0, 2.5), 0.7, 36);
+            let all_locked = Self::all_new_year_locked_delay();
+            if elapsed >= all_locked && !self.opening_fan_fired {
+                self.opening_fan_fired = true;
+                self.midnight_flash = 0.90;
+                self.launch_fan(&[
+                    (-0.34, BurstKind::Chrysanthemum, BurstPalette::ChampagneGold),
+                    (0.0, BurstKind::DoubleRing, BurstPalette::RubyCrimson),
+                    (0.34, BurstKind::Willow, BurstPalette::ElectricCyan),
+                ]);
+                self.push_flash(
+                    Vec2::new(0.0, self.layout.face_origin.y + self.layout.pitch * 4.5),
+                    self.layout.pitch * 12.0,
+                    40,
+                    BurstPalette::ChampagneGold,
+                );
+                self.next_salvo_tick = t + 70;
             }
-            self.launch_fan(&[
-                (-0.24, BurstKind::Willow, BurstPalette::ChampagneGold),
-                (0.24, BurstKind::DoubleRing, BurstPalette::RoseGold),
-            ]);
+
+            let salute_at = cleared + TANKS_SALUTE_DELAY;
+            salute_tick = Some(salute_at);
+            if t >= salute_at && !self.salute_fired {
+                self.salute_fired = true;
+                for slot in 0..2 {
+                    let aim = if slot == 0 { 1.32 } else { PI - 1.32 };
+                    self.tanks[slot].barrel_angle = aim;
+                    self.tanks[slot].target_barrel_angle = aim;
+                    self.tanks[slot].recoil = 1.0;
+                    self.tanks[slot].muzzle_flash = 6;
+                    let muzzle = self.tanks[slot].muzzle(self.layout.floor_y);
+                    self.push_smoke(muzzle, Vec2::new(0.0, 2.5), 0.7, 36);
+                }
+                self.launch_fan(&[
+                    (-0.24, BurstKind::Willow, BurstPalette::ChampagneGold),
+                    (0.24, BurstKind::DoubleRing, BurstPalette::RoseGold),
+                ]);
+            }
+
+            beam_up_start = Some(cleared + TANKS_BEAM_UP_DELAY);
         }
 
-        // 5. Update tank patrol motion, recoil decay, barrel smoothing, and beam-up.
+        // 4. Update tank patrol motion, recoil decay, barrel smoothing, and beam-up.
         for tank in &mut self.tanks {
-            tank.recoil = (tank.recoil - 0.10).max(0.0);
+            tank.recoil = (tank.recoil - 0.11).max(0.0);
             tank.muzzle_flash = tank.muzzle_flash.saturating_sub(1);
 
-            if t >= TANKS_BEAM_UP_START {
-                let up_elapsed = t - TANKS_BEAM_UP_START + 1;
+            if let Some(up_start) = beam_up_start
+                && t >= up_start
+            {
+                let up_elapsed = t - up_start + 1;
                 if up_elapsed < TANKS_BEAM_TICKS {
                     let u = up_elapsed as f32 / TANKS_BEAM_TICKS as f32;
                     tank.beaming = true;
@@ -833,73 +850,103 @@ impl NewYearEvent {
                     tank.alpha = 0.0;
                 }
             } else {
-                // Gentle patrol along the floor flank while firing.
-                let dx = (tank.target_x - tank.x).clamp(-0.14, 0.14);
+                let dx = (tank.target_x - tank.x).clamp(-0.16, 0.16);
                 tank.x += dx;
                 tank.wheel_angle -= dx / TANK_WHEEL_RADIUS;
-                let aim_goal = if t >= TANKS_SALUTE_TICK - 14 {
+                let aim_goal = if salute_tick.is_some_and(|s| t + 14 >= s) {
                     if tank.slot == 0 { 1.32 } else { PI - 1.32 }
                 } else {
                     tank.target_barrel_angle
                 };
-                tank.barrel_angle += (aim_goal - tank.barrel_angle) * 0.22;
+                tank.barrel_angle += (aim_goal - tank.barrel_angle) * 0.24;
             }
         }
     }
 
+    /// Coordinated allied targeting: prefer cells that are NOT already covered
+    /// by an in-flight shell's blast zone, favoring clusters on the shooter's
+    /// own side first before pitching in on its partner's remaining blocks.
     fn choose_target_cell(&mut self, shooter: usize) -> Option<usize> {
-        // Left tank favors left digits (`0, 1`), right tank favors right digits (`2, 3`),
-        // then both team up on whichever side still has surviving cells!
-        let preferred: Vec<usize> = self
-            .old_cells
-            .iter()
-            .enumerate()
-            .filter_map(|(i, c)| {
-                let on_side = if shooter == 0 {
-                    c.slot < 2
-                } else {
-                    c.slot >= 2
-                };
-                (c.alive && on_side).then_some(i)
+        let cover_r = self.layout.pitch * 1.45;
+        let is_covered = |pos: Vec2| {
+            self.shells.iter().any(|sh| {
+                self.old_cells
+                    .get(sh.target_cell)
+                    .is_some_and(|tc| (tc.pos - pos).length() <= cover_r)
+            })
+        };
+
+        let mut on_side_uncovered = Vec::new();
+        let mut any_uncovered = Vec::new();
+        for (i, c) in self.old_cells.iter().enumerate() {
+            if !c.alive || is_covered(c.pos) {
+                continue;
+            }
+            any_uncovered.push(i);
+            let on_side = if shooter == 0 {
+                c.slot < 2
+            } else {
+                c.slot >= 2
+            };
+            if on_side {
+                on_side_uncovered.push(i);
+            }
+        }
+
+        let pool = if !on_side_uncovered.is_empty() {
+            on_side_uncovered
+        } else if !any_uncovered.is_empty() {
+            any_uncovered
+        } else {
+            return None;
+        };
+
+        // Pick among the densest surviving clusters so the barrage feels smart
+        // and clears the entire year briskly without wasted shots.
+        let blast_r = self.layout.pitch * 1.68;
+        let mut scored: Vec<(usize, usize)> = pool
+            .into_iter()
+            .map(|i| {
+                let p = self.old_cells[i].pos;
+                let neighbors = self
+                    .old_cells
+                    .iter()
+                    .filter(|o| o.alive && (o.pos - p).length() <= blast_r)
+                    .count();
+                (i, neighbors)
             })
             .collect();
-        let pool = if !preferred.is_empty() {
-            preferred
-        } else {
-            self.old_cells
-                .iter()
-                .enumerate()
-                .filter_map(|(i, c)| c.alive.then_some(i))
-                .collect()
-        };
-        if pool.is_empty() {
-            return None;
-        }
-        Some(pool[self.rng.random_range(0..pool.len())])
+        scored.sort_by(|a, b| b.1.cmp(&a.1));
+        let top_score = scored[0].1;
+        let top_pool: Vec<usize> = scored
+            .into_iter()
+            .filter(|&(_, s)| s + 1 >= top_score)
+            .map(|(i, _)| i)
+            .collect();
+        Some(top_pool[self.rng.random_range(0..top_pool.len())])
     }
 
-    fn fire_tank_at_old_year(&mut self, shooter: usize) {
+    fn fire_tank_at_old_year(&mut self, shooter: usize) -> bool {
         if self.shells.len() >= MAX_SHELLS {
-            return;
+            return false;
         }
         let Some(target_idx) = self.choose_target_cell(shooter) else {
-            return;
+            return false;
         };
-        let cell = self.old_cells[target_idx];
+        let target_pos = self.old_cells[target_idx].pos;
         let floor_y = self.layout.floor_y;
         let pivot = self.tanks[shooter].turret_pivot(floor_y);
-        let dist = (cell.pos - pivot).length();
-        let flight_secs = (dist / 64.0).clamp(0.30, 0.56);
-        let fuse = (flight_secs * FIXED_HZ as f32).round().max(12.0) as u16;
-        let predicted = cell.pos + cell.vel * flight_secs;
+        let dist = (target_pos - pivot).length();
+        let flight_secs = (dist / 78.0).clamp(0.24, 0.44);
+        let fuse = (flight_secs * FIXED_HZ as f32).round().max(10.0) as u16;
 
-        let approx_aim = libm::atan2f(predicted.y - pivot.y, predicted.x - pivot.x);
+        let approx_aim = libm::atan2f(target_pos.y - pivot.y, target_pos.x - pivot.x);
         self.tanks[shooter].target_barrel_angle = approx_aim;
         self.tanks[shooter].barrel_angle = approx_aim;
         let muzzle = self.tanks[shooter].muzzle(floor_y);
 
-        let vx = (predicted.x - muzzle.x) / flight_secs;
-        let vy = (predicted.y - muzzle.y + 0.5 * SHELL_GRAVITY * flight_secs * flight_secs)
+        let vx = (target_pos.x - muzzle.x) / flight_secs;
+        let vy = (target_pos.y - muzzle.y + 0.5 * SHELL_GRAVITY * flight_secs * flight_secs)
             / flight_secs;
         let launch_angle = libm::atan2f(vy, vx);
         self.tanks[shooter].target_barrel_angle = launch_angle;
@@ -907,7 +954,6 @@ impl NewYearEvent {
         self.tanks[shooter].recoil = 1.0;
         self.tanks[shooter].muzzle_flash = 4;
 
-        // Pick a fresh nearby patrol spot along the flank so both tanks feel alive.
         let half_w = (self.layout.bounds_max.x - self.layout.bounds_min.x) * 0.5;
         let max_x = (half_w - self.layout.frame_width - 5.5).max(8.0);
         let jitter = self.rng.random_range(-6.0..=6.0);
@@ -935,6 +981,7 @@ impl NewYearEvent {
             0.55,
             26,
         );
+        true
     }
 
     fn detonate_shell_at(&mut self, origin: Vec2, primary_idx: usize) {
@@ -943,7 +990,7 @@ impl NewYearEvent {
         }
         self.blasts.push(TankBlast {
             origin,
-            radius: self.layout.pitch * 1.45,
+            radius: self.layout.pitch * 1.50,
             age: 0,
             life: 28,
         });
@@ -954,9 +1001,9 @@ impl NewYearEvent {
             BurstPalette::ChampagneGold,
         );
 
-        // Blow up the target cell plus nearby cells inside blast radius (up to 4 total).
-        let blast_r = self.layout.pitch * 1.55;
-        let scorch_r = self.layout.pitch * 3.4;
+        // Blow up the struck block plus up to 3 adjacent blocks inside the blast radius.
+        let blast_r = self.layout.pitch * 1.68;
+        let scorch_r = self.layout.pitch * 3.6;
         let mut candidates: Vec<(usize, f32)> = self
             .old_cells
             .iter()
@@ -984,23 +1031,19 @@ impl NewYearEvent {
             }
         }
 
-        // Scorch and jolt nearby surviving old-year cells.
+        // Scorch nearby surviving old-year blocks around the blast.
         for cell in &mut self.old_cells {
             if !cell.alive {
                 continue;
             }
-            let delta = cell.pos - origin;
-            let d = delta.length();
+            let d = (cell.pos - origin).length();
             if d < scorch_r {
                 let falloff = 1.0 - d / scorch_r;
                 cell.charred = (cell.charred + 0.55 * falloff).min(1.0);
-                if self.old_year_scattered && d > 0.05 {
-                    cell.vel += (delta / d) * (3.5 * falloff);
-                }
             }
         }
 
-        // Turn each blown-up cell into incandescent mid-air shards (no heavy floor pile).
+        // Turn each blown-up block into spinning incandescent mid-air shards.
         for cpos in blown_positions {
             for _ in 0..3 {
                 if self.shards.len() >= MAX_SHARDS {
@@ -1024,7 +1067,6 @@ impl NewYearEvent {
             }
         }
 
-        // Fiery blast sparks + rising smoke puffs.
         for i in 0..10u8 {
             let a = (f32::from(i) / 10.0) * TAU + self.rng.random_range(-0.25..=0.25);
             let speed = self.rng.random_range(16.0..=32.0);
@@ -1082,7 +1124,6 @@ impl NewYearEvent {
         let climax_tick = SHOW_TICKS - 300;
 
         if t >= climax_tick {
-            // Synchronized 5-rocket grand finale climax!
             self.launch_fan(&[
                 (-0.42, BurstKind::Willow, BurstPalette::ChampagneGold),
                 (-0.20, BurstKind::DoubleRing, BurstPalette::RubyCrimson),
@@ -1092,7 +1133,6 @@ impl NewYearEvent {
             ]);
             self.next_salvo_tick = SHOW_TICKS;
         } else if t >= finale_start {
-            // Rapid-fire crescendo pairs!
             let pair = if idx.is_multiple_of(2) {
                 [-0.30_f32, 0.28]
             } else {
@@ -1106,7 +1146,6 @@ impl NewYearEvent {
             }
             self.next_salvo_tick = t + self.rng.random_range(26..=36);
         } else {
-            // Choreographed mid-show rhythm: alternating singles and graceful pairs.
             let count = if idx % 3 == 1 { 2 } else { 1 };
             for slot in 0..count {
                 let base_frac = if count == 2 {
@@ -1200,7 +1239,7 @@ impl NewYearEvent {
     }
 
     fn step_particles(&mut self) {
-        // 1. Advance allied tank shells and detonate on arrival!
+        // 1. Advance allied tank shells and detonate cleanly on target blocks.
         let mut hits: Vec<(Vec2, usize)> = Vec::new();
         let mut s_idx = 0;
         while s_idx < self.shells.len() {
@@ -1595,7 +1634,7 @@ mod tests {
     }
 
     #[test]
-    fn nye_allied_tanks_blow_up_old_year_while_new_year_arrives_and_fires_once_per_year() {
+    fn nye_allied_tanks_shoot_out_every_old_year_block_before_new_year_rolls_in() {
         let nye = ClockDate::new(2026, 12, 31).unwrap();
         let nyd = ClockDate::new(2027, 1, 1).unwrap();
 
@@ -1619,8 +1658,8 @@ mod tests {
         }
         assert_eq!(state.event_kind(), None);
 
-        // At 23:59:50 New Year's countdown starts automatically at 10, and the
-        // two allied tanks beam down halfway through the countdown!
+        // At 23:59:50 New Year's countdown starts automatically at 10, and both
+        // allied tanks beam down onto the floor flanks.
         for sec in 50u8..=59 {
             ClockScenario::step(
                 &mut state,
@@ -1641,7 +1680,7 @@ mod tests {
             }
         }
 
-        // Midnight Jan 1 00:00:00 launches the allied-tank demolition of 2026!
+        // Midnight Jan 1 00:00:00 puts solid 2026 on the face for the tanks to shoot out.
         ClockScenario::step(
             &mut state,
             &[ClockAction::set_reading(
@@ -1662,15 +1701,20 @@ mod tests {
         };
         assert!(initial_old_cells > 40);
 
-        // Step through the entire 42s show, confirming:
-        // - tanks fire shells & create blasts/mid-air shards
-        // - `2026` is still being blown up while `2027` is arriving (`overlap`)
-        // - `2026` is 100% obliterated before the tanks beam out
-        // - zero physics bodies are ever created (explosions stay mid-air)
+        // Step through the entire 42 s show, confirming:
+        // - tanks shoot out EVERY SINGLE 2026 block strictly via real shell impacts
+        // - 2027 NEVER begins rolling in until `old_cells_alive() == 0`
+        // - 2027 rolls in mechanically, locks, then rolls mechanically to live time
+        // - both tanks fire their salute and beam out cleanly
+        // - zero physics bodies are ever created
         let mut saw_shells = false;
         let mut saw_blasts = false;
-        let mut saw_overlap = false;
+        let mut saw_new_year_rolling = false;
+        let mut saw_new_year_locked = false;
+        let mut saw_roll_to_live = false;
+        let mut saw_tanks_gone = false;
         let mut saw_sparks = false;
+        let mut cleared_at = None;
         for _ in 0..SHOW_TICKS + 10 {
             ClockScenario::step(&mut state, &[], STEP_DT);
             if let Some(crate::events::ActiveEvent::NewYear(ev)) = &state.active_event {
@@ -1683,28 +1727,54 @@ mod tests {
                 saw_shells |= !ev.shells.is_empty();
                 saw_blasts |= !ev.blasts.is_empty();
                 saw_sparks |= !ev.sparks.is_empty();
-                if ev.new_year_blend() > 0.1 && ev.old_cells_alive() > 0 {
-                    saw_overlap = true;
+                if ev.old_year_cleared_tick.is_some() {
+                    cleared_at = ev.old_year_cleared_tick;
+                    assert_eq!(ev.old_cells_alive(), 0);
                 }
-                if ev.stage_tick >= TANKS_SALUTE_TICK {
-                    assert_eq!(
-                        ev.old_cells_alive(),
-                        0,
-                        "all 2026 cells must be destroyed before tanks salute"
-                    );
+                for slot in 0..DIGIT_SLOT_COUNT {
+                    match ev.slot_presentation(slot) {
+                        SlotPresentation::DemolishingOld => {}
+                        SlotPresentation::Empty => {
+                            assert_eq!(ev.old_cells_alive(), 0);
+                        }
+                        SlotPresentation::NewYearRolling { .. } => {
+                            assert_eq!(
+                                ev.old_cells_alive(),
+                                0,
+                                "2027 must not roll in while any 2026 block remains"
+                            );
+                            saw_new_year_rolling = true;
+                        }
+                        SlotPresentation::NewYearLocked => {
+                            assert_eq!(ev.old_cells_alive(), 0);
+                            saw_new_year_locked = true;
+                        }
+                        SlotPresentation::RollingToLive { .. } => {
+                            saw_roll_to_live = true;
+                        }
+                        SlotPresentation::Live => {}
+                    }
                 }
-                if ev.stage_tick >= TANKS_BEAM_UP_START + TANKS_BEAM_TICKS {
-                    assert!(!ev.tanks[0].visible && !ev.tanks[1].visible);
+                if !ev.tanks[0].visible && !ev.tanks[1].visible {
+                    saw_tanks_gone = true;
                 }
             }
             assert_eq!((state.body_count(), state.collider_count()), (0, 0));
         }
+        let cleared_tick = cleared_at.expect("tanks must genuinely shoot out every 2026 block");
+        assert!(
+            cleared_tick < 600,
+            "all 2026 blocks should be shot out briskly (cleared at tick {cleared_tick})"
+        );
         assert!(saw_shells, "allied tanks must fire shells at 2026");
         assert!(saw_blasts, "shells must detonate on 2026");
+        assert!(saw_new_year_rolling, "2027 must roll in mechanically");
+        assert!(saw_new_year_locked, "2027 must lock solidly in gold");
         assert!(
-            saw_overlap,
-            "tanks must continue blowing up 2026 while 2027 arrives"
+            saw_roll_to_live,
+            "2027 must roll mechanically back to live time"
         );
+        assert!(saw_tanks_gone, "tanks must beam out cleanly after salute");
         assert!(saw_sparks, "fireworks must burst into sparks");
         assert_eq!(state.event_kind(), None);
 
@@ -1765,7 +1835,6 @@ mod tests {
             assert_eq!(quiet.event_kind(), None);
         }
 
-        // Manual preview works cleanly across all 5 display shapes.
         for (idx, aspect) in [
             1024.0 / 768.0,
             800.0 / 480.0,
@@ -1789,10 +1858,9 @@ mod tests {
             );
             assert_eq!(state.event_kind(), Some(ClockEventKind::NewYear));
             assert_eq!(state.event_phase(), Some(EventPhase::Warning));
-            // Sample frames during countdown, beam-down, 2026 barrage, 2027 overlap, and finale.
             for tick in 0..TOTAL_TICKS + 5 {
                 ClockScenario::step(&mut state, &[], STEP_DT);
-                if matches!(tick, 60 | 300 | 660 | 810 | 1100 | 2800) {
+                if matches!(tick, 60 | 300 | 660 | 950 | 1250 | 2800) {
                     let _ = ClockScenario::render_frame(&state);
                 }
             }
