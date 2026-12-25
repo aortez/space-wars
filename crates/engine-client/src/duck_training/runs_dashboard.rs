@@ -3,7 +3,7 @@
 //! two-click Run A vs Run B champion playback.
 
 use super::plot::{self, CHAMP, COURSE, MEAN, RACE_COLORS, RED, RaceMetric, RaceSeries};
-use crate::{DuckQueueItemRow, DuckRaceLegendRow, DuckRunCardRow, MainWindow};
+use crate::{DuckActiveChipRow, DuckQueueItemRow, DuckRaceLegendRow, DuckRunCardRow, MainWindow};
 use engine_agent::{
     creature_task::CreatureCase,
     remote::{
@@ -66,11 +66,45 @@ pub(super) struct LiveQueueTelemetry {
 
 const END_LIVE_ARM_DURATION: Duration = Duration::from_secs(4);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum RunsFilter {
+    #[default]
+    All,
+    Active,
+    Duck,
+    Crow,
+    Tank,
+}
+
+impl RunsFilter {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::All => Self::Active,
+            Self::Active => Self::Duck,
+            Self::Duck => Self::Crow,
+            Self::Crow => Self::Tank,
+            Self::Tank => Self::All,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Active => "Active",
+            Self::Duck => "Duck",
+            Self::Crow => "Crow",
+            Self::Tank => "Tank",
+        }
+    }
+}
+
 pub(super) struct RunsDashboardState {
     pub open: bool,
     epoch: u64,
     host_label: String,
     pub runs: Vec<RunCardSummary>,
+    displayed_run_names: Vec<String>,
+    pub runs_filter: RunsFilter,
     local_dirs: HashMap<String, PathBuf>,
     local_catalog: RunCatalog,
     last_local_scan: Option<Instant>,
@@ -122,6 +156,8 @@ impl RunsDashboardState {
             epoch: 1,
             host_label: String::new(),
             runs: Vec::new(),
+            displayed_run_names: Vec::new(),
+            runs_filter: RunsFilter::All,
             local_dirs: HashMap::new(),
             local_catalog: RunCatalog::new(),
             last_local_scan: None,
@@ -161,6 +197,8 @@ impl RunsDashboardState {
         self.open = false;
         self.host_label = host_label;
         self.runs.clear();
+        self.displayed_run_names.clear();
+        self.runs_filter = RunsFilter::All;
         self.local_dirs.clear();
         self.last_local_scan = None;
         self.race_selected.clear();
@@ -200,9 +238,58 @@ impl RunsDashboardState {
                 self.end_live_armed_until = None;
             }
             self.queue = queue;
+            self.dirty_cards = true;
             self.dirty_queue = true;
             self.dirty_header = true;
         }
+    }
+
+    pub fn cycle_runs_filter(&mut self) {
+        self.runs_filter = self.runs_filter.next();
+        self.dirty_cards = true;
+        self.dirty_header = true;
+    }
+
+    /// Builds up to 4 compact top-bar chips for jobs in the queue's active
+    /// rotation window (`active_slots > 1`) so switching among active trainings
+    /// is 1 click without blindly cycling through archived runs.
+    pub fn active_rotation_chips(&self, selected_run: Option<&str>) -> Vec<DuckActiveChipRow> {
+        let slots = self.queue.effective_active_slots();
+        let window = self.queue.active_window_indices();
+        if slots <= 1 || window.is_empty() {
+            return Vec::new();
+        }
+        let slice_total = format_slice_duration(self.queue.effective_slice_seconds());
+        let has_peers = self.queue.has_runnable_queued_in_window();
+        window
+            .into_iter()
+            .take(4)
+            .map(|idx| {
+                let item = &self.queue.items[idx];
+                let is_live = item.status == QueueJobStatus::Running;
+                let short = short_label(&item.label);
+                let label = if is_live && has_peers {
+                    format!(
+                        "{short} {}/{}",
+                        format_slice_duration(self.queue.current_slice_elapsed_seconds),
+                        slice_total
+                    )
+                } else {
+                    short
+                };
+                let run_name = item.run_dir_name.clone().unwrap_or_default();
+                let is_selected =
+                    !run_name.is_empty() && selected_run.is_some_and(|sel| sel == run_name);
+                DuckActiveChipRow {
+                    label: label.into(),
+                    run_name: run_name.clone().into(),
+                    is_live,
+                    is_selected,
+                    is_paused: item.paused,
+                    can_select: !run_name.is_empty(),
+                }
+            })
+            .collect()
     }
 
     pub fn set_live_telemetry(&mut self, telemetry: LiveQueueTelemetry) {
@@ -387,6 +474,9 @@ impl RunsDashboardState {
     }
 
     pub fn run_name_at(&self, index: usize) -> Option<&str> {
+        if let Some(name) = self.displayed_run_names.get(index) {
+            return Some(name.as_str());
+        }
         self.runs.get(index).map(|r| r.name.as_str())
     }
 
@@ -422,7 +512,7 @@ impl RunsDashboardState {
     }
 
     pub fn toggle_race_at(&mut self, index: usize) {
-        let Some(name) = self.runs.get(index).map(|r| r.name.clone()) else {
+        let Some(name) = self.run_name_at(index).map(str::to_owned) else {
             return;
         };
         if let Some(pos) = self.race_selected.iter().position(|n| n == &name) {
@@ -449,7 +539,10 @@ impl RunsDashboardState {
     /// First click picks Run A; second click on another run starts loading both
     /// champions off-thread for side-by-side playback.
     pub fn pick_compare_at(&mut self, index: usize, backend: DashboardBackend) {
-        let Some(card) = self.runs.get(index) else {
+        let Some(chosen) = self.run_name_at(index).map(str::to_owned) else {
+            return;
+        };
+        let Some(card) = self.runs.iter().find(|r| r.name == chosen) else {
             return;
         };
         if card.completed == 0 {
@@ -457,7 +550,6 @@ impl RunsDashboardState {
             self.dirty_header = true;
             return;
         }
-        let chosen = card.name.clone();
         self.error.clear();
         if self.compare_a.as_deref() == Some(chosen.as_str()) {
             self.compare_a = None;
@@ -712,6 +804,7 @@ impl RunsDashboardState {
                 )
             };
             w.set_duck_runs_summary(summary.into());
+            w.set_duck_runs_filter_label(self.runs_filter.label().into());
             w.set_duck_runs_race_metric(self.race_metric.label().into());
             self.dirty_header = false;
         }
@@ -719,8 +812,42 @@ impl RunsDashboardState {
         if self.dirty_cards {
             let spark_w = (84.0 * scale).round().max(16.0) as u32;
             let spark_h = (22.0 * scale).round().max(8.0) as u32;
-            let mut rows = Vec::with_capacity(self.runs.len());
-            for card in &self.runs {
+            let active_run_names: HashSet<&str> = self
+                .queue
+                .active_window_indices()
+                .into_iter()
+                .filter_map(|idx| self.queue.items[idx].run_dir_name.as_deref())
+                .collect();
+            let mut filtered: Vec<&RunCardSummary> = self
+                .runs
+                .iter()
+                .filter(|card| match self.runs_filter {
+                    RunsFilter::All => true,
+                    RunsFilter::Active => {
+                        card.is_live
+                            || active_run_names.contains(card.name.as_str())
+                            || card.is_managed
+                    }
+                    RunsFilter::Duck => card.task == CreatureTask::ClockDuck,
+                    RunsFilter::Crow => card.task == CreatureTask::ClockCrow,
+                    RunsFilter::Tank => card.task == CreatureTask::ClockTank,
+                })
+                .collect();
+            filtered.sort_by_key(|card| {
+                let tier = if card.is_live {
+                    0u8
+                } else if active_run_names.contains(card.name.as_str()) {
+                    1u8
+                } else if card.is_managed {
+                    2u8
+                } else {
+                    3u8
+                };
+                tier
+            });
+            self.displayed_run_names = filtered.iter().map(|c| c.name.clone()).collect();
+            let mut rows = Vec::with_capacity(filtered.len());
+            for card in filtered {
                 let (status_label, status_tone) = card_status(card);
                 let spark_color = match status_tone {
                     0 => COURSE,
@@ -791,6 +918,7 @@ impl RunsDashboardState {
                     race_color,
                     compare_role,
                     can_compare: card.completed > 0 && self.compare_loading.is_none(),
+                    can_pin_best: card.completed > 0,
                     can_queue_resume: self.queue_can_edit
                         && !card.is_live
                         && card.state != RemoteRunState::Running,

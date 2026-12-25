@@ -496,6 +496,10 @@ impl Playback {
         self.case.entrance_right()
     }
 
+    pub fn task(&self) -> CreatureTask {
+        self.case.task()
+    }
+
     pub fn matches(&self, source: &Replay) -> bool {
         self.source.as_ref().is_some_and(|s| {
             s.generation == source.generation

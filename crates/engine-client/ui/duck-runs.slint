@@ -16,6 +16,7 @@ export struct DuckRunCardRow {
     /// 0 = normal ("Cmp"), 1 = picked as A ("A ✓"), 2 = ready as B ("Vs A")
     compare-role: int,
     can-compare: bool,
+    can-pin-best: bool,
     can-queue-resume: bool,
 }
 
@@ -102,6 +103,7 @@ component RunCardItem inherits Rectangle {
     callback open-clicked();
     callback race-clicked();
     callback compare-clicked();
+    callback pin-best-clicked();
     callback queue-resume-clicked();
 
     private property <color> status-bg: [#113a33, #3b2f16, #352b14, #1d2a36, #3e1d1a][clamp(root.card.status-tone, 0, 4)];
@@ -217,12 +219,18 @@ component RunCardItem inherits Rectangle {
                 activated => { root.race-clicked(); }
             }
             RunsActionButton {
-                width: root.compact ? 66px : 74px; height: 23px;
+                width: root.compact ? 62px : 70px; height: 23px;
                 text: root.card.compare-role == 1 ? "A ✓" : root.card.compare-role == 2 ? "Vs A" : "Cmp";
                 primary: root.card.compare-role > 0;
                 enabled: root.card.can-compare;
                 selected: root.card-index < 6 && root.focus-index == 60 + root.card-index;
                 activated => { root.compare-clicked(); }
+            }
+            if root.card.can-pin-best: RunsActionButton {
+                width: root.compact ? 42px : 48px; height: 23px;
+                text: "Best";
+                selected: root.card-index < 6 && root.focus-index == 121 + root.card-index;
+                activated => { root.pin-best-clicked(); }
             }
             if root.card.can-queue-resume: RunsActionButton {
                 width: 40px; height: 23px;
@@ -440,6 +448,7 @@ export component DuckRunsPanel inherits Rectangle {
     in property <string> error-text;
     in property <string> compare-a-label;
     in property <[DuckRunCardRow]> cards;
+    in property <string> runs-filter-label: "All";
     in property <string> race-metric-label: "Progress";
     in property <string> race-y-top: "100%";
     in property <string> race-range-label;
@@ -466,9 +475,11 @@ export component DuckRunsPanel inherits Rectangle {
 
     callback toggle-metric();
     callback clear-race();
+    callback cycle-runs-filter();
     callback open-run(int);
     callback toggle-race(int);
     callback pick-compare(int);
+    callback pin-best(int);
     callback clear-compare();
     callback race-plot-resized(length, length);
     callback toggle-queue-tab();
@@ -511,8 +522,9 @@ export component DuckRunsPanel inherits Rectangle {
     private property <length> content-h: max(0px, self.num-rows * (self.card-h + self.row-gap));
 
     changed focus-index => {
-        if (root.focus-index >= 48 && root.focus-index <= 65) {
-            let idx = root.focus-index >= 60 ? root.focus-index - 60
+        if ((root.focus-index >= 48 && root.focus-index <= 65) || (root.focus-index >= 121 && root.focus-index <= 126)) {
+            let idx = root.focus-index >= 121 ? root.focus-index - 121
+                : root.focus-index >= 60 ? root.focus-index - 60
                 : root.focus-index >= 54 ? root.focus-index - 54
                 : root.focus-index - 48;
             let row = root.two-col ? Math.floor(idx / 2) : idx;
@@ -624,6 +636,13 @@ export component DuckRunsPanel inherits Rectangle {
                 color: #eef4f6; font-size: root.wide ? 13.5px : 12px; font-weight: 700;
             }
             RunsActionButton {
+                width: root.wide ? 104px : 84px; height: 24px;
+                text: "Show: " + root.runs-filter-label + " ›";
+                primary: root.runs-filter-label != "All";
+                selected: root.focus-index == 116;
+                activated => { root.cycle-runs-filter(); }
+            }
+            RunsActionButton {
                 width: root.wide ? 124px : 108px; height: 24px;
                 text: "Metric: " + root.race-metric-label + " ›";
                 selected: root.focus-index == 44;
@@ -719,6 +738,7 @@ export component DuckRunsPanel inherits Rectangle {
             open-clicked => { root.open-run(index); }
             race-clicked => { root.toggle-race(index); }
             compare-clicked => { root.pick-compare(index); }
+            pin-best-clicked => { root.pin-best(index); }
             queue-resume-clicked => { root.queue-resume-run(index); }
         }
     }

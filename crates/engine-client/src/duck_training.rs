@@ -1,5 +1,6 @@
 //! The native Training view observes one headless Clock job (local or remote) and replays its scored controls.
 mod backend;
+mod best_showcase;
 mod decision;
 mod insights;
 mod inspector;
@@ -11,8 +12,11 @@ mod remote_session;
 mod remotes;
 mod runs_dashboard;
 
-use crate::{DuckLegendItem, DuckMixMarker, DuckScoreTerm, MainWindow, TrainingPoint};
+use crate::{
+    DuckActiveChipRow, DuckLegendItem, DuckMixMarker, DuckScoreTerm, MainWindow, TrainingPoint,
+};
 use backend::RunSource;
+use best_showcase::{BestShowcaseCache, BestSource};
 use engine_agent::{
     creature_task::{self, CreatureCase},
     duck_recipe::PATTERNS,
@@ -397,6 +401,12 @@ struct View {
     brain_lesion: C3Lesion,
     brain_save_notice: Option<String>,
     best_lens: inspector::BestLens,
+    best_source: BestSource,
+    best_showcase: BestShowcaseCache,
+    best_rotation_idx: usize,
+    split_view: bool,
+    user_set_view_layout: bool,
+    last_active_chips: Vec<DuckActiveChipRow>,
     random_course: Option<CreatureCase>,
     random_seq: u64,
     random_salt: u64,
@@ -476,6 +486,59 @@ impl Client {
         let backend = view.dashboard_backend();
         view.runs_dash.pick_compare_at(index as usize, backend);
         view.runs_dash.publish(w);
+    }
+
+    pub(super) fn runs_pin_best(&self, w: &MainWindow, index: i32) {
+        if index < 0 {
+            return;
+        }
+        let mut view = self.view.borrow_mut();
+        let Some(run_name) = view
+            .runs_dash
+            .run_name_at(index as usize)
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        view.pin_run_to_best(w, run_name);
+    }
+
+    pub(super) fn select_active_chip(&self, w: &MainWindow, index: i32) -> Result<(), String> {
+        if index < 0 {
+            return Ok(());
+        }
+        let mut view = self.view.borrow_mut();
+        let Some(chip) = view.last_active_chips.get(index as usize).cloned() else {
+            return Ok(());
+        };
+        if chip.can_select && !chip.run_name.is_empty() {
+            let run_name = chip.run_name.to_string();
+            if let Some(remote) = &view.remote {
+                remote.handle.select_run(run_name)?;
+                view.error.clear();
+                view.close_runs_dash(w);
+                w.set_duck_steering(false);
+                if view.insights.open {
+                    view.insights.open = false;
+                    view.insights.publish(w);
+                }
+            }
+        } else {
+            // Unstarted active-window job: open the Queue tab directly so the
+            // user can inspect, reorder, or switch to it immediately.
+            view.close_inspector(w);
+            w.set_duck_steering(false);
+            if view.insights.open {
+                view.insights.open = false;
+                view.insights.publish(w);
+            }
+            view.runs_dash.queue_tab = true;
+            view.runs_dash.set_open(true);
+            let backend = view.dashboard_backend();
+            let _ = view.runs_dash.poll(w, backend);
+            w.set_training_focus(43);
+        }
+        Ok(())
     }
 
     pub(super) fn runs_queue_resume(&self, w: &MainWindow, index: i32) -> Result<(), String> {
@@ -651,6 +714,14 @@ impl Client {
         let handle = session.handle.clone();
         view.reset(w, TrainerConfig::curriculum_2d());
         view.runs_dash.reset_for_host(saved.name.clone());
+        view.best_showcase.clear();
+        view.best_source = BestSource::FollowSelected;
+        view.best_rotation_idx = 0;
+        view.split_view = false;
+        view.user_set_view_layout = false;
+        view.last_active_chips.clear();
+        w.set_duck_split_view(false);
+        w.set_duck_active_chips(ModelRc::default());
         view.runs_dash.publish_counts(w);
         view.source = Some(RunSource::Remote(handle));
         view.remote = Some(session);
@@ -671,6 +742,14 @@ impl Client {
         view.selected = false;
         view.source = None;
         view.runs_dash.reset_for_host("Local".into());
+        view.best_showcase.clear();
+        view.best_source = BestSource::FollowSelected;
+        view.best_rotation_idx = 0;
+        view.split_view = false;
+        view.user_set_view_layout = false;
+        view.last_active_chips.clear();
+        w.set_duck_split_view(false);
+        w.set_duck_active_chips(ModelRc::default());
         view.runs_dash.publish_counts(w);
         view.stop_armed_until = None;
         w.set_duck_stop_armed(false);
@@ -719,7 +798,7 @@ impl Client {
     }
 
     pub(super) fn sync_host_picker(&self, w: &MainWindow) {
-        self.view.borrow().sync_host_ui(w);
+        self.view.borrow_mut().sync_host_ui(w);
     }
 
     pub(super) fn poll(&self, w: &MainWindow) -> bool {
@@ -785,6 +864,9 @@ impl Client {
             let dash_backend = view.dashboard_backend();
             if let Some(pair) = view.runs_dash.poll(w, dash_backend) {
                 view.launch_run_pair_compare(w, pair);
+            }
+            if view.best_showcase.poll() {
+                view.sync_compare_properties(w);
             }
             let _ = view.poll_challenge_case();
             view.worker_status(w);
@@ -988,6 +1070,11 @@ impl Client {
                 view.insights.publish(w);
             }
             view.close_runs_dash(w);
+            if view.compare.is_none() {
+                view.split_view = false;
+                view.user_set_view_layout = true;
+                w.set_duck_split_view(false);
+            }
             let index = usize::from(id.ends_with(".best"));
             if view.compare.is_none()
                 && w.get_training_preview_mode() != index as i32 + 1
@@ -999,7 +1086,31 @@ impl Client {
             }
             w.set_training_preview_mode(index as i32 + 1);
             w.set_training_focus(4 + index as i32);
+            view.sync_compare_properties(w);
             view.play(w);
+            return Ok(());
+        }
+        if id == "training.preview.split" && w.get_duck_inspect() < 0 {
+            w.set_duck_steering(false);
+            if view.insights.open {
+                view.insights.open = false;
+                view.insights.publish(w);
+            }
+            view.close_runs_dash(w);
+            if view.compare.is_none() && w.get_duck_wide() {
+                view.split_view = !view.split_view;
+                view.user_set_view_layout = true;
+                w.set_duck_split_view(view.split_view);
+                w.set_training_focus(if view.split_view {
+                    114
+                } else if w.get_training_preview_mode() == 2 {
+                    5
+                } else {
+                    4
+                });
+                view.sync_compare_properties(w);
+                view.play(w);
+            }
             return Ok(());
         }
         if id.starts_with("training.duck.brain.")
@@ -1047,10 +1158,8 @@ impl Client {
                 match view.best_lens {
                     inspector::BestLens::Challenge => view.refresh_challenge_case(),
                     inspector::BestLens::Random => {
-                        if view
-                            .random_course
-                            .is_none_or(|c| c.pattern() != view.active_pattern())
-                        {
+                        let target_pat = view.best_pane_pattern();
+                        if view.random_course.is_none_or(|c| c.pattern() != target_pat) {
                             view.roll_random_course();
                         }
                     }
@@ -1061,6 +1170,9 @@ impl Client {
                 }
                 view.sync_compare_properties(w);
                 view.play(w);
+            }
+            "training.duck.best_source" => {
+                view.cycle_best_source(w);
             }
             "training.duck.random_next" => {
                 view.advance_random_course(w);
@@ -1202,6 +1314,10 @@ impl Client {
             }
             "training.duck.runs.metric" => {
                 view.runs_dash.cycle_metric();
+                view.runs_dash.publish(w);
+            }
+            "training.duck.runs.filter" => {
+                view.runs_dash.cycle_runs_filter();
                 view.runs_dash.publish(w);
             }
             "training.duck.runs.race_reset" => {
@@ -1358,6 +1474,26 @@ impl Client {
                 {
                     drop(view);
                     self.queue_toggle_pause_row(w, idx as i32)?;
+                    return Ok(());
+                }
+            }
+            id if id.starts_with("training.duck.active_chip.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.active_chip.")
+                    .and_then(|s| s.parse::<i32>().ok())
+                {
+                    drop(view);
+                    self.select_active_chip(w, idx)?;
+                    return Ok(());
+                }
+            }
+            id if id.starts_with("training.duck.runs.pin_best.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.runs.pin_best.")
+                    .and_then(|s| s.parse::<i32>().ok())
+                {
+                    drop(view);
+                    self.runs_pin_best(w, idx);
                     return Ok(());
                 }
             }
@@ -1568,6 +1704,12 @@ impl View {
             brain_lesion: C3Lesion::None,
             brain_save_notice: None,
             best_lens: inspector::BestLens::Best,
+            best_source: BestSource::FollowSelected,
+            best_showcase: BestShowcaseCache::default(),
+            best_rotation_idx: 0,
+            split_view: false,
+            user_set_view_layout: false,
+            last_active_chips: Vec::new(),
             random_course: None,
             random_seq: 0,
             random_salt: SystemTime::now()
@@ -1684,21 +1826,27 @@ impl View {
         self.rate = 0.0;
         self.best_terms = None;
         self.error.clear();
+        let keep_external_best = self.best_source != BestSource::FollowSelected;
         self.latest = Default::default();
         self.live_visits = None;
-        self.playing = Default::default();
-        self.pinned = Default::default();
-        self.pinned_live_best = None;
+        if keep_external_best {
+            self.playing[0] = None;
+            self.pinned[0] = None;
+        } else {
+            self.playing = Default::default();
+            self.pinned = Default::default();
+            self.pinned_live_best = None;
+            self.best_lens = inspector::BestLens::Best;
+            self.random_course = None;
+            self.pending_challenge_adopt = false;
+            self.challenge.reset();
+        }
         self.compare = None;
         self.paired_nav = None;
         self.inspect_active.store(false, Ordering::Relaxed);
         self.brain_lesion = C3Lesion::None;
         self.brain_save_notice = None;
-        self.best_lens = inspector::BestLens::Best;
-        self.random_course = None;
-        self.pending_challenge_adopt = false;
         self.last_follow = true;
-        self.challenge.reset();
         self.insights.reset();
         self.insights.publish(w);
         self.sync_compare_properties(w);
@@ -1755,18 +1903,22 @@ impl View {
         w.set_duck_inspect(-1);
         w.set_duck_action(1);
         w.set_duck_current_outputs(Default::default());
-        w.set_duck_best_outputs(Default::default());
+        if !keep_external_best {
+            w.set_duck_best_outputs(Default::default());
+        }
         w.set_duck_door_exits("Awaiting a scored generation".into());
         w.set_duck_job(true);
         w.set_duck_steering(false);
         w.set_training_preview_mode(1);
         w.set_training_preview_follow(true);
         w.set_duck_current_frame(Default::default());
-        w.set_duck_best_frame(Default::default());
         w.set_duck_current_id("Awaiting first visit".into());
-        w.set_duck_best_id("Awaiting champion".into());
         w.set_duck_current_details("First scored case pending".into());
-        w.set_duck_best_details("First completed generation pending".into());
+        if !keep_external_best {
+            w.set_duck_best_frame(Default::default());
+            w.set_duck_best_id("Awaiting champion".into());
+            w.set_duck_best_details("First completed generation pending".into());
+        }
     }
 
     fn set_history(&mut self, history: Vec<GenerationSummary>) {
@@ -2206,6 +2358,7 @@ impl View {
             }
             RemoteEvent::GenerationFinished(generation) => {
                 self.event(w, Event::Finished(generation));
+                self.sync_compare_properties(w);
             }
             RemoteEvent::PendingChanged(pending) => {
                 self.pending = pending;
@@ -2216,11 +2369,26 @@ impl View {
                     remote.available_runs = runs.clone();
                     self.runs_dash.set_remote_runs(&host, runs);
                     self.runs_dash.publish_counts(w);
+                    self.sync_compare_properties(w);
                 }
             }
             RemoteEvent::Queue(queue) => {
+                let multi_active =
+                    queue.effective_active_slots() > 1 && queue.active_window_indices().len() >= 2;
                 self.runs_dash.set_remote_queue(queue);
                 self.runs_dash.publish_counts(w);
+                // When attaching to a multi-training time-slicing host on a wide
+                // display (e.g. garden.local), default to side-by-side Split view
+                // with Best rotating across all active trainings until the user
+                // manually picks a layout.
+                if multi_active && !self.user_set_view_layout && w.get_duck_wide() {
+                    self.split_view = true;
+                    if self.best_source == BestSource::FollowSelected {
+                        self.best_source = BestSource::AllActive;
+                    }
+                    w.set_duck_split_view(true);
+                }
+                self.sync_compare_properties(w);
                 if self.runs_dash.open {
                     self.runs_dash.publish(w);
                 }
@@ -2235,7 +2403,7 @@ impl View {
         }
     }
 
-    fn sync_host_ui(&self, w: &MainWindow) {
+    fn sync_host_ui(&mut self, w: &MainWindow) {
         let targets = self.remotes.targets();
         let has_remotes = targets.len() > 1;
         let is_remote = self.remote.is_some();
@@ -2270,11 +2438,22 @@ impl View {
             if w.get_duck_remote_has_runs() != has_multi_runs {
                 w.set_duck_remote_has_runs(has_multi_runs);
             }
+            let selected_name = remote.active_run().map(|r| r.name.as_str());
+            let chips = self.runs_dash.active_rotation_chips(selected_name);
+            let chip_matches_selected = chips.iter().any(|c| c.is_selected);
+            let show_run_picker = has_multi_runs && (chips.is_empty() || !chip_matches_selected);
+            if w.get_duck_show_run_picker() != show_run_picker {
+                w.set_duck_show_run_picker(show_run_picker);
+            }
+            if self.last_active_chips != chips {
+                self.last_active_chips = chips.clone();
+                w.set_duck_active_chips(ModelRc::new(VecModel::from(chips)));
+            }
             let run_label = if let Some(active) = remote.active_run() {
                 if active.is_live {
-                    format!("{} · LIVE ›", active.name)
+                    format!("{} · LIVE ▾", active.name)
                 } else {
-                    format!("{} ›", active.name)
+                    format!("{} ▾", active.name)
                 }
             } else {
                 String::new()
@@ -2285,6 +2464,13 @@ impl View {
         } else {
             if w.get_duck_remote_active() {
                 w.set_duck_remote_active(false);
+            }
+            if w.get_duck_show_run_picker() {
+                w.set_duck_show_run_picker(false);
+            }
+            if !self.last_active_chips.is_empty() {
+                self.last_active_chips.clear();
+                w.set_duck_active_chips(ModelRc::default());
             }
             if !w.get_duck_remote_host().is_empty() {
                 w.set_duck_remote_host("".into());
@@ -2385,8 +2571,7 @@ impl View {
         );
         let score_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
         w.set_duck_is_2d(is_2d_config(score_cfg));
-        w.set_duck_is_crow(self.config.task == CreatureTask::ClockCrow);
-        w.set_duck_is_tank(self.config.task == CreatureTask::ClockTank);
+        self.sync_pane_tasks(w);
         w.set_duck_task_label(self.config.task.label().into());
         w.set_duck_has_pending_edit(self.pending.is_some());
         w.set_training_error(self.error.as_str().into());

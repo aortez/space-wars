@@ -72,17 +72,20 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
         "training.new" => w.get_training_can_start(),
         "training.preview.follow" => w.get_duck_can_follow(),
         "training.preview.best" => !(w.get_duck_inspect() >= 0 && vs_scripted),
+        "training.preview.split" => {
+            w.get_duck_wide() && !w.get_duck_compare() && w.get_duck_inspect() < 0
+        }
         "training.preview.speed"
         | "training.duck.term"
         | "training.duck.chart_view"
         | "training.duck.chart_scope" => scores,
         id if id.starts_with("training.duck.term.") => scores,
+        "training.duck.best_source" => {
+            scores && !w.get_duck_compare() && !w.get_duck_best_source_label().is_empty()
+        }
         "training.duck.lens" => scores && !w.get_duck_compare() && has_points,
         "training.duck.random_next" => {
-            scores
-                && !w.get_duck_compare()
-                && has_points
-                && w.get_duck_best_lens_label() == "Random"
+            scores && !w.get_duck_compare() && has_points && w.get_duck_best_can_next()
         }
         "training.duck.insights" => true,
         "training.duck.runs" => {
@@ -181,11 +184,26 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
                     .and_then(|idx| w.get_duck_queue_items().row_data(idx))
                     .is_some_and(|row| row.can_pause_toggle && !row.is_yielding)
         }
-        "training.duck.runs.metric" | "training.duck.runs.race_reset" => {
-            runs_open && !w.get_duck_queue_tab()
-        }
+        "training.duck.runs.metric"
+        | "training.duck.runs.race_reset"
+        | "training.duck.runs.filter" => runs_open && !w.get_duck_queue_tab(),
         "training.duck.runs.clear_compare" => {
             runs_open && !w.get_duck_queue_tab() && !w.get_duck_runs_compare_a().is_empty()
+        }
+        id if id.starts_with("training.duck.active_chip.") => id
+            .rsplit('.')
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .is_some_and(|idx| idx < w.get_duck_active_chips().row_count()),
+        id if id.starts_with("training.duck.runs.pin_best.") => {
+            runs_open
+                && !w.get_duck_queue_tab()
+                && id
+                    .rsplit('.')
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .and_then(|idx| w.get_duck_runs_cards().row_data(idx))
+                    .is_some_and(|row| row.can_pin_best)
         }
         id if id.starts_with("training.duck.runs.open.")
             || id.starts_with("training.duck.runs.race.") =>
@@ -322,6 +340,8 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
         ("training.duck.remote_run.previous", "Previous watched run"),
         ("training.preview.current", first),
         ("training.preview.best", second),
+        ("training.preview.split", "Split Latest and Best"),
+        ("training.duck.best_source", "Best pane training source"),
         ("training.duck.chart_view", "Chart view"),
         ("training.duck.term", "Chart term or group"),
         ("training.duck.term.0", "Plot score term 1"),
@@ -366,6 +386,7 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
         ),
         ("training.duck.queue.clear", "Clear pending queue jobs"),
         ("training.duck.runs.metric", "Overlay race metric"),
+        ("training.duck.runs.filter", "Filter runs list"),
         (
             "training.duck.runs.race_reset",
             "Clear or fill overlay race",
@@ -456,6 +477,15 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
             ));
         }
     }
+    for idx in 0..w.get_duck_active_chips().row_count().min(4) {
+        let id = format!("training.duck.active_chip.{idx}");
+        let is_enabled = enabled(w, &id);
+        controls.push(UiControl::new(
+            id,
+            format!("Active training chip {}", idx + 1),
+            is_enabled,
+        ));
+    }
     if w.get_duck_runs_open() {
         if w.get_duck_queue_tab() {
             let count = w.get_duck_queue_items().row_count().min(6);
@@ -483,6 +513,7 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
                     ("training.duck.runs.open.", "Open run"),
                     ("training.duck.runs.race.", "Toggle run in overlay race"),
                     ("training.duck.runs.compare.", "Compare run champion"),
+                    ("training.duck.runs.pin_best.", "Pin run to Best pane"),
                 ] {
                     let id = format!("{prefix}{idx}");
                     let is_enabled = enabled(w, &id);
@@ -543,7 +574,7 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
         39 => return "training.duck.chart_view",
         40 => return "training.host.next",
         41 => return "training.duck.remote_read_only",
-        42 => return "training.duck.remote_run.next",
+        42 => return "training.duck.runs",
         43 | 46 => return "training.duck.runs",
         44 => return "training.duck.runs.metric",
         45 => return "training.duck.runs.race_reset",
@@ -614,6 +645,19 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
         111 => return "training.duck.queue.pause.3",
         112 => return "training.duck.queue.pause.4",
         113 => return "training.duck.queue.pause.5",
+        114 => return "training.preview.split",
+        115 => return "training.duck.best_source",
+        116 => return "training.duck.runs.filter",
+        117 => return "training.duck.active_chip.0",
+        118 => return "training.duck.active_chip.1",
+        119 => return "training.duck.active_chip.2",
+        120 => return "training.duck.active_chip.3",
+        121 => return "training.duck.runs.pin_best.0",
+        122 => return "training.duck.runs.pin_best.1",
+        123 => return "training.duck.runs.pin_best.2",
+        124 => return "training.duck.runs.pin_best.3",
+        125 => return "training.duck.runs.pin_best.4",
+        126 => return "training.duck.runs.pin_best.5",
         _ => {}
     }
     let focus = focus as usize;
@@ -676,6 +720,8 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
             if w.get_duck_compare() {
                 // Dedicated End compare button sits directly under the two Compare pane buttons.
                 replay_rail.insert(2, 27);
+            } else if w.get_duck_wide() {
+                replay_rail.insert(2, 114);
             }
             if (w.get_duck_runs_count() > 1
                 || w.get_duck_queue_available()
@@ -704,12 +750,13 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                 }
                 content
             } else {
-                let mut content = vec![71, 44, 45, 47, 46];
+                let mut content = vec![71, 116, 44, 45, 47, 46];
                 let card_slots = w.get_duck_runs_cards().row_count().min(6) as i32;
                 for i in 0..card_slots {
                     content.push(48 + i);
                     content.push(54 + i);
                     content.push(60 + i);
+                    content.push(121 + i);
                 }
                 content
             };
@@ -736,10 +783,26 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                     score_content.push(70);
                     score_content.push(11);
                 }
-            } else if selected_best {
+            } else if w.get_duck_split_view() && w.get_duck_wide() {
                 score_content.push(28);
+                if !w.get_duck_best_source_label().is_empty() {
+                    score_content.push(115);
+                }
                 score_content.push(29);
-                if w.get_duck_best_lens_label() == "Random" {
+                if w.get_duck_best_can_next() {
+                    score_content.push(69);
+                }
+                score_content.push(70);
+                score_content.push(10);
+                score_content.push(11);
+            } else if selected_best {
+                if w.get_duck_best_source_label().is_empty() {
+                    score_content.push(28);
+                } else {
+                    score_content.push(115);
+                }
+                score_content.push(29);
+                if w.get_duck_best_can_next() {
                     score_content.push(69);
                 }
                 score_content.push(70);
@@ -754,13 +817,16 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                 score_content.push(6);
             }
             score_content.push(30);
+            for idx in 0..w.get_duck_active_chips().row_count().min(4) {
+                score_content.push(117 + idx as i32);
+            }
             if w.get_duck_remote_active() || w.get_duck_remote_available() {
                 score_content.push(40);
             }
             if w.get_duck_remote_active() && !w.get_duck_remote_server_locked() {
                 score_content.push(41);
             }
-            if w.get_duck_remote_active() && w.get_duck_remote_has_runs() {
+            if w.get_duck_remote_active() && w.get_duck_show_run_picker() {
                 score_content.push(42);
             }
 

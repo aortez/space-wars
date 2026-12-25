@@ -1,19 +1,23 @@
 use super::{
     CompareMode, Playback, State, View,
+    best_showcase::{BestSource, CachedRunChampion},
     decision::SENSORY_LABELS,
     insights::InsightWatch,
     playback::{InspectionKey, PlaybackTarget, SEEK_TICKS_PER_POLL},
+    runs_dashboard::short_label,
 };
 use crate::{DuckOutput, DuckSenseDriver, DuckTimelinePin, MainWindow};
 use engine_agent::{
     creature_brains::{self, CreatureBrainOrigin},
     creature_task::{self, CreatureCase},
     duck_recipe,
+    remote::{QueueJobSpec, RunSeedSource},
 };
-use engine_common::CoursePattern;
+use engine_common::{CoursePattern, CreatureTask};
 use slint::{ModelRc, VecModel};
 use spacewars_ai::c3::{C3Genome, C3Lesion};
 use std::{
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -22,6 +26,13 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+
+pub(super) struct ResolvedBestTarget {
+    pub display_label: String,
+    pub external_run_name: Option<String>,
+    pub expected_completed: u32,
+    pub fallback_task: CreatureTask,
+}
 
 fn set_speed(w: &MainWindow, index: i32) {
     w.set_training_preview_speed(index);
@@ -377,10 +388,16 @@ impl View {
 
     pub(super) fn sync_compare_properties(&self, w: &MainWindow) {
         w.set_duck_compare(self.compare.is_some());
+        w.set_duck_split_view(self.split_view);
+        let resolved_best = self.resolved_best_target();
+        let right_default_heading = match &resolved_best {
+            Some(target) => format!("{} · {}", self.best_lens.label(), target.display_label),
+            None => self.best_lens.heading().into(),
+        };
         let (left_h, right_h, banner, mode_code, archive_label) = match &self.compare {
             None => (
                 "Latest replay".into(),
-                self.best_lens.heading().into(),
+                right_default_heading,
                 String::new(),
                 0,
                 String::new(),
@@ -436,8 +453,58 @@ impl View {
         w.set_duck_compare_mode(mode_code);
         w.set_duck_archive_label(archive_label.into());
         w.set_duck_best_lens_label(self.best_lens.label().into());
+        let show_source = self.can_show_best_source();
+        w.set_duck_best_source_label(if show_source {
+            self.best_source_label().into()
+        } else {
+            "".into()
+        });
+        w.set_duck_best_source_custom(
+            show_source && self.best_source != BestSource::FollowSelected,
+        );
+        w.set_duck_best_can_next(
+            self.compare.is_none()
+                && (self.best_lens == BestLens::Random
+                    || (self.best_source == BestSource::AllActive
+                        && self.active_best_candidates().len() > 1)),
+        );
         w.set_duck_lesion_label(self.brain_lesion.short_label().into());
         w.set_duck_lesion_active(self.brain_lesion != C3Lesion::None);
+        self.sync_pane_tasks(w);
+    }
+
+    pub(super) fn sync_pane_tasks(&self, w: &MainWindow) {
+        let left_task = self.playing[0]
+            .as_ref()
+            .map(Playback::task)
+            .unwrap_or(self.config.task);
+        let right_task = self.playing[1]
+            .as_ref()
+            .map(Playback::task)
+            .or_else(|| {
+                self.compare.is_none().then(|| {
+                    self.resolved_best_target()
+                        .map(|t| {
+                            t.external_run_name
+                                .as_deref()
+                                .and_then(|n| self.best_showcase.get(n))
+                                .map_or(t.fallback_task, |c| c.task)
+                        })
+                        .unwrap_or(self.config.task)
+                })
+            })
+            .unwrap_or(self.config.task);
+        let inspect_task = match w.get_duck_inspect() {
+            0 => left_task,
+            1 => right_task,
+            _ => self.config.task,
+        };
+        w.set_duck_is_crow(inspect_task == CreatureTask::ClockCrow);
+        w.set_duck_is_tank(inspect_task == CreatureTask::ClockTank);
+        w.set_duck_left_is_crow(left_task == CreatureTask::ClockCrow);
+        w.set_duck_left_is_tank(left_task == CreatureTask::ClockTank);
+        w.set_duck_right_is_crow(right_task == CreatureTask::ClockCrow);
+        w.set_duck_right_is_tank(right_task == CreatureTask::ClockTank);
     }
 
     pub(super) fn close_inspector(&mut self, w: &MainWindow) {
@@ -539,6 +606,264 @@ impl View {
         Ok(())
     }
 
+    pub(super) fn selected_run_catalog_name(&self) -> Option<String> {
+        if let Some(remote) = &self.remote
+            && let Some(active) = remote.active_run()
+        {
+            return Some(active.name.clone());
+        }
+        self.runs_dash
+            .runs
+            .iter()
+            .find(|r| r.selected)
+            .map(|r| r.name.clone())
+    }
+
+    /// Returns `(display_label, catalog_run_name, expected_completed, fallback_task)`
+    /// for every job in the queue's active rotation window that has a champion
+    /// available (either its own started run or a seed/resume source run).
+    pub(super) fn active_best_candidates(&self) -> Vec<(String, String, u32, CreatureTask)> {
+        let selected_name = self.selected_run_catalog_name();
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for idx in self.runs_dash.queue.active_window_indices() {
+            let item = &self.runs_dash.queue.items[idx];
+            let own_run = item.run_dir_name.as_deref().and_then(|dir| {
+                let card = self.runs_dash.runs.iter().find(|c| c.name == dir);
+                let completed = card.map_or(item.completed_generations, |c| {
+                    c.completed.max(item.completed_generations)
+                });
+                let is_selected_ready = selected_name.as_deref() == Some(dir) && self.completed > 0;
+                if completed > 0 || is_selected_ready {
+                    let task = card
+                        .map(|c| c.task)
+                        .or(item.task)
+                        .or_else(|| item.spec.initial_task())
+                        .unwrap_or(CreatureTask::ClockDuck);
+                    Some((
+                        dir.to_string(),
+                        completed.max(self.completed * u32::from(is_selected_ready)),
+                        task,
+                    ))
+                } else {
+                    None
+                }
+            });
+            let fallback_seed = own_run.or_else(|| {
+                let ref_name = match &item.spec {
+                    QueueJobSpec::Train {
+                        seed: Some(RunSeedSource::Run { run_name, .. }),
+                        ..
+                    } => Some(run_name.as_str()),
+                    QueueJobSpec::Resume { run_name, .. } => Some(run_name.as_str()),
+                    _ => None,
+                }?;
+                let card = self
+                    .runs_dash
+                    .runs
+                    .iter()
+                    .find(|c| c.name == ref_name && c.completed > 0)?;
+                Some((card.name.clone(), card.completed, card.task))
+            });
+            if let Some((run_name, completed, task)) = fallback_seed
+                && seen.insert(run_name.clone())
+            {
+                out.push((item.label.clone(), run_name, completed, task));
+            }
+        }
+        out
+    }
+
+    pub(super) fn resolved_best_target(&self) -> Option<ResolvedBestTarget> {
+        let selected = self.selected_run_catalog_name();
+        match &self.best_source {
+            BestSource::FollowSelected => None,
+            BestSource::AllActive => {
+                let cands = self.active_best_candidates();
+                if cands.is_empty() {
+                    return None;
+                }
+                let (label, run_name, expected_completed, fallback_task) =
+                    cands[self.best_rotation_idx % cands.len()].clone();
+                let external_run_name =
+                    (selected.as_deref() != Some(run_name.as_str())).then_some(run_name);
+                Some(ResolvedBestTarget {
+                    display_label: label,
+                    external_run_name,
+                    expected_completed,
+                    fallback_task,
+                })
+            }
+            BestSource::PinnedRun(run_name) => {
+                let queue_label = self
+                    .runs_dash
+                    .queue
+                    .items
+                    .iter()
+                    .rev()
+                    .find(|i| i.run_dir_name.as_deref() == Some(run_name.as_str()))
+                    .map(|i| i.label.clone());
+                let card = self.runs_dash.runs.iter().find(|c| c.name == *run_name);
+                let expected_completed = card.map_or(0, |c| c.completed);
+                let fallback_task = card.map_or(self.config.task, |c| c.task);
+                let display_label = queue_label.unwrap_or_else(|| short_label(run_name));
+                let external_run_name =
+                    (selected.as_deref() != Some(run_name.as_str())).then_some(run_name.clone());
+                Some(ResolvedBestTarget {
+                    display_label,
+                    external_run_name,
+                    expected_completed,
+                    fallback_task,
+                })
+            }
+        }
+    }
+
+    pub(super) fn can_show_best_source(&self) -> bool {
+        self.compare.is_none()
+            && (self.active_best_candidates().len() >= 2
+                || self.runs_dash.runs.len() > 1
+                || self.best_source != BestSource::FollowSelected)
+    }
+
+    pub(super) fn best_source_label(&self) -> String {
+        match &self.best_source {
+            BestSource::FollowSelected => "This run".into(),
+            BestSource::AllActive => "All active".into(),
+            BestSource::PinnedRun(run_name) => self
+                .runs_dash
+                .queue
+                .items
+                .iter()
+                .rev()
+                .find(|i| i.run_dir_name.as_deref() == Some(run_name.as_str()))
+                .map(|i| short_label(&i.label))
+                .unwrap_or_else(|| short_label(run_name)),
+        }
+    }
+
+    pub(super) fn cycle_best_source(&mut self, w: &MainWindow) {
+        let mut options = vec![BestSource::FollowSelected];
+        let cands = self.active_best_candidates();
+        if cands.len() >= 2 {
+            options.push(BestSource::AllActive);
+        }
+        for (_, run_name, _, _) in cands {
+            let opt = BestSource::PinnedRun(run_name);
+            if !options.contains(&opt) {
+                options.push(opt);
+            }
+        }
+        // If no multi-run queue is active, let Source cycle over up to 4 top catalog runs
+        // that have champions so single-queue / watch setups can also decouple Best.
+        if options.len() == 1 {
+            let selected = self.selected_run_catalog_name();
+            for card in self
+                .runs_dash
+                .runs
+                .iter()
+                .filter(|c| c.completed > 0)
+                .take(4)
+            {
+                if selected.as_deref() == Some(card.name.as_str()) {
+                    continue;
+                }
+                let opt = BestSource::PinnedRun(card.name.clone());
+                if !options.contains(&opt) {
+                    options.push(opt);
+                }
+            }
+        }
+        let next = match options.iter().position(|o| o == &self.best_source) {
+            Some(pos) => options[(pos + 1) % options.len()].clone(),
+            None => BestSource::FollowSelected,
+        };
+        self.best_source = next;
+        self.user_set_view_layout = true;
+        self.pinned_live_best = None;
+        self.pending_challenge_adopt = self.best_lens == BestLens::Challenge;
+        self.random_course = None;
+        if self.compare.is_none() {
+            self.playing[1] = None;
+        }
+        self.sync_compare_properties(w);
+        self.play(w);
+    }
+
+    pub(super) fn pin_run_to_best(&mut self, w: &MainWindow, run_name: String) {
+        self.best_source = BestSource::PinnedRun(run_name);
+        self.user_set_view_layout = true;
+        self.pinned_live_best = None;
+        self.pending_challenge_adopt = self.best_lens == BestLens::Challenge;
+        self.random_course = None;
+        if self.compare.is_none() {
+            self.playing[1] = None;
+        }
+        self.close_runs_dash(w);
+        if w.get_duck_wide() {
+            self.split_view = true;
+            w.set_duck_split_view(true);
+        } else {
+            self.split_view = false;
+            w.set_duck_split_view(false);
+            w.set_training_preview_mode(2);
+        }
+        self.sync_compare_properties(w);
+        self.play(w);
+    }
+
+    pub(super) fn active_best_cached(&self) -> Option<(&CachedRunChampion, String)> {
+        let target = self.resolved_best_target()?;
+        let ext_name = target.external_run_name.as_deref()?;
+        let cached = self.best_showcase.get(ext_name)?;
+        Some((cached, target.display_label))
+    }
+
+    pub(super) fn best_pane_pattern(&self) -> CoursePattern {
+        if let Some((cached, _)) = self.active_best_cached() {
+            return cached.pattern;
+        }
+        self.active_pattern()
+    }
+
+    pub(super) fn request_best_showcase_fetches(&mut self) {
+        if self.compare.is_some() {
+            return;
+        }
+        let backend = self.dashboard_backend();
+        if let Some(target) = self.resolved_best_target()
+            && let Some(ext_name) = target.external_run_name
+        {
+            let local_dir = self.runs_dash.local_dir_for(&ext_name).map(PathBuf::from);
+            self.best_showcase.request_if_needed(
+                &ext_name,
+                target.expected_completed,
+                target.fallback_task,
+                backend.clone(),
+                local_dir,
+            );
+        }
+        // Prefetch the next active rotation run so showcase handoffs are instant.
+        if self.best_source == BestSource::AllActive {
+            let cands = self.active_best_candidates();
+            if cands.len() > 1 {
+                let selected = self.selected_run_catalog_name();
+                let next_idx = (self.best_rotation_idx + 1) % cands.len();
+                let (_, next_run, expected_completed, fallback_task) = &cands[next_idx];
+                if selected.as_deref() != Some(next_run.as_str()) {
+                    let local_dir = self.runs_dash.local_dir_for(next_run).map(PathBuf::from);
+                    self.best_showcase.request_if_needed(
+                        next_run,
+                        *expected_completed,
+                        *fallback_task,
+                        backend,
+                        local_dir,
+                    );
+                }
+            }
+        }
+    }
+
     fn current_champion_id(&self) -> Option<String> {
         self.pinned[1]
             .as_ref()
@@ -554,6 +879,15 @@ impl View {
     }
 
     pub(super) fn current_challenge_key(&self) -> Option<ChallengeKey> {
+        if self.compare.is_none()
+            && let Some((cached, _)) = self.active_best_cached()
+        {
+            return Some(ChallengeKey {
+                run_id: cached.run_name.clone(),
+                champion_id: cached.genome.id().to_owned(),
+                pattern: cached.pattern,
+            });
+        }
         let champion_id = self.current_champion_id()?;
         Some(ChallengeKey {
             run_id: self.id.clone(),
@@ -577,22 +911,34 @@ impl View {
     }
 
     fn save_inspected_brain_to_library(&mut self, w: &MainWindow) -> Result<String, String> {
-        let source = self.source.as_ref().ok_or("Run source not available")?;
         let inspected_idx = usize::try_from(w.get_duck_inspect()).ok();
-        let (generation, genome) = if inspected_idx == Some(0)
+        let (task, run_id, generation, genome) = if inspected_idx == Some(1)
             && self.compare.is_none()
-            && let Some(replay) = self.pinned[0].as_ref().or(self.latest[0].as_ref())
+            && let Some((cached, _)) = self.active_best_cached()
         {
-            let g = match replay.live_genome() {
-                Some(g) => g,
-                None => source.read_genome(&replay.genome_id)?,
-            };
-            (replay.generation, g)
+            (
+                cached.task,
+                Some(cached.run_name.clone()),
+                cached.champion_gen,
+                Arc::clone(&cached.genome),
+            )
         } else {
-            self.load_current_champion()?
+            let source = self.source.as_ref().ok_or("Run source not available")?;
+            let (generation, genome) = if inspected_idx == Some(0)
+                && self.compare.is_none()
+                && let Some(replay) = self.pinned[0].as_ref().or(self.latest[0].as_ref())
+            {
+                let g = match replay.live_genome() {
+                    Some(g) => g,
+                    None => source.read_genome(&replay.genome_id)?,
+                };
+                (replay.generation, g)
+            } else {
+                self.load_current_champion()?
+            };
+            let run_id = (!self.id.is_empty()).then(|| self.id.clone());
+            (self.config.task, run_id, generation, genome)
         };
-        let task = self.config.task;
-        let run_id = (!self.id.is_empty()).then(|| self.id.clone());
         let name = format!("{} G{generation}", task.label());
         let training_root = self.local_root.parent().unwrap_or(&self.local_root);
         let lib_dir = creature_brains::library_dir(training_root);
@@ -616,16 +962,25 @@ impl View {
         self.random_seq = self.random_seq.wrapping_add(1);
         let seed = splitmix64(self.random_salt ^ self.random_seq);
         let entrance_right = self.random_seq.is_multiple_of(2);
-        let case = creature_task::seeded_case(seed, self.active_pattern(), entrance_right);
+        let case = creature_task::seeded_case(seed, self.best_pane_pattern(), entrance_right);
         self.random_course = Some(case);
         case
     }
 
     pub(super) fn advance_random_course(&mut self, w: &MainWindow) {
-        self.best_lens = BestLens::Random;
+        if self.best_source == BestSource::AllActive {
+            let cands = self.active_best_candidates();
+            if cands.len() > 1 {
+                self.best_rotation_idx = (self.best_rotation_idx + 1) % cands.len();
+            }
+        }
         self.pinned_live_best = None;
-        self.pending_challenge_adopt = false;
-        self.roll_random_course();
+        self.pending_challenge_adopt = self.best_lens == BestLens::Challenge;
+        if self.best_lens == BestLens::Random {
+            self.roll_random_course();
+        } else {
+            self.random_course = None;
+        }
         if self.compare.is_none() {
             self.playing[1] = None;
         }
@@ -639,10 +994,23 @@ impl View {
         }
         self.fraction = 0.;
         self.previous = Instant::now();
+        self.request_best_showcase_fetches();
         self.sync_compare_properties(w);
     }
 
     pub(super) fn refresh_challenge_case(&mut self) {
+        if self.compare.is_none()
+            && let Some((cached, _)) = self.active_best_cached()
+        {
+            let key = ChallengeKey {
+                run_id: cached.run_name.clone(),
+                champion_id: cached.genome.id().to_owned(),
+                pattern: cached.pattern,
+            };
+            let genome = Arc::clone(&cached.genome);
+            self.challenge.request(key, genome);
+            return;
+        }
         let Ok((_, genome)) = self.load_current_champion() else {
             return;
         };
@@ -732,9 +1100,13 @@ impl View {
                 }
                 if w.get_duck_inspect() < 0 {
                     let selected = usize::from(w.get_training_preview_mode() == 2);
-                    // Preserve the exact displayed live Challenge/Random target across
-                    // inspection so generation/curriculum transitions never replace it.
-                    self.pinned_live_best = if self.best_lens.is_live() {
+                    // Preserve the exact displayed live Challenge/Random or external-run
+                    // target across inspection so generation/rotation transitions never replace it.
+                    let best_is_external = self
+                        .resolved_best_target()
+                        .and_then(|t| t.external_run_name)
+                        .is_some();
+                    self.pinned_live_best = if self.best_lens.is_live() || best_is_external {
                         self.playing[1]
                             .as_ref()
                             .map(|p| (p.target().clone(), p.entrance_right()))
@@ -1111,6 +1483,7 @@ impl View {
         {
             self.refresh_challenge_case();
         }
+        let best_pattern = self.best_pane_pattern();
         if self.best_lens == BestLens::Random
             && self.compare.is_none()
             && self.pinned_live_best.is_none()
@@ -1118,10 +1491,11 @@ impl View {
                 || (follow
                     && self
                         .random_course
-                        .is_some_and(|c| c.pattern() != self.active_pattern())))
+                        .is_some_and(|c| c.pattern() != best_pattern)))
         {
             self.roll_random_course();
         }
+        self.request_best_showcase_fetches();
         let Some(run_source) = &self.source else {
             return;
         };
@@ -1131,10 +1505,8 @@ impl View {
         let width = w.get_duck_replay_width().clamp(1, 1200) as u32;
         let height = w.get_duck_replay_height().max(1) as u32;
         let paired = self.compare.is_some();
-        let visible = [
-            wide && paired || selected == 0,
-            wide && paired || selected == 1,
-        ];
+        let two_panes = wide && (paired || self.split_view);
+        let visible = [two_panes || selected == 0, two_panes || selected == 1];
 
         // Resolve desired PlaybackTarget for each visible pane.
         let targets: [Option<(PlaybackTarget, bool)>; 2] = if let Some(compare) = &self.compare {
@@ -1248,6 +1620,43 @@ impl View {
                     && !(i == 1 && self.pinned_live_best.is_some())
                 {
                     self.pinned[i] = self.latest[i].clone();
+                }
+                if i == 1
+                    && let Some(resolved_best) = self.resolved_best_target()
+                    && let Some(ext_name) = resolved_best.external_run_name.as_deref()
+                {
+                    if let Some((target, side)) = &self.pinned_live_best {
+                        *out = Some((target.clone(), *side));
+                        continue;
+                    }
+                    if let Some(cached) = self.best_showcase.get(ext_name) {
+                        let case = match self.best_lens {
+                            BestLens::Best => cached.case,
+                            BestLens::Random => self
+                                .random_course
+                                .filter(|c| c.pattern() == cached.pattern)
+                                .unwrap_or(cached.case),
+                            BestLens::Challenge => self
+                                .current_challenge_key()
+                                .and_then(|k| self.challenge.cached(&k))
+                                .unwrap_or(cached.case),
+                        };
+                        let label = format!(
+                            "{} · {}",
+                            self.best_lens.label(),
+                            short_label(&resolved_best.display_label)
+                        );
+                        *out = Some((
+                            PlaybackTarget::LiveGenome {
+                                label,
+                                generation: cached.champion_gen,
+                                genome: Arc::clone(&cached.genome),
+                                case,
+                            },
+                            case.entrance_right(),
+                        ));
+                    }
+                    continue;
                 }
                 if i == 1 && self.best_lens == BestLens::Challenge {
                     // Preserve an inspected Challenge target verbatim across curriculum/generation updates.
@@ -1505,6 +1914,9 @@ impl View {
                     .iter()
                     .all(|p| p.as_ref().is_some_and(Playback::terminal));
             let mut advance_random = false;
+            let mut advance_showcase = false;
+            let can_rotate_active = self.best_source == BestSource::AllActive
+                && self.active_best_candidates().len() > 1;
             for (i, player) in self.playing.iter_mut().enumerate() {
                 let Some(player) = player else {
                     continue;
@@ -1521,6 +1933,14 @@ impl View {
                         if !paired
                             && !manual
                             && i == 1
+                            && w.get_training_preview_follow()
+                            && focused.is_none()
+                            && can_rotate_active
+                        {
+                            advance_showcase = true;
+                        } else if !paired
+                            && !manual
+                            && i == 1
                             && self.best_lens == BestLens::Random
                             && w.get_training_preview_follow()
                             && focused.is_none()
@@ -1532,9 +1952,35 @@ impl View {
                     }
                 }
             }
-            if advance_random {
+            if advance_showcase {
+                let cands = self.active_best_candidates();
+                if cands.len() > 1 {
+                    self.best_rotation_idx = (self.best_rotation_idx + 1) % cands.len();
+                }
+                if self.best_lens == BestLens::Random {
+                    self.roll_random_course();
+                } else {
+                    self.random_course = None;
+                }
+                self.playing[1] = None;
+                self.request_best_showcase_fetches();
+                self.sync_compare_properties(w);
+            } else if advance_random {
                 let case = self.roll_random_course();
-                if let Ok((champ_gen, champ_genome)) = self.load_current_champion()
+                if let Some((cached, label)) = self.active_best_cached() {
+                    if let Ok(next_player) = Playback::new_live(
+                        format!("Random · {}", short_label(&label)),
+                        cached.champion_gen,
+                        Arc::clone(&cached.genome),
+                        case,
+                        C3Lesion::None,
+                        Arc::clone(&self.inspect_active),
+                    ) {
+                        self.playing[1] = Some(next_player);
+                    } else if let Some(player) = &mut self.playing[1] {
+                        player.reset();
+                    }
+                } else if let Ok((champ_gen, champ_genome)) = self.load_current_champion()
                     && let Ok(next_player) = Playback::new_live(
                         "Random".into(),
                         champ_gen,
@@ -1658,6 +2104,7 @@ impl View {
                 publish_decision(w, player, self.brain_save_notice.as_deref());
             }
         }
+        self.sync_pane_tasks(w);
     }
 }
 

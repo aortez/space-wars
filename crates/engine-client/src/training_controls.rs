@@ -187,6 +187,22 @@ fn install_inner(
         }
     });
     let weak = window.as_weak();
+    let duck_runs_pin_best = duck.client.clone();
+    window.on_duck_runs_pin_best(move |index| {
+        if let Some(window) = weak.upgrade() {
+            duck_runs_pin_best.runs_pin_best(&window, index);
+        }
+    });
+    let weak = window.as_weak();
+    let duck_active_chip = duck.client.clone();
+    window.on_duck_select_active_chip(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_active_chip.select_active_chip(&window, index)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
     let duck_runs_q_resume = duck.client.clone();
     window.on_duck_runs_queue_resume(move |index| {
         if let Some(window) = weak.upgrade()
@@ -281,6 +297,7 @@ fn install_inner(
                     id.as_str(),
                     "training.preview.current"
                         | "training.preview.best"
+                        | "training.preview.split"
                         | "training.pause"
                         | "training.resume"
                         | "training.stop"
