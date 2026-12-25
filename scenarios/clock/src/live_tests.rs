@@ -35,6 +35,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
                         fonts: Default::default(),
                         time_format,
                         show_date: bits % 2 != 0,
+                        week_start: ClockWeekStart::ALL[(bits >> 3) % ClockWeekStart::ALL.len()],
                         event_profile,
                         marquee_preset,
                         rain_amount: ClockRainAmount::ALL[bits % ClockRainAmount::ALL.len()],
@@ -73,6 +74,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
                             santa: bits & 2097152 != 0,
                             new_year: bits & 4194304 != 0,
                             counting_sheep: bits & 8388608 != 0,
+                            calendar: bits & 16777216 != 0,
                         },
                     };
                     assert_eq!(
@@ -128,7 +130,14 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
         ClockAction::decode(&ClockAction::configure(longest)),
         Some(ClockAction::Configure(longest))
     );
-    // The previous version carried the switches in 16 bits.
+    let mut pre_calendar = payload.clone();
+    pre_calendar[0] = 22;
+    pre_calendar.remove(21);
+    assert_eq!(
+        ClockAction::decode(&Action::scenario(kind, pre_calendar)),
+        None
+    );
+    // Version 15 carried the switches in 16 bits.
     let mut previous_version = payload.clone();
     previous_version[0] = 15;
     previous_version.drain(6..8);
@@ -142,7 +151,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
     for (offset, invalid) in [
         (2, 13),
         (3, 3),
-        (7, 1),
+        (7, 2),
         (7, 0x80),
         (8, 255),
         (9, 4),
@@ -154,6 +163,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
         (18, 3),
         (19, ClockAfterglow::ALL.len() as u8),
         (20, ClockLifePreset::ALL.len() as u8),
+        (21, ClockWeekStart::ALL.len() as u8),
     ] {
         let mut bytes = payload.clone();
         bytes[offset] = invalid;
@@ -190,6 +200,7 @@ fn live_settings_preserve_falling_physics_and_reform_to_the_new_format() {
         fonts: Default::default(),
         time_format: ClockTimeFormat::TwelveHour,
         show_date: true,
+        week_start: ClockWeekStart::Sunday,
         event_profile: ClockEventProfile::Off,
         events: ClockEvents {
             falling: false,
@@ -216,6 +227,7 @@ fn live_settings_preserve_falling_physics_and_reform_to_the_new_format() {
             santa: false,
             new_year: false,
             counting_sheep: false,
+            calendar: false,
         },
         marquee_preset: ClockMarqueePreset::default(),
         rain_amount: ClockRainAmount::Varied,

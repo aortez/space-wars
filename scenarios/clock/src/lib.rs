@@ -104,11 +104,11 @@ pub use digits::{
 
 pub use chess::RemoteRole as ClockChessRemoteRole;
 use engine_common::{
-    Action, ClockAfterglow, ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventKind,
-    ClockEventProfile, ClockEvents, ClockFont, ClockFontPool, ClockFontSettings, ClockLampMode,
-    ClockLifePreset, ClockMarqueeMessage, ClockMarqueePreset, ClockRainAmount, ClockSettings,
-    ClockSnowAmount, ClockTheme, ClockThemeChoice, ClockTimeFormat, Observation, RenderFrame,
-    Scenario, StepResult, TickModel,
+    Action, ClockAfterglow, ClockCalendarBlock, ClockCrowWaterTolerance, ClockDuckBrainMode,
+    ClockEventKind, ClockEventProfile, ClockEvents, ClockFont, ClockFontPool, ClockFontSettings,
+    ClockLampMode, ClockLifePreset, ClockMarqueeMessage, ClockMarqueePreset, ClockRainAmount,
+    ClockSettings, ClockSnowAmount, ClockTheme, ClockThemeChoice, ClockTimeFormat, ClockWeekStart,
+    Observation, RenderFrame, Scenario, StepResult, TickModel,
 };
 pub use events::cell_swap::{CELL_SWAP_FADE_TICKS, CELL_SWAP_MAX_TICKS, CELL_SWAP_TICKS};
 pub use events::digit_slide::DIGIT_SLIDE_TICKS;
@@ -190,7 +190,7 @@ pub fn chess_uses_compact_face(aspect_ratio: f32) -> bool {
     Layout::new(aspect_ratio).compact_chess_face().is_some()
 }
 
-pub const CLOCK_ACTION_VERSION: u16 = 22;
+pub const CLOCK_ACTION_VERSION: u16 = 23;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
 pub const CLOCK_ACTION_CONFIGURE: u32 = 4;
@@ -209,7 +209,7 @@ pub const CLOCK_OBSERVATION_VERSION: u16 = 2;
 const DEFAULT_ASPECT_RATIO: f32 = 800.0 / 480.0;
 const MIN_ASPECT_RATIO: f32 = 0.25;
 const MAX_ASPECT_RATIO: f32 = 4.0;
-const CONFIGURE_HEADER: usize = 21;
+const CONFIGURE_HEADER: usize = 22;
 const MIN_CONFIGURE_BYTES: usize = CONFIGURE_HEADER + 1;
 const MAX_CONFIGURE_BYTES: usize = CONFIGURE_HEADER + engine_common::MAX_CLOCK_MESSAGE_BYTES;
 
@@ -250,6 +250,24 @@ impl ClockReading {
     pub const fn with_date(mut self, date: ClockDate) -> Self {
         self.date = Some(date);
         self
+    }
+
+    /// The time `reading` tells, as the face shows it in `format`: 14:05, or
+    /// 2:05 PM.
+    pub fn time_label(self, format: ClockTimeFormat) -> String {
+        match format {
+            ClockTimeFormat::TwentyFourHour => {
+                format!("{:02}:{:02}", self.hour(), self.minute())
+            }
+            ClockTimeFormat::TwelveHour => {
+                let hour = match self.hour() % 12 {
+                    0 => 12,
+                    hour => hour,
+                };
+                let meridiem = if self.hour() < 12 { "AM" } else { "PM" };
+                format!("{hour}:{:02} {meridiem}", self.minute())
+            }
+        }
     }
 
     pub const fn date(self) -> Option<ClockDate> {
@@ -313,6 +331,7 @@ impl ClockAction {
         payload.push(settings.snow_amount as u8);
         payload.push(settings.afterglow as u8);
         payload.push(settings.life_preset as u8);
+        payload.push(settings.week_start as u8);
         debug_assert_eq!(payload.len(), CONFIGURE_HEADER);
         payload.extend_from_slice(settings.marquee_message.as_str().as_bytes());
         Action::scenario(CLOCK_ACTION_CONFIGURE, payload)
@@ -447,6 +466,7 @@ impl ClockAction {
                         santa: on(ClockEventKind::Santa),
                         new_year: on(ClockEventKind::NewYear),
                         counting_sheep: on(ClockEventKind::CountingSheep),
+                        calendar: on(ClockEventKind::Calendar),
                     },
                     marquee_preset: *ClockMarqueePreset::ALL.get(usize::from(payload[8]))?,
                     rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[9]))?,
@@ -459,6 +479,7 @@ impl ClockAction {
                     life_preset: *ClockLifePreset::ALL.get(usize::from(payload[20]))?,
                     theme: *ClockThemeChoice::ALL.get(usize::from(payload[16]))?,
                     show_date: payload[10] != 0,
+                    week_start: *ClockWeekStart::ALL.get(usize::from(payload[21]))?,
                     marquee_message: std::str::from_utf8(&payload[CONFIGURE_HEADER..])
                         .ok()?
                         .parse()
@@ -592,6 +613,7 @@ pub struct ClockConfig {
     pub duck_course_pattern: Option<engine_common::ClockDuckCoursePattern>,
     pub time_format: ClockTimeFormat,
     pub show_date: bool,
+    pub week_start: ClockWeekStart,
     pub event_profile: ClockEventProfile,
     pub events: ClockEvents,
     pub marquee_preset: ClockMarqueePreset,
@@ -629,6 +651,7 @@ impl Default for ClockConfig {
             duck_course_pattern: None,
             time_format: ClockTimeFormat::TwentyFourHour,
             show_date: false,
+            week_start: ClockWeekStart::default(),
             event_profile: ClockEventProfile::default(),
             events: ClockEvents::default(),
             marquee_preset: ClockMarqueePreset::default(),
@@ -666,6 +689,7 @@ impl ClockConfig {
             duck_course_pattern: self.duck_course_pattern,
             time_format: self.time_format,
             show_date: self.show_date,
+            week_start: self.week_start,
             event_profile: self.event_profile,
             events: self.events,
             marquee_preset: self.marquee_preset,
@@ -695,6 +719,7 @@ pub struct ClockState {
     /// The look on the face, fading toward the theme the Clock wears (#457).
     look: theme::Look,
     date_label: Option<String>,
+    viewport: events::month::Viewport,
     display: DisplaySnapshot,
     segments: Vec<SegmentState>,
     // Who the lit digit cells are and what has happened to them. The face
@@ -1189,6 +1214,7 @@ impl ClockState {
             fonts: self.config.fonts,
             time_format: self.config.time_format,
             show_date: self.config.show_date,
+            week_start: self.config.week_start,
             event_profile: self.config.event_profile,
             events: self.config.events,
             marquee_preset: self.config.marquee_preset,
@@ -1219,6 +1245,7 @@ impl ClockState {
         self.config.fonts = settings.fonts;
         self.config.time_format = settings.time_format;
         self.config.show_date = settings.show_date;
+        self.config.week_start = settings.week_start;
         self.config.event_profile = settings.event_profile;
         if !settings.events.grass {
             self.ceiling.disable_delivery();
@@ -1275,7 +1302,10 @@ impl ClockState {
 
     /// Change geometry only between timed effects; visitors keep their worlds.
     fn apply_pending_font(&mut self) {
-        if (self.active_event.is_some() && !self.life_active() && !self.sheep_active())
+        if (self.active_event.is_some()
+            && !self.life_active()
+            && !self.sheep_active()
+            && !self.calendar_active())
             || !(self.font_change_pending || self.font_rotation_pending)
         {
             return;
@@ -1342,7 +1372,9 @@ impl ClockState {
             .as_ref()
             .map_or(SurfaceSource::Anchored, ActiveEvent::face_source);
         self.surfaces.reconcile(&self.segments, source);
-        if self.active_event.is_none() {
+        // Calendar covers the face without moving or holding any surfaces.
+        // A new reading or a resize still invalidates the anchored poses.
+        if self.active_event.is_none() || self.calendar_active() {
             let aspect_bits = self.aspect_ratio().to_bits();
             let blend_bits = self.chess_face_blend.to_bits();
             let key = (
@@ -1381,9 +1413,30 @@ impl ClockState {
         self.floor.mode()
     }
 
+    /// The logical viewport is needed for legibility even when the aspect
+    /// ratio has not changed. Aspect-only callers use the cabinet short side.
+    pub fn set_viewport(&mut self, width: f32, height: f32) {
+        self.resize(
+            normalize_aspect_ratio(width / height),
+            events::month::Viewport { width, height },
+        );
+    }
+
     pub fn set_aspect_ratio(&mut self, aspect_ratio: f32) {
         let aspect_ratio = normalize_aspect_ratio(aspect_ratio);
+        self.resize(aspect_ratio, events::month::Viewport::nominal(aspect_ratio));
+    }
+
+    fn resize(&mut self, aspect_ratio: f32, viewport: events::month::Viewport) {
+        let was_supported = self.viewport.fits();
+        if self.viewport != viewport {
+            self.viewport = viewport;
+            self.sync_calendar();
+        }
         if self.config.aspect_ratio == aspect_ratio {
+            if was_supported != viewport.fits() {
+                self.sync_event_schedule();
+            }
             return;
         }
         let previous = Layout::new(self.config.aspect_ratio);
@@ -1401,7 +1454,7 @@ impl ClockState {
         self.finish_chess_visit(Some(chess::Ending::Resized));
         self.chess_face_blend = 0.0;
         self.clear_stranded();
-        if self.active_event.is_some() {
+        if self.active_event.is_some() && !self.calendar_active() {
             self.finish_event();
         }
         let layout = Layout::new(aspect_ratio);
@@ -1758,7 +1811,7 @@ impl ClockState {
             accounting.refused += 1;
             Err(refusal)
         };
-        if self.life_active() || self.sheep_active() {
+        if self.life_active() || self.sheep_active() || self.calendar_active() {
             return refused(&mut self.spider_accounting, spider::SpiderRefusal::Blocked);
         }
         if self.spider.is_some() {
@@ -2687,9 +2740,62 @@ impl ClockState {
                 && (self.room_busy() || self.chess_invite_pending_until.is_some()))
     }
 
+    fn calendar_active(&self) -> bool {
+        matches!(self.active_event, Some(ActiveEvent::Calendar(_)))
+    }
+
+    /// A visitor cannot join a Calendar, nor can Calendar remove a visitor
+    /// or interrupt another performance. Ordinary explicit replacements can
+    /// give the face back first.
+    pub fn calendar_block(&self, kind: ClockEventKind) -> Option<ClockCalendarBlock> {
+        if self.calendar_active()
+            && (Self::comes_beside(kind)
+                || matches!(kind, ClockEventKind::Duck | ClockEventKind::Calendar))
+        {
+            return Some(ClockCalendarBlock::Active);
+        }
+        if kind != ClockEventKind::Calendar {
+            return None;
+        }
+        if self.reading.and_then(ClockReading::date).is_none() {
+            return Some(ClockCalendarBlock::NoDate);
+        }
+        if !self.viewport.fits() {
+            return Some(ClockCalendarBlock::TooSmall);
+        }
+        (self.room_busy() || self.chess_invite_pending_until.is_some())
+            .then_some(ClockCalendarBlock::Busy)
+    }
+
+    pub fn calendar_state(&self) -> Option<engine_common::ClockCalendarState> {
+        match &self.active_event {
+            Some(ActiveEvent::Calendar(event)) => Some(event.diagnostics()),
+            _ => None,
+        }
+    }
+
+    fn sync_calendar(&mut self) {
+        if let Some(ActiveEvent::Calendar(event)) = &mut self.active_event {
+            if let Some(reading) = self.reading
+                && reading.date().is_some()
+                && self.viewport.fits()
+            {
+                event.sync(
+                    reading,
+                    self.config.time_format,
+                    self.config.week_start,
+                    self.viewport,
+                );
+            } else {
+                self.finish_event();
+            }
+        }
+    }
+
     fn event_blocked(&self, kind: ClockEventKind) -> bool {
         self.event_blocked_by_life(kind)
             || self.event_blocked_by_sheep(kind)
+            || self.calendar_block(kind).is_some()
             || self.events_blocked_by_chess()
             || self.event_blocked_by_tanks(kind)
             || self.event_blocked_by_duck(kind)
@@ -3063,6 +3169,9 @@ impl ClockState {
                 None => ActivityRefusal::Duck,
             });
         }
+        if let Some(block) = self.calendar_block(kind) {
+            return Some(ActivityRefusal::Calendar(block));
+        }
         if self.event_blocked_by_life(kind) {
             return Some(if self.life_active() {
                 ActivityRefusal::Life
@@ -3128,8 +3237,18 @@ impl ClockState {
     }
 
     fn next_event(&mut self) {
-        if self.life_active() || self.sheep_active() {
+        if self.life_active() || self.sheep_active() || self.calendar_active() {
             self.finish_event();
+            return;
+        }
+        // Cycling with Calendar as the only choice is a Calendar request,
+        // including when a visit, open ceiling or missing date prevents it.
+        if self.config.events.calendar
+            && ClockEventKind::ALL
+                .into_iter()
+                .all(|kind| kind == ClockEventKind::Calendar || !self.config.events.enabled(kind))
+        {
+            self.preview_event(ClockEventKind::Calendar);
             return;
         }
         // Next sends the birds at the chess board home, and nothing else
@@ -3148,6 +3267,9 @@ impl ClockState {
             self.refuse_while_time_unknown();
             return;
         }
+        // Cycling normally closes an open ceiling. That must not turn a
+        // blocked Calendar into the chosen event in the same action.
+        let ceiling_open = self.ceiling.phase != ceiling::Phase::Closed;
         self.cancel_ceiling();
         if !self.heard_the_time() {
             return;
@@ -3156,7 +3278,11 @@ impl ClockState {
         let start = self.last_started_event.map_or(0, |kind| kind as usize + 1);
         let next = (0..kinds.len())
             .map(|offset| kinds[(start + offset) % kinds.len()])
-            .find(|kind| self.config.events.enabled(*kind) && !self.event_blocked(*kind));
+            .find(|kind| {
+                self.config.events.enabled(*kind)
+                    && !(ceiling_open && *kind == ClockEventKind::Calendar)
+                    && !self.event_blocked(*kind)
+            });
         let message = if let Some(kind) = next {
             // The preview path owns cancellation/restoration for every event.
             // Manual cycling ignores automatic cooldowns, not enabled switches.
@@ -3307,6 +3433,18 @@ impl ClockState {
             self.cancel_ceiling();
         }
         self.chess_face_blend = 0.0;
+        if kind == ClockEventKind::Calendar {
+            self.schedule.start(kind);
+            self.active_event = Some(ActiveEvent::Calendar(Box::new(
+                events::month::Calendar::new(
+                    self.reading.expect("Calendar needs a dated reading"),
+                    self.config.time_format,
+                    self.config.week_start,
+                    self.viewport,
+                ),
+            )));
+            return;
+        }
         if kind == ClockEventKind::CountingSheep {
             let course = self.sheep_course().expect("a clear course at admission");
             let layout = Layout::new(self.aspect_ratio());
@@ -3615,7 +3753,10 @@ impl ClockState {
             self.floor.release(kind);
             if matches!(
                 kind,
-                ClockEventKind::Tanks | ClockEventKind::Life | ClockEventKind::CountingSheep
+                ClockEventKind::Tanks
+                    | ClockEventKind::Life
+                    | ClockEventKind::CountingSheep
+                    | ClockEventKind::Calendar
             ) {
                 self.sync_event_schedule();
             }
@@ -4315,14 +4456,17 @@ impl ClockState {
                 self.sync_event_schedule();
             }
         }
+        let date_available_changed =
+            self.reading.and_then(ClockReading::date).is_some() != reading.date.is_some();
         self.reading = Some(reading);
+        self.sync_calendar();
         self.lamp_reading = Some(reading);
         if let Some(ActiveEvent::NewYear(event)) = &mut self.active_event {
             event.sync_reading(reading);
         }
         // The digit events come back into the schedule, which starts a fresh
         // wait if it is idle rather than fire a deadline that passed meanwhile.
-        if std::mem::take(&mut self.time_unknown) {
+        if std::mem::take(&mut self.time_unknown) || date_available_changed {
             self.sync_event_schedule();
         }
         self.show(next, minute_changed);
@@ -4342,6 +4486,7 @@ impl ClockState {
         self.time_unknown = true;
         self.reading = None;
         self.date_label = None;
+        self.sync_calendar();
         // The digit events leave the schedule until the time returns.
         self.sync_event_schedule();
         let next = DisplaySnapshot::unknown(self.display.font);
@@ -4464,12 +4609,22 @@ impl Scenario for ClockScenario {
             lamp_reading: None,
             look,
             date_label: None,
+            viewport: events::month::Viewport::nominal(normalize_aspect_ratio(config.aspect_ratio)),
             display: DisplaySnapshot::unsynchronized(),
             segments: digits::create_segments(),
             surfaces: digit_surfaces::SurfaceLedger::new(),
             published: Vec::new(),
             published_anchored: None,
-            schedule: EventSchedule::new(config.event_profile, config.events, seed),
+            // No date has arrived yet. Do not schedule an ineligible Calendar
+            // and then move the deadline at the first eligibility refresh.
+            schedule: EventSchedule::new(
+                config.event_profile,
+                ClockEvents {
+                    calendar: false,
+                    ..config.events
+                },
+                seed,
+            ),
             active_event: None,
             random_afterglow: ClockAfterglow::Off,
             floor: floor::FloorManager::default(),

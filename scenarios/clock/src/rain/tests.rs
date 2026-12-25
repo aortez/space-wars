@@ -676,6 +676,7 @@ fn clock_stays_live_while_raining_or_draining_and_pause_resize_replace_clean_up(
                     | ClockEventKind::Life
                     | ClockEventKind::Santa
                     | ClockEventKind::CountingSheep
+                    | ClockEventKind::Calendar
             ) {
                 // Refused previews leave the current event and its history alone.
                 assert_eq!((state.last_started_event, state.event_kind()), before);

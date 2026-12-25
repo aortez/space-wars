@@ -461,6 +461,7 @@ fn resize_and_preview_replacement_release_content_and_restore_latest_time() {
                     | ClockEventKind::Chess
                     | ClockEventKind::Life
                     | ClockEventKind::CountingSheep
+                    | ClockEventKind::Calendar
             )
         );
         state.set_aspect_ratio(0.75);

@@ -339,6 +339,9 @@ pub trait ClientScenario {
     fn clock_state(&self) -> Option<spacewars_control::ClockState> {
         None
     }
+    /// Keep the current month authoritative without advancing a paused scene.
+    fn refresh_paused_calendar(&mut self) {}
+
     fn trigger_clock_event(&mut self, _event: engine_common::ClockEventKind) {}
 
     fn apply_clock_presents(&mut self, _action: engine_common::ClockPresentsAction) {}

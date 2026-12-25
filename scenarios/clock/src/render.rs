@@ -37,6 +37,7 @@ mod magpie;
 mod marquee;
 mod meltdown;
 mod meridiem;
+pub(crate) mod month;
 mod new_year;
 mod presents;
 mod rain;
@@ -128,6 +129,7 @@ pub fn render_frame(state: &ClockState) -> RenderFrame {
     lamp::illuminate(&mut frame, state, Layout::new(state.aspect_ratio()));
     // A lightning flash lights the room, the spotlights' pools with it.
     lightning::flash(&mut frame, flash_level(state));
+    month::overlay(&mut frame, state);
     creature_art::trial_camera(state, &mut frame);
     frame
 }
@@ -143,7 +145,34 @@ fn flash_level(state: &ClockState) -> f32 {
 /// The frame as the scene draws it, before the spotlights light it.
 #[cfg(test)]
 pub(crate) fn render_unlit(state: &ClockState) -> RenderFrame {
-    compose(state)
+    let mut frame = compose(state);
+    month::overlay(&mut frame, state);
+    frame
+}
+
+// Fade the foreground only. The frame, lamps, canopy and date stay in place.
+fn fade_into(frame: &mut RenderFrame, room: RenderFrame, opacity: f32) {
+    for layer in room.layers {
+        for mut primitive in layer.primitives {
+            let (fill, stroke) = match &mut primitive {
+                RenderPrimitive::Circle(c) => (&mut c.fill, &mut c.stroke),
+                RenderPrimitive::Polygon(p) => (&mut p.fill, &mut p.stroke),
+                RenderPrimitive::Line(l) => {
+                    l.stroke.color.a *= opacity;
+                    frame.push_primitive(layer.z, primitive);
+                    continue;
+                }
+                RenderPrimitive::Text(_) => continue,
+            };
+            if let Some(fill) = fill {
+                fill.color.a *= opacity;
+            }
+            if let Some(stroke) = stroke {
+                stroke.color.a *= opacity;
+            }
+            frame.push_primitive(layer.z, primitive);
+        }
+    }
 }
 
 fn compose(state: &ClockState) -> RenderFrame {
@@ -167,6 +196,7 @@ fn compose(state: &ClockState) -> RenderFrame {
             }),
         );
     } else if state.config.show_date
+        && !state.calendar_active()
         && state.player_duck_session().is_none()
         && let Some(label) = state.date_label()
     {
@@ -282,6 +312,19 @@ fn compose(state: &ClockState) -> RenderFrame {
     residents(&mut frame, state, false);
     if let Some(view) = crate::grass::inspection::snapshot(state) {
         grass_inspection::render(&mut frame, &view, layout);
+    }
+    if let Some(crate::events::ActiveEvent::Calendar(event)) = &state.active_event {
+        // Only fade the visible face. Plants still see the same digit
+        // surfaces and light, even while the calendar is fully opaque.
+        let opacity = 1.0 - event.opacity();
+        if opacity > 0.0 {
+            let mut face = RenderFrame::default();
+            render_segments(&mut face, state, layout);
+            render_colon(&mut face, state, layout);
+            render_meridiem(&mut face, state, layout);
+            fade_into(&mut frame, face, opacity);
+        }
+        return frame;
     }
     if let Some(crate::events::ActiveEvent::Tanks(event)) = &state.active_event {
         tanks::render(

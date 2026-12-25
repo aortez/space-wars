@@ -143,7 +143,7 @@ pub fn run(client: &ControlClient, command: ClockCommand) -> Result<(), CliError
             } else {
                 for event in state.events {
                     println!(
-                        "{} — {} ({}, {} ticks; trigger={}, automatic={}, reuse delay={} ticks, ready at={}, blocked by duck={}, blocked by crow={}, blocked by tanks={}, blocked by spider={}, blocked by chess={}, blocked by Life={}, blocked by sheep={}, blocked by arena={}, blocked by unknown time={})",
+                        "{} — {} ({}, {} ticks; trigger={}, automatic={}, reuse delay={} ticks, ready at={}, blocked by duck={}, blocked by crow={}, blocked by tanks={}, blocked by spider={}, blocked by chess={}, blocked by Life={}, blocked by sheep={}, calendar={}, blocked by arena={}, blocked by unknown time={})",
                         event.kind.as_str(),
                         event.label,
                         event.effect,
@@ -159,6 +159,9 @@ pub fn run(client: &ControlClient, command: ClockCommand) -> Result<(), CliError
                         event.blocked_by_chess,
                         event.blocked_by_life,
                         event.blocked_by_sheep,
+                        event
+                            .blocked_by_calendar
+                            .map_or("clear", |block| block.notice()),
                         event
                             .blocked_by_arena
                             .map_or("none", ClockArenaUnavailable::as_str),
@@ -615,6 +618,17 @@ fn print_state(state: &ClockState, json: bool) -> Result<(), CliError> {
                 s.drained,
                 s.reclaimed_snow,
                 s.reclaimed_water
+            );
+        }
+        if let Some(month) = &state.calendar {
+            let [year, day_month, day] = month.date;
+            println!(
+                "  Calendar  {year:04}-{day_month:02}-{day:02} {}  {} first  {} at tick {}  opacity {}‰",
+                month.time,
+                month.week_start.label(),
+                month.phase,
+                month.ticks,
+                month.opacity_milli
             );
         }
         if let Some(sheep) = &state.counting_sheep {

@@ -369,6 +369,15 @@ fn manual_requests_add_one_spider_and_busy_ones_report_why() {
 
 #[test]
 fn exclusion_runs_both_ways_for_every_kind() {
+    let dated = || {
+        let mut state = visited(ASPECT, ClockFont::Classic, 1);
+        state.config.events = ClockEvents::default();
+        state.apply_reading(
+            reading(12, 39, 58).with_date(crate::ClockDate::new(2026, 10, 16).unwrap()),
+            false,
+        );
+        state
+    };
     for kind in ClockEventKind::ALL {
         if matches!(
             kind,
@@ -377,8 +386,7 @@ fn exclusion_runs_both_ways_for_every_kind() {
             continue;
         }
         // The event first: the spider comes in beside it or waits for it.
-        let mut state = visited(ASPECT, ClockFont::Classic, 1);
-        state.config.events = ClockEvents::default();
+        let mut state = dated();
         preview(&mut state, kind);
         assert_eq!(state.event_kind(), Some(kind));
         assert_eq!(
@@ -395,8 +403,7 @@ fn exclusion_runs_both_ways_for_every_kind() {
         assert_eq!(state.event_kind(), Some(kind), "{kind:?}: left running");
 
         // The spider first: the event comes in beside it or waits for it.
-        let mut state = visited(ASPECT, ClockFont::Classic, 1);
-        state.config.events = ClockEvents::default();
+        let mut state = dated();
         preview(&mut state, ClockEventKind::Spider);
         let before = state.spider_state();
         assert_eq!(

@@ -92,6 +92,7 @@ fn next_event_cycles_compatible_events_and_blocked_previews_do_not_evict_anythin
                         | ClockEventKind::Life
                         | ClockEventKind::Santa
                         | ClockEventKind::CountingSheep
+                        | ClockEventKind::Calendar
                 )
             })
             .filter(|k| cycle == 0 || *k != ClockEventKind::Crow)

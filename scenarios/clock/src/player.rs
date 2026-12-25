@@ -100,6 +100,7 @@ impl ClockState {
                     | ClockEventKind::Santa
                     | ClockEventKind::Life
                     | ClockEventKind::CountingSheep
+                    | ClockEventKind::Calendar
             ) || (kind == ClockEventKind::Meltdown
                 && self.config.water_lab != ClockWaterLab::Off))
     }
@@ -132,6 +133,7 @@ impl ClockState {
             santa: enabled(ClockEventKind::Santa),
             new_year: enabled(ClockEventKind::NewYear),
             counting_sheep: enabled(ClockEventKind::CountingSheep),
+            calendar: enabled(ClockEventKind::Calendar),
         };
         self.schedule
             .configure(self.config.event_profile, effective);
@@ -146,7 +148,11 @@ impl ClockState {
     pub(super) fn toggle_player_duck(&mut self, player: u8) {
         // A player's duck is the room's own business, so it comes and goes
         // whether or not the clock knows the time.
-        if !self.heard_the_time() || self.life_active() || self.sheep_active() {
+        if !self.heard_the_time()
+            || self.life_active()
+            || self.sheep_active()
+            || self.calendar_active()
+        {
             return;
         }
         if self.event_kind() == Some(ClockEventKind::Tanks) {
@@ -196,6 +202,11 @@ impl ClockState {
         use crate::{ActivityOutcome as Outcome, ActivityRefusal as Refusal};
         if !self.heard_the_time() {
             return ActivityOutlook::Refused(Refusal::NoTime);
+        }
+        if self.calendar_active() {
+            return ActivityOutlook::Refused(Refusal::Calendar(
+                engine_common::ClockCalendarBlock::Active,
+            ));
         }
         if self.life_active() {
             return ActivityOutlook::Refused(Refusal::Life);

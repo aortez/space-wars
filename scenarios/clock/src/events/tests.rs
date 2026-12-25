@@ -28,6 +28,7 @@ fn catalog_covers_every_kind_once_and_has_bounded_timing() {
             ClockEventKind::Santa => santa::VISIT_TICKS,
             ClockEventKind::NewYear => new_year::TOTAL_TICKS,
             ClockEventKind::CountingSheep => sheep::VISIT_TICKS,
+            ClockEventKind::Calendar => month::TOTAL_TICKS,
             _ => 12 * 60,
         };
         assert!(definition.duration_ticks > 0 && definition.duration_ticks <= max_duration);
@@ -89,6 +90,7 @@ fn automatic_selection_respects_enablement_and_each_events_reuse_delay() {
             santa: kind == ClockEventKind::Santa,
             new_year: kind == ClockEventKind::NewYear,
             counting_sheep: kind == ClockEventKind::CountingSheep,
+            calendar: kind == ClockEventKind::Calendar,
         };
         let mut schedule = EventSchedule::new(ClockEventProfile::Demo, enabled, 2);
         let wait = schedule.next_event_tick.unwrap();
@@ -142,6 +144,7 @@ fn off_and_an_empty_enabled_set_never_schedule_automatic_events() {
                 santa: false,
                 new_year: false,
                 counting_sheep: false,
+                calendar: false,
             },
         ),
     ] {
@@ -203,6 +206,7 @@ fn slide_only_configuration_never_schedules_periodic_work() {
         santa: false,
         new_year: false,
         counting_sheep: false,
+        calendar: false,
     };
     let mut schedule = EventSchedule::new(ClockEventProfile::Calm, events, 4);
     assert_eq!(schedule.next_event_tick, None);
@@ -272,6 +276,7 @@ fn demo_smoke_seed_resident_id_does_not_imply_active_lifecycle() {
         cocoa: false,
         life: false,
         counting_sheep: false,
+        calendar: false,
         ..ClockEvents::default()
     };
     let mut schedule = EventSchedule::new(ClockEventProfile::Demo, enabled, 4242);

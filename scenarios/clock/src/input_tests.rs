@@ -11,7 +11,9 @@ fn ready(profile: ClockEventProfile) -> ClockState {
     ClockScenario::step(
         &mut state,
         &[ClockAction::set_reading(
-            ClockReading::new(8, 8, 0).unwrap(),
+            ClockReading::new(8, 8, 0)
+                .unwrap()
+                .with_date(ClockDate::new(2026, 10, 16).unwrap()),
         )],
         Duration::ZERO,
     );
@@ -68,6 +70,7 @@ fn next_cycles_enabled_events_in_all_profiles_without_changing_preferences() {
                             | ClockEventKind::Life
                             | ClockEventKind::Santa
                             | ClockEventKind::CountingSheep
+                            | ClockEventKind::Calendar
                     )
             })
             .collect();
@@ -119,6 +122,7 @@ fn no_enabled_events_is_a_bounded_noop_and_feedback_expires_only_while_running()
         santa: false,
         new_year: false,
         counting_sheep: false,
+        calendar: false,
     };
     next(&mut state);
     assert_eq!(state.event_id(), 0);
@@ -147,7 +151,9 @@ fn replacing_each_live_event_recovers_its_resources_and_keeps_the_latest_time() 
         for _ in 0..90 {
             ClockScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
         }
-        let reading = ClockReading::new(13, 42, 15).unwrap();
+        let reading = ClockReading::new(13, 42, 15)
+            .unwrap()
+            .with_date(ClockDate::new(2026, 10, 16).unwrap());
         ClockScenario::step(
             &mut state,
             &[ClockAction::set_reading(reading)],
@@ -180,13 +186,17 @@ fn replacing_each_live_event_recovers_its_resources_and_keeps_the_latest_time() 
             santa: false,
             new_year: false,
             counting_sheep: false,
+            calendar: false,
         };
         ClockScenario::step(
             &mut state,
             &[ClockAction::configure(settings)],
             Duration::ZERO,
         );
-        if matches!(kind, ClockEventKind::Life | ClockEventKind::CountingSheep) {
+        if matches!(
+            kind,
+            ClockEventKind::Life | ClockEventKind::CountingSheep | ClockEventKind::Calendar
+        ) {
             next(&mut state);
             assert_eq!(state.event_kind(), None);
             assert_eq!(state.reading(), Some(reading));
@@ -297,6 +307,7 @@ fn next_after_automatic_or_preview_events_follows_the_last_started_kind() {
             santa: true,
             new_year: true,
             counting_sheep: true,
+            calendar: true,
         };
         ClockScenario::step(
             &mut state,
@@ -314,7 +325,7 @@ fn next_after_automatic_or_preview_events_follows_the_last_started_kind() {
             ClockEventKind::Tanks => ClockEventKind::Snow,
             ClockEventKind::Chess => ClockEventKind::Chess,
             ClockEventKind::Cocoa => ClockEventKind::Santa,
-            ClockEventKind::Life | ClockEventKind::CountingSheep => kind,
+            ClockEventKind::Life | ClockEventKind::CountingSheep | ClockEventKind::Calendar => kind,
             ClockEventKind::Santa => ClockEventKind::NewYear,
             ClockEventKind::NewYear => ClockEventKind::Falling,
             _ => ClockEventKind::ALL[(kind as usize + 1) % ClockEventKind::ALL.len()],
