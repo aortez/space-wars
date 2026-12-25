@@ -153,7 +153,13 @@ impl Evergreen {
             );
         }
         for piece in &self.offcuts {
-            let pose = Frame::of(world, piece.body);
+            let Some(motion) = world.motion(piece.body) else {
+                continue;
+            };
+            let pose = Frame {
+                at: motion.position,
+                angle: motion.angle,
+            };
             // Loose cargo crosses the face in the same plane as the hand.
             let layer = crate::render::CREATURE_LAYER;
             // A plank can come off either face of a quarter-turned block.

@@ -129,6 +129,15 @@ impl Stranded {
 }
 
 impl Workshop {
+    /// Open exit direction out from under a completed treehouse eave, if the
+    /// pilot is currently occupying a treehouse.
+    pub(in crate::stranded) fn home_exit_side(&self) -> Option<f32> {
+        let Home::Tree(tree) = &self.house.as_ref()?.home else {
+            return None;
+        };
+        Some(tree.site.side)
+    }
+
     #[cfg(test)]
     pub(in crate::stranded) fn site(&self) -> Option<ShelterSite> {
         let plan = self.house.as_ref()?;

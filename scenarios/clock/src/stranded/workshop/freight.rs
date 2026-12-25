@@ -339,6 +339,12 @@ impl Workshop {
 impl Stranded {
     /// The grove becomes mutable after the decisions for this tick.
     pub(crate) fn finish_plank(&mut self, world: &mut PhysicsWorld, grove: &mut [Evergreen]) {
+        if let Some(prep) = self.launch_prep.as_mut() {
+            if !prep.cut_stock(&self.spaceling, world, grove, self.facing) {
+                self.pause_launch_prep(world);
+            }
+            return;
+        }
         let Some(shop) = self.workshop.as_mut() else {
             return;
         };

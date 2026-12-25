@@ -1,5 +1,8 @@
+use super::wood::drop_tree;
+use super::wood::step::{advance_clock, first_shower_after};
 use super::*;
-use crate::stranded::launch::{self, POST_PROOF_CHARGE, PadLaunch};
+use crate::stranded::launch::{self, POST_PROOF_CHARGE, PadLaunch, PrepStage};
+use crate::stranded::workshop::Stage as WorkshopStage;
 use engine_common::{ClockLaunchStage, ClockRainAmount};
 use engine_rapier::{
     spaceling::{
@@ -8,7 +11,7 @@ use engine_rapier::{
     },
     thruster::{self, tank},
     tree::LooseWood,
-    world::{BodySpec, ColliderSpec},
+    world::{BodySpec, ColliderSpec, JointId},
 };
 
 fn launch_clock(aspect: f32, seed: u64) -> ClockState {
@@ -536,4 +539,233 @@ fn clock_launch_renders_on_pad_during_ascent_and_after_departure() {
             .sum::<usize>()
             > 40
     );
+}
+
+fn combat_treehouse_ready_for_launch() -> (ClockState, BodyId, BodyId, [JointId; 2], f32) {
+    // Real Clock tank battle -> shower -> fallen evergreen -> workshop proof
+    // burn -> horizontal mill -> 2-board treehouse -> settled in Work::Inside.
+    let mut state = first_shower_after(4. / 3., 41660, [12, 21, 6], advance_clock, 9 * SECOND);
+    drop_tree(&mut state, advance_clock);
+    for _ in 0..160 * SECOND {
+        if spaceling(&state)
+            .workshop
+            .as_ref()
+            .is_some_and(|w| w.stage == WorkshopStage::Inside)
+        {
+            break;
+        }
+        advance_clock(&mut state);
+    }
+    let shop = spaceling(&state)
+        .workshop
+        .as_ref()
+        .expect("workshop active inside treehouse");
+    assert_eq!(shop.stage, WorkshopStage::Inside);
+    let jet_body = shop.jet.body();
+    let mill_block = shop.stand.expect("clamped floor mill").timber.body;
+    let loft = shop.loft().expect("built real treehouse");
+    let house_pins = [loft.deck.foot, loft.roof.foot];
+    let world = state.arena.world().unwrap();
+    let mill_mass_before = world.body_mass(mill_block).unwrap();
+    assert!((mill_mass_before - 0.0525).abs() < 1e-5);
+    assert!(
+        house_pins
+            .iter()
+            .all(|&p| world.connection(p).is_some_and(|c| c.failure.is_none())),
+        "treehouse deck and roof must be pinned"
+    );
+    // Before 4 quiet minutes at home, the spaceling stays inside its treehouse.
+    for _ in 0..3 * SECOND {
+        advance_clock(&mut state);
+    }
+    assert!(spaceling(&state).launch_prep.is_none());
+    assert!(spaceling(&state).launch.is_none());
+    (state, jet_body, mill_block, house_pins, mill_mass_before)
+}
+
+#[test]
+fn living_clock_treehouse_spaceling_mills_fuel_board_and_launches_rocket_from_combat() {
+    let (mut state, jet_body, mill_block, house_pins, mill_mass_before) =
+        combat_treehouse_ready_for_launch();
+
+    // Advance quiet home dwell to HOME_DWELL_BEFORE_LAUNCH and let the living
+    // Clock run completely unassisted from treehouse -> floor mill -> saw 3rd
+    // board -> unclamp motor -> elevated launch trestle -> rocket departure!
+    spaceling_mut(&mut state).fast_forward_home_dwell();
+
+    let mut saw_descend = false;
+    let mut saw_mill = false;
+    let mut saw_unclamp = false;
+    let mut saw_trestle = false;
+    let mut last_prep = None;
+    let mut fuel_board_id = None;
+    let mut departed = false;
+
+    for step in 0..95 * SECOND {
+        advance_clock(&mut state);
+        let pilot = spaceling(&state);
+        if let Some(prep) = &pilot.launch_prep {
+            assert_ne!(
+                prep.stage,
+                PrepStage::Stopped,
+                "LaunchPrep halted unexpectedly at tick {step} (last={last_prep:?}, descend={saw_descend}, mill={saw_mill}, unclamp={saw_unclamp}, boards={}, feet={:?}, facing={}, jet={:?}, block={:?}, clamped={})",
+                prep.fuel_boards.len(),
+                pilot.feet,
+                pilot.facing,
+                state.arena.world().and_then(|w| w.motion(prep.jet.body())),
+                state
+                    .arena
+                    .world()
+                    .and_then(|w| w.motion(prep.stand.timber.body)),
+                state
+                    .arena
+                    .world()
+                    .is_some_and(|w| prep.stand.clamped(w, &prep.jet))
+            );
+            last_prep = Some(prep.stage);
+            match prep.stage {
+                PrepStage::DescendToMill => saw_descend = true,
+                PrepStage::MillPropellant => saw_mill = true,
+                PrepStage::UnclampMotor => {
+                    saw_unclamp = true;
+                    if fuel_board_id.is_none() {
+                        fuel_board_id = prep.fuel_boards.first().map(|b| b.body);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(pad) = &pilot.launch {
+            saw_trestle = true;
+            assert_eq!(
+                pad.jet.body(),
+                jet_body,
+                "launch must reuse the exact salvaged pod thruster from the duel"
+            );
+            let diag = pad.diagnostics();
+            assert_ne!(
+                diag.stage,
+                ClockLaunchStage::Stopped,
+                "Clock Launcher halted at tick {step}: {diag:?}"
+            );
+            if diag.departed {
+                departed = true;
+                break;
+            }
+        }
+    }
+
+    assert!(
+        saw_descend && saw_mill && saw_unclamp && saw_trestle,
+        "expected every living Clock Workshop->Launch stage: descend={saw_descend} mill={saw_mill} unclamp={saw_unclamp} trestle={saw_trestle}, prep={:?}, launch={:?}",
+        spaceling(&state).launch_prep.as_ref().map(|p| p.stage),
+        spaceling(&state).launch.as_ref().map(|p| p.diagnostics())
+    );
+    assert!(
+        departed,
+        "expected workshop-built rocket to depart Clock top: pad={:?}, feet={:?}, bounds_max_y={:.1}",
+        spaceling(&state)
+            .launch
+            .as_ref()
+            .map(|p| (p.pad_x, p.paused, p.diagnostics())),
+        spaceling(&state).feet,
+        Layout::new(state.aspect_ratio()).bounds_max.y
+    );
+    assert_eq!(state.stranded.accounting.rockets_launched, 1);
+
+    // Verify physical conservation: both 11.25 kg fuel boards (THIRD_DECK +
+    // resawn stub offcut) were consumed by FuelPress, the remaining workshop
+    // stub lost exactly 22.50 kg (52.50 -> 30.00 kg), and the 2-board
+    // treehouse stayed standing intact in the evergreen boughs!
+    let fuel_board = fuel_board_id.expect("sawed real THIRD_DECK Evergreen board");
+    assert!(crate::arena::ids::canonical::EVERGREEN.contains(&fuel_board.entity.value()));
+    let world = state.arena.world().unwrap();
+    assert!(
+        !world.contains_body(fuel_board),
+        "milled Evergreen fuel board should be consumed into propellant"
+    );
+    assert!(
+        !world.contains_entity(launch::FEEDSTOCK[1]),
+        "second resawn fuel board should also be consumed into propellant"
+    );
+    let remaining_mill_mass = world
+        .body_ids()
+        .into_iter()
+        .filter(|&id| crate::arena::ids::canonical::EVERGREEN.contains(&id.entity.value()))
+        .filter_map(|id| world.body_mass(id))
+        .find(|&m| (m - (mill_mass_before - 0.0225)).abs() < 1e-4);
+    assert!(
+        remaining_mill_mass.is_some(),
+        "expected remaining mill stub mass {:.5} t after cutting two 11.25 kg boards (original block {:?})",
+        mill_mass_before - 0.0225,
+        mill_block
+    );
+    assert!(
+        house_pins
+            .iter()
+            .all(|&p| world.connection(p).is_some_and(|c| c.failure.is_none())),
+        "treehouse should stay standing in evergreen boughs after rocket departure"
+    );
+
+    // Verify rendering succeeds cleanly during/after the progression.
+    let frame = ClockScenario::render_frame(&state);
+    assert!(
+        frame
+            .layers
+            .iter()
+            .map(|l| l.primitives.len())
+            .sum::<usize>()
+            > 40
+    );
+}
+
+#[test]
+fn living_clock_launch_prep_pauses_for_event_and_resumes_cleanly() {
+    let (mut state, jet_body, _, _, _) = combat_treehouse_ready_for_launch();
+    spaceling_mut(&mut state).fast_forward_home_dwell();
+
+    // Let LaunchPrep descend to the floor mill and begin milling propellant.
+    let mut reached_mill = false;
+    for _ in 0..25 * SECOND {
+        advance_clock(&mut state);
+        if spaceling(&state)
+            .launch_prep
+            .as_ref()
+            .is_some_and(|p| p.stage == PrepStage::MillPropellant)
+        {
+            reached_mill = true;
+            break;
+        }
+    }
+    assert!(reached_mill, "expected spaceling to descend to floor mill");
+
+    // Trigger a live ColorCycle event mid-prep -> pauses without losing motor,
+    // then resumes after the event ends all the way through rocket departure!
+    act(
+        &mut state,
+        ClockAction::preview_event(ClockEventKind::ColorCycle),
+    );
+    assert_eq!(state.event_kind(), Some(ClockEventKind::ColorCycle));
+
+    let mut saw_event_end = false;
+    let mut departed = false;
+    for _ in 0..120 * SECOND {
+        advance_clock(&mut state);
+        if state.event_kind().is_none() {
+            saw_event_end = true;
+        }
+        if let Some(pad) = &spaceling(&state).launch {
+            assert_eq!(pad.jet.body(), jet_body);
+            if pad.diagnostics().departed {
+                departed = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_event_end, "ColorCycle should finish");
+    assert!(
+        departed,
+        "LaunchPrep should resume after event and complete rocket departure"
+    );
+    assert_eq!(state.stranded.accounting.rockets_launched, 1);
 }

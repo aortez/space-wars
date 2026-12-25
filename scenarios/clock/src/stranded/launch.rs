@@ -26,6 +26,11 @@ use engine_rapier::{
 };
 use std::f32::consts::FRAC_PI_2;
 
+mod progression;
+pub(crate) use progression::LaunchPrep;
+#[cfg(test)]
+pub(crate) use progression::PrepStage;
+
 pub(crate) const LEFT_TRESTLE: PhysicsId = PhysicsId::new(canonical::STRANDED_LAUNCH.start);
 pub(crate) const RIGHT_TRESTLE: PhysicsId = PhysicsId::new(canonical::STRANDED_LAUNCH.start + 1);
 pub(crate) const CHEEK: PhysicsId = PhysicsId::new(canonical::STRANDED_LAUNCH.start + 2);
@@ -355,11 +360,14 @@ impl PadLaunch {
 
         let feedstock = if let Some(boards) = existing_boards {
             for (i, piece) in boards.iter().enumerate() {
-                let pos = Vec2::new(
-                    pad_x - 1.72,
-                    deck_y + (2 * i + 1) as f32 * FLOORBOARD_HALF.x,
-                );
-                if !world.set_pose(piece.body, pos, FRAC_PI_2, true) {
+                let flat_angle = if piece.half.x < piece.half.y {
+                    FRAC_PI_2
+                } else {
+                    0.0
+                };
+                let flat_half_y = piece.half.x.min(piece.half.y);
+                let pos = Vec2::new(pad_x - 1.72, deck_y + (2 * i + 1) as f32 * flat_half_y);
+                if !world.set_pose(piece.body, pos, flat_angle, true) {
                     return None;
                 }
                 world.set_velocity(piece.body, Vec2::ZERO, 0.0, true);
@@ -380,6 +388,7 @@ impl PadLaunch {
 
         let motor_pos = Vec2::new(pad_x, deck_y + thruster::HALF.x);
         let jet = if let Some(jet) = existing_jet {
+            world.set_body_enabled(jet.body(), true);
             if !world.set_pose(jet.body(), motor_pos, FRAC_PI_2, true) {
                 return None;
             }
@@ -677,7 +686,21 @@ impl Stranded {
                 pad.tool = Fastening::default();
                 if suit.grounded() && !suit.needs_get_up() && self.spaceling.energy() >= 0.85 {
                     let spot = pad.revisit_spot(world);
-                    self.fly(Place::Floor(spot));
+                    let destination = if self.reachable(world, spot) {
+                        spot
+                    } else {
+                        // Cross the Clock floor in two hops when the trestle
+                        // stands on the opposite bank from the workshop.
+                        let mid_x = (self.feet.x + spot.x) * 0.5;
+                        let drain = self.layout.drain_half_width() + 1.2;
+                        let safe_x = if mid_x.abs() < drain {
+                            drain * (spot.x - self.feet.x).signum()
+                        } else {
+                            mid_x
+                        };
+                        Vec2::new(safe_x, self.layout.floor_y)
+                    };
+                    self.fly(Place::Floor(destination));
                     self.launch = Some(pad);
                     return true;
                 }

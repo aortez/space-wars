@@ -428,10 +428,10 @@ impl Evergreen {
             self.settle_fragments(world, below);
         }
         self.offcuts.retain(|piece| {
-            if world
-                .body_solid_bounds(piece.body)
-                .is_some_and(|(_, max)| max.y < below)
-            {
+            let Some((_, max)) = world.body_solid_bounds(piece.body) else {
+                return false;
+            };
+            if max.y < below {
                 world.remove_entity(piece.body.entity);
                 return false;
             }
