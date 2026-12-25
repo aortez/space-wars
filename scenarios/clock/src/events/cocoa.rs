@@ -864,6 +864,7 @@ mod tests {
             cocoa: true,
             life: false,
             santa: false,
+            new_year: false,
         };
         let mut s = ClockScenario::init(
             ClockConfig {

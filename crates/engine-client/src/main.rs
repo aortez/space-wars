@@ -4858,6 +4858,7 @@ mod tests {
                     cocoa: false,
                     life: false,
                     santa: false,
+                    new_year: false,
                 },
                 marquee_preset: engine_common::ClockMarqueePreset::TextRibbon,
                 marquee_message: "CUSTOM TEXT".parse().unwrap(),

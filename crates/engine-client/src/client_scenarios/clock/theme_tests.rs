@@ -527,3 +527,105 @@ fn christmas_santa_duck_renders_hat_sack_and_presents_in_the_rasters_pixels() {
         save(&after_pixels, &format!("xmas-{size}-santa-presents.png"));
     }
 }
+
+#[test]
+fn new_years_eve_countdown_year_reveal_and_fireworks_render_in_rasters_pixels() {
+    use engine_common::ClockEventKind;
+    let dt = Duration::from_nanos(16_666_667);
+    let nye = ClockReading::new(23, 59, 50)
+        .unwrap()
+        .with_date(scenario_clock::ClockDate::new(2026, 12, 31).unwrap());
+    for viewport in [Viewport::new(800.0, 480.0), Viewport::new(1024.0, 768.0)] {
+        let size = format!("{}x{}", viewport.width, viewport.height);
+        let mut clock = face(
+            viewport,
+            ClockThemeChoice::Normal,
+            ClockTimeFormat::TwentyFourHour,
+        );
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::set_reading(nye)],
+            Duration::ZERO,
+        );
+        let (_, bare_pixels) = render(&clock, viewport);
+
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::preview_event(ClockEventKind::NewYear)],
+            Duration::ZERO,
+        );
+        // Step to countdown `3` (t = 7.15 s) to see the big centered glowing digit,
+        // expanding champagne shockwave ring, and floor spark fountains!
+        for _ in 0..428 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        assert_eq!(clock.state.event_kind(), Some(ClockEventKind::NewYear));
+        let (_, countdown_pixels) = render(&clock, viewport);
+        save(&countdown_pixels, &format!("nye-{size}-countdown.png"));
+
+        // Step across midnight into the opening triple-salvo burst while `2027`
+        // glows across all four slots (~11.35 s total -> ~1.35 s into show, peak bloom)!
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::set_reading(
+                ClockReading::new(0, 0, 0)
+                    .unwrap()
+                    .with_date(scenario_clock::ClockDate::new(2027, 1, 1).unwrap()),
+            )],
+            Duration::ZERO,
+        );
+        for _ in 0..255 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        let (_, year_pixels) = render(&clock, viewport);
+        save(&year_pixels, &format!("nye-{size}-2027-burst.png"));
+
+        // Step into the grand finale climax burst with live `00:00` time (~46.1 s total)!
+        for _ in 0..2095 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        assert_eq!(clock.state.event_kind(), Some(ClockEventKind::NewYear));
+        assert_eq!(
+            clock.state.display().digits,
+            [Some(0), Some(0), Some(0), Some(0)]
+        );
+        // Verify the underlying live segments actually rolled from 23:59 to 00:00
+        // (i.e. all 4 middle horizontal segments are unlit for `00:00`).
+        assert!(
+            clock
+                .state
+                .segments()
+                .iter()
+                .filter(|s| s.id.kind == scenario_clock::SegmentKind::Middle)
+                .all(|s| !s.lit),
+            "live segments must reflect 00:00 after the year reveal fades"
+        );
+        let (frames, finale_pixels) = render(&clock, viewport);
+        assert_eq!(frames, clock.render_frames(viewport));
+        save(&finale_pixels, &format!("nye-{size}-finale.png"));
+
+        let gold_or_color = |img: &slint::SharedPixelBuffer<slint::Rgb8Pixel>| {
+            img.as_slice()
+                .iter()
+                .filter(|p| {
+                    (p.r > 210 && p.g > 170 && p.b < 185)
+                        || (p.r > 200 && p.g < 90 && p.b < 110)
+                        || (p.r > 130 && p.g < 110 && p.b > 190)
+                        || (p.r < 90 && p.g > 190 && p.b > 90 && p.b < 170)
+                })
+                .count()
+        };
+        assert!(
+            gold_or_color(&countdown_pixels) > gold_or_color(&bare_pixels) + 200,
+            "{size}: countdown gold digits & pulse ring missing"
+        );
+        assert!(
+            gold_or_color(&year_pixels) > gold_or_color(&bare_pixels) + 400,
+            "{size}: 2027 champagne reveal & opening fireworks missing"
+        );
+        assert!(
+            gold_or_color(&finale_pixels) > gold_or_color(&bare_pixels) + 200,
+            "{size}: finale fireworks sparks missing"
+        );
+    }
+}

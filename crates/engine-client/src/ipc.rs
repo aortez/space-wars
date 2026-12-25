@@ -1976,6 +1976,7 @@ mod tests {
                 ClockEventKind::SlotMachine,
                 ClockEventKind::Coins,
                 ClockEventKind::Life,
+                ClockEventKind::NewYear,
             ]
         );
         for entry in &clock.events {

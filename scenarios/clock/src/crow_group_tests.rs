@@ -123,6 +123,7 @@ fn crows_leave_one_at_a_time_and_the_last_ends_the_visit_once() {
             cocoa: false,
             life: false,
             santa: false,
+            new_year: false,
         };
         state.configure(settings);
         for _ in 0..60 {

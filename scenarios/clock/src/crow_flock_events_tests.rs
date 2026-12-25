@@ -419,6 +419,7 @@ fn a_flock_carries_on_through_busy_requests_event_cycling_and_setting_changes() 
         cocoa: false,
         life: false,
         santa: false,
+        new_year: false,
     };
     let mut settings = state.settings();
     settings.events = only(true, false);

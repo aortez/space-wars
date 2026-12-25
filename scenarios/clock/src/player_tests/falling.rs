@@ -337,6 +337,7 @@ fn automatic_falling_is_available_and_its_first_frame_matches_shared_physics() {
         cocoa: false,
         life: false,
         santa: false,
+        new_year: false,
     };
     state.configure(settings);
     assert!(!state.automatic_events_suspended());

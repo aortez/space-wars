@@ -1183,9 +1183,9 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     assert_eq!((adjusted.get(), played.get()), (Some((2, -1)), Some(8)));
     // Up passes over the Visitors heading, and after Evergreen come Back and How
     // often.
-    window.set_ingame_clock_focus_index(12);
+    window.set_ingame_clock_focus_index(13);
     key(&window, Key::UpArrow);
-    assert_eq!(focus(), 10);
+    assert_eq!(focus(), 11);
     window.set_ingame_clock_focus_index(back() - 1);
     key(&window, Key::DownArrow);
     assert_eq!(focus(), back());
