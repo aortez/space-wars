@@ -324,7 +324,7 @@ impl SurfaceSortieState {
             }
             let rising = action.held && !self.damage.held[seat];
             self.damage.held[seat] = action.held;
-            if self.is_workshop_trial() || self.is_launch_trial() {
+            if self.is_workshop_trial() || self.is_launch_trial() || self.is_crewed_escape_trial() {
                 // The bench/launch valve reads the held button on every pulse.
                 continue;
             }

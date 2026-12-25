@@ -227,6 +227,14 @@ pub(super) fn frame_with_storage(
     }
     if let Some(pad) = observation.heavy_launch {
         draw_heavy_launch(&mut frame, pad);
+        if pad.orbital_target && !pad.boarded {
+            draw_orbital_rendezvous_guides(
+                &mut frame,
+                pad,
+                state.ship_hatches(player),
+                observation.position,
+            );
+        }
     }
     if state.surface_comparison.is_some() {
         for (&index, terrain) in &state.world.terrain.planets {
@@ -1310,5 +1318,76 @@ fn draw_heavy_launch(frame: &mut RenderFrame, pad: HeavyLaunchObservation) {
     for pin in pad.sills.into_iter().chain([pad.lock_pin]).flatten() {
         layer.disc(pin, 0.07, LIGHT);
         layer.disc(pin, 0.05, ORANGE);
+    }
+}
+
+fn draw_orbital_rendezvous_guides(
+    frame: &mut RenderFrame,
+    pad: HeavyLaunchObservation,
+    hatches: Option<[Vec2; 2]>,
+    pilot_pos: Vec2,
+) {
+    let ring =
+        |frame: &mut RenderFrame, center: Vec2, radius: f32, color: RenderColor, width: f32| {
+            const SEGMENTS: usize = 20;
+            for i in 0..SEGMENTS {
+                let a0 = core::f32::consts::TAU * (i as f32) / (SEGMENTS as f32);
+                let a1 = core::f32::consts::TAU * ((i + 1) as f32) / (SEGMENTS as f32);
+                line(
+                    frame,
+                    8,
+                    center + Vec2::from_radians(a0) * radius,
+                    center + Vec2::from_radians(a1) * radius,
+                    color,
+                    width,
+                );
+            }
+        };
+    if let Some(hatches) = hatches {
+        let nearest = pad.target_hatch;
+        for hatch in hatches {
+            let is_nearest = nearest.is_some_and(|h| h.distance_to(hatch) < 0.5);
+            let color = if pad.orbital_ready && is_nearest {
+                RenderColor::rgb(0.35, 1.0, 0.55)
+            } else if is_nearest {
+                CYAN
+            } else {
+                RenderColor::rgba(0.25, 0.93, 0.8, 0.45)
+            };
+            ring(frame, hatch, 1.5, color, if is_nearest { 2.0 } else { 1.2 });
+            if pad.airborne && !pad.harnessed && is_nearest {
+                // Show the physical 5.0 m EVA boarding envelope around the active airlock.
+                ring(
+                    frame,
+                    hatch,
+                    ORBITAL_BOARDING_RANGE,
+                    RenderColor::rgba(0.25, 0.93, 0.8, 0.35),
+                    1.0,
+                );
+            }
+        }
+    }
+    // Subtle bearing chevron near the pilot pointing toward the orbiting starship
+    // while waiting for the launch window or climbing toward rendezvous.
+    if (pad.ready || pad.airborne)
+        && let Some(target) = pad.target_hatch.or(pad.target_ship)
+    {
+        let to_target = target - pilot_pos;
+        let dist = to_target.length();
+        if dist > 8.0 {
+            let dir = to_target / dist;
+            let perp = Vec2::new(-dir.y, dir.x);
+            let offset = if pad.airborne { 3.2 } else { 1.9 };
+            let tip = pilot_pos + dir * (offset + 0.85);
+            let base = pilot_pos + dir * offset;
+            let wing = perp * 0.45;
+            let color = if pad.orbital_ready {
+                RenderColor::rgb(0.35, 1.0, 0.55)
+            } else {
+                CYAN
+            };
+            line(frame, 9, base - wing, tip, color, 2.0);
+            line(frame, 9, base + wing, tip, color, 2.0);
+        }
     }
 }
