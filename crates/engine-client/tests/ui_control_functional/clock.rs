@@ -2930,6 +2930,7 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
         // are driven by injected core readings.
         let state = harness.activate_launcher_clock("launcher.settings.clock.digit-slide", &state);
         let state = harness.activate_launcher_clock("launcher.settings.clock.santa", &state);
+        let state = harness.activate_launcher_clock("launcher.settings.clock.new-year", &state);
         // This real-time UI smoke checks timed-event cadence. Resident-actor
         // scheduling/composition is covered at exact ticks in headless tests.
         let state =

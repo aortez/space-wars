@@ -8217,8 +8217,10 @@ digit block of the old year in mid-air with arcing shells, fireballs,
 shockwaves, and vaporizing shards. Once the last block of the old year is blown
 away, the four digits of the new year (`2027`) roll mechanically into place
 slot-by-slot at full brightness in champagne gold as an opening triple-salvo
-fireworks fan erupts overhead. After a twin skyward salute, the tanks beam back
-out and `2027` rolls mechanically back to live `00:00` time across a 42-second
+fireworks fan erupts overhead. After a twin skyward salute and tank beam-out,
+Clock's Marquee ribbon sweeps `2027` off to the left and scrolls
+`2027, AHH YEAHHH!` once across the face while fireworks burst overhead, then
+sweeps live `00:00` time cleanly back in from the right into the 42-second
 multi-salvo fireworks show (Chrysanthemum, Double Ring, Golden Willow, Palm,
 Crackle Peony, and a 5-rocket grand finale).
 

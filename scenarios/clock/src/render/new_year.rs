@@ -230,13 +230,61 @@ fn render_year_handover(
         );
     }
 
-    // 2. Incoming new year (`2027`) and live `HH:MM`: 100% solid full-opacity
-    //    mechanical rolls clipped to the digit band (zero alpha fading!).
+    // 2. Celebratory single-pass Marquee banner ("2027, AHH YEAHHH!"):
+    //    sweeps champagne-gold `2027` off to the left at full ink, scrolls the
+    //    real Marquee ribbon once across the face during the fireworks show,
+    //    and sweeps live `HH:MM` back in from the right behind its tail.
     let year_digits = event.year_digits();
     let live_digits = state.display.digits;
+    if let Some(marquee) = &event.marquee {
+        let face = marquee.face(layout);
+        if face.ink > 0.0 {
+            let room_bounds = Bounds {
+                min: Vec2::new(layout.bounds_min.x + layout.frame_width, layout.floor_y),
+                max: Vec2::new(layout.bounds_max.x - layout.frame_width, layout.canopy_y),
+            };
+            let entering_live = marquee.tick * 2 >= crate::events::marquee::MARQUEE_TICKS;
+            let (digits, palette) = if entering_live {
+                (live_digits, base_palette)
+            } else {
+                (year_digits, gold_palette)
+            };
+            for (slot, &origin_x) in DIGIT_ORIGINS.iter().enumerate() {
+                let mask = fonts::glyph(font, digits[slot]);
+                for cell in mask.cells() {
+                    let center = Vec2::new(
+                        layout.face_origin.x
+                            + (origin_x + f32::from(cell.x) + 0.5) * layout.pitch
+                            + face.offset,
+                        layout.face_origin.y + (f32::from(cell.y) + 0.5) * layout.pitch,
+                    );
+                    render_clipped_swept_cell(frame, center, layout.pitch, room_bounds, palette);
+                }
+            }
+            if entering_live && state.display.colon_lit {
+                let colon_palette = afterglow::colon_palette(state);
+                for center in colon_centers(layout) {
+                    render_clipped_swept_cell(
+                        frame,
+                        Vec2::new(center.x + face.offset, center.y),
+                        layout.pitch,
+                        room_bounds,
+                        colon_palette,
+                    );
+                }
+            }
+        }
+        super::marquee::render(frame, marquee, layout, base_palette);
+        return;
+    }
+
+    // 3. Incoming new year (`2027`) and live `HH:MM`: 100% solid full-opacity
+    //    mechanical rolls clipped to the digit band (zero alpha fading!).
     for (slot, &origin_x) in DIGIT_ORIGINS.iter().enumerate() {
         match event.slot_presentation(slot) {
-            SlotPresentation::DemolishingOld | SlotPresentation::Empty => {}
+            SlotPresentation::DemolishingOld
+            | SlotPresentation::Empty
+            | SlotPresentation::Marquee => {}
             SlotPresentation::NewYearRolling { offset_pitches } => {
                 let mask = fonts::glyph(font, year_digits[slot]);
                 for cell in mask.cells() {
@@ -266,29 +314,6 @@ fn render_year_handover(
                     );
                 }
             }
-            SlotPresentation::RollingToLive {
-                outgoing_pitches,
-                incoming_pitches,
-            } => {
-                let out_mask = fonts::glyph(font, year_digits[slot]);
-                for cell in out_mask.cells() {
-                    let center = Vec2::new(
-                        layout.face_origin.x + (origin_x + f32::from(cell.x) + 0.5) * layout.pitch,
-                        layout.face_origin.y
-                            + (f32::from(cell.y) + 0.5 + outgoing_pitches) * layout.pitch,
-                    );
-                    clipped_cell(frame, center, layout, gold_palette);
-                }
-                let in_mask = fonts::glyph(font, live_digits[slot]);
-                for cell in in_mask.cells() {
-                    let center = Vec2::new(
-                        layout.face_origin.x + (origin_x + f32::from(cell.x) + 0.5) * layout.pitch,
-                        layout.face_origin.y
-                            + (f32::from(cell.y) + 0.5 + incoming_pitches) * layout.pitch,
-                    );
-                    clipped_cell(frame, center, layout, base_palette);
-                }
-            }
             SlotPresentation::Live => {
                 let mask = fonts::glyph(font, live_digits[slot]);
                 for cell in mask.cells() {
@@ -309,6 +334,43 @@ fn render_year_handover(
             }
         }
     }
+}
+
+fn render_clipped_swept_cell(
+    frame: &mut RenderFrame,
+    center: Vec2,
+    pitch: f32,
+    bounds: Bounds,
+    palette: DigitPalette,
+) {
+    let half = pitch * 0.4;
+    let quad = [
+        center + Vec2::new(-half, -half),
+        center + Vec2::new(half, -half),
+        center + Vec2::new(half, half),
+        center + Vec2::new(-half, half),
+    ];
+    let (points, count) = crate::presentation::clip_quad(quad, bounds);
+    if count < 3 {
+        return;
+    }
+    super::glow::quad(
+        frame,
+        quad.map(|p| RenderPoint::new(p.x, p.y)),
+        palette.fill,
+        Some(bounds),
+    );
+    frame.push_primitive(
+        ACTIVE_CELL_LAYER,
+        RenderPrimitive::Polygon(RenderPolygon {
+            points: points[..count]
+                .iter()
+                .map(|p| RenderPoint::new(p.x, p.y))
+                .collect(),
+            fill: Some(Fill::new(palette.fill)),
+            stroke: None,
+        }),
+    );
 }
 
 fn render_old_year_cell(
