@@ -109,7 +109,23 @@ impl Score {
     }
 
     pub fn of_for_case(progress: DuckProgress, case: CreatureCase) -> Self {
-        Self::of_with_visit_ticks(progress, case.max_visit_ticks())
+        match case {
+            CreatureCase::NesFalling(_) => {
+                // Falling ranks full-duration survival first, then 5s survival
+                // stages, then coins collected, then lives preserved, then
+                // stage progress and ticks alive—preserving coins & lives on survival.
+                let survived = progress.outcome == Some(ClockDuckOutcome::Exited);
+                Self {
+                    exits: u32::from(survived),
+                    crossings: progress.crossings,
+                    gaps: progress.crossing_cleared,
+                    gap_reached: progress.landings,
+                    progress: progress.crossing_milli,
+                    ticks: progress.tick,
+                }
+            }
+            _ => Self::of_with_visit_ticks(progress, case.max_visit_ticks()),
+        }
     }
 
     pub fn of_with_visit_ticks(progress: DuckProgress, visit_ticks: u64) -> Self {
@@ -524,8 +540,7 @@ pub fn run_model(
     let case = case.into();
     let body = case.body_profile();
     model.binding().bind(&body).map_err(EvolutionError)?;
-    let episode = CreatureEpisode::new(case, EpisodeDriver::External)
-        .map_err(|e| EvolutionError(e.into()))?;
+    let episode = CreatureEpisode::new(case, EpisodeDriver::External).map_err(EvolutionError)?;
     let sensor = episode
         .shared_sensor()
         .map_err(|e| EvolutionError(e.into()))?;
@@ -572,7 +587,7 @@ pub fn run_reference(
         Reference::Scripted => EpisodeDriver::Scripted,
         Reference::Random => EpisodeDriver::External,
     };
-    let episode = CreatureEpisode::new(case, driver).map_err(|e| EvolutionError(e.into()))?;
+    let episode = CreatureEpisode::new(case, driver).map_err(EvolutionError)?;
     let mut draws = EvolutionDraws::new(
         case.seed(),
         0,
@@ -733,7 +748,10 @@ pub fn evaluate_held_out_for_task(
     let patterns = pattern.map_or_else(
         || match task {
             CreatureTask::ClockDuck => PATTERNS.into_iter().map(CoursePattern::ClockDuck).collect(),
-            CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => task.curriculum_tiers(),
+            CreatureTask::SpacelingFlat
+            | CreatureTask::SpacelingPlanet
+            | CreatureTask::NesFalling
+            | CreatureTask::NesSmb => task.curriculum_tiers(),
         },
         |p| vec![p],
     );

@@ -1355,6 +1355,25 @@ impl View {
                         && (paired || adopt_challenge || pinned_recorded || can_follow))
             });
             if replace {
+                let target_task = target.key(*side).2.task();
+                if target_task == engine_common::CreatureTask::NesSmb {
+                    let rom_check = (|| -> Result<(), String> {
+                        if let Some(path) = &self.config.rom_path
+                            && path.is_file()
+                        {
+                            let _ = engine_agent::nes_training::smb::register_rom_path(path)?;
+                        }
+                        let image = engine_agent::nes_training::smb::resolve_rom()?;
+                        if let Some(expected) = &self.config.rom_identity {
+                            engine_agent::nes_training::smb::verify_rom_identity(&image, expected)?;
+                        }
+                        Ok(())
+                    })();
+                    if let Err(err) = rom_check {
+                        w.set_training_error(err.into());
+                        continue;
+                    }
+                }
                 let is_challenge_live = matches!(target, PlaybackTarget::LiveGenome { label, .. } if label == "Challenge");
                 let created = match target {
                     PlaybackTarget::Recorded { replay, source } => Playback::new(

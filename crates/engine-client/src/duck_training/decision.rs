@@ -195,6 +195,8 @@ impl Decision {
             match self.task {
                 CreatureTask::ClockDuck => "Ledge",
                 CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => "Knocked",
+                CreatureTask::NesFalling => "Invuln",
+                CreatureTask::NesSmb => "Super",
             }
         } else if self.grounded {
             "Ground"

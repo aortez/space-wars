@@ -62,6 +62,10 @@ pub enum AnalysisSuite {
     SpacelingFlat,
     /// Evaluate all four curved rotating-planet Spaceling curriculum tiers (`planet-loop..planet-shove`).
     SpacelingPlanet,
+    /// Evaluate all four bundled NES Falling curriculum tiers (`falling-survive..falling-turbo`).
+    NesFalling,
+    /// Evaluate all three NES Super Mario Bros. curriculum tiers (`smb-1-1..smb-1-2`).
+    NesSmb,
     /// Restrict the suite to a single course pattern.
     Pattern(CoursePattern),
 }
@@ -682,8 +686,7 @@ fn run_profiled_model_with_options(
 ) -> Result<ProfiledVisit, EvolutionError> {
     let body = case.body_profile();
     model.binding().bind(&body).map_err(EvolutionError)?;
-    let episode = CreatureEpisode::new(case, EpisodeDriver::External)
-        .map_err(|e| EvolutionError(e.into()))?;
+    let episode = CreatureEpisode::new(case, EpisodeDriver::External).map_err(EvolutionError)?;
     let sensor = episode
         .shared_sensor()
         .map_err(|e| EvolutionError(e.into()))?;
@@ -783,7 +786,7 @@ pub fn run_profiled_reference(
         Reference::Scripted => EpisodeDriver::Scripted,
         Reference::Random => EpisodeDriver::External,
     };
-    let episode = CreatureEpisode::new(case, driver).map_err(|e| EvolutionError(e.into()))?;
+    let episode = CreatureEpisode::new(case, driver).map_err(EvolutionError)?;
     let sensor = if capture_obs_stride.is_some() {
         Some(
             episode
@@ -2131,6 +2134,8 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
         ],
         AnalysisSuite::SpacelingFlat => CreatureTask::SpacelingFlat.curriculum_tiers(),
         AnalysisSuite::SpacelingPlanet => CreatureTask::SpacelingPlanet.curriculum_tiers(),
+        AnalysisSuite::NesFalling => CreatureTask::NesFalling.curriculum_tiers(),
+        AnalysisSuite::NesSmb => CreatureTask::NesSmb.curriculum_tiers(),
         AnalysisSuite::Auto => {
             let task = snapshots
                 .first()
@@ -2140,9 +2145,10 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
                     .into_iter()
                     .map(CoursePattern::ClockDuck)
                     .collect(),
-                CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => {
-                    task.curriculum_tiers()
-                }
+                CreatureTask::SpacelingFlat
+                | CreatureTask::SpacelingPlanet
+                | CreatureTask::NesFalling
+                | CreatureTask::NesSmb => task.curriculum_tiers(),
             };
             let mut present = Vec::new();
             for pattern in candidates {

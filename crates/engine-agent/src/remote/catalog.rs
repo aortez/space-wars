@@ -313,6 +313,20 @@ pub fn continuous_progress_percent(g: &GenerationSummary) -> f32 {
     let progress = g.best_terms[4];
     let legs_per_visit = match g.config.task {
         CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => 2.0,
+        CreatureTask::NesFalling => {
+            let pattern = g
+                .curriculum_tier
+                .and_then(engine_common::NesFallingCoursePattern::from_tier)
+                .or_else(|| {
+                    g.config.case_mix.iter().find_map(|p| match p {
+                        CoursePattern::NesFalling(f) => Some(*f),
+                        _ => None,
+                    })
+                })
+                .unwrap_or(engine_common::NesFallingCoursePattern::FallingSurvive);
+            (pattern.visit_ticks() / 300).max(1) as f64
+        }
+        CreatureTask::NesSmb => 6.0,
         CreatureTask::ClockDuck => {
             let is_2d = g.config.auto_curriculum
                 || (!g.config.case_mix.is_empty()
@@ -357,11 +371,19 @@ fn short_mix_label(
                     .unwrap_or(engine_common::SpacelingPlanetCoursePattern::PlanetShove)
                     .short_label()
             }
+            CreatureTask::NesFalling => engine_common::NesFallingCoursePattern::from_tier(tier)
+                .unwrap_or(engine_common::NesFallingCoursePattern::FallingTurbo)
+                .short_label(),
+            CreatureTask::NesSmb => engine_common::NesSmbCoursePattern::from_tier(tier)
+                .unwrap_or(engine_common::NesSmbCoursePattern::Smb1_2)
+                .short_label(),
         };
         return match task {
             CreatureTask::ClockDuck => format!("T{tier} {name}"),
             CreatureTask::SpacelingFlat => format!("SL T{tier} {name}"),
             CreatureTask::SpacelingPlanet => format!("PL T{tier} {name}"),
+            CreatureTask::NesFalling => format!("NES T{tier} {name}"),
+            CreatureTask::NesSmb => format!("SMB T{tier} {name}"),
         };
     }
     if mix.len() == 1 {
@@ -378,6 +400,8 @@ fn short_mix_label(
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Dense2d) => "Dense 2D",
             CoursePattern::SpacelingFlat(p) => p.short_label(),
             CoursePattern::SpacelingPlanet(p) => p.short_label(),
+            CoursePattern::NesFalling(p) => p.short_label(),
+            CoursePattern::NesSmb(p) => p.short_label(),
         }
         .to_string();
     }

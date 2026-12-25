@@ -3,6 +3,7 @@ use super::{
     decision::{Decision, compute_single_tick_attribution},
 };
 use crate::{
+    native_video::NativeVideoRenderer,
     raster::{RasterOptions, RasterRenderer},
     render::{FrameLayout, Viewport},
 };
@@ -224,6 +225,7 @@ pub(super) struct Playback {
     driver: EpisodeDriver,
     episode: CreatureEpisode,
     renderer: RasterRenderer,
+    native_renderer: NativeVideoRenderer,
     last_frame: Option<(u64, u32, u32)>,
     receiver: Option<Receiver<Result<Option<Decision>, String>>>,
     trace_cancel: Arc<AtomicBool>,
@@ -268,7 +270,7 @@ impl Playback {
             replay: Arc::clone(&replay),
             source: source.clone(),
         };
-        let episode = CreatureEpisode::new(case, EpisodeDriver::External)?;
+        let episode = CreatureEpisode::new_for_display(case, EpisodeDriver::External)?;
         let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
         let replay_bg = Arc::clone(&replay);
         let trace_cancel = Arc::new(AtomicBool::new(false));
@@ -323,7 +325,7 @@ impl Playback {
             genome: Arc::clone(&genome),
             case,
         };
-        let episode = CreatureEpisode::new(case, EpisodeDriver::External)?;
+        let episode = CreatureEpisode::new_for_display(case, EpisodeDriver::External)?;
         let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
         let model = Arc::clone(&genome);
         let trace_cancel = Arc::new(AtomicBool::new(false));
@@ -369,7 +371,7 @@ impl Playback {
             genome_id: genome_id.clone(),
             case,
         };
-        let episode = CreatureEpisode::new(case, EpisodeDriver::External)?;
+        let episode = CreatureEpisode::new_for_display(case, EpisodeDriver::External)?;
         let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
         let trace_cancel = Arc::new(AtomicBool::new(false));
         let seek_hint = Arc::new(AtomicU64::new(0));
@@ -402,7 +404,7 @@ impl Playback {
 
     pub fn new_scripted(case: CreatureCase) -> Result<Self, String> {
         let target = PlaybackTarget::Scripted { case };
-        let episode = CreatureEpisode::new(case, EpisodeDriver::Scripted)?;
+        let episode = CreatureEpisode::new_for_display(case, EpisodeDriver::Scripted)?;
         Ok(Self::from_parts(
             None,
             target,
@@ -463,6 +465,7 @@ impl Playback {
             driver,
             episode,
             renderer: RasterRenderer::new(),
+            native_renderer: NativeVideoRenderer::new(),
             last_frame: None,
             receiver,
             trace_cancel,
@@ -589,7 +592,14 @@ impl Playback {
 
     pub fn reset(&mut self) {
         self.cancel_navigation();
-        self.episode = CreatureEpisode::new(self.case, self.driver).expect("validated replay case");
+        match CreatureEpisode::new_for_display(self.case, self.driver) {
+            Ok(episode) => {
+                self.episode = episode;
+            }
+            Err(err) => {
+                self.error = Some(err);
+            }
+        }
         self.invalidate_display();
         self.terminal_time = Duration::ZERO;
     }
@@ -704,10 +714,19 @@ impl Playback {
             self.seek_hint.store(0, Ordering::Relaxed);
         }
         if target < self.episode.progress().tick {
-            self.episode =
-                CreatureEpisode::new(self.case, self.driver).expect("validated replay case");
-            self.terminal_time = Duration::ZERO;
-            self.invalidate_display();
+            match CreatureEpisode::new_for_display(self.case, self.driver) {
+                Ok(episode) => {
+                    self.episode = episode;
+                    self.terminal_time = Duration::ZERO;
+                    self.invalidate_display();
+                }
+                Err(err) => {
+                    self.error = Some(err);
+                    self.cancel_navigation();
+                    self.invalidate_display();
+                    return;
+                }
+            }
         }
         self.advance_seek_budget(SEEK_TICKS_PER_POLL);
     }
@@ -795,10 +814,19 @@ impl Playback {
         self.pending_seek = Some(target);
         let mut progressed = false;
         if target < self.episode.progress().tick {
-            self.episode =
-                CreatureEpisode::new(self.case, self.driver).expect("validated replay case");
-            self.terminal_time = Duration::ZERO;
-            progressed = true;
+            match CreatureEpisode::new_for_display(self.case, self.driver) {
+                Ok(episode) => {
+                    self.episode = episode;
+                    self.terminal_time = Duration::ZERO;
+                    progressed = true;
+                }
+                Err(err) => {
+                    self.error = Some(err);
+                    self.cancel_navigation();
+                    self.invalidate_display();
+                    return;
+                }
+            }
         }
         let mut stepped = 0;
         while self.episode.progress().tick < target && !self.terminal() && stepped < max_ticks {
@@ -1080,12 +1108,16 @@ impl Playback {
             None
         } else {
             self.last_frame = Some(key);
-            Some(self.renderer.image_from_frames_with_layout(
-                &[self.episode.render_frame()],
-                Viewport::new(width as f32, height as f32),
-                FrameLayout::EqualHorizontal,
-                RasterOptions::default(),
-            ))
+            if let Some(native_frame) = self.episode.native_video_frame() {
+                self.native_renderer.present_cropped(native_frame).ok()
+            } else {
+                Some(self.renderer.image_from_frames_with_layout(
+                    &[self.episode.render_frame()],
+                    Viewport::new(width as f32, height as f32),
+                    FrameLayout::EqualHorizontal,
+                    RasterOptions::default(),
+                ))
+            }
         };
         let id = match &self.target {
             PlaybackTarget::Recorded { replay, .. } => format!(
@@ -1113,10 +1145,16 @@ impl Playback {
             ),
             PlaybackTarget::Scripted { .. } => "Scripted reference".into(),
         };
-        let side = if case.entrance_right() {
-            "Right"
+        let side = if case.task().is_nes() {
+            if case.entrance_right() {
+                "Phase B"
+            } else {
+                "Phase A"
+            }
+        } else if case.entrance_right() {
+            "Right door"
         } else {
-            "Left"
+            "Left door"
         };
         let clock = if let Some(src) = self.recorded_source() {
             format!("{} / {}", progress.tick, src.ticks())
@@ -1138,6 +1176,8 @@ impl Playback {
                         CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => {
                             " · Knocked".into()
                         }
+                        CreatureTask::NesFalling => " · Invuln".into(),
+                        CreatureTask::NesSmb => " · Super".into(),
                     }
                 } else {
                     String::new()
@@ -1150,11 +1190,13 @@ impl Playback {
             engine_common::CoursePattern::ClockDuck(p) => format!("{p:?}"),
             engine_common::CoursePattern::SpacelingFlat(p) => p.label().to_owned(),
             engine_common::CoursePattern::SpacelingPlanet(p) => p.label().to_owned(),
+            engine_common::CoursePattern::NesFalling(p) => p.label().to_owned(),
+            engine_common::CoursePattern::NesSmb(p) => p.label().to_owned(),
         };
         (
             id,
             format!(
-                "{pattern_name} · {side} door · Case {} · Tick {clock}{posture}{terminal}",
+                "{pattern_name} · {side} · Case {} · Tick {clock}{posture}{terminal}",
                 case.seed()
             ),
             image,
@@ -1518,6 +1560,57 @@ mod tests {
             scripted.step();
         }
         assert_eq!(scripted.current_tick(), 30);
+    }
+
+    #[test]
+    fn nes_falling_live_playback_renders_native_video_and_supports_memory_lesion() {
+        let case = creature_task::qualification_cases(
+            CreatureTask::NesFalling,
+            13,
+            1,
+            &[CoursePattern::NesFalling(
+                engine_common::NesFallingCoursePattern::FallingSurvive,
+            )],
+        )[0][0];
+        let genome = Arc::new(C3Genome::random(55, 0));
+        let inspect = Arc::new(AtomicBool::new(true));
+        let mut live = Playback::new_live(
+            "Falling".into(),
+            1,
+            Arc::clone(&genome),
+            case,
+            C3Lesion::NoMemory,
+            inspect,
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while live.current_tick() < 20 {
+            assert!(std::time::Instant::now() < deadline);
+            if live.ready() {
+                live.step();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(live.error, None);
+        let (id, details, image) = live.frame(320, 240);
+        assert!(id.contains("Falling"));
+        assert!(details.contains("Falling 30s"), "details={details}");
+        assert!(details.contains("Phase A"), "details={details}");
+        let img = image.expect("NES Falling playback must render native video image");
+        assert_eq!(img.size().width, 256);
+        assert_eq!(img.size().height, 224);
+        let d = live.decision().expect("NES Falling decision present");
+        assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
+        assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
+
+        let mut scripted = Playback::new_scripted(case).unwrap();
+        for _ in 0..20 {
+            scripted.step();
+        }
+        assert_eq!(scripted.current_tick(), 20);
+        let (_, _, scripted_img) = scripted.frame(320, 240);
+        assert!(scripted_img.is_some());
     }
 
     #[test]

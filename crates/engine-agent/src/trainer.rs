@@ -7,8 +7,8 @@ use crate::{
     training_workers::{EpisodePool, WorkerConfig, WorkerControl},
 };
 use engine_common::{
-    ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask, SpacelingCoursePattern,
-    SpacelingPlanetCoursePattern,
+    ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask, NesFallingCoursePattern,
+    NesSmbCoursePattern, SpacelingCoursePattern, SpacelingPlanetCoursePattern,
 };
 use serde::{Deserialize, Serialize};
 use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
@@ -88,6 +88,15 @@ pub struct TrainerConfig {
     /// at runtime so every island holds at least two genomes when possible.
     #[serde(default = "default_islands")]
     pub islands: usize,
+    /// Optional path to an external NES ROM image for user-supplied cartridge
+    /// tasks (e.g. `nes-smb`). Omitted for built-in tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rom_path: Option<PathBuf>,
+    /// Canonical `CartridgeIdentity` fingerprint (`<bytes>:<fnv1a64>`) recorded
+    /// for external NES ROM runs so resumes and remote UI heads verify they hold
+    /// the exact same ROM revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rom_identity: Option<String>,
 }
 
 fn default_target_cpu_percent() -> u8 {
@@ -128,6 +137,8 @@ impl Default for TrainerConfig {
             target_cpu_percent: default_target_cpu_percent(),
             auto_curriculum: false,
             islands: default_islands(),
+            rom_path: None,
+            rom_identity: None,
         }
     }
 }
@@ -174,6 +185,34 @@ impl TrainerConfig {
         }
     }
 
+    /// Preset starting a bundled `falling.nes` curriculum run at Tier 0 (`FallingSurvive`),
+    /// advancing automatically through Tier 3 (`FallingTurbo`).
+    pub fn nes_falling() -> Self {
+        Self {
+            task: CreatureTask::NesFalling,
+            case_mix: vec![CoursePattern::NesFalling(
+                NesFallingCoursePattern::FallingSurvive,
+            )],
+            cases_per_generation: 4,
+            auto_curriculum: true,
+            ..Self::default()
+        }
+    }
+
+    /// Preset starting a Super Mario Bros. 1 curriculum run at Tier 0 (`Smb1_1`),
+    /// using an external user-supplied ROM (`rom_path`, `SPACEWARS_NES_SMB_ROM`,
+    /// or auto-discovered from the Space-Wars `roms/` directory).
+    pub fn nes_smb(rom_path: Option<PathBuf>) -> Self {
+        Self {
+            task: CreatureTask::NesSmb,
+            case_mix: vec![CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1)],
+            cases_per_generation: 4,
+            auto_curriculum: true,
+            rom_path,
+            ..Self::default()
+        }
+    }
+
     /// Effective island count for this population size (at least 1, and at most
     /// `population / 2` so every island can hold a local leader and challenger).
     pub fn effective_islands(&self) -> usize {
@@ -213,6 +252,16 @@ impl TrainerConfig {
         }
         if self.auto_curriculum && self.case_mix.iter().any(|p| p.curriculum_tier().is_none()) {
             return Err("Auto curriculum requires tiered curriculum course patterns".into());
+        }
+        if self.task == CreatureTask::NesSmb {
+            let image = if let Some(path) = &self.rom_path {
+                crate::nes_training::smb::register_rom_path(path)?
+            } else {
+                crate::nes_training::smb::resolve_rom()?
+            };
+            if let Some(expected) = &self.rom_identity {
+                crate::nes_training::smb::verify_rom_identity(&image, expected)?;
+            }
         }
         creature_task::training_cases(self.task, self.seed, 0, &self.case_mix, 1)
             .map_err(reason)?;
@@ -620,11 +669,17 @@ impl Trainer {
     }
 
     pub fn seeded(
-        config: TrainerConfig,
+        mut config: TrainerConfig,
         dir: PathBuf,
         mut seeds: Vec<C3Genome>,
     ) -> Result<Self, String> {
         config.validate()?;
+        if config.task == CreatureTask::NesSmb && config.rom_identity.is_none() {
+            let image = crate::nes_training::smb::resolve_rom()?;
+            config.rom_identity = Some(crate::nes_training::smb::format_rom_identity(
+                image.identity(),
+            ));
+        }
         if seeds.len() > config.population {
             return Err("More starting genomes than population slots".into());
         }
@@ -658,6 +713,16 @@ impl Trainer {
         let state = store::Checkpoint::load(&dir)?;
         if state.runtime != runtime_id().map_err(reason)? {
             return Err("Exact resume requires the original executable and platform".into());
+        }
+        if state.config.task == CreatureTask::NesSmb {
+            let image = if let Some(path) = &state.config.rom_path {
+                crate::nes_training::smb::register_rom_path(path)?
+            } else {
+                crate::nes_training::smb::resolve_rom()?
+            };
+            if let Some(expected) = &state.config.rom_identity {
+                crate::nes_training::smb::verify_rom_identity(&image, expected)?;
+            }
         }
         let population = state
             .population
