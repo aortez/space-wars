@@ -140,6 +140,7 @@ impl Owner {
                         | ClockEventKind::Cocoa
                         | ClockEventKind::Santa
                         | ClockEventKind::CountingSheep
+                        | ClockEventKind::NightSky
                 )
         )
     }
@@ -195,6 +196,7 @@ impl Owner {
             Self::Event(ClockEventKind::Cocoa) => crate::events::cocoa::BUDGET,
             Self::Event(ClockEventKind::Santa) => crate::events::santa::BUDGET,
             Self::Event(ClockEventKind::CountingSheep) => crate::events::sheep::BUDGET,
+            Self::Event(ClockEventKind::NightSky) => crate::events::night_sky::BUDGET,
             Self::Event(_) => Population::NONE,
             Self::Evergreen => {
                 let ledges = count(&ids::canonical::WOOD_LEDGES);
@@ -289,6 +291,9 @@ impl Owner {
             Self::Event(ClockEventKind::Cocoa) => &[COCOA_HEARTH, COCOA_DUCK, COCOA_CROW],
             Self::Event(ClockEventKind::Santa) => &[SANTA_DUCK],
             Self::Event(ClockEventKind::CountingSheep) => &[SHEEP_FENCE, SHEEP],
+            Self::Event(ClockEventKind::NightSky) => {
+                &[NIGHT_SKY_METEORITES, NIGHT_SKY_DIGITS, NIGHT_SKY_WALLS]
+            }
             Self::Event(_) => &[],
             Self::Soil => &[SOIL],
             Self::Evergreen => &[EVERGREEN, WOOD_LEDGES],
@@ -1242,6 +1247,11 @@ impl ClockArena {
         let world = self.world.as_mut().expect("a held arena");
         if has_snow(&self.owners) {
             crate::events::snow::prepare_contacts(world);
+        } else if self
+            .owners
+            .contains(&Owner::Event(ClockEventKind::NightSky))
+        {
+            crate::events::night_sky::prepare_contacts(world);
         }
         self.metrics = world.step_with_surface_drives(dt, &self.surface_drives);
         self.surface_drives.clear();
@@ -2014,6 +2024,10 @@ pub(crate) mod ids {
         /// The temporary fence, followed by one identity per member of the flock.
         pub(crate) const SHEEP_FENCE: Range<u64> = 8830..8831;
         pub(crate) const SHEEP: Range<u64> = 8831..8831 + crate::events::sheep::FLOCK as u64;
+        /// Night Sky: molten meteorites, live digit colliders, and interior sky walls.
+        pub(crate) const NIGHT_SKY_METEORITES: Range<u64> = 8840..8842;
+        pub(crate) const NIGHT_SKY_DIGITS: Range<u64> = 8842..8843;
+        pub(crate) const NIGHT_SKY_WALLS: Range<u64> = 8843..8844;
         /// Each tree has a separate range for its soil, root plate and wood.
         pub(crate) const EVERGREEN: Range<u64> =
             10_000..10_000 + crate::evergreen::BUDGET.bodies as u64;
@@ -2134,6 +2148,9 @@ pub(crate) mod ids {
             ("PRESENTS", PRESENTS),
             ("SHEEP_FENCE", SHEEP_FENCE),
             ("SHEEP", SHEEP),
+            ("NIGHT_SKY_METEORITES", NIGHT_SKY_METEORITES),
+            ("NIGHT_SKY_DIGITS", NIGHT_SKY_DIGITS),
+            ("NIGHT_SKY_WALLS", NIGHT_SKY_WALLS),
             ("SOIL", SOIL),
             ("TEST_OBSTACLES", TEST_OBSTACLES),
         ];

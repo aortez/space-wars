@@ -8369,20 +8369,22 @@ shifting emerald-cyan-violet reflection sheen across the tops of the lit
 digits), play for 26.5 seconds with 14 shooting stars — including twin meteor
 pairs and two flaring bolide fireballs — and fade serenely away over 3 seconds.
 
-Each flaring bolide drops a real physical molten meteorite pebble into a
-bounded standalone Rapier world (`engine_rapier::SURFACE_GRAVITY`, 18 m/s²)
-with live synchronized colliders for the anchored lit digit blocks and wooden
-floor. The glowing rock clinks and ricochets off the digits — illuminating each
-struck block with a radiant shock-shimmer and cascading ricocheting sparks down
-through the digit gaps and across the floor — then rolls, cools to dark basalt,
-and dissolves into rising stardust motes. In Lively lamp mode, the corner lamps
-dim gently for stargazing while resting and automatically swing their golden
-spotlights to track each falling and bouncing meteorite through `own_world`
-perception.
+Each flaring bolide drops a real physical molten meteorite pebble directly into
+Clock's shared `ClockArena` (`engine_rapier::SURFACE_GRAVITY`, 18 m/s²) with
+live synchronized colliders for the anchored lit digit blocks and interior
+walls. The glowing rock physically collides with everything in the room — the
+digits, wooden floor, soil, evergreen trees, Christmas presents, visiting ducks
+and courses, crows, and fixtures — illuminating each struck digit block with a
+radiant shock-shimmer and cascading ricocheting sparks down through the digit
+gaps and across the floor, before cooling to dark basalt and dissolving into
+rising stardust motes. In Lively lamp mode, the corner lamps dim gently for
+stargazing while resting and automatically swing their golden spotlights to
+track each falling and bouncing meteorite through shared arena perception.
 
-Night Sky claims no arena slots, leaves the digits and `DigitSurface`s intact,
-runs even when time is unknown, and shares the room peacefully with visiting
-ducks, crows, spiders, and Christmas string lights. In automatic scheduling it
+Night Sky leaves the digits and `DigitSurface`s intact, runs even when time is
+unknown, and shares the room peacefully with visiting ducks, crows, resident
+trees, presents, and Christmas string lights (waiting only when a spider holds
+the arena). In automatic scheduling it
 is weighted 3× higher during Clock night hours (`22:00–07:00`). The optional
 `night_sky` object on `clock state` reports `ticks`, `strength_milli`,
 `star_count`, `active_meteors`, `meteors_seen`, `bolides_seen`, `wake_embers`,

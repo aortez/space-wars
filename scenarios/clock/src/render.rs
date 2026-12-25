@@ -910,7 +910,7 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
 fn shared_mechanics_arena(state: &ClockState) -> Option<&crate::events::duck::ArenaTerrain> {
     let event = state.active_event.as_ref()?;
     event
-        .shares_visit_arena()
+        .leases_visit_arena()
         .then(|| {
             state
                 .duck_visit

@@ -284,9 +284,6 @@ fn manual_requests_add_one_spider_and_busy_ones_report_why() {
     // Next Event cycles the events that stay live beside it, and the rest
     // report the visit rather than evicting it.
     state.next_event();
-    assert_eq!(state.event_kind(), Some(ClockEventKind::NightSky));
-    assert_eq!(state.spider_state(), before);
-    state.next_event();
     assert_eq!(state.event_kind(), Some(ClockEventKind::ColorCycle));
     assert_eq!(state.spider_state(), before);
     preview(&mut state, ClockEventKind::Falling);

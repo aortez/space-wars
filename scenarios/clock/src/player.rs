@@ -249,13 +249,16 @@ impl ClockState {
         let Some(event) = &self.active_event else {
             return ActivityOutlook::Ready(Outcome::Start);
         };
-        // A fading automatic duck leaves its terrain to an event that shares
-        // the arena, and the player's duck takes it up.
+        // A fading automatic duck leaves its terrain to an event that leases
+        // the visit's arena, and the player's duck takes it up.
         let vacant = self.arena.vacant.is_some()
-            || (self.duck_visit.is_some() && event.shares_visit_arena());
+            || (self.duck_visit.is_some() && event.leases_visit_arena());
         let kind = event.kind();
         ActivityOutlook::Ready(
-            if vacant || event.joins_into_arena() || kind == ClockEventKind::Rain {
+            if vacant
+                || event.joins_into_arena()
+                || matches!(kind, ClockEventKind::Rain | ClockEventKind::NightSky)
+            {
                 Outcome::Join(kind)
             } else if EVENT_CATALOG[kind as usize].uses_floor() {
                 Outcome::Replace(kind)
@@ -369,9 +372,8 @@ impl ClockState {
             return joined;
         }
         let mut outcome = Outcome::Start;
-        let is_rain = matches!(self.active_event, Some(ActiveEvent::Rain(_)));
-        if is_rain {
-            outcome = Outcome::Join(ClockEventKind::Rain);
+        if let Some(kind @ (ClockEventKind::Rain | ClockEventKind::NightSky)) = self.event_kind() {
+            outcome = Outcome::Join(kind);
         } else if let Some(kind) = self
             .event_kind()
             .filter(|kind| EVENT_CATALOG[*kind as usize].uses_floor())
@@ -448,7 +450,7 @@ impl ClockState {
             }
             self.schedule.retire(ClockEventKind::Duck);
             if let Some(event) = &self.active_event
-                && event.shares_visit_arena()
+                && event.leases_visit_arena()
             {
                 duck.leave_arena(&mut self.arena);
             } else {

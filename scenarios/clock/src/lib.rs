@@ -2370,7 +2370,10 @@ impl ClockState {
             ClockEventKind::Spider => vec![arena::Owner::Spider],
             ClockEventKind::Crow => vec![arena::Owner::Crow],
             ClockEventKind::Chess => vec![arena::Owner::Chess],
-            ClockEventKind::Tanks | ClockEventKind::Cocoa | ClockEventKind::CountingSheep => {
+            ClockEventKind::Tanks
+            | ClockEventKind::Cocoa
+            | ClockEventKind::CountingSheep
+            | ClockEventKind::NightSky => {
                 vec![arena::Owner::Event(kind)]
             }
             ClockEventKind::Santa => vec![arena::Owner::Event(kind), arena::Owner::Presents],
@@ -3589,6 +3592,12 @@ impl ClockState {
                 self.display,
                 &mut self.segments,
             ))));
+            return;
+        }
+        if kind == ClockEventKind::NightSky {
+            self.active_event = Some(ActiveEvent::NightSky(Box::new(
+                events::night_sky::NightSkyEvent::new(&mut self.arena, layout, seed),
+            )));
             return;
         }
         if kind == ClockEventKind::Cocoa {

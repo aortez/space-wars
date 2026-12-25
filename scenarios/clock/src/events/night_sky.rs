@@ -1,28 +1,35 @@
-//! Night Sky appearance event: a twinkling multi-tier starfield, silky
-//! undulating Aurora Borealis curtains, shooting stars, and flaring bolide
-//! fireballs that drop real physical molten meteorites into the room.
+//! Night Sky arena event: a twinkling multi-tier starfield, tall vertical
+//! Aurora Borealis curtains, shooting stars, and flaring bolide fireballs that
+//! drop real physical molten meteorites directly into Clock's shared
+//! `ClockArena`.
 //!
 //! The distant sky (stars, aurora curtains, and high-altitude meteors) stays on
 //! `BACKGROUND_LAYER`, while bolide wake embers and two real Rapier molten
-//! meteorite pebbles enter the Clock's room (`SHOT_LAYER`), physically
-//! bouncing off the live lit digit blocks and wooden floor, sparking on impact,
-//! illuminating struck digits, and attracting Clock's Lively corner spotlights
-//! through the standalone `own_world` perception pipeline.
+//! meteorite pebbles enter Clock's physical room (`SHOT_LAYER`), colliding
+//! with everything in `ClockArena` — the live anchored lit digit blocks,
+//! wooden floor, visiting ducks and courses, retained soil, evergreen trees,
+//! Christmas presents, crows, and fixtures — illuminating struck digits,
+//! spraying ricocheting sparks, and attracting Clock's Lively corner
+//! spotlights.
 
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
-use engine_common::{ClockFont, ClockNightSkyState};
+use engine_common::{ClockEventKind, ClockFont, ClockNightSkyState};
 use engine_core::Vec2;
 use engine_rapier::world::{
-    BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, PhysicsId,
-    PhysicsWorld,
+    BodyId, BodyKind, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec, CollisionGroups,
+    PhysicsId, PhysicsWorld,
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use crate::{
     DisplaySnapshot, SegmentRepresentation, SegmentState,
-    events::{EventPhase, FIXED_HZ},
+    arena::{
+        ClockArena, Owner, Population, SNOW_CATCH_COLLISION,
+        ids::canonical::{NIGHT_SKY_DIGITS, NIGHT_SKY_METEORITES, NIGHT_SKY_WALLS},
+    },
+    events::{EventContext, EventPhase, FIXED_HZ},
     layout::Layout,
     presentation::{Bounds, effects::smoothstep},
 };
@@ -63,12 +70,37 @@ pub(crate) const METEORITE_LIFE_TICKS: u16 = 372;
 /// Final ticks during which a cooled meteorite gently dissolves into stardust.
 pub(crate) const METEORITE_DISSOLVE_TICKS: u16 = 54;
 
-/// Private PhysicsIds for Night Sky's standalone meteorite `PhysicsWorld`.
-const ROOM_ENTITY: PhysicsId = PhysicsId::new(910_000);
-const DIGITS_ENTITY: PhysicsId = PhysicsId::new(910_001);
-const METEORITE_ENTITY_BASE: u64 = 910_010;
-const ROOM_BODY: BodyId = BodyId::new(ROOM_ENTITY, BodyRole::PRIMARY);
+/// Arena population budget: 2 molten meteorites + 1 fixed compound for live
+/// anchored digit cells + 1 fixed body for left/right/canopy interior walls.
+pub(crate) const BUDGET: Population = Population::new(4, crate::fonts::MAX_DIGIT_CELLS + 5);
+
+const DIGITS_ENTITY: PhysicsId = PhysicsId::new(NIGHT_SKY_DIGITS.start);
 const DIGITS_BODY: BodyId = BodyId::new(DIGITS_ENTITY, BodyRole::PRIMARY);
+const WALLS_ENTITY: PhysicsId = PhysicsId::new(NIGHT_SKY_WALLS.start);
+const WALLS_BODY: BodyId = BodyId::new(WALLS_ENTITY, BodyRole::PRIMARY);
+
+/// Solver-group partitioning while Night Sky's digit and wall colliders exist
+/// in the shared arena (matching `Snow`'s contact isolation pattern):
+/// - All ordinary arena bodies (floor, duck/course, soil, evergreen wood,
+///   presents, crows, fixtures, stranded spaceling) take `NIGHT_SKY_ORDINARY`
+///   and collide with each other (`1`) and with meteorites (`2`).
+/// - Meteorites take `METEORITE_SOLVER` (`2`) and collide with every ordinary
+///   body (`1`), other meteorites (`2`), and Night Sky's digit/wall colliders
+///   (`64`).
+/// - Night Sky's digit and wall colliders take `METEORITE_STATIC_SOLVER` (`64`)
+///   so they push ONLY meteorites (`2`) and never block or shove flying crows,
+///   ducks, evergreen branches, or presents.
+const NIGHT_SKY_ORDINARY: CollisionGroups = CollisionGroups::new(1, 1 | 2);
+const METEORITE_SOLVER: CollisionGroups = CollisionGroups::new(2, 1 | 2 | 64);
+const METEORITE_STATIC_SOLVER: CollisionGroups = CollisionGroups::new(64, 2);
+
+/// Partition solver groups right before `ClockArena::step` so newly inserted
+/// visitors, perches, floors, or residents never solve contacts against Night
+/// Sky's digit/wall colliders (`METEORITE_STATIC_SOLVER`), while still
+/// colliding freely with molten meteorites (`METEORITE_SOLVER`).
+pub(crate) fn prepare_contacts(world: &mut PhysicsWorld) {
+    world.replace_solver_groups(CollisionGroups::ALL, NIGHT_SKY_ORDINARY);
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StarTier {
@@ -195,13 +227,14 @@ pub(crate) struct WakeEmber {
     pub rising: bool,
 }
 
-/// A real Rapier rigid-body molten meteorite pebble calved by a flaring bolide.
+/// A real Rapier rigid-body molten meteorite pebble in Clock's shared arena.
 #[derive(Debug, Clone)]
 pub(crate) struct Meteorite {
     pub body_id: BodyId,
     pub kind: MeteorKind,
     pub pos: Vec2,
     pub vel: Vec2,
+    pub prev_vel: Vec2,
     pub angle: f32,
     pub radius: f32,
     pub age: u16,
@@ -250,10 +283,9 @@ pub(crate) struct NightSkyEvent {
     pub meteorites: Vec<Meteorite>,
     pub digit_shimmers: VecDeque<DigitShimmer>,
     pub flashes: VecDeque<CelestialFlash>,
-    /// Standalone Rapier physics world kept alive only while molten meteorites
-    /// are bouncing in the room so Clock's Lively corner spotlights perceive
-    /// them automatically without claiming the shared arena.
-    world: Option<PhysicsWorld>,
+    /// Whether `NIGHT_SKY_WALLS`, `NIGHT_SKY_DIGITS`, and `NIGHT_SKY_ORDINARY`
+    /// solver groups are currently active in `ClockArena`.
+    statics_installed: bool,
     digit_boxes: Vec<DigitCellBox>,
     digit_signature: Option<([Option<u8>; 4], ClockFont)>,
     next_meteorite_slot: u64,
@@ -286,7 +318,8 @@ pub(crate) fn sky_point(bounds: Bounds, norm: Vec2) -> Vec2 {
 }
 
 impl NightSkyEvent {
-    pub fn new(layout: Layout, seed: u64) -> Self {
+    pub fn new(arena: &mut ClockArena, layout: Layout, seed: u64) -> Self {
+        let _ = arena.claim_resident(Owner::Event(ClockEventKind::NightSky), layout);
         let mut rng = StdRng::seed_from_u64(seed ^ 0x4E49_4748_5453_4B59);
         let stars = build_starfield(&mut rng);
         let planned = build_meteor_schedule(&mut rng);
@@ -308,7 +341,7 @@ impl NightSkyEvent {
             meteorites: Vec::with_capacity(2),
             digit_shimmers: VecDeque::with_capacity(MAX_DIGIT_SHIMMERS),
             flashes: VecDeque::with_capacity(MAX_FLASHES),
-            world: None,
+            statics_installed: false,
             digit_boxes: Vec::with_capacity(72),
             digit_signature: None,
             next_meteorite_slot: 0,
@@ -373,17 +406,6 @@ impl NightSkyEvent {
         self.star_visibility().max(self.aurora_visibility())
     }
 
-    /// Standalone meteorite physics world exposed to `lamps::perception`.
-    pub fn own_world(&self) -> Option<&PhysicsWorld> {
-        self.world.as_ref()
-    }
-
-    pub fn physics_counts(&self) -> (usize, usize) {
-        self.world
-            .as_ref()
-            .map_or((0, 0), |w| (w.body_count(), w.collider_count()))
-    }
-
     pub fn diagnostics(&self) -> ClockNightSkyState {
         ClockNightSkyState {
             ticks: self.tick,
@@ -400,15 +422,14 @@ impl NightSkyEvent {
         }
     }
 
-    pub fn step(
-        &mut self,
-        layout: Layout,
-        display: DisplaySnapshot,
-        segments: &[SegmentState],
-    ) -> bool {
-        self.layout = layout;
+    /// Pre-arena step: spawns scheduled meteors, sheds room sparks, updates
+    /// live anchored digit colliders and spawns molten meteorites into
+    /// `ClockArena` right before the shared physics world steps.
+    pub fn step(&mut self, context: EventContext<'_>, arena: &mut ClockArena) -> bool {
+        self.layout = context.layout;
         self.tick += 1;
-        self.sync_digit_boxes(display, segments);
+        let bounds = sky_bounds(self.layout);
+        self.sync_digit_boxes(context.display, context.segments, arena);
 
         // 1. Spawn scheduled meteors whose tick has arrived.
         while let Some(plan) = self.planned.get(self.next_planned).copied() {
@@ -436,7 +457,6 @@ impl NightSkyEvent {
 
         // 2. Advance active meteors, shed room-plane wake embers, trigger sky
         //    flashes, and calve a real physical molten meteorite from each bolide.
-        let bounds = sky_bounds(self.layout);
         let mut new_embers = Vec::new();
         let mut calve_requests: Vec<(Vec2, Vec2, MeteorKind, u64)> = Vec::new();
         let mut new_flashes: Vec<CelestialFlash> = Vec::new();
@@ -451,7 +471,6 @@ impl NightSkyEvent {
             let perp = Vec2::new(-dir.y, dir.x);
 
             if meteor.kind.is_bolide() {
-                // Soft celestial sky flash at peak flare.
                 if !meteor.flared && t >= 0.44 {
                     meteor.flared = true;
                     new_flashes.push(CelestialFlash {
@@ -463,8 +482,6 @@ impl NightSkyEvent {
                         strength: 1.0,
                     });
                 }
-                // Calve one real Rapier molten meteorite right as the bolide
-                // reaches its incandescent flare above the upper digits.
                 if !meteor.calved_meteorite && t >= 0.40 {
                     meteor.calved_meteorite = true;
                     calve_requests.push((pos, dir, meteor.kind, meteor.ember_seed));
@@ -502,8 +519,6 @@ impl NightSkyEvent {
                     });
                 }
             } else {
-                // Regular shooting stars shed 2 delicate stardust sparks that
-                // drift down and twinkle off the top of the digits.
                 let target_emitted = if (0.28..=0.72).contains(&t) {
                     (((t - 0.28) / 0.44) * 2.0).ceil() as u8
                 } else if t > 0.72 {
@@ -538,20 +553,30 @@ impl NightSkyEvent {
             self.push_flash(flash);
         }
         for (origin, dir, kind, seed) in calve_requests {
-            self.spawn_meteorite(origin, dir, kind, seed, bounds);
+            self.spawn_meteorite(arena, origin, dir, kind, seed, bounds);
         }
         for ember in new_embers {
             self.push_ember(ember);
         }
 
-        // 3. Step real Rapier meteorite physics and detect digit / floor impacts.
-        self.step_meteorites(bounds);
+        // Snapshot each meteorite's pre-step velocity for bounce detection.
+        for m in &mut self.meteorites {
+            m.prev_vel = m.vel;
+        }
 
-        // 4. Advance room-plane sparks/embers with gravity, drag, and physical
-        //    bounces off live lit digit blocks and the wooden floor.
+        // Shared-arena events report completion in `observe` after the step.
+        false
+    }
+
+    /// Post-arena observation: reads each meteorite's motion back from
+    /// `ClockArena`, detects physical impacts against digits, floor, and any
+    /// arena resident/visitor, advances room sparks, and reports completion.
+    pub fn observe(&mut self, context: EventContext<'_>, arena: &mut ClockArena) -> bool {
+        self.layout = context.layout;
+        let bounds = sky_bounds(self.layout);
+        self.observe_meteorites(bounds, arena);
         self.step_embers(bounds);
 
-        // 5. Age digit impact shimmers and celestial flashes.
         for shimmer in &mut self.digit_shimmers {
             shimmer.age = shimmer.age.saturating_add(1);
         }
@@ -562,14 +587,19 @@ impl NightSkyEvent {
         }
         self.flashes.retain(|f| f.age < f.life);
 
-        // Drop standalone physics world cleanly before completion.
-        if self.tick >= NIGHT_SKY_TICKS {
-            self.meteorites.clear();
-            self.world = None;
-            true
-        } else {
-            false
+        self.tick >= NIGHT_SKY_TICKS
+    }
+
+    /// Restores ordinary solver groups and releases Night Sky's claim on the
+    /// shared arena (taking any remaining meteorites, digit colliders, and
+    /// walls with it while leaving every other resident and visitor untouched).
+    pub fn release(&mut self, arena: &mut ClockArena) {
+        self.clear_statics(arena);
+        if let Some(world) = arena.held_mut(Owner::Event(ClockEventKind::NightSky)) {
+            world.replace_solver_groups(NIGHT_SKY_ORDINARY, CollisionGroups::ALL);
         }
+        self.meteorites.clear();
+        arena.release(Owner::Event(ClockEventKind::NightSky));
     }
 
     fn push_ember(&mut self, ember: WakeEmber) {
@@ -580,7 +610,6 @@ impl NightSkyEvent {
     }
 
     fn push_shimmer(&mut self, shimmer: DigitShimmer) {
-        // Refresh an existing shimmer on the same cell instead of stacking.
         if let Some(existing) = self
             .digit_shimmers
             .iter_mut()
@@ -605,7 +634,12 @@ impl NightSkyEvent {
         self.flashes.push_back(flash);
     }
 
-    fn sync_digit_boxes(&mut self, display: DisplaySnapshot, segments: &[SegmentState]) {
+    fn sync_digit_boxes(
+        &mut self,
+        display: DisplaySnapshot,
+        segments: &[SegmentState],
+        arena: &mut ClockArena,
+    ) {
         let sig = (display.digits, display.font);
         if self.digit_signature == Some(sig) {
             return;
@@ -622,79 +656,87 @@ impl NightSkyEvent {
                 self.digit_boxes.push(DigitCellBox { center, half });
             }
         }
-        if self.world.is_some() {
-            self.rebuild_digit_colliders();
+        if self.statics_installed
+            && let Some(world) = arena.held_mut(Owner::Event(ClockEventKind::NightSky))
+        {
+            self.rebuild_digit_colliders(world);
         }
     }
 
-    fn ensure_world(&mut self, bounds: Bounds) {
-        if self.world.is_some() {
+    fn install_statics(&mut self, arena: &mut ClockArena, bounds: Bounds) {
+        if self.statics_installed {
             return;
         }
-        let mut world = PhysicsWorld::new(crate::arena::mechanics_config(self.layout));
-        world.reserve(4, 80, 0);
+        let Some(world) = arena.held_mut(Owner::Event(ClockEventKind::NightSky)) else {
+            return;
+        };
 
         let wall_thick = 4.0;
         let room_w = bounds.max.x - bounds.min.x;
         let room_h = bounds.max.y - bounds.min.y;
         let cx = (bounds.min.x + bounds.max.x) * 0.5;
         let cy = (bounds.min.y + bounds.max.y) * 0.5;
+        // Left rail, right rail, and canopy ceiling (the shared wooden floor or
+        // visiting duck's course is supplied directly by `ClockArena`).
         let slabs = [
-            // Wooden floor
-            (
-                Vec2::new(cx, bounds.min.y - wall_thick * 0.5),
-                room_w * 0.5 + wall_thick,
-                wall_thick * 0.5,
-            ),
-            // Canopy ceiling
             (
                 Vec2::new(cx, bounds.max.y + wall_thick * 0.5),
                 room_w * 0.5 + wall_thick,
                 wall_thick * 0.5,
             ),
-            // Left interior rail
             (
                 Vec2::new(bounds.min.x - wall_thick * 0.5, cy),
                 wall_thick * 0.5,
                 room_h * 0.5 + wall_thick,
             ),
-            // Right interior rail
             (
                 Vec2::new(bounds.max.x + wall_thick * 0.5, cy),
                 wall_thick * 0.5,
                 room_h * 0.5 + wall_thick,
             ),
         ];
-        let room_colliders: Vec<ColliderSpec> = slabs
+        let wall_colliders: Vec<ColliderSpec> = slabs
             .into_iter()
             .enumerate()
             .map(|(i, (pos, hx, hy))| ColliderSpec {
                 local_position: pos,
-                friction: 0.42,
-                restitution: 0.58,
+                friction: 0.38,
+                restitution: 0.62,
+                collision_groups: SNOW_CATCH_COLLISION,
+                solver_groups: METEORITE_STATIC_SOLVER,
                 ..ColliderSpec::cuboid(
-                    ColliderId::new(ROOM_ENTITY, ColliderRole::PRIMARY, i as u16),
+                    ColliderId::new(WALLS_ENTITY, ColliderRole::PRIMARY, i as u16),
                     hx,
                     hy,
                 )
             })
             .collect();
+        let _ = world.remove_entity(WALLS_ENTITY);
         assert!(world.insert_body(
-            ROOM_BODY,
+            WALLS_BODY,
             BodySpec {
                 kind: BodyKind::Fixed,
                 ..BodySpec::default()
             },
-            &room_colliders,
+            &wall_colliders,
         ));
-        self.world = Some(world);
-        self.rebuild_digit_colliders();
+        self.rebuild_digit_colliders(world);
+        self.statics_installed = true;
     }
 
-    fn rebuild_digit_colliders(&mut self) {
-        let Some(world) = self.world.as_mut() else {
+    fn clear_statics(&mut self, arena: &mut ClockArena) {
+        if !self.statics_installed {
             return;
-        };
+        }
+        if let Some(world) = arena.held_mut(Owner::Event(ClockEventKind::NightSky)) {
+            let _ = world.remove_entity(DIGITS_ENTITY);
+            let _ = world.remove_entity(WALLS_ENTITY);
+            world.replace_solver_groups(NIGHT_SKY_ORDINARY, CollisionGroups::ALL);
+        }
+        self.statics_installed = false;
+    }
+
+    fn rebuild_digit_colliders(&self, world: &mut PhysicsWorld) {
         let _ = world.remove_entity(DIGITS_ENTITY);
         if self.digit_boxes.is_empty() {
             return;
@@ -702,11 +744,14 @@ impl NightSkyEvent {
         let colliders: Vec<ColliderSpec> = self
             .digit_boxes
             .iter()
+            .take(crate::fonts::MAX_DIGIT_CELLS)
             .enumerate()
             .map(|(i, cell)| ColliderSpec {
                 local_position: cell.center,
                 friction: 0.30,
                 restitution: 0.72,
+                collision_groups: SNOW_CATCH_COLLISION,
+                solver_groups: METEORITE_STATIC_SOLVER,
                 ..ColliderSpec::cuboid(
                     ColliderId::new(DIGITS_ENTITY, ColliderRole::PRIMARY, i as u16),
                     cell.half,
@@ -726,13 +771,18 @@ impl NightSkyEvent {
 
     fn spawn_meteorite(
         &mut self,
+        arena: &mut ClockArena,
         origin: Vec2,
         bolide_dir: Vec2,
         kind: MeteorKind,
         seed: u64,
         bounds: Bounds,
     ) {
-        self.ensure_world(bounds);
+        let capacity = (NIGHT_SKY_METEORITES.end - NIGHT_SKY_METEORITES.start) as usize;
+        if self.meteorites.len() >= capacity {
+            return;
+        }
+        self.install_statics(arena, bounds);
         let radius = METEORITE_RADIUS;
         let spawn = Vec2::new(
             origin
@@ -743,9 +793,6 @@ impl NightSkyEvent {
                 .clamp(bounds.min.y + radius + 4.0, bounds.max.y - radius - 1.5),
         );
 
-        // Aim a ballistic arc under SURFACE_GRAVITY toward a high lit digit
-        // block ahead of the bolide flare so the falling meteorite reliably
-        // clinks off the actual live clock digits before cascading to the floor.
         let travel_sign = if bolide_dir.x >= 0.0 { 1.0 } else { -1.0 };
         let target = self
             .digit_boxes
@@ -768,13 +815,11 @@ impl NightSkyEvent {
             .copied();
 
         let launch_vel = if let Some(cell) = target {
-            // Solve exact ballistic velocity to hit `cell.center` top corner in
-            // ~0.72 s under Spacewars' universal 18 m/s² gravity.
             let t_hit = 0.72_f32;
             let aim_pt = cell.center + Vec2::new(-travel_sign * cell.half * 0.55, cell.half);
             let raw_vx = (aim_pt.x - spawn.x) / t_hit;
             // Keep enough horizontal momentum so a meteorite never stalls flat
-            // on a horizontal top digit bar and always tumbles down to the floor.
+            // on a horizontal top digit bar and tumbles down into the room.
             let vx = if raw_vx.abs() < 11.5 {
                 travel_sign * 11.5
             } else {
@@ -788,13 +833,14 @@ impl NightSkyEvent {
             Vec2::new(travel_sign * 18.0, -10.0)
         };
 
-        let slot = self.next_meteorite_slot;
+        let slot = self.next_meteorite_slot % capacity as u64;
         self.next_meteorite_slot += 1;
-        let entity = PhysicsId::new(METEORITE_ENTITY_BASE + slot);
+        let entity = PhysicsId::new(NIGHT_SKY_METEORITES.start + slot);
         let body_id = BodyId::new(entity, BodyRole::PRIMARY);
         let spin = -travel_sign * (5.5 + hash_unit(seed, 91) * 5.0);
 
-        if let Some(world) = self.world.as_mut() {
+        if let Some(world) = arena.held_mut(Owner::Event(ClockEventKind::NightSky)) {
+            let _ = world.remove_entity(entity);
             assert!(world.insert_body(
                 body_id,
                 BodySpec {
@@ -811,6 +857,8 @@ impl NightSkyEvent {
                     density: 2.6,
                     friction: 0.35,
                     restitution: 0.68,
+                    collision_groups: CollisionGroups::ALL,
+                    solver_groups: METEORITE_SOLVER,
                     ..ColliderSpec::ball(ColliderId::new(entity, ColliderRole::PRIMARY, 0), radius)
                 }],
             ));
@@ -823,6 +871,7 @@ impl NightSkyEvent {
             kind,
             pos: spawn,
             vel: launch_vel,
+            prev_vel: launch_vel,
             angle: hash_unit(seed, 92) * TAU,
             radius,
             age: 0,
@@ -834,27 +883,23 @@ impl NightSkyEvent {
         self.meteorites_spawned += 1;
     }
 
-    fn step_meteorites(&mut self, bounds: Bounds) {
+    fn observe_meteorites(&mut self, bounds: Bounds, arena: &mut ClockArena) {
         if self.meteorites.is_empty() {
-            self.world = None;
+            self.clear_statics(arena);
             return;
-        }
-        let prev_vels: Vec<Vec2> = self.meteorites.iter().map(|m| m.vel).collect();
-        if let Some(world) = self.world.as_mut() {
-            world.step(DT);
         }
 
         let mut impact_sparks: Vec<WakeEmber> = Vec::new();
         let mut new_shimmers: Vec<DigitShimmer> = Vec::new();
         let mut new_flashes: Vec<CelestialFlash> = Vec::new();
-        let mut expired_bodies: Vec<BodyId> = Vec::new();
+        let mut expired_entities: Vec<PhysicsId> = Vec::new();
 
         let digit_boxes = &self.digit_boxes;
         let tick = self.tick;
 
-        for (i, m) in self.meteorites.iter_mut().enumerate() {
+        for m in &mut self.meteorites {
             m.age = m.age.saturating_add(1);
-            let Some(motion) = self.world.as_ref().and_then(|w| w.motion(m.body_id)) else {
+            let Some(motion) = arena.world().and_then(|w| w.motion(m.body_id)) else {
                 m.age = m.life;
                 continue;
             };
@@ -868,7 +913,7 @@ impl NightSkyEvent {
             m.trail.push_back(m.pos);
 
             // Detect real Rapier contact bounce from impulse delta over gravity.
-            let expected_vel = prev_vels[i] * (1.0 - 0.06 * DT)
+            let expected_vel = m.prev_vel * (1.0 - 0.06 * DT)
                 + Vec2::new(0.0, -engine_rapier::SURFACE_GRAVITY * DT);
             let dv_vec = m.vel - expected_vel;
             let dv = dv_vec.length();
@@ -877,7 +922,6 @@ impl NightSkyEvent {
                 m.last_bounce_tick = tick;
                 let bounce_dir = if dv > 1e-3 { dv_vec / dv } else { Vec2::Y };
 
-                // Classify whether this bounce hit a live lit digit block or the floor.
                 let hit_digit = digit_boxes
                     .iter()
                     .filter_map(|cell| {
@@ -910,7 +954,16 @@ impl NightSkyEvent {
                     self.floor_bounces += 1;
                     7u64
                 } else {
-                    5u64
+                    // Bounce off a resident tree, present, duck, soil bank, or wall.
+                    new_flashes.push(CelestialFlash {
+                        origin: m.pos,
+                        radius: (bounds.max.y - bounds.min.y) * 0.18,
+                        kind: m.kind,
+                        age: 0,
+                        life: 18,
+                        strength: (0.35 + dv / 36.0).clamp(0.35, 0.72),
+                    });
+                    8u64
                 };
 
                 let contact_pt = m.pos - bounce_dir * (m.radius * 0.85);
@@ -982,19 +1035,20 @@ impl NightSkyEvent {
                 });
             }
 
-            if m.age >= m.life {
-                expired_bodies.push(m.body_id);
+            if m.age >= m.life || m.pos.y < bounds.min.y - 12.0 {
+                expired_entities.push(m.body_id.entity);
+                m.age = m.life;
             }
         }
 
-        if let Some(world) = self.world.as_mut() {
-            for id in expired_bodies {
-                let _ = world.remove_entity(id.entity);
+        if let Some(world) = arena.held_mut(Owner::Event(ClockEventKind::NightSky)) {
+            for entity in expired_entities {
+                let _ = world.remove_entity(entity);
             }
         }
         self.meteorites.retain(|m| m.age < m.life);
         if self.meteorites.is_empty() {
-            self.world = None;
+            self.clear_statics(arena);
         }
 
         for shimmer in new_shimmers {
@@ -1031,7 +1085,6 @@ impl NightSkyEvent {
             ember.vel *= drag;
             ember.pos += ember.vel * DT;
 
-            // Bounce off interior side rails.
             if ember.pos.x < bounds.min.x {
                 ember.pos.x = bounds.min.x;
                 ember.vel.x = ember.vel.x.abs() * 0.55;
@@ -1040,7 +1093,6 @@ impl NightSkyEvent {
                 ember.vel.x = -ember.vel.x.abs() * 0.55;
             }
 
-            // Skip/bounce cleanly along the wooden floor.
             if ember.pos.y < bounds.min.y {
                 ember.pos.y = bounds.min.y;
                 if ember.vel.y.abs() > 2.2 && ember.bounces < 3 {
@@ -1054,7 +1106,6 @@ impl NightSkyEvent {
                 }
             }
 
-            // Collide & ricochet off live lit digit blocks (cosmic pachinko!).
             if ember.bounces < 3 {
                 let r = 0.25_f32;
                 for cell in digit_boxes {
@@ -1087,8 +1138,6 @@ impl NightSkyEvent {
                             life: 26,
                             intensity: 0.55,
                         });
-                        // Bright first-bounce bolide ember splits off a tiny
-                        // secondary micro-spark off the digit corner.
                         if ember.bounces == 1 && ember.radius_units >= 2.1 {
                             let u2 = hash_unit(h, 2);
                             child_sparks.push(WakeEmber {
@@ -1133,8 +1182,6 @@ fn hash_unit(seed: u64, index: u64) -> f32 {
 
 fn build_starfield(rng: &mut StdRng) -> Vec<Star> {
     let mut stars = Vec::with_capacity(STAR_COUNT);
-    // Pick 8 well-spaced jewel star cells (one per column, varied rows) so
-    // sparkling 4-point diffraction stars frame the entire sky cleanly.
     let mut jewel_rows = [0usize; STAR_COLS];
     for (col, slot) in jewel_rows.iter_mut().enumerate() {
         *slot = ((col * 3 + rng.random_range(0..=2)) % (STAR_ROWS - 1)) + 1;
@@ -1202,9 +1249,6 @@ fn build_starfield(rng: &mut StdRng) -> Vec<Star> {
 }
 
 fn build_meteor_schedule(rng: &mut StdRng) -> Vec<PlannedMeteor> {
-    // Organic cadence across the 26.5 s Presenting window:
-    // solo streaks, two synchronized twin pairs, and two dramatic bolide fireballs
-    // that sweep over the upper digits and calve real physical meteorites.
     let flip = rng.random_bool(0.5);
     let dir = |left_to_right: bool| if flip { !left_to_right } else { left_to_right };
 
@@ -1234,8 +1278,6 @@ fn build_meteor_schedule(rng: &mut StdRng) -> Vec<PlannedMeteor> {
         };
         let end_y = (start_y - drop_y).max(0.22_f32);
         let (start_x, end_x) = if bolide {
-            // Keep both bolides crossing the central upper-digit span so their
-            // calved meteorites strike cleanly into the live digits.
             if left_to_right {
                 let sx: f32 = rng.random_range(0.08..0.22);
                 (sx, (sx + span_x).min(0.92_f32))
@@ -1281,8 +1323,6 @@ fn build_meteor_schedule(rng: &mut StdRng) -> Vec<PlannedMeteor> {
     let pair1_a = jitter(rng, 418, 12);
     let pair1_b = pair1_a + rng.random_range(12..=18);
     let t4 = jitter(rng, 540, 12);
-    // Leave ample room (~6.2 s) for Bolide #2's meteorite to bounce, cool, and
-    // dissolve cleanly before the 3 s Leaving fade begins at tick 1740.
     let bolide1 = jitter(rng, 645, 12);
     let t6 = jitter(rng, 855, 14);
     let t7 = jitter(rng, 975, 14);
@@ -1309,7 +1349,6 @@ fn build_meteor_schedule(rng: &mut StdRng) -> Vec<PlannedMeteor> {
         false,
     ));
 
-    // Twin pair #1: closely parallel streaks across the upper sky.
     let lead1 = make_streak(rng, pair1_a, MeteorKind::SilverCyan, dir(true), true);
     let dx1 = if dir(true) { 0.05 } else { -0.05 };
     let mate1 = PlannedMeteor {
@@ -1359,7 +1398,6 @@ fn build_meteor_schedule(rng: &mut StdRng) -> Vec<PlannedMeteor> {
         true,
     ));
 
-    // Twin pair #2: complementary gold + cyan crossing opposite direction.
     let lead2 = make_streak(rng, pair2_a, MeteorKind::WarmGold, dir(false), true);
     let dx2 = if dir(false) { 0.04 } else { -0.04 };
     let mate2 = PlannedMeteor {
@@ -1418,7 +1456,7 @@ mod tests {
     use super::*;
     use crate::{
         ClockAction, ClockConfig, ClockDate, ClockReading, ClockScenario, ClockState,
-        events::EventSchedule, render::render_frame,
+        arena_fixture::FixtureBall, events::EventSchedule, render::render_frame,
     };
     use engine_common::{
         ClockEventKind, ClockEventProfile, ClockEvents, ClockLampActivity, ClockLampMode,
@@ -1435,7 +1473,7 @@ mod tests {
     }
 
     #[test]
-    fn night_sky_runs_through_all_phases_bounces_meteorites_and_cleans_up_physics() {
+    fn night_sky_runs_through_all_phases_bounces_meteorites_and_cleans_up_arena() {
         let mut state = ClockScenario::init(
             ClockConfig {
                 event_profile: ClockEventProfile::Off,
@@ -1457,7 +1495,6 @@ mod tests {
         );
         assert_eq!(state.event_kind(), Some(ClockEventKind::NightSky));
         assert_eq!(state.event_phase(), Some(EventPhase::Arriving));
-        assert_eq!((state.body_count(), state.collider_count()), (0, 0));
 
         let mut saw_presenting = false;
         let mut saw_leaving = false;
@@ -1475,8 +1512,8 @@ mod tests {
             ClockScenario::step(&mut state, &[], TICK);
             peak_bodies = peak_bodies.max(state.body_count());
             assert!(
-                state.body_count() <= 4 && state.collider_count() <= 80,
-                "bounded standalone meteorite world: bodies={} colliders={}",
+                state.body_count() <= 5 && state.collider_count() <= 230,
+                "bounded shared arena usage: bodies={} colliders={}",
                 state.body_count(),
                 state.collider_count()
             );
@@ -1516,9 +1553,12 @@ mod tests {
         assert_eq!(
             (state.body_count(), state.collider_count()),
             (0, 0),
-            "Night Sky must release its standalone physics world on completion"
+            "Night Sky must release its shared arena claim on completion"
         );
-        assert!(peak_bodies >= 3, "expected live meteorite physics bodies");
+        assert!(
+            peak_bodies >= 4,
+            "expected shared arena floor + statics + meteorite"
+        );
         assert!(peak_meteors >= 1, "expected active shooting stars");
         assert!(peak_embers >= 6, "expected bolide wake and impact embers");
         assert_eq!(final_seen, 14, "expected all 14 scheduled meteors");
@@ -1539,7 +1579,75 @@ mod tests {
     }
 
     #[test]
-    fn night_sky_runs_when_time_is_unknown_and_leaves_digits_anchored() {
+    fn night_sky_meteorites_physically_collide_with_arena_residents_and_restore_solver_groups() {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                event_profile: ClockEventProfile::Off,
+                ..ClockConfig::default()
+            },
+            7,
+        );
+        let reading = ClockReading::new(23, 15, 0)
+            .unwrap()
+            .with_date(ClockDate::new(2026, 12, 24).unwrap());
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(reading)],
+            Duration::ZERO,
+        );
+        let layout = Layout::new(state.aspect_ratio());
+        let r = crate::arena_fixture::ArenaFixture::radius(layout);
+        // Place a row of 4 resting resident balls across the floor in ClockArena.
+        let start_balls: Vec<FixtureBall> = [-26.0_f32, -8.0, 10.0, 28.0]
+            .into_iter()
+            .map(|x| FixtureBall {
+                position: Vec2::new(x, layout.floor_y + r + 0.02),
+                velocity: Vec2::ZERO,
+            })
+            .collect();
+        let fixture_idx = state
+            .admit_arena_fixture(&start_balls)
+            .expect("admit floor resident fixture");
+        step_ticks(&mut state, 15);
+        let before: Vec<Vec2> = state
+            .arena_fixture(fixture_idx)
+            .unwrap()
+            .balls
+            .iter()
+            .map(|b| b.position)
+            .collect();
+
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::NightSky)],
+            Duration::ZERO,
+        );
+        step_ticks(&mut state, NIGHT_SKY_TICKS + 5);
+        assert_eq!(state.event_kind(), None);
+
+        // Resident balls stay alive in the shared arena after Night Sky ends,
+        // and at least one ball was physically bumped/nudged by a rolling meteorite.
+        let after: Vec<Vec2> = state
+            .arena_fixture(fixture_idx)
+            .unwrap()
+            .balls
+            .iter()
+            .map(|b| b.position)
+            .collect();
+        assert_eq!(after.len(), before.len());
+        let max_shift = before
+            .iter()
+            .zip(&after)
+            .map(|(a, b)| a.distance_to(*b))
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_shift > 0.25,
+            "expected falling/rolling meteorite to physically nudge a floor resident (max_shift={max_shift})"
+        );
+    }
+
+    #[test]
+    fn night_sky_runs_beside_visiting_duck_and_when_time_is_unknown() {
         let mut state = ClockScenario::init(
             ClockConfig {
                 event_profile: ClockEventProfile::Off,
@@ -1551,10 +1659,12 @@ mod tests {
             &mut state,
             &[
                 ClockAction::set_time_unknown(),
+                ClockAction::preview_event(ClockEventKind::Duck),
                 ClockAction::preview_event(ClockEventKind::NightSky),
             ],
             Duration::ZERO,
         );
+        assert!(state.has_duck_visit());
         assert_eq!(state.event_kind(), Some(ClockEventKind::NightSky));
         step_ticks(&mut state, ARRIVE_TICKS + 650);
         assert_eq!(state.event_kind(), Some(ClockEventKind::NightSky));
@@ -1564,6 +1674,70 @@ mod tests {
                 .night_sky_state()
                 .is_some_and(|s| s.meteorites_spawned >= 1)
         );
+    }
+
+    #[test]
+    fn night_sky_survives_duck_departure_and_player_join_in_shared_arena() {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                event_profile: ClockEventProfile::Off,
+                ..ClockConfig::default()
+            },
+            23,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(23, 45, 0).unwrap()),
+                ClockAction::preview_event(ClockEventKind::Duck),
+            ],
+            Duration::ZERO,
+        );
+        // Advance the visiting duck to ~700 ticks before `DUCK_TICKS` so it
+        // departs right in the middle of Night Sky's Presenting phase.
+        step_ticks(&mut state, crate::DUCK_TICKS - 700);
+        assert!(state.has_duck_visit());
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::NightSky)],
+            Duration::ZERO,
+        );
+        assert!(state.has_duck_visit());
+        assert_eq!(state.event_kind(), Some(ClockEventKind::NightSky));
+
+        // Run past duck departure; Night Sky must stay active on ARENA_FLOOR.
+        let mut saw_duck_gone = false;
+        for _ in 0..900 {
+            step_ticks(&mut state, 1);
+            if !state.has_duck_visit() {
+                saw_duck_gone = true;
+                break;
+            }
+        }
+        assert!(saw_duck_gone, "visiting duck should depart mid-NightSky");
+        assert_eq!(state.event_kind(), Some(ClockEventKind::NightSky));
+
+        // Now a player duck joins mid-NightSky without cancelling it.
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::toggle_player_duck(1)],
+            Duration::ZERO,
+        );
+        assert!(state.player_duck_session().is_some());
+        assert_eq!(state.event_kind(), Some(ClockEventKind::NightSky));
+        step_ticks(&mut state, 120);
+        assert_eq!(state.event_kind(), Some(ClockEventKind::NightSky));
+
+        // Dismiss player duck and let Night Sky finish cleanly.
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::toggle_player_duck(1)],
+            Duration::ZERO,
+        );
+        step_ticks(&mut state, NIGHT_SKY_TICKS + 120);
+        assert_eq!(state.event_kind(), None);
+        assert!(!state.has_duck_visit());
+        assert_eq!((state.body_count(), state.collider_count()), (0, 0));
     }
 
     #[test]
@@ -1620,7 +1794,6 @@ mod tests {
 
         let night_picks = count_picks(night);
         let day_picks = count_picks(noon);
-        // Night gives 3:1 (75% ≈ 180/240), day gives 1:1 (50% ≈ 120/240).
         assert!(
             night_picks >= 155,
             "expected Night Sky weighted 3x at night, got {night_picks}/240"
@@ -1658,8 +1831,6 @@ mod tests {
             let sky = sky_bounds(layout);
             let eps = 1e-3;
 
-            // Sample Arriving, mid-Presenting, active Bolide #1 + meteorite,
-            // active Bolide #2 + meteorite, and Leaving.
             for target_tick in [60u64, 210, 725, 810, 1295, 1810] {
                 while state
                     .night_sky_state()

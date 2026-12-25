@@ -223,6 +223,7 @@ impl EventDefinition {
                 | ClockEventKind::Cocoa
                 | ClockEventKind::Santa
                 | ClockEventKind::CountingSheep
+                | ClockEventKind::NightSky
         )
     }
 }
@@ -422,7 +423,7 @@ pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
     EventDefinition {
         kind: ClockEventKind::NightSky,
         trigger: ClockEventTrigger::Periodic,
-        effect: EventEffect::Appearance,
+        effect: EventEffect::Arena,
         duration_ticks: night_sky::NIGHT_SKY_TICKS,
         cooldown_ticks: night_sky::REUSE_TICKS,
     },
@@ -514,10 +515,9 @@ impl ActiveEvent {
             ClockEventKind::Explosion => Self::Explosion(ExplosionEvent::new(context, seed)),
             ClockEventKind::Coins => Self::Coins(ExplosionEvent::coins(context, seed)),
             ClockEventKind::ColorCycle => Self::ColorCycle(ColorCycle::default()),
-            ClockEventKind::NightSky => Self::NightSky(Box::new(night_sky::NightSkyEvent::new(
-                context.layout,
-                seed,
-            ))),
+            ClockEventKind::NightSky => {
+                unreachable!("NightSky attaches to the canonical arena at admission")
+            }
             ClockEventKind::Meltdown => Self::Meltdown(Box::new(MeltdownEvent::new(
                 context,
                 seed,
@@ -598,13 +598,25 @@ impl ActiveEvent {
             | Self::Snow(_)
             | Self::Cocoa(_)
             | Self::Santa(_)
-            | Self::CountingSheep(_) => true,
+            | Self::CountingSheep(_)
+            | Self::NightSky(_) => true,
             Self::Aquarium(event) => event.shares_visit_arena(),
             Self::Falling(event) => event.shares_visit_arena(),
             Self::Explosion(event) | Self::Coins(event) => event.shares_visit_arena(),
             Self::Meltdown(event) => event.shares_visit_arena(),
             _ => false,
         }
+    }
+
+    /// Whether this event leases a visiting duck's arena terrain, so a
+    /// departing duck leaves its terrain in `arena.vacant` for the event to
+    /// hold until it finishes.
+    ///
+    /// `NightSky` shares `ClockArena` without leasing a visit's terrain:
+    /// `Owner::rests()` gives it the arena floor automatically whenever no
+    /// visit holds the floor, so ducks can arrive and depart freely beside it.
+    pub fn leases_visit_arena(&self) -> bool {
+        self.shares_visit_arena() && !matches!(self, Self::NightSky(_))
     }
 
     /// Whether a player who joins this event brings it into the arena, so
@@ -657,7 +669,6 @@ impl ActiveEvent {
             Self::Explosion(event) | Self::Coins(event) => event.own_world(),
             Self::Meltdown(event) => event.own_world(),
             Self::Rain(event) => event.own_world(),
-            Self::NightSky(event) => event.own_world(),
             _ => None,
         }
     }
@@ -695,6 +706,7 @@ impl ActiveEvent {
             Self::Cocoa(event) => event.release(arena),
             Self::Santa(event) => event.release(arena),
             Self::CountingSheep(event) => event.release(arena),
+            Self::NightSky(event) => event.release(arena),
             Self::Tanks(event) => event.release(arena),
             Self::Aquarium(event) => event.release(player, arena),
             Self::Falling(event) => event.release(player, arena),
@@ -730,7 +742,7 @@ impl ActiveEvent {
                 finished
             }
             Self::Calendar(event) => event.step(),
-            Self::NightSky(event) => event.step(context.layout, context.display, context.segments),
+            Self::NightSky(event) => event.step(context, arena),
             Self::CountingSheep(event) => {
                 event.drive(arena);
                 false
@@ -777,6 +789,7 @@ impl ActiveEvent {
             Self::Cocoa(event) => event.observe(arena),
             Self::Santa(event) => event.observe(arena),
             Self::CountingSheep(event) => event.observe(arena),
+            Self::NightSky(event) => event.observe(context, arena),
             Self::Tanks(event) => event.observe(context, arena),
             Self::Falling(event) => event.observe(context, arena),
             Self::Explosion(event) | Self::Coins(event) => {
@@ -862,6 +875,7 @@ impl ActiveEvent {
             | Self::NewYear(_)
             | Self::Calendar(_)
             | Self::CountingSheep(_)
+            | Self::NightSky(_)
             | Self::Life(_)
             | Self::Grass(_)
             | Self::Aquarium(_)
@@ -875,7 +889,6 @@ impl ActiveEvent {
             | Self::SlotMachine(_)
             | Self::CellSwap(_) => (0, 0),
             Self::Rain(event) => event.physics_counts(),
-            Self::NightSky(event) => event.physics_counts(),
         }
     }
 

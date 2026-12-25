@@ -324,7 +324,7 @@ fn next_after_automatic_or_preview_events_follows_the_last_started_kind() {
         // board home, and starts nothing else.
         let expected = match kind {
             ClockEventKind::SlotMachine => ClockEventKind::Coins,
-            ClockEventKind::Spider => ClockEventKind::NightSky,
+            ClockEventKind::Spider => ClockEventKind::ColorCycle,
             ClockEventKind::Tanks => ClockEventKind::Snow,
             ClockEventKind::Chess => ClockEventKind::Chess,
             ClockEventKind::Cocoa => ClockEventKind::Santa,

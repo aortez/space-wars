@@ -3234,7 +3234,7 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                 ClockEventKind::NightSky => {
                     let sky = active.night_sky.unwrap();
                     assert!(sky.star_count > 0 && sky.strength_milli <= 1000);
-                    assert!(active.body_count <= 4 && active.collider_count <= 80);
+                    assert!(active.body_count <= 8 && active.collider_count <= 260);
                 }
                 ClockEventKind::CountingSheep => {
                     let visit = active.counting_sheep.as_ref().unwrap();
