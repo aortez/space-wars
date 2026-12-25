@@ -1084,6 +1084,9 @@ export component MainWindow inherits Window {
     in property <bool> duck-queue-has-active: false;
     in property <bool> duck-queue-yielding: false;
     in property <bool> duck-queue-pause-after: false;
+    in property <int> duck-queue-active-slots: 1;
+    in property <string> duck-queue-slots-label: "FIFO (1)";
+    in property <string> duck-queue-slice-label: "15m";
     in property <string> duck-queue-summary;
     in property <[DuckQueueItemRow]> duck-queue-items;
     in property <string> duck-queue-draft-recipe: "Clock Tank";
@@ -1095,6 +1098,7 @@ export component MainWindow inherits Window {
     callback duck-queue-move-down(int);
     callback duck-queue-remove(int);
     callback duck-queue-open-run(int);
+    callback duck-queue-toggle-pause(int);
     in property <bool> duck-insights-loading;
     in property <string> duck-insights-status;
     in property <string> duck-insights-error;
@@ -4469,6 +4473,9 @@ export component MainWindow inherits Window {
             queue-has-active: root.duck-queue-has-active;
             queue-yielding: root.duck-queue-yielding;
             queue-pause-after: root.duck-queue-pause-after;
+            queue-active-slots: root.duck-queue-active-slots;
+            queue-slots-label: root.duck-queue-slots-label;
+            queue-slice-label: root.duck-queue-slice-label;
             queue-summary: root.duck-queue-summary;
             queue-items: root.duck-queue-items;
             queue-draft-recipe: root.duck-queue-draft-recipe;
@@ -4493,11 +4500,14 @@ export component MainWindow inherits Window {
             queue-cancel-yield => { root.training-command("training.duck.queue.cancel_yield"); }
             queue-switch-now => { root.training-command("training.duck.queue.switch_now"); }
             queue-toggle-pause-after => { root.training-command("training.duck.queue.pause_after"); }
+            queue-cycle-slots => { root.training-command("training.duck.queue.slots"); }
+            queue-cycle-slice => { root.training-command("training.duck.queue.slice"); }
             queue-clear => { root.training-command("training.duck.queue.clear"); }
             queue-move-up(idx) => { root.duck-queue-move-up(idx); }
             queue-move-down(idx) => { root.duck-queue-move-down(idx); }
             queue-remove(idx) => { root.duck-queue-remove(idx); }
             queue-open-run(idx) => { root.duck-queue-open-run(idx); }
+            queue-toggle-pause(idx) => { root.duck-queue-toggle-pause(idx); }
             queue-custom-new => { root.training-command("training.new"); }
             close => { root.training-command("training.duck.runs"); }
         }

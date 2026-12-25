@@ -44,6 +44,10 @@ export struct DuckQueueItemRow {
     is-yielding: bool,
     is-next: bool,
     is-queued: bool,
+    is-paused: bool,
+    in-active-window: bool,
+    can-pause-toggle: bool,
+    section-header: string,
     can-move-up: bool,
     can-move-down: bool,
     can-remove: bool,
@@ -239,6 +243,7 @@ component QueueItemCard inherits Rectangle {
     callback move-down();
     callback remove-clicked();
     callback open-clicked();
+    callback toggle-pause();
     callback cancel-yield();
     callback switch-now();
 
@@ -248,10 +253,10 @@ component QueueItemCard inherits Rectangle {
     private property <color> bar-color: [#58c7ac, #5aa9d6, #f4c676, #edbd70, #8aa0b2, #ff8a7a, #63d8e8][clamp(root.item.status-tone, 0, 6)];
     private property <bool> show-row-actions: root.can-edit && (root.item.is-active || root.item.is-queued);
 
-    background: root.item.is-yielding ? #1f1b13 : root.item.is-active ? #122836 : root.item.is-next ? #102736 : #101e2b;
+    background: root.item.is-yielding ? #1f1b13 : root.item.is-paused ? #171a22 : root.item.is-active ? #122836 : root.item.is-next ? #102736 : #101e2b;
     border-radius: 6px;
     border-width: (root.item.is-active || root.item.is-next) ? 1.5px : 1px;
-    border-color: root.item.is-yielding ? #d99b43 : root.item.is-active ? #58c7ac : root.item.is-next ? #52c4e0 : root.item.is-queued ? #2b4a62 : #203242;
+    border-color: root.item.is-yielding ? #d99b43 : root.item.is-paused ? #7a6233 : root.item.is-active ? #58c7ac : root.item.is-next ? #52c4e0 : root.item.in-active-window ? #2f5b78 : root.item.is-queued ? #253d52 : #203242;
     clip: true;
 
     VerticalLayout {
@@ -308,6 +313,13 @@ component QueueItemCard inherits Rectangle {
                     width: 48px; height: 24px; text: "Watch";
                     selected: root.row-index < 6 && root.focus-index == 99 + root.row-index;
                     activated => { root.open-clicked(); }
+                }
+                if root.show-row-actions && root.item.can-pause-toggle && !root.item.is-yielding: RunsActionButton {
+                    width: root.compact ? 28px : 52px; height: 24px;
+                    text: root.item.is-paused ? (root.compact ? "▶" : "Resume") : (root.compact ? "‖" : "Pause");
+                    primary: root.item.is-paused;
+                    selected: root.row-index < 6 && root.focus-index == 108 + root.row-index;
+                    activated => { root.toggle-pause(); }
                 }
                 if root.show-row-actions: RunsActionButton {
                     width: 26px; height: 24px; text: "↑";
@@ -373,6 +385,13 @@ component QueueItemCard inherits Rectangle {
                     selected: root.focus-index == 97;
                     activated => { root.cancel-yield(); }
                 }
+                if root.show-row-actions && root.item.can-pause-toggle && !root.item.is-yielding: RunsActionButton {
+                    width: root.compact ? 28px : 52px; height: 24px;
+                    text: root.item.is-paused ? (root.compact ? "▶" : "Resume") : (root.compact ? "‖" : "Pause");
+                    primary: root.item.is-paused;
+                    selected: root.row-index < 6 && root.focus-index == 108 + root.row-index;
+                    activated => { root.toggle-pause(); }
+                }
                 if root.show-row-actions: RunsActionButton {
                     width: 26px; height: 24px; text: "↑";
                     enabled: root.item.can-move-up;
@@ -434,6 +453,9 @@ export component DuckRunsPanel inherits Rectangle {
     in property <bool> queue-has-active: false;
     in property <bool> queue-yielding: false;
     in property <bool> queue-pause-after: false;
+    in property <int> queue-active-slots: 1;
+    in property <string> queue-slots-label: "FIFO (1)";
+    in property <string> queue-slice-label: "15m";
     in property <string> queue-summary;
     in property <[DuckQueueItemRow]> queue-items;
     in property <string> queue-draft-recipe: "Clock Tank";
@@ -459,11 +481,14 @@ export component DuckRunsPanel inherits Rectangle {
     callback queue-cancel-yield();
     callback queue-switch-now();
     callback queue-toggle-pause-after();
+    callback queue-cycle-slots();
+    callback queue-cycle-slice();
     callback queue-clear();
     callback queue-move-up(int);
     callback queue-move-down(int);
     callback queue-remove(int);
     callback queue-open-run(int);
+    callback queue-toggle-pause(int);
     callback queue-custom-new();
     callback close();
 
@@ -500,8 +525,9 @@ export component DuckRunsPanel inherits Rectangle {
             }
             let limit = max(0px, cards-scroll.viewport-height - cards-scroll.height);
             cards-scroll.viewport-y = max(-limit, min(0px, cards-scroll.viewport-y));
-        } else if (root.focus-index >= 79 && root.focus-index <= 104 && root.focus-index != 97 && root.focus-index != 98) {
-            let idx = root.focus-index >= 99 ? root.focus-index - 99
+        } else if (root.focus-index >= 79 && root.focus-index <= 113 && root.focus-index != 97 && root.focus-index != 98 && root.focus-index != 105 && root.focus-index != 106 && root.focus-index != 107) {
+            let idx = root.focus-index >= 108 ? root.focus-index - 108
+                : root.focus-index >= 99 ? root.focus-index - 99
                 : root.focus-index >= 91 ? root.focus-index - 91
                 : root.focus-index >= 85 ? root.focus-index - 85
                 : root.focus-index - 79;
@@ -721,17 +747,34 @@ export component DuckRunsPanel inherits Rectangle {
                 Text {
                     horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
                     text: root.queue-yielding
-                        ? "FIFO Queue · Switching after current gen"
-                        : !root.queue-has-active && root.queue-count > 0
-                            ? "FIFO Queue · Ready to start"
-                            : root.queue-pause-after
-                                ? "FIFO Queue · Auto-next OFF (holding after current)"
-                                : "FIFO Queue · Auto-next ON";
+                        ? "Queue · Switching after current gen"
+                        : root.queue-active-slots > 1
+                            ? ("Time-Slice · Top " + root.queue-active-slots + " · " + root.queue-slice-label)
+                            : !root.queue-has-active && root.queue-count > 0
+                                ? "FIFO Queue · Ready to start"
+                                : root.queue-pause-after
+                                    ? "FIFO Queue · Auto-next OFF"
+                                    : "FIFO Queue · Auto-next ON";
                     color: (root.queue-yielding || root.queue-pause-after) ? #ffe4b0 : #eef4f6;
-                    font-size: root.wide ? 13px : 11.5px; font-weight: 700;
+                    font-size: root.wide ? 12.5px : 11px; font-weight: 700;
                 }
                 RunsActionButton {
-                    width: root.wide ? 116px : 96px; height: 24px;
+                    width: root.wide ? 82px : 66px; height: 24px;
+                    text: root.queue-slots-label + " ›";
+                    primary: root.queue-active-slots > 1;
+                    enabled: root.queue-can-edit;
+                    selected: root.focus-index == 106;
+                    activated => { root.queue-cycle-slots(); }
+                }
+                if root.queue-active-slots > 1: RunsActionButton {
+                    width: root.wide ? 86px : 64px; height: 24px;
+                    text: (root.wide ? "Slice " : "") + root.queue-slice-label + " ›";
+                    enabled: root.queue-can-edit;
+                    selected: root.focus-index == 107;
+                    activated => { root.queue-cycle-slice(); }
+                }
+                RunsActionButton {
+                    width: root.wide ? 108px : 88px; height: 24px;
                     text: !root.queue-has-active && root.queue-count > 0
                         ? "Start queue"
                         : root.queue-pause-after
@@ -744,7 +787,7 @@ export component DuckRunsPanel inherits Rectangle {
                     activated => { root.queue-toggle-pause-after(); }
                 }
                 RunsActionButton {
-                    width: root.wide ? 92px : 72px; height: 24px;
+                    width: root.wide ? 86px : 62px; height: 24px;
                     text: root.wide ? "Clear queued" : "Clear";
                     enabled: root.queue-can-edit && root.queue-count > 0;
                     selected: root.focus-index == 73;
@@ -823,19 +866,40 @@ export component DuckRunsPanel inherits Rectangle {
             spacing: 6px;
             alignment: start;
 
-            for item[index] in root.queue-items: QueueItemCard {
+            for item[index] in root.queue-items: VerticalLayout {
                 width: parent.width;
-                item: item;
-                compact: !root.wide;
-                can-edit: root.queue-can-edit;
-                row-index: index;
-                focus-index: root.focus-index;
-                move-up => { root.queue-move-up(index); }
-                move-down => { root.queue-move-down(index); }
-                remove-clicked => { root.queue-remove(index); }
-                open-clicked => { root.queue-open-run(index); }
-                cancel-yield => { root.queue-cancel-yield(); }
-                switch-now => { root.queue-switch-now(); }
+                spacing: 4px;
+                if item.section-header != "": HorizontalLayout {
+                    height: 16px; spacing: 8px;
+                    Text {
+                        horizontal-stretch: 0; vertical-alignment: center;
+                        text: item.section-header;
+                        color: item.in-active-window ? #7fd4e8 : #7c93a6;
+                        font-size: 9.5px; font-weight: 700;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Rectangle {
+                            y: (parent.height - 1px) / 2; width: parent.width; height: 1px;
+                            background: item.in-active-window ? #244a5e : #1c2e3e;
+                        }
+                    }
+                }
+                QueueItemCard {
+                    width: parent.width;
+                    item: item;
+                    compact: !root.wide;
+                    can-edit: root.queue-can-edit;
+                    row-index: index;
+                    focus-index: root.focus-index;
+                    move-up => { root.queue-move-up(index); }
+                    move-down => { root.queue-move-down(index); }
+                    remove-clicked => { root.queue-remove(index); }
+                    open-clicked => { root.queue-open-run(index); }
+                    toggle-pause => { root.queue-toggle-pause(index); }
+                    cancel-yield => { root.queue-cancel-yield(); }
+                    switch-now => { root.queue-switch-now(); }
+                }
             }
         }
     }

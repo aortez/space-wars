@@ -576,6 +576,29 @@ impl Client {
         view.open_run_by_name(w, run_name)
     }
 
+    pub(super) fn queue_toggle_pause_row(&self, w: &MainWindow, index: i32) -> Result<(), String> {
+        if index < 0 {
+            return Ok(());
+        }
+        let mut view = self.view.borrow_mut();
+        let Some(id) = view.runs_dash.queue_item_id_at(index as usize) else {
+            return Ok(());
+        };
+        let currently_paused = view
+            .runs_dash
+            .queue
+            .item(id)
+            .is_some_and(|item| item.paused);
+        let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+            return Err("Not connected to remote trainer".into());
+        };
+        view.runs_dash.clear_end_live_arm();
+        let snap = handle.queue_set_job_paused(id, !currently_paused)?;
+        view.runs_dash.set_remote_queue(snap);
+        view.runs_dash.publish(w);
+        Ok(())
+    }
+
     pub(super) fn close_runs_dash(&self, w: &MainWindow) {
         self.view.borrow_mut().close_runs_dash(w);
     }
@@ -1261,6 +1284,24 @@ impl Client {
                 view.runs_dash.set_remote_queue(snap);
                 view.runs_dash.publish(w);
             }
+            "training.duck.queue.slots" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                let next_slots = view.runs_dash.next_slot_preset();
+                let snap = handle.queue_set_schedule(Some(next_slots), None)?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.slice" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                let next_slice = view.runs_dash.next_slice_preset_secs();
+                let snap = handle.queue_set_schedule(None, Some(next_slice))?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
             "training.duck.queue.clear" => {
                 let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
                     return Err("Not connected to remote trainer".into());
@@ -1307,6 +1348,16 @@ impl Client {
                 {
                     drop(view);
                     self.queue_open_row(w, idx as i32)?;
+                    return Ok(());
+                }
+            }
+            id if id.starts_with("training.duck.queue.pause.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.queue.pause.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    drop(view);
+                    self.queue_toggle_pause_row(w, idx as i32)?;
                     return Ok(());
                 }
             }

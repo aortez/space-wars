@@ -9,6 +9,7 @@ use engine_agent::{
     remote::{
         QueueJobSpec, QueueJobStatus, QueueSnapshot, QueueStopConditions, RemoteHandle,
         RemoteRunState, RunCardSummary, RunCatalog, continuous_progress_percent,
+        format_slice_duration,
     },
     trainer::{GenerationSummary, Trainer, TrainerConfig},
 };
@@ -290,6 +291,26 @@ impl RunsDashboardState {
     pub fn queue_item_run_name_at(&self, index: usize) -> Option<&str> {
         let id = self.queue_item_id_at(index)?;
         self.queue.item(id)?.run_dir_name.as_deref()
+    }
+
+    pub fn next_slot_preset(&self) -> u8 {
+        const PRESETS: [u8; 5] = [1, 2, 3, 4, 6];
+        let current = self.queue.effective_active_slots() as u8;
+        PRESETS
+            .iter()
+            .copied()
+            .find(|&p| p > current)
+            .unwrap_or(PRESETS[0])
+    }
+
+    pub fn next_slice_preset_secs(&self) -> u32 {
+        const PRESETS: [u32; 5] = [5 * 60, 10 * 60, 15 * 60, 30 * 60, 60 * 60];
+        let current = self.queue.effective_slice_seconds() as u32;
+        PRESETS
+            .iter()
+            .copied()
+            .find(|&p| p > current)
+            .unwrap_or(PRESETS[0])
     }
 
     pub fn set_remote_runs(&mut self, host_name: &str, runs: Vec<RunCardSummary>) {
@@ -793,9 +814,20 @@ impl RunsDashboardState {
     fn publish_queue(&mut self, w: &MainWindow, scale: f32) {
         let has_active = self.queue.running_id().is_some();
         let yielding = self.queue.is_yielding();
+        let slots = self.queue.effective_active_slots();
+        let slice_secs = self.queue.effective_slice_seconds();
+        let slice_label = format_slice_duration(slice_secs);
+        let slots_label = if slots <= 1 {
+            "FIFO (1)".to_string()
+        } else {
+            format!("Top {slots}")
+        };
         w.set_duck_queue_has_active(has_active);
         w.set_duck_queue_yielding(yielding);
         w.set_duck_queue_pause_after(self.queue.pause_after_current);
+        w.set_duck_queue_active_slots(slots as i32);
+        w.set_duck_queue_slots_label(slots_label.into());
+        w.set_duck_queue_slice_label(slice_label.clone().into());
         let task = QUEUE_DRAFT_TASKS[self.draft_recipe_idx % QUEUE_DRAFT_TASKS.len()];
         w.set_duck_queue_draft_recipe(task.label().into());
         let gens = QUEUE_DRAFT_GENS[self.draft_gens_idx % QUEUE_DRAFT_GENS.len()];
@@ -813,20 +845,62 @@ impl RunsDashboardState {
             .running_id()
             .and_then(|id| self.queue.item(id))
             .cloned();
-        let front_id = self.queue.front_active_or_queued_id();
-        let next_label = front_id
+        let next_target_id = self.queue.next_rotation_target_id();
+        let next_label = next_target_id
             .and_then(|id| self.queue.item(id))
             .map(|i| i.label.clone());
         let queued_n = self.queue.queued_count();
+        let active_indices = self.queue.active_and_queued_indices();
+        let active_total = active_indices.len();
+        let window_len = slots.min(active_total);
+        let runnable_in_window = self.queue.runnable_in_window_count();
+        let has_runnable_peers = self.queue.has_runnable_queued_in_window();
+        let backlog_count = active_total.saturating_sub(window_len);
         let active_paused = self.live_telemetry.is_paused && !yielding;
         let summary = if yielding {
-            format!(
-                "Switching to {} after {} finishes current gen · Use Switch now to abort gen early",
-                next_label.as_deref().unwrap_or("next job"),
-                running_item
-                    .as_ref()
-                    .map_or("live job", |i| i.label.as_str())
-            )
+            let live_name = running_item
+                .as_ref()
+                .map_or("live job", |i| i.label.as_str());
+            if let Some(next) = next_label.as_deref() {
+                format!(
+                    "Switching to {next} after {live_name} finishes current gen · Use Switch now to abort gen early"
+                )
+            } else {
+                format!(
+                    "Pausing queue after {live_name} finishes current gen · Use Switch now to pause immediately"
+                )
+            }
+        } else if slots > 1 {
+            match running_item.as_ref().map(|i| i.label.as_str()) {
+                Some(name) if active_paused => format!(
+                    "Paused: {name} · Top {slots} ({runnable_in_window}/{window_len} runnable) · {backlog_count} waiting"
+                ),
+                Some(name) if has_runnable_peers => {
+                    let slice_now = format_slice_duration(self.queue.current_slice_elapsed_seconds);
+                    let next_str = next_label
+                        .as_deref()
+                        .map(|n| format!(" · next: {n}"))
+                        .unwrap_or_default();
+                    format!(
+                        "Active: {name} (slice {slice_now}/{slice_label}) · Top {slots} ({runnable_in_window}/{window_len} runnable){next_str}"
+                    )
+                }
+                Some(name) => format!(
+                    "Active: {name} (solo in Top {slots} · 100% CPU) · {backlog_count} waiting"
+                ),
+                None if active_total == 0 && self.queue_available => {
+                    format!(
+                        "Idle · Top {slots} · {slice_label} slices · Enqueue runs above or click +Q on a run card"
+                    )
+                }
+                None if active_total == 0 => "Queue requires a managed remote trainer".into(),
+                None if !has_runnable_peers => format!(
+                    "Paused · All jobs in Top {slots} are paused or waiting · Resume a job or raise Slots"
+                ),
+                None => format!(
+                    "Idle · {runnable_in_window}/{window_len} runnable in Top {slots} · Click Start queue"
+                ),
+            }
         } else {
             match (
                 running_item.as_ref().map(|i| i.label.as_str()),
@@ -847,6 +921,9 @@ impl RunsDashboardState {
                     "Idle · Enqueue fresh runs above or click +Q on any saved run card".into()
                 }
                 (None, 0, _) => "Queue requires a managed remote trainer".into(),
+                (None, _, _) if !has_runnable_peers => {
+                    "Paused · Slot #1 is paused · Resume it or move another job up".into()
+                }
                 (None, q, _) => {
                     format!("Idle · {q} queued · Click Start queue to begin from #1")
                 }
@@ -854,10 +931,8 @@ impl RunsDashboardState {
         };
         w.set_duck_queue_summary(summary.into());
 
-        // Unified active+pending order first (preserving reorders including
-        // queued items moved ahead of LIVE), followed by finished history newest-first.
-        let active_indices = self.queue.active_and_queued_indices();
-        let active_total = active_indices.len();
+        // Unified active+pending order first (preserving slot positions and
+        // active-window membership), followed by finished history newest-first.
         let mut ordered: Vec<engine_agent::remote::QueueItem> =
             Vec::with_capacity(self.queue.items.len());
         for &idx in &active_indices {
@@ -885,17 +960,46 @@ impl RunsDashboardState {
             let is_active = item.status == QueueJobStatus::Running;
             let is_queued = item.status == QueueJobStatus::Queued;
             let is_in_active_list = is_active || is_queued;
+            let in_active_window = is_in_active_list && pos < slots;
             let is_yielding_row = is_active && yielding;
-            let is_next_row = is_queued && yielding && Some(item.id) == front_id;
+            let is_next_row = is_queued
+                && !item.paused
+                && Some(item.id) == next_target_id
+                && (yielding || (slots > 1 && in_active_window));
+            let blocking_dep = if is_queued {
+                self.queue.blocking_dependency(item)
+            } else {
+                None
+            };
+
+            let section_header = if slots > 1 && active_total > 0 {
+                if pos == 0 {
+                    format!(
+                        "ACTIVE ROTATION · TOP {slots} ({runnable_in_window}/{window_len} runnable · {slice_label} slices)"
+                    )
+                } else if is_in_active_list && pos == slots {
+                    "WAITING BACKLOG".to_string()
+                } else if pos == active_total {
+                    "RECENT HISTORY".to_string()
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
 
             let (status_label, status_tone) = match item.status {
                 QueueJobStatus::Running if is_yielding_row => ("YIELDING".to_string(), 3),
                 QueueJobStatus::Running if active_paused => ("PAUSED".to_string(), 3),
                 QueueJobStatus::Running => ("LIVE".to_string(), 0),
+                QueueJobStatus::Queued if item.paused => ("PAUSED".to_string(), 3),
                 QueueJobStatus::Queued if is_next_row => ("NEXT".to_string(), 6),
+                QueueJobStatus::Queued if slots > 1 && in_active_window => {
+                    ("ACTIVE".to_string(), 1)
+                }
                 QueueJobStatus::Queued => {
                     queued_rank += 1;
-                    (format!("#{queued_rank}"), 1)
+                    (format!("#{queued_rank}"), if slots > 1 { 4 } else { 1 })
                 }
                 QueueJobStatus::Completed => ("DONE".to_string(), 2),
                 QueueJobStatus::StoppedEarly => ("EARLY".to_string(), 3),
@@ -906,6 +1010,7 @@ impl RunsDashboardState {
             let can_up = is_in_active_list && pos > 0;
             let can_down = is_in_active_list && pos + 1 < active_total;
             let can_remove = is_active || is_queued;
+            let can_pause_toggle = is_active || is_queued;
 
             let matched_card = item
                 .run_dir_name
@@ -978,11 +1083,28 @@ impl RunsDashboardState {
             };
 
             let mut details = Vec::new();
+            if is_active && slots > 1 && has_runnable_peers && !is_yielding_row {
+                details.push(format!(
+                    "Slice {}/{}",
+                    format_slice_duration(self.queue.current_slice_elapsed_seconds),
+                    slice_label,
+                ));
+            }
             if is_next_row {
                 let live_name = running_item
                     .as_ref()
                     .map_or("live job", |i| i.label.as_str());
-                details.push(format!("Starts after {live_name} finishes current gen"));
+                if yielding {
+                    details.push(format!("Starts after {live_name} finishes current gen"));
+                } else {
+                    details.push(format!("Next slice after {live_name}"));
+                }
+            }
+            if is_queued && item.paused {
+                details.push("Paused in slot".into());
+            }
+            if let Some(dep) = blocking_dep {
+                details.push(format!("Waiting on {dep}"));
             }
             let stop_str = item.stop.summary();
             if !stop_str.is_empty() {
@@ -1058,6 +1180,10 @@ impl RunsDashboardState {
                 is_yielding: is_yielding_row,
                 is_next: is_next_row,
                 is_queued,
+                is_paused: item.paused,
+                in_active_window,
+                can_pause_toggle,
+                section_header: section_header.into(),
                 can_move_up: can_up,
                 can_move_down: can_down,
                 can_remove,

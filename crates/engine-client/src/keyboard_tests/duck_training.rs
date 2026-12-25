@@ -1891,6 +1891,105 @@ fn remote_fifo_queue_ui_enqueues_reorders_removes_and_syncs_live() {
         }
     }
 
+    // Switch back to Queue tab and exercise Top-N time-slicing + per-job Pause/Resume:
+    // add two more jobs so we have 4 non-terminal items (LIVE + 3 queued).
+    assert!(ui_activation::activate(&viewer, "training.duck.runs.tab"));
+    assert!(viewer.get_duck_queue_tab());
+    assert!(ui_activation::activate(&viewer, "training.duck.queue.add"));
+    assert!(ui_activation::activate(&viewer, "training.duck.queue.add"));
+    assert_eq!(viewer.get_duck_queue_count(), 3);
+
+    // Cycle active slots: FIFO (1) -> Top 2 -> Top 3, and slice: 15m -> 30m.
+    assert_eq!(viewer.get_duck_queue_active_slots(), 1);
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.slots"
+    ));
+    assert_eq!(viewer.get_duck_queue_active_slots(), 2);
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.slots"
+    ));
+    assert_eq!(viewer.get_duck_queue_active_slots(), 3);
+    assert_eq!(viewer.get_duck_queue_slots_label(), "Top 3");
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.slice"
+    ));
+    assert_eq!(viewer.get_duck_queue_slice_label(), "30m");
+
+    // Verify Top 3 active window vs Waiting Backlog section headers and badges.
+    let items = viewer.get_duck_queue_items();
+    assert_eq!(items.row_count(), 4);
+    assert!(items.row_data(0).unwrap().in_active_window);
+    assert!(
+        items
+            .row_data(0)
+            .unwrap()
+            .section_header
+            .contains("ACTIVE ROTATION")
+    );
+    assert!(items.row_data(1).unwrap().in_active_window);
+    assert_eq!(items.row_data(1).unwrap().status_label, "NEXT");
+    assert!(items.row_data(2).unwrap().in_active_window);
+    assert_eq!(items.row_data(2).unwrap().status_label, "ACTIVE");
+    assert!(!items.row_data(3).unwrap().in_active_window);
+    assert_eq!(items.row_data(3).unwrap().section_header, "WAITING BACKLOG");
+
+    // Pause 2 of the 3 active jobs (#2 and #3): they stay in the active window as
+    // PAUSED, backlog #4 stays outside, and LIVE runs solo.
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.pause.1"
+    ));
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.pause.2"
+    ));
+    let paused_items = viewer.get_duck_queue_items();
+    assert!(paused_items.row_data(1).unwrap().is_paused);
+    assert_eq!(paused_items.row_data(1).unwrap().status_label, "PAUSED");
+    assert!(paused_items.row_data(2).unwrap().is_paused);
+    assert_eq!(paused_items.row_data(2).unwrap().status_label, "PAUSED");
+    assert!(!paused_items.row_data(3).unwrap().in_active_window);
+    assert!(viewer.get_duck_queue_summary().contains("solo in Top 3"));
+
+    // Unpause row 1 -> back to NEXT in rotation.
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.pause.1"
+    ));
+    assert!(!viewer.get_duck_queue_items().row_data(1).unwrap().is_paused);
+    assert_eq!(
+        viewer
+            .get_duck_queue_items()
+            .row_data(1)
+            .unwrap()
+            .status_label,
+        "NEXT"
+    );
+
+    // Pause the LIVE row -> enters YIELDING, and Cancel Yield unpauses it cleanly.
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.pause.0"
+    ));
+    assert!(viewer.get_duck_queue_yielding());
+    assert_eq!(
+        viewer
+            .get_duck_queue_items()
+            .row_data(0)
+            .unwrap()
+            .status_label,
+        "YIELDING"
+    );
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.cancel_yield"
+    ));
+    assert!(!viewer.get_duck_queue_yielding());
+    assert!(!viewer.get_duck_queue_items().row_data(0).unwrap().is_paused);
+
     drop(_job);
     server.shutdown();
 }

@@ -497,6 +497,40 @@ impl RemoteHandle {
         }
     }
 
+    pub fn queue_set_schedule(
+        &self,
+        active_slots: Option<u8>,
+        slice_seconds: Option<u32>,
+    ) -> Result<QueueSnapshot, String> {
+        match self.shared.rpc(
+            |request_id| ClientMsg::QueueSetSchedule {
+                request_id,
+                active_slots,
+                slice_seconds,
+            },
+            RPC_TIMEOUT,
+        )? {
+            ResponsePayload::Queue { snapshot } => Ok(snapshot),
+            ResponsePayload::Error { message } => Err(message),
+            other => Err(format!("Unexpected QueueSetSchedule response: {other:?}")),
+        }
+    }
+
+    pub fn queue_set_job_paused(&self, id: u64, paused: bool) -> Result<QueueSnapshot, String> {
+        match self.shared.rpc(
+            |request_id| ClientMsg::QueueSetJobPaused {
+                request_id,
+                id,
+                paused,
+            },
+            RPC_TIMEOUT,
+        )? {
+            ResponsePayload::Queue { snapshot } => Ok(snapshot),
+            ResponsePayload::Error { message } => Err(message),
+            other => Err(format!("Unexpected QueueSetJobPaused response: {other:?}")),
+        }
+    }
+
     pub fn queue_clear(&self) -> Result<QueueSnapshot, String> {
         match self.shared.rpc(
             |request_id| ClientMsg::QueueClear { request_id },

@@ -424,6 +424,22 @@ pub enum ClientMsg {
         request_id: u64,
         pause_after_current: bool,
     },
+    /// Configure top-N active window size (`active_slots`, `1` = strict FIFO) and
+    /// wall-clock rotation quantum (`slice_seconds`).
+    QueueSetSchedule {
+        request_id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_slots: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slice_seconds: Option<u32>,
+    },
+    /// Pause or unpause an individual non-terminal job in place (`paused = true`
+    /// skips it in rotation; pausing the live job yields at the generation boundary).
+    QueueSetJobPaused {
+        request_id: u64,
+        id: u64,
+        paused: bool,
+    },
     /// Remove all pending `Queued` jobs without stopping the active run.
     QueueClear {
         request_id: u64,

@@ -1,5 +1,7 @@
-//! Persistent strict-FIFO training job queue owned by `ManagedServer`.
+//! Persistent training job queue owned by `ManagedServer`.
 //!
+//! Supports both strict FIFO (`active_slots = 1`) and top-N wall-clock
+//! round-robin time-slicing (`active_slots > 1`) with per-job pause/resume.
 //! Stores ordered training and resume jobs in `<root>/queue.json` using atomic
 //! rename writes so power outages or daemon restarts pick up the active job
 //! from its last checkpoint and continue draining the queue automatically.
@@ -17,11 +19,27 @@ use std::{
 
 pub const QUEUE_VERSION: u32 = 1;
 pub const QUEUE_FILENAME: &str = "queue.json";
+pub const DEFAULT_ACTIVE_SLOTS: u8 = 1;
+pub const MAX_ACTIVE_SLOTS: u8 = 16;
+pub const DEFAULT_SLICE_SECONDS: u32 = 15 * 60;
+pub const MAX_SLICE_SECONDS: u32 = 24 * 60 * 60;
 const MAX_QUEUED_ITEMS: usize = 128;
 const MAX_HISTORY_ITEMS: usize = 64;
 const MAX_LABEL_LEN: usize = 64;
 const MAX_RUN_NAME_LEN: usize = 256;
 const MAX_WALL_MINUTES: u32 = 30 * 24 * 60;
+
+fn default_active_slots() -> u8 {
+    DEFAULT_ACTIVE_SLOTS
+}
+
+fn default_slice_seconds() -> u32 {
+    DEFAULT_SLICE_SECONDS
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 /// Optional early-stop triggers evaluated at every generation boundary on top
 /// of a job's hard generation cap.
@@ -211,6 +229,10 @@ pub struct QueueItem {
     #[serde(default)]
     pub auto_analyze: bool,
     pub status: QueueJobStatus,
+    /// When true, this non-terminal job is held in place and skipped by the
+    /// scheduler until unpaused (pausing a live job yields at the gen boundary).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<CreatureTask>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,7 +255,7 @@ pub struct QueueItem {
     pub report_path: Option<String>,
 }
 
-/// Complete FIFO queue state persisted in `<root>/queue.json` and broadcast
+/// Complete training queue state persisted in `<root>/queue.json` and broadcast
 /// over the remote training wire protocol.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -242,6 +264,17 @@ pub struct QueueSnapshot {
     pub next_id: u64,
     #[serde(default)]
     pub pause_after_current: bool,
+    /// Number of top non-terminal queue slots participating in round-robin
+    /// time-slicing (`1` = strict FIFO, `2..=16` = rotate among top N slots).
+    #[serde(default = "default_active_slots")]
+    pub active_slots: u8,
+    /// Wall-clock slice duration in seconds per turn when more than one
+    /// runnable job sits inside `0..active_slots`.
+    #[serde(default = "default_slice_seconds")]
+    pub slice_seconds: u32,
+    /// Active generation seconds accumulated in the live job's current slice.
+    #[serde(default)]
+    pub current_slice_elapsed_seconds: u64,
     #[serde(default)]
     pub items: Vec<QueueItem>,
 }
@@ -252,6 +285,9 @@ impl Default for QueueSnapshot {
             version: QUEUE_VERSION,
             next_id: 1,
             pause_after_current: false,
+            active_slots: DEFAULT_ACTIVE_SLOTS,
+            slice_seconds: DEFAULT_SLICE_SECONDS,
+            current_slice_elapsed_seconds: 0,
             items: Vec::new(),
         }
     }
@@ -274,6 +310,8 @@ impl QueueSnapshot {
                 if q.next_id <= max_id {
                     q.next_id = max_id + 1;
                 }
+                q.active_slots = q.active_slots.clamp(1, MAX_ACTIVE_SLOTS);
+                q.slice_seconds = q.slice_seconds.clamp(1, MAX_SLICE_SECONDS);
                 q
             }
             Ok(other) => {
@@ -308,6 +346,57 @@ impl QueueSnapshot {
         Ok(())
     }
 
+    pub fn effective_active_slots(&self) -> usize {
+        (self.active_slots as usize).clamp(1, MAX_ACTIVE_SLOTS as usize)
+    }
+
+    pub fn effective_slice_seconds(&self) -> u64 {
+        u64::from(self.slice_seconds.clamp(1, MAX_SLICE_SECONDS))
+    }
+
+    pub fn set_schedule(
+        &mut self,
+        active_slots: Option<u8>,
+        slice_seconds: Option<u32>,
+    ) -> Result<(), String> {
+        if let Some(slots) = active_slots
+            && !(1..=MAX_ACTIVE_SLOTS).contains(&slots)
+        {
+            return Err(format!(
+                "Queue active_slots must be 1–{MAX_ACTIVE_SLOTS}, got {slots}"
+            ));
+        }
+        if let Some(secs) = slice_seconds
+            && !(1..=MAX_SLICE_SECONDS).contains(&secs)
+        {
+            return Err(format!(
+                "Queue slice_seconds must be 1–{MAX_SLICE_SECONDS}, got {secs}"
+            ));
+        }
+        if let Some(slots) = active_slots {
+            self.active_slots = slots;
+        }
+        if let Some(secs) = slice_seconds {
+            self.slice_seconds = secs;
+        }
+        Ok(())
+    }
+
+    pub fn set_job_paused(&mut self, id: u64, paused: bool) -> Result<(), String> {
+        let Some(item) = self.item_mut(id) else {
+            return Err(format!("Queue job #{id} not found"));
+        };
+        if item.status.is_terminal() {
+            return Err(format!(
+                "Queue job #{id} is {} and cannot be {}",
+                item.status.label(),
+                if paused { "paused" } else { "resumed" }
+            ));
+        }
+        item.paused = paused;
+        Ok(())
+    }
+
     pub fn queued_count(&self) -> usize {
         self.items
             .iter()
@@ -323,7 +412,7 @@ impl QueueSnapshot {
     }
 
     /// Indices of all active (`Running`) and pending (`Queued`) items in their
-    /// exact unified FIFO order.
+    /// exact unified order.
     pub fn active_and_queued_indices(&self) -> Vec<usize> {
         self.items
             .iter()
@@ -338,6 +427,97 @@ impl QueueSnapshot {
             .collect()
     }
 
+    /// Indices of non-terminal jobs currently inside the top-N active window.
+    pub fn active_window_indices(&self) -> Vec<usize> {
+        let all = self.active_and_queued_indices();
+        let limit = self.effective_active_slots().min(all.len());
+        all[..limit].to_vec()
+    }
+
+    /// 0-based position of `id` inside the unified active+pending list.
+    pub fn slot_position(&self, id: u64) -> Option<usize> {
+        self.active_and_queued_indices()
+            .iter()
+            .position(|&idx| self.items[idx].id == id)
+    }
+
+    /// True if `id` is non-terminal and currently sits inside `0..active_slots`.
+    pub fn in_active_window(&self, id: u64) -> bool {
+        self.slot_position(id)
+            .is_some_and(|pos| pos < self.effective_active_slots())
+    }
+
+    /// If `item` has not started yet and depends on an unfinished earlier job's
+    /// label (via `--start-from-run` / `--start-from-champion` or `Resume`),
+    /// returns that blocking job's label so time-slicing skips it until ready.
+    pub fn blocking_dependency(&self, item: &QueueItem) -> Option<String> {
+        if item.run_dir_name.is_some() {
+            return None;
+        }
+        let target = match &item.spec {
+            QueueJobSpec::Train {
+                seed: Some(RunSeedSource::Run { run_name, .. }),
+                ..
+            } => run_name.as_str(),
+            QueueJobSpec::Resume { run_name, .. } => run_name.as_str(),
+            _ => return None,
+        };
+        self.items
+            .iter()
+            .find(|other| {
+                other.id != item.id && !other.status.is_terminal() && other.label == target
+            })
+            .map(|other| other.label.clone())
+    }
+
+    /// True when `item` is `Queued`, not paused, and not blocked on an unfinished
+    /// earlier job's label dependency.
+    pub fn is_item_runnable(&self, item: &QueueItem) -> bool {
+        item.status == QueueJobStatus::Queued
+            && !item.paused
+            && self.blocking_dependency(item).is_none()
+    }
+
+    /// Number of non-terminal jobs inside `0..active_slots` that can currently
+    /// run (either live and unpaused, or queued, unpaused, and unblocked).
+    pub fn runnable_in_window_count(&self) -> usize {
+        self.active_window_indices()
+            .into_iter()
+            .filter(|&idx| {
+                let item = &self.items[idx];
+                (item.status == QueueJobStatus::Running && !item.paused)
+                    || self.is_item_runnable(item)
+            })
+            .count()
+    }
+
+    /// True when at least one `Queued` job inside `0..active_slots` is unpaused
+    /// and unblocked.
+    pub fn has_runnable_queued_in_window(&self) -> bool {
+        self.active_window_indices()
+            .into_iter()
+            .any(|idx| self.is_item_runnable(&self.items[idx]))
+    }
+
+    /// Scans the active window (`0..active_slots`) circularly starting at
+    /// `start_slot` and returns the first runnable `Queued` job ID.
+    pub fn next_runnable_in_window(&self, start_slot: usize) -> Option<u64> {
+        let window = self.active_window_indices();
+        let len = window.len();
+        if len == 0 {
+            return None;
+        }
+        let start = start_slot % len;
+        for offset in 0..len {
+            let idx = window[(start + offset) % len];
+            let item = &self.items[idx];
+            if self.is_item_runnable(item) {
+                return Some(item.id);
+            }
+        }
+        None
+    }
+
     /// ID of the job currently at the front (slot 0) of the active+pending list.
     pub fn front_active_or_queued_id(&self) -> Option<u64> {
         self.items
@@ -346,13 +526,61 @@ impl QueueSnapshot {
             .map(|i| i.id)
     }
 
-    /// True when a `Running` job has been pushed below slot 0 by a reorder and
-    /// is yielding to whichever `Queued` job now sits at slot 0.
+    /// True when the `Running` job must yield at the generation boundary — either
+    /// because it was individually paused or because it sits outside `0..active_slots`.
     pub fn is_yielding(&self) -> bool {
-        matches!(
-            (self.running_id(), self.front_active_or_queued_id()),
-            (Some(running), Some(front)) if running != front
-        )
+        let Some(rid) = self.running_id() else {
+            return false;
+        };
+        let Some(item) = self.item(rid) else {
+            return false;
+        };
+        if item.paused {
+            return true;
+        }
+        self.slot_position(rid)
+            .is_some_and(|pos| pos >= self.effective_active_slots())
+    }
+
+    /// True when wall-clock time-slicing (`active_slots > 1`) is due to rotate
+    /// at the generation boundary because the live job met its slice budget and
+    /// another runnable job is waiting inside `0..active_slots`.
+    pub fn is_slice_due(&self) -> bool {
+        self.effective_active_slots() > 1
+            && self.running_id().is_some()
+            && !self.is_yielding()
+            && self.current_slice_elapsed_seconds >= self.effective_slice_seconds()
+            && self.has_runnable_queued_in_window()
+    }
+
+    /// Starting slot for `next_runnable_in_window` after parking `id` (moving
+    /// to the slot right after `id` inside the window, or slot 0 if `id` sat
+    /// outside the active window).
+    pub fn rotation_start_slot_after_park(&self, id: u64) -> usize {
+        match self.slot_position(id) {
+            Some(pos) if pos < self.effective_active_slots() => pos + 1,
+            _ => 0,
+        }
+    }
+
+    /// Starting slot for `next_runnable_in_window` after `id` finishes and leaves
+    /// the non-terminal list (the item after `id` shifts into `pos`).
+    pub fn rotation_start_slot_after_finish(&self, id: u64) -> usize {
+        match self.slot_position(id) {
+            Some(pos) if pos < self.effective_active_slots() => pos,
+            _ => 0,
+        }
+    }
+
+    /// Predicts which queued job inside `0..active_slots` will take the next
+    /// turn (either on yield, slice expiry, or starting from idle).
+    pub fn next_rotation_target_id(&self) -> Option<u64> {
+        if let Some(rid) = self.running_id() {
+            let start = self.rotation_start_slot_after_park(rid);
+            self.next_runnable_in_window(start)
+        } else {
+            self.next_runnable_in_window(0)
+        }
     }
 
     pub fn next_queued_id(&self) -> Option<u64> {
@@ -405,6 +633,7 @@ impl QueueSnapshot {
                 stop,
                 auto_analyze,
                 status: QueueJobStatus::Running,
+                paused: false,
                 task: Some(task),
                 run_dir_name: Some(run_dir_name),
                 started_at_unix: Some(now_unix()),
@@ -417,6 +646,7 @@ impl QueueSnapshot {
                 report_path: None,
             },
         );
+        self.current_slice_elapsed_seconds = 0;
         Ok(id)
     }
 
@@ -446,6 +676,7 @@ impl QueueSnapshot {
             stop,
             auto_analyze,
             status: QueueJobStatus::Queued,
+            paused: false,
             task,
             run_dir_name: None,
             started_at_unix: None,
@@ -513,33 +744,36 @@ impl QueueSnapshot {
         Ok(())
     }
 
-    /// Moves a yielding `Running` job back to slot 0 so it continues uninterrupted.
+    /// Cancels a pending yield on the `Running` job by unpausing it and moving
+    /// it back inside `0..active_slots` if it had been pushed into the backlog.
     pub fn cancel_yield(&mut self) -> Result<(), String> {
         let Some(rid) = self.running_id() else {
             return Ok(());
         };
-        let active_indices = self.active_and_queued_indices();
-        let Some(pos) = active_indices
-            .iter()
-            .position(|&idx| self.items[idx].id == rid)
-        else {
+        if let Some(item) = self.item_mut(rid) {
+            item.paused = false;
+        }
+        let slots = self.effective_active_slots();
+        let Some(pos) = self.slot_position(rid) else {
             return Ok(());
         };
-        if pos == 0 {
+        if pos < slots {
             return Ok(());
         }
-        self.move_item(rid, -(pos as i32))
+        let target = if slots <= 1 { 0 } else { slots - 1 };
+        self.move_item(rid, -((pos - target) as i32))
     }
 
-    /// Parks a yielding `Running` job back to `Queued` in its exact current
-    /// slot, preserving its saved run directory, generation count, and
-    /// accumulated active runtime so it resumes cleanly later.
+    /// Parks a yielding or slice-rotating `Running` job back to `Queued` in its
+    /// exact current slot, preserving its saved run directory, `paused` flag,
+    /// generation count, and accumulated active runtime so it resumes cleanly later.
     pub fn park_running(&mut self, id: u64) {
         if let Some(item) = self.item_mut(id)
             && item.status == QueueJobStatus::Running
         {
             item.status = QueueJobStatus::Queued;
             item.reason = None;
+            self.current_slice_elapsed_seconds = 0;
         }
     }
 
@@ -560,6 +794,7 @@ impl QueueSnapshot {
     ) {
         if let Some(item) = self.item_mut(id) {
             item.status = QueueJobStatus::Running;
+            item.paused = false;
             item.task = Some(task);
             item.run_dir_name = Some(run_dir_name);
             if item.started_at_unix.is_none() {
@@ -569,6 +804,7 @@ impl QueueSnapshot {
             item.target_generations = target;
             item.curriculum_tier = tier;
             item.reason = None;
+            self.current_slice_elapsed_seconds = 0;
         }
     }
 
@@ -586,6 +822,15 @@ impl QueueSnapshot {
             item.elapsed_seconds = item.elapsed_seconds.saturating_add(add_elapsed_secs);
             item.curriculum_tier = tier;
         }
+        if self.running_id() == Some(id) {
+            self.current_slice_elapsed_seconds = self
+                .current_slice_elapsed_seconds
+                .saturating_add(add_elapsed_secs);
+        }
+    }
+
+    pub fn set_current_slice_elapsed(&mut self, elapsed_secs: u64) {
+        self.current_slice_elapsed_seconds = elapsed_secs;
     }
 
     pub fn mark_finished(
@@ -595,13 +840,18 @@ impl QueueSnapshot {
         reason: Option<String>,
         report_path: Option<String>,
     ) {
+        let was_running = self.running_id() == Some(id);
         if let Some(item) = self.item_mut(id) {
             item.status = status;
+            item.paused = false;
             item.finished_at_unix = Some(now_unix());
             item.reason = reason;
             if report_path.is_some() {
                 item.report_path = report_path;
             }
+        }
+        if was_running {
+            self.current_slice_elapsed_seconds = 0;
         }
         self.trim_history();
     }
@@ -673,6 +923,24 @@ pub fn evaluate_stop_reason(
         ));
     }
     None
+}
+
+/// Formats a slice duration compactly (`45s`, `15m`, `1h`, `1h30m`).
+pub fn format_slice_duration(seconds: u64) -> String {
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds % 3600 == 0 {
+        format!("{}h", seconds / 3600)
+    } else if seconds % 60 == 0 {
+        let mins = seconds / 60;
+        if mins >= 60 {
+            format!("{}h{}m", mins / 60, mins % 60)
+        } else {
+            format!("{mins}m")
+        }
+    } else {
+        format!("{}m{}s", seconds / 60, seconds % 60)
+    }
 }
 
 /// Produces a filesystem-safe slug fragment from a queue job label.
@@ -978,5 +1246,168 @@ mod tests {
         assert_eq!(parked.elapsed_seconds, 640);
         // FIFO now launches #2, then #3, and finally resumes parked #1.
         assert_eq!(q.next_queued_id(), Some(id2));
+    }
+
+    #[test]
+    fn time_slice_active_window_pause_resume_and_dependency_blocking() {
+        let mut q = QueueSnapshot::default();
+        q.set_schedule(Some(3), Some(900)).unwrap();
+        assert_eq!(q.effective_active_slots(), 3);
+        assert_eq!(q.effective_slice_seconds(), 900);
+        assert!(q.set_schedule(Some(0), None).is_err());
+        assert!(q.set_schedule(Some(MAX_ACTIVE_SLOTS + 1), None).is_err());
+        assert!(q.set_schedule(None, Some(0)).is_err());
+
+        let id_a = q
+            .enqueue(
+                Some("tank-a".into()),
+                QueueJobSpec::Train {
+                    config: TrainerConfig::clock_tank(),
+                    seed: None,
+                },
+                QueueStopConditions::default(),
+                false,
+            )
+            .unwrap();
+        let id_b = q
+            .enqueue(
+                Some("crow-b".into()),
+                QueueJobSpec::Train {
+                    config: TrainerConfig::clock_crow(),
+                    seed: None,
+                },
+                QueueStopConditions::default(),
+                false,
+            )
+            .unwrap();
+        let id_c = q
+            .enqueue(
+                Some("duck-c".into()),
+                QueueJobSpec::Train {
+                    config: TrainerConfig::curriculum_2d(),
+                    seed: None,
+                },
+                QueueStopConditions::default(),
+                false,
+            )
+            .unwrap();
+        let id_d = q
+            .enqueue(
+                Some("space-d".into()),
+                QueueJobSpec::Train {
+                    config: TrainerConfig::spaceling_flat(),
+                    seed: None,
+                },
+                QueueStopConditions::default(),
+                false,
+            )
+            .unwrap();
+
+        assert!(q.in_active_window(id_a));
+        assert!(q.in_active_window(id_b));
+        assert!(q.in_active_window(id_c));
+        assert!(!q.in_active_window(id_d));
+
+        // Start A in slot 0 and spend a full 15m slice.
+        q.mark_running(
+            id_a,
+            CreatureTask::ClockTank,
+            "run-a".into(),
+            10,
+            200,
+            Some(0),
+        );
+        q.update_progress(id_a, 15, 200, 900, Some(0));
+        assert!(!q.is_yielding());
+        assert!(q.is_slice_due());
+        assert_eq!(q.next_rotation_target_id(), Some(id_b));
+
+        // Pause both B and C inside the active window: D stays in backlog and
+        // A runs solo without rotating.
+        q.set_job_paused(id_b, true).unwrap();
+        q.set_job_paused(id_c, true).unwrap();
+        assert_eq!(q.runnable_in_window_count(), 1);
+        assert!(!q.has_runnable_queued_in_window());
+        assert!(!q.is_slice_due());
+        assert_eq!(q.next_rotation_target_id(), None);
+        assert!(!q.in_active_window(id_d));
+
+        // Unpause B and C: because A already spent >= 900s, slice rotation is
+        // immediately due toward B.
+        q.set_job_paused(id_b, false).unwrap();
+        q.set_job_paused(id_c, false).unwrap();
+        assert!(q.is_slice_due());
+        assert_eq!(q.next_rotation_target_id(), Some(id_b));
+
+        // Park A and start B in slot 1: running in slot 1 is inside Top 3, so NOT yielding.
+        let next_slot = q.rotation_start_slot_after_park(id_a);
+        assert_eq!(next_slot, 1);
+        q.park_running(id_a);
+        assert_eq!(q.next_runnable_in_window(next_slot), Some(id_b));
+        q.mark_running(
+            id_b,
+            CreatureTask::ClockCrow,
+            "run-b".into(),
+            0,
+            200,
+            Some(0),
+        );
+        assert!(!q.is_yielding());
+        assert_eq!(q.next_rotation_target_id(), Some(id_c));
+
+        // Pausing live B enters yielding toward C; cancel_yield unpauses B.
+        q.set_job_paused(id_b, true).unwrap();
+        assert!(q.is_yielding());
+        assert_eq!(q.next_rotation_target_id(), Some(id_c));
+        q.cancel_yield().unwrap();
+        assert!(!q.is_yielding());
+        assert!(!q.item(id_b).unwrap().paused);
+
+        // Moving live B out into backlog slot 3 enters yielding; cancel_yield
+        // brings it back inside Top 3 (slot 2).
+        q.move_item(id_b, 2).unwrap();
+        assert!(q.is_yielding());
+        assert!(!q.in_active_window(id_b));
+        q.cancel_yield().unwrap();
+        assert!(!q.is_yielding());
+        assert!(q.in_active_window(id_b));
+
+        // Completing B slides backlog D up into the active window.
+        let finish_slot = q.rotation_start_slot_after_finish(id_b);
+        q.mark_finished(id_b, QueueJobStatus::Completed, None, None);
+        assert!(q.in_active_window(id_d));
+        assert!(q.next_runnable_in_window(finish_slot).is_some());
+
+        // Seeded job depending on an unfinished job's label is blocked until
+        // that dependency finishes.
+        let id_dep = q
+            .enqueue(
+                Some("tank-ft".into()),
+                QueueJobSpec::Train {
+                    config: TrainerConfig::clock_tank(),
+                    seed: Some(RunSeedSource::Run {
+                        run_name: "tank-a".into(),
+                        mode: crate::trainer::RunSeedMode::Population,
+                    }),
+                },
+                QueueStopConditions::default(),
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            q.blocking_dependency(q.item(id_dep).unwrap()).as_deref(),
+            Some("tank-a")
+        );
+        assert!(!q.is_item_runnable(q.item(id_dep).unwrap()));
+        q.mark_finished(id_a, QueueJobStatus::Completed, None, None);
+        assert_eq!(q.blocking_dependency(q.item(id_dep).unwrap()), None);
+        assert!(q.is_item_runnable(q.item(id_dep).unwrap()));
+
+        // Legacy v1 queue.json without schedule/paused fields loads with safe defaults.
+        let legacy = r#"{"version":1,"next_id":2,"pause_after_current":false,"items":[]}"#;
+        let decoded: QueueSnapshot = serde_json::from_str(legacy).unwrap();
+        assert_eq!(decoded.active_slots, DEFAULT_ACTIVE_SLOTS);
+        assert_eq!(decoded.slice_seconds, DEFAULT_SLICE_SECONDS);
+        assert_eq!(decoded.current_slice_elapsed_seconds, 0);
     }
 }

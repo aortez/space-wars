@@ -500,7 +500,10 @@ impl RemoteHub {
     }
 
     fn clear_abort_if_not_switching(&self, snap: &QueueSnapshot) {
-        if !snap.is_yielding() && !self.skip_active_requested.load(Ordering::Relaxed) {
+        if !snap.is_yielding()
+            && !snap.is_slice_due()
+            && !self.skip_active_requested.load(Ordering::Relaxed)
+        {
             self.abort_generation_requested
                 .store(false, Ordering::Release);
         }
@@ -2008,6 +2011,10 @@ fn client_reader_loop(
                         hub.clear_abort_if_not_switching(&snapshot);
                         if snapshot.is_yielding() {
                             hub.notify_owner(OwnerCmd::QueueCheckYield);
+                        } else if snapshot.running_id().is_none()
+                            && snapshot.has_runnable_queued_in_window()
+                        {
+                            hub.notify_owner(OwnerCmd::QueueWake);
                         }
                         ResponsePayload::Queue { snapshot }
                     }
@@ -2055,12 +2062,17 @@ fn client_reader_loop(
                     continue;
                 }
                 let snapshot = hub.queue_snapshot();
-                if !snapshot.is_yielding() && !hub.skip_active_requested.load(Ordering::Relaxed) {
+                if !snapshot.is_yielding()
+                    && !snapshot.is_slice_due()
+                    && !hub.skip_active_requested.load(Ordering::Relaxed)
+                {
                     send_response(
                         &tx,
                         request_id,
                         ResponsePayload::Error {
-                            message: "No switch pending — reorder or end the live job first".into(),
+                            message:
+                                "No switch pending — reorder, pause, or end the live job first"
+                                    .into(),
                         },
                     );
                     continue;
@@ -2124,6 +2136,78 @@ fn client_reader_loop(
                 }) {
                     Ok((_, snapshot)) => {
                         if !pause_after_current {
+                            hub.notify_owner(OwnerCmd::QueueWake);
+                        }
+                        ResponsePayload::Queue { snapshot }
+                    }
+                    Err(message) => ResponsePayload::Error { message },
+                };
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::QueueSetSchedule {
+                request_id,
+                active_slots,
+                slice_seconds,
+            } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload =
+                    match hub.mutate_queue(|q| q.set_schedule(active_slots, slice_seconds)) {
+                        Ok((_, snapshot)) => {
+                            hub.clear_abort_if_not_switching(&snapshot);
+                            if snapshot.is_yielding() {
+                                hub.notify_owner(OwnerCmd::QueueCheckYield);
+                            } else if snapshot.running_id().is_none()
+                                && snapshot.has_runnable_queued_in_window()
+                            {
+                                hub.notify_owner(OwnerCmd::QueueWake);
+                            }
+                            ResponsePayload::Queue { snapshot }
+                        }
+                        Err(message) => ResponsePayload::Error { message },
+                    };
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::QueueSetJobPaused {
+                request_id,
+                id,
+                paused,
+            } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = match hub.mutate_queue(|q| q.set_job_paused(id, paused)) {
+                    Ok((_, snapshot)) => {
+                        hub.clear_abort_if_not_switching(&snapshot);
+                        if snapshot.is_yielding() {
+                            hub.notify_owner(OwnerCmd::QueueCheckYield);
+                        } else if !paused
+                            && snapshot.running_id().is_none()
+                            && snapshot.has_runnable_queued_in_window()
+                        {
                             hub.notify_owner(OwnerCmd::QueueWake);
                         }
                         ResponsePayload::Queue { snapshot }
@@ -2528,6 +2612,7 @@ fn managed_owner_loop(
     let mut directory: Option<PathBuf> = None;
     let mut active_queue_id: Option<u64> = None;
     let mut running = false;
+    let mut slice_elapsed_f64: f64 = 0.0;
 
     // 1. Power-outage / restart recovery: if queue.json recorded an active job,
     // resume that exact run first (failing fast and moving on if its build no
@@ -2578,6 +2663,7 @@ fn managed_owner_loop(
                             active = Some(trainer);
                             active_queue_id = Some(qid);
                             running = auto_start;
+                            slice_elapsed_f64 = q.current_slice_elapsed_seconds as f64;
                         }
                     }
                 }
@@ -2637,7 +2723,7 @@ fn managed_owner_loop(
         }
     }
 
-    // 3. If idle and queued jobs are waiting, launch the head of the FIFO queue.
+    // 3. If idle and queued jobs are waiting in the active window, launch one.
     if active.is_none()
         && auto_start
         && launch_next_queued(
@@ -2649,11 +2735,17 @@ fn managed_owner_loop(
             &mut directory,
             &mut active_queue_id,
             &mut running,
+            &mut slice_elapsed_f64,
+            0,
             false,
         )
     {
         // Started directly from queue.
-    } else if directory.is_none() && active.is_none() && auto_start {
+    } else if directory.is_none()
+        && active.is_none()
+        && auto_start
+        && hub.queue_snapshot().queued_count() == 0
+    {
         let auto_cfg = default_config;
         match create_managed_run(&root, &pointer, auto_cfg.clone(), Vec::new()) {
             Ok((trainer, path)) => {
@@ -2780,6 +2872,7 @@ fn managed_owner_loop(
                             active = Some(trainer);
                             directory = Some(path);
                             running = true;
+                            slice_elapsed_f64 = 0.0;
                             let _ = reply.send(Ok(()));
                         }
                         Err(err) => {
@@ -2870,9 +2963,16 @@ fn managed_owner_loop(
                             &mut directory,
                             &mut active_queue_id,
                             &mut running,
+                            &mut slice_elapsed_f64,
+                            0,
                             false,
                         ) {
                             let _ = reply.send(Ok(()));
+                        } else if !hub.queue_snapshot().has_runnable_queued_in_window() {
+                            let _ = reply.send(Err(
+                                "All jobs in the active window are paused or waiting on dependencies"
+                                    .into(),
+                            ));
                         } else {
                             let _ = reply.send(Err("No queued run could be started".into()));
                         }
@@ -2936,6 +3036,8 @@ fn managed_owner_loop(
                             &mut directory,
                             &mut active_queue_id,
                             &mut running,
+                            &mut slice_elapsed_f64,
+                            0,
                             false,
                         );
                     }
@@ -2946,6 +3048,7 @@ fn managed_owner_loop(
                             .store(false, Ordering::Release);
                         active = None;
                         directory = None;
+                        slice_elapsed_f64 = 0.0;
                         if let Some(qid) = active_queue_id.take() {
                             let _ = hub.mutate_queue(|q| {
                                 q.park_running(qid);
@@ -2965,6 +3068,10 @@ fn managed_owner_loop(
                         .store(false, Ordering::Release);
                     let had_active = active.take().is_some();
                     running = false;
+                    slice_elapsed_f64 = 0.0;
+                    let start_slot = active_queue_id.map_or(0, |qid| {
+                        hub.queue_snapshot().rotation_start_slot_after_finish(qid)
+                    });
                     if let Some(qid) = active_queue_id.take() {
                         finish_queue_item(
                             &hub,
@@ -2985,6 +3092,8 @@ fn managed_owner_loop(
                         &mut directory,
                         &mut active_queue_id,
                         &mut running,
+                        &mut slice_elapsed_f64,
+                        start_slot,
                         false,
                     ) && had_active
                     {
@@ -2995,37 +3104,42 @@ fn managed_owner_loop(
             continue;
         }
 
-        // Honor a pending reorder-yield before starting the next generation so
+        // Honor a pending yield (pause or pushed outside active window) or
+        // expired wall-clock time slice before starting the next generation so
         // no extra generation is wasted after startup recovery or quick swaps.
-        if running
-            && active.is_some()
-            && active_queue_id.is_some()
-            && hub.queue_snapshot().is_yielding()
-        {
-            hub.abort_generation_requested
-                .store(false, Ordering::Release);
-            running = false;
-            active = None;
-            if let Some(qid) = active_queue_id.take() {
-                let _ = hub.mutate_queue(|q| {
-                    q.park_running(qid);
-                    Ok(())
-                });
+        if running && active.is_some() && active_queue_id.is_some() {
+            let snap = hub.queue_snapshot();
+            if snap.is_yielding() || snap.is_slice_due() {
+                hub.abort_generation_requested
+                    .store(false, Ordering::Release);
+                running = false;
+                active = None;
+                slice_elapsed_f64 = 0.0;
+                let start_slot =
+                    active_queue_id.map_or(0, |qid| snap.rotation_start_slot_after_park(qid));
+                if let Some(qid) = active_queue_id.take() {
+                    let _ = hub.mutate_queue(|q| {
+                        q.park_running(qid);
+                        Ok(())
+                    });
+                }
+                if !launch_next_queued(
+                    &hub,
+                    &root,
+                    &pointer,
+                    default_workers,
+                    &mut active,
+                    &mut directory,
+                    &mut active_queue_id,
+                    &mut running,
+                    &mut slice_elapsed_f64,
+                    start_slot,
+                    true,
+                ) {
+                    hub.set_state(RemoteRunState::Paused, None, true);
+                }
+                continue;
             }
-            if !launch_next_queued(
-                &hub,
-                &root,
-                &pointer,
-                default_workers,
-                &mut active,
-                &mut directory,
-                &mut active_queue_id,
-                &mut running,
-                true,
-            ) {
-                hub.set_state(RemoteRunState::Paused, None, true);
-            }
-            continue;
         }
 
         let Some(trainer) = active.as_mut() else {
@@ -3035,6 +3149,10 @@ fn managed_owner_loop(
         if trainer.completed() >= trainer.effective_generations() {
             running = false;
             active = None;
+            slice_elapsed_f64 = 0.0;
+            let start_slot = active_queue_id.map_or(0, |qid| {
+                hub.queue_snapshot().rotation_start_slot_after_finish(qid)
+            });
             if let Some(qid) = active_queue_id.take() {
                 finish_queue_item(
                     &hub,
@@ -3055,6 +3173,8 @@ fn managed_owner_loop(
                 &mut directory,
                 &mut active_queue_id,
                 &mut running,
+                &mut slice_elapsed_f64,
+                start_slot,
                 false,
             ) {
                 hub.set_state(RemoteRunState::Completed, None, true);
@@ -3078,11 +3198,14 @@ fn managed_owner_loop(
                     .generation
                     .saturating_sub(generation.champion.generation);
                 let elapsed_add = generation.elapsed_seconds.max(0.0).round() as u64;
+                slice_elapsed_f64 += generation.elapsed_seconds.max(0.0);
+                let slice_elapsed_secs = slice_elapsed_f64.floor() as u64;
                 let tier = generation.curriculum_tier;
 
                 if let Some(qid) = active_queue_id {
                     let updated = hub.mutate_queue(|q| {
                         q.update_progress(qid, completed, effective_gens, elapsed_add, tier);
+                        q.set_current_slice_elapsed(slice_elapsed_secs);
                         Ok(())
                     });
                     let skip_now = hub.skip_active_requested.swap(false, Ordering::Relaxed);
@@ -3107,6 +3230,8 @@ fn managed_owner_loop(
                         running = false;
                         active = None;
                         active_queue_id = None;
+                        slice_elapsed_f64 = 0.0;
+                        let start_slot = hub.queue_snapshot().rotation_start_slot_after_finish(qid);
                         finish_queue_item(
                             &hub,
                             &root,
@@ -3128,6 +3253,8 @@ fn managed_owner_loop(
                             &mut directory,
                             &mut active_queue_id,
                             &mut running,
+                            &mut slice_elapsed_f64,
+                            start_slot,
                             false,
                         ) {
                             let final_state = match status {
@@ -3139,28 +3266,35 @@ fn managed_owner_loop(
                             };
                             hub.set_state(final_state, None, true);
                         }
-                    } else if hub.queue_snapshot().is_yielding() {
-                        hub.abort_generation_requested
-                            .store(false, Ordering::Release);
-                        running = false;
-                        active = None;
-                        active_queue_id = None;
-                        let _ = hub.mutate_queue(|q| {
-                            q.park_running(qid);
-                            Ok(())
-                        });
-                        if !launch_next_queued(
-                            &hub,
-                            &root,
-                            &pointer,
-                            default_workers,
-                            &mut active,
-                            &mut directory,
-                            &mut active_queue_id,
-                            &mut running,
-                            true,
-                        ) {
-                            hub.set_state(RemoteRunState::Paused, None, true);
+                    } else {
+                        let snap = hub.queue_snapshot();
+                        if snap.is_yielding() || snap.is_slice_due() {
+                            hub.abort_generation_requested
+                                .store(false, Ordering::Release);
+                            running = false;
+                            active = None;
+                            active_queue_id = None;
+                            slice_elapsed_f64 = 0.0;
+                            let start_slot = snap.rotation_start_slot_after_park(qid);
+                            let _ = hub.mutate_queue(|q| {
+                                q.park_running(qid);
+                                Ok(())
+                            });
+                            if !launch_next_queued(
+                                &hub,
+                                &root,
+                                &pointer,
+                                default_workers,
+                                &mut active,
+                                &mut directory,
+                                &mut active_queue_id,
+                                &mut running,
+                                &mut slice_elapsed_f64,
+                                start_slot,
+                                true,
+                            ) {
+                                hub.set_state(RemoteRunState::Paused, None, true);
+                            }
                         }
                     }
                 } else {
@@ -3170,6 +3304,7 @@ fn managed_owner_loop(
                             .store(false, Ordering::Release);
                         running = false;
                         active = None;
+                        slice_elapsed_f64 = 0.0;
                         if !launch_next_queued(
                             &hub,
                             &root,
@@ -3179,6 +3314,8 @@ fn managed_owner_loop(
                             &mut directory,
                             &mut active_queue_id,
                             &mut running,
+                            &mut slice_elapsed_f64,
+                            0,
                             false,
                         ) {
                             let final_state = if skip_now {
@@ -3202,6 +3339,10 @@ fn managed_owner_loop(
                 if skip_now {
                     running = false;
                     active = None;
+                    slice_elapsed_f64 = 0.0;
+                    let start_slot = active_queue_id.map_or(0, |qid| {
+                        hub.queue_snapshot().rotation_start_slot_after_finish(qid)
+                    });
                     if let Some(qid) = active_queue_id.take() {
                         finish_queue_item(
                             &hub,
@@ -3222,31 +3363,40 @@ fn managed_owner_loop(
                         &mut directory,
                         &mut active_queue_id,
                         &mut running,
+                        &mut slice_elapsed_f64,
+                        start_slot,
                         false,
                     ) {
                         hub.set_state(RemoteRunState::Stopped, None, true);
                     }
-                } else if hub.queue_snapshot().is_yielding()
-                    && let Some(qid) = active_queue_id.take()
-                {
-                    running = false;
-                    active = None;
-                    let _ = hub.mutate_queue(|q| {
-                        q.park_running(qid);
-                        Ok(())
-                    });
-                    if !launch_next_queued(
-                        &hub,
-                        &root,
-                        &pointer,
-                        default_workers,
-                        &mut active,
-                        &mut directory,
-                        &mut active_queue_id,
-                        &mut running,
-                        true,
-                    ) {
-                        hub.set_state(RemoteRunState::Paused, None, true);
+                } else {
+                    let snap = hub.queue_snapshot();
+                    if (snap.is_yielding() || snap.is_slice_due())
+                        && let Some(qid) = active_queue_id.take()
+                    {
+                        running = false;
+                        active = None;
+                        slice_elapsed_f64 = 0.0;
+                        let start_slot = snap.rotation_start_slot_after_park(qid);
+                        let _ = hub.mutate_queue(|q| {
+                            q.park_running(qid);
+                            Ok(())
+                        });
+                        if !launch_next_queued(
+                            &hub,
+                            &root,
+                            &pointer,
+                            default_workers,
+                            &mut active,
+                            &mut directory,
+                            &mut active_queue_id,
+                            &mut running,
+                            &mut slice_elapsed_f64,
+                            start_slot,
+                            true,
+                        ) {
+                            hub.set_state(RemoteRunState::Paused, None, true);
+                        }
                     }
                 }
             }
@@ -3255,7 +3405,9 @@ fn managed_owner_loop(
                     .store(false, Ordering::Release);
                 running = false;
                 active = None;
+                slice_elapsed_f64 = 0.0;
                 if let Some(qid) = active_queue_id.take() {
+                    let start_slot = hub.queue_snapshot().rotation_start_slot_after_finish(qid);
                     finish_queue_item(
                         &hub,
                         &root,
@@ -3274,6 +3426,8 @@ fn managed_owner_loop(
                         &mut directory,
                         &mut active_queue_id,
                         &mut running,
+                        &mut slice_elapsed_f64,
+                        start_slot,
                         false,
                     ) {
                         hub.set_state(RemoteRunState::Failed, Some(err), true);
@@ -3333,6 +3487,8 @@ fn launch_next_queued(
     directory: &mut Option<PathBuf>,
     active_queue_id: &mut Option<u64>,
     running: &mut bool,
+    slice_elapsed_f64: &mut f64,
+    start_slot: usize,
     bypass_pause: bool,
 ) -> bool {
     while !hub.stop.load(Ordering::Relaxed) {
@@ -3340,7 +3496,7 @@ fn launch_next_queued(
         if q.pause_after_current && !bypass_pause {
             return false;
         }
-        let Some(qid) = q.next_queued_id() else {
+        let Some(qid) = q.next_runnable_in_window(start_slot) else {
             return false;
         };
         let Some(item) = q.item(qid).cloned() else {
@@ -3369,6 +3525,7 @@ fn launch_next_queued(
                 *directory = Some(path);
                 *active_queue_id = Some(qid);
                 *running = true;
+                *slice_elapsed_f64 = 0.0;
                 return true;
             }
             Err(err) => {

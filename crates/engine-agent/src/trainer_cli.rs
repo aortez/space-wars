@@ -7,7 +7,7 @@ use engine_agent::{
     remote::{
         AttachedServer, DEFAULT_PORT, ManagedServeOptions, ManagedServer, QueueJobSpec,
         QueueJobStatus, QueueSnapshot, QueueStopConditions, RemoteClient, RunSeedSource,
-        ServeOptions, WatchServeOptions, WatchServer, normalize_remote_addr,
+        ServeOptions, WatchServeOptions, WatchServer, format_slice_duration, normalize_remote_addr,
     },
     trainer::{RunSeedMode, Trainer, TrainerConfig},
     training_workers::{EpisodePool, WorkerConfig},
@@ -308,6 +308,22 @@ pub(super) enum QueueCommand {
         #[arg(value_enum)]
         state: ToggleArg,
     },
+    /// Configure top-N active window (`--slots 1` = FIFO, `2..=16` = time-slice) and wall-clock slice length.
+    Schedule {
+        /// Number of top queue slots in the active rotation window (`1` = strict FIFO, `2..=16` = round-robin).
+        #[arg(long)]
+        slots: Option<u8>,
+        /// Wall-clock time slice in minutes per turn (mutually exclusive with `--slice-seconds`).
+        #[arg(long, conflicts_with = "slice_seconds")]
+        slice_minutes: Option<u32>,
+        /// Wall-clock time slice in seconds per turn (mutually exclusive with `--slice-minutes`).
+        #[arg(long)]
+        slice_seconds: Option<u32>,
+    },
+    /// Pause an individual queue job in place (skips it during rotation; yields if currently live).
+    Pause { id: u64 },
+    /// Resume a paused queue job so it participates in rotation again.
+    Resume { id: u64 },
     /// Clear all pending queued jobs without interrupting the active job.
     Clear,
 }
@@ -1021,6 +1037,30 @@ fn run_queue_command(
                 OutputFormat::Table,
             )
         }
+        QueueCommand::Schedule {
+            slots,
+            slice_minutes,
+            slice_seconds,
+        } => {
+            let slice_secs = match (slice_minutes, slice_seconds) {
+                (Some(mins), _) => Some(
+                    mins.checked_mul(60)
+                        .ok_or("slice_minutes overflowed seconds")?,
+                ),
+                (None, Some(secs)) => Some(secs),
+                (None, None) => None,
+            };
+            let snap = if slots.is_none() && slice_secs.is_none() {
+                handle.get_queue()?
+            } else {
+                handle.queue_set_schedule(slots, slice_secs)?
+            };
+            (snap, OutputFormat::Table)
+        }
+        QueueCommand::Pause { id } => (handle.queue_set_job_paused(id, true)?, OutputFormat::Table),
+        QueueCommand::Resume { id } => {
+            (handle.queue_set_job_paused(id, false)?, OutputFormat::Table)
+        }
         QueueCommand::Clear => (handle.queue_clear()?, OutputFormat::Table),
     };
     client.disconnect();
@@ -1040,6 +1080,17 @@ fn print_queue(
             writeln!(out)?;
         }
         OutputFormat::Table => {
+            let slots = snapshot.effective_active_slots();
+            let slice_secs = snapshot.effective_slice_seconds();
+            let mode = if slots > 1 {
+                format!(
+                    "TOP {} · {} SLICE",
+                    slots,
+                    format_slice_duration(slice_secs)
+                )
+            } else {
+                "FIFO".to_string()
+            };
             let hold = if snapshot.pause_after_current {
                 "AUTO-NEXT HOLD"
             } else {
@@ -1047,12 +1098,14 @@ fn print_queue(
             };
             let yield_tag = if snapshot.is_yielding() {
                 ", SWITCH PENDING"
+            } else if snapshot.is_slice_due() {
+                ", SLICE DUE"
             } else {
                 ""
             };
             writeln!(
                 out,
-                "Queue on '{host_name}' ({hold}{yield_tag}, {} queued, {} total):",
+                "Queue on '{host_name}' ({mode} · {hold}{yield_tag}, {} queued, {} total):",
                 snapshot.queued_count(),
                 snapshot.items.len()
             )?;
@@ -1065,16 +1118,21 @@ fn print_queue(
                 "  {:>4}  {:<9}  {:<22}  {:<12}  {:<12}  {:<18}  DETAIL",
                 "ID", "STATUS", "LABEL", "TASK", "PROGRESS", "STOPS"
             )?;
-            let front_id = snapshot.front_active_or_queued_id();
+            let next_target_id = snapshot.next_rotation_target_id();
             let yielding = snapshot.is_yielding();
             for item in &snapshot.items {
+                let in_window = snapshot.in_active_window(item.id);
                 let status = if item.status == QueueJobStatus::Running && yielding {
                     "Yielding"
+                } else if item.status == QueueJobStatus::Queued && item.paused {
+                    "Paused"
                 } else if item.status == QueueJobStatus::Queued
-                    && yielding
-                    && Some(item.id) == front_id
+                    && Some(item.id) == next_target_id
+                    && (yielding || slots > 1)
                 {
                     "Next"
+                } else if item.status == QueueJobStatus::Queued && slots > 1 && in_window {
+                    "Active"
                 } else {
                     item.status.label()
                 };
@@ -1094,7 +1152,23 @@ fn print_queue(
                 if stops.is_empty() {
                     stops = "-".into();
                 }
-                let detail = item
+                let mut detail_parts = Vec::new();
+                if item.status == QueueJobStatus::Running
+                    && slots > 1
+                    && snapshot.has_runnable_queued_in_window()
+                {
+                    detail_parts.push(format!(
+                        "slice {}/{}",
+                        format_slice_duration(snapshot.current_slice_elapsed_seconds),
+                        format_slice_duration(slice_secs),
+                    ));
+                }
+                if item.status == QueueJobStatus::Queued
+                    && let Some(dep) = snapshot.blocking_dependency(item)
+                {
+                    detail_parts.push(format!("waiting on {dep}"));
+                }
+                let base_detail = item
                     .reason
                     .clone()
                     .or_else(|| item.run_dir_name.clone())
@@ -1102,6 +1176,8 @@ fn print_queue(
                         QueueJobSpec::Train { .. } => "train".into(),
                         QueueJobSpec::Resume { run_name, .. } => format!("resume {run_name}"),
                     });
+                detail_parts.push(base_detail);
+                let detail = detail_parts.join(" · ");
                 writeln!(
                     out,
                     "  {:>4}  {:<9}  {:<22}  {:<12}  {:<12}  {:<18}  {}",
@@ -1696,6 +1772,76 @@ mod tests {
                 action: QueueCommand::PauseAfter {
                     state: ToggleArg::On
                 },
+                ..
+            })
+        ));
+        assert!(matches!(
+            crate::Args::try_parse_from([
+                "engine-agent",
+                "queue",
+                "schedule",
+                "--slots",
+                "3",
+                "--slice-minutes",
+                "20"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Queue {
+                action: QueueCommand::Schedule {
+                    slots: Some(3),
+                    slice_minutes: Some(20),
+                    slice_seconds: None,
+                },
+                ..
+            })
+        ));
+        assert!(matches!(
+            crate::Args::try_parse_from([
+                "engine-agent",
+                "queue",
+                "schedule",
+                "--slice-seconds",
+                "45"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Queue {
+                action: QueueCommand::Schedule {
+                    slots: None,
+                    slice_minutes: None,
+                    slice_seconds: Some(45),
+                },
+                ..
+            })
+        ));
+        assert!(
+            crate::Args::try_parse_from([
+                "engine-agent",
+                "queue",
+                "schedule",
+                "--slice-minutes",
+                "10",
+                "--slice-seconds",
+                "60",
+            ])
+            .is_err()
+        );
+        assert!(matches!(
+            crate::Args::try_parse_from(["engine-agent", "queue", "pause", "4"])
+                .unwrap()
+                .command,
+            Some(Command::Queue {
+                action: QueueCommand::Pause { id: 4 },
+                ..
+            })
+        ));
+        assert!(matches!(
+            crate::Args::try_parse_from(["engine-agent", "queue", "resume", "4"])
+                .unwrap()
+                .command,
+            Some(Command::Queue {
+                action: QueueCommand::Resume { id: 4 },
                 ..
             })
         ));

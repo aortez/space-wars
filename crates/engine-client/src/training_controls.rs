@@ -232,6 +232,15 @@ fn install_inner(
         }
     });
     let weak = window.as_weak();
+    let duck_q_pause = duck.client.clone();
+    window.on_duck_queue_toggle_pause(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_q_pause.queue_toggle_pause_row(&window, index)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
     let commands = control.clone();
     let duck_commands = duck.client.clone();
     window.on_training_command(move |id| {

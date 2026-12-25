@@ -99,8 +99,15 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
         | "training.duck.queue.budget"
         | "training.duck.queue.analyze"
         | "training.duck.queue.add"
-        | "training.duck.queue.pause_after" => {
+        | "training.duck.queue.pause_after"
+        | "training.duck.queue.slots" => {
             runs_open && w.get_duck_queue_tab() && w.get_duck_queue_can_edit()
+        }
+        "training.duck.queue.slice" => {
+            runs_open
+                && w.get_duck_queue_tab()
+                && w.get_duck_queue_can_edit()
+                && w.get_duck_queue_active_slots() > 1
         }
         "training.duck.queue.skip" => {
             runs_open
@@ -162,6 +169,17 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
                     .and_then(|s| s.parse::<usize>().ok())
                     .and_then(|idx| w.get_duck_queue_items().row_data(idx))
                     .is_some_and(|row| row.can_open)
+        }
+        id if id.starts_with("training.duck.queue.pause.") => {
+            runs_open
+                && w.get_duck_queue_tab()
+                && w.get_duck_queue_can_edit()
+                && id
+                    .rsplit('.')
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .and_then(|idx| w.get_duck_queue_items().row_data(idx))
+                    .is_some_and(|row| row.can_pause_toggle && !row.is_yielding)
         }
         "training.duck.runs.metric" | "training.duck.runs.race_reset" => {
             runs_open && !w.get_duck_queue_tab()
@@ -326,6 +344,8 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
         ("training.duck.queue.budget", "Queue job time cap"),
         ("training.duck.queue.analyze", "Toggle queue auto-analyze"),
         ("training.duck.queue.add", "Enqueue training job"),
+        ("training.duck.queue.slots", "Queue active slots"),
+        ("training.duck.queue.slice", "Queue slice duration"),
         (
             "training.duck.queue.pause_after",
             if !w.get_duck_queue_has_active() && w.get_duck_queue_count() > 0 {
@@ -442,6 +462,7 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
             for idx in 0..count {
                 for (prefix, label) in [
                     ("training.duck.queue.open.", "Watch queue run"),
+                    ("training.duck.queue.pause.", "Pause or resume queue item"),
                     ("training.duck.queue.up.", "Move queue item up"),
                     ("training.duck.queue.down.", "Move queue item down"),
                     ("training.duck.queue.remove.", "Remove or end queue item"),
@@ -585,6 +606,14 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
         103 => return "training.duck.queue.open.4",
         104 => return "training.duck.queue.open.5",
         105 => return "training.new",
+        106 => return "training.duck.queue.slots",
+        107 => return "training.duck.queue.slice",
+        108 => return "training.duck.queue.pause.0",
+        109 => return "training.duck.queue.pause.1",
+        110 => return "training.duck.queue.pause.2",
+        111 => return "training.duck.queue.pause.3",
+        112 => return "training.duck.queue.pause.4",
+        113 => return "training.duck.queue.pause.5",
         _ => {}
     }
     let focus = focus as usize;
@@ -656,7 +685,7 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                 replay_rail.insert(pos + 1, 43);
             }
             let runs_content = if w.get_duck_queue_tab() {
-                let mut content = vec![71, 46, 72, 73, 74, 75, 76, 77, 78, 105];
+                let mut content = vec![71, 46, 106, 107, 72, 73, 74, 75, 76, 77, 78, 105];
                 let q_rows = w.get_duck_queue_items();
                 let count = q_rows.row_count().min(6);
                 for i in 0..count {
@@ -666,6 +695,8 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                     if row.as_ref().is_some_and(|r| r.is_yielding) {
                         content.push(98);
                         content.push(97);
+                    } else {
+                        content.push(108 + idx);
                     }
                     content.push(79 + idx);
                     content.push(85 + idx);

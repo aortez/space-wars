@@ -848,3 +848,238 @@ fn managed_server_reorder_above_live_parks_and_resumes_original_run() {
     client.disconnect();
     server.shutdown();
 }
+
+#[test]
+fn managed_queue_time_slices_top_n_honors_per_job_pause_and_promotes_backlog() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = TrainerConfig {
+        workers: 2,
+        ..fast_config(2)
+    };
+    let server = ManagedServer::start(ManagedServeOptions {
+        root: root.path().to_path_buf(),
+        watch_dirs: Vec::new(),
+        serve: ServeOptions {
+            bind: "127.0.0.1:0".into(),
+            host_name: Some("slice-test".into()),
+            advertise_mdns: false,
+            read_only: false,
+        },
+        auto_start: false,
+        default_config: cfg.clone(),
+    })
+    .unwrap();
+
+    let client = RemoteClient::connect(server.local_addr().to_string(), false);
+    let handle = client.handle();
+    let _ = wait_event(&client, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Welcome(_))
+    });
+
+    // Configure Top-2 active rotation with a 1s slice while held so setup is deterministic.
+    handle.queue_set_pause_after_current(true).unwrap();
+    let sched = handle.queue_set_schedule(Some(2), Some(1)).unwrap();
+    assert_eq!(sched.active_slots, 2);
+    assert_eq!(sched.slice_seconds, 1);
+
+    // Enqueue 3 jobs: A and B in the Top-2 active window, C in backlog.
+    let q = handle
+        .queue_enqueue(
+            Some("slice-a".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    generations: 3,
+                    seed: 1,
+                    ..cfg.clone()
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_a = q.items[0].id;
+    let q = handle
+        .queue_enqueue(
+            Some("slice-b".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    generations: 2,
+                    seed: 2,
+                    ..cfg.clone()
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_b = q.items[1].id;
+    let q = handle
+        .queue_enqueue(
+            Some("slice-c".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    generations: 1,
+                    seed: 3,
+                    ..cfg
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_c = q.items[2].id;
+
+    // Pause B before starting: A must run solo while B stays parked in slot 1
+    // and backlog C does NOT start until A completes.
+    handle.queue_set_job_paused(id_b, true).unwrap();
+    handle.queue_set_pause_after_current(false).unwrap();
+
+    // Wait for A to complete; at that instant B is still paused and C slides
+    // into slot 1 of the Top-2 window and starts!
+    let after_a = wait_event(&client, Duration::from_secs(120), |e| {
+        matches!(
+            e,
+            RemoteEvent::Queue(q)
+                if q.item(id_a).is_some_and(|i| i.status == QueueJobStatus::Completed)
+                    && q.item(id_c).is_some_and(|i| i.status == QueueJobStatus::Completed)
+        )
+    });
+    let RemoteEvent::Queue(mid_q) = after_a else {
+        unreachable!();
+    };
+    assert_eq!(mid_q.item(id_a).unwrap().completed_generations, 3);
+    assert_eq!(mid_q.item(id_c).unwrap().completed_generations, 1);
+    // B stayed paused the entire time and never ran while paused.
+    let mid_b = mid_q.item(id_b).unwrap();
+    assert_eq!(mid_b.status, QueueJobStatus::Queued);
+    assert!(mid_b.paused);
+    assert_eq!(mid_b.completed_generations, 0);
+    assert_eq!(mid_q.running_id(), None);
+
+    // Unpausing B immediately wakes the idle trainer and runs B to completion.
+    handle.queue_set_job_paused(id_b, false).unwrap();
+    let done_evt = wait_event(&client, Duration::from_secs(120), |e| {
+        matches!(
+            e,
+            RemoteEvent::Queue(q)
+                if q.item(id_b).is_some_and(|i| i.status == QueueJobStatus::Completed)
+                    && q.running_id().is_none()
+        )
+    });
+    let RemoteEvent::Queue(done_q) = done_evt else {
+        unreachable!();
+    };
+    assert_eq!(done_q.item(id_b).unwrap().completed_generations, 2);
+
+    // Now test active wall-clock rotation between two unpaused jobs in Top 2:
+    // pause the queue, enqueue D (2 gens) and E (2 gens) with a 1s slice, release,
+    // and verify D parks mid-run at G1/2 while E takes a slice before both complete cleanly
+    // in their exact original run directories.
+    handle.queue_set_pause_after_current(true).unwrap();
+    let cfg_slice = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 2,
+        cases_per_generation: 1,
+        workers: 2,
+        ..TrainerConfig::clock_tank()
+    };
+    let q = handle
+        .queue_enqueue(
+            Some("rot-d".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    seed: 10,
+                    ..cfg_slice.clone()
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_d = q.items.last().unwrap().id;
+    let q = handle
+        .queue_enqueue(
+            Some("rot-e".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    seed: 11,
+                    ..cfg_slice
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_e = q.items.last().unwrap().id;
+
+    handle.queue_set_pause_after_current(false).unwrap();
+    let mut saw_e_while_d_incomplete = false;
+    let mut saw_d_resume_while_e_incomplete = false;
+    let mut orig_dir_d: Option<String> = None;
+    let mut orig_dir_e: Option<String> = None;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut final_rot_q = None;
+    while Instant::now() < deadline {
+        if let Ok(RemoteEvent::Queue(q)) = client.events().recv_timeout(Duration::from_millis(200))
+        {
+            if orig_dir_d.is_none() {
+                orig_dir_d = q.item(id_d).and_then(|d| d.run_dir_name.clone());
+            }
+            if orig_dir_e.is_none() {
+                orig_dir_e = q.item(id_e).and_then(|e| e.run_dir_name.clone());
+            }
+            if q.running_id() == Some(id_e)
+                && q.item(id_d).is_some_and(|d| {
+                    d.status == QueueJobStatus::Queued
+                        && d.completed_generations > 0
+                        && d.completed_generations < 2
+                })
+            {
+                saw_e_while_d_incomplete = true;
+            }
+            if q.running_id() == Some(id_d)
+                && q.item(id_e).is_some_and(|e| {
+                    e.status == QueueJobStatus::Queued
+                        && e.completed_generations > 0
+                        && e.completed_generations < 2
+                })
+            {
+                saw_d_resume_while_e_incomplete = true;
+            }
+            if q.item(id_d)
+                .is_some_and(|i| i.status == QueueJobStatus::Completed)
+                && q.item(id_e)
+                    .is_some_and(|i| i.status == QueueJobStatus::Completed)
+                && q.running_id().is_none()
+            {
+                final_rot_q = Some(q);
+                break;
+            }
+        }
+    }
+    let final_rot_q = final_rot_q.expect("rot-d and rot-e should both complete");
+    let final_d = final_rot_q.item(id_d).unwrap();
+    let final_e = final_rot_q.item(id_e).unwrap();
+    assert_eq!(final_d.completed_generations, 2);
+    assert_eq!(final_e.completed_generations, 2);
+    assert_eq!(final_d.run_dir_name, orig_dir_d);
+    assert_eq!(final_e.run_dir_name, orig_dir_e);
+    assert!(
+        saw_e_while_d_incomplete,
+        "expected Top-2 1s time-slicing to rotate to rot-e while rot-d was parked at G1/2"
+    );
+    assert!(
+        saw_d_resume_while_e_incomplete,
+        "expected Top-2 1s time-slicing to rotate back to rot-d while rot-e was parked at G1/2"
+    );
+
+    client.disconnect();
+    server.shutdown();
+}
