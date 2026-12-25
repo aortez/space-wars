@@ -3106,7 +3106,11 @@ impl ClockState {
 
     fn trigger_event(&mut self, kind: ClockEventKind) {
         if self.can_trigger_event() && !self.event_blocked(kind) {
-            self.start_event(kind);
+            if matches!(kind, ClockEventKind::Santa | ClockEventKind::NewYear) {
+                self.start_preview(kind);
+            } else {
+                self.start_event(kind);
+            }
         } else if self.event_blocked_by_unknown_time(kind) {
             self.refuse_while_time_unknown();
         } else if kind == ClockEventKind::Tanks {
@@ -3626,15 +3630,21 @@ impl ClockState {
         }
         if kind == ClockEventKind::NewYear {
             self.floor.acquire(kind);
-            self.active_event = Some(ActiveEvent::NewYear(Box::new(
-                events::new_year::NewYearEvent::new(
-                    layout,
-                    seed,
-                    self.reading,
-                    self.display.font,
-                    preview,
-                ),
-            )));
+            for slot in 0..DIGIT_SLOT_COUNT {
+                self.surfaces
+                    .hold_empty(slot, digit_surfaces::Retirement::Replaced);
+            }
+            let event = events::new_year::NewYearEvent::new(
+                layout,
+                seed,
+                self.reading,
+                self.display.font,
+                preview,
+            );
+            if !preview && event.in_show() {
+                self.new_year_celebrated_year = Some(event.target_year);
+            }
+            self.active_event = Some(ActiveEvent::NewYear(Box::new(event)));
             return;
         }
         if kind == ClockEventKind::Rain
@@ -3891,6 +3901,7 @@ impl ClockState {
                         && self.config.events.new_year
                         && self.chess_invite_pending_until.is_none()
                         && self.new_year_celebrated_year != Some(year)
+                        && self.schedule.tick >= self.event_ready_at_tick(ClockEventKind::NewYear)
                         && !self.event_blocked(ClockEventKind::NewYear)
                 });
             let santa_year = self
@@ -4502,8 +4513,21 @@ impl ClockState {
         self.reading = Some(reading);
         self.sync_calendar();
         self.lamp_reading = Some(reading);
+        let mut cancel_stale_new_year = false;
+        let mut celebrated_year = None;
         if let Some(ActiveEvent::NewYear(event)) = &mut self.active_event {
-            event.sync_reading(reading);
+            if event.sync_reading(reading) {
+                cancel_stale_new_year = true;
+            } else if event.is_live_sync() && event.in_show() {
+                celebrated_year = Some(event.target_year);
+            }
+        }
+        if let Some(year) = celebrated_year {
+            self.new_year_celebrated_year = Some(year);
+        }
+        if cancel_stale_new_year {
+            self.finish_event();
+            self.schedule.clear_cooldown(ClockEventKind::NewYear);
         }
         // The digit events come back into the schedule, which starts a fresh
         // wait if it is idle rather than fire a deadline that passed meanwhile.
@@ -4540,7 +4564,14 @@ impl ClockState {
             self.event_phase(),
             Some(EventPhase::Warning | EventPhase::Minting)
         ) {
+            let aborted_live_countdown = matches!(
+                &self.active_event,
+                Some(ActiveEvent::NewYear(event)) if event.is_live_sync() && !event.in_show()
+            );
             self.finish_event();
+            if aborted_live_countdown {
+                self.schedule.clear_cooldown(ClockEventKind::NewYear);
+            }
         }
     }
 

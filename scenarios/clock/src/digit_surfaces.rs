@@ -493,6 +493,18 @@ impl SurfaceLedger {
         };
     }
 
+    /// Holds `slot` empty for an event that replaces the anchored clock digits
+    /// with its own non-digit visual (such as New Year's countdown, year
+    /// demolition, and marquee banner), retiring anchored surfaces until
+    /// `release(slot)` restores them.
+    pub fn hold_empty(&mut self, slot: usize, reason: Retirement) {
+        debug_assert!(!self.face[slot].held, "one event holds a slot at a time");
+        let ids = std::mem::replace(&mut self.face[slot].ids, [None; GRID_CELLS]);
+        self.face[slot].glyph = None;
+        self.face[slot].held = true;
+        self.retire_all(ids.into_iter().flatten(), reason);
+    }
+
     /// Retires the face's own surfaces in a slot no event holds, so the face
     /// admits whatever it draws there afresh at the end of the step.
     pub fn retire_face(&mut self, slot: usize, reason: Retirement) {

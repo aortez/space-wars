@@ -208,6 +208,7 @@ fn perches(
                 | ClockEventKind::Marquee
                 | ClockEventKind::Explosion
                 | ClockEventKind::Coins
+                | ClockEventKind::NewYear
         )
     ) {
         return result;

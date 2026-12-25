@@ -38,7 +38,7 @@ mod marquee;
 mod meltdown;
 mod meridiem;
 pub(crate) mod month;
-mod new_year;
+pub(crate) mod new_year;
 mod presents;
 mod rain;
 mod santa;
@@ -764,6 +764,7 @@ pub(crate) fn digit_cell_polygons(state: &ClockState) -> Vec<(Vec<Vec2>, f32)> {
             render_segments(&mut frame, state, layout);
             meltdown::render_solids(&mut frame, event, layout, state.appearance());
         }
+        Some(crate::events::ActiveEvent::NewYear(event)) if event.owns_face() => {}
         _ => render_segments(&mut frame, state, state.face_layout(layout)),
     }
     filled_polygons_with_alpha(&frame, ACTIVE_CELL_LAYER)

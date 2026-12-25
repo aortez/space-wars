@@ -17,10 +17,12 @@
 //! sweeping `2027` off to the left and bringing live `00:00` back in from the
 //! right while fireworks burst overhead, and the multi-salvo grand finale.
 
+use std::collections::VecDeque;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use engine_common::{ClockFont, ClockMarqueeMessage, ClockMarqueePreset};
 use engine_core::Vec2;
+use engine_rapier::SURFACE_GRAVITY;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use super::{EventPhase, FIXED_HZ, marquee::MarqueeEvent};
@@ -59,8 +61,6 @@ pub const TANKS_SALUTE_DELAY: u64 = 96; // 1.6 s (just after all 4 digits of `20
 pub const TANKS_BEAM_UP_DELAY: u64 = 132; // 2.2 s
 
 const DT: f32 = 1.0 / FIXED_HZ as f32;
-const GRAVITY: f32 = 11.5;
-const SHELL_GRAVITY: f32 = 30.0;
 const MAX_ROCKETS: usize = 12;
 const MAX_SPARKS: usize = 720;
 const MAX_FLASHES: usize = 10;
@@ -395,7 +395,7 @@ pub(crate) struct NewYearEvent {
     next_salvo_tick: u64,
     salvo_index: usize,
     pub rockets: Vec<Rocket>,
-    pub sparks: Vec<Spark>,
+    pub sparks: VecDeque<Spark>,
     pub flashes: Vec<SkyFlash>,
     pub midnight_flash: f32,
 }
@@ -466,7 +466,7 @@ impl NewYearEvent {
             next_salvo_tick: u64::MAX,
             salvo_index: 0,
             rockets: Vec::with_capacity(MAX_ROCKETS),
-            sparks: Vec::with_capacity(MAX_SPARKS),
+            sparks: VecDeque::with_capacity(MAX_SPARKS),
             flashes: Vec::with_capacity(MAX_FLASHES),
             midnight_flash: 0.0,
         };
@@ -485,6 +485,14 @@ impl NewYearEvent {
 
     pub(crate) fn phase_tick(&self) -> u64 {
         self.stage_tick
+    }
+
+    pub(crate) fn is_live_sync(&self) -> bool {
+        self.live_sync
+    }
+
+    pub(crate) fn in_show(&self) -> bool {
+        self.stage == Stage::Show
     }
 
     /// Validated Marquee banner message for the celebrated year (e.g.
@@ -582,23 +590,32 @@ impl NewYearEvent {
         self.old_cells.iter().filter(|c| c.alive).count()
     }
 
-    /// Keep live NYE countdown aligned with host-supplied clock readings.
-    pub(crate) fn sync_reading(&mut self, reading: ClockReading) {
+    /// Reconcile a live NYE countdown with each authoritative dated reading.
+    /// Returns `true` if a clock correction moved outside the NYE trigger
+    /// window so the caller should cancel the stale countdown immediately
+    /// without firing false fireworks or marking the year as celebrated.
+    pub(crate) fn sync_reading(&mut self, reading: ClockReading) -> bool {
         if !self.live_sync || self.stage != Stage::Countdown {
-            return;
+            return false;
         }
-        if let Some((year, is_countdown)) = trigger_window(reading) {
-            if !is_countdown {
+        match trigger_window(reading) {
+            Some((year, false)) => {
                 self.target_year = year;
                 self.old_year = year.saturating_sub(1);
                 self.begin_midnight_show();
-            } else {
+                false
+            }
+            Some((year, true)) => {
+                self.target_year = year;
+                self.old_year = year.saturating_sub(1);
                 let remaining = 60u8.saturating_sub(reading.second()).clamp(1, 10);
                 if remaining != self.countdown_number {
                     self.countdown_number = remaining;
                     self.beat_tick = 0;
                 }
+                false
             }
+            None => true,
         }
     }
 
@@ -623,9 +640,10 @@ impl NewYearEvent {
                         self.countdown_number = next_num;
                         self.beat_tick = 0;
                     }
-                } else if self.stage_tick >= COUNTDOWN_TICKS + u64::from(FIXED_HZ) * 2 {
-                    self.begin_midnight_show();
-                    return false;
+                } else if self.stage_tick >= COUNTDOWN_TICKS + u64::from(FIXED_HZ) * 5 {
+                    // Never fire false fireworks on a stalled live-synced clock;
+                    // cancel cleanly if midnight never arrives.
+                    return true;
                 }
 
                 if self.countdown_number <= 3 && self.stage_tick.is_multiple_of(3) {
@@ -751,7 +769,7 @@ impl NewYearEvent {
                 age: 0,
                 life,
                 drag: 0.94,
-                gravity_scale: 0.45,
+                gravity_scale: 0.29,
                 palette: BurstPalette::ChampagneGold,
                 kind: SparkKind::Glitter,
                 secondary: i % 2 == 0,
@@ -984,7 +1002,7 @@ impl NewYearEvent {
         let muzzle = self.tanks[shooter].muzzle(floor_y);
 
         let vx = (target_pos.x - muzzle.x) / flight_secs;
-        let vy = (target_pos.y - muzzle.y + 0.5 * SHELL_GRAVITY * flight_secs * flight_secs)
+        let vy = (target_pos.y - muzzle.y + 0.5 * SURFACE_GRAVITY * flight_secs * flight_secs)
             / flight_secs;
         let launch_angle = libm::atan2f(vy, vx);
         self.tanks[shooter].target_barrel_angle = launch_angle;
@@ -1117,7 +1135,7 @@ impl NewYearEvent {
                 age: 0,
                 life,
                 drag: 0.935,
-                gravity_scale: 0.55,
+                gravity_scale: 0.35,
                 palette: if i % 3 == 0 {
                     BurstPalette::RubyCrimson
                 } else {
@@ -1231,7 +1249,7 @@ impl NewYearEvent {
         let fuse_secs = self.rng.random_range(0.68..=0.98);
         let fuse = (fuse_secs * FIXED_HZ as f32).round() as u16;
         let vx = (target_x - launch_x) / fuse_secs;
-        let vy = (target_y - floor_y + 0.5 * GRAVITY * fuse_secs * fuse_secs) / fuse_secs;
+        let vy = (target_y - floor_y + 0.5 * SURFACE_GRAVITY * fuse_secs * fuse_secs) / fuse_secs;
 
         let accent_idx = (palette as usize + self.rng.random_range(1..BurstPalette::ALL.len()))
             % BurstPalette::ALL.len();
@@ -1258,7 +1276,7 @@ impl NewYearEvent {
                 age: 0,
                 life,
                 drag: 0.94,
-                gravity_scale: 1.05,
+                gravity_scale: 0.67,
                 palette: BurstPalette::ChampagneGold,
                 kind: SparkKind::Glitter,
                 secondary: true,
@@ -1286,7 +1304,7 @@ impl NewYearEvent {
                     age: 0,
                     life,
                     drag: 0.968,
-                    gravity_scale: 1.35,
+                    gravity_scale: 0.86,
                     palette: BurstPalette::ChampagneGold,
                     kind: SparkKind::Burst,
                     secondary: false,
@@ -1304,7 +1322,7 @@ impl NewYearEvent {
         while s_idx < self.shells.len() {
             let shell = &mut self.shells[s_idx];
             shell.prev = shell.pos;
-            shell.vel.y -= SHELL_GRAVITY * DT;
+            shell.vel.y -= SURFACE_GRAVITY * DT;
             shell.pos += shell.vel * DT;
             shell.fuse = shell.fuse.saturating_sub(1);
             let pos = shell.pos;
@@ -1341,7 +1359,7 @@ impl NewYearEvent {
         while sh_idx < self.shards.len() {
             let shard = &mut self.shards[sh_idx];
             shard.vel *= 0.945;
-            shard.vel.y -= GRAVITY * 0.35 * DT;
+            shard.vel.y -= SURFACE_GRAVITY * 0.22 * DT;
             shard.pos += shard.vel * DT;
             shard.angle += shard.spin * DT;
             shard.age = shard.age.saturating_add(1);
@@ -1370,7 +1388,7 @@ impl NewYearEvent {
         while i < self.rockets.len() {
             let r = &mut self.rockets[i];
             r.prev = r.pos;
-            r.vel.y -= GRAVITY * DT;
+            r.vel.y -= SURFACE_GRAVITY * DT;
             r.pos += r.vel * DT;
             r.fuse = r.fuse.saturating_sub(1);
 
@@ -1394,7 +1412,7 @@ impl NewYearEvent {
                         age: 0,
                         life: tail_life,
                         drag: 0.935,
-                        gravity_scale: 0.42,
+                        gravity_scale: 0.27,
                         palette: BurstPalette::ChampagneGold,
                         kind: SparkKind::Glitter,
                         secondary: false,
@@ -1419,7 +1437,7 @@ impl NewYearEvent {
             let s = &mut self.sparks[j];
             s.prev = s.pos;
             s.vel *= s.drag;
-            s.vel.y -= GRAVITY * s.gravity_scale * DT;
+            s.vel.y -= SURFACE_GRAVITY * s.gravity_scale * DT;
             if s.kind == SparkKind::Glitter {
                 // Soft lateral air shimmer as slow stardust drifts downward.
                 let flutter = libm::sinf(f32::from(s.age) * 0.22 + f32::from(s.seed) * 0.17);
@@ -1443,7 +1461,7 @@ impl NewYearEvent {
                     age: 0,
                     life: 44 + (ember_seed % 34),
                     drag: 0.946,
-                    gravity_scale: 0.42,
+                    gravity_scale: 0.27,
                     palette: s.palette,
                     kind: SparkKind::Glitter,
                     secondary: ember_seed.is_multiple_of(3),
@@ -1453,9 +1471,9 @@ impl NewYearEvent {
             }
 
             if s.pos.y <= floor_y {
-                self.sparks.swap_remove(j);
+                self.sparks.swap_remove_back(j);
             } else if s.age >= s.life {
-                let expired = self.sparks.swap_remove(j);
+                let expired = self.sparks.swap_remove_back(j).expect("valid index");
                 if expired.kind == SparkKind::Crackle
                     && expired.pos.y > floor_y + 3.0
                     && crackle_pops.len() < 12
@@ -1485,7 +1503,7 @@ impl NewYearEvent {
                     age: 0,
                     life,
                     drag: 0.942,
-                    gravity_scale: 0.56,
+                    gravity_scale: 0.36,
                     palette: pal,
                     kind: SparkKind::Glitter,
                     secondary: true,
@@ -1531,7 +1549,7 @@ impl NewYearEvent {
                         age: 0,
                         life,
                         drag: 0.964,
-                        gravity_scale: 0.72,
+                        gravity_scale: 0.46,
                         palette: rocket.palette,
                         kind: SparkKind::Burst,
                         secondary: i % 5 == 0,
@@ -1552,7 +1570,7 @@ impl NewYearEvent {
                         age: 0,
                         life,
                         drag: 0.950,
-                        gravity_scale: 0.48,
+                        gravity_scale: 0.31,
                         palette: if i % 2 == 0 {
                             BurstPalette::ChampagneGold
                         } else {
@@ -1583,7 +1601,7 @@ impl NewYearEvent {
                             age: 0,
                             life,
                             drag: 0.960,
-                            gravity_scale: 0.52,
+                            gravity_scale: 0.33,
                             palette: pal,
                             kind: SparkKind::Burst,
                             secondary: sec,
@@ -1605,7 +1623,7 @@ impl NewYearEvent {
                         age: 0,
                         life,
                         drag: 0.948,
-                        gravity_scale: 0.44,
+                        gravity_scale: 0.28,
                         palette: if i % 3 == 0 {
                             rocket.accent
                         } else {
@@ -1632,7 +1650,7 @@ impl NewYearEvent {
                         age: 0,
                         life,
                         drag: 0.972,
-                        gravity_scale: 0.92,
+                        gravity_scale: 0.59,
                         palette: BurstPalette::ChampagneGold,
                         kind: SparkKind::Willow,
                         secondary: i % 4 == 0,
@@ -1652,7 +1670,7 @@ impl NewYearEvent {
                         age: 0,
                         life,
                         drag: 0.946,
-                        gravity_scale: 0.40,
+                        gravity_scale: 0.26,
                         palette: if i % 3 == 0 {
                             rocket.palette
                         } else {
@@ -1682,7 +1700,7 @@ impl NewYearEvent {
                             age: 0,
                             life,
                             drag: 0.966,
-                            gravity_scale: 0.90,
+                            gravity_scale: 0.58,
                             palette: if step == 3 {
                                 rocket.accent
                             } else {
@@ -1714,7 +1732,7 @@ impl NewYearEvent {
                         age: 0,
                         life,
                         drag: 0.954,
-                        gravity_scale: 0.58,
+                        gravity_scale: 0.37,
                         palette: if i % 3 == 0 {
                             rocket.accent
                         } else {
@@ -1742,7 +1760,7 @@ impl NewYearEvent {
                         age: 0,
                         life,
                         drag: 0.970,
-                        gravity_scale: 0.86,
+                        gravity_scale: 0.55,
                         palette: if i % 3 == 0 {
                             rocket.palette
                         } else {
@@ -1758,7 +1776,7 @@ impl NewYearEvent {
                     let a = self.rng.random_range(0.0..TAU);
                     let speed = self.rng.random_range(4.0..=22.0) * scale;
                     let life = self.rng.random_range(105..=160);
-                    let gravity_scale = self.rng.random_range(0.36..=0.60);
+                    let gravity_scale = self.rng.random_range(0.23..=0.38);
                     let seed = self.rng.random();
                     self.push_spark(Spark {
                         pos: origin,
@@ -1785,9 +1803,9 @@ impl NewYearEvent {
 
     fn push_spark(&mut self, spark: Spark) {
         if self.sparks.len() >= MAX_SPARKS {
-            self.sparks.remove(0);
+            self.sparks.pop_front();
         }
-        self.sparks.push(spark);
+        self.sparks.push_back(spark);
     }
 
     fn push_flash(&mut self, origin: Vec2, radius: f32, life: u16, palette: BurstPalette) {
@@ -2163,94 +2181,110 @@ mod tests {
         use engine_common::RenderPrimitive;
 
         let july = ClockDate::new(2026, 7, 10).unwrap();
-        let mut state = dated_clock(
-            ClockReading::new(23, 59, 50).unwrap().with_date(july),
-            ClockEventProfile::Off,
-            16.0 / 9.0,
-            99,
-        );
-        ClockScenario::step(
-            &mut state,
-            &[ClockAction::preview_event(ClockEventKind::NewYear)],
-            Duration::ZERO,
-        );
-        let layout = Layout::new(state.aspect_ratio());
-        let min_x = layout.bounds_min.x + layout.frame_width - 0.02;
-        let max_x = layout.bounds_max.x - layout.frame_width + 0.02;
-        let min_y = layout.floor_y - 0.02;
-        let max_y = layout.canopy_y + 0.02;
-
         let mut saw_willow = false;
         let mut saw_glitter = false;
         let mut saw_crackle = false;
         let mut saw_falling_ember = false;
 
-        for tick in 0..TOTAL_TICKS {
-            ClockScenario::step(&mut state, &[], STEP_DT);
-            if let Some(crate::events::ActiveEvent::NewYear(ev)) = &state.active_event {
-                for s in &ev.sparks {
-                    match s.kind {
-                        SparkKind::Willow => saw_willow = true,
-                        SparkKind::Glitter => saw_glitter = true,
-                        SparkKind::Crackle => saw_crackle = true,
-                        SparkKind::Burst => {}
+        for aspect in [16.0 / 9.0, 1200.0 / 300.0] {
+            let mut state = dated_clock(
+                ClockReading::new(23, 59, 50).unwrap().with_date(july),
+                ClockEventProfile::Off,
+                aspect,
+                99,
+            );
+            ClockScenario::step(
+                &mut state,
+                &[ClockAction::preview_event(ClockEventKind::NewYear)],
+                Duration::ZERO,
+            );
+            let layout = Layout::new(state.aspect_ratio());
+            let min_x = layout.bounds_min.x + layout.frame_width - 0.05;
+            let max_x = layout.bounds_max.x - layout.frame_width + 0.05;
+            let min_y = layout.floor_y - 0.05;
+            let max_y = layout.canopy_y + 0.05;
+
+            for tick in 0..TOTAL_TICKS {
+                ClockScenario::step(&mut state, &[], STEP_DT);
+                if let Some(crate::events::ActiveEvent::NewYear(ev)) = &state.active_event {
+                    for s in &ev.sparks {
+                        match s.kind {
+                            SparkKind::Willow => saw_willow = true,
+                            SparkKind::Glitter => saw_glitter = true,
+                            SparkKind::Crackle => saw_crackle = true,
+                            SparkKind::Burst => {}
+                        }
+                        if s.vel.y < -4.0
+                            && matches!(s.kind, SparkKind::Willow | SparkKind::Glitter)
+                        {
+                            saw_falling_ember = true;
+                        }
                     }
-                    if s.vel.y < -4.0 && matches!(s.kind, SparkKind::Willow | SparkKind::Glitter) {
-                        saw_falling_ember = true;
-                    }
-                }
-            }
-            // Check countdown floor fountains, rocket launches, demolition, and finale bursts.
-            if tick.is_multiple_of(20)
-                || (420..=610).contains(&tick) && tick.is_multiple_of(5)
-                || (2700..=3050).contains(&tick) && tick.is_multiple_of(8)
-            {
-                let frame = ClockScenario::render_frame(&state);
-                for layer in &frame.layers {
-                    if layer.z != crate::render::SHOT_LAYER {
-                        continue;
-                    }
-                    for prim in &layer.primitives {
-                        match prim {
-                            RenderPrimitive::Line(line) => {
-                                for pt in [line.start, line.end] {
-                                    assert!(
-                                        pt.y >= min_y
-                                            && pt.y <= max_y
-                                            && pt.x >= min_x
-                                            && pt.x <= max_x,
-                                        "tick {tick}: SHOT_LAYER line point ({}, {}) escaped room bounds [{min_x}..{max_x}] x [{min_y}..{max_y}]",
-                                        pt.x,
-                                        pt.y
-                                    );
+                    // Check countdown rings/fountains, rocket launches, demolition, and finale bursts.
+                    if tick.is_multiple_of(20)
+                        || (420..=610).contains(&tick) && tick.is_multiple_of(5)
+                        || (2700..=3050).contains(&tick) && tick.is_multiple_of(8)
+                    {
+                        let mut frame = engine_common::RenderFrame::default();
+                        if ev.stage == Stage::Countdown {
+                            crate::render::new_year::render_face(&mut frame, &state, ev, layout);
+                        }
+                        crate::render::new_year::render_fireworks(&mut frame, ev, layout);
+                        for layer in &frame.layers {
+                            if layer.z != crate::render::SHOT_LAYER
+                                && layer.z != crate::render::GLOW_LAYER
+                            {
+                                continue;
+                            }
+                            for prim in &layer.primitives {
+                                match prim {
+                                    RenderPrimitive::Line(line) => {
+                                        let pad = line.stroke.width * 0.5;
+                                        for pt in [line.start, line.end] {
+                                            assert!(
+                                                pt.y - pad >= min_y
+                                                    && pt.y + pad <= max_y
+                                                    && pt.x - pad >= min_x
+                                                    && pt.x + pad <= max_x,
+                                                "aspect {aspect} tick {tick} layer {}: line ({}, {}, w={}) escaped room bounds [{min_x}..{max_x}] x [{min_y}..{max_y}]",
+                                                layer.z,
+                                                pt.x,
+                                                pt.y,
+                                                line.stroke.width
+                                            );
+                                        }
+                                    }
+                                    RenderPrimitive::Circle(circle) => {
+                                        assert!(
+                                            circle.center.y - circle.radius >= min_y
+                                                && circle.center.y + circle.radius <= max_y
+                                                && circle.center.x - circle.radius >= min_x
+                                                && circle.center.x + circle.radius <= max_x,
+                                            "aspect {aspect} tick {tick} layer {}: circle ({}, {}, r={}) escaped room bounds [{min_x}..{max_x}] x [{min_y}..{max_y}]",
+                                            layer.z,
+                                            circle.center.x,
+                                            circle.center.y,
+                                            circle.radius
+                                        );
+                                    }
+                                    RenderPrimitive::Polygon(poly) => {
+                                        let pad = poly.stroke.map_or(0.0, |s| s.width * 0.5);
+                                        for pt in &poly.points {
+                                            assert!(
+                                                pt.y - pad >= min_y
+                                                    && pt.y + pad <= max_y
+                                                    && pt.x - pad >= min_x
+                                                    && pt.x + pad <= max_x,
+                                                "aspect {aspect} tick {tick} layer {}: polygon ({}, {}, pad={pad}) escaped room bounds [{min_x}..{max_x}] x [{min_y}..{max_y}]",
+                                                layer.z,
+                                                pt.x,
+                                                pt.y
+                                            );
+                                        }
+                                    }
+                                    _ => {}
                                 }
                             }
-                            RenderPrimitive::Circle(circle) => {
-                                assert!(
-                                    circle.center.y - circle.radius >= min_y
-                                        && circle.center.y + circle.radius <= max_y
-                                        && circle.center.x - circle.radius >= min_x
-                                        && circle.center.x + circle.radius <= max_x,
-                                    "tick {tick}: SHOT_LAYER circle ({}, {}, r={}) escaped room bounds [{min_x}..{max_x}] x [{min_y}..{max_y}]",
-                                    circle.center.x,
-                                    circle.center.y,
-                                    circle.radius
-                                );
-                            }
-                            RenderPrimitive::Polygon(poly) => {
-                                for pt in &poly.points {
-                                    assert!(
-                                        pt.y >= min_y
-                                            && pt.y <= max_y
-                                            && pt.x >= min_x
-                                            && pt.x <= max_x,
-                                        "tick {tick}: SHOT_LAYER polygon point ({}, {}) escaped room bounds [{min_x}..{max_x}] x [{min_y}..{max_y}]",
-                                        pt.x,
-                                        pt.y
-                                    );
-                                }
-                            }
-                            _ => {}
                         }
                     }
                 }
@@ -2262,6 +2296,188 @@ mod tests {
         assert!(
             saw_falling_ember,
             "willow and glitter particles must genuinely cascade downward"
+        );
+    }
+
+    #[test]
+    fn new_year_suppresses_invisible_digit_surfaces_and_crow_perches_until_live_time_returns() {
+        let nye = ClockDate::new(2026, 12, 31).unwrap();
+        let mut state = dated_clock(
+            ClockReading::new(23, 59, 50).unwrap().with_date(nye),
+            ClockEventProfile::Off,
+            16.0 / 9.0,
+            42,
+        );
+        assert!(!state.digit_surfaces().is_empty());
+
+        // Starting New Year retires anchored digit surfaces so nothing perches on invisible air.
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::NewYear)],
+            Duration::ZERO,
+        );
+        assert!(
+            state.digit_surfaces().is_empty(),
+            "New Year must suppress anchored digit surfaces while replacing the face"
+        );
+        crate::digit_surface_tests::assert_face_agreement(&state, "new year start");
+
+        // Invite a Crow during countdown and verify it never perches on a hidden digit cell.
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::preview_event(ClockEventKind::Crow)],
+            Duration::ZERO,
+        );
+        let mut saw_live_surfaces_restored = false;
+        for tick in 0..(TOTAL_TICKS + 10) {
+            ClockScenario::step(&mut state, &[], STEP_DT);
+            if tick.is_multiple_of(120) {
+                crate::digit_surface_tests::assert_face_agreement(
+                    &state,
+                    &format!("new year tick {tick}"),
+                );
+            }
+            if let Some(crate::events::ActiveEvent::NewYear(ev)) = &state.active_event {
+                if ev.owns_face() {
+                    assert!(
+                        state.digit_surfaces().is_empty(),
+                        "anchored surfaces must stay suppressed while New Year owns the face"
+                    );
+                    assert!(
+                        state
+                            .crow_states()
+                            .iter()
+                            .all(|c| c.phase != engine_common::ClockCrowPhase::Perched),
+                        "a crow must never perch on invisible clock digits during New Year"
+                    );
+                } else if !state.digit_surfaces().is_empty() {
+                    saw_live_surfaces_restored = true;
+                }
+            }
+        }
+        assert!(
+            saw_live_surfaces_restored,
+            "live anchored digit surfaces must be restored once the marquee completes"
+        );
+        assert!(
+            !state.digit_surfaces().is_empty(),
+            "anchored surfaces must remain live after New Year finishes"
+        );
+        crate::digit_surface_tests::assert_face_agreement(&state, "new year complete");
+    }
+
+    #[test]
+    fn live_countdown_reconciles_clock_corrections_lost_time_and_manual_trigger_cooldown() {
+        let nye = ClockDate::new(2026, 12, 31).unwrap();
+        let nyd = ClockDate::new(2027, 1, 1).unwrap();
+
+        // 1) Backward correction from 23:59:57 -> 22:59:57 cancels cleanly with zero false fireworks.
+        let mut back = dated_clock(
+            ClockReading::new(23, 59, 57).unwrap().with_date(nye),
+            ClockEventProfile::Calm,
+            16.0 / 9.0,
+            7,
+        );
+        ClockScenario::step(&mut back, &[], STEP_DT);
+        assert_eq!(back.event_kind(), Some(ClockEventKind::NewYear));
+        assert_eq!(back.event_phase(), Some(EventPhase::Warning));
+        ClockScenario::step(
+            &mut back,
+            &[ClockAction::set_reading(
+                ClockReading::new(22, 59, 57).unwrap().with_date(nye),
+            )],
+            Duration::ZERO,
+        );
+        assert_eq!(
+            back.event_kind(),
+            None,
+            "backward clock correction outside NYE window must cancel stale countdown"
+        );
+        for _ in 0..900 {
+            ClockScenario::step(&mut back, &[], STEP_DT);
+            assert_ne!(
+                back.event_kind(),
+                Some(ClockEventKind::NewYear),
+                "stale countdown must not launch false fireworks an hour early"
+            );
+        }
+
+        // 2) Pausing during countdown and syncing forward past catch-up (00:10:00) cancels cleanly.
+        let mut fwd = dated_clock(
+            ClockReading::new(23, 59, 55).unwrap().with_date(nye),
+            ClockEventProfile::Calm,
+            16.0 / 9.0,
+            7,
+        );
+        ClockScenario::step(&mut fwd, &[], STEP_DT);
+        assert_eq!(fwd.event_kind(), Some(ClockEventKind::NewYear));
+        ClockScenario::step(
+            &mut fwd,
+            &[ClockAction::set_reading(
+                ClockReading::new(0, 10, 0).unwrap().with_date(nyd),
+            )],
+            Duration::ZERO,
+        );
+        assert_eq!(
+            fwd.event_kind(),
+            None,
+            "syncing forward past the Jan 1 catch-up window must cancel stale countdown"
+        );
+
+        // 3) Losing time at 23:59:55 and regaining trusted time at 00:00:01 STILL celebrates midnight!
+        let mut lost = dated_clock(
+            ClockReading::new(23, 59, 55).unwrap().with_date(nye),
+            ClockEventProfile::Calm,
+            16.0 / 9.0,
+            7,
+        );
+        ClockScenario::step(&mut lost, &[], STEP_DT);
+        assert_eq!(lost.event_kind(), Some(ClockEventKind::NewYear));
+        ClockScenario::step(
+            &mut lost,
+            &[ClockAction::set_time_unknown()],
+            Duration::ZERO,
+        );
+        assert_eq!(lost.event_kind(), None);
+        ClockScenario::step(
+            &mut lost,
+            &[ClockAction::set_reading(
+                ClockReading::new(0, 0, 1).unwrap().with_date(nyd),
+            )],
+            STEP_DT,
+        );
+        assert_eq!(
+            lost.event_kind(),
+            Some(ClockEventKind::NewYear),
+            "regaining trusted time at Jan 1 00:00:01 after unknown-time abort must still celebrate"
+        );
+        assert_eq!(lost.event_phase(), Some(EventPhase::Presenting));
+
+        // 4) Manual CLI trigger on Jan 1 00:01 runs the full countdown preview and respects cooldown.
+        let mut manual = dated_clock(
+            ClockReading::new(0, 1, 0).unwrap().with_date(nyd),
+            ClockEventProfile::Calm,
+            16.0 / 9.0,
+            7,
+        );
+        ClockScenario::step(
+            &mut manual,
+            &[ClockAction::trigger_event(ClockEventKind::NewYear)],
+            Duration::ZERO,
+        );
+        assert_eq!(manual.event_kind(), Some(ClockEventKind::NewYear));
+        assert_eq!(
+            manual.event_phase(),
+            Some(EventPhase::Warning),
+            "manual trigger on Jan 1 must run the advertised countdown preview"
+        );
+        for _ in 0..(TOTAL_TICKS + 10) {
+            ClockScenario::step(&mut manual, &[], STEP_DT);
+        }
+        assert_eq!(
+            manual.event_kind(),
+            None,
+            "automatic calendar admission must respect cooldown after a manual preview finishes"
         );
     }
 }

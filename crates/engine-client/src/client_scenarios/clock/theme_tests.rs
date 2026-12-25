@@ -563,8 +563,9 @@ fn new_years_eve_countdown_year_reveal_and_fireworks_render_in_rasters_pixels() 
         let (_, countdown_pixels) = render(&clock, viewport);
         save(&countdown_pixels, &format!("nye-{size}-countdown.png"));
 
-        // Step across midnight into the opening triple-salvo burst while `2027`
-        // glows across all four slots (~11.35 s total -> ~1.35 s into show, peak bloom)!
+        // Step across midnight, let both allied tanks shoot out every `2026`
+        // block, roll `2027` solidly into gold, and burst the opening fireworks
+        // fan (around show tick ~440–470).
         ClockScenario::step(
             &mut clock.state,
             &[ClockAction::set_reading(
@@ -574,14 +575,27 @@ fn new_years_eve_countdown_year_reveal_and_fireworks_render_in_rasters_pixels() 
             )],
             Duration::ZERO,
         );
-        for _ in 0..255 {
+        for _ in 0..640 {
             ClockScenario::step(&mut clock.state, &[], dt);
+            if clock.state.event_phase() == Some(scenario_clock::EventPhase::Presenting)
+                && clock.state.phase_tick() >= 455
+            {
+                break;
+            }
         }
+        assert_eq!(clock.state.event_kind(), Some(ClockEventKind::NewYear));
+        assert_eq!(
+            clock.state.event_phase(),
+            Some(scenario_clock::EventPhase::Presenting)
+        );
         let (_, year_pixels) = render(&clock, viewport);
         save(&year_pixels, &format!("nye-{size}-2027-burst.png"));
 
-        // Step into the grand finale climax burst with live `00:00` time (~46.1 s total)!
-        for _ in 0..2095 {
+        // Step into the 5-rocket grand finale climax (show tick >= 2290) with
+        // live `00:00` digits already restored after the Marquee scroll.
+        while clock.state.event_kind() == Some(ClockEventKind::NewYear)
+            && clock.state.phase_tick() < 2310
+        {
             ClockScenario::step(&mut clock.state, &[], dt);
         }
         assert_eq!(clock.state.event_kind(), Some(ClockEventKind::NewYear));
