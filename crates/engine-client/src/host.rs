@@ -3349,6 +3349,7 @@ mod tests {
                     | ClockEventKind::SlotMachine
                     | ClockEventKind::Coins
                     | ClockEventKind::NewYear
+                    | ClockEventKind::NightSky
             );
             assert_eq!(controls.request_clock_event(event), expected, "{event:?}");
             if expected {

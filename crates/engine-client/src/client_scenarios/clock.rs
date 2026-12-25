@@ -1344,6 +1344,7 @@ impl ClientScenario for ClockClientScenario {
             life: self.state.life_state(),
             counting_sheep: self.state.sheep_state(),
             calendar: self.state.calendar_state(),
+            night_sky: self.state.night_sky_state(),
             grass: Some(self.state.grass_state()),
             snow: self.state.snow_state(),
             rain: self.state.rain_state(),

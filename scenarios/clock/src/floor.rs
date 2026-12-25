@@ -64,6 +64,7 @@ impl FloorManager {
             | ClockEventKind::NewYear
             | ClockEventKind::Life
             | ClockEventKind::Calendar
+            | ClockEventKind::NightSky
             | ClockEventKind::CountingSheep => ClockFloorMode::Closed,
         };
     }

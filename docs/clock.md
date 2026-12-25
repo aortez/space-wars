@@ -1169,7 +1169,7 @@ restart and a relaunch.
 ## Events
 
 Choose **Clock → Settings → Event Profile** using touch, keyboard, or gamepad.
-The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, **Snow**, **Evergreen**, **Cocoa**, **Game of Life**, **Counting Sheep** and **Calendar** controls select the periodic event mix.
+The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, **Snow**, **Evergreen**, **Cocoa**, **Game of Life**, **Counting Sheep**, **Calendar** and **Night Sky** controls select the periodic event mix.
 **Digit Slide** enables minute-change transitions, **Santa** enables the calendar-triggered Christmas Eve midnight visit, and **New Year** enables the New Year's Eve 10-second countdown and midnight fireworks. All switches
 default to On and are saved with the other Clock settings. These values
 can also be changed live through **Pause → Settings → Events**, without relaunching.
@@ -1214,6 +1214,7 @@ the Off profile still disables every automatic event.
 | `life` | [Game of Life](#game-of-life) on the face and garden | Up to 16, 30 or 52 s | 120 s |
 | `counting-sheep` | [Six sheep jump a wooden fence](#counting-sheep) below the time | 30 s | 120 s |
 | `calendar` | [This month with today highlighted](#calendar) and a small clock | 15 s | 60 s |
+| `night-sky` | [Twinkling starfield, Aurora Borealis curtains, shooting stars, and digit-bouncing molten meteorites](#night-sky) | 32 s (2.5 s arrive + 26.5 s show + 3 s fade) | 45 s |
 
 Falling, Meltdown, the Digit Slide, the drains of Rain and the Aquarium, and
 the spider's visit go at the display's pace, so the table gives their lengths
@@ -8185,7 +8186,7 @@ captures, run wait and screenshot in the same SSH session; do not manually race
 the animation or sleep a guessed duration. A screenshot captures the next
 available rendered frame, not an exact simulation tick.
 
-`clock state` uses schema version **42** and reports scenario-instance revision,
+`clock state` uses schema version **43** and reports scenario-instance revision,
 event ID, lifecycle (`idle`, `active`, `cooldown`), active event kind, event-local
 phase (`falling`, `reforming`, `cycling`, `melting`, `draining`, `opening`, `running`,
 `exiting`, `resetting`, `presenting`, `sliding`, `raining`, `growing`, `snowing`, `settling`, `clearing`, `warning`, `exploding`, `arriving`, `leaving`, `closing`), pause state, profile, schedule, current
@@ -8278,7 +8279,9 @@ to the chess board while there is one, and `chess_run` the run's match in
 hand, its last departure and its last refusal, between visits as well
 ([Seeing the board in the real client](#seeing-the-board-in-the-real-client)).
 `chess_run` and the visit's time and ending default to null or zero when
-reading older payloads. Use matching client and CLI builds. Version 41 adds
+reading older payloads. Use matching client and CLI builds. Version 43 adds
+[Night Sky](#night-sky), its automatic switch and `night_sky` diagnostics.
+Version 41 adds
 [Calendar](#calendar), its automatic switch, `week_start`, the current
 `calendar` display and the catalog's `blocked_by_calendar` reason.
 Version 40 added [Counting Sheep](#counting-sheep), the `counting_sheep` switch and visit
@@ -8290,8 +8293,8 @@ Clock requests and replies must use the current schema. The internal
 Clock action payload is version 23.
 Event ordinals 0–9 are unchanged. Cell Swap is 10, Snow is 17, Evergreen is
 18, Cocoa is 19, Game of Life is 20, Santa is 21, New Year is 22,
-Counting Sheep is 23 and Calendar is 24. Configure contains a little-endian
-u32 switch mask (bits 0–24, one per event, with unknown bits rejected),
+Counting Sheep is 23, Calendar is 24 and Night Sky is 25. Configure contains a little-endian
+u32 switch mask (bits 0–25, one per event, with unknown bits rejected),
 validated recipe and rain-amount bytes, a `show_date` byte (0/1),
 font ID, rotation (0/1) and nonempty four-bit font-pool bytes, a crow-water-tolerance
 byte (0 Varied, 1 Shy, 2 Hardy), a lamps byte (0 Steady, 1 Lively), a theme byte
@@ -8331,7 +8334,7 @@ arena's counts, claims, run totals and last step, and `clock events` shows each
 event's refusal.
 
 `clock message TEXT` requires a paused active Clock. The raw request
-includes schema version 42, `message`, `expected_scenario_revision`, and
+includes schema version 43, `message`, `expected_scenario_revision`, and
 `expected_message`.
 The CLI fetches both guards automatically; `--expect-scenario-revision` can pin
 the instance explicitly. Only the message is changed, using the latest values
@@ -8349,12 +8352,45 @@ a pending trigger. `clock wait` binds to the current instance by default and
 fails if it changes. `--timeout` bounds the entire CLI operation. Structured
 failures retain the current Clock state when available, including on timeout.
 Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
-tick. A raw `clock trigger` request must include schema version 42, `event`
+tick. A raw `clock trigger` request must include schema version 43, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`,
 `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`,
 `tanks`, `chess`, `snow`, `evergreen`, `cocoa`, `life`, `santa`, `new-year`,
-`counting-sheep` or `calendar`), `expected_scenario_revision`, and
+`counting-sheep`, `calendar` or `night-sky`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
+
+### Night Sky
+
+Pause Clock and choose **Events → Night Sky**, or run
+`spacewars-cli clock trigger night-sky`. A 56-star multi-tier twinkling
+starfield and two layered vertical Aurora Borealis curtains (a 5-band hero
+curtain and 4-band background curtain with magnetic-zenith drapery rays) unfurl
+across the interior wall behind the live digits over 2.5 seconds (casting a
+subtle shifting emerald-cyan-violet reflection sheen across the tops of the lit
+digits), play for 26.5 seconds with 14 shooting stars — including twin meteor
+pairs and two flaring bolide fireballs — and fade serenely away over 3 seconds.
+
+Each flaring bolide drops a real physical molten meteorite pebble directly into
+Clock's shared `ClockArena` (`engine_rapier::SURFACE_GRAVITY`, 18 m/s²) with
+live synchronized colliders for the anchored lit digit blocks and interior
+walls. The glowing rock physically collides with everything in the room — the
+digits, wooden floor, soil, evergreen trees, Christmas presents, visiting ducks
+and courses, crows, and fixtures — illuminating each struck digit block with a
+radiant shock-shimmer and cascading ricocheting sparks down through the digit
+gaps and across the floor, before cooling to dark basalt and dissolving into
+rising stardust motes. In Lively lamp mode, the corner lamps dim gently for
+stargazing while resting and automatically swing their golden spotlights to
+track each falling and bouncing meteorite through shared arena perception.
+
+Night Sky leaves the digits and `DigitSurface`s intact, runs even when time is
+unknown, and shares the room peacefully with visiting ducks, crows, resident
+trees, presents, and Christmas string lights (waiting only when a spider holds
+the arena). In automatic scheduling it
+is weighted 3× higher during Clock night hours (`22:00–07:00`). The optional `night_sky` object on `clock state` reports `ticks`,
+`strength_milli`, `star_count`, `active_meteors`, `meteors_seen`,
+`bolides_seen`, `wake_embers`, `active_meteorites`, `meteorites_spawned`,
+physical meteorite `digit_bounces` and `floor_bounces`, and decorative
+`spark_bounces`.
 
 ### Santa Duck and Christmas presents
 

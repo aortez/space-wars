@@ -126,6 +126,7 @@ fn crows_leave_one_at_a_time_and_the_last_ends_the_visit_once() {
             new_year: false,
             counting_sheep: false,
             calendar: false,
+            night_sky: false,
         };
         state.configure(settings);
         for _ in 0..60 {

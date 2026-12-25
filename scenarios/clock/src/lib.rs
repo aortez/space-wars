@@ -467,6 +467,7 @@ impl ClockAction {
                         new_year: on(ClockEventKind::NewYear),
                         counting_sheep: on(ClockEventKind::CountingSheep),
                         calendar: on(ClockEventKind::Calendar),
+                        night_sky: on(ClockEventKind::NightSky),
                     },
                     marquee_preset: *ClockMarqueePreset::ALL.get(usize::from(payload[8]))?,
                     rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[9]))?,
@@ -2369,7 +2370,10 @@ impl ClockState {
             ClockEventKind::Spider => vec![arena::Owner::Spider],
             ClockEventKind::Crow => vec![arena::Owner::Crow],
             ClockEventKind::Chess => vec![arena::Owner::Chess],
-            ClockEventKind::Tanks | ClockEventKind::Cocoa | ClockEventKind::CountingSheep => {
+            ClockEventKind::Tanks
+            | ClockEventKind::Cocoa
+            | ClockEventKind::CountingSheep
+            | ClockEventKind::NightSky => {
                 vec![arena::Owner::Event(kind)]
             }
             ClockEventKind::Santa => vec![arena::Owner::Event(kind), arena::Owner::Presents],
@@ -2802,6 +2806,13 @@ impl ClockState {
     pub fn calendar_state(&self) -> Option<engine_common::ClockCalendarState> {
         match &self.active_event {
             Some(ActiveEvent::Calendar(event)) => Some(event.diagnostics()),
+            _ => None,
+        }
+    }
+
+    pub fn night_sky_state(&self) -> Option<engine_common::ClockNightSkyState> {
+        match &self.active_event {
+            Some(ActiveEvent::NightSky(event)) => Some(event.diagnostics()),
             _ => None,
         }
     }
@@ -3588,6 +3599,12 @@ impl ClockState {
                 self.display,
                 &mut self.segments,
             ))));
+            return;
+        }
+        if kind == ClockEventKind::NightSky {
+            self.active_event = Some(ActiveEvent::NightSky(Box::new(
+                events::night_sky::NightSkyEvent::new(&mut self.arena, layout, seed),
+            )));
             return;
         }
         if kind == ClockEventKind::Cocoa {
@@ -4641,6 +4658,14 @@ impl ClockState {
         }
         if let Some(ActiveEvent::Meltdown(event)) = &mut self.active_event {
             event.synchronize(&self.segments, &mut self.surfaces);
+        }
+        if let Some(ActiveEvent::NightSky(event)) = &mut self.active_event {
+            event.synchronize(
+                Layout::new(self.config.aspect_ratio),
+                self.display,
+                &self.segments,
+                &mut self.arena,
+            );
         }
     }
 }

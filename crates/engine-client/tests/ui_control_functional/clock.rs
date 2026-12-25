@@ -2617,6 +2617,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             "counting-sheep",
             "calendar",
             "evergreen",
+            "night-sky",
         ] {
             page = harness.change_clock_setting(&format!("pause.clock.{event}"), "Off", &page);
         }
@@ -3231,6 +3232,11 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                     assert_eq!(month.week_start, active.settings.week_start);
                     assert_eq!((active.body_count, active.collider_count), (0, 0));
                 }
+                ClockEventKind::NightSky => {
+                    let sky = active.night_sky.unwrap();
+                    assert!(sky.star_count > 0 && sky.strength_milli <= 1000);
+                    assert!(active.body_count <= 8 && active.collider_count <= 260);
+                }
                 ClockEventKind::CountingSheep => {
                     let visit = active.counting_sheep.as_ref().unwrap();
                     assert!(visit.admitted <= 6 && visit.crossed <= visit.admitted);
@@ -3313,6 +3319,7 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             "launcher.settings.clock.cocoa",
             "launcher.settings.clock.counting-sheep",
             "launcher.settings.clock.calendar",
+            "launcher.settings.clock.night-sky",
             "launcher.settings.clock.evergreen",
             "launcher.settings.clock.santa",
             "launcher.settings.clock.new-year",
@@ -4735,6 +4742,7 @@ fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
         new_year: false,
         counting_sheep: false,
         calendar: false,
+        night_sky: false,
     };
     run_functional_test_with_settings(
         "clock-chess-schedule",

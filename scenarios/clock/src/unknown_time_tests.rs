@@ -33,6 +33,7 @@ fn events(enabled: impl Fn(ClockEventKind) -> bool) -> ClockEvents {
         new_year: enabled(ClockEventKind::NewYear),
         counting_sheep: enabled(ClockEventKind::CountingSheep),
         calendar: enabled(ClockEventKind::Calendar),
+        night_sky: enabled(ClockEventKind::NightSky),
     }
 }
 
@@ -524,6 +525,7 @@ fn the_rest_of_the_scene_carries_on_while_the_time_is_unknown() {
     config.events.cocoa = false;
     config.events.life = false;
     config.events.counting_sheep = false;
+    config.events.night_sky = false;
     let mut state = clock(config, 6);
     act(&mut state, ClockAction::set_time_unknown());
     let mut started = Vec::new();

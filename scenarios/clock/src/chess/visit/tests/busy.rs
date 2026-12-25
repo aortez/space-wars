@@ -87,6 +87,7 @@ impl Rival {
                 | ClockEventKind::Santa
                 | ClockEventKind::NewYear
                 | ClockEventKind::Calendar
+                | ClockEventKind::NightSky
                 | ClockEventKind::CountingSheep => under_way(kind),
             },
             Self::Flock => state.crow_states().len() == MAX_CROWS,
@@ -122,6 +123,7 @@ impl Rival {
                 | ClockEventKind::Santa
                 | ClockEventKind::NewYear
                 | ClockEventKind::Calendar
+                | ClockEventKind::NightSky
                 | ClockEventKind::CountingSheep => Refusal::Event,
             },
             Self::Flock => Refusal::Crow,

@@ -75,6 +75,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
                             new_year: bits & 4194304 != 0,
                             counting_sheep: bits & 8388608 != 0,
                             calendar: bits & 16777216 != 0,
+                            night_sky: bits & 33554432 != 0,
                         },
                     };
                     assert_eq!(
@@ -151,7 +152,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
     for (offset, invalid) in [
         (2, 13),
         (3, 3),
-        (7, 2),
+        (7, 4),
         (7, 0x80),
         (8, 255),
         (9, 4),
@@ -228,6 +229,7 @@ fn live_settings_preserve_falling_physics_and_reform_to_the_new_format() {
             new_year: false,
             counting_sheep: false,
             calendar: false,
+            night_sky: false,
         },
         marquee_preset: ClockMarqueePreset::default(),
         rain_amount: ClockRainAmount::Varied,
@@ -308,6 +310,8 @@ fn live_cadence_changes_reschedule_only_when_needed_and_preserve_cooldowns() {
     settings.events.cocoa = false;
     settings.events.life = false;
     settings.events.counting_sheep = false;
+    settings.events.calendar = false;
+    settings.events.night_sky = false;
     ClockScenario::step(
         &mut state,
         &[ClockAction::configure(settings)],

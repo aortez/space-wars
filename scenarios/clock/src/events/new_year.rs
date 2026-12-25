@@ -2132,6 +2132,7 @@ mod tests {
             new_year: true,
             counting_sheep: false,
             calendar: false,
+            night_sky: false,
         };
         ClockScenario::step(
             &mut quiet,

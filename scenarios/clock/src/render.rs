@@ -39,6 +39,7 @@ mod meltdown;
 mod meridiem;
 pub(crate) mod month;
 pub(crate) mod new_year;
+mod night_sky;
 mod presents;
 mod rain;
 mod santa;
@@ -232,6 +233,9 @@ fn compose(state: &ClockState) -> RenderFrame {
             state.schedule.tick,
         );
     }
+    if let Some(crate::events::ActiveEvent::NightSky(event)) = &state.active_event {
+        night_sky::render_sky(&mut frame, event, layout);
+    }
     if state.spider.is_some() {
         spider::render_hatch(&mut frame, layout);
     }
@@ -363,6 +367,9 @@ fn compose(state: &ClockState) -> RenderFrame {
     }
     if let Some(crate::events::ActiveEvent::NewYear(event)) = &state.active_event {
         new_year::render_fireworks(&mut frame, event, layout);
+    }
+    if let Some(crate::events::ActiveEvent::NightSky(event)) = &state.active_event {
+        night_sky::render_room(&mut frame, state, event, layout);
     }
     if let Some(crate::events::ActiveEvent::CountingSheep(visit)) = &state.active_event {
         sheep::render(&mut frame, visit, layout);
@@ -903,7 +910,7 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
 fn shared_mechanics_arena(state: &ClockState) -> Option<&crate::events::duck::ArenaTerrain> {
     let event = state.active_event.as_ref()?;
     event
-        .shares_visit_arena()
+        .leases_visit_arena()
         .then(|| {
             state
                 .duck_visit

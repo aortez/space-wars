@@ -1076,10 +1076,11 @@ pub enum ClockEventKind {
     NewYear = 22,
     CountingSheep = 23,
     Calendar = 24,
+    NightSky = 25,
 }
 
 impl ClockEventKind {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Falling,
         Self::ColorCycle,
         Self::Meltdown,
@@ -1105,6 +1106,7 @@ impl ClockEventKind {
         Self::NewYear,
         Self::CountingSheep,
         Self::Calendar,
+        Self::NightSky,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1134,6 +1136,7 @@ impl ClockEventKind {
             Self::NewYear => "new-year",
             Self::CountingSheep => "counting-sheep",
             Self::Calendar => "calendar",
+            Self::NightSky => "night-sky",
         }
     }
 
@@ -1164,8 +1167,32 @@ impl ClockEventKind {
             Self::NewYear => "New Year",
             Self::CountingSheep => "Counting Sheep",
             Self::Calendar => "Calendar",
+            Self::NightSky => "Night Sky",
         }
     }
+}
+
+/// Live diagnostics for the Night Sky aurora and meteor shower appearance event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockNightSkyState {
+    pub ticks: u64,
+    /// Combined sky effect strength in 0..=1000.
+    pub strength_milli: u32,
+    pub star_count: u32,
+    pub active_meteors: u32,
+    pub meteors_seen: u32,
+    pub bolides_seen: u32,
+    pub wake_embers: u32,
+    #[serde(default)]
+    pub active_meteorites: u32,
+    #[serde(default)]
+    pub meteorites_spawned: u32,
+    #[serde(default)]
+    pub digit_bounces: u32,
+    #[serde(default)]
+    pub floor_bounces: u32,
+    #[serde(default)]
+    pub spark_bounces: u32,
 }
 
 /// Physical snow and the water it became. Areas are millionths of a square
@@ -1274,6 +1301,7 @@ pub struct ClockEvents {
     pub new_year: bool,
     pub counting_sheep: bool,
     pub calendar: bool,
+    pub night_sky: bool,
 }
 
 impl Default for ClockEvents {
@@ -1304,6 +1332,7 @@ impl Default for ClockEvents {
             new_year: true,
             counting_sheep: true,
             calendar: true,
+            night_sky: true,
         }
     }
 }
@@ -1336,6 +1365,7 @@ impl ClockEvents {
             ClockEventKind::NewYear => self.new_year,
             ClockEventKind::CountingSheep => self.counting_sheep,
             ClockEventKind::Calendar => self.calendar,
+            ClockEventKind::NightSky => self.night_sky,
         }
     }
 }

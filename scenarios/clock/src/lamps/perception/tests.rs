@@ -818,6 +818,7 @@ fn perception_is_bounded_and_the_scene_runs_the_same_without_it() {
         let mut state = clock(ClockEventProfile::Demo, 42);
         let mut settings = state.settings();
         settings.events.chess = false;
+        settings.events.night_sky = false;
         let configure = ClockAction::configure(settings);
         ClockScenario::step(&mut state, &[configure], Duration::ZERO);
         state
