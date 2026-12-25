@@ -32,28 +32,21 @@ use crate::{
     presentation::Bounds,
 };
 
-/// Horizontal subdivision per aurora curtain ribbon.
-const AURORA_SEGMENTS: usize = 22;
+/// Horizontal subdivision for the continuous misty aurora under-veils.
+const BACK_VEIL_SEGMENTS: usize = 24;
+const HERO_VEIL_SEGMENTS: usize = 28;
+/// Closely-spaced vertical magnetic-field-aligned rays giving true polar
+/// drapery texture instead of flat horizontal ribbons.
+const HERO_RAY_COUNT: usize = 46;
+const BACK_RAY_COUNT: usize = 22;
 
-struct RibbonSpec {
-    nx_min: f32,
-    nx_max: f32,
-    base_ny: f32,
-    height_ny: f32,
-    amp1: f32,
-    freq1: f32,
-    speed1: f32,
-    amp2: f32,
-    freq2: f32,
-    speed2: f32,
-    phase_idx: usize,
-    bottom_color: RenderColor,
-    mid_color: RenderColor,
-    top_color: RenderColor,
-    bottom_alpha: f32,
-    mid_alpha: f32,
-    top_alpha: f32,
-    draw_rays: bool,
+struct CurtainSample {
+    nx: f32,
+    y_bot: f32,
+    height: f32,
+    density: f32,
+    /// Subtle perspective tilt toward the magnetic zenith above the frame.
+    tilt_x: f32,
 }
 
 fn mix_color(a: RenderColor, b: RenderColor, t: f32) -> RenderColor {
@@ -429,208 +422,283 @@ fn render_aurora(
     time_s: f32,
     aurora_vis: f32,
 ) {
+    // Slow solar-wind hue breathing between classic arctic emerald-cyan-violet
+    // and brief aquamarine-rose-magenta substorms.
     let gust = 0.5 + 0.5 * libm::sinf(time_s * 0.24 + event.hue_bias * TAU);
 
-    let emerald = RenderColor::rgb(0.16, 0.95, 0.62);
-    let electric_cyan = RenderColor::rgb(0.14, 0.84, 0.98);
-    let sea_teal = RenderColor::rgb(0.10, 0.66, 0.72);
-    let royal_violet = RenderColor::rgb(0.50, 0.28, 0.96);
-    let soft_rose = RenderColor::rgb(0.86, 0.30, 0.70);
-    let mint_white = RenderColor::rgb(0.54, 1.0, 0.84);
+    let emerald_hem = RenderColor::rgb(0.20, 1.0, 0.58);
+    let mint_core = RenderColor::rgb(0.36, 1.0, 0.78);
+    let electric_cyan = RenderColor::rgb(0.12, 0.84, 0.96);
+    let arctic_teal = RenderColor::rgb(0.08, 0.58, 0.72);
+    let royal_violet = RenderColor::rgb(0.46, 0.24, 0.94);
+    let rose_magenta = RenderColor::rgb(0.84, 0.26, 0.66);
 
-    let wisp_shift = 0.07 * libm::sinf(time_s * 0.19 + event.aurora_phase[2]);
+    let p0 = event.aurora_phase[0];
+    let p1 = event.aurora_phase[1];
+    let p2 = event.aurora_phase[2];
+    let p3 = event.aurora_phase[3];
 
-    let ribbons = [
-        // Back wide atmospheric veil (violet -> magenta crown)
-        RibbonSpec {
-            nx_min: 0.0,
-            nx_max: 1.0,
-            base_ny: 0.61,
-            height_ny: 0.36,
-            amp1: 0.052,
-            freq1: 4.4,
-            speed1: 0.32,
-            amp2: 0.026,
-            freq2: 9.2,
-            speed2: 0.52,
-            phase_idx: 0,
-            bottom_color: mix_color(sea_teal, electric_cyan, gust * 0.55),
-            mid_color: mix_color(royal_violet, soft_rose, gust * 0.45),
-            top_color: mix_color(royal_violet, soft_rose, 0.35 + gust * 0.45),
-            bottom_alpha: 0.14,
-            mid_alpha: 0.11,
-            top_alpha: 0.048,
-            draw_rays: false,
-        },
-        // Hero sweeping emerald-cyan curtain with silky vertical light pleats
-        RibbonSpec {
-            nx_min: 0.02,
-            nx_max: 0.98,
-            base_ny: 0.52,
-            height_ny: 0.34,
-            amp1: 0.064,
-            freq1: 5.2,
-            speed1: 0.44,
-            amp2: 0.030,
-            freq2: 11.0,
-            speed2: 0.70,
-            phase_idx: 1,
-            bottom_color: mix_color(emerald, electric_cyan, gust * 0.38),
-            mid_color: mix_color(sea_teal, royal_violet, 0.32 + gust * 0.30),
-            top_color: mix_color(royal_violet, soft_rose, 0.25 + gust * 0.50),
-            bottom_alpha: 0.28,
-            mid_alpha: 0.15,
-            top_alpha: 0.055,
-            draw_rays: true,
-        },
-        // Foreground dancing aquamarine ribbon
-        RibbonSpec {
-            nx_min: (0.09 + wisp_shift).clamp(0.02, 0.25),
-            nx_max: (0.91 + wisp_shift).clamp(0.75, 0.98),
-            base_ny: 0.59,
-            height_ny: 0.24,
-            amp1: 0.044,
-            freq1: 6.6,
-            speed1: 0.58,
-            amp2: 0.022,
-            freq2: 13.5,
-            speed2: 0.88,
-            phase_idx: 2,
-            bottom_color: mix_color(mint_white, electric_cyan, 0.42),
-            mid_color: mix_color(emerald, electric_cyan, 0.55),
-            top_color: royal_violet,
-            bottom_alpha: 0.21,
-            mid_alpha: 0.10,
-            top_alpha: 0.035,
-            draw_rays: false,
-        },
-    ];
+    // 1. Distant high-altitude violet/teal curtain arching across the upper sky.
+    let back_sample = |u: f32| -> CurtainSample {
+        // Gentle 3D S-fold bunching increases optical density along curtain curves.
+        let fold = 0.042 * libm::sinf(u * 5.2 + time_s * 0.22 + p0);
+        let nx = (0.01 + 0.98 * u + fold).clamp(0.01, 0.99);
+        let dfold = 0.042 * 5.2 * libm::cosf(u * 5.2 + time_s * 0.22 + p0);
+        let fold_boost = (0.85 / (0.98 + dfold).max(0.42)).clamp(0.60, 1.55);
 
-    for spec in &ribbons {
-        render_ribbon(frame, event, bounds, time_s, aurora_vis, spec);
-    }
-}
-
-fn render_ribbon(
-    frame: &mut RenderFrame,
-    event: &NightSkyEvent,
-    bounds: Bounds,
-    time_s: f32,
-    aurora_vis: f32,
-    spec: &RibbonSpec,
-) {
-    let p0 = event.aurora_phase[spec.phase_idx];
-    let p1 = event.aurora_phase[(spec.phase_idx + 1) % 4];
-    let p2 = event.aurora_phase[(spec.phase_idx + 2) % 4];
-
-    let sample = |i: usize| -> (f32, f32, f32, f32) {
-        let u = i as f32 / AURORA_SEGMENTS as f32;
-        let nx = spec.nx_min + (spec.nx_max - spec.nx_min) * u;
-        let wave = spec.amp1 * libm::sinf(u * spec.freq1 + time_s * spec.speed1 + p0)
-            + spec.amp2 * libm::sinf(u * spec.freq2 - time_s * spec.speed2 + p1);
-        let y_bot = (spec.base_ny + wave).clamp(0.18, 0.88);
-        let h_mod = 0.74 + 0.26 * libm::sinf(u * 4.8 + time_s * 0.55 + p2);
-        let h = spec.height_ny * h_mod * (0.55 + 0.45 * aurora_vis);
+        let arch = 0.06 * libm::sinf(u * std::f32::consts::PI);
+        let wave = 0.048 * libm::sinf(u * 4.2 + time_s * 0.26 + p0)
+            + 0.024 * libm::sinf(u * 9.5 - time_s * 0.42 + p1);
+        let y_bot = (0.48 + arch + wave).clamp(0.30, 0.76);
+        let h_var = 0.78 + 0.22 * libm::sinf(u * 6.4 - time_s * 0.38 + p2);
+        // Tall upper veil reaching smoothly up toward the canopy so no hard
+        // horizontal top edge forms.
+        let height = (0.56 * h_var * (0.65 + 0.35 * aurora_vis)).min(1.02 - y_bot);
         let edge = smooth_band(0.0, 0.16, u) * smooth_band(1.0, 0.84, u);
-        let fold = 0.62
-            + 0.38
-                * (0.5 + 0.5 * libm::sinf(u * 13.5 - time_s * 1.15 + p1))
-                * (0.5 + 0.5 * libm::cosf(u * 7.0 + time_s * 0.72 + p2));
-        (nx, y_bot, h, edge * fold * aurora_vis)
+        let opening = 0.35 + 0.65 * (0.5 + 0.5 * libm::sinf(u * 7.8 + time_s * 0.34 + p3));
+        CurtainSample {
+            nx,
+            y_bot,
+            height,
+            density: (edge * opening * fold_boost * aurora_vis).clamp(0.0, 1.35),
+            tilt_x: (nx - 0.5) * 0.08,
+        }
     };
 
-    const BANDS: [(f32, f32, f32, f32); 5] = [
-        (-0.06, 0.04, 0.0, 0.34),
-        (0.04, 0.20, 0.0, 1.00),
-        (0.20, 0.44, 0.45, 0.72),
-        (0.44, 0.72, 0.80, 0.42),
-        (0.72, 1.00, 1.00, 0.20),
-    ];
+    let back_bottom = mix_color(arctic_teal, electric_cyan, 0.35 + gust * 0.35);
+    let back_mid = mix_color(royal_violet, arctic_teal, 0.32);
+    let back_top = mix_color(royal_violet, rose_magenta, 0.38 + gust * 0.42);
+    render_curtain_veil(
+        frame,
+        bounds,
+        BACK_VEIL_SEGMENTS,
+        &back_sample,
+        [
+            (-0.04, 0.06, back_bottom, 0.032),
+            (0.06, 0.26, back_bottom, 0.085),
+            (0.26, 0.58, back_mid, 0.072),
+            (0.58, 1.00, back_top, 0.034),
+        ],
+    );
+    render_curtain_rays(
+        frame,
+        bounds,
+        BACK_RAY_COUNT,
+        &back_sample,
+        time_s,
+        p2,
+        p3,
+        back_bottom,
+        back_mid,
+        back_top,
+        0.52,
+    );
 
-    let mut prev = sample(0);
-    for i in 1..=AURORA_SEGMENTS {
-        let cur = sample(i);
-        let env = (prev.3 + cur.3) * 0.5;
-        if env > 0.01 {
-            for (f0, f1, color_t, weight) in BANDS {
-                let rgb = if color_t <= 0.5 {
-                    mix_color(spec.bottom_color, spec.mid_color, color_t * 2.0)
-                } else {
-                    mix_color(spec.mid_color, spec.top_color, (color_t - 0.5) * 2.0)
-                };
-                let base_a = if color_t <= 0.5 {
-                    spec.bottom_alpha + (spec.mid_alpha - spec.bottom_alpha) * (color_t * 2.0)
-                } else {
-                    spec.mid_alpha + (spec.top_alpha - spec.mid_alpha) * ((color_t - 0.5) * 2.0)
-                };
-                let alpha = (base_a * weight * env).clamp(0.0, 0.36);
+    // 2. Foreground Hero Aurora Curtain: dramatic sweeping emerald-cyan lower
+    //    ionization hem with tall, closely-packed dancing vertical light pillars
+    //    fading seamlessly upward into violet and rose-magenta mist.
+    let hero_sample = |u: f32| -> CurtainSample {
+        // S-curve drapery folds create bright edge-on luminous crests and
+        // quieter starlit windows between folds.
+        let fold = 0.058 * libm::sinf(u * 6.4 - time_s * 0.28 + p1)
+            + 0.022 * libm::sinf(u * 13.0 + time_s * 0.44 + p2);
+        let nx = (0.02 + 0.96 * u + fold).clamp(0.015, 0.985);
+        let dfold = 0.058 * 6.4 * libm::cosf(u * 6.4 - time_s * 0.28 + p1)
+            + 0.022 * 13.0 * libm::cosf(u * 13.0 + time_s * 0.44 + p2);
+        let fold_boost = (0.90 / (0.96 + dfold).max(0.36)).clamp(0.52, 1.85);
+
+        // Sweeping diagonal drape: gently lower on one side, soaring higher on
+        // the other, with organic scalloped folds along the bottom hem.
+        let slope = (u - 0.48) * 0.14 * libm::cosf(time_s * 0.14 + p0);
+        let drape = 0.075 * libm::sinf(u * 4.8 + time_s * 0.34 + p1)
+            + 0.034 * libm::sinf(u * 10.6 - time_s * 0.56 + p2)
+            + 0.015 * libm::sinf(u * 18.5 + time_s * 0.85 + p3);
+        let y_bot = (0.43 + slope + drape).clamp(0.24, 0.72);
+        let h_var = 0.72 + 0.28 * libm::sinf(u * 5.6 + time_s * 0.42 + p0);
+        let height = (0.64 * h_var * (0.60 + 0.40 * aurora_vis)).min(1.04 - y_bot);
+        let edge = smooth_band(0.0, 0.14, u) * smooth_band(1.0, 0.86, u);
+        let breathe = 0.38
+            + 0.62
+                * (0.5 + 0.5 * libm::sinf(u * 9.2 - time_s * 0.72 + p2))
+                * (0.6 + 0.4 * libm::cosf(u * 4.5 + time_s * 0.45 + p0));
+        CurtainSample {
+            nx,
+            y_bot,
+            height,
+            density: (edge * breathe * fold_boost * aurora_vis).clamp(0.0, 1.55),
+            tilt_x: (nx - 0.5) * 0.11,
+        }
+    };
+
+    let hero_hem = mix_color(emerald_hem, mint_core, 0.30 + gust * 0.25);
+    let hero_lower = mix_color(emerald_hem, electric_cyan, 0.28 + gust * 0.34);
+    let hero_mid = mix_color(arctic_teal, royal_violet, 0.34 + gust * 0.28);
+    let hero_upper = mix_color(royal_violet, rose_magenta, 0.25 + gust * 0.52);
+
+    render_curtain_veil(
+        frame,
+        bounds,
+        HERO_VEIL_SEGMENTS,
+        &hero_sample,
+        [
+            (-0.045, 0.035, hero_hem, 0.048),
+            (0.035, 0.16, hero_lower, 0.125),
+            (0.16, 0.42, hero_mid, 0.088),
+            (0.42, 0.74, hero_upper, 0.044),
+            (0.74, 1.00, hero_upper, 0.016),
+        ],
+    );
+    render_curtain_rays(
+        frame,
+        bounds,
+        HERO_RAY_COUNT,
+        &hero_sample,
+        time_s,
+        p0,
+        p1,
+        hero_hem,
+        hero_lower,
+        hero_upper,
+        1.0,
+    );
+}
+
+/// Renders the continuous misty atmospheric under-veil of a polar curtain,
+/// tilted subtly along magnetic field lines and tapering softly to near-zero
+/// high in the sky so there is never a hard ribbon-like top boundary.
+fn render_curtain_veil<const N: usize>(
+    frame: &mut RenderFrame,
+    bounds: Bounds,
+    segments: usize,
+    sample: &impl Fn(f32) -> CurtainSample,
+    bands: [(f32, f32, RenderColor, f32); N],
+) {
+    let mut prev = sample(0.0);
+    for i in 1..=segments {
+        let cur = sample(i as f32 / segments as f32);
+        let env = (prev.density + cur.density) * 0.5;
+        if env > 0.015 {
+            for (f0, f1, rgb, base_a) in bands {
+                let alpha = (base_a * env).clamp(0.0, 0.26);
                 if alpha <= 0.004 {
                     continue;
                 }
-                let bl = sky_point(
-                    bounds,
-                    Vec2::new(prev.0, (prev.1 + prev.2 * f0).clamp(0.04, 1.0)),
-                );
-                let br = sky_point(
-                    bounds,
-                    Vec2::new(cur.0, (cur.1 + cur.2 * f0).clamp(0.04, 1.0)),
-                );
-                let tr = sky_point(
-                    bounds,
-                    Vec2::new(cur.0, (cur.1 + cur.2 * f1).clamp(0.04, 1.0)),
-                );
-                let tl = sky_point(
-                    bounds,
-                    Vec2::new(prev.0, (prev.1 + prev.2 * f1).clamp(0.04, 1.0)),
-                );
+                let pt = |s: &CurtainSample, f: f32| {
+                    let y = (s.y_bot + s.height * f).clamp(0.04, 1.0);
+                    let x = (s.nx - s.tilt_x * (y - s.y_bot)).clamp(0.0, 1.0);
+                    sky_point(bounds, Vec2::new(x, y))
+                };
                 polygon(
                     frame,
                     BACKGROUND_LAYER,
-                    vec![bl, br, tr, tl],
+                    vec![pt(&prev, f0), pt(&cur, f0), pt(&cur, f1), pt(&prev, f1)],
                     bounds,
                     faded(rgb, alpha),
                 );
             }
-
-            if spec.draw_rays {
-                let u_mid = (i as f32 - 0.5) / AURORA_SEGMENTS as f32;
-                let shimmer = 0.5 + 0.5 * libm::sinf(u_mid * 19.0 - time_s * 1.35 + p0);
-                if shimmer > 0.50 {
-                    let ray_strength = ((shimmer - 0.50) / 0.50) * env;
-                    let nx_mid = (prev.0 + cur.0) * 0.5;
-                    let half_w = (cur.0 - prev.0) * 0.36;
-                    let y_bot = (prev.1 + cur.1) * 0.5 + 0.01;
-                    let h = (prev.2 + cur.2) * 0.5 * (0.55 + 0.38 * shimmer);
-                    let y_mid = (y_bot + h * 0.48).min(1.0);
-                    let y_top = (y_bot + h).min(1.0);
-                    polygon(
-                        frame,
-                        BACKGROUND_LAYER,
-                        vec![
-                            sky_point(bounds, Vec2::new(nx_mid - half_w, y_bot)),
-                            sky_point(bounds, Vec2::new(nx_mid + half_w, y_bot)),
-                            sky_point(bounds, Vec2::new(nx_mid + half_w * 0.85, y_mid)),
-                            sky_point(bounds, Vec2::new(nx_mid - half_w * 0.85, y_mid)),
-                        ],
-                        bounds,
-                        faded(spec.bottom_color, (0.12 * ray_strength).clamp(0.0, 0.18)),
-                    );
-                    polygon(
-                        frame,
-                        BACKGROUND_LAYER,
-                        vec![
-                            sky_point(bounds, Vec2::new(nx_mid - half_w * 0.85, y_mid)),
-                            sky_point(bounds, Vec2::new(nx_mid + half_w * 0.85, y_mid)),
-                            sky_point(bounds, Vec2::new(nx_mid + half_w * 0.45, y_top)),
-                            sky_point(bounds, Vec2::new(nx_mid - half_w * 0.45, y_top)),
-                        ],
-                        bounds,
-                        faded(spec.mid_color, (0.06 * ray_strength).clamp(0.0, 0.10)),
-                    );
-                }
-            }
         }
         prev = cur;
+    }
+}
+
+/// Renders densely spaced, independently dancing vertical aurora rays/pillars
+/// aligned toward the magnetic zenith above the cabinet. Rapid sideways
+/// traveling shimmer waves create the signature "piano-key" rippling drapery
+/// and feathery uneven upper crown of a real Aurora Borealis.
+#[allow(clippy::too_many_arguments)]
+fn render_curtain_rays(
+    frame: &mut RenderFrame,
+    bounds: Bounds,
+    ray_count: usize,
+    sample: &impl Fn(f32) -> CurtainSample,
+    time_s: f32,
+    phase_a: f32,
+    phase_b: f32,
+    hem_color: RenderColor,
+    mid_color: RenderColor,
+    top_color: RenderColor,
+    gain: f32,
+) {
+    let spacing = 1.0 / ray_count as f32;
+    for i in 0..ray_count {
+        let u = (i as f32 + 0.5) * spacing;
+        let s = sample(u);
+        if s.density <= 0.03 {
+            continue;
+        }
+
+        // Fast-traveling ripple waves along the curtain make individual
+        // vertical pillars brighten, stretch skyward, and fade organically.
+        let ripple1 = 0.5 + 0.5 * libm::sinf(u * 34.0 - time_s * 1.95 + phase_a);
+        let ripple2 = 0.5 + 0.5 * libm::sinf(u * 59.0 + time_s * 1.25 + phase_b);
+        let ripple3 = 0.5 + 0.5 * libm::cosf(u * 17.5 - time_s * 0.85 + phase_a * 1.7);
+        let ray_energy =
+            (0.22 + 0.78 * ripple1 * (0.45 + 0.55 * ripple2)) * (0.55 + 0.45 * ripple3);
+        let strength = s.density * ray_energy * gain;
+        if strength <= 0.05 {
+            continue;
+        }
+
+        // Strongly varied per-ray vertical reach produces the natural feathery,
+        // flame-like upper crown of polar light pillars instead of a flat top.
+        let reach = (0.42 + 0.76 * ripple1 * (0.55 + 0.45 * ripple3)).clamp(0.35, 1.18);
+        let ray_h = (s.height * reach).min(1.0 - s.y_bot);
+        if ray_h <= 0.04 {
+            continue;
+        }
+
+        let half_w = spacing * (0.62 + 0.48 * ripple2);
+        let x_at = |y: f32| (s.nx - s.tilt_x * (y - s.y_bot)).clamp(0.0, 1.0);
+
+        let y0 = (s.y_bot - 0.015).max(0.06);
+        let y1 = (s.y_bot + ray_h * 0.16).min(1.0);
+        let y2 = (s.y_bot + ray_h * 0.52).min(1.0);
+        let y3 = (s.y_bot + ray_h).min(1.0);
+
+        let quad = |ya: f32, yb: f32, wa: f32, wb: f32| {
+            let xa = x_at(ya);
+            let xb = x_at(yb);
+            vec![
+                sky_point(bounds, Vec2::new((xa - wa).max(0.0), ya)),
+                sky_point(bounds, Vec2::new((xa + wa).min(1.0), ya)),
+                sky_point(bounds, Vec2::new((xb + wb).min(1.0), yb)),
+                sky_point(bounds, Vec2::new((xb - wb).max(0.0), yb)),
+            ]
+        };
+
+        // 1. Luminous lower ionization hem (brightest, crispest part of the ray).
+        let a_hem = (0.22 * strength).clamp(0.0, 0.30);
+        if a_hem > 0.005 {
+            polygon(
+                frame,
+                BACKGROUND_LAYER,
+                quad(y0, y1, half_w * 0.72, half_w * 0.96),
+                bounds,
+                faded(hem_color, a_hem),
+            );
+        }
+        // 2. Tall glowing emerald-cyan vertical light column.
+        let a_mid = (0.14 * strength).clamp(0.0, 0.20);
+        if a_mid > 0.005 {
+            polygon(
+                frame,
+                BACKGROUND_LAYER,
+                quad(y1, y2, half_w * 0.96, half_w * 0.84),
+                bounds,
+                faded(mid_color, a_mid),
+            );
+        }
+        // 3. Ethereal feathered violet/rose upper spire dissolving into space.
+        let a_top = (0.068 * strength).clamp(0.0, 0.11);
+        if a_top > 0.004 {
+            polygon(
+                frame,
+                BACKGROUND_LAYER,
+                quad(y2, y3, half_w * 0.84, half_w * 0.28),
+                bounds,
+                faded(top_color, a_top),
+            );
+        }
     }
 }
 
