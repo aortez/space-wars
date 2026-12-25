@@ -4649,6 +4649,14 @@ impl ClockState {
         if let Some(ActiveEvent::Meltdown(event)) = &mut self.active_event {
             event.synchronize(&self.segments, &mut self.surfaces);
         }
+        if let Some(ActiveEvent::NightSky(event)) = &mut self.active_event {
+            event.synchronize(
+                Layout::new(self.config.aspect_ratio),
+                self.display,
+                &self.segments,
+                &mut self.arena,
+            );
+        }
     }
 }
 
@@ -4710,7 +4718,6 @@ impl Scenario for ClockScenario {
                 config.event_profile,
                 ClockEvents {
                     calendar: false,
-                    night_sky: false,
                     ..config.events
                 },
                 seed,

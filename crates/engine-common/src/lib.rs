@@ -1191,6 +1191,8 @@ pub struct ClockNightSkyState {
     pub digit_bounces: u32,
     #[serde(default)]
     pub floor_bounces: u32,
+    #[serde(default)]
+    pub spark_bounces: u32,
 }
 
 /// Physical snow and the water it became. Areas are millionths of a square

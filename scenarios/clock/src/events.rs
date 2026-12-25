@@ -614,7 +614,9 @@ impl ActiveEvent {
     ///
     /// `NightSky` shares `ClockArena` without leasing a visit's terrain:
     /// `Owner::rests()` gives it the arena floor automatically whenever no
-    /// visit holds the floor, so ducks can arrive and depart freely beside it.
+    /// visit holds the floor, so an existing duck can depart cleanly and a
+    /// player duck can join beside it (deliberate Duck previews still replace
+    /// the active event under Clock's normal preview rule).
     pub fn leases_visit_arena(&self) -> bool {
         self.shares_visit_arena() && !matches!(self, Self::NightSky(_))
     }
@@ -1181,7 +1183,7 @@ impl EventSchedule {
                 )
             });
         let night = eligible.contains(&ClockEventKind::NightSky)
-            && reading.is_some_and(|r| crate::lamps::light::daylight(Some(r)) < 0.5);
+            && reading.is_some_and(night_sky::is_night_hour);
         if !december && !rollover && !night {
             return Some(eligible[self.rng.random_range(0..eligible.len())]);
         }

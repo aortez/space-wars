@@ -461,8 +461,8 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
     };
     // Chess, sheep and crows arrive before permanent scenery can occupy
     // their routes. A dated reading makes the whole periodic mix eligible.
-    let mut a = ClockScenario::init(config, 12273);
-    let mut b = ClockScenario::init(config, 12273);
+    let mut a = ClockScenario::init(config, 12274);
+    let mut b = ClockScenario::init(config, 12274);
     let reading = ClockAction::set_reading(
         ClockReading::new(23, 58, 0)
             .unwrap()

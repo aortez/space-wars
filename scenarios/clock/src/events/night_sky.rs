@@ -45,6 +45,12 @@ pub const NIGHT_SKY_TICKS: u64 = ARRIVE_TICKS + PRESENT_TICKS + LEAVE_TICKS;
 /// Automatic reuse cooldown (45 s).
 pub const REUSE_TICKS: u64 = 45 * FIXED_HZ as u64;
 
+/// Night Sky automatic-weighting window (`22:00–07:00`, inclusive of `22:00`,
+/// exclusive of `07:00`).
+pub(crate) const fn is_night_hour(reading: crate::ClockReading) -> bool {
+    reading.hour() >= 22 || reading.hour() < 7
+}
+
 /// Stratified starfield grid (`8 × 7 = 56` stars across the sky).
 const STAR_COLS: usize = 8;
 const STAR_ROWS: usize = 7;
@@ -287,13 +293,14 @@ pub(crate) struct NightSkyEvent {
     /// solver groups are currently active in `ClockArena`.
     statics_installed: bool,
     digit_boxes: Vec<DigitCellBox>,
-    digit_signature: Option<([Option<u8>; 4], ClockFont)>,
+    digit_signature: Option<([Option<u8>; 4], ClockFont, u32)>,
     next_meteorite_slot: u64,
     pub meteors_seen: u32,
     pub bolides_seen: u32,
     pub meteorites_spawned: u32,
     pub digit_bounces: u32,
     pub floor_bounces: u32,
+    pub spark_bounces: u32,
     /// Per-visit randomized phase offsets so each aurora unfurls uniquely.
     pub aurora_phase: [f32; 4],
     pub hue_bias: f32,
@@ -350,6 +357,7 @@ impl NightSkyEvent {
             meteorites_spawned: 0,
             digit_bounces: 0,
             floor_bounces: 0,
+            spark_bounces: 0,
             aurora_phase,
             hue_bias,
         }
@@ -419,7 +427,22 @@ impl NightSkyEvent {
             meteorites_spawned: self.meteorites_spawned,
             digit_bounces: self.digit_bounces,
             floor_bounces: self.floor_bounces,
+            spark_bounces: self.spark_bounces,
         }
+    }
+
+    /// Control-only face synchronization (e.g., paused reading changes or
+    /// switching to/from unknown time): updates live digit colliders and drops
+    /// stale impact shimmers over unlit cells without advancing event time.
+    pub fn synchronize(
+        &mut self,
+        layout: Layout,
+        display: DisplaySnapshot,
+        segments: &[SegmentState],
+        arena: &mut ClockArena,
+    ) {
+        self.layout = layout;
+        self.sync_digit_boxes(display, segments, arena);
     }
 
     /// Pre-arena step: spawns scheduled meteors, sheds room sparks, updates
@@ -640,7 +663,7 @@ impl NightSkyEvent {
         segments: &[SegmentState],
         arena: &mut ClockArena,
     ) {
-        let sig = (display.digits, display.font);
+        let sig = (display.digits, display.font, self.layout.pitch.to_bits());
         if self.digit_signature == Some(sig) {
             return;
         }
@@ -656,6 +679,12 @@ impl NightSkyEvent {
                 self.digit_boxes.push(DigitCellBox { center, half });
             }
         }
+        // Discard shimmers whose digit cell is no longer lit at its old pose.
+        self.digit_shimmers.retain(|shimmer| {
+            self.digit_boxes
+                .iter()
+                .any(|cell| (cell.center - shimmer.center).length_squared() < 0.25)
+        });
         if self.statics_installed
             && let Some(world) = arena.held_mut(Owner::Event(ClockEventKind::NightSky))
         {
@@ -784,14 +813,8 @@ impl NightSkyEvent {
         }
         self.install_statics(arena, bounds);
         let radius = METEORITE_RADIUS;
-        let spawn = Vec2::new(
-            origin
-                .x
-                .clamp(bounds.min.x + radius + 1.5, bounds.max.x - radius - 1.5),
-            origin
-                .y
-                .clamp(bounds.min.y + radius + 4.0, bounds.max.y - radius - 1.5),
-        );
+        let spawn =
+            find_clear_meteorite_spawn(origin, bolide_dir, radius, bounds, &self.digit_boxes);
 
         let travel_sign = if bolide_dir.x >= 0.0 { 1.0 } else { -1.0 };
         let target = self
@@ -825,9 +848,14 @@ impl NightSkyEvent {
             } else {
                 raw_vx.clamp(-34.0, 34.0)
             };
+            let vy_cap = if spawn.y > bounds.max.y - radius - 2.5 {
+                -1.5
+            } else {
+                8.0
+            };
             let vy = ((aim_pt.y - spawn.y + 0.5 * engine_rapier::SURFACE_GRAVITY * t_hit * t_hit)
                 / t_hit)
-                .clamp(-24.0, 10.0);
+                .clamp(-24.0, vy_cap);
             Vec2::new(vx, vy)
         } else {
             Vec2::new(travel_sign * 18.0, -10.0)
@@ -921,15 +949,44 @@ impl NightSkyEvent {
             if dv >= 3.8 && tick >= m.last_bounce_tick + 3 {
                 m.last_bounce_tick = tick;
                 let bounce_dir = if dv > 1e-3 { dv_vec / dv } else { Vec2::Y };
+                let collider = ColliderId::new(m.body_id.entity, ColliderRole::PRIMARY, 0);
+                let work = std::cell::Cell::new(32);
+                let (contacted_digit, contacted_floor, contacted_wall) =
+                    arena.world().map_or((false, false, false), |world| {
+                        let mut digit = false;
+                        let mut floor = false;
+                        let mut wall = false;
+                        for c in world.surface_contacts_bounded(collider, &work) {
+                            if c.collider.entity == DIGITS_ENTITY {
+                                digit = true;
+                            } else if c.collider.entity == WALLS_ENTITY {
+                                wall = true;
+                            } else if crate::arena::ids::canonical::ARENA_FLOOR
+                                .contains(&c.collider.entity.value())
+                            {
+                                floor = true;
+                            }
+                        }
+                        (digit, floor, wall)
+                    });
 
-                let hit_digit = digit_boxes
-                    .iter()
-                    .filter_map(|cell| {
-                        let d = (m.pos - cell.center).length();
-                        (d <= m.radius + cell.half * 1.45 + 1.0).then_some((*cell, d))
-                    })
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|(cell, _)| cell);
+                let hit_digit = if contacted_digit || (!contacted_floor && !contacted_wall) {
+                    digit_boxes
+                        .iter()
+                        .filter_map(|cell| {
+                            let d = (m.pos - cell.center).length();
+                            let reach = if contacted_digit {
+                                m.radius + cell.half * 2.0 + 1.5
+                            } else {
+                                m.radius + cell.half * 1.45 + 0.8
+                            };
+                            (d <= reach).then_some((*cell, d))
+                        })
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        .map(|(cell, _)| cell)
+                } else {
+                    None
+                };
 
                 let spark_count = if let Some(cell) = hit_digit {
                     self.digit_bounces += 1;
@@ -950,7 +1007,7 @@ impl NightSkyEvent {
                         strength: (0.45 + dv / 34.0).clamp(0.45, 0.90),
                     });
                     10u64
-                } else if m.pos.y <= bounds.min.y + m.radius + 1.4 {
+                } else if contacted_floor || m.pos.y <= bounds.min.y + m.radius + 1.4 {
                     self.floor_bounces += 1;
                     7u64
                 } else {
@@ -1099,7 +1156,7 @@ impl NightSkyEvent {
                     ember.vel.y = ember.vel.y.abs() * 0.48;
                     ember.vel.x *= 0.78;
                     ember.bounces = ember.bounces.saturating_add(1);
-                    self.floor_bounces += 1;
+                    self.spark_bounces += 1;
                 } else {
                     ember.vel.y = 0.0;
                     ember.vel.x *= 0.72;
@@ -1129,7 +1186,7 @@ impl NightSkyEvent {
                             ember.vel.y = ember.vel.y * 0.80 + scatter * 0.5;
                         }
                         ember.bounces = ember.bounces.saturating_add(1);
-                        self.digit_bounces += 1;
+                        self.spark_bounces += 1;
                         new_shimmers.push(DigitShimmer {
                             center: cell.center,
                             half: cell.half,
@@ -1170,6 +1227,81 @@ impl NightSkyEvent {
             self.push_ember(spark);
         }
     }
+}
+
+fn circle_overlaps_digit(p: Vec2, clearance: f32, digit_boxes: &[DigitCellBox]) -> bool {
+    let c2 = clearance * clearance;
+    digit_boxes.iter().any(|cell| {
+        let cx =
+            p.x.clamp(cell.center.x - cell.half, cell.center.x + cell.half);
+        let cy =
+            p.y.clamp(cell.center.y - cell.half, cell.center.y + cell.half);
+        let dx = p.x - cx;
+        let dy = p.y - cy;
+        dx * dx + dy * dy < c2
+    })
+}
+
+/// Finds a deterministic spawn point for a newly calved meteorite that stays
+/// strictly inside `bounds` and clear of every lit digit collider. Traces
+/// backward along `-bolide_dir` first so the pebble emerges naturally along
+/// the bolide's glowing path, falling back to the open canopy sky above the
+/// digits when needed.
+fn find_clear_meteorite_spawn(
+    origin: Vec2,
+    bolide_dir: Vec2,
+    radius: f32,
+    bounds: Bounds,
+    digit_boxes: &[DigitCellBox],
+) -> Vec2 {
+    let min_x = bounds.min.x + radius + 1.5;
+    let max_x = (bounds.max.x - radius - 1.5).max(min_x);
+    let min_y = bounds.min.y + radius + 4.0;
+    let max_y = (bounds.max.y - radius - 0.75).max(min_y);
+    let clamp_pt = |p: Vec2| Vec2::new(p.x.clamp(min_x, max_x), p.y.clamp(min_y, max_y));
+    let clearance = radius + 0.15;
+
+    let initial = clamp_pt(origin);
+    if !circle_overlaps_digit(initial, clearance, digit_boxes) {
+        return initial;
+    }
+
+    let back = if bolide_dir.length_squared() > 1e-6 {
+        -bolide_dir.normalized()
+    } else {
+        Vec2::Y
+    };
+    let step_len = radius * 0.65;
+    for step in 1..=32 {
+        let cand = clamp_pt(origin + back * (step as f32 * step_len));
+        if !circle_overlaps_digit(cand, clearance, digit_boxes) {
+            return cand;
+        }
+    }
+
+    let highest_top = digit_boxes
+        .iter()
+        .map(|cell| cell.center.y + cell.half)
+        .fold(min_y, f32::max);
+    let canopy_y = (highest_top + clearance + 0.25).clamp(min_y, max_y);
+    for y in [canopy_y, max_y] {
+        let base_x = origin.x.clamp(min_x, max_x);
+        let center = Vec2::new(base_x, y);
+        if !circle_overlaps_digit(center, clearance, digit_boxes) {
+            return center;
+        }
+        for k in 1..=16 {
+            let offset = k as f32 * radius;
+            for sign in [-1.0_f32, 1.0] {
+                let cand = Vec2::new((base_x + sign * offset).clamp(min_x, max_x), y);
+                if !circle_overlaps_digit(cand, clearance, digit_boxes) {
+                    return cand;
+                }
+            }
+        }
+    }
+
+    Vec2::new(origin.x.clamp(min_x, max_x), max_y)
 }
 
 fn hash_unit(seed: u64, index: u64) -> f32 {
@@ -1506,6 +1638,7 @@ mod tests {
         let mut final_meteorites = 0u32;
         let mut final_digit_bounces = 0u32;
         let mut final_floor_bounces = 0u32;
+        let mut final_spark_bounces = 0u32;
         let mut lamps_tracked_meteorite = false;
 
         for _ in 0..NIGHT_SKY_TICKS + 10 {
@@ -1518,6 +1651,13 @@ mod tests {
                 state.collider_count()
             );
             if let Some(diag) = state.night_sky_state() {
+                if diag.meteorites_spawned == 0 {
+                    assert_eq!(
+                        (diag.digit_bounces, diag.floor_bounces),
+                        (0, 0),
+                        "physical meteorite impact counters must stay zero before any meteorite spawns"
+                    );
+                }
                 peak_meteors = peak_meteors.max(diag.active_meteors);
                 peak_embers = peak_embers.max(diag.wake_embers);
                 final_seen = final_seen.max(diag.meteors_seen);
@@ -1525,6 +1665,7 @@ mod tests {
                 final_meteorites = final_meteorites.max(diag.meteorites_spawned);
                 final_digit_bounces = final_digit_bounces.max(diag.digit_bounces);
                 final_floor_bounces = final_floor_bounces.max(diag.floor_bounces);
+                final_spark_bounces = final_spark_bounces.max(diag.spark_bounces);
                 assert_eq!(diag.star_count, STAR_COUNT as u32);
                 assert!(diag.strength_milli <= 1000);
                 if diag.active_meteorites > 0 {
@@ -1565,12 +1706,16 @@ mod tests {
         assert_eq!(final_bolides, 2, "expected 2 bolide fireballs");
         assert_eq!(final_meteorites, 2, "expected 2 physical molten meteorites");
         assert!(
-            final_digit_bounces >= 2,
-            "expected meteorites/sparks to bounce off live lit digits (got {final_digit_bounces})"
+            final_digit_bounces >= 1,
+            "expected physical meteorites to strike live lit digits (got {final_digit_bounces})"
         );
         assert!(
-            final_floor_bounces >= 2,
-            "expected meteorites/sparks to bounce off the wooden floor (got {final_floor_bounces})"
+            final_floor_bounces >= 1,
+            "expected physical meteorites to bounce on the wooden floor (got {final_floor_bounces})"
+        );
+        assert!(
+            final_spark_bounces >= 4,
+            "expected wake embers to bounce through the room (got {final_spark_bounces})"
         );
         assert!(
             lamps_tracked_meteorite,
@@ -1890,5 +2035,265 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn night_sky_meteorites_spawn_clear_of_digits_and_move_freely_across_seeds() {
+        // Covers seed 10 (which previously spawned embedded inside a digit cell)
+        // plus a broad seed sweep at 800x480 and narrow/wide aspects.
+        for (aspect, seeds) in [
+            (800.0_f32 / 480.0, (0u64..40).collect::<Vec<_>>()),
+            (0.6_f32, vec![7, 10, 19]),
+            (16.0_f32 / 9.0, vec![7, 10, 19]),
+        ] {
+            for seed in seeds {
+                let mut state = ClockScenario::init(
+                    ClockConfig {
+                        aspect_ratio: aspect,
+                        event_profile: ClockEventProfile::Off,
+                        ..ClockConfig::default()
+                    },
+                    seed,
+                );
+                let reading = ClockReading::new(23, 58, 0)
+                    .unwrap()
+                    .with_date(ClockDate::new(2026, 12, 24).unwrap());
+                ClockScenario::step(
+                    &mut state,
+                    &[
+                        ClockAction::set_reading(reading),
+                        ClockAction::preview_event(ClockEventKind::NightSky),
+                    ],
+                    Duration::ZERO,
+                );
+
+                let mut seen_spawns: Vec<(BodyId, Vec2, f32)> = Vec::new();
+                for _ in 0..NIGHT_SKY_TICKS {
+                    ClockScenario::step(&mut state, &[], TICK);
+                    let Some(crate::events::ActiveEvent::NightSky(event)) =
+                        state.active_event.as_ref()
+                    else {
+                        break;
+                    };
+                    for m in &event.meteorites {
+                        if let Some(entry) = seen_spawns.iter_mut().find(|e| e.0 == m.body_id) {
+                            entry.2 = entry.2.max(m.pos.distance_to(entry.1));
+                        } else {
+                            assert!(
+                                !circle_overlaps_digit(
+                                    m.trail.front().copied().unwrap_or(m.pos),
+                                    m.radius - 1e-3,
+                                    &event.digit_boxes
+                                ),
+                                "aspect={aspect} seed={seed}: meteorite {:?} spawned overlapping a digit cell at {:?}",
+                                m.body_id,
+                                m.trail.front()
+                            );
+                            seen_spawns.push((m.body_id, m.pos, 0.0));
+                        }
+                    }
+                }
+                assert_eq!(
+                    seen_spawns.len(),
+                    2,
+                    "aspect={aspect} seed={seed}: expected 2 meteorites"
+                );
+                for (id, start, max_travel) in seen_spawns {
+                    assert!(
+                        max_travel > 4.0,
+                        "aspect={aspect} seed={seed}: meteorite {id:?} spawned at {start:?} stayed stuck (max_travel={max_travel:.3} m)"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn night_sky_startup_preserves_initial_deadline_for_dated_undated_and_only_night_sky() {
+        // 1. Undated Calm startup keeps its initial deadline without redrawing.
+        let mut undated = ClockScenario::init(
+            ClockConfig {
+                event_profile: ClockEventProfile::Calm,
+                ..ClockConfig::default()
+            },
+            23,
+        );
+        let initial_undated = undated.next_event_tick().expect("initial Calm deadline");
+        ClockScenario::step(
+            &mut undated,
+            &[ClockAction::set_reading(
+                ClockReading::new(23, 58, 0).unwrap(),
+            )],
+            Duration::ZERO,
+        );
+        assert_eq!(undated.next_event_tick(), Some(initial_undated));
+        step_ticks(&mut undated, 60);
+        assert_eq!(undated.next_event_tick(), Some(initial_undated));
+
+        // 2. Dated startup also keeps the same initial deadline when Calendar is
+        //    off (so only Night Sky's initial eligibility is under test).
+        let mut dated = ClockScenario::init(
+            ClockConfig {
+                event_profile: ClockEventProfile::Calm,
+                events: ClockEvents {
+                    calendar: false,
+                    ..ClockEvents::default()
+                },
+                ..ClockConfig::default()
+            },
+            23,
+        );
+        let initial_dated = dated.next_event_tick().expect("initial dated deadline");
+        ClockScenario::step(
+            &mut dated,
+            &[ClockAction::set_reading(
+                ClockReading::new(23, 58, 0)
+                    .unwrap()
+                    .with_date(ClockDate::new(2026, 12, 24).unwrap()),
+            )],
+            Duration::ZERO,
+        );
+        assert_eq!(dated.next_event_tick(), Some(initial_dated));
+
+        // 3. Night-Sky-only undated startup immediately has a scheduled deadline.
+        let only_night_sky = ClockEvents {
+            falling: false,
+            color_cycle: false,
+            meltdown: false,
+            duck: false,
+            marquee: false,
+            digit_slide: false,
+            rain: false,
+            crow: false,
+            explosion: false,
+            aquarium: false,
+            cell_swap: false,
+            grass: false,
+            slot_machine: false,
+            spider: false,
+            coins: false,
+            tanks: false,
+            chess: false,
+            snow: false,
+            evergreen: false,
+            cocoa: false,
+            life: false,
+            santa: false,
+            new_year: false,
+            counting_sheep: false,
+            calendar: false,
+            night_sky: true,
+        };
+        let mut night_only = ClockScenario::init(
+            ClockConfig {
+                event_profile: ClockEventProfile::Calm,
+                events: only_night_sky,
+                ..ClockConfig::default()
+            },
+            23,
+        );
+        let first_due = night_only
+            .next_event_tick()
+            .expect("Night-Sky-only clock must schedule immediately without a date");
+        ClockScenario::step(
+            &mut night_only,
+            &[ClockAction::set_reading(
+                ClockReading::new(23, 58, 0).unwrap(),
+            )],
+            Duration::ZERO,
+        );
+        assert_eq!(night_only.next_event_tick(), Some(first_due));
+    }
+
+    #[test]
+    fn night_sky_paused_reading_and_unknown_time_sync_colliders_and_clear_stale_shimmers() {
+        let mut state = ClockScenario::init(
+            ClockConfig {
+                event_profile: ClockEventProfile::Off,
+                ..ClockConfig::default()
+            },
+            7,
+        );
+        ClockScenario::step(
+            &mut state,
+            &[
+                ClockAction::set_reading(ClockReading::new(23, 15, 0).unwrap()),
+                ClockAction::preview_event(ClockEventKind::NightSky),
+            ],
+            Duration::ZERO,
+        );
+        // Step until a meteorite has spawned (installing NIGHT_SKY_DIGITS) and
+        // created at least one digit impact shimmer.
+        let mut saw_shimmer = false;
+        for _ in 0..900 {
+            ClockScenario::step(&mut state, &[], TICK);
+            if let Some(crate::events::ActiveEvent::NightSky(event)) = state.active_event.as_ref()
+                && event.statics_installed
+                && !event.digit_shimmers.is_empty()
+            {
+                saw_shimmer = true;
+                break;
+            }
+        }
+        assert!(
+            saw_shimmer,
+            "expected installed digit colliders and shimmer"
+        );
+
+        let count_lit_cells = |s: &ClockState| -> usize {
+            s.segments()
+                .iter()
+                .filter(|seg| seg.lit && seg.representation == SegmentRepresentation::Anchored)
+                .map(|seg| seg.cells().count())
+                .sum()
+        };
+        let count_digit_colliders = |s: &ClockState| -> usize {
+            s.arena.world().map_or(0, |w| {
+                w.collider_ids()
+                    .filter(|c| c.entity == DIGITS_ENTITY)
+                    .count()
+            })
+        };
+
+        // Paused reading change (dt = ZERO): digit colliders must update immediately.
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_reading(
+                ClockReading::new(11, 11, 0).unwrap(),
+            )],
+            Duration::ZERO,
+        );
+        assert_eq!(count_digit_colliders(&state), count_lit_cells(&state));
+
+        // Paused switch to unknown time (`--:--`): colliders shrink to the 4
+        // dashes immediately and no shimmer remains over removed cells.
+        ClockScenario::step(
+            &mut state,
+            &[ClockAction::set_time_unknown()],
+            Duration::ZERO,
+        );
+        assert_eq!(count_digit_colliders(&state), count_lit_cells(&state));
+        if let Some(crate::events::ActiveEvent::NightSky(event)) = state.active_event.as_ref() {
+            for shimmer in &event.digit_shimmers {
+                assert!(
+                    event
+                        .digit_boxes
+                        .iter()
+                        .any(|cell| (cell.center - shimmer.center).length_squared() < 0.25),
+                    "stale shimmer left over an unlit cell after switching to unknown time"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn night_sky_night_hour_window_matches_documented_boundaries() {
+        assert!(!is_night_hour(ClockReading::new(21, 59, 59).unwrap()));
+        assert!(is_night_hour(ClockReading::new(22, 0, 0).unwrap()));
+        assert!(is_night_hour(ClockReading::new(22, 10, 0).unwrap()));
+        assert!(is_night_hour(ClockReading::new(0, 0, 0).unwrap()));
+        assert!(is_night_hour(ClockReading::new(6, 59, 59).unwrap()));
+        assert!(!is_night_hour(ClockReading::new(7, 0, 0).unwrap()));
+        assert!(!is_night_hour(ClockReading::new(12, 30, 0).unwrap()));
     }
 }

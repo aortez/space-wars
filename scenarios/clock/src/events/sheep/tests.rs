@@ -628,6 +628,10 @@ fn calm_and_demo_use_the_periodic_schedule_then_return_to_it() {
         let mut state = ClockScenario::init(
             ClockConfig {
                 event_profile: profile,
+                events: engine_common::ClockEvents {
+                    night_sky: false,
+                    ..engine_common::ClockEvents::default()
+                },
                 ..Default::default()
             },
             3,

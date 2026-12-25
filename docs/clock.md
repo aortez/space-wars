@@ -8363,9 +8363,10 @@ tick. A raw `clock trigger` request must include schema version 43, `event`
 
 Pause Clock and choose **Events → Night Sky**, or run
 `spacewars-cli clock trigger night-sky`. A 56-star multi-tier twinkling
-starfield and three silky undulating Aurora Borealis curtains unfurl across
-the interior wall behind the live digits over 2.5 seconds (casting a subtle
-shifting emerald-cyan-violet reflection sheen across the tops of the lit
+starfield and two layered vertical Aurora Borealis curtains (a 5-band hero
+curtain and 4-band background curtain with magnetic-zenith drapery rays) unfurl
+across the interior wall behind the live digits over 2.5 seconds (casting a
+subtle shifting emerald-cyan-violet reflection sheen across the tops of the lit
 digits), play for 26.5 seconds with 14 shooting stars — including twin meteor
 pairs and two flaring bolide fireballs — and fade serenely away over 3 seconds.
 
@@ -8385,10 +8386,11 @@ Night Sky leaves the digits and `DigitSurface`s intact, runs even when time is
 unknown, and shares the room peacefully with visiting ducks, crows, resident
 trees, presents, and Christmas string lights (waiting only when a spider holds
 the arena). In automatic scheduling it
-is weighted 3× higher during Clock night hours (`22:00–07:00`). The optional
-`night_sky` object on `clock state` reports `ticks`, `strength_milli`,
-`star_count`, `active_meteors`, `meteors_seen`, `bolides_seen`, `wake_embers`,
-`active_meteorites`, `meteorites_spawned`, `digit_bounces`, and `floor_bounces`.
+is weighted 3× higher during Clock night hours (`22:00–07:00`). The optional `night_sky` object on `clock state` reports `ticks`,
+`strength_milli`, `star_count`, `active_meteors`, `meteors_seen`,
+`bolides_seen`, `wake_embers`, `active_meteorites`, `meteorites_spawned`,
+physical meteorite `digit_bounces` and `floor_bounces`, and decorative
+`spark_bounces`.
 
 ### Santa Duck and Christmas presents
 

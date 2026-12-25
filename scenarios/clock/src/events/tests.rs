@@ -29,6 +29,7 @@ fn catalog_covers_every_kind_once_and_has_bounded_timing() {
             ClockEventKind::NewYear => new_year::TOTAL_TICKS,
             ClockEventKind::CountingSheep => sheep::VISIT_TICKS,
             ClockEventKind::Calendar => month::TOTAL_TICKS,
+            ClockEventKind::NightSky => night_sky::NIGHT_SKY_TICKS,
             _ => 12 * 60,
         };
         assert!(definition.duration_ticks > 0 && definition.duration_ticks <= max_duration);

@@ -640,7 +640,7 @@ fn print_state(state: &ClockState, json: bool) -> Result<(), CliError> {
         }
         if let Some(sky) = &state.night_sky {
             println!(
-                "  Night Sky  tick {}  strength {}‰  {} stars  {} active meteors ({} seen, {} bolides)  {} active meteorites ({} spawned, {} digit / {} floor bounces)  {} wake embers",
+                "  Night Sky  tick {}  strength {}‰  {} stars  {} active meteors ({} seen, {} bolides)  {} active meteorites ({} spawned, {} digit / {} floor impacts)  {} wake embers ({} bounces)",
                 sky.ticks,
                 sky.strength_milli,
                 sky.star_count,
@@ -651,7 +651,8 @@ fn print_state(state: &ClockState, json: bool) -> Result<(), CliError> {
                 sky.meteorites_spawned,
                 sky.digit_bounces,
                 sky.floor_bounces,
-                sky.wake_embers
+                sky.wake_embers,
+                sky.spark_bounces
             );
         }
         if let Some(sheep) = &state.counting_sheep {

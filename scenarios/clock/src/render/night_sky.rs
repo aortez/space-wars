@@ -1,8 +1,9 @@
 //! Celestial renderer for Clock's Night Sky event, split across two depths:
 //! - `render_sky` on `BACKGROUND_LAYER` (after Christmas string lights): subtle
-//!   atmospheric glow, 56-star twinkling starfield, three 5-band undulating
-//!   Aurora Borealis curtains with soft vertical light shafts, and distant
-//!   shooting stars / bolide fireballs.
+//!   atmospheric glow, 56-star twinkling starfield, two layered vertical
+//!   Aurora Borealis curtains (5-band hero + 4-band background) with
+//!   magnetic-zenith drapery rays, and distant shooting stars / bolide
+//!   fireballs.
 //! - `render_room` on `SHOT_LAYER` (in front of the live digits, outside
 //!   `FACE_LAYERS`): subtle aurora reflection sheen on lit digit tops, soft
 //!   bolide/impact celestial blooms, struck-digit impact shimmers, real
