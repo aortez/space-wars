@@ -12,6 +12,8 @@ component ArtButton inherits Rectangle {
     in property <bool> active;
     in property <bool> primary;
     in property <bool> compact;
+    // Keep all five group names visible on a portrait Clock.
+    property <bool> narrow: root.illustrated && root.width < 106px;
     callback activated();
     min-width: 0px;
     horizontal-stretch: 1;
@@ -20,14 +22,15 @@ component ArtButton inherits Rectangle {
     border-color: root.focused ? #80d8ff : root.active ? #55bbeb : root.primary ? #54bca4 : #405168;
     border-width: root.focused ? 3px : 1px;
     if root.illustrated: Image {
-        x: (parent.width - self.width) / 2 - (root.compact ? 25px : 30px);
-        y: 5px; height: parent.height - 10px; width: self.height * 1.5;
+        x: root.narrow ? 3px : (parent.width - self.width) / 2 - (root.compact ? 25px : 30px);
+        y: 5px; height: parent.height - 10px;
+        width: root.narrow ? 22px : self.height * 1.5;
         source: root.icon;
         image-fit: contain;
         image-rendering: pixelated;
     }
     Text {
-        x: root.illustrated ? (root.compact ? 42px : 54px) : 0px;
+        x: root.narrow ? 25px : root.illustrated ? (root.compact ? 42px : 54px) : 0px;
         width: parent.width - self.x;
         text: root.label;
         font-size: root.compact ? 12px : 15px;

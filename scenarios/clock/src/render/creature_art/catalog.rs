@@ -11,10 +11,11 @@ pub enum Sprite {
     Corydoras,
     Spider,
     Spaceling,
+    Sheep,
 }
 
 impl Sprite {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Duck,
         Self::Crow,
         Self::CrowPeck,
@@ -25,6 +26,7 @@ impl Sprite {
         Self::Corydoras,
         Self::Spider,
         Self::Spaceling,
+        Self::Sheep,
     ];
 
     pub fn filename(self) -> &'static str {
@@ -39,6 +41,7 @@ impl Sprite {
             Self::Corydoras => "corydoras.png",
             Self::Spider => "spider.png",
             Self::Spaceling => "spaceling.png",
+            Self::Sheep => "sheep.png",
         }
     }
 
@@ -50,6 +53,7 @@ impl Sprite {
             Self::NeonTetra | Self::ZebraDanio | Self::Corydoras => (20, 10),
             Self::Spider => (14, 12),
             Self::Spaceling => (12, 20),
+            Self::Sheep => (20, 12),
         }
     }
 }

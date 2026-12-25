@@ -124,10 +124,12 @@ impl Sprite {
             Self::Corydoras => &templates::CORY,
             Self::Spider => &templates::SPIDER,
             Self::Spaceling => &templates::SPACELING,
+            Self::Sheep => &sheep::ART,
         }
     }
 
-    /// A template stands in for a creature that Clock draws procedurally.
+    /// A template stands in for a procedural creature or a whole flock
+    /// whose native coats differ. Loading it paints them all alike.
     pub fn uses_template(self) -> bool {
         !matches!(
             self,
@@ -141,6 +143,7 @@ impl Sprite {
         }
         let color = match self {
             Self::Duck => duck::color,
+            Self::Sheep => sheep::color,
             Self::Crow | Self::CrowPeck => crow::color,
             Self::Magpie | Self::MagpiePeck => magpie::color,
             Self::NeonTetra
@@ -245,6 +248,7 @@ impl Artwork {
             }
             Sprite::Spider => layout.pitch / spider::RADIUS_PIXELS,
             Sprite::Spaceling => tanks::SUIT_PIXEL,
+            Sprite::Sheep => sheep::PIXEL,
         };
         let height = match self.sprite {
             Sprite::Magpie | Sprite::MagpiePeck if pose.accessory => 24.0,
@@ -320,6 +324,7 @@ impl Artwork {
             }
             Sprite::Spider => spider::preview(&mut frame, layout, self, pose),
             Sprite::Spaceling => tanks::preview_pilot(&mut frame, self, pose),
+            Sprite::Sheep => sheep::preview(&mut frame, pose, ink),
         }
         frame
     }

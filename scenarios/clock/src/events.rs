@@ -11,6 +11,7 @@ pub(crate) mod marquee;
 pub(crate) mod meltdown;
 pub(crate) mod new_year;
 pub(crate) mod santa;
+pub(crate) mod sheep;
 pub(crate) mod slot_machine;
 pub(crate) mod snow;
 pub(crate) mod tanks;
@@ -219,6 +220,7 @@ impl EventDefinition {
                 | ClockEventKind::Tanks
                 | ClockEventKind::Cocoa
                 | ClockEventKind::Santa
+                | ClockEventKind::CountingSheep
         )
     }
 }
@@ -401,6 +403,13 @@ pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
         duration_ticks: new_year::TOTAL_TICKS,
         cooldown_ticks: new_year::REUSE_TICKS,
     },
+    EventDefinition {
+        kind: ClockEventKind::CountingSheep,
+        trigger: ClockEventTrigger::Periodic,
+        effect: EventEffect::Arena,
+        duration_ticks: sheep::VISIT_TICKS,
+        cooldown_ticks: 120 * FIXED_HZ as u64,
+    },
 ];
 
 pub(super) struct EventContext<'a> {
@@ -427,6 +436,7 @@ pub(super) enum ActiveEvent {
     Santa(Box<santa::SantaVisit>),
     NewYear(Box<new_year::NewYearEvent>),
     Life(Box<life::LifeEvent>),
+    CountingSheep(Box<sheep::Visit>),
     Explosion(ExplosionEvent),
     /// Explosion's batch as round pieces that drop; see `explosion::Debris`.
     Coins(ExplosionEvent),
@@ -466,8 +476,8 @@ impl ActiveEvent {
                 unreachable!("Tanks attaches to the canonical arena at admission")
             }
             ClockEventKind::Life => unreachable!("Life samples the retained scene at admission"),
-            ClockEventKind::Cocoa => {
-                unreachable!("Cocoa attaches to the canonical arena at admission")
+            ClockEventKind::Cocoa | ClockEventKind::CountingSheep => {
+                unreachable!("the visit attaches to the canonical arena at admission")
             }
             ClockEventKind::Santa => {
                 unreachable!("Santa attaches to the canonical arena at admission")
@@ -539,6 +549,7 @@ impl ActiveEvent {
             Self::Cocoa(_) => ClockEventKind::Cocoa,
             Self::Santa(_) => ClockEventKind::Santa,
             Self::NewYear(_) => ClockEventKind::NewYear,
+            Self::CountingSheep(_) => ClockEventKind::CountingSheep,
             Self::Life(_) => ClockEventKind::Life,
             Self::Tanks(_) => ClockEventKind::Tanks,
             Self::Falling(_) => ClockEventKind::Falling,
@@ -556,7 +567,11 @@ impl ActiveEvent {
 
     pub fn shares_visit_arena(&self) -> bool {
         match self {
-            Self::Tanks(_) | Self::Snow(_) | Self::Cocoa(_) | Self::Santa(_) => true,
+            Self::Tanks(_)
+            | Self::Snow(_)
+            | Self::Cocoa(_)
+            | Self::Santa(_)
+            | Self::CountingSheep(_) => true,
             Self::Aquarium(event) => event.shares_visit_arena(),
             Self::Falling(event) => event.shares_visit_arena(),
             Self::Explosion(event) | Self::Coins(event) => event.shares_visit_arena(),
@@ -651,6 +666,7 @@ impl ActiveEvent {
             Self::Snow(event) => event.release(player, arena),
             Self::Cocoa(event) => event.release(arena),
             Self::Santa(event) => event.release(arena),
+            Self::CountingSheep(event) => event.release(arena),
             Self::Tanks(event) => event.release(arena),
             Self::Aquarium(event) => event.release(player, arena),
             Self::Falling(event) => event.release(player, arena),
@@ -675,6 +691,10 @@ impl ActiveEvent {
             Self::Cocoa(event) => event.step(arena),
             Self::Santa(_) => unreachable!("Santa advances with persistent presents"),
             Self::NewYear(event) => event.step(),
+            Self::CountingSheep(event) => {
+                event.drive(arena);
+                false
+            }
             Self::Life(_) => unreachable!("Life advances with the arena suspended"),
             Self::Grass(event) => event.step(),
             Self::Tanks(event) => {
@@ -716,6 +736,7 @@ impl ActiveEvent {
             Self::Snow(event) => event.observe(arena),
             Self::Cocoa(event) => event.observe(arena),
             Self::Santa(event) => event.observe(arena),
+            Self::CountingSheep(event) => event.observe(arena),
             Self::Tanks(event) => event.observe(context, arena),
             Self::Falling(event) => event.observe(context, arena),
             Self::Explosion(event) | Self::Coins(event) => {
@@ -750,6 +771,7 @@ impl ActiveEvent {
             Self::Cocoa(event) => event.phase(),
             Self::Santa(event) => event.phase(),
             Self::NewYear(event) => event.phase(),
+            Self::CountingSheep(event) => event.phase(),
             Self::Life(event) => event.phase,
             Self::Rain(event) => event.phase(),
         }
@@ -780,6 +802,7 @@ impl ActiveEvent {
             Self::Cocoa(event) => event.phase_tick(),
             Self::Santa(event) => event.phase_tick(),
             Self::NewYear(event) => event.phase_tick(),
+            Self::CountingSheep(event) => event.phase_tick(),
             Self::Life(event) => event.phase_tick,
             Self::Rain(event) => event.phase_tick(),
         }
@@ -793,6 +816,7 @@ impl ActiveEvent {
             | Self::Cocoa(_)
             | Self::Santa(_)
             | Self::NewYear(_)
+            | Self::CountingSheep(_)
             | Self::Life(_)
             | Self::Grass(_)
             | Self::Aquarium(_)

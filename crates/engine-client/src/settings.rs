@@ -618,6 +618,7 @@ enabled = true
                 life: false,
                 santa: false,
                 new_year: false,
+                counting_sheep: false,
             };
             save_settings(&loaded.settings, &path).unwrap();
             assert_eq!(
@@ -806,6 +807,16 @@ enabled = true
     }
 
     #[test]
+    fn clock_keeps_old_event_choices_and_saves_the_counting_sheep_switch() {
+        let mut settings: Settings = toml::from_str("[clock.events]\nlife = false\n").unwrap();
+        assert!(settings.clock.events.counting_sheep);
+        assert!(!settings.clock.events.life);
+        settings.clock.events.counting_sheep = false;
+        let restored: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.clock, settings.clock);
+    }
+
+    #[test]
     fn theme_is_auto_in_old_settings_and_round_trips_every_choice() {
         use engine_common::ClockThemeChoice;
         let mut settings: Settings =
@@ -853,6 +864,7 @@ enabled = true
                         | engine_common::ClockEventKind::Life
                         | engine_common::ClockEventKind::Santa
                         | engine_common::ClockEventKind::NewYear
+                        | engine_common::ClockEventKind::CountingSheep
                 )
             );
         }
@@ -890,6 +902,7 @@ enabled = true
                         | engine_common::ClockEventKind::Life
                         | engine_common::ClockEventKind::Santa
                         | engine_common::ClockEventKind::NewYear
+                        | engine_common::ClockEventKind::CountingSheep
                 )
             );
         }

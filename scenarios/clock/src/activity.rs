@@ -168,6 +168,9 @@ pub enum Refusal {
     Chess(chess::Refusal),
     Life,
     LifeWaits,
+    Sheep,
+    SheepWaits,
+    SheepCourse,
     /// Tanks is using the arena.
     Tanks,
     /// Grass seeding is switched off in the Clock's settings.
@@ -202,6 +205,7 @@ impl Refusal {
         match self {
             Self::NoTime
             | Self::TimeUnknown
+            | Self::SheepCourse
             | Self::GrassOff
             | Self::Arena(_)
             | Self::NotPlaying(_)
@@ -210,6 +214,8 @@ impl Refusal {
             | Self::Chess(_)
             | Self::Life
             | Self::LifeWaits
+            | Self::Sheep
+            | Self::SheepWaits
             | Self::Tanks
             | Self::CeilingOpen
             | Self::Crow
@@ -235,6 +241,9 @@ impl Refusal {
             Self::Tanks => "Tanks is using the arena",
             Self::Life => "Game of Life is running. Use Next to return to Clock.",
             Self::LifeWaits => "Game of Life waits for a quiet room",
+            Self::Sheep => "Counting Sheep is running. Use Next to return to Clock.",
+            Self::SheepWaits => "Counting Sheep waits for a quiet room",
+            Self::SheepCourse => "The sheep need a clear, dry path across the floor",
             Self::GrassOff => "Future grass seeding is disabled",
             Self::CeilingOpen => "Ceiling opening is already active",
             Self::Crow => "Crow is already visiting",
@@ -372,6 +381,9 @@ impl ClockState {
     pub fn activity_outlook(&self, activity: ClockActivity) -> Outlook {
         if self.life_active() {
             return Outlook::Refused(Refusal::Life);
+        }
+        if self.sheep_active() {
+            return Outlook::Refused(Refusal::Sheep);
         }
         match activity {
             ClockActivity::PlayDuck(seat) => self.play_duck_outlook(seat),

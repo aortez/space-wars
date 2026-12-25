@@ -975,6 +975,7 @@ mod tests {
                 life: false,
                 santa: true,
                 new_year: false,
+                counting_sheep: false,
             }
         };
         ClockScenario::step(

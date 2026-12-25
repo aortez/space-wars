@@ -31,6 +31,7 @@ fn events(enabled: impl Fn(ClockEventKind) -> bool) -> ClockEvents {
         life: enabled(ClockEventKind::Life),
         santa: enabled(ClockEventKind::Santa),
         new_year: enabled(ClockEventKind::NewYear),
+        counting_sheep: enabled(ClockEventKind::CountingSheep),
     }
 }
 
@@ -520,6 +521,7 @@ fn the_rest_of_the_scene_carries_on_while_the_time_is_unknown() {
     config.events.evergreen = false;
     config.events.cocoa = false;
     config.events.life = false;
+    config.events.counting_sheep = false;
     let mut state = clock(config, 6);
     act(&mut state, ClockAction::set_time_unknown());
     let mut started = Vec::new();

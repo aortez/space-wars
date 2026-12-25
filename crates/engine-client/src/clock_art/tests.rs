@@ -161,6 +161,7 @@ fn the_new_templates_animate_and_mirror_without_touching_the_png() {
         Sprite::Corydoras,
         Sprite::Spider,
         Sprite::Spaceling,
+        Sprite::Sheep,
     ] {
         let drawing = sprite.original();
         let options = ArtOptions {
@@ -191,7 +192,7 @@ fn the_new_templates_animate_and_mirror_without_touching_the_png() {
 }
 
 #[test]
-fn aquarium_and_spider_apply_only_the_loaded_drawing_and_restore_the_native_frame() {
+fn visits_apply_only_the_loaded_drawing_and_restore_the_native_frame() {
     use engine_common::Scenario;
     use scenario_clock::{
         ClockAction, ClockConfig, ClockReading, ClockScenario, creature_art::Pack,
@@ -204,6 +205,7 @@ fn aquarium_and_spider_apply_only_the_loaded_drawing_and_restore_the_native_fram
             &[Sprite::NeonTetra, Sprite::ZebraDanio, Sprite::Corydoras][..],
         ),
         (ClockEventKind::Spider, 120, &[Sprite::Spider][..]),
+        (ClockEventKind::CountingSheep, 400, &[Sprite::Sheep][..]),
     ] {
         let mut state = ClockScenario::init(ClockConfig::default(), 42);
         ClockScenario::step(
@@ -331,11 +333,12 @@ fn a_bird_folder_keeps_its_edits_and_adds_the_missing_creatures() {
 }
 
 #[test]
-fn opening_a_nine_png_library_only_adds_the_suit() {
+fn opening_an_existing_library_adds_the_suit_and_sheep_and_preserves_edits() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path();
     export(path).unwrap();
     fs::remove_file(path.join("spaceling.png")).unwrap();
+    fs::remove_file(path.join("sheep.png")).unwrap();
     let custom = indexed_duck(255);
     fs::write(path.join("duck.png"), &custom).unwrap();
     let originals: Vec<_> = fs::read_dir(path)
@@ -350,7 +353,9 @@ fn opening_a_nine_png_library_only_adds_the_suit() {
     for (file, contents) in originals {
         assert_eq!(fs::read(file).unwrap(), contents);
     }
-    let mut pilot = Drawing::new(Sprite::Spaceling);
-    assert!(pilot.refresh(path));
-    assert_eq!(pilot.loaded(), Some(pilot.original));
+    for sprite in [Sprite::Spaceling, Sprite::Sheep] {
+        let mut drawing = Drawing::new(sprite);
+        assert!(drawing.refresh(path));
+        assert_eq!(drawing.loaded(), Some(drawing.original));
+    }
 }

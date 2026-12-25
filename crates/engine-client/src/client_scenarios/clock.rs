@@ -1258,6 +1258,7 @@ impl ClientScenario for ClockClientScenario {
                     blocked_by_spider: self.state.event_blocked_by_spider(event.kind),
                     blocked_by_chess: self.state.events_blocked_by_chess(),
                     blocked_by_life: self.state.event_blocked_by_life(event.kind),
+                    blocked_by_sheep: self.state.event_blocked_by_sheep(event.kind),
                     blocked_by_arena: self.state.event_blocked_by_arena(event.kind),
                     blocked_by_unknown_time: self.state.event_blocked_by_unknown_time(event.kind),
                     automatic_ready_at_tick: self.state.event_ready_at_tick(event.kind),
@@ -1291,6 +1292,7 @@ impl ClientScenario for ClockClientScenario {
             digit_slide: self.state.digit_slide_state(),
             cell_swap: self.state.cell_swap_state(),
             life: self.state.life_state(),
+            counting_sheep: self.state.sheep_state(),
             grass: Some(self.state.grass_state()),
             snow: self.state.snow_state(),
             rain: self.state.rain_state(),
@@ -1459,6 +1461,7 @@ mod tests {
     #[test]
     fn christmas_morning_restores_gifts_for_live_play_and_keeps_art_trials_clear() {
         use engine_common::ClockEventKind;
+        use scenario_clock::{ActivityOutlook, ActivityRefusal, ClockActivity};
         use std::sync::{Arc, Mutex};
 
         let reading = ClockReading::new(8, 30, 0)
@@ -1467,6 +1470,7 @@ mod tests {
         let time = TimeSource::Scripted(Arc::new(Mutex::new(Some(reading))));
         let viewport = Viewport::new(800.0, 480.0);
         let settings = Settings::default();
+        let sheep = ClockEventKind::CountingSheep;
         let mut room = live(
             42,
             &settings,
@@ -1485,11 +1489,23 @@ mod tests {
             trial.step(&[], tick);
         }
         assert!((3..=4).contains(&room.state.presents_count()));
+        assert_eq!(
+            room.state.activity_outlook(ClockActivity::Event(sheep)),
+            ActivityOutlook::Refused(ActivityRefusal::SheepCourse)
+        );
         let gifts = room.state.presents_state();
         room.step(&[ClockAction::configure(settings.clock)], Duration::ZERO);
         assert_eq!(room.state.presents_state(), gifts);
 
+        room.step(&[ClockAction::preview_event(sheep)], Duration::ZERO);
+        assert_eq!(room.state.event_kind(), None);
+        assert_eq!(room.state.presents_state(), gifts);
+
         assert_eq!(trial.state.presents_count(), 0);
+        trial.step(&[ClockAction::preview_event(sheep)], Duration::ZERO);
+        trial.step(&[ClockAction::configure(settings.clock)], Duration::ZERO);
+        assert_eq!(trial.state.event_kind(), Some(sheep));
+        trial.step(&[ClockAction::next_event()], Duration::ZERO);
         let aquarium = ClockEventKind::Aquarium;
         trial.step(&[ClockAction::preview_event(aquarium)], Duration::ZERO);
         trial.step(&[ClockAction::configure(settings.clock)], Duration::ZERO);

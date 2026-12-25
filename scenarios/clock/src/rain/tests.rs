@@ -661,6 +661,7 @@ fn clock_stays_live_while_raining_or_draining_and_pause_resize_replace_clean_up(
                 .all(|s| s.representation == SegmentRepresentation::Anchored)
         );
         for kind in ClockEventKind::ALL {
+            let before = (state.last_started_event, state.event_kind());
             ClockScenario::step(
                 &mut state,
                 &[ClockAction::preview_event(kind)],
@@ -674,18 +675,10 @@ fn clock_stays_live_while_raining_or_draining_and_pause_resize_replace_clean_up(
                     | ClockEventKind::Cocoa
                     | ClockEventKind::Life
                     | ClockEventKind::Santa
+                    | ClockEventKind::CountingSheep
             ) {
-                // The spider, Tanks, Chess, Cocoa, Life and Santa wait for the
-                // duck and the crow, and for the event before them, rather than
-                // replacing it. Tanks did not start, so Coins is the event
-                // before Chess.
-                let before = match kind {
-                    ClockEventKind::Chess => ClockEventKind::Coins,
-                    ClockEventKind::Life | ClockEventKind::Santa => ClockEventKind::Evergreen,
-                    _ => ClockEventKind::ALL[kind as usize - 1],
-                };
-                assert_eq!(state.last_started_event, Some(before));
-                assert_eq!(state.event_kind(), Some(before));
+                // Refused previews leave the current event and its history alone.
+                assert_eq!((state.last_started_event, state.event_kind()), before);
                 assert!(state.spider_state().is_none());
                 continue;
             }

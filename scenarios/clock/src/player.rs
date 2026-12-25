@@ -99,6 +99,7 @@ impl ClockState {
                     | ClockEventKind::Cocoa
                     | ClockEventKind::Santa
                     | ClockEventKind::Life
+                    | ClockEventKind::CountingSheep
             ) || (kind == ClockEventKind::Meltdown
                 && self.config.water_lab != ClockWaterLab::Off))
     }
@@ -130,6 +131,7 @@ impl ClockState {
             life: enabled(ClockEventKind::Life),
             santa: enabled(ClockEventKind::Santa),
             new_year: enabled(ClockEventKind::NewYear),
+            counting_sheep: enabled(ClockEventKind::CountingSheep),
         };
         self.schedule
             .configure(self.config.event_profile, effective);
@@ -144,7 +146,7 @@ impl ClockState {
     pub(super) fn toggle_player_duck(&mut self, player: u8) {
         // A player's duck is the room's own business, so it comes and goes
         // whether or not the clock knows the time.
-        if !self.heard_the_time() || self.life_active() {
+        if !self.heard_the_time() || self.life_active() || self.sheep_active() {
             return;
         }
         if self.event_kind() == Some(ClockEventKind::Tanks) {
@@ -197,6 +199,9 @@ impl ClockState {
         }
         if self.life_active() {
             return ActivityOutlook::Refused(Refusal::Life);
+        }
+        if self.sheep_active() {
+            return ActivityOutlook::Refused(Refusal::Sheep);
         }
         if self.event_kind() == Some(ClockEventKind::Tanks) {
             return ActivityOutlook::Refused(Refusal::Tanks);

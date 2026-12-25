@@ -38,7 +38,8 @@ function Assert-ExtractedClient([string]$Stage, [string]$Extracted) {
         'Clock Art/duck.png', 'Clock Art/crow.png', 'Clock Art/crow-peck.png',
         'Clock Art/magpie.png', 'Clock Art/magpie-peck.png',
         'Clock Art/neon-tetra.png', 'Clock Art/zebra-danio.png',
-        'Clock Art/corydoras.png', 'Clock Art/spider.png', 'Clock Art/spaceling.png'
+        'Clock Art/corydoras.png', 'Clock Art/spider.png', 'Clock Art/spaceling.png',
+        'Clock Art/sheep.png'
     )
     foreach ($name in $required) {
         $file = Join-Path $Extracted $name
@@ -168,14 +169,14 @@ If the game closes on startup, double-click run-software.cmd for software render
 
 Art Studio
 Open Art Studio from the game launcher or double-click clock-art.cmd.
-Use Open PNG folder to find the ten Clock drawings. Paint duck.png in your
+Use Open PNG folder to find the Clock drawings. Paint duck.png in your
 pixel editor, then save or export over it. Keep the filename, canvas size and
 transparent background. Use solid or clear pixels.
-Choose Birds, Fish, Spider or Spaceling. Use Animate to check the motion.
+Choose Birds, Fish, Spider, Spaceling or Sheep. Use Animate to check the motion.
 Try in Clock lets you play as the duck or start a visit. Pick a fish to start
 Aquarium or Spider to see it crawl. Pick Spaceling to watch a pilot fly in
 above the colon. Turn off Follow pilot in Clock to see the whole room.
-New edits appear as you save.
+Pick Sheep to see six sheep hop the fence. New edits appear as you save.
 To keep using them, pause Clock and go to Settings > Look > Artwork.
 Choose Local PNGs. Restore defaults switches back without changing your files.
 Reopening Art Studio recreates missing drawings. Send back just your edited PNGs.

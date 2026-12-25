@@ -124,7 +124,7 @@ class PackagingTests(unittest.TestCase):
             for name in ('engine-client.exe', 'run-software.cmd', 'clock-art.cmd'):
                 (stage / name).write_bytes(name.encode())
             for pose in ('duck', 'crow', 'crow-peck', 'magpie', 'magpie-peck',
-                         'neon-tetra', 'zebra-danio', 'corydoras', 'spider', 'spaceling'):
+                         'neon-tetra', 'zebra-danio', 'corydoras', 'spider', 'spaceling', 'sheep'):
                 (stage / 'Clock Art' / f'{pose}.png').write_bytes(pose.encode())
             validate = ("Assert-ExtractedClient (Join-Path $env:TEST_DIRECTORY 'stage') "
                         "(Join-Path $env:TEST_DIRECTORY 'extracted client')")
@@ -135,7 +135,7 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             for name, data in [('Clock Art/crow-peck.png', None), ('Clock Art/duck.png', b''),
                                ('Clock Art/neon-tetra.png', None), ('Clock Art/spider.png', None),
-                               ('Clock Art/spaceling.png', None),
+                               ('Clock Art/spaceling.png', None), ('Clock Art/sheep.png', None),
                                ('clock-art.cmd', b'changed')]:
                 with self.subTest(name=name):
                     path = extracted / name

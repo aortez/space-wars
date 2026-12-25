@@ -34,6 +34,7 @@ fn ready(aspect: f32, seed: u64) -> ClockState {
                 life: false,
                 santa: false,
                 new_year: false,
+                counting_sheep: false,
                 ..Default::default()
             },
             ..Default::default()
@@ -325,6 +326,7 @@ fn disabled_events_and_off_profile_do_not_disable_player_visits_or_change_prefer
         life: false,
         santa: false,
         new_year: false,
+        counting_sheep: false,
     };
     ClockScenario::step(
         &mut state,

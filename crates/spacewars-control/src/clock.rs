@@ -10,7 +10,7 @@ pub const CLOCK_STATE_COMMAND: &str = "clock state";
 pub const CLOCK_TRIGGER_COMMAND: &str = "clock trigger";
 pub const CLOCK_MESSAGE_COMMAND: &str = "clock message";
 pub const CLOCK_PRESENTS_COMMAND: &str = "clock presents";
-pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 39;
+pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 40;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockEventInfo {
@@ -40,6 +40,7 @@ pub struct ClockEventInfo {
     #[serde(default)]
     pub blocked_by_chess: bool,
     pub blocked_by_life: bool,
+    pub blocked_by_sheep: bool,
     /// Why the run's arena would refuse the event now, if it would.
     #[serde(default)]
     pub blocked_by_arena: Option<engine_common::ClockArenaUnavailable>,
@@ -129,6 +130,7 @@ pub struct ClockState {
     #[serde(default)]
     pub cell_swap: Option<engine_common::ClockCellSwapState>,
     pub life: Option<engine_common::ClockLifeState>,
+    pub counting_sheep: Option<engine_common::ClockSheepState>,
     #[serde(default)]
     pub grass: Option<engine_common::ClockGrassState>,
     #[serde(default)]
@@ -603,6 +605,7 @@ mod tests {
             digit_slide: None,
             cell_swap: None,
             life: None,
+            counting_sheep: None,
             grass: None,
             snow: None,
             rain: None,
@@ -821,6 +824,7 @@ mod tests {
             blocked_by_spider: false,
             blocked_by_chess: false,
             blocked_by_life: false,
+            blocked_by_sheep: false,
             blocked_by_arena: Some(ClockArenaUnavailable::LayoutIncompatible),
             blocked_by_unknown_time: true,
             automatic_ready_at_tick: 0,
@@ -2149,6 +2153,7 @@ mod tests {
             blocked_by_spider: false,
             blocked_by_chess: false,
             blocked_by_life: false,
+            blocked_by_sheep: false,
             blocked_by_arena: None,
             blocked_by_unknown_time: false,
             automatic_ready_at_tick: 0,

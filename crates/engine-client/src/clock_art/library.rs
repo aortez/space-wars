@@ -9,7 +9,7 @@ struct Group {
     drawings: &'static [(Sprite, &'static str, &'static str)],
 }
 
-const GROUPS: [Group; 4] = [
+const GROUPS: [Group; 5] = [
     Group {
         id: "art.birds",
         label: "Birds",
@@ -40,6 +40,11 @@ const GROUPS: [Group; 4] = [
         label: "Spaceling",
         drawings: &[(Sprite::Spaceling, "art.spaceling", "Spaceling")],
     },
+    Group {
+        id: "art.sheep",
+        label: "Sheep",
+        drawings: &[(Sprite::Sheep, "art.sheep", "Sheep")],
+    },
 ];
 
 // Keep the positions in inventory in sync with the rows in clock-art.slint.
@@ -59,6 +64,7 @@ fn accessory(sprite: Sprite) -> &'static str {
         Sprite::NeonTetra | Sprite::ZebraDanio | Sprite::Corydoras => "Turn around",
         Sprite::Spider => "Hang on silk",
         Sprite::Spaceling => "Jetpack",
+        Sprite::Sheep => "Tuck legs",
     }
 }
 
@@ -129,6 +135,7 @@ pub(super) fn show(window: &MainWindow, sprite: Sprite) -> i32 {
         uses_template: sprite.uses_template(),
         hint: match sprite {
             Sprite::Spider => "Paint the body and eyes. Clock draws the legs and silk.",
+            Sprite::Sheep => "Clock adds the legs and a small bell below the fleece.",
             Sprite::Spaceling => "Paint the helmet and suit. Clock adds limbs and gear.",
             _ => "",
         }

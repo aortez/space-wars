@@ -1356,6 +1356,11 @@ fn validate_clock_trigger(
             ControlFailureCode::ActionUnavailable,
             "Digit events wait until the clock knows the time",
         ))
+    } else if clock.event_kind == Some(engine_common::ClockEventKind::CountingSheep) {
+        Some((
+            ControlFailureCode::ActionUnavailable,
+            "Counting Sheep is running",
+        ))
     } else if clock.life.is_some() {
         Some((
             ControlFailureCode::ActionUnavailable,
@@ -1419,6 +1424,15 @@ fn validate_clock_trigger(
             ControlFailureCode::ActionUnavailable,
             "Game of Life waits for a quiet room",
         ))
+    } else if clock
+        .events
+        .iter()
+        .any(|event| event.kind == request.event && event.blocked_by_sheep)
+    {
+        Some((
+            ControlFailureCode::ActionUnavailable,
+            "Counting Sheep waits for a quiet room",
+        ))
     } else if request.event == engine_common::ClockEventKind::Chess
         && clock
             .stranded
@@ -1435,7 +1449,14 @@ fn validate_clock_trigger(
         .find(|event| event.kind == request.event)
         .and_then(|event| event.blocked_by_arena)
     {
-        Some((ControlFailureCode::ActionUnavailable, unavailable.notice()))
+        let notice = if request.event == engine_common::ClockEventKind::CountingSheep
+            && unavailable == engine_common::ClockArenaUnavailable::Placement
+        {
+            "The sheep need a clear, dry path across the floor"
+        } else {
+            unavailable.notice()
+        };
+        Some((ControlFailureCode::ActionUnavailable, notice))
     } else if !clock.can_trigger {
         Some((
             ControlFailureCode::ActionUnavailable,

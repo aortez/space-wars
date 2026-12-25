@@ -53,6 +53,7 @@ impl ArtOptions {
                 | Sprite::ZebraDanio
                 | Sprite::Corydoras
                 | Sprite::Spider
+                | Sprite::Sheep
                 | Sprite::Spaceling => {
                     pose.motion = Some((tick % 40) as f32 * std::f32::consts::TAU / 40.0);
                 }
@@ -102,6 +103,7 @@ fn show_status(window: &MainWindow, drawings: &Drawings, options: &ArtOptions) {
             Sprite::NeonTetra | Sprite::ZebraDanio | Sprite::Corydoras => {
                 "Paint the fish facing right. The first five columns move with the tail."
             }
+            Sprite::Sheep => "Paint the sheep facing right. All six wear your PNG in Clock.",
             Sprite::Spider => {
                 "Switch on Animate to check the stride or see the spider swing on silk."
             }
@@ -223,6 +225,9 @@ impl Studio {
             ClockActivity::Event(ClockEventKind::Coins) => s.coins.is_some(),
             ClockActivity::Event(ClockEventKind::Aquarium) => s.aquarium.is_some(),
             ClockActivity::Event(ClockEventKind::Spider) => s.spider.is_some(),
+            ClockActivity::Event(ClockEventKind::CountingSheep) => {
+                s.event_kind == Some(ClockEventKind::CountingSheep)
+            }
             ClockActivity::PreviewSpaceling => s
                 .stranded
                 .as_ref()
@@ -265,6 +270,7 @@ pub(crate) fn visit(window: &MainWindow) -> ClockActivity {
         }
         Sprite::Spider => ClockActivity::Event(ClockEventKind::Spider),
         Sprite::Spaceling => ClockActivity::PreviewSpaceling,
+        Sprite::Sheep => ClockActivity::Event(ClockEventKind::CountingSheep),
     }
 }
 
