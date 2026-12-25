@@ -640,13 +640,17 @@ fn print_state(state: &ClockState, json: bool) -> Result<(), CliError> {
         }
         if let Some(sky) = &state.night_sky {
             println!(
-                "  Night Sky  tick {}  strength {}‰  {} stars  {} active meteors ({} seen, {} bolides)  {} wake embers",
+                "  Night Sky  tick {}  strength {}‰  {} stars  {} active meteors ({} seen, {} bolides)  {} active meteorites ({} spawned, {} digit / {} floor bounces)  {} wake embers",
                 sky.ticks,
                 sky.strength_milli,
                 sky.star_count,
                 sky.active_meteors,
                 sky.meteors_seen,
                 sky.bolides_seen,
+                sky.active_meteorites,
+                sky.meteorites_spawned,
+                sky.digit_bounces,
+                sky.floor_bounces,
                 sky.wake_embers
             );
         }

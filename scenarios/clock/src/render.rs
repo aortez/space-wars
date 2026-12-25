@@ -234,7 +234,7 @@ fn compose(state: &ClockState) -> RenderFrame {
         );
     }
     if let Some(crate::events::ActiveEvent::NightSky(event)) = &state.active_event {
-        night_sky::render(&mut frame, event, layout);
+        night_sky::render_sky(&mut frame, event, layout);
     }
     if state.spider.is_some() {
         spider::render_hatch(&mut frame, layout);
@@ -367,6 +367,9 @@ fn compose(state: &ClockState) -> RenderFrame {
     }
     if let Some(crate::events::ActiveEvent::NewYear(event)) = &state.active_event {
         new_year::render_fireworks(&mut frame, event, layout);
+    }
+    if let Some(crate::events::ActiveEvent::NightSky(event)) = &state.active_event {
+        night_sky::render_room(&mut frame, state, event, layout);
     }
     if let Some(crate::events::ActiveEvent::CountingSheep(visit)) = &state.active_event {
         sheep::render(&mut frame, visit, layout);

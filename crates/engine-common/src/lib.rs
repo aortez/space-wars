@@ -1183,6 +1183,14 @@ pub struct ClockNightSkyState {
     pub meteors_seen: u32,
     pub bolides_seen: u32,
     pub wake_embers: u32,
+    #[serde(default)]
+    pub active_meteorites: u32,
+    #[serde(default)]
+    pub meteorites_spawned: u32,
+    #[serde(default)]
+    pub digit_bounces: u32,
+    #[serde(default)]
+    pub floor_bounces: u32,
 }
 
 /// Physical snow and the water it became. Areas are millionths of a square

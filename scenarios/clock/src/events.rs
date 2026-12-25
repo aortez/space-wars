@@ -657,6 +657,7 @@ impl ActiveEvent {
             Self::Explosion(event) | Self::Coins(event) => event.own_world(),
             Self::Meltdown(event) => event.own_world(),
             Self::Rain(event) => event.own_world(),
+            Self::NightSky(event) => event.own_world(),
             _ => None,
         }
     }
@@ -729,7 +730,7 @@ impl ActiveEvent {
                 finished
             }
             Self::Calendar(event) => event.step(),
-            Self::NightSky(event) => event.step(context.layout),
+            Self::NightSky(event) => event.step(context.layout, context.display, context.segments),
             Self::CountingSheep(event) => {
                 event.drive(arena);
                 false
@@ -860,7 +861,6 @@ impl ActiveEvent {
             | Self::Santa(_)
             | Self::NewYear(_)
             | Self::Calendar(_)
-            | Self::NightSky(_)
             | Self::CountingSheep(_)
             | Self::Life(_)
             | Self::Grass(_)
@@ -875,6 +875,7 @@ impl ActiveEvent {
             | Self::SlotMachine(_)
             | Self::CellSwap(_) => (0, 0),
             Self::Rain(event) => event.physics_counts(),
+            Self::NightSky(event) => event.physics_counts(),
         }
     }
 

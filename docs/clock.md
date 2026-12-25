@@ -1214,7 +1214,7 @@ the Off profile still disables every automatic event.
 | `life` | [Game of Life](#game-of-life) on the face and garden | Up to 16, 30 or 52 s | 120 s |
 | `counting-sheep` | [Six sheep jump a wooden fence](#counting-sheep) below the time | 30 s | 120 s |
 | `calendar` | [This month with today highlighted](#calendar) and a small clock | 15 s | 60 s |
-| `night-sky` | [Twinkling starfield, Aurora Borealis curtains and shooting stars](#night-sky) behind the digits, no physics | 32 s (2.5 s arrive + 26.5 s show + 3 s fade) | 45 s |
+| `night-sky` | [Twinkling starfield, Aurora Borealis curtains, shooting stars, and digit-bouncing molten meteorites](#night-sky) | 32 s (2.5 s arrive + 26.5 s show + 3 s fade) | 45 s |
 
 Falling, Meltdown, the Digit Slide, the drains of Rain and the Aquarium, and
 the spider's visit go at the display's pace, so the table gives their lengths
@@ -8364,18 +8364,29 @@ tick. A raw `clock trigger` request must include schema version 43, `event`
 Pause Clock and choose **Events → Night Sky**, or run
 `spacewars-cli clock trigger night-sky`. A 56-star multi-tier twinkling
 starfield and three silky undulating Aurora Borealis curtains unfurl across
-the interior wall behind the live digits over 2.5 seconds, play for 26.5
-seconds with 14 shooting stars (including twin meteor pairs and two flaring
-bolide fireballs whose ionized wake embers drift under Spacewars' standard
-18 m/s² gravity), and fade serenely away over 3 seconds.
+the interior wall behind the live digits over 2.5 seconds (casting a subtle
+shifting emerald-cyan-violet reflection sheen across the tops of the lit
+digits), play for 26.5 seconds with 14 shooting stars — including twin meteor
+pairs and two flaring bolide fireballs — and fade serenely away over 3 seconds.
 
-Night Sky is a pure appearance event: it allocates zero physics bodies or
-colliders, leaves the digits and `DigitSurface`s intact, runs even when time
-is unknown, and shares the room peacefully with visiting ducks, crows, spiders,
-and Christmas string lights. In automatic scheduling it is weighted 3× higher
-during Clock night hours (`22:00–07:00`). The optional `night_sky` object on
-`clock state` reports `ticks`, `strength_milli`, `star_count`,
-`active_meteors`, `meteors_seen`, `bolides_seen`, and `wake_embers`.
+Each flaring bolide drops a real physical molten meteorite pebble into a
+bounded standalone Rapier world (`engine_rapier::SURFACE_GRAVITY`, 18 m/s²)
+with live synchronized colliders for the anchored lit digit blocks and wooden
+floor. The glowing rock clinks and ricochets off the digits — illuminating each
+struck block with a radiant shock-shimmer and cascading ricocheting sparks down
+through the digit gaps and across the floor — then rolls, cools to dark basalt,
+and dissolves into rising stardust motes. In Lively lamp mode, the corner lamps
+dim gently for stargazing while resting and automatically swing their golden
+spotlights to track each falling and bouncing meteorite through `own_world`
+perception.
+
+Night Sky claims no arena slots, leaves the digits and `DigitSurface`s intact,
+runs even when time is unknown, and shares the room peacefully with visiting
+ducks, crows, spiders, and Christmas string lights. In automatic scheduling it
+is weighted 3× higher during Clock night hours (`22:00–07:00`). The optional
+`night_sky` object on `clock state` reports `ticks`, `strength_milli`,
+`star_count`, `active_meteors`, `meteors_seen`, `bolides_seen`, `wake_embers`,
+`active_meteorites`, `meteorites_spawned`, `digit_bounces`, and `floor_bounces`.
 
 ### Santa Duck and Christmas presents
 

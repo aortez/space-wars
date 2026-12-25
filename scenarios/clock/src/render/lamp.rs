@@ -299,8 +299,22 @@ impl Caster {
 }
 
 pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
+    let stargaze = if state.config.lamps == engine_common::ClockLampMode::Lively {
+        match &state.active_event {
+            Some(crate::events::ActiveEvent::NightSky(sky)) => sky.aurora_visibility(),
+            _ => 0.0,
+        }
+    } else {
+        0.0
+    };
     for lamp in 0..2 {
-        let look = state.lamps.look(lamp);
+        let mut look = state.lamps.look(lamp);
+        if stargaze > 0.0 {
+            // Dim resting lamps softly for stargazing while letting an active
+            // spotlight tracking a falling meteorite shine at full brightness.
+            let narrow = look.narrow.clamp(0.0, 1.0);
+            look.brightness *= 1.0 - 0.65 * stargaze * (1.0 - narrow);
+        }
         let light = Light::new(lamp, look, layout, state.lamp_output());
         throw(frame, &light, layout);
         beam(frame, &light, layout);
