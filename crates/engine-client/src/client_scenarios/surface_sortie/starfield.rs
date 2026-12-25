@@ -1,4 +1,4 @@
-//! A distant sky measured in screen space. Only camera translation moves it.
+//! Stars at three depths, with a fixed dot size through zooms.
 
 use engine_common::{
     RenderCircle, RenderColor, RenderFrame, RenderLayer, RenderPoint, RenderPrimitive, Starfield,
@@ -8,13 +8,17 @@ use crate::render::PINPOINT_LAYER;
 
 const HEIGHT: f32 = 720.;
 const TILE: f32 = 1024.;
-const PIXELS_PER_METRE: f32 = 0.045;
 const COUNT: usize = 235;
+// Pixels per metre of travel at the reference height. Keep the distant sky's original drift.
+const FAR_DRIFT: f32 = 0.045;
+const MIDDLE_DRIFT: f32 = 0.30;
+const NEAR_DRIFT: f32 = 0.90;
 
 struct Star {
     x: f32,
     y: f32,
     radius: f32,
+    pixels_per_metre: f32,
     color: RenderColor,
 }
 
@@ -43,12 +47,23 @@ impl Pinpoints {
             .map(|_| {
                 let x = random() * TILE;
                 let y = random() * TILE;
-                let radius = 0.56 + random().powi(2) * 0.73;
+                // Reusing the size sample preserves the seeded pattern and
+                // reserves fast motion for the largest dots.
+                let size = random();
+                let radius = 0.56 + size.powi(2) * 0.73;
+                let pixels_per_metre = if size < 0.60 {
+                    FAR_DRIFT
+                } else if size < 0.85 {
+                    MIDDLE_DRIFT
+                } else {
+                    NEAR_DRIFT
+                };
                 let alpha = ((0.34 + random() * 0.52) * gain).min(1.);
                 Star {
                     x,
                     y,
                     radius,
+                    pixels_per_metre,
                     color: RenderColor::rgba(219. / 255., 231. / 255., 245. / 255., alpha),
                 }
             })
@@ -56,12 +71,16 @@ impl Pinpoints {
         Some(Self(stars))
     }
 
-    pub(super) fn draw(&self, frame: &mut RenderFrame, aspect: f32) {
+    pub(super) fn draw(&self, frame: &mut RenderFrame, aspect: f32, anchor: RenderPoint) {
         let center = frame.camera.center;
         let units = frame.camera.height / HEIGHT;
         // Align the centre of the tile with the preview's world origin.
-        let dx = (center.x - 1000.) * PIXELS_PER_METRE;
-        let dy = (center.y - 1000.) * PIXELS_PER_METRE;
+        let dx = anchor.x - 1000.;
+        let dy = anchor.y - 1000.;
+        // When the camera pans to frame an opponent, move all depths together
+        // so the pan doesn't look like the ship accelerating.
+        let pan_x = (center.x - anchor.x) * FAR_DRIFT;
+        let pan_y = (center.y - anchor.y) * FAR_DRIFT;
         let half_width = 0.5 * (HEIGHT * aspect).min(8. * TILE);
         let mut layer = RenderLayer::new(PINPOINT_LAYER);
         layer
@@ -70,12 +89,14 @@ impl Pinpoints {
         for star in &self.0 {
             // The tile is taller than a pane. Repeat horizontally, including
             // partial dots at either edge, even on a wide single-player view.
-            let y = (star.y + dy).rem_euclid(TILE) - TILE * 0.5;
+            let y = (star.y + dy * star.pixels_per_metre + pan_y).rem_euclid(TILE) - TILE * 0.5;
             if y.abs() > HEIGHT * 0.5 + star.radius {
                 continue;
             }
             let edge = half_width + star.radius;
-            let mut x = (star.x - TILE * 0.5 - dx + edge).rem_euclid(TILE) - edge;
+            let mut x = (star.x - TILE * 0.5 - dx * star.pixels_per_metre - pan_x + edge)
+                .rem_euclid(TILE)
+                - edge;
             while x <= edge {
                 let at = RenderPoint::new(center.x + x * units, center.y - y * units);
                 layer
@@ -100,13 +121,45 @@ mod tests {
     use engine_common::Camera2;
 
     #[test]
+    fn travel_separates_the_depths_but_framing_moves_them_together() {
+        let mut sky = Pinpoints::new(7, Starfield::Normal).unwrap();
+        // Put the seeded dots at the same starting point so we can measure
+        // their displacement without losing any across the edge of a pane.
+        for star in &mut sky.0 {
+            star.x = TILE * 0.5;
+            star.y = TILE * 0.5;
+        }
+        sky.0.sort_by(|a, b| a.radius.total_cmp(&b.radius));
+
+        // The camera moved 100 m right and 100 m down. At the reference
+        // height, one world unit in the resulting frame is one pixel.
+        let center = RenderPoint::new(1100., 900.);
+        let check = |anchor, drift: [f32; 3]| {
+            let mut frame = RenderFrame::new(Camera2::new(center, HEIGHT));
+            sky.draw(&mut frame, 1., anchor);
+            let dots = &frame.layers[0].primitives;
+            assert_eq!(dots.len(), COUNT);
+            for (index, pixels) in [0, COUNT * 3 / 4, COUNT - 1].into_iter().zip(drift) {
+                let RenderPrimitive::Circle(dot) = &dots[index] else {
+                    panic!("expected a star");
+                };
+                assert!((dot.center.x - (center.x - pixels)).abs() < 0.001);
+                assert!((dot.center.y - (center.y + pixels)).abs() < 0.001);
+            }
+        };
+        check(center, [4.5, 30., 90.]);
+        check(RenderPoint::new(1000., 1000.), [4.5; 3]);
+        check(RenderPoint::new(1050., 950.), [4.5, 17.25, 47.25]);
+    }
+
+    #[test]
     fn preview_stars_track_translation_but_hold_size_through_zoom() {
         let sky = Pinpoints::new(7, Starfield::Normal).unwrap();
         let sample = |x, y, height| {
             let camera = Camera2::new(RenderPoint::new(x, y), height);
             let mut frame = RenderFrame::new(camera);
             let aspect = 640. / HEIGHT;
-            sky.draw(&mut frame, aspect);
+            sky.draw(&mut frame, aspect, camera.center);
             let dots = &frame.layers[0].primitives;
             let RenderPrimitive::Circle(dot) = &dots[0] else {
                 panic!()
@@ -125,7 +178,7 @@ mod tests {
         let (_, nx, ny, nr) = sample(1100., 900., 44.);
         assert!((nx - x + 4.5).abs() < 0.01 && (ny - y + 4.5).abs() < 0.01);
         assert!((r - nr).abs() < 0.001);
-        let (_, wrapped, _, _) = sample(1000. - TILE / PIXELS_PER_METRE, 1000., 720.);
+        let (_, wrapped, _, _) = sample(1000. - TILE / FAR_DRIFT, 1000., 720.);
         assert!((wrapped - x).abs() < 0.01);
     }
 

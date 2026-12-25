@@ -9,8 +9,11 @@ restart and relaunch.
 
 **Settings → Starfield** sets the brightness of the sky in player views.
 Choose **Off**, **Dim**, **Normal** (the default) or **Bright**. Stars drift
-as you travel and hold their size through camera zooms. A rematch keeps the
-same sky. A new world gets its own pattern. Minimap markers stay clear.
+opposite your direction of travel, even when you turn while coasting. Larger
+stars pass faster than smaller ones, so you can judge motion in open space.
+When the camera pans to include an opponent, the three depths pan together.
+Stars keep their size through zooms and stay off the minimap. A rematch keeps
+the same sky. A new world gets its own pattern.
 
 **Recovery bot v1** is the live candidate: Value bot v13's mission decisions
 with bounded terrain recovery, precise rebuild approach and supported hatch

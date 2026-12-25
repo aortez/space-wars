@@ -12,6 +12,8 @@ const ZOOM_HALF_LIFE: f32 = 0.16;
 pub(super) struct PlayerCamera {
     anchor: RenderPoint,
     offset: RenderPoint,
+    // The part of the offset due to changing actors, independent of framing.
+    handoff_offset: RenderPoint,
     height: f32,
     focus: CameraFocus,
     pub(super) framed_opponent: bool,
@@ -25,6 +27,7 @@ impl PlayerCamera {
                 target.camera.center.x - target.anchor.x,
                 target.camera.center.y - target.anchor.y,
             ),
+            handoff_offset: RenderPoint::ZERO,
             height: target.camera.height,
             focus: target.focus,
             framed_opponent: target.framed_opponent,
@@ -51,10 +54,14 @@ impl PlayerCamera {
             // world-space composition before easing toward the new actor.
             self.offset.x -= movement.x;
             self.offset.y -= movement.y;
+            self.handoff_offset.x -= movement.x;
+            self.handoff_offset.y -= movement.y;
         }
         // With an unchanged actor, carry the composition along with its motion
         // exactly. Only the framing offset lags, not the ship's steering.
         let blend = 1.0 - (-std::f32::consts::LN_2 * dt.as_secs_f32() / FOCUS_HALF_LIFE).exp();
+        self.handoff_offset.x *= 1.0 - blend;
+        self.handoff_offset.y *= 1.0 - blend;
         self.offset.x += (target.camera.center.x - target.anchor.x - self.offset.x) * blend;
         self.offset.y += (target.camera.center.y - target.anchor.y - self.offset.y) * blend;
         if (self.height - target.camera.height).abs() < 0.001 {
@@ -69,6 +76,14 @@ impl PlayerCamera {
         self.anchor = target.anchor;
         self.focus = target.focus;
         self.framed_opponent = target.framed_opponent;
+    }
+
+    /// Follow travel immediately, easing only the switch between ship and pilot.
+    pub(super) fn sky_anchor(&self) -> RenderPoint {
+        RenderPoint::new(
+            self.anchor.x + self.handoff_offset.x,
+            self.anchor.y + self.handoff_offset.y,
+        )
     }
 
     pub(super) fn displayed(&self, aspect: f32) -> Camera2 {
