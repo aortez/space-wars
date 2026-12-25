@@ -1315,7 +1315,13 @@ fn draw_heavy_launch(frame: &mut RenderFrame, pad: HeavyLaunchObservation) {
         layer.disc(point, 0.09, LIGHT);
         layer.disc(point, 0.09 * pad.progress, CYAN);
     }
-    for pin in pad.sills.into_iter().chain([pad.lock_pin]).flatten() {
+    for pin in pad
+        .sills
+        .into_iter()
+        .chain(pad.piers)
+        .chain([pad.lock_pin])
+        .flatten()
+    {
         layer.disc(pin, 0.07, LIGHT);
         layer.disc(pin, 0.05, ORANGE);
     }
@@ -1327,6 +1333,38 @@ fn draw_heavy_launch(frame: &mut RenderFrame, pad: HeavyLaunchObservation) {
         if let Some(ore) = pad.ore_target {
             layer.disc(ore, 0.22, RenderColor::rgba(0.95, 0.82, 0.24, 0.30));
             layer.disc(ore, 0.08, RenderColor::rgb(1.0, 0.88, 0.30));
+        }
+        if pad.scratch_pad {
+            let up = Vec2::Y.rotate_radians(pad.sled_angle);
+            let side = Vec2::new(up.y, -up.x);
+            let ghost_box =
+                |frame: &mut RenderFrame, center: Vec2, half: Vec2, color: RenderColor| {
+                    let corners = [
+                        center - side * half.x - up * half.y,
+                        center + side * half.x - up * half.y,
+                        center + side * half.x + up * half.y,
+                        center - side * half.x + up * half.y,
+                    ];
+                    for i in 0..4 {
+                        line(frame, 8, corners[i], corners[(i + 1) % 4], color, 1.4);
+                    }
+                };
+            for target in pad.pier_targets.into_iter().flatten() {
+                ghost_box(
+                    frame,
+                    target,
+                    super::heavy_launch::SCRATCH_PIER_HALF,
+                    RenderColor::rgba(0.95, 0.78, 0.25, 0.50),
+                );
+            }
+            if let Some(target) = pad.deck_target {
+                ghost_box(
+                    frame,
+                    target,
+                    Vec2::new(1.55, 0.089),
+                    RenderColor::rgba(0.35, 0.88, 0.92, 0.55),
+                );
+            }
         }
     }
 }

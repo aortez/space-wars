@@ -1056,3 +1056,182 @@ fn run_isru_rescue_end_to_end(seed: u64) {
     assert!(final_obs.boarded);
     assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
 }
+
+#[test]
+fn scratch_pad_starts_with_zero_gantry_and_refuses_unbolted_or_misaligned_assembly() {
+    for seed in [0_u64, 42, 7] {
+        let state = SurfaceSortieScenario::init_scratch_pad_trial(seed)
+            .unwrap_or_else(|| panic!("scratch pad trial failed to initialize on seed {seed}"));
+        let obs = state.heavy_launch(0).unwrap();
+        assert!(obs.scratch_pad);
+        assert!(obs.isru_mode);
+        assert!(obs.field_prep);
+        assert_eq!(state.mining_observation(0).unwrap().removed_cells, 0);
+        assert_eq!(obs.sills, [None, None]);
+        assert_eq!(obs.piers, [None, None]);
+        assert!(!obs.deck_bolted);
+        assert_eq!(obs.feedstock_count, 0);
+        assert!(!obs.tank_on_gantry);
+        assert!(!obs.ready);
+
+        let heavy = state.world.terrain.heavy_launch.as_ref().unwrap();
+        assert!(
+            !heavy.pad.pad_intact(&state.world.physics.world),
+            "pad_intact must be false while gantry piers and truss deck sit loose on rock"
+        );
+        for (name, body) in [
+            ("front pier", heavy.pier.timber.body),
+            ("rear pier", heavy.rear_pier.unwrap().timber.body),
+            ("truss deck", heavy.pad.gantry_deck.body),
+        ] {
+            let mass = state.world.physics.world.body_mass(body).unwrap();
+            assert!(
+                (mass - 0.072).abs() < 1e-4,
+                "{name} must weigh 72.0 kg (0.072 t), got {mass}"
+            );
+        }
+    }
+
+    // Holding the bolting tool on bare rock beside unpositioned piers refuses
+    // to bolt any gantry structure.
+    let mut state = SurfaceSortieScenario::init_scratch_pad_trial(42).expect("scratch pad");
+    let hold_tool = SurfaceSortieAction::default().with_launch(PlayerId::PLAYER_1, true, false);
+    for _ in 0..80 {
+        SurfaceSortieScenario::step(&mut state, &hold_tool, STEP);
+    }
+    let obs = state.heavy_launch(0).unwrap();
+    assert_eq!(obs.sills, [None, None]);
+    assert_eq!(obs.piers, [None, None]);
+    assert!(!obs.deck_bolted);
+}
+
+#[test]
+fn scratch_pad_erects_gantry_mines_ore_launches_and_boards_orbiting_starship() {
+    for seed in [0_u64, 42, 7] {
+        run_scratch_pad_end_to_end(seed);
+    }
+}
+
+fn run_scratch_pad_end_to_end(seed: u64) {
+    let mut state = SurfaceSortieScenario::init_scratch_pad_trial(seed).expect("scratch pad");
+    let start = state.heavy_launch(0).unwrap();
+    assert!(start.scratch_pad);
+    assert_eq!(start.sills, [None, None]);
+    assert_eq!(start.piers, [None, None]);
+    assert!(!start.deck_bolted);
+    assert_eq!(start.feedstock_count, 0);
+
+    let mut launcher = state
+        .scratch_pad_controller()
+        .expect("scratch pad controller");
+    assert_eq!(launcher.stage(), ScratchPadStage::AnchorLeftSill);
+
+    let mut saw_front_pier = false;
+    let mut saw_rear_pier = false;
+    let mut saw_deck_bolted = false;
+    let mut saw_handoff = false;
+    let mut saw_fuel_full = false;
+    let mut saw_gravity_turn = false;
+    let mut saw_eva = false;
+    let mut saw_boarded = false;
+    let mut prev_stage = launcher.stage();
+
+    for tick in 0..24_000 {
+        let actions = state
+            .scratch_pad_actions(&mut launcher)
+            .expect("scratch pad actions");
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(0).unwrap();
+        if obs.piers[0].is_some() {
+            saw_front_pier = true;
+        }
+        if obs.piers[1].is_some() {
+            saw_rear_pier = true;
+        }
+        if obs.deck_bolted {
+            saw_deck_bolted = true;
+        }
+        if obs.tank.fuel >= 0.149 {
+            saw_fuel_full = true;
+        }
+        match launcher.stage() {
+            ScratchPadStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::GravityTurn)) => {
+                saw_handoff = true;
+                saw_gravity_turn = true;
+            }
+            ScratchPadStage::HandOff(IsruRescueStage::Rendezvous(
+                RendezvousStage::Separate | RendezvousStage::EvaApproach,
+            )) => {
+                saw_handoff = true;
+                saw_eva = true;
+            }
+            ScratchPadStage::HandOff(IsruRescueStage::Rendezvous(
+                RendezvousStage::AboardFlight,
+            )) => {
+                saw_handoff = true;
+                saw_boarded = true;
+            }
+            ScratchPadStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::Complete)) => {
+                saw_handoff = true;
+                break;
+            }
+            ScratchPadStage::Stopped
+            | ScratchPadStage::HandOff(
+                IsruRescueStage::Stopped | IsruRescueStage::Rendezvous(RendezvousStage::Stopped),
+            ) => {
+                let suit = state.spaceling_snapshot(0);
+                let pose = state.heavy_pad_pose();
+                let heavy = state.world.terrain.heavy_launch.as_ref().unwrap();
+                let to_loc = |b| {
+                    let m = state.world.physics.world.motion(b)?;
+                    let (o, u, r) = pose?;
+                    let d = m.position - o;
+                    Some((Vec2::new(d.dot(r), d.dot(u)), m.angle))
+                };
+                let pilot_loc = suit.zip(pose).map(|(s, (o, u, r))| {
+                    let d = s.motion.position - o;
+                    Vec2::new(d.dot(r), d.dot(u))
+                });
+                panic!(
+                    "ScratchPadLauncher(seed={seed}) halted at tick {tick} (prev={prev_stage:?}, stage={:?}, pilot={pilot_loc:?}, front_pier={:?}, rear_pier={:?}, deck={:?}, tank={:?}, grounded={:?}, holding={:?}, obs={obs:?})",
+                    launcher.stage(),
+                    to_loc(heavy.pier.timber.body),
+                    heavy.rear_pier.and_then(|p| to_loc(p.timber.body)),
+                    to_loc(heavy.pad.gantry_deck.body),
+                    to_loc(heavy.tank.body()),
+                    suit.map(|s| s.grounded()),
+                    state.pilots[0]
+                        .body()
+                        .and_then(|b| b.grip(&state.world.physics.world))
+                        .map(|g| g.collider),
+                );
+            }
+            ScratchPadStage::HandOff(_) => {
+                saw_handoff = true;
+            }
+            _ => {}
+        }
+        prev_stage = launcher.stage();
+    }
+
+    let final_obs = state.heavy_launch(0).unwrap();
+    assert_eq!(
+        launcher.stage(),
+        ScratchPadStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::Complete)),
+        "did not complete scratch-pad rescue (seed={seed}): stage={:?}, front={saw_front_pier}, rear={saw_rear_pier}, deck={saw_deck_bolted}, handoff={saw_handoff}, fuel={saw_fuel_full}, launch={saw_gravity_turn}, eva={saw_eva}, obs={final_obs:?}",
+        launcher.stage(),
+    );
+    assert!(saw_front_pier, "must erect and bolt front 72 kg crib pier");
+    assert!(saw_rear_pier, "must erect and bolt rear 72 kg crib pier");
+    assert!(
+        saw_deck_bolted,
+        "must incrementally launch and bolt 3.10 m truss deck across both piers"
+    );
+    assert!(saw_handoff, "must hand off cleanly to IsruRescueLauncher");
+    assert!(saw_fuel_full, "must press 150 kg mined ore propellant");
+    assert!(saw_gravity_turn, "must launch out of hand-dug trench");
+    assert!(saw_eva, "must separate and fly microgravity EVA");
+    assert!(saw_boarded, "must board orbiting Spacewars starship");
+    assert!(final_obs.boarded);
+    assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
+}

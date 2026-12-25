@@ -31,9 +31,11 @@ use engine_terrain::{Brush, EditMode, TerrainEdit};
 mod field_rescue;
 mod isru_rescue;
 mod rendezvous;
+mod scratch_pad;
 pub use field_rescue::{FieldRescueLauncher, FieldRescueStage};
 pub use isru_rescue::{IsruRescueLauncher, IsruRescueStage};
 pub use rendezvous::{RendezvousLauncher, RendezvousStage};
+pub use scratch_pad::{ScratchPadLauncher, ScratchPadStage};
 
 pub(crate) const LEFT_SILL: PhysicsId = PhysicsId::new(44_000);
 pub(crate) const RIGHT_SILL: PhysicsId = PhysicsId::new(44_001);
@@ -43,12 +45,33 @@ pub(crate) const SLED: PhysicsId = PhysicsId::new(44_004);
 pub(crate) const BOOSTER: PhysicsId = PhysicsId::new(44_005);
 pub(crate) const HEAVY_TANK: PhysicsId = PhysicsId::new(44_006);
 pub(crate) const FEEDSTOCK: [PhysicsId; 2] = [PhysicsId::new(44_007), PhysicsId::new(44_008)];
+pub(crate) const GANTRY_PIER_REAR: PhysicsId = PhysicsId::new(44_009);
 const ORE_BOULDER_BASE: u64 = 44_020;
 
 const SILL_HALF_Y: f32 = 0.10;
 const SILL_TOP: f32 = 2.0 * SILL_HALF_Y;
 const VENT_HALF: f32 = 0.21;
 const GANTRY_PIER_HEIGHT: f32 = 0.56;
+/// Modular square gantry crib pier half-extents (`0.57 m × 0.57 m`, 72.0 kg).
+/// Square symmetry prevents sideways tipping during field erection, and the
+/// extra 10 mm height compensates real Rapier contact compression across the
+/// sill-to-pier and pier-to-deck seams so the bolted deck sits flush with the
+/// heavy booster nose (`0.94 m`).
+pub(crate) const SCRATCH_PIER_HALF: Vec2 = Vec2::splat(0.285);
+/// Exact mass (tonnes = 72.0 kg) of each carriable gantry crib pier and the
+/// 3.10 m hollow steel truss loading deck.
+const SCRATCH_GANTRY_PART_MASS: f32 = 0.072;
+/// Seated front gantry pier center X on `LEFT_SILL`: right face sits at
+/// `-0.684 m` (`-(SLED_OUTER_HALF + 0.004)`) to form the physical sled stop.
+pub(crate) const SCRATCH_FRONT_PIER_X: f32 = -(SLED_OUTER_HALF + 0.004) - SCRATCH_PIER_HALF.x;
+/// Seated rear gantry pier center X on `LEFT_SILL`, giving a 1.35 m clear bay
+/// between the two hand-placed piers.
+pub(crate) const SCRATCH_REAR_PIER_X: f32 = -2.88;
+const SCRATCH_FRONT_PIER_START_X: f32 = -5.00;
+const SCRATCH_REAR_PIER_START_X: f32 = -6.40;
+const SCRATCH_DECK_START_X: f32 = -9.00;
+const SCRATCH_TANK_START_X: f32 = -11.20;
+const SCRATCH_PILOT_START_X: f32 = -4.55;
 pub(crate) const ORE_BOULDER_HALF: f32 = 0.21;
 pub(crate) const ORE_CELLS_PER_BOULDER: u32 = 2;
 const MAX_LIVE_ISRU_ORE: usize = 4;
@@ -67,11 +90,20 @@ const INITIAL_ORBIT_PHASE: f32 = -1.35;
 const SILL_ANCHOR_SECONDS: f32 = 1.0;
 const FIELD_SLED_START_X: f32 = 1.35;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PadBuildTarget {
+    FrontPier,
+    RearPier,
+    Deck,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct HeavyLaunch {
     pub(crate) sills: [TimberPeg; 2],
     pub(crate) pier: TimberPeg,
+    pub(crate) rear_pier: Option<TimberPeg>,
     pub(crate) deck_joint: JointId,
+    pub(crate) rear_deck_joint: Option<JointId>,
     pub(crate) pad: HeavyLaunchPad,
     pub(crate) booster: Thruster,
     pub(crate) tank: PropellantTank,
@@ -80,6 +112,7 @@ pub(crate) struct HeavyLaunch {
     pub(crate) orbital_target: bool,
     pub(crate) field_prep: bool,
     pub(crate) isru_mode: bool,
+    pub(crate) scratch_pad: bool,
     pub(crate) ore_quarry_x: f32,
     pub(crate) mined_ore_cells: u32,
     pub(crate) total_ore_cells_mined: u32,
@@ -91,6 +124,9 @@ pub(crate) struct HeavyLaunch {
     sill_anchor_target: Option<usize>,
     sill_anchor_elapsed: f32,
     sill_anchor_hand: Option<Vec2>,
+    pad_build_target: Option<PadBuildTarget>,
+    pad_build_elapsed: f32,
+    pad_build_hand: Option<Vec2>,
     tool: Fastening,
     trigger: bool,
     steer: f32,
@@ -122,6 +158,12 @@ pub struct HeavyLaunchObservation {
     pub broken: bool,
     pub field_prep: bool,
     pub isru_mode: bool,
+    pub scratch_pad: bool,
+    pub bolting_gantry: bool,
+    pub piers: [Option<Vec2>; 2],
+    pub pier_targets: [Option<Vec2>; 2],
+    pub deck_bolted: bool,
+    pub deck_target: Option<Vec2>,
     pub ore_cells_mined: u32,
     pub ore_spawned: u32,
     pub tank_on_gantry: bool,
@@ -237,11 +279,61 @@ fn insert_ore_boulder(
     Some(piece)
 }
 
+/// Insert a prefabricated modular gantry part (square crib pier or hollow
+/// alloy truss loading deck) with exact carriable mass and specified friction.
+fn insert_gantry_part(
+    state: &mut SurfaceSortieState,
+    id: PhysicsId,
+    half: Vec2,
+    mass: f32,
+    friction: f32,
+    position: Vec2,
+    angle: f32,
+    frame: motion::SurfaceFrame,
+) -> Option<LooseWood> {
+    use engine_rapier::world::ColliderSpec;
+    let body = physics::primary_body(id);
+    let mut collider = ColliderSpec::cuboid(
+        ColliderId::new(id, ColliderRole::PRIMARY, 0),
+        half.x,
+        half.y,
+    );
+    collider.density = mass / (4.0 * half.x * half.y);
+    collider.friction = friction;
+    collider.restitution = 0.0;
+    let spec = BodySpec {
+        position,
+        angle,
+        linear_velocity: motion::point_velocity(frame, position),
+        angular_velocity: frame.angular_velocity,
+        linear_damping: DRAG,
+        angular_damping: DRAG,
+        ccd_enabled: true,
+        additional_solver_iterations: 12,
+        ..Default::default()
+    };
+    if !state
+        .world
+        .physics
+        .world
+        .insert_body(body, spec, &[collider])
+    {
+        return None;
+    }
+    let piece = LooseWood {
+        body,
+        half,
+        rounded: false,
+    };
+    state.world.terrain.wood.insert(id, piece);
+    Some(piece)
+}
+
 /// Scout planet 0's real generated terrain for a solid launch shelf adjacent to
 /// a natural exposed golden `ORE` (`MaterialId(2)`) deposit on the left quarry
 /// bank (`x in [-9.0, -5.2]`). Tries `(0.8, 0.6)` first so seed 42 keeps the
 /// canonical pad orientation.
-fn find_isru_site(s: &SurfaceSortieState) -> Option<(Vec2, f32)> {
+fn find_isru_site(s: &SurfaceSortieState, extended_bank: bool) -> Option<(Vec2, f32)> {
     let terrain = s.world.terrain.planets.get(&0)?;
     let frame = s.planet_motion(0);
     let default_up = Vec2::new(0.8, 0.6).normalized();
@@ -265,6 +357,13 @@ fn find_isru_site(s: &SurfaceSortieState) -> Option<(Vec2, f32)> {
         };
         let check_xs = [-7.5_f32, -5.95, -5.15, -3.95, -0.55, 0.0, 0.55, 2.85];
         if check_xs.iter().any(|&x| ray_at(x).is_none()) {
+            continue;
+        }
+        if extended_bank
+            && [-9.5_f32, -10.6, -11.5]
+                .iter()
+                .any(|&x| ray_at(x).is_none())
+        {
             continue;
         }
         let Some(center_hit) = ray_at(0.0) else {
@@ -459,7 +558,7 @@ impl SurfaceSortieScenario {
     /// Tier-2 heavy booster, launch into a gravity turn, stage separate, EVA
     /// to its live orbiting Spacewars starship, board, and fly away.
     pub fn init_field_rescue_trial(seed: u64) -> Option<SurfaceSortieState> {
-        Self::init_field_rescue_inner(seed, false)
+        Self::init_field_rescue_inner(seed, false, false)
     }
 
     /// Start the opt-in In-Situ Resource Utilization (ISRU) planetary rescue
@@ -472,10 +571,24 @@ impl SurfaceSortieScenario {
     /// both ore boulders onto the gantry, assemble and press 150 kg of ore
     /// propellant, launch into orbit, EVA, and board the orbiting starship.
     pub fn init_isru_rescue_trial(seed: u64) -> Option<SurfaceSortieState> {
-        Self::init_field_rescue_inner(seed, true)
+        Self::init_field_rescue_inner(seed, true, false)
     }
 
-    fn init_field_rescue_inner(seed: u64, isru_mode: bool) -> Option<SurfaceSortieState> {
+    /// Start the opt-in from-scratch launch pad construction trial on an
+    /// intact rotating 60 m planet with **zero pre-built gantry**, zero
+    /// pre-staged fuel blocks, and zero terrain edits: both rail sills rest
+    /// unbolted on bare rock, while two 72 kg square gantry piers, a 72 kg
+    /// 3.10 m hollow alloy truss deck, and the dry 45 kg heavy propellant tank
+    /// sit loose on bare rock beside a natural golden `ORE` outcrop.
+    pub fn init_scratch_pad_trial(seed: u64) -> Option<SurfaceSortieState> {
+        Self::init_field_rescue_inner(seed, true, true)
+    }
+
+    fn init_field_rescue_inner(
+        seed: u64,
+        isru_mode: bool,
+        scratch_pad: bool,
+    ) -> Option<SurfaceSortieState> {
         let mut s =
             Self::init_material_surface(seed, 1, engine_terrain::TerrainSurface::Interpolated);
         s.world.physics.world.set_length_unit(1.0);
@@ -494,7 +607,7 @@ impl SurfaceSortieScenario {
         // both unbolted rail sills dead-level on the curved 60 m planet.
         let frame = s.planet_motion(0);
         let (pad_up, ore_quarry_x) = if isru_mode {
-            find_isru_site(&s)?
+            find_isru_site(&s, scratch_pad)?
         } else {
             (Vec2::new(0.8, 0.6).normalized(), -6.5)
         };
@@ -583,71 +696,148 @@ impl SurfaceSortieScenario {
             foot: JointId::new(RIGHT_SILL, JointRole::PRIMARY),
         };
 
-        // Gantry service platform bolted onto the unanchored left rail sill.
         let gantry_top = SILL_TOP + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002;
-        let pier_half = Vec2::new(1.25, GANTRY_PIER_HEIGHT * 0.5);
-        let pier_x = -(SLED_OUTER_HALF + 0.004) - pier_half.x;
-        let pier = insert_wood_at(
-            &mut s,
-            GANTRY_PIER,
-            pier_half,
-            pad_origin + right * pier_x + pad_up * (SILL_TOP + pier_half.y),
-            pad_angle,
-            frame,
-        )?;
         let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
         let deck_half = Vec2::new(1.55, deck_h);
-        let deck_x = -GANTRY_DECK_EDGE_X - deck_half.x;
-        let gantry_deck = insert_wood_at(
-            &mut s,
-            GANTRY_DECK,
-            deck_half,
-            pad_origin + right * deck_x + pad_up * (gantry_top - deck_h),
-            pad_angle,
-            frame,
-        )?;
-        for part in [pier, gantry_deck] {
-            s.world.physics.world.set_damping(part.body, DRAG, DRAG);
-        }
         let pier_foot = JointId::new(GANTRY_PIER, JointRole::PRIMARY);
-        s.world
-            .physics
-            .world
-            .insert_connection(
-                pier_foot,
-                ConnectionSpec {
-                    root_body: left_sill.body,
-                    body: pier.body,
-                    root: pad_origin + right * pier_x + pad_up * SILL_TOP,
-                    axis: pad_up,
-                    connection: Connection::new(HULL, Beam::new(0.45, 0.45, GANTRY_PIER_HEIGHT))
-                        .expect("valid pier beam"),
-                    bends: false,
-                },
-            )
-            .ok()?;
-        let pier_peg = TimberPeg {
-            timber: pier,
-            support: solid(left_sill),
-            foot: pier_foot,
-        };
         let deck_joint = JointId::new(GANTRY_DECK, JointRole::PRIMARY);
-        s.world
-            .physics
-            .world
-            .insert_connection(
-                deck_joint,
-                ConnectionSpec {
-                    root_body: pier.body,
-                    body: gantry_deck.body,
-                    root: pad_origin + right * pier_x + pad_up * (SILL_TOP + GANTRY_PIER_HEIGHT),
-                    axis: pad_up,
-                    connection: Connection::new(HULL, Beam::new(0.45, 0.45, deck_h * 2.0))
-                        .expect("valid gantry deck beam"),
-                    bends: false,
+
+        let (pier_peg, rear_pier, rear_deck_joint, gantry_deck) = if scratch_pad {
+            // Zero pre-built gantry: place both 72 kg modular square crib
+            // piers and the 72 kg 3.10 m hollow alloy truss deck loose on bare
+            // planetary rock to the left of the unbolted rail sill.
+            let front_hit = ray_at(&s, SCRATCH_FRONT_PIER_START_X)?;
+            let front_up = (front_hit.point - frame.position).normalized();
+            let front_pier = insert_gantry_part(
+                &mut s,
+                GANTRY_PIER,
+                SCRATCH_PIER_HALF,
+                SCRATCH_GANTRY_PART_MASS,
+                0.45,
+                front_hit.point + front_up * (SCRATCH_PIER_HALF.y + 0.02),
+                rotation_for_direction(front_up),
+                frame,
+            )?;
+            let rear_hit = ray_at(&s, SCRATCH_REAR_PIER_START_X)?;
+            let rear_up = (rear_hit.point - frame.position).normalized();
+            let rear_pier_piece = insert_gantry_part(
+                &mut s,
+                GANTRY_PIER_REAR,
+                SCRATCH_PIER_HALF,
+                SCRATCH_GANTRY_PART_MASS,
+                0.45,
+                rear_hit.point + rear_up * (SCRATCH_PIER_HALF.y + 0.02),
+                rotation_for_direction(rear_up),
+                frame,
+            )?;
+            let deck_left_hit = ray_at(&s, SCRATCH_DECK_START_X - 1.30)?;
+            let deck_right_hit = ray_at(&s, SCRATCH_DECK_START_X + 1.30)?;
+            let deck_mid_hit = ray_at(&s, SCRATCH_DECK_START_X)?;
+            let chord = (deck_right_hit.point - deck_left_hit.point).normalized();
+            let deck_up = Vec2::new(-chord.y, chord.x);
+            let chord_mid = (deck_left_hit.point + deck_right_hit.point) * 0.5;
+            let clear_r = (deck_mid_hit.point - frame.position)
+                .dot(deck_up)
+                .max((chord_mid - frame.position).dot(deck_up));
+            let deck_pos = frame.position
+                + deck_up * (clear_r + deck_half.y + 0.025)
+                + chord * (deck_mid_hit.point - frame.position).dot(chord);
+            let deck_piece = insert_gantry_part(
+                &mut s,
+                GANTRY_DECK,
+                deck_half,
+                SCRATCH_GANTRY_PART_MASS,
+                0.65,
+                deck_pos,
+                rotation_for_direction(deck_up),
+                frame,
+            )?;
+            (
+                TimberPeg {
+                    timber: front_pier,
+                    support: solid(left_sill),
+                    foot: pier_foot,
                 },
+                Some(TimberPeg {
+                    timber: rear_pier_piece,
+                    support: solid(left_sill),
+                    foot: JointId::new(GANTRY_PIER_REAR, JointRole::PRIMARY),
+                }),
+                Some(JointId::new(GANTRY_DECK, JointRole::new(1))),
+                deck_piece,
             )
-            .ok()?;
+        } else {
+            // Gantry service platform bolted onto the unanchored left rail sill.
+            let pier_half = Vec2::new(1.25, GANTRY_PIER_HEIGHT * 0.5);
+            let pier_x = -(SLED_OUTER_HALF + 0.004) - pier_half.x;
+            let pier = insert_wood_at(
+                &mut s,
+                GANTRY_PIER,
+                pier_half,
+                pad_origin + right * pier_x + pad_up * (SILL_TOP + pier_half.y),
+                pad_angle,
+                frame,
+            )?;
+            let deck_x = -GANTRY_DECK_EDGE_X - deck_half.x;
+            let gantry_deck = insert_wood_at(
+                &mut s,
+                GANTRY_DECK,
+                deck_half,
+                pad_origin + right * deck_x + pad_up * (gantry_top - deck_h),
+                pad_angle,
+                frame,
+            )?;
+            for part in [pier, gantry_deck] {
+                s.world.physics.world.set_damping(part.body, DRAG, DRAG);
+            }
+            s.world
+                .physics
+                .world
+                .insert_connection(
+                    pier_foot,
+                    ConnectionSpec {
+                        root_body: left_sill.body,
+                        body: pier.body,
+                        root: pad_origin + right * pier_x + pad_up * SILL_TOP,
+                        axis: pad_up,
+                        connection: Connection::new(
+                            HULL,
+                            Beam::new(0.45, 0.45, GANTRY_PIER_HEIGHT),
+                        )
+                        .expect("valid pier beam"),
+                        bends: false,
+                    },
+                )
+                .ok()?;
+            s.world
+                .physics
+                .world
+                .insert_connection(
+                    deck_joint,
+                    ConnectionSpec {
+                        root_body: pier.body,
+                        body: gantry_deck.body,
+                        root: pad_origin
+                            + right * pier_x
+                            + pad_up * (SILL_TOP + GANTRY_PIER_HEIGHT),
+                        axis: pad_up,
+                        connection: Connection::new(HULL, Beam::new(0.45, 0.45, deck_h * 2.0))
+                            .expect("valid gantry deck beam"),
+                        bends: false,
+                    },
+                )
+                .ok()?;
+            (
+                TimberPeg {
+                    timber: pier,
+                    support: solid(left_sill),
+                    foot: pier_foot,
+                },
+                None,
+                None,
+                gantry_deck,
+            )
+        };
 
         // Park the 130 kg crawler sled + dry 135 kg booster further right
         // (`+1.35 m`) so `[+0.21, +0.67]` on `RIGHT_SILL` is wide open for the
@@ -680,9 +870,19 @@ impl SurfaceSortieScenario {
             0.0,
         )?;
         let (tank_pos, tank_angle, feedstock, pilot_pos) = if isru_mode {
-            let tank_hit = ray_at(&s, ISRU_TANK_START_X)?;
+            let tank_x = if scratch_pad {
+                SCRATCH_TANK_START_X
+            } else {
+                ISRU_TANK_START_X
+            };
+            let pilot_x = if scratch_pad {
+                SCRATCH_PILOT_START_X
+            } else {
+                ISRU_PILOT_START_X
+            };
+            let tank_hit = ray_at(&s, tank_x)?;
             let tank_up = (tank_hit.point - frame.position).normalized();
-            let pilot_hit = ray_at(&s, ISRU_PILOT_START_X)?;
+            let pilot_hit = ray_at(&s, pilot_x)?;
             let pilot_up = (pilot_hit.point - frame.position).normalized();
             let spec = SurfaceSortieState::spec();
             (
@@ -761,7 +961,9 @@ impl SurfaceSortieScenario {
         s.world.terrain.heavy_launch = Some(Box::new(HeavyLaunch {
             sills: [left_peg, right_peg],
             pier: pier_peg,
+            rear_pier,
             deck_joint,
+            rear_deck_joint,
             pad,
             booster,
             tank,
@@ -770,6 +972,7 @@ impl SurfaceSortieScenario {
             orbital_target: true,
             field_prep: true,
             isru_mode,
+            scratch_pad,
             ore_quarry_x,
             mined_ore_cells: 0,
             total_ore_cells_mined: 0,
@@ -781,6 +984,9 @@ impl SurfaceSortieScenario {
             sill_anchor_target: None,
             sill_anchor_elapsed: 0.0,
             sill_anchor_hand: None,
+            pad_build_target: None,
+            pad_build_elapsed: 0.0,
+            pad_build_hand: None,
             tool: Fastening::default(),
             trigger: false,
             steer: 0.0,
@@ -1112,7 +1318,9 @@ impl SurfaceSortieScenario {
         s.world.terrain.heavy_launch = Some(Box::new(HeavyLaunch {
             sills: [left_peg, right_peg],
             pier: pier_peg,
+            rear_pier: None,
             deck_joint,
+            rear_deck_joint: None,
             pad,
             booster,
             tank,
@@ -1121,6 +1329,7 @@ impl SurfaceSortieScenario {
             orbital_target,
             field_prep: false,
             isru_mode: false,
+            scratch_pad: false,
             ore_quarry_x: -6.5,
             mined_ore_cells: 0,
             total_ore_cells_mined: 0,
@@ -1132,6 +1341,9 @@ impl SurfaceSortieScenario {
             sill_anchor_target: None,
             sill_anchor_elapsed: 0.0,
             sill_anchor_hand: None,
+            pad_build_target: None,
+            pad_build_elapsed: 0.0,
+            pad_build_hand: None,
             tool: Fastening::default(),
             trigger: false,
             steer: 0.0,
@@ -1257,7 +1469,15 @@ impl SurfaceSortieState {
             .terrain
             .heavy_launch
             .as_ref()
-            .is_some_and(|h| h.field_prep && h.isru_mode)
+            .is_some_and(|h| h.field_prep && h.isru_mode && !h.scratch_pad)
+    }
+
+    pub fn is_scratch_pad_trial(&self) -> bool {
+        self.world
+            .terrain
+            .heavy_launch
+            .as_ref()
+            .is_some_and(|h| h.scratch_pad)
     }
 
     /// Hand off the field-engineered orbital rescue mission (anchor both rail
@@ -1284,6 +1504,21 @@ impl SurfaceSortieState {
     /// Compute one 60 Hz action packet from `IsruRescueLauncher` using only
     /// ordinary surface, mining, grip, tool, valve, transfer, and ship controls.
     pub fn isru_rescue_actions(&self, launcher: &mut IsruRescueLauncher) -> Option<Vec<Action>> {
+        launcher.actions(self)
+    }
+
+    /// Hand off the from-scratch launch pad construction + ISRU planetary
+    /// rescue mission (anchor sills -> erect & bolt both 72 kg piers ->
+    /// incrementally launch & bolt 3.10 m truss deck -> mine blast trench ->
+    /// airlift tank -> mine & airlift golden ORE -> assemble, launch, EVA &
+    /// board starship) to `ScratchPadLauncher` without mutating physics.
+    pub fn scratch_pad_controller(&self) -> Option<ScratchPadLauncher> {
+        ScratchPadLauncher::resume(self)
+    }
+
+    /// Compute one 60 Hz action packet from `ScratchPadLauncher` using only
+    /// ordinary surface, mining, grip, tool, valve, transfer, and ship controls.
+    pub fn scratch_pad_actions(&self, launcher: &mut ScratchPadLauncher) -> Option<Vec<Action>> {
         launcher.actions(self)
     }
 
@@ -1549,14 +1784,26 @@ impl SurfaceSortieState {
         let mounted = heavy.pad.mounted(world, &heavy.booster, &heavy.tank);
         let harnessed = pilot.is_some_and(|body| heavy.pad.harnessed(body, world, &heavy.tank));
         let all_joints = [
-            heavy.sills[0].foot,
-            heavy.sills[1].foot,
-            heavy.pier.foot,
-            heavy.deck_joint,
-            heavy.pad.sled_lock,
-            heavy.pad.clamp,
-            heavy.pad.harness,
+            Some(heavy.sills[0].foot),
+            Some(heavy.sills[1].foot),
+            Some(heavy.pier.foot),
+            heavy.rear_pier.map(|p| p.foot),
+            Some(heavy.deck_joint),
+            heavy.rear_deck_joint,
+            Some(heavy.pad.sled_lock),
+            Some(heavy.pad.clamp),
+            Some(heavy.pad.harness),
         ];
+        let front_pier_pin = world.connection_pose(heavy.pier.foot).map(|p| p.0);
+        let rear_pier_pin = heavy
+            .rear_pier
+            .and_then(|p| world.connection_pose(p.foot).map(|pose| pose.0));
+        let deck_bolted = world
+            .connection(heavy.deck_joint)
+            .is_some_and(|c| c.failure.is_none())
+            && heavy
+                .rear_deck_joint
+                .is_none_or(|id| world.connection(id).is_some_and(|c| c.failure.is_none()));
         let tank = TankObservation {
             position: tank_pose.position,
             angle: tank_pose.angle,
@@ -1587,41 +1834,47 @@ impl SurfaceSortieState {
         let gantry_top = self.heavy_gantry_top();
         let held_collider = pilot.and_then(|body| body.grip(world).map(|g| g.collider));
         let tank_on_gantry = mounted
-            || pad_pose.is_some_and(|(origin, up, right)| {
-                if held_collider == Some(heavy.tank.collider()) {
-                    return false;
-                }
-                let d = tank_pose.position - origin;
-                let loc = Vec2::new(d.dot(right), d.dot(up));
-                let upright = Vec2::from_radians(tank_pose.angle).dot(up) >= 0.85;
-                (-3.36..=-0.28).contains(&loc.x)
-                    && (gantry_top + 0.14..=gantry_top + 0.58).contains(&loc.y)
-                    && upright
-            });
-        let ore_on_gantry = pad_pose.map_or(0, |(origin, up, right)| {
-            heavy
-                .feedstock
-                .iter()
-                .filter(|piece| {
-                    if held_collider == Some(solid(**piece)) {
+            || (deck_bolted
+                && pad_pose.is_some_and(|(origin, up, right)| {
+                    if held_collider == Some(heavy.tank.collider()) {
                         return false;
                     }
-                    world.motion(piece.body).is_some_and(|m| {
-                        let d = m.position - origin;
-                        let loc = Vec2::new(d.dot(right), d.dot(up));
-                        (-3.42..=-0.30).contains(&loc.x)
-                            && (gantry_top + 0.10..=gantry_top + 0.72).contains(&loc.y)
+                    let d = tank_pose.position - origin;
+                    let loc = Vec2::new(d.dot(right), d.dot(up));
+                    let upright = Vec2::from_radians(tank_pose.angle).dot(up) >= 0.85;
+                    (-3.36..=-0.28).contains(&loc.x)
+                        && (gantry_top + 0.14..=gantry_top + 0.58).contains(&loc.y)
+                        && upright
+                }));
+        let ore_on_gantry = if deck_bolted {
+            pad_pose.map_or(0, |(origin, up, right)| {
+                heavy
+                    .feedstock
+                    .iter()
+                    .filter(|piece| {
+                        if held_collider == Some(solid(**piece)) {
+                            return false;
+                        }
+                        world.motion(piece.body).is_some_and(|m| {
+                            let d = m.position - origin;
+                            let loc = Vec2::new(d.dot(right), d.dot(up));
+                            (-3.42..=-0.30).contains(&loc.x)
+                                && (gantry_top + 0.10..=gantry_top + 0.72).contains(&loc.y)
+                        })
                     })
-                })
-                .count()
-        });
+                    .count()
+            })
+        } else {
+            0
+        };
         let needed_blocks = ((heavy.tank.remaining_capacity() / 0.075).round() as usize)
             .saturating_sub(ore_on_gantry);
-        let ore_target = if heavy.isru_mode && heavy.flight.is_none() && needed_blocks > 0 {
-            self.nearest_surface_ore_cell().map(|(w, _)| w)
-        } else {
-            None
-        };
+        let ore_target =
+            if heavy.isru_mode && deck_bolted && heavy.flight.is_none() && needed_blocks > 0 {
+                self.nearest_surface_ore_cell().map(|(w, _)| w)
+            } else {
+                None
+            };
         let sill_targets = [0, 1].map(|i| {
             if world.connection_pose(heavy.sills[i].foot).is_some() {
                 None
@@ -1632,10 +1885,58 @@ impl SurfaceSortieState {
                 })
             }
         });
+        let pier_targets = if heavy.scratch_pad && !heavy.flight.is_some() {
+            [
+                front_pier_pin
+                    .is_none()
+                    .then(|| {
+                        pad_pose.map(|(origin, up, right)| {
+                            origin
+                                + right * SCRATCH_FRONT_PIER_X
+                                + up * (SILL_TOP + SCRATCH_PIER_HALF.y)
+                        })
+                    })
+                    .flatten(),
+                rear_pier_pin
+                    .is_none()
+                    .then(|| {
+                        pad_pose.map(|(origin, up, right)| {
+                            origin
+                                + right * SCRATCH_REAR_PIER_X
+                                + up * (SILL_TOP + SCRATCH_PIER_HALF.y)
+                        })
+                    })
+                    .flatten(),
+            ]
+        } else {
+            [None, None]
+        };
+        let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
+        let deck_target = if heavy.scratch_pad
+            && !deck_bolted
+            && front_pier_pin.is_some()
+            && rear_pier_pin.is_some()
+            && heavy.flight.is_none()
+        {
+            pad_pose.and_then(|(origin, up, right)| {
+                let front_x = world
+                    .motion(heavy.pier.timber.body)
+                    .map_or(SCRATCH_FRONT_PIER_X, |m| (m.position - origin).dot(right));
+                Some(origin + right * (front_x - 0.866) + up * (gantry_top - deck_h + 0.005))
+            })
+        } else {
+            None
+        };
         let anchoring_sill = heavy.sill_anchor_target.is_some();
-        let hand = heavy.sill_anchor_hand.or_else(|| heavy.tool.hand());
+        let bolting_gantry = heavy.pad_build_target.is_some();
+        let hand = heavy
+            .sill_anchor_hand
+            .or(heavy.pad_build_hand)
+            .or_else(|| heavy.tool.hand());
         let progress = if anchoring_sill {
             (heavy.sill_anchor_elapsed / SILL_ANCHOR_SECONDS).clamp(0.0, 1.0)
+        } else if bolting_gantry {
+            (heavy.pad_build_elapsed / SILL_ANCHOR_SECONDS).clamp(0.0, 1.0)
         } else {
             heavy.tool.progress()
         };
@@ -1663,9 +1964,16 @@ impl SurfaceSortieState {
             exhaust_clear: queries_ok && heavy.booster.exhaust_clear(world),
             broken: all_joints
                 .into_iter()
+                .flatten()
                 .any(|id| world.connection(id).is_some_and(|c| c.failure.is_some())),
             field_prep: heavy.field_prep,
             isru_mode: heavy.isru_mode,
+            scratch_pad: heavy.scratch_pad,
+            bolting_gantry,
+            piers: [front_pier_pin, rear_pier_pin],
+            pier_targets,
+            deck_bolted,
+            deck_target,
             ore_cells_mined: heavy.total_ore_cells_mined,
             ore_spawned: heavy.ore_spawned_total,
             tank_on_gantry,
@@ -1683,9 +1991,9 @@ impl SurfaceSortieState {
             harness_pin: world.connection_pose(heavy.pad.harness),
             hand,
             progress,
-            locking_sled: !anchoring_sill && heavy.tool.locking_sled(),
-            pressing_fuel: !anchoring_sill && heavy.tool.pressing_fuel(),
-            harnessing: !anchoring_sill && heavy.tool.harnessing(),
+            locking_sled: !anchoring_sill && !bolting_gantry && heavy.tool.locking_sled(),
+            pressing_fuel: !anchoring_sill && !bolting_gantry && heavy.tool.pressing_fuel(),
+            harnessing: !anchoring_sill && !bolting_gantry && heavy.tool.harnessing(),
             feedstock_count: heavy.feedstock.len(),
             height: heavy.height(world, planet_center),
             apogee: heavy.apogee,
@@ -1723,12 +2031,18 @@ impl SurfaceSortieState {
             heavy.sill_anchor_elapsed = 0.0;
             heavy.sill_anchor_hand = None;
         };
+        let reset_pad_build = |heavy: &mut HeavyLaunch| {
+            heavy.pad_build_target = None;
+            heavy.pad_build_elapsed = 0.0;
+            heavy.pad_build_hand = None;
+        };
         let input = pilot.input;
         let tool = pilot.wing_input;
         let fire = self.damage.held[player];
         let Occupancy::OnFoot(body) = &mut pilot.occupancy else {
             heavy.tool.interrupt(tool);
             reset_sill_anchor(heavy);
+            reset_pad_build(heavy);
             return;
         };
         if !pilot.controls_armed
@@ -1739,11 +2053,13 @@ impl SurfaceSortieState {
         {
             heavy.tool.interrupt(tool);
             reset_sill_anchor(heavy);
+            reset_pad_build(heavy);
             return;
         }
         if fire {
             heavy.tool.interrupt(false);
             reset_sill_anchor(heavy);
+            reset_pad_build(heavy);
             if body.harness(&physics.world).is_some() {
                 heavy.trigger = true;
                 heavy.steer = input.horizontal;
@@ -1753,6 +2069,7 @@ impl SurfaceSortieState {
         if heavy.flight.is_some() || input.brake_held || input.primary_held {
             heavy.tool.interrupt(tool);
             reset_sill_anchor(heavy);
+            reset_pad_build(heavy);
             return;
         }
 
@@ -1807,6 +2124,7 @@ impl SurfaceSortieState {
             if footing_ok {
                 let hit = footing_hit.unwrap();
                 heavy.tool.interrupt(false);
+                reset_pad_build(heavy);
                 if heavy.sill_anchor_target != Some(i) {
                     heavy.sill_anchor_target = Some(i);
                     heavy.sill_anchor_elapsed = 0.0;
@@ -1839,6 +2157,239 @@ impl SurfaceSortieState {
             }
         }
         reset_sill_anchor(heavy);
+
+        // From-scratch gantry erection bolting: requires anchored `LEFT_SILL`,
+        // grounded steady empty-handed pilot within reach, and real physical
+        // level contact of each 72 kg pier or the 3.10 m truss deck.
+        if heavy.scratch_pad
+            && heavy.sills[0].anchored(&physics.world)
+            && let Some((pad_origin, pad_up, pad_right)) = pad_pose
+            && let Some(suit) = body.snapshot(&physics.world)
+            && suit.grounded()
+            && !suit.needs_get_up()
+            && suit.relative_speed.abs() <= 0.20
+            && body.grip(&physics.world).is_none()
+        {
+            let left_sill = heavy.sills[0].timber;
+            let sill_pose = physics.world.motion(left_sill.body);
+            let support_entity = suit.support.map(|s| s.collider.entity);
+            let gantry_top = SILL_TOP + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002;
+            let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
+
+            let pier_fit = |peg: TimberPeg,
+                            x_range: std::ops::RangeInclusive<f32>|
+             -> Option<Vec2> {
+                if peg.anchored(&physics.world) || physics.world.connection(peg.foot).is_some() {
+                    return None;
+                }
+                let sp = sill_pose?;
+                let pose = physics.world.motion(peg.timber.body)?;
+                let d = pose.position - pad_origin;
+                let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
+                if !x_range.contains(&loc.x)
+                    || (loc.y - (SILL_TOP + SCRATCH_PIER_HALF.y)).abs() > 0.04
+                {
+                    return None;
+                }
+                // Square 0.57 × 0.57 m crib pier is upright on any of its 4 flat faces.
+                let p_up = Vec2::Y.rotate_radians(pose.angle);
+                let p_right = Vec2::new(p_up.y, -p_up.x);
+                if p_up.dot(pad_up).abs() < 0.985 && p_right.dot(pad_up).abs() < 0.985 {
+                    return None;
+                }
+                let slip = physics
+                    .world
+                    .velocity_at_point(peg.timber.body, pose.position)?
+                    - physics
+                        .world
+                        .velocity_at_point(left_sill.body, pose.position)?;
+                if slip.length() > 0.20
+                    || (pose.angular_velocity - sp.angular_velocity).abs() > 0.25
+                {
+                    return None;
+                }
+                let touches_sill = physics
+                    .world
+                    .surface_contacts(solid(peg.timber))
+                    .any(|c| c.collider == solid(left_sill));
+                if !touches_sill {
+                    return None;
+                }
+                let on_sill_or_pier = support_entity == Some(left_sill.body.entity)
+                    || support_entity == Some(peg.timber.body.entity);
+                if !on_sill_or_pier || suit.motion.position.distance_to(pose.position) > 1.25 {
+                    return None;
+                }
+                Some(pose.position - pad_up * SCRATCH_PIER_HALF.y)
+            };
+
+            let candidate: Option<(PadBuildTarget, Vec2)> = if let Some(root) =
+                pier_fit(heavy.pier, -0.992..=-0.950)
+            {
+                Some((PadBuildTarget::FrontPier, root))
+            } else if let Some(rear) = heavy.rear_pier
+                && let Some(root) = pier_fit(rear, -3.12..=-2.55)
+            {
+                Some((PadBuildTarget::RearPier, root))
+            } else if heavy.pier.anchored(&physics.world)
+                && heavy
+                    .rear_pier
+                    .is_some_and(|rear| rear.anchored(&physics.world))
+                && physics.world.connection(heavy.deck_joint).is_none()
+                && heavy
+                    .rear_deck_joint
+                    .is_none_or(|id| physics.world.connection(id).is_none())
+            {
+                let deck = heavy.pad.gantry_deck;
+                let rear = heavy.rear_pier.unwrap();
+                let deck_ok =
+                    sill_pose
+                        .zip(physics.world.motion(deck.body))
+                        .and_then(|(sp, pose)| {
+                            let front_pos = physics.world.motion(heavy.pier.timber.body)?.position;
+                            let rear_pos = physics.world.motion(rear.timber.body)?.position;
+                            let front_x = (front_pos - pad_origin).dot(pad_right);
+                            let d = pose.position - pad_origin;
+                            let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
+                            // Index the cantilevered deck overhang to the actual
+                            // bolted front pier so the sled stop aligns cleanly
+                            // with the booster nose under CrewLauncher.
+                            let min_x = front_x - 0.865;
+                            let max_x = front_x - 0.838;
+                            let expected_y = SILL_TOP + 2.0 * SCRATCH_PIER_HALF.y + deck_h;
+                            if !(min_x..=max_x).contains(&loc.x)
+                                || (loc.y - expected_y).abs() > 0.045
+                            {
+                                return None;
+                            }
+                            // Right-side up & dead-level across both bolted piers.
+                            if Vec2::Y.rotate_radians(pose.angle).dot(pad_up) < 0.992 {
+                                return None;
+                            }
+                            let slip = physics.world.velocity_at_point(deck.body, pose.position)?
+                                - physics
+                                    .world
+                                    .velocity_at_point(left_sill.body, pose.position)?;
+                            if slip.length() > 0.20
+                                || (pose.angular_velocity - sp.angular_velocity).abs() > 0.25
+                            {
+                                return None;
+                            }
+                            let touches_front = physics
+                                .world
+                                .surface_contacts(solid(deck))
+                                .any(|c| c.collider == solid(heavy.pier.timber));
+                            let touches_rear = physics
+                                .world
+                                .surface_contacts(solid(deck))
+                                .any(|c| c.collider == solid(rear.timber));
+                            if !touches_front || !touches_rear {
+                                return None;
+                            }
+                            let near_work = support_entity == Some(deck.body.entity)
+                                || (support_entity == Some(left_sill.body.entity)
+                                    && (suit.motion.position.distance_to(front_pos) <= 1.35
+                                        || suit.motion.position.distance_to(rear_pos) <= 1.35));
+                            near_work.then_some(suit.motion.position - pad_up * 0.35)
+                        });
+                deck_ok.map(|hand| (PadBuildTarget::Deck, hand))
+            } else {
+                None
+            };
+
+            if let Some((target, hand_pos)) = candidate {
+                heavy.tool.interrupt(false);
+                if heavy.pad_build_target != Some(target) {
+                    heavy.pad_build_target = Some(target);
+                    heavy.pad_build_elapsed = 0.0;
+                }
+                heavy.pad_build_elapsed += dt;
+                heavy.pad_build_hand = Some(hand_pos);
+                if heavy.pad_build_elapsed >= SILL_ANCHOR_SECONDS {
+                    match target {
+                        PadBuildTarget::FrontPier => {
+                            let _ = physics.world.insert_connection(
+                                heavy.pier.foot,
+                                ConnectionSpec {
+                                    root_body: left_sill.body,
+                                    body: heavy.pier.timber.body,
+                                    root: hand_pos,
+                                    axis: pad_up,
+                                    connection: Connection::new(
+                                        HULL,
+                                        Beam::new(0.45, 0.45, GANTRY_PIER_HEIGHT),
+                                    )
+                                    .expect("valid front pier beam"),
+                                    bends: false,
+                                },
+                            );
+                        }
+                        PadBuildTarget::RearPier => {
+                            if let Some(rear) = heavy.rear_pier {
+                                let _ = physics.world.insert_connection(
+                                    rear.foot,
+                                    ConnectionSpec {
+                                        root_body: left_sill.body,
+                                        body: rear.timber.body,
+                                        root: hand_pos,
+                                        axis: pad_up,
+                                        connection: Connection::new(
+                                            HULL,
+                                            Beam::new(0.45, 0.45, GANTRY_PIER_HEIGHT),
+                                        )
+                                        .expect("valid rear pier beam"),
+                                        bends: false,
+                                    },
+                                );
+                            }
+                        }
+                        PadBuildTarget::Deck => {
+                            if let (Some(front_pose), Some(rear_peg)) = (
+                                physics.world.motion(heavy.pier.timber.body),
+                                heavy.rear_pier,
+                            ) && let Some(rear_pose) = physics.world.motion(rear_peg.timber.body)
+                            {
+                                let _ = physics.world.insert_connection(
+                                    heavy.deck_joint,
+                                    ConnectionSpec {
+                                        root_body: heavy.pier.timber.body,
+                                        body: heavy.pad.gantry_deck.body,
+                                        root: front_pose.position + pad_up * SCRATCH_PIER_HALF.y,
+                                        axis: pad_up,
+                                        connection: Connection::new(
+                                            HULL,
+                                            Beam::new(0.45, 0.45, deck_h * 2.0),
+                                        )
+                                        .expect("valid front deck joint"),
+                                        bends: false,
+                                    },
+                                );
+                                if let Some(rear_joint) = heavy.rear_deck_joint {
+                                    let _ = physics.world.insert_connection(
+                                        rear_joint,
+                                        ConnectionSpec {
+                                            root_body: rear_peg.timber.body,
+                                            body: heavy.pad.gantry_deck.body,
+                                            root: rear_pose.position + pad_up * SCRATCH_PIER_HALF.y,
+                                            axis: pad_up,
+                                            connection: Connection::new(
+                                                HULL,
+                                                Beam::new(0.45, 0.45, deck_h * 2.0),
+                                            )
+                                            .expect("valid rear deck joint"),
+                                            bends: false,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    reset_pad_build(heavy);
+                }
+                return;
+            }
+        }
+        reset_pad_build(heavy);
 
         let world = &mut physics.world;
         if let Some(consumed) = heavy.tool.work_heavy_launch(
