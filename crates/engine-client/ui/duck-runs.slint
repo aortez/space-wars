@@ -1,25 +1,3 @@
-export struct DuckRunCardRow {
-    name: string,
-    status-label: string,
-    /// 0 = live green, 1 = paused amber, 2 = completed gold, 3 = stopped gray, 4 = failed red
-    status-tone: int,
-    managed: bool,
-    progress-frac: float,
-    progress-label: string,
-    config-tags: string,
-    stats-line: string,
-    sparkline: image,
-    is-selected: bool,
-    /// -1 if not in overlay race, else 0..3
-    race-slot: int,
-    race-color: color,
-    /// 0 = normal ("Cmp"), 1 = picked as A ("A ✓"), 2 = ready as B ("Vs A")
-    compare-role: int,
-    can-compare: bool,
-    can-pin-best: bool,
-    can-queue-resume: bool,
-}
-
 export struct DuckRaceLegendRow {
     label: string,
     value: string,
@@ -27,13 +5,16 @@ export struct DuckRaceLegendRow {
 }
 
 export struct DuckQueueItemRow {
+    /// Positive queue job ID for queue-tracked items, or `0` for standalone archive/saved runs.
     id: int,
+    run-name: string,
     label: string,
     task-label: string,
     tier-label: string,
     status-label: string,
-    /// 0 = live green, 1 = queued cyan, 2 = completed gold, 3 = yielding/early amber, 4 = skipped/stopped gray, 5 = failed red, 6 = next highlight teal
+    /// 0 = live green, 1 = queued/active cyan, 2 = completed gold, 3 = yielding/paused/early amber, 4 = skipped/stopped/saved gray, 5 = failed red, 6 = next highlight teal
     status-tone: int,
+    managed: bool,
     progress-label: string,
     progress-frac: float,
     has-progress: bool,
@@ -46,18 +27,30 @@ export struct DuckQueueItemRow {
     is-next: bool,
     is-queued: bool,
     is-paused: bool,
+    is-selected: bool,
     in-active-window: bool,
-    can-pause-toggle: bool,
     section-header: string,
+    can-pause-toggle: bool,
     can-move-up: bool,
     can-move-down: bool,
     can-remove: bool,
     can-open: bool,
+    can-pin-best: bool,
+    can-race: bool,
+    /// -1 if not in overlay race, else 0..3
+    race-slot: int,
+    race-color: color,
+    /// 0 = normal ("Cmp"), 1 = picked as A ("A ✓"), 2 = ready as B ("Vs A")
+    compare-role: int,
+    can-compare: bool,
+    can-resume: bool,
+    resume-label: string,
     end-armed: bool,
 }
 
 component RunsActionButton inherits Rectangle {
     in property <string> text;
+    in property <string> tip;
     in property <bool> enabled: true;
     in property <bool> primary: false;
     in property <bool> warn: false;
@@ -65,6 +58,7 @@ component RunsActionButton inherits Rectangle {
     in property <color> accent-dot: #00000000;
     in property <bool> show-dot: false;
     callback activated();
+    callback hovered-tip(string);
     height: 24px;
     border-radius: 4px;
     border-width: root.selected ? 2px : 1px;
@@ -91,157 +85,16 @@ component RunsActionButton inherits Rectangle {
     TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
+        changed has-hover => {
+            if (root.tip != "") {
+                root.hovered-tip(self.has-hover ? root.tip : "");
+            }
+        }
         clicked => { root.activated(); }
     }
 }
 
-component RunCardItem inherits Rectangle {
-    in property <DuckRunCardRow> card;
-    in property <bool> compact: false;
-    in property <int> card-index: 0;
-    in property <int> focus-index: -1;
-    callback open-clicked();
-    callback race-clicked();
-    callback compare-clicked();
-    callback pin-best-clicked();
-    callback queue-resume-clicked();
-
-    private property <color> status-bg: [#113a33, #3b2f16, #352b14, #1d2a36, #3e1d1a][clamp(root.card.status-tone, 0, 4)];
-    private property <color> status-border: [#2f8f78, #a8843e, #9c7a38, #4b5f70, #b0574c][clamp(root.card.status-tone, 0, 4)];
-    private property <color> status-fg: [#8be2cc, #ffe4b0, #f6d49a, #c7d5e0, #ffd3ca][clamp(root.card.status-tone, 0, 4)];
-    private property <color> bar-color: [#58c7ac, #edbd70, #f4c676, #8aa0b2, #ff8a7a][clamp(root.card.status-tone, 0, 4)];
-
-    background: root.card.is-selected ? #132838 : #101e2b;
-    border-radius: 6px;
-    border-width: root.card.is-selected ? 1.5px : 1px;
-    border-color: root.card.is-selected ? #58c7ac : root.card.race-slot >= 0 ? root.card.race-color : #223547;
-    clip: true;
-
-    VerticalLayout {
-        padding-left: 9px; padding-right: 9px;
-        padding-top: root.compact ? 5px : 7px;
-        padding-bottom: root.compact ? 5px : 7px;
-        spacing: root.compact ? 3px : 4px;
-
-        // Row 1: Run name + status pill + sparkline
-        HorizontalLayout {
-            height: 22px; spacing: 6px;
-            Text {
-                horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
-                text: root.card.name;
-                color: #f1f6f8; font-size: root.compact ? 12px : 13px; font-weight: 700;
-            }
-            if root.card.managed: Rectangle {
-                horizontal-stretch: 0;
-                height: 18px; y: 2px;
-                background: #172e42; border-color: #3a688c; border-width: 1px; border-radius: 9px;
-                HorizontalLayout {
-                    padding-left: 6px; padding-right: 6px;
-                    Text { horizontal-stretch: 0; text: "MGD"; color: #9ed8ff; font-size: 9px; font-weight: 700; vertical-alignment: center; }
-                }
-            }
-            Rectangle {
-                horizontal-stretch: 0;
-                height: 18px; y: 2px;
-                background: root.status-bg; border-color: root.status-border; border-width: 1px; border-radius: 9px;
-                HorizontalLayout {
-                    padding-left: 7px; padding-right: 7px; spacing: 4px;
-                    if root.card.status-tone == 0: Rectangle {
-                        horizontal-stretch: 0;
-                        width: 6px;
-                        Rectangle { y: (parent.height - 6px) / 2; width: 6px; height: 6px; border-radius: 3px; background: #58c7ac; }
-                    }
-                    Text {
-                        horizontal-stretch: 0;
-                        text: root.card.status-label;
-                        color: root.status-fg; font-size: 9.5px; font-weight: 700; vertical-alignment: center;
-                    }
-                }
-            }
-            Rectangle {
-                horizontal-stretch: 0;
-                width: root.compact ? 72px : 84px; height: 22px;
-                background: #09121c; border-radius: 3px; border-width: 1px; border-color: #1c2d3d;
-                Image { width: parent.width; height: parent.height; source: root.card.sparkline; image-fit: fill; }
-            }
-        }
-
-        // Row 2: Progress bar + gen/speed
-        HorizontalLayout {
-            height: 15px; spacing: 8px;
-            Rectangle {
-                horizontal-stretch: 1;
-                Rectangle {
-                    y: (parent.height - 4px) / 2; width: parent.width; height: 4px;
-                    background: #1d3041; border-radius: 2px;
-                    Rectangle {
-                        x: 0px; y: 0px;
-                        width: parent.width * clamp(root.card.progress-frac, 0, 1);
-                        height: parent.height; border-radius: 2px;
-                        background: root.bar-color;
-                    }
-                }
-            }
-            Text {
-                text: root.card.progress-label;
-                color: #c2d6e3; font-size: 10.5px; font-weight: 600;
-                vertical-alignment: center;
-            }
-        }
-
-        // Row 3: Config + champion/behavior summary
-        HorizontalLayout {
-            height: 15px; spacing: 6px;
-            Text {
-                horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
-                text: root.card.config-tags + (root.card.stats-line != "" ? " · " + root.card.stats-line : "");
-                color: #9cb4c5; font-size: 10px;
-            }
-        }
-
-        // Row 4: Action buttons (Open, Race, Cmp A/B)
-        HorizontalLayout {
-            height: 23px; spacing: 6px;
-            RunsActionButton {
-                horizontal-stretch: 1; height: 23px;
-                text: root.card.is-selected ? "Watching" : "Open";
-                primary: root.card.is-selected;
-                selected: root.card-index < 6 && root.focus-index == 48 + root.card-index;
-                activated => { root.open-clicked(); }
-            }
-            RunsActionButton {
-                width: root.compact ? 68px : 78px; height: 23px;
-                text: "Race";
-                primary: root.card.race-slot >= 0;
-                show-dot: root.card.race-slot >= 0;
-                accent-dot: root.card.race-color;
-                selected: root.card-index < 6 && root.focus-index == 54 + root.card-index;
-                activated => { root.race-clicked(); }
-            }
-            RunsActionButton {
-                width: root.compact ? 62px : 70px; height: 23px;
-                text: root.card.compare-role == 1 ? "A ✓" : root.card.compare-role == 2 ? "Vs A" : "Cmp";
-                primary: root.card.compare-role > 0;
-                enabled: root.card.can-compare;
-                selected: root.card-index < 6 && root.focus-index == 60 + root.card-index;
-                activated => { root.compare-clicked(); }
-            }
-            if root.card.can-pin-best: RunsActionButton {
-                width: root.compact ? 42px : 48px; height: 23px;
-                text: "Best";
-                selected: root.card-index < 6 && root.focus-index == 121 + root.card-index;
-                activated => { root.pin-best-clicked(); }
-            }
-            if root.card.can-queue-resume: RunsActionButton {
-                width: 40px; height: 23px;
-                text: "+Q";
-                activated => { root.queue-resume-clicked(); }
-            }
-        }
-    }
-}
-
-component QueueItemCard inherits Rectangle {
+component ManagerItemCard inherits Rectangle {
     in property <DuckQueueItemRow> item;
     in property <bool> compact: false;
     in property <bool> can-edit: false;
@@ -251,20 +104,39 @@ component QueueItemCard inherits Rectangle {
     callback move-down();
     callback remove-clicked();
     callback open-clicked();
+    callback pin-best-clicked();
+    callback race-clicked();
+    callback compare-clicked();
+    callback resume-clicked();
     callback toggle-pause();
     callback cancel-yield();
     callback switch-now();
+    callback hovered-tip(string);
 
     private property <color> status-bg: [#113a33, #133146, #352b14, #3b2f16, #1d2a36, #3e1d1a, #103a47][clamp(root.item.status-tone, 0, 6)];
     private property <color> status-border: [#2f8f78, #3d8bb0, #9c7a38, #c4913f, #4b5f70, #b0574c, #49b8d4][clamp(root.item.status-tone, 0, 6)];
     private property <color> status-fg: [#8be2cc, #9ee4ff, #f6d49a, #ffe4b0, #c7d5e0, #ffd3ca, #a6f0ff][clamp(root.item.status-tone, 0, 6)];
     private property <color> bar-color: [#58c7ac, #5aa9d6, #f4c676, #edbd70, #8aa0b2, #ff8a7a, #63d8e8][clamp(root.item.status-tone, 0, 6)];
-    private property <bool> show-row-actions: root.can-edit && (root.item.is-active || root.item.is-queued);
+    private property <bool> show-queue-controls: root.can-edit && (root.item.is-active || root.item.is-queued);
+    private property <bool> show-any-actions: self.show-queue-controls || root.item.can-open || root.item.can-pin-best || root.item.can-race || root.item.can-compare || root.item.can-resume;
 
-    background: root.item.is-yielding ? #1f1b13 : root.item.is-paused ? #171a22 : root.item.is-active ? #122836 : root.item.is-next ? #102736 : #101e2b;
+    background: root.item.is-yielding ? #1f1b13
+        : root.item.is-paused ? #171a22
+        : root.item.is-selected ? #13293a
+        : root.item.is-active ? #122836
+        : root.item.is-next ? #102736
+        : #101e2b;
     border-radius: 6px;
-    border-width: (root.item.is-active || root.item.is-next) ? 1.5px : 1px;
-    border-color: root.item.is-yielding ? #d99b43 : root.item.is-paused ? #7a6233 : root.item.is-active ? #58c7ac : root.item.is-next ? #52c4e0 : root.item.in-active-window ? #2f5b78 : root.item.is-queued ? #253d52 : #203242;
+    border-width: (root.item.is-active || root.item.is-next || root.item.is-selected) ? 1.5px : 1px;
+    border-color: root.item.is-yielding ? #d99b43
+        : root.item.is-paused ? #7a6233
+        : root.item.race-slot >= 0 ? root.item.race-color
+        : root.item.is-selected ? #58c7ac
+        : root.item.is-active ? #58c7ac
+        : root.item.is-next ? #52c4e0
+        : root.item.in-active-window ? #2f5b78
+        : root.item.is-queued ? #253d52
+        : #203242;
     clip: true;
 
     VerticalLayout {
@@ -273,7 +145,7 @@ component QueueItemCard inherits Rectangle {
         padding-bottom: root.compact ? 6px : 7px;
         spacing: root.compact ? 4px : 5px;
 
-        // Row 1: Status pill + label + task/tier + sparkline (or compact progress) + row actions when no progress bar
+        // Row 1: Status pill + label + task/tier + sparkline (or compact progress)
         HorizontalLayout {
             height: 24px; spacing: 6px;
             Rectangle {
@@ -294,9 +166,18 @@ component QueueItemCard inherits Rectangle {
                     }
                 }
             }
+            if root.item.managed && root.item.id == 0: Rectangle {
+                horizontal-stretch: 0;
+                height: 18px; y: 3px;
+                background: #172e42; border-color: #3a688c; border-width: 1px; border-radius: 9px;
+                HorizontalLayout {
+                    padding-left: 6px; padding-right: 6px;
+                    Text { horizontal-stretch: 0; text: "MGD"; color: #9ed8ff; font-size: 9px; font-weight: 700; vertical-alignment: center; }
+                }
+            }
             Text {
                 horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
-                text: "#" + root.item.id + " · " + root.item.label;
+                text: root.item.id > 0 ? ("#" + root.item.id + " · " + root.item.label) : root.item.label;
                 color: #f1f6f8; font-size: root.compact ? 11.5px : 12.5px; font-weight: 700;
             }
             Text {
@@ -315,47 +196,12 @@ component QueueItemCard inherits Rectangle {
                 background: #09121c; border-radius: 3px; border-width: 1px; border-color: #1c2d3d;
                 Image { width: parent.width; height: parent.height; source: root.item.sparkline; image-fit: fill; }
             }
-            if (root.show-row-actions || root.item.can-open) && !root.item.has-progress: HorizontalLayout {
-                horizontal-stretch: 0; spacing: 4px; alignment: center;
-                if root.item.can-open: RunsActionButton {
-                    width: 48px; height: 24px; text: "Watch";
-                    selected: root.row-index < 6 && root.focus-index == 99 + root.row-index;
-                    activated => { root.open-clicked(); }
-                }
-                if root.show-row-actions && root.item.can-pause-toggle && !root.item.is-yielding: RunsActionButton {
-                    width: root.compact ? 28px : 52px; height: 24px;
-                    text: root.item.is-paused ? (root.compact ? "▶" : "Resume") : (root.compact ? "‖" : "Pause");
-                    primary: root.item.is-paused;
-                    selected: root.row-index < 6 && root.focus-index == 108 + root.row-index;
-                    activated => { root.toggle-pause(); }
-                }
-                if root.show-row-actions: RunsActionButton {
-                    width: 26px; height: 24px; text: "↑";
-                    enabled: root.item.can-move-up;
-                    selected: root.row-index < 6 && root.focus-index == 79 + root.row-index;
-                    activated => { root.move-up(); }
-                }
-                if root.show-row-actions: RunsActionButton {
-                    width: 26px; height: 24px; text: "↓";
-                    enabled: root.item.can-move-down;
-                    selected: root.row-index < 6 && root.focus-index == 85 + root.row-index;
-                    activated => { root.move-down(); }
-                }
-                if root.show-row-actions: RunsActionButton {
-                    width: root.item.end-armed ? 44px : 26px; height: 24px;
-                    text: root.item.end-armed ? "End?" : "×";
-                    warn: root.item.end-armed;
-                    enabled: root.item.can-remove;
-                    selected: root.row-index < 6 && root.focus-index == 91 + root.row-index;
-                    activated => { root.remove-clicked(); }
-                }
-            }
         }
 
-        // Row 2 (active or previously parked/resumable jobs): Progress bar + progress/budget label + row actions
-        if root.item.has-progress: HorizontalLayout {
+        // Row 2: Progress bar + progress label + unified action buttons
+        if root.item.has-progress || root.show-any-actions: HorizontalLayout {
             height: 24px; spacing: 8px;
-            Rectangle {
+            if root.item.has-progress: Rectangle {
                 horizontal-stretch: 1;
                 Rectangle {
                     y: (parent.height - 5px) / 2; width: parent.width; height: 5px;
@@ -368,62 +214,115 @@ component QueueItemCard inherits Rectangle {
                     }
                 }
             }
-            Text {
+            if !root.item.has-progress: Rectangle { horizontal-stretch: 1; }
+            if root.item.has-progress: Text {
                 horizontal-stretch: 0; vertical-alignment: center;
                 text: root.item.progress-label;
                 color: #d7e7f2; font-size: 10.5px; font-weight: 600;
             }
-            if root.show-row-actions || root.item.can-open: HorizontalLayout {
+            if root.show-any-actions: HorizontalLayout {
                 horizontal-stretch: 0; spacing: 4px; alignment: center;
-                if root.item.can-open: RunsActionButton {
-                    width: 48px; height: 24px; text: "Watch";
+                if root.item.can-open || root.item.is-selected: RunsActionButton {
+                    width: root.item.is-selected ? 64px : 48px; height: 24px;
+                    text: root.item.is-selected ? "Watching" : "Watch";
+                    primary: root.item.is-selected;
+                    enabled: root.item.can-open;
+                    tip: root.item.is-selected ? "Currently displayed on the main screen" : "Open this run on the main screen to view its live replay and charts";
                     selected: root.row-index < 6 && root.focus-index == 99 + root.row-index;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.open-clicked(); }
                 }
-                if root.show-row-actions && root.item.is-yielding: RunsActionButton {
+                if root.item.can-pin-best: RunsActionButton {
+                    width: 42px; height: 24px; text: "Best";
+                    tip: "Pin this run's champion to the Right (Best) replay pane";
+                    selected: root.row-index < 6 && root.focus-index == 121 + root.row-index;
+                    hovered-tip(t) => { root.hovered-tip(t); }
+                    activated => { root.pin-best-clicked(); }
+                }
+                if root.item.can-race: RunsActionButton {
+                    width: root.compact ? 50px : 58px; height: 24px; text: "Race";
+                    primary: root.item.race-slot >= 0;
+                    show-dot: root.item.race-slot >= 0;
+                    accent-dot: root.item.race-color;
+                    tip: "Add or remove this run from the Overlay Race comparison chart";
+                    selected: root.row-index < 6 && root.focus-index == 54 + root.row-index;
+                    hovered-tip(t) => { root.hovered-tip(t); }
+                    activated => { root.race-clicked(); }
+                }
+                if root.item.can-compare: RunsActionButton {
+                    width: root.compact ? 44px : 50px; height: 24px;
+                    text: root.item.compare-role == 1 ? "A ✓" : root.item.compare-role == 2 ? "Vs A" : "Cmp";
+                    primary: root.item.compare-role > 0;
+                    tip: root.item.compare-role == 1 ? "Selected as Champion A — pick another run to compare side by side" : root.item.compare-role == 2 ? "Race this champion side by side against Champion A on the same course" : "Pick as Champion A to compare against another run on the same course";
+                    selected: root.row-index < 6 && root.focus-index == 60 + root.row-index;
+                    hovered-tip(t) => { root.hovered-tip(t); }
+                    activated => { root.compare-clicked(); }
+                }
+                if root.item.can-resume: RunsActionButton {
+                    width: root.compact ? 56px : 64px; height: 24px;
+                    text: root.item.resume-label != "" ? root.item.resume-label : "Resume";
+                    primary: true;
+                    tip: "Re-queue this run from its saved checkpoint to continue or extend training";
+                    selected: root.row-index < 6 && root.focus-index == 48 + root.row-index;
+                    hovered-tip(t) => { root.hovered-tip(t); }
+                    activated => { root.resume-clicked(); }
+                }
+                if root.show-queue-controls && root.item.is-yielding: RunsActionButton {
                     width: root.compact ? 68px : 78px; height: 24px;
                     text: "Switch now";
                     warn: true;
+                    tip: "Abort the in-progress generation now and switch immediately";
                     selected: root.focus-index == 98;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.switch-now(); }
                 }
-                if root.show-row-actions && root.item.is-yielding: RunsActionButton {
+                if root.show-queue-controls && root.item.is-yielding: RunsActionButton {
                     width: 54px; height: 24px;
                     text: "Cancel";
+                    tip: "Cancel the pending switch and keep this job running";
                     selected: root.focus-index == 97;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.cancel-yield(); }
                 }
-                if root.show-row-actions && root.item.can-pause-toggle && !root.item.is-yielding: RunsActionButton {
+                if root.show-queue-controls && root.item.can-pause-toggle && !root.item.is-yielding: RunsActionButton {
                     width: root.compact ? 28px : 52px; height: 24px;
                     text: root.item.is-paused ? (root.compact ? "▶" : "Resume") : (root.compact ? "‖" : "Pause");
                     primary: root.item.is-paused;
+                    tip: root.item.is-paused ? "Resume this job in its rotation slot" : "Pause this job in place (skips it in rotation without pulling backlog in)";
                     selected: root.row-index < 6 && root.focus-index == 108 + root.row-index;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.toggle-pause(); }
                 }
-                if root.show-row-actions: RunsActionButton {
+                if root.show-queue-controls: RunsActionButton {
                     width: 26px; height: 24px; text: "↑";
                     enabled: root.item.can-move-up;
+                    tip: "Move this job one slot earlier (above divider enters Active Rotation)";
                     selected: root.row-index < 6 && root.focus-index == 79 + root.row-index;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.move-up(); }
                 }
-                if root.show-row-actions: RunsActionButton {
+                if root.show-queue-controls: RunsActionButton {
                     width: 26px; height: 24px; text: "↓";
                     enabled: root.item.can-move-down;
+                    tip: "Move this job one slot later (below divider moves to Waiting Backlog)";
                     selected: root.row-index < 6 && root.focus-index == 85 + root.row-index;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.move-down(); }
                 }
-                if root.show-row-actions: RunsActionButton {
+                if root.show-queue-controls: RunsActionButton {
                     width: root.item.end-armed ? 44px : 26px; height: 24px;
                     text: root.item.end-armed ? "End?" : "×";
                     warn: root.item.end-armed;
                     enabled: root.item.can-remove;
+                    tip: root.item.is-active ? "End this active job after its current generation (click twice to confirm)" : "Remove this job from the queue";
                     selected: root.row-index < 6 && root.focus-index == 91 + root.row-index;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.remove-clicked(); }
                 }
             }
         }
 
-        // Row 3 (optional telemetry line for live / yielding / resumable jobs)
+        // Row 3 (optional telemetry line for live / yielding / resumable / saved runs)
         if root.item.stats-line != "": Text {
             height: 15px; vertical-alignment: center; overflow: elide;
             text: root.item.stats-line;
@@ -431,7 +330,7 @@ component QueueItemCard inherits Rectangle {
             font-size: 10px; font-weight: 600;
         }
 
-        // Detail / stops / run dir / error line
+        // Row 4: Detail / stops / run dir / error line
         if root.item.detail-line != "": Text {
             height: 15px; vertical-alignment: center; overflow: elide;
             text: root.item.detail-line;
@@ -447,7 +346,6 @@ export component DuckRunsPanel inherits Rectangle {
     in property <string> status-text;
     in property <string> error-text;
     in property <string> compare-a-label;
-    in property <[DuckRunCardRow]> cards;
     in property <string> runs-filter-label: "All";
     in property <string> race-metric-label: "Progress";
     in property <string> race-y-top: "100%";
@@ -455,7 +353,7 @@ export component DuckRunsPanel inherits Rectangle {
     in property <string> race-empty-text;
     in property <image> race-plot;
     in property <[DuckRaceLegendRow]> race-legend;
-    in property <bool> queue-tab: false;
+    in property <bool> race-chart-open: false;
     in property <bool> queue-available: false;
     in property <bool> queue-can-edit: false;
     in property <int> queue-count: 0;
@@ -476,19 +374,19 @@ export component DuckRunsPanel inherits Rectangle {
     callback toggle-metric();
     callback clear-race();
     callback cycle-runs-filter();
+    callback toggle-race-chart();
     callback open-run(int);
     callback toggle-race(int);
     callback pick-compare(int);
     callback pin-best(int);
     callback clear-compare();
     callback race-plot-resized(length, length);
-    callback toggle-queue-tab();
     callback queue-cycle-recipe();
     callback queue-cycle-gens();
     callback queue-cycle-budget();
     callback queue-toggle-analyze();
     callback queue-add-train();
-    callback queue-resume-run(int);
+    callback queue-resume-row(int);
     callback queue-cancel-yield();
     callback queue-switch-now();
     callback queue-toggle-pause-after();
@@ -498,51 +396,45 @@ export component DuckRunsPanel inherits Rectangle {
     callback queue-move-up(int);
     callback queue-move-down(int);
     callback queue-remove(int);
-    callback queue-open-run(int);
     callback queue-toggle-pause(int);
     callback queue-custom-new();
+    callback hovered-tip(string);
     callback close();
 
     private property <bool> wide: self.width >= 760px;
-    private property <bool> two-col: self.width >= 960px;
     private property <length> body-y: 52px;
     private property <length> body-h: max(80px, self.height - self.body-y - 2px);
-    private property <length> race-h: self.wide ? clamp(self.body-h * 0.40, 192px, 272px) : 148px;
-    private property <length> queue-ctrl-h: self.wide ? 78px : 84px;
-    private property <length> queue-list-y: self.body-y + self.queue-ctrl-h + 8px;
+    private property <length> race-h: root.race-chart-open ? (self.wide ? clamp(self.body-h * 0.34, 168px, 232px) : 140px) : 0px;
+    private property <length> race-gap: root.race-chart-open ? 8px : 0px;
+    private property <length> queue-ctrl-y: self.body-y + self.race-h + self.race-gap;
+    private property <length> queue-ctrl-h: root.queue-available ? (self.wide ? 76px : 82px) : 0px;
+    private property <length> queue-ctrl-gap: root.queue-available ? 8px : 0px;
+    private property <length> queue-list-y: self.queue-ctrl-y + self.queue-ctrl-h + self.queue-ctrl-gap;
     private property <length> queue-list-h: max(60px, self.height - self.queue-list-y - 2px);
-    private property <length> list-y: self.body-y + self.race-h + (self.wide ? 10px : 6px);
-    private property <length> list-h: max(80px, self.height - self.list-y - 2px);
-    private property <length> col-gap: 10px;
-    private property <length> row-gap: self.wide ? 8px : 6px;
-    private property <length> card-h: self.wide ? 98px : 90px;
     private property <length> scroll-w: self.width - 8px;
-    private property <length> card-w: self.two-col ? (self.scroll-w - self.col-gap) / 2 : self.scroll-w;
-    private property <int> num-rows: self.two-col ? Math.ceil(root.cards.length / 2) : root.cards.length;
-    private property <length> content-h: max(0px, self.num-rows * (self.card-h + self.row-gap));
 
     changed focus-index => {
-        if ((root.focus-index >= 48 && root.focus-index <= 65) || (root.focus-index >= 121 && root.focus-index <= 126)) {
+        if ((root.focus-index >= 48 && root.focus-index <= 65)
+            || (root.focus-index >= 79 && root.focus-index <= 126
+                && root.focus-index != 97
+                && root.focus-index != 98
+                && root.focus-index != 105
+                && root.focus-index != 106
+                && root.focus-index != 107
+                && root.focus-index != 114
+                && root.focus-index != 115
+                && root.focus-index != 116
+                && !(root.focus-index >= 117 && root.focus-index <= 120)))
+        {
             let idx = root.focus-index >= 121 ? root.focus-index - 121
-                : root.focus-index >= 60 ? root.focus-index - 60
-                : root.focus-index >= 54 ? root.focus-index - 54
-                : root.focus-index - 48;
-            let row = root.two-col ? Math.floor(idx / 2) : idx;
-            let top = row * (root.card-h + root.row-gap);
-            let bot = top + root.card-h;
-            if (-cards-scroll.viewport-y > top) {
-                cards-scroll.viewport-y = -top;
-            } else if (-cards-scroll.viewport-y + cards-scroll.height < bot) {
-                cards-scroll.viewport-y = cards-scroll.height - bot;
-            }
-            let limit = max(0px, cards-scroll.viewport-height - cards-scroll.height);
-            cards-scroll.viewport-y = max(-limit, min(0px, cards-scroll.viewport-y));
-        } else if (root.focus-index >= 79 && root.focus-index <= 113 && root.focus-index != 97 && root.focus-index != 98 && root.focus-index != 105 && root.focus-index != 106 && root.focus-index != 107) {
-            let idx = root.focus-index >= 108 ? root.focus-index - 108
+                : root.focus-index >= 108 ? root.focus-index - 108
                 : root.focus-index >= 99 ? root.focus-index - 99
                 : root.focus-index >= 91 ? root.focus-index - 91
                 : root.focus-index >= 85 ? root.focus-index - 85
-                : root.focus-index - 79;
+                : root.focus-index >= 79 ? root.focus-index - 79
+                : root.focus-index >= 60 ? root.focus-index - 60
+                : root.focus-index >= 54 ? root.focus-index - 54
+                : root.focus-index - 48;
             let approx-row-h = 84px;
             let top = idx * approx-row-h;
             let bot = top + approx-row-h;
@@ -563,27 +455,28 @@ export component DuckRunsPanel inherits Rectangle {
         x: 0px; y: 0px; width: parent.width; height: 28px; spacing: 8px;
         Text {
             horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
-            text: (root.queue-tab ? "Queue" : "Runs") + (root.host-label != "" ? " · " + root.host-label : "");
+            text: (root.queue-available ? "Training Manager" : "Saved Runs") + (root.host-label != "" ? " · " + root.host-label : "");
             color: #f1f6f8; font-size: root.wide ? 19px : 16px; font-weight: 700;
         }
-        if root.queue-available || root.queue-items.length > 0: HorizontalLayout {
-            horizontal-stretch: 0; spacing: 4px;
-            RunsActionButton {
-                width: root.wide ? 78px : 64px; height: 24px;
-                text: "Runs (" + root.cards.length + ")";
-                primary: !root.queue-tab;
-                selected: root.queue-tab && root.focus-index == 71;
-                activated => { if root.queue-tab { root.toggle-queue-tab(); } }
-            }
-            RunsActionButton {
-                width: root.wide ? 86px : 70px; height: 24px;
-                text: "Queue (" + root.queue-count + ")";
-                primary: root.queue-tab;
-                selected: !root.queue-tab && root.focus-index == 71;
-                activated => { if !root.queue-tab { root.toggle-queue-tab(); } }
-            }
+        RunsActionButton {
+            width: root.wide ? 104px : 84px; height: 24px;
+            text: "Show: " + root.runs-filter-label + " ›";
+            primary: root.runs-filter-label != "All";
+            tip: "Filter trainings by status or organism (All, Active, Duck, Crow, Tank)";
+            selected: root.focus-index == 116;
+            hovered-tip(t) => { root.hovered-tip(t); }
+            activated => { root.cycle-runs-filter(); }
         }
-        if !root.queue-tab && root.compare-a-label != "": Rectangle {
+        RunsActionButton {
+            width: root.wide ? 116px : 92px; height: 24px;
+            text: "Race Chart (" + root.race-legend.length + "/4)";
+            primary: root.race-chart-open;
+            tip: "Expand or collapse the 4-run learning-curve comparison chart";
+            selected: root.focus-index == 71;
+            hovered-tip(t) => { root.hovered-tip(t); }
+            activated => { root.toggle-race-chart(); }
+        }
+        if root.compare-a-label != "": Rectangle {
             horizontal-stretch: 0;
             height: 24px;
             background: #173446; border-color: #4ca3b8; border-width: 1px; border-radius: 4px;
@@ -596,14 +489,18 @@ export component DuckRunsPanel inherits Rectangle {
                 }
             }
         }
-        if !root.queue-tab && root.compare-a-label != "": RunsActionButton {
+        if root.compare-a-label != "": RunsActionButton {
             width: 62px; text: "Clear A";
+            tip: "Cancel the pending Champion A vs B comparison";
             selected: root.focus-index == 47;
+            hovered-tip(t) => { root.hovered-tip(t); }
             activated => { root.clear-compare(); }
         }
         RunsActionButton {
             width: 60px; text: "Close";
+            tip: "Return to the live training replay and charts";
             selected: root.focus-index == 46;
+            hovered-tip(t) => { root.hovered-tip(t); }
             activated => { root.close(); }
         }
     }
@@ -614,17 +511,17 @@ export component DuckRunsPanel inherits Rectangle {
         vertical-alignment: center; overflow: elide;
         text: root.error-text != ""
             ? root.error-text
-            : root.queue-tab
-                ? root.queue-summary
-                : root.status-text != ""
-                    ? root.status-text
+            : root.status-text != ""
+                ? root.status-text
+                : root.queue-available && root.queue-summary != ""
+                    ? root.queue-summary
                     : root.summary-line;
         color: root.error-text != "" ? #ff9e8e : root.status-text != "" ? #edbd70 : #a6bac9;
         font-size: 11px;
     }
 
-    // Pinned Overlay Race Chart Card (Runs tab)
-    if !root.queue-tab: Rectangle {
+    // Collapsible Overlay Race Chart Card
+    if root.race-chart-open: Rectangle {
         x: 0px; y: root.body-y; width: parent.width; height: root.race-h;
         background: #101e2b; border-radius: 6px; border-width: 1px; border-color: #203445; clip: true;
 
@@ -636,22 +533,19 @@ export component DuckRunsPanel inherits Rectangle {
                 color: #eef4f6; font-size: root.wide ? 13.5px : 12px; font-weight: 700;
             }
             RunsActionButton {
-                width: root.wide ? 104px : 84px; height: 24px;
-                text: "Show: " + root.runs-filter-label + " ›";
-                primary: root.runs-filter-label != "All";
-                selected: root.focus-index == 116;
-                activated => { root.cycle-runs-filter(); }
-            }
-            RunsActionButton {
                 width: root.wide ? 124px : 108px; height: 24px;
                 text: "Metric: " + root.race-metric-label + " ›";
+                tip: "Cycle the plotted metric (Progress, Champ Exits, Pop Exits, Falls, Run)";
                 selected: root.focus-index == 44;
+                hovered-tip(t) => { root.hovered-tip(t); }
                 activated => { root.toggle-metric(); }
             }
             RunsActionButton {
                 width: 64px; height: 24px;
                 text: root.race-legend.length > 0 ? "Clear" : "Top 4";
+                tip: root.race-legend.length > 0 ? "Clear all runs from the Overlay Race chart" : "Auto-fill the chart with the top 4 runs";
                 selected: root.focus-index == 45;
+                hovered-tip(t) => { root.hovered-tip(t); }
                 activated => { root.clear-race(); }
             }
         }
@@ -712,52 +606,9 @@ export component DuckRunsPanel inherits Rectangle {
         }
     }
 
-    // Scrollable Run Cards list / 2-column grid (Runs tab)
-    cards-scroll := Flickable {
-        visible: !root.queue-tab;
-        x: 0px; y: root.list-y; width: root.scroll-w; height: root.list-h;
-        viewport-width: self.width;
-        viewport-height: max(self.height, root.content-h);
-
-        if root.cards.length == 0: Text {
-            width: parent.width; height: parent.height;
-            horizontal-alignment: center; vertical-alignment: center;
-            text: "No training runs discovered yet";
-            color: #88a0b2; font-size: 12px;
-        }
-
-        for card[index] in root.cards: RunCardItem {
-            x: root.two-col ? Math.mod(index, 2) * (root.card-w + root.col-gap) : 0px;
-            y: (root.two-col ? Math.floor(index / 2) : index) * (root.card-h + root.row-gap);
-            width: root.card-w;
-            height: root.card-h;
-            card: card;
-            compact: !root.wide;
-            card-index: index;
-            focus-index: root.focus-index;
-            open-clicked => { root.open-run(index); }
-            race-clicked => { root.toggle-race(index); }
-            compare-clicked => { root.pick-compare(index); }
-            pin-best-clicked => { root.pin-best(index); }
-            queue-resume-clicked => { root.queue-resume-run(index); }
-        }
-    }
-
-    // Subtle scrollbar when cards overflow
-    if !root.queue-tab && cards-scroll.viewport-height > cards-scroll.height: Rectangle {
-        x: parent.width - 4px; y: root.list-y; width: 3px; height: root.list-h;
-        background: #1b2c3d; border-radius: 1.5px;
-        Rectangle {
-            width: parent.width;
-            height: max(18px, parent.height * cards-scroll.height / cards-scroll.viewport-height);
-            y: (parent.height - self.height) * clamp(-cards-scroll.viewport-y / max(1px, cards-scroll.viewport-height - cards-scroll.height), 0, 1);
-            background: #58a8c7; border-radius: 1.5px;
-        }
-    }
-
-    // Queue Controls & Quick-Enqueue Card (Queue tab)
-    if root.queue-tab: Rectangle {
-        x: 0px; y: root.body-y; width: parent.width; height: root.queue-ctrl-h;
+    // Queue Controls & Quick-Enqueue Card (when managed remote queue is available)
+    if root.queue-available: Rectangle {
+        x: 0px; y: root.queue-ctrl-y; width: parent.width; height: root.queue-ctrl-h;
         background: #101e2b; border-radius: 6px; border-width: 1px; border-color: #203445; clip: true;
 
         VerticalLayout {
@@ -783,14 +634,18 @@ export component DuckRunsPanel inherits Rectangle {
                     text: root.queue-slots-label + " ›";
                     primary: root.queue-active-slots > 1;
                     enabled: root.queue-can-edit;
+                    tip: "Set how many top queue slots time-slice together (FIFO 1, Top 2, 3, 4, or 6)";
                     selected: root.focus-index == 106;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-cycle-slots(); }
                 }
                 if root.queue-active-slots > 1: RunsActionButton {
                     width: root.wide ? 86px : 64px; height: 24px;
                     text: (root.wide ? "Slice " : "") + root.queue-slice-label + " ›";
                     enabled: root.queue-can-edit;
+                    tip: "Cycle wall-clock time slice per turn across active jobs (5m, 10m, 15m, 30m, 60m)";
                     selected: root.focus-index == 107;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-cycle-slice(); }
                 }
                 RunsActionButton {
@@ -803,14 +658,22 @@ export component DuckRunsPanel inherits Rectangle {
                     primary: (!root.queue-has-active && root.queue-count > 0) || !root.queue-pause-after;
                     warn: root.queue-has-active && root.queue-pause-after;
                     enabled: root.queue-can-edit;
+                    tip: !root.queue-has-active && root.queue-count > 0
+                        ? "Start draining the queue now"
+                        : root.queue-pause-after
+                            ? "Queue will pause when the current job finishes — click to auto-advance"
+                            : "Queue auto-advances when jobs finish — click to hold after the current job";
                     selected: root.focus-index == 72;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-toggle-pause-after(); }
                 }
                 RunsActionButton {
                     width: root.wide ? 86px : 62px; height: 24px;
                     text: root.wide ? "Clear queued" : "Clear";
                     enabled: root.queue-can-edit && root.queue-count > 0;
+                    tip: "Remove all pending queued jobs without stopping the live job";
                     selected: root.focus-index == 73;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-clear(); }
                 }
             }
@@ -820,21 +683,27 @@ export component DuckRunsPanel inherits Rectangle {
                     horizontal-stretch: 1; height: 24px;
                     text: root.queue-draft-recipe + " ›";
                     enabled: root.queue-can-edit;
+                    tip: "Choose which organism recipe to enqueue";
                     selected: root.focus-index == 74;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-cycle-recipe(); }
                 }
                 RunsActionButton {
                     width: root.wide ? 84px : 66px; height: 24px;
                     text: root.queue-draft-gens + " ›";
                     enabled: root.queue-can-edit;
+                    tip: "Target generations for a new job (also used when extending a Done run)";
                     selected: root.focus-index == 75;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-cycle-gens(); }
                 }
                 RunsActionButton {
                     width: root.wide ? 92px : 72px; height: 24px;
                     text: root.queue-draft-budget + " ›";
                     enabled: root.queue-can-edit;
+                    tip: "Optional active wall-clock time cap for the new job";
                     selected: root.focus-index == 76;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-cycle-budget(); }
                 }
                 if root.wide: RunsActionButton {
@@ -842,7 +711,9 @@ export component DuckRunsPanel inherits Rectangle {
                     text: root.queue-draft-analyze ? "Analyze: On" : "Analyze: Off";
                     primary: root.queue-draft-analyze;
                     enabled: root.queue-can-edit;
+                    tip: "Automatically generate a post-run analysis report when this job completes";
                     selected: root.focus-index == 77;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-toggle-analyze(); }
                 }
                 RunsActionButton {
@@ -850,23 +721,26 @@ export component DuckRunsPanel inherits Rectangle {
                     text: "+ Enqueue";
                     primary: true;
                     enabled: root.queue-can-edit;
+                    tip: "Append a new training job with the selected recipe, generations, and cap";
                     selected: root.focus-index == 78;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-add-train(); }
                 }
                 RunsActionButton {
                     width: root.wide ? 78px : 62px; height: 24px;
                     text: "+ Custom…";
                     enabled: root.queue-can-edit;
+                    tip: "Open the full New Run form to customize population, seed, and course mix";
                     selected: root.focus-index == 105;
+                    hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-custom-new(); }
                 }
             }
         }
     }
 
-    // Scrollable FIFO Queue Items (Queue tab)
+    // Unified Scrollable Training List (Active Rotation · Backlog · Completed & Archive)
     queue-scroll := Flickable {
-        visible: root.queue-tab;
         x: 0px; y: root.queue-list-y; width: root.scroll-w; height: root.queue-list-h;
         viewport-width: self.width;
         viewport-height: max(self.height, queue-stack.preferred-height);
@@ -875,8 +749,8 @@ export component DuckRunsPanel inherits Rectangle {
             width: parent.width; height: parent.height;
             horizontal-alignment: center; vertical-alignment: center;
             text: root.queue-available
-                ? "Queue is empty · Use + Enqueue above, +Q on a run card, or `engine-agent queue add-train`"
-                : "Connect to a managed remote trainer (`engine-agent serve`) to manage the FIFO queue";
+                ? "No trainings yet · Use + Enqueue above or `engine-agent queue add-train`"
+                : "No saved training runs discovered yet";
             color: #88a0b2; font-size: 11.5px; wrap: word-wrap;
         }
 
@@ -905,7 +779,7 @@ export component DuckRunsPanel inherits Rectangle {
                         }
                     }
                 }
-                QueueItemCard {
+                ManagerItemCard {
                     width: parent.width;
                     item: item;
                     compact: !root.wide;
@@ -915,16 +789,21 @@ export component DuckRunsPanel inherits Rectangle {
                     move-up => { root.queue-move-up(index); }
                     move-down => { root.queue-move-down(index); }
                     remove-clicked => { root.queue-remove(index); }
-                    open-clicked => { root.queue-open-run(index); }
+                    open-clicked => { root.open-run(index); }
+                    pin-best-clicked => { root.pin-best(index); }
+                    race-clicked => { root.toggle-race(index); }
+                    compare-clicked => { root.pick-compare(index); }
+                    resume-clicked => { root.queue-resume-row(index); }
                     toggle-pause => { root.queue-toggle-pause(index); }
                     cancel-yield => { root.queue-cancel-yield(); }
                     switch-now => { root.queue-switch-now(); }
+                    hovered-tip(t) => { root.hovered-tip(t); }
                 }
             }
         }
     }
 
-    if root.queue-tab && queue-scroll.viewport-height > queue-scroll.height: Rectangle {
+    if queue-scroll.viewport-height > queue-scroll.height: Rectangle {
         x: parent.width - 4px; y: root.queue-list-y; width: 3px; height: root.queue-list-h;
         background: #1b2c3d; border-radius: 1.5px;
         Rectangle {

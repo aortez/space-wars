@@ -3,7 +3,7 @@
 //! two-click Run A vs Run B champion playback.
 
 use super::plot::{self, CHAMP, COURSE, MEAN, RACE_COLORS, RED, RaceMetric, RaceSeries};
-use crate::{DuckActiveChipRow, DuckQueueItemRow, DuckRaceLegendRow, DuckRunCardRow, MainWindow};
+use crate::{DuckActiveChipRow, DuckQueueItemRow, DuckRaceLegendRow, MainWindow};
 use engine_agent::{
     creature_task::CreatureCase,
     remote::{
@@ -98,18 +98,32 @@ impl RunsFilter {
     }
 }
 
+struct DisplayedManagerRow {
+    queue_id: Option<u64>,
+    run_name: Option<String>,
+    label: Option<String>,
+    completed: u32,
+    target_generations: u32,
+    stop: QueueStopConditions,
+    auto_analyze: bool,
+    curriculum_tier: Option<u8>,
+    stopped_early: bool,
+}
+
 pub(super) struct RunsDashboardState {
     pub open: bool,
     epoch: u64,
     host_label: String,
     pub runs: Vec<RunCardSummary>,
-    displayed_run_names: Vec<String>,
+    displayed_rows: Vec<DisplayedManagerRow>,
     pub runs_filter: RunsFilter,
     local_dirs: HashMap<String, PathBuf>,
     local_catalog: RunCatalog,
     last_local_scan: Option<Instant>,
     pub race_selected: Vec<String>,
     pub race_metric: RaceMetric,
+    pub race_chart_open: bool,
+    race_chart_user_toggled: bool,
     race_plot_size: Rc<Cell<(f32, f32)>>,
     last_plot_px: (u32, u32),
     histories: HashMap<String, (u32, Vec<GenerationSummary>)>,
@@ -120,11 +134,9 @@ pub(super) struct RunsDashboardState {
     compare_loading: Option<(String, String)>,
     compare_rx: Option<Receiver<(u64, Result<LoadedRunPair, String>)>>,
     sparkline_cache: HashMap<(String, u32, u32, u32, i32), Image>,
-    pub queue_tab: bool,
     pub queue_available: bool,
     pub queue_can_edit: bool,
     pub queue: QueueSnapshot,
-    displayed_queue_ids: Vec<u64>,
     live_telemetry: LiveQueueTelemetry,
     end_live_armed_until: Option<Instant>,
     draft_recipe_idx: usize,
@@ -132,7 +144,6 @@ pub(super) struct RunsDashboardState {
     draft_budget_idx: usize,
     draft_analyze: bool,
     pub error: String,
-    dirty_cards: bool,
     dirty_chart: bool,
     dirty_header: bool,
     dirty_queue: bool,
@@ -156,13 +167,15 @@ impl RunsDashboardState {
             epoch: 1,
             host_label: String::new(),
             runs: Vec::new(),
-            displayed_run_names: Vec::new(),
+            displayed_rows: Vec::new(),
             runs_filter: RunsFilter::All,
             local_dirs: HashMap::new(),
             local_catalog: RunCatalog::new(),
             last_local_scan: None,
             race_selected: Vec::new(),
             race_metric: RaceMetric::Progress,
+            race_chart_open: false,
+            race_chart_user_toggled: false,
             race_plot_size,
             last_plot_px: (0, 0),
             histories: HashMap::new(),
@@ -173,11 +186,9 @@ impl RunsDashboardState {
             compare_loading: None,
             compare_rx: None,
             sparkline_cache: HashMap::new(),
-            queue_tab: false,
             queue_available: false,
             queue_can_edit: false,
             queue: QueueSnapshot::default(),
-            displayed_queue_ids: Vec::new(),
             live_telemetry: LiveQueueTelemetry::default(),
             end_live_armed_until: None,
             draft_recipe_idx: 0,
@@ -185,7 +196,6 @@ impl RunsDashboardState {
             draft_budget_idx: 0,
             draft_analyze: true,
             error: String::new(),
-            dirty_cards: true,
             dirty_chart: true,
             dirty_header: true,
             dirty_queue: true,
@@ -197,26 +207,25 @@ impl RunsDashboardState {
         self.open = false;
         self.host_label = host_label;
         self.runs.clear();
-        self.displayed_run_names.clear();
+        self.displayed_rows.clear();
         self.runs_filter = RunsFilter::All;
         self.local_dirs.clear();
         self.last_local_scan = None;
         self.race_selected.clear();
+        self.race_chart_open = false;
+        self.race_chart_user_toggled = false;
         self.histories.clear();
         self.in_flight_histories.clear();
         self.compare_a = None;
         self.compare_loading = None;
         self.compare_rx = None;
         self.sparkline_cache.clear();
-        self.queue_tab = false;
         self.queue_available = false;
         self.queue_can_edit = false;
         self.queue = QueueSnapshot::default();
-        self.displayed_queue_ids.clear();
         self.live_telemetry = LiveQueueTelemetry::default();
         self.end_live_armed_until = None;
         self.error.clear();
-        self.dirty_cards = true;
         self.dirty_chart = true;
         self.dirty_header = true;
         self.dirty_queue = true;
@@ -226,7 +235,10 @@ impl RunsDashboardState {
         if self.queue_available != available || self.queue_can_edit != can_edit {
             self.queue_available = available;
             self.queue_can_edit = can_edit;
-            self.dirty_cards = true;
+            if !self.race_chart_user_toggled {
+                self.race_chart_open = !available;
+            }
+            self.dirty_chart = true;
             self.dirty_queue = true;
             self.dirty_header = true;
         }
@@ -238,7 +250,6 @@ impl RunsDashboardState {
                 self.end_live_armed_until = None;
             }
             self.queue = queue;
-            self.dirty_cards = true;
             self.dirty_queue = true;
             self.dirty_header = true;
         }
@@ -246,7 +257,7 @@ impl RunsDashboardState {
 
     pub fn cycle_runs_filter(&mut self) {
         self.runs_filter = self.runs_filter.next();
-        self.dirty_cards = true;
+        self.dirty_queue = true;
         self.dirty_header = true;
     }
 
@@ -259,7 +270,7 @@ impl RunsDashboardState {
         if slots <= 1 || window.is_empty() {
             return Vec::new();
         }
-        let slice_total = format_slice_duration(self.queue.effective_slice_seconds());
+        let slice_secs = self.queue.effective_slice_seconds();
         let has_peers = self.queue.has_runnable_queued_in_window();
         window
             .into_iter()
@@ -267,13 +278,10 @@ impl RunsDashboardState {
             .map(|idx| {
                 let item = &self.queue.items[idx];
                 let is_live = item.status == QueueJobStatus::Running;
-                let short = short_label(&item.label);
+                let short = short_chip_label(&item.label);
                 let label = if is_live && has_peers {
-                    format!(
-                        "{short} {}/{}",
-                        format_slice_duration(self.queue.current_slice_elapsed_seconds),
-                        slice_total
-                    )
+                    let rem = slice_secs.saturating_sub(self.queue.current_slice_elapsed_seconds);
+                    format!("{short} · {}", format_slice_duration(rem))
                 } else {
                     short
                 };
@@ -321,11 +329,19 @@ impl RunsDashboardState {
         }
     }
 
-    pub fn toggle_queue_tab(&mut self) {
-        self.queue_tab = !self.queue_tab;
-        self.end_live_armed_until = None;
+    pub fn toggle_race_chart(&mut self) {
+        self.race_chart_open = !self.race_chart_open;
+        self.race_chart_user_toggled = true;
+        if self.race_chart_open && self.race_selected.is_empty() && !self.runs.is_empty() {
+            self.auto_fill_race();
+        }
         self.dirty_header = true;
+        self.dirty_chart = true;
         self.dirty_queue = true;
+    }
+
+    pub fn draft_gens(&self) -> u32 {
+        QUEUE_DRAFT_GENS[self.draft_gens_idx % QUEUE_DRAFT_GENS.len()]
     }
 
     pub fn cycle_draft_recipe(&mut self) {
@@ -357,7 +373,7 @@ impl RunsDashboardState {
             CreatureTask::SpacelingFlat => TrainerConfig::spaceling_flat(),
             CreatureTask::SpacelingPlanet => TrainerConfig::spaceling_planet(),
         };
-        config.generations = QUEUE_DRAFT_GENS[self.draft_gens_idx % QUEUE_DRAFT_GENS.len()];
+        config.generations = self.draft_gens();
         let stop = QueueStopConditions {
             max_minutes: QUEUE_DRAFT_BUDGETS_MIN
                 [self.draft_budget_idx % QUEUE_DRAFT_BUDGETS_MIN.len()],
@@ -371,13 +387,44 @@ impl RunsDashboardState {
         )
     }
 
-    pub fn queue_item_id_at(&self, index: usize) -> Option<u64> {
-        self.displayed_queue_ids.get(index).copied()
+    /// Builds a `QueueJobSpec::Resume` payload for row `index` in the unified
+    /// Training Manager list. Runs with unfinished target generations finish
+    /// their remaining generations; completed runs extend by `draft_gens()`.
+    pub fn build_resume_job_at(
+        &self,
+        index: usize,
+    ) -> Option<(Option<String>, QueueJobSpec, QueueStopConditions, bool)> {
+        let row = self.displayed_rows.get(index)?;
+        let run_name = row.run_name.clone()?;
+        let mut stop = row.stop.clone();
+        if let (Some(target_tier), Some(cur_tier)) = (stop.target_tier, row.curriculum_tier)
+            && cur_tier >= target_tier
+        {
+            stop.target_tier = None;
+        }
+        if row.stopped_early {
+            stop.stagnation_limit = None;
+        }
+        let (target_generations, add_generations) =
+            if row.target_generations > 0 && row.completed < row.target_generations {
+                (Some(row.target_generations), None)
+            } else {
+                (None, Some(self.draft_gens()))
+            };
+        Some((
+            row.label.clone(),
+            QueueJobSpec::Resume {
+                run_name,
+                target_generations,
+                add_generations,
+            },
+            stop,
+            row.auto_analyze,
+        ))
     }
 
-    pub fn queue_item_run_name_at(&self, index: usize) -> Option<&str> {
-        let id = self.queue_item_id_at(index)?;
-        self.queue.item(id)?.run_dir_name.as_deref()
+    pub fn queue_item_id_at(&self, index: usize) -> Option<u64> {
+        self.displayed_rows.get(index).and_then(|row| row.queue_id)
     }
 
     pub fn next_slot_preset(&self) -> u8 {
@@ -413,7 +460,6 @@ impl RunsDashboardState {
         if self.open && self.race_selected.is_empty() && !self.runs.is_empty() {
             self.auto_fill_race();
         }
-        self.dirty_cards = true;
         self.dirty_chart = true;
         self.dirty_header = true;
         self.dirty_queue = true;
@@ -461,7 +507,7 @@ impl RunsDashboardState {
             if self.open && self.race_selected.is_empty() && !self.runs.is_empty() {
                 self.auto_fill_race();
             }
-            self.dirty_cards = true;
+            self.dirty_queue = true;
             self.dirty_chart = true;
             self.dirty_header = true;
             return true;
@@ -474,10 +520,9 @@ impl RunsDashboardState {
     }
 
     pub fn run_name_at(&self, index: usize) -> Option<&str> {
-        if let Some(name) = self.displayed_run_names.get(index) {
-            return Some(name.as_str());
-        }
-        self.runs.get(index).map(|r| r.name.as_str())
+        self.displayed_rows
+            .get(index)
+            .and_then(|row| row.run_name.as_deref())
     }
 
     pub fn set_open(&mut self, open: bool) {
@@ -485,11 +530,14 @@ impl RunsDashboardState {
         self.error.clear();
         if !open {
             self.end_live_armed_until = None;
+        } else {
+            if !self.race_chart_user_toggled {
+                self.race_chart_open = !self.queue_available;
+            }
+            if self.race_selected.is_empty() && !self.runs.is_empty() {
+                self.auto_fill_race();
+            }
         }
-        if open && self.race_selected.is_empty() && !self.runs.is_empty() {
-            self.auto_fill_race();
-        }
-        self.dirty_cards = true;
         self.dirty_chart = true;
         self.dirty_header = true;
         self.dirty_queue = true;
@@ -507,7 +555,7 @@ impl RunsDashboardState {
         } else {
             self.race_selected.clear();
         }
-        self.dirty_cards = true;
+        self.dirty_queue = true;
         self.dirty_chart = true;
     }
 
@@ -522,8 +570,13 @@ impl RunsDashboardState {
                 self.race_selected.remove(0);
             }
             self.race_selected.push(name);
+            if !self.race_chart_open {
+                self.race_chart_open = true;
+                self.race_chart_user_toggled = true;
+                self.dirty_header = true;
+            }
         }
-        self.dirty_cards = true;
+        self.dirty_queue = true;
         self.dirty_chart = true;
     }
 
@@ -531,11 +584,11 @@ impl RunsDashboardState {
         self.compare_a = None;
         self.compare_loading = None;
         self.compare_rx = None;
-        self.dirty_cards = true;
+        self.dirty_queue = true;
         self.dirty_header = true;
     }
 
-    /// Handles clicking the `Cmp` / `A ✓` / `Vs A` button on card `index`.
+    /// Handles clicking the `Cmp` / `A ✓` / `Vs A` button on row `index`.
     /// First click picks Run A; second click on another run starts loading both
     /// champions off-thread for side-by-side playback.
     pub fn pick_compare_at(&mut self, index: usize, backend: DashboardBackend) {
@@ -553,13 +606,13 @@ impl RunsDashboardState {
         self.error.clear();
         if self.compare_a.as_deref() == Some(chosen.as_str()) {
             self.compare_a = None;
-            self.dirty_cards = true;
+            self.dirty_queue = true;
             self.dirty_header = true;
             return;
         }
         let Some(a_name) = self.compare_a.take() else {
             self.compare_a = Some(chosen);
-            self.dirty_cards = true;
+            self.dirty_queue = true;
             self.dirty_header = true;
             return;
         };
@@ -571,7 +624,7 @@ impl RunsDashboardState {
         let (tx, rx) = mpsc::channel();
         self.compare_loading = Some((a_name.clone(), b_name.clone()));
         self.compare_rx = Some(rx);
-        self.dirty_cards = true;
+        self.dirty_queue = true;
         self.dirty_header = true;
 
         let local_a = self.local_dirs.get(&a_name).cloned();
@@ -617,7 +670,7 @@ impl RunsDashboardState {
                 Ok((epoch, res)) => {
                     self.compare_rx = None;
                     self.compare_loading = None;
-                    self.dirty_cards = true;
+                    self.dirty_queue = true;
                     self.dirty_header = true;
                     if epoch == self.epoch {
                         match res {
@@ -633,7 +686,7 @@ impl RunsDashboardState {
                 Err(TryRecvError::Disconnected) => {
                     self.compare_rx = None;
                     self.compare_loading = None;
-                    self.dirty_cards = true;
+                    self.dirty_queue = true;
                     self.dirty_header = true;
                 }
             }
@@ -648,13 +701,15 @@ impl RunsDashboardState {
         }
 
         if self.open {
-            self.kick_missing_histories(backend);
-            let scale = w.window().scale_factor().max(1.0);
-            let cur_px = self.resolved_plot_px(w, scale);
-            if cur_px != self.last_plot_px {
-                self.dirty_chart = true;
+            if self.race_chart_open {
+                self.kick_missing_histories(backend);
+                let scale = w.window().scale_factor().max(1.0);
+                let cur_px = self.resolved_plot_px(w, scale);
+                if cur_px != self.last_plot_px {
+                    self.dirty_chart = true;
+                }
             }
-            if self.dirty_cards || self.dirty_chart || self.dirty_header || self.dirty_queue {
+            if self.dirty_chart || self.dirty_header || self.dirty_queue {
                 self.publish(w);
             }
         } else if self.dirty_header {
@@ -760,8 +815,8 @@ impl RunsDashboardState {
         if w.get_duck_queue_can_edit() != self.queue_can_edit {
             w.set_duck_queue_can_edit(self.queue_can_edit);
         }
-        if w.get_duck_queue_tab() != self.queue_tab {
-            w.set_duck_queue_tab(self.queue_tab);
+        if w.get_duck_runs_race_chart_open() != self.race_chart_open {
+            w.set_duck_runs_race_chart_open(self.race_chart_open);
         }
     }
 
@@ -790,16 +845,16 @@ impl RunsDashboardState {
             );
             let live_count = self.runs.iter().filter(|r| r.is_live).count();
             let summary = if self.runs.is_empty() {
-                "No Clock duck runs found".into()
+                "No training runs found".into()
             } else if live_count > 0 {
                 format!(
-                    "{} runs · {} LIVE · Open to watch, Race to overlay curves, Cmp to race champions",
+                    "{} runs · {} LIVE · Watch, pin Best, Race curves, or Cmp champions",
                     self.runs.len(),
                     live_count
                 )
             } else {
                 format!(
-                    "{} saved runs · Open to watch, Race to overlay curves, Cmp to race champions",
+                    "{} saved runs · Watch, pin Best, Race curves, or Cmp champions",
                     self.runs.len()
                 )
             };
@@ -807,125 +862,6 @@ impl RunsDashboardState {
             w.set_duck_runs_filter_label(self.runs_filter.label().into());
             w.set_duck_runs_race_metric(self.race_metric.label().into());
             self.dirty_header = false;
-        }
-
-        if self.dirty_cards {
-            let spark_w = (84.0 * scale).round().max(16.0) as u32;
-            let spark_h = (22.0 * scale).round().max(8.0) as u32;
-            let active_run_names: HashSet<&str> = self
-                .queue
-                .active_window_indices()
-                .into_iter()
-                .filter_map(|idx| self.queue.items[idx].run_dir_name.as_deref())
-                .collect();
-            let mut filtered: Vec<&RunCardSummary> = self
-                .runs
-                .iter()
-                .filter(|card| match self.runs_filter {
-                    RunsFilter::All => true,
-                    RunsFilter::Active => {
-                        card.is_live
-                            || active_run_names.contains(card.name.as_str())
-                            || card.is_managed
-                    }
-                    RunsFilter::Duck => card.task == CreatureTask::ClockDuck,
-                    RunsFilter::Crow => card.task == CreatureTask::ClockCrow,
-                    RunsFilter::Tank => card.task == CreatureTask::ClockTank,
-                })
-                .collect();
-            filtered.sort_by_key(|card| {
-                let tier = if card.is_live {
-                    0u8
-                } else if active_run_names.contains(card.name.as_str()) {
-                    1u8
-                } else if card.is_managed {
-                    2u8
-                } else {
-                    3u8
-                };
-                tier
-            });
-            self.displayed_run_names = filtered.iter().map(|c| c.name.clone()).collect();
-            let mut rows = Vec::with_capacity(filtered.len());
-            for card in filtered {
-                let (status_label, status_tone) = card_status(card);
-                let spark_color = match status_tone {
-                    0 => COURSE,
-                    2 => CHAMP,
-                    4 => RED,
-                    _ => MEAN,
-                };
-                let cache_key = (
-                    card.name.clone(),
-                    card.completed,
-                    spark_w,
-                    spark_h,
-                    status_tone,
-                );
-                let sparkline = self
-                    .sparkline_cache
-                    .entry(cache_key)
-                    .or_insert_with(|| {
-                        Image::from_rgba8(plot::card_sparkline(
-                            &card.progress_sparkline,
-                            spark_color,
-                            spark_w,
-                            spark_h,
-                            scale,
-                        ))
-                    })
-                    .clone();
-                let race_slot = self
-                    .race_selected
-                    .iter()
-                    .position(|n| n == &card.name)
-                    .map_or(-1, |i| i as i32);
-                let race_color = if race_slot >= 0 {
-                    rgb_color(RACE_COLORS[(race_slot as usize) % RACE_COLORS.len()])
-                } else {
-                    Color::from_rgb_u8(0x22, 0x35, 0x47)
-                };
-                let compare_role = match self.compare_a.as_deref() {
-                    Some(a) if a == card.name => 1,
-                    Some(_) => 2,
-                    None => 0,
-                };
-                let progress_frac = if card.generations > 0 {
-                    (card.completed as f32 / card.generations as f32).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let progress_label = if card.is_live && card.episodes_per_second >= 0.5 {
-                    format!(
-                        "G{}/{} · {:.0} ep/s",
-                        card.completed, card.generations, card.episodes_per_second
-                    )
-                } else {
-                    format!("G{}/{}", card.completed, card.generations)
-                };
-                rows.push(DuckRunCardRow {
-                    name: card.name.as_str().into(),
-                    status_label: status_label.into(),
-                    status_tone,
-                    managed: card.is_managed,
-                    progress_frac,
-                    progress_label: progress_label.into(),
-                    config_tags: format_config_tags(card).into(),
-                    stats_line: format_stats_line(card).into(),
-                    sparkline,
-                    is_selected: card.selected,
-                    race_slot,
-                    race_color,
-                    compare_role,
-                    can_compare: card.completed > 0 && self.compare_loading.is_none(),
-                    can_pin_best: card.completed > 0,
-                    can_queue_resume: self.queue_can_edit
-                        && !card.is_live
-                        && card.state != RemoteRunState::Running,
-                });
-            }
-            w.set_duck_runs_cards(ModelRc::new(VecModel::from(rows)));
-            self.dirty_cards = false;
         }
 
         if self.dirty_chart {
@@ -1059,36 +995,47 @@ impl RunsDashboardState {
         };
         w.set_duck_queue_summary(summary.into());
 
-        // Unified active+pending order first (preserving slot positions and
-        // active-window membership), followed by finished history newest-first.
-        let mut ordered: Vec<engine_agent::remote::QueueItem> =
-            Vec::with_capacity(self.queue.items.len());
-        for &idx in &active_indices {
-            ordered.push(self.queue.items[idx].clone());
-        }
-        ordered.extend(
-            self.queue
-                .items
-                .iter()
-                .rev()
-                .filter(|i| i.status.is_terminal())
-                .cloned(),
-        );
-
-        self.displayed_queue_ids = ordered.iter().map(|i| i.id).collect();
+        // Unified deduplicated list: Active Rotation & Waiting Backlog first,
+        // followed by Completed Queue History (newest-first) and standalone
+        // saved/archive runs not already represented by a queue item.
         let end_armed_now = self
             .end_live_armed_until
             .is_some_and(|until| Instant::now() < until);
         let spark_w = (78.0 * scale).round().max(16.0) as u32;
         let spark_h = (22.0 * scale).round().max(8.0) as u32;
+        let draft_gens = self.draft_gens();
+        let can_reorder_in_filter =
+            matches!(self.runs_filter, RunsFilter::All | RunsFilter::Active);
+
+        let mut active_run_names: HashSet<String> = HashSet::new();
+        for &idx in &active_indices {
+            let item = &self.queue.items[idx];
+            if let Some(dir) = &item.run_dir_name {
+                active_run_names.insert(dir.clone());
+            } else if let QueueJobSpec::Resume { run_name, .. } = &item.spec {
+                active_run_names.insert(run_name.clone());
+            }
+        }
+        for card in &self.runs {
+            if card.is_live || card.state == RemoteRunState::Running {
+                active_run_names.insert(card.name.clone());
+            }
+        }
+
+        let mut seen_run_names: HashSet<String> = HashSet::new();
+        let mut displayed_rows: Vec<DisplayedManagerRow> = Vec::new();
+        let mut rows: Vec<DuckQueueItemRow> = Vec::new();
+        let mut shown_active_header = false;
+        let mut shown_backlog_header = false;
+        let mut shown_archive_header = false;
 
         let mut queued_rank = 0usize;
-        let mut rows = Vec::with_capacity(ordered.len());
-        for (pos, item) in ordered.iter().enumerate() {
+        // 1) Active Rotation & Waiting Backlog
+        for (pos, &item_idx) in active_indices.iter().enumerate() {
+            let item = &self.queue.items[item_idx];
             let is_active = item.status == QueueJobStatus::Running;
             let is_queued = item.status == QueueJobStatus::Queued;
-            let is_in_active_list = is_active || is_queued;
-            let in_active_window = is_in_active_list && pos < slots;
+            let in_active_window = pos < slots;
             let is_yielding_row = is_active && yielding;
             let is_next_row = is_queued
                 && !item.paused
@@ -1099,19 +1046,58 @@ impl RunsDashboardState {
             } else {
                 None
             };
+            if is_queued && !item.paused && !is_next_row && !(slots > 1 && in_active_window) {
+                queued_rank += 1;
+            }
 
-            let section_header = if slots > 1 && active_total > 0 {
-                if pos == 0 {
+            let item_run_name = item.run_dir_name.as_deref().or_else(|| match &item.spec {
+                QueueJobSpec::Resume { run_name, .. } => Some(run_name.as_str()),
+                QueueJobSpec::Train { .. } => None,
+            });
+            let matched_card = item_run_name
+                .and_then(|dir| self.runs.iter().find(|r| r.name == dir))
+                .or_else(|| {
+                    if is_active {
+                        self.runs.iter().find(|r| r.is_live && r.is_managed)
+                    } else {
+                        None
+                    }
+                })
+                .cloned();
+            let resolved_run_name = matched_card
+                .as_ref()
+                .map(|c| c.name.clone())
+                .or_else(|| item_run_name.map(str::to_owned));
+            if let Some(rn) = &resolved_run_name {
+                seen_run_names.insert(rn.clone());
+            }
+
+            let item_task = item
+                .task
+                .or_else(|| matched_card.as_ref().map(|c| c.task))
+                .or_else(|| match &item.spec {
+                    QueueJobSpec::Train { config, .. } => Some(config.task),
+                    QueueJobSpec::Resume { .. } => None,
+                });
+            if !matches_runs_filter(self.runs_filter, item_task, true) {
+                continue;
+            }
+
+            let section_header = if slots > 1 {
+                if in_active_window && !shown_active_header {
+                    shown_active_header = true;
                     format!(
                         "ACTIVE ROTATION · TOP {slots} ({runnable_in_window}/{window_len} runnable · {slice_label} slices)"
                     )
-                } else if is_in_active_list && pos == slots {
+                } else if !in_active_window && !shown_backlog_header {
+                    shown_backlog_header = true;
                     "WAITING BACKLOG".to_string()
-                } else if pos == active_total {
-                    "RECENT HISTORY".to_string()
                 } else {
                     String::new()
                 }
+            } else if !shown_active_header {
+                shown_active_header = true;
+                format!("ACTIVE & QUEUED ({active_total})")
             } else {
                 String::new()
             };
@@ -1126,43 +1112,28 @@ impl RunsDashboardState {
                     ("ACTIVE".to_string(), 1)
                 }
                 QueueJobStatus::Queued => {
-                    queued_rank += 1;
                     (format!("#{queued_rank}"), if slots > 1 { 4 } else { 1 })
                 }
-                QueueJobStatus::Completed => ("DONE".to_string(), 2),
-                QueueJobStatus::StoppedEarly => ("EARLY".to_string(), 3),
-                QueueJobStatus::Skipped => ("ENDED".to_string(), 4),
-                QueueJobStatus::Cancelled => ("STOPPED".to_string(), 4),
-                QueueJobStatus::Failed => ("FAILED".to_string(), 5),
+                _ => ("QUEUED".to_string(), 1),
             };
-            let can_up = is_in_active_list && pos > 0;
-            let can_down = is_in_active_list && pos + 1 < active_total;
-            let can_remove = is_active || is_queued;
-            let can_pause_toggle = is_active || is_queued;
+            let can_up = can_reorder_in_filter && pos > 0;
+            let can_down = can_reorder_in_filter && pos + 1 < active_total;
+            let is_selected = matched_card.as_ref().is_some_and(|c| c.selected);
+            let can_open = matched_card.as_ref().is_some_and(|c| !c.selected);
+            let can_pin_best = matched_card.as_ref().is_some_and(|c| c.completed > 0);
+            let can_race = matched_card.is_some();
+            let can_compare = matched_card
+                .as_ref()
+                .is_some_and(|c| c.completed > 0 && self.compare_loading.is_none());
+            let (race_slot, race_color, compare_role) = race_and_compare_meta(
+                resolved_run_name.as_deref(),
+                &self.race_selected,
+                self.compare_a.as_deref(),
+            );
 
-            let matched_card = item
-                .run_dir_name
-                .as_deref()
-                .and_then(|dir| self.runs.iter().find(|r| r.name == dir))
-                .or_else(|| {
-                    if is_active {
-                        self.runs.iter().find(|r| r.is_live && r.is_managed)
-                    } else {
-                        None
-                    }
-                })
-                .cloned();
-            let can_open =
-                item.run_dir_name.is_some() && matched_card.as_ref().is_some_and(|c| !c.selected);
-
-            let task_label = item
-                .task
-                .or_else(|| matched_card.as_ref().map(|c| c.task))
+            let task_label = item_task
                 .map(|t| t.label().to_string())
-                .unwrap_or_else(|| match &item.spec {
-                    QueueJobSpec::Train { config, .. } => config.task.label().to_string(),
-                    QueueJobSpec::Resume { .. } => "Resume".to_string(),
-                });
+                .unwrap_or_else(|| "Resume".to_string());
             let tier_label = matched_card
                 .as_ref()
                 .map(|c| c.mix_label.clone())
@@ -1241,9 +1212,7 @@ impl RunsDashboardState {
             if item.auto_analyze {
                 details.push("auto-analyze".into());
             }
-            if let Some(reason) = &item.reason {
-                details.push(reason.clone());
-            } else if let Some(dir) = &item.run_dir_name {
+            if let Some(dir) = &item.run_dir_name {
                 if is_queued && completed > 0 {
                     details.push(format!("resumes {dir}"));
                 } else {
@@ -1252,51 +1221,37 @@ impl RunsDashboardState {
             } else if let QueueJobSpec::Resume { run_name, .. } = &item.spec {
                 details.push(format!("resume {run_name}"));
             }
-            if let Some(report) = &item.report_path {
-                details.push(report.clone());
-            }
 
-            let (sparkline, has_sparkline) = if let Some(card) = &matched_card
-                && card.progress_sparkline.len() >= 2
-            {
-                let spark_color = match status_tone {
-                    0 => COURSE,
-                    2 | 3 => CHAMP,
-                    5 => RED,
-                    _ => MEAN,
-                };
-                let cache_key = (
-                    format!("q:{}", card.name),
-                    card.completed,
-                    spark_w,
-                    spark_h,
-                    status_tone,
-                );
-                let img = self
-                    .sparkline_cache
-                    .entry(cache_key)
-                    .or_insert_with(|| {
-                        Image::from_rgba8(plot::card_sparkline(
-                            &card.progress_sparkline,
-                            spark_color,
-                            spark_w,
-                            spark_h,
-                            scale,
-                        ))
-                    })
-                    .clone();
-                (img, true)
-            } else {
-                (Image::default(), false)
-            };
+            let (sparkline, has_sparkline) = cached_card_sparkline(
+                &mut self.sparkline_cache,
+                matched_card.as_ref(),
+                status_tone,
+                spark_w,
+                spark_h,
+                scale,
+                false,
+            );
 
+            displayed_rows.push(DisplayedManagerRow {
+                queue_id: Some(item.id),
+                run_name: resolved_run_name.clone(),
+                label: Some(item.label.clone()),
+                completed,
+                target_generations: target,
+                stop: item.stop.clone(),
+                auto_analyze: item.auto_analyze,
+                curriculum_tier: item.curriculum_tier,
+                stopped_early: false,
+            });
             rows.push(DuckQueueItemRow {
                 id: item.id.min(i32::MAX as u64) as i32,
+                run_name: resolved_run_name.unwrap_or_default().into(),
                 label: item.label.as_str().into(),
                 task_label: task_label.into(),
                 tier_label: tier_label.into(),
                 status_label: status_label.into(),
                 status_tone,
+                managed: true,
                 progress_label: progress_label.into(),
                 progress_frac,
                 has_progress,
@@ -1309,16 +1264,341 @@ impl RunsDashboardState {
                 is_next: is_next_row,
                 is_queued,
                 is_paused: item.paused,
+                is_selected,
                 in_active_window,
-                can_pause_toggle,
                 section_header: section_header.into(),
+                can_pause_toggle: true,
                 can_move_up: can_up,
                 can_move_down: can_down,
-                can_remove,
+                can_remove: true,
                 can_open,
+                can_pin_best,
+                can_race,
+                race_slot,
+                race_color,
+                compare_role,
+                can_compare,
+                can_resume: false,
+                resume_label: "".into(),
                 end_armed: is_active && end_armed_now,
             });
         }
+
+        // 2) Terminal Queue History (newest-first, deduplicated against active
+        // and earlier history entries for the same run directory).
+        for item in self
+            .queue
+            .items
+            .iter()
+            .rev()
+            .filter(|i| i.status.is_terminal())
+        {
+            let item_run_name = item.run_dir_name.as_deref().or_else(|| match &item.spec {
+                QueueJobSpec::Resume { run_name, .. } => Some(run_name.as_str()),
+                QueueJobSpec::Train { .. } => None,
+            });
+            if let Some(rn) = item_run_name
+                && seen_run_names.contains(rn)
+            {
+                continue;
+            }
+            let matched_card = item_run_name
+                .and_then(|dir| self.runs.iter().find(|r| r.name == dir))
+                .cloned();
+            let resolved_run_name = matched_card
+                .as_ref()
+                .map(|c| c.name.clone())
+                .or_else(|| item_run_name.map(str::to_owned));
+            let item_task = item
+                .task
+                .or_else(|| matched_card.as_ref().map(|c| c.task))
+                .or_else(|| match &item.spec {
+                    QueueJobSpec::Train { config, .. } => Some(config.task),
+                    QueueJobSpec::Resume { .. } => None,
+                });
+            if let Some(rn) = &resolved_run_name {
+                seen_run_names.insert(rn.clone());
+            }
+            if !matches_runs_filter(self.runs_filter, item_task, false) {
+                continue;
+            }
+
+            let section_header = if !shown_archive_header && self.queue_available {
+                shown_archive_header = true;
+                "COMPLETED & ARCHIVE".to_string()
+            } else {
+                String::new()
+            };
+
+            let (status_label, status_tone) = match item.status {
+                QueueJobStatus::Completed => ("DONE".to_string(), 2),
+                QueueJobStatus::StoppedEarly => ("EARLY".to_string(), 3),
+                QueueJobStatus::Skipped => ("ENDED".to_string(), 4),
+                QueueJobStatus::Cancelled => ("STOPPED".to_string(), 4),
+                QueueJobStatus::Failed => ("FAILED".to_string(), 5),
+                _ => ("DONE".to_string(), 2),
+            };
+            let completed = matched_card
+                .as_ref()
+                .map_or(item.completed_generations, |c| {
+                    c.completed.max(item.completed_generations)
+                });
+            let target = if item.target_generations > 0 {
+                item.target_generations
+            } else {
+                matched_card.as_ref().map_or(0, |c| c.generations)
+            };
+            let is_selected = matched_card.as_ref().is_some_and(|c| c.selected);
+            let can_open = matched_card.as_ref().is_some_and(|c| !c.selected);
+            let can_pin_best = matched_card.as_ref().is_some_and(|c| c.completed > 0);
+            let can_race = matched_card.is_some();
+            let can_compare = matched_card
+                .as_ref()
+                .is_some_and(|c| c.completed > 0 && self.compare_loading.is_none());
+            let can_resume = self.queue_can_edit
+                && matched_card
+                    .as_ref()
+                    .is_some_and(|c| !active_run_names.contains(&c.name));
+            let resume_label = if !can_resume {
+                String::new()
+            } else if target > 0 && completed < target {
+                "Resume".to_string()
+            } else {
+                format!("+{}", format_gens_compact(draft_gens))
+            };
+            let (race_slot, race_color, compare_role) = race_and_compare_meta(
+                resolved_run_name.as_deref(),
+                &self.race_selected,
+                self.compare_a.as_deref(),
+            );
+
+            let task_label = item_task
+                .map(|t| t.label().to_string())
+                .unwrap_or_else(|| "Run".to_string());
+            let tier_label = matched_card
+                .as_ref()
+                .map(|c| c.mix_label.clone())
+                .or_else(|| item.curriculum_tier.map(|t| format!("T{t}")))
+                .unwrap_or_default();
+            let progress_label = format_queue_progress(
+                completed,
+                target,
+                item.elapsed_seconds,
+                item.stop.max_minutes,
+                &item.spec,
+                matched_card.as_ref(),
+                false,
+                &self.live_telemetry,
+            );
+            let stats_line = matched_card
+                .as_ref()
+                .map(format_stats_line)
+                .unwrap_or_default();
+
+            let mut details = Vec::new();
+            let stop_str = item.stop.summary();
+            if !stop_str.is_empty() {
+                details.push(stop_str);
+            }
+            if let Some(reason) = &item.reason {
+                details.push(reason.clone());
+            } else if let Some(dir) = &item.run_dir_name {
+                if matched_card.is_none() {
+                    details.push(format!("{dir} (files removed)"));
+                } else {
+                    details.push(dir.clone());
+                }
+            }
+            if let Some(report) = &item.report_path {
+                details.push(report.clone());
+            }
+
+            let (sparkline, has_sparkline) = cached_card_sparkline(
+                &mut self.sparkline_cache,
+                matched_card.as_ref(),
+                status_tone,
+                spark_w,
+                spark_h,
+                scale,
+                false,
+            );
+
+            displayed_rows.push(DisplayedManagerRow {
+                queue_id: Some(item.id),
+                run_name: matched_card.as_ref().map(|c| c.name.clone()),
+                label: Some(item.label.clone()),
+                completed,
+                target_generations: target,
+                stop: item.stop.clone(),
+                auto_analyze: item.auto_analyze,
+                curriculum_tier: item.curriculum_tier,
+                stopped_early: item.status == QueueJobStatus::StoppedEarly,
+            });
+            rows.push(DuckQueueItemRow {
+                id: item.id.min(i32::MAX as u64) as i32,
+                run_name: resolved_run_name.unwrap_or_default().into(),
+                label: item.label.as_str().into(),
+                task_label: task_label.into(),
+                tier_label: tier_label.into(),
+                status_label: status_label.into(),
+                status_tone,
+                managed: true,
+                progress_label: progress_label.into(),
+                progress_frac: if target > 0 {
+                    (completed as f32 / target as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+                has_progress: false,
+                stats_line: stats_line.into(),
+                detail_line: details.join(" · ").into(),
+                sparkline,
+                has_sparkline,
+                is_active: false,
+                is_yielding: false,
+                is_next: false,
+                is_queued: false,
+                is_paused: false,
+                is_selected,
+                in_active_window: false,
+                section_header: section_header.into(),
+                can_pause_toggle: false,
+                can_move_up: false,
+                can_move_down: false,
+                can_remove: false,
+                can_open,
+                can_pin_best,
+                can_race,
+                race_slot,
+                race_color,
+                compare_role,
+                can_compare,
+                can_resume,
+                resume_label: resume_label.into(),
+                end_armed: false,
+            });
+        }
+
+        // 3) Standalone saved/archive runs not already represented by a queue job
+        let mut standalone: Vec<RunCardSummary> = self
+            .runs
+            .iter()
+            .filter(|card| !seen_run_names.contains(&card.name))
+            .filter(|card| {
+                let active_like = card.is_live
+                    || card.state == RemoteRunState::Running
+                    || active_run_names.contains(&card.name)
+                    || card.is_managed;
+                matches_runs_filter(self.runs_filter, Some(card.task), active_like)
+            })
+            .cloned()
+            .collect();
+        standalone.sort_by_key(|card| {
+            if card.is_live {
+                0u8
+            } else if card.is_managed {
+                1u8
+            } else {
+                2u8
+            }
+        });
+
+        for card in standalone {
+            let section_header = if !shown_archive_header && self.queue_available {
+                shown_archive_header = true;
+                "COMPLETED & ARCHIVE".to_string()
+            } else {
+                String::new()
+            };
+            let (status_label, status_tone) = card_status(&card);
+            let (race_slot, race_color, compare_role) = race_and_compare_meta(
+                Some(card.name.as_str()),
+                &self.race_selected,
+                self.compare_a.as_deref(),
+            );
+            let can_resume = self.queue_can_edit && !active_run_names.contains(&card.name);
+            let resume_label = if !can_resume {
+                String::new()
+            } else if card.generations > 0 && card.completed < card.generations {
+                "Resume".to_string()
+            } else {
+                format!("+{}", format_gens_compact(draft_gens))
+            };
+            let progress_frac = if card.generations > 0 {
+                (card.completed as f32 / card.generations as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let progress_label = if card.is_live && card.episodes_per_second >= 0.5 {
+                format!(
+                    "G{}/{} · {:.0} ep/s",
+                    card.completed, card.generations, card.episodes_per_second
+                )
+            } else {
+                format!("G{}/{}", card.completed, card.generations)
+            };
+            let (sparkline, has_sparkline) = cached_card_sparkline(
+                &mut self.sparkline_cache,
+                Some(&card),
+                status_tone,
+                spark_w,
+                spark_h,
+                scale,
+                true,
+            );
+            displayed_rows.push(DisplayedManagerRow {
+                queue_id: None,
+                run_name: Some(card.name.clone()),
+                label: Some(card.name.clone()),
+                completed: card.completed,
+                target_generations: card.generations,
+                stop: QueueStopConditions::default(),
+                auto_analyze: true,
+                curriculum_tier: None,
+                stopped_early: false,
+            });
+            rows.push(DuckQueueItemRow {
+                id: 0,
+                run_name: card.name.as_str().into(),
+                label: card.name.as_str().into(),
+                task_label: card.task.label().into(),
+                tier_label: card.mix_label.as_str().into(),
+                status_label: status_label.into(),
+                status_tone,
+                managed: card.is_managed,
+                progress_label: progress_label.into(),
+                progress_frac,
+                has_progress: card.generations > 0,
+                stats_line: format_stats_line(&card).into(),
+                detail_line: format_config_tags(&card).into(),
+                sparkline,
+                has_sparkline,
+                is_active: false,
+                is_yielding: false,
+                is_next: false,
+                is_queued: false,
+                is_paused: false,
+                is_selected: card.selected,
+                in_active_window: false,
+                section_header: section_header.into(),
+                can_pause_toggle: false,
+                can_move_up: false,
+                can_move_down: false,
+                can_remove: false,
+                can_open: !card.selected,
+                can_pin_best: card.completed > 0,
+                can_race: true,
+                race_slot,
+                race_color,
+                compare_role,
+                can_compare: card.completed > 0 && self.compare_loading.is_none(),
+                can_resume,
+                resume_label: resume_label.into(),
+                end_armed: false,
+            });
+        }
+
+        self.displayed_rows = displayed_rows;
         w.set_duck_queue_items(ModelRc::new(VecModel::from(rows)));
     }
 
@@ -1392,6 +1672,10 @@ impl RunsDashboardState {
             });
         }
         w.set_duck_runs_race_legend(ModelRc::new(VecModel::from(legend)));
+
+        if !self.race_chart_open {
+            return;
+        }
 
         if series.is_empty() {
             self.last_plot_px = (0, 0);
@@ -1484,16 +1768,55 @@ fn metric_value(g: &GenerationSummary, metric: RaceMetric) -> Option<f64> {
     }
 }
 
+fn matches_runs_filter(
+    filter: RunsFilter,
+    task: Option<CreatureTask>,
+    is_active_or_managed: bool,
+) -> bool {
+    match filter {
+        RunsFilter::All => true,
+        RunsFilter::Active => is_active_or_managed,
+        RunsFilter::Duck => task == Some(CreatureTask::ClockDuck),
+        RunsFilter::Crow => task == Some(CreatureTask::ClockCrow),
+        RunsFilter::Tank => task == Some(CreatureTask::ClockTank),
+    }
+}
+
+fn race_and_compare_meta(
+    run_name: Option<&str>,
+    race_selected: &[String],
+    compare_a: Option<&str>,
+) -> (i32, Color, i32) {
+    let Some(name) = run_name else {
+        return (-1, Color::from_rgb_u8(0x22, 0x35, 0x47), 0);
+    };
+    let race_slot = race_selected
+        .iter()
+        .position(|n| n == name)
+        .map_or(-1, |i| i as i32);
+    let race_color = if race_slot >= 0 {
+        rgb_color(RACE_COLORS[(race_slot as usize) % RACE_COLORS.len()])
+    } else {
+        Color::from_rgb_u8(0x22, 0x35, 0x47)
+    };
+    let compare_role = match compare_a {
+        Some(a) if a == name => 1,
+        Some(_) => 2,
+        None => 0,
+    };
+    (race_slot, race_color, compare_role)
+}
+
 fn card_status(card: &RunCardSummary) -> (&'static str, i32) {
     if card.is_live {
         return ("LIVE", 0);
     }
     match card.state {
         RemoteRunState::Running => ("LIVE", 0),
-        RemoteRunState::Paused | RemoteRunState::Pausing => ("PAUSED", 1),
+        RemoteRunState::Paused | RemoteRunState::Pausing => ("PAUSED", 3),
         RemoteRunState::Completed => ("DONE", 2),
-        RemoteRunState::Failed => ("FAILED", 4),
-        RemoteRunState::Stopped | RemoteRunState::Stopping | RemoteRunState::Idle => ("SAVED", 3),
+        RemoteRunState::Failed => ("FAILED", 5),
+        RemoteRunState::Stopped | RemoteRunState::Stopping | RemoteRunState::Idle => ("SAVED", 4),
     }
 }
 
@@ -1685,6 +2008,34 @@ fn format_queue_telemetry_line(
     parts.join(" · ")
 }
 
+/// Shortens default generated run suffixes (`-g2000-s1`) for compact header
+/// rotation chips while preserving custom job labels like `crow-v2`.
+pub(super) fn short_chip_label(name: &str) -> String {
+    let mut s = name.trim();
+    if let Some((head, tail)) = s.rsplit_once("-s")
+        && !head.is_empty()
+        && !tail.is_empty()
+        && tail.bytes().all(|b| b.is_ascii_digit())
+    {
+        s = head;
+    }
+    if let Some((head, tail)) = s.rsplit_once("-g")
+        && !head.is_empty()
+        && !tail.is_empty()
+        && tail.bytes().all(|b| b.is_ascii_digit())
+    {
+        s = head;
+    }
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= 14 {
+        s.to_string()
+    } else {
+        let mut out: String = chars[..13].iter().collect();
+        out.push('…');
+        out
+    }
+}
+
 pub(super) fn short_label(name: &str) -> String {
     let chars: Vec<char> = name.chars().collect();
     if chars.len() <= 18 {
@@ -1696,6 +2047,49 @@ pub(super) fn short_label(name: &str) -> String {
     }
 }
 
+fn cached_card_sparkline(
+    cache: &mut HashMap<(String, u32, u32, u32, i32), Image>,
+    card: Option<&RunCardSummary>,
+    status_tone: i32,
+    spark_w: u32,
+    spark_h: u32,
+    scale: f32,
+    always_render: bool,
+) -> (Image, bool) {
+    let Some(card) = card else {
+        return (Image::default(), false);
+    };
+    if !always_render && card.progress_sparkline.len() < 2 {
+        return (Image::default(), false);
+    }
+    let spark_color = match status_tone {
+        0 => COURSE,
+        2 | 3 => CHAMP,
+        5 => RED,
+        _ => MEAN,
+    };
+    let cache_key = (
+        card.name.clone(),
+        card.completed,
+        spark_w,
+        spark_h,
+        status_tone,
+    );
+    let img = cache
+        .entry(cache_key)
+        .or_insert_with(|| {
+            Image::from_rgba8(plot::card_sparkline(
+                &card.progress_sparkline,
+                spark_color,
+                spark_w,
+                spark_h,
+                scale,
+            ))
+        })
+        .clone();
+    (img, true)
+}
+
 fn rgb_color([r, g, b]: [u8; 3]) -> Color {
     Color::from_rgb_u8(r, g, b)
 }
@@ -1704,4 +2098,21 @@ fn same_path(a: &Path, b: &Path) -> bool {
     let ca = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
     let cb = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
     ca == cb
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_chip_label_strips_generated_suffixes_and_keeps_custom_names() {
+        assert_eq!(short_chip_label("spaceling-g2000-s1"), "spaceling");
+        assert_eq!(short_chip_label("clock-duck-g4000-s12"), "clock-duck");
+        assert_eq!(short_chip_label("crow-v2"), "crow-v2");
+        assert_eq!(short_chip_label("tank-v1"), "tank-v1");
+        assert_eq!(
+            short_chip_label("very-long-custom-experiment"),
+            "very-long-cus…"
+        );
+    }
 }

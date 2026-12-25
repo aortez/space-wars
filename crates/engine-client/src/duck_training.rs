@@ -524,50 +524,40 @@ impl Client {
                 }
             }
         } else {
-            // Unstarted active-window job: open the Queue tab directly so the
-            // user can inspect, reorder, or switch to it immediately.
+            // Unstarted active-window job: open the Training Manager directly
+            // so the user can inspect, reorder, or switch to it immediately.
             view.close_inspector(w);
             w.set_duck_steering(false);
             if view.insights.open {
                 view.insights.open = false;
                 view.insights.publish(w);
             }
-            view.runs_dash.queue_tab = true;
+            w.set_duck_hover_tip("".into());
             view.runs_dash.set_open(true);
             let backend = view.dashboard_backend();
             let _ = view.runs_dash.poll(w, backend);
             w.set_training_focus(43);
+            navigation::sync_focus_tip(w);
         }
         Ok(())
     }
 
-    pub(super) fn runs_queue_resume(&self, w: &MainWindow, index: i32) -> Result<(), String> {
+    pub(super) fn queue_resume_row(&self, w: &MainWindow, index: i32) -> Result<(), String> {
         if index < 0 {
             return Ok(());
         }
         let mut view = self.view.borrow_mut();
-        let Some(run_name) = view
-            .runs_dash
-            .run_name_at(index as usize)
-            .map(str::to_owned)
+        let Some((label, spec, stop, auto_analyze)) =
+            view.runs_dash.build_resume_job_at(index as usize)
         else {
             return Ok(());
         };
         let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
             return Err("Connect to a managed remote trainer to queue jobs".into());
         };
-        let snap = handle.queue_enqueue(
-            None,
-            engine_agent::remote::QueueJobSpec::Resume {
-                run_name,
-                target_generations: None,
-                add_generations: Some(2_000),
-            },
-            engine_agent::remote::QueueStopConditions::default(),
-            true,
-        )?;
+        view.runs_dash.clear_end_live_arm();
+        let snap = handle.queue_enqueue(label, spec, stop, auto_analyze)?;
         view.runs_dash.set_remote_queue(snap);
-        view.runs_dash.queue_tab = true;
         view.runs_dash.publish(w);
         Ok(())
     }
@@ -622,21 +612,6 @@ impl Client {
         view.runs_dash.set_remote_queue(snap);
         view.runs_dash.publish(w);
         Ok(())
-    }
-
-    pub(super) fn queue_open_row(&self, w: &MainWindow, index: i32) -> Result<(), String> {
-        if index < 0 {
-            return Ok(());
-        }
-        let mut view = self.view.borrow_mut();
-        let Some(run_name) = view
-            .runs_dash
-            .queue_item_run_name_at(index as usize)
-            .map(str::to_owned)
-        else {
-            return Ok(());
-        };
-        view.open_run_by_name(w, run_name)
     }
 
     pub(super) fn queue_toggle_pause_row(&self, w: &MainWindow, index: i32) -> Result<(), String> {
@@ -857,7 +832,7 @@ impl Client {
                     false,
                 );
             }
-            if view.runs_dash.open && view.runs_dash.queue_tab {
+            if view.runs_dash.open && view.runs_dash.queue_available {
                 let telemetry = view.live_queue_telemetry();
                 view.runs_dash.set_live_telemetry(telemetry);
             }
@@ -997,10 +972,11 @@ impl Client {
                 let mut view = self.view.borrow_mut();
                 view.seed_choice = SeedChoice::Fresh;
                 view.runs_dash.set_remote_queue(snap);
-                view.runs_dash.queue_tab = true;
                 view.runs_dash.set_open(true);
                 w.set_training_setup(false);
+                w.set_duck_hover_tip("".into());
                 w.set_training_focus(71);
+                navigation::sync_focus_tip(w);
                 view.runs_dash.publish(w);
                 view.publish(w);
                 return Ok(());
@@ -1298,6 +1274,7 @@ impl Client {
                         true,
                     );
                 }
+                w.set_duck_hover_tip("".into());
                 view.runs_dash.set_open(next_open);
                 if next_open {
                     let backend = view.dashboard_backend();
@@ -1311,6 +1288,7 @@ impl Client {
                         4
                     });
                 }
+                navigation::sync_focus_tip(w);
             }
             "training.duck.runs.metric" => {
                 view.runs_dash.cycle_metric();
@@ -1329,9 +1307,10 @@ impl Client {
                 view.runs_dash.clear_compare();
                 view.runs_dash.publish(w);
             }
-            "training.duck.runs.tab" => {
-                view.runs_dash.toggle_queue_tab();
-                view.runs_dash.publish(w);
+            "training.duck.runs.race_chart" | "training.duck.runs.tab" => {
+                view.runs_dash.toggle_race_chart();
+                let backend = view.dashboard_backend();
+                let _ = view.runs_dash.poll(w, backend);
             }
             "training.duck.queue.recipe" => {
                 view.runs_dash.cycle_draft_recipe();
@@ -1457,14 +1436,22 @@ impl Client {
                     return Ok(());
                 }
             }
+            id if id.starts_with("training.duck.queue.resume.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.queue.resume.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    drop(view);
+                    self.queue_resume_row(w, idx as i32)?;
+                    return Ok(());
+                }
+            }
             id if id.starts_with("training.duck.queue.open.") => {
                 if let Some(idx) = id
                     .strip_prefix("training.duck.queue.open.")
                     .and_then(|s| s.parse::<usize>().ok())
                 {
-                    drop(view);
-                    self.queue_open_row(w, idx as i32)?;
-                    return Ok(());
+                    view.open_run_at(w, idx)?;
                 }
             }
             id if id.starts_with("training.duck.queue.pause.") => {
@@ -2995,6 +2982,7 @@ impl View {
         if self.runs_dash.open {
             self.runs_dash.set_open(false);
             self.runs_dash.publish_counts(w);
+            w.set_duck_hover_tip("".into());
         }
     }
 
@@ -4687,24 +4675,25 @@ mod tests {
         w.window().set_size(slint::LogicalSize::new(1024., 768.));
         let restored = slint::ComponentHandle::window(&w).take_snapshot().unwrap();
         let slice = restored.as_slice();
-        // Curriculum pill (#c7ecff sky) and stuck phase pill (#ffd2ca coral)
-        // occupy the middle-right of the 1024px header ahead of "Paused".
+        // Curriculum text (#c7ecff sky) and stuck phase text (#ffd2ca coral)
+        // sit on the subtitle row below the header title so the top-right bar
+        // stays dedicated to active rotation chips and run status.
         let mut sky = 0usize;
         let mut coral = 0usize;
-        for y in 12..50 {
-            for x in 380..900 {
+        for y in 44..76 {
+            for x in 18..980 {
                 let p = slice[(y * 1024 + x) as usize];
-                if p.b > 220 && p.g > 200 && p.r > 160 && p.b > p.r + 25 {
+                if p.b > 220 && p.g > 200 && p.r > 160 && p.b > p.r.saturating_add(25) {
                     sky += 1;
                 }
-                if p.r > 220 && p.g > 170 && p.b > 170 && p.r > p.b + 20 {
+                if p.r > 220 && p.g > 170 && p.b > 170 && p.r > p.b.saturating_add(20) {
                     coral += 1;
                 }
             }
         }
         assert!(
             sky > 120 && coral > 120,
-            "Restored 1024×768 header should show curriculum ({sky} sky px) and phase ({coral} coral px) badges"
+            "Restored 1024×768 subtitle should show curriculum ({sky} sky px) and phase ({coral} coral px) info"
         );
     }
 

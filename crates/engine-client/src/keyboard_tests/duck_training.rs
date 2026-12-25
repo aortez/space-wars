@@ -1479,10 +1479,10 @@ fn runs_dashboard_cards_overlay_race_and_ab_champion_compare() {
         while !condition() {
             assert!(
                 std::time::Instant::now() < deadline,
-                "runs dashboard timed out waiting for {label}: count={} open={} cards={} legend={} err={}",
+                "runs dashboard timed out waiting for {label}: count={} open={} items={} legend={} err={}",
                 viewer.get_duck_runs_count(),
                 viewer.get_duck_runs_open(),
-                viewer.get_duck_runs_cards().row_count(),
+                viewer.get_duck_queue_items().row_count(),
                 viewer.get_duck_runs_race_legend().row_count(),
                 viewer.get_training_error()
             );
@@ -1497,24 +1497,33 @@ fn runs_dashboard_cards_overlay_race_and_ab_champion_compare() {
         "3 runs catalog received",
     );
 
-    // Open Runs Dashboard via rail command; Overlay Race auto-fills all 3 runs and fetches histories off-thread.
+    // Open Training Manager via rail command; on a watch host (no queue), the
+    // Overlay Race chart defaults open and auto-fills all 3 runs off-thread.
     assert!(ui_activation::activate(&viewer, "training.duck.runs"));
     wait(
         &|| {
             viewer.get_duck_runs_open()
-                && viewer.get_duck_runs_cards().row_count() == 3
+                && viewer.get_duck_runs_race_chart_open()
+                && viewer.get_duck_queue_items().row_count() == 3
                 && viewer.get_duck_runs_race_legend().row_count() == 3
                 && viewer.get_duck_runs_race_plot().size().width > 0
                 && viewer.get_duck_runs_race_empty().is_empty()
         },
-        "runs dashboard cards and overlay race chart rendered",
+        "runs dashboard items and overlay race chart rendered",
+    );
+    assert!(
+        !viewer.get_duck_focus_tip().is_empty(),
+        "keyboard focus should populate footer tooltip"
     );
 
-    // Every card has a non-empty sparkline image and distinct metadata.
+    // Every item has a non-empty sparkline image and distinct metadata.
     for i in 0..3 {
-        let row = viewer.get_duck_runs_cards().row_data(i).unwrap();
-        assert!(row.sparkline.size().width > 0, "card {i} sparkline missing");
-        assert!(!row.config_tags.is_empty());
+        let row = viewer.get_duck_queue_items().row_data(i).unwrap();
+        assert!(
+            row.has_sparkline && row.sparkline.size().width > 0,
+            "item {i} sparkline missing"
+        );
+        assert!(!row.detail_line.is_empty());
         assert!(!row.progress_label.is_empty());
     }
 
@@ -1568,10 +1577,10 @@ fn runs_dashboard_cards_overlay_race_and_ab_champion_compare() {
     ));
     assert_eq!(viewer.get_duck_runs_race_legend().row_count(), 3);
 
-    // One-click Open on the completed run (`s1-A-pin-only`, last card after the two LIVE runs).
+    // One-click Watch on the completed run (`s1-A-pin-only`, last row after the two LIVE runs).
     let completed_idx = (0..3)
-        .find(|&i| viewer.get_duck_runs_cards().row_data(i).unwrap().name == "s1-A-pin-only")
-        .expect("s1-A-pin-only card");
+        .find(|&i| viewer.get_duck_queue_items().row_data(i).unwrap().run_name == "s1-A-pin-only")
+        .expect("s1-A-pin-only row");
     assert!(ui_activation::activate(
         &viewer,
         &format!("training.duck.runs.open.{completed_idx}")
@@ -1585,13 +1594,13 @@ fn runs_dashboard_cards_overlay_race_and_ab_champion_compare() {
         "open completed run from dashboard",
     );
 
-    // Re-open Runs Dashboard and launch 2-click Run A vs Run B Champion Compare!
+    // Re-open Training Manager and launch 2-click Run A vs Run B Champion Compare!
     assert!(ui_activation::activate(&viewer, "training.duck.runs"));
     wait(&|| viewer.get_duck_runs_open(), "reopen runs dashboard");
 
     let live_idx = (0..3)
-        .find(|&i| viewer.get_duck_runs_cards().row_data(i).unwrap().name == "s2-A-pin-only")
-        .expect("s2-A-pin-only card");
+        .find(|&i| viewer.get_duck_queue_items().row_data(i).unwrap().run_name == "s2-A-pin-only")
+        .expect("s2-A-pin-only row");
     assert!(ui_activation::activate(
         &viewer,
         &format!("training.duck.runs.compare.{live_idx}")
@@ -1691,11 +1700,21 @@ fn remote_fifo_queue_ui_enqueues_reorders_removes_and_syncs_live() {
         "queue capability welcome",
     );
 
-    // Open Runs/Queue dashboard and switch to Queue tab.
+    // Open unified Training Manager; on a managed queue host, queue controls
+    // show immediately and the Overlay Race chart starts collapsed.
     assert!(ui_activation::activate(&viewer, "training.duck.runs"));
-    wait(&|| viewer.get_duck_runs_open(), "runs/queue open");
-    assert!(ui_activation::activate(&viewer, "training.duck.runs.tab"));
-    assert!(viewer.get_duck_queue_tab());
+    wait(&|| viewer.get_duck_runs_open(), "training manager open");
+    assert!(!viewer.get_duck_runs_race_chart_open());
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.runs.race_chart"
+    ));
+    assert!(viewer.get_duck_runs_race_chart_open());
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.runs.race_chart"
+    ));
+    assert!(!viewer.get_duck_runs_race_chart_open());
 
     // Arm Hold after so queued items stay pending while we test reorder/remove/clear.
     assert!(ui_activation::activate(
@@ -1865,7 +1884,7 @@ fn remote_fifo_queue_ui_enqueues_reorders_removes_and_syncs_live() {
     assert!(!viewer.get_duck_queue_items().row_data(0).unwrap().end_armed);
 
     // `New run` stays enabled while a managed run is live and routes through `Add to queue`
-    // with the optional Time cap row, returning straight to the Queue tab.
+    // with the optional Time cap row, returning straight to Training Manager.
     assert!(viewer.get_training_can_start());
     assert!(ui_activation::activate(&viewer, "training.new"));
     assert!(viewer.get_training_setup());
@@ -1876,25 +1895,20 @@ fn remote_fifo_queue_ui_enqueues_reorders_removes_and_syncs_live() {
     assert!(ui_activation::activate(&viewer, "training.start"));
     assert!(!viewer.get_training_setup());
     assert!(viewer.get_duck_runs_open());
-    assert!(viewer.get_duck_queue_tab());
     assert_eq!(viewer.get_duck_queue_count(), 1);
     let added = viewer.get_duck_queue_items().row_data(1).unwrap();
     assert!(added.detail_line.contains("1h"));
 
-    // Verify `+Q` is hidden on the LIVE run card in the Runs tab.
-    assert!(ui_activation::activate(&viewer, "training.duck.runs.tab"));
-    assert!(!viewer.get_duck_queue_tab());
-    for i in 0..viewer.get_duck_runs_cards().row_count() {
-        let card = viewer.get_duck_runs_cards().row_data(i).unwrap();
-        if card.status_label == "LIVE" {
-            assert!(!card.can_queue_resume);
+    // Verify `Resume` is hidden on the LIVE row in the unified list.
+    for i in 0..viewer.get_duck_queue_items().row_count() {
+        let row = viewer.get_duck_queue_items().row_data(i).unwrap();
+        if row.status_label == "LIVE" {
+            assert!(!row.can_resume);
         }
     }
 
-    // Switch back to Queue tab and exercise Top-N time-slicing + per-job Pause/Resume:
+    // Exercise Top-N time-slicing + per-job Pause/Resume:
     // add two more jobs so we have 4 non-terminal items (LIVE + 3 queued).
-    assert!(ui_activation::activate(&viewer, "training.duck.runs.tab"));
-    assert!(viewer.get_duck_queue_tab());
     assert!(ui_activation::activate(&viewer, "training.duck.queue.add"));
     assert!(ui_activation::activate(&viewer, "training.duck.queue.add"));
     assert_eq!(viewer.get_duck_queue_count(), 3);
@@ -2180,18 +2194,45 @@ fn multi_training_header_chips_split_view_and_cross_organism_best_showcase() {
         "All active Next rotates Right pane back to crow-live",
     );
 
-    // Clicking the unstarted 2nd active header chip (`tank-next`) opens the Queue tab.
+    // Clicking the unstarted 2nd active header chip (`tank-next`) opens the
+    // unified Training Manager with the Race Chart initially collapsed.
     assert!(ui_activation::activate(
         &viewer,
         "training.duck.active_chip.1"
     ));
     assert!(viewer.get_duck_runs_open());
-    assert!(viewer.get_duck_queue_tab());
+    assert!(!viewer.get_duck_runs_race_chart_open());
 
-    // Switch to Runs tab, cycle filter `All -> Active -> Duck -> Crow -> Tank`,
-    // and pin `tank-seed` straight to the Right (`Best`) pane!
-    assert!(ui_activation::activate(&viewer, "training.duck.runs.tab"));
-    assert!(!viewer.get_duck_queue_tab());
+    // Unified list shows Active Rotation (#1 crow-live, #2 tank-next) AND
+    // Completed & Archive (tank-seed) together without duplicates.
+    let all_items = viewer.get_duck_queue_items();
+    assert_eq!(all_items.row_count(), 3);
+    let seed_all_idx = (0..all_items.row_count())
+        .find(|&i| all_items.row_data(i).unwrap().run_name == "tank-seed")
+        .expect("tank-seed archive row");
+    let seed_row = all_items.row_data(seed_all_idx).unwrap();
+    assert_eq!(seed_row.status_label, "DONE");
+    assert!(seed_row.can_resume);
+    assert_eq!(seed_row.resume_label, "+2k g");
+    assert!(seed_row.can_race);
+    assert!(seed_row.can_pin_best);
+
+    // Clicking `Race` on a row while the Race Chart is collapsed auto-expands it.
+    if seed_row.race_slot >= 0 {
+        assert!(ui_activation::activate(
+            &viewer,
+            &format!("training.duck.runs.race.{seed_all_idx}")
+        ));
+    }
+    assert!(ui_activation::activate(
+        &viewer,
+        &format!("training.duck.runs.race.{seed_all_idx}")
+    ));
+    assert!(viewer.get_duck_runs_race_chart_open());
+
+    // Cycle filter `All -> Active -> Duck -> Crow -> Tank` in the unified list,
+    // verify only Clock Tank rows remain (`tank-next` + `tank-seed`), and pin
+    // `tank-seed` straight to the Right (`Best`) pane!
     assert_eq!(viewer.get_duck_runs_filter_label(), "All");
     for expected in ["Active", "Duck", "Crow", "Tank"] {
         assert!(ui_activation::activate(
@@ -2200,18 +2241,46 @@ fn multi_training_header_chips_split_view_and_cross_organism_best_showcase() {
         ));
         assert_eq!(viewer.get_duck_runs_filter_label(), expected);
     }
-    assert_eq!(viewer.get_duck_runs_cards().row_count(), 1);
-    assert_eq!(
-        viewer.get_duck_runs_cards().row_data(0).unwrap().name,
-        "tank-seed"
-    );
+    let tank_items = viewer.get_duck_queue_items();
+    assert_eq!(tank_items.row_count(), 2);
+    let seed_tank_idx = (0..tank_items.row_count())
+        .find(|&i| tank_items.row_data(i).unwrap().run_name == "tank-seed")
+        .expect("tank-seed in Tank filter");
     assert!(ui_activation::activate(
         &viewer,
-        "training.duck.runs.pin_best.0"
+        &format!("training.duck.runs.pin_best.{seed_tank_idx}")
     ));
     assert!(!viewer.get_duck_runs_open());
     assert!(viewer.get_duck_split_view());
     assert_eq!(viewer.get_duck_best_source_label(), "tank-seed");
+
+    // Re-open Manager and resume completed `tank-seed` directly from its DONE
+    // row (`+2k g`), confirming it joins the queue and is deduplicated.
+    assert!(ui_activation::activate(&viewer, "training.duck.runs"));
+    wait(&|| viewer.get_duck_runs_open(), "reopen training manager");
+    let queued_before = viewer.get_duck_queue_count();
+    let tank_items_before = viewer.get_duck_queue_items();
+    let resume_idx = (0..tank_items_before.row_count())
+        .find(|&i| tank_items_before.row_data(i).unwrap().run_name == "tank-seed")
+        .expect("tank-seed row before resume");
+    assert!(ui_activation::activate(
+        &viewer,
+        &format!("training.duck.queue.resume.{resume_idx}")
+    ));
+    assert_eq!(viewer.get_duck_queue_count(), queued_before + 1);
+    let tank_items_after = viewer.get_duck_queue_items();
+    let seed_occurrences = (0..tank_items_after.row_count())
+        .filter(|&i| tank_items_after.row_data(i).unwrap().run_name == "tank-seed")
+        .count();
+    assert_eq!(seed_occurrences, 1, "resumed run should be deduplicated");
+    let resumed_row = (0..tank_items_after.row_count())
+        .map(|i| tank_items_after.row_data(i).unwrap())
+        .find(|r| r.run_name == "tank-seed")
+        .unwrap();
+    assert!(resumed_row.is_queued);
+    assert!(!resumed_row.can_resume);
+    assert!(ui_activation::activate(&viewer, "training.duck.runs"));
+    assert!(!viewer.get_duck_runs_open());
 
     // Clicking `Latest` on the left rail exits Split to single-pane Latest,
     // and clicking `Split` brings back side-by-side Split view cleanly.
