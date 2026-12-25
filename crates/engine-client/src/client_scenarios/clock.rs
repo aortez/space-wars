@@ -84,6 +84,17 @@ pub(super) const LAUNCH_REGISTRATION: ScenarioRegistration = ScenarioRegistratio
     create: create_launch,
 };
 
+pub(super) const CREWED_LAUNCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "clock-crewed-launch",
+    launcher_category: crate::client_scenarios::LauncherCategory::Extra,
+    capabilities: ScenarioCapabilities {
+        headless_benchmark: false,
+        ..REGISTRATION.capabilities
+    },
+    controls_help: "Clock Crewed Launch: watch the canonical 250.7 kg armored spaceling roll a 135 kg Tier-2 heavy booster across its elevated 2.20 m Clock launch gantry on a 130 kg crawler sled, clamp the 45 kg heavy tank, press two 75 kg evergreen timber blocks into 150 kg of propellant, bolt its structural crew harness, ride the 14.4 kN Stage-1 burn past the digits, unlatch at burnout, and climb out the top of the Clock on its suit jetpack.\nPause / menu: P / Esc / Start (trigger live Clock events mid-build to watch it pause and resume). Duck join/dismiss: D. Restart: R.",
+    create: create_crewed_launch,
+};
+
 const CHESS_INVITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct PendingDuckCrossing {
@@ -990,6 +1001,31 @@ fn create_launch(
     Ok(Box::new(host))
 }
 
+fn create_crewed_launch(
+    seed: u64,
+    settings: &Settings,
+    viewport: Viewport,
+    mode: ScenarioStartMode,
+    _asset: &ScenarioAsset,
+) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    if matches!(mode, ScenarioStartMode::Benchmark(_)) {
+        return Err(ScenarioCreateError::BenchmarkUnsupported {
+            name: "clock-crewed-launch",
+        });
+    }
+    let time = TimeSource::from_override(std::env::var("SPACEWARS_CLOCK_TIME").ok().as_deref());
+    let mut host = live(seed, settings, viewport, ScenarioStartMode::Normal, time);
+    let _ = host.state.admit_evergreen();
+    if !host.state.start_spaceling_crewed_launch() {
+        return Err(ScenarioCreateError::RuntimeInitialization {
+            name: "clock-crewed-launch",
+            detail: "Could not build the elevated Tier-2 heavy launch complex on the Clock floor"
+                .into(),
+        });
+    }
+    Ok(Box::new(host))
+}
+
 /// A Clock that shows only the time its source vouches for, from its first
 /// frame on, so a kiosk without one never flashes the host's clock.
 fn live(
@@ -1097,7 +1133,9 @@ fn duck_course_pattern(value: Option<&str>) -> Option<engine_common::ClockDuckCo
 
 impl ClientScenario for ClockClientScenario {
     fn registration(&self) -> &'static ScenarioRegistration {
-        if self.state.is_launch_preview() {
+        if self.state.is_crewed_launch_preview() {
+            &CREWED_LAUNCH_REGISTRATION
+        } else if self.state.is_launch_preview() {
             &LAUNCH_REGISTRATION
         } else {
             &REGISTRATION
@@ -1145,16 +1183,25 @@ impl ClientScenario for ClockClientScenario {
                 brain.decisions,
             ));
         }
-        if let Some(launch) = self
-            .state
-            .stranded_state()
-            .and_then(|s| s.spaceling)
-            .and_then(|p| p.launch)
-        {
-            diag.push_str(&format!(
-                "clock_launch_stage={:?}\nclock_launch_fuel_grams={}\nclock_launch_departed={}\n",
-                launch.stage, launch.fuel_grams, launch.departed,
-            ));
+        if let Some(state) = self.state.stranded_state() {
+            if let Some(launch) = state.spaceling.and_then(|p| p.launch) {
+                diag.push_str(&format!(
+                    "clock_launch_stage={:?}\nclock_launch_fuel_grams={}\nclock_launch_departed={}\n",
+                    launch.stage, launch.fuel_grams, launch.departed,
+                ));
+            }
+            if let Some(crew) = state.spaceling.and_then(|p| p.crew_launch) {
+                diag.push_str(&format!(
+                    "clock_crew_launch_stage={:?}\nclock_crew_launch_fuel_grams={}\nclock_crew_launch_harnessed={}\nclock_crew_launch_separated={}\nclock_crew_launch_escaped={}\n",
+                    crew.stage, crew.fuel_grams, crew.harnessed, crew.separated, crew.escaped,
+                ));
+            }
+            if state.accounting.escaped_by_rocket > 0 {
+                diag.push_str(&format!(
+                    "clock_escaped_by_rocket={}\n",
+                    state.accounting.escaped_by_rocket
+                ));
+            }
         }
         diag
     }
@@ -2653,6 +2700,37 @@ mod tests {
             "clock-launch should peg STOP and advance autonomously: {diag}"
         );
         assert!(!diag.contains("clock_launch_stage=Stopped"));
+        let later = scenario.render_frames(viewport);
+        assert!(!later.is_empty());
+    }
+
+    #[test]
+    fn clock_crewed_launch_registers_runs_and_renders() {
+        let viewport = Viewport::new(1024.0, 768.0);
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        let mut scenario = CREWED_LAUNCH_REGISTRATION
+            .create(42, &settings, viewport, ScenarioStartMode::Normal)
+            .unwrap();
+        assert_eq!(scenario.registration().id, "clock-crewed-launch");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("clock_crew_launch_stage=ApproachSled")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let dt = Duration::from_nanos(16_666_667);
+        for _ in 0..180 {
+            scenario.step(&[], dt);
+        }
+        let diag = scenario.runtime_diagnostics();
+        assert!(
+            !diag.contains("clock_crew_launch_stage=ApproachSled"),
+            "clock-crewed-launch should grip and roll the sled autonomously: {diag}"
+        );
+        assert!(!diag.contains("clock_crew_launch_stage=Stopped"));
         let later = scenario.render_frames(viewport);
         assert!(!later.is_empty());
     }

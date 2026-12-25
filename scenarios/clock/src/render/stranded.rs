@@ -108,13 +108,16 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
             bounds,
         );
     }
-    let Some(spaceling) = &scene.spaceling else {
-        return;
-    };
     let world = state.arena.world();
     let launch_bounds = Bounds {
         min: Vec2::new(bounds.min.x, layout.bounds_min.y),
         max: Vec2::new(bounds.max.x, layout.bounds_max.y + 4.0),
+    };
+    if let Some(world) = world {
+        launch::render_scene(frame, world, scene, launch_bounds, tick);
+    }
+    let Some(spaceling) = &scene.spaceling else {
+        return;
     };
     if let Some(world) = world {
         // A motor on a tilting panel can lie below the closed bank.
@@ -123,6 +126,7 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
         workshop_bounds.min.y = layout.bounds_min.y;
         workshop::render(frame, world, spaceling, workshop_bounds);
         launch::render(frame, world, spaceling, launch_bounds);
+        launch::render_heavy(frame, world, spaceling, launch_bounds);
     }
     let scale = spaceling.scale;
     let color = TEAMS[spaceling.slot];
@@ -143,11 +147,13 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
             bounds,
         );
     }
-    let trail_bounds = if spaceling.launch.is_some() {
+    let ascending = spaceling.heavy_launch.is_some();
+    let trail_bounds = if spaceling.launch.is_some() || ascending || scene.recovery_drop.is_some() {
         launch_bounds
     } else {
         bounds
     };
+    let pilot_bounds = if ascending { launch_bounds } else { bounds };
     trail(
         frame,
         CREATURE_LAYER,
@@ -180,6 +186,6 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
             color: faded(suit, 1.0 - spaceling.fade()),
             scale,
         },
-        bounds,
+        pilot_bounds,
     );
 }

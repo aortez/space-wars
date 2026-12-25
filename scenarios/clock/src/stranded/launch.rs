@@ -26,7 +26,11 @@ use engine_rapier::{
 };
 use std::f32::consts::FRAC_PI_2;
 
+pub(crate) mod heavy;
 mod progression;
+pub(crate) use heavy::{
+    BEACON_RESPONSE_DELAY, HeavyMonument, HeavyPadLaunch, RecoveryDrop, choose_heavy_pad_x,
+};
 pub(crate) use progression::LaunchPrep;
 #[cfg(test)]
 pub(crate) use progression::PrepStage;

@@ -450,6 +450,8 @@ fn bars(world: &PhysicsWorld, surfaces: &[DigitSurface]) -> Vec<(Vec2, Vec2, f32
 pub(crate) enum Gone {
     /// Its beam lifted it out.
     Left(Departure),
+    /// It built and rode a crewed heavy rocket out the top of the Clock.
+    EscapedByRocket,
     /// It left the view.
     Lost,
     /// A resize ended its stay.
@@ -636,9 +638,13 @@ pub(crate) struct Stranded {
     pub workshop: Option<workshop::Workshop>,
     pub(crate) launch_prep: Option<launch::LaunchPrep>,
     pub launch: Option<launch::PadLaunch>,
+    pub(crate) heavy_launch: Option<launch::HeavyPadLaunch>,
     /// Continuous quiet ticks spent inside a completed home before the
     /// spaceling begins milling propellant for a rocket launch.
     home_quiet_ticks: u64,
+    /// Continuous quiet ticks after the Tier-1 beacon rocket departed before
+    /// an orbital recovery pod descends for Stage-2 crewed escape.
+    beacon_quiet_ticks: u64,
     /// Last fastened step and the block used to secure it. Keep the
     /// search mark separately from the shelters we can still land on.
     fastened: Option<(scavenging::StepMark, BodyId)>,
@@ -718,7 +724,9 @@ impl Stranded {
                 .map(|jet| workshop::Workshop::new(jet, world)),
             launch_prep: None,
             launch: None,
+            heavy_launch: None,
             home_quiet_ticks: 0,
+            beacon_quiet_ticks: 0,
             fastened: None,
         };
         let nearest = blocks(layout, around.surfaces)
@@ -803,7 +811,80 @@ impl Stranded {
             workshop: None,
             launch_prep: None,
             launch: Some(pad),
+            heavy_launch: None,
             home_quiet_ticks: 0,
+            beacon_quiet_ticks: 0,
+            fastened: None,
+        }
+    }
+
+    /// Start a stranded spaceling directly on an elevated Tier-2 heavy timber
+    /// launch complex with canonical `CrewLauncher` ready to assemble, fuel,
+    /// harness, launch, stage, and climb out the top of the Clock.
+    pub(crate) fn new_at_crewed_launch(
+        world: &mut PhysicsWorld,
+        layout: Layout,
+        strand: Strand,
+        fight_id: u64,
+        around: Surroundings<'_>,
+        heavy: launch::HeavyPadLaunch,
+    ) -> Self {
+        let spec = spec(strand.scale);
+        let BodyMotion {
+            position, angle, ..
+        } = strand.motion;
+        let feet = position - Vec2::Y.rotate_radians(angle) * spec.half_height();
+        let mut spaceling = SpacelingAssembly::insert(world, body().entity, position, angle, spec)
+            .expect("the room kept for a stranded spaceling");
+        assert!(spaceling.equip_jetpack(strand.energy));
+        Self {
+            layout,
+            scale: strand.scale,
+            fall: strand.fall,
+            slot: strand.slot,
+            fight_id,
+            home: false,
+            rng: StdRng::seed_from_u64(strand.seed ^ 0x5354_5241_4e44_4544),
+            age: 0,
+            phase: Phase::Standing,
+            since: 0,
+            spaceling,
+            control: SpacelingControl::default(),
+            swim: swimming::Swim::default(),
+            shelter: shelter::Shelter::default(),
+            feet,
+            angle,
+            facing: strand.facing,
+            place: Place::Floor(feet),
+            flight: None,
+            perch: None,
+            until: 0,
+            look: 0,
+            walks: 0,
+            headway: (0, feet.x),
+            wary: 0,
+            pressed: None,
+            still: 0,
+            digits: around.digits,
+            expected: None,
+            hardest: 0.0,
+            bars_since: None,
+            looked: 0,
+            burial: None,
+            crumbling: None,
+            leaving: None,
+            puffs: Vec::new(),
+            flights: 0,
+            flags: 0,
+            knockdowns: 0,
+            dodges: 0,
+            trip: None,
+            workshop: None,
+            launch_prep: None,
+            launch: None,
+            heavy_launch: Some(heavy),
+            home_quiet_ticks: 0,
+            beacon_quiet_ticks: 0,
             fastened: None,
         }
     }
@@ -814,6 +895,7 @@ impl Stranded {
         self.interrupt_workshop(world);
         self.pause_launch_prep(world);
         self.pause_launch(world);
+        self.pause_heavy_launch(world);
     }
 
     fn enter(&mut self, phase: Phase) {
@@ -1181,7 +1263,13 @@ impl Stranded {
     /// up, and once they have gone it stands a while. Dead, it goes by
     /// nothing.
     fn react(&mut self, world: &mut PhysicsWorld, around: Surroundings<'_>) {
-        if self.leaving.is_some() || self.phase == Phase::Dead {
+        if self.leaving.is_some()
+            || self.phase == Phase::Dead
+            || self
+                .heavy_launch
+                .as_ref()
+                .is_some_and(|heavy| heavy.flight.is_some())
+        {
             return;
         }
         let step_back = self.interrupt_work(world, around);
@@ -1209,7 +1297,9 @@ impl Stranded {
         if self.evicted(around) {
             return self.leave(world, Departure::Event);
         }
-        if (self.age >= STAY_TICKS && changed) || self.age >= STAY_TICKS + GRACE_TICKS {
+        if self.heavy_launch.is_none()
+            && ((self.age >= STAY_TICKS && changed) || self.age >= STAY_TICKS + GRACE_TICKS)
+        {
             return self.leave(world, Departure::TimeUp);
         }
         if around.bars_falling() != self.bars_since.is_some() {
@@ -1344,6 +1434,7 @@ impl Stranded {
         let body = self.spaceling.body();
         self.run_engine(world, around);
         self.run_launch_engine(world, around);
+        self.run_heavy_launch_engine(world, around);
         if let Some((_, from)) = self.leaving {
             self.bring_perch(world);
             let feet =
@@ -1430,9 +1521,21 @@ impl Stranded {
         if let Some(pad) = &mut self.launch {
             pad.post_step(world, self.layout, &mut self.puffs, self.age + 1);
         }
+        let escaped = self.heavy_launch.as_mut().is_some_and(|heavy| {
+            heavy.post_step(
+                &mut self.spaceling,
+                world,
+                self.layout,
+                &mut self.puffs,
+                self.age + 1,
+            )
+        });
         self.age += 1;
         let age = self.age;
         self.puffs.retain(|puff| age - puff.tick < PUFF_TICKS);
+        if escaped {
+            return Some(Gone::EscapedByRocket);
+        }
         let ticks = self.age - self.since;
         if let Some((why, from)) = self.leaving {
             self.feet = from + Vec2::Y * (BEAM_RISE * self.scale * Self::lifted(ticks));
@@ -1554,7 +1657,8 @@ impl Stranded {
             return self.dodge(world, around);
         }
         self.try_start_launch_prep(world, snapshot, around);
-        if self.tend_launch(world, snapshot, around)
+        if self.tend_heavy_launch(world, snapshot, around)
+            || self.tend_launch(world, snapshot, around)
             || self.tend_launch_prep(world, snapshot, around)
             || self.tend_workshop(world, snapshot, around)
             || self.tend_wood(world, snapshot, around)
@@ -1890,6 +1994,10 @@ impl Stranded {
                 .as_ref()
                 .map(|shop| shop.diagnostics(self.age)),
             launch: self.launch.as_ref().map(launch::PadLaunch::diagnostics),
+            crew_launch: self
+                .heavy_launch
+                .as_ref()
+                .map(launch::HeavyPadLaunch::diagnostics),
             flags: self.flags,
             flights: self.flights,
             energy_milli: (self.spaceling.energy() * 1000.).round() as u16,
@@ -1910,8 +2018,15 @@ pub(crate) struct Scene {
     pub flag: Option<Flag>,
     /// Digit cells still supporting offcuts, even after a visit ends.
     ledges: Vec<Block>,
+    /// Retro-braked orbital recovery drop answering a living Clock's Tier-1
+    /// beacon rocket before unpacking the Tier-2 heavy launch complex.
+    pub(crate) recovery_drop: Option<launch::RecoveryDrop>,
+    /// Persistent Tier-2 heavy launch gantry, locked crawler sled, and spent
+    /// Stage-1 booster retained on the Clock floor after crewed rocket escape.
+    pub(crate) monument: Option<launch::HeavyMonument>,
     pub accounting: ClockStrandedAccounting,
     pub launch_preview: bool,
+    pub crewed_launch_preview: bool,
 }
 
 impl Scene {
@@ -1947,6 +2062,35 @@ impl Scene {
         self.launch_preview = true;
     }
 
+    pub(crate) fn admit_crewed_launch(
+        &mut self,
+        world: &mut PhysicsWorld,
+        layout: Layout,
+        strand: Strand,
+        fight_id: u64,
+        around: Surroundings<'_>,
+        heavy: launch::HeavyPadLaunch,
+    ) {
+        assert!(self.spaceling.is_none(), "one stranded spaceling at a time");
+        self.spaceling = Some(Stranded::new_at_crewed_launch(
+            world, layout, strand, fight_id, around, heavy,
+        ));
+        self.accounting.stranded += 1;
+        self.crewed_launch_preview = true;
+    }
+
+    pub(crate) fn drive_recovery_drop(&mut self, world: &mut PhysicsWorld, layout: Layout) {
+        if let Some(drop) = &mut self.recovery_drop {
+            drop.drive_retro(world, layout);
+        }
+    }
+
+    pub(crate) fn step_monument(&mut self, world: &mut PhysicsWorld, layout: Layout) {
+        if let Some(monument) = &mut self.monument {
+            monument.step(world, layout);
+        }
+    }
+
     /// The flag stands until its block goes: until its digit changes, or an
     /// event moves it or takes it apart.
     pub fn tend_flag(&mut self, layout: Layout, surfaces: &[DigitSurface]) {
@@ -1971,6 +2115,64 @@ impl Scene {
         {
             self.accounting.rockets_launched += 1;
         }
+        if gone.is_none() {
+            // Living Clock Act I -> Act II: after the Tier-1 beacon rocket
+            // clears the top of the Clock, an orbital retro-braked recovery
+            // pod descends onto a clear floor bank and unpacks the dry Tier-2
+            // heavy launch complex so the spaceling itself can escape.
+            if let Some(drop) = &mut self.recovery_drop {
+                let landed =
+                    drop.post_step(world, spaceling.layout, &mut spaceling.puffs, spaceling.age);
+                if landed && around.quiet_floor() {
+                    let pad_x = drop.pad_x;
+                    drop.remove(world);
+                    self.recovery_drop = None;
+                    let pilot_entity = spaceling.spaceling.body().entity;
+                    if let Some(mut heavy) =
+                        launch::HeavyPadLaunch::insert(world, spaceling.layout, pad_x, pilot_entity)
+                    {
+                        heavy.paused = true;
+                        spaceling.heavy_launch = Some(heavy);
+                    }
+                    spaceling.beacon_quiet_ticks = 0;
+                }
+            } else if !self.launch_preview
+                && !self.crewed_launch_preview
+                && self.accounting.rockets_launched >= 1
+                && self.accounting.escaped_by_rocket == 0
+                && spaceling.heavy_launch.is_none()
+                && self.monument.is_none()
+                && spaceling.launch.as_ref().is_some_and(|pad| pad.departed)
+            {
+                if around.quiet_floor() {
+                    spaceling.beacon_quiet_ticks += 1;
+                    if spaceling.beacon_quiet_ticks >= launch::BEACON_RESPONSE_DELAY {
+                        let mut avoid_xs = Vec::new();
+                        if let Some(pad) = &spaceling.launch {
+                            avoid_xs.push(pad.pad_x);
+                        }
+                        if let Some(shop) = &spaceling.workshop
+                            && let Some(stand) = shop.stand
+                            && let Some(m) = world.motion(stand.timber.body)
+                        {
+                            avoid_xs.push(m.position.x);
+                        }
+                        if let Some(pad_x) = launch::choose_heavy_pad_x(
+                            spaceling.layout,
+                            around.grove,
+                            world,
+                            &avoid_xs,
+                        ) {
+                            self.recovery_drop =
+                                launch::RecoveryDrop::insert(world, spaceling.layout, pad_x);
+                            spaceling.beacon_quiet_ticks = 0;
+                        }
+                    }
+                } else {
+                    spaceling.beacon_quiet_ticks = 0;
+                }
+            }
+        }
         let Some(gone) = gone else {
             return false;
         };
@@ -1986,27 +2188,45 @@ impl Scene {
 
     /// The spaceling's stay is over, as `gone` says. Its flag stays.
     pub fn end(&mut self, world: &mut PhysicsWorld, gone: Gone) {
-        let Some(pilot) = self.spaceling.take() else {
+        let Some(mut pilot) = self.spaceling.take() else {
             return;
         };
+        if let Some(drop) = self.recovery_drop.take() {
+            drop.remove(world);
+        }
         // Only remove Stranded's temporary test-stand peg. Grove-owned
         // house/mill pegs stay with the wood after the pilot leaves.
-        if let Some(shop) = pilot.workshop
+        if let Some(ref shop) = pilot.workshop
             && let Some(stand) = shop.stand
             && stand.foot.entity == shop.jet.body().entity
         {
             world.remove_connection(stand.foot);
         }
-        if let Some(prep) = pilot.launch_prep
+        if let Some(ref prep) = pilot.launch_prep
             && prep.stand.foot.entity == prep.jet.body().entity
         {
             world.remove_connection(prep.stand.foot);
+        }
+        if gone == Gone::EscapedByRocket {
+            // The spaceling truly left the Clock under its own power: remove
+            // its suit body and perch while preserving the elevated heavy
+            // launch gantry, crawler sled, and spent Stage-1 booster as a live
+            // floor monument.
+            pilot.remove_perch(world);
+            world.remove_entity(pilot.spaceling.body().entity);
+            if let Some(heavy) = pilot.heavy_launch.take() {
+                self.monument = Some(heavy.into_monument());
+            }
+            self.accounting.rockets_launched += 1;
+            self.accounting.escaped_by_rocket += 1;
+            return;
         }
         let count = match gone {
             Gone::Left(Departure::TimeUp) => &mut self.accounting.time_up,
             Gone::Left(Departure::Event) => &mut self.accounting.event,
             Gone::Left(Departure::OutOfAir) => &mut self.accounting.out_of_air,
             Gone::Left(Departure::NoPlace) => &mut self.accounting.no_place,
+            Gone::EscapedByRocket => unreachable!(),
             Gone::Lost => &mut self.accounting.lost,
             Gone::Cleared => &mut self.accounting.cleared,
             Gone::Died => &mut self.accounting.died,

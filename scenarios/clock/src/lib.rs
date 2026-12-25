@@ -2844,12 +2844,16 @@ impl ClockState {
             self.stranded.clear_ledges(world);
         }
         self.stranded.flag = None;
+        self.stranded.monument = None;
+        self.stranded.recovery_drop = None;
         if self.stranded.spaceling.is_some() {
             let world = self
                 .arena
                 .held_mut(arena::Owner::Stranded)
                 .expect("the stranded pilot holds the arena");
             self.stranded.end(world, stranded::Gone::Cleared);
+            self.arena.release(arena::Owner::Stranded);
+        } else if self.arena.held_mut(arena::Owner::Stranded).is_some() {
             self.arena.release(arena::Owner::Stranded);
         }
     }
@@ -2921,7 +2925,9 @@ impl ClockState {
             return;
         };
         let mut owners = self.arena.owners().to_vec();
-        owners.push(arena::Owner::Stranded);
+        if !owners.contains(&arena::Owner::Stranded) {
+            owners.push(arena::Owner::Stranded);
+        }
         if self.stranded.spaceling.is_some() || self.arena.admit(&owners).is_err() {
             return;
         }
@@ -2945,7 +2951,7 @@ impl ClockState {
             self.stranded
                 .tend_ledges(world, layout, &self.published, &self.grove);
         }
-        if self.stranded.spaceling.is_none() {
+        if self.stranded.spaceling.is_none() && self.stranded.monument.is_none() {
             return;
         }
         let around = stranded::Surroundings {
@@ -2964,6 +2970,7 @@ impl ClockState {
             .expect("the stranded spaceling's claim keeps a world");
         if advance {
             let gone = self.stranded.step(world, around);
+            self.stranded.step_monument(world, layout);
             if let Some(pilot) = &mut self.stranded.spaceling {
                 pilot.finish_cut(world, &mut self.grove);
                 pilot.finish_plank(world, &mut self.grove);
@@ -2971,7 +2978,7 @@ impl ClockState {
             if let Some(x) = self.stranded.take_burial() {
                 self.bury_stranded(x);
             }
-            if gone {
+            if gone && self.stranded.monument.is_none() {
                 self.arena.release(arena::Owner::Stranded);
             }
         } else if let Some(spaceling) = &mut self.stranded.spaceling {
@@ -3989,18 +3996,21 @@ impl ClockState {
         // A stranded spaceling's perch goes where it stands or is going, and
         // its body takes what it does next.
         let around = self.stranded_view();
-        if let Some(spaceling) = &mut self.stranded.spaceling {
+        if self.stranded.spaceling.is_some() || self.stranded.recovery_drop.is_some() {
             let world = self
                 .arena
                 .held_mut(arena::Owner::Stranded)
                 .expect("the stranded spaceling's claim keeps a world");
-            spaceling.drive(
-                world,
-                stranded::Surroundings {
-                    pools: Self::stranded_pools(self.active_event.as_ref()),
-                    ..around
-                },
-            );
+            if let Some(spaceling) = &mut self.stranded.spaceling {
+                spaceling.drive(
+                    world,
+                    stranded::Surroundings {
+                        pools: Self::stranded_pools(self.active_event.as_ref()),
+                        ..around
+                    },
+                );
+            }
+            self.stranded.drive_recovery_drop(world, layout);
         }
         self.stranded
             .drive_ledges(&mut self.arena, layout, self.spider.as_ref());
