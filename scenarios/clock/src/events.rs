@@ -9,6 +9,7 @@ pub(crate) mod falling;
 pub(crate) mod life;
 pub(crate) mod marquee;
 pub(crate) mod meltdown;
+pub(crate) mod month;
 pub(crate) mod new_year;
 pub(crate) mod santa;
 pub(crate) mod sheep;
@@ -410,6 +411,13 @@ pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
         duration_ticks: sheep::VISIT_TICKS,
         cooldown_ticks: 120 * FIXED_HZ as u64,
     },
+    EventDefinition {
+        kind: ClockEventKind::Calendar,
+        trigger: ClockEventTrigger::Periodic,
+        effect: EventEffect::Content,
+        duration_ticks: month::TOTAL_TICKS,
+        cooldown_ticks: 60 * FIXED_HZ as u64,
+    },
 ];
 
 pub(super) struct EventContext<'a> {
@@ -437,6 +445,7 @@ pub(super) enum ActiveEvent {
     NewYear(Box<new_year::NewYearEvent>),
     Life(Box<life::LifeEvent>),
     CountingSheep(Box<sheep::Visit>),
+    Calendar(Box<month::Calendar>),
     Explosion(ExplosionEvent),
     /// Explosion's batch as round pieces that drop; see `explosion::Debris`.
     Coins(ExplosionEvent),
@@ -481,6 +490,9 @@ impl ActiveEvent {
             }
             ClockEventKind::Santa => {
                 unreachable!("Santa attaches to the canonical arena at admission")
+            }
+            ClockEventKind::Calendar => {
+                unreachable!("Calendar captures a dated reading at admission")
             }
             ClockEventKind::NewYear => {
                 unreachable!("NewYear captures the live clock reading at admission")
@@ -550,6 +562,7 @@ impl ActiveEvent {
             Self::Santa(_) => ClockEventKind::Santa,
             Self::NewYear(_) => ClockEventKind::NewYear,
             Self::CountingSheep(_) => ClockEventKind::CountingSheep,
+            Self::Calendar(_) => ClockEventKind::Calendar,
             Self::Life(_) => ClockEventKind::Life,
             Self::Tanks(_) => ClockEventKind::Tanks,
             Self::Falling(_) => ClockEventKind::Falling,
@@ -691,6 +704,7 @@ impl ActiveEvent {
             Self::Cocoa(event) => event.step(arena),
             Self::Santa(_) => unreachable!("Santa advances with persistent presents"),
             Self::NewYear(event) => event.step(),
+            Self::Calendar(event) => event.step(),
             Self::CountingSheep(event) => {
                 event.drive(arena);
                 false
@@ -771,6 +785,7 @@ impl ActiveEvent {
             Self::Cocoa(event) => event.phase(),
             Self::Santa(event) => event.phase(),
             Self::NewYear(event) => event.phase(),
+            Self::Calendar(event) => event.phase(),
             Self::CountingSheep(event) => event.phase(),
             Self::Life(event) => event.phase,
             Self::Rain(event) => event.phase(),
@@ -802,6 +817,7 @@ impl ActiveEvent {
             Self::Cocoa(event) => event.phase_tick(),
             Self::Santa(event) => event.phase_tick(),
             Self::NewYear(event) => event.phase_tick(),
+            Self::Calendar(event) => event.phase_tick(),
             Self::CountingSheep(event) => event.phase_tick(),
             Self::Life(event) => event.phase_tick,
             Self::Rain(event) => event.phase_tick(),
@@ -816,6 +832,7 @@ impl ActiveEvent {
             | Self::Cocoa(_)
             | Self::Santa(_)
             | Self::NewYear(_)
+            | Self::Calendar(_)
             | Self::CountingSheep(_)
             | Self::Life(_)
             | Self::Grass(_)
@@ -1001,8 +1018,20 @@ impl EventSchedule {
         if self.profile == profile && self.enabled == enabled {
             return;
         }
+        // Being able to display a month can change with the date source,
+        // viewport or a passing visit. Keep an existing shared deadline
+        // whenever another periodic choice remains available.
+        let keep_deadline = self.next_event_tick.is_some()
+            && EVENT_CATALOG.iter().any(|event| {
+                event.kind != ClockEventKind::Calendar
+                    && event.trigger == ClockEventTrigger::Periodic
+                    && enabled.enabled(event.kind)
+            });
         let periodic_changed = self.profile != profile
             || EVENT_CATALOG.iter().any(|event| {
+                if event.kind == ClockEventKind::Calendar && keep_deadline {
+                    return false;
+                }
                 event.trigger == ClockEventTrigger::Periodic
                     && self.enabled.enabled(event.kind) != enabled.enabled(event.kind)
             });

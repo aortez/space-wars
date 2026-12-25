@@ -33,6 +33,7 @@ fn ready(profile: ClockEventProfile, seed: u64) -> ClockState {
                 santa: false,
                 new_year: false,
                 counting_sheep: false,
+                calendar: false,
             },
             ..ClockConfig::default()
         },
@@ -318,6 +319,8 @@ fn timed_events_obey_the_same_lifecycle_and_cleanup_contract() {
     }) {
         let kind = definition.kind;
         let mut state = ready(ClockEventProfile::Off, 9);
+        let date = ClockDate::new(2026, 10, 16).unwrap();
+        state.apply_reading(state.reading().unwrap().with_date(date), false);
         let trigger = ClockAction::trigger_event(kind);
         assert_eq!(
             ClockAction::decode(&trigger),
@@ -341,7 +344,7 @@ fn timed_events_obey_the_same_lifecycle_and_cleanup_contract() {
         assert_eq!(state.event_id(), 1);
 
         // Time correction during any event must not restore stale digits/color.
-        let reading = ClockAction::set_reading(ClockReading::new(0, 1, 0).unwrap());
+        let reading = ClockAction::set_reading(ClockReading::new(0, 1, 0).unwrap().with_date(date));
         ClockScenario::step(&mut state, std::slice::from_ref(&reading), Duration::ZERO);
         for _ in partial..definition.duration_ticks {
             if state.event_kind().is_none() {
@@ -373,6 +376,12 @@ fn timed_events_obey_the_same_lifecycle_and_cleanup_contract() {
         state.set_aspect_ratio(state.aspect_ratio());
         assert_eq!(state.event_kind(), Some(kind));
         state.set_aspect_ratio(0.75);
+        if kind == ClockEventKind::Calendar {
+            // The card can follow a supported resize without a physics remap.
+            assert_eq!(state.event_kind(), Some(kind));
+            assert_eq!(state.calendar_state().unwrap().ticks, partial);
+            state.set_viewport(180.0, 240.0);
+        }
         assert_eq!(state.lifecycle(), EventLifecycle::Cooldown);
         assert_cleanup(&state, kind);
         assert_eq!(state.palette(), DigitPalette::default());
@@ -449,17 +458,20 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
         event_profile: ClockEventProfile::Demo,
         ..ClockConfig::default()
     };
-    // Take the flock, board and hills through the room before permanent
-    // residents can occupy their routes or banks.
-    let mut a = ClockScenario::init(config, 3112);
-    let mut b = ClockScenario::init(config, 3112);
-    let reading = ClockAction::set_reading(ClockReading::new(23, 58, 0).unwrap());
+    // Chess, sheep and crows arrive before permanent scenery can occupy
+    // their routes. A dated reading makes the whole periodic mix eligible.
+    let mut a = ClockScenario::init(config, 16413);
+    let mut b = ClockScenario::init(config, 16413);
+    let reading = ClockAction::set_reading(
+        ClockReading::new(23, 58, 0)
+            .unwrap()
+            .with_date(ClockDate::new(2026, 10, 16).unwrap()),
+    );
     ClockScenario::step(&mut a, std::slice::from_ref(&reading), Duration::ZERO);
     ClockScenario::step(&mut b, &[reading], Duration::ZERO);
     let mut seen = [false; ClockEventKind::ALL.len()];
-    // Every periodic kind turns up in a seeded Demo run within half an hour;
-    // the loop runs on to forty in case a draw is unlucky, and stops as soon
-    // as the catalog is covered. Two turns into its play, a visit to the chess
+    // Every periodic kind turns up within forty simulated minutes. Stop as
+    // soon as the catalog is covered. Two turns into its play, a visit to the chess
     // board skips to three turns before it packs up, or its ten minutes would
     // take most of that time.
     let covered = |seen: &[bool]| {
@@ -510,6 +522,7 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
         assert_eq!(a.sheep_state(), b.sheep_state());
         assert_eq!(a.chess_state(), b.chess_state());
         assert_eq!(a.snow_state(), b.snow_state());
+        assert_eq!(a.calendar_state(), b.calendar_state());
         if a.simulation_tick().is_multiple_of(60) {
             assert_eq!(a.evergreens(), b.evergreens());
         }
@@ -997,6 +1010,7 @@ fn slot_machine_reports_a_preview_only_when_a_person_asked_for_one() {
         santa: false,
         new_year: false,
         counting_sheep: false,
+        calendar: false,
     };
     let mut state = ready(ClockEventProfile::Demo, 7);
     let mut settings = state.settings();

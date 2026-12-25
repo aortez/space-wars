@@ -5,7 +5,7 @@
 use engine_common::{
     ClockAfterglow, ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventProfile, ClockLampMode,
     ClockLifePreset, ClockMarqueePreset, ClockRainAmount, ClockSettings, ClockSnowAmount,
-    ClockThemeChoice, ClockTimeFormat,
+    ClockThemeChoice, ClockTimeFormat, ClockWeekStart,
 };
 
 use crate::ui_navigation;
@@ -87,7 +87,7 @@ impl Section {
 /// The settings in the order the pages list them: the Look page's, then the
 /// Events page's, how often first and then the events by group, alphabetical
 /// within each.
-pub(crate) static SETTINGS: [&dyn ClockSetting; 30] = [
+pub(crate) static SETTINGS: [&dyn ClockSetting; 32] = [
     &Choice::<ClockTimeFormat> {
         about: about("time-format", "Time", Look, "24-hour or 12-hour digits."),
         value: |settings| &mut settings.time_format,
@@ -128,6 +128,15 @@ pub(crate) static SETTINGS: [&dyn ClockSetting; 30] = [
         ),
         value: |settings| &mut settings.afterglow,
     },
+    &Choice::<ClockWeekStart> {
+        about: about(
+            "week-start",
+            "Week starts on",
+            Look,
+            "The first day of each row in Calendar.",
+        ),
+        value: |settings| &mut settings.week_start,
+    },
     &Choice::<ClockEventProfile> {
         about: about(
             "event-profile",
@@ -136,6 +145,15 @@ pub(crate) static SETTINGS: [&dyn ClockSetting; 30] = [
             "Off: no automatic events. Calm waits 45–75 s between events; Demo 6–10 s.",
         ),
         value: |settings| &mut settings.event_profile,
+    },
+    &Switch {
+        about: about(
+            "calendar",
+            "Calendar",
+            Digits,
+            "Show this month with today highlighted for 15 seconds.",
+        ),
+        on: |settings| &mut settings.events.calendar,
     },
     &Switch {
         about: about(
@@ -554,6 +572,13 @@ impl Choices for ClockMarqueePreset {
     }
 }
 
+impl Choices for ClockWeekStart {
+    const ALL: &'static [Self] = &ClockWeekStart::ALL;
+    fn label(self) -> &'static str {
+        ClockWeekStart::label(self)
+    }
+}
+
 impl Choices for ClockLifePreset {
     const ALL: &'static [Self] = &ClockLifePreset::ALL;
     fn label(self) -> &'static str {
@@ -777,6 +802,7 @@ mod tests {
                     match setting.id() {
                         "time-format" => rest.time_format = start.time_format,
                         "show-date" => rest.show_date = start.show_date,
+                        "week-start" => rest.week_start = start.week_start,
                         "theme" => rest.theme = start.theme,
                         "lamps" => rest.lamps = start.lamps,
                         "afterglow" => rest.afterglow = start.afterglow,

@@ -1037,6 +1037,7 @@ fn live(
             ),
             time_format: settings.clock.time_format,
             show_date: settings.clock.show_date,
+            week_start: settings.clock.week_start,
             duck_course_pattern: duck_course_pattern(
                 std::env::var("SPACEWARS_CLOCK_DUCK_COURSE").ok().as_deref(),
             ),
@@ -1055,6 +1056,7 @@ fn live(
         },
         seed,
     );
+    state.set_viewport(viewport.width, viewport.height);
     // Both reference sequences measure one plant step per second. The
     // ceiling fixture keeps the room light and water supply unchanged.
     if matches!(grass_fixture.as_str(), "shortage-v1" | "ceiling-v1") {
@@ -1218,7 +1220,7 @@ impl ClientScenario for ClockClientScenario {
     }
 
     fn set_viewport(&mut self, viewport: Viewport) {
-        self.state.set_aspect_ratio(viewport.aspect_ratio());
+        self.state.set_viewport(viewport.width, viewport.height);
     }
 
     fn clock_state(&self) -> Option<spacewars_control::ClockState> {
@@ -1259,6 +1261,7 @@ impl ClientScenario for ClockClientScenario {
                     blocked_by_chess: self.state.events_blocked_by_chess(),
                     blocked_by_life: self.state.event_blocked_by_life(event.kind),
                     blocked_by_sheep: self.state.event_blocked_by_sheep(event.kind),
+                    blocked_by_calendar: self.state.calendar_block(event.kind),
                     blocked_by_arena: self.state.event_blocked_by_arena(event.kind),
                     blocked_by_unknown_time: self.state.event_blocked_by_unknown_time(event.kind),
                     automatic_ready_at_tick: self.state.event_ready_at_tick(event.kind),
@@ -1293,6 +1296,7 @@ impl ClientScenario for ClockClientScenario {
             cell_swap: self.state.cell_swap_state(),
             life: self.state.life_state(),
             counting_sheep: self.state.sheep_state(),
+            calendar: self.state.calendar_state(),
             grass: Some(self.state.grass_state()),
             snow: self.state.snow_state(),
             rain: self.state.rain_state(),
@@ -1321,6 +1325,15 @@ impl ClientScenario for ClockClientScenario {
             settings_pending: false,
             settings_error: None,
         })
+    }
+
+    fn refresh_paused_calendar(&mut self) {
+        if self.state.event_kind() == Some(engine_common::ClockEventKind::Calendar) {
+            let actions = self.actions_for_now();
+            if !actions.is_empty() {
+                ClockScenario::step(&mut self.state, &actions, Duration::ZERO);
+            }
+        }
     }
 
     fn trigger_clock_event(&mut self, event: engine_common::ClockEventKind) {
@@ -1352,7 +1365,7 @@ impl ClientScenario for ClockClientScenario {
 
     fn clock_menu_time(&self) -> Option<String> {
         Some(match ClockTime::now(&self.time) {
-            ClockTime::Reading(reading) => menu_time(reading, self.state.time_format()),
+            ClockTime::Reading(reading) => reading.time_label(self.state.time_format()),
             ClockTime::Unknown => "--:--".into(),
         })
     }
@@ -1375,24 +1388,6 @@ impl ClientScenario for ClockClientScenario {
     #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
-    }
-}
-
-/// The time `reading` tells, as the face shows it in `format`: 14:05, or
-/// 2:05 PM.
-fn menu_time(reading: ClockReading, format: engine_common::ClockTimeFormat) -> String {
-    match format {
-        engine_common::ClockTimeFormat::TwentyFourHour => {
-            format!("{:02}:{:02}", reading.hour(), reading.minute())
-        }
-        engine_common::ClockTimeFormat::TwelveHour => {
-            let hour = match reading.hour() % 12 {
-                0 => 12,
-                hour => hour,
-            };
-            let meridiem = if reading.hour() < 12 { "AM" } else { "PM" };
-            format!("{hour}:{:02} {meridiem}", reading.minute())
-        }
     }
 }
 

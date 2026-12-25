@@ -108,7 +108,7 @@ fn the_menu_tells_the_time_its_source_vouches_for_in_the_faces_format() {
         (ClockTimeFormat::TwelveHour, 12, 0, "12:00 PM"),
     ] {
         let reading = ClockReading::new(hour, minute, 0).unwrap();
-        assert_eq!(menu_time(reading, format), told);
+        assert_eq!(reading.time_label(format), told);
     }
     let settings = settings(ClockFont::Classic, ClockTimeFormat::TwelveHour);
     let mut scenario = live(
@@ -130,6 +130,74 @@ fn the_menu_tells_the_time_its_source_vouches_for_in_the_faces_format() {
         minute.len() == 2 && minute.parse::<u8>().unwrap() < 60,
         "{told}"
     );
+}
+
+#[test]
+fn a_paused_calendar_tracks_midnight_settings_and_source_loss_without_aging() {
+    use engine_common::{ClockEventKind::Calendar, ClockWeekStart};
+    use std::sync::{Arc, Mutex};
+
+    let now = ClockReading::new(23, 59, 59)
+        .unwrap()
+        .with_date(ClockDate::new(2024, 9, 30).unwrap());
+    let time = Arc::new(Mutex::new(Some(now)));
+    let settings = settings(ClockFont::Classic, ClockTimeFormat::TwelveHour);
+    let mut clock = live(
+        186,
+        &settings,
+        VIEWPORTS[0],
+        ScenarioStartMode::Normal,
+        TimeSource::Scripted(time.clone()),
+    );
+    clock.trigger_clock_event(Calendar);
+    for _ in 0..95 {
+        ClockScenario::step(&mut clock.state, &[], std::time::Duration::from_millis(16));
+    }
+    let initial = clock.clock_state().unwrap();
+    let held = initial.calendar.unwrap();
+    assert_eq!(
+        (held.ticks, held.today_index, held.time.as_str()),
+        (95, 35, "11:59 PM")
+    );
+    let midnight = ClockReading::new(0, 0, 0).unwrap();
+    *time.lock().unwrap() = Some(midnight.with_date(ClockDate::new(2024, 10, 1).unwrap()));
+    clock.refresh_paused_calendar();
+    let today = clock.clock_state().unwrap().calendar.unwrap();
+    assert_eq!(
+        (today.ticks, today.date, today.time.as_str()),
+        (95, [2024, 10, 1], "12:00 AM")
+    );
+    assert_eq!(today.today_index, 1);
+    let mut changed = initial.settings;
+    changed.week_start = ClockWeekStart::Sunday;
+    changed.time_format = ClockTimeFormat::TwentyFourHour;
+    clock.configure_clock(changed);
+    clock.set_viewport(VIEWPORTS[2]);
+    let latest = clock.clock_state().unwrap();
+    let current = latest.calendar.unwrap();
+    assert_eq!(
+        (current.ticks, current.today_index, current.time.as_str()),
+        (95, 2, "00:00")
+    );
+    assert_eq!(latest.event_id, initial.event_id);
+    assert_eq!(latest.simulation_tick, initial.simulation_tick);
+    *time.lock().unwrap() = None;
+    clock.refresh_paused_calendar();
+    let lost = clock.clock_state().unwrap();
+    assert!(lost.calendar.is_none() && lost.date.is_none() && lost.time_unknown);
+    assert_eq!(lost.simulation_tick, initial.simulation_tick);
+    assert!(
+        lost.events
+            .iter()
+            .any(|e| e.kind == Calendar && e.blocked_by_unknown_time)
+    );
+
+    *time.lock().unwrap() = Some(midnight);
+    clock.configure_clock(changed);
+    let partial = clock.clock_state().unwrap();
+    assert!(partial.calendar.is_none() && !partial.time_unknown);
+    assert!(partial.events.iter().any(|e| e.kind == Calendar
+        && e.blocked_by_calendar == Some(engine_common::ClockCalendarBlock::NoDate)));
 }
 
 /// While the Clock is paused, its menu tells the time now as the face would:

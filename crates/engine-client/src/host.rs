@@ -1875,6 +1875,9 @@ fn step_scenario_inner(
     }
 
     if *paused || scenario.is_game_over() {
+        if *paused && !*benchmark_active {
+            scenario.inner.refresh_paused_calendar();
+        }
         if scenario_name == "remote" {
             // Release any held buttons and pointer grabs while the guest's local
             // pause or game-over menu is open.

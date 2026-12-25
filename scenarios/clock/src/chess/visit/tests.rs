@@ -1812,7 +1812,11 @@ fn clock(seed: u64) -> ClockState {
         ..ClockConfig::default()
     };
     let mut state = ClockScenario::init(config, seed);
-    let reading = ClockAction::set_reading(ClockReading::new(10, 8, 0).unwrap());
+    let reading = ClockAction::set_reading(
+        ClockReading::new(10, 8, 0)
+            .unwrap()
+            .with_date(crate::ClockDate::new(2026, 9, 16).unwrap()),
+    );
     ClockScenario::step(&mut state, &[reading], Duration::ZERO);
     state
 }

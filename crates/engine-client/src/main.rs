@@ -4834,6 +4834,7 @@ mod tests {
                 fonts: Default::default(),
                 time_format: ClockTimeFormat::TwelveHour,
                 show_date: true,
+                week_start: engine_common::ClockWeekStart::Sunday,
                 event_profile: ClockEventProfile::Demo,
                 events: engine_common::ClockEvents {
                     falling: false,
@@ -4860,6 +4861,7 @@ mod tests {
                     santa: false,
                     new_year: false,
                     counting_sheep: false,
+                    calendar: false,
                 },
                 marquee_preset: engine_common::ClockMarqueePreset::TextRibbon,
                 marquee_message: "CUSTOM TEXT".parse().unwrap(),

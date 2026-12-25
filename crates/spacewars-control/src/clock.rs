@@ -10,7 +10,7 @@ pub const CLOCK_STATE_COMMAND: &str = "clock state";
 pub const CLOCK_TRIGGER_COMMAND: &str = "clock trigger";
 pub const CLOCK_MESSAGE_COMMAND: &str = "clock message";
 pub const CLOCK_PRESENTS_COMMAND: &str = "clock presents";
-pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 40;
+pub const CLOCK_STATE_SCHEMA_VERSION: u32 = 41;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockEventInfo {
@@ -41,6 +41,7 @@ pub struct ClockEventInfo {
     pub blocked_by_chess: bool,
     pub blocked_by_life: bool,
     pub blocked_by_sheep: bool,
+    pub blocked_by_calendar: Option<engine_common::ClockCalendarBlock>,
     /// Why the run's arena would refuse the event now, if it would.
     #[serde(default)]
     pub blocked_by_arena: Option<engine_common::ClockArenaUnavailable>,
@@ -131,6 +132,7 @@ pub struct ClockState {
     pub cell_swap: Option<engine_common::ClockCellSwapState>,
     pub life: Option<engine_common::ClockLifeState>,
     pub counting_sheep: Option<engine_common::ClockSheepState>,
+    pub calendar: Option<engine_common::ClockCalendarState>,
     #[serde(default)]
     pub grass: Option<engine_common::ClockGrassState>,
     #[serde(default)]
@@ -606,6 +608,7 @@ mod tests {
             cell_swap: None,
             life: None,
             counting_sheep: None,
+            calendar: None,
             grass: None,
             snow: None,
             rain: None,
@@ -825,6 +828,7 @@ mod tests {
             blocked_by_chess: false,
             blocked_by_life: false,
             blocked_by_sheep: false,
+            blocked_by_calendar: None,
             blocked_by_arena: Some(ClockArenaUnavailable::LayoutIncompatible),
             blocked_by_unknown_time: true,
             automatic_ready_at_tick: 0,
@@ -2154,6 +2158,7 @@ mod tests {
             blocked_by_chess: false,
             blocked_by_life: false,
             blocked_by_sheep: false,
+            blocked_by_calendar: None,
             blocked_by_arena: None,
             blocked_by_unknown_time: false,
             automatic_ready_at_tick: 0,
@@ -2202,6 +2207,69 @@ mod tests {
             assert_eq!(
                 ClockTriggerRequest::from_json(&request.to_json().unwrap()).unwrap(),
                 request
+            );
+        }
+    }
+
+    #[test]
+    fn calendar_trigger_and_wait_guard_identity_and_each_fade() {
+        let mut state = clock_state();
+        let request = ClockTriggerRequest::new(&state, ClockEventKind::Calendar);
+        assert_eq!(
+            ClockTriggerRequest::from_json(&request.to_json().unwrap()).unwrap(),
+            request
+        );
+        assert!(!request.started_predicate().matches(&state));
+        state.event_id += 1;
+        state.lifecycle = "active".into();
+        state.event_kind = Some(ClockEventKind::Calendar);
+        for (phase, ticks, opacity_milli) in [
+            ("opening", 30, 500),
+            ("presenting", 90, 1000),
+            ("closing", 870, 500),
+        ] {
+            state.phase = Some(phase.into());
+            state.phase_tick = 30;
+            state.date = Some([2024, 9, 30]);
+            state.calendar = Some(engine_common::ClockCalendarState {
+                ticks,
+                phase: phase.into(),
+                opacity_milli,
+                date: [2024, 9, 30],
+                time: "11:59 PM".into(),
+                week_start: engine_common::ClockWeekStart::Monday,
+                today_index: 35,
+            });
+            let wait = ClockStatePredicate {
+                phase: Some(phase.into()),
+                min_phase_tick: 30,
+                ..request.started_predicate()
+            };
+            assert!(wait.matches(&state));
+            assert!(
+                !ClockStatePredicate {
+                    min_phase_tick: 31,
+                    ..wait.clone()
+                }
+                .matches(&state)
+            );
+            assert!(
+                !ClockStatePredicate {
+                    event_id: Some(state.event_id - 1),
+                    ..wait.clone()
+                }
+                .matches(&state)
+            );
+            assert!(
+                !ClockStatePredicate {
+                    event_kind: Some(ClockEventKind::Chess),
+                    ..wait
+                }
+                .matches(&state)
+            );
+            assert_eq!(
+                ClockState::from_json(&state.to_json().unwrap()).unwrap(),
+                state
             );
         }
     }

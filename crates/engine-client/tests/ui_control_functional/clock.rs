@@ -1791,6 +1791,10 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
                 Some("Start")
             );
             assert_eq!(control_value(&events, "pause.events.life"), Some("Start"));
+            assert_eq!(
+                control_value(&events, "pause.events.calendar"),
+                Some("Start")
+            );
             assert_eq!(control_value(&events, "pause.events.snow"), Some("Start"));
             assert_eq!(
                 control_value(&events, "pause.events.evergreen"),
@@ -1819,6 +1823,13 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
             assert_eq!(
                 control_value(&events, "pause.events.falling"),
                 Some("Replaces Rain")
+            );
+            let events = refuse(
+                h,
+                &events,
+                "pause.events.calendar",
+                "Busy",
+                "Calendar waits for a quiet room",
             );
             let menu = h.activate_guarded("pause.events.back", &events);
             assert_eq!(menu.selected_control.as_deref(), Some("pause.events"));
@@ -2141,7 +2152,44 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
         4242,
         Some(settings),
         |h| {
-            let first = start_clock(h);
+            let initial = start_clock(h);
+            choose_from_play(h, "pause.events", &[], "pause.events.calendar");
+            let shown = h.clock_until("Calendar presenting", TRANSITION_TIMEOUT, |state| {
+                state
+                    .calendar
+                    .as_ref()
+                    .is_some_and(|c| c.phase == "presenting")
+            });
+            assert_eq!(shown.event_id, initial.event_id + 1);
+            assert_eq!(shown.settings, initial.settings);
+            assert_eq!(Some(shown.calendar.unwrap().date), shown.date);
+            h.capture_screenshot("clock-calendar.png");
+            let events = open_from_play(h, "pause.events");
+            let held = h.clock_state().calendar.unwrap();
+            let events = refuse(
+                h,
+                &events,
+                "pause.events.calendar",
+                "Busy",
+                "Calendar is showing. Use Next to return to Clock.",
+            );
+            assert_eq!(h.clock_state().calendar.unwrap().ticks, held.ticks);
+            assert_eq!(
+                control_value(&events, "pause.events.rain"),
+                Some("Replaces Calendar")
+            );
+            h.activate_guarded("pause.events.rain", &events);
+            h.wait_clock_screen(UiScreen::Gameplay, events.revision);
+            let rain = h.clock_state();
+            assert!(rain.calendar.is_none());
+            assert_eq!(rain.event_kind, Some(ClockEventKind::Rain));
+            assert_eq!(rain.event_id, shown.event_id + 1);
+            let play = h.state();
+            let menu = h.pause_guarded(&play);
+            let menu = h.wait_clock_screen(UiScreen::PauseMain, menu.revision);
+            h.clock_more("pause.restart", &menu);
+            h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+            let first = h.clock_state();
             choose_from_play(h, "pause.events", &[], "pause.events.life");
             let life = h.clock_until("Life evolving", TRANSITION_TIMEOUT, |state| {
                 state.life.is_some_and(|life| life.generation > 0)
@@ -2257,11 +2305,14 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
-            // The two solo previews were exercised before the visitors.
+            // The quiet-room previews were exercised before the visitors.
             ids.retain(|id| {
                 !matches!(
                     id.as_str(),
-                    "pause.events.evergreen" | "pause.events.life" | "pause.events.counting-sheep"
+                    "pause.events.evergreen"
+                        | "pause.events.life"
+                        | "pause.events.counting-sheep"
+                        | "pause.events.calendar"
                 )
             });
             ids.sort_by_key(|id| id == "pause.events.tanks");
@@ -2564,6 +2615,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             "chess",
             "cocoa",
             "counting-sheep",
+            "calendar",
             "evergreen",
         ] {
             page = harness.change_clock_setting(&format!("pause.clock.{event}"), "Off", &page);
@@ -2643,6 +2695,11 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         );
         page = harness.change_clock_setting("pause.clock.afterglow.next", "Pinpoints", &page);
         page = harness.change_clock_setting("pause.clock.afterglow.next", "Embers", &page);
+        assert_eq!(
+            control_value(&page, "pause.clock.week-start.next"),
+            Some("Monday")
+        );
+        page = harness.change_clock_setting("pause.clock.week-start.next", "Sunday", &page);
         let configured = harness.clock_settings_settled();
         assert_eq!(
             configured.settings.afterglow,
@@ -2653,6 +2710,10 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved.clock, configured.settings);
         assert!(configured.settings.show_date);
+        assert_eq!(
+            configured.settings.week_start,
+            engine_common::ClockWeekStart::Sunday
+        );
         assert_eq!(
             configured.settings.duck_brains,
             engine_common::ClockDuckBrainMode::Scripted
@@ -2757,6 +2818,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             ("launcher.settings.clock.show-date", "On"),
             ("launcher.settings.clock.lamps.next", "Steady"),
             ("launcher.settings.clock.afterglow.next", "Embers"),
+            ("launcher.settings.clock.week-start.next", "Sunday"),
             ("launcher.settings.clock.theme.next", "Christmas"),
         ] {
             assert_eq!(control_value(&look, id), Some(value), "{id}");
@@ -2769,6 +2831,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             ("launcher.settings.clock.marquee.next", "Off"),
             ("launcher.settings.clock.life.next", "Off"),
             ("launcher.settings.clock.counting-sheep", "Off"),
+            ("launcher.settings.clock.calendar", "Off"),
         ] {
             assert_eq!(control_value(&events, id), Some(value), "{id}");
         }
@@ -3162,6 +3225,12 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                     let snow = active.snow.unwrap();
                     assert!(snow.peak_live <= 256);
                 }
+                ClockEventKind::Calendar => {
+                    let month = active.calendar.as_ref().unwrap();
+                    assert_eq!(Some(month.date), active.date);
+                    assert_eq!(month.week_start, active.settings.week_start);
+                    assert_eq!((active.body_count, active.collider_count), (0, 0));
+                }
                 ClockEventKind::CountingSheep => {
                     let visit = active.counting_sheep.as_ref().unwrap();
                     assert!(visit.admitted <= 6 && visit.crossed <= visit.admitted);
@@ -3243,6 +3312,7 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             "launcher.settings.clock.chess",
             "launcher.settings.clock.cocoa",
             "launcher.settings.clock.counting-sheep",
+            "launcher.settings.clock.calendar",
             "launcher.settings.clock.evergreen",
             "launcher.settings.clock.santa",
             "launcher.settings.clock.new-year",
@@ -4664,6 +4734,7 @@ fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
         santa: false,
         new_year: false,
         counting_sheep: false,
+        calendar: false,
     };
     run_functional_test_with_settings(
         "clock-chess-schedule",

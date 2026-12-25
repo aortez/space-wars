@@ -1169,7 +1169,7 @@ restart and a relaunch.
 ## Events
 
 Choose **Clock → Settings → Event Profile** using touch, keyboard, or gamepad.
-The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, **Snow**, **Evergreen**, **Cocoa**, **Game of Life** and **Counting Sheep** controls select the periodic event mix.
+The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, **Snow**, **Evergreen**, **Cocoa**, **Game of Life**, **Counting Sheep** and **Calendar** controls select the periodic event mix.
 **Digit Slide** enables minute-change transitions, **Santa** enables the calendar-triggered Christmas Eve midnight visit, and **New Year** enables the New Year's Eve 10-second countdown and midnight fireworks. All switches
 default to On and are saved with the other Clock settings. These values
 can also be changed live through **Pause → Settings → Events**, without relaunching.
@@ -1213,6 +1213,7 @@ the Off profile still disables every automatic event.
 | `chess` | A duck and a crow play a slow game of chess below the reading, in the run's arena | At most 10 min, including setting up and leaving | 120 s after departure |
 | `life` | [Game of Life](#game-of-life) on the face and garden | Up to 16, 30 or 52 s | 120 s |
 | `counting-sheep` | [Six sheep jump a wooden fence](#counting-sheep) below the time | 30 s | 120 s |
+| `calendar` | [This month with today highlighted](#calendar) and a small clock | 15 s | 60 s |
 
 Falling, Meltdown, the Digit Slide, the drains of Rain and the Aquarium, and
 the spider's visit go at the display's pace, so the table gives their lengths
@@ -1225,6 +1226,103 @@ portrait. Falling lasts 9.7 s on the HyperPixel and 16.2 s in portrait,
 Meltdown 16.5 s and 27.5 s, the Digit Slide 1.55 s and 2.58 s and Rain's drain
 38.8 s and 64.7 s, and a spider's visit lasts at most 58 s and 97 s, with up
 to 20 s and 33 s more to finish leaving.
+
+### Calendar
+
+Pause Clock and choose **Events → Calendar**. The large digits fade out for
+one second. The current month stays in view for 13 seconds, then fades back
+to the latest time in one second. Today has a gold square. Saturday and
+Sunday have gold headings, and the time at the top follows the usual 12- or
+24-hour setting. At midnight the date, highlight and time change together,
+even if that means turning the page to a new month.
+
+![At 11:59 PM on September 30 the highlight is in the sixth row, under Monday. A tree is still growing beside the calendar.](screenshots/clock/calendar.png)
+
+Calendar waits for a quiet room. A visitor, a player or an event already in
+progress keeps its place. If Calendar cannot start, the chooser stays open
+and explains why. There is no pending request. Plants keep growing behind
+the page. A new visitor cannot join until the page closes. Choose **Next
+Event** to return to the digits early. Pausing freezes the fades and the
+15-second timer while the date and time stay current.
+
+**Settings → Look → Week starts on** puts Monday (the default) or Sunday
+in the left column. Changing it while paused rearranges the current month.
+**Show Date** controls the ordinary date line independently.
+The **Settings → Events → Digits → Calendar** switch defaults to On for
+both new and existing installs.
+Calm and Demo share the usual event schedule, with a 60-second wait before
+Calendar can come up again. A manual visit works with this switch or the
+event profile off.
+
+Calendar needs a trusted reading with a local date and at least 360 × 320
+logical pixels within Clock's supported aspect ratios. If either becomes
+unavailable, the page closes immediately. The clock shows the current time
+or its usual unknown-time face. A later correction never replays the visit.
+
+To try a complete visit in a quiet Clock with the control socket enabled, run
+
+```sh
+spacewars-cli clock trigger calendar --json
+spacewars-cli clock wait --event calendar --phase presenting --json
+spacewars-cli clock state --json
+spacewars-cli clock wait --lifecycle cooldown --timeout 25s --json
+```
+
+The `calendar` object reports elapsed `ticks` out of 900, `phase` (opening,
+presenting or closing), `opacity_milli`, local `date` as year, month and day,
+formatted `time`, `week_start` and `today_index`. Index zero is the top left
+day cell. September 30, 2024 falls at index 35 with Monday first. The object
+is null outside the visit. The event catalog's `blocked_by_calendar` gives
+the reason when applicable (`active`, `busy`, `no-date` or `too-small`).
+
+#### Checking the month in the client
+
+The native renderer test compares September 1 and 30 in two six-row
+months. The first day starts at the top right, and the 30th ends at the
+bottom left. Run it to export PNG and SVG pairs for both week starts at
+all three display sizes. Leave the output directory outside the checkout.
+
+```sh
+SPACEWARS_CALENDAR_ARTIFACTS=/tmp/clock-month \
+  cargo test --locked -p engine-client --bin engine-client --profile ci \
+  clock_calendar_month_moves_today
+cargo test --locked -p scenario-clock --profile ci --lib -- events::month::
+```
+
+For a live comparison, start a fresh client with
+`SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen`, turn the event profile off and
+try the commands above. Check that the tree is still present when the
+large digits return. For an automatic visit, enable only Calendar, then
+choose Demo or Calm. After the visit, the catalog's
+`automatic_ready_at_tick` for Calendar is 3,600 ticks past the end.
+
+Desktop checks used Xvfb for the software and OpenGL clients, with Mesa
+llvmpipe for OpenGL. Simulated keyboard, gamepad and pointer input reached
+Calendar through Events. With only Calendar enabled, Demo started at tick
+420 with seed 4242 and Calm at tick 3,060 with seed 4243. Both returned to
+Clock after 900 ticks. A Windows GNU build under Wine also completed an
+automatic visit, highlighting Thursday, December 24, 2026.
+
+The table compares software rendering on a Ryzen 7 9800X3D. Each run used
+an empty room, steady lamps, Classic digits and a local reading crossing
+from September 30 to October 1, 2024. For each run we measured the 95th
+percentile across 780 frames and report the median of three runs.
+Timings cover frame construction and rasterization to RGB during the
+13-second hold. Window presentation is outside the sample.
+
+| Logical pixels | Ordinary time | Calendar |
+| --- | ---: | ---: |
+| 800 × 480 | 1.76 ms | 0.93 ms |
+| 1024 × 768 | 2.94 ms | 1.81 ms |
+| 480 × 800 | 1.60 ms | 1.35 ms |
+
+The page and time buffers reserve 1,120 strokes together, about 39 KiB
+on this build. This example used 850 strokes before midnight and 863
+afterward. The busiest 800 × 480 frame during a fade contained 1,477
+primitives including the room. An ordinary simulation tick between reading
+changes made the same six allocations with or without Calendar. The
+Pi 4/Picade and Pi 5/HyperPixel still need checks of physical controls,
+readability, memory use and frame pacing on the devices.
 
 ### Counting Sheep
 
@@ -6052,7 +6150,8 @@ Spider admission waits for its visit to end, and the spider itself waits for a
 duck, a crow or an event it would not keep live. While the birds are at the
 chess board, Next has them pack up and starts nothing until they have gone
 ([When the birds come](#when-the-birds-come)). Preferences are unchanged.
-During Game of Life or Counting Sheep, Next returns to the live scene. In the
+During Game of Life, Counting Sheep or Calendar, Next returns to the live
+scene. In the
 [Clock action protocol](#public-controls-and-synchronized-captures), `NextEvent`
 (kind 6) has no payload after the version prefix.
 Physical cabinet mappings are documented in [Picade controls](picade.md).
@@ -8086,7 +8185,7 @@ captures, run wait and screenshot in the same SSH session; do not manually race
 the animation or sleep a guessed duration. A screenshot captures the next
 available rendered frame, not an exact simulation tick.
 
-`clock state` uses schema version **40** and reports scenario-instance revision,
+`clock state` uses schema version **41** and reports scenario-instance revision,
 event ID, lifecycle (`idle`, `active`, `cooldown`), active event kind, event-local
 phase (`falling`, `reforming`, `cycling`, `melting`, `draining`, `opening`, `running`,
 `exiting`, `resetting`, `presenting`, `sliding`, `raining`, `growing`, `snowing`, `settling`, `clearing`, `warning`, `exploding`, `arriving`, `leaving`, `closing`), pause state, profile, schedule, current
@@ -8179,25 +8278,28 @@ to the chess board while there is one, and `chess_run` the run's match in
 hand, its last departure and its last refusal, between visits as well
 ([Seeing the board in the real client](#seeing-the-board-in-the-real-client)).
 `chess_run` and the visit's time and ending default to null or zero when
-reading older payloads. Use matching client and CLI builds. Version 40 adds
-[Counting Sheep](#counting-sheep), the `counting_sheep` switch and visit
+reading older payloads. Use matching client and CLI builds. Version 41 adds
+[Calendar](#calendar), its automatic switch, `week_start`, the current
+`calendar` display and the catalog's `blocked_by_calendar` reason.
+Version 40 added [Counting Sheep](#counting-sheep), the `counting_sheep` switch and visit
 diagnostics and the catalog's `blocked_by_sheep` flag. Version 39 added
 Game of Life, the `life_preset` setting and suspension diagnostics. Version 38
 adds the Fireside Cocoa event, the `snow_amount` setting, and deep snowpack
 diagnostics (`deep_drift` and `peak_drift_milli`).
 Clock requests and replies must use the current schema. The internal
-Clock action payload is version 22.
+Clock action payload is version 23.
 Event ordinals 0–9 are unchanged. Cell Swap is 10, Snow is 17, Evergreen is
-18, Cocoa is 19, Game of Life is 20, Santa is 21, New Year is 22 and Counting Sheep
-is 23. Configure contains a little-endian u32 switch mask (bits 0–23, one per event, with unknown bits rejected),
+18, Cocoa is 19, Game of Life is 20, Santa is 21, New Year is 22,
+Counting Sheep is 23 and Calendar is 24. Configure contains a little-endian
+u32 switch mask (bits 0–24, one per event, with unknown bits rejected),
 validated recipe and rain-amount bytes, a `show_date` byte (0/1),
 font ID, rotation (0/1) and nonempty four-bit font-pool bytes, a crow-water-tolerance
 byte (0 Varied, 1 Shy, 2 Hardy), a lamps byte (0 Steady, 1 Lively), a theme byte
 (0 Auto, 1 Normal, 2 Christmas), a duck-brains byte (0 Mix, 1 Neural, 2 Scripted),
 a snow-amount byte (0 Varied, 1 Flurry, 2 Deep), an afterglow byte (0 Off,
 1 Pinpoints, 2 Embers, 3 Ghost digits, 4 Constellations, 5 Random), a Life preset byte
-(0 Random, 1 Bloom, 2 Quick, 3 Rewind, 4 Long rewind), and 1–32 message
-bytes. Kind 10 carried a theme
+(0 Random, 1 Bloom, 2 Quick, 3 Rewind, 4 Long rewind), a week-start byte
+(0 Monday, 1 Sunday) and 1–32 message bytes. Kind 10 carried a theme
 on its own in version 14 and is not reused. Reading actions contain either three time bytes or those
 same bytes followed by a little-endian u16 year and u8 month/day. Actions of
 any other version are rejected. Observation version 2 appends `show_date`, year/month/day
@@ -8229,7 +8331,7 @@ arena's counts, claims, run totals and last step, and `clock events` shows each
 event's refusal.
 
 `clock message TEXT` requires a paused active Clock. The raw request
-includes schema version 40, `message`, `expected_scenario_revision`, and
+includes schema version 41, `message`, `expected_scenario_revision`, and
 `expected_message`.
 The CLI fetches both guards automatically; `--expect-scenario-revision` can pin
 the instance explicitly. Only the message is changed, using the latest values
@@ -8247,11 +8349,11 @@ a pending trigger. `clock wait` binds to the current instance by default and
 fails if it changes. `--timeout` bounds the entire CLI operation. Structured
 failures retain the current Clock state when available, including on timeout.
 Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
-tick. A raw `clock trigger` request must include schema version 40, `event`
+tick. A raw `clock trigger` request must include schema version 41, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`,
 `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`,
-`tanks`, `chess`, `snow`, `evergreen`, `cocoa`, `life`, `santa`, `new-year` or
-`counting-sheep`), `expected_scenario_revision`, and
+`tanks`, `chess`, `snow`, `evergreen`, `cocoa`, `life`, `santa`, `new-year`,
+`counting-sheep` or `calendar`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
 
 ### Santa Duck and Christmas presents

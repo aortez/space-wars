@@ -1166,7 +1166,7 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     assert_eq!(adjusted.get(), None);
     key(&window, Key::Return);
     assert_eq!((adjusted.get(), played.get()), (Some((0, 1)), None));
-    // Down passes over the Digits heading to Cell Swap. Left and Right flip
+    // Down passes over the Digits heading to Calendar. Left and Right flip
     // its switch, and A plays it.
     key(&window, Key::DownArrow);
     assert_eq!(focus(), 2);
@@ -1174,18 +1174,32 @@ fn backend_neutral_keyboard_reaches_clock_settings_and_does_not_repeat_shortcuts
     assert_eq!(adjusted.get(), Some((2, -1)));
     key(&window, Key::Return);
     assert_eq!(played.get(), Some(2));
+    assert_eq!(
+        clock_menu::row(&window, Menu::Pause, focus()).unwrap().id,
+        "calendar"
+    );
     // A plays Marquee too, though it is a choice.
-    for _ in 0..6 {
+    let index = |id: &str| {
+        clock_menu::page_rows(&window, Menu::Pause)
+            .iter()
+            .position(|row| row.id == id)
+            .unwrap() as i32
+    };
+    let marquee = index("marquee");
+    for _ in focus()..marquee {
         key(&window, Key::DownArrow);
     }
-    assert_eq!(focus(), 8);
+    assert_eq!(focus(), marquee);
     key(&window, Key::Return);
-    assert_eq!((adjusted.get(), played.get()), (Some((2, -1)), Some(8)));
-    // Up passes over the Visitors heading, and after Evergreen come Back and How
-    // often.
-    window.set_ingame_clock_focus_index(13);
+    assert_eq!(
+        (adjusted.get(), played.get()),
+        (Some((2, -1)), Some(marquee))
+    );
+    // Up passes over the Visitors heading. The last row leads to Back.
+    let visitors = index("chess");
+    window.set_ingame_clock_focus_index(visitors);
     key(&window, Key::UpArrow);
-    assert_eq!(focus(), 11);
+    assert_eq!(focus(), visitors - 2);
     window.set_ingame_clock_focus_index(back() - 1);
     key(&window, Key::DownArrow);
     assert_eq!(focus(), back());

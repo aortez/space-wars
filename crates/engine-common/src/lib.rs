@@ -387,6 +387,7 @@ pub struct ClockSettings {
     pub time_format: ClockTimeFormat,
     /// Optional local weekday/date in the Clock's upper band; off in old settings.
     pub show_date: bool,
+    pub week_start: ClockWeekStart,
     pub event_profile: ClockEventProfile,
     pub events: ClockEvents,
     pub marquee_preset: ClockMarqueePreset,
@@ -406,6 +407,61 @@ pub struct ClockSettings {
     pub life_preset: ClockLifePreset,
     /// The look the Clock wears (#458); Auto in old settings.
     pub theme: ClockThemeChoice,
+}
+
+/// First column of the Clock's local month view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum ClockWeekStart {
+    #[default]
+    Monday,
+    Sunday,
+}
+
+impl ClockWeekStart {
+    pub const ALL: [Self; 2] = [Self::Monday, Self::Sunday];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Monday => "Monday",
+            Self::Sunday => "Sunday",
+        }
+    }
+}
+
+/// What the Calendar is showing, sampled at the same tick as the Clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockCalendarState {
+    pub ticks: u64,
+    pub phase: String,
+    pub opacity_milli: u16,
+    /// Local year, month and day.
+    pub date: [u16; 3],
+    pub time: String,
+    pub week_start: ClockWeekStart,
+    /// Zero-based position of today in the six rows, in reading order.
+    pub today_index: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockCalendarBlock {
+    Active,
+    Busy,
+    NoDate,
+    TooSmall,
+}
+
+impl ClockCalendarBlock {
+    pub const fn notice(self) -> &'static str {
+        match self {
+            Self::Active => "Calendar is showing. Use Next to return to Clock.",
+            Self::Busy => "Calendar waits for a quiet room",
+            Self::NoDate => "Calendar needs the local date",
+            Self::TooSmall => "Calendar needs a larger window",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1019,10 +1075,11 @@ pub enum ClockEventKind {
     Santa = 21,
     NewYear = 22,
     CountingSheep = 23,
+    Calendar = 24,
 }
 
 impl ClockEventKind {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Falling,
         Self::ColorCycle,
         Self::Meltdown,
@@ -1047,6 +1104,7 @@ impl ClockEventKind {
         Self::Santa,
         Self::NewYear,
         Self::CountingSheep,
+        Self::Calendar,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1075,6 +1133,7 @@ impl ClockEventKind {
             Self::Santa => "santa",
             Self::NewYear => "new-year",
             Self::CountingSheep => "counting-sheep",
+            Self::Calendar => "calendar",
         }
     }
 
@@ -1104,6 +1163,7 @@ impl ClockEventKind {
             Self::Santa => "Santa",
             Self::NewYear => "New Year",
             Self::CountingSheep => "Counting Sheep",
+            Self::Calendar => "Calendar",
         }
     }
 }
@@ -1213,6 +1273,7 @@ pub struct ClockEvents {
     pub santa: bool,
     pub new_year: bool,
     pub counting_sheep: bool,
+    pub calendar: bool,
 }
 
 impl Default for ClockEvents {
@@ -1242,6 +1303,7 @@ impl Default for ClockEvents {
             santa: true,
             new_year: true,
             counting_sheep: true,
+            calendar: true,
         }
     }
 }
@@ -1273,6 +1335,7 @@ impl ClockEvents {
             ClockEventKind::Santa => self.santa,
             ClockEventKind::NewYear => self.new_year,
             ClockEventKind::CountingSheep => self.counting_sheep,
+            ClockEventKind::Calendar => self.calendar,
         }
     }
 }

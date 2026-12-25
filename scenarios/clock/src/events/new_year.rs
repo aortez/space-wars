@@ -2113,6 +2113,7 @@ mod tests {
             santa: false,
             new_year: true,
             counting_sheep: false,
+            calendar: false,
         };
         ClockScenario::step(
             &mut quiet,

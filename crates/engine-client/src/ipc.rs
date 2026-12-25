@@ -1382,8 +1382,19 @@ fn validate_clock_trigger(
     {
         Some((
             ControlFailureCode::ActionUnavailable,
-            "This event needs the duck's arena; wait for departure, or take control and dismiss the duck",
+            if request.event == engine_common::ClockEventKind::Calendar {
+                "Calendar needs a quiet room. Wait for departure or dismiss the duck."
+            } else {
+                "This event needs the duck's arena; wait for departure, or take control and dismiss the duck"
+            },
         ))
+    } else if let Some(block) = clock
+        .events
+        .iter()
+        .find(|event| event.kind == request.event)
+        .and_then(|event| event.blocked_by_calendar)
+    {
+        Some((ControlFailureCode::ActionUnavailable, block.notice()))
     } else if clock
         .events
         .iter()
@@ -1998,6 +2009,7 @@ mod tests {
                 ClockEventKind::Coins,
                 ClockEventKind::Life,
                 ClockEventKind::NewYear,
+                ClockEventKind::Calendar,
             ]
         );
         for entry in &clock.events {

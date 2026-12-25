@@ -856,6 +856,97 @@ fn clock_crow_renders_visible_perches_hops_and_shared_events_on_device_layouts()
 }
 
 #[test]
+fn clock_calendar_month_moves_today_between_the_first_and_sixth_rows() {
+    use crate::render::{FrameLayout, Viewport};
+    use crate::thruster_visual_tests::{raster, svg, write_png};
+    use engine_common::{
+        ClockEventKind, ClockEventProfile, ClockTimeFormat, ClockWeekStart, Scenario,
+    };
+    use scenario_clock::{ClockAction, ClockConfig, ClockDate, ClockReading, ClockScenario};
+    use std::time::Duration;
+
+    let output = std::env::var_os("SPACEWARS_CALENDAR_ARTIFACTS").map(std::path::PathBuf::from);
+    // In both examples the 1st is in the last column and the 30th in the
+    // first. Compare the actual ink so header text and brass rings cancel.
+    for (year, week_start, time_format) in [
+        (2024, ClockWeekStart::Monday, ClockTimeFormat::TwelveHour),
+        (
+            2029,
+            ClockWeekStart::Sunday,
+            ClockTimeFormat::TwentyFourHour,
+        ),
+    ] {
+        for (width, height) in [(800, 480), (1024, 768), (480, 800)] {
+            let viewport = Viewport::new(width as f32, height as f32);
+            let mut state = ClockScenario::init(
+                ClockConfig {
+                    aspect_ratio: viewport.aspect_ratio(),
+                    event_profile: ClockEventProfile::Off,
+                    show_date: true,
+                    week_start,
+                    time_format,
+                    ..Default::default()
+                },
+                186,
+            );
+            state.set_viewport(viewport.width, viewport.height);
+            let date = |day| {
+                ClockAction::set_reading(
+                    ClockReading::new(23, 59, 0)
+                        .unwrap()
+                        .with_date(ClockDate::new(year, 9, day).unwrap()),
+                )
+            };
+            ClockScenario::step(
+                &mut state,
+                &[
+                    date(1),
+                    ClockAction::preview_event(ClockEventKind::Calendar),
+                ],
+                Duration::ZERO,
+            );
+            for _ in 0..90 {
+                ClockScenario::step(&mut state, &[], Duration::from_millis(16));
+            }
+            let [first, last] = [1, 30].map(|day| {
+                ClockScenario::step(&mut state, &[date(day)], Duration::ZERO);
+                let frame = ClockScenario::render_frame(&state);
+                let overlay = crate::render::raster_text_overlay(
+                    std::slice::from_ref(&frame),
+                    viewport,
+                    FrameLayout::EqualHorizontal,
+                );
+                assert!(overlay.is_empty(), "the ordinary date line must give way");
+                let pixels = raster(&frame, viewport);
+                let vector = svg(&frame, viewport);
+                assert!(!vector.contains("NaN") && !vector.contains("inf"));
+                if let Some(dir) = &output {
+                    std::fs::create_dir_all(dir).unwrap();
+                    let name = format!("month-{width}x{height}-{year}-09-{day:02}");
+                    write_png(&dir.join(format!("{name}.png")), &pixels);
+                    std::fs::write(dir.join(format!("{name}.svg")), vector).unwrap();
+                }
+                pixels
+            });
+            let gold = |p: &Rgb8Pixel| p.r > 230 && p.g > 150 && p.b < 120;
+            let mut gained = 0;
+            let mut lost = 0;
+            for (index, (a, b)) in first.as_slice().iter().zip(last.as_slice()).enumerate() {
+                let (x, y) = (index % width, index / width);
+                if gold(a) && !gold(b) {
+                    assert!(x > width / 2 && y < height / 2);
+                    lost += 1;
+                } else if gold(b) && !gold(a) {
+                    assert!(x < width / 2 && y > height / 2);
+                    gained += 1;
+                }
+            }
+            assert!(gained > 250 && lost > 250, "{width}×{height} in {year}");
+        }
+    }
+}
+
+#[test]
 fn clock_calendar_date_renders_in_band_through_native_text_overlay() {
     use crate::render::{FrameLayout, Viewport};
     use engine_common::{ClockEventKind, ClockEventProfile, Scenario};

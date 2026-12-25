@@ -148,7 +148,9 @@ fn off_disabled_and_busy_events_skip_transitions_without_a_backlog() {
                 | ClockEventKind::Spider
         )
     }) {
-        let mut state = ready(from, ClockTimeFormat::TwentyFourHour);
+        let date = ClockDate::new(2026, 10, 16).unwrap();
+        let mut state = ready(from.with_date(date), ClockTimeFormat::TwentyFourHour);
+        let to = to.with_date(date);
         ClockScenario::step(
             &mut state,
             &[ClockAction::preview_event(kind)],
