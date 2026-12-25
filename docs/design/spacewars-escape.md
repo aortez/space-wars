@@ -7,7 +7,9 @@ propulsion: a spent `0.0 s` salvaged thruster, a refillable `12.5 kg`
 the pilot presses into real propellant mass to achieve hyperbolic planetary
 escape from Spacewars' rotating 60 m planet. For the Tier-2 crewed heavy
 booster that carries the `250.7 kg` armored spaceling itself into space,
-see [crewed planetary escape](spacewars-crewed-escape.md).
+see [crewed planetary escape](spacewars-crewed-escape.md); for the same
+canonical `Launcher` stack running inside the living Clock world, see
+[Clock rocket launch](clock-launch.md).
 
 ```sh
 cargo run --locked --profile ci -p engine-client -- --scenario spacewars-escape --seed 42

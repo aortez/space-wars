@@ -591,6 +591,7 @@ static SCENARIOS: &[ScenarioRegistration] = &[
     remote_guest::REGISTRATION,
     chess::REGISTRATION,
     clock::REGISTRATION,
+    clock::LAUNCH_REGISTRATION,
     falling::REGISTRATION,
     garden_lab::REGISTRATION,
     material_lab::REGISTRATION,
@@ -718,6 +719,7 @@ mod tests {
             vec![
                 "chess",
                 "clock",
+                "clock-launch",
                 "falling",
                 "garden-lab",
                 "material-lab",
