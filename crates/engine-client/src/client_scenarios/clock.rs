@@ -951,7 +951,7 @@ fn create(
         }));
     }
     let time = TimeSource::from_override(std::env::var("SPACEWARS_CLOCK_TIME").ok().as_deref());
-    Ok(Box::new(live(seed, settings, viewport, time)))
+    Ok(Box::new(live(seed, settings, viewport, mode, time)))
 }
 
 /// A Clock that shows only the time its source vouches for, from its first
@@ -960,6 +960,7 @@ fn live(
     seed: u64,
     settings: &Settings,
     viewport: Viewport,
+    mode: ScenarioStartMode,
     time: TimeSource,
 ) -> ClockClientScenario {
     let grass_fixture = std::env::var("SPACEWARS_CLOCK_GRASS_FIXTURE").unwrap_or_default();
@@ -973,6 +974,7 @@ fn live(
             grass_inspection: std::env::var("SPACEWARS_CLOCK_GRASS_INSPECT")
                 .is_ok_and(|v| v == "1"),
             favorable_grass_fixture: grass_fixture == "favorable-v1",
+            restore_presents: mode == ScenarioStartMode::Live,
             fonts: settings.clock.fonts,
             aspect_ratio: viewport.aspect_ratio(),
             water_lab: scenario_clock::ClockWaterLab::from_override(
@@ -1403,6 +1405,44 @@ mod tests {
             );
             day = day.succ_opt().unwrap();
         }
+    }
+
+    #[test]
+    fn christmas_morning_restores_gifts_for_live_play_and_keeps_art_trials_clear() {
+        use engine_common::ClockEventKind;
+        use scenario_clock::{ActivityOutlook, ActivityRefusal, ClockActivity};
+        use std::sync::{Arc, Mutex};
+
+        let reading = ClockReading::new(8, 30, 0)
+            .unwrap()
+            .with_date(ClockDate::new(2026, 12, 25).unwrap());
+        let time = TimeSource::Scripted(Arc::new(Mutex::new(Some(reading))));
+        let viewport = Viewport::new(800.0, 480.0);
+        let settings = Settings::default();
+        let sheep = ClockEventKind::CountingSheep;
+        let mut room = live(
+            42,
+            &settings,
+            viewport,
+            ScenarioStartMode::Live,
+            time.clone(),
+        );
+        assert!(room.state.presents_count() > 0);
+        assert_eq!(
+            room.state.activity_outlook(ClockActivity::Event(sheep)),
+            ActivityOutlook::Refused(ActivityRefusal::SheepCourse)
+        );
+        let gifts = room.state.presents_state();
+        room.step(&[ClockAction::preview_event(sheep)], Duration::ZERO);
+        assert_eq!(room.state.event_kind(), None);
+        assert_eq!(room.state.presents_state(), gifts);
+
+        let mut trial = live(42, &settings, viewport, ScenarioStartMode::Normal, time);
+        trial.step(&[ClockAction::preview_event(sheep)], Duration::ZERO);
+        trial.step(&[ClockAction::configure(settings.clock)], Duration::ZERO);
+        assert_eq!(trial.state.event_kind(), Some(sheep));
+        assert_eq!(trial.state.presents_count(), 0);
+        assert_eq!(trial.state.settings(), settings.clock);
     }
 
     #[test]
@@ -2294,7 +2334,13 @@ mod tests {
         let viewport = Viewport::new(800.0, 480.0);
         let mut settings = Settings::default();
         settings.clock.event_profile = engine_common::ClockEventProfile::Off;
-        let mut scenario = live(19, &settings, viewport, TimeSource::Host);
+        let mut scenario = live(
+            19,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
         let genome = Arc::new(spacewars_ai::c3::C3Genome::random(7, 0));
         let driver =
             LiveCreatureDriver::from_genome("duck-test", "Duck Test", genome, BodyProfile::duck())
@@ -2332,7 +2378,13 @@ mod tests {
         let viewport = Viewport::new(800.0, 480.0);
         let mut settings = Settings::default();
         settings.clock.event_profile = engine_common::ClockEventProfile::Off;
-        let mut scenario = live(23, &settings, viewport, TimeSource::Host);
+        let mut scenario = live(
+            23,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
         let d1 = LiveCreatureDriver::from_genome(
             "duck-alpha",
             "Duck Alpha",
@@ -2449,7 +2501,13 @@ mod tests {
         let mut settings = Settings::default();
         settings.clock.event_profile = engine_common::ClockEventProfile::Off;
         settings.clock.duck_brains = ClockDuckBrainMode::Scripted;
-        let mut scenario = live(0, &settings, viewport, TimeSource::Host);
+        let mut scenario = live(
+            0,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
         scenario.duck_brain = Some(ClockDuckBrainHost::configured(
             None,
             ClockDuckBrainMode::Scripted,

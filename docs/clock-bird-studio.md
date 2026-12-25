@@ -102,7 +102,9 @@ Clock will leave it alone.
 
 Save a change while the flock is passing to see it in motion. If you
 reopen Art Studio from the paused game, trying the same sheep again
-keeps the count and resumes that jump.
+keeps the count and resumes that jump. If a present or another object
+blocks the floor, launch **Art Studio** from the main menu for a fresh
+trial. Trying a sheep in an existing Clock leaves its scenery alone.
 
 ## Templates and original art
 

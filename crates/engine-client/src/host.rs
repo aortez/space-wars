@@ -843,8 +843,13 @@ pub fn start_scenario_loop(
     let scenario_name = scenario.to_string();
     let mut seed = seed;
     let initial_viewport = Viewport::from_window(window.window());
+    let art_trial = scenario_name == "clock" && window.get_art_trial();
     let start_mode = if start_benchmark {
         ScenarioStartMode::Benchmark(benchmark_configuration)
+    } else if art_trial {
+        // The studio chooses the first activity. Like a probe, it needs a
+        // fresh scene even on mornings when Clock would restore presents.
+        ScenarioStartMode::Normal
     } else {
         ScenarioStartMode::Live
     };
@@ -889,7 +894,7 @@ pub fn start_scenario_loop(
     let controls = controls.unwrap_or_else(new_scenario_controls);
     // A new art trial starts in an empty Clock. Make the same numbered
     // choice used by a paused studio before publishing the first frame.
-    if scenario_name == "clock" && window.get_art_trial() {
+    if art_trial {
         let request = controls.borrow_mut().next_clock_activity(
             crate::clock_art::visit(window),
             Some(scenario_clock::ActivityOutcome::Start),
