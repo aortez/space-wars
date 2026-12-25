@@ -279,8 +279,21 @@ fn clock_moss_contract_contact_damage_support_loss_and_replacement_retire_the_ma
         center + Vec2::new(half, half),
         center + Vec2::new(-half, half),
     ];
+    // A brief silhouette brush bruises the mat without instantly erasing it;
+    // sustained overlap clobbers and retires the cell.
     let soil = s.soil.take().unwrap();
-    s.plants.crush_polygons(&soil, &[square]);
+    s.plants
+        .crush_polygons(&soil, std::slice::from_ref(&square), Duration::from_millis(200));
+    s.soil = Some(soil);
+    assert_eq!(s.grass_state().moss_tissues, MAX_MOSS_TISSUES);
+    let bruised = mat(&s)
+        .into_iter()
+        .find(|&(_, at, _, _)| at == cell)
+        .expect("briefly trod moss cell survives bruised");
+    assert!((1..100).contains(&bruised.2), "{bruised:?}");
+    let soil = s.soil.take().unwrap();
+    s.plants
+        .crush_polygons(&soil, &[square], Duration::from_secs(1));
     s.soil = Some(soil);
     assert_eq!(s.grass_state().moss_tissues, MAX_MOSS_TISSUES - 1);
     assert!(mat(&s).iter().all(|&(_, at, _, _)| at != cell));
@@ -323,10 +336,12 @@ fn clock_moss_contract_contact_damage_support_loss_and_replacement_retire_the_ma
         assert_eq!(s.soil().unwrap().accounting().exported, 0, "{kind:?}");
     }
 
-    // A duck crossing takes mat cells, through its own contact and through the
-    // soil its visit exports, and the mat regrows from whatever survived.
+    // A duck crossing takes mat cells at shelf pace, both bruising lightly
+    // brushed cells and clobbering cells it walks steadily across (plus soil
+    // exported by the course), and the mat heals and regrows from survivors.
     let mut s = established();
     seconds(&mut s, 600);
+    s.set_plant_playback(crate::grass::PlantPlayback::Normal);
     ClockScenario::step(
         &mut s,
         &[ClockAction::preview_event(ClockEventKind::Duck)],
@@ -334,13 +349,141 @@ fn clock_moss_contract_contact_damage_support_loss_and_replacement_retire_the_ma
     );
     // The duck crosses a second time before it leaves. Measure the
     // survivors after the visit so that regrowth sees no further trampling.
-    seconds(&mut s, 70);
+    let mut saw_bruised = false;
+    for _ in 0..70 {
+        seconds(&mut s, 1);
+        if mat(&s).iter().any(|&(_, _, h, _)| (1..100).contains(&h)) {
+            saw_bruised = true;
+        }
+    }
     assert!(s.duck_state().is_none());
+    assert!(
+        saw_bruised,
+        "duck crossing should bruise some moss cells without instant-killing every touch"
+    );
     let trampled = s.grass_state().moss_tissues;
     assert!(trampled < MAX_MOSS_TISSUES, "{trampled}");
     assert!(s.soil().unwrap().accounting().exported > 0);
+    s.set_plant_playback(crate::grass::PlantPlayback::OnePerSecond);
     seconds(&mut s, 180);
     assert!(s.grass_state().moss_tissues > trampled);
+}
+
+#[test]
+fn clock_moss_contract_incompatible_event_after_delivery_still_seeds_moss() {
+    // Once a Grass ceiling has opened and delivered soil/seeds, an
+    // incompatible event (Meltdown, Aquarium, Tanks) retiring the ceiling
+    // still establishes moss succession so normal schedules produce moss.
+    for kind in [
+        ClockEventKind::Meltdown,
+        ClockEventKind::Aquarium,
+        ClockEventKind::Tanks,
+    ] {
+        let mut s = fixture();
+        seconds(&mut s, 10);
+        assert_eq!(s.ceiling.phase, Phase::Open);
+        assert!(mat(&s).is_empty());
+        ClockScenario::step(&mut s, &[ClockAction::preview_event(kind)], Duration::ZERO);
+        assert_eq!(s.ceiling.phase, Phase::Closed, "{kind:?}");
+        assert!(
+            !mat(&s).is_empty(),
+            "expected moss to seed when {kind:?} retired an already-open ceiling"
+        );
+        assert!(s.plants().moss_columns.is_some(), "{kind:?}");
+    }
+
+    // Interrupting during Opening before soil delivery still leaves no mat.
+    let mut s = fixture();
+    seconds(&mut s, 2);
+    assert_eq!(s.ceiling.phase, Phase::Opening);
+    assert!(s.soil().is_none());
+    ClockScenario::step(
+        &mut s,
+        &[ClockAction::preview_event(ClockEventKind::Meltdown)],
+        Duration::ZERO,
+    );
+    assert_eq!(s.ceiling.phase, Phase::Closed);
+    assert!(mat(&s).is_empty());
+    assert_eq!(s.plants().moss_columns, None);
+}
+
+#[test]
+fn clock_plant_contract_bruised_grass_and_moss_visibly_droop_and_heal_back() {
+    let mut s = established();
+    // Wait a few ticks while both grass shoots and fresh moss mats are alive.
+    seconds(&mut s, 2);
+    let soil = s.soil().unwrap();
+    let o = s.plants().plants.observe();
+    let shoot = o
+        .tissues
+        .iter()
+        .find(|t| t.role == Role::Shoot && t.health == 100)
+        .cloned()
+        .expect("living healthy shoot");
+    let moss = o
+        .tissues
+        .iter()
+        .find(|t| t.role == Role::Moss && t.health == 100)
+        .cloned()
+        .expect("living healthy moss");
+    let healthy_shoot_y = residents::shoot_polygon(&shoot, &o, soil).unwrap()[2].y;
+    let healthy_moss_y = residents::moss_polygon(&moss, soil).unwrap()[3].y;
+
+    let square_at = |cell: [i32; 2]| {
+        let center = s.soil().unwrap().world_point(cell).unwrap();
+        let half = s.soil().unwrap().cell() * 0.5;
+        vec![
+            center + Vec2::new(-half, -half),
+            center + Vec2::new(half, -half),
+            center + Vec2::new(half, half),
+            center + Vec2::new(-half, half),
+        ]
+    };
+    let polys = vec![square_at(shoot.cell), square_at(moss.cell)];
+    let soil = s.soil.take().unwrap();
+    s.plants
+        .crush_polygons(&soil, &polys, Duration::from_millis(200));
+    s.soil = Some(soil);
+
+    let o_bruised = s.plants().plants.observe();
+    let hurt_shoot = o_bruised
+        .tissues
+        .iter()
+        .find(|t| t.id == shoot.id)
+        .expect("briefly trod shoot survives");
+    let hurt_moss = o_bruised
+        .tissues
+        .iter()
+        .find(|t| t.id == moss.id)
+        .expect("briefly trod moss survives");
+    assert!((1..100).contains(&hurt_shoot.health));
+    assert!((1..100).contains(&hurt_moss.health));
+
+    // Bruised blades droop and bruised cushions compress toward the floor.
+    let soil = s.soil().unwrap();
+    let bruised_shoot_y = residents::shoot_polygon(hurt_shoot, &o_bruised, soil).unwrap()[2].y;
+    let bruised_moss_y = residents::moss_polygon(hurt_moss, soil).unwrap()[3].y;
+    assert!(
+        bruised_shoot_y < healthy_shoot_y,
+        "bruised shoot should droop: {bruised_shoot_y} < {healthy_shoot_y}"
+    );
+    assert!(
+        bruised_moss_y < healthy_moss_y,
+        "bruised moss should compress: {bruised_moss_y} < {healthy_moss_y}"
+    );
+
+    // Left undisturbed in sufficient room light, the bruised moss heals back
+    // to 100 HP and puffs back up to its full height.
+    seconds(&mut s, 20);
+    let o_healed = s.plants().plants.observe();
+    let healed_moss = o_healed
+        .tissues
+        .iter()
+        .find(|t| t.id == moss.id)
+        .expect("healed moss cell");
+    assert_eq!(healed_moss.health, 100);
+    let healed_moss_y = residents::moss_polygon(healed_moss, s.soil().unwrap()).unwrap()[3].y;
+    assert!((healed_moss_y - healthy_moss_y).abs() < 1e-5);
 }
 
 #[test]
@@ -447,13 +590,16 @@ fn clock_moss_contract_a_filled_span_seats_its_mat_beside_the_patch() {
     seconds(&mut s, 2);
     assert_eq!(s.ceiling.phase, Phase::Closed);
     let admitted = mat(&s);
-    assert_eq!(admitted.len(), 1, "{admitted:?}");
-    let (_, cell, health, shade) = admitted[0];
-    assert_eq!(cell[1], MOSS_ROW);
-    assert_eq!((health, shade), (100, 0));
+    // One mat organism is seated beside the filled span; because the inward
+    // margin is open, it may already have paid for its first neighbour by the
+    // second biology step after closing.
+    let organisms: std::collections::BTreeSet<_> = admitted.iter().map(|m| m.0).collect();
+    assert_eq!(organisms.len(), 1, "{admitted:?}");
+    assert!((1..=2).contains(&admitted.len()), "{admitted:?}");
+    let (_, seed_cell, _, _) = admitted[0];
     assert!(
-        cell[0] == low - 1 || cell[0] == high + 1,
-        "{cell:?} is not beside {low}..={high}"
+        seed_cell[0] == low - 1 || seed_cell[0] == high + 1,
+        "{seed_cell:?} is not beside {low}..={high}"
     );
     let windows = s.plants().moss_columns.clone().expect("retained corridors");
     let corridor = windows
@@ -461,12 +607,17 @@ fn clock_moss_contract_a_filled_span_seats_its_mat_beside_the_patch() {
         .find(|&&(start, end)| start <= low && high <= end)
         .copied()
         .expect("the span's corridor");
-    assert!((corridor.0..=corridor.1).contains(&cell[0]));
-    assert_eq!(s.grass_state().moss_tissues, 1);
+    for &(_, cell, health, shade) in &admitted {
+        assert_eq!(cell[1], MOSS_ROW);
+        assert_eq!((health, shade), (100, 0));
+        assert!((corridor.0..=corridor.1).contains(&cell[0]));
+    }
+    assert_eq!(s.grass_state().moss_tissues, admitted.len());
     assert_eq!(s.grass_state().living_tissues, 28);
 
-    // From there the mat spreads along its corridor like any other, to every
-    // column of it: at 4:3 the corridor is narrower than the 18-cell bound.
+    // From there the mat spreads along its expanded corridor like any other,
+    // to every column of it: at 4:3 the expanded corridor is narrower than
+    // the 36-cell bound.
     seconds(&mut s, 600);
     let grown = mat(&s);
     let width = (corridor.1 - corridor.0 + 1) as usize;

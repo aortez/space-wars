@@ -102,13 +102,13 @@ ceiling reference sequence.
 
 | Event/category | Ceiling outcome | Retained mat outcome |
 | --- | --- | --- |
-| Falling, Color Cycle, Explosion | Coexist; actual moving solids and floor changes still shade, crush or remove support | Same crush and support rules as a blade; a mat has no soil above it, so a silhouette over its cell damages it outright |
-| Duck, Crow | Coexist as independent residents with existing world/step ownership | Contact damages mat cells, and an exported door interval retires them; a duck visit took a full mat from 18 cells to 7, regrowing to 17 |
+| Falling, Color Cycle, Explosion | Coexist; actual moving solids and floor changes still shade, crush or remove support | Same gradual contact wear (`240` HP/s) and support rules as a blade; brief brushes bruise and recover while sustained trampling or resting solids retire the cell |
+| Duck, Crow | Coexist as independent residents with existing world/step ownership | Gradual contact wear bruises briefly brushed cells and clobbers cells walked steadily across, and an exported door interval retires them; surviving mats heal and regrow |
 | Marquee, Digit Slide, Cell Swap | Coexist; transformed face geometry shades normally | A mat receives light like a blade, so geometry over its cell removes the room light it lives on; it stresses and recovers on the shared rates |
 | Rain | Coexist with its actual course or responsive floor | Retained with its soil; a course or responsive floor moves the mat through the same habitat adapters |
-| Meltdown, Aquarium (including water lab replacements) | Cancel sunlight and pending delivery; preserve committed soil/residents | Retained and still paid: these retire the opening, never the material. No cell lost or dead over two further minutes |
+| Meltdown, Aquarium, Tanks (including water lab replacements) | Retire sunlight and pending delivery; preserve committed soil/residents | Retained and still paid; if the ceiling had already opened and delivered soil, retiring it for an incompatible event seeds moss succession as the light closes |
 | Another active Grass request | Refuse without extending the hold or admitting more inputs | Unaffected; a mat is not grass occupancy, so the refusal is the ceiling's own |
-| Next/skip, explicit cancellation, resize | Retire source and pending work once; retain committed habitat under real support rules | A cancelled ceiling never reaches the closing boundary, so it leaves no mat; an existing mat is retained habitat |
+| Next/skip, explicit cancellation, resize | Retire source and pending work once; retain committed habitat under real support rules | An explicitly cancelled ceiling leaves no new mat; an existing mat is retained habitat |
 | Disable Grass | Prevent pending/future admission; an existing sunlight phase may finish | Refused exactly as the seed batch is refused, and no corridor window is retained |
 | Restart/exit | New/dropped scenario clears all owned state | Cleared with it. A mat is retained state, not a saved setting |
 
@@ -260,34 +260,34 @@ an opening delivers an even layer over every actual support, retained soil is
 present wherever the supported floor is, and that narrowing costs no coverage
 in practice.
 
-Bounds are the mat's own. Eighteen cells cover every patch together, the way
-grass's trait bounds all of its seeds at once: the moss policy recognises its
-own tissue by policy and support, so each mat counts the others. Placement
-answers to that same total, so a later ceiling cannot seat a fresh mat once the
-retained ones fill it, and at most one mat is admitted per opening; a corridor
-whose floor already carries living moss keeps it rather than collecting another
-on every later ceiling. Spread is
-confined to the corridors the openings are cut through, captured when a ceiling
-first closes and held as two ranges however many ceilings come and go. That is
-deliberately not the grass window, which is rebuilt from the live apertures and
-dropped once all tissue is gone: a mat outlives the patch it succeeded, so
-sharing one window would either strand it or let it creep across unlit floor.
+Bounds are the mat's own. Thirty-six cells (`MAX_MOSS_TISSUES = 36`, twice the
+initial 18-cell budget) cover every patch together, the way grass's trait
+bounds all of its seeds at once: the moss policy recognises its own tissue by
+policy and support, so each mat counts the others. Placement answers to that
+same total, so a later ceiling cannot seat a fresh mat once the retained ones
+fill it, and at most one mat is admitted per opening; a corridor whose floor
+already carries living moss keeps it rather than collecting another on every
+later ceiling. Each mat seeds from the face-facing (inner) edge of its opening
+and spreads through an expanded corridor (`Ceiling::moss_corridors`, extending
+each sunlit corridor inward by 1.5× its width, clamped at the center) wherever
+candidate cells receive at least moss's light threshold. That lets moss creep
+roughly twice as far inward under the outer edges of the face while leaving
+room along the outer sunlit corridors for later grass openings.
 
-Grass keeps its own 64-tissue bound and moss its 18, over a shared runtime
-capacity of 82. Each organism's growth intents are trimmed to its own remaining
+Grass keeps its own 64-tissue bound and moss its 36, over a shared runtime
+capacity of 100. Each organism's growth intents are trimmed to its own remaining
 room before the tick, because policies plan independently against the same
 observation: without that, three grass seeds would each propose the
-sixty-fourth cell in one tick and the patch would overshoot. Shoots and mats
-also share lighting's 64-receiver budget. A grass shoot can only sit one row
-above a soil-row parent, so grass holds at most one per column, and the mat
-total leaves that headroom.
+sixty-fourth cell in one tick and the patch would overshoot. Receiver light
+queries batch in chunks of `lighting::MAX_RECEIVERS` (64), matching evergreens
+and floor light.
 
 Spread is paid and slow. A new cell costs 20 of each resource while a mat cell
 nets one of each per tick, so a mat accelerates as it grows rather than arriving
 whole. In the reference sequence seed 4242 admits two mats at the closing
-boundary, one per corridor; they hold 6 cells one minute later and the full 18
-by about 540 seconds, roughly 175 seconds after admission. These are measured
-outcomes of the current tuning, not a promised schedule.
+boundary, one per corridor; they hold 6 cells one minute later and reach the
+full 36 cells within the aftermath window. These are measured outcomes of the
+current tuning, not a promised schedule.
 
 Light response is measured on the same fixture. Dropping the room to zero
 accrues shade on every cell within 10 seconds without damaging any of them;
@@ -304,20 +304,20 @@ recover on the shared rates rather than growing faster. Only a blade gains
 outright from the extra.
 
 Once the grass is gone a later Grass request delivers its layer and plants the
-full batch of three with no refusal while the mat keeps all 18 cells, and
+full batch of three with no refusal while the mat keeps all 36 cells, and
 closing again leaves the openings that already carry moss alone.
 
-Presentation draws one low cushion strip per cell on the arena layer, beneath
-the blades, with a top edge that alternates by column so neighbouring cells
-interlock rather than reading as a painted band. The fill is deeper and duller
-than a blade, so a mat never reads as grass at a glance, and living, stressed
-and dead states use the same health blend a blade does. A mat raises no
-silhouette, so unlike a shoot it is never an occluder and claims no surface
+Presentation draws one plump, interlocking cushion strip per cell on the arena
+layer, beneath the blades, with a richer cooler green than grass so mats remain
+readable in dim room light without blending into blades. Both bruised blades
+and bruised moss cushions (`health < 100`) tint toward olive-amber and gently
+droop or compress toward the floor until they heal back to 100 HP. A mat raises
+no silhouette, so unlike a shoot it is never an occluder and claims no surface
 identity: it owns no polygon that could block its own ray or shade a neighbour.
-A full mat therefore costs at most 18 further arena polygons per frame and 18
-further receivers per biological tick, and no further occluders at all. That is
-the bound the design carries; the opening's measured cost on the cabinet, with
-its patch but without a mat, is in the
+A full mat therefore costs at most 36 further arena polygons per frame and up to
+36 further receivers (plus frontier probes) per biological tick, and no further
+occluders at all. That is the bound the design carries; the opening's measured
+cost on the cabinet, with its patch but without a mat, is in the
 [Clock performance lab](clock-performance-lab.md#ceiling-sunlight-opening-on-the-picade-2026-11-02).
 
 The grass state publishes `moss_tissues`, `moss_stressed` and `moss_dead`

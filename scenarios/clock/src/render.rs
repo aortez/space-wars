@@ -438,13 +438,20 @@ pub(crate) fn residents(frame: &mut RenderFrame, state: &ClockState, capture: bo
                             tissue,
                             if tissue.health == 0 {
                                 RenderColor::rgb(0.28, 0.24, 0.16)
-                            } else if tissue.shade_ticks > 0 || tissue.shortage_ticks > 0 {
+                            } else if tissue.health < 100 {
                                 let health = f32::from(tissue.health) / 100.0;
-                                RenderColor::rgb(0.38 - 0.22 * health, 0.3 + 0.12 * health, 0.17)
+                                RenderColor::rgb(
+                                    0.44 - 0.24 * health,
+                                    0.34 + 0.22 * health,
+                                    0.16 + 0.18 * health,
+                                )
+                            } else if tissue.shade_ticks > 0 || tissue.shortage_ticks > 0 {
+                                RenderColor::rgb(0.24, 0.52, 0.22)
                             } else {
-                                // Deeper and duller than a blade, so a mat never
-                                // reads as grass at a glance.
-                                RenderColor::rgb(0.16, 0.42, 0.24)
+                                // Richer and cooler than a blade so cushions
+                                // read clearly in dim room light without
+                                // blending into bright grass.
+                                RenderColor::rgb(0.20, 0.56, 0.34)
                             },
                         ),
                     )),
@@ -470,7 +477,10 @@ pub(crate) fn residents(frame: &mut RenderFrame, state: &ClockState, capture: bo
                             tissue,
                             if tissue.health == 0 {
                                 RenderColor::rgb(0.35, 0.28, 0.12)
-                            } else if tissue.shade_ticks > 0 || tissue.shortage_ticks > 0 {
+                            } else if tissue.health < 100
+                                || tissue.shade_ticks > 0
+                                || tissue.shortage_ticks > 0
+                            {
                                 let health = f32::from(tissue.health) / 100.0;
                                 RenderColor::rgb(0.45 - 0.23 * health, 0.32 + 0.33 * health, 0.12)
                             } else {
