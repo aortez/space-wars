@@ -1024,14 +1024,22 @@ mod tests {
             );
         }
 
-        // 1) Reboot restoration on Dec 25 at 08:30 (before 9 AM) automatically
-        //    restores wrapped presents under the tree.
+        // 1) Reboot restoration on Dec 25 at 08:30 (before 9 AM) keeps initial
+        //    `Duration::ZERO` syncs arena-free, then automatically restores
+        //    wrapped presents under the tree once the brief live settle delay passes.
         let mut state = dated_clock(
             ClockReading::new(8, 30, 0).unwrap().with_date(xmas),
             ClockEventProfile::Calm,
             16.0 / 9.0,
             19,
         );
+        assert!(
+            state.presents_state().is_none(),
+            "Duration::ZERO startup sync must not populate ClockArena"
+        );
+        for _ in 0..crate::presents::REBOOT_RESTORE_DELAY_TICKS {
+            ClockScenario::step(&mut state, &[], DT);
+        }
         let summary = state
             .presents_state()
             .expect("restored presents on Dec 25 morning");
@@ -1181,6 +1189,9 @@ mod tests {
             16.0 / 9.0,
             4242,
         );
+        for _ in 0..crate::presents::REBOOT_RESTORE_DELAY_TICKS {
+            ClockScenario::step(&mut state, &[], DT);
+        }
         // Dec 25 at 10:00 AM restores 4 wrapped presents and enables morning unwrapping.
         assert_eq!(state.presents_state().unwrap().wrapped, 4);
         assert!(state.presents_state().unwrap().unwrap_ready);

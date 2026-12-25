@@ -3573,6 +3573,30 @@ impl ClockState {
         let stepping = if self.active_event.is_some() {
             true
         } else {
+            // Automatic reboot recovery on Christmas Day (Dec 25 00:31..13:59):
+            // if the Clock boots or restarts after Santa's midnight arrival window
+            // and before 2:00 PM dirt cleanup, wait a brief live settle window
+            // before restoring the wrapped presents under the tree so initial
+            // `Duration::ZERO` syncs and immediate startup pause/configuration
+            // changes never leave unexpected bodies in `ClockArena`.
+            if let Some(reading) = self.reading
+                && let Some(date) = reading.date
+                && self.heard_the_time()
+                && self.schedule.tick >= presents::REBOOT_RESTORE_DELAY_TICKS
+                && date.month() == 12
+                && date.day() == 25
+                && (reading.hour() > 0 || reading.minute() > 30)
+                && reading.hour() < presents::DIRT_HOUR
+                && self.config.event_profile != ClockEventProfile::Off
+                && self.config.events.santa
+                && self.presents.is_empty()
+                && self.santa_visited_year != Some(date.year())
+                && self.presents_decayed_year != Some(date.year())
+            {
+                self.seed_christmas_presents(Some(date));
+                self.santa_visited_year = Some(date.year());
+                self.sync_event_schedule();
+            }
             let santa_year = self
                 .reading
                 .and_then(events::santa::midnight_window_year)
@@ -4168,25 +4192,6 @@ impl ClockState {
         }
         self.reading = Some(reading);
         self.lamp_reading = Some(reading);
-        // Automatic reboot recovery on Christmas Day (Dec 25 00:31..13:59):
-        // if the Clock starts or restarts after Santa's midnight arrival window
-        // and before 2:00 PM dirt cleanup, restore the wrapped presents under
-        // the tree so a reboot never leaves an empty room.
-        if let Some(date) = reading.date
-            && date.month() == 12
-            && date.day() == 25
-            && (reading.hour() > 0 || reading.minute() > 30)
-            && reading.hour() < presents::DIRT_HOUR
-            && self.config.event_profile != ClockEventProfile::Off
-            && self.config.events.santa
-            && self.presents.is_empty()
-            && self.santa_visited_year != Some(date.year())
-            && self.presents_decayed_year != Some(date.year())
-            && !matches!(self.active_event, Some(ActiveEvent::Santa(_)))
-        {
-            self.seed_christmas_presents(Some(date));
-            self.santa_visited_year = Some(date.year());
-        }
         // The digit events come back into the schedule, which starts a fresh
         // wait if it is idle rather than fire a deadline that passed meanwhile.
         if std::mem::take(&mut self.time_unknown) {
