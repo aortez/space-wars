@@ -38,8 +38,7 @@ pub enum ClockCommand {
     },
     /// Preview an event from idle, including with Off or that event disabled.
     Trigger {
-        /// Event ID: falling, color-cycle, meltdown, duck, marquee, digit-slide, rain, crow, explosion, aquarium, cell-swap, grass, slot-machine, spider, coins, tanks, chess, snow, evergreen, cocoa, life or counting-sheep.
-        #[arg(value_parser = parse_event)]
+        #[arg(value_parser = parse_event, help = format!("Event ID ({})", event_names()))]
         event: ClockEventKind,
         /// Reject a stale Clock instance; defaults to the current instance.
         #[arg(long)]
@@ -94,14 +93,18 @@ pub enum ClockCommand {
     },
 }
 
+fn event_names() -> String {
+    ClockEventKind::ALL.map(ClockEventKind::as_str).join(", ")
+}
+
 fn parse_event(value: &str) -> Result<ClockEventKind, String> {
     ClockEventKind::ALL
         .into_iter()
         .find(|kind| kind.as_str() == value)
         .ok_or_else(|| {
             format!(
-                "Unknown Clock event {value:?}; choose {}",
-                ClockEventKind::ALL.map(ClockEventKind::as_str).join(", ")
+                "Unknown Clock event {value:?}. Choose from {}",
+                event_names()
             )
         })
 }

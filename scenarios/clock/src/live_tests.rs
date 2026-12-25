@@ -27,7 +27,7 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
             ClockEventProfile::Demo,
         ] {
             for bits in (0..2048)
-                .chain((17..ClockEventKind::ALL.len()).map(|i| 1 << i))
+                .chain((11..ClockEventKind::ALL.len()).map(|i| 1 << i))
                 .chain([(1 << ClockEventKind::ALL.len()) - 1])
             {
                 for marquee_preset in ClockMarqueePreset::ALL {

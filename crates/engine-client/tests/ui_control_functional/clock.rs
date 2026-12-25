@@ -1613,6 +1613,23 @@ fn marquee_message_guards_validation_and_save_failure_retry() {
     });
 }
 
+/// Every event appears once, visitors stay under Invite, and Back comes last.
+fn event_controls(page: &UiState) -> Vec<&str> {
+    use scenario_clock::{ActivityGroup, ClockActivity};
+    let mut expected: BTreeSet<_> = ClockEventKind::ALL
+        .into_iter()
+        .filter(|&kind| ClockActivity::Event(kind).group() == ActivityGroup::Events)
+        .map(|kind| format!("pause.events.{}", kind.as_str()))
+        .collect();
+    let mut ids = control_ids(page);
+    assert_eq!(ids.pop(), Some("pause.events.back"));
+    for &id in &ids {
+        assert!(expected.remove(id), "unexpected or repeated event {id}");
+    }
+    assert!(expected.is_empty(), "missing events {expected:?}");
+    ids
+}
+
 /// The pause menu's activity pages, through the real client: Invite, Play as
 /// for each seat, and Events, by control ID, by the menu's keys and by each
 /// player's controller. A choice the Clock makes closes the menu; one it
@@ -1766,8 +1783,7 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
             let menu = h.wait_clock_screen(UiScreen::PauseMain, requested.revision);
             let events = h.activate_guarded("pause.events", &menu);
             assert_eq!(events.screen, UiScreen::PauseEvents);
-            let ids = control_ids(&events);
-            assert_eq!(ids.len(), 21);
+            let ids = event_controls(&events);
             assert_eq!(
                 control_value(&events, "pause.events.counting-sheep"),
                 Some("Start")
@@ -1783,7 +1799,6 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
                 control_value(&events, "pause.events.new-year"),
                 Some("Start")
             );
-            assert_eq!(ids.last(), Some(&"pause.events.back"));
             assert!(ids.contains(&"pause.events.rain") && !ids.contains(&"pause.events.crow"));
             assert_eq!(control_value(&events, "pause.events.rain"), Some("Start"));
             h.activate_guarded("pause.events.rain", &events);
@@ -2236,12 +2251,10 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
 
             // Plant last so the earlier events still have both banks.
             let events = open_from_play(h, "pause.events");
-            let mut ids: Vec<String> = control_ids(&events)
+            let mut ids: Vec<String> = event_controls(&events)
                 .into_iter()
-                .filter(|id| *id != "pause.events.back")
                 .map(str::to_owned)
                 .collect();
-            assert_eq!(ids.len(), 18);
             // The two solo previews were exercised before the visitors.
             ids.retain(|id| {
                 !matches!(
@@ -3030,6 +3043,9 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
         // Keep the periodic schedule test independent of when a real minute
         // rolls over. Time-change triggers are driven by injected core readings.
         let state = harness.activate_launcher_clock("launcher.settings.clock.digit-slide", &state);
+        // Neither holiday should claim an event ID or leave presents on this course.
+        let state = harness.activate_launcher_clock("launcher.settings.clock.santa", &state);
+        let state = harness.activate_launcher_clock("launcher.settings.clock.new-year", &state);
         // This real-time UI smoke checks timed-event cadence. Resident-actor
         // scheduling/composition is covered at exact ticks in headless tests.
         let state =
