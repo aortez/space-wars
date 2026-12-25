@@ -634,7 +634,11 @@ pub(crate) struct Stranded {
     dodges: u32,
     trip: Option<scavenging::Trip>,
     pub workshop: Option<workshop::Workshop>,
+    pub(crate) launch_prep: Option<launch::LaunchPrep>,
     pub launch: Option<launch::PadLaunch>,
+    /// Continuous quiet ticks spent inside a completed home before the
+    /// spaceling begins milling propellant for a rocket launch.
+    home_quiet_ticks: u64,
     /// Last fastened step and the block used to secure it. Keep the
     /// search mark separately from the shelters we can still land on.
     fastened: Option<(scavenging::StepMark, BodyId)>,
@@ -712,7 +716,9 @@ impl Stranded {
                 .pod
                 .and_then(|pod| pod::release_thruster(world, pod, strand.scale))
                 .map(|jet| workshop::Workshop::new(jet, world)),
+            launch_prep: None,
             launch: None,
+            home_quiet_ticks: 0,
             fastened: None,
         };
         let nearest = blocks(layout, around.surfaces)
@@ -795,7 +801,9 @@ impl Stranded {
             dodges: 0,
             trip: None,
             workshop: None,
+            launch_prep: None,
             launch: Some(pad),
+            home_quiet_ticks: 0,
             fastened: None,
         }
     }
@@ -804,6 +812,7 @@ impl Stranded {
     fn abandon_work(&mut self, world: &mut PhysicsWorld) {
         self.abandon_wood(world);
         self.interrupt_workshop(world);
+        self.pause_launch_prep(world);
         self.pause_launch(world);
     }
 
@@ -1413,6 +1422,11 @@ impl Stranded {
                 world.clear_body_forces(motor);
             }
         }
+        if let Some(prep) = &self.launch_prep
+            && world.contains_body(prep.jet.body())
+        {
+            world.clear_body_forces(prep.jet.body());
+        }
         if let Some(pad) = &mut self.launch {
             pad.post_step(world, self.layout, &mut self.puffs, self.age + 1);
         }
@@ -1539,7 +1553,9 @@ impl Stranded {
         {
             return self.dodge(world, around);
         }
+        self.try_start_launch_prep(world, snapshot, around);
         if self.tend_launch(world, snapshot, around)
+            || self.tend_launch_prep(world, snapshot, around)
             || self.tend_workshop(world, snapshot, around)
             || self.tend_wood(world, snapshot, around)
         {
@@ -1980,6 +1996,11 @@ impl Scene {
             && stand.foot.entity == shop.jet.body().entity
         {
             world.remove_connection(stand.foot);
+        }
+        if let Some(prep) = pilot.launch_prep
+            && prep.stand.foot.entity == prep.jet.body().entity
+        {
+            world.remove_connection(prep.stand.foot);
         }
         let count = match gone {
             Gone::Left(Departure::TimeUp) => &mut self.accounting.time_up,

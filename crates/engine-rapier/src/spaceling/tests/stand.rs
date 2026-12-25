@@ -371,3 +371,43 @@ fn run_sled(angle: f32, speed: f32, side: f32) {
     assert!(run.parked(&world, &jet));
     assert_eq!(jet.remaining(), 0.);
 }
+
+#[test]
+fn low_mounted_mill_motor_unclamps_only_from_motor_side_within_reach() {
+    let (mut world, mut pilot, rig, jet, _run) = ready_to_launch(0., 0., 1.);
+    assert!(rig.clamped(&world, &jet));
+    // Pilot retreated to x = -2.5 during ready_to_launch -> out of reach.
+    assert!(rig.low_unclamping_point(&pilot, &world, &jet, 1.).is_none());
+    assert!(!rig.unmount_low(&mut pilot, &mut world, &jet, 1.));
+
+    // Walk snug behind the horizontal motor facing the timber block (same
+    // stance used by mount_low) and settle cleanly.
+    for i in 0..240 {
+        let jet_x = world.motion(jet.body()).unwrap().position.x;
+        let x = world.motion(pilot.body()).unwrap().position.x;
+        let walk = if i < 220 {
+            (((jet_x - 0.35) - x) * 1.6).clamp(-0.4, 0.4)
+        } else {
+            0.0
+        };
+        pilot.apply_control(
+            &mut world,
+            SpacelingControl {
+                walk,
+                jump_held: false,
+            },
+            GRAVITY,
+            DT,
+        );
+        world.step(DT);
+    }
+    // Facing away refuses; facing the clamp releases the real FixedJoint cleanly.
+    assert!(
+        rig.low_unclamping_point(&pilot, &world, &jet, -1.)
+            .is_none()
+    );
+    assert!(rig.low_unclamping_point(&pilot, &world, &jet, 1.).is_some());
+    assert!(rig.unmount_low(&mut pilot, &mut world, &jet, 1.));
+    assert!(!rig.clamped(&world, &jet));
+    assert!(world.connection(rig.clamp).is_none());
+}

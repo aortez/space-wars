@@ -83,7 +83,7 @@ fn first_shower_with_seed(
 
 /// Keep the real duel. Its length and the pilot's path affect which
 /// branches Falling breaks, so a visit can specify when the rain starts.
-fn first_shower_after(
+pub(in crate::stranded::tests) fn first_shower_after(
     aspect: f32,
     seed: u64,
     reading: [u8; 3],
@@ -168,7 +168,7 @@ fn stand_on_step() -> (ClockState, BodyId) {
     stand_on_step_at([11, 22, 50])
 }
 
-fn advance_clock(state: &mut ClockState) {
+pub(in crate::stranded::tests) fn advance_clock(state: &mut ClockState) {
     advance_reading(state, state.simulation_tick() + 1);
 }
 

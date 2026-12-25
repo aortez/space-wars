@@ -61,6 +61,43 @@ scale (`1 m`, `1 t`, `1 s`, uniform `18 m/s²` gravity):
   guides stay standing on the Clock floor, and the spaceling returns to
   ordinary Clock life.
 
+## Living Clock progression: Workshop → Treehouse → Rocket Launch
+
+Beyond the direct `clock-launch` preview, the living Clock now connects a
+stranded spaceling's finished home and powered timber workshop directly into
+autonomous rocket construction (`scenarios/clock/src/stranded/launch/progression.rs`):
+
+1. **Prerequisite:** After a stranded spaceling survives a tank battle,
+   runs a `0.50 s` proof burn on its salvaged pod thruster, builds a
+   2-board treehouse in live evergreen boughs, and settles quietly inside
+   for `HOME_DWELL_BEFORE_LAUNCH` (`4 minutes` of calm weather), it checks
+   that its horizontal floor mill still holds its salvaged thruster
+   (`>= 0.25 s` charge) and uncut `PlankCut::Floor` stock (`THIRD_DECK`),
+   and surveys a clear bank site for the elevated trestle.
+2. **Real milling & motor reclamation (`LaunchPrep`):**
+   - Exits its treehouse cleanly past the roof eave and flies down to its
+     floor mill (`DescendToMill`), unpinning the mill first if previously
+     secured against a storm (`UnpinMill`).
+   - Operates canonical `Sawyer::replacement` and `Evergreen::saw_plank` to
+     mill one real `11.25 kg` `THIRD_DECK` board off the `52.50 kg` mill
+     block (`MillPropellant`: `52.50 -> 41.25 kg`).
+   - Walks behind the horizontal motor and releases the real clamp joint via
+     `TestStand::unmount_low` (`UnclampMotor`), reclaiming the exact same
+     salvaged `pod::POD_JET` (`0.50 s` charge).
+   - Hand-saws a second real `11.25 kg` board off the now-unclamped
+     `41.25 kg` stub (`ResawSecondBoard`: `41.25 -> 30.00 kg + 11.25 kg`).
+     Every gram of the original `75.00 kg` felled evergreen block is
+     conserved: **`22.50 kg` treehouse + `22.50 kg` rocket fuel + `30.00 kg`
+     workshop stub = `75.00 kg`**.
+3. **Trestle construction & departure:** Constructs `PadLaunch` on a clear
+   bank spot using that exact salvaged motor and both real `11.25 kg`
+   boards (leaving the 2-board treehouse intact in the evergreen boughs),
+   flies onto the `1.60 m` launch deck, presses both boards into `22.50 kg`
+   (`3.00 s`) of live propellant, and launches straight out the top of the
+   Clock frame (`rockets_launched += 1`). Any intervening Clock event pauses
+   `LaunchPrep` cleanly without losing the motor or sawn board and resumes
+   once quiet weather returns.
+
 ## Weather and Clock event honesty
 
 - Triggering a live Clock event mid-build (such as `ColorCycle` or

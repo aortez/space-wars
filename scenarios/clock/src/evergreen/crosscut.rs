@@ -26,6 +26,16 @@ impl Evergreen {
         &self.offcuts
     }
 
+    /// Update a tracked offcut's rendered half-extents after a real resaw pass
+    /// trims a `PlankCut::Floor` board off an unclamped workshop stub block.
+    pub(crate) fn shrink_offcut(&mut self, body: BodyId, new_half: Vec2) -> bool {
+        let Some(piece) = self.offcuts.iter_mut().find(|p| p.body == body) else {
+            return false;
+        };
+        piece.half = new_half;
+        true
+    }
+
     /// A loose tip keeps its original cuboid, foliage and mass. It can
     /// serve as the foot of a wall without a second cut or a new body.
     pub(crate) fn loose_tip(&self, world: &PhysicsWorld, body: BodyId) -> Option<LooseWood> {

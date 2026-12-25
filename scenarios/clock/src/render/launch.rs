@@ -100,10 +100,41 @@ pub(super) fn render(
     pilot: &Stranded,
     bounds: Bounds,
 ) {
+    let layer = CREATURE_LAYER;
+    if let Some(prep) = &pilot.launch_prep {
+        if let Some((entry, progress)) = prep.saw_progress() {
+            tools::saw(
+                &mut canvas(frame, layer, bounds),
+                entry,
+                Vec2::X * pilot.facing,
+                progress,
+            );
+        }
+        if let Some((foot, _)) = world.connection_pose(prep.stand.foot)
+            && let Some(head) = prep.stand.peg_head(world)
+        {
+            strip(frame, layer, foot, head, 0.09, bounds, STEEL);
+            strip(frame, layer, foot, head, 0.052, bounds, BRASS);
+            disc(frame, layer, head, 0.067, bounds, STEEL);
+            disc(frame, layer, head, 0.04, bounds, EDGE);
+        }
+        if let Some(pose) = world.motion(prep.jet.body()) {
+            workshop::engine(frame, layer, bounds, pose.position, pose.angle, false);
+            if let Some((root, angle)) = world.connection_pose(prep.stand.clamp) {
+                tools::clamp(
+                    &mut canvas(frame, layer, bounds),
+                    root,
+                    angle,
+                    pose.angle,
+                    thruster::HALF,
+                );
+            }
+        }
+        return;
+    }
     let Some(pad) = &pilot.launch else {
         return;
     };
-    let layer = CREATURE_LAYER;
 
     // 1. Compound timber trestle bents (piers + split deck sills), cheek, and cradle guides.
     if let Some(pose) = world.motion(pad.trestles[0]) {
