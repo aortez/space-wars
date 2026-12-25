@@ -1261,7 +1261,8 @@ The sheep need a quiet room with continuous, dry ground. Clock checks
 the run from door to door, including headroom under the digits and AM/PM.
 It can take lower jumps, move the fence aside to clear an overhang or
 send faster runners across a longer floor. A busy room or a blocked
-route leaves the menu open with a reason. Plants keep growing and other
+route leaves the menu open with a reason. A wrapped present on the floor
+can block the run, too. Plants keep growing and other
 objects keep moving. A sheep that misses can back up for one more attempt.
 If the route becomes unsafe, no more sheep enter. Everyone brakes on
 the ground. A sheep already in flight can still earn its point before
@@ -8247,7 +8248,8 @@ Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
 tick. A raw `clock trigger` request must include schema version 40, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`,
 `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`,
-`tanks`, `chess`, `snow`, `evergreen`, `cocoa`, `life`, `santa` or `new-year`), `expected_scenario_revision`, and
+`tanks`, `chess`, `snow`, `evergreen`, `cocoa`, `life`, `santa`, `new-year` or
+`counting-sheep`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
 
 ### Santa Duck and Christmas presents

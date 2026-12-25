@@ -1245,8 +1245,10 @@ fn marquee_preview_settings_and_recovery_smoke() {
     run_functional_test("marquee-smoke", |h| {
         let ready = h.wait_until_ready();
         let launcher = h.activate_until_scenario("clock", ready);
-        h.activate_guarded("launcher.start", &launcher);
-        let game = h.wait_clock_screen(UiScreen::Gameplay, launcher.revision);
+        let settings = h.activate_guarded("launcher.settings", &launcher);
+        let settings = h.disable_clock_holidays(&settings);
+        h.activate_guarded("launcher.settings.start", &settings);
+        let game = h.wait_clock_screen(UiScreen::Gameplay, settings.revision);
         let page = h.open_clock_settings(&game, UiScreen::PauseClock);
         let page = h.activate_guarded("pause.clock.events", &page);
         let page = h.change_clock_setting("pause.clock.event-profile.previous", "Off", &page);
@@ -2533,8 +2535,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         let state = harness.activate_guarded("launcher.settings", &state);
         // This workflow checks explicit event IDs, not host wall-clock edges.
         let state = harness.activate_launcher_clock("launcher.settings.clock.digit-slide", &state);
-        let state = harness.activate_launcher_clock("launcher.settings.clock.santa", &state);
-        let state = harness.activate_launcher_clock("launcher.settings.clock.new-year", &state);
+        let state = harness.disable_clock_holidays(&state);
         harness.activate_guarded("launcher.settings.start", &state);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, state.revision);
         let initial = harness.clock_state();
@@ -2827,6 +2828,19 @@ impl FunctionalHarness {
         applied
     }
 
+    /// Keep the test's event IDs and empty floor independent of the host date.
+    fn disable_clock_holidays(&mut self, settings: &UiState) -> UiState {
+        let state = self.activate_launcher_clock("launcher.settings.clock.santa", settings);
+        let state = self.activate_launcher_clock("launcher.settings.clock.new-year", &state);
+        for id in [
+            "launcher.settings.clock.santa",
+            "launcher.settings.clock.new-year",
+        ] {
+            assert_eq!(control_value(&state, id), Some("Off"));
+        }
+        state
+    }
+
     /// Presses a control in the launcher's Clock settings from whichever of
     /// their pages shows, first opening the page that lists it.
     fn activate_launcher_clock(&mut self, id: &str, state: &UiState) -> UiState {
@@ -3043,9 +3057,7 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
         // Keep the periodic schedule test independent of when a real minute
         // rolls over. Time-change triggers are driven by injected core readings.
         let state = harness.activate_launcher_clock("launcher.settings.clock.digit-slide", &state);
-        // Neither holiday should claim an event ID or leave presents on this course.
-        let state = harness.activate_launcher_clock("launcher.settings.clock.santa", &state);
-        let state = harness.activate_launcher_clock("launcher.settings.clock.new-year", &state);
+        let state = harness.disable_clock_holidays(&state);
         // This real-time UI smoke checks timed-event cadence. Resident-actor
         // scheduling/composition is covered at exact ticks in headless tests.
         let state =
