@@ -8222,7 +8222,9 @@ Clock's Marquee ribbon sweeps `2027` off to the left and scrolls
 `2027, AHH YEAHHH!` once across the face while fireworks burst overhead, then
 sweeps live `00:00` time cleanly back in from the right into the 42-second
 multi-salvo fireworks show (Chrysanthemum, Double Ring, Golden Willow, Palm,
-Crackle Peony, and a 5-rocket grand finale).
+Crackle Peony with crackling sub-bursts, Brocade Cascade falling glitter rain,
+and a 5-rocket grand finale, all clipped cleanly above the floor and inside the
+cabinet frame).
 
 | 10-second countdown (`3`) | Midnight year reveal (`2027`) | Grand finale over live `00:00` |
 | --- | --- | --- |
