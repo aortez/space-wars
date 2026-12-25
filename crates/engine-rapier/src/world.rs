@@ -827,6 +827,11 @@ impl std::error::Error for PhysicsWorldError {}
 struct BodyEntry {
     id: BodyId,
     handle: RigidBodyHandle,
+    /// Cached solid bounding radius from the body origin (`Some(Some(r))` =
+    /// solid with radius `r`, `Some(None)` = no enabled solid colliders,
+    /// `None` = uncached, e.g. after deserialization).
+    #[serde(skip)]
+    solid_radius: Option<Option<f32>>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -920,6 +925,8 @@ pub struct PhysicsWorld {
     connections: BTreeMap<JointId, connection::ConnectionRecord>,
     /// The connections the last step severed; see [`Self::severed_connections`].
     severed_connections: Vec<JointId>,
+    /// Cached per-compound child summaries for fast `PolarSensor` rasterization.
+    compound_summaries: FastMap<ColliderHandle, std::sync::Arc<polar::CompoundSummary>>,
 }
 
 impl Clone for PhysicsWorld {
@@ -968,6 +975,7 @@ impl Clone for PhysicsWorld {
                 connections: self.connections.clone(),
                 // Transient, like the contact events: a snapshot drops it too.
                 severed_connections: Vec::new(),
+                compound_summaries: self.compound_summaries.clone(),
             }
         };
         // Match snapshot restoration: report current contacts, without replaying
@@ -1116,6 +1124,7 @@ impl PhysicsWorld {
             pieces: BTreeMap::new(),
             connections: BTreeMap::new(),
             severed_connections: Vec::new(),
+            compound_summaries: FastMap::default(),
         }
     }
 
@@ -1354,7 +1363,11 @@ impl PhysicsWorld {
         let body = build_body(id, spec);
         let handle = self.raw.insert_body(body);
         let body_index = self.bodies.len();
-        self.bodies.push(BodyEntry { id, handle });
+        self.bodies.push(BodyEntry {
+            id,
+            handle,
+            solid_radius: None,
+        });
         self.body_indices.insert(id, body_index);
         self.entities.entry(id.entity).or_default().bodies.push(id);
 
@@ -1362,6 +1375,7 @@ impl PhysicsWorld {
             let collider_handle = self.raw.insert_collider(collider, Some(handle));
             self.register_collider(collider_id, id, collider_handle);
         }
+        self.refresh_body_solid_radius(id);
         true
     }
 
@@ -1377,6 +1391,7 @@ impl PhysicsWorld {
         };
         let handle = self.raw.insert_collider(collider, Some(parent_handle));
         self.register_collider(spec.id, parent, handle);
+        self.refresh_body_solid_radius(parent);
         true
     }
 
@@ -1435,6 +1450,7 @@ impl PhysicsWorld {
             let handle = self.raw.insert_collider(collider, Some(parent_handle));
             self.register_collider(id, parent, handle);
         }
+        self.refresh_body_solid_radius(parent);
         true
     }
 
@@ -1459,6 +1475,10 @@ impl PhysicsWorld {
         }
         collider.set_shape(SharedShape::cuboid(half.x, half.y));
         collider.set_translation_wrt_parent(to_rapier(local_position));
+        if let Some(&collider_idx) = self.collider_indices.get(&id) {
+            let parent = self.colliders[collider_idx].parent;
+            self.refresh_body_solid_radius(parent);
+        }
         self.invalidate_gravity(GravityInvalidation::ExternalEdit);
         true
     }
@@ -1836,12 +1856,17 @@ impl PhysicsWorld {
             self.remove_body_mapping(body);
             let handle = target.raw.insert_body(moved);
             target.body_indices.insert(body, target.bodies.len());
-            target.bodies.push(BodyEntry { id: body, handle });
+            target.bodies.push(BodyEntry {
+                id: body,
+                handle,
+                solid_radius: None,
+            });
             target.entities.entry(entity).or_default().bodies.push(body);
             for (id, collider) in colliders {
                 let collider_handle = target.raw.insert_collider(collider, Some(handle));
                 target.register_collider(id, body, collider_handle);
             }
+            target.refresh_body_solid_radius(body);
             // Attaching adds each collider's mass to what the body already
             // carried. Count it again from the colliders, as a step would.
             target.raw.bodies[handle]
@@ -2008,6 +2033,40 @@ impl PhysicsWorld {
             .reduce(f32::max)
     }
 
+    fn compute_solid_radius(&self, body: &RigidBody) -> Option<f32> {
+        body.colliders()
+            .iter()
+            .filter_map(|handle| self.raw.colliders.get(*handle))
+            .filter(|collider| collider.is_enabled() && !collider.is_sensor())
+            .map(|collider| {
+                let pose = collider.position_wrt_parent().copied().unwrap_or_default();
+                if pose.translation.x == 0.0 && pose.translation.y == 0.0 {
+                    if let Some(cuboid) = collider.shape().as_cuboid() {
+                        return cuboid.half_extents.length();
+                    }
+                    if let Some(ball) = collider.shape().as_ball() {
+                        return ball.radius;
+                    }
+                }
+                let sphere = collider.shape().compute_bounding_sphere(&pose);
+                sphere.center.length() + sphere.radius
+            })
+            .reduce(f32::max)
+    }
+
+    fn refresh_body_solid_radius(&mut self, id: BodyId) {
+        let Some(&index) = self.body_indices.get(&id) else {
+            return;
+        };
+        let handle = self.bodies[index].handle;
+        let radius = self
+            .raw
+            .bodies
+            .get(handle)
+            .and_then(|body| self.compute_solid_radius(body));
+        self.bodies[index].solid_radius = Some(radius);
+    }
+
     pub(crate) fn solid_body_motions(
         &self,
         excluded_entity: PhysicsId,
@@ -2017,25 +2076,10 @@ impl PhysicsWorld {
                 return None;
             }
             let body = self.raw.bodies.get(entry.handle)?;
-            let radius = body
-                .colliders()
-                .iter()
-                .filter_map(|handle| self.raw.colliders.get(*handle))
-                .filter(|collider| collider.is_enabled() && !collider.is_sensor())
-                .map(|collider| {
-                    let pose = collider.position_wrt_parent().copied().unwrap_or_default();
-                    if pose.translation.x == 0.0 && pose.translation.y == 0.0 {
-                        if let Some(cuboid) = collider.shape().as_cuboid() {
-                            return cuboid.half_extents.length();
-                        }
-                        if let Some(ball) = collider.shape().as_ball() {
-                            return ball.radius;
-                        }
-                    }
-                    let sphere = collider.shape().compute_bounding_sphere(&pose);
-                    sphere.center.length() + sphere.radius
-                })
-                .reduce(f32::max)?;
+            let radius = match entry.solid_radius {
+                Some(cached) => cached?,
+                None => self.compute_solid_radius(body)?,
+            };
             Some((
                 BodyMotionRecord {
                     id: entry.id,
@@ -4472,6 +4516,18 @@ impl PhysicsWorld {
             .map(|(index, entry)| (entry.id, index))
             .collect();
 
+        let mut compound_summaries = FastMap::default();
+        for entry in &snapshot.collider_entries {
+            if let Some(collider) = snapshot.colliders.get(entry.handle)
+                && let Some(compound) = collider.shape().as_compound()
+            {
+                compound_summaries.insert(
+                    entry.handle,
+                    std::sync::Arc::new(polar::CompoundSummary::build(compound)),
+                );
+            }
+        }
+
         let world = Self {
             raw: RapierWorld {
                 gravity: snapshot.gravity,
@@ -4503,6 +4559,7 @@ impl PhysicsWorld {
             pieces,
             connections,
             severed_connections: Vec::new(),
+            compound_summaries,
         };
         if world
             .loading
@@ -4581,6 +4638,14 @@ impl PhysicsWorld {
         let index = self.colliders.len();
         self.colliders.push(ColliderEntry { id, parent, handle });
         self.collider_indices.insert(id, index);
+        if let Some(collider) = self.raw.colliders.get(handle)
+            && let Some(compound) = collider.shape().as_compound()
+        {
+            self.compound_summaries.insert(
+                handle,
+                std::sync::Arc::new(polar::CompoundSummary::build(compound)),
+            );
+        }
         self.entities
             .entry(id.entity)
             .or_default()
@@ -4645,7 +4710,8 @@ impl PhysicsWorld {
         let Some(index) = self.collider_indices.remove(&id) else {
             return;
         };
-        self.colliders.swap_remove(index);
+        let removed = self.colliders.swap_remove(index);
+        self.compound_summaries.remove(&removed.handle);
         if let Some(replacement) = self.colliders.get(index) {
             self.collider_indices.insert(replacement.id, index);
         }

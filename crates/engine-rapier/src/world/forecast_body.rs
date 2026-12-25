@@ -39,7 +39,11 @@ impl PhysicsWorld {
         copy.collect_events = self.collect_events;
         copy.reserve(1, colliders.len(), 0);
         let handle = copy.raw.insert_body(body.clone());
-        copy.bodies.push(BodyEntry { id, handle });
+        copy.bodies.push(BodyEntry {
+            id,
+            handle,
+            solid_radius: None,
+        });
         copy.body_indices.insert(id, 0);
         copy.entities.entry(id.entity).or_default().bodies.push(id);
         for (collider_id, collider) in colliders {

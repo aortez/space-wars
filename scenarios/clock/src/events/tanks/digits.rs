@@ -108,14 +108,53 @@ pub fn cells(
     cells
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct SyncKey {
+    face_origin: Vec2,
+    pitch: f32,
+    font: engine_common::ClockFont,
+    digits: [Option<u8>; DIGIT_SLOT_COUNT],
+    meridiem: Option<&'static str>,
+    standing: [Option<CellMask>; DIGIT_SLOT_COUNT],
+}
+
+impl SyncKey {
+    fn of(
+        layout: Layout,
+        display: DisplaySnapshot,
+        standing: [Option<CellMask>; DIGIT_SLOT_COUNT],
+    ) -> Self {
+        Self {
+            face_origin: Vec2::new(layout.face_origin.x, layout.face_origin.y),
+            pitch: layout.pitch,
+            font: display.font,
+            digits: display.digits,
+            meridiem: display.meridiem,
+            standing,
+        }
+    }
+}
+
 /// The face's boxes in the arena, as last built.
 #[derive(Default)]
 pub struct Solids {
     cells: Vec<Cell>,
     region: Option<RegionToken>,
+    synced: Option<SyncKey>,
 }
 
 impl Solids {
+    /// Whether the standing face boxes already match `(layout, display, standing)`.
+    /// The colon's blinking does not affect the face geometry.
+    pub(super) fn is_current(
+        &self,
+        layout: Layout,
+        display: DisplaySnapshot,
+        standing: [Option<CellMask>; DIGIT_SLOT_COUNT],
+    ) -> bool {
+        self.synced == Some(SyncKey::of(layout, display, standing))
+    }
+
     /// Builds the boxes for `display`, or rebuilds them when its cells differ
     /// from the last: a new minute, font or time format, or a cell come
     /// loose. The colon's blinking changes nothing.
@@ -126,8 +165,13 @@ impl Solids {
         display: DisplaySnapshot,
         standing: [Option<CellMask>; DIGIT_SLOT_COUNT],
     ) {
+        let key = SyncKey::of(layout, display, standing);
+        if self.synced == Some(key) {
+            return;
+        }
         let cells = cells(layout, display, standing);
         if cells == self.cells {
+            self.synced = Some(key);
             return;
         }
         assert!(cells.len() <= MAX_CELLS);
@@ -186,6 +230,7 @@ impl Solids {
             }
         }
         self.cells = cells;
+        self.synced = Some(key);
     }
 
     /// The standing cell that owns collider `part`, if any.
@@ -218,6 +263,7 @@ impl Solids {
         }
         world.remove_entity(BODY);
         self.cells.clear();
+        self.synced = None;
     }
 
     /// The squares the boxes stand for.

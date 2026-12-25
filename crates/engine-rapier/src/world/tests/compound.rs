@@ -367,7 +367,7 @@ fn thickness_test_world(substeps: usize) -> PhysicsWorld {
 
 #[cfg(feature = "ccd-diagnostics")]
 #[test]
-fn ccd_compound_thickness_is_shared_across_passes_but_not_steps() {
+fn ccd_compound_thickness_is_shared_across_passes_and_unchanged_steps() {
     use rapier2d::counters::ccd_probe;
 
     for substeps in [0, 1, 4] {
@@ -381,8 +381,9 @@ fn ccd_compound_thickness_is_shared_across_passes_but_not_steps() {
             world.set_pose(ball_ids(2).1, Vec2::new(-4.0, 0.0), 0.0, true);
             world.set_velocity(ball_ids(2).1, Vec2::new(100.0, 0.0), 0.0, true);
             world.step(1.0 / 60.0);
-            // Re-arm the same collision each tick, including after the first
-            // contact. A persistent cache would incorrectly report no misses.
+            // Re-arm the same collision each tick against the unchanged compound
+            // wall. The collider-local cache evaluates the compound once on tick 0
+            // and reuses it across subsequent unchanged steps.
             world.set_pose(ball_ids(2).1, Vec2::new(-1.0, 0.0), 0.0, true);
             world.set_velocity(ball_ids(2).1, Vec2::new(100.0, 0.0), 0.0, true);
             ccd_probe::begin();
@@ -393,9 +394,13 @@ fn ccd_compound_thickness_is_shared_across_passes_but_not_steps() {
                 assert_eq!(counts.compound_misses, 0);
                 assert_eq!(counts.primitive_thickness_calls, 0);
             } else {
-                assert_eq!(counts.compound_misses, 1, "tick={tick}: {counts:?}");
+                let expected_misses = u64::from(tick == 0);
+                assert_eq!(
+                    counts.compound_misses, expected_misses,
+                    "tick={tick}: {counts:?}"
+                );
                 assert_eq!(counts.primitive_thickness_calls, 1);
-                assert_eq!(counts.compound_children, 2);
+                assert_eq!(counts.compound_children, expected_misses * 2);
                 assert!(counts.clamp_candidates > 0);
                 if substeps > 1 {
                     assert!(world.raw.physics_pipeline.counters.ccd.num_substeps > 1);

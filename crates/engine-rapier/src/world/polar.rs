@@ -109,6 +109,9 @@ struct SubcellEdges {
     edge_nx: [f32; 4],
     edge_ny: [f32; 4],
     edge_d: [f32; 4],
+    verts_x: [f32; 4],
+    verts_y: [f32; 4],
+    vert_count: u8,
 }
 
 struct SubcellShape {
@@ -191,6 +194,122 @@ const BITMASK_MAX_ANG: usize = 256;
 
 type RayHit = (ColliderId, f32, bool);
 
+/// Precomputed per-`Compound` metadata built once on collider registration
+/// so `PolarSensor` never scans hundreds of child polygons per tick to locate
+/// axis-aligned cuboids or empty-air regions of a terrain chunk.
+#[derive(Debug, Clone)]
+pub(crate) struct CompoundSummary {
+    /// Indices of child shapes that are axis-aligned cuboids (`rotation.im == 0.0`).
+    axis_aligned_cuboids: Vec<u32>,
+    /// Union AABB of all remaining (non-axis-aligned-cuboid) children in compound-local space.
+    non_cuboid_aabb: Option<Aabb>,
+    /// 8×8 coarse occupancy mask over `non_cuboid_aabb` (`bit = gy * 8 + gx`).
+    non_cuboid_mask: u64,
+    /// Inverse coarse cell widths `(8.0 / width, 8.0 / height)`.
+    non_cuboid_inv_cell: [f32; 2],
+}
+
+impl CompoundSummary {
+    pub(crate) fn build(compound: &rapier2d::parry::shape::Compound) -> Self {
+        let shapes = compound.shapes();
+        let aabbs = compound.aabbs();
+        let mut axis_aligned_cuboids = Vec::new();
+        let mut non_cuboid_aabb: Option<Aabb> = None;
+
+        for (idx, (child_local, child_shape)) in shapes.iter().enumerate() {
+            if child_local.rotation.im == 0.0 && child_shape.as_cuboid().is_some() {
+                axis_aligned_cuboids.push(idx as u32);
+            } else {
+                let child_aabb = aabbs[idx];
+                non_cuboid_aabb = Some(match non_cuboid_aabb {
+                    Some(acc) => acc.merged(&child_aabb),
+                    None => child_aabb,
+                });
+            }
+        }
+
+        let Some(bounds) = non_cuboid_aabb else {
+            return Self {
+                axis_aligned_cuboids,
+                non_cuboid_aabb: None,
+                non_cuboid_mask: 0,
+                non_cuboid_inv_cell: [0.0, 0.0],
+            };
+        };
+
+        let extents = bounds.extents();
+        if !extents.x.is_finite()
+            || !extents.y.is_finite()
+            || extents.x <= 1e-5
+            || extents.y <= 1e-5
+        {
+            return Self {
+                axis_aligned_cuboids,
+                non_cuboid_aabb: Some(bounds),
+                non_cuboid_mask: u64::MAX,
+                non_cuboid_inv_cell: [0.0, 0.0],
+            };
+        }
+
+        let inv_x = 8.0 / extents.x;
+        let inv_y = 8.0 / extents.y;
+        let min_x = bounds.mins.x;
+        let min_y = bounds.mins.y;
+        let eps = 1e-5_f32.max(extents.x.max(extents.y) * 1e-5);
+        let mut mask = 0_u64;
+        for (idx, (child_local, child_shape)) in shapes.iter().enumerate() {
+            if child_local.rotation.im == 0.0 && child_shape.as_cuboid().is_some() {
+                continue;
+            }
+            let a = aabbs[idx];
+            let gx0 = (((a.mins.x - eps - min_x) * inv_x).floor() as i32).clamp(0, 7) as u32;
+            let gx1 = (((a.maxs.x + eps - min_x) * inv_x).floor() as i32).clamp(0, 7) as u32;
+            let gy0 = (((a.mins.y - eps - min_y) * inv_y).floor() as i32).clamp(0, 7) as u32;
+            let gy1 = (((a.maxs.y + eps - min_y) * inv_y).floor() as i32).clamp(0, 7) as u32;
+            let row_bits = ((1_u64 << (gx1 - gx0 + 1)) - 1) << gx0;
+            for gy in gy0..=gy1 {
+                mask |= row_bits << (gy * 8);
+            }
+        }
+
+        Self {
+            axis_aligned_cuboids,
+            non_cuboid_aabb: Some(bounds),
+            non_cuboid_mask: mask,
+            non_cuboid_inv_cell: [inv_x, inv_y],
+        }
+    }
+
+    #[inline]
+    fn non_cuboid_overlaps_aabb(&self, query: &Aabb) -> bool {
+        let Some(bounds) = self.non_cuboid_aabb else {
+            return false;
+        };
+        if query.maxs.x < bounds.mins.x
+            || query.mins.x > bounds.maxs.x
+            || query.maxs.y < bounds.mins.y
+            || query.mins.y > bounds.maxs.y
+        {
+            return false;
+        }
+        if self.non_cuboid_mask == u64::MAX {
+            return true;
+        }
+        let inv_x = self.non_cuboid_inv_cell[0];
+        let inv_y = self.non_cuboid_inv_cell[1];
+        let gx0 = (((query.mins.x - bounds.mins.x) * inv_x).floor() as i32).clamp(0, 7) as u32;
+        let gx1 = (((query.maxs.x - bounds.mins.x) * inv_x).floor() as i32).clamp(0, 7) as u32;
+        let gy0 = (((query.mins.y - bounds.mins.y) * inv_y).floor() as i32).clamp(0, 7) as u32;
+        let gy1 = (((query.maxs.y - bounds.mins.y) * inv_y).floor() as i32).clamp(0, 7) as u32;
+        let row_bits = ((1_u64 << (gx1 - gx0 + 1)) - 1) << gx0;
+        let mut cell_mask = 0_u64;
+        for gy in gy0..=gy1 {
+            cell_mask |= row_bits << (gy * 8);
+        }
+        (cell_mask & self.non_cuboid_mask) != 0
+    }
+}
+
 struct Candidate<'a> {
     id: Option<ColliderId>,
     world_pose: Pose,
@@ -205,6 +324,7 @@ struct Candidate<'a> {
     /// normal calculation.
     identity_cuboid_half: Option<Vector>,
     shape: &'a dyn rapier2d::parry::shape::Shape,
+    compound_summary: Option<&'a CompoundSummary>,
     min_r: f32,
     max_r: f32,
     cull_pad: f32,
@@ -412,10 +532,19 @@ impl PolarSensor {
                             center_rapier,
                             aabb,
                         });
+                        let mut verts_x = [local_verts[0].x; 4];
+                        let mut verts_y = [local_verts[0].y; 4];
+                        for (i, v) in local_verts.iter().enumerate() {
+                            verts_x[i] = v.x;
+                            verts_y[i] = v.y;
+                        }
                         subcell_edges.push(SubcellEdges {
                             edge_nx,
                             edge_ny,
                             edge_d,
+                            verts_x,
+                            verts_y,
+                            vert_count: edge_count as u8,
                         });
                         subcell_shapes.push(SubcellShape { pose, shape });
                     }
@@ -847,7 +976,7 @@ impl PolarSensor {
         );
 
         let mut candidates = Vec::with_capacity(16);
-        for (_, collider) in query.intersect_aabb_conservative(sensor_aabb) {
+        for (handle, collider) in query.intersect_aabb_conservative(sensor_aabb) {
             let id = decode_collider(collider.user_data);
             let world_pose = *collider.position();
             // Subtract origin before rotating to avoid large-coordinate cancellation.
@@ -887,6 +1016,14 @@ impl PolarSensor {
                     .parent()
                     .and_then(|handle| world.raw.bodies.get(handle))
                     .is_some_and(RigidBody::is_fixed);
+            let compound_summary = if shape.as_compound().is_some() {
+                world
+                    .compound_summaries
+                    .get(&handle)
+                    .map(std::sync::Arc::as_ref)
+            } else {
+                None
+            };
             candidates.push(Candidate {
                 id,
                 world_pose,
@@ -894,6 +1031,7 @@ impl PolarSensor {
                 local_rect,
                 identity_cuboid_half,
                 shape,
+                compound_summary,
                 min_r,
                 max_r,
                 cull_pad,
@@ -916,6 +1054,7 @@ impl PolarSensor {
 
         let mut pts_buf = [0_u64; BITMASK_MAX_ANG];
         let mut ovl_buf = [0_u64; BITMASK_MAX_ANG];
+        let mut compound_leaves: Vec<usize> = Vec::new();
         let mut subcell_scratch = if use_bitmasks {
             SubcellScratch::Heap(Vec::new())
         } else {
@@ -947,6 +1086,21 @@ impl PolarSensor {
                             &mut native_queries,
                         );
                     }
+                } else if let Some(compound) = candidate.shape.as_compound() {
+                    self.rasterize_compound_bitmasks(
+                        candidate,
+                        compound,
+                        frame,
+                        origin_r,
+                        angle,
+                        inv_rot,
+                        origin_scale,
+                        pts,
+                        ovl,
+                        deinterleaved_2x2,
+                        &mut compound_leaves,
+                        &mut native_queries,
+                    );
                 } else {
                     self.rasterize_general_bitmasks(
                         candidate,
@@ -1058,15 +1212,17 @@ impl PolarSensor {
                             continue;
                         }
                         native_queries += 1;
-                        // Cast to `self.range` rather than `max_toi`: Parry's composite
-                        // BVH search uses strict `< max_cost`, which would drop
-                        // equal-distance compound/polyline ties before ID tie-breaking.
+                        // Cap at `max_toi + cull_pad` rather than raw `max_toi`:
+                        // Parry's composite BVH search uses strict `< max_cost`,
+                        // so the extra `cull_pad` preserves equal-distance
+                        // compound/polyline ties for ID tie-breaking while still
+                        // letting Parry prune sub-shapes well beyond `max_toi`.
                         // Keep `cast_ray_and_get_normal` on the generic path so
                         // touching-boundary signed-zero hits match Parry's `intersect_ray`.
                         if let Some(hit) = candidate.shape.cast_ray_and_get_normal(
                             &candidate.world_pose,
                             &Ray::new(origin_r, world_dir),
-                            self.range,
+                            (max_toi + candidate.cull_pad).min(self.range),
                             true,
                         ) {
                             let toi = hit.time_of_impact;
@@ -1126,6 +1282,376 @@ impl PolarSensor {
             SubcellResults::Bytes(subcell_scratch.as_mut_slice(self.subcell_bounds.len()))
         };
         finish(results, best_hits, nearest, native_queries)
+    }
+
+    /// Two-pass BVH + analytic SAT `Compound` rasterizer:
+    /// 1. Axis-aligned child `Cuboid`s hit the SIMD cuboid bitmask path using
+    ///    fast `aabb_angular_span`, filling `pts`/`ovl` for solid interiors.
+    /// 2. Remaining non-cuboid children (e.g. interpolated slope polygons) are
+    ///    bounded by their union AABB from Parry's precomputed `aabbs()` and
+    ///    queried per-cell through `compound.bvh()` (reusing `cell_leaves`),
+    ///    with analytic half-space + 2D SAT for `ConvexPolygon` leaves and
+    ///    early-out on first hit so faraway subcells covering many terrain
+    ///    polygons never re-test redundant leaves.
+    #[allow(clippy::too_many_arguments)]
+    fn rasterize_compound_bitmasks(
+        &self,
+        parent: &Candidate<'_>,
+        compound: &rapier2d::parry::shape::Compound,
+        frame: Pose,
+        origin_r: Vector,
+        angle: f32,
+        inv_rot: rapier2d::math::Rotation,
+        origin_scale: f32,
+        pts: &mut [u64],
+        ovl: &mut [u64],
+        deinterleaved_2x2: bool,
+        cell_leaves: &mut Vec<usize>,
+        native_queries: &mut usize,
+    ) {
+        let num_rad = self.radial.middle.len();
+        let parent_axis_aligned = angle == 0.0 && parent.world_pose.rotation.im == 0.0;
+        let identity_rot = parent_axis_aligned && parent.world_pose.rotation.re == 1.0;
+        let shapes = compound.shapes();
+        let aabbs = compound.aabbs();
+        let pad = parent.cull_pad;
+        let outer_limit = self.outer_bound + 0.01;
+        let mut non_cuboid_aabb: Option<Aabb> = None;
+
+        let mut rasterize_cuboid_child =
+            |child_local: &Pose, child_shape: &dyn rapier2d::parry::shape::Shape, half: Vector| {
+                let child_world_pose = if identity_rot {
+                    Pose {
+                        translation: parent.world_pose.translation + child_local.translation,
+                        rotation: child_local.rotation,
+                    }
+                } else {
+                    parent.world_pose * *child_local
+                };
+                let c = child_world_pose.translation - origin_r;
+                let local_rect = Aabb::new(c - half, c + half);
+                let cand_scale = origin_scale
+                    .max(child_world_pose.translation.x.abs())
+                    .max(child_world_pose.translation.y.abs());
+                let cull_pad = pad.max(1e-4_f32.max(cand_scale * 1e-5));
+                let local_aabb = local_rect.loosened(cull_pad);
+                let dx = 0.0_f32.max(local_aabb.mins.x).max(-local_aabb.maxs.x);
+                let dy = 0.0_f32.max(local_aabb.mins.y).max(-local_aabb.maxs.y);
+                let limit = outer_limit + cull_pad;
+                let min_r_sq = dx * dx + dy * dy;
+                if min_r_sq > limit * limit {
+                    return;
+                }
+                let min_r = min_r_sq.sqrt();
+                let max_x = local_aabb.mins.x.abs().max(local_aabb.maxs.x.abs());
+                let max_y = local_aabb.mins.y.abs().max(local_aabb.maxs.y.abs());
+                let max_r = (max_x * max_x + max_y * max_y).sqrt();
+                let child = Candidate {
+                    id: parent.id,
+                    world_pose: child_world_pose,
+                    local_aabb,
+                    local_rect: Some(local_rect),
+                    identity_cuboid_half: None,
+                    shape: child_shape,
+                    compound_summary: None,
+                    min_r,
+                    max_r,
+                    cull_pad,
+                    angular_span: aabb_angular_span(&local_aabb),
+                    is_fixed: parent.is_fixed,
+                };
+                if deinterleaved_2x2 && num_rad <= 48 {
+                    self.rasterize_cuboid_bitmasks_48(
+                        &child,
+                        local_rect,
+                        frame,
+                        pts,
+                        ovl,
+                        native_queries,
+                    );
+                } else {
+                    self.rasterize_cuboid_bitmasks_generic(
+                        &child,
+                        local_rect,
+                        frame,
+                        pts,
+                        ovl,
+                        deinterleaved_2x2,
+                        native_queries,
+                    );
+                }
+            };
+
+        let summary = parent_axis_aligned
+            .then_some(parent.compound_summary)
+            .flatten();
+        if let Some(summary) = summary {
+            // Fast path: iterate only pre-indexed axis-aligned cuboids (~3 per
+            // terrain chunk instead of scanning ~150+ child shapes every tick).
+            for &idx_u32 in &summary.axis_aligned_cuboids {
+                let (child_local, child_shape) = &shapes[idx_u32 as usize];
+                let cuboid = child_shape
+                    .as_cuboid()
+                    .expect("indexed axis-aligned cuboid child");
+                rasterize_cuboid_child(child_local, child_shape.as_ref(), cuboid.half_extents);
+            }
+            non_cuboid_aabb = summary.non_cuboid_aabb;
+        } else {
+            for (idx, (child_local, child_shape)) in shapes.iter().enumerate() {
+                if parent_axis_aligned
+                    && child_local.rotation.im == 0.0
+                    && let Some(cuboid) = child_shape.as_cuboid()
+                {
+                    rasterize_cuboid_child(child_local, child_shape.as_ref(), cuboid.half_extents);
+                } else {
+                    let child_aabb = aabbs[idx];
+                    non_cuboid_aabb = Some(match non_cuboid_aabb {
+                        Some(acc) => acc.merged(&child_aabb),
+                        None => child_aabb,
+                    });
+                }
+            }
+        }
+
+        let Some(non_cuboid_parent_aabb) = non_cuboid_aabb else {
+            return;
+        };
+
+        let shift_to_sensor = parent.world_pose.translation - origin_r;
+        let non_cuboid_local_aabb = if identity_rot {
+            Aabb::new(
+                non_cuboid_parent_aabb.mins + shift_to_sensor,
+                non_cuboid_parent_aabb.maxs + shift_to_sensor,
+            )
+            .loosened(pad)
+        } else {
+            let parent_local_pose = Pose {
+                translation: inv_rot * shift_to_sensor,
+                rotation: inv_rot * parent.world_pose.rotation,
+            };
+            non_cuboid_parent_aabb
+                .transform_by(&parent_local_pose)
+                .loosened(pad)
+        };
+        let (min_r, max_r) = aabb_radial_bounds(&non_cuboid_local_aabb);
+        if min_r > outer_limit + pad {
+            return;
+        }
+        let b_lo = self.bands.partition_point(|b| b.max_r < min_r);
+        if b_lo >= self.bands.len() || self.bands[b_lo].min_r > max_r {
+            return;
+        }
+        let angular_span = aabb_angular_span(&non_cuboid_local_aabb);
+
+        let sectors = self.config.sectors;
+        let ang_s = self.config.angular_samples;
+        let rad_s = self.config.radial_samples;
+        let inv_sector_angle = sectors as f32 / TAU;
+        let (s_start, s_count) = match angular_span {
+            None => (0, sectors),
+            Some((a_lo, a_hi)) => {
+                let lo = (a_lo.rem_euclid(TAU) * inv_sector_angle).floor() as isize - 1;
+                let span_sectors = ((a_hi - a_lo) * inv_sector_angle).ceil() as usize + 3;
+                if span_sectors >= sectors {
+                    (0, sectors)
+                } else {
+                    (lo.rem_euclid(sectors as isize) as usize, span_sectors)
+                }
+            }
+        };
+        let first_end = (s_start + s_count).min(sectors);
+        let wrap_end = (s_start + s_count).saturating_sub(sectors);
+        let sector_ranges = [s_start..first_end, 0..wrap_end];
+
+        let parent_inv = parent.world_pose.inverse();
+        let sensor_to_parent = parent_inv * frame;
+        let shift_to_parent = origin_r - parent.world_pose.translation;
+        let bvh = compound.bvh();
+        let sat_tol = 1e-4_f32.max(pad * 4.0);
+        let band_pts_mask_base = (1_u64 << rad_s) - 1;
+
+        for (band_idx, band) in self.bands.iter().enumerate().skip(b_lo) {
+            if max_r < band.min_r {
+                break;
+            }
+            if min_r > band.max_r {
+                continue;
+            }
+            let band_cell_base = band_idx * sectors;
+            let band_rb_base = band_idx * rad_s;
+            let band_pts_mask = band_pts_mask_base << band_rb_base;
+            for range in sector_ranges.iter().cloned() {
+                for sector in range {
+                    let cell_idx = band_cell_base + sector;
+                    let cell_aabb = self.cells[cell_idx].aabb;
+                    if !cell_aabb.intersects(&non_cuboid_local_aabb) {
+                        continue;
+                    }
+                    let all_pts_set = if deinterleaved_2x2 {
+                        (pts[sector] & band_pts_mask) == band_pts_mask
+                            && (pts[sectors + sector] & band_pts_mask) == band_pts_mask
+                    } else {
+                        (0..ang_s)
+                            .all(|a| (pts[sector * ang_s + a] & band_pts_mask) == band_pts_mask)
+                    };
+                    if all_pts_set {
+                        continue;
+                    }
+                    let cell_in_parent = if identity_rot {
+                        Aabb::new(
+                            cell_aabb.mins + shift_to_parent,
+                            cell_aabb.maxs + shift_to_parent,
+                        )
+                        .loosened(pad)
+                    } else {
+                        cell_aabb.transform_by(&sensor_to_parent).loosened(pad)
+                    };
+                    if let Some(summary) = summary
+                        && !summary.non_cuboid_overlaps_aabb(&cell_in_parent)
+                    {
+                        continue;
+                    }
+                    cell_leaves.clear();
+                    for leaf in bvh.intersect_aabb(&cell_in_parent) {
+                        let idx = leaf as usize;
+                        let (child_local, child_shape) = &shapes[idx];
+                        if parent_axis_aligned
+                            && child_local.rotation.im == 0.0
+                            && child_shape.as_cuboid().is_some()
+                        {
+                            continue;
+                        }
+                        cell_leaves.push(idx);
+                    }
+                    if cell_leaves.is_empty() {
+                        continue;
+                    }
+                    let sub_base = cell_idx * self.per_cell;
+                    for r in 0..rad_s {
+                        let rb = band_rb_base + r;
+                        let bit = 1_u64 << rb;
+                        for a in 0..ang_s {
+                            let slot = if deinterleaved_2x2 {
+                                a * sectors + sector
+                            } else {
+                                sector * ang_s + a
+                            };
+                            if (pts[slot] & bit) != 0 {
+                                continue;
+                            }
+                            let sub_idx = sub_base + r * ang_s + a;
+                            let sub = self.subcell_bounds[sub_idx];
+                            if !sub.aabb.intersects(&non_cuboid_local_aabb) {
+                                continue;
+                            }
+                            let (sub_aabb_in_parent, pt_in_parent) = if identity_rot {
+                                (
+                                    Aabb::new(
+                                        sub.aabb.mins + shift_to_parent,
+                                        sub.aabb.maxs + shift_to_parent,
+                                    )
+                                    .loosened(pad),
+                                    sub.center_rapier + shift_to_parent,
+                                )
+                            } else {
+                                (
+                                    sub.aabb.transform_by(&sensor_to_parent).loosened(pad),
+                                    sensor_to_parent * sub.center_rapier,
+                                )
+                            };
+                            let mut hit_pt = false;
+                            for &leaf_idx in cell_leaves.iter() {
+                                if !aabbs[leaf_idx].contains_local_point(pt_in_parent) {
+                                    continue;
+                                }
+                                let (child_local, child_shape) = &shapes[leaf_idx];
+                                *native_queries += 1;
+                                let inside = if let Some(poly) = child_shape.as_convex_polygon() {
+                                    let lp = if child_local.rotation.re == 1.0
+                                        && child_local.rotation.im == 0.0
+                                    {
+                                        pt_in_parent - child_local.translation
+                                    } else {
+                                        child_local.inverse_transform_point(pt_in_parent)
+                                    };
+                                    match convex_polygon_contains_fast(poly, lp, sat_tol) {
+                                        Some(res) => res,
+                                        None => {
+                                            child_shape.contains_point(child_local, pt_in_parent)
+                                        }
+                                    }
+                                } else {
+                                    child_shape.contains_point(child_local, pt_in_parent)
+                                };
+                                if inside {
+                                    pts[slot] |= bit;
+                                    ovl[slot] |= bit;
+                                    hit_pt = true;
+                                    break;
+                                }
+                            }
+                            if hit_pt || (ovl[slot] & bit) != 0 {
+                                continue;
+                            }
+                            let edges = &self.subcell_edges[sub_idx];
+                            let mut sub_in_parent_cached: Option<Pose> = None;
+                            for &leaf_idx in cell_leaves.iter() {
+                                if !aabbs[leaf_idx].intersects(&sub_aabb_in_parent) {
+                                    continue;
+                                }
+                                let (child_local, child_shape) = &shapes[leaf_idx];
+                                *native_queries += 1;
+                                let hit = if identity_rot
+                                    && child_local.rotation.re == 1.0
+                                    && child_local.rotation.im == 0.0
+                                    && let Some(poly) = child_shape.as_convex_polygon()
+                                {
+                                    let child_to_sensor = shift_to_sensor + child_local.translation;
+                                    match subcell_intersects_unrotated_poly_fast(
+                                        edges,
+                                        poly,
+                                        child_to_sensor,
+                                        sat_tol,
+                                    ) {
+                                        Some(res) => res,
+                                        None => {
+                                            let sub_in_parent = *sub_in_parent_cached
+                                                .get_or_insert_with(|| {
+                                                    sensor_to_parent
+                                                        * self.subcell_shapes[sub_idx].pose
+                                                });
+                                            intersection_test(
+                                                &sub_in_parent,
+                                                self.subcell_shapes[sub_idx].shape.as_ref(),
+                                                child_local,
+                                                child_shape.as_ref(),
+                                            )
+                                            .unwrap_or(false)
+                                        }
+                                    }
+                                } else {
+                                    let sub_in_parent =
+                                        *sub_in_parent_cached.get_or_insert_with(|| {
+                                            sensor_to_parent * self.subcell_shapes[sub_idx].pose
+                                        });
+                                    intersection_test(
+                                        &sub_in_parent,
+                                        self.subcell_shapes[sub_idx].shape.as_ref(),
+                                        child_local,
+                                        child_shape.as_ref(),
+                                    )
+                                    .unwrap_or(false)
+                                };
+                                if hit {
+                                    ovl[slot] |= bit;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Hot L1-resident cuboid rasterizer for standard 2×2 sensors with `num_rad <= 48`.
@@ -2191,6 +2717,88 @@ fn cast_local_cuboid_ray(
     }
 }
 
+/// Half-space containment check against a `ConvexPolygon`'s outward unit
+/// normals. Returns `None` within `±tol` of the boundary so the caller falls
+/// back to Parry's exact query.
+#[inline]
+fn convex_polygon_contains_fast(
+    poly: &rapier2d::parry::shape::ConvexPolygon,
+    local_pt: Vector,
+    tol: f32,
+) -> Option<bool> {
+    let mut max_dist = f32::NEG_INFINITY;
+    for (p, n) in poly.points().iter().zip(poly.normals()) {
+        let d = (local_pt.x - p.x) * n.x + (local_pt.y - p.y) * n.y;
+        if d > tol {
+            return Some(false);
+        }
+        if d > max_dist {
+            max_dist = d;
+        }
+    }
+    if max_dist < -tol { Some(true) } else { None }
+}
+
+/// 2D SAT intersection test between a precomputed subcell polygon and an
+/// unrotated `ConvexPolygon` translated by `poly_to_sensor` into sensor space.
+/// Returns `None` within `±tol` of grazing contact so the caller falls back to
+/// Parry's exact `intersection_test`.
+#[inline]
+fn subcell_intersects_unrotated_poly_fast(
+    edges: &SubcellEdges,
+    poly: &rapier2d::parry::shape::ConvexPolygon,
+    poly_to_sensor: Vector,
+    tol: f32,
+) -> Option<bool> {
+    let ec = usize::from(edges.vert_count);
+    let pts = poly.points();
+    let norms = poly.normals();
+    let ox = poly_to_sensor.x;
+    let oy = poly_to_sensor.y;
+    let mut max_sep = f32::NEG_INFINITY;
+
+    for e in 0..ec {
+        let nx = edges.edge_nx[e];
+        let ny = edges.edge_ny[e];
+        let mut min_proj = f32::INFINITY;
+        for p in pts {
+            let proj = nx * (p.x + ox) + ny * (p.y + oy);
+            if proj < min_proj {
+                min_proj = proj;
+            }
+        }
+        let sep = min_proj - edges.edge_d[e];
+        if sep > tol {
+            return Some(false);
+        }
+        if sep > max_sep {
+            max_sep = sep;
+        }
+    }
+
+    for (p, n) in pts.iter().zip(norms) {
+        let nx = n.x;
+        let ny = n.y;
+        let d = (p.x + ox) * nx + (p.y + oy) * ny;
+        let mut min_proj = f32::INFINITY;
+        for v in 0..ec {
+            let proj = nx * edges.verts_x[v] + ny * edges.verts_y[v];
+            if proj < min_proj {
+                min_proj = proj;
+            }
+        }
+        let sep = min_proj - d;
+        if sep > tol {
+            return Some(false);
+        }
+        if sep > max_sep {
+            max_sep = sep;
+        }
+    }
+
+    if max_sep < -tol { Some(true) } else { None }
+}
+
 /// Exact 2D Separating Axis Theorem test between a precomputed convex subcell
 /// polygon and an axis-aligned rectangle in sensor-local space.
 #[inline]
@@ -2215,44 +2823,81 @@ fn subcell_intersects_rect(sub_aabb: &Aabb, edges: &SubcellEdges, rect: &Aabb) -
 }
 
 /// Minimum and maximum distances from the origin to any point in `aabb`.
+#[inline]
 fn aabb_radial_bounds(aabb: &Aabb) -> (f32, f32) {
     let dx = 0.0_f32.max(aabb.mins.x).max(-aabb.maxs.x);
     let dy = 0.0_f32.max(aabb.mins.y).max(-aabb.maxs.y);
-    let min_r = libm::hypotf(dx, dy);
     let max_x = aabb.mins.x.abs().max(aabb.maxs.x.abs());
     let max_y = aabb.mins.y.abs().max(aabb.maxs.y.abs());
-    (min_r, libm::hypotf(max_x, max_y))
+    (
+        (dx * dx + dy * dy).sqrt(),
+        (max_x * max_x + max_y * max_y).sqrt(),
+    )
+}
+
+/// Fast `atan2(y, x)` approximation accurate to `< 0.004 rad` everywhere,
+/// used only for conservative angular culling windows (padded by `0.006 rad`).
+#[inline]
+fn fast_atan2(y: f32, x: f32) -> f32 {
+    let ax = x.abs();
+    let ay = y.abs();
+    if ax >= ay {
+        if ax == 0.0 {
+            return 0.0;
+        }
+        let z = y / x;
+        let a = z * (std::f32::consts::FRAC_PI_4 + 0.273 * (1.0 - z.abs()));
+        if x < 0.0 {
+            if y >= 0.0 { a + PI } else { a - PI }
+        } else {
+            a
+        }
+    } else {
+        let z = x / y;
+        let a = z * (std::f32::consts::FRAC_PI_4 + 0.273 * (1.0 - z.abs()));
+        if y > 0.0 {
+            std::f32::consts::FRAC_PI_2 - a
+        } else {
+            -std::f32::consts::FRAC_PI_2 - a
+        }
+    }
 }
 
 /// Conservative angular interval `(a_lo, a_hi)` around the origin covering `aabb`,
 /// or `None` when the origin lies inside (or nearly inside) `aabb` and all angles apply.
+#[inline]
 fn aabb_angular_span(aabb: &Aabb) -> Option<(f32, f32)> {
     const EPS: f32 = 1e-4;
-    if aabb.mins.x <= EPS && aabb.maxs.x >= -EPS && aabb.mins.y <= EPS && aabb.maxs.y >= -EPS {
+    const SPAN_PAD: f32 = 0.006;
+    let x0 = aabb.mins.x;
+    let x1 = aabb.maxs.x;
+    let y0 = aabb.mins.y;
+    let y1 = aabb.maxs.y;
+    if x0 <= EPS && x1 >= -EPS && y0 <= EPS && y1 >= -EPS {
         return None;
     }
-    let cx = 0.5 * (aabb.mins.x + aabb.maxs.x);
-    let cy = 0.5 * (aabb.mins.y + aabb.maxs.y);
-    let base = libm::atan2f(cy, cx);
-    let corners = [
-        (aabb.mins.x, aabb.mins.y),
-        (aabb.mins.x, aabb.maxs.y),
-        (aabb.maxs.x, aabb.mins.y),
-        (aabb.maxs.x, aabb.maxs.y),
-    ];
-    let mut min_delta = f32::INFINITY;
-    let mut max_delta = f32::NEG_INFINITY;
-    for (x, y) in corners {
-        let cross = cx * y - cy * x;
-        let dot = cx * x + cy * y;
-        let delta = libm::atan2f(cross, dot);
-        min_delta = min_delta.min(delta);
-        max_delta = max_delta.max(delta);
-    }
-    if max_delta - min_delta >= PI - 1e-3 {
+    let (a_lo, a_hi) = if x0 > EPS {
+        let lo_x = if y0 >= 0.0 { x1 } else { x0 };
+        let hi_x = if y1 <= 0.0 { x1 } else { x0 };
+        (fast_atan2(y0, lo_x), fast_atan2(y1, hi_x))
+    } else if x1 < -EPS {
+        // Rotate by π into the right half-plane so angles never cross ±π.
+        let rx0 = -x1;
+        let rx1 = -x0;
+        let ry0 = -y1;
+        let ry1 = -y0;
+        let lo_x = if ry0 >= 0.0 { rx1 } else { rx0 };
+        let hi_x = if ry1 <= 0.0 { rx1 } else { rx0 };
+        (fast_atan2(ry0, lo_x) + PI, fast_atan2(ry1, hi_x) + PI)
+    } else if y0 > EPS {
+        (fast_atan2(y0, x1), fast_atan2(y0, x0))
+    } else {
+        (fast_atan2(y1, x0), fast_atan2(y1, x1))
+    };
+    if a_hi - a_lo >= PI - 0.02 {
         return None;
     }
-    Some((base + min_delta - EPS, base + max_delta + EPS))
+    Some((a_lo - SPAN_PAD, a_hi + SPAN_PAD))
 }
 
 /// Read-only diagnostic outlines from the actual collider shapes. Curved

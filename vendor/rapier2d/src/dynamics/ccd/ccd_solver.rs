@@ -22,7 +22,6 @@ use parry::utils::hashmap::HashMap;
 #[derive(Default)]
 pub(crate) struct ThicknessCache {
     slots: Vec<Option<Real>>,
-    overflow_compounds: HashMap<ColliderHandle, Real>,
     /// Cached inner clear disk `(center, r_in)` for one static polyline per step.
     #[cfg(feature = "dim2")]
     polyline_disk: Option<(ColliderHandle, Option<(Vector, Real)>)>,
@@ -35,19 +34,19 @@ impl ThicknessCache {
 
     #[inline]
     fn get(&mut self, handle: ColliderHandle, collider: &Collider) -> Real {
-        #[cfg(feature = "ccd-diagnostics")]
         if collider.shape.as_compound().is_some() {
+            #[cfg(feature = "ccd-diagnostics")]
             ccd_probe::compound_lookup();
+            if let Some(thickness) = collider.cached_compound_thickness.get() {
+                return thickness;
+            }
+            let thickness = Self::measure(collider);
+            collider.cached_compound_thickness.set(thickness);
+            return thickness;
         }
 
         let slot = handle.into_raw_parts().0 as usize;
         if slot >= Self::SLOT_LIMIT {
-            if collider.shape.as_compound().is_some() {
-                return *self
-                    .overflow_compounds
-                    .entry(handle)
-                    .or_insert_with(|| Self::measure(collider));
-            }
             return Self::measure(collider);
         }
 

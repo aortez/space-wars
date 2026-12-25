@@ -110,36 +110,23 @@ impl TerrainSurface {
         let mut remaining = Vec::new();
         let epsilon_area = f64::from(terrain.cell_size()).powi(2) * 1.0e-10;
         for (&(y, x), (clip, old)) in tiles.iter().zip(&old_tiles) {
-            for polygon in patches_in_tile(
+            let new_patches = patches_in_tile(
                 terrain,
                 self,
                 CellCoord::new(x, y),
                 clip,
                 &mut new_owners,
                 &mut clipping,
-            ) {
-                pieces.push(polygon);
-                for obstacle in old.iter() {
-                    for p in pieces.drain(..) {
-                        clipping.subtract_into(p, obstacle, &mut remaining);
-                    }
-                    std::mem::swap(&mut pieces, &mut remaining);
-                    pieces.retain(|p| area(p) > epsilon_area);
-                    if pieces.is_empty() {
-                        break;
-                    }
-                }
-                result.extend(
-                    pieces
-                        .drain(..)
-                        .filter(|p| area(p) > epsilon_area)
-                        .map(|p| {
-                            p.into_iter()
-                                .map(|v| Vec2::new(v[0] as f32, v[1] as f32))
-                                .collect()
-                        }),
-                );
-            }
+            );
+            subtract_old_patches(
+                new_patches,
+                old,
+                epsilon_area,
+                &mut clipping,
+                &mut pieces,
+                &mut remaining,
+                &mut result,
+            );
         }
 
         terrain.cells[index] = old_cell;
@@ -187,6 +174,13 @@ impl SurfaceAdditionPreview<'_> {
                 result.extend(cached.patches.iter().cloned());
                 continue;
             }
+            if samples == tile_samples(previous, self.surface, cell) {
+                alternatives.push(TileAddition {
+                    samples,
+                    patches: Vec::new(),
+                });
+                continue;
+            }
             let center = terrain.cell_center(CellCoord::new(x, y));
             let half = terrain.cell_size() * 0.5;
             let min = center - Vec2::new(half, half);
@@ -203,36 +197,23 @@ impl SurfaceAdditionPreview<'_> {
                 )
             });
             let mut added = Vec::new();
-            for polygon in patches_in_tile(
+            let new_patches = patches_in_tile(
                 terrain,
                 self.surface,
                 CellCoord::new(x, y),
                 &clip,
                 &mut new_owners,
                 &mut self.clipping,
-            ) {
-                pieces.push(polygon);
-                for obstacle in old.iter() {
-                    for p in pieces.drain(..) {
-                        self.clipping.subtract_into(p, obstacle, &mut remaining);
-                    }
-                    std::mem::swap(&mut pieces, &mut remaining);
-                    pieces.retain(|p| area(p) > epsilon_area);
-                    if pieces.is_empty() {
-                        break;
-                    }
-                }
-                added.extend(
-                    pieces
-                        .drain(..)
-                        .filter(|p| area(p) > epsilon_area)
-                        .map(|p| {
-                            p.into_iter()
-                                .map(|v| Vec2::new(v[0] as f32, v[1] as f32))
-                                .collect()
-                        }),
-                );
-            }
+            );
+            subtract_old_patches(
+                new_patches,
+                old,
+                epsilon_area,
+                &mut self.clipping,
+                &mut pieces,
+                &mut remaining,
+                &mut added,
+            );
             result.extend(added.iter().cloned());
             alternatives.push(TileAddition {
                 samples,
@@ -265,6 +246,114 @@ fn tile_samples(t: &Terrain, surface: TerrainSurface, tile: CellCoord) -> [u32; 
     samples
 }
 
+fn is_interior_solid(t: &Terrain, c: CellCoord) -> bool {
+    (-1..=1).all(|dy| {
+        (-1..=1).all(|dx| {
+            t.cell(CellCoord::new(c.x + dx, c.y + dy))
+                .is_some_and(|cell| cell.material != MaterialId::VOID)
+        })
+    })
+}
+
+fn poly_bounds(p: &[Point]) -> (f64, f64, f64, f64) {
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for &[x, y] in p {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    (min_x, max_x, min_y, max_y)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConvexRelation {
+    Disjoint,
+    Contained,
+    Overlaps,
+}
+
+/// Classifies two CCW convex polygons `subject` and `obstacle` before
+/// subtraction so disjoint pairs stay unsplit (avoiding exponential fragment
+/// growth across unrelated tile quadrants) and covered polygons drop at once.
+fn convex_relation(subject: &[Point], obstacle: &[Point]) -> ConvexRelation {
+    if subject.len() < 3 || obstacle.len() < 3 {
+        return ConvexRelation::Disjoint;
+    }
+    let (s_min_x, s_max_x, s_min_y, s_max_y) = poly_bounds(subject);
+    let (o_min_x, o_max_x, o_min_y, o_max_y) = poly_bounds(obstacle);
+    if s_max_x <= o_min_x || o_max_x <= s_min_x || s_max_y <= o_min_y || o_max_y <= s_min_y {
+        return ConvexRelation::Disjoint;
+    }
+    let mut all_inside = true;
+    for (a, b) in edges(obstacle) {
+        let mut any_positive = false;
+        for &v in subject {
+            let d = cross(a, b, v);
+            if d > 0.0 {
+                any_positive = true;
+            } else if d < 0.0 {
+                all_inside = false;
+            }
+        }
+        if !any_positive {
+            return ConvexRelation::Disjoint;
+        }
+    }
+    if all_inside {
+        return ConvexRelation::Contained;
+    }
+    for (a, b) in edges(subject) {
+        if obstacle.iter().all(|&v| cross(a, b, v) <= 0.0) {
+            return ConvexRelation::Disjoint;
+        }
+    }
+    ConvexRelation::Overlaps
+}
+
+fn subtract_old_patches(
+    new_patches: Vec<Polygon>,
+    old: &[Polygon],
+    epsilon_area: f64,
+    clipping: &mut PolygonScratch,
+    pieces: &mut Vec<Polygon>,
+    remaining: &mut Vec<Polygon>,
+    out: &mut Vec<Vec<Vec2>>,
+) {
+    for polygon in new_patches {
+        pieces.clear();
+        pieces.push(polygon);
+        for obstacle in old {
+            remaining.clear();
+            for p in pieces.drain(..) {
+                match convex_relation(&p, obstacle) {
+                    ConvexRelation::Disjoint => remaining.push(p),
+                    ConvexRelation::Contained => {}
+                    ConvexRelation::Overlaps => clipping.subtract_into(p, obstacle, remaining),
+                }
+            }
+            std::mem::swap(pieces, remaining);
+            pieces.retain(|p| area(p) > epsilon_area);
+            if pieces.is_empty() {
+                break;
+            }
+        }
+        out.extend(
+            pieces
+                .drain(..)
+                .filter(|p| area(p) > epsilon_area)
+                .map(|p| {
+                    p.into_iter()
+                        .map(|v| Vec2::new(v[0] as f32, v[1] as f32))
+                        .collect()
+                }),
+        );
+    }
+}
+
 fn patches_in_tile(
     t: &Terrain,
     surface: TerrainSurface,
@@ -274,6 +363,10 @@ fn patches_in_tile(
     clipping: &mut PolygonScratch,
 ) -> Vec<Polygon> {
     let mut result = Vec::new();
+    let clip_min_x = clip[0][0];
+    let clip_max_x = clip[2][0];
+    let clip_min_y = clip[0][1];
+    let clip_max_y = clip[2][1];
     let halo = i32::from(surface != TerrainSurface::Blocks);
     for y in cell.y - halo..=cell.y + halo {
         for x in cell.x - halo..=cell.x + halo {
@@ -283,6 +376,15 @@ fn patches_in_tile(
             }
             if surface == TerrainSurface::Blocks {
                 result.push(clip.clone());
+                continue;
+            }
+            // An interior solid cell's exact owned surface is its own unit
+            // square, which fills `cell` when `owner == cell` and has zero
+            // interior overlap with any neighboring tile.
+            if is_interior_solid(t, owner) {
+                if owner == cell {
+                    result.push(clip.clone());
+                }
                 continue;
             }
             let polygons = owners.entry((y, x)).or_insert_with(|| {
@@ -304,6 +406,22 @@ fn patches_in_tile(
                     .collect()
             });
             for polygon in polygons {
+                let (p_min_x, p_max_x, p_min_y, p_max_y) = poly_bounds(polygon);
+                if p_max_x <= clip_min_x
+                    || p_min_x >= clip_max_x
+                    || p_max_y <= clip_min_y
+                    || p_min_y >= clip_max_y
+                {
+                    continue;
+                }
+                if p_min_x >= clip_min_x
+                    && p_max_x <= clip_max_x
+                    && p_min_y >= clip_min_y
+                    && p_max_y <= clip_max_y
+                {
+                    result.push(polygon.clone());
+                    continue;
+                }
                 let mut p = polygon.clone();
                 for (a, b) in edges(clip) {
                     clipping.clip(&mut p, a, b, true);

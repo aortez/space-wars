@@ -455,7 +455,12 @@ impl TanksEvent {
         let world = arena.held_mut(OWNER).expect("Tanks holds the arena");
         self.damage
             .synchronize(world, self.layout, display, surfaces);
-        if self.with_digits && self.phase != EventPhase::Withdrawing {
+        if self.with_digits
+            && self.phase != EventPhase::Withdrawing
+            && !self
+                .digits
+                .is_current(self.layout, display, self.damage.standing())
+        {
             self.break_overlapping_cells(world, display, segments, surfaces);
             self.digits
                 .synchronize(world, self.layout, display, self.damage.standing());

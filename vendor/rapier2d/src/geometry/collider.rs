@@ -17,6 +17,62 @@ use parry::shape::{Shape, TriMeshBuilderError, TriMeshFlags};
 use parry::transformation::voxelization::FillMode;
 #[cfg(feature = "dim3")]
 use parry::utils::Array2;
+use core::sync::atomic::Ordering;
+
+#[cfg(feature = "f32")]
+type ThicknessAtomic = core::sync::atomic::AtomicU32;
+#[cfg(feature = "f64")]
+type ThicknessAtomic = core::sync::atomic::AtomicU64;
+
+#[cfg(feature = "f32")]
+const THICKNESS_UNSET: u32 = u32::MAX;
+#[cfg(feature = "f64")]
+const THICKNESS_UNSET: u64 = u64::MAX;
+
+/// Lazy cache of `Collider.shape.ccd_thickness()` for immutable `Compound`
+/// shapes. Invalidated whenever `shape` is replaced or mutably borrowed.
+pub(crate) struct CachedThickness(ThicknessAtomic);
+
+impl Default for CachedThickness {
+    #[inline]
+    fn default() -> Self {
+        Self(ThicknessAtomic::new(THICKNESS_UNSET))
+    }
+}
+
+impl Clone for CachedThickness {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self(ThicknessAtomic::new(self.0.load(Ordering::Relaxed)))
+    }
+}
+
+impl core::fmt::Debug for CachedThickness {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("CachedThickness").field(&self.get()).finish()
+    }
+}
+
+impl CachedThickness {
+    #[inline]
+    pub(crate) fn get(&self) -> Option<Real> {
+        let bits = self.0.load(Ordering::Relaxed);
+        (bits != THICKNESS_UNSET).then(|| Real::from_bits(bits))
+    }
+
+    #[inline]
+    pub(crate) fn set(&self, value: Real) {
+        let bits = value.to_bits();
+        if bits != THICKNESS_UNSET {
+            self.0.store(bits, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clear(&self) {
+        self.0.store(THICKNESS_UNSET, Ordering::Relaxed);
+    }
+}
 
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
 #[derive(Clone, Debug)]
@@ -51,6 +107,8 @@ use parry::utils::Array2;
 pub struct Collider {
     pub(crate) coll_type: ColliderType,
     pub(crate) shape: ColliderShape,
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    pub(crate) cached_compound_thickness: CachedThickness,
     pub(crate) mprops: ColliderMassProps,
     pub(crate) changes: ColliderChanges,
     pub(crate) parent: Option<ColliderParent>,
@@ -121,6 +179,7 @@ impl Collider {
         let Collider {
             coll_type,
             shape,
+            cached_compound_thickness,
             mprops,
             changes: _changes, // Will be set to ALL.
             parent: _parent,   // This function cannot be used to reparent the collider.
@@ -138,6 +197,7 @@ impl Collider {
 
         self.coll_type = *coll_type;
         self.shape = shape.clone();
+        self.cached_compound_thickness = cached_compound_thickness.clone();
         self.mprops = mprops.clone();
         self.material = *material;
         self.contact_force_event_threshold = *contact_force_event_threshold;
@@ -523,12 +583,14 @@ impl Collider {
     /// shape that you can modify.
     pub fn shape_mut(&mut self) -> &mut dyn Shape {
         self.changes.insert(ColliderChanges::SHAPE);
+        self.cached_compound_thickness.clear();
         self.shape.make_mut()
     }
 
     /// Sets the shape of this collider.
     pub fn set_shape(&mut self, shape: SharedShape) {
         self.changes.insert(ColliderChanges::SHAPE);
+        self.cached_compound_thickness.clear();
         self.shape = shape;
     }
 
@@ -1424,6 +1486,7 @@ impl ColliderBuilder {
 
         Collider {
             shape,
+            cached_compound_thickness: CachedThickness::default(),
             mprops: self.mass_properties.clone(),
             material,
             parent: None,
