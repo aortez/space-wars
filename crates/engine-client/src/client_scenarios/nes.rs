@@ -2,12 +2,15 @@ use std::time::{Duration, Instant};
 
 use engine_agent::{
     creature_brains::LiveCreatureDriver,
-    nes_training::{NesGameAdapter, SmbAdapter, smb::is_smb1_cartridge},
+    nes_training::{
+        ContraAdapter, NesGameAdapter, SmbAdapter, contra::is_contra_cartridge,
+        smb::is_smb1_cartridge,
+    },
 };
 use engine_common::{
-    Action, NativePixelFormat, NativeVideoFrame, NativeVideoTiming, NesSmbCoursePattern,
-    RenderFrame, Settings, StepResult, TickModel,
-    brain_controls::{BodyProfile, CreatureControls},
+    Action, NativePixelFormat, NativeVideoFrame, NativeVideoTiming, NesContraCoursePattern,
+    NesSmbCoursePattern, RenderFrame, Settings, StepResult, TickModel,
+    brain_controls::{BodyProfile, ContraControls, CreatureControls},
 };
 use engine_nes::{AudioOutput, ControllerButtons, FrameInput, NES_PALETTE_RGB565};
 use scenario_nes::{NesAction, NesScenarioConfig, NesScenarioError, NesScenarioState};
@@ -141,9 +144,140 @@ impl LiveSmbBrain {
     }
 }
 
+struct LiveContraBrain {
+    driver: LiveCreatureDriver,
+    adapter: ContraAdapter,
+    observation: CreatureObservation,
+    prev_controls: ContraControls,
+    play_tick: u64,
+    handover_frames: usize,
+    in_episode: bool,
+    prev_lives: u8,
+    active: bool,
+}
+
+impl LiveContraBrain {
+    fn new(driver: LiveCreatureDriver) -> Self {
+        Self {
+            driver,
+            adapter: ContraAdapter::new(NesContraCoursePattern::ContraStage1),
+            observation: CreatureObservation::default(),
+            prev_controls: ContraControls::default(),
+            play_tick: 0,
+            handover_frames: 0,
+            in_episode: false,
+            prev_lives: 0,
+            active: true,
+        }
+    }
+
+    fn yield_to_human(&mut self) {
+        self.active = false;
+        self.handover_frames = 0;
+        self.in_episode = false;
+    }
+
+    fn reset_episode(&mut self) {
+        self.driver.reset();
+        self.prev_controls = ContraControls::default();
+        self.play_tick = 0;
+        self.handover_frames = 0;
+        self.in_episode = false;
+    }
+
+    fn next_buttons(&mut self, state: &NesScenarioState) -> ControllerButtons {
+        if !self.active {
+            return ControllerButtons::NONE;
+        }
+        let machine = state.machine();
+        let ram = machine.bus().ram();
+        if !ContraAdapter::is_ram_in_game_session(ram) {
+            self.reset_episode();
+            return ControllerButtons::NONE;
+        }
+        let lives = ContraAdapter::ram_lives(ram);
+        if self.in_episode && (ContraAdapter::is_ram_dying(ram) || lives < self.prev_lives) {
+            self.reset_episode();
+            return ControllerButtons::NONE;
+        }
+        if !self.in_episode {
+            if !ContraAdapter::is_ram_landed_and_ready(ram) {
+                self.handover_frames = 0;
+                return ControllerButtons::NONE;
+            }
+            self.handover_frames += 1;
+            if self.handover_frames < engine_agent::nes_training::contra::HANDOVER_FRAMES {
+                return ControllerButtons::NONE;
+            }
+            self.driver.reset();
+            self.adapter.reset_episode_tracker(machine);
+            self.prev_controls = ContraControls::default();
+            self.play_tick = 0;
+            self.in_episode = true;
+            self.prev_lives = lives;
+        } else if !self.adapter.is_gameplay_active(machine) {
+            self.play_tick = self.play_tick.saturating_add(1);
+            return ContraAdapter::controls_to_nes_buttons(self.prev_controls);
+        } else {
+            self.prev_lives = lives;
+        }
+        if self
+            .adapter
+            .encode_ram_into(
+                ram,
+                self.play_tick,
+                self.prev_controls,
+                &mut self.observation,
+            )
+            .is_ok()
+        {
+            let controls = self.driver.decide_contra(&self.observation);
+            self.prev_controls = controls;
+            self.play_tick = self.play_tick.saturating_add(1);
+            return ContraAdapter::controls_to_nes_buttons(controls);
+        }
+        ControllerButtons::NONE
+    }
+}
+
+enum LiveNesBrain {
+    Smb(LiveSmbBrain),
+    Contra(LiveContraBrain),
+}
+
+impl LiveNesBrain {
+    fn is_active(&self) -> bool {
+        match self {
+            Self::Smb(b) => b.active,
+            Self::Contra(b) => b.active,
+        }
+    }
+
+    fn is_gameplay_active(&self, state: &NesScenarioState) -> bool {
+        match self {
+            Self::Smb(b) => b.adapter.is_gameplay_active(state.machine()),
+            Self::Contra(b) => b.adapter.is_gameplay_active(state.machine()),
+        }
+    }
+
+    fn yield_to_human(&mut self) {
+        match self {
+            Self::Smb(b) => b.yield_to_human(),
+            Self::Contra(b) => b.yield_to_human(),
+        }
+    }
+
+    fn next_buttons(&mut self, state: &NesScenarioState) -> ControllerButtons {
+        match self {
+            Self::Smb(b) => b.next_buttons(state),
+            Self::Contra(b) => b.next_buttons(state),
+        }
+    }
+}
+
 struct CartridgeRealtimeCore {
     state: NesScenarioState,
-    smb_brain: Option<LiveSmbBrain>,
+    live_brain: Option<LiveNesBrain>,
 }
 
 fn create(
@@ -168,13 +302,20 @@ fn create(
         AudioOutput::Disabled
     };
     let state = NesScenarioState::try_new(config).map_err(|error| map_error(asset, error))?;
-    let smb_brain = if is_smb1_cartridge(&asset.image, Some(&asset.display_name)) {
+    let live_brain = if is_smb1_cartridge(&asset.image, Some(&asset.display_name)) {
         resolve_live_driver(
             settings.creature_brains.nes_brain.as_deref(),
             ENV_NES_BRAIN,
             BodyProfile::nes_smb(),
         )
-        .map(LiveSmbBrain::new)
+        .map(|d| LiveNesBrain::Smb(LiveSmbBrain::new(d)))
+    } else if is_contra_cartridge(&asset.image, Some(&asset.display_name)) {
+        resolve_live_driver(
+            settings.creature_brains.nes_brain.as_deref(),
+            ENV_NES_BRAIN,
+            BodyProfile::nes_contra(),
+        )
+        .map(|d| LiveNesBrain::Contra(LiveContraBrain::new(d)))
     } else {
         None
     };
@@ -182,12 +323,12 @@ fn create(
         cartridge = %asset.display_name,
         path = %asset.source_path.display(),
         sha256 = %asset.digest,
-        smb_brain = smb_brain.is_some(),
+        live_brain = live_brain.is_some(),
         "loaded user NES cartridge."
     );
     spawn_native_nes_client(
         &REGISTRATION,
-        CartridgeRealtimeCore { state, smb_brain },
+        CartridgeRealtimeCore { state, live_brain },
         audio_device,
         settings,
     )
@@ -361,14 +502,14 @@ impl RealtimeNesCore for CartridgeRealtimeCore {
     }
 
     fn advance_frame(&mut self, mut input: FrameInput) -> Result<RealtimeNesFrame<'_>, String> {
-        if let Some(brain) = &mut self.smb_brain {
+        if let Some(brain) = &mut self.live_brain {
             if input.controllers[0] != ControllerButtons::NONE {
                 // Allow pressing Start on the title screen without latching
                 // takeover; any human input during active gameplay latches manual control.
-                if brain.adapter.is_gameplay_active(self.state.machine()) {
+                if brain.is_gameplay_active(&self.state) {
                     brain.yield_to_human();
                 }
-            } else if brain.active {
+            } else if brain.is_active() {
                 input.controllers[0] = brain.next_buttons(&self.state);
             }
         }
@@ -484,7 +625,7 @@ mod tests {
         let runtime = NesRealtimeRuntime::spawn_with_audio_endpoint(
             CartridgeRealtimeCore {
                 state,
-                smb_brain: None,
+                live_brain: None,
             },
             endpoint.clone(),
         )

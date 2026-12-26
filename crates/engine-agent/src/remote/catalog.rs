@@ -398,6 +398,69 @@ fn expected_legs_per_visit_for_batch(
             };
             SINGLE_STAGE_LEGS + (expected_world1_slots * WORLD1_EXTRA_LEGS) / cases as f64
         }
+        CreatureTask::NesContra => {
+            const LEGS_PER_STAGE: f64 = 7.0;
+            let tier_legs = |t: u8| {
+                let p = engine_common::NesContraCoursePattern::from_tier(t)
+                    .unwrap_or(engine_common::NesContraCoursePattern::ContraFullGame);
+                f64::from(p.stages_to_clear()) * LEGS_PER_STAGE
+            };
+            if !auto_curriculum {
+                let contra_patterns: Vec<engine_common::NesContraCoursePattern> = case_mix
+                    .iter()
+                    .filter_map(|p| match p {
+                        CoursePattern::NesContra(c) => Some(*c),
+                        _ => None,
+                    })
+                    .collect();
+                if !contra_patterns.is_empty() {
+                    let sum: f64 = contra_patterns
+                        .iter()
+                        .map(|p| f64::from(p.stages_to_clear()) * LEGS_PER_STAGE)
+                        .sum();
+                    return sum / contra_patterns.len() as f64;
+                }
+                return tier.map_or(LEGS_PER_STAGE, tier_legs);
+            }
+            let active_tier = tier
+                .or_else(|| {
+                    case_mix
+                        .iter()
+                        .filter_map(|p| match p {
+                            CoursePattern::NesContra(c) => Some(c.tier()),
+                            _ => None,
+                        })
+                        .max()
+                })
+                .unwrap_or(0)
+                .min((engine_common::NesContraCoursePattern::CURRICULUM.len() - 1) as u8);
+            if active_tier == 0 || cases < 2 {
+                return tier_legs(active_tier);
+            }
+            // Match `creature_task::curriculum_slot_tier` exactly so T8 Gauntlet
+            // and T9 Full Game account for stratified review slots.
+            let review_slots = if active_tier >= 2 && cases >= 6 {
+                (cases / 3).max(2).min(cases - 2)
+            } else {
+                (cases / 4).max(1).min(cases - 1)
+            };
+            let primary_slots = cases - review_slots;
+            let mut total_legs = primary_slots as f64 * tier_legs(active_tier);
+            if review_slots >= 2 {
+                total_legs += tier_legs(active_tier - 1);
+                let earlier = usize::from(active_tier - 1);
+                if earlier > 0 {
+                    let mean_earlier: f64 =
+                        (0..(active_tier - 1)).map(tier_legs).sum::<f64>() / earlier as f64;
+                    total_legs += (review_slots - 1) as f64 * mean_earlier;
+                }
+            } else {
+                let mean_earlier: f64 =
+                    (0..active_tier).map(tier_legs).sum::<f64>() / f64::from(active_tier);
+                total_legs += mean_earlier;
+            }
+            total_legs / cases as f64
+        }
         CreatureTask::ClockDuck => {
             let is_2d = auto_curriculum
                 || (!case_mix.is_empty() && case_mix.iter().all(|p| p.curriculum_tier().is_some()));
@@ -492,6 +555,9 @@ fn short_mix_label(
             CreatureTask::NesSmb => engine_common::NesSmbCoursePattern::from_tier(tier)
                 .unwrap_or(engine_common::NesSmbCoursePattern::SmbFullGame)
                 .short_label(),
+            CreatureTask::NesContra => engine_common::NesContraCoursePattern::from_tier(tier)
+                .unwrap_or(engine_common::NesContraCoursePattern::ContraFullGame)
+                .short_label(),
         };
         return match task {
             CreatureTask::ClockDuck => format!("T{tier} {name}"),
@@ -501,6 +567,7 @@ fn short_mix_label(
             CreatureTask::SpacewarsShip => format!("SH T{tier} {name}"),
             CreatureTask::NesFalling => format!("NES T{tier} {name}"),
             CreatureTask::NesSmb => format!("SMB T{tier} {name}"),
+            CreatureTask::NesContra => format!("CTR T{tier} {name}"),
         };
     }
     if mix.len() == 1 {
@@ -521,6 +588,7 @@ fn short_mix_label(
             CoursePattern::SpacewarsShip(p) => p.label(),
             CoursePattern::NesFalling(p) => p.short_label(),
             CoursePattern::NesSmb(p) => p.short_label(),
+            CoursePattern::NesContra(p) => p.short_label(),
         }
         .to_string();
     }

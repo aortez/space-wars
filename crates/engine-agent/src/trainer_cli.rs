@@ -29,7 +29,7 @@ pub(super) enum Command {
         /// Directory for checkpoints, genomes, replays and generation history.
         #[arg(long)]
         out: PathBuf,
-        /// External `.nes` ROM image path for user-supplied NES recipes (e.g. `nes-smb`).
+        /// External `.nes` ROM image path for user-supplied NES recipes (e.g. `nes-smb`, `nes-contra`).
         #[arg(long, value_name = "PATH")]
         rom: Option<PathBuf>,
         #[arg(long)]
@@ -60,7 +60,7 @@ pub(super) enum Command {
     /// Continue an exact checkpoint from the same engine build.
     Resume {
         directory: PathBuf,
-        /// Optional external `.nes` ROM path override (e.g. for `nes-smb` runs).
+        /// Optional external `.nes` ROM path override (e.g. for `nes-smb` / `nes-contra` runs).
         #[arg(long, value_name = "PATH")]
         rom: Option<PathBuf>,
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
@@ -70,13 +70,13 @@ pub(super) enum Command {
     },
     /// Run a persistent headless trainer daemon that remote UI heads can attach to.
     Serve {
-        /// Default training task when starting a fresh run (`duck-clock`, `crow-clock`, `tank-clock`, `spaceling`, `ship-spacewars`, `nes-falling`, or `nes-smb`).
+        /// Default training task when starting a fresh run (`duck-clock`, `crow-clock`, `tank-clock`, `spaceling`, `ship-spacewars`, `nes-falling`, `nes-smb`, or `nes-contra`).
         #[arg(long, value_enum, default_value_t = Recipe::DuckClock)]
         recipe: Recipe,
         /// Root directory where managed runs (`run-*`) and `last-run` are stored.
         #[arg(long)]
         root: PathBuf,
-        /// Optional external `.nes` ROM image path for `nes-smb` managed runs.
+        /// Optional external `.nes` ROM image path for user-supplied NES managed runs (e.g. `nes-smb`, `nes-contra`).
         #[arg(long, value_name = "PATH")]
         rom: Option<PathBuf>,
         /// Additional run directories or parent folders to expose alongside the managed run.
@@ -133,7 +133,7 @@ pub(super) enum Command {
         /// genome bindings, such as evaluating a Clock Duck genome on `spaceling` or `nes-falling`).
         #[arg(long, value_enum)]
         task: Option<Recipe>,
-        /// Optional external `.nes` ROM image path for `nes-smb` evaluation.
+        /// Optional external `.nes` ROM image path for user-supplied NES evaluation (e.g. `nes-smb`, `nes-contra`).
         #[arg(long, value_name = "PATH")]
         rom: Option<PathBuf>,
         /// Saved genome file or ID in the run's store. Defaults to the latest champion.
@@ -167,7 +167,7 @@ pub(super) enum Command {
         /// One or more training run directories.
         #[arg(required = true)]
         directories: Vec<PathBuf>,
-        /// Optional external `.nes` ROM image path for `nes-smb` analysis.
+        /// Optional external `.nes` ROM image path for user-supplied NES analysis (e.g. `nes-smb`, `nes-contra`).
         #[arg(long, value_name = "PATH")]
         rom: Option<PathBuf>,
         /// Restrict the held-out suite to a single course pattern.
@@ -280,7 +280,7 @@ pub(super) enum QueueCommand {
         /// Run `engine-agent analyze` automatically when this job finishes and save under `<root>/reports/`.
         #[arg(long)]
         auto_analyze: bool,
-        /// Optional external `.nes` ROM image path for `nes-smb` jobs.
+        /// Optional external `.nes` ROM image path for user-supplied NES jobs (e.g. `nes-smb`, `nes-contra`).
         #[arg(long, value_name = "PATH")]
         rom: Option<PathBuf>,
         #[command(flatten)]
@@ -432,6 +432,8 @@ pub(super) enum AnalyzeSuiteArg {
     NesFalling,
     #[value(name = "nes-smb")]
     NesSmb,
+    #[value(name = "nes-contra")]
+    NesContra,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -449,6 +451,7 @@ pub(super) enum Recipe {
     ShipSpacewars,
     NesFalling,
     NesSmb,
+    NesContra,
 }
 
 impl Recipe {
@@ -461,6 +464,7 @@ impl Recipe {
             Self::ShipSpacewars => CreatureTask::SpacewarsShip,
             Self::NesFalling => CreatureTask::NesFalling,
             Self::NesSmb => CreatureTask::NesSmb,
+            Self::NesContra => CreatureTask::NesContra,
         }
     }
 }
@@ -468,7 +472,7 @@ impl Recipe {
 fn pattern(value: &str) -> Result<CoursePattern, String> {
     CoursePattern::parse_slug(value).ok_or_else(|| {
         format!(
-            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, crow-flight, crow-perches, crow-digits, crow-forage, tank-range, tank-digits, tank-duel, spaceling-footing, spaceling-gaps, spaceling-jetpack, spaceling-recovery, spaceling-carry, ship-flight, ship-terrain, ship-landing, ship-gunnery, ship-dogfight, falling-survive, falling-arcade, falling-night, falling-turbo, smb-1-1, smb-1-2, smb-1-3, smb-1-4, smb-world-1, smb-water, smb-world-2, smb-mid-game, smb-late-game or smb-full-game."
+            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, crow-flight, crow-perches, crow-digits, crow-forage, tank-range, tank-digits, tank-duel, spaceling-footing, spaceling-gaps, spaceling-jetpack, spaceling-recovery, spaceling-carry, ship-flight, ship-terrain, ship-landing, ship-gunnery, ship-dogfight, falling-survive, falling-arcade, falling-night, falling-turbo, smb-1-1..smb-full-game, or contra-1..contra-full-game."
         )
     })
 }
@@ -698,6 +702,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
                 Recipe::NesFalling => TrainerConfig::nes_falling(),
                 Recipe::NesSmb => TrainerConfig::nes_smb(rom),
+                Recipe::NesContra => TrainerConfig::nes_contra(rom),
             };
             if let Some(seed) = seed {
                 config.seed = seed;
@@ -781,6 +786,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
                 Recipe::NesFalling => TrainerConfig::nes_falling(),
                 Recipe::NesSmb => TrainerConfig::nes_smb(rom),
+                Recipe::NesContra => TrainerConfig::nes_contra(rom),
             };
             default_config.generations = 25_000;
             if let Some(seed) = seed {
@@ -888,6 +894,21 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     expected_id,
                 )?;
                 engine_agent::nes_training::smb::register_rom_image(image);
+            } else if resolved_task == CreatureTask::NesContra {
+                let saved_rom = saved_cfg
+                    .as_ref()
+                    .filter(|c| c.task == CreatureTask::NesContra)
+                    .and_then(|c| c.rom_path.as_deref());
+                let expected_id = saved_cfg
+                    .as_ref()
+                    .filter(|c| c.task == CreatureTask::NesContra)
+                    .and_then(|c| c.rom_identity.as_deref());
+                let image = engine_agent::nes_training::contra::resolve_rom_for_run(
+                    rom.as_deref(),
+                    saved_rom,
+                    expected_id,
+                )?;
+                engine_agent::nes_training::contra::register_rom_image(image);
             }
             let pool = EpisodePool::new(workers.map_or_else(WorkerConfig::default, |workers| {
                 WorkerConfig::Fixed { workers }
@@ -947,16 +968,28 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let mut smb_expected_ids: Vec<String> = Vec::new();
             let mut needs_smb = pattern.is_some_and(|p| p.task() == CreatureTask::NesSmb)
                 || matches!(suite, AnalyzeSuiteArg::NesSmb);
+            let mut contra_saved_path: Option<PathBuf> = None;
+            let mut contra_expected_ids: Vec<String> = Vec::new();
+            let mut needs_contra = pattern.is_some_and(|p| p.task() == CreatureTask::NesContra)
+                || matches!(suite, AnalyzeSuiteArg::NesContra);
             for dir in &directories {
-                if let Ok(cfg) = Trainer::read_config(dir)
-                    && cfg.task == CreatureTask::NesSmb
-                {
-                    needs_smb = true;
-                    if smb_saved_path.is_none() {
-                        smb_saved_path = cfg.rom_path;
-                    }
-                    if let Some(id) = cfg.rom_identity {
-                        smb_expected_ids.push(id);
+                if let Ok(cfg) = Trainer::read_config(dir) {
+                    if cfg.task == CreatureTask::NesSmb {
+                        needs_smb = true;
+                        if smb_saved_path.is_none() {
+                            smb_saved_path = cfg.rom_path;
+                        }
+                        if let Some(id) = cfg.rom_identity {
+                            smb_expected_ids.push(id);
+                        }
+                    } else if cfg.task == CreatureTask::NesContra {
+                        needs_contra = true;
+                        if contra_saved_path.is_none() {
+                            contra_saved_path = cfg.rom_path;
+                        }
+                        if let Some(id) = cfg.rom_identity {
+                            contra_expected_ids.push(id);
+                        }
                     }
                 }
             }
@@ -971,6 +1004,18 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     engine_agent::nes_training::smb::verify_rom_identity(&image, expected)?;
                 }
                 engine_agent::nes_training::smb::register_rom_image(image);
+            }
+            if needs_contra {
+                let first_expected = contra_expected_ids.first().map(String::as_str);
+                let image = engine_agent::nes_training::contra::resolve_rom_for_run(
+                    rom.as_deref(),
+                    contra_saved_path.as_deref(),
+                    first_expected,
+                )?;
+                for expected in &contra_expected_ids {
+                    engine_agent::nes_training::contra::verify_rom_identity(&image, expected)?;
+                }
+                engine_agent::nes_training::contra::register_rom_image(image);
             }
             let pool = EpisodePool::new(workers.map_or_else(WorkerConfig::default, |workers| {
                 WorkerConfig::Fixed { workers }
@@ -987,6 +1032,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     AnalyzeSuiteArg::SpacewarsShip => AnalysisSuite::SpacewarsShip,
                     AnalyzeSuiteArg::NesFalling => AnalysisSuite::NesFalling,
                     AnalyzeSuiteArg::NesSmb => AnalysisSuite::NesSmb,
+                    AnalyzeSuiteArg::NesContra => AnalysisSuite::NesContra,
                 },
             };
             let config = AnalysisConfig {
@@ -1059,6 +1105,7 @@ fn run_queue_command(
                 Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
                 Recipe::NesFalling => TrainerConfig::nes_falling(),
                 Recipe::NesSmb => TrainerConfig::nes_smb(rom),
+                Recipe::NesContra => TrainerConfig::nes_contra(rom),
             };
             if let Some(seed) = seed {
                 config.seed = seed;

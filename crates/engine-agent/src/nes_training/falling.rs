@@ -16,7 +16,7 @@ use super::{
     NesGameAdapter,
     polar::{NesObject, NesSelfState, SolidBox, encode_observation},
 };
-use crate::creature_task::CreatureTickSample;
+use crate::creature_task::{CreatureAction, CreatureTickSample};
 use engine_common::{
     ClockDuckOutcome, NativeVideoCrop, NesFallingCoursePattern, brain_controls::CreatureControls,
 };
@@ -331,8 +331,8 @@ impl NesGameAdapter for FallingAdapter {
         (u64::from(self.pattern.game_mode()) << 16) | wait
     }
 
-    fn controls_to_buttons(&self, controls: CreatureControls) -> ControllerButtons {
-        Self::controls_to_nes_buttons(controls)
+    fn controls_to_buttons(&self, action: CreatureAction) -> ControllerButtons {
+        Self::controls_to_nes_buttons(action.as_telemetry_controls())
     }
 
     fn boot_to_gameplay(
@@ -398,7 +398,7 @@ impl NesGameAdapter for FallingAdapter {
         &mut self,
         machine: &NesMachine,
         tick: u64,
-        _controls: CreatureControls,
+        _action: CreatureAction,
     ) -> DuckProgress {
         let ram = machine.bus().ram();
         let pos = Self::player_pos(ram);
@@ -442,9 +442,13 @@ impl NesGameAdapter for FallingAdapter {
         &self,
         machine: &NesMachine,
         tick: u64,
-        prev_controls: CreatureControls,
+        prev_action: CreatureAction,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
+        let prev_controls = match prev_action {
+            CreatureAction::Creature(c) => c,
+            other => other.as_telemetry_controls(),
+        };
         self.observe_machine_into(machine, tick, prev_controls, out)
     }
 
@@ -469,7 +473,7 @@ impl NesGameAdapter for FallingAdapter {
         })
     }
 
-    fn scripted_controls(&self, machine: &NesMachine) -> CreatureControls {
+    fn scripted_controls(&self, machine: &NesMachine) -> CreatureAction {
         let ram = machine.bus().ram();
         let px = f32::from(ram[ADDR_PLAYER_X]);
         let py = f32::from(ram[ADDR_PLAYER_Y]);
@@ -559,12 +563,12 @@ impl NesGameAdapter for FallingAdapter {
         } else {
             0
         };
-        CreatureControls {
+        CreatureAction::Creature(CreatureControls {
             move_milli,
             jump: false,
             run: false,
             dive: false,
-        }
+        })
     }
 }
 

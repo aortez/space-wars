@@ -69,6 +69,8 @@ pub enum AnalysisSuite {
     NesFalling,
     /// Evaluate all ten NES Super Mario Bros. curriculum tiers (`smb-1-1..smb-full-game`).
     NesSmb,
+    /// Evaluate all ten NES Contra curriculum tiers (`contra-1..contra-full-game`).
+    NesContra,
     /// Restrict the suite to a single course pattern.
     Pattern(CoursePattern),
 }
@@ -352,6 +354,7 @@ impl SensoryPathway {
                 dst.ship_extras[..2].copy_from_slice(&src.ship_extras[..2]);
                 dst.ship_extras[4] = src.ship_extras[4];
                 dst.ship_extras[12..20].copy_from_slice(&src.ship_extras[12..20]);
+                dst.contra_extras[10] = src.contra_extras[10];
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].copy_from_slice(&src.self_goal[2..27]);
@@ -363,6 +366,8 @@ impl SensoryPathway {
                 dst.ship_extras[2..4].copy_from_slice(&src.ship_extras[2..4]);
                 dst.ship_extras[5..9].copy_from_slice(&src.ship_extras[5..9]);
                 dst.ship_extras[11] = src.ship_extras[11];
+                dst.contra_extras[..10].copy_from_slice(&src.contra_extras[..10]);
+                dst.contra_extras[11] = src.contra_extras[11];
             }
             Self::PrevControls => {
                 dst.self_goal[27..31].copy_from_slice(&src.self_goal[27..31]);
@@ -388,6 +393,7 @@ impl SensoryPathway {
                 dst.ship_extras[..2].fill(0.0);
                 dst.ship_extras[4] = 0.0;
                 dst.ship_extras[12..20].fill(0.0);
+                dst.contra_extras[10] = 0.0;
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].fill(0.0);
@@ -399,6 +405,8 @@ impl SensoryPathway {
                 dst.ship_extras[2..4].fill(0.0);
                 dst.ship_extras[5..9].fill(0.0);
                 dst.ship_extras[11] = 0.0;
+                dst.contra_extras[..10].fill(0.0);
+                dst.contra_extras[11] = 0.0;
             }
             Self::PrevControls => {
                 dst.self_goal[27..31].fill(0.0);
@@ -713,6 +721,7 @@ pub fn run_profiled_model(
         capture_obs_stride,
         C3Lesion::None,
         false,
+        None,
     )
 }
 
@@ -723,7 +732,7 @@ pub fn run_profiled_model_lesioned(
     model: &C3Genome,
     lesion: C3Lesion,
 ) -> Result<ProfiledVisit, EvolutionError> {
-    run_profiled_model_with_options(case.into(), model, None, lesion, false)
+    run_profiled_model_with_options(case.into(), model, None, lesion, false, None)
 }
 
 fn run_profiled_model_with_options(
@@ -732,10 +741,12 @@ fn run_profiled_model_with_options(
     capture_obs_stride: Option<u64>,
     lesion: C3Lesion,
     track_memory: bool,
+    external_rom: Option<Arc<engine_nes::CartridgeImage>>,
 ) -> Result<ProfiledVisit, EvolutionError> {
     let body = case.body_profile();
     model.binding().bind(&body).map_err(EvolutionError)?;
-    let episode = CreatureEpisode::new(case, EpisodeDriver::External).map_err(EvolutionError)?;
+    let episode = CreatureEpisode::new_with_rom(case, EpisodeDriver::External, external_rom)
+        .map_err(EvolutionError)?;
     let sensor = episode
         .shared_sensor()
         .map_err(|e| EvolutionError(e.into()))?;
@@ -831,12 +842,21 @@ pub fn run_profiled_reference(
     policy: Reference,
     capture_obs_stride: Option<u64>,
 ) -> Result<ProfiledVisit, EvolutionError> {
-    let case = case.into();
+    run_profiled_reference_with_rom(case.into(), policy, capture_obs_stride, None)
+}
+
+fn run_profiled_reference_with_rom(
+    case: CreatureCase,
+    policy: Reference,
+    capture_obs_stride: Option<u64>,
+    external_rom: Option<Arc<engine_nes::CartridgeImage>>,
+) -> Result<ProfiledVisit, EvolutionError> {
     let driver = match policy {
         Reference::Scripted => EpisodeDriver::Scripted,
         Reference::Random => EpisodeDriver::External,
     };
-    let episode = CreatureEpisode::new(case, driver).map_err(EvolutionError)?;
+    let episode =
+        CreatureEpisode::new_with_rom(case, driver, external_rom).map_err(EvolutionError)?;
     let sensor = if capture_obs_stride.is_some() {
         Some(
             episode
@@ -918,6 +938,7 @@ pub fn run_profiled_reference(
             spaceling_controls: Vec::new(),
             ship_controls: Vec::new(),
             enemy_ship_controls: Vec::new(),
+            contra_controls: Vec::new(),
             behavior: None,
         },
         telemetry: state.finish(),
@@ -979,6 +1000,7 @@ fn run_profiled(
             spaceling_controls: Vec::new(),
             ship_controls: Vec::new(),
             enemy_ship_controls: Vec::new(),
+            contra_controls: Vec::new(),
             behavior: None,
         },
         state.finish(),
@@ -1639,6 +1661,7 @@ pub fn analyze_runs_cancellable(
     let suite_task = suite_patterns
         .first()
         .map_or(CreatureTask::ClockDuck, |p| p.task());
+    let external_rom = resolve_external_rom_for_snapshots(suite_task, &snapshots)?;
     let cases_by_pattern: Vec<(CoursePattern, Vec<[CreatureCase; 2]>)> = suite_patterns
         .iter()
         .copied()
@@ -1666,11 +1689,19 @@ pub fn analyze_runs_cancellable(
         &all_cases,
         Reference::Scripted,
         Some(obs_stride),
+        external_rom.as_ref(),
         pool,
         cancel,
     )?;
     check_cancelled(cancel)?;
-    let random_pairs = eval_reference_suite(&all_cases, Reference::Random, None, pool, cancel)?;
+    let random_pairs = eval_reference_suite(
+        &all_cases,
+        Reference::Random,
+        None,
+        external_rom.as_ref(),
+        pool,
+        cancel,
+    )?;
     let scripted = aggregate_behavior(&scripted_pairs);
     let random = aggregate_behavior(&random_pairs);
 
@@ -1786,6 +1817,7 @@ pub fn analyze_runs_cancellable(
                 stride,
                 C3Lesion::None,
                 track_mem,
+                external_rom.clone(),
             )
         }),
         None => tasks
@@ -1800,6 +1832,7 @@ pub fn analyze_runs_cancellable(
                     stride,
                     C3Lesion::None,
                     track_mem,
+                    external_rom.clone(),
                 )
             })
             .collect(),
@@ -1924,6 +1957,7 @@ pub fn analyze_runs_cancellable(
                 config.cases_per_pattern,
                 &untrained_genomes,
                 &champ_genomes,
+                external_rom.as_ref(),
                 pool,
                 cancel,
             )?)
@@ -1957,7 +1991,14 @@ pub fn analyze_runs_cancellable(
                 if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                     return Err(EvolutionError(ANALYSIS_CANCELLED.into()));
                 }
-                run_profiled_model_lesioned(case, &champ_list[c_idx].1, lesion)
+                run_profiled_model_with_options(
+                    case,
+                    &champ_list[c_idx].1,
+                    None,
+                    lesion,
+                    false,
+                    external_rom.clone(),
+                )
             }),
             None => lesion_tasks
                 .iter()
@@ -1965,7 +2006,14 @@ pub fn analyze_runs_cancellable(
                     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                         return Err(EvolutionError(ANALYSIS_CANCELLED.into()));
                     }
-                    run_profiled_model_lesioned(case, &champ_list[c_idx].1, lesion)
+                    run_profiled_model_with_options(
+                        case,
+                        &champ_list[c_idx].1,
+                        None,
+                        lesion,
+                        false,
+                        external_rom.clone(),
+                    )
                 })
                 .collect(),
         };
@@ -2218,6 +2266,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
         AnalysisSuite::SpacewarsShip => CreatureTask::SpacewarsShip.curriculum_tiers(),
         AnalysisSuite::NesFalling => CreatureTask::NesFalling.curriculum_tiers(),
         AnalysisSuite::NesSmb => CreatureTask::NesSmb.curriculum_tiers(),
+        AnalysisSuite::NesContra => CreatureTask::NesContra.curriculum_tiers(),
         AnalysisSuite::Auto => {
             let task = snapshots
                 .first()
@@ -2232,7 +2281,8 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
                 | CreatureTask::Spaceling
                 | CreatureTask::SpacewarsShip
                 | CreatureTask::NesFalling
-                | CreatureTask::NesSmb => task.curriculum_tiers(),
+                | CreatureTask::NesSmb
+                | CreatureTask::NesContra => task.curriculum_tiers(),
             };
             let mut present = Vec::new();
             for pattern in candidates {
@@ -2307,10 +2357,59 @@ fn sample_indices(len: usize, sample: usize) -> Vec<usize> {
     out
 }
 
+/// Resolves and verifies the external NES cartridge image for `NesSmb` / `NesContra`
+/// analysis runs directly from the snapshots' recorded `rom_path` and `rom_identity`
+/// so library callers (remote Insights, auto-analyze, local UI) never bypass ROM
+/// identity verification or fall back to an incompatible revision.
+fn resolve_external_rom_for_snapshots(
+    suite_task: CreatureTask,
+    snapshots: &[RunSnapshot],
+) -> Result<Option<Arc<engine_nes::CartridgeImage>>, String> {
+    if !matches!(suite_task, CreatureTask::NesSmb | CreatureTask::NesContra) {
+        return Ok(None);
+    }
+    let mut expected_identity: Option<&str> = None;
+    let mut saved_rom_path: Option<&std::path::Path> = None;
+    for snap in snapshots {
+        if snap.config.task != suite_task {
+            continue;
+        }
+        if let Some(id) = snap.config.rom_identity.as_deref() {
+            if let Some(prev) = expected_identity
+                && prev != id
+            {
+                return Err(format!(
+                    "Cannot analyze {} runs with differing recorded ROM identities ({prev} vs {id})",
+                    suite_task.label()
+                ));
+            }
+            expected_identity = Some(id);
+        }
+        if saved_rom_path.is_none()
+            && let Some(path) = snap.config.rom_path.as_deref()
+        {
+            saved_rom_path = Some(path);
+        }
+    }
+    let rom = match suite_task {
+        CreatureTask::NesSmb => {
+            crate::nes_training::smb::resolve_rom_for_run(None, saved_rom_path, expected_identity)?
+        }
+        CreatureTask::NesContra => crate::nes_training::contra::resolve_rom_for_run(
+            None,
+            saved_rom_path,
+            expected_identity,
+        )?,
+        _ => unreachable!(),
+    };
+    Ok(Some(rom))
+}
+
 fn eval_reference_suite(
     cases: &[[CreatureCase; 2]],
     policy: Reference,
     capture_obs_stride: Option<u64>,
+    external_rom: Option<&Arc<engine_nes::CartridgeImage>>,
     pool: Option<&EpisodePool>,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<[ProfiledVisit; 2]>, String> {
@@ -2321,7 +2420,7 @@ fn eval_reference_suite(
             if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                 return Err(EvolutionError(ANALYSIS_CANCELLED.into()));
             }
-            run_profiled_reference(case, policy, capture_obs_stride)
+            run_profiled_reference_with_rom(case, policy, capture_obs_stride, external_rom.cloned())
         }),
         None => flat
             .into_iter()
@@ -2329,7 +2428,12 @@ fn eval_reference_suite(
                 if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                     return Err(EvolutionError(ANALYSIS_CANCELLED.into()));
                 }
-                run_profiled_reference(case, policy, capture_obs_stride)
+                run_profiled_reference_with_rom(
+                    case,
+                    policy,
+                    capture_obs_stride,
+                    external_rom.cloned(),
+                )
             })
             .collect(),
     };
@@ -2383,6 +2487,7 @@ fn evaluate_tier_ladder(
     cases_per_pattern: usize,
     untrained: &[Arc<C3Genome>],
     champions: &[Arc<C3Genome>],
+    external_rom: Option<&Arc<engine_nes::CartridgeImage>>,
     pool: Option<&EpisodePool>,
     cancel: Option<&AtomicBool>,
 ) -> Result<LadderData, String> {
@@ -2410,6 +2515,7 @@ fn evaluate_tier_ladder(
         &tier_cases.iter().flatten().copied().collect::<Vec<_>>(),
         Reference::Scripted,
         None,
+        external_rom,
         pool,
         cancel,
     )?;
@@ -2430,7 +2536,14 @@ fn evaluate_tier_ladder(
             if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                 return Err(EvolutionError(ANALYSIS_CANCELLED.into()));
             }
-            run_profiled_model(case, &genomes[g_idx].1, None)
+            run_profiled_model_with_options(
+                case,
+                &genomes[g_idx].1,
+                None,
+                C3Lesion::None,
+                false,
+                external_rom.cloned(),
+            )
         }),
         None => tasks
             .iter()
@@ -2438,7 +2551,14 @@ fn evaluate_tier_ladder(
                 if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                     return Err(EvolutionError(ANALYSIS_CANCELLED.into()));
                 }
-                run_profiled_model(case, &genomes[g_idx].1, None)
+                run_profiled_model_with_options(
+                    case,
+                    &genomes[g_idx].1,
+                    None,
+                    C3Lesion::None,
+                    false,
+                    external_rom.cloned(),
+                )
             })
             .collect(),
     };

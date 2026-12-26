@@ -28,8 +28,9 @@ use engine_agent::{
     training_workers::{SystemMetrics, WorkerConfig, WorkerControl, WorkerSnapshot},
 };
 use engine_common::{
-    ClockDuckCoursePattern as Pattern, CoursePattern, CreatureTask, NesFallingCoursePattern,
-    NesSmbCoursePattern, SpacelingCoursePattern, SpacewarsShipCoursePattern,
+    ClockDuckCoursePattern as Pattern, CoursePattern, CreatureTask, NesContraCoursePattern,
+    NesFallingCoursePattern, NesSmbCoursePattern, SpacelingCoursePattern,
+    SpacewarsShipCoursePattern,
 };
 pub(crate) use navigation::{handle_action, inventory, selected_id};
 use owner::{Command, Event};
@@ -62,7 +63,8 @@ pub(super) const RECIPE_CLOCK_TANK: i32 = 3;
 pub(super) const RECIPE_SPACEWARS_SHIP: i32 = 4;
 pub(super) const RECIPE_NES_FALLING: i32 = 5;
 pub(super) const RECIPE_NES_SMB: i32 = 6;
-pub(super) const RECIPE_COUNT: i32 = 7;
+pub(super) const RECIPE_NES_CONTRA: i32 = 7;
+pub(super) const RECIPE_COUNT: i32 = 8;
 
 pub(super) const fn task_for_recipe(recipe: i32) -> CreatureTask {
     match recipe {
@@ -72,6 +74,7 @@ pub(super) const fn task_for_recipe(recipe: i32) -> CreatureTask {
         RECIPE_SPACEWARS_SHIP => CreatureTask::SpacewarsShip,
         RECIPE_NES_FALLING => CreatureTask::NesFalling,
         RECIPE_NES_SMB => CreatureTask::NesSmb,
+        RECIPE_NES_CONTRA => CreatureTask::NesContra,
         _ => CreatureTask::ClockDuck,
     }
 }
@@ -400,10 +403,10 @@ struct View {
     latest: [Option<Arc<Replay>>; 2],
     live_visits: Option<LatestVisit>,
     playing: [Option<Playback>; 2],
-    /// Cached SMB ROM resolution result keyed by `(local_saved_path, rom_identity)`
+    /// Cached external NES ROM resolution result keyed by `(task, local_saved_path, rom_identity)`
     /// so the 60 Hz replay timer does not repeatedly scan disk on missing/mismatched ROMs.
     smb_rom_cache: Option<(
-        (Option<PathBuf>, Option<String>),
+        (CreatureTask, Option<PathBuf>, Option<String>),
         Result<Arc<engine_nes::CartridgeImage>, String>,
     )>,
     pinned: [Option<Arc<Replay>>; 2],
@@ -935,6 +938,7 @@ impl Client {
             CreatureTask::SpacewarsShip => TrainerConfig::spacewars_ship(),
             CreatureTask::NesFalling => TrainerConfig::nes_falling(),
             CreatureTask::NesSmb => TrainerConfig::nes_smb(None),
+            CreatureTask::NesContra => TrainerConfig::nes_contra(None),
         };
         #[cfg(test)]
         let cases_per_generation = self
@@ -3245,6 +3249,9 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
         CreatureTask::NesSmb => NesSmbCoursePattern::from_tier(tier)
             .unwrap_or(NesSmbCoursePattern::SmbFullGame)
             .short_label(),
+        CreatureTask::NesContra => NesContraCoursePattern::from_tier(tier)
+            .unwrap_or(NesContraCoursePattern::ContraFullGame)
+            .short_label(),
     }
 }
 
@@ -3360,6 +3367,15 @@ fn behavior_summary_and_alert(
             b.goal_push_fraction * 100.0,
             b.fall_fraction * 100.0,
         ),
+        CreatureTask::NesContra => format!(
+            "Pop · Fire {:.0}% · Aim {:.0}% · Jmp {:.1}/s · Wpn {:.0}% · Goal {:.0}% · Deaths {:.0}%",
+            b.run_fraction * 100.0,
+            b.dive_fraction * 100.0,
+            b.jump_press_hz,
+            b.ledge_fraction * 100.0,
+            b.goal_push_fraction * 100.0,
+            b.fall_fraction * 100.0,
+        ),
     };
     let (alert, tone) = if task == CreatureTask::ClockDuck && b.dive_fraction >= 0.95 {
         (format!("Dive {:.0}% latched", b.dive_fraction * 100.0), 2)
@@ -3448,6 +3464,7 @@ fn curriculum_badge(
         CreatureTask::SpacewarsShip => "Ship",
         CreatureTask::NesFalling => "Falling",
         CreatureTask::NesSmb => "SMB",
+        CreatureTask::NesContra => "Contra",
     };
     let max_tier = (task.tier_count() - 1) as u8;
     if config.auto_curriculum {
@@ -3480,6 +3497,7 @@ fn curriculum_badge(
             | CreatureTask::SpacewarsShip
             | CreatureTask::NesFalling
             | CreatureTask::NesSmb
+            | CreatureTask::NesContra
     ) || is_2d_config(config)
     {
         if config.case_mix.len() == 1
@@ -3542,6 +3560,7 @@ fn door_caption(record: &GenerationSummary) -> String {
         CreatureTask::SpacewarsShip => ("goals", "legs"),
         CreatureTask::NesFalling => ("stages", "coins"),
         CreatureTask::NesSmb => ("zones", "segments"),
+        CreatureTask::NesContra => ("zones", "segments"),
         CreatureTask::ClockDuck if is_2d => ("waypoints", "hops"),
         CreatureTask::ClockDuck => ("crossings", "gaps"),
     };
@@ -3576,6 +3595,7 @@ fn mix_label(config: &TrainerConfig) -> String {
             CreatureTask::SpacewarsShip => "Flight (T0)",
             CreatureTask::NesFalling => "Falling 30s (T0)",
             CreatureTask::NesSmb => "SMB 1-1 (T0)",
+            CreatureTask::NesContra => "Jungle (T0)",
         };
         let prefix = match config.task {
             CreatureTask::ClockDuck => "2D Auto",
@@ -3585,6 +3605,7 @@ fn mix_label(config: &TrainerConfig) -> String {
             CreatureTask::SpacewarsShip => "Ship Auto",
             CreatureTask::NesFalling => "Falling Auto",
             CreatureTask::NesSmb => "SMB Auto",
+            CreatureTask::NesContra => "Contra Auto",
         };
         let tier = config.case_mix.first().map_or(fallback, |p| p.label());
         return format!("{prefix} · {tier}");
@@ -3643,6 +3664,16 @@ fn mix_label(config: &TrainerConfig) -> String {
     if config.task == CreatureTask::NesSmb {
         if patterns.len() == NesSmbCoursePattern::ALL.len() {
             return "All SMB stages".into();
+        }
+        return patterns
+            .iter()
+            .map(|p| p.label())
+            .collect::<Vec<_>>()
+            .join(" + ");
+    }
+    if config.task == CreatureTask::NesContra {
+        if patterns.len() == NesContraCoursePattern::ALL.len() {
+            return "All Contra stages".into();
         }
         return patterns
             .iter()
@@ -3921,6 +3952,37 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                         all.iter().copied().map(CoursePattern::NesSmb).collect()
                     } else {
                         vec![CoursePattern::NesSmb(all[(new - 1) as usize])]
+                    };
+                }
+            }
+            CreatureTask::NesContra => {
+                let all = NesContraCoursePattern::ALL;
+                let auto_index = all.len() as i32 + 1;
+                let total = auto_index + 1;
+                let i = if config.auto_curriculum {
+                    auto_index
+                } else if config.case_mix.len() == 1 {
+                    1 + all
+                        .iter()
+                        .position(|p| {
+                            Some(&CoursePattern::NesContra(*p)) == config.case_mix.first()
+                        })
+                        .unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                let new = (i + direction).rem_euclid(total);
+                if new == auto_index {
+                    config.auto_curriculum = true;
+                    config.case_mix = vec![CoursePattern::NesContra(
+                        NesContraCoursePattern::ContraStage1,
+                    )];
+                } else {
+                    config.auto_curriculum = false;
+                    config.case_mix = if new == 0 {
+                        all.iter().copied().map(CoursePattern::NesContra).collect()
+                    } else {
+                        vec![CoursePattern::NesContra(all[(new - 1) as usize])]
                     };
                 }
             }

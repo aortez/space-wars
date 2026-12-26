@@ -21,6 +21,10 @@ pub const SHIP_PROFILE: &str = "ship_controls_v1";
 pub const SHIP_SENSES: &str = "ship_polar_v1";
 pub const SHIP_SLOTS: [&str; 6] = ["turn", "thrust", "brake", "wings", "cannon", "laser"];
 
+pub const CONTRA_PROFILE: &str = "contra_controls_v1";
+pub const CONTRA_SENSES: &str = "contra_polar_v1";
+pub const CONTRA_SLOTS: [&str; 4] = ["move_x", "aim_y", "jump", "fire"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrainBinding {
@@ -97,6 +101,14 @@ impl BodyProfile<'static> {
         }
     }
 
+    pub const fn nes_contra() -> Self {
+        Self {
+            profile: CONTRA_PROFILE,
+            senses: CONTRA_SENSES,
+            controls: &CONTRA_SLOTS,
+        }
+    }
+
     /// Number of actor output slots expected by this body's control decoder,
     /// independent of absent optional actuators (such as `run`/`dive` on NES Falling).
     pub fn action_width(&self) -> usize {
@@ -105,6 +117,7 @@ impl BodyProfile<'static> {
             CROW_PROFILE => CROW_SLOTS.len(),
             TANK_PROFILE => TANK_SLOTS.len(),
             SPACELING_PROFILE => SPACELING_SLOTS.len(),
+            CONTRA_PROFILE => CONTRA_SLOTS.len(),
             _ => CREATURE_SLOTS.len(),
         }
     }
@@ -148,6 +161,14 @@ impl BrainBinding {
             profile: SHIP_PROFILE.into(),
             senses: SHIP_SENSES.into(),
             required_controls: SHIP_SLOTS.iter().map(|slot| (*slot).into()).collect(),
+        }
+    }
+
+    pub fn contra() -> Self {
+        Self {
+            profile: CONTRA_PROFILE.into(),
+            senses: CONTRA_SENSES.into(),
+            required_controls: CONTRA_SLOTS.iter().map(|slot| (*slot).into()).collect(),
         }
     }
 
@@ -426,6 +447,53 @@ impl ShipControls {
     }
 }
 
+/// Lossless 4-slot projection of the NES controller for Contra: horizontal run,
+/// vertical aim/crouch axis (forming all 8 D-pad directions with `move_x`),
+/// jump (`A`), and fire (`B`). Preserves real rising-edge firing for non-auto
+/// weapons and hold-to-fire for Machine Gun.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContraControls {
+    /// Horizontal D-pad intent in -1000..=1000 (`< -250` Left, `> 250` Right).
+    pub move_x_milli: i16,
+    /// Vertical D-pad intent in -1000..=1000 (`> 250` Up, `< -250` Down/Prone).
+    pub aim_y_milli: i16,
+    /// Held above zero (`> 0.0`): NES `A` button (jump, or `Down + A` drop-through).
+    pub jump: bool,
+    /// Held above zero (`> 0.0`): NES `B` button (fire weapon).
+    pub fire: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContraDecision {
+    pub controls: ContraControls,
+    pub invalid: bool,
+}
+
+impl ContraControls {
+    /// The four signed outputs are post-activation in `[-1, 1]`. Zero is neutral.
+    /// Rejects the entire decision on any malformed slot.
+    pub fn decode(output: &[f32], body: &BodyProfile<'_>) -> ContraDecision {
+        if body.profile != CONTRA_PROFILE
+            || output.len() != CONTRA_SLOTS.len()
+            || output.iter().any(|value| !(-1.0..=1.0).contains(value))
+        {
+            return ContraDecision {
+                invalid: true,
+                ..Default::default()
+            };
+        }
+        ContraDecision {
+            controls: Self {
+                move_x_milli: (output[0] * 1000.0).round() as i16,
+                aim_y_milli: (output[1] * 1000.0).round() as i16,
+                jump: output[2] > 0.0 && body.controls.contains(&"jump"),
+                fire: output[3] > 0.0 && body.controls.contains(&"fire"),
+            },
+            invalid: false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,5 +731,39 @@ mod tests {
         assert!(binding.bind(&ship).is_ok());
         assert!(binding.bind(&BodyProfile::duck()).is_err());
         assert!(binding.bind(&BodyProfile::tank()).is_err());
+    }
+
+    #[test]
+    fn contra_decode_and_binding_validate_all_four_slots() {
+        let contra = BodyProfile::nes_contra();
+        assert_eq!(
+            ContraControls::decode(&[0.0; 4], &contra),
+            ContraDecision::default()
+        );
+        let active = ContraControls::decode(&[0.75, -0.5, 0.2, 0.9], &contra);
+        assert!(!active.invalid);
+        assert_eq!(
+            active.controls,
+            ContraControls {
+                move_x_milli: 750,
+                aim_y_milli: -500,
+                jump: true,
+                fire: true,
+            }
+        );
+        for invalid in [
+            &[0.0, f32::NAN, 0.0, 0.0][..],
+            &[0.0, 0.0, f32::INFINITY, 0.0],
+            &[1.1, 0.0, 0.0, 0.0],
+            &[0.0, 0.0, 0.0],
+        ] {
+            let decision = ContraControls::decode(invalid, &contra);
+            assert!(decision.invalid);
+            assert_eq!(decision.controls, ContraControls::default());
+        }
+        assert!(ContraControls::decode(&[0.0; 4], &BodyProfile::duck()).invalid);
+        let binding = BrainBinding::contra();
+        assert!(binding.bind(&contra).is_ok());
+        assert!(binding.bind(&BodyProfile::nes_smb()).is_err());
     }
 }

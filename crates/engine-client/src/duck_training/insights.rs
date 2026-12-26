@@ -181,6 +181,7 @@ impl InsightsState {
                 CreatureTask::SpacewarsShip => AnalysisSuite::SpacewarsShip,
                 CreatureTask::NesFalling => AnalysisSuite::NesFalling,
                 CreatureTask::NesSmb => AnalysisSuite::NesSmb,
+                CreatureTask::NesContra => AnalysisSuite::NesContra,
             }
         } else {
             AnalysisSuite::Auto
@@ -523,10 +524,23 @@ impl InsightsState {
                     } else {
                         format!("{:.3}", c.mean_l1)
                     };
+                    let suite_task = report
+                        .suite_patterns
+                        .first()
+                        .map_or(CreatureTask::ClockDuck, |p| p.task());
                     let head_names: &[&str] = if c.per_action.len() == 6 {
                         &["Turn", "Thrust", "Brake", "Wings", "Cannon", "Laser"]
                     } else {
-                        &["Move", "Jump", "Run", "Dive"]
+                        match suite_task {
+                            CreatureTask::ClockCrow => &["Move X", "Flap Y", "Flap", "Peck"],
+                            CreatureTask::ClockTank => &["Drive", "Aim", "Power", "Fire"],
+                            CreatureTask::Spaceling => &["Move", "Jump", "Grip", "Tool"],
+                            CreatureTask::SpacewarsShip => &["Turn", "Thrust", "Brake", "Wings"],
+                            CreatureTask::NesContra => &["Move X", "Aim Y", "Jump", "Fire"],
+                            CreatureTask::ClockDuck
+                            | CreatureTask::NesFalling
+                            | CreatureTask::NesSmb => &["Move", "Jump", "Run", "Dive"],
+                        }
                     };
                     let top_idx = c
                         .per_action

@@ -99,9 +99,11 @@ impl LiveFallingBrain {
             self.title_frames = 0;
             self.was_playing = true;
         } else if self.play_tick > 0 {
-            let _ = self
-                .adapter
-                .update_after_step(machine, self.play_tick, self.prev_controls);
+            let _ = self.adapter.update_after_step(
+                machine,
+                self.play_tick,
+                engine_agent::creature_task::CreatureAction::Creature(self.prev_controls),
+            );
         }
         if self
             .adapter

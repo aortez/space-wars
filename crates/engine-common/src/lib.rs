@@ -3039,10 +3039,11 @@ pub enum CreatureTask {
     SpacewarsShip,
     NesFalling,
     NesSmb,
+    NesContra,
 }
 
 impl CreatureTask {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::ClockDuck,
         Self::ClockCrow,
         Self::ClockTank,
@@ -3050,6 +3051,7 @@ impl CreatureTask {
         Self::SpacewarsShip,
         Self::NesFalling,
         Self::NesSmb,
+        Self::NesContra,
     ];
 
     pub const fn slug(self) -> &'static str {
@@ -3061,6 +3063,7 @@ impl CreatureTask {
             Self::SpacewarsShip => "spacewars-ship",
             Self::NesFalling => "nes-falling",
             Self::NesSmb => "nes-smb",
+            Self::NesContra => "nes-contra",
         }
     }
 
@@ -3073,6 +3076,7 @@ impl CreatureTask {
             Self::SpacewarsShip => "Spacewars Ship",
             Self::NesFalling => "NES Falling",
             Self::NesSmb => "NES Super Mario Bros.",
+            Self::NesContra => "NES Contra",
         }
     }
 
@@ -3085,6 +3089,7 @@ impl CreatureTask {
             Self::SpacewarsShip => "Ship",
             Self::NesFalling => "Falling",
             Self::NesSmb => "SMB",
+            Self::NesContra => "Contra",
         }
     }
 
@@ -3096,12 +3101,13 @@ impl CreatureTask {
             Self::Spaceling => Self::SpacewarsShip,
             Self::SpacewarsShip => Self::NesFalling,
             Self::NesFalling => Self::NesSmb,
-            Self::NesSmb => Self::ClockDuck,
+            Self::NesSmb => Self::NesContra,
+            Self::NesContra => Self::ClockDuck,
         }
     }
 
     pub const fn is_nes(self) -> bool {
-        matches!(self, Self::NesFalling | Self::NesSmb)
+        matches!(self, Self::NesFalling | Self::NesSmb | Self::NesContra)
     }
 
     pub fn parse_slug(value: &str) -> Option<Self> {
@@ -3116,6 +3122,7 @@ impl CreatureTask {
             }
             "nes-falling" | "nes_falling" | "falling" => Some(Self::NesFalling),
             "nes-smb" | "nes_smb" | "smb" | "smb1" | "mario" => Some(Self::NesSmb),
+            "nes-contra" | "nes_contra" | "contra" => Some(Self::NesContra),
             _ => None,
         }
     }
@@ -3129,6 +3136,7 @@ impl CreatureTask {
             Self::SpacewarsShip => brain_controls::BodyProfile::ship(),
             Self::NesFalling => brain_controls::BodyProfile::nes_falling(),
             Self::NesSmb => brain_controls::BodyProfile::nes_smb(),
+            Self::NesContra => brain_controls::BodyProfile::nes_contra(),
         }
     }
 
@@ -3141,6 +3149,7 @@ impl CreatureTask {
             Self::SpacewarsShip => SpacewarsShipCoursePattern::CURRICULUM.len(),
             Self::NesFalling => NesFallingCoursePattern::CURRICULUM.len(),
             Self::NesSmb => NesSmbCoursePattern::CURRICULUM.len(),
+            Self::NesContra => NesContraCoursePattern::CURRICULUM.len(),
         }
     }
 
@@ -3174,6 +3183,10 @@ impl CreatureTask {
                 .into_iter()
                 .map(CoursePattern::NesSmb)
                 .collect(),
+            Self::NesContra => NesContraCoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::NesContra)
+                .collect(),
         }
     }
 
@@ -3188,6 +3201,7 @@ impl CreatureTask {
             }
             Self::NesFalling => CoursePattern::NesFalling(NesFallingCoursePattern::FallingSurvive),
             Self::NesSmb => CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1),
+            Self::NesContra => CoursePattern::NesContra(NesContraCoursePattern::ContraStage1),
         }
     }
 }
@@ -3846,6 +3860,222 @@ impl NesSmbCoursePattern {
     }
 }
 
+/// Curriculum tiers for external user-supplied Contra (US NTSC NES) training.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NesContraCoursePattern {
+    /// Tier 0: Stage 1 — Jungle (horizontal outdoor, water, bridges, Defense Wall boss).
+    #[default]
+    #[serde(rename = "contra-1")]
+    ContraStage1,
+    /// Tier 1: Stage 2 — Base 1 (pseudo-3D indoor corridor, wall cores, Boss Eye).
+    #[serde(rename = "contra-2")]
+    ContraStage2,
+    /// Tier 2: Stage 3 — Waterfall (vertical climb, moving rock platforms, Dragon boss).
+    #[serde(rename = "contra-3")]
+    ContraStage3,
+    /// Tier 3: Stage 4 — Base 2 (pseudo-3D indoor corridor, plated cores, Godomuga twin boss).
+    #[serde(rename = "contra-4")]
+    ContraStage4,
+    /// Tier 4: Stage 5 — Snow Field (tanks, ice grenades, Alien Carrier UFO boss).
+    #[serde(rename = "contra-5")]
+    ContraStage5,
+    /// Tier 5: Stage 6 — Energy Zone (solid walls, fire beams, Giant Boss Soldier).
+    #[serde(rename = "contra-6")]
+    ContraStage6,
+    /// Tier 6: Stage 7 — Hangar (claws, spiked walls, mine carts, Armored Door & mortars).
+    #[serde(rename = "contra-7")]
+    ContraStage7,
+    /// Tier 7: Stage 8 — Alien's Lair (alien swarm, final Alien Heart Gomeramos King boss).
+    #[serde(rename = "contra-8")]
+    ContraStage8,
+    /// Tier 8: 2-stage gauntlet starting from any of Stages 1–7 (tests transitions & weapon carry-over).
+    #[serde(rename = "contra-gauntlet")]
+    ContraGauntlet,
+    /// Tier 9: Full 1-life 8-stage clear (Stages 1 → 8 consecutively from Jungle through Alien Heart).
+    #[serde(rename = "contra-full-game")]
+    ContraFullGame,
+}
+
+impl NesContraCoursePattern {
+    pub const CURRICULUM: [Self; 10] = [
+        Self::ContraStage1,
+        Self::ContraStage2,
+        Self::ContraStage3,
+        Self::ContraStage4,
+        Self::ContraStage5,
+        Self::ContraStage6,
+        Self::ContraStage7,
+        Self::ContraStage8,
+        Self::ContraGauntlet,
+        Self::ContraFullGame,
+    ];
+
+    pub const ALL: [Self; 10] = Self::CURRICULUM;
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::ContraStage1 => 0,
+            Self::ContraStage2 => 1,
+            Self::ContraStage3 => 2,
+            Self::ContraStage4 => 3,
+            Self::ContraStage5 => 4,
+            Self::ContraStage6 => 5,
+            Self::ContraStage7 => 6,
+            Self::ContraStage8 => 7,
+            Self::ContraGauntlet => 8,
+            Self::ContraFullGame => 9,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::ContraStage1),
+            1 => Some(Self::ContraStage2),
+            2 => Some(Self::ContraStage3),
+            3 => Some(Self::ContraStage4),
+            4 => Some(Self::ContraStage5),
+            5 => Some(Self::ContraStage6),
+            6 => Some(Self::ContraStage7),
+            7 => Some(Self::ContraStage8),
+            8 => Some(Self::ContraGauntlet),
+            9 => Some(Self::ContraFullGame),
+            _ => None,
+        }
+    }
+
+    /// 1-based Contra stage (`1..=8`) booted for this tier and case seed.
+    /// Uses an independent SplitMix64 finalizer for `ContraGauntlet` so start
+    /// stage sampling is uncorrelated with upstream `seed % mix.len()`.
+    pub const fn start_stage(self, seed: u64) -> u8 {
+        let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let mixed = z ^ (z >> 31);
+        match self {
+            Self::ContraStage1 | Self::ContraFullGame => 1,
+            Self::ContraStage2 => 2,
+            Self::ContraStage3 => 3,
+            Self::ContraStage4 => 4,
+            Self::ContraStage5 => 5,
+            Self::ContraStage6 => 6,
+            Self::ContraStage7 => 7,
+            Self::ContraStage8 => 8,
+            Self::ContraGauntlet => (mixed % 7) as u8 + 1,
+        }
+    }
+
+    pub const fn has_multiple_stages(self) -> bool {
+        matches!(self, Self::ContraGauntlet)
+    }
+
+    /// Number of consecutive stages Bill must clear to finish an episode on this tier.
+    pub const fn stages_to_clear(self) -> u8 {
+        match self {
+            Self::ContraGauntlet => 2,
+            Self::ContraFullGame => 8,
+            Self::ContraStage1
+            | Self::ContraStage2
+            | Self::ContraStage3
+            | Self::ContraStage4
+            | Self::ContraStage5
+            | Self::ContraStage6
+            | Self::ContraStage7
+            | Self::ContraStage8 => 1,
+        }
+    }
+
+    pub const fn visit_ticks(self) -> u64 {
+        match self {
+            Self::ContraStage1
+            | Self::ContraStage2
+            | Self::ContraStage3
+            | Self::ContraStage4
+            | Self::ContraStage6
+            | Self::ContraStage8 => 7_200,
+            Self::ContraStage5 | Self::ContraStage7 => 9_000,
+            Self::ContraGauntlet => 16_200,
+            Self::ContraFullGame => 54_000,
+        }
+    }
+
+    /// Active-play ticks without forward/damage progress before timing out.
+    pub const fn stall_ticks(self) -> u64 {
+        match self {
+            Self::ContraStage2 | Self::ContraStage4 => 600,
+            Self::ContraStage1
+            | Self::ContraStage3
+            | Self::ContraStage5
+            | Self::ContraStage6
+            | Self::ContraStage7
+            | Self::ContraStage8
+            | Self::ContraGauntlet
+            | Self::ContraFullGame => 480,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::ContraStage1 => "contra-1",
+            Self::ContraStage2 => "contra-2",
+            Self::ContraStage3 => "contra-3",
+            Self::ContraStage4 => "contra-4",
+            Self::ContraStage5 => "contra-5",
+            Self::ContraStage6 => "contra-6",
+            Self::ContraStage7 => "contra-7",
+            Self::ContraStage8 => "contra-8",
+            Self::ContraGauntlet => "contra-gauntlet",
+            Self::ContraFullGame => "contra-full-game",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ContraStage1 => "Jungle (T0)",
+            Self::ContraStage2 => "Base 1 (T1)",
+            Self::ContraStage3 => "Waterfall (T2)",
+            Self::ContraStage4 => "Base 2 (T3)",
+            Self::ContraStage5 => "Snow Field (T4)",
+            Self::ContraStage6 => "Energy Zone (T5)",
+            Self::ContraStage7 => "Hangar (T6)",
+            Self::ContraStage8 => "Alien's Lair (T7)",
+            Self::ContraGauntlet => "2-Stage Gauntlet (T8)",
+            Self::ContraFullGame => "Full Game 1–8 (T9)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::ContraStage1 => "S1",
+            Self::ContraStage2 => "S2",
+            Self::ContraStage3 => "S3",
+            Self::ContraStage4 => "S4",
+            Self::ContraStage5 => "S5",
+            Self::ContraStage6 => "S6",
+            Self::ContraStage7 => "S7",
+            Self::ContraStage8 => "S8",
+            Self::ContraGauntlet => "2-Stg",
+            Self::ContraFullGame => "Full",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "contra-1" | "contra_1" | "jungle" | "s1" => Some(Self::ContraStage1),
+            "contra-2" | "contra_2" | "base-1" | "base1" | "s2" => Some(Self::ContraStage2),
+            "contra-3" | "contra_3" | "waterfall" | "s3" => Some(Self::ContraStage3),
+            "contra-4" | "contra_4" | "base-2" | "base2" | "s4" => Some(Self::ContraStage4),
+            "contra-5" | "contra_5" | "snow-field" | "snow" | "s5" => Some(Self::ContraStage5),
+            "contra-6" | "contra_6" | "energy-zone" | "energy" | "s6" => Some(Self::ContraStage6),
+            "contra-7" | "contra_7" | "hangar" | "s7" => Some(Self::ContraStage7),
+            "contra-8" | "contra_8" | "aliens-lair" | "lair" | "s8" => Some(Self::ContraStage8),
+            "contra-gauntlet" | "contra_gauntlet" | "gauntlet" => Some(Self::ContraGauntlet),
+            "contra-full-game" | "contra_full_game" | "contra-full" => Some(Self::ContraFullGame),
+            _ => None,
+        }
+    }
+}
+
 /// Unified course pattern across all creature training tasks.
 /// Uses `#[serde(untagged)]` because each task's pattern slugs are disjoint,
 /// preserving exact wire/checkpoint compatibility for Clock Duck runs.
@@ -3859,6 +4089,7 @@ pub enum CoursePattern {
     SpacewarsShip(SpacewarsShipCoursePattern),
     NesFalling(NesFallingCoursePattern),
     NesSmb(NesSmbCoursePattern),
+    NesContra(NesContraCoursePattern),
 }
 
 impl Default for CoursePattern {
@@ -3877,6 +4108,7 @@ impl CoursePattern {
             Self::SpacewarsShip(_) => CreatureTask::SpacewarsShip,
             Self::NesFalling(_) => CreatureTask::NesFalling,
             Self::NesSmb(_) => CreatureTask::NesSmb,
+            Self::NesContra(_) => CreatureTask::NesContra,
         }
     }
 
@@ -3889,6 +4121,7 @@ impl CoursePattern {
             Self::SpacewarsShip(p) => p.slug(),
             Self::NesFalling(p) => p.slug(),
             Self::NesSmb(p) => p.slug(),
+            Self::NesContra(p) => p.slug(),
         }
     }
 
@@ -3901,6 +4134,7 @@ impl CoursePattern {
             Self::SpacewarsShip(p) => p.label(),
             Self::NesFalling(p) => p.label(),
             Self::NesSmb(p) => p.label(),
+            Self::NesContra(p) => p.label(),
         }
     }
 
@@ -3913,6 +4147,7 @@ impl CoursePattern {
             Self::SpacewarsShip(p) => Some(p.tier()),
             Self::NesFalling(p) => Some(p.tier()),
             Self::NesSmb(p) => Some(p.tier()),
+            Self::NesContra(p) => Some(p.tier()),
         }
     }
 
@@ -3950,6 +4185,10 @@ impl CoursePattern {
                 Some(p) => Some(Self::NesSmb(p)),
                 None => None,
             },
+            CreatureTask::NesContra => match NesContraCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::NesContra(p)),
+                None => None,
+            },
         }
     }
 
@@ -3961,6 +4200,7 @@ impl CoursePattern {
             .or_else(|| SpacelingCoursePattern::parse_slug(value).map(Self::Spaceling))
             .or_else(|| NesFallingCoursePattern::parse_slug(value).map(Self::NesFalling))
             .or_else(|| NesSmbCoursePattern::parse_slug(value).map(Self::NesSmb))
+            .or_else(|| NesContraCoursePattern::parse_slug(value).map(Self::NesContra))
             .or_else(|| ClockDuckCoursePattern::parse_slug(value).map(Self::ClockDuck))
     }
 
@@ -3998,6 +4238,9 @@ impl CoursePattern {
                 NesFallingCoursePattern::parse_slug(&lower).map(Self::NesFalling)
             }
             CreatureTask::NesSmb => NesSmbCoursePattern::parse_slug(&lower).map(Self::NesSmb),
+            CreatureTask::NesContra => {
+                NesContraCoursePattern::parse_slug(&lower).map(Self::NesContra)
+            }
         }
     }
 }

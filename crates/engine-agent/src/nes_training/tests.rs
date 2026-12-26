@@ -1,15 +1,22 @@
 use super::{
-    FallingAdapter, NesEpisode, NesFallingCase, NesSmbCase, SmbAdapter,
+    ContraAdapter, FallingAdapter, NesContraCase, NesEpisode, NesFallingCase, NesSmbCase,
+    SmbAdapter,
+    contra::{
+        self, bg_collision_code as contra_bg_collision_code, discover_contra_rom_in_dir_matching,
+        format_rom_identity as format_contra_rom_identity, is_contra_cartridge,
+        verify_rom_identity as verify_contra_rom_identity,
+    },
     smb::{self, SmbTileKind},
 };
 use crate::{
-    creature_task::{CreatureCase, EpisodeDriver},
+    creature_task::{CreatureAction, CreatureCase, EpisodeDriver},
     duck_recipe::{self, Reference},
     trainer::{Trainer, TrainerConfig},
 };
 use engine_common::{
-    ClockDuckOutcome, CoursePattern, CreatureTask, NesFallingCoursePattern, NesSmbCoursePattern,
-    brain_controls::CreatureControls,
+    ClockDuckOutcome, CoursePattern, CreatureTask, NesContraCoursePattern, NesFallingCoursePattern,
+    NesSmbCoursePattern,
+    brain_controls::{ContraControls, CreatureControls},
 };
 use engine_nes::{ControllerButtons, VideoOutput, test_rom::NromBuilder};
 use engine_rapier::world::polar::policy::{CreatureObservation, ObjectKind};
@@ -1826,5 +1833,914 @@ fn smb_progress_percent_accounts_for_world1_review_slot() {
     assert!(
         t5_pct < 23.0,
         "T5 batch with 12.5 review checkpoints must reflect World 1 review weighting (~22.2%), got {t5_pct:.2}%"
+    );
+}
+
+#[test]
+fn contra_controls_case_serde_and_gauntlet_sampling_cover_all_stages() {
+    assert_eq!(
+        ContraAdapter::controls_to_nes_buttons(ContraControls {
+            move_x_milli: 0,
+            aim_y_milli: 0,
+            jump: false,
+            fire: false,
+        }),
+        ControllerButtons::NONE
+    );
+    assert_eq!(
+        ContraAdapter::controls_to_nes_buttons(ContraControls {
+            move_x_milli: 800,
+            aim_y_milli: 900,
+            jump: true,
+            fire: true,
+        }),
+        ControllerButtons::RIGHT
+            | ControllerButtons::UP
+            | ControllerButtons::A
+            | ControllerButtons::B
+    );
+    assert_eq!(
+        ContraAdapter::controls_to_nes_buttons(ContraControls {
+            move_x_milli: -600,
+            aim_y_milli: -700,
+            jump: true,
+            fire: false,
+        }),
+        ControllerButtons::LEFT | ControllerButtons::DOWN | ControllerButtons::A
+    );
+
+    // Every curriculum tier roundtrips through untagged CoursePattern serde.
+    for (idx, pattern) in NesContraCoursePattern::ALL.into_iter().enumerate() {
+        assert_eq!(pattern.tier() as usize, idx);
+        assert_eq!(NesContraCoursePattern::from_tier(idx as u8), Some(pattern));
+        let unified = CoursePattern::NesContra(pattern);
+        let json = serde_json::to_string(&unified).unwrap();
+        let parsed: CoursePattern = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, unified);
+        assert_eq!(CoursePattern::parse_slug(pattern.slug()), Some(unified));
+    }
+
+    // ContraGauntlet samples all 7 starting stages (1..=7) across uncorrelated seeds.
+    let mut seen_stages = [false; 8];
+    for seed in 0..200_u64 {
+        let stage = NesContraCoursePattern::ContraGauntlet.start_stage(seed);
+        assert!((1..=7).contains(&stage));
+        seen_stages[stage as usize] = true;
+    }
+    assert!(
+        (1..=7).all(|s| seen_stages[s]),
+        "ContraGauntlet must sample all starting stages 1..=7, got {seen_stages:?}"
+    );
+
+    let case = CreatureCase::NesContra(NesContraCase::seeded(
+        17,
+        NesContraCoursePattern::ContraStage3,
+        true,
+    ));
+    let raw = serde_json::to_string(&case).unwrap();
+    let decoded: CreatureCase = serde_json::from_str(&raw).unwrap();
+    assert_eq!(decoded, case);
+    assert_eq!(decoded.task(), CreatureTask::NesContra);
+}
+
+#[test]
+fn contra_bg_collision_matches_scroll_and_nametable_wrap() {
+    let mut ram = [0_u8; 2048];
+    // Horizontal scroll = 200, vertical scroll = 0xE0 (standard horizontal level), PPUCTRL NT = 0.
+    ram[0x00fc] = 0xe0;
+    ram[0x00fd] = 200;
+    ram[0x00ff] = 0x00;
+
+    // For screen_y = 0x40 (64): 0x40 + 0xE0 = 0x120 (carry=1) -> +0x10 = 0x30 -> row_part = (0x30>>2)&0x3c = 0x0c.
+    // For screen_x = 0x10 (16): 16 + 200 = 216 (no carry, NT 0) -> col_tile = 13 -> byte_off = 0x0c | 3 = 0x0f, sub_col = 1 -> bits 4..5.
+    ram[0x0680 + 0x0f] = 0b00_01_00_00; // floor (1)
+    assert_eq!(contra_bg_collision_code(&ram, 0x10, 0x40), 1);
+
+    // For screen_x = 0x50 (80): 80 + 200 = 280 -> x_nt = 24 (carry=1 -> NT 1 -> +0x40), col_tile = 1 -> byte_off = 0x4c, sub_col = 1.
+    ram[0x0680 + 0x4c] = 0b00_11_00_00; // solid (3)
+    assert_eq!(contra_bg_collision_code(&ram, 0x50, 0x40), 3);
+
+    // Water code (2) at screen_x = 0x00 (x_nt = 200, col_tile = 12, byte_off = 0x0f, sub_col = 0 -> bits 6..7).
+    ram[0x0680 + 0x0f] |= 0b10_00_00_00;
+    assert_eq!(contra_bg_collision_code(&ram, 0x00, 0x40), 2);
+
+    // Below 0xE0 always returns empty (0).
+    assert_eq!(contra_bg_collision_code(&ram, 0x00, 0xe0), 0);
+}
+
+#[test]
+fn contra_observation_encodes_outdoor_vertical_and_indoor_entities_and_filters_spawners() {
+    // 1. Outdoor Stage 1 (Jungle): floor, shootable soldier, enemy bullet, weapon falcon,
+    //    Plated Door boss, player bullet, and Exploding Bridge spawner (must be filtered!).
+    let mut ram = [0_u8; 2048];
+    ram[0x0018] = 5; // GAME_ROUTINE_INDEX
+    ram[0x002c] = 4; // LEVEL_ROUTINE_INDEX
+    ram[0x0030] = 0; // Stage 1 Jungle
+    ram[0x0040] = 0; // outdoor
+    ram[0x0041] = 0; // horizontal
+    ram[0x0058] = 0xff; // boss screen active
+    ram[0x0090] = 1; // normal play
+    ram[0x00aa] = 0x13; // Spread + Rapid
+    ram[0x00c2] = 1; // aiming up-right
+    ram[0x00fc] = 0xe0;
+    ram[0x0334] = 96; // Bill X
+    ram[0x031a] = 160; // Bill Y
+    for b in &mut ram[0x0680..0x0700] {
+        *b = 0b01_01_01_01;
+    }
+    // Slot 0: Soldier ($05)
+    ram[0x04b8] = 1;
+    ram[0x0528] = 0x05;
+    ram[0x033e] = 160;
+    ram[0x0324] = 160;
+    ram[0x0598] = 0x00;
+    // Slot 1: Bullet ($01)
+    ram[0x04b8 + 1] = 1;
+    ram[0x0528 + 1] = 0x01;
+    ram[0x033e + 1] = 140;
+    ram[0x0324 + 1] = 156;
+    ram[0x0598 + 1] = 0x80;
+    // Slot 2: Weapon Item ($00)
+    ram[0x04b8 + 2] = 1;
+    ram[0x0528 + 2] = 0x00;
+    ram[0x033e + 2] = 120;
+    ram[0x0324 + 2] = 120;
+    // Slot 3: Plated Door Boss ($11)
+    ram[0x04b8 + 3] = 1;
+    ram[0x0528 + 3] = 0x11;
+    ram[0x033e + 3] = 224;
+    ram[0x0324 + 3] = 144;
+    ram[0x0578 + 3] = 32;
+    // Slot 4: Exploding Bridge ($12) — must be filtered out as non-entity spawner.
+    ram[0x04b8 + 4] = 1;
+    ram[0x0528 + 4] = 0x12;
+    ram[0x033e + 4] = 110;
+    ram[0x0324 + 4] = 176;
+    // Player 1 active bullet
+    ram[0x0388] = 4; // Spread bullet
+    ram[0x03c8] = 128;
+    ram[0x03b8] = 148;
+    ram[0x0448] = 0; // P1 owner
+
+    let adapter = ContraAdapter::new(NesContraCoursePattern::ContraStage1);
+    let mut obs = CreatureObservation::default();
+    adapter
+        .encode_ram_into(
+            &ram,
+            60,
+            ContraControls {
+                move_x_milli: 1000,
+                aim_y_milli: 500,
+                jump: false,
+                fire: true,
+            },
+            &mut obs,
+        )
+        .unwrap();
+
+    // Check prev controls in self_goal[27..31] and contra_extras flags.
+    assert!((obs.self_goal[27] - 1.0).abs() < 1e-4);
+    assert!((obs.self_goal[28] - 0.5).abs() < 1e-4);
+    assert_eq!(obs.self_goal[29], 0.0);
+    assert_eq!(obs.self_goal[30], 1.0);
+    assert!((obs.contra_extras[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4);
+    assert!((obs.contra_extras[1] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4);
+    assert_eq!(obs.contra_extras[6], 1.0); // weapon_spread
+    assert_eq!(obs.contra_extras[7], 1.0); // rapid_fire
+    assert_eq!(obs.contra_extras[11], 1.0); // boss_active
+
+    let present: Vec<_> = obs.objects.iter().filter(|r| r[0] > 0.5).collect();
+    assert_eq!(
+        present.len(),
+        5,
+        "spawner $12 should be excluded; expected 5 objects"
+    );
+    assert!(
+        present
+            .iter()
+            .any(|r| r[ObjectKind::OtherSolid as usize] > 0.5 && r[16] > 0.5 && r[17] > 0.5)
+    );
+    assert!(
+        present
+            .iter()
+            .any(|r| r[ObjectKind::Sun as usize] > 0.5 && r[16] > 0.5)
+    );
+    assert!(
+        present
+            .iter()
+            .any(|r| r[ObjectKind::Planet as usize] > 0.5 && r[16] < 0.5)
+    );
+    assert!(
+        present
+            .iter()
+            .any(|r| r[ObjectKind::ClockExit as usize] > 0.5)
+    );
+    assert!(
+        present
+            .iter()
+            .any(|r| r[ObjectKind::ClockEntrance as usize] > 0.5)
+    );
+
+    // 2. Indoor Base 1 cleared room exposes exit beacon and `is_indoor` / `indoor_cleared`.
+    let mut indoor = [0_u8; 2048];
+    indoor[0x0018] = 5;
+    indoor[0x002c] = 4;
+    indoor[0x0030] = 1; // Stage 2 Base 1
+    indoor[0x0037] = 0x80; // INDOOR_SCREEN_CLEARED
+    indoor[0x0040] = 1; // indoor
+    indoor[0x0090] = 1;
+    indoor[0x0334] = 128;
+    indoor[0x031a] = 168;
+    // Invisible indoor soldier generator ($19) must not appear.
+    indoor[0x04b8] = 1;
+    indoor[0x0528] = 0x19;
+    let base_adapter = ContraAdapter::new(NesContraCoursePattern::ContraStage2);
+    let mut obs_in = CreatureObservation::default();
+    base_adapter
+        .encode_ram_into(&indoor, 10, ContraControls::default(), &mut obs_in)
+        .unwrap();
+    assert_eq!(obs_in.contra_extras[8], 1.0); // is_indoor
+    assert_eq!(obs_in.contra_extras[10], 1.0); // indoor_cleared
+    let in_present: Vec<_> = obs_in.objects.iter().filter(|r| r[0] > 0.5).collect();
+    assert_eq!(in_present.len(), 1);
+    assert!(in_present[0][ObjectKind::ClockExit as usize] > 0.5);
+}
+
+#[test]
+fn contra_progress_tracks_scroll_boss_hp_and_multi_stage_clears() {
+    let mut ram = [0_u8; 2048];
+    ram[0x0018] = 5;
+    ram[0x002c] = 4;
+    ram[0x0030] = 0; // Stage 1 Jungle
+    ram[0x0032] = 2; // lives
+    ram[0x0090] = 1; // active
+    ram[0x0334] = 48;
+
+    let mut adapter = ContraAdapter::new(NesContraCoursePattern::ContraStage1);
+    adapter.reset_from_ram(&ram);
+
+    // Advance 3 screens horizontally.
+    ram[0x0064] = 3;
+    ram[0x0065] = 64;
+    let p1 = adapter.update_from_ram(&ram, 100);
+    assert!(p1.outcome.is_none());
+    assert!(p1.crossings >= 1);
+
+    // Enter Defense Wall boss screen: damaging Plated Door ($11) adds monotonic progress
+    // and resets the stall counter even while scrolling is locked.
+    ram[0x0058] = 0xff;
+    ram[0x04b8] = 1;
+    ram[0x0528] = 0x11;
+    ram[0x0578] = 32;
+    let before_dmg = adapter.update_from_ram(&ram, 200);
+    ram[0x0578] = 16; // half boss HP dealt
+    let after_dmg = adapter.update_from_ram(&ram, 210);
+    assert!(
+        (after_dmg.crossings, after_dmg.crossing_milli)
+            > (before_dmg.crossings, before_dmg.crossing_milli),
+        "boss damage must advance progress during scroll-locked boss fight"
+    );
+
+    // Defeating the boss clears Stage 1 (`Exited`).
+    ram[0x003b] = 1; // BOSS_DEFEATED_FLAG
+    let cleared = adapter.update_from_ram(&ram, 220);
+    assert_eq!(cleared.outcome, Some(ClockDuckOutcome::Exited));
+
+    // Boss Eye (Stage 2) tracks real HP in `ENEMY_VAR_1` (`$05B8`).
+    let mut ram2 = [0_u8; 2048];
+    ram2[0x0018] = 5;
+    ram2[0x002c] = 4;
+    ram2[0x0030] = 1; // Base 1
+    ram2[0x0032] = 2;
+    ram2[0x0040] = 0x80; // indoor boss
+    ram2[0x0090] = 1;
+    ram2[0x04b8] = 1;
+    ram2[0x0528] = 0x10; // Boss Eye
+    ram2[0x0578] = 1;
+    ram2[0x05b8] = 16; // real HP
+    let mut b_adapter = ContraAdapter::new(NesContraCoursePattern::ContraStage2);
+    b_adapter.reset_from_ram(&ram2);
+    let b0 = b_adapter.update_from_ram(&ram2, 10);
+    ram2[0x05b8] = 8; // 50% HP remaining
+    let b1 = b_adapter.update_from_ram(&ram2, 20);
+    assert!(b1.crossing_milli > b0.crossing_milli);
+
+    // 1-life death terminates immediately as `Fell`.
+    ram2[0x00b4] = 1; // PLAYER_DEATH_FLAG
+    let dead = b_adapter.update_from_ram(&ram2, 25);
+    assert_eq!(dead.outcome, Some(ClockDuckOutcome::Fell));
+}
+
+#[test]
+fn contra_rom_detection_and_identity_verification_work() {
+    use engine_nes::CartridgeImage;
+
+    // Build a valid synthetic 128 KiB UxROM (Mapper 2, CHR-RAM) cartridge carrying
+    // Contra's Level 1 header signature bytes.
+    let mut bytes = vec![0_u8; 16 + 131_072];
+    bytes[0..4].copy_from_slice(b"NES\x1a");
+    bytes[4] = 8; // 8 * 16 KiB = 128 KiB PRG
+    bytes[5] = 0; // CHR-RAM
+    bytes[6] = 0x21; // Mapper 2, vertical mirroring
+    bytes[16 + 0xb321..16 + 0xb329]
+        .copy_from_slice(&[0x0b, 0x06, 0xf9, 0xff, 0x05, 0x08, 0x05, 0x08]);
+
+    let img = Arc::new(CartridgeImage::parse(&bytes).unwrap());
+    assert!(is_contra_cartridge(&img, None));
+
+    // A generic UxROM cartridge without the Contra signature is rejected even if named `contra.nes`.
+    let mut other = bytes.clone();
+    other[16 + 0xb321..16 + 0xb329].fill(0);
+    let other_img = CartridgeImage::parse(&other).unwrap();
+    assert!(!is_contra_cartridge(&other_img, Some("megaman.nes")));
+    assert!(!is_contra_cartridge(&other_img, Some("contra.nes")));
+
+    let id = format_contra_rom_identity(img.identity());
+    assert!(verify_contra_rom_identity(&img, &id).is_ok());
+    assert!(verify_contra_rom_identity(&img, "131088:0000000000000000").is_err());
+
+    let dir = tempfile::tempdir().unwrap();
+    let other_named_contra = dir.path().join("fake_contra.nes");
+    std::fs::write(&other_named_contra, &other).unwrap();
+    assert!(
+        contra::resolve_rom_for_run_in_dir(Some(&other_named_contra), None, None, None).is_err(),
+        "blank Mapper 2 ROM must be rejected as an explicit Contra ROM"
+    );
+
+    // A Mapper 0 cartridge (bundled `falling.nes`) must also be rejected as an explicit Contra ROM.
+    let falling_path = dir.path().join("falling.nes");
+    std::fs::write(&falling_path, scenario_falling::FALLING_ROM).unwrap();
+    assert!(
+        contra::resolve_rom_for_run_in_dir(Some(&falling_path), None, None, None).is_err(),
+        "Mapper 0 ROM must be rejected as an explicit Contra ROM"
+    );
+
+    std::fs::write(dir.path().join("contra.nes"), &bytes).unwrap();
+    let found = discover_contra_rom_in_dir_matching(dir.path(), Some(&id)).unwrap();
+    assert_eq!(format_contra_rom_identity(found.identity()), id);
+}
+
+#[test]
+fn contra_gauntlet_waits_for_cleared_boss_flag_across_stage_transition() {
+    let mut ram = [0_u8; 2048];
+    ram[0x0018] = 5; // GAME_ROUTINE_INDEX
+    ram[0x002c] = 4; // LEVEL_ROUTINE_INDEX
+    ram[0x0030] = 0; // Stage 1
+    ram[0x0032] = 2; // lives
+    ram[0x0090] = 1; // active
+    ram[0x0334] = 48;
+
+    let mut adapter = ContraAdapter::new(NesContraCoursePattern::ContraGauntlet);
+    adapter.reset_from_ram(&ram);
+
+    // Advance and defeat Stage 1 boss at tick 3340 (`$003B = 01`).
+    ram[0x0064] = 10;
+    let _ = adapter.update_from_ram(&ram, 3300);
+    ram[0x003b] = 0x01;
+    let p_kill1 = adapter.update_from_ram(&ram, 3340);
+    assert_eq!(p_kill1.outcome, None, "Gauntlet requires 2 stage clears");
+
+    // Observed Stage 1 -> Stage 2 ROM transition: `$0030` increments while `$003B` is still `02`!
+    ram[0x003b] = 0x02;
+    let p_trans1 = adapter.update_from_ram(&ram, 3829);
+    assert_eq!(p_trans1.outcome, None);
+
+    ram[0x0030] = 1; // Stage 2 Base 1 begins while boss flag is still 0x02
+    ram[0x0040] = 1;
+    ram[0x0064] = 0;
+    ram[0x002c] = 0; // loading
+    let p_stale_flag = adapter.update_from_ram(&ram, 3830);
+    assert_eq!(
+        p_stale_flag.outcome, None,
+        "stale `$003B == 02` across Stage 1->2 transition must NOT complete Gauntlet"
+    );
+
+    // Boss flag clears on tick 3836, gameplay becomes landed & active on tick 4074.
+    ram[0x003b] = 0x00;
+    let _ = adapter.update_from_ram(&ram, 3836);
+    ram[0x002c] = 4;
+    ram[0x0090] = 1;
+    ram[0x031a] = 168; // landed in corridor
+    let p_stage2_start = adapter.update_from_ram(&ram, 4074);
+    assert_eq!(p_stage2_start.outcome, None);
+
+    // Genuine Stage 2 boss defeat completes Gauntlet cleanly.
+    ram[0x0040] = 0x80;
+    ram[0x003b] = 0x01;
+    let p_kill2 = adapter.update_from_ram(&ram, 5500);
+    assert_eq!(p_kill2.outcome, Some(ClockDuckOutcome::Exited));
+}
+
+#[test]
+fn contra_multi_stage_transition_from_long_stage5_to_stage6_never_falsely_stalls() {
+    let mut ram = [0_u8; 2048];
+    ram[0x0018] = 5;
+    ram[0x002c] = 4;
+    ram[0x0030] = 4; // Stage 5 Snow Field (long stage: 5,142+ px)
+    ram[0x0032] = 2;
+    ram[0x0090] = 1;
+    ram[0x0334] = 48;
+
+    let mut adapter = ContraAdapter::new(NesContraCoursePattern::ContraGauntlet);
+    adapter.reset_from_ram(&ram);
+
+    // Scroll 5,142 px through Stage 5 and clear Stage 5 boss.
+    ram[0x0064] = 20;
+    ram[0x0065] = 22;
+    ram[0x0334] = 48;
+    let p_s5_scroll = adapter.update_from_ram(&ram, 2000);
+    assert!(p_s5_scroll.crossings >= 10);
+
+    ram[0x0058] = 0xff;
+    ram[0x003b] = 1;
+    let p_s5_clear = adapter.update_from_ram(&ram, 2200);
+    assert_eq!(p_s5_clear.outcome, None);
+
+    // Transition to Stage 6 Energy Zone and land cleanly.
+    ram[0x0030] = 5;
+    ram[0x0058] = 0;
+    ram[0x0064] = 0;
+    ram[0x0065] = 0;
+    ram[0x0334] = 48;
+    ram[0x003b] = 0;
+    let _ = adapter.update_from_ram(&ram, 2500);
+    let p_s6_start = adapter.update_from_ram(&ram, 2510);
+    assert_eq!(p_s6_start.outcome, None);
+    let start_total = (p_s6_start.crossings, p_s6_start.crossing_milli);
+
+    // Move steadily forward 480 px over 600 ticks (> default 360-tick stall window).
+    let mut last = p_s6_start;
+    for step in 1..=600_u64 {
+        let px = (step * 480) / 600;
+        let total_x = 48 + px;
+        ram[0x0064] = (total_x / 256) as u8;
+        ram[0x0065] = (total_x % 256) as u8;
+        ram[0x0334] = 0;
+        last = adapter.update_from_ram(&ram, 2510 + step);
+        assert_eq!(
+            last.outcome, None,
+            "sustained movement on Stage 6 after long Stage 5 must not stall (step={step})"
+        );
+    }
+    assert!(
+        (last.crossings, last.crossing_milli) > start_total,
+        "Stage 6 movement must continue advancing total progress smoothly"
+    );
+}
+
+#[test]
+fn contra_base1_boss_phases_and_stage4_replenishing_core_never_plateau_or_stall() {
+    // 1. Base 1 Boss Room (`level = 1, loc = 0x80`): destroying all 4 Wall Plating pieces ($0A)
+    //    must reserve Phase 2 budget for the Boss Eye ($10, ENEMY_VAR_1 = 16 -> 0), and each
+    //    Boss Eye hit must advance progress and reset stall accounting.
+    let mut ram = [0_u8; 2048];
+    ram[0x0018] = 5;
+    ram[0x002c] = 4;
+    ram[0x0030] = 1; // Stage 2 Base 1
+    ram[0x0032] = 2;
+    ram[0x0040] = 0x80; // indoor boss room
+    ram[0x0064] = 5;
+    ram[0x0090] = 1;
+    ram[0x0334] = 128;
+    ram[0x031a] = 201;
+
+    // 4 plating pieces (10 HP each) + Boss Eye slot waiting with VAR_1 = 0.
+    for slot in 0..4 {
+        ram[0x04b8 + slot] = 2;
+        ram[0x0528 + slot] = 0x0a;
+        ram[0x0578 + slot] = 10;
+    }
+    ram[0x04b8 + 4] = 1;
+    ram[0x0528 + 4] = 0x10; // Boss Eye
+    ram[0x0578 + 4] = 0xf0;
+    ram[0x05b8 + 4] = 0; // VAR_1 still 0 before plating falls
+
+    let mut adapter = ContraAdapter::new(NesContraCoursePattern::ContraStage2);
+    adapter.reset_from_ram(&ram);
+    let p_init = adapter.update_from_ram(&ram, 100);
+
+    // Destroy all 4 wall plating pieces.
+    for slot in 0..4 {
+        ram[0x04b8 + slot] = 0;
+        ram[0x0578 + slot] = 0;
+    }
+    ram[0x0087] = 4; // WALL_PLATING_DESTROYED
+    let p_after_plating = adapter.update_from_ram(&ram, 400);
+    assert!(
+        (p_after_plating.crossings, p_after_plating.crossing_milli)
+            > (p_init.crossings, p_init.crossing_milli),
+        "destroying boss wall plating must earn Phase 1 progress"
+    );
+
+    // Boss Eye initializes with 16 HP at tick 1542; damage it down over >700 ticks (past 360-tick stall).
+    ram[0x0578 + 4] = 1;
+    ram[0x05b8 + 4] = 16;
+    let p_eye_spawn = adapter.update_from_ram(&ram, 500);
+    assert_eq!(p_eye_spawn.outcome, None);
+
+    let mut tick = 500_u64;
+    let mut prev_prog = (p_eye_spawn.crossings, p_eye_spawn.crossing_milli);
+    for hp in (1..16).rev() {
+        // Space hits by 60 ticks (1s each, 900 ticks total > 360-tick stall cutoff!).
+        for _ in 0..59 {
+            tick += 1;
+            let mid = adapter.update_from_ram(&ram, tick);
+            assert_eq!(mid.outcome, None, "active Boss Eye fight must not stall");
+        }
+        tick += 1;
+        ram[0x05b8 + 4] = hp;
+        let cur = adapter.update_from_ram(&ram, tick);
+        assert_eq!(cur.outcome, None);
+        let cur_prog = (cur.crossings, cur.crossing_milli);
+        assert!(
+            cur_prog > prev_prog,
+            "Boss Eye HP drop to {hp} must strictly advance progress ({prev_prog:?} -> {cur_prog:?})"
+        );
+        prev_prog = cur_prog;
+    }
+    ram[0x05b8 + 4] = 0;
+    ram[0x003b] = 1;
+    let cleared = adapter.update_from_ram(&ram, tick + 10);
+    assert_eq!(cleared.outcome, Some(ClockDuckOutcome::Exited));
+
+    // 2. Stage 4 indoor corridor with a plated replenishing core: damaging through
+    //    regeneration resets stall without stalling out.
+    let mut ram4 = [0_u8; 2048];
+    ram4[0x0018] = 5;
+    ram4[0x002c] = 4;
+    ram4[0x0030] = 3; // Stage 4 Base 2
+    ram4[0x0032] = 2;
+    ram4[0x0040] = 1; // indoor corridor
+    ram4[0x0090] = 1;
+    ram4[0x031a] = 168;
+    ram4[0x04b8] = 2;
+    ram4[0x0528] = 0x14; // Core
+    ram4[0x0578] = 16;
+
+    let mut a4 = ContraAdapter::new(NesContraCoursePattern::ContraStage4);
+    a4.reset_from_ram(&ram4);
+    let _ = a4.update_from_ram(&ram4, 1);
+
+    // Damage core 16 -> 10, then core replenishes back to 16, then Bill shoots it down over 500 ticks.
+    ram4[0x0578] = 10;
+    let p_dmg1 = a4.update_from_ram(&ram4, 100);
+    ram4[0x0578] = 16; // replenished
+    let _ = a4.update_from_ram(&ram4, 200);
+    let mut t4 = 200_u64;
+    for hp in [14_u8, 12, 10, 8, 6, 4, 2, 0] {
+        for _ in 0..80 {
+            t4 += 1;
+            let p = a4.update_from_ram(&ram4, t4);
+            assert_eq!(
+                p.outcome, None,
+                "active damage on replenishing core must not stall at t={t4}"
+            );
+        }
+        t4 += 1;
+        ram4[0x0578] = hp;
+        let p = a4.update_from_ram(&ram4, t4);
+        assert_eq!(p.outcome, None);
+    }
+    ram4[0x0037] = 1; // INDOOR_SCREEN_CLEARED
+    let p_clear_room = a4.update_from_ram(&ram4, t4 + 1);
+    assert!(p_clear_room.crossing_milli > p_dmg1.crossing_milli);
+}
+
+#[test]
+fn contra_indoor_boss_room_floor_and_indoor_jump_grounding() {
+    // 1. Base 1 boss room (`loc = 0x80`, Bill standing at Y=201) must NOT place Bill inside the floor.
+    let mut boss_ram = [0_u8; 2048];
+    boss_ram[0x0018] = 5;
+    boss_ram[0x002c] = 4;
+    boss_ram[0x0030] = 1;
+    boss_ram[0x0040] = 0x80;
+    boss_ram[0x0090] = 1;
+    boss_ram[0x0334] = 128;
+    boss_ram[0x031a] = 201;
+
+    let adapter = ContraAdapter::new(NesContraCoursePattern::ContraStage2);
+    let mut obs = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&boss_ram, 50, ContraControls::default(), &mut obs)
+        .unwrap();
+    let non_zero_rays = obs
+        .geometry
+        .rays
+        .iter()
+        .filter(|r| r[0] > 0.5 && r[1] > 0.05)
+        .count();
+    let miss_rays = obs.geometry.rays.iter().filter(|r| r[0] < 0.5).count();
+    assert!(
+        non_zero_rays + miss_rays > 64,
+        "indoor boss room player at Y=201 must stand above the floor (non_zero={non_zero_rays}, miss={miss_rays})"
+    );
+    assert_eq!(obs.self_goal[18], 1.0, "standing in boss room is grounded");
+
+    // 2. Jumping in an indoor corridor (`PLAYER_JUMP_STATUS = 0x11`, Y=128) must report airborne (`0.0`).
+    let mut jump_ram = [0_u8; 2048];
+    jump_ram[0x0018] = 5;
+    jump_ram[0x002c] = 4;
+    jump_ram[0x0030] = 1;
+    jump_ram[0x0040] = 1;
+    jump_ram[0x0090] = 1;
+    jump_ram[0x00a0] = 0x11; // jumping right
+    jump_ram[0x0334] = 128;
+    jump_ram[0x031a] = 128;
+
+    let mut obs_air = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&jump_ram, 60, ContraControls::default(), &mut obs_air)
+        .unwrap();
+    assert_eq!(
+        obs_air.self_goal[18], 0.0,
+        "airborne indoor jump must report grounded=0.0"
+    );
+    assert!(!ContraAdapter::is_ram_grounded(&jump_ram));
+}
+
+#[test]
+fn contra_stage3_vertical_grid_keeps_partially_visible_edge_rows_for_all_phases() {
+    let adapter = ContraAdapter::new(NesContraCoursePattern::ContraStage3);
+    for phase_y in 0..16_u8 {
+        let mut empty_ram = [0_u8; 2048];
+        empty_ram[0x0018] = 5;
+        empty_ram[0x002c] = 4;
+        empty_ram[0x0030] = 2; // Stage 3 Waterfall
+        empty_ram[0x0040] = 0;
+        empty_ram[0x0041] = 1; // vertical scroll
+        empty_ram[0x0090] = 1;
+        empty_ram[0x00fc] = phase_y; // VERTICAL_SCROLL
+        empty_ram[0x0334] = 128;
+        empty_ram[0x031a] = 160;
+
+        // Fill ONLY the BG_COLLISION_DATA row covering screen Y=223 (bottom visible edge).
+        let mut solid_bottom_ram = empty_ram;
+        let y_plus = 223_u16 + u16::from(phase_y);
+        let y_adj = if y_plus >= 0xf0 {
+            y_plus.wrapping_add(0x10)
+        } else {
+            y_plus
+        };
+        let row_part = ((y_adj as u8) >> 2) & 0x3c;
+        let nt_off = if y_adj >= 0x100 { 0x40 } else { 0x00 };
+        for col_byte in 0..4 {
+            solid_bottom_ram[0x0680 + nt_off + usize::from(row_part | col_byte)] = 0b01_01_01_01;
+        }
+        assert_eq!(contra_bg_collision_code(&solid_bottom_ram, 128, 223), 1);
+
+        let mut obs_empty = CreatureObservation::default();
+        let mut obs_solid = CreatureObservation::default();
+        adapter
+            .encode_ram_into(&empty_ram, 10, ContraControls::default(), &mut obs_empty)
+            .unwrap();
+        adapter
+            .encode_ram_into(
+                &solid_bottom_ram,
+                10,
+                ContraControls::default(),
+                &mut obs_solid,
+            )
+            .unwrap();
+        assert_ne!(
+            obs_empty.geometry.cells, obs_solid.geometry.cells,
+            "Stage 3 bottom-edge terrain at Y=223 must be visible in cells for vertical phase {phase_y}"
+        );
+    }
+}
+
+#[test]
+fn contra_classifies_destructible_stage3_rocks_and_filters_indoor_wall_explosions() {
+    // 1. Stage 3 Falling Rock ($13, HP=5, shootable) must classify as shootable OtherSolid, not Sun.
+    let mut ram3 = [0_u8; 2048];
+    ram3[0x0018] = 5;
+    ram3[0x002c] = 4;
+    ram3[0x0030] = 2; // Stage 3 Waterfall
+    ram3[0x0041] = 1;
+    ram3[0x0090] = 1;
+    ram3[0x0334] = 128;
+    ram3[0x031a] = 140;
+    ram3[0x04b8] = 2;
+    ram3[0x0528] = 0x13; // Falling Rock
+    ram3[0x0578] = 5; // destructible 5 HP
+    ram3[0x0598] = 0x00; // bullets & player both collide
+    ram3[0x033e] = 128;
+    ram3[0x0324] = 96;
+
+    let a3 = ContraAdapter::new(NesContraCoursePattern::ContraStage3);
+    let mut obs3 = CreatureObservation::default();
+    a3.encode_ram_into(&ram3, 20, ContraControls::default(), &mut obs3)
+        .unwrap();
+    let objs3: Vec<_> = obs3.objects.iter().filter(|r| r[0] > 0.5).collect();
+    assert_eq!(objs3.len(), 1);
+    assert!(
+        objs3[0][ObjectKind::OtherSolid as usize] > 0.5,
+        "destructible Stage 3 falling rock ($13) must encode as shootable OtherSolid"
+    );
+    assert!(
+        objs3[0][16] > 0.5,
+        "falling rock must remain a lethal hazard"
+    );
+
+    // 2. Base 1 wall destruction `$02` explosion slots (`state_width = 0x89`, `HP = 0xF0`)
+    //    must NOT be emitted as `Planet` weapon pickups.
+    let mut ram2 = [0_u8; 2048];
+    ram2[0x0018] = 5;
+    ram2[0x002c] = 4;
+    ram2[0x0030] = 1; // Base 1
+    ram2[0x0040] = 1;
+    ram2[0x0090] = 1;
+    ram2[0x0334] = 128;
+    ram2[0x031a] = 168;
+    for slot in 0..2 {
+        ram2[0x04b8 + slot] = 6; // explosion routine
+        ram2[0x0528 + slot] = 0x02;
+        ram2[0x0578 + slot] = 0xf0;
+        ram2[0x0598 + slot] = 0x89;
+        ram2[0x033e + slot] = 112 + (slot as u8) * 32;
+        ram2[0x0324 + slot] = 110;
+    }
+
+    let a2 = ContraAdapter::new(NesContraCoursePattern::ContraStage2);
+    let mut obs2 = CreatureObservation::default();
+    a2.encode_ram_into(&ram2, 30, ContraControls::default(), &mut obs2)
+        .unwrap();
+    let pickups: Vec<_> = obs2
+        .objects
+        .iter()
+        .filter(|r| r[0] > 0.5 && r[ObjectKind::Planet as usize] > 0.5)
+        .collect();
+    assert!(
+        pickups.is_empty(),
+        "Base 1 `$02` wall-explosion slots must not be emitted as weapon pickups"
+    );
+}
+
+#[test]
+fn contra_progress_percent_is_order_invariant_and_accounts_for_review_slots() {
+    use crate::remote::catalog::continuous_progress_percent_from_terms;
+
+    let mix_a = [
+        CoursePattern::NesContra(NesContraCoursePattern::ContraStage1),
+        CoursePattern::NesContra(NesContraCoursePattern::ContraFullGame),
+    ];
+    let mix_b = [
+        CoursePattern::NesContra(NesContraCoursePattern::ContraFullGame),
+        CoursePattern::NesContra(NesContraCoursePattern::ContraStage1),
+    ];
+    let terms = [0.0, 7.0, 0.0, 0.0, 0.0, 1200.0];
+    let pct_a = continuous_progress_percent_from_terms(
+        CreatureTask::NesContra,
+        2,
+        None,
+        &mix_a,
+        false,
+        terms,
+        0.95,
+    );
+    let pct_b = continuous_progress_percent_from_terms(
+        CreatureTask::NesContra,
+        2,
+        None,
+        &mix_b,
+        false,
+        terms,
+        0.95,
+    );
+    assert!(
+        (pct_a - pct_b).abs() < 1e-9,
+        "mixed Contra progress must be order-invariant ({pct_a} vs {pct_b})"
+    );
+
+    // On auto-curriculum T8 Gauntlet (cases=6: 4 primary 2-stage + 2 review 1-stage -> 70/6 legs/visit),
+    // earning 70 total legs across 6 non-exiting visits approaches the partial cap cleanly.
+    let t8_pct = continuous_progress_percent_from_terms(
+        CreatureTask::NesContra,
+        6,
+        Some(8),
+        &[CoursePattern::NesContra(
+            NesContraCoursePattern::ContraGauntlet,
+        )],
+        true,
+        [0.0, 35.0, 0.0, 0.0, 0.0, 3000.0],
+        0.95,
+    );
+    assert!(
+        (t8_pct - 50.0).abs() < 0.1,
+        "T8 Gauntlet with 35/70 expected legs should report 50%, got {t8_pct:.2}%"
+    );
+
+    // On auto-curriculum T9 Full Game (cases=6: 4*56 + 1*14 + 1*7 = 245 legs total across 6 visits),
+    // earning 122.5 total legs across 6 non-exiting visits should report 50%.
+    let t9_pct = continuous_progress_percent_from_terms(
+        CreatureTask::NesContra,
+        6,
+        Some(9),
+        &[CoursePattern::NesContra(
+            NesContraCoursePattern::ContraFullGame,
+        )],
+        true,
+        [0.0, 122.5, 0.0, 0.0, 0.0, 6000.0],
+        0.95,
+    );
+    assert!(
+        (t9_pct - 50.0).abs() < 0.1,
+        "T9 Full Game with 122.5/245 expected legs should report 50%, got {t9_pct:.2}%"
+    );
+}
+
+#[test]
+#[ignore = "Requires external local US NTSC contra.nes ROM"]
+fn contra_real_rom_boots_all_8_stages_and_observes_cleanly() {
+    let rom = contra::resolve_rom().expect("local contra.nes ROM available");
+    let patterns = [
+        (1_u8, NesContraCoursePattern::ContraStage1),
+        (2, NesContraCoursePattern::ContraStage2),
+        (3, NesContraCoursePattern::ContraStage3),
+        (4, NesContraCoursePattern::ContraStage4),
+        (5, NesContraCoursePattern::ContraStage5),
+        (6, NesContraCoursePattern::ContraStage6),
+        (7, NesContraCoursePattern::ContraStage7),
+        (8, NesContraCoursePattern::ContraStage8),
+    ];
+
+    for (stage, pattern) in patterns {
+        let case = NesContraCase::seeded(7, pattern, false);
+        let mut ep = NesEpisode::new_contra_with_rom(
+            case,
+            EpisodeDriver::Scripted,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap_or_else(|e| panic!("Stage {stage} failed to boot: {e}"));
+
+        assert!(
+            ep.controls_active(),
+            "Stage {stage} should hand over in active play"
+        );
+        let ram = ep.machine().bus().ram();
+        assert_eq!(
+            ram[0x0030],
+            stage - 1,
+            "Stage {stage} CURRENT_LEVEL mismatch"
+        );
+
+        let mut obs = CreatureObservation::default();
+        ep.observation_into(&mut obs).unwrap();
+        let active_cells = obs.geometry.cells.iter().filter(|c| c[0] > 0.0).count();
+        let hit_rays = obs.geometry.rays.iter().filter(|r| r[0] > 0.5).count();
+        assert!(
+            hit_rays > 0,
+            "Stage {stage} polar rays should hit stage surfaces"
+        );
+
+        // Step 360 frames on indoor Stage 2 (to clear the $F0 core shutter delay) and 240 elsewhere.
+        let steps = if stage == 2 { 360 } else { 240 };
+        let mut last_prog = ep.progress();
+        for _ in 0..steps {
+            last_prog = ep.step_headless_action(CreatureAction::Contra(ContraControls::default()));
+            if last_prog.outcome.is_some() {
+                break;
+            }
+            ep.observation_into(&mut obs).unwrap();
+        }
+        eprintln!(
+            "Stage {stage} ({}) OK: pos=({},{}) cells={active_cells} hit_rays={hit_rays}/128 tick={} xng={} milli={} outcome={:?} indoor={} vert={}",
+            pattern.slug(),
+            ep.machine().bus().ram()[0x0334],
+            ep.machine().bus().ram()[0x031a],
+            last_prog.tick,
+            last_prog.crossings,
+            last_prog.crossing_milli,
+            last_prog.outcome,
+            obs.contra_extras[8],
+            obs.contra_extras[9],
+        );
+    }
+
+    // End-to-end 2-generation Trainer + resume smoke check with contra_controls_v1.
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = TrainerConfig::nes_contra(None);
+    cfg.population = 4;
+    cfg.islands = 2;
+    cfg.cases_per_generation = 1;
+    cfg.generations = 2;
+    cfg.workers = 2;
+    let mut trainer = Trainer::new(cfg, dir.path().to_path_buf()).unwrap();
+    let g1 = trainer.run_generation().unwrap();
+    assert_eq!(g1.summary().generation, 1);
+    assert!(g1.summary().config.rom_identity.is_some());
+    assert_eq!(g1.best.case.task(), CreatureTask::NesContra);
+    g1.best.validate_replay().unwrap();
+    drop(trainer);
+
+    let mut resumed = Trainer::resume(dir.path().to_path_buf()).unwrap();
+    let g2 = resumed.run_generation().unwrap();
+    assert_eq!(g2.summary().generation, 2);
+    g2.best.validate_replay().unwrap();
+    eprintln!(
+        "Contra Trainer smoke OK: gen1={:?} gen2={:?} rom_id={:?}",
+        g1.summary().best_terms,
+        g2.summary().best_terms,
+        g2.summary().config.rom_identity
     );
 }
