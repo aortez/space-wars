@@ -6,6 +6,11 @@ world build. Changing the preference during a round leaves the live soil,
 tissues and clock alone. A rematch rebuilds from its seed. A new match
 draws a new seed. Rebuilding with Plants Off restores ordinary terrain.
 
+The planted 10-minute round held about 60 FPS on desktop and the Pi 5.
+On the Pi 4 it reached 56.1 FPS at the median, with slower stretches
+late in the fight. The matched damage test held 60 FPS on that same
+GPU. See [results](#results) for the controls and remaining uncertainty.
+
 ## What to replay
 
 [Generate the presets](../../tools/atmosphere-presets.py) with
@@ -83,6 +88,12 @@ hard hit identical to uninterrupted play. At the tissue limit, cloning
 with all three cuts pending preserves the result in dirt Off, Round and
 Angular. Both sides account for every occupied, loose and removed cell.
 
+An additional seed 7 test keeps the identical soil under both games,
+removing just the tissue runtime from one clone. Both seats thrust,
+brake, fire shells and use their lasers. All 1,200 steps give the same
+ships, planets, debris and hard hits. Grass advances 20 times. This
+control isolates biology from the material change in the real Off/On pair.
+
 ## Run the checks
 
 ```sh
@@ -92,6 +103,13 @@ SPACEWARS_GRASS_ARTIFACTS="$out/frames" cargo test --locked --profile ci -p engi
 xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --locked --profile ci -p engine-client --test ui_control_functional -- --ignored --test-threads=1 normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings autostart_bot_matches_use_match_results_repeat_fresh_worlds_and_preserve_humans
 python3 -B -m unittest tools.tests.test_plant_qualification
 ```
+
+The [menu tests](../../crates/engine-client/src/ui_render_tests.rs)
+exercise pointer and keyboard selection. The [functional tests](../../crates/engine-client/tests/ui_control_functional/spacewars_match.rs)
+take the directional controller path through Play, pause, restart,
+new match and relaunch. [Unattended rounds](../../crates/engine-client/tests/ui_control_functional/autostart.rs)
+start with fresh planting hashes. The [host tests](../../crates/engine-client/src/host.rs)
+change a pending preference, continue playing and rebuild both ways.
 
 The [client test](../../crates/engine-client/src/planetary_grass_visual_tests.rs)
 follows an intact root beside the cut. Compare `cut-1800-0.png` with
@@ -103,7 +121,8 @@ match keeps the ordinary player cameras, which can face away from a bed.
 
 The desktop and ARM binaries came from commit
 `29a8c7a2ae1381eff7eeb9b903404384c8d4e11d`, tree
-`28966a506ed8c325d5ea37e63ba0610324efd96d`. Desktop SHA-256 prefixes
+`28966a506ed8c325d5ea37e63ba0610324efd96d`. The rebase onto #1171
+produced the identical tree at `7eb0de45`. Desktop SHA-256 prefixes
 are `f8064d081a62d7c2` (client) and `1b8cfc459acf6cbd` (CLI).
 The Pi client uses the Yocto cross toolchain with `pi-kiosk-gpu`,
 `plant-qualification`, optimization level 3, thin LTO, four codegen
@@ -147,3 +166,113 @@ Advance includes failure application, pose updates and the once-per-second
 light and physiology work. Light is nested in advance. Drawing measures
 scene construction per view. Worker physics, weapon queries, rasterization
 and GPU execution are outside those plant timers.
+
+### Results
+
+The desktop used an 800×600 software raster under Xvfb. Its FPS counts
+submissions. Other builds ran during the first pair. The Pi 4 Picade
+ran at 1024×768 and the Pi 5 HyperPixel at 800×480 with 90° rotation.
+Both used the ondemand governor, a 60 Hz target, two panes, the normal
+simulation worker and the retained GPU path (`linuxkms-femtovg`).
+`Cut SW` used `linuxkms-software` for a recovery check. Logs and
+traces are retained locally under `grass-qual-rLPV8Tr6/results`.
+
+Each pair reads **Off / On**. Times are in milliseconds. Each full
+match reached 36,000 steps. The Pis ran On first for the match and Off
+first for Cut A. The desktop reversed both orders. Opening repeats
+the first 35 wall seconds of the match, and Cut B repeats the full
+60-second cut. Both repeats reverse the initial run order and omit
+in-play screenshots (`MATCH_CAPTURE_SNAPSHOTS=0`). Each host also
+ran the 35-second opening with the key omitted.
+
+| Device | Run | FPS | UPS | Interval | Simulation | Peak bodies | Peak loose cells |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Desktop | Match | 59.5 / 59.6 | 60.2 / 60.3 | 21.49 / 17.60 | 11.81 / 5.68 | 93 / 103 | 61 / 83 |
+| Desktop | Cut A | 58.2 / 59.5 | 60.0 / 60.1 | 25.58 / 17.18 | 3.64 / 1.49 | 11 / 11 | 0 / 0 |
+| Desktop | Cut B | 60.4 / 60.3 | 60.4 / 60.4 | 16.80 / 16.79 | 0.55 / 0.82 | 11 / 11 | 0 / 0 |
+| Desktop | Opening | 60.0 / 59.5 | 60.0 / 60.2 | 16.82 / 16.89 | 0.58 / 2.16 | 10 / 10 | 0 / 0 |
+| Pi 4 | Match | 59.0 / 56.1 | 60.0 / 60.0 | 29.54 / 27.68 | 31.90 / 33.98 | 93 / 96 | 61 / 76 |
+| Pi 4 | Cut A | 60.0 / 60.0 | 60.0 / 60.0 | 17.40 / 25.06 | 4.00 / 5.14 | 11 / 11 | 0 / 0 |
+| Pi 4 | Cut B | 60.0 / 60.0 | 60.0 / 60.0 | 17.26 / 17.13 | 4.22 / 4.97 | 11 / 11 | 0 / 0 |
+| Pi 4 | Opening | 60.0 / 60.0 | 60.0 / 60.0 | 16.86 / 16.85 | 3.67 / 4.59 | 10 / 10 | 0 / 0 |
+| Pi 4 | Cut SW | 35.9 / 36.1 | 59.8 / 59.9 | 31.29 / 31.32 | 2.92 / 3.69 | 11 / 11 | 0 / 0 |
+| Pi 5 | Match | 60.1 / 60.1 | 60.1 / 60.1 | 18.28 / 16.81 | 14.17 / 14.32 | 93 / 103 | 61 / 83 |
+| Pi 5 | Cut A | 60.1 / 60.1 | 60.1 / 60.1 | 16.71 / 16.76 | 1.33 / 1.68 | 11 / 11 | 0 / 0 |
+| Pi 5 | Cut B | 60.1 / 59.8 | 60.1 / 60.1 | 16.71 / 16.74 | 1.25 / 1.73 | 11 / 11 | 0 / 0 |
+| Pi 5 | Opening | 60.2 / 60.3 | 60.2 / 60.3 | 16.77 / 16.80 | 1.02 / 1.28 | 10 / 10 | 0 / 0 |
+| Pi 5 | Cut SW | 60.1 / 60.1 | 60.1 / 60.1 | 16.70 / 16.83 | 1.14 / 1.37 | 11 / 11 | 0 / 0 |
+
+All three missing-key runs reported Off. No Off run exposed a plant
+clock, planting hash, light batch or draw counter. Every planted match
+used the same hash for its seed on all three hosts. Seed 7 reached
+42 tissues, retired 21 and finished with 21 still present. Its 600 light
+batches sampled at most 14 shoots each, with peaks of 3,066 collider
+records and 392 footprint tests across the rays of one batch. Seed 42
+had 60 batches and retained all 42 tissue slots through the cut. The
+growth policy declined 36,110 candidates in each long round and 2,386
+in each planted cut. Across the captures there were no
+reported stale supports, rejected light batches, rejected contact
+searches or rejected visibility rays.
+
+A full match with Plants Off had zero detached terrain fragments.
+The planted run peaked at one. All cuts produced one fragment with or
+without grass. The bots reached different positions and ownership
+outcomes. At time limit, each Off match split the three planets 1–2,
+while all three On matches ended 3–0. Use the fixed-input cut to compare
+like play. In the long Pi 4 match the two settings both ran at 58 FPS
+in the first 150 seconds. In the last 150 seconds the medians were
+60.0 Off and 49.9 On. Physics continued at 60 updates per second.
+
+### Where the time went
+
+These are the highest rolling p95 values in milliseconds, except for
+the last column, which uses traced KMS flips. Bot work includes sensing,
+planning and decisions. The other world work column includes terrain
+preparation. Peaks can occur at different times.
+
+| Device | Run | Callback | Physics | Other world work | Bot work | Flips at next refresh (%) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Desktop | Match | 6.88 / 4.34 | 1.58 / 0.96 | 0.66 / 0.20 | 11.14 / 5.08 | — |
+| Desktop | Cut B | 5.09 / 4.40 | 0.25 / 0.22 | 0.17 / 0.16 | — | — |
+| Pi 4 | Match | 1.10 / 1.02 | 6.36 / 6.93 | 1.81 / 1.65 | 29.15 / 30.36 | 97.14 / 89.27 |
+| Pi 4 | Cut B | 0.49 / 0.51 | 1.27 / 1.37 | 1.13 / 1.15 | — | 99.40 / 99.41 |
+| Pi 4 | Cut SW | 17.40 / 17.80 | 0.91 / 0.88 | 0.76 / 0.74 | — | — |
+| Pi 5 | Match | 0.40 / 0.48 | 1.93 / 2.31 | 0.60 / 0.58 | 12.90 / 12.94 | 99.83 / 99.86 |
+| Pi 5 | Cut B | 0.20 / 0.23 | 0.43 / 0.42 | 0.36 / 0.35 | — | 99.72 / 99.76 |
+| Pi 5 | Cut SW | 4.94 / 4.95 | 0.40 / 0.34 | 0.32 / 0.28 | — | — |
+
+Direct plant costs below are in **microseconds**. The first three
+columns average across all simulation steps. The last column is the
+single slowest combined track, prepare and advance sample.
+
+| Device | Run | Track | Prepare | Advance | Light per batch | Draw per view | Peak step |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Desktop | Match | 6.0 | 71.1 | 29.9 | 422.9 | 5.1 | 2902.7 |
+| Desktop | Cut B | 5.2 | 76.3 | 28.3 | 371.1 | 5.3 | 998.0 |
+| Pi 4 | Match | 34.8 | 290.6 | 190.5 | 2694.7 | 34.7 | 16834.8 |
+| Pi 4 | Cut B | 31.2 | 299.2 | 219.7 | 3251.5 | 40.7 | 7561.6 |
+| Pi 4 | Cut SW | 47.2 | 256.8 | 161.1 | 2385.1 | 34.4 | 9985.5 |
+| Pi 5 | Match | 12.6 | 117.4 | 75.8 | 1204.0 | 10.6 | 3265.2 |
+| Pi 5 | Cut B | 10.4 | 119.2 | 64.9 | 1038.8 | 9.8 | 2855.0 |
+| Pi 5 | Cut SW | 34.3 | 99.9 | 57.0 | 979.5 | 9.8 | 2187.6 |
+
+The Pi 4 averaged 0.516 ms of measured plant work per step in the full
+match. Its peak was 16.835 ms including a 15.223 ms light pass.
+That peak exceeds one frame budget by itself. The longest rolling
+frame interval p95 occurred earlier, at step 17,196, when the plant
+peak so far was 6.697 ms. The busiest bot windows exceeded 29 ms in
+both settings. A single Off/On bot pair cannot separate the cost of
+grass from the different fights, debris and cameras. On the Pi 4, eight
+of the nine Cut A flip intervals of about 50 ms or more coincided with
+screenshot polls. Without those pictures, the maximum gap fell from
+116.7 ms to 33.3 ms for both settings. Cut B held 60 FPS and more
+than 99% of traced flips landed on the next refresh in both cases.
+Keep the late-match GPU timing difference visible in [#194](https://github.com/aortez/space-wars/issues/194).
+Replaying the same late scene would be the useful next comparison.
+
+Across all 22 Pi runs the voltage alarm read zero. The Pi 4 ranged from
+64.3 to 72.1 °C and the Pi 5 from 45.2 to 50.7 °C. Peak sampled resident
+memory was 120.2 and 123.8 MiB respectively. Firmware throttle flags
+were unavailable. At about 36 FPS on the Pi 4, software rendering
+remains a recovery path. The installed client and settings hashes
+matched their pre-run values on both kiosks. Both returned to Clock.
