@@ -301,7 +301,7 @@ mod grass_policy_contract {
         }
         let old = plants.observe();
         assert_eq!(old.tissues.len(), 4);
-        let report = plants.transfer_grass(|t| match t.role {
+        let report = plants.transfer_ground_plants(|t| match t.role {
             Role::Root if t.id == root => transfer::Destination::Attached(ground, t.cell),
             Role::Root => transfer::Destination::Attached(piece, [0, 0]),
             Role::Runner => transfer::Destination::Free,
@@ -327,8 +327,9 @@ mod grass_policy_contract {
                 (prev.stores, prev.health, prev.organism)
             );
         }
-        let again =
-            plants.transfer_grass(|t| transfer::Destination::Attached(t.support.unwrap(), t.cell));
+        let again = plants.transfer_ground_plants(|t| {
+            transfer::Destination::Attached(t.support.unwrap(), t.cell)
+        });
         assert_eq!(again, transfer::Transfer::default());
         let wrong = Intent::Grow {
             parent: root,

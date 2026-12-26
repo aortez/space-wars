@@ -223,7 +223,7 @@ impl SurfaceSortieState {
         if self.planting.is_some() {
             return;
         }
-        let mut bed = Bed::empty(self.world.seed, PATCH_LIMIT);
+        let mut bed = Bed::empty(self.world.seed, PATCH_LIMIT, PATCH_LIMIT);
         let mut planting = MatchPlanting {
             patches: Vec::new(),
             skipped_planets: Vec::new(),

@@ -50,11 +50,24 @@ pub(super) fn local_position(world: &SpacewarsState, support: Support, cell: [i3
         )
 }
 
-pub(super) fn exposure(world: &SpacewarsState, t: &Tissue, availability: [u16; 2]) -> Exposure {
+pub(super) fn exposure(
+    world: &SpacewarsState,
+    t: &Tissue,
+    availability: [u16; 2],
+    moss: Option<&moss::HabitatState>,
+) -> Exposure {
     let Some(support) = t.support else {
         return Exposure::default();
     };
     if let Some(r) = field(world, support.body, availability) {
+        if t.role == Role::Moss {
+            let Some(anchor) = moss.and_then(|m| m.anchors.get(&t.id)) else {
+                return Exposure::default();
+            };
+            if moss::material(&r, anchor.source(t.cell)) != Some(anchor.material) {
+                return Exposure::default();
+            }
+        }
         return r.exposure(t);
     }
     if t.health > 0
@@ -73,9 +86,17 @@ pub(super) fn exposure(world: &SpacewarsState, t: &Tissue, availability: [u16; 2
     }
 }
 
-fn destination(world: &SpacewarsState, sample: &Sample, offset: [i32; 2]) -> Destination {
+fn destination(
+    world: &SpacewarsState,
+    sample: &Sample,
+    offset: [i32; 2],
+    surface: bool,
+) -> Destination {
     let id = sample.body.value();
     if sample.loose {
+        if surface {
+            return Destination::Free;
+        }
         return grain(world, id).map_or(Destination::Free, |s| Destination::Attached(s, offset));
     }
     let Some(r) = field(world, id, [1000; 2]) else {
@@ -85,7 +106,12 @@ fn destination(world: &SpacewarsState, sample: &Sample, offset: [i32; 2]) -> Des
         return Destination::Free;
     };
     let cell = [base.x + offset[0], base.y + offset[1]];
-    if r.soil([base.x, base.y]).is_none() {
+    let survives = if surface {
+        moss::material(&r, [base.x, base.y]) == Some(sample.material)
+    } else {
+        r.soil([base.x, base.y]).is_some()
+    };
+    if !survives {
         return Destination::Free;
     }
     if offset != [0, 0]
@@ -120,11 +146,17 @@ impl Bed {
             if body_support(&world.physics.world, physics::primary_body(body)) != Some(s) {
                 continue;
             }
+            let (material, cell) = if t.role == Role::Moss {
+                let anchor = self.moss.as_ref().unwrap().anchors[&t.id];
+                (anchor.material, anchor.source(t.cell))
+            } else {
+                (SOIL.id, t.cell)
+            };
             trace.0.push(Sample {
                 tissue: t.id,
                 body,
-                material: SOIL.id,
-                local: local_position(world, s, t.cell),
+                material,
+                local: local_position(world, s, cell),
                 loose: world.terrain.field(body).is_none(),
             });
         }
@@ -139,7 +171,7 @@ impl Bed {
     ) {
         let trace = world.terrain.plant_transfers.take().unwrap();
         let mut stale = false;
-        let changes = self.plants.transfer_grass(|t| {
+        let changes = self.plants.transfer_ground_plants(|t| {
             let support = t.support.unwrap();
             let body = PhysicsId::new(support.body);
             // A blade occupies air and rides its parent cell even if that
@@ -157,11 +189,12 @@ impl Bed {
                 return Destination::Free;
             };
             if let Some(sample) = trace.0.iter().find(|m| m.tissue == anchor.id) {
-                return destination(
-                    world,
-                    sample,
-                    [t.cell[0] - anchor.cell[0], t.cell[1] - anchor.cell[1]],
-                );
+                let offset = if t.role == Role::Moss {
+                    self.moss.as_ref().unwrap().anchors[&t.id].up
+                } else {
+                    [t.cell[0] - anchor.cell[0], t.cell[1] - anchor.cell[1]]
+                };
+                return destination(world, sample, offset, t.role == Role::Moss);
             }
             if let Some(r) = field(world, support.body, [1000; 2]) {
                 if r.assembly.plant_support() != support {
@@ -184,6 +217,9 @@ impl Bed {
         }
         for id in changes.crushed {
             self.poses.remove(&id);
+            if let Some(m) = self.moss.as_mut() {
+                m.anchors.remove(&id);
+            }
             self.crushed += 1;
             self.detached += 1;
         }
@@ -204,7 +240,16 @@ impl Bed {
             let motion = physics.motion(body).expect("reconciled grass support");
             // A new shoot can grow on a different face after a fragment
             // rolls. Its own parent link records that local direction.
-            let up = if t.role == Role::Shoot {
+            let up = if t.role == Role::Moss {
+                let m = self.moss.as_mut().unwrap();
+                m.anchors
+                    .entry(t.id)
+                    .or_insert_with(|| {
+                        let r = field(world, s.body, self.availability).unwrap();
+                        moss::anchor(&r, t.cell).expect("just admitted on a natural surface")
+                    })
+                    .up
+            } else if t.role == Role::Shoot {
                 o.connections
                     .iter()
                     .find(|(_, b)| *b == t.id)
@@ -216,7 +261,7 @@ impl Bed {
             };
             // An interpolated planet's actual rim can pass through either
             // half of a cell. Light, hits and drawing share this same foot.
-            let local = if t.role == Role::Shoot
+            let local = if matches!(t.role, Role::Shoot | Role::Moss)
                 && let Some(r) = field(world, s.body, self.availability)
                 && let Some((foot, _)) = r.geometry.project_source_surface(
                     r.terrain,
@@ -233,7 +278,7 @@ impl Bed {
                 t.id,
                 Pose {
                     position,
-                    up: vector(up).rotate_radians(motion.angle),
+                    up: vector(up).normalized().rotate_radians(motion.angle),
                     velocity: physics.velocity_at_point(body, position).unwrap(),
                     spin: motion.angular_velocity,
                 },

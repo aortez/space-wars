@@ -111,19 +111,22 @@ impl Sunlight {
             geometry.lighting_visibility(&disks, &[])?
         };
         let mut samples = Vec::new();
-        for shoot in tissues
+        for receiver in tissues
             .iter()
-            .filter(|t| t.role == Role::Shoot && t.health > 0)
+            .filter(|t| matches!(t.role, Role::Shoot | Role::Moss) && t.health > 0)
         {
-            let disk = disks
-                .iter()
-                .find(|d| d.id.1 == shoot.id)
-                .ok_or(LightingError::InvalidInput)?;
-            let (ray, direction) =
-                solar::sunlight_ray(sun, *disk).ok_or(LightingError::InvalidInput)?;
+            let (ray, direction) = if receiver.role == Role::Moss {
+                solar::receiver_ray(sun, poses[&receiver.id].position, 0., None)
+            } else {
+                disks
+                    .iter()
+                    .find(|d| d.id.1 == receiver.id)
+                    .and_then(|disk| solar::sunlight_ray(sun, *disk))
+            }
+            .ok_or(LightingError::InvalidInput)?;
             let blocker = visibility.blocker(ray);
             samples.push(ShootLight {
-                tissue: shoot.id,
+                tissue: receiver.id,
                 origin: ray.receiver.position,
                 direction,
                 endpoint: ray.endpoint.position,

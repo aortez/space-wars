@@ -122,7 +122,11 @@ impl Moss {
                     Limit::Size
                 } else if o.config.max_intents == 0 {
                     Limit::Work
-                } else if o.tissues.iter().any(|other| other.cell == cell) {
+                } else if o
+                    .tissues
+                    .iter()
+                    .any(|other| other.cell == cell && other.support == Some(self.support))
+                {
                     Limit::Occupied
                 } else if !env.support_valid(Some(self.support), cell) {
                     Limit::Support
@@ -456,6 +460,36 @@ mod moss_policy_contract {
             ),
             Err(Rejection::Invalid)
         );
+    }
+
+    #[test]
+    fn the_same_coordinates_on_another_carrier_do_not_block_a_free_site() {
+        let env = Ledge::default();
+        let mut o = placed(&env).observe();
+        let mut blade = o.tissues[0].clone();
+        blade.id = 2;
+        blade.cell = [6, 0];
+        blade.role = Role::Shoot;
+        blade.policy = grass::POLICY;
+        o.tissues.push(blade);
+        let first = |o: &Observation| moss().plan(o, &env).decisions[0].limit.clone();
+        assert_eq!(first(&o), Limit::Occupied);
+        let other = Support { body: 8, ..SUPPORT };
+        o.tissues[1].support = Some(other);
+        assert_eq!(first(&o), Limit::Proposed);
+
+        // The ledge accepts the destination, but the parent now rides a
+        // different carrier. Admission must still reject the old proposal.
+        let mut p = placed(&env);
+        p.transfer_ground_plants(|t| grass::transfer::Destination::Attached(other, t.cell));
+        let wrong = Intent::Grow {
+            parent: 1,
+            role: Role::Moss,
+            size: 1,
+            cell: [6, 0],
+            support: Some(SUPPORT),
+        };
+        assert_eq!(p.apply(&wrong, &env), Err(Rejection::Support));
     }
 
     #[test]
