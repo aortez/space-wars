@@ -270,3 +270,60 @@ fn dense_cut_pairs_use_the_same_ground_and_keep_one_clock() {
         assert!(o.severed > 0 && o.tissues.len() <= 42);
     }
 }
+
+#[test]
+fn identical_controls_over_the_same_soil_keep_the_same_flight_and_shot_history() {
+    use crate::surface_sortie::combat::SurfaceWeaponAction;
+
+    let mut game = ordinary(7);
+    game.enable_dirt_mode(DirtMode::Round);
+    game.enable_match_plants();
+    // Isolate tissue work. The real Off setting also changes the underlying
+    // material, so its bot decisions need not stay in lockstep.
+    let mut control = game.clone();
+    control.grass = None;
+    control.planting = None;
+    let mut saw_shell = false;
+    let mut saw_laser = false;
+    for tick in 0..1200 {
+        let mut actions = Vec::new();
+        for seat in 0..2 {
+            let player = PlayerId::from_index(seat).unwrap();
+            actions.push(
+                SurfaceSortieAction {
+                    primary_held: (10..140).contains(&tick),
+                    brake_held: (140..250).contains(&tick),
+                    ..Default::default()
+                }
+                .encode(player),
+            );
+            actions.push(
+                SurfaceWeaponAction {
+                    cannon: (21..160).contains(&tick),
+                    laser: (60..80).contains(&tick),
+                }
+                .encode(player),
+            );
+        }
+        for state in [&mut game, &mut control] {
+            SurfaceSortieScenario::step(state, &actions, DT);
+        }
+        saw_shell |= game
+            .world
+            .debris
+            .iter()
+            .any(|d| d.kind == DebrisKind::Shell);
+        saw_laser |= game.world.ships.iter().any(|s| s.laser_beam.is_some());
+        assert_eq!(game.tick(), tick + 1);
+        assert_eq!(game.world.ships, control.world.ships);
+        assert_eq!(game.world.debris, control.world.debris);
+        assert_eq!(game.world.shot_hits, control.world.shot_hits);
+        assert_eq!(game.planets(), control.planets());
+    }
+    assert!(saw_shell && saw_laser);
+    assert_eq!(game.grass_observation().unwrap().tick, 20);
+    assert_eq!(
+        game.terrain_diagnostics().motion_hash,
+        control.terrain_diagnostics().motion_hash
+    );
+}
