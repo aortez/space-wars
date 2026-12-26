@@ -284,6 +284,7 @@ fn install_inner(
                     "training.preview.current"
                         | "training.preview.best"
                         | "training.preview.split"
+                        | "training.preview.speed"
                         | "training.pause"
                         | "training.resume"
                         | "training.stop"
