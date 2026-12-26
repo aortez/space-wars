@@ -1507,7 +1507,6 @@ impl View {
             || w.get_training_setup()
             || w.get_duck_steering()
             || self.insights.open
-            || w.get_training_history()
             || w.get_duck_runs_open()
         {
             return;
@@ -2002,7 +2001,7 @@ impl View {
             let speed = if w.get_duck_replay_paused() {
                 0.
             } else {
-                crate::training_preview::speed(w.get_training_preview_speed())
+                [1.0, 2.0, 4.0, 0.0][w.get_training_preview_speed().rem_euclid(4) as usize]
             };
             let manual = self.pending_step;
             let pair_done = paired

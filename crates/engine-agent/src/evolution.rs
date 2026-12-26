@@ -373,10 +373,6 @@ impl<F: Clone + Ord + Serialize + DeserializeOwned> EvolutionRun<F> {
         Ok(run)
     }
 
-    pub(crate) fn runtime(&self) -> &str {
-        &self.runtime
-    }
-
     fn validate(&self) -> Result<(), EvolutionError> {
         DenseModel::new(self.template.clone())
             .map_err(error)?

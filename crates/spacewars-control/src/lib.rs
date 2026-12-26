@@ -49,8 +49,6 @@ pub enum UiScreen {
     LauncherBusy,
     #[serde(rename = "launcher.main")]
     LauncherMain,
-    #[serde(rename = "launcher.genomes")]
-    LauncherGenomes,
     #[serde(rename = "launcher.art-studio")]
     LauncherArtStudio,
     #[serde(rename = "launcher.training")]
@@ -135,7 +133,6 @@ impl UiScreen {
             Self::PauseUpdates => "pause.updates",
             Self::LauncherBusy => "launcher.busy",
             Self::LauncherMain => "launcher.main",
-            Self::LauncherGenomes => "launcher.genomes",
             Self::LauncherArtStudio => "launcher.art-studio",
             Self::LauncherTraining => "launcher.training",
             Self::LauncherSound => "launcher.sound",
@@ -180,7 +177,6 @@ impl UiScreen {
             Self::LauncherUpdates
                 | Self::LauncherBusy
                 | Self::LauncherMain
-                | Self::LauncherGenomes
                 | Self::LauncherArtStudio
                 | Self::LauncherTraining
                 | Self::LauncherSound
@@ -677,7 +673,6 @@ mod tests {
         let cases = [
             (UiScreen::LauncherBusy, "launcher.busy"),
             (UiScreen::LauncherMain, "launcher.main"),
-            (UiScreen::LauncherGenomes, "launcher.genomes"),
             (UiScreen::LauncherArtStudio, "launcher.art-studio"),
             (UiScreen::LauncherTraining, "launcher.training"),
             (UiScreen::LauncherSound, "launcher.sound"),

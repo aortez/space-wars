@@ -14,7 +14,6 @@ pub(crate) struct ScreenVisibility {
     pub(crate) stations: bool,
     pub(crate) launcher: bool,
     pub(crate) training: bool,
-    pub(crate) genomes: bool,
     pub(crate) art_studio: bool,
     pub(crate) launcher_controls: bool,
     pub(crate) launcher_settings: bool,
@@ -47,9 +46,7 @@ pub(crate) fn classify_screen(visibility: ScreenVisibility) -> UiScreen {
     } else if visibility.touch_test {
         UiScreen::LauncherTouchTest
     } else if visibility.launcher {
-        if visibility.genomes {
-            UiScreen::LauncherGenomes
-        } else if visibility.training {
+        if visibility.training {
             UiScreen::LauncherTraining
         } else if visibility.clock_fonts {
             UiScreen::LauncherClockFonts
@@ -111,9 +108,6 @@ pub(crate) struct UiInventoryContext {
     pub(crate) updates_message: String,
     pub(crate) updates_busy: bool,
     pub(crate) updates_progress_percent: Option<u32>,
-    pub(crate) genome_controls: Vec<UiControl>,
-    pub(crate) genome_selected: String,
-    pub(crate) genome_error: Option<String>,
     pub(crate) training_controls: Vec<UiControl>,
     pub(crate) training_selected: String,
     pub(crate) training_error: Option<String>,
@@ -260,19 +254,6 @@ pub(crate) fn inventory_for_screen(screen: UiScreen, context: &UiInventoryContex
             controls: context.art_controls.clone(),
             actions: UiAction::ALL.to_vec(),
             error: None,
-        },
-        UiScreen::LauncherGenomes => UiInventory {
-            selected_control: Some(context.genome_selected.clone()),
-            controls: context.genome_controls.clone(),
-            actions: vec![
-                UiAction::Up,
-                UiAction::Down,
-                UiAction::Left,
-                UiAction::Right,
-                UiAction::Confirm,
-                UiAction::Back,
-            ],
-            error: context.genome_error.clone(),
         },
         UiScreen::LauncherTraining => UiInventory {
             selected_control: Some(context.training_selected.clone()),
@@ -549,7 +530,6 @@ fn launcher_main_inventory(context: &UiInventoryContext) -> UiInventory {
             UiControl::new("launcher.multiplayer", "Multiplayer", true),
             UiControl::new("launcher.sound", "System", true),
             UiControl::new("launcher.quit", "Quit", true),
-            UiControl::new("launcher.genomes", "Genomes", true),
             UiControl::new("launcher.art-studio", "Art Studio", true),
             UiControl::new(
                 "launcher.training",
@@ -591,9 +571,6 @@ fn launcher_main_inventory(context: &UiInventoryContext) -> UiInventory {
     }
     if context.launcher_focus_index == 9 {
         inventory.selected_control = Some("launcher.scenarios.show_all".into());
-    }
-    if context.launcher_focus_index == 8 {
-        inventory.selected_control = Some("launcher.genomes".into());
     }
     if context.launcher_focus_index == 7 {
         inventory.selected_control = Some("launcher.training".into());
@@ -1189,14 +1166,6 @@ mod tests {
             (
                 ScreenVisibility {
                     launcher: true,
-                    genomes: true,
-                    ..Default::default()
-                },
-                UiScreen::LauncherGenomes,
-            ),
-            (
-                ScreenVisibility {
-                    launcher: true,
                     training: true,
                     ..Default::default()
                 },
@@ -1316,7 +1285,6 @@ mod tests {
                 clock_page: crate::clock_menu::Page::Top,
                 clock_fonts: false,
                 training: false,
-                genomes: false,
                 art_studio: false,
             }),
             UiScreen::LauncherTouchTest
@@ -1384,7 +1352,6 @@ mod tests {
                 "launcher.multiplayer",
                 "launcher.sound",
                 "launcher.quit",
-                "launcher.genomes",
                 "launcher.art-studio",
                 "launcher.training",
             ]

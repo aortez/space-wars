@@ -1,5 +1,12 @@
 # Guidance components, saved brains, and practice trials
 
+> **Retired:** The legacy `DenseGenome` **Genomes** browser, `genome_library`,
+> and `brain_assembly` screens were retired in favor of the unified C3 Training
+> Manager, Brain Inspector, and `creature_brains` library
+> (`engine-agent brains`, see [general-trainer.md](design/general-trainer.md)).
+> The underlying `ship_arrival` / `ship_curriculum` / `DenseModel` modules
+> remain in `engine-agent` as internal Rust benchmarks.
+
 The launcher’s **Genomes** view connects saved guidance components and complete
 practice brains to repeatable trials. The **Components** tab includes the
 retained stationary finalist and three mixed-arrival finalists, plus genomes

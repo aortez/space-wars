@@ -83,7 +83,7 @@ fn show_all_selection(current: i32, action: UiAction) -> Option<i32> {
 }
 
 fn launcher_footer_selection(current: i32, action: UiAction) -> Option<i32> {
-    const FOOTER: [i32; 4] = [4, 7, 8, 11];
+    const FOOTER: [i32; 3] = [4, 7, 11];
     let i = FOOTER.iter().position(|&item| item == current)?;
     match action {
         UiAction::Left => Some(FOOTER[(i + FOOTER.len() - 1) % FOOTER.len()]),
@@ -158,10 +158,10 @@ mod tests {
         for navigate in [moved_launcher_selection, moved_match_launcher_selection] {
             assert_eq!(navigate(4, UiAction::Right), 7);
             assert_eq!(navigate(7, UiAction::Left), 4);
-            assert_eq!(navigate(8, UiAction::Right), 11);
+            assert_eq!(navigate(7, UiAction::Right), 11);
             assert_eq!(navigate(11, UiAction::Right), 4);
             assert_eq!(navigate(4, UiAction::Left), 11);
-            assert_eq!(navigate(11, UiAction::Left), 8);
+            assert_eq!(navigate(11, UiAction::Left), 7);
             assert_eq!(navigate(7, UiAction::Up), 5);
             assert_eq!(navigate(7, UiAction::Down), 0);
         }

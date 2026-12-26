@@ -342,7 +342,6 @@ pub(crate) fn install(
                 && window.get_launcher_visible() && !window.get_launcher_busy()
                 && !window.get_training_visible() && !window.get_training_active()
                 && !window.get_art_visible()
-                && !window.get_genomes_visible() && !window.get_genomes_busy()
                 && !window.get_sound_visible() && !window.get_launcher_settings_visible()
                 && !window.get_stations_active()
                 && !window.get_launcher_controls_visible() && !window.get_touch_test_visible()

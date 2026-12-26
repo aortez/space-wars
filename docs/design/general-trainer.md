@@ -900,13 +900,17 @@ needs the video, input, tty and audio groups supplied by the unit. The host
 must permit this account to launch Xorg. Enable the service with
 `systemctl enable --now spacewars-x11`. Settings and runs live under
 `/var/lib/spacewars`. The app's Auto-start choice persists in `settings.toml`.
-To boot a display host directly into a remote trainer's live view (such as
-Garden watching `framework.local:7878`), set `SPACEWARS_TRAINING_REMOTE` in a
-systemd drop-in for `spacewars-x11.service` (with
-`After=network-online.target avahi-daemon.service`);
+To boot a display host directly into a remote trainer's live view (as the
+retired Linux `garden` host used to do while watching `framework.local:7878`
+before it was repurposed to Windows 11 on December 26, 2026), set
+`SPACEWARS_TRAINING_REMOTE` in a systemd drop-in for `spacewars-x11.service`
+(with `After=network-online.target avahi-daemon.service`);
 [spacewars-x11-session](../../deploy/spacewars-x11-session) passes it as
 `--training-remote`, which reconnects automatically in the background while
-still allowing Back to return to the normal Space Wars launcher.
+still allowing Back to return to the normal Space Wars launcher. Long-term
+headless training runs on `framework` under `spacewars-trainer.service`, and
+any workstation or Windows client can attach live via
+`engine-client --training-remote framework.local:7878`.
 
 Build on the target when its system libraries differ from the workstation,
 with the toolchain that `rust-toolchain.toml` pins and CI uses, via
