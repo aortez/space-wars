@@ -1026,12 +1026,12 @@ impl ClockState {
         }
         let actors = render::plant_actor_polygons(self);
         if let Some(soil) = self.soil.as_ref() {
-            if let Some(world) =
-                arena::canonical_world(&self.active_event, self.duck_visit.is_some(), &self.arena)
-            {
-                self.plants.crush(soil, world);
-            }
-            self.plants.crush_polygons(soil, &actors);
+            let world = arena::canonical_world(
+                &self.active_event,
+                self.duck_visit.is_some(),
+                &self.arena,
+            );
+            self.plants.trample(soil, world, &actors, dt);
         }
         let steps = self.plants.steps(dt);
         if steps == 0 {
@@ -3528,7 +3528,7 @@ impl ClockState {
             return;
         }
         if !ceiling::compatible_event(kind) {
-            self.cancel_ceiling();
+            self.retire_ceiling_for_event();
         }
         self.chess_face_blend = 0.0;
         if kind == ClockEventKind::Calendar {

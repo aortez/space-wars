@@ -618,7 +618,29 @@ fn clock_grass_contract_actor_crushing_retires_only_overlapping_shoots() {
         )],
     );
     let soil = s.soil.as_ref().unwrap();
-    s.plants.crush(soil, &world);
+    // Paused contact does no damage; a brief brush bruises without killing;
+    // sustained overlap clobbers and retires the shoot while sparing roots.
+    s.plants.crush(soil, &world, Duration::ZERO);
+    assert_eq!(s.plants.plants.observe(), before);
+    s.plants.crush(soil, &world, Duration::from_millis(200));
+    let bruised = s.plants.plants.observe();
+    let hurt_shoot = bruised
+        .tissues
+        .iter()
+        .find(|t| t.id == shoot.id)
+        .expect("brief contact bruises instead of insta-killing");
+    assert!(
+        (1..100).contains(&hurt_shoot.health),
+        "expected bruised health in 1..100, got {}",
+        hurt_shoot.health
+    );
+    assert!(
+        bruised
+            .tissues
+            .iter()
+            .any(|t| t.id == root.id && t.health == root.health)
+    );
+    s.plants.crush(soil, &world, Duration::from_secs(1));
     let after = s.plants.plants.observe();
     assert!(!after.tissues.iter().any(|t| t.id == shoot.id));
     assert!(
@@ -746,7 +768,19 @@ fn clock_grass_contract_crow_silhouette_damage_respects_pause_and_roots() {
     assert!(polygons.len() <= 160);
     ClockScenario::step(&mut s, &[], Duration::ZERO);
     assert_eq!(s.plants.plants.observe(), before);
-    s.plants.crush_polygons(s.soil.as_ref().unwrap(), &polygons);
+    // Brief silhouette contact bruises without instant death; sustained
+    // contact retires the overlapping shoot while leaving roots untouched.
+    s.plants
+        .crush_polygons(s.soil.as_ref().unwrap(), &polygons, Duration::from_millis(200));
+    let bruised = s.plants.plants.observe();
+    let hurt_shoot = bruised
+        .tissues
+        .iter()
+        .find(|t| t.id == shoot.id)
+        .expect("brief crow brush bruises without instant kill");
+    assert!((1..100).contains(&hurt_shoot.health));
+    s.plants
+        .crush_polygons(s.soil.as_ref().unwrap(), &polygons, Duration::from_secs(1));
     let after = s.plants.plants.observe();
     assert!(!after.tissues.iter().any(|t| t.id == shoot.id));
     for root in before.tissues.iter().filter(|t| t.role == Role::Root) {

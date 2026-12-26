@@ -4118,7 +4118,7 @@ fn ceiling_sequence(name: &'static str, renderer: &'static str) {
             assert_eq!(g.soil_added, g.soil_retained as u64 + g.soil_exported);
             assert!(g.living_tissues <= 64 && g.soil_retained <= 2880);
             // Grass and the retained mat each answer to their own budget.
-            assert!(g.moss_tissues + g.moss_dead <= 18);
+            assert!(g.moss_tissues + g.moss_dead <= 36);
             assert_eq!(
                 g.ceiling_planned_material,
                 g.ceiling_pending_material as u64

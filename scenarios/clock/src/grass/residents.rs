@@ -12,7 +12,10 @@ use engine_rapier::{
     root_uptake::MaterialUptake,
     world::{ColliderId, OpaqueFootprint, QuerySnapshot},
 };
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 /// Duration modelled by an uptake step, independent of playback.
 pub const BIOLOGY_TICK_MS: u64 = 1000;
@@ -101,6 +104,9 @@ pub struct ClockPlants {
     pub dropped_biology_ms: u64,
     pub optical_refusals: u64,
     phase: u128,
+    /// Sub-point contact wear accumulated per living tissue (in nano-HP, where
+    /// 1_000_000_000 == 1 HP) so gradual trampling stays invariant across dt.
+    trample_debt: BTreeMap<u64, u128>,
     pub(crate) host_polygons: Vec<Vec<Vec2>>,
 }
 impl ClockPlants {
@@ -124,6 +130,7 @@ impl ClockPlants {
             dropped_biology_ms: 0,
             optical_refusals: 0,
             phase: 0,
+            trample_debt: BTreeMap::new(),
             host_polygons: Vec::new(),
         }
     }
@@ -137,7 +144,14 @@ impl ClockPlants {
     ) -> Result<u64, plants::Rejection> {
         // A seed's placement is chosen against the live opening by the host.
         // The lit window bounds later spread, never the deliberate planting.
-        let env = HostEnvironment::new(soil, self.availability, BTreeMap::new(), None, None);
+        let env = HostEnvironment::new(
+            soil,
+            self.availability,
+            BTreeMap::new(),
+            None,
+            None,
+            BTreeSet::new(),
+        );
         let grass = Grass::new(
             Traits {
                 max_tissues: MAX_GRASS_TISSUES,
@@ -178,7 +192,14 @@ impl ClockPlants {
         if mats >= super::MAX_MOSS_TISSUES {
             return Err(plants::Rejection::TissueLimit);
         }
-        let env = HostEnvironment::new(soil, self.availability, BTreeMap::new(), None, None);
+        let env = HostEnvironment::new(
+            soil,
+            self.availability,
+            BTreeMap::new(),
+            None,
+            None,
+            BTreeSet::new(),
+        );
         let moss = Moss::new(
             plants::moss::Traits {
                 growth_interval_ticks: super::MOSS_GROWTH_INTERVAL_TICKS,
@@ -224,6 +245,7 @@ impl ClockPlants {
             BTreeMap::new(),
             self.lit_columns.as_deref(),
             self.moss_columns.as_deref(),
+            BTreeSet::new(),
         );
         engine_rapier::grass::detach_invalid(&mut self.plants, &env)
             .expect("bounded material attachment loss");
@@ -247,6 +269,12 @@ impl ClockPlants {
         let current = self.plants.observe();
         self.admitted_at
             .retain(|id, _| current.tissues.iter().any(|t| t.organism == *id));
+        self.trample_debt.retain(|id, _| {
+            current
+                .tissues
+                .iter()
+                .any(|t| t.id == *id && t.health > 0)
+        });
         // A policy is retired with the last tissue of its own organism. Grass
         // policies share one policy identity and support, so they cannot be
         // told apart individually and retire together, as they always have.
@@ -265,63 +293,102 @@ impl ClockPlants {
             Policy::Moss(_) => moss,
         });
     }
-    /// Lightweight crushing affects exposed tissue, using current canonical
-    /// actor shapes. Roots remain protected by actual soil rather than proximity.
-    pub(crate) fn crush(&mut self, soil: &SoilHabitat, world: &engine_rapier::world::PhysicsWorld) {
+    /// Gradual contact wear on exposed tissue from overlapping dynamic bodies
+    /// and actor silhouettes. Roots remain protected by actual soil. Checking
+    /// both sources in one pass ensures a tissue overlapped by both on one
+    /// frame is only worn once for that `dt`.
+    pub(crate) fn trample(
+        &mut self,
+        soil: &SoilHabitat,
+        world: Option<&engine_rapier::world::PhysicsWorld>,
+        polygons: &[Vec<Vec2>],
+        dt: Duration,
+    ) {
+        if dt.is_zero() {
+            return;
+        }
         use engine_rapier::world::{BodyKind, CollisionGroups};
         let excluded: Vec<_> = world
-            .collider_ids()
-            .filter(|id| {
-                id.entity.value() == SOIL_PHYSICS_ID
-                    || world
-                        .collider_body(*id)
-                        .and_then(|body| world.body_kind(body))
-                        != Some(BodyKind::Dynamic)
+            .map(|world| {
+                world
+                    .collider_ids()
+                    .filter(|id| {
+                        id.entity.value() == SOIL_PHYSICS_ID
+                            || world
+                                .collider_body(*id)
+                                .and_then(|body| world.body_kind(body))
+                                != Some(BodyKind::Dynamic)
+                    })
+                    .map(|id| id.entity)
+                    .collect()
             })
-            .map(|id| id.entity)
-            .collect();
+            .unwrap_or_default();
+        let wear = dt
+            .as_nanos()
+            .saturating_mul(u128::from(super::TRAMPLE_DAMAGE_PER_SECOND));
+        let mut damaged = false;
         for tissue in self.plants.observe().tissues {
             if tissue.role == Role::Root || tissue.health == 0 {
                 continue;
             }
-            if let Some(center) = soil.world_point(tissue.cell) {
-                let half = Vec2::new(0.4, 0.4) * soil.cell();
-                if !world.current_cuboid_is_clear(
+            let Some(center) = soil.world_point(tissue.cell) else {
+                continue;
+            };
+            let half = soil.cell() * 0.4;
+            let hit_world = world.is_some_and(|world| {
+                !world.current_cuboid_is_clear(
                     center,
                     0.0,
-                    half,
+                    Vec2::new(half, half),
                     CollisionGroups::ALL,
                     &excluded,
-                ) {
-                    self.plants
-                        .damage(tissue.id, 100)
-                        .expect("current crushed tissue");
-                }
-            }
-        }
-        self.revalidate(soil);
-    }
-    pub(crate) fn crush_polygons(&mut self, soil: &SoilHabitat, polygons: &[Vec<Vec2>]) {
-        for t in self.plants.observe().tissues {
-            if t.role == Role::Root || t.health == 0 {
-                continue;
-            }
-            if let Some(center) = soil.world_point(t.cell) {
-                let half = soil.cell() * 0.4;
+                )
+            });
+            let hit_polygon = !hit_world && !polygons.is_empty() && {
                 let square = [
                     center + Vec2::new(-half, -half),
                     center + Vec2::new(half, -half),
                     center + Vec2::new(half, half),
                     center + Vec2::new(-half, half),
                 ];
-                if polygons.iter().any(|p| convex_overlap(&square, p)) {
+                polygons.iter().any(|p| convex_overlap(&square, p))
+            };
+            if hit_world || hit_polygon {
+                let entry = self.trample_debt.entry(tissue.id).or_insert(0);
+                let total = entry.saturating_add(wear);
+                let whole = (total / 1_000_000_000).min(100) as u16;
+                *entry = total % 1_000_000_000;
+                if whole > 0 {
                     self.plants
-                        .damage(t.id, 100)
-                        .expect("current silhouette hit");
+                        .damage(tissue.id, whole)
+                        .expect("current trampled tissue");
+                    damaged = true;
                 }
             }
         }
-        self.revalidate(soil);
+        if damaged {
+            self.revalidate(soil);
+        }
+    }
+    /// Lightweight crushing from canonical dynamic bodies over `dt`.
+    #[cfg(test)]
+    pub(crate) fn crush(
+        &mut self,
+        soil: &SoilHabitat,
+        world: &engine_rapier::world::PhysicsWorld,
+        dt: Duration,
+    ) {
+        self.trample(soil, Some(world), &[], dt);
+    }
+    /// Lightweight crushing from rendered actor silhouettes over `dt`.
+    #[cfg(test)]
+    pub(crate) fn crush_polygons(
+        &mut self,
+        soil: &SoilHabitat,
+        polygons: &[Vec<Vec2>],
+        dt: Duration,
+    ) {
+        self.trample(soil, None, polygons, dt);
     }
     /// The one Clock biology timer, also when the only soil is a root ball.
     pub(crate) fn steps(&mut self, dt: Duration) -> usize {
@@ -440,46 +507,106 @@ impl ClockPlants {
                 sampled.push(t.id);
             }
         }
-        // Shoots rise one row above a soil-row parent, so grass holds at
-        // most one per column, and the mat budget leaves that headroom.
-        debug_assert!(
-            receivers.len() <= lighting::MAX_RECEIVERS,
-            "shoots and mats share the receiver budget: {}",
-            receivers.len()
-        );
-        let samples = if optical_overflow {
-            Err(lighting::LightingError::Capacity)
+        // Probe adjacent empty columns inside the moss spread windows so moss
+        // expands cleanly along lit floor and stops at real shadows instead of
+        // repeatedly growing into pitch-black digit shadows and starving.
+        let occupied_moss_row: BTreeSet<i32> = before
+            .tissues
+            .iter()
+            .filter(|t| t.cell[1] == super::MOSS_ROW)
+            .map(|t| t.cell[0])
+            .collect();
+        let mut moss_frontiers: BTreeSet<[i32; 2]> = BTreeSet::new();
+        for t in before
+            .tissues
+            .iter()
+            .filter(|t| t.role == Role::Moss && t.health > 0)
+        {
+            for dx in [-1, 1] {
+                let Some(x) = t.cell[0].checked_add(dx) else {
+                    continue;
+                };
+                if occupied_moss_row.contains(&x) {
+                    continue;
+                }
+                if self
+                    .moss_columns
+                    .as_deref()
+                    .is_some_and(|w| !w.iter().any(|&(lo, hi)| (lo..=hi).contains(&x)))
+                {
+                    continue;
+                }
+                let cell = [x, t.cell[1]];
+                if soil.surface_at(x).is_some() && soil.world_point(cell).is_some() {
+                    moss_frontiers.insert(cell);
+                }
+            }
+        }
+        let tissue_receiver_count = receivers.len();
+        let frontier_cells: Vec<[i32; 2]> = moss_frontiers.into_iter().collect();
+        for &cell in &frontier_cells {
+            if let Some(center) = soil.world_point(cell) {
+                receivers.push(Receiver {
+                    position: center,
+                    surface: None,
+                });
+            }
+        }
+
+        let mut light = BTreeMap::new();
+        let mut shaded_moss_cells = BTreeSet::new();
+        // A refused optical publication grants no light. Physiology still
+        // charges maintenance and shortage/dieback, rather than freezing.
+        if optical_overflow {
+            self.optical_refusals += 1;
+            shaded_moss_cells.extend(frontier_cells.iter().copied());
         } else {
-            OpticalScene {
+            let scene = OpticalScene {
                 footprints: &footprints,
                 polygons: &polygons,
                 geometry,
                 transparent,
+            };
+            let mut offset = 0usize;
+            for chunk in receivers.chunks(lighting::MAX_RECEIVERS) {
+                match scene.query_light_with_lamps(
+                    before.tick,
+                    self.intensity,
+                    &self.apertures,
+                    &self.lamps,
+                    chunk,
+                ) {
+                    Ok(samples) => {
+                        for (i, e) in samples.into_iter().enumerate() {
+                            let idx = offset + i;
+                            let intensity = e.intensity.floor() as u16;
+                            if idx < tissue_receiver_count {
+                                light.insert(sampled[idx], intensity);
+                            } else if intensity < before.config.moss_light_threshold {
+                                shaded_moss_cells.insert(frontier_cells[idx - tissue_receiver_count]);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        self.optical_refusals += 1;
+                        for i in 0..chunk.len() {
+                            let idx = offset + i;
+                            if idx >= tissue_receiver_count {
+                                shaded_moss_cells.insert(frontier_cells[idx - tissue_receiver_count]);
+                            }
+                        }
+                    }
+                }
+                offset += chunk.len();
             }
-            .query_light_with_lamps(
-                before.tick,
-                self.intensity,
-                &self.apertures,
-                &self.lamps,
-                &receivers,
-            )
-        };
-        // A refused optical publication grants no light. Physiology still
-        // charges maintenance and shortage/dieback, rather than freezing.
-        if optical_overflow || samples.is_err() {
-            self.optical_refusals += 1;
         }
-        let light = sampled
-            .into_iter()
-            .zip(samples.unwrap_or_default())
-            .map(|(id, e)| (id, e.intensity.floor() as u16))
-            .collect();
         let env = HostEnvironment::new(
             soil,
             self.availability,
             light,
             self.lit_columns.as_deref(),
             self.moss_columns.as_deref(),
+            shaded_moss_cells,
         );
         self.exposure = before
             .tissues
@@ -553,14 +680,28 @@ pub(crate) fn shoot_polygon(
     let surface = soil.surface_at(t.cell[0])?;
     let progress = t.development[0] as f32 / observation.config.development_per_size[0] as f32;
     // A quarter of a cell either side at the cell's foot, and a cell tall
-    // for every size.
+    // for every size. Damaged blades droop slightly toward the floor and
+    // straighten back up as they heal.
     let cell = soil.cell();
-    let height = (f32::from(t.size) + progress) * cell;
+    let full_height = (f32::from(t.size) + progress) * cell;
+    let bruise = 1.0 - f32::from(t.health.min(100)) / 100.0;
+    let base_y = -0.5 * cell;
+    let tip_y = base_y + (full_height - base_y) * (1.0 - 0.35 * bruise);
+    let lean_x = if bruise > 0.0 {
+        let dir = if t.cell[0].rem_euclid(2) == 0 {
+            1.0
+        } else {
+            -1.0
+        };
+        dir * 0.22 * cell * bruise
+    } else {
+        0.0
+    };
     Some(
         [
-            Vec2::new(-0.25 * cell, -0.5 * cell),
-            Vec2::new(0.25 * cell, -0.5 * cell),
-            Vec2::new(0.0, height),
+            Vec2::new(-0.25 * cell, base_y),
+            Vec2::new(0.25 * cell, base_y),
+            Vec2::new(lean_x, tip_y),
         ]
         .map(|p| center + p.rotate_radians(surface.angle))
         .to_vec(),
@@ -575,15 +716,17 @@ pub(crate) fn moss_polygon(t: &Tissue, soil: &SoilHabitat) -> Option<Vec<Vec2>> 
     let surface = soil.surface_at(t.cell[0])?;
     let cell = soil.cell();
     let half = cell * 0.5;
-    // A bumpy top edge reads as cushion rather than a painted band, and the
-    // bump alternates by column so neighbouring cells interlock.
+    // A plump bumpy cushion that stays well beneath grass blades and
+    // compresses visibly when trod on, puffing back up as it heals.
+    let health = f32::from(t.health.min(100)) / 100.0;
+    let compress = 0.45 + 0.55 * health;
     let raised = if t.cell[0].rem_euclid(2) == 0 {
-        0.38
+        0.78
     } else {
-        0.28
+        0.60
     };
-    let tall = cell * raised - half;
-    let low = cell * 0.18 - half;
+    let tall = cell * raised * compress - half;
+    let low = cell * 0.40 * compress - half;
     Some(
         [
             Vec2::new(-half, -half),
@@ -687,6 +830,7 @@ struct HostEnvironment<'a> {
     light: BTreeMap<u64, u16>,
     lit_columns: Option<&'a [(i32, i32)]>,
     moss_columns: Option<&'a [(i32, i32)]>,
+    shaded_moss_cells: BTreeSet<[i32; 2]>,
 }
 impl<'a> HostEnvironment<'a> {
     fn new(
@@ -695,11 +839,13 @@ impl<'a> HostEnvironment<'a> {
         light: BTreeMap<u64, u16>,
         lit_columns: Option<&'a [(i32, i32)]>,
         moss_columns: Option<&'a [(i32, i32)]>,
+        shaded_moss_cells: BTreeSet<[i32; 2]>,
     ) -> Self {
         Self {
             soil,
             lit_columns,
             moss_columns,
+            shaded_moss_cells,
             roots: MaterialUptake {
                 terrain: soil.terrain(),
                 geometry: soil.geometry(),
@@ -727,10 +873,13 @@ impl Environment for HostEnvironment<'_> {
     }
     fn space_available(&self, cell: [i32; 2], role: Role, size: u16) -> bool {
         // Each organism answers to its own retained window: grass to the lit
-        // width of the live openings, moss to the corridor a closed ceiling
-        // left behind. A mat outlives those openings, so sharing one window
-        // would either strand it or let it spread across unlit floor.
+        // width of the live openings, moss to the expanded corridor a closed
+        // ceiling left behind. A mat outlives those openings, so sharing one
+        // window would either strand it or let it spread across unlit floor.
         let windows = if role == Role::Moss {
+            if self.shaded_moss_cells.contains(&cell) {
+                return false;
+            }
             self.moss_columns
         } else {
             self.lit_columns

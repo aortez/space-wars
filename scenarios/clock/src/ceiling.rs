@@ -162,6 +162,21 @@ impl Ceiling {
         ]
     }
 
+    /// Floor a retained moss mat may spread along: each sunlit corridor
+    /// extended inward by 1.5x its width (clamped at the room center so both
+    /// sides stay disjoint). Combined with `MAX_MOSS_TISSUES = 36` and
+    /// inner-edge seeding, moss spreads roughly twice as far inward while
+    /// leaving room in the outer sunlit corridors for later grass openings.
+    pub(crate) fn moss_corridors(layout: Layout) -> [(f32, f32); CORRIDORS] {
+        let [left, right] = Self::corridors(layout);
+        let left_extra = (left.1 - left.0).max(0.0) * 1.5;
+        let right_extra = (right.1 - right.0).max(0.0) * 1.5;
+        [
+            (left.0, (left.1 + left_extra).min(0.0)),
+            ((right.0 - right_extra).max(0.0), right.1),
+        ]
+    }
+
     /// Outer bounds of the lit corridors, for callers that need one span.
     pub(crate) fn span(layout: Layout) -> (f32, f32) {
         let corridors = Self::corridors(layout);
@@ -290,6 +305,20 @@ impl ClockState {
         self.plants.apertures.clear();
     }
 
+    /// Retire an active ceiling because an incompatible event (such as
+    /// Meltdown, Aquarium or Tanks) is starting. If the opening already
+    /// delivered soil and sunlit the floor (`Open` or `Closing`), seed moss
+    /// succession so normal Clock schedules still establish moss reliably;
+    /// interrupting during `Opening` before delivery leaves no mat.
+    pub(crate) fn retire_ceiling_for_event(&mut self) {
+        let delivered = matches!(self.ceiling.phase, Phase::Open | Phase::Closing)
+            && self.soil.is_some();
+        self.cancel_ceiling();
+        if delivered {
+            self.introduce_moss();
+        }
+    }
+
     /// Succession on the floor the opening lit. The room's own light saturates
     /// moss where it leaves a grass shoot far below its threshold, so when the
     /// ceiling finishes closing each former opening keeps one bounded mat on
@@ -315,11 +344,10 @@ impl ClockState {
         let Some(soil) = self.soil.as_ref() else {
             return;
         };
-        // A mat may spread along the corridors the openings are cut through.
-        // Those sit beside the face by construction, so the retained window
-        // stays two ranges however many ceilings have come and gone, and no
-        // mat creeps onto floor that this room's light has never reached.
-        let corridors: Vec<(i32, i32)> = Ceiling::corridors(layout)
+        // A mat may spread twice as far inward as the sunlit corridor it was
+        // seeded beside, creeping beneath the outer edges of the face wherever
+        // light reaches while remaining partitioned into two disjoint ranges.
+        let corridors: Vec<(i32, i32)> = Ceiling::moss_corridors(layout)
             .into_iter()
             .filter_map(|(left, right)| soil.columns_within(left, right))
             .collect();
@@ -344,9 +372,10 @@ impl ClockState {
             let Some((low, high)) = soil.columns_within(left, right) else {
                 continue;
             };
-            let Some(&(start, end)) = corridors
+            let Some((side, &(start, end))) = corridors
                 .iter()
-                .find(|&&(start, end)| start <= low && high <= end)
+                .enumerate()
+                .find(|&(_, &(start, end))| start <= low && high <= end)
             else {
                 continue;
             };
@@ -357,18 +386,34 @@ impl ClockState {
             if settled.iter().any(|x| (start..=end).contains(x)) {
                 continue;
             }
-            let mut order: Vec<i32> = (low..=high).collect();
+            // Start from the face-facing (inner) edge of each opening so moss
+            // colonizes the shadier inward margin first and leaves room along
+            // the outer sunlit corridor for future grass openings.
+            let mut order: Vec<i32> = if side == 0 {
+                (low..=high).rev().collect()
+            } else {
+                (low..=high).collect()
+            };
             for distance in 1.. {
                 let below = low - distance;
                 let above = high + distance;
                 if below < start && above > end {
                     break;
                 }
-                if below >= start {
-                    order.push(below);
-                }
-                if above <= end {
-                    order.push(above);
+                if side == 0 {
+                    if above <= end {
+                        order.push(above);
+                    }
+                    if below >= start {
+                        order.push(below);
+                    }
+                } else {
+                    if below >= start {
+                        order.push(below);
+                    }
+                    if above <= end {
+                        order.push(above);
+                    }
                 }
             }
             orders.push(order);
