@@ -12,6 +12,8 @@ pub struct MatchSettings {
     pub starfield: Starfield,
     /// Seed air profiles when a normal Spacewars match starts.
     pub atmospheres: bool,
+    /// How players begin a Spacewars match (in ships or stranded on foot with a Field Foundry).
+    pub start: MatchStart,
 }
 
 impl Default for MatchSettings {
@@ -20,6 +22,34 @@ impl Default for MatchSettings {
             time_limit_seconds: 600,
             starfield: Starfield::default(),
             atmospheres: true,
+            start: MatchStart::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MatchStart {
+    Planetary,
+    #[default]
+    #[serde(other)]
+    Ships,
+}
+
+impl MatchStart {
+    pub const CHOICES: [Self; 2] = [Self::Ships, Self::Planetary];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ships => "Ships",
+            Self::Planetary => "Planetary",
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Ships => "ships",
+            Self::Planetary => "planetary",
         }
     }
 }
@@ -62,6 +92,17 @@ fn match_sky_defaults_for_older_settings_and_round_trips() {
     let old: MatchSettings = toml::from_str("time_limit_seconds = 60").unwrap();
     assert_eq!(old.starfield, Starfield::Normal);
     assert!(old.atmospheres);
+    assert_eq!(old.start, MatchStart::Ships);
+    let planetary: MatchSettings = toml::from_str("start = 'planetary'").unwrap();
+    assert_eq!(planetary.start, MatchStart::Planetary);
+    assert_eq!(
+        toml::from_str::<MatchSettings>(&toml::to_string(&planetary).unwrap())
+            .unwrap()
+            .normalized(),
+        planetary
+    );
+    let unknown_start: MatchSettings = toml::from_str("start = 'future-mode'").unwrap();
+    assert_eq!(unknown_start.start, MatchStart::Ships);
     let off: MatchSettings = toml::from_str("atmospheres = false").unwrap();
     assert!(!off.atmospheres);
     assert_eq!(

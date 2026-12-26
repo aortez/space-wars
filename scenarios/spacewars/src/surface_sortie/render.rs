@@ -163,7 +163,9 @@ pub(super) fn frame_with_storage(
                 && observation.field_build.is_none()
                 && observation.workshop.is_none()
                 && observation.launch.is_none()
-                && observation.heavy_launch.is_none()))
+                && observation
+                    .heavy_launch
+                    .is_none_or(|h| state.combat_enabled() && h.boarded_once)))
         && let Some((start, end)) = mining.beam
     {
         line(
@@ -234,16 +236,22 @@ pub(super) fn frame_with_storage(
     if let Some(pad) = observation.launch {
         draw_launch(&mut frame, pad);
     }
-    if let Some(pad) = observation.heavy_launch {
-        draw_heavy_launch(&mut frame, pad);
-        if pad.orbital_target && !pad.boarded {
-            draw_orbital_rendezvous_guides(
-                &mut frame,
-                pad,
-                state.ship_hatches(player),
-                observation.position,
-            );
+    for seat in 0..state.player_count() {
+        if let Some(pad) = state.heavy_launch(seat) {
+            draw_heavy_launch(&mut frame, pad);
         }
+    }
+    if let Some(pad) = observation.heavy_launch
+        && pad.orbital_target
+        && !pad.boarded
+        && !pad.boarded_once
+    {
+        draw_orbital_rendezvous_guides(
+            &mut frame,
+            pad,
+            state.ship_hatches(player),
+            observation.position,
+        );
     }
     if state.surface_comparison.is_some() {
         for (&index, terrain) in &state.world.terrain.planets {

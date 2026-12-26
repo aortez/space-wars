@@ -2366,7 +2366,7 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
             ("settings-1v1", 2, "1v1", 0),
             ("settings-3p-ffa", 3, "3P FFA", 6),
             ("settings-2v2-top", 4, "2v2 Teams", 0),
-            ("settings-2v2-bottom", 4, "2v2 Teams", 17),
+            ("settings-2v2-bottom", 4, "2v2 Teams", 18),
         ] {
             reset_panels(&ui);
             ui.set_launcher_visible(true);
@@ -2405,11 +2405,15 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
             if tag == "settings-2v2-bottom" {
                 // The last row must scroll into view above the fixed buttons.
                 let next_x = (width as f32 + page_w) / 2.0 - 62.0;
-                assert!(ui.get_launcher_match_atmospheres());
+                assert_eq!(ui.get_launcher_match_start().as_str(), "Ships");
                 click_at(next_x, bar_y - 56.0);
-                assert!(!ui.get_launcher_match_atmospheres(), "{width}x{height}");
+                assert_eq!(
+                    ui.get_launcher_match_start().as_str(),
+                    "Planetary",
+                    "{width}x{height}"
+                );
                 click_at(next_x, bar_y - 56.0);
-                assert!(ui.get_launcher_match_atmospheres());
+                assert_eq!(ui.get_launcher_match_start().as_str(), "Ships");
             }
 
             started.set(false);

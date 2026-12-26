@@ -415,6 +415,53 @@ impl Terrain {
         })
     }
 
+    /// Replace the material of already-occupied solid cells without altering
+    /// terrain shape or interpolated boundary distances. Void or out-of-bounds
+    /// coordinates are skipped; unknown or void target materials are rejected.
+    pub fn replace_material(
+        &mut self,
+        coords: &[CellCoord],
+        material: MaterialId,
+    ) -> Result<usize, TerrainError> {
+        let Some(spec) = self.material(material) else {
+            return Err(TerrainError("unknown replacement material"));
+        };
+        if material == MaterialId::VOID || spec.hardness == 0 {
+            return Err(TerrainError("invalid replacement material"));
+        }
+        if self.revision == u64::MAX {
+            return Err(TerrainError("terrain revision exhausted"));
+        }
+        let mut changed = 0usize;
+        let next_revision = self.revision + 1;
+        let chunk_cols = self.width.div_ceil(CHUNK_SIZE);
+        for &coord in coords {
+            if coord.x < 0
+                || coord.y < 0
+                || coord.x >= self.width as i32
+                || coord.y >= self.height as i32
+            {
+                continue;
+            }
+            let index = (coord.y as u32 * self.width + coord.x as u32) as usize;
+            let cell = self.cells[index];
+            if cell.material == MaterialId::VOID || cell.material == material {
+                continue;
+            }
+            self.cells[index] = Cell {
+                material,
+                durability: spec.hardness,
+            };
+            let chunk = (coord.y as u32 / CHUNK_SIZE) * chunk_cols + (coord.x as u32 / CHUNK_SIZE);
+            self.chunk_revisions[chunk as usize] = next_revision;
+            changed += 1;
+        }
+        if changed > 0 {
+            self.revision = next_revision;
+        }
+        Ok(changed)
+    }
+
     /// Read the occupied cells an edit would affect, in the same row-major order
     /// and with the same bounds and inclusion rules as `apply`.
     pub fn brush_cells(

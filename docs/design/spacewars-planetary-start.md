@@ -1,0 +1,135 @@
+# Spacewars Planetary Start (`Settings → Start: Planetary` / `spacewars-planetary`)
+
+Opt-in match start mode that brings the canonical **Field Foundry** and
+**Tier-2 Crewed Heavy Launch** progression straight into live multi-planet
+Spacewars matches—complete with orbiting planets, seeded atmospheres and drag,
+seeded lakes, garrisons, flags, bases, loose dirt, and full ship-to-ship
+combat.
+
+Default **`Settings → Start: Ships`** preserves existing Spacewars matches
+unchanged.
+
+## How it works
+
+When **Planetary** start is selected (either via **Spacewars → Settings →
+Start: Planetary** or the **`--scenario spacewars-planetary`** shortcut):
+
+1. **Per-seat orbiting homeworld sites:** Every active seat (2-seat 3-planet
+   and 4-seat 5-planet rosters) begins on foot on its own distinct orbiting
+   homeworld atop an unbolted **Field Foundry** hearth beside unbolted rail
+   sills, an unliftable `265 kg` crawler sled + dry heavy booster, and a dry
+   natural golden **`ORE`** (`MaterialId(2)`) quarry bank clear of seeded
+   lakes.
+2. **Orbiting starship overhead:** Each seat's live Spacewars starship starts
+   unoccupied in a real prograde circular orbit above its planet's atmosphere
+   (inside a clean Hill corridor clear of the Sun's corona and neighboring
+   planet orbits), holding station with its own real attitude and main
+   thrusters against rival-planet N-body gravity until its pilot boards.
+3. **Full in-situ progression:** Using the exact same physical rules as
+   [Field Foundry](spacewars-foundry.md), each spaceling anchors its foundry
+   and rail sills into solid planetary bedrock, quarries six `75.0 kg` golden
+   `ORE` boulders (`450 kg` of planet), smelts the front crib pier, rear crib
+   pier, `3.10 m` alloy truss deck, and dry `45.0 kg` heavy propellant tank,
+   erects and bolts the gantry, excavates the `2.2 m+` exhaust blast trench,
+   rolls and locks the crawler sled, clamps the tank, presses `150 kg` of ore
+   propellant, straps into the structural crew harness, waits for its orbital
+   launch window, executes a gravity turn through real atmospheric drag,
+   separates into microgravity EVA, and boards its orbiting starship.
+4. **Seamless bot handoff:** Any bot-controlled seat runs `FoundryLauncher`
+   (`IsruRescueLauncher` → `RendezvousLauncher` → `CrewLauncher`) while on
+   foot and hands straight off to its configured `MissionBot` (`RuleBot`,
+   `ValueBot`, `RecoveryBot`, or `LearnedFlightBot`) on the exact tick it
+   boards its orbiting starship—and handing a human seat to a bot mid-match
+   resumes `FoundryLauncher` cleanly from whatever stage the site is in.
+
+## Multi-site & orbiting-planet engineering
+
+Bringing surface heavy-launch hardware onto moving, orbiting Spacewars match
+worlds uncovered and resolved several genuine physical and numerical issues
+without weakening game rules:
+
+- **Per-seat entity allocation (`LaunchSiteIds`):** `SurfaceTerrain` holds
+  `heavy_launches: Vec<HeavyLaunch>` with deterministic per-seat `PhysicsId`
+  ranges (`44_000 + seat * 100`), letting up to 4 seats quarry, smelt, bolt,
+  launch, and board simultaneously on independent orbiting planets.
+- **Orbiting-frame initialization:** Every surface body (sills, hearth,
+  piers, truss deck, sled, booster, tank, ore boulders, and pilots) spawns at
+  its planet's live orbital + rotational point velocity with zero artificial
+  world-space linear damping so moving planets never drag bolted or resting
+  hardware backward across the rails. High-speed world-space orbital motion
+  disables per-body Rapier CCD on surface hardware and pilots so `3 cm` sled
+  runners do not trigger false CCD clamps.
+- **Removable sled transit chock:** Low-friction (`0.10`) crawler sleds start
+  pinned to `right_sill` by a real `HULL` transit chock so rival-planet tidal
+  gravity cannot roll an unguarded `265 kg` sled off the rails during
+  multi-minute smelting; gripping the sled handle releases the chock cleanly.
+- **CCD-substep weld invariance (`PhysicsWorld::set_weld_softness`):** Multi-
+  planet matches step `KinematicPositionBased` planets at `1000–3500 m` world
+  coordinates with `max_ccd_substeps = 4`. During tiny CCD remainder substeps
+  (`dt_sub ~ 0.0002 s`), Rapier's default `1e6 Hz` fixed-joint Baumgarte term
+  amplified sub-millimeter `f32` endpoint quantization into violent velocity
+  kicks across bolted gantries. Planetary Start opts into
+  `set_weld_softness(2000.0, 100.0)` (`ω / 2ζ ≈ 63 s⁻¹`, `cfm_coeff ≈ 1.2e-5`
+  at `60 Hz`), keeping bolted sills and gantries calm across arbitrary CCD
+  substeps while leaving all default/single-planet welds bit-exact.
+- **In-flight nozzle clearance (`Thruster::nozzle_clear`):** Ignition on the
+  pad (`HeavyLaunchPad::ready` and `ignite`) still requires the full `2.0 m`
+  `exhaust_clear` vent trench. Once airborne (`CrewedFlight::fire`), the live
+  valve checks `nozzle_clear` (`<= 0.12 m` behind the bell) so a choked or
+  grounded nozzle still cuts thrust immediately without Coriolis or tidal
+  drift grazing the open-throat sled runners at `0.17–1.7 m` altitude.
+- **Orbital EVA & attitude recovery:** Multi-planet solar gravity exceeds
+  `MICROGRAVITY_EVA_MAX_G` near the Sun, so the match enables microgravity
+  suit RCS by altitude (`>= 22 m` above all planets) during orbital launch
+  flight, routes orbital `X / B` boarding ahead of distant friendly ground
+  tanks (`tank_target`), predicts EVA radial climb using real local gravity
+  minus centrifugal lift, and lets a powered EVA suit spend a small (`3%`) RCS
+  detumble pulse after a brief daze so brushing a starship hull in free fall
+  never permanently soft-locks an astronaut.
+
+## Verified end-to-end results
+
+Automated headless E2E tests (`planetary_start_two_seats_smelt_launch_and_board_orbiting_starships_in_live_match`
+and `planetary_start_setting_and_shortcut_launch_live_match_with_foundry_bot_handoff`)
+verify full autonomous smelting, launch, EVA boarding, and `MissionBot`
+handoff on live 3-planet orbiting matches with seeded atmospheres and seeded
+lakes:
+
+| Seed | Seat | Planet (`R`, Atmosphere) | Liftoff (tick / s) | MECO (`h`, `v`, fuel left) | Separation (`h`) | Boarded (tick / s) |
+|---:|---:|---|---:|---|---:|---:|
+| `42` | `1` | Planet 2 (`100.0 m`, Thin) | `16,140` (`269.0 s`) | `23.2 m`, `24.8 m/s`, `0.85 s` | `43.5 m` | `16,491` (`274.8 s`) |
+| `42` | `0` | Planet 0 (`33.0 m`, Thick) | `19,194` (`319.9 s`) | `15.1 m`, `20.8 m/s`, `1.32 s` | `49.3 m` | `19,603` (`326.7 s`) |
+| `7` | `1` | Planet 2 (`78.5 m`, Thick) | `17,389` (`289.8 s`) | `23.9 m`, `26.1 m/s`, `0.82 s` | `58.2 m` | `17,799` (`296.6 s`) |
+| `7` | `0` | Planet 0 (spinning) | `15,753` (`262.6 s`) | `23.1 m`, `26.9 m/s`, `0.92 s` | `64.7 m` | `19,235` (`320.6 s`) |
+
+Initialization tests also verify 3-planet seeds `[0, 1, 7, 42]` and 4-seat
+5-planet rosters (`seed = 42`) remain dry, un-broken, and cleanly orbited over
+10 seconds idle.
+
+## Try it
+
+```sh
+# Launch directly into a live Spacewars match with Planetary Start enabled
+cargo run --locked --profile ci -p engine-client -- --scenario spacewars-planetary --seed 42
+
+# Or launch Spacewars and set Settings -> Start -> Planetary
+cargo run --locked --profile ci -p engine-client -- --scenario spacewars --seed 42
+```
+
+### Controls
+
+Uses the standard Spacewars surface-sortie and ship flight controls:
+
+- **A / D** (left stick): walk, slide gripped hardware, gimbal-steer booster,
+  fire tangential EVA RCS, or turn starship.
+- **Space / A**: jump, jetpack-lift hardware, fire radial EVA RCS, or fire
+  starship main thruster.
+- **Down / S**: tap to grip or release ore boulders, cast piers, truss deck,
+  tank, or crawler sled; unlatch crew harness in flight; brake aboard ship.
+- **J / RB**: hold `1.0 s` grounded & steady to bolt the foundry, rail sills,
+  gantry piers, truss deck, sled lock, tank clamp, fuel press, or crew harness;
+  hold `1.5 s` beside the anchored foundry with a staged `75 kg` ore boulder
+  to smelt and cast the next hardware mold.
+- **E / RT**: aim & fire mining beam (`T / Y` cycles cut width).
+- **K / X**: fire heavy booster main engine when harnessed and ready.
+- **X / B**: board your orbiting Spacewars starship within `5 m` and `8 m/s`.

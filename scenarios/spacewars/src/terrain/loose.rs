@@ -19,14 +19,18 @@ pub(super) fn release_unsupported_wood(
         if joint.root_body != ground || !wood.contains_key(&joint.body.entity) {
             continue;
         }
-        // Sample a millimetre inside the surface to absorb roundoff
-        // converting the turning joint back into the planet's frame.
-        let material = world
-            .connection_pose(id)
-            .and_then(|(at, angle)| {
-                world.world_point_to_body(ground, at - Vec2::from_radians(angle) * 0.001)
+        // Sample just inside the bedrock surface (trying 1 mm, 3 cm, then 8 cm)
+        // to absorb f32 world-to-planet-local roundoff at large orbital
+        // coordinates and interpolated bevel offsets while still releasing
+        // immediately whenever the 1 m supporting cell is mined or cratered.
+        let material = world.connection_pose(id).and_then(|(at, angle)| {
+            let axis = Vec2::from_radians(angle);
+            [0.001_f32, 0.03, 0.08].into_iter().find_map(|depth| {
+                world
+                    .world_point_to_body(ground, at - axis * depth)
+                    .and_then(|point| planet.geometry.source_cell(&planet.field, point))
             })
-            .and_then(|point| planet.geometry.source_cell(&planet.field, point));
+        });
         if material.is_none() {
             release.push(id);
         }
@@ -43,8 +47,11 @@ pub(crate) fn render_loose(
 ) {
     for wood in state.terrain.wood.values() {
         let pose = state.physics.world.motion(wood.body).expect("loose wood");
-        let heavy = state.terrain.heavy_launch.as_ref();
-        let is_ore = heavy.is_some_and(|h| h.ore_boulders.contains(&wood.body.entity));
+        let is_ore = state
+            .terrain
+            .heavy_launches
+            .iter()
+            .any(|h| h.ore_boulders.contains(&wood.body.entity));
         if is_ore {
             let hx = wood.half.x;
             let hy = wood.half.y;
@@ -89,12 +96,12 @@ pub(crate) fn render_loose(
             );
             continue;
         }
-        // Render the Field Foundry steel hearth slab distinctly from timber.
-        if let Some(h) = heavy
-            && h.foundry
+        // Render any Field Foundry steel hearth slab distinctly from timber.
+        if let Some(foundry) = state.terrain.heavy_launches.iter().find_map(|h| {
+            h.foundry
                 .as_ref()
-                .is_some_and(|f| wood.body.entity == f.hearth.timber.body.entity)
-        {
+                .filter(|f| wood.body.entity == f.hearth.timber.body.entity)
+        }) {
             let hx = wood.half.x;
             let hy = wood.half.y;
             let to_world = |p: Vec2| render_point(pose.position + p.rotate_radians(pose.angle));
@@ -104,10 +111,7 @@ pub(crate) fn render_loose(
                 Vec2::new(hx, hy),
                 Vec2::new(-hx, hy),
             ];
-            let anchored = h
-                .foundry
-                .as_ref()
-                .is_some_and(|f| f.anchored(&state.physics.world));
+            let anchored = foundry.anchored(&state.physics.world);
             let trim = if anchored {
                 RenderColor::rgb(0.95, 0.56, 0.16)
             } else {
@@ -134,7 +138,13 @@ pub(crate) fn render_loose(
         }
         // In scratch-pad mode, render the 72 kg modular 3.10 m hollow alloy
         // truss bridge and 72 kg square crib piers distinctly from solid wood.
-        if let Some(h) = heavy.filter(|h| h.scratch_pad) {
+        if let Some(h) = state.terrain.heavy_launches.iter().find(|h| {
+            h.scratch_pad
+                && (wood.body.entity == h.pad.gantry_deck.body.entity
+                    || wood.body.entity == h.pier.timber.body.entity
+                    || h.rear_pier
+                        .is_some_and(|rear| wood.body.entity == rear.timber.body.entity))
+        }) {
             let entity = wood.body.entity;
             let to_world = |p: Vec2| render_point(pose.position + p.rotate_radians(pose.angle));
             if entity == h.pad.gantry_deck.body.entity {

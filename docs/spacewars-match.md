@@ -27,6 +27,18 @@ unchanged. See the [flight tests](design/spacewars-atmospheres.md) for examples.
 Choose **Off** to remove both drag and glow from the next match. You can
 replay the same world with the same terrain and lakes either way.
 
+**Settings → Start** defaults to **Ships** (the normal match). Choose
+**Planetary** (or launch `--scenario spacewars-planetary`) to begin every
+player on foot atop an unbolted **Field Foundry** on their own orbiting
+homeworld beside a natural golden **`ORE`** outcrop, while their live starship
+orbits overhead above the atmosphere. Anchor the foundry and rail sills,
+quarry and smelt the gantry piers, alloy truss deck, and heavy propellant
+tank, dig the blast trench, press ore propellant, launch into orbit, EVA to
+your waiting starship, and wage the rest of the match from space. Autonomous
+bot seats run `FoundryLauncher` on foot and hand straight off to their
+configured `MissionBot` the tick they board. See the
+[Planetary Start design note](design/spacewars-planetary-start.md).
+
 **Recovery bot v1** is the live candidate: Value bot v13's mission decisions
 with bounded terrain recovery, precise rebuild approach and supported hatch
 arrival. It uses ordinary physical rebuild offsets. It is separately selectable

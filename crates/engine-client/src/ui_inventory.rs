@@ -167,6 +167,7 @@ pub(crate) struct UiInventoryContext {
     pub(crate) match_starfield: String,
     pub(crate) match_water: bool,
     pub(crate) match_atmospheres: bool,
+    pub(crate) match_start: String,
     pub(crate) combat_break_interval: String,
     pub(crate) combat_break_duration: String,
     pub(crate) loose_dirt: bool,
@@ -619,6 +620,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.starfield",
             "launcher.settings.match.water",
             "launcher.settings.match.atmospheres",
+            "launcher.settings.match.start",
             "launcher.settings.back",
         ],
         4 => &[
@@ -640,6 +642,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.starfield",
             "launcher.settings.match.water",
             "launcher.settings.match.atmospheres",
+            "launcher.settings.match.start",
             "launcher.settings.back",
         ],
         _ => &[
@@ -655,6 +658,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.starfield",
             "launcher.settings.match.water",
             "launcher.settings.match.atmospheres",
+            "launcher.settings.match.start",
             "launcher.settings.back",
         ],
     }
@@ -704,6 +708,7 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
                             "Off"
                         }
                     }
+                    "launcher.settings.match.start" => context.match_start.as_str(),
                     "launcher.settings.match.water" => {
                         if context.match_water {
                             "On"
@@ -1137,6 +1142,7 @@ mod tests {
         UiInventoryContext {
             selected_scenario: scenario.into(),
             launch_available: true,
+            match_start: "Ships".into(),
             combat_break_interval: "15".into(),
             combat_break_duration: "4".into(),
             combat_mission: "Dogfight".into(),
@@ -1405,7 +1411,7 @@ mod tests {
     #[test]
     fn settings_inventory_matches_each_scenario() {
         let cases = [
-            ("spacewars", 26, "launcher.settings.match.player-2"),
+            ("spacewars", 28, "launcher.settings.match.player-2"),
             (
                 "spacewars-classic",
                 12,
@@ -1889,6 +1895,8 @@ mod tests {
             assert!(ids.contains(&"launcher.settings.match.water.previous"));
             assert!(ids.contains(&"launcher.settings.match.atmospheres.next"));
             assert!(ids.contains(&"launcher.settings.match.atmospheres.previous"));
+            assert!(ids.contains(&"launcher.settings.match.start.next"));
+            assert!(ids.contains(&"launcher.settings.match.start.previous"));
             assert_eq!(
                 ids.contains(&"launcher.settings.match.player-3.next"),
                 seat_count >= 3

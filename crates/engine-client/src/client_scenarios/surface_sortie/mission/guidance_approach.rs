@@ -102,6 +102,7 @@ fn fork(source: &MaterialMissionClientScenario) -> MaterialMissionClientScenario
             timed("clone.cameras", || SurfaceSortieClientScenario::new(state))
         },
         pilots: timed("clone.pilots", || source.pilots.clone()),
+        planetary_launchers: source.planetary_launchers,
         recovery_profiles: source.recovery_profiles.clone(),
         bots: source.bots,
         registration: source.registration,

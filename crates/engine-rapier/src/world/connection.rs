@@ -20,7 +20,7 @@ use engine_material::{Beam, Connection, ConnectionLoad, FailureMode, Material};
 use rapier2d::math::{Rotation, Vector};
 use rapier2d::prelude::{
     FixedJointBuilder, GenericJoint, GenericJointBuilder, ImpulseJoint, JointAxesMask, JointAxis,
-    MotorModel, Pose, RigidBody, RigidBodySet,
+    MotorModel, Pose, RigidBody, RigidBodySet, SpringCoefficients,
 };
 use serde::{Deserialize, Serialize};
 
@@ -422,12 +422,16 @@ impl PhysicsWorld {
                     .motor_position(JointAxis::AngX, 0.0, turn, 0.0)
                     .build()
             }
-            Joining::Weld => FixedJointBuilder::new()
-                .local_frame1(root_pose.inverse() * frame)
-                .local_frame2(body_pose.inverse() * frame)
-                .contacts_enabled(false)
-                .build()
-                .into(),
+            Joining::Weld => {
+                let mut builder = FixedJointBuilder::new()
+                    .local_frame1(root_pose.inverse() * frame)
+                    .local_frame2(body_pose.inverse() * frame)
+                    .contacts_enabled(false);
+                if let Some((freq, damping)) = self.weld_softness {
+                    builder = builder.softness(SpringCoefficients::new(freq, damping));
+                }
+                builder.build().into()
+            }
         };
         let inserted = self.insert_raw_joint(id, root_body, body, joint);
         debug_assert!(inserted, "a checked identity and bodies");

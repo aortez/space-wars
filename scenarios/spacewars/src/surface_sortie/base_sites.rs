@@ -180,6 +180,19 @@ impl SurfaceSortieState {
         if self.world.is_world_point_wet(home, center, 0.35) {
             return Err(SiteStatus::WaitingForGround);
         }
+        // Keep new match bases clear of any active Planetary Start launch
+        // complex and its ore quarry apron (`[-13.5, +4.0]` plus base half-width).
+        if self.world.terrain.heavy_launches.iter().any(|h| {
+            h.planet == home
+                && self
+                    .heavy_pad_pose_for(h.owner)
+                    .is_some_and(|(origin, up, right)| {
+                        let d = center - origin;
+                        (-19.0..=10.0).contains(&d.dot(right)) && d.dot(up) > -8.0
+                    })
+        }) {
+            return Err(SiteStatus::Occupied);
+        }
         let tangent = Vec2::new(radial.y, -radial.x);
         let pad = |x| ground(center + tangent * x + radial, radial, 2.0);
         let left = pad(-PAD_X)?;

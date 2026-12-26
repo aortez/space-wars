@@ -50,55 +50,73 @@ fn handles<'a>(
                 .then_some(launch::CHEEK),
         ]
     });
-    let heavy_fixtures = terrain.heavy_launch.as_ref().map(|heavy| {
-        [
-            (heavy.field_prep || heavy.sills[0].anchored(world))
-                .then_some(heavy.sills[0].timber.body.entity),
-            (heavy.field_prep || heavy.sills[1].anchored(world))
-                .then_some(heavy.sills[1].timber.body.entity),
-            heavy
-                .foundry
+    let heavy_fixtures: Vec<PhysicsId> = terrain
+        .heavy_launches
+        .iter()
+        .flat_map(|heavy| {
+            [
+                (heavy.field_prep || heavy.sills[0].anchored(world))
+                    .then_some(heavy.sills[0].timber.body.entity),
+                (heavy.field_prep || heavy.sills[1].anchored(world))
+                    .then_some(heavy.sills[1].timber.body.entity),
+                heavy
+                    .foundry
+                    .as_ref()
+                    .map(|foundry| foundry.hearth.timber.body.entity),
+                heavy
+                    .pier
+                    .anchored(world)
+                    .then_some(heavy.pier.timber.body.entity),
+                heavy
+                    .rear_pier
+                    .and_then(|rear| rear.anchored(world).then_some(rear.timber.body.entity)),
+                world
+                    .connection(heavy.deck_joint)
+                    .is_some_and(|c| c.failure.is_none())
+                    .then_some(heavy.pad.gantry_deck.body.entity),
+            ]
+            .into_iter()
+            .flatten()
+        })
+        .collect();
+    let heavy_sleds: Vec<_> = terrain
+        .heavy_launches
+        .iter()
+        .filter_map(|heavy| {
+            (heavy.flight.is_none() && !heavy.pad.sled_locked(world)).then_some(heavy.pad.sled)
+        })
+        .collect();
+    let heavy_boosters: Vec<_> = terrain
+        .heavy_launches
+        .iter()
+        .filter_map(|heavy| {
+            let mounted = heavy
+                .tank
                 .as_ref()
-                .map(|foundry| foundry.hearth.timber.body.entity),
-            heavy
-                .pier
-                .anchored(world)
-                .then_some(heavy.pier.timber.body.entity),
-            heavy
-                .rear_pier
-                .and_then(|rear| rear.anchored(world).then_some(rear.timber.body.entity)),
-            world
-                .connection(heavy.deck_joint)
-                .is_some_and(|c| c.failure.is_none())
-                .then_some(heavy.pad.gantry_deck.body.entity),
-        ]
-    });
-    let heavy_sled = terrain.heavy_launch.as_ref().and_then(|heavy| {
-        (heavy.flight.is_none() && !heavy.pad.sled_locked(world)).then_some(heavy.pad.sled)
-    });
-    let heavy_booster = terrain.heavy_launch.as_ref().and_then(|heavy| {
-        let mounted = heavy
-            .tank
-            .as_ref()
-            .is_some_and(|t| heavy.pad.mounted(world, &heavy.booster, t));
-        (heavy.flight.is_none() && !mounted).then(|| heavy.booster.collider())
-    });
-    let heavy_tank = terrain.heavy_launch.as_ref().and_then(|heavy| {
-        let tank = heavy.tank.as_ref()?;
-        (heavy.flight.is_none() && !heavy.pad.mounted(world, &heavy.booster, tank))
-            .then(|| tank.collider())
-    });
+                .is_some_and(|t| heavy.pad.mounted(world, &heavy.booster, t));
+            (heavy.flight.is_none() && !mounted).then(|| heavy.booster.collider())
+        })
+        .collect();
+    let heavy_tanks: Vec<_> = terrain
+        .heavy_launches
+        .iter()
+        .filter_map(|heavy| {
+            let tank = heavy.tank.as_ref()?;
+            (heavy.flight.is_none() && !heavy.pad.mounted(world, &heavy.booster, tank))
+                .then(|| tank.collider())
+        })
+        .collect();
     move |id| {
         if deck.is_some_and(|ids| ids.contains(&Some(id.entity)))
-            || heavy_fixtures.is_some_and(|ids| ids.contains(&Some(id.entity)))
+            || heavy_fixtures.contains(&id.entity)
         {
             return false;
         }
         Some(id) == casing
             || Some(id) == tank
-            || Some(id) == heavy_booster
-            || Some(id) == heavy_tank
-            || heavy_sled.is_some_and(|sled| sled.is_handle(id))
+            || heavy_boosters.contains(&id)
+            || heavy_tanks.contains(&id)
+            || heavy_sleds.iter().any(|sled| sled.is_handle(id))
             || fragments.contains(&id.entity.value())
             || terrain.wood.contains_key(&id.entity)
     }
@@ -143,6 +161,15 @@ impl SurfacePilot {
             toggle && (releasing || !physics.material_queries_dirty),
             eligible,
         );
+        if let Some(grip) = body.grip(&physics.world) {
+            for heavy in &mut world.terrain.heavy_launches {
+                if heavy.pad.sled.is_handle(grip.collider)
+                    && let Some(chock) = heavy.sled_chock.take()
+                {
+                    let _ = physics.world.remove_connection(chock);
+                }
+            }
+        }
         if toggle {
             self.missed_grip =
                 (!releasing && body.grip(&physics.world).is_none()).then_some(world.tick);
@@ -179,7 +206,8 @@ impl SurfaceSortieState {
             && (!physics.terrain_fragments.is_empty()
                 || !self.world.terrain.wood.is_empty()
                 || self.is_workshop_trial()
-                || self.is_crewed_escape_trial());
+                || self.is_crewed_escape_trial()
+                || self.has_heavy_launch_for(player));
         body.observe_hand(
             &physics.world,
             pilot.facing,

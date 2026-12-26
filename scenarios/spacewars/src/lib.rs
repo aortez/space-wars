@@ -1634,9 +1634,13 @@ impl SpacewarsScenario {
             let center = state.planets[0].position;
             pad.burn(surface_pilots.first(), &mut state.physics.world, center, dt);
         }
-        if let Some(heavy) = &mut state.terrain.heavy_launch {
-            let center = state.planets[0].position;
-            heavy.burn(surface_pilots.first(), &mut state.physics.world, center, dt);
+        for heavy in &mut state.terrain.heavy_launches {
+            if let Some(planet) = state.planets.get(heavy.planet) {
+                let pilot = surface_pilots
+                    .iter()
+                    .find(|p| p.owner.index() == heavy.owner);
+                heavy.burn(pilot, &mut state.physics.world, planet.position, dt);
+            }
         }
 
         let mut thruster_outputs = [thrusters::ThrusterOutput::default(); MAX_SPACEWARS_SEATS];
@@ -1683,19 +1687,21 @@ impl SpacewarsScenario {
                 state.config.delta_time(),
             );
         }
-        if let Some(heavy) = &mut state.terrain.heavy_launch {
+        for heavy in &mut state.terrain.heavy_launches {
             state.physics.world.clear_body_forces(heavy.booster.body());
-            let planet_vel = state
-                .physics
-                .world
-                .motion(state.physics.planet_body(0))
-                .map_or(Vec2::ZERO, |m| m.linear_velocity);
-            heavy.record_flight(
-                &state.physics.world,
-                &state.planets[0],
-                planet_vel,
-                state.config.delta_time(),
-            );
+            if let Some(planet) = state.planets.get(heavy.planet) {
+                let planet_vel = state
+                    .physics
+                    .world
+                    .motion(state.physics.planet_body(heavy.planet))
+                    .map_or(Vec2::ZERO, |m| m.linear_velocity);
+                heavy.record_flight(
+                    &state.physics.world,
+                    planet,
+                    planet_vel,
+                    state.config.delta_time(),
+                );
+            }
         }
         planetary_water::live::advance_after_physics(state, dt);
         terrain::loose::sample_impacts(state, dt);
@@ -3066,7 +3072,7 @@ fn apply_world_gravity_with_pilots(
                 .as_ref()
                 .map(engine_rapier::thruster::PropellantTank::body)
         }))
-        .chain(terrain.heavy_launch.iter().flat_map(|heavy| {
+        .chain(terrain.heavy_launches.iter().flat_map(|heavy| {
             [
                 Some(heavy.pad.sled.body()),
                 Some(heavy.booster.body()),
@@ -3171,6 +3177,30 @@ fn apply_world_gravity_with_pilots(
                     .iter_mut()
                     .find(|pilot| pilot.owner.index() as u64 == payload)
                 {
+                    if sun.is_some() || planets.len() > 1 {
+                        let seat = pilot.owner.index();
+                        let in_launch_flight = terrain
+                            .heavy_launch(seat)
+                            .is_some_and(|h| h.flight.is_some());
+                        if let Some(body) = pilot.body_mut()
+                            && let Some(pose) = physics.world.motion(body.body())
+                        {
+                            let (min_alt, max_planet_g) = planets.iter().fold(
+                                (f32::INFINITY, 0.0_f32),
+                                |(min_a, max_g), p| {
+                                    let dist = pose.position.distance_to(p.position);
+                                    let alt = dist - p.radius;
+                                    let g = 60.0 * GRAVITY * p.mass / (dist * dist).max(1.0);
+                                    (min_a.min(alt), max_g.max(g))
+                                },
+                            );
+                            let allow_eva = min_alt >= 22.0
+                                && (in_launch_flight
+                                    || max_planet_g
+                                        < engine_rapier::spaceling::jetpack::MICROGRAVITY_EVA_MAX_G);
+                            body.set_microgravity_eva(Some(allow_eva));
+                        }
+                    }
                     // Spacewars' historical gravity scale is a per-fixed-tick
                     // velocity delta. Convert it to acceleration for the
                     // controller's disturbance reference, then apply it once.

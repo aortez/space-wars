@@ -257,6 +257,12 @@ impl SurfaceSortieState {
         let ship = self
             .vehicle_accessible(player)
             .then(|| {
+                if let Some(snapshot) = self.spaceling_snapshot(player)
+                    && self.orbital_ship_readiness(player, snapshot).is_some()
+                    && let Some((_, dist, _, _)) = self.orbital_hatch_approach(player)
+                {
+                    return Some(Approach::new(dist, ORBITAL_BOARDING_RANGE));
+                }
                 nearest(
                     &mut self
                         .boarding_access(player)
@@ -264,9 +270,9 @@ impl SurfaceSortieState {
                         .flatten()
                         .map(|e| e.0),
                 )
+                .map(|distance| Approach::new(distance, BOARDING_RANGE))
             })
-            .flatten()
-            .map(|distance| Approach::new(distance, BOARDING_RANGE));
+            .flatten();
         let exclude = Some(pilot_physics_id(pilot.owner));
         let approaches = tanks.into_iter().filter_map(|tank| {
             let (_, hatches) = self.tank_hatches(tank, exclude)?;

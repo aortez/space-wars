@@ -146,6 +146,7 @@ pub(super) fn fork(source: &MaterialMissionClientScenario) -> MaterialMissionCli
     MaterialMissionClientScenario {
         sortie: SurfaceSortieClientScenario::new(source.sortie.state.clone()),
         pilots: source.pilots.clone(),
+        planetary_launchers: source.planetary_launchers,
         recovery_profiles: source.recovery_profiles.clone(),
         bots: source.bots,
         registration: source.registration,

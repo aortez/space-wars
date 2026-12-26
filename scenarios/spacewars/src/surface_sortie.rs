@@ -1298,8 +1298,9 @@ impl Scenario for SurfaceSortieScenario {
                 state.control_workshop(player, dt.as_secs_f32());
             } else if state.is_launch_trial() {
                 state.control_launch(player, dt.as_secs_f32());
-            } else if state.is_crewed_escape_trial() {
+            } else if state.has_heavy_launch_for(player) {
                 state.control_heavy_launch(player, dt.as_secs_f32());
+                state.station_keep_orbital_ship(player);
             }
         }
         state.update_base_doors();
@@ -1540,6 +1541,7 @@ impl SurfaceSortieScenario {
             production: None,
             surface_forces: Default::default(),
             mining: None,
+            grass: None,
             damage: impact::SurfaceDamageState::default(),
             asteroids: asteroids::AsteroidPressure::default(),
             round: None,

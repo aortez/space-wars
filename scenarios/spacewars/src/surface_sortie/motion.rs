@@ -116,6 +116,16 @@ impl SurfaceSortieState {
         SurfaceFrame::read(&self.world.physics, self.motion_planet_index(player))
     }
 
+    pub(super) fn planet_frame(&self, planet: usize) -> SurfaceFrame {
+        let mut frame = SurfaceFrame::read(&self.world.physics, planet);
+        if self.world.tick == 0 {
+            let state = &self.world.planets[planet];
+            frame.linear_velocity = self.motion_preset.initial_velocity(state);
+            frame.angular_velocity = state.wrapper_omega;
+        }
+        frame
+    }
+
     pub fn motion_preset(&self) -> SurfaceMotionPreset {
         self.motion_preset
     }

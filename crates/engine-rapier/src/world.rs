@@ -956,6 +956,9 @@ pub struct PhysicsWorld {
     severed_connections: Vec<JointId>,
     /// Cached per-compound child summaries for fast `PolarSensor` rasterization.
     compound_summaries: FastMap<ColliderHandle, std::sync::Arc<polar::CompoundSummary>>,
+    /// Optional `(natural_frequency_hz, damping_ratio)` softness applied to new
+    /// rigid welds (`Joining::Weld`); `None` keeps Rapier's `joint_defaults()`.
+    weld_softness: Option<(f32, f32)>,
 }
 
 impl Clone for PhysicsWorld {
@@ -1005,6 +1008,7 @@ impl Clone for PhysicsWorld {
                 // Transient, like the contact events: a snapshot drops it too.
                 severed_connections: Vec::new(),
                 compound_summaries: self.compound_summaries.clone(),
+                weld_softness: self.weld_softness,
             }
         };
         // Match snapshot restoration: report current contacts, without replaying
@@ -1154,6 +1158,7 @@ impl PhysicsWorld {
             connections: BTreeMap::new(),
             severed_connections: Vec::new(),
             compound_summaries: FastMap::default(),
+            weld_softness: None,
         }
     }
 
@@ -2671,6 +2676,31 @@ impl PhysicsWorld {
 
     pub fn length_unit(&self) -> f32 {
         self.raw.integration_parameters.length_unit
+    }
+
+    /// Cap Baumgarte softness on future rigid welds (`Joining::Weld`) so
+    /// sub-millimeter `f32` quantization on distant orbiting bodies does not
+    /// amplify into impulses during short CCD remainder substeps. Rejected
+    /// without mutating unless both parameters are finite and positive.
+    pub fn set_weld_softness(&mut self, natural_frequency: f32, damping_ratio: f32) -> bool {
+        if !natural_frequency.is_finite()
+            || natural_frequency <= 0.0
+            || !damping_ratio.is_finite()
+            || damping_ratio <= 0.0
+        {
+            return false;
+        }
+        self.weld_softness = Some((natural_frequency, damping_ratio));
+        true
+    }
+
+    /// Enable or disable continuous collision detection on a live rigid body.
+    pub fn set_ccd_enabled(&mut self, id: BodyId, enabled: bool) -> bool {
+        let Some(body) = self.body_mut(id) else {
+            return false;
+        };
+        body.enable_ccd(enabled);
+        true
     }
 
     pub fn step(&mut self, dt_seconds: f32) -> PhysicsStepMetrics {
@@ -4796,6 +4826,7 @@ impl PhysicsWorld {
             connections,
             severed_connections: Vec::new(),
             compound_summaries,
+            weld_softness: None,
         };
         if world
             .loading

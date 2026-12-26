@@ -213,6 +213,7 @@ impl FieldFoundry {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn casting_bed_clear(
         world: &PhysicsWorld,
+        foundry_id: PhysicsId,
         recipe: FoundryRecipe,
         boulder: Option<PhysicsId>,
         pad_origin: Vec2,
@@ -224,9 +225,15 @@ impl FieldFoundry {
             Self::casting_geometry(recipe, pad_origin, pad_up, pad_right, deck_half);
         let shrink = Vec2::new((half.x - 0.012).max(0.05), (half.y - 0.012).max(0.05));
         if let Some(id) = boulder {
-            world.current_cuboid_is_clear(pos, angle, shrink, CollisionGroups::ALL, &[FOUNDRY, id])
+            world.current_cuboid_is_clear(
+                pos,
+                angle,
+                shrink,
+                CollisionGroups::ALL,
+                &[foundry_id, id],
+            )
         } else {
-            world.current_cuboid_is_clear(pos, angle, shrink, CollisionGroups::ALL, &[FOUNDRY])
+            world.current_cuboid_is_clear(pos, angle, shrink, CollisionGroups::ALL, &[foundry_id])
         }
     }
 
@@ -317,9 +324,11 @@ impl FieldFoundry {
                         pad_up,
                     )
                 });
+                let foundry_id = self.hearth.timber.body.entity;
                 let clear = active_recipe.is_some_and(|recipe| {
                     Self::casting_bed_clear(
                         world,
+                        foundry_id,
                         recipe,
                         boulder.map(|(_, id, _)| id),
                         pad_origin,
@@ -358,6 +367,7 @@ impl FieldFoundry {
         &mut self,
         physics: &mut physics::SpacewarsPhysics,
         body: &mut SpacelingAssembly,
+        planet_index: usize,
         planet_body: BodyId,
         feedstock: &[LooseWood],
         ore_boulders: &std::collections::BTreeSet<PhysicsId>,
@@ -368,6 +378,7 @@ impl FieldFoundry {
         deck_half: Vec2,
         dt: f32,
     ) -> (bool, Option<CastRequest>) {
+        let foundry_id = self.hearth.timber.body.entity;
         let Some(suit) = body.snapshot(&physics.world) else {
             self.reset_work();
             return (false, None);
@@ -388,7 +399,9 @@ impl FieldFoundry {
 
         // Phase 1: Bolt the unanchored foundry hearth into surviving bedrock.
         if !self.anchored(&physics.world) {
-            let on_hearth = suit.support.is_some_and(|s| s.collider.entity == FOUNDRY);
+            let on_hearth = suit
+                .support
+                .is_some_and(|s| s.collider.entity == foundry_id);
             if !on_hearth && dist > 1.45 {
                 self.reset_work();
                 return (false, None);
@@ -401,14 +414,28 @@ impl FieldFoundry {
             // before allowing a structural HULL anchor bolt.
             let shoe_hits: [Option<_>; 2] = self.shoe_xs.map(|sx| {
                 let probe = pad_origin + pad_right * sx + pad_up * 0.05;
-                physics
-                    .material_ground_ray_excluding(0, probe, -pad_up, 2.0, Some(FOUNDRY))
-                    .filter(|h| h.distance <= 1.25 && h.normal.dot(pad_up) >= 0.65)
+                super::heavy_launch::bedrock_support_ray(
+                    physics,
+                    planet_index,
+                    probe,
+                    pad_up,
+                    pad_right,
+                    2.0,
+                    1.25,
+                    Some(foundry_id),
+                )
             });
             let center_probe = pad_origin + pad_right * FOUNDRY_X + pad_up * 0.05;
-            let center_hit = physics
-                .material_ground_ray_excluding(0, center_probe, -pad_up, 2.0, Some(FOUNDRY))
-                .filter(|h| h.distance <= 1.25 && h.normal.dot(pad_up) >= 0.65);
+            let center_hit = super::heavy_launch::bedrock_support_ray(
+                physics,
+                planet_index,
+                center_probe,
+                pad_up,
+                pad_right,
+                2.0,
+                1.25,
+                Some(foundry_id),
+            );
             if shoe_hits[0].is_none() || shoe_hits[1].is_none() || center_hit.is_none() {
                 self.reset_work();
                 return (false, None);
@@ -421,6 +448,11 @@ impl FieldFoundry {
             self.hand = Some(suit.motion.position - pad_up * 0.35);
             if self.anchoring_elapsed >= FOUNDRY_ANCHOR_SECONDS {
                 let foot = self.hearth.foot;
+                let orbiting = physics
+                    .world
+                    .motion(planet_body)
+                    .is_some_and(|m| m.linear_velocity.length_squared() > 1e-4);
+                let beam_width = if orbiting { 0.85 } else { 0.45 };
                 if physics
                     .world
                     .insert_connection(
@@ -430,8 +462,11 @@ impl FieldFoundry {
                             body: self.hearth.timber.body,
                             root: hit.point,
                             axis: pad_up,
-                            connection: Connection::new(HULL, Beam::new(0.45, 0.45, SILL_TOP))
-                                .expect("valid foundry anchor beam"),
+                            connection: Connection::new(
+                                HULL,
+                                Beam::new(beam_width, beam_width, SILL_TOP),
+                            )
+                            .expect("valid foundry anchor beam"),
                             bends: false,
                         },
                     )
@@ -466,6 +501,7 @@ impl FieldFoundry {
         };
         if !Self::casting_bed_clear(
             &physics.world,
+            foundry_id,
             recipe,
             Some(boulder_id),
             pad_origin,

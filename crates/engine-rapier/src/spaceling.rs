@@ -271,6 +271,7 @@ pub struct SpacelingAssembly {
     pull: grip::Pull,
     lost_grip: Option<(grip::GripLoss, f32)>,
     harness: Option<JointId>,
+    microgravity_eva_override: Option<bool>,
     swim: swimming::SwimState,
 }
 
@@ -343,12 +344,20 @@ impl SpacelingAssembly {
             pull: grip::Pull::default(),
             lost_grip: None,
             harness: None,
+            microgravity_eva_override: None,
             swim: swimming::SwimState::default(),
         })
     }
 
     pub fn body(&self) -> BodyId {
         self.body
+    }
+
+    /// Override orbital microgravity EVA classification when a host solar
+    /// system distinguishes planetary surface proximity from high orbit.
+    /// `None` (default) uses `gravity.length() < MICROGRAVITY_EVA_MAX_G`.
+    pub fn set_microgravity_eva(&mut self, override_mode: Option<bool>) {
+        self.microgravity_eva_override = override_mode;
     }
 
     /// Live structural harness joint strapping the spaceling to a vehicle, if
@@ -563,7 +572,10 @@ impl SpacelingAssembly {
             return false;
         };
         let motion = snapshot.motion;
-        let severe = self.update_balance(physics, &snapshot, has_gravity, dt);
+        let eva_regime = self
+            .microgravity_eva_override
+            .unwrap_or(gravity.length() < jetpack::MICROGRAVITY_EVA_MAX_G);
+        let severe = self.update_balance(physics, &snapshot, has_gravity, eva_regime, dt);
         if self.swim.active && self.balance != SpacelingBalance::Balanced {
             // Water cushions impact shocks so splashing down does not strand a
             // swimmer knocked down beneath the surface. Route through
@@ -677,7 +689,7 @@ impl SpacelingAssembly {
             && !recovering
             && !self.swim.active
             && !self.swim.blocks_jetpack()
-            && gravity.length() < jetpack::MICROGRAVITY_EVA_MAX_G
+            && eva_regime
             && self.jetpack.is_some();
         if microgravity_eva {
             // Orbital / microgravity EVA suit RCS: apply pure Newtonian thrust
@@ -842,6 +854,7 @@ impl SpacelingAssembly {
         physics: &mut PhysicsWorld,
         snapshot: &SpacelingSnapshot,
         has_gravity: bool,
+        eva_regime: bool,
         dt: f32,
     ) -> bool {
         let support_spin = snapshot
@@ -877,7 +890,13 @@ impl SpacelingAssembly {
                 let support = snapshot
                     .support
                     .and_then(|contact| physics.collider_body(contact.collider));
-                if !stable {
+                let eva_detumble = has_gravity
+                    && !snapshot.grounded()
+                    && eva_regime
+                    && self.jetpack.is_some()
+                    && self.energy > 0.03
+                    && !severe;
+                if !stable && !eva_detumble {
                     self.settled_seconds = 0.0;
                 }
                 self.recovery_support = support;
@@ -885,6 +904,20 @@ impl SpacelingAssembly {
                     self.settled_seconds += dt;
                     if self.settled_seconds >= self.spec.balance.settle_seconds {
                         self.set_balance(physics, SpacelingBalance::Recovering);
+                    }
+                } else if eva_detumble {
+                    // In orbital microgravity EVA there is no ground under the
+                    // boots to push off; after a brief tumble daze, powered
+                    // suit RCS spends a small energy pulse to detumble and
+                    // restore attitude control.
+                    self.settled_seconds += dt;
+                    if self.settled_seconds >= self.spec.balance.settle_seconds {
+                        self.energy = (self.energy - 0.03).max(0.0);
+                        if let Some(motion) = physics.motion(self.body) {
+                            physics.set_velocity(self.body, motion.linear_velocity, 0.0, true);
+                        }
+                        self.set_balance(physics, SpacelingBalance::Balanced);
+                        self.recoveries += 1;
                     }
                 }
             }

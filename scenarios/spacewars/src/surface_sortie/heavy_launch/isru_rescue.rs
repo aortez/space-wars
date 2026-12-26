@@ -67,6 +67,7 @@ struct CarryHop {
 
 #[derive(Debug, Clone, Copy)]
 pub struct IsruRescueLauncher {
+    player: usize,
     stage: IsruRescueStage,
     rendezvous: Option<RendezvousLauncher>,
     carry: Option<CarryHop>,
@@ -84,12 +85,13 @@ impl IsruRescueLauncher {
         self.stage
     }
 
-    pub(crate) fn resume(state: &SurfaceSortieState) -> Option<Self> {
-        let obs = state.heavy_launch(0)?;
+    pub(crate) fn resume_for(state: &SurfaceSortieState, player: usize) -> Option<Self> {
+        let obs = state.heavy_launch(player)?;
         if !obs.field_prep || !obs.isru_mode {
             return None;
         }
         let mut me = Self {
+            player,
             stage: IsruRescueStage::Stopped,
             rendezvous: None,
             carry: None,
@@ -105,7 +107,7 @@ impl IsruRescueLauncher {
             return Some(me);
         }
         if obs.boarded || obs.airborne {
-            let rendezvous = RendezvousLauncher::resume(state)?;
+            let rendezvous = RendezvousLauncher::resume_for(state, player)?;
             me.stage = IsruRescueStage::Rendezvous(rendezvous.stage());
             me.rendezvous = Some(rendezvous);
             return Some(me);
@@ -120,18 +122,18 @@ impl IsruRescueLauncher {
         } else if !obs.tank_on_gantry {
             me.stage = IsruRescueStage::SalvageTank;
         } else if obs.ore_on_gantry < needed_blocks {
-            if ground_ore_boulder(state).is_some() {
+            if ground_ore_boulder(state, player).is_some() {
                 me.stage = IsruRescueStage::HaulOre;
             } else {
                 me.stage = IsruRescueStage::MineOre;
             }
         } else {
             let behind_sled = state
-                .spaceling_snapshot(0)
-                .zip(state.heavy_pad_pose())
+                .spaceling_snapshot(player)
+                .zip(state.heavy_pad_pose_for(player))
                 .is_some_and(|(s, (o, _, r))| (s.motion.position - o).dot(r) >= 2.0);
             if obs.sled_locked || behind_sled {
-                let rendezvous = RendezvousLauncher::resume(state)?;
+                let rendezvous = RendezvousLauncher::resume_for(state, player)?;
                 me.stage = IsruRescueStage::Rendezvous(rendezvous.stage());
                 me.rendezvous = Some(rendezvous);
             } else {
@@ -157,7 +159,8 @@ impl IsruRescueLauncher {
     }
 
     pub(crate) fn actions(&mut self, state: &SurfaceSortieState) -> Option<Vec<Action>> {
-        let pilot = state.pilots.first()?;
+        let player = self.player;
+        let pilot = state.pilots.get(player)?;
         let owner = pilot.owner;
         let neutral = || {
             let mut out = SurfaceSortieAction::default()
@@ -166,7 +169,7 @@ impl IsruRescueLauncher {
             out.push(SurfaceMiningAction::default().encode(owner));
             out
         };
-        let obs = state.heavy_launch(0)?;
+        let obs = state.heavy_launch(player)?;
         if !obs.field_prep || !obs.isru_mode {
             self.stage = IsruRescueStage::Stopped;
             return Some(neutral());
@@ -191,9 +194,13 @@ impl IsruRescueLauncher {
         self.grip_cooldown = self.grip_cooldown.saturating_sub(1);
         self.cycle_cooldown = self.cycle_cooldown.saturating_sub(1);
 
-        let suit = state.spaceling_snapshot(0)?;
-        let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose()?;
-        let frame = state.planet_motion(0);
+        let heavy = state.world.terrain.heavy_launch(player)?;
+        let planet = heavy.planet;
+        let ids = heavy.ids;
+        let surface_radius = heavy.surface_radius;
+        let suit = state.spaceling_snapshot(player)?;
+        let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose_for(player)?;
+        let frame = state.planet_frame(planet);
         let rel = suit.motion.position - pad_origin;
         let here = Vec2::new(rel.dot(pad_right), rel.dot(pad_up));
         let rel_v =
@@ -206,7 +213,7 @@ impl IsruRescueLauncher {
         let holding = pilot_body.grip(&state.world.physics.world);
         let on_gantry = suit
             .support
-            .is_some_and(|s| s.collider.entity == GANTRY_DECK);
+            .is_some_and(|s| s.collider.entity == ids.gantry_deck);
 
         if suit.needs_get_up() {
             let mut out = SurfaceSortieAction {
@@ -261,7 +268,9 @@ impl IsruRescueLauncher {
                     self.stage = IsruRescueStage::Stopped;
                     return Some(neutral());
                 }
-                let on_left_sill = suit.support.is_some_and(|s| s.collider.entity == LEFT_SILL);
+                let on_left_sill = suit
+                    .support
+                    .is_some_and(|s| s.collider.entity == ids.left_sill);
                 if on_left_sill && here.x <= -3.28 && here.x >= -4.15 {
                     let err = LEFT_ANCHOR_X - here.x;
                     if err.abs() > 0.14 {
@@ -325,7 +334,7 @@ impl IsruRescueLauncher {
                 }
                 let on_right_sill = suit
                     .support
-                    .is_some_and(|s| s.collider.entity == RIGHT_SILL);
+                    .is_some_and(|s| s.collider.entity == ids.right_sill);
                 if on_right_sill && here.x >= 2.08 && here.x <= 3.05 {
                     let err = RIGHT_ANCHOR_X - here.x;
                     if err.abs() > 0.16 {
@@ -379,7 +388,7 @@ impl IsruRescueLauncher {
                     self.enter(if !obs.tank_on_gantry {
                         IsruRescueStage::SalvageTank
                     } else if obs.ore_on_gantry < needed_blocks {
-                        if ground_ore_boulder(state).is_some() {
+                        if ground_ore_boulder(state, player).is_some() {
                             IsruRescueStage::HaulOre
                         } else {
                             IsruRescueStage::MineOre
@@ -395,7 +404,7 @@ impl IsruRescueLauncher {
                 }
                 let on_right_rim = suit
                     .support
-                    .is_some_and(|s| s.collider.entity == RIGHT_SILL)
+                    .is_some_and(|s| s.collider.entity == ids.right_sill)
                     && (0.18..=0.66).contains(&here.x);
                 if !on_right_rim {
                     if suit.grounded() && (here.x > 0.65 || here.x < -3.45) && energy < 0.70 {
@@ -439,7 +448,7 @@ impl IsruRescueLauncher {
                         SurfaceMiningAction::default(),
                     ));
                 }
-                let mining = state.mining_observation(0)?;
+                let mining = state.mining_observation(player)?;
                 if !mining.armed {
                     return Some(neutral());
                 }
@@ -464,7 +473,7 @@ impl IsruRescueLauncher {
                         .world
                         .physics
                         .material_ground_ray(
-                            0,
+                            planet,
                             pad_origin + pad_right * dx + pad_up * SILL_TOP,
                             -pad_up,
                             6.0,
@@ -535,7 +544,7 @@ impl IsruRescueLauncher {
                     obs.tank_on_gantry && (obs.foundry.is_none() || tank_loc.x >= -1.45);
                 if tank_staged && holding.is_none() {
                     self.enter(if obs.ore_on_gantry < needed_blocks {
-                        if ground_ore_boulder(state).is_some() {
+                        if ground_ore_boulder(state, player).is_some() {
                             IsruRescueStage::HaulOre
                         } else {
                             IsruRescueStage::MineOre
@@ -549,14 +558,7 @@ impl IsruRescueLauncher {
                     self.stage = IsruRescueStage::Stopped;
                     return Some(neutral());
                 }
-                let tank_collider = state
-                    .world
-                    .terrain
-                    .heavy_launch
-                    .as_ref()?
-                    .tank
-                    .as_ref()?
-                    .collider();
+                let tank_collider = heavy.tank.as_ref()?.collider();
                 if let Some(g) = holding {
                     if g.collider != tank_collider {
                         return Some(release_wrong_grip(self));
@@ -675,7 +677,7 @@ impl IsruRescueLauncher {
                         SurfaceMiningAction::default(),
                     ));
                 }
-                if state.heavy_grip_ready(tank_collider) && self.grip_cooldown == 0 {
+                if state.heavy_grip_ready_for(player, tank_collider) && self.grip_cooldown == 0 {
                     self.grip_cooldown = 14;
                     self.carry = None;
                     return Some(pack_action(
@@ -709,7 +711,7 @@ impl IsruRescueLauncher {
                     });
                     return Some(neutral());
                 }
-                if let Some((boulder, _)) = ground_ore_boulder(state) {
+                if let Some((boulder, _)) = ground_ore_boulder(state, player) {
                     self.target_ore = Some(boulder.body.entity);
                     self.enter(IsruRescueStage::HaulOre);
                     return Some(neutral());
@@ -718,7 +720,7 @@ impl IsruRescueLauncher {
                     self.stage = IsruRescueStage::Stopped;
                     return Some(neutral());
                 }
-                let Some((ore_world, ore_loc)) = state.nearest_surface_ore_cell() else {
+                let Some((ore_world, ore_loc)) = state.nearest_surface_ore_cell_for(player) else {
                     self.stage = IsruRescueStage::Stopped;
                     return Some(neutral());
                 };
@@ -762,7 +764,7 @@ impl IsruRescueLauncher {
                     0.32
                 };
                 if !suit.grounded() || err.abs() > stand_tol {
-                    let sy = -(here.x * here.x) / (2.0 * SURFACE_RADIUS);
+                    let sy = -(here.x * here.x) / (2.0 * surface_radius);
                     if obs.foundry.is_some() && here.y < sy - 0.15 && err.abs() > 0.85 {
                         if suit.grounded() && energy < 0.65 {
                             return Some(neutral());
@@ -801,7 +803,7 @@ impl IsruRescueLauncher {
                         SurfaceMiningAction::default(),
                     ));
                 }
-                let mining = state.mining_observation(0)?;
+                let mining = state.mining_observation(player)?;
                 if !mining.armed {
                     return Some(neutral());
                 }
@@ -844,7 +846,11 @@ impl IsruRescueLauncher {
                     return Some(neutral());
                 }
                 let haul_limit = if obs.foundry.is_some() {
-                    MOVE_STAGE_TICKS + 3600
+                    if state.combat_enabled() {
+                        MOVE_STAGE_TICKS + 6000
+                    } else {
+                        MOVE_STAGE_TICKS + 3600
+                    }
                 } else {
                     MOVE_STAGE_TICKS
                 };
@@ -852,18 +858,36 @@ impl IsruRescueLauncher {
                     self.stage = IsruRescueStage::Stopped;
                     return Some(neutral());
                 }
-                let slot_x = if obs.foundry.is_some() {
+                let mut slot_x = if obs.foundry.is_some() {
                     FOUNDRY_ORE_STAGING_XS[obs.ore_on_gantry.min(1)]
                 } else {
                     ORE_STAGING_XS[obs.ore_on_gantry.min(1)]
                 };
+                // If an already-staged boulder settled further right than
+                // `-2.85 m`, shift the second slot cleanly past it (`+0.68 m`)
+                // so Carry touches down in open deck space instead of punting
+                // boulder #1 rightward into the upright heavy tank.
+                if obs.foundry.is_some() && obs.ore_on_gantry >= 1 && state.combat_enabled() {
+                    let held_entity = holding.map(|g| g.collider.entity);
+                    if let Some(existing_max_x) = heavy
+                        .feedstock
+                        .iter()
+                        .filter(|p| Some(p.body.entity) != held_entity)
+                        .filter_map(|p| {
+                            let m = state.world.physics.world.motion(p.body)?;
+                            let d = m.position - pad_origin;
+                            let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
+                            (loc.y >= gantry_top + 0.10 && (-3.42..=-0.30).contains(&loc.x))
+                                .then_some(loc.x)
+                        })
+                        .reduce(f32::max)
+                        && existing_max_x > -2.85
+                    {
+                        slot_x = slot_x.max((existing_max_x + 0.56).min(-2.05));
+                    }
+                }
                 if let Some(g) = holding {
-                    let is_ore = state
-                        .world
-                        .terrain
-                        .heavy_launch
-                        .as_ref()
-                        .is_some_and(|h| h.feedstock.iter().any(|p| solid(*p) == g.collider));
+                    let is_ore = heavy.feedstock.iter().any(|p| solid(*p) == g.collider);
                     if !is_ore {
                         return Some(release_wrong_grip(self));
                     }
@@ -890,7 +914,7 @@ impl IsruRescueLauncher {
                 }
 
                 self.carry = None;
-                let Some((boulder, boulder_loc)) = ground_ore_boulder(state) else {
+                let Some((boulder, boulder_loc)) = ground_ore_boulder(state, player) else {
                     self.enter(if obs.ore_on_gantry < needed_blocks {
                         IsruRescueStage::MineOre
                     } else {
@@ -928,7 +952,7 @@ impl IsruRescueLauncher {
                     state
                         .world
                         .physics
-                        .material_ground_ray(0, probe, -pad_up, 3.0)
+                        .material_ground_ray(planet, probe, -pad_up, 3.0)
                         .map_or(3.0, |h| (h.distance - 0.66).abs())
                 };
                 let boulder_on_foundry = obs.foundry.is_some()
@@ -965,11 +989,10 @@ impl IsruRescueLauncher {
                 };
                 let on_boulder = suit.support.is_some_and(|s| {
                     (obs.foundry.is_some() || s.normal.dot(pad_up) >= 0.75)
-                        && state.world.terrain.heavy_launch.as_ref().is_some_and(|h| {
-                            h.feedstock
-                                .iter()
-                                .any(|p| p.body.entity == s.collider.entity)
-                        })
+                        && heavy
+                            .feedstock
+                            .iter()
+                            .any(|p| p.body.entity == s.collider.entity)
                 });
                 if on_boulder {
                     let stuck = obs.foundry.is_some() && suit.relative_speed.abs() < 0.14;
@@ -997,7 +1020,7 @@ impl IsruRescueLauncher {
                     .map_or(0.0, Vec2::length);
                 let signed_dx = (here.x - boulder_loc.x) * approach_dir;
                 let near_boulder = (here.x - boulder_loc.x).abs() < 1.25;
-                let sy_here = -(here.x * here.x) / (2.0 * SURFACE_RADIUS);
+                let sy_here = -(here.x * here.x) / (2.0 * surface_radius);
                 let in_pit_far =
                     obs.foundry.is_some() && !near_boulder && here.y < sy_here + half_h - 0.25;
                 let deep_below = if obs.foundry.is_some() {
@@ -1013,7 +1036,7 @@ impl IsruRescueLauncher {
                 if obs.foundry.is_some()
                     && self.stage_ticks > 450
                     && boulder_vel <= 0.35
-                    && state.heavy_grip_ready(boulder_collider)
+                    && state.heavy_grip_ready_for(player, boulder_collider)
                     && self.grip_cooldown == 0
                 {
                     self.grip_cooldown = 14;
@@ -1102,7 +1125,7 @@ impl IsruRescueLauncher {
                     ));
                 }
                 if boulder_vel <= 0.35
-                    && state.heavy_grip_ready(boulder_collider)
+                    && state.heavy_grip_ready_for(player, boulder_collider)
                     && self.grip_cooldown == 0
                 {
                     self.grip_cooldown = 14;
@@ -1140,10 +1163,10 @@ impl IsruRescueLauncher {
                 }
                 let on_right_tail = suit
                     .support
-                    .is_some_and(|s| s.collider.entity == RIGHT_SILL)
+                    .is_some_and(|s| s.collider.entity == ids.right_sill)
                     && here.x >= 2.08;
                 if on_right_tail {
-                    if let Some(rendezvous) = RendezvousLauncher::resume(state) {
+                    if let Some(rendezvous) = RendezvousLauncher::resume_for(state, player) {
                         self.stage = IsruRescueStage::Rendezvous(rendezvous.stage());
                         self.rendezvous = Some(rendezvous);
                     } else {
@@ -1152,7 +1175,7 @@ impl IsruRescueLauncher {
                     return Some(neutral());
                 }
                 if obs.foundry.is_some()
-                    && suit.support.is_some_and(|s| s.collider.entity == SLED)
+                    && suit.support.is_some_and(|s| s.collider.entity == ids.sled)
                     && here.x >= 1.75
                 {
                     return Some(pack_action(
@@ -1171,23 +1194,16 @@ impl IsruRescueLauncher {
                 // deck bay behind the tank and recharge to full before jumping
                 // over the booster so the jetpack never runs dry above the
                 // booster nose (and never shoves the ore boulders into the tank).
-                let max_ore_x = state
-                    .world
-                    .terrain
-                    .heavy_launch
-                    .as_ref()
-                    .into_iter()
-                    .flat_map(|h| h.feedstock.iter())
+                let max_ore_x = heavy
+                    .feedstock
+                    .iter()
                     .filter_map(|p| state.world.physics.world.motion(p.body))
                     .map(|m| (m.position - pad_origin).dot(pad_right))
                     .filter(|&x| x > GANTRY_LEFT_EDGE_X && x < -1.40)
                     .fold(f32::NEG_INFINITY, f32::max);
-                let tank_x = state
-                    .world
-                    .terrain
-                    .heavy_launch
+                let tank_x = heavy
+                    .tank
                     .as_ref()
-                    .and_then(|h| h.tank.as_ref())
                     .and_then(|t| state.world.physics.world.motion(t.body()))
                     .map_or(-1.00, |m| (m.position - pad_origin).dot(pad_right));
                 let bay_x = (tank_x - 0.58).clamp(-1.62, -1.38);
@@ -1221,10 +1237,9 @@ impl IsruRescueLauncher {
                 }
                 let sled_loc_x = state
                     .world
-                    .terrain
-                    .heavy_launch
-                    .as_ref()
-                    .and_then(|h| state.world.physics.world.motion(h.pad.sled.body()))
+                    .physics
+                    .world
+                    .motion(heavy.pad.sled.body())
                     .map_or(1.35, |m| (m.position - pad_origin).dot(pad_right));
                 let (clear_x, land_x) = if obs.foundry.is_some() {
                     (
@@ -1288,15 +1303,24 @@ impl IsruRescueLauncher {
             out.push(SurfaceMiningAction::default().encode(owner));
             out
         };
+        let player = self.player;
+        let heavy = state
+            .world
+            .terrain
+            .heavy_launch(player)
+            .expect("heavy launch");
+        let is_foundry = state.has_foundry_for(player);
+        let is_scratch = heavy.scratch_pad;
+        let surface_radius = heavy.surface_radius;
         // Can't lift a load while standing directly on top of it BEFORE
         // takeoff: release briefly so the pilot steps off onto solid ground.
         // Never trigger mid-flight (`launched == true`), where a carried tank
         // or boulder naturally brushes the pilot's boots under acceleration.
-        if state.is_foundry_trial()
+        if is_foundry
             && self.carry.as_ref().is_none_or(|h| !h.carry.launched())
             && let Some(g) = state
                 .pilots
-                .first()
+                .get(player)
                 .and_then(|p| p.body())
                 .and_then(|b| b.grip(&state.world.physics.world))
             && suit.support.is_some_and(|s| s.collider == g.collider)
@@ -1309,7 +1333,6 @@ impl IsruRescueLauncher {
                 ..Default::default()
             });
         }
-        let is_scratch = state.is_scratch_pad_trial();
         // Once grounded on GANTRY_DECK (or, in scratch-pad fallback, atop an
         // already-staged boulder on deck) with the load in hand, walk smoothly
         // until the load sits inside its target slot, pause, then release.
@@ -1329,20 +1352,16 @@ impl IsruRescueLauncher {
         } else {
             GANTRY_LEFT_EDGE_X + 0.14
         };
-        let is_foundry = state.is_foundry_trial();
         if grounded_on_deck_area && here.x >= min_x {
             // If a heavy landing ever tipped the 45 kg tank onto its side on
             // GANTRY_DECK, lift and nudge it back upright instead of releasing
             // it flat in a loop.
-            let tank_upright = state.heavy_pad_pose().is_none_or(|(_, up, _)| {
-                state
-                    .world
-                    .terrain
-                    .heavy_launch
+            let tank_upright = state.heavy_pad_pose_for(player).is_none_or(|(_, up, _)| {
+                heavy
+                    .tank
                     .as_ref()
-                    .and_then(|h| h.tank.as_ref())
                     .and_then(|t| state.world.physics.world.motion(t.body()))
-                    .is_none_or(|m| Vec2::from_radians(m.angle).dot(up) >= 0.85)
+                    .is_none_or(|m| Vec2::from_radians(m.angle).dot(up).abs() >= 0.85)
             });
             if is_foundry && !is_ore_load && !tank_upright {
                 self.settle_ticks = 0;
@@ -1354,7 +1373,40 @@ impl IsruRescueLauncher {
                     ..Default::default()
                 });
             }
-            let load_err = target_load_x - load_loc.x;
+            let mut load_err = target_load_x - load_loc.x;
+            // Never bulldoze a second ore boulder rightward through an already-
+            // staged ore boulder on GANTRY_DECK (which would shove boulder #1
+            // and the upright tank off the right edge of the deck). If the
+            // carried boulder is already safely inboard on the deck (`>= -3.12`)
+            // and another staged boulder lies ahead of it, settle right here.
+            if is_ore_load && load_err > 0.0 && load_loc.x >= GANTRY_LEFT_EDGE_X + 0.24 {
+                let held_entity = state
+                    .pilots
+                    .get(player)
+                    .and_then(|p| p.body())
+                    .and_then(|b| b.grip(&state.world.physics.world))
+                    .map(|g| g.collider.entity);
+                let blocked_ahead = state.heavy_pad_pose_for(player).is_some_and(|(o, u, r)| {
+                    heavy.feedstock.iter().any(|piece| {
+                        Some(piece.body.entity) != held_entity
+                            && state
+                                .world
+                                .physics
+                                .world
+                                .motion(piece.body)
+                                .is_some_and(|m| {
+                                    let d = m.position - o;
+                                    let loc = Vec2::new(d.dot(r), d.dot(u));
+                                    loc.y >= gantry_top + 0.10
+                                        && loc.x > load_loc.x
+                                        && loc.x <= target_load_x + 0.55
+                                })
+                    })
+                });
+                if blocked_ahead {
+                    load_err = 0.0;
+                }
+            }
             let tol = if !is_ore_load {
                 if is_foundry {
                     0.04
@@ -1420,13 +1472,20 @@ impl IsruRescueLauncher {
         // Still down on the rocky ground, FOUNDRY, or LEFT_SILL: launch cleanly
         // off the ground via Carry so we never ram the gripped load into a
         // quarry lip or the 20 cm vertical step at LEFT_SILL (-4.31 m).
-        let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose().expect("pad pose");
-        let frame = state.planet_motion(0);
+        let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose_for(player).expect("pad pose");
+        let frame = state.planet_frame(heavy.planet);
 
         let load_offset = (load_loc.x - here.x).clamp(-0.48, 0.48);
-        let max_pilot_x = if target_load_x < -1.5 { -1.78 } else { -1.20 };
-        let surface_y = |x: f32| -(x * x) / (2.0 * SURFACE_RADIUS);
-        let is_foundry = state.is_foundry_trial();
+        let max_pilot_x = if target_load_x < -1.5 {
+            if state.combat_enabled() && target_load_x > -2.35 {
+                (target_load_x + 0.45).min(-1.62)
+            } else {
+                -1.78
+            }
+        } else {
+            -1.20
+        };
+        let surface_y = |x: f32| -(x * x) / (2.0 * surface_radius);
         let (target_pilot_x, target_y, to_deck, ctrl, launched) = if !is_foundry {
             let distant_tank = target_load_x > -1.2 && here.x < -6.20;
             let (tx, ty, approach_side) = if distant_tank {
@@ -1466,7 +1525,10 @@ impl IsruRescueLauncher {
                 clear_at_height: false,
                 cleared: true,
             });
-            let Some(pack) = state.pilots[0].body().and_then(SpacelingAssembly::jetpack) else {
+            let Some(pack) = state.pilots[player]
+                .body()
+                .and_then(SpacelingAssembly::jetpack)
+            else {
                 return pack_action(SurfaceSortieAction::default());
             };
             let ctrl = hop.carry.control(
@@ -1487,7 +1549,11 @@ impl IsruRescueLauncher {
             // a staging threshold in mid-air never teleports the goal mid-flight.
             let hop = self.carry.get_or_insert_with(|| {
                 let foundry_tank_to_deck = !is_ore_load && here.x < -4.35;
-                let deep_quarry_pit = is_ore_load && here.x < -8.60;
+                let deep_quarry_pit = is_ore_load
+                    && (here.x < -8.60
+                        || (state.combat_enabled()
+                            && here.x < -7.50
+                            && here.y < surface_y(here.x) - 1.5));
                 let distant_ore = is_ore_load && !deep_quarry_pit && here.x < -6.65;
                 let foundry_ore_to_sill =
                     is_ore_load && !deep_quarry_pit && !distant_ore && here.x < -4.35;
@@ -1513,14 +1579,35 @@ impl IsruRescueLauncher {
                     // Stage 0: climb vertically until the hanging boulder itself
                     // clears the intact rim height, then arc onto a nearby upper
                     // bench well clear of FOUNDRY's `-6.35 m` steel wall.
-                    let tx = (here.x + 1.15).clamp(-8.20, -7.25);
+                    let tx = if state.combat_enabled() {
+                        (here.x + 1.15).min(-7.25)
+                    } else {
+                        (here.x + 1.15).clamp(-8.20, -7.25)
+                    };
+                    let gy = if state.combat_enabled() {
+                        let sy = surface_y(tx);
+                        let probe = pad_origin + pad_right * tx + pad_up * (sy + 2.5);
+                        state
+                            .world
+                            .physics
+                            .material_ground_ray(heavy.planet, probe, -pad_up, 6.0)
+                            .map_or(sy, |h| (h.point - pad_origin).dot(pad_up))
+                    } else {
+                        surface_y(tx)
+                    };
+                    let base_y = gy + half_h;
+                    let lip_boost = if state.combat_enabled() && base_y - here.y > 1.2 {
+                        0.45
+                    } else {
+                        0.88
+                    };
                     let side = (here.x - tx).min(-0.85);
                     CarryHop {
                         carry: Carry::over_ledge(side),
                         target_x: tx,
-                        base_y: surface_y(tx) + half_h,
+                        base_y,
                         lip_x: tx - 0.45,
-                        lip_boost: 0.88,
+                        lip_boost,
                         to_deck: false,
                         clear_at_height: true,
                         cleared: false,
@@ -1530,13 +1617,15 @@ impl IsruRescueLauncher {
                     // level foundry hearth staging bench (`-5.40 m`), keeping
                     // clearance until over FOUNDRY's `-6.35 m` steel edge.
                     let tx = -5.40;
+                    let base_y = SILL_TOP + half_h;
+                    let lip_boost = 0.85;
                     let side = (here.x.min(-6.85) - tx).min(-0.75);
                     CarryHop {
                         carry: Carry::over_ledge(side),
                         target_x: tx,
-                        base_y: SILL_TOP + half_h,
+                        base_y,
                         lip_x: -6.25,
-                        lip_boost: 0.85,
+                        lip_boost,
                         to_deck: false,
                         clear_at_height: false,
                         cleared: false,
@@ -1576,9 +1665,13 @@ impl IsruRescueLauncher {
                     }
                 }
             });
-            let clear_pit = !hop.to_deck
-                && load_loc.y >= surface_y(hop.target_x) + 0.30
-                && here.y >= hop.base_y + 0.12;
+            let pit_clear_y = if state.combat_enabled() {
+                hop.base_y - half_h + 0.25
+            } else {
+                surface_y(hop.target_x) + 0.30
+            };
+            let clear_pit =
+                !hop.to_deck && load_loc.y >= pit_clear_y && here.y >= hop.base_y + 0.12;
             let clear_deck = hop.to_deck && here.y >= hop.base_y + 0.42;
             if here.x >= hop.lip_x || (hop.clear_at_height && (clear_pit || clear_deck)) {
                 hop.cleared = true;
@@ -1605,7 +1698,10 @@ impl IsruRescueLauncher {
             }
             let goal_pos = pad_origin + pad_right * hop.target_x + pad_up * target_y;
             let goal_vel = motion::point_velocity(frame, goal_pos);
-            let Some(pack) = state.pilots[0].body().and_then(SpacelingAssembly::jetpack) else {
+            let Some(pack) = state.pilots[player]
+                .body()
+                .and_then(SpacelingAssembly::jetpack)
+            else {
                 return pack_action(SurfaceSortieAction::default());
             };
             let ctrl = hop.carry.control(
@@ -1650,15 +1746,19 @@ impl IsruRescueLauncher {
                 ..Default::default()
             });
         }
-        let facing = state.pilots.first().map_or(1.0, |p| p.facing);
+        let facing = state.pilots.get(player).map_or(1.0, |p| p.facing);
         let walk = if is_foundry
             && !launched
             && !on_gantry
             && suit.grounded()
-            && self.stage_ticks > 200
+            && self.stage_ticks > if state.combat_enabled() { 60 } else { 200 }
             && suit.relative_speed.abs() > 0.24
         {
-            (-suit.relative_speed * 0.9).clamp(-0.30, 0.30)
+            if state.combat_enabled() {
+                (-suit.relative_speed * 1.2).clamp(-0.60, 0.60)
+            } else {
+                (-suit.relative_speed * 0.9).clamp(-0.30, 0.30)
+            }
         } else if is_foundry
             && is_ore_load
             && launched
@@ -1681,9 +1781,21 @@ impl IsruRescueLauncher {
         if suit.grounded() && !on_gantry && launched && self.stage_ticks % reset_period == 0 {
             self.carry = None;
         }
+        // Feather upward jetpack thrust if a heavy 75 kg boulder lags close to
+        // `grip::SLIP` (0.76 m) during a steep quarry pit climb.
+        let rel_vy = (suit.motion.linear_velocity
+            - motion::point_velocity(frame, suit.motion.position))
+        .dot(pad_up);
+        let load_stretched = state.combat_enabled()
+            && is_foundry
+            && is_ore_load
+            && launched
+            && !suit.grounded()
+            && rel_vy > 2.0
+            && (here.distance_to(load_loc) > 0.60 || here.y - load_loc.y > 0.46);
         pack_action(SurfaceSortieAction {
             horizontal: walk,
-            primary_held: ctrl.jump_held,
+            primary_held: ctrl.jump_held && !load_stretched,
             ..Default::default()
         })
     }
@@ -1691,9 +1803,9 @@ impl IsruRescueLauncher {
 
 /// Return the nearest live mined mineral ore boulder resting off `GANTRY_DECK`
 /// (on bare planetary rock or `LEFT_SILL`) ready to be airlifted onto the deck.
-fn ground_ore_boulder(state: &SurfaceSortieState) -> Option<(LooseWood, Vec2)> {
-    let heavy = state.world.terrain.heavy_launch.as_ref()?;
-    let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose()?;
+fn ground_ore_boulder(state: &SurfaceSortieState, player: usize) -> Option<(LooseWood, Vec2)> {
+    let heavy = state.world.terrain.heavy_launch(player)?;
+    let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose_for(player)?;
     let gantry_top = state.heavy_gantry_top();
     let world = &state.world.physics.world;
     heavy

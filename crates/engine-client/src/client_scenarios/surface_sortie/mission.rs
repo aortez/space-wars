@@ -3,6 +3,7 @@ use engine_core::planning::Work;
 use scenario_spacewars::{
     MAX_SPACEWARS_SEATS, SideId,
     surface_sortie::{
+        FoundryLauncher, FoundryStage, IsruRescueStage, RendezvousStage, ScratchPadStage,
         live_planning::{FlagSurveyPlanner, LiveObjectivePlanner},
         match_rules::MatchRoster,
     },
@@ -66,6 +67,71 @@ pub(crate) const MATCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration
     ..ARENA_REGISTRATION
 };
 
+pub(crate) const PLANETARY_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-planetary",
+    controls_help: concat!(
+        "Spacewars Planetary Start: every pilot begins on foot atop an unbolted Field Foundry\n",
+        "on their own orbiting planet while their live starship orbits overhead.\n",
+        "Anchor the foundry & rail sills (J / RB, 1s), quarry golden ORE (E / RT),\n",
+        "smelt gantry piers, truss deck & 45 kg tank, dig the blast trench, fuel, launch,\n",
+        "EVA and board your orbiting starship to wage the live Spacewars match!\n",
+        "Pad: A jump/jetpack, Down grip/unlatch, RB tool/smelt, RT mine, X fire, B board.\n",
+        "P1:  A/D move, Space jump/jetpack, S grip/unlatch, J tool/smelt, E mine, K fire, X board."
+    ),
+    create: create_planetary_match,
+    ..ARENA_REGISTRATION
+};
+
+fn is_material_match_registration(id: &str) -> bool {
+    id == MATCH_REGISTRATION.id || id == PLANETARY_REGISTRATION.id
+}
+
+fn foundry_stage_summary(stage: FoundryStage) -> &'static str {
+    match stage {
+        FoundryStage::AnchorFoundry => "Anchor Foundry",
+        FoundryStage::AnchorLeftSill => "Anchor Left Sill",
+        FoundryStage::MineOreFor(_) => "Mine Ore",
+        FoundryStage::FeedFoundryFor(_) => "Feed Foundry",
+        FoundryStage::Smelt(_) => "Smelt Hardware",
+        FoundryStage::Erect(ScratchPadStage::AnchorRightSill) => "Anchor Right Sill",
+        FoundryStage::Erect(ScratchPadStage::PlaceFrontPier | ScratchPadStage::BoltFrontPier) => {
+            "Erect Front Pier"
+        }
+        FoundryStage::Erect(ScratchPadStage::PlaceRearPier | ScratchPadStage::BoltRearPier) => {
+            "Erect Rear Pier"
+        }
+        FoundryStage::Erect(ScratchPadStage::LaunchDeck | ScratchPadStage::BoltDeck) => {
+            "Erect Truss Deck"
+        }
+        FoundryStage::Erect(_) => "Erect Gantry",
+        FoundryStage::HandOff(IsruRescueStage::ExcavateTrench) => "Mine Blast Trench",
+        FoundryStage::HandOff(IsruRescueStage::SalvageTank) => "Airlift Tank",
+        FoundryStage::HandOff(IsruRescueStage::MineOre) => "Mine Fuel Ore",
+        FoundryStage::HandOff(IsruRescueStage::HaulOre) => "Haul Fuel Ore",
+        FoundryStage::HandOff(IsruRescueStage::StageBehindSled) => "Stage Launch",
+        FoundryStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::Assemble(_))) => {
+            "Assemble & Fuel"
+        }
+        FoundryStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::WaitWindow)) => {
+            "Launch Window"
+        }
+        FoundryStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::GravityTurn)) => {
+            "Orbital Ascent"
+        }
+        FoundryStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::Coast)) => {
+            "Coast to Apogee"
+        }
+        FoundryStage::HandOff(IsruRescueStage::Rendezvous(
+            RendezvousStage::Separate | RendezvousStage::EvaApproach,
+        )) => "Orbital EVA",
+        FoundryStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::BoardShip)) => {
+            "Board Starship"
+        }
+        FoundryStage::HandOff(_) => "Orbital Launch",
+        FoundryStage::Stopped => "Standby",
+    }
+}
+
 pub(crate) const TRAVEL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars-terrain-travel",
     controls_help: "Two-planet playtest: P1 human, P2 mission bot. Both start beside different neutral planets. The bot chooses another unowned planet, takes off, travels there, lands, exits, claims, boards and departs before choosing again. Once both planets are owned it patrols and fights; losing ownership creates a new objective. Ship loss delegates to the same pod and rebuilding controls. Watch its destination and current task. A/Space thrusts or jumps; left/right turns or walks; Down/S brakes; B/X exits or boards. Hold RB/J for swept cruise. RT/LB or E fires the laser aboard and mines on foot; gamepad X or K launches a missile. On foot, right stick aims, Y/T changes cut size, and holding A in the air uses the jetpack. Stand still to claim or rebuild. Settings adjust asteroid arrivals and strength across both planets; Off gives a quiet route trial. Start/Esc pauses; R restarts. This controlled experiment has no match victory screen; pods and spacelings remain invulnerable. Select spacewars-terrain-travel-duel to watch two mission bots.",
@@ -98,6 +164,7 @@ pub(crate) const ARENA_DUEL_REGISTRATION: ScenarioRegistration = ScenarioRegistr
 struct MaterialMissionClientScenario {
     sortie: SurfaceSortieClientScenario,
     pilots: Vec<MissionBot>,
+    planetary_launchers: [Option<FoundryLauncher>; MAX_SPACEWARS_SEATS],
     recovery_profiles: Vec<MissionRecoveryProfile>,
     bots: [bool; MAX_SPACEWARS_SEATS],
     registration: &'static ScenarioRegistration,
@@ -222,6 +289,15 @@ impl MaterialMissionClientScenario {
         }
         self.bots[seat] = true;
         self.seat_labels[seat] = None;
+        if self.sortie.state.is_planetary_start()
+            && self
+                .sortie
+                .state
+                .heavy_launch(seat)
+                .is_some_and(|obs| !obs.boarded && !obs.boarded_once)
+        {
+            self.planetary_launchers[seat] = self.sortie.state.foundry_controller_for(seat);
+        }
         // Leave any already-sensed tick intact: live planners reject being
         // advanced twice at the same tick, so the bot begins on the next tick.
         true
@@ -247,6 +323,9 @@ impl MaterialMissionClientScenario {
     }
 
     fn bot_label(&self, seat: usize) -> String {
+        if let Some(launcher) = self.planetary_launchers[seat] {
+            return format!("Planetary · {}", foundry_stage_summary(launcher.stage()));
+        }
         let mut label = self.pilots[seat].label();
         if let Some(line) = self.learned.as_ref().and_then(|host| host.label(seat)) {
             label = format!("{label} | {line}");
@@ -283,6 +362,22 @@ impl MaterialMissionClientScenario {
         let mut sample = profiling::Sample::default();
         let mut actions = Vec::new();
         for seat in (0..self.pilots.len()).filter(|&seat| self.bots[seat]) {
+            if let Some(mut launcher) = self.planetary_launchers[seat] {
+                if self
+                    .sortie
+                    .state
+                    .heavy_launch(seat)
+                    .is_none_or(|obs| obs.boarded || obs.boarded_once)
+                {
+                    self.planetary_launchers[seat] = None;
+                } else {
+                    if let Some(seat_actions) = self.sortie.state.foundry_actions(&mut launcher) {
+                        actions.extend(seat_actions);
+                    }
+                    self.planetary_launchers[seat] = Some(launcher);
+                    continue;
+                }
+            }
             let site = self.pilots[seat].site_request();
             let clock = Instant::now();
             let (mut o, intent) =
@@ -509,14 +604,21 @@ fn with_seats(
     let tank_lab = registration.id == TANK_CONTROL_REGISTRATION.id;
     if !tank_lab {
         state.set_asteroid_pressure(settings.material_combat.asteroids);
-        if settings.material_combat.water && registration.id == MATCH_REGISTRATION.id {
+        if settings.material_combat.water && is_material_match_registration(registration.id) {
             state.enable_seeded_planet_water(seed);
         }
         if settings.material_combat.loose_dirt {
             state.enable_dirt_mode(settings.material_combat.dirt_mode);
         }
+        let planetary_start = is_material_match_registration(registration.id)
+            && (registration.id == PLANETARY_REGISTRATION.id
+                || settings.spacewars_match.start == engine_common::MatchStart::Planetary);
+        if planetary_start {
+            let ok = state.enable_planetary_start();
+            debug_assert!(ok, "Planetary Start must initialize on generated match");
+        }
     }
-    let uses_controllers = tank_lab || registration.id == MATCH_REGISTRATION.id;
+    let uses_controllers = tank_lab || is_material_match_registration(registration.id);
     let setup = settings.spacewars.normalized();
     let controllers: Vec<_> = (0..seat_count).map(|seat| setup.controller(seat)).collect();
     let recovery_profiles: Vec<_> = controllers
@@ -549,9 +651,15 @@ fn with_seats(
         sortie.starfield =
             super::starfield::Pinpoints::new(seed, settings.spacewars_match.starfield);
     }
+    let planetary_launchers = std::array::from_fn(|seat| {
+        (seat < seat_count && bots[seat] && sortie.state.is_planetary_start())
+            .then(|| sortie.state.foundry_controller_for(seat))
+            .flatten()
+    });
     MaterialMissionClientScenario {
         sortie,
         bots,
+        planetary_launchers,
         registration,
         seed,
         profile: profiling::Profile::default(),
@@ -618,7 +726,37 @@ fn create_match(
     settings: &Settings,
     viewport: Viewport,
     mode: ScenarioStartMode,
+    asset: &ScenarioAsset,
+) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    create_match_for(seed, settings, viewport, mode, asset, &MATCH_REGISTRATION)
+}
+
+fn create_planetary_match(
+    seed: u64,
+    settings: &Settings,
+    viewport: Viewport,
+    mode: ScenarioStartMode,
+    asset: &ScenarioAsset,
+) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    let mut planetary = settings.clone();
+    planetary.spacewars_match.start = engine_common::MatchStart::Planetary;
+    create_match_for(
+        seed,
+        &planetary,
+        viewport,
+        mode,
+        asset,
+        &PLANETARY_REGISTRATION,
+    )
+}
+
+fn create_match_for(
+    seed: u64,
+    settings: &Settings,
+    viewport: Viewport,
+    mode: ScenarioStartMode,
     _: &ScenarioAsset,
+    registration: &'static ScenarioRegistration,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
     let roster = roster_from_settings(&settings.spacewars);
     let mut state = if roster.is_standard_two_seat() {
@@ -635,13 +773,13 @@ fn create_match(
         settings,
         bot_seats(settings),
         true,
-        &MATCH_REGISTRATION,
+        registration,
     );
     if mode == ScenarioStartMode::Live && worker::requested() {
         let worker =
             worker::MatchWorkerClientScenario::spawn(scenario, viewport).map_err(|error| {
                 ScenarioCreateError::RuntimeInitialization {
-                    name: "spacewars",
+                    name: registration.id,
                     detail: format!("could not start the simulation worker: {error}"),
                 }
             })?;
@@ -830,7 +968,7 @@ impl ClientScenario for MaterialMissionClientScenario {
         };
         let drag = self.sortie.state.last_step_metrics().drag;
         let profiles = self.sortie.state.atmosphere_profiles();
-        let mut air_line = if self.registration.id != MATCH_REGISTRATION.id {
+        let mut air_line = if !is_material_match_registration(self.registration.id) {
             String::new()
         } else if profiles.is_empty() {
             "\nmatch_atmospheres=off".to_owned()
@@ -881,8 +1019,29 @@ impl ClientScenario for MaterialMissionClientScenario {
                         d.planets, d.total_volume
                     )
                 });
+        let mut start_line = if is_material_match_registration(self.registration.id) {
+            format!(
+                "\nmatch_start={}",
+                if self.sortie.state.is_planetary_start() {
+                    "planetary"
+                } else {
+                    "ships"
+                }
+            )
+        } else {
+            String::new()
+        };
+        for seat in 0..self.pilots.len() {
+            if let Some(launcher) = self.planetary_launchers[seat] {
+                start_line.push_str(&format!(
+                    "\nplanetary_p{}_stage={:?}",
+                    seat + 1,
+                    launcher.stage()
+                ));
+            }
+        }
         format!(
-            "match_seed={}\nmatch_tick={}\nmatch_player_1={}\nmatch_player_2={}\nmatch_remaining_seconds={}\nmatch_owned_planets={},{}\nmatch_finish_reason={:?}\nmatch_result={}\n{}\n{}{}{}",
+            "match_seed={}\nmatch_tick={}\nmatch_player_1={}\nmatch_player_2={}\nmatch_remaining_seconds={}\nmatch_owned_planets={},{}\nmatch_finish_reason={:?}\nmatch_result={}\n{}\n{}{}{}{}",
             self.seed,
             self.sortie.state.tick(),
             if self.bots[0] {
@@ -952,6 +1111,7 @@ impl ClientScenario for MaterialMissionClientScenario {
             self.sortie.runtime_diagnostics(),
             water_line,
             air_line,
+            start_line,
         )
     }
     #[cfg(test)]
@@ -2412,4 +2572,122 @@ fn three_station_four_seat_match_drives_all_four_seats_renders_per_station_views
     assert!(host.seat_labels[2].is_none());
     assert!(host.seat_labels[3].is_none());
     assert_eq!(host.seat_labels[1].as_deref(), Some("GuestB · P1"));
+}
+
+#[cfg(test)]
+#[test]
+fn planetary_start_setting_and_shortcut_launch_live_match_with_foundry_bot_handoff() {
+    let viewport = Viewport::new(800.0, 480.0);
+    let dt = Duration::from_nanos(16_666_667);
+    fn state_of(client: &dyn ClientScenario) -> &SurfaceSortieState {
+        &client
+            .as_any()
+            .downcast_ref::<MaterialMissionClientScenario>()
+            .expect("MaterialMissionClientScenario")
+            .sortie
+            .state
+    }
+
+    // Default Ships start preserves existing Spacewars match behavior verbatim.
+    let default_settings = Settings::default();
+    let default_box = MATCH_REGISTRATION
+        .create(42, &default_settings, viewport, ScenarioStartMode::Normal)
+        .expect("default spacewars match");
+    let default_diag = default_box.runtime_diagnostics();
+    assert!(default_diag.contains("match_start=ships"));
+    assert!(!default_diag.contains("planetary_p"));
+    assert!(!state_of(&*default_box).is_planetary_start());
+
+    // Opt-in MatchStart::Planetary via Spacewars Settings starts both seats on
+    // foot atop unbolted Field Foundries on their distinct orbiting planets.
+    let mut settings = Settings::default();
+    settings.spacewars.player_1_controller = engine_common::SpacewarsController::Human;
+    settings.spacewars.player_2_controller = engine_common::SpacewarsController::ValueBot;
+    settings.spacewars_match.start = engine_common::MatchStart::Planetary;
+
+    let mut match_box = MATCH_REGISTRATION
+        .create(42, &settings, viewport, ScenarioStartMode::Normal)
+        .expect("planetary start spacewars match");
+    let diag = match_box.runtime_diagnostics();
+    assert!(diag.contains("match_start=planetary"));
+    assert!(!diag.contains("planetary_p1_stage="));
+    assert!(diag.contains("planetary_p2_stage=AnchorFoundry"));
+    assert!(!match_box.render_frames(viewport).is_empty());
+
+    let host = match_box
+        .as_any_mut()
+        .downcast_mut::<MaterialMissionClientScenario>()
+        .expect("MaterialMissionClientScenario");
+    assert!(host.sortie.state.is_planetary_start());
+    assert!(host.planetary_launchers[0].is_none());
+    assert!(host.planetary_launchers[1].is_some());
+    assert!(host.bot_label(1).starts_with("Planetary · "));
+
+    // Step 100 ticks: P2's autonomous FoundryLauncher anchors its Field Foundry
+    // on its moving planet while P1 remains under human control.
+    for _ in 0..100 {
+        host.step(&[], dt);
+    }
+    assert!(
+        host.sortie
+            .state
+            .heavy_launch(1)
+            .unwrap()
+            .foundry
+            .unwrap()
+            .anchored,
+        "bot seat 1 should anchor its Field Foundry during Planetary Start"
+    );
+    // Handing human seat 0 to a bot mid-match resumes FoundryLauncher cleanly.
+    assert!(host.hand_seat_to_bot(0));
+    assert!(host.planetary_launchers[0].is_some());
+    assert!(host.runtime_diagnostics().contains("planetary_p1_stage="));
+
+    // Continue stepping until seat 1 finishes smelting, launches off its
+    // orbiting planet, boards its orbiting starship, and hands off seamlessly
+    // from FoundryLauncher to MissionBot.
+    let mut handed_off = false;
+    for _ in 0..24_000 {
+        host.step(&[], dt);
+        if host.sortie.state.heavy_launch(1).is_some_and(|o| o.boarded)
+            && host.planetary_launchers[1].is_none()
+        {
+            handed_off = true;
+            break;
+        }
+    }
+    assert!(
+        handed_off,
+        "bot seat 1 should complete Planetary Start, board its orbiting starship, and hand off to MissionBot: stages=[{:?}, {:?}], obs0={:?}, obs1={:?}",
+        host.planetary_launchers[0].map(|l| l.stage()),
+        host.planetary_launchers[1].map(|l| l.stage()),
+        host.sortie.state.heavy_launch(0),
+        host.sortie.state.heavy_launch(1),
+    );
+    assert!(!host.bot_label(1).starts_with("Planetary · "));
+    assert_eq!(
+        host.sortie.state.location(1),
+        scenario_spacewars::surface_sortie::PilotLocation::Aboard(
+            scenario_spacewars::surface_sortie::VehicleId(1)
+        )
+    );
+    // Step 60 more ticks under MissionBot to verify live post-boarding flight.
+    for _ in 0..60 {
+        host.step(&[], dt);
+    }
+    assert!(host.planetary_launchers[1].is_none());
+    assert!(!host.render_frames(viewport).is_empty());
+
+    // The `spacewars-planetary` shortcut launches Planetary Start even when
+    // saved MatchSettings.start is still Ships.
+    let shortcut = PLANETARY_REGISTRATION
+        .create(7, &default_settings, viewport, ScenarioStartMode::Normal)
+        .expect("spacewars-planetary shortcut");
+    assert_eq!(shortcut.registration().id, "spacewars-planetary");
+    assert!(
+        shortcut
+            .runtime_diagnostics()
+            .contains("match_start=planetary")
+    );
+    assert!(state_of(&*shortcut).is_planetary_start());
 }
