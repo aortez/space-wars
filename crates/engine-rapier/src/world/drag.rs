@@ -1,6 +1,16 @@
 //! Translational drag in a prescribed ambient flow.
 
 use super::*;
+use std::time::{Duration, Instant};
+
+/// Optional accumulated wall time for the measured parts of one drag pass.
+/// Excludes registration, lookup, skipped bodies and air-frame construction.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DragTimings {
+    pub sampling: Duration,
+    pub projection: Duration,
+    pub impulse: Duration,
+}
 
 mod geometry;
 pub use geometry::{DragGeometry, DragSection};
@@ -163,6 +173,19 @@ impl PhysicsWorld {
         dt: f32,
         sample: impl FnOnce(Vec2) -> Option<Air>,
     ) -> Result<DragReport, DragError> {
+        self.apply_air_drag_profiled(id, geometry, model, dt, sample, None)
+    }
+
+    /// Same step with optional timings. The ordinary path takes no clock readings.
+    pub fn apply_air_drag_profiled(
+        &mut self,
+        id: BodyId,
+        geometry: &mut DragGeometry,
+        model: DragModel,
+        dt: f32,
+        sample: impl FnOnce(Vec2) -> Option<Air>,
+        mut timings: Option<&mut DragTimings>,
+    ) -> Result<DragReport, DragError> {
         validate_step(dt, model.coefficient)?;
         if !model.thickness.is_finite() || model.thickness <= 0.0 {
             return Err(DragError::InvalidGeometry);
@@ -172,7 +195,11 @@ impl PhysicsWorld {
         if dt == 0.0 || !body.is_dynamic() || !body.is_enabled() || body.is_sleeping() {
             return Ok(DragReport::default());
         }
+        let start = timings.as_ref().map(|_| Instant::now());
         let air = sample(from_rapier(body.center_of_mass())).ok_or(DragError::InvalidAir)?;
+        if let (Some(t), Some(start)) = (timings.as_deref_mut(), start) {
+            t.sampling += start.elapsed();
+        }
         let velocity = from_rapier(body.linvel());
         let flow = RelativeFlow::new(velocity, air)?;
         let mut report = DragReport {
@@ -183,15 +210,20 @@ impl PhysicsWorld {
         if air.density == 0.0 || flow.speed == 0.0 || model.coefficient == 0.0 {
             return Ok(report);
         }
+        let start = timings.as_ref().map(|_| Instant::now());
         let normal = Vector::new(
             (-f64::from(flow.velocity.y) / flow.speed) as f32,
             (f64::from(flow.velocity.x) / flow.speed) as f32,
         );
         let axis = body.rotation().inverse() * normal;
         report.area = geometry.width(body, &self.raw.colliders, axis)? * model.thickness;
+        if let (Some(t), Some(start)) = (timings.as_deref_mut(), start) {
+            t.projection += start.elapsed();
+        }
         if report.area == 0.0 {
             return Ok(report);
         }
+        let start = timings.as_ref().map(|_| Instant::now());
         let j = flow.impulse(body.mass(), report.area, model.coefficient, dt)?;
         let inv = body.mass_properties().effective_inv_mass;
         report.impulse = Vec2::new(
@@ -200,6 +232,9 @@ impl PhysicsWorld {
         );
         if report.impulse != Vec2::ZERO {
             self.apply_impulse(id, report.impulse, false);
+        }
+        if let (Some(t), Some(start)) = (timings, start) {
+            t.impulse += start.elapsed();
         }
         Ok(report)
     }

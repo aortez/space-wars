@@ -4,7 +4,7 @@
 use crate::{SpacewarsState, integrity::HealthMap, physics, surface_sortie::SurfacePilot};
 use engine_rapier::world::{
     BodyId, BodyKind, PhysicsId,
-    drag::{DragGeometry, DragModel},
+    drag::{DragGeometry, DragModel, DragTimings},
 };
 use std::{
     collections::BTreeMap,
@@ -24,6 +24,7 @@ pub struct DragDiagnostics {
     /// Sum of impulse magnitudes in tonne meters per second.
     pub total_impulse: f64,
     pub elapsed: Duration,
+    pub stages: Option<DragTimings>,
 }
 
 #[derive(Debug, Default)]
@@ -53,6 +54,7 @@ pub(crate) fn apply_drag(
         return stats;
     }
     let start = Instant::now();
+    stats.stages = super::profiling::enabled().then(DragTimings::default);
     let Ok(field) = state.atmosphere_field(dt) else {
         stats.rejected = 1;
         stats.elapsed = start.elapsed();
@@ -81,9 +83,14 @@ pub(crate) fn apply_drag(
             thickness,
             ..Default::default()
         };
-        let Ok(report) = world.apply_air_drag(id, &mut participant.geometry, model, dt, |point| {
-            field.sample(point).ok().map(|sample| sample.air)
-        }) else {
+        let Ok(report) = world.apply_air_drag_profiled(
+            id,
+            &mut participant.geometry,
+            model,
+            dt,
+            |point| field.sample(point).ok().map(|sample| sample.air),
+            stats.stages.as_mut(),
+        ) else {
             stats.rejected += 1;
             return;
         };

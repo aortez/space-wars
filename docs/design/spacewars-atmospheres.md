@@ -254,3 +254,7 @@ and 29.2 s on Thick. A second crew on the same planet prevented capture in
 all three cases. The action-only control fixture also landed the pod,
 rebuilt, reboarded and took off on each profile. These results kept the
 V1 densities and ordinary thrust unchanged.
+
+## Qualification (#435)
+
+See the [normal match checks, captures and timings](spacewars-atmosphere-qualification.md).

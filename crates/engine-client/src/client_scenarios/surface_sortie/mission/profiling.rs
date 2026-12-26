@@ -152,6 +152,37 @@ impl Profile {
         ] {
             append_timings(&mut text, name, self.samples.iter().map(select));
         }
+        if scenario_spacewars::atmosphere::profiling::enabled() {
+            for (name, select) in [
+                (
+                    "air_drag",
+                    (|s: &Sample| s.world.drag.elapsed) as fn(&Sample) -> Duration,
+                ),
+                ("air_sampling", |s: &Sample| {
+                    s.world.drag.stages.unwrap_or_default().sampling
+                }),
+                ("air_projection", |s: &Sample| {
+                    s.world.drag.stages.unwrap_or_default().projection
+                }),
+                ("air_impulse", |s: &Sample| {
+                    s.world.drag.stages.unwrap_or_default().impulse
+                }),
+                ("bots", |s: &Sample| {
+                    s.planning
+                        + s.sensors.iter().sum::<Duration>()
+                        + s.policies.iter().sum::<Duration>()
+                }),
+            ] {
+                append_timings(&mut text, name, self.samples.iter().map(select));
+            }
+            let rejected: usize = self.samples.iter().map(|s| s.world.drag.rejected).sum();
+            let _ = write!(text, "\nmission_air_rejected={rejected}");
+            use scenario_spacewars::atmosphere::profiling::{BANDS, RASTER};
+            for (name, timer) in [("bands", &BANDS), ("raster", &RASTER)] {
+                let (calls, ns) = timer.totals();
+                let _ = write!(text, "\nair_{name}_calls={calls}\nair_{name}_ns={ns}");
+            }
+        }
         self.append_ccd_diagnostics(&mut text);
         // These are backend populations, not counts of CCD queries. Keep them
         // on the same tick window as the timers instead of rescanning the world.

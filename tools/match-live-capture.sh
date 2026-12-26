@@ -20,6 +20,10 @@
 # so unmonitored match FPS can be measured separately from trace diagnostics.
 # Sparse polls detect game over up to poll_secs late, so exclude the trailing
 # post-game-over interval when comparing untraced runs.
+# With MATCH_CAPTURE_PRESET=quiet-on, quiet-off, storm-on, storm-off,
+# shots-on or shots-off, use the corresponding TOML in the staging folder
+# instead of the cabinet settings. Set MATCH_CAPTURE_BACKEND to
+# linuxkms-femtovg or linuxkms-software. See spacewars-atmosphere-qualification.md.
 set -euo pipefail
 if [[ $EUID != 0 || $# -lt 5 || $# -gt 6 ]]; then
   echo "Usage (as root): $0 /tmp/spacewars-match-NAME RUN direct|worker|free SEED LIMIT_SECONDS [CLIENT]" >&2
@@ -32,6 +36,12 @@ seed=$4
 limit=$5
 client=${6:-engine-client}
 untraced=${MATCH_CAPTURE_UNTRACED:-0}
+preset=${MATCH_CAPTURE_PRESET:-}
+backend=${MATCH_CAPTURE_BACKEND:-}
+if [[ -n "$preset" ]]; then
+  [[ "$preset" =~ ^(quiet|storm|shots)-(on|off)$ && -f "$root/$preset.toml" ]]
+  [[ "$backend" == linuxkms-femtovg || "$backend" == linuxkms-software ]]
+fi
 default_poll=1
 if [[ "$untraced" == 1 ]]; then default_poll=10; fi
 poll_secs=${MATCH_CAPTURE_POLL_SECS:-$default_poll}
@@ -42,21 +52,30 @@ out="$root/$name"
 unit=spacewars-kiosk.service
 dropin_dir=/run/systemd/system/$unit.d
 dropin=$dropin_dir/zz-match-capture.conf
+renderer_env=$dropin_dir/zz-match-capture.env
 [[ "$root" == /tmp/spacewars-match-* && "$name" =~ ^[a-zA-Z0-9-]+$ ]]
 [[ "$(readlink -f "$root")" == "$root" ]]
 [[ "$simulation" == direct || "$simulation" == worker || "$simulation" == free ]]
 [[ "$seed" =~ ^[0-9]+$ && "$limit" =~ ^[0-9]+$ ]]
-((limit >= 60 && limit <= 3600))
+if [[ -n "$preset" ]]; then
+  ((limit >= 10 && limit <= 3600))
+else
+  ((limit >= 60 && limit <= 3600))
+fi
 [[ ! -e "$out" ]]
-if [[ -e "$dropin" ]]; then
+if [[ -e "$dropin" || -e "$renderer_env" ]]; then
   echo "Another match capture is active" >&2
   exit 1
 fi
 install -d -o spacewars -g spacewars -m 0750 "$out" "$out/config"
-# The cabinet's saved preset, with its attract-mode autostart off so that
-# nothing else starts after the round ends.
-awk '/^\[/ { section = $0 } section == "[autostart]" && /^enabled = / { $0 = "enabled = false" } { print }' \
-  /var/lib/spacewars/settings.toml > "$out/settings.toml.new"
+if [[ -n "$preset" ]]; then
+  cp "$root/$preset.toml" "$out/settings.toml.new"
+else
+  # The cabinet's saved preset, with its attract-mode autostart off so that
+  # nothing else starts after the round ends.
+  awk '/^\[/ { section = $0 } section == "[autostart]" && /^enabled = / { $0 = "enabled = false" } { print }' \
+    /var/lib/spacewars/settings.toml > "$out/settings.toml.new"
+fi
 install -o spacewars -g spacewars -m 0600 "$out/settings.toml.new" "$out/config/settings.toml"
 rm -f "$out/settings.toml.new"
 cli=(sudo -n -u spacewars -- "$root/spacewars-cli")
@@ -66,7 +85,7 @@ started_at=$(date +%s)
 cleanup() {
   systemctl stop "$unit" || true
   journalctl -u "$unit" --since "@$started_at" --no-pager > "$out/journal.txt" || true
-  rm -f "$dropin"
+  rm -f "$dropin" "$renderer_env"
   rmdir "$dropin_dir" 2>/dev/null || true
   systemctl daemon-reload
   if [[ "$was_active" == active ]]; then systemctl start "$unit"; fi
@@ -93,6 +112,11 @@ install -d -m 0755 "$dropin_dir"
   echo "Environment=SPACEWARS_CONFIG_DIR=$out/config"
   echo "Environment=SPACEWARS_MATCH_SIMULATION_WORKER=$worker"
   if [[ "$simulation" == free ]]; then echo "Environment=SPACEWARS_WORKER_DISPLAY_PHASE=0"; fi
+  if [[ -n "$preset" ]]; then
+    echo "Environment=SPACEWARS_AIR_PROFILE=1"
+    echo "SLINT_BACKEND=$backend" > "$renderer_env"
+    echo "EnvironmentFile=$renderer_env"
+  fi
   echo "ExecStart="
   printf 'ExecStart=%s\n' "$(printf '%q ' "$root/$client" "${args[@]}")"
   echo "Restart=no"
@@ -108,7 +132,18 @@ done
 "${cli[@]}" --socket "$socket" ui wait --screen launcher.main --timeout 30s --json > "$out/ui-launcher.json"
 "${cli[@]}" --socket "$socket" ui activate launcher.start --expect-screen launcher.main --json > "$out/ui-play.json"
 "${cli[@]}" --socket "$socket" ui wait --screen gameplay --scenario spacewars --timeout 30s --json > "$out/ui-start.json"
-if [[ "$untraced" == 0 ]]; then
+if [[ -n "$preset" ]]; then
+  # The first gameplay snapshot can precede the worker's first update.
+  for _ in {1..40}; do
+    "${cli[@]}" --socket "$socket" status > "$out/ready.txt"
+    if grep -q '^match_atmospheres=' "$out/ready.txt"; then break; fi
+    sleep 0.25
+  done
+  grep -qx "match_atmospheres=${preset##*-}" "$out/ready.txt"
+  grep -qx "match_seed=$seed" "$out/ready.txt"
+  grep -qx "kms_renderer=${backend#linuxkms-}" "$out/ready.txt"
+fi
+if [[ "$untraced" == 0 && "$backend" != linuxkms-software ]]; then
   "${cli[@]}" --socket "$socket" host render-trace start-work > "$out/trace-start.txt"
 fi
 pid=$(systemctl show -p MainPID --value "$unit")
@@ -141,9 +176,25 @@ for ((i = 0; ; i++)); do
   if ! timeout 8 "${cli[@]}" --socket "$socket" status > "$out/status-$i.txt"; then
     echo "status $i failed" >> "$out/errors.txt"
   fi
-  if [[ "$untraced" == 0 ]] && grep -q '^kms_trace_state=complete' "$out/status-$i.txt"; then
+  if [[ "$untraced" == 0 && "$backend" != linuxkms-software ]] && grep -q '^kms_trace_state=complete' "$out/status-$i.txt"; then
     "${cli[@]}" --socket "$socket" host render-trace read > "$out/trace-$i.txt" || true
     "${cli[@]}" --socket "$socket" host render-trace start-work > "$out/trace-start-$i.txt" || true
+  fi
+  if [[ -n "$preset" && ( "$i" == 1 || "$i" == 10 ) ]]; then
+    "${cli[@]}" --socket "$socket" screenshot "$out/capture-$i.png" > "$out/shot-$i.txt" || true
+  fi
+  if [[ "$preset" == shots-* && "$i" == 0 ]]; then
+    for seat in 1 2; do
+      for button in south west left-shoulder; do
+        "${cli[@]}" --socket "$socket" input press "$button" --player "$seat" --hold-ms 650 --expect-screen gameplay --json > "$out/pad-$seat-$button.json"
+        # The regular poll resumes after the pause. Preserve the rolling
+        # timings during the burst too, before those ticks leave the window.
+        "${cli[@]}" --socket "$socket" status > "$out/burst-$seat-$button.txt"
+      done
+    done
+    "${cli[@]}" --socket "$socket" host pause > "$out/pause.txt"
+    "${cli[@]}" --socket "$socket" ui activate pause.resume --expect-screen pause.main --json > "$out/resume.json"
+    "${cli[@]}" --socket "$socket" ui wait --screen gameplay --scenario spacewars --timeout 10s --json > "$out/resumed.json"
   fi
   if grep -q '^game_over=true' "$out/status-$i.txt"; then
     over=1
@@ -161,7 +212,7 @@ done
 # The round's last picture and the match's final report.
 sleep 2
 "${cli[@]}" --socket "$socket" status > "$out/status-final.txt" || true
-if [[ "$untraced" == 0 ]]; then
+if [[ "$untraced" == 0 && "$backend" != linuxkms-software ]]; then
   "${cli[@]}" --socket "$socket" host render-trace read > "$out/trace-final.txt" || true
 fi
 "${cli[@]}" --socket "$socket" screenshot "$out/final.png" > "$out/screenshot.txt" || true

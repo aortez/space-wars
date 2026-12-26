@@ -67,6 +67,7 @@ impl Canvas<'_> {
         if layer.z != ATMOSPHERE_LAYER {
             return false;
         }
+        let _timer = scenario_spacewars::atmosphere::profiling::RASTER.start();
         let (runs, tail) = layer.primitives.as_chunks::<ATMOSPHERE_BANDS>();
         if !tail.is_empty() {
             return false;

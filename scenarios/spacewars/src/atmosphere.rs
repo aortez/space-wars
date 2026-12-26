@@ -9,6 +9,7 @@ use engine_core::{
 use engine_rapier::world::drag::Air;
 
 mod live;
+pub mod profiling;
 pub use live::DragDiagnostics;
 pub(crate) use live::{DragCache, apply_drag};
 
