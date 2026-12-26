@@ -1,11 +1,12 @@
 //! Extensible NES training harness (`NesGameAdapter`, cached rollback boot,
 //! headless evaluation, and native-video replay episodes).
 
+pub mod contra;
 pub mod falling;
 pub mod polar;
 pub mod smb;
 
-use crate::creature_task::{CreatureTickSample, EpisodeDriver};
+use crate::creature_task::{CreatureAction, CreatureTickSample, EpisodeDriver};
 use engine_common::{
     NativePixelFormat, NativeVideoCrop, NativeVideoFrame, NativeVideoTiming, RenderFrame,
     brain_controls::CreatureControls,
@@ -22,6 +23,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+pub use contra::{ContraAdapter, NesContraCase};
 pub use falling::{FallingAdapter, NesFallingCase};
 pub use smb::{NesSmbCase, SmbAdapter};
 
@@ -34,10 +36,14 @@ pub trait NesGameAdapter: Send + Sync {
     fn body_length_px(&self) -> f32;
     fn visible_crop(&self) -> NativeVideoCrop;
     fn max_ticks(&self) -> u64;
+    /// Neutral default action for this adapter's control profile.
+    fn default_action(&self) -> CreatureAction {
+        CreatureAction::Creature(CreatureControls::default())
+    }
     /// Deterministic key identifying equivalent post-boot hardware states for
     /// rollback snapshot caching across training episodes.
     fn boot_cache_key(&self, seed: u64, variant: u8) -> u64;
-    fn controls_to_buttons(&self, controls: CreatureControls) -> ControllerButtons;
+    fn controls_to_buttons(&self, action: CreatureAction) -> ControllerButtons;
     fn boot_to_gameplay(
         &self,
         machine: &mut NesMachine,
@@ -50,22 +56,23 @@ pub trait NesGameAdapter: Send + Sync {
         &mut self,
         machine: &NesMachine,
         tick: u64,
-        controls: CreatureControls,
+        action: CreatureAction,
     ) -> DuckProgress;
     fn observe_into(
         &self,
         machine: &NesMachine,
         tick: u64,
-        prev_controls: CreatureControls,
+        prev_action: CreatureAction,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str>;
-    /// Game-specific secondary status badge (e.g. SMB Super/Fire state or
-    /// Falling invulnerability), kept separate from physical ledge contact.
+    /// Game-specific secondary status badge (e.g. SMB Super/Fire state,
+    /// Contra upgraded weapon, or Falling invulnerability), kept separate from
+    /// physical ledge contact.
     fn secondary_posture(&self, _machine: &NesMachine) -> bool {
         false
     }
     fn tick_sample(&self, machine: &NesMachine) -> Option<CreatureTickSample>;
-    fn scripted_controls(&self, machine: &NesMachine) -> CreatureControls;
+    fn scripted_controls(&self, machine: &NesMachine) -> CreatureAction;
 }
 
 type BootCacheKey = (u64, u64, &'static str, u64);
@@ -118,7 +125,7 @@ pub struct NesEpisode {
     adapter: Box<dyn NesGameAdapter>,
     driver: EpisodeDriver,
     progress: DuckProgress,
-    prev_controls: CreatureControls,
+    prev_action: CreatureAction,
     next_input_seq: u64,
 }
 
@@ -194,6 +201,7 @@ impl NesEpisode {
             }
         };
         adapter.reset_episode_tracker(&machine);
+        let prev_action = adapter.default_action();
         let next_input_seq = machine.last_applied_input().sequence_id.wrapping_add(1);
         Ok(Self {
             machine: Some(machine),
@@ -201,7 +209,7 @@ impl NesEpisode {
             adapter,
             driver,
             progress: DuckProgress::default(),
-            prev_controls: CreatureControls::default(),
+            prev_action,
             next_input_seq,
         })
     }
@@ -247,6 +255,31 @@ impl NesEpisode {
         )
     }
 
+    pub fn new_contra(
+        case: NesContraCase,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+    ) -> Result<Self, String> {
+        let image = contra::resolve_rom()?;
+        Self::new_contra_with_rom(case, driver, video, image)
+    }
+
+    pub fn new_contra_with_rom(
+        case: NesContraCase,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+        image: Arc<CartridgeImage>,
+    ) -> Result<Self, String> {
+        Self::new(
+            image,
+            Box::new(ContraAdapter::new(case.pattern)),
+            case.seed,
+            u8::from(case.entrance_right),
+            driver,
+            video,
+        )
+    }
+
     pub fn progress(&self) -> DuckProgress {
         self.progress
     }
@@ -265,11 +298,15 @@ impl NesEpisode {
 
     pub fn observation_into(&self, out: &mut CreatureObservation) -> Result<(), &'static str> {
         self.adapter
-            .observe_into(self.machine(), self.progress.tick, self.prev_controls, out)
+            .observe_into(self.machine(), self.progress.tick, self.prev_action, out)
     }
 
     pub fn step(&mut self, external_controls: CreatureControls) -> DuckProgress {
-        self.step_inner(external_controls, false)
+        self.step_action(CreatureAction::Creature(external_controls))
+    }
+
+    pub fn step_action(&mut self, external_action: CreatureAction) -> DuckProgress {
+        self.step_inner(external_action, false)
     }
 
     /// Advances one emulated NES frame while skipping PPU pixel rendering and
@@ -277,18 +314,22 @@ impl NesEpisode {
     /// so callers displaying video can skip intermediate frames during
     /// fast-forward or scrubbing and call [`Self::step`] on the displayed frame.
     pub fn step_headless(&mut self, external_controls: CreatureControls) -> DuckProgress {
-        self.step_inner(external_controls, true)
+        self.step_headless_action(CreatureAction::Creature(external_controls))
     }
 
-    fn step_inner(&mut self, external_controls: CreatureControls, headless: bool) -> DuckProgress {
+    pub fn step_headless_action(&mut self, external_action: CreatureAction) -> DuckProgress {
+        self.step_inner(external_action, true)
+    }
+
+    fn step_inner(&mut self, external_action: CreatureAction, headless: bool) -> DuckProgress {
         if self.progress.outcome.is_some() {
             return self.progress;
         }
-        let controls = match self.driver {
-            EpisodeDriver::External => external_controls,
+        let action = match self.driver {
+            EpisodeDriver::External => external_action,
             EpisodeDriver::Scripted => self.adapter.scripted_controls(self.machine()),
         };
-        let buttons = self.adapter.controls_to_buttons(controls);
+        let buttons = self.adapter.controls_to_buttons(action);
         let input = FrameInput::new(self.next_input_seq, [buttons, ControllerButtons::NONE]);
         self.next_input_seq = self.next_input_seq.wrapping_add(1);
         let machine = self.machine.as_mut().expect("machine present until drop");
@@ -302,12 +343,12 @@ impl NesEpisode {
             self.progress.outcome = Some(engine_common::ClockDuckOutcome::Fell);
             return self.progress;
         }
-        self.prev_controls = controls;
+        self.prev_action = action;
         let next_tick = self.progress.tick.saturating_add(1);
         let machine_ref = self.machine.as_ref().expect("machine present until drop");
         self.progress = self
             .adapter
-            .update_after_step(machine_ref, next_tick, controls);
+            .update_after_step(machine_ref, next_tick, action);
         self.progress
     }
 

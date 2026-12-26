@@ -36,7 +36,7 @@ use super::{
         encode_tile_grid_with_boxes_observation,
     },
 };
-use crate::creature_task::CreatureTickSample;
+use crate::creature_task::{CreatureAction, CreatureTickSample};
 use engine_common::{
     ClockDuckOutcome, NativeVideoCrop, NesSmbCoursePattern, brain_controls::CreatureControls,
 };
@@ -310,7 +310,7 @@ pub fn clear_registered_rom() {
     *rom_slot().write().unwrap() = None;
 }
 
-fn default_roms_dir() -> Option<PathBuf> {
+pub(super) fn default_roms_dir() -> Option<PathBuf> {
     if let Some(override_dir) = env::var_os("SPACEWARS_CONFIG_DIR") {
         return Some(PathBuf::from(override_dir).join("roms"));
     }
@@ -1517,8 +1517,8 @@ impl NesGameAdapter for SmbAdapter {
             | (smb_title_wait_frames(seed, variant) as u64)
     }
 
-    fn controls_to_buttons(&self, controls: CreatureControls) -> ControllerButtons {
-        Self::controls_to_nes_buttons(controls)
+    fn controls_to_buttons(&self, action: CreatureAction) -> ControllerButtons {
+        Self::controls_to_nes_buttons(action.as_telemetry_controls())
     }
 
     fn boot_to_gameplay(
@@ -1629,7 +1629,7 @@ impl NesGameAdapter for SmbAdapter {
         &mut self,
         machine: &NesMachine,
         tick: u64,
-        _controls: CreatureControls,
+        _action: CreatureAction,
     ) -> DuckProgress {
         self.update_from_ram(machine.bus().ram(), tick)
     }
@@ -1638,9 +1638,13 @@ impl NesGameAdapter for SmbAdapter {
         &self,
         machine: &NesMachine,
         tick: u64,
-        prev_controls: CreatureControls,
+        prev_action: CreatureAction,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
+        let prev_controls = match prev_action {
+            CreatureAction::Creature(c) => c,
+            other => other.as_telemetry_controls(),
+        };
         self.encode_ram_into(machine.bus().ram(), tick, prev_controls, out)
     }
 
@@ -1660,7 +1664,7 @@ impl NesGameAdapter for SmbAdapter {
         })
     }
 
-    fn scripted_controls(&self, machine: &NesMachine) -> CreatureControls {
+    fn scripted_controls(&self, machine: &NesMachine) -> CreatureAction {
         let ram = machine.bus().ram();
         let mx = Self::mario_world_x(ram);
         let top_y = Self::signed_screen_y(ram[ADDR_PLAYER_Y_HI], ram[ADDR_PLAYER_Y]);
@@ -1705,12 +1709,12 @@ impl NesGameAdapter for SmbAdapter {
             // Hold jump while rising to clear taller pipes and pits.
             (ram[ADDR_PLAYER_VY] as i8) < 0
         };
-        CreatureControls {
+        CreatureAction::Creature(CreatureControls {
             move_milli: 1000,
             jump,
             run: true,
             dive: false,
-        }
+        })
     }
 }
 

@@ -48,6 +48,7 @@ pub(super) struct Decision {
     pub action: CreatureAction,
     pub applied: CreatureControls,
     pub jump_rising: bool,
+    pub fire_rising: bool,
     pub grounded: bool,
     pub ledge_attached: bool,
     pub waypoints: u32,
@@ -156,6 +157,8 @@ impl Decision {
         let grounded = motion[18] > 0.5;
         let ledge_attached = episode.secondary_posture();
         let waypoints = episode.progress().crossings;
+        let fire_rising =
+            matches!(action, CreatureAction::Contra(c) if c.fire && motion[30] <= 0.5);
         Ok(Self {
             task: episode.task(),
             tick,
@@ -167,6 +170,7 @@ impl Decision {
             action,
             applied,
             jump_rising: applied.jump && !prev_jump,
+            fire_rising,
             grounded,
             ledge_attached,
             waypoints,
@@ -262,6 +266,14 @@ impl Decision {
                 f32::from(u8::from(c.cannon)),
                 f32::from(u8::from(c.laser)),
             ],
+            CreatureAction::Contra(c) => [
+                f32::from(c.move_x_milli) / 1000.0,
+                f32::from(c.aim_y_milli) / 1000.0,
+                f32::from(u8::from(c.jump)),
+                f32::from(u8::from(c.fire)),
+                0.0,
+                0.0,
+            ],
         }
     }
 
@@ -272,6 +284,7 @@ impl Decision {
             CreatureAction::Tank(_) => 3,
             CreatureAction::Spaceling(_) => 1,
             CreatureAction::Ship(_) => 1,
+            CreatureAction::Contra(_) => 2,
         }
     }
 
@@ -282,7 +295,8 @@ impl Decision {
         let count = self.action_count.min(names.len());
         (0..count)
             .map(|n| {
-                let rising = n == rising_slot && self.jump_rising;
+                let rising = (n == rising_slot && self.jump_rising)
+                    || (self.task == CreatureTask::NesContra && n == 3 && self.fire_rising);
                 let unused = self.task == CreatureTask::NesFalling && n >= 2;
                 crate::DuckOutput {
                     name: names[n].into(),
@@ -311,6 +325,7 @@ pub(super) fn channel_names(task: CreatureTask) -> &'static [&'static str] {
         CreatureTask::SpacewarsShip => &["Turn", "Thrust", "Brake", "Wings", "Cannon", "Laser"],
         CreatureTask::NesFalling => &["Move", "Jump", "—", "—"],
         CreatureTask::NesSmb => &["Move", "Jump", "Run/B", "Duck"],
+        CreatureTask::NesContra => &["Move X", "Aim Y", "Jump", "Fire"],
     }
 }
 
@@ -382,6 +397,30 @@ pub(super) fn channel_status(
         (CreatureTask::ClockCrow, 3) => if applied > 0.0 { "Peck" } else { "Off" }.into(),
         (CreatureTask::Spaceling, 2) => if applied > 0.0 { "Grip" } else { "Off" }.into(),
         (CreatureTask::Spaceling, 3) => if applied > 0.0 { "Tool" } else { "Off" }.into(),
+        (CreatureTask::NesContra, 1) => if applied < 0.0 {
+            "Down"
+        } else if applied > 0.0 {
+            "Up"
+        } else {
+            "Level"
+        }
+        .into(),
+        (CreatureTask::NesContra, 2) => if rising {
+            "Tap!"
+        } else if applied > 0.0 {
+            "Jump"
+        } else {
+            "Off"
+        }
+        .into(),
+        (CreatureTask::NesContra, 3) => if rising {
+            "Fire!"
+        } else if applied > 0.0 {
+            "Fire"
+        } else {
+            "Off"
+        }
+        .into(),
         _ => if rising {
             "Tap!"
         } else if applied > 0.0 {
@@ -436,6 +475,9 @@ pub(super) fn brain_footer_legend(task: CreatureTask) -> &'static str {
         CreatureTask::NesSmb => {
             "Teal + / Orange - · Timeline pins: Jump (teal) · Super (gold) · Progress (blue) · End (pink) · Click track to scrub"
         }
+        CreatureTask::NesContra => {
+            "Teal + / Orange - · Timeline pins: Jump (teal) · Weapon (gold) · Leg (blue) · End (pink) · Click track to scrub"
+        }
         CreatureTask::ClockDuck => {
             "Teal + / Orange - · Timeline pins: Jump (teal) · Ledge (gold) · Leg (blue) · End (pink) · Click track to scrub"
         }
@@ -453,6 +495,7 @@ impl Decision {
                 CreatureTask::SpacewarsShip => "Swept",
                 CreatureTask::NesFalling => "Invuln",
                 CreatureTask::NesSmb => "Super",
+                CreatureTask::NesContra => "Armed",
             }
         } else if self.grounded {
             if self.task == CreatureTask::SpacewarsShip {
@@ -615,6 +658,8 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.spaceling_extras[6..9].fill(0.0);
                     scratch.ship_extras[2..9].fill(0.0);
                     scratch.ship_extras[11] = 0.0;
+                    scratch.contra_extras[..10].fill(0.0);
+                    scratch.contra_extras[11] = 0.0;
                 }
                 // Cells
                 2 => scratch.geometry.cells.fill([0.0; 2]),
@@ -628,6 +673,7 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.spaceling_extras[9] = 0.0;
                     scratch.ship_extras[..2].fill(0.0);
                     scratch.ship_extras[12..20].fill(0.0);
+                    scratch.contra_extras[10] = 0.0;
                 }
                 // Objects
                 4 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],

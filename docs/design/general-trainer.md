@@ -1023,22 +1023,24 @@ gaps when a crossing reaches the opposite wall and counts only the crossing
 under way in `Score::gaps`, so equal-crossing exits (including fully exited
 training batches) compare on ticks alone.
 
-## NES games (`nes-falling` and `nes-smb`)
+## NES games (`nes-falling`, `nes-smb`, and `nes-contra`)
 
-NES cartridges train through the shared `C3Genome` (`creature_polar_v2` senses
-and `creature_controls_v1` outputs) and `CreatureTask` runner rather than a
-separate trainer stack, inheriting island evolution, Rank-NES + mutation arms,
-remote `engine-agent serve` hosting, Brain Inspector, lesion knockouts, and
-cross-body transfer tests. [#758](https://github.com/aortez/space-wars/issues/758)
+NES cartridges train through the shared `C3Genome` (`creature_polar_v2` /
+`contra_polar_v1` senses and `creature_controls_v1` / `contra_controls_v1`
+outputs) and `CreatureTask` runner rather than a separate trainer stack,
+inheriting island evolution, Rank-NES + mutation arms, remote `engine-agent
+serve` hosting, Brain Inspector, lesion knockouts, and cross-body transfer
+tests. [#758](https://github.com/aortez/space-wars/issues/758)
 
 Each game implements `NesGameAdapter` (`crates/engine-agent/src/nes_training/`),
 stepping `engine-nes` at 60 Hz with ordinary NES controller buttons during
 gameplay (no game modifications; non-1-1 SMB1 starts only write SMB1's three
-level-select bytes during boot). Headless training runs with
-`VideoOutput::Disabled` and caches per-phase post-boot `RollbackSlot` snapshots
-for fast episode resets, while Training UI replay enables `VideoOutput::Enabled`
-and presents cropped native NES frames (`256×224`) alongside the Brain
-Inspector polar view.
+level-select bytes during boot, and non-Stage-1 Contra starts only write
+`$0030` once before `level_routine_00` reads the stage header). Headless
+training runs with `VideoOutput::Disabled` and caches per-phase post-boot
+`RollbackSlot` snapshots for fast episode resets, while Training UI replay
+enables `VideoOutput::Enabled` and presents cropped native NES frames
+(`256×224`) alongside the Brain Inspector polar view.
 
 - **`nes-falling`** uses the bundled MIT-licensed `falling.nes` cartridge
   (`scenarios/falling/assets/falling.nes`). Its polar sensor projects the shaft
@@ -1067,7 +1069,29 @@ Inspector polar view.
   through NES controller inputs, disallows warp-pipe skips, and progresses
   through 1-1, 1-2, 1-3, 1-4, the continuous World 1 gauntlet, underwater
   swimming (2-2/7-2), World 2, Worlds 3–5, Worlds 6–8, and all 32 levels.
+- **`nes-contra`** targets user-supplied US NTSC *Contra* (Mapper 2 / UxROM,
+  128 KiB PRG, CHR-RAM) `.nes` ROMs—never committed to the repository—supplied
+  via `--rom <PATH>`, `SPACEWARS_NES_CONTRA_ROM`, or auto-discovered in
+  `<config-dir>/roms/`. It defaults to population 100 across 4 islands with 6
+  cases per generation and uses the 4-slot lossless `contra_controls_v1`
+  profile (`move_x`, `aim_y`, `jump`, `fire` mapping 1:1 onto all 8 D-pad aim
+  directions plus NES `A` and `B`, preserving real rising-edge firing for
+  non-auto weapons and hold-to-fire for `M`/`L`) paired with `contra_polar_v1`
+  (`31 + 12` self features encoding aim unit vector, prone/water/invincible
+  posture, weapon mode, and outdoor/vertical/indoor/boss flags). Its polar
+  sensor projects Contra's live scroll-aligned `$0680..$06FF` `BG_COLLISION_DATA`
+  (floors, water, walls, exploding bridges) and moving platforms (floating
+  rocks, mine carts) across horizontal, vertical (Stage 3 Waterfall), and
+  pseudo-3D indoor base stages (Stages 2 & 4), alongside shootable enemies,
+  indestructible bullets/beams, weapon pickups/capsules, boss/core weak spots,
+  and Bill's own active bullets. Progress combines stage scroll/room advance
+  with boss/core HP damage (reading boss-specific `ENEMY_VAR_1`/`ENEMY_VAR_4`
+  fields where Contra stores real HP) and clears on `BOSS_DEFEATED_FLAG`
+  (`$003B`). Its 10-tier curriculum (`contra-1` through `contra-full-game`)
+  covers all 8 stages individually, 2-stage gauntlets across transitions, and a
+  full 1-life 8-stage clear (Stages 1 → 8).
 - **Live scenario playback:** Saved or promoted C3 brains can drive the live
-  `falling` and `nes` (SMB1) client scenarios via `SPACEWARS_FALLING_BRAIN` /
-  `SPACEWARS_NES_BRAIN` or `Settings.creature_brains.{falling_brain,nes_brain}`,
-  with immediate human controller takeover whenever any button is pressed.
+  `falling` and `nes` (SMB1 and Contra) client scenarios via
+  `SPACEWARS_FALLING_BRAIN` / `SPACEWARS_NES_BRAIN` or
+  `Settings.creature_brains.{falling_brain,nes_brain}`, with immediate human
+  controller takeover whenever any button is pressed.

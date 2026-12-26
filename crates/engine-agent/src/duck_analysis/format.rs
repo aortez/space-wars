@@ -58,6 +58,7 @@ pub fn render_markdown(report: &AnalysisReport) -> String {
         CreatureTask::SpacewarsShip => "Scripted ship",
         CreatureTask::NesFalling => "Scripted Falling",
         CreatureTask::NesSmb => "Scripted SMB",
+        CreatureTask::NesContra => "Scripted Contra",
     };
     write_behavior_row(&mut out, scripted_label, &report.scripted);
     write_behavior_row(&mut out, "Random controls", &report.random);
@@ -502,8 +503,13 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
 
     // Brain Internals: Sensory Pathway Sensitivity.
     if let Some(champ_s) = &run.champion_sensory {
+        let task = report
+            .suite_patterns
+            .first()
+            .map_or(CreatureTask::ClockDuck, |p| p.task());
         write_sensory_table(
             out,
+            task,
             &report.untrained_sensory,
             champ_s,
             run.population_mean_sensory.as_ref(),
@@ -580,12 +586,27 @@ fn write_behavior_row(out: &mut String, label: &str, b: &BehaviorProfile) {
     );
 }
 
-fn write_sensory_table(
+fn sensory_head_labels(task: CreatureTask) -> [&'static str; 4] {
+    match task {
+        CreatureTask::ClockCrow => ["Move X", "Flap Y", "Flap", "Peck"],
+        CreatureTask::ClockTank => ["Drive", "Aim", "Power", "Fire"],
+        CreatureTask::Spaceling => ["Move", "Jump", "Grip", "Tool"],
+        CreatureTask::SpacewarsShip => ["Turn", "Thrust", "Brake", "Wings"],
+        CreatureTask::NesContra => ["Move X", "Aim Y", "Jump", "Fire"],
+        CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
+            ["Move", "Jump", "Run", "Dive"]
+        }
+    }
+}
+
+pub(super) fn write_sensory_table(
     out: &mut String,
+    task: CreatureTask,
     untrained: &SensoryProfile,
     champion: &SensoryProfile,
     pop_mean: Option<&SensoryProfile>,
 ) {
+    let heads = sensory_head_labels(task);
     let _ = writeln!(
         out,
         "### Brain Internals: Sensory Pathway Sensitivity (On-Manifold Permutation Mean |Δaction|)"
@@ -601,7 +622,8 @@ fn write_sensory_table(
     } else {
         let _ = writeln!(
             out,
-            "| Pathway | Untrained | Champion (vs Init) | Pop Mean | Champ Move | Champ Jump | Champ Run | Champ Dive |"
+            "| Pathway | Untrained | Champion (vs Init) | Pop Mean | Champ {} | Champ {} | Champ {} | Champ {} |",
+            heads[0], heads[1], heads[2], heads[3]
         );
         let _ = writeln!(out, "|---|---:|---|---:|---:|---:|---:|---:|");
     }
