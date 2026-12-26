@@ -7,13 +7,14 @@ struct Patch<'a> {
     availability: [u16; 2],
     light: &'a Sunlight,
     target: Option<Support>,
+    moss: Option<&'a moss::HabitatState>,
 }
 
 impl Environment for Patch<'_> {
     fn exposure(&self, t: &Tissue) -> Exposure {
         Exposure {
             light: self.light.intensity(t.id),
-            ..transfer::exposure(self.world, t, self.availability)
+            ..transfer::exposure(self.world, t, self.availability, self.moss)
         }
     }
 
@@ -91,6 +92,7 @@ impl Bed {
             availability: self.availability,
             light,
             target: None,
+            moss: self.moss.as_deref(),
         };
         let mut plan = plants::Plan::default();
         let mut seen = BTreeSet::new();
@@ -134,9 +136,30 @@ impl Bed {
                 break;
             }
         }
+        // Both brains see the same pre-tick occupancy and stores. Moss
+        // has first choice on its sparse cadence. Only the chosen intent
+        // reaches admission, so a deferred proposal never spends anything.
+        let mut simultaneous = false;
+        let mut checks = 0;
+        if allow_growth && let Some(policy) = env.moss.and_then(|m| m.policy.as_ref()) {
+            let grass_target = env.target;
+            env.target = Some(policy.support);
+            let spread = policy.plan(&before, &env);
+            checks = spread.decisions.len();
+            if spread.intents.is_empty() {
+                env.target = grass_target;
+            } else {
+                simultaneous = !plan.intents.is_empty();
+                plan = spread;
+            }
+        }
         self.plants
             .tick(before.tick, false, 1, &plan.intents, &env)
-            .expect("one bounded grass update");
+            .expect("one bounded plant update");
+        if let Some(m) = self.moss.as_mut() {
+            m.report.neighbor_checks = checks;
+            m.report.simultaneous += u64::from(simultaneous);
+        }
         self.rejected_growth += self
             .plants
             .observe()
@@ -149,6 +172,9 @@ impl Bed {
         self.retired += expired.len();
         for id in expired {
             self.poses.remove(&id);
+            if let Some(m) = self.moss.as_mut() {
+                m.anchors.remove(&id);
+            }
             for clip in &mut self.clips {
                 if clip.members[0] == id {
                     clip.clear_rest();

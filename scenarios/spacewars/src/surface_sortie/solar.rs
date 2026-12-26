@@ -1,22 +1,32 @@
 //! Sunlight and corona heat from the same Spacewars sun.
 use super::*;
-use engine_core::lighting::{EmissionPoint, LightRay, Receiver};
+use engine_core::lighting::{EmissionPoint, LightId, LightRay, Receiver};
 use engine_rapier::world::{OpaqueFootprint, light_collider_id};
 
 /// Finite, surface-to-surface direct light. The shared visibility service
 /// trims only the two named surfaces, so adjacent terrain still blocks.
 pub(super) fn sunlight_ray(sun: SunState, disk: OpaqueFootprint) -> Option<(LightRay, Vec2)> {
-    let offset = sun.position - disk.center;
+    receiver_ray(sun, disk.center, disk.radius, Some(disk.id))
+}
+
+/// Thin moss receives light at a point and casts no shadow of its own.
+pub(super) fn receiver_ray(
+    sun: SunState,
+    center: Vec2,
+    radius: f32,
+    surface: Option<LightId>,
+) -> Option<(LightRay, Vec2)> {
+    let offset = sun.position - center;
     let distance = offset.length();
-    if !distance.is_finite() || distance <= disk.radius + sun.radius {
+    if !distance.is_finite() || distance <= radius + sun.radius {
         return None;
     }
     let direction = offset / distance;
     Some((
         LightRay {
             receiver: Receiver {
-                position: disk.center + direction * disk.radius,
-                surface: Some(disk.id),
+                position: center + direction * radius,
+                surface,
             },
             endpoint: EmissionPoint {
                 position: sun.position - direction * sun.radius,

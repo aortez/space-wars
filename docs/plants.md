@@ -737,10 +737,9 @@ moss uses the surface rule. `moss::site` additionally requires the finite terrai
 domain; `GrassEnvironment`, `RootUptake` and `MaterialUptake` all use it for
 `Role::Moss` placement, so mixed grass/moss patches validate together.
 
-Cells are support-local, and the runtime's occupancy and `space_available`
-checks carry no support. Give each separately moving support its own `Plants`
-runtime, light publisher and namespace. Translation and rotation preserve
-contact; a terrain edit must be refreshed and synchronized before
+Cells are support-local. Occupancy compares both support and cell. The host
+binds `space_available` to the support of the proposal. Translation and
+rotation preserve contact. Refresh and synchronize an edited terrain before
 `detach_invalid`, which then removes moss whose surface or support is gone and
 discards its shares. Removing the support body detaches the whole patch. Dead
 moss keeps its cell until removed, as other dead tissue does.
@@ -808,6 +807,76 @@ bridge that splits a patch, damaged parents waiting, and paid reclamation of the
 cleared cell. `moss_policy_contract` covers the headless policy and runtime
 accounting. Clock moss on digits (#223), succession on the retained Clock floor
 (#518), spores, seeds and fragment dispersal remain separate work.
+
+## Moss on a Spacewars planet (#334)
+
+`SurfaceSortieScenario::init_moss_fixture(7, None)` puts three pairs of moss
+cells on the [orbiting grass fixture](#grass-on-a-spacewars-planet-299).
+Grass and moss share one planet, physics world, plant clock and sun. Gold
+lines show grass connections below the surface. The low green cushions turn
+teal in shadow.
+
+| Soil with grass at 20 s | Ore at 60 s | Rock at 0 s |
+| --- | --- | --- |
+| ![Moss fills the left edge of the soil bed next to five grass shoots](screenshots/spacewars/moss-soil-20.png) | ![Moss spreads along the steps of an ore seam](screenshots/spacewars/moss-ore-60.png) | ![An established pair of moss cells on rock](screenshots/spacewars/moss-rock-0.png) |
+
+The fixture starts from the existing grass bed. Adding moss left every
+terrain cell, including ore durability, unchanged across seeds 0 through 20.
+Seed 7 started with these solid source cells in planet-local coordinates.
+
+| Surface | Material ID | Hardness | Source cells |
+| --- | ---: | ---: | --- |
+| Soil | 4 | 60 | (57, 119) and (58, 119) |
+| Ore | 2 | 180 | (7, 34) and (7, 35) |
+| Rock | 1 | 100 | (117, 45) and (117, 44) |
+
+The [placement pass](../scenarios/spacewars/src/surface_sortie/grass/moss.rs)
+uses its own seed stream. It can try both edges of the grass bed and 260
+rim sites each for ore and rock. Each pair needs two exposed cells, local
+gravity facing into the surface, dry ground and room for both tissues.
+Seed 7 rejected 67 unsuitable surfaces and skipped 11 sites for clearance
+or separation. A missing material stays unplanted.
+`grass_observation().moss` records the starting pairs, rejections, missed
+materials, current sources and the last second of surface supply.
+
+Each connected pair starts eight ticks old with two size-one cells at
+full health and 24 units of **each** resource split evenly. The shared
+[moss policy](#moss-organism-213) uses trait version 1 and grass physiology
+profile 3. Each cell takes at most two nutrients and two water per second
+from its own surface. Grass roots still need soil. A cut that carries the
+source onto a solid fragment carries the moss with it. Nearby bodies and
+replacement neighbors cannot supply a missing source.
+
+The plant clock advances once per 60 positive physics steps. Both policies
+read the same occupied cells. On its four-tick cadence moss gets first choice
+if it has a proposal. Only the selected proposal can spend resources.
+The fixture allows four organisms, 42 tissues including clippings, and one
+intent per second. The moss policy considers at most four neighbors per
+cell and caps the planet at 21 moss cells. The combined sunlight pass traces
+one ray per living shoot or moss cell. Blades can shade moss. Moss adds
+neither opaque disks nor movement or projectile colliders.
+
+On seed 7 the six starting cells grew to 21 at a cost of 300 units of each
+resource for 15 additions. Seven grass roots survived. The soil patch saw
+sun at one second, shade at 60 seconds and sunlight again at 126 seconds.
+A separate stationary test held a narrow shadow over one cell beside its
+lit partner. After 65 seconds the shaded cell had 95 health. Removing the
+obstruction restored full health the next second. Sustained darkness killed
+that cell at 160 seconds while the other remained healthy.
+
+Run the [habitat tests](../scenarios/spacewars/src/surface_sortie/grass/tests/mixed.rs)
+and export the client close-ups outside the checkout with
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib -- surface_sortie::grass::tests::mixed
+out=$(mktemp -d)
+SPACEWARS_MOSS_ARTIFACTS="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- planetary_moss_visual_tests
+```
+
+Set `SPACEWARS_MOSS_FRAMES` to another directory for synchronized orbit and
+surface views every 20 physics steps. The explicit fixture leaves ordinary
+matches and the default-off Plants option unchanged. Damage and loose
+material are planned in #335, followed by match admission in #336.
 
 ## Wood (#743)
 

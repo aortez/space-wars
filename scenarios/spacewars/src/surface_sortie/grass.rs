@@ -19,6 +19,8 @@ mod damage;
 pub(crate) use damage::Damage;
 pub use damage::GrassDamage;
 mod draw;
+mod moss;
+pub use moss::{MossObservation, MossPatch, MossSurface};
 mod physiology;
 mod planting;
 use planting::PATCH_LIMIT;
@@ -135,6 +137,22 @@ impl SurfaceSortieScenario {
         seed: u64,
         dirt: Option<DirtMode>,
     ) -> Result<SurfaceSortieState, TerrainError> {
+        Self::plant_fixture(seed, dirt, false)
+    }
+
+    /// Mixed habitat on the grass fixture's unchanged planet. No match opts in.
+    pub fn init_moss_fixture(
+        seed: u64,
+        dirt: Option<DirtMode>,
+    ) -> Result<SurfaceSortieState, TerrainError> {
+        Self::plant_fixture(seed, dirt, true)
+    }
+
+    fn plant_fixture(
+        seed: u64,
+        dirt: Option<DirtMode>,
+        mixed: bool,
+    ) -> Result<SurfaceSortieState, TerrainError> {
         let mut state = Self::init(SurfaceMotionPreset::Orbit, seed);
         state.outposts.clear();
         state.world.terrain.legacy_services = false;
@@ -163,7 +181,7 @@ impl SurfaceSortieScenario {
         )?;
         state.world.install_planet_field(0, field)?;
         let mut state = Self::finish_material_surface(state, 1);
-        state.grass = Some(Box::new(Bed::plant(&state.world, site, rejected)?));
+        state.grass = Some(Box::new(Bed::plant(&state.world, site, rejected, mixed)?));
         if let Some(mode) = dirt {
             state.enable_dirt_mode(mode);
         }
@@ -177,6 +195,7 @@ impl SurfaceSortieScenario {
 pub(super) struct Bed {
     policies: BTreeMap<plants::OrganismId, Grass>,
     plants: Plants,
+    moss: Option<Box<moss::HabitatState>>,
     sunlight: Option<Sunlight>,
     availability: [u16; 2],
     poses: BTreeMap<u64, Pose>,
@@ -247,6 +266,9 @@ impl Environment for Habitat<'_> {
         if !above_crop && !ground.space_available(cell, role, size) {
             return false;
         }
+        if role == Role::Moss && moss::anchor(self.0, cell).is_none() {
+            return false;
+        }
         let body = self.0.assembly.body();
         self.0.world.current_cuboid_is_clear(
             position(self.0, cell),
@@ -263,6 +285,7 @@ impl Bed {
         world: &SpacewarsState,
         site: Site,
         rejected_sites: usize,
+        mixed: bool,
     ) -> Result<Self, TerrainError> {
         let availability = [1000; 2];
         let roots = uptake(world, availability).unwrap();
@@ -271,13 +294,20 @@ impl Bed {
             return Err(TerrainError("grass site faces away from local up"));
         }
         let grass = site.policy(roots.assembly.plant_support());
-        let mut bed = Self::empty(world.seed, 1);
+        let mut bed = if mixed {
+            Self::empty(world.seed, PATCH_LIMIT, 1 + moss::PATCHES)
+        } else {
+            Self::empty(world.seed, 1, 1)
+        };
         grass
             .plant(&mut bed.plants, &Habitat(&roots, None))
             .map_err(|_| TerrainError("grass seed rejected by the habitat"))?;
         bed.policies
             .insert(bed.plants.observe().tissues[0].organism, grass);
         bed.rejected_sites = rejected_sites;
+        if mixed {
+            bed.establish_moss(world, site);
+        }
         bed.refresh_poses(world);
         Ok(bed)
     }
@@ -286,11 +316,11 @@ impl Bed {
         self.policies.values().next().expect("an admitted patch")
     }
 
-    fn empty(seed: u64, capacity: usize) -> Self {
+    fn empty(seed: u64, capacity: usize, organisms: usize) -> Self {
         let plants = Plants::new(
             plants::Config {
                 max_tissues: capacity * MAX_TISSUES,
-                max_organisms: capacity,
+                max_organisms: organisms,
                 max_intents: 1,
                 ..plants::grass::physiology()
             },
@@ -300,6 +330,7 @@ impl Bed {
         Self {
             policies: BTreeMap::new(),
             plants,
+            moss: None,
             sunlight: None,
             availability: [1000; 2],
             poses: BTreeMap::new(),
@@ -324,6 +355,8 @@ pub struct GrassObservation {
     pub position: Vec2,
     pub up: Vec2,
     pub tissues: Vec<GrassTissue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moss: Option<MossObservation>,
     pub sunlight: Option<Sunlight>,
     pub energy: u64,
     pub contacts: usize,
@@ -396,6 +429,7 @@ impl SurfaceSortieState {
                     stores: t.stores,
                 })
                 .collect(),
+            moss: bed.moss.as_ref().map(|m| m.observe(&o)),
             sunlight: bed.sunlight.clone(),
             energy: o.ledger.intake[2],
             connections: o.connections.clone(),
@@ -414,7 +448,10 @@ impl SurfaceSortieState {
             contacts: o
                 .tissues
                 .iter()
-                .filter(|t| transfer::exposure(&self.world, t, bed.availability).dirt_contact)
+                .filter(|t| {
+                    t.role == Role::Root
+                        && transfer::exposure(&self.world, t, bed.availability, None).dirt_contact
+                })
                 .count(),
             offered: totals(true),
             accepted: totals(false),

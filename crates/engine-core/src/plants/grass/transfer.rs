@@ -19,18 +19,25 @@ pub struct Transfer {
     pub lost: Resources,
 }
 
+fn ground_plant(policy: u64) -> bool {
+    matches!(policy, POLICY | moss::POLICY)
+}
+
 impl Plants {
-    /// Resolve each attached grass tissue exactly once, before changing any
+    /// Resolve each attached grass or moss tissue exactly once, before changing any
     /// edges. An existing clipping is never considered for establishment.
     /// Stores already have their capacity-weighted shares. Keep those exact
     /// shares across simultaneous cuts until the next normal physiology tick.
-    pub fn transfer_grass(&mut self, mut route: impl FnMut(&Tissue) -> Destination) -> Transfer {
+    pub fn transfer_ground_plants(
+        &mut self,
+        mut route: impl FnMut(&Tissue) -> Destination,
+    ) -> Transfer {
         let mut result = Transfer::default();
         let mut free = BTreeSet::new();
         for t in self
             .tissues
             .values_mut()
-            .filter(|t| t.policy == POLICY && t.support.is_some())
+            .filter(|t| ground_plant(t.policy) && t.support.is_some())
         {
             match route(t) {
                 Destination::Attached(support, cell) => {
@@ -59,17 +66,19 @@ impl Plants {
             let (Some(x), Some(y)) = (self.tissues.get(&a), self.tissues.get(&b)) else {
                 return false;
             };
-            x.policy != POLICY || x.support == y.support
+            !ground_plant(x.policy) || x.support == y.support
         });
         // A runner on a detached bank may still have dirt, but its only
         // living root may have left with a different piece.
         for group in self.components() {
             let first = &self.tissues[&group[0]];
-            if first.policy != POLICY || (first.support.is_none() && !free.contains(&first.id)) {
+            if !ground_plant(first.policy) || (first.support.is_none() && !free.contains(&first.id))
+            {
                 continue;
             }
             if first.support.is_none()
-                || !group.iter().any(|id| self.tissues[id].role == Role::Root)
+                || (first.policy == POLICY
+                    && !group.iter().any(|id| self.tissues[id].role == Role::Root))
             {
                 for id in &group {
                     self.tissues.get_mut(id).unwrap().support = None;
@@ -81,7 +90,7 @@ impl Plants {
         // Dead tissue can remain visible during its cleanup interval.
         result.released.extend(free.into_iter().map(|id| vec![id]));
         self.edges.retain(|&(a, b)| {
-            self.tissues[&a].policy != POLICY
+            !ground_plant(self.tissues[&a].policy)
                 || self.tissues[&a].support == self.tissues[&b].support
         });
         result.severed = original - self.edges.len();
@@ -101,7 +110,7 @@ impl Cleanup {
         for t in plants
             .tissues
             .values()
-            .filter(|t| t.policy == POLICY && t.health == 0)
+            .filter(|t| ground_plant(t.policy) && t.health == 0)
         {
             let age = self.0.entry(t.id).and_modify(|v| *v += 1).or_default();
             if *age >= DEAD_RETENTION_SECONDS {
@@ -111,7 +120,7 @@ impl Cleanup {
         if !expired.is_empty() {
             plants
                 .remove_many(&expired)
-                .expect("only tracked dead grass");
+                .expect("only tracked dead ground plants");
             for id in &expired {
                 self.0.remove(id);
             }

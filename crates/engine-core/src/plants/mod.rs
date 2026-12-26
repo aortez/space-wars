@@ -809,7 +809,7 @@ impl Plants {
                 if p.health == 0 {
                     return Err(Rejection::Dead);
                 }
-                if p.policy == grass::POLICY && p.support != support {
+                if matches!(p.policy, grass::POLICY | moss::POLICY) && p.support != support {
                     return Err(Rejection::Support);
                 }
                 let distance = (i64::from(p.cell[0]) - i64::from(cell[0])).abs()
