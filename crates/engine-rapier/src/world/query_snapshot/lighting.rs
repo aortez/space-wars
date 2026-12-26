@@ -74,6 +74,28 @@ impl QuerySnapshot {
         footprints: &'a [OpaqueFootprint],
         transparent: &[ColliderId],
     ) -> Result<LightingVisibility<'a>, LightingError> {
+        self.admit_lighting(footprints, transparent, MAX_LIGHT_COLLIDERS)
+    }
+
+    /// A few rays through large interpolated terrain chunks. Keep the same
+    /// body/collider cap, but reserve more work for compound children and
+    /// polygon vertices in exchange for a much smaller footprint batch.
+    pub fn terrain_lighting_visibility<'a>(
+        &'a self,
+        footprints: &'a [OpaqueFootprint],
+    ) -> Result<LightingVisibility<'a>, LightingError> {
+        if footprints.len() > 64 {
+            return Err(LightingError::Capacity);
+        }
+        self.admit_lighting(footprints, &[], 131_072)
+    }
+
+    fn admit_lighting<'a>(
+        &'a self,
+        footprints: &'a [OpaqueFootprint],
+        transparent: &[ColliderId],
+        mut remaining: usize,
+    ) -> Result<LightingVisibility<'a>, LightingError> {
         if self.colliders.len() > MAX_LIGHT_COLLIDERS
             || footprints.len() > MAX_LIGHT_FOOTPRINTS
             || transparent.len() > MAX_OPTICAL_EXCLUSIONS
@@ -92,7 +114,6 @@ impl QuerySnapshot {
         }
         // Bound shape-dispatch work too. Complex terrain must be partitioned
         // into admitted shapes; an unsupported shape cannot silently pass light.
-        let mut remaining = MAX_LIGHT_COLLIDERS;
         fn admit(shape: &dyn rapier2d::parry::shape::Shape, remaining: &mut usize) -> bool {
             if *remaining == 0 {
                 return false;

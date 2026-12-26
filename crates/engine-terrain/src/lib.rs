@@ -415,6 +415,20 @@ impl Terrain {
         })
     }
 
+    /// Extend the palette for a material-only edit, keeping the current
+    /// cells, durability, collision geometry and surface distances intact.
+    pub fn register_material(&mut self, material: Material) -> Result<(), TerrainError> {
+        validate_materials(&[material])?;
+        match self.materials.binary_search_by_key(&material.id, |m| m.id) {
+            Ok(i) if self.materials[i] != material => {
+                return Err(TerrainError("conflicting material definition"));
+            }
+            Ok(_) => {}
+            Err(i) => self.materials.insert(i, material),
+        }
+        Ok(())
+    }
+
     /// Replace the material of already-occupied solid cells without altering
     /// terrain shape or interpolated boundary distances. Void or out-of-bounds
     /// coordinates are skipped; unknown or void target materials are rejected.

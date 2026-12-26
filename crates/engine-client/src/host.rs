@@ -4580,7 +4580,10 @@ mod tests {
         let mut controls = ScenarioControls::default();
         let mut benchmark_active = false;
         let dt = Duration::from_nanos(16_666_667);
-        for _ in 0..3 {
+        for plants in [true, true, false] {
+            let active = scenario.inner.runtime_diagnostics();
+            settings.spacewars_match.plants = plants;
+            assert_eq!(scenario.inner.runtime_diagnostics(), active);
             let old_world = scenario.render_frames(TEST_VIEWPORT);
             for _ in 0..120 {
                 scenario.step(&[], dt);
@@ -4612,6 +4615,14 @@ mod tests {
                     &[],
                 );
                 assert!(result.scenario_replaced);
+                let current = scenario.inner.runtime_diagnostics();
+                assert!(current.contains(if plants {
+                    "match_plants=on"
+                } else {
+                    "match_plants=off"
+                }));
+                assert_eq!(current.contains("plant_hash="), plants);
+                assert!(!current.contains("plant_tick=") || current.contains("plant_tick=0\n"));
                 assert_eq!(result.new_seed.is_some(), new_match);
                 if let Some(next) = result.new_seed {
                     assert_ne!(next, seed);

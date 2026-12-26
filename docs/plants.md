@@ -415,8 +415,9 @@ show the plant's actual connections in cross-section.
 
 Use `SurfaceSortieScenario::init_grass_fixture(seed, dirt)` to start a fresh
 Orbit scene. `None`, `Some(DirtMode::Round)` and `Some(DirtMode::Angular)` all
-support grass. The mode controls loose grains. Ordinary matches still use the
-original material palette and skip all planting and growth work.
+support grass. The mode controls loose grains. Ordinary matches default to
+[Plants Off](#grass-in-material-matches-303), keeping the original material
+palette and skipping planting and growth.
 
 - **Ground.** The 60 m radius fixture tries seven offsets on each of three
   faces in a seed-dependent order. The landing face stays clear. One bed
@@ -587,12 +588,60 @@ remain separate until failure.
   Safe stress costs nothing. The support estimate inherits the roughly
   2.3% maximum overestimate observed at partition seams in #694.
 
-The 21-tissue ceiling bounds each footprint scan. The extra contact search
+The fixture’s 21-tissue ceiling bounds each footprint scan. The extra contact search
 has 512 visits per step including skipped pairs, manifolds and points.
 Exhaustion discards the contact sample. Shell and blast visibility checks
 share 65,536 traversal visits per step. A ray which cannot finish omits
 the shoot before energy allocation. `grass_observation().damage` reports
 search work, rejected samples, work by source, failures and lost stores.
+
+### Grass in material matches (#303)
+
+The [Spacewars Options menu](spacewars-match.md) stores one Plants choice. New and
+older configurations default to Off. Only the normal material match and its
+Planetary Start variant read it, once at world creation. Automatic rounds,
+restarts and rematches use the same constructor. A clone keeps its clock,
+stores, damage, clippings and effective choice. The Orbit fixture continues
+to show a cross-section. Player views show only the shoots.
+
+The [sparse preset](../scenarios/spacewars/src/surface_sortie/grass/planting.rs)
+visits planets in a seed-dependent order after lakes, ships and structures
+are in place. It uses a separate random stream. Each planet gets up to 200
+attempts across four faces, 25 offsets and two possible heights. A viable
+strip has 7 × 2 ordinary rock cells, a free row above and room for the plant
+away from starting actors, service footings and the planned garrison. Only
+the admitted strips become soil (material 4, hardness 60). The shape and
+the ore stay intact. The search stops after two patches on distinct planets
+or when it runs out of planets.
+
+Each patch starts with three size-two roots, two size-one runners and three
+size-two shoots. Each tissue starts at 100 health with six units of each
+reserve per unit of size, for 84 nutrients, 84 water and 84 energy per patch.
+`match_planting()` records this initial biomass once. The runtime never
+replants a dead patch. Roots on different bodies draw from their own soil.
+Connected tissue pays for upkeep, new growth and regrowth.
+
+The whole match has 42 tissue slots including dead and detached tissue.
+Every 60 physics steps, one light batch feeds one physiology tick. Rooted
+supports take turns proposing at most one paid growth action in total.
+The 2,048 body and collider limits still apply. For the many polygons in
+interpolated terrain, the visibility adapter permits 131,072 shape and
+vertex visits during admission for batches of up to 64 footprints. A ray
+can skip a whole terrain chunk when it misses the chunk bounds. If the
+batch exceeds its limits, maintenance continues with zero sunlight.
+
+Runtime diagnostics report `match_plants` and, when enabled, `plant_hash`,
+`plant_policy`, patch count, skipped planets and placement refusals. The
+hash covers the seed, preset, policy, physiology, limits, soil, sites,
+starting sizes and stores, and planted terrain hashes. The observation
+also records live and detached tissue, intake, costs, light samples,
+damage, refusals and cleanup. Run the match tests with
+`cargo test --locked --profile ci -p scenario-spacewars --lib -- grass::tests::matches`.
+
+To inspect seed 7, set `SPACEWARS_MATCH_GRASS_FRAMES` to a directory outside
+the checkout and run `cargo test --locked --profile ci -p engine-client --bin engine-client -- planted_match_shares --nocapture`.
+The client camera follows the first patch for 90 simulated seconds and
+writes a frame every 12 steps. At 24 fps the sequence plays at 4.8× speed.
 
 ## Paid shoot development runtime (issue #472 checkpoint)
 

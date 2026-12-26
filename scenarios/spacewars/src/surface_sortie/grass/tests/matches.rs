@@ -1,0 +1,218 @@
+use super::*;
+
+fn ordinary(seed: u64) -> SurfaceSortieState {
+    let mut game = SurfaceSortieScenario::init_material_match(seed);
+    game.enable_seeded_atmospheres(seed);
+    game.enable_seeded_planet_water(seed);
+    game
+}
+
+#[test]
+fn sparse_patches_preserve_ore_surface_and_spawns_and_start_with_finite_stores() {
+    for seed in (0..16).chain([42]) {
+        let mut game = ordinary(seed);
+        let mut plain = game.clone();
+        game.enable_match_plants();
+        let setup = game.match_planting().unwrap().clone();
+        assert_eq!(setup.patches.len(), 2, "seed {seed} {setup:?}");
+        assert_ne!(setup.patches[0].planet, setup.patches[1].planet);
+        assert!(setup.rejected_sites <= 3 * 4 * 25 * 2);
+        assert_eq!(game.planets(), plain.planets());
+        assert_eq!(game.atmosphere_profiles(), plain.atmosphere_profiles());
+        assert_eq!(game.wet_planet_indices(), plain.wet_planet_indices());
+        for i in 0..2 {
+            assert_eq!(game.world.ships[i].position, plain.world.ships[i].position);
+        }
+        let mut changed = 0;
+        for planet in 0..3 {
+            let before = plain.planet_terrain(planet).unwrap();
+            let after = game.planet_terrain(planet).unwrap();
+            assert!(before.material(SOIL.id).is_none());
+            let Some(site) = setup.patches.iter().find(|p| p.planet == planet) else {
+                assert_eq!(before.hash(), after.hash());
+                continue;
+            };
+            assert_eq!(site.terrain_hash, after.hash());
+            assert_eq!(site.sizes, [6, 2, 6, 0, 0, 0]);
+            assert_eq!(site.reserves, [84; 3]);
+            for (a, b) in before.cells().iter().zip(after.cells()) {
+                if a != b {
+                    assert_eq!(a.material, ROCK);
+                    assert_eq!((b.material, b.durability), (SOIL.id, SOIL.hardness));
+                    changed += 1;
+                }
+            }
+        }
+        assert_eq!(changed, 28);
+        let o = game.grass_observation().unwrap();
+        assert_eq!(
+            (o.tick, o.contacts, o.tissues.len(), o.connections.len()),
+            (0, 6, 16, 14)
+        );
+        assert!(o.tissues.iter().all(|t| t.health == 100));
+        assert_eq!(o.tissues.iter().map(|t| t.stores[2]).sum::<u64>(), 168);
+        assert_eq!((o.growth, o.accepted, o.energy), ([0; 3], [0; 3], 0));
+        assert!(game.cut_grass_bed().is_err());
+        assert!(game.split_grass_bed().is_err());
+        assert!(game.place_grass_tank(0.).is_none());
+        game.enable_match_plants();
+        assert_eq!(game.grass_observation().unwrap(), o);
+        advance(&mut plain, 60);
+        assert!(plain.match_planting().is_none() && plain.grass_observation().is_none());
+        assert!(
+            plain.world.grass_damage.is_none() && plain.world.terrain.plant_transfers.is_none()
+        );
+        advance(&mut game, 60);
+        let o = game.grass_observation().unwrap();
+        assert_eq!(
+            o.sunlight.unwrap().status,
+            SunStatus::Sampled,
+            "seed {seed}"
+        );
+        assert_eq!(o.detached, 0);
+        assert_eq!(game.garrison(), plain.garrison());
+        assert_eq!(
+            game.seat_owned_planet_counts(),
+            plain.seat_owned_planet_counts()
+        );
+    }
+}
+
+#[test]
+fn occupied_world_reports_skips_without_installing_soil_or_queries() {
+    let mut game = ordinary(7);
+    let center = Vec2::splat(game.world.config.universe_radius as f32);
+    block(&mut game.world, 95200, center, center.x);
+    game.enable_match_plants();
+    let setup = game.match_planting().unwrap();
+    assert!(setup.patches.is_empty());
+    assert_eq!(setup.skipped_planets.len(), 3);
+    assert_eq!(setup.rejected_sites, 3 * 4 * 25 * 2);
+    assert!(game.grass.is_none());
+    for planet in 0..3 {
+        assert!(
+            game.planet_terrain(planet)
+                .unwrap()
+                .material(SOIL.id)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn light_drives_paid_growth_in_a_match_and_short_nights_are_survivable() {
+    let mut game = ordinary(42);
+    game.enable_match_plants();
+    let start = game.match_planting().unwrap().clone();
+    let mut saw_day = false;
+    let mut saw_night = false;
+    let mut paid = 0;
+    let mut peak = 0;
+    for second in 1..=60 {
+        advance(&mut game, 60);
+        let o = game.grass_observation().unwrap();
+        assert_eq!(o.tick, second);
+        let light = o.sunlight.unwrap();
+        assert_eq!(light.status, SunStatus::Sampled);
+        assert_eq!(light.step, second * 60);
+        saw_day |= o.energy > 0;
+        saw_night |= o.energy == 0 && o.tissues.iter().any(|t| t.shade_seconds > 0);
+        paid += o.growth[2];
+        peak = peak.max(o.tissues.iter().filter(|t| t.role == Role::Shoot).count());
+        assert!(o.tissues.len() <= 42 && o.tissues.iter().all(|t| t.health == 100));
+        assert_eq!(game.match_planting(), Some(&start));
+    }
+    assert!(
+        saw_day && saw_night && peak > 6 && paid > 0,
+        "{saw_day} {saw_night} {peak} {paid}"
+    );
+}
+
+#[test]
+fn pause_clone_and_dirt_options_keep_one_clock_and_identical_admission() {
+    let mut reference = None;
+    for mode in [None, Some(DirtMode::Round), Some(DirtMode::Angular)] {
+        let mut game = ordinary(7);
+        if let Some(mode) = mode {
+            game.enable_dirt_mode(mode);
+        }
+        game.enable_match_plants();
+        assert_eq!(
+            reference.get_or_insert_with(|| game.match_planting().unwrap().clone()),
+            game.match_planting().unwrap()
+        );
+        advance(&mut game, 95);
+        let before = game.grass_observation().unwrap();
+        let mut replay = game.clone();
+        SurfaceSortieScenario::step(&mut game, &[], Duration::ZERO);
+        for player in [0, 1, 0] {
+            let _ = SurfaceSortieScenario::player_frame(&game, player);
+        }
+        assert_eq!(game.grass_observation().unwrap(), before);
+        advance(&mut game, 86);
+        advance(&mut replay, 86);
+        assert_eq!(game.grass_observation().unwrap().tick, 3);
+        assert_eq!(game.match_planting(), replay.match_planting());
+        assert_eq!(game.grass_observation(), replay.grass_observation());
+    }
+}
+
+#[test]
+fn five_planet_matches_still_have_only_two_patches_and_one_light_batch() {
+    let mut game = SurfaceSortieScenario::init_material_match_roster(
+        7,
+        match_rules::MatchRoster::free_for_all(4),
+    );
+    game.enable_match_plants();
+    assert_eq!(game.match_planting().unwrap().patches.len(), 2);
+    advance(&mut game, 60);
+    let light = game.grass_observation().unwrap().sunlight.unwrap();
+    assert_eq!(light.status, SunStatus::Sampled);
+    assert_eq!(light.samples.len(), 6);
+}
+
+#[test]
+fn cut_on_one_planet_keeps_a_rooted_fragment_and_the_other_bed() {
+    let mut game = ordinary(42);
+    game.enable_match_plants();
+    let setup = game.match_planting().unwrap();
+    let patch = &setup.patches[1];
+    let other = physics::planet_entity(setup.patches[0].planet).value();
+    let planet = patch.planet;
+    let site = Site {
+        origin: CellCoord::new(patch.origin[0], patch.origin[1]),
+        up: patch.up,
+    };
+    for ((a, b), (c, d)) in [((0, 1), (0, -2)), ((0, -2), (4, -2)), ((4, -2), (4, 1))] {
+        game.world
+            .queue_planet_edit(
+                planet,
+                TerrainEdit {
+                    brush: Brush::Capsule {
+                        start: site.cell(a, b),
+                        end: site.cell(c, d),
+                        radius: 0,
+                    },
+                    mode: EditMode::Remove,
+                },
+            )
+            .unwrap();
+    }
+    advance(&mut game, 60);
+    let o = game.grass_observation().unwrap();
+    assert!(o.clippings > 0 && o.severed > 0);
+    assert!(
+        o.tissues
+            .iter()
+            .filter(|t| t.support == Some(other))
+            .count()
+            >= 8
+    );
+    assert!(game.world.terrain_fragments().any(|chunk| {
+        o.tissues.iter().any(|t| {
+            t.support == Some(chunk.id().value()) && t.role == Role::Root && t.health == 100
+        })
+    }));
+    assert!(o.contacts >= 5);
+    assert!(game.terrain_diagnostics().issues.is_empty());
+}

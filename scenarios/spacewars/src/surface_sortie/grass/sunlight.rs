@@ -53,6 +53,7 @@ impl Sunlight {
         world: &SpacewarsState,
         poses: &BTreeMap<u64, Pose>,
         tissues: &[Tissue],
+        capacity: usize,
     ) -> Self {
         let mut light = Self {
             step: world.tick,
@@ -74,7 +75,7 @@ impl Sunlight {
             return light;
         }
         light.sun = Some(sun.position);
-        light.status = match light.sample(sun, world, poses, tissues) {
+        light.status = match light.sample(sun, world, poses, tissues, capacity) {
             Ok(()) => SunStatus::Sampled,
             Err(LightingError::Capacity) => SunStatus::Capacity,
             Err(_) => SunStatus::InvalidGeometry,
@@ -88,8 +89,10 @@ impl Sunlight {
         world: &SpacewarsState,
         poses: &BTreeMap<u64, Pose>,
         tissues: &[Tissue],
+        capacity: usize,
     ) -> Result<(), LightingError> {
-        if tissues.len() > MAX_TISSUES
+        if tissues.len() > capacity
+            || capacity > PATCH_LIMIT * MAX_TISSUES
             || world.physics.world.collider_count() > MAX_LIGHT_COLLIDERS
             || world.physics.world.body_count() > MAX_LIGHT_COLLIDERS
         {
@@ -102,7 +105,11 @@ impl Sunlight {
             })
             .collect();
         let geometry = world.physics.world.query_snapshot();
-        let visibility = geometry.lighting_visibility(&disks, &[])?;
+        let visibility = if capacity > MAX_TISSUES {
+            geometry.terrain_lighting_visibility(&disks)?
+        } else {
+            geometry.lighting_visibility(&disks, &[])?
+        };
         let mut samples = Vec::new();
         for shoot in tissues
             .iter()

@@ -770,3 +770,21 @@ fn standing_on_an_unrelated_platform_is_not_planetary_support() {
         "real planetary support enables claiming"
     );
 }
+
+#[test]
+fn changing_the_flag_on_a_planted_planet_preserves_soil_and_living_tissue() {
+    let mut game = SurfaceSortieScenario::init_material_match(7);
+    game.enable_match_plants();
+    idle(&mut game, 60);
+    let planet = game.match_planting().unwrap().patches[0].planet;
+    let hash = game.planet_terrain(planet).unwrap().hash();
+    let grass = game.grass_observation().unwrap();
+    for owner in [P1, P2] {
+        SurfaceSortieScenario::place_capture_trial_flag(&mut game, planet, owner, 0.);
+        assert_eq!(game.seat_owned_planet_counts()[owner.index()], 1);
+        assert_eq!(game.planet_terrain(planet).unwrap().hash(), hash);
+        assert_eq!(game.grass_observation().unwrap(), grass);
+    }
+    idle(&mut game, 60);
+    assert_eq!(game.grass_observation().unwrap().tick, grass.tick + 1);
+}

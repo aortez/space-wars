@@ -172,7 +172,7 @@ fn light_follows_bearing_rotation_and_orbit_and_only_living_shoots_sample_it() {
     let mut bearings = BTreeSet::new();
     for (seed, count) in [(1, 15), (2, 4), (7, 21)] {
         let mut game = fixture(seed);
-        bearings.insert(game.grass.as_ref().unwrap().grass.up);
+        bearings.insert(game.grass.as_ref().unwrap().primary().up);
         advance(&mut game, 1200);
         let o = game.grass_observation().unwrap();
         assert_eq!(o.tissues.len(), count);
@@ -314,7 +314,12 @@ fn missing_sun_and_invalid_source_never_reuse_last_seconds_intake() {
     game.world.sun.as_mut().unwrap().radius = f32::NAN;
     let tissues = game.grass.as_ref().unwrap().plants.observe().tissues;
     let roots = uptake(&game.world, [1000; 2]).unwrap();
-    let bad = Sunlight::measure(&game.world, &game.grass.as_ref().unwrap().poses, &tissues);
+    let bad = Sunlight::measure(
+        &game.world,
+        &game.grass.as_ref().unwrap().poses,
+        &tissues,
+        MAX_TISSUES,
+    );
     assert_eq!(bad.status, SunStatus::Invalid);
     assert!(bad.samples.is_empty());
     assert!(
@@ -331,7 +336,7 @@ fn excessive_tissue_or_geometry_rejects_the_entire_batch_before_traversal() {
     advance(&mut game, 120);
     let tissues = game.grass.as_ref().unwrap().plants.observe().tissues;
     let check = |world: &SpacewarsState, tissues: &[Tissue]| {
-        let report = Sunlight::measure(world, &BTreeMap::new(), tissues);
+        let report = Sunlight::measure(world, &BTreeMap::new(), tissues, MAX_TISSUES);
         assert_eq!(report.status, SunStatus::Capacity);
         assert_eq!(report.collider_records + report.footprint_tests, 0);
         assert!(report.samples.is_empty());

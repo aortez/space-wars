@@ -295,6 +295,22 @@ fn compound_shape_complexity_is_bounded_before_queries() {
         world.query_snapshot().lighting_visibility(&[], &[]),
         Err(LightingError::Capacity)
     ));
+    let snapshot = world.query_snapshot();
+    let terrain = snapshot.terrain_lighting_visibility(&[]).unwrap();
+    assert_eq!(
+        terrain.blocker(ray(-Vec2::X, Vec2::X)),
+        Some(light_collider_id(id))
+    );
+    assert_eq!(terrain.blocker(ray(Vec2::Y, Vec2::Y + Vec2::X)), None);
+    let disk = OpaqueFootprint {
+        id: LightId(2, 1),
+        center: Vec2::ZERO,
+        radius: 0.1,
+    };
+    assert!(matches!(
+        snapshot.terrain_lighting_visibility(&[disk; 65]),
+        Err(LightingError::Capacity)
+    ));
 }
 #[test]
 fn attached_samples_follow_translated_rotated_emitting_support() {

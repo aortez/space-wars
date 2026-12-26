@@ -194,6 +194,7 @@ fn autostart_bot_matches_use_match_results_repeat_fresh_worlds_and_preserve_huma
     settings.autostart.delay_seconds = 5;
     settings.spacewars_match.time_limit_seconds = 3;
     settings.spacewars_match.atmospheres = false;
+    settings.spacewars_match.plants = true;
     run("autostart-bots", settings, |h| {
         h.wait_until_ready();
         let before = saved(h);
@@ -215,6 +216,7 @@ fn autostart_bot_matches_use_match_results_repeat_fresh_worlds_and_preserve_huma
         h.activate_guarded("pause.resume", &pause);
         let mut instances = BTreeSet::new();
         let mut worlds = BTreeSet::new();
+        let mut plantings = BTreeSet::new();
         for round in 0..3 {
             let result = wait_screen(h, UiScreen::GameOver);
             spacewars_match::assert_scoreboard(
@@ -226,6 +228,12 @@ fn autostart_bot_matches_use_match_results_repeat_fresh_worlds_and_preserve_huma
             let diagnostics = status(h);
             assert!(diagnostics.contains("match_finish_reason=Some(TimeLimit)"));
             assert!(diagnostics.contains("match_atmospheres=off"));
+            assert!(diagnostics.contains("match_plants=on"));
+            let hash = diagnostics
+                .lines()
+                .find_map(|l| l.strip_prefix("plant_hash="))
+                .unwrap();
+            assert!(plantings.insert(hash.to_owned()));
             assert!(!diagnostics.contains("planet_atmospheres="));
             h.capture_screenshot(&format!("result-{round}.png"));
             let value = control_value(&result, "game-over.world-seed").unwrap();

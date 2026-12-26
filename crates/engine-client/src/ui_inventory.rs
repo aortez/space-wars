@@ -167,6 +167,7 @@ pub(crate) struct UiInventoryContext {
     pub(crate) match_starfield: String,
     pub(crate) match_water: bool,
     pub(crate) match_atmospheres: bool,
+    pub(crate) match_plants: bool,
     pub(crate) match_start: String,
     pub(crate) combat_break_interval: String,
     pub(crate) combat_break_duration: String,
@@ -621,6 +622,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.water",
             "launcher.settings.match.atmospheres",
             "launcher.settings.match.start",
+            "launcher.settings.match.plants",
             "launcher.settings.back",
         ],
         4 => &[
@@ -643,6 +645,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.water",
             "launcher.settings.match.atmospheres",
             "launcher.settings.match.start",
+            "launcher.settings.match.plants",
             "launcher.settings.back",
         ],
         _ => &[
@@ -659,6 +662,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.water",
             "launcher.settings.match.atmospheres",
             "launcher.settings.match.start",
+            "launcher.settings.match.plants",
             "launcher.settings.back",
         ],
     }
@@ -709,6 +713,13 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
                         }
                     }
                     "launcher.settings.match.start" => context.match_start.as_str(),
+                    "launcher.settings.match.plants" => {
+                        if context.match_plants {
+                            "On"
+                        } else {
+                            "Off"
+                        }
+                    }
                     "launcher.settings.match.water" => {
                         if context.match_water {
                             "On"
@@ -1411,7 +1422,7 @@ mod tests {
     #[test]
     fn settings_inventory_matches_each_scenario() {
         let cases = [
-            ("spacewars", 28, "launcher.settings.match.player-2"),
+            ("spacewars", 30, "launcher.settings.match.player-2"),
             (
                 "spacewars-classic",
                 12,
@@ -1897,6 +1908,8 @@ mod tests {
             assert!(ids.contains(&"launcher.settings.match.atmospheres.previous"));
             assert!(ids.contains(&"launcher.settings.match.start.next"));
             assert!(ids.contains(&"launcher.settings.match.start.previous"));
+            assert!(ids.contains(&"launcher.settings.match.plants.previous"));
+            assert!(ids.contains(&"launcher.settings.match.plants.next"));
             assert_eq!(
                 ids.contains(&"launcher.settings.match.player-3.next"),
                 seat_count >= 3

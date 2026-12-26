@@ -1,5 +1,4 @@
-//! The client camera has no roll. Rotate the finished draw list around the
-//! camera center to check the same bed from the opposite side of the screen.
+//! Follow the actual terrain through the client’s rotating surface camera.
 use crate::{
     render::Viewport,
     thruster_visual_tests::{raster, write_png},
@@ -9,24 +8,7 @@ use scenario_spacewars::surface_sortie::{SurfaceSortieScenario, SurfaceSortieSta
 use std::time::Duration;
 
 fn orient(frame: &mut RenderFrame, up: engine_core::Vec2) {
-    let center = frame.camera.center;
-    let turn = |p: &mut RenderPoint| {
-        let (x, y) = (p.x - center.x, p.y - center.y);
-        p.x = center.x + x * up.y - y * up.x;
-        p.y = center.y + x * up.x + y * up.y;
-    };
-    frame.geometry_hints.clear();
-    for primitive in frame.layers.iter_mut().flat_map(|l| &mut l.primitives) {
-        match primitive {
-            RenderPrimitive::Circle(c) => turn(&mut c.center),
-            RenderPrimitive::Line(l) => {
-                turn(&mut l.start);
-                turn(&mut l.end);
-            }
-            RenderPrimitive::Polygon(p) => p.points.iter_mut().for_each(turn),
-            RenderPrimitive::Text(t) => turn(&mut t.position),
-        }
-    }
+    frame.camera.rotation = Camera2::rotation_for_up(up.x, up.y);
 }
 
 fn close_up(state: &SurfaceSortieState) -> RenderFrame {
@@ -308,4 +290,81 @@ fn a_tank_crosses_the_bed_and_only_clear_ground_regrows() {
     assert_eq!(stages[0], (7, 7, 0));
     assert_eq!(stages[1], (0, 7, 7));
     assert!((1..7).contains(&stages[2].0) && stages[2].1 == 7 && paid > 0);
+}
+
+#[test]
+fn planted_match_shares_shoot_geometry_across_players_and_render_paths() {
+    let output = std::env::var_os("SPACEWARS_GRASS_ARTIFACTS").map(std::path::PathBuf::from);
+    let mut state = SurfaceSortieScenario::init_material_match(7);
+    state.enable_seeded_atmospheres(7);
+    state.enable_seeded_planet_water(7);
+    state.enable_match_plants();
+    let frames = std::env::var_os("SPACEWARS_MATCH_GRASS_FRAMES").map(std::path::PathBuf::from);
+    if let Some(dir) = &frames {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let support = state.grass_observation().unwrap().tissues[0].support;
+    let mut pool = engine_common::RenderPointPool::new(1 << 20);
+    let view = Some(RenderPoint::new(960., 540.));
+    let viewport = Viewport::new(960., 540.);
+    let end = if frames.is_some() { 90 * 60 } else { 30 * 60 };
+    for tick in 0..=end {
+        if tick > 0 {
+            SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+        }
+        let checkpoint = matches!(tick, 0 | 1800);
+        if !checkpoint && (frames.is_none() || tick % 12 != 0) {
+            continue;
+        }
+        let bed = state.grass_observation().unwrap();
+        let p = bed.position;
+        let camera = Camera2::with_rotation(
+            RenderPoint::new(p.x, p.y),
+            5.4,
+            Camera2::rotation_for_up(bed.up.x, bed.up.y),
+        );
+        if let Some(dir) = &frames {
+            let frame = SurfaceSortieScenario::player_frame_with_camera(&state, 0, camera, view);
+            write_png(
+                &dir.join(format!("{:03}.png", tick / 12)),
+                &raster(&frame, viewport),
+            );
+            let mut shoots = 0;
+            let mut shaded = 0;
+            for t in bed.tissues.iter().filter(|t| {
+                t.support == support && t.role == engine_core::plants::Role::Shoot && t.health > 0
+            }) {
+                shoots += 1;
+                shaded += usize::from(t.shade_seconds > 0);
+            }
+            println!("match-grass {tick} {shoots} {shaded}");
+        }
+        if !checkpoint {
+            continue;
+        }
+        let name = if tick == 0 { "initial" } else { "spread" };
+        for player in 0..2 {
+            let frame =
+                SurfaceSortieScenario::player_frame_with_camera(&state, player, camera, view);
+            let mut retained = SurfaceSortieScenario::player_frame_deferred(
+                &state, player, camera, view, &mut pool,
+            );
+            retained.materialize_retained_groups();
+            assert!(frame.layers == retained.layers, "player {player} at {tick}");
+            let image = raster(&frame, viewport);
+            if let Some(dir) = &output {
+                std::fs::create_dir_all(dir).unwrap();
+                write_png(&dir.join(format!("match-{name}-{player}.png")), &image);
+            }
+            if tick == 0 {
+                let green = image
+                    .as_slice()
+                    .iter()
+                    .filter(|p| p.g > 135 && p.g > p.r && p.b < 100)
+                    .count();
+                assert!(green > 250, "only {green} green pixels");
+            }
+        }
+        assert_eq!(Some(bed), state.grass_observation());
+    }
 }
