@@ -2,7 +2,7 @@
 //! remote `engine-agent` Clock duck trainer.
 
 use super::{
-    queue::{QueueJobSpec, QueueSnapshot, QueueStopConditions},
+    queue::{QueueJobSpec, QueueScheduleMode, QueueSnapshot, QueueStopConditions},
     wire::{
         ClientMsg, EditPatch, PROTOCOL_VERSION, RemoteEditOutcome, RemoteRunState, ResponsePayload,
         RunCardSummary, RunSeedSource, ServerCapabilities, ServerMsg, encode_frame, read_message,
@@ -501,12 +501,14 @@ impl RemoteHandle {
         &self,
         active_slots: Option<u8>,
         slice_seconds: Option<u32>,
+        schedule_mode: Option<QueueScheduleMode>,
     ) -> Result<QueueSnapshot, String> {
         match self.shared.rpc(
             |request_id| ClientMsg::QueueSetSchedule {
                 request_id,
                 active_slots,
                 slice_seconds,
+                schedule_mode,
             },
             RPC_TIMEOUT,
         )? {

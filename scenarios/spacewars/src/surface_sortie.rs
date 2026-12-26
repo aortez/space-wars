@@ -756,7 +756,10 @@ impl SurfaceSortieState {
         let hatch = ship.position
             + physics::ship_pivot(ship.form)
             + local.rotate_radians(ship.rotation_radians);
-        (hatch - self.world.planets[self.pilots[player].planet].position).normalized()
+        let Some(planet) = self.world.planets.get(self.pilots[player].planet) else {
+            return Vec2::Y;
+        };
+        (hatch - planet.position).normalized()
     }
 
     fn access_position(&self, player: usize) -> Vec2 {
@@ -771,7 +774,9 @@ impl SurfaceSortieState {
                 |hit| hit.point,
             );
         }
-        let planet = &self.world.planets[self.pilots[player].planet];
+        let Some(planet) = self.world.planets.get(self.pilots[player].planet) else {
+            return self.world.ships[self.pilots[player].vehicle.0].position;
+        };
         planet.position + self.access_up(player) * (planet.radius * BODY_BOUNDS_RADIUS_SCALE)
     }
 
@@ -806,7 +811,9 @@ impl SurfaceSortieState {
                 )
                 .map(|hit| hit.map(|h| (h.point, h.normal)));
         }
-        let planet = &self.world.planets[pilot.planet];
+        let Some(planet) = self.world.planets.get(pilot.planet) else {
+            return [None; 2];
+        };
         [0, 1].map(|side| {
             let hatch = ship.position
                 + physics::ship_pivot(ship.form)
@@ -919,7 +926,7 @@ impl SurfaceSortieState {
     ) -> Option<TransferResult> {
         let pilot = &self.pilots[player];
         let body = pilot.body()?;
-        let planet = &self.world.planets[pilot.planet];
+        let planet = self.world.planets.get(pilot.planet)?;
         let ship = &self.world.ships[pilot.vehicle.0];
         let ship_center = self
             .world
@@ -1326,14 +1333,18 @@ impl Scenario for SurfaceSortieScenario {
             let Some(before) = before else { continue };
             let pilot = &mut state.pilots[player];
             pilot.select_approach_planet(&state.world.physics, &state.world.planets);
-            pilot.landing.update(
-                &state.world.physics,
-                pilot.vehicle.0,
-                pilot.planet,
-                &state.world.planets[pilot.planet],
-                &state.world.ships[pilot.vehicle.0],
-                dt,
-            );
+            if let Some(planet) = state.world.planets.get(pilot.planet) {
+                pilot.landing.update(
+                    &state.world.physics,
+                    pilot.vehicle.0,
+                    pilot.planet,
+                    planet,
+                    &state.world.ships[pilot.vehicle.0],
+                    dt,
+                );
+            } else {
+                pilot.landing = LandingTelemetry::default();
+            }
             pilot
                 .landing_gear
                 .advance(&pilot.landing, &state.world.ships[pilot.vehicle.0], dt);
@@ -1460,6 +1471,117 @@ impl SurfaceSortieScenario {
             #[cfg(feature = "sensor-profile")]
             rebuild_preview_events: Vec::new(),
         }
+    }
+
+    /// Genuine planetless open-space flight world at Spacewars world scale
+    /// (no planets or sun, real ship inertia/thrusters/wings/weapons).
+    pub fn init_open_space_flight(
+        seed: u64,
+        players: usize,
+        starts: &[(PlayerId, pilot::MaterialFlightStart)],
+    ) -> SurfaceSortieState {
+        assert!((1..=SPACEWARS_PLAYER_COUNT).contains(&players));
+        let mut world = SpacewarsScenario::init(
+            SpacewarsConfig {
+                universe_radius: 500,
+                use_planets: false,
+                use_starfield: false,
+                asteroid_probability_per_sec: 0.0,
+                ..SpacewarsConfig::default()
+            },
+            seed,
+        );
+        world.sun = None;
+        world.planets.clear();
+        world.terrain.legacy_services = false;
+        let center = Vec2::splat(world.config.universe_radius as f32);
+        let mut pilots = Vec::with_capacity(players);
+        for player in 0..players {
+            let ship = &mut world.ships[player];
+            ship.position = center - SHIP_PIVOT;
+            ship.velocity = Vec2::ZERO;
+            ship.rotation_radians = 0.0;
+            ship.direction = Vec2::Y;
+            ship.life = ship.life_max;
+            let mut pilot = SurfacePilot::new(PlayerId::from_index(player).unwrap(), 0, true);
+            pilot.flight_enabled = true;
+            pilots.push(pilot);
+        }
+        world.physics = physics::SpacewarsPhysics::new(
+            world.config.universe_radius as f32,
+            &world.ships,
+            None,
+            &world.planets,
+        );
+        world
+            .physics
+            .enable_surface_sortie(&(0..players).collect::<Vec<_>>(), &world.ships);
+        world.spaceport_contacts.clear();
+        let mut state = SurfaceSortieState {
+            surface_comparison: None,
+            grip_trial: false,
+            world,
+            motion_preset: SurfaceMotionPreset::Stationary,
+            generated_case: None,
+            pilots,
+            outposts: Vec::new(),
+            claims: Vec::new(),
+            base_sites: Default::default(),
+            construction: None,
+            production: None,
+            surface_forces: Default::default(),
+            mining: None,
+            damage: impact::SurfaceDamageState::default(),
+            asteroids: asteroids::AsteroidPressure::default(),
+            round: None,
+            garrison: None,
+            #[cfg(feature = "sensor-profile")]
+            rebuild_local_forecasts: None,
+            #[cfg(feature = "sensor-profile")]
+            rebuild_selection: None,
+            #[cfg(feature = "sensor-profile")]
+            rebuild_preview_events: Vec::new(),
+        };
+        for &(owner, start) in starts {
+            assert!(owner.index() < players);
+            assert!(
+                [
+                    start.bearing,
+                    start.altitude,
+                    start.radial_speed,
+                    start.lateral_speed,
+                    start.heading_offset,
+                ]
+                .into_iter()
+                .all(f32::is_finite)
+            );
+            let up = Vec2::Y.rotate_radians(start.bearing);
+            let position = center + up * start.altitude;
+            let velocity = up * start.radial_speed + Vec2::new(up.y, -up.x) * start.lateral_speed;
+            let angle = rotation_for_direction(up) + start.heading_offset;
+            let ship = &mut state.world.ships[owner.index()];
+            ship.position = position - SHIP_PIVOT;
+            ship.velocity = velocity;
+            ship.rotation_radians = angle;
+            ship.direction = Vec2::Y.rotate_radians(angle);
+            let body = state.world.physics.ship_body(owner.index());
+            assert!(
+                state
+                    .world
+                    .physics
+                    .world
+                    .set_pose(body, position, angle, true)
+            );
+            assert!(
+                state
+                    .world
+                    .physics
+                    .world
+                    .set_velocity(body, velocity, 0.0, true)
+            );
+        }
+        state.world.physics.material_queries_dirty = true;
+        state
     }
 
     pub fn player_frame(state: &SurfaceSortieState, player: usize) -> RenderFrame {

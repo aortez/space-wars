@@ -42,6 +42,8 @@ pub(super) struct CachedRunChampion {
     pub case: CreatureCase,
     pub task: CreatureTask,
     pub pattern: CoursePattern,
+    pub rom_identity: Option<String>,
+    pub local_rom_path: Option<PathBuf>,
     pub fetched_at: Instant,
 }
 
@@ -50,7 +52,16 @@ type FetchMsg = (
     String,
     u32,
     CreatureTask,
-    Result<(u32, Arc<C3Genome>, Option<CreatureCase>), String>,
+    Result<
+        (
+            u32,
+            Arc<C3Genome>,
+            Option<CreatureCase>,
+            Option<String>,
+            Option<PathBuf>,
+        ),
+        String,
+    >,
 );
 
 pub(super) struct BestShowcaseCache {
@@ -94,7 +105,7 @@ impl BestShowcaseCache {
             }
             self.in_flight.remove(&run_name);
             match res {
-                Ok((champion_gen, genome, maybe_case)) => {
+                Ok((champion_gen, genome, maybe_case, rom_identity, local_rom_path)) => {
                     self.failed_until.remove(&run_name);
                     let case = maybe_case
                         .unwrap_or_else(|| CreatureCase::default_for_task(fallback_task, 1));
@@ -108,6 +119,8 @@ impl BestShowcaseCache {
                         case,
                         task,
                         pattern,
+                        rom_identity,
+                        local_rom_path,
                         fetched_at: Instant::now(),
                     };
                     self.entries.insert(run_name, next);
@@ -164,10 +177,20 @@ impl BestShowcaseCache {
             .name("best-showcase-fetch".into())
             .spawn(move || {
                 let res = match &backend {
-                    DashboardBackend::Remote(handle) => handle.get_run_champion(&name),
+                    DashboardBackend::Remote(handle) => {
+                        handle.get_run_champion_with_rom(&name).map(
+                            |(gen_num, genome, case, rom_id)| (gen_num, genome, case, rom_id, None),
+                        )
+                    }
                     DashboardBackend::Local => match local_dir {
-                        Some(dir) => Trainer::read_champion_with_case(&dir)
-                            .map(|(gen_num, genome, case)| (gen_num, Arc::new(genome), case)),
+                        Some(dir) => {
+                            Trainer::read_champion_with_case(&dir).map(|(gen_num, genome, case)| {
+                                let cfg = Trainer::read_config(&dir).ok();
+                                let rom_id = cfg.as_ref().and_then(|c| c.rom_identity.clone());
+                                let rom_path = cfg.and_then(|c| c.rom_path);
+                                (gen_num, Arc::new(genome), case, rom_id, rom_path)
+                            })
+                        }
                         None => Err(format!("Local run '{name}' directory not found")),
                     },
                 };

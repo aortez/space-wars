@@ -2067,12 +2067,16 @@ impl PhysicsWorld {
 
     /// Conservative radius about the body's origin, from current enabled solid
     /// shapes in body-local coordinates. Independent of the body's world angle.
-    /// None means missing body or no solid shapes; sensors do not enlarge it.
+    /// None means missing/disabled body or no solid shapes; sensors do not enlarge it.
     pub fn body_solid_radius(&self, id: BodyId) -> Option<f32> {
         let index = *self.body_indices.get(&id)?;
+        let body = self.raw.bodies.get(self.bodies[index].handle)?;
+        if !body.is_enabled() {
+            return None;
+        }
         match self.bodies[index].solid_radius {
             Some(cached) => cached,
-            None => self.body_solid_radius_about(id, Vec2::ZERO),
+            None => self.compute_solid_radius(body),
         }
     }
 
@@ -2082,6 +2086,9 @@ impl PhysicsWorld {
             return None;
         }
         let body = self.raw.bodies.get(self.body_handle(id)?)?;
+        if !body.is_enabled() {
+            return None;
+        }
         let center = to_rapier(local_center);
         body.colliders()
             .iter()
@@ -2096,6 +2103,9 @@ impl PhysicsWorld {
     }
 
     fn compute_solid_radius(&self, body: &RigidBody) -> Option<f32> {
+        if !body.is_enabled() {
+            return None;
+        }
         body.colliders()
             .iter()
             .filter_map(|handle| self.raw.colliders.get(*handle))
@@ -2138,6 +2148,9 @@ impl PhysicsWorld {
                 return None;
             }
             let body = self.raw.bodies.get(entry.handle)?;
+            if !body.is_enabled() {
+                return None;
+            }
             let radius = match entry.solid_radius {
                 Some(cached) => cached?,
                 None => self.compute_solid_radius(body)?,
@@ -2354,6 +2367,9 @@ impl PhysicsWorld {
         let changed = body.is_enabled() != enabled;
         body.set_enabled(enabled);
         if changed {
+            if let Some(&index) = self.body_indices.get(&id) {
+                self.bodies[index].solid_radius = None;
+            }
             self.invalidate_gravity(GravityInvalidation::ExternalEdit);
         }
         true
@@ -2834,6 +2850,17 @@ impl PhysicsWorld {
             }
         }
         self.charge_connections(dt_seconds);
+        for index in 0..self.bodies.len() {
+            if self.bodies[index].solid_radius.is_none() {
+                let handle = self.bodies[index].handle;
+                let radius = self
+                    .raw
+                    .bodies
+                    .get(handle)
+                    .and_then(|body| self.compute_solid_radius(body));
+                self.bodies[index].solid_radius = Some(radius);
+            }
+        }
 
         let counts = if self.collect_events {
             Some(self.rebuild_events_inner(true))

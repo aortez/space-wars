@@ -16,8 +16,8 @@ pub use client::{RemoteClient, RemoteEvent, RemoteHandle, RemoteSnapshot, Remote
 pub use discovery::{DiscoveredTrainer, MdnsBrowser, MdnsPublisher, default_host_name};
 pub use queue::{
     DEFAULT_ACTIVE_SLOTS, DEFAULT_SLICE_SECONDS, MAX_ACTIVE_SLOTS, MAX_SLICE_SECONDS,
-    QUEUE_FILENAME, QUEUE_VERSION, QueueItem, QueueJobSpec, QueueJobStatus, QueueSnapshot,
-    QueueStopConditions, format_slice_duration,
+    QUEUE_FILENAME, QUEUE_VERSION, QueueItem, QueueJobSpec, QueueJobStatus, QueueScheduleMode,
+    QueueSnapshot, QueueStopConditions, format_share_percent, format_slice_duration,
 };
 pub use server::{AttachedServer, ManagedServeOptions, ManagedServer, ServeOptions};
 pub use watch::{WatchServeOptions, WatchServer};

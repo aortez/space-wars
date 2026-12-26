@@ -186,6 +186,39 @@ fn solid_radius_uses_local_shapes_and_ignores_sensor_bounds() {
     assert_eq!(world.body_solid_radius(body), Some(5.0));
 }
 
+#[test]
+fn solid_radius_cache_tracks_body_enablement_across_steps() {
+    let mut world = PhysicsWorld::new(Default::default());
+    let body = BodyId::new(PhysicsId::new(10), BodyRole::PRIMARY);
+    let solid = ColliderSpec::ball(ColliderId::new(body.entity, ColliderRole::PRIMARY, 0), 2.0);
+    assert!(world.insert_body(
+        body,
+        BodySpec {
+            kind: BodyKind::Dynamic,
+            ..Default::default()
+        },
+        &[solid]
+    ));
+    assert_eq!(world.body_solid_radius(body), Some(2.0));
+    assert_eq!(world.body_solid_radius_about(body, Vec2::ZERO), Some(2.0));
+
+    assert!(world.set_body_enabled(body, false));
+    assert_eq!(world.body_solid_radius(body), None);
+    assert_eq!(world.body_solid_radius_about(body, Vec2::ZERO), None);
+    assert_eq!(world.solid_body_motions(PhysicsId::new(99)).count(), 0);
+
+    world.step(1.0 / 60.0);
+    assert_eq!(world.body_solid_radius(body), None);
+    assert_eq!(world.body_solid_radius_about(body, Vec2::ZERO), None);
+    assert_eq!(world.solid_body_motions(PhysicsId::new(99)).count(), 0);
+
+    assert!(world.set_body_enabled(body, true));
+    world.step(1.0 / 60.0);
+    assert_eq!(world.body_solid_radius(body), Some(2.0));
+    assert_eq!(world.body_solid_radius_about(body, Vec2::ZERO), Some(2.0));
+    assert_eq!(world.solid_body_motions(PhysicsId::new(99)).count(), 1);
+}
+
 fn sensor() -> PolarSensor {
     PolarSensor::new(PolarConfig {
         sectors: 16,

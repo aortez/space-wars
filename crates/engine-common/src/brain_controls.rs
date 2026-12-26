@@ -96,6 +96,18 @@ impl BodyProfile<'static> {
             controls: &CREATURE_SLOTS,
         }
     }
+
+    /// Number of actor output slots expected by this body's control decoder,
+    /// independent of absent optional actuators (such as `run`/`dive` on NES Falling).
+    pub fn action_width(&self) -> usize {
+        match self.profile {
+            SHIP_PROFILE => SHIP_SLOTS.len(),
+            CROW_PROFILE => CROW_SLOTS.len(),
+            TANK_PROFILE => TANK_SLOTS.len(),
+            SPACELING_PROFILE => SPACELING_SLOTS.len(),
+            _ => CREATURE_SLOTS.len(),
+        }
+    }
 }
 
 impl BrainBinding {

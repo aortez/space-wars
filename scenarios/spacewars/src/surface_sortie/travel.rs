@@ -11,7 +11,7 @@ impl SurfacePilot {
         physics: &physics::SpacewarsPhysics,
         planets: &[PlanetState],
     ) {
-        if !self.travel_enabled {
+        if !self.travel_enabled || planets.is_empty() {
             return;
         }
         let Some(ship) = physics.world.motion(physics.ship_body(self.vehicle.0)) else {
@@ -25,7 +25,7 @@ impl SurfacePilot {
                 offset.length() - planets[index].radius * BODY_BOUNDS_RADIUS_SCALE,
             )
         };
-        let mut best = self.planet;
+        let mut best = self.planet.min(planets.len() - 1);
         let (mut feet, mut distance) = sample(best);
         for index in 0..planets.len() {
             let (candidate_feet, candidate_distance) = sample(index);

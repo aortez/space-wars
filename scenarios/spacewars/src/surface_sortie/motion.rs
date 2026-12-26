@@ -84,7 +84,7 @@ pub(super) fn point_velocity(surface: SurfaceFrame, point: Vec2) -> Vec2 {
     surface.linear_velocity + Vec2::new(-offset.y, offset.x) * surface.angular_velocity
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct SurfaceFrame {
     pub position: Vec2,
     pub angle: f32,
@@ -96,17 +96,16 @@ pub(crate) struct SurfaceFrame {
 impl SurfaceFrame {
     pub(crate) fn read(physics: &physics::SpacewarsPhysics, planet: usize) -> Self {
         let body = physics.planet_body(planet);
-        let motion = physics
-            .world
-            .motion(body)
-            .expect("sortie planet is present");
+        let Some(motion) = physics.world.motion(body) else {
+            return Self::default();
+        };
         Self {
             position: motion.position,
             angle: motion.angle,
             linear_velocity: physics
                 .world
                 .velocity_at_point(body, motion.position)
-                .unwrap(),
+                .unwrap_or(Vec2::ZERO),
             angular_velocity: motion.angular_velocity,
         }
     }
@@ -194,7 +193,11 @@ impl SurfaceSortieState {
             .expect("active sortie body");
         let surface_velocity = point_velocity(frame, actor.position);
         let planet_index = self.motion_planet_index(player);
-        let planet = &self.world.planets[planet_index];
+        let orbit_omega = self
+            .world
+            .planets
+            .get(planet_index)
+            .map_or(0.0, |p| p.orbit_omega);
         let (scripted_acceleration, mut external_gravity_at_center) =
             self.world.sun.map_or((Vec2::ZERO, Vec2::ZERO), |sun| {
                 let inward = sun.position - frame.position;
@@ -209,7 +212,7 @@ impl SurfaceSortieState {
                         | SurfaceMotionPreset::Generated
                         | SurfaceMotionPreset::GeneratedSurfaceV1
                 ) {
-                    inward * planet.orbit_omega.powi(2)
+                    inward * orbit_omega.powi(2)
                 } else {
                     Vec2::ZERO
                 };

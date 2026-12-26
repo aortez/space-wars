@@ -2,6 +2,10 @@ use super::FIELDS;
 use crate::MainWindow;
 use slint::Model;
 use spacewars_control::{UiAction, UiControl};
+use std::borrow::Cow;
+
+const MANAGER_ROW_FOCUS_BASE: i32 = 1000;
+const MANAGER_ROW_FOCUS_STRIDE: i32 = 10;
 
 const ACTIONS: [&str; 12] = [
     "training.pause",
@@ -109,7 +113,7 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
         | "training.duck.queue.slots" => {
             runs_open && w.get_duck_queue_available() && w.get_duck_queue_can_edit()
         }
-        "training.duck.queue.slice" => {
+        "training.duck.queue.slice" | "training.duck.queue.mode" => {
             runs_open
                 && w.get_duck_queue_available()
                 && w.get_duck_queue_can_edit()
@@ -374,6 +378,7 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
         ("training.duck.queue.analyze", "Toggle queue auto-analyze"),
         ("training.duck.queue.add", "Enqueue training job"),
         ("training.duck.queue.slots", "Queue active slots"),
+        ("training.duck.queue.mode", "Queue weighting mode"),
         ("training.duck.queue.slice", "Queue slice duration"),
         (
             "training.duck.queue.pause_after",
@@ -504,7 +509,7 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
         ));
     }
     if w.get_duck_runs_open() {
-        let count = w.get_duck_queue_items().row_count().min(6);
+        let count = w.get_duck_queue_items().row_count();
         for idx in 0..count {
             for (prefix, label) in [
                 ("training.duck.runs.open.", "Watch run"),
@@ -548,11 +553,35 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
     controls
 }
 
-pub(crate) fn selected_id(w: &MainWindow) -> &'static str {
+pub(crate) fn selected_id(w: &MainWindow) -> Cow<'static, str> {
     focus_id(w, w.get_training_focus())
 }
 
-fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
+fn focus_id(w: &MainWindow, focus: i32) -> Cow<'static, str> {
+    if focus >= MANAGER_ROW_FOCUS_BASE {
+        let offset = focus - MANAGER_ROW_FOCUS_BASE;
+        let row = offset / MANAGER_ROW_FOCUS_STRIDE;
+        let col = offset % MANAGER_ROW_FOCUS_STRIDE;
+        let prefix = match col {
+            0 => "training.duck.runs.open.",
+            1 => "training.duck.runs.pin_best.",
+            2 => "training.duck.runs.race.",
+            3 => "training.duck.runs.compare.",
+            4 => "training.duck.queue.resume.",
+            5 => "training.duck.queue.pause.",
+            6 => "training.duck.queue.up.",
+            7 => "training.duck.queue.down.",
+            8 => "training.duck.queue.remove.",
+            _ => "",
+        };
+        if !prefix.is_empty() {
+            return Cow::Owned(format!("{prefix}{row}"));
+        }
+    }
+    Cow::Borrowed(focus_id_static(w, focus))
+}
+
+fn focus_id_static(w: &MainWindow, focus: i32) -> &'static str {
     match focus {
         26 | 33 => return "training.duck.insights",
         27 => return "training.duck.brain.compare",
@@ -661,6 +690,7 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
         126 => return "training.duck.runs.pin_best.5",
         127 => return "training.duck.brain.cannon",
         128 => return "training.duck.brain.laser",
+        129 => return "training.duck.queue.mode",
         _ => {}
     }
     let focus = focus as usize;
@@ -749,27 +779,27 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                     content.extend_from_slice(&[44, 45]);
                 }
                 if w.get_duck_queue_available() {
-                    content.extend_from_slice(&[106, 107, 72, 73, 74, 75, 76, 77, 78, 105]);
+                    content.extend_from_slice(&[106, 129, 107, 72, 73, 74, 75, 76, 77, 78, 105]);
                 }
                 let q_rows = w.get_duck_queue_items();
-                let count = q_rows.row_count().min(6);
+                let count = q_rows.row_count();
                 for i in 0..count {
                     let row = q_rows.row_data(i);
-                    let idx = i as i32;
-                    content.push(99 + idx);
-                    content.push(121 + idx);
-                    content.push(54 + idx);
-                    content.push(60 + idx);
-                    content.push(48 + idx);
+                    let base = MANAGER_ROW_FOCUS_BASE + (i as i32) * MANAGER_ROW_FOCUS_STRIDE;
+                    content.push(base);
+                    content.push(base + 1);
+                    content.push(base + 2);
+                    content.push(base + 3);
+                    content.push(base + 4);
                     if row.as_ref().is_some_and(|r| r.is_yielding) {
                         content.push(98);
                         content.push(97);
                     } else {
-                        content.push(108 + idx);
+                        content.push(base + 5);
                     }
-                    content.push(79 + idx);
-                    content.push(85 + idx);
-                    content.push(91 + idx);
+                    content.push(base + 6);
+                    content.push(base + 7);
+                    content.push(base + 8);
                 }
                 content
             };
@@ -862,12 +892,12 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
             let enabled_rail: Vec<i32> = rail
                 .iter()
                 .copied()
-                .filter(|&index| enabled(w, focus_id(w, index)))
+                .filter(|&index| enabled(w, &focus_id(w, index)))
                 .collect();
             let enabled_content: Vec<i32> = content
                 .iter()
                 .copied()
-                .filter(|&index| enabled(w, focus_id(w, index)))
+                .filter(|&index| enabled(w, &focus_id(w, index)))
                 .collect();
             let available: Vec<i32> = enabled_rail
                 .iter()
@@ -920,7 +950,7 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
             w.set_training_focus(next);
             sync_focus_tip(w);
         }
-        UiAction::Confirm => w.invoke_training_command(selected_id(w).into()),
+        UiAction::Confirm => w.invoke_training_command(selected_id(w).as_ref().into()),
         UiAction::Back | UiAction::Controls if steer => {
             w.invoke_training_command("training.duck.steer".into())
         }
@@ -939,7 +969,7 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
 }
 
 pub(crate) fn sync_focus_tip(w: &MainWindow) {
-    w.set_duck_focus_tip(focus_tip(w, selected_id(w)).into());
+    w.set_duck_focus_tip(focus_tip(w, &selected_id(w)).into());
 }
 
 fn focus_tip(w: &MainWindow, id: &str) -> &'static str {
@@ -1017,7 +1047,10 @@ fn focus_tip(w: &MainWindow, id: &str) -> &'static str {
         "training.duck.runs.race_reset" => "Clear or auto-fill the top 4 runs in the Overlay Race",
         "training.duck.runs.clear_compare" => "Cancel the pending Champion A vs B comparison",
         "training.duck.queue.slots" => "Set how many top queue slots time-slice together",
-        "training.duck.queue.slice" => "Cycle wall-clock slice duration per active turn",
+        "training.duck.queue.mode" => {
+            "Toggle Equal vs Priority time-slice weighting (100%, 75/25, or 50/25/rest)"
+        }
+        "training.duck.queue.slice" => "Cycle average wall-clock slice duration per active turn",
         "training.duck.queue.pause_after" => "Start the queue or toggle Auto-next vs Hold",
         "training.duck.queue.clear" => {
             "Remove all pending queued jobs without stopping the live run"

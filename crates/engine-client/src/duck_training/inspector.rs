@@ -1761,6 +1761,12 @@ impl View {
             .is_none()
             .then(|| self.config.rom_path.clone())
             .flatten();
+        let external_best_rom = (!paired)
+            .then(|| self.resolved_best_target())
+            .flatten()
+            .and_then(|resolved| resolved.external_run_name)
+            .and_then(|ext_name| self.best_showcase.get(&ext_name))
+            .map(|cached| (cached.local_rom_path.clone(), cached.rom_identity.clone()));
 
         for (i, slot) in self.playing.iter_mut().enumerate() {
             if !visible[i] && !paired {
@@ -1792,7 +1798,14 @@ impl View {
             if replace {
                 let target_task = target.key(*side).2.task();
                 let smb_rom = if target_task == engine_common::CreatureTask::NesSmb {
-                    let cache_key = (local_saved_rom_path.clone(), compare_rom_identity.clone());
+                    let (pane_rom_path, pane_rom_identity) = if i == 1
+                        && let Some((ext_path, ext_id)) = &external_best_rom
+                    {
+                        (ext_path.clone(), ext_id.clone())
+                    } else {
+                        (local_saved_rom_path.clone(), compare_rom_identity.clone())
+                    };
+                    let cache_key = (pane_rom_path.clone(), pane_rom_identity.clone());
                     let resolved = if let Some((k, res)) = &self.smb_rom_cache
                         && *k == cache_key
                     {
@@ -1800,8 +1813,8 @@ impl View {
                     } else {
                         let res = engine_agent::nes_training::smb::resolve_rom_for_run(
                             None,
-                            local_saved_rom_path.as_deref(),
-                            compare_rom_identity.as_deref(),
+                            pane_rom_path.as_deref(),
+                            pane_rom_identity.as_deref(),
                         );
                         self.smb_rom_cache = Some((cache_key, res.clone()));
                         res

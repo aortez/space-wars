@@ -188,6 +188,17 @@ pub struct FontCache {
     available_families: HashSet<SharedString>,
 }
 
+/// Upper bounds on FemtoVG's per-thread text shaping LRU caches.
+///
+/// Upstream Slint 1.13 resizes these to 10,000,000 words and 1,000,000 runs.
+/// On screens with continuously updating text (such as 60 Hz live training
+/// replay captions), each unique shaped run retains several KiB of glyph
+/// metrics, allowing the cache to grow to multiple GiB before eviction starts.
+/// These bounds stay well above the working set of every screen while capping
+/// cache memory to a few megabytes during multi-hour sessions.
+const SHAPED_WORDS_CACHE_CAPACITY: usize = 8_192;
+const SHAPING_RUN_CACHE_CAPACITY: usize = 2_048;
+
 impl Default for FontCache {
     fn default() -> Self {
         let available_families = sharedfontdb::FONT_DB.with(|db| {
@@ -200,8 +211,10 @@ impl Default for FontCache {
         });
 
         let text_context = TextContext::default();
-        text_context.resize_shaped_words_cache(NonZeroUsize::new(10_000_000).unwrap());
-        text_context.resize_shaping_run_cache(NonZeroUsize::new(1_000_000).unwrap());
+        text_context
+            .resize_shaped_words_cache(NonZeroUsize::new(SHAPED_WORDS_CACHE_CAPACITY).unwrap());
+        text_context
+            .resize_shaping_run_cache(NonZeroUsize::new(SHAPING_RUN_CACHE_CAPACITY).unwrap());
 
         Self {
             loaded_fonts: HashMap::new(),
@@ -1023,6 +1036,31 @@ mod layout_draw_tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn shaping_caches_use_bounded_capacities_across_dynamic_strings() {
+        assert!(SHAPING_RUN_CACHE_CAPACITY >= 1_024);
+        assert!(SHAPING_RUN_CACHE_CAPACITY <= 4_096);
+        assert!(SHAPED_WORDS_CACHE_CAPACITY >= 4_096);
+        assert!(SHAPED_WORDS_CACHE_CAPACITY <= 16_384);
+
+        let font_id = FONT_CACHE.with(|cache| {
+            let tc = cache.borrow().text_context.clone();
+            tc.add_font_mem(include_bytes!("../../scenarios/clock/fonts/DejaVuSans.ttf"))
+                .unwrap()
+        });
+        let font = FONT_CACHE.with(|cache| Font {
+            fonts: SharedVector::from_slice(&[font_id]),
+            pixel_size: PhysicalLength::new(12.0),
+            text_context: cache.borrow().text_context.clone(),
+        });
+        let paint = font.init_paint(PhysicalLength::default(), femtovg::Paint::default());
+        for tick in 0..(SHAPING_RUN_CACHE_CAPACITY + 256) {
+            let caption = format!("tick {tick}/1800 · score {:.2} · v={:+.2}", tick as f32 * 0.1, 0.5);
+            let width = font.text_context.measure_text_width(&caption, &paint).unwrap();
+            assert!(width > 0.0);
         }
     }
 }

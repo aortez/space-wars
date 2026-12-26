@@ -523,19 +523,24 @@ impl InsightsState {
                     } else {
                         format!("{:.3}", c.mean_l1)
                     };
-                    let head_names = ["Move", "Jump", "Run", "Dive"];
+                    let head_names: &[&str] = if c.per_action.len() == 6 {
+                        &["Turn", "Thrust", "Brake", "Wings", "Cannon", "Laser"]
+                    } else {
+                        &["Move", "Jump", "Run", "Dive"]
+                    };
                     let top_idx = c
                         .per_action
                         .iter()
                         .enumerate()
                         .max_by(|(_, a), (_, b)| a.total_cmp(b))
                         .map_or(0, |(i, _)| i);
+                    let top_name = head_names.get(top_idx).copied().unwrap_or("Act");
                     Some(DuckInsightSenseRow {
                         pathway: pathway.label().into(),
                         champ_frac: (c.mean_l1 / max_val) as f32,
                         untrained_frac: (u / max_val) as f32,
                         ratio_label: ratio_label.into(),
-                        top_head: format!("({})", head_names[top_idx]).into(),
+                        top_head: format!("({top_name})").into(),
                     })
                 })
                 .collect()

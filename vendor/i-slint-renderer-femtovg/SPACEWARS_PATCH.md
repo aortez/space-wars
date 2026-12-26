@@ -32,6 +32,11 @@ unpatched renderer fails 15 of the 20 rotation cases.
   `FontCache::font` when all ASCII bytes are already known to be covered by the
   primary face. Layout positions, font selection, line breaks and drawn text are
   unchanged.
+- Bound FemtoVG's thread-local text shaping LRU caches in `FontCache::default`
+  (`fonts.rs`) to 8,192 shaped words and 2,048 shaping runs instead of upstream
+  Slint 1.13's 10,000,000 words and 1,000,000 runs. Dynamic 60 Hz telemetry
+  strings (such as live training replay captions) otherwise grow the run cache
+  by ~1–2 MiB/s up to multiple GiB before LRU eviction begins.
 
 Keep these patches isolated until an upstream version supplies equivalent
 fixes. They do not change the selected renderer, geometry policies or timing.
