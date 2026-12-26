@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write fresh, paired Spacewars settings for atmosphere qualification (#435)."""
+"""Write fresh, paired Spacewars settings for atmosphere or plant checks (#435, #304)."""
 
 import argparse
 from pathlib import Path
@@ -13,10 +13,18 @@ PRESETS = {
 }
 
 
-def settings(name, air):
-    p1, p2, interval, mode = PRESETS[name]
+PLANT_PRESETS = {
+    "match": ("rule-bot", "planner-bot", 0, "round"),
+    "cut": ("human", "human", 0, "angular"),
+}
+
+
+def settings(name, air, plants=None):
+    p1, p2, interval, mode = (PLANT_PRESETS if name in PLANT_PRESETS else PRESETS)[name]
     auto = name == "repeat"
-    limit = 12 if auto else 60
+    limit = {"match": 600, "cut": 60, "repeat": 12}.get(name, 60)
+    seed = 42 if name == "cut" else 7
+    vegetation = "" if plants is None else f"plants = {str(plants).lower()}\n"
     return f'''last_scenario = "spacewars"
 
 [audio]
@@ -29,7 +37,7 @@ delay_seconds = 5
 
 [launch]
 scenario = "spacewars"
-seed = 7
+seed = {seed}
 
 [material_combat]
 dirt_mode = "{mode}"
@@ -50,7 +58,7 @@ player_2_view_height = 320.0
 
 [spacewars_match]
 atmospheres = {str(air).lower()}
-starfield = "normal"
+{vegetation}starfield = "normal"
 time_limit_seconds = {limit}
 
 [video]
@@ -62,12 +70,16 @@ show_fps = false
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new staging directory")
+    parser.add_argument("--plants", action="store_true", help="pair Plants with atmospheres on")
     args = parser.parse_args()
     args.output.mkdir(parents=True)
-    for name in PRESETS:
-        for air in (False, True):
-            tag = name + ("-on" if air else "-off")
-            (args.output / f"{tag}.toml").write_text(settings(name, air), encoding="utf-8")
+    for name in (PLANT_PRESETS if args.plants else PRESETS):
+        for enabled in (False, True):
+            tag = name + ("-on" if enabled else "-off")
+            text = settings(name, True, enabled) if args.plants else settings(name, enabled)
+            (args.output / f"{tag}.toml").write_text(text, encoding="utf-8")
+    if args.plants:
+        (args.output / "match-missing.toml").write_text(settings("match", True), encoding="utf-8")
 
 
 if __name__ == "__main__":

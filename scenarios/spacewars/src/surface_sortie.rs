@@ -1177,11 +1177,17 @@ impl Scenario for SurfaceSortieScenario {
             .begin_step(&mut state.world, dt.as_secs_f32());
         // Invalidate edited support before either seat can transfer or use it.
         let footings = state.material_footings();
-        let attached = state.grass.as_ref().map(|bed| bed.track(&mut state.world));
+        let attached = state.grass.as_mut().map(|bed| bed.track(&mut state.world));
         let prepared = SpacewarsScenario::prepare_terrain(&mut state.world, &[]);
         if let (Some(bed), Some(attached)) = (&mut state.grass, attached) {
+            #[cfg(feature = "plant-qualification")]
+            let start = std::time::Instant::now();
             bed.reconcile(&mut state.world, attached);
             bed.prepare_damage(&mut state.world);
+            #[cfg(feature = "plant-qualification")]
+            {
+                bed.profile.prepare += start.elapsed();
+            }
         } else {
             state.world.grass_damage = None;
         }
@@ -1377,8 +1383,12 @@ impl Scenario for SurfaceSortieScenario {
         state.update_mining();
         state.update_construction(match_dt);
         if let Some(bed) = &mut state.grass {
+            #[cfg(feature = "plant-qualification")]
+            let start = std::time::Instant::now();
             bed.apply_failures(&mut state.world);
             bed.advance(&state.world, dt);
+            #[cfg(feature = "plant-qualification")]
+            bed.profile.finish(start.elapsed());
         }
         state.finish_round(true);
         result

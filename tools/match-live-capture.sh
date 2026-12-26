@@ -24,6 +24,10 @@
 # shots-on or shots-off, use the corresponding TOML in the staging folder
 # instead of the cabinet settings. Set MATCH_CAPTURE_BACKEND to
 # linuxkms-femtovg or linuxkms-software. See spacewars-atmosphere-qualification.md.
+# MATCH_CAPTURE_SNAPSHOTS=0 omits the two in-play screenshots while retaining
+# the final picture and any KMS trace recording.
+# match-on/off/missing and cut-on/off use the plant qualification build.
+# The cut controller requires seed 42 and queues its edit after 30 seconds.
 set -euo pipefail
 if [[ $EUID != 0 || $# -lt 5 || $# -gt 6 ]]; then
   echo "Usage (as root): $0 /tmp/spacewars-match-NAME RUN direct|worker|free SEED LIMIT_SECONDS [CLIENT]" >&2
@@ -38,8 +42,22 @@ client=${6:-engine-client}
 untraced=${MATCH_CAPTURE_UNTRACED:-0}
 preset=${MATCH_CAPTURE_PRESET:-}
 backend=${MATCH_CAPTURE_BACKEND:-}
+snapshots=${MATCH_CAPTURE_SNAPSHOTS:-1}
+[[ "$snapshots" == 0 || "$snapshots" == 1 ]]
 if [[ -n "$preset" ]]; then
-  [[ "$preset" =~ ^(quiet|storm|shots)-(on|off)$ && -f "$root/$preset.toml" ]]
+  setting=match_atmospheres
+  expected=${preset##*-}
+  case "$preset" in
+    match-on|match-off|match-missing)
+      [[ "$seed" == 7 ]]
+      setting=match_plants
+      if [[ "$expected" == missing ]]; then expected=off; fi ;;
+    cut-on|cut-off)
+      [[ "$seed" == 42 ]]
+      setting=match_plants ;;
+    *) [[ "$preset" =~ ^(quiet|storm|shots)-(on|off)$ ]] ;;
+  esac
+  [[ -f "$root/$preset.toml" ]]
   [[ "$backend" == linuxkms-femtovg || "$backend" == linuxkms-software ]]
 fi
 default_poll=1
@@ -101,6 +119,7 @@ args=(--fullscreen --config-dir "$out/config" --renderer raster --seed "$seed")
 printf '%s\n' "$simulation" > "$out/simulation.txt"
 printf 'untraced=%s\npoll_secs=%s\n' "$untraced" "$poll_secs" > "$out/capture-mode.txt"
 printf '%q ' "$root/$client" "${args[@]}" > "$out/command.txt"
+printf 'snapshots=%s\n' "$snapshots" >> "$out/capture-mode.txt"
 uname -a > "$out/device.txt"
 tr '\0' '\n' < /proc/device-tree/model >> "$out/device.txt"
 cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor >> "$out/device.txt"
@@ -114,6 +133,7 @@ install -d -m 0755 "$dropin_dir"
   if [[ "$simulation" == free ]]; then echo "Environment=SPACEWARS_WORKER_DISPLAY_PHASE=0"; fi
   if [[ -n "$preset" ]]; then
     echo "Environment=SPACEWARS_AIR_PROFILE=1"
+    if [[ "$preset" == cut-* ]]; then echo "Environment=SPACEWARS_PLANT_CUT=1"; fi
     echo "SLINT_BACKEND=$backend" > "$renderer_env"
     echo "EnvironmentFile=$renderer_env"
   fi
@@ -136,10 +156,16 @@ if [[ -n "$preset" ]]; then
   # The first gameplay snapshot can precede the worker's first update.
   for _ in {1..40}; do
     "${cli[@]}" --socket "$socket" status > "$out/ready.txt"
-    if grep -q '^match_atmospheres=' "$out/ready.txt"; then break; fi
+    if grep -q "^$setting=" "$out/ready.txt"; then break; fi
     sleep 0.25
   done
-  grep -qx "match_atmospheres=${preset##*-}" "$out/ready.txt"
+  grep -qx "$setting=$expected" "$out/ready.txt"
+  if [[ "$setting" == match_plants && "$expected" == on ]]; then
+    grep -q '^plant_steps=' "$out/ready.txt" || {
+      echo "Use the plant-qualification build for planted runs" >&2
+      exit 1
+    }
+  fi
   grep -qx "match_seed=$seed" "$out/ready.txt"
   grep -qx "kms_renderer=${backend#linuxkms-}" "$out/ready.txt"
 fi
@@ -180,7 +206,7 @@ for ((i = 0; ; i++)); do
     "${cli[@]}" --socket "$socket" host render-trace read > "$out/trace-$i.txt" || true
     "${cli[@]}" --socket "$socket" host render-trace start-work > "$out/trace-start-$i.txt" || true
   fi
-  if [[ -n "$preset" && ( "$i" == 1 || "$i" == 10 ) ]]; then
+  if [[ -n "$preset" && "$snapshots" == 1 && ( "$i" == 1 || "$i" == 10 ) ]]; then
     "${cli[@]}" --socket "$socket" screenshot "$out/capture-$i.png" > "$out/shot-$i.txt" || true
   fi
   if [[ "$preset" == shots-* && "$i" == 0 ]]; then
@@ -217,4 +243,13 @@ if [[ "$untraced" == 0 && "$backend" != linuxkms-software ]]; then
 fi
 "${cli[@]}" --socket "$socket" screenshot "$out/final.png" > "$out/screenshot.txt" || true
 echo "game_over=$over" > "$out/end.txt"
+if [[ "$preset" == cut-* ]]; then
+  # A normal client ignores the test switch. Reject it instead of reporting
+  # an untouched control or a growing bed as a damaged run.
+  grep -Eq '^air_(removed_cells|fragments|loose_cells)=[1-9]' "$out"/status-*.txt
+  if [[ "$preset" == cut-on ]]; then
+    grep -qx 'plant_tissues=42' "$out"/status-*.txt
+    grep -Eq '^plant_severed=[1-9]' "$out"/status-*.txt
+  fi
+fi
 echo "$name complete"

@@ -129,9 +129,11 @@ fn destination(
 
 impl Bed {
     pub(in crate::surface_sortie) fn track(
-        &self,
+        &mut self,
         world: &mut SpacewarsState,
     ) -> plants::Observation {
+        #[cfg(feature = "plant-qualification")]
+        let start = std::time::Instant::now();
         let o = self.plants.observe();
         let mut trace = Transfers::default();
         if let Some(pool) = world.terrain.loose.as_mut() {
@@ -161,6 +163,8 @@ impl Bed {
             });
         }
         world.terrain.plant_transfers = Some(trace);
+        #[cfg(feature = "plant-qualification")]
+        self.profile.begin(start.elapsed());
         o
     }
 

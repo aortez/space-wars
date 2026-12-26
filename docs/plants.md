@@ -597,6 +597,9 @@ search work, rejected samples, work by source, failures and lost stores.
 
 ### Grass in material matches (#303)
 
+See the [match qualification](design/spacewars-plant-qualification.md)
+for the paired settings, a repeatable cut through a full bed and timings.
+
 The [Spacewars Options menu](spacewars-match.md) stores one Plants choice. New and
 older configurations default to Off. Only the normal material match and its
 Planetary Start variant read it, once at world creation. Automatic rounds,

@@ -23,7 +23,7 @@ pub static BANDS: DrawCost = DrawCost::new();
 pub static RASTER: DrawCost = DrawCost::new();
 
 impl DrawCost {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             calls: AtomicU64::new(0),
             nanos: AtomicU64::new(0),

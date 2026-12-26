@@ -4,6 +4,8 @@ use engine_common::RenderLine;
 
 impl Bed {
     pub(in crate::surface_sortie) fn draw(&self, frame: &mut RenderFrame, cross_section: bool) {
+        #[cfg(feature = "plant-qualification")]
+        let _draw = qualification::DRAW.start();
         let o = self.plants.observe();
         let layer = PLANET_LAYER + 1;
         let fiber = RenderColor::rgb(0.94, 0.73, 0.39);
