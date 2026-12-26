@@ -158,7 +158,8 @@ impl Decision {
         let ledge_attached = episode.secondary_posture();
         let waypoints = episode.progress().crossings;
         let fire_rising = matches!(action, CreatureAction::Contra(c) if c.fire && motion[30] <= 0.5)
-            || matches!(action, CreatureAction::Smb2(c) if c.action && motion[30] <= 0.5);
+            || matches!(action, CreatureAction::Smb2(c) if c.action && motion[30] <= 0.5)
+            || matches!(action, CreatureAction::BubbleBobble(c) if c.bubble && motion[29] <= 0.5);
         Ok(Self {
             task: episode.task(),
             tick,
@@ -294,6 +295,20 @@ impl Decision {
                 0.0,
                 0.0,
             ],
+            CreatureAction::BubbleBobble(c) => [
+                if c.move_x_milli > 250 {
+                    1.0
+                } else if c.move_x_milli < -250 {
+                    -1.0
+                } else {
+                    0.0
+                },
+                f32::from(u8::from(c.jump)),
+                f32::from(u8::from(c.bubble)),
+                0.0,
+                0.0,
+                0.0,
+            ],
         }
     }
 
@@ -306,6 +321,7 @@ impl Decision {
             CreatureAction::Ship(_) => 1,
             CreatureAction::Contra(_) => 2,
             CreatureAction::Smb2(_) => 2,
+            CreatureAction::BubbleBobble(_) => 1,
         }
     }
 
@@ -319,7 +335,8 @@ impl Decision {
                 let rising = (n == rising_slot && self.jump_rising)
                     || (matches!(self.task, CreatureTask::NesContra | CreatureTask::NesSmb2)
                         && n == 3
-                        && self.fire_rising);
+                        && self.fire_rising)
+                    || (self.task == CreatureTask::NesBubbleBobble && n == 2 && self.fire_rising);
                 let unused = self.task == CreatureTask::NesFalling && n >= 2;
                 crate::DuckOutput {
                     name: names[n].into(),
@@ -350,6 +367,7 @@ pub(super) fn channel_names(task: CreatureTask) -> &'static [&'static str] {
         CreatureTask::NesSmb => &["Move", "Jump", "Run/B", "Duck"],
         CreatureTask::NesContra => &["Move X", "Aim Y", "Jump", "Fire"],
         CreatureTask::NesSmb2 => &["Move X", "Move Y", "Jump", "Grab/B"],
+        CreatureTask::NesBubbleBobble => &["Move", "Jump", "Bubble"],
     }
 }
 
@@ -469,6 +487,22 @@ pub(super) fn channel_status(
             "Off"
         }
         .into(),
+        (CreatureTask::NesBubbleBobble, 1) => if rising {
+            "Tap!"
+        } else if applied > 0.0 {
+            "Bounce"
+        } else {
+            "Off"
+        }
+        .into(),
+        (CreatureTask::NesBubbleBobble, 2) => if rising {
+            "Blow!"
+        } else if applied > 0.0 {
+            "Held"
+        } else {
+            "Off"
+        }
+        .into(),
         _ => if rising {
             "Tap!"
         } else if applied > 0.0 {
@@ -484,6 +518,7 @@ pub(super) fn channel_lit(task: CreatureTask, index: usize, applied: f32) -> boo
     applied > 0.0
         && match task {
             CreatureTask::SpacewarsShip => index >= 4,
+            CreatureTask::NesBubbleBobble => index == 2,
             _ => index == 3,
         }
 }
@@ -529,6 +564,9 @@ pub(super) fn brain_footer_legend(task: CreatureTask) -> &'static str {
         CreatureTask::NesSmb2 => {
             "Teal + / Orange - · Timeline pins: Jump (teal) · Carry (gold) · Leg (blue) · End (pink) · Click track to scrub"
         }
+        CreatureTask::NesBubbleBobble => {
+            "Teal + / Orange - · Timeline pins: Jump (teal) · Bubble (gold) · Zone (blue) · End (pink) · Click track to scrub"
+        }
         CreatureTask::ClockDuck => {
             "Teal + / Orange - · Timeline pins: Jump (teal) · Ledge (gold) · Leg (blue) · End (pink) · Click track to scrub"
         }
@@ -548,6 +586,7 @@ impl Decision {
                 CreatureTask::NesSmb => "Super",
                 CreatureTask::NesContra => "Armed",
                 CreatureTask::NesSmb2 => "Carry",
+                CreatureTask::NesBubbleBobble => "Bubble",
             }
         } else if self.grounded {
             if self.task == CreatureTask::SpacewarsShip {
@@ -714,6 +753,8 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.contra_extras[11] = 0.0;
                     scratch.smb2_extras[..10].fill(0.0);
                     scratch.smb2_extras[12..14].fill(0.0);
+                    scratch.bb_extras[..12].fill(0.0);
+                    scratch.bb_extras[13..17].fill(0.0);
                 }
                 // Cells
                 2 => scratch.geometry.cells.fill([0.0; 2]),
@@ -729,6 +770,7 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.ship_extras[12..20].fill(0.0);
                     scratch.contra_extras[10] = 0.0;
                     scratch.smb2_extras[10..12].fill(0.0);
+                    scratch.bb_extras[12] = 0.0;
                 }
                 // Objects
                 4 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
@@ -1027,6 +1069,82 @@ mod tests {
         assert!(
             saw_hazard_pixels,
             "active NES hazards must be plotted as red markers on the Polar senses view"
+        );
+    }
+
+    #[test]
+    fn bubble_bobble_decision_channels_and_bb_extras_attribution_work() {
+        use engine_common::brain_controls::BrainBinding;
+        use engine_rapier::world::polar::policy::CreatureObservation;
+
+        assert_eq!(
+            channel_names(CreatureTask::NesBubbleBobble),
+            &["Move", "Jump", "Bubble"]
+        );
+        assert_eq!(
+            channel_status(CreatureTask::NesBubbleBobble, 0, -1.0, false),
+            "Left"
+        );
+        assert_eq!(
+            channel_status(CreatureTask::NesBubbleBobble, 1, 1.0, true),
+            "Tap!"
+        );
+        assert_eq!(
+            channel_status(CreatureTask::NesBubbleBobble, 1, 1.0, false),
+            "Bounce"
+        );
+        assert_eq!(
+            channel_status(CreatureTask::NesBubbleBobble, 2, 1.0, true),
+            "Blow!"
+        );
+        assert!(channel_lit(CreatureTask::NesBubbleBobble, 2, 1.0));
+        assert!(!channel_lit(CreatureTask::NesBubbleBobble, 1, 1.0));
+        assert!(brain_footer_legend(CreatureTask::NesBubbleBobble).contains("Bubble"));
+
+        let genome = C3Genome::random_for_binding(77, 0, BrainBinding::bubble_bobble());
+        let mut ram = [0_u8; 2048];
+        ram[0x0500..0x0800].fill(1);
+        ram[0x0012] = 1;
+        ram[0x002e] = 3;
+        ram[0x0042] = 3;
+        ram[0x0200] = 192;
+        ram[0x0203] = 48;
+        ram[0x0208] = 192;
+        ram[0x020b] = 180;
+        let adapter = engine_agent::nes_training::BubbleBobbleAdapter::new(
+            engine_common::NesBubbleBobbleCoursePattern::BbFullRun,
+            1,
+        );
+        let mut obs = CreatureObservation::default();
+        adapter
+            .encode_ram_into(
+                &ram,
+                0,
+                10,
+                engine_common::brain_controls::BubbleBobbleControls::default(),
+                &mut obs,
+            )
+            .unwrap();
+        obs.bb_extras[12] = 1.0; // Goal: pop/pickup flag
+        obs.bb_extras[14] = 1.0; // Body: partner_alive
+        obs.bb_extras[15] = 0.6; // Body: partner_dx
+        let state = C3State::default();
+        let (raw, count) = genome
+            .infer_actions_with_lesioned_state(&obs, &state, C3Lesion::None)
+            .unwrap();
+        assert_eq!(count, 3);
+        let attr =
+            compute_single_tick_attribution(&genome, &obs, &state, C3Lesion::None, raw, count)
+                .unwrap();
+        let body_delta: f32 = attr[1][..3].iter().map(|v| v.abs()).sum();
+        let goal_delta: f32 = attr[3][..3].iter().map(|v| v.abs()).sum();
+        assert!(
+            body_delta > 1e-4,
+            "Body attribution must detect bb_extras partner features (got {body_delta})"
+        );
+        assert!(
+            goal_delta > 1e-4,
+            "Goal attribution must detect bb_extras[12] (got {goal_delta})"
         );
     }
 }

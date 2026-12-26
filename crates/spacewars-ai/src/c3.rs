@@ -1,14 +1,16 @@
 //! Evolvable polar policy for the creature senses and held control profile.
 use crate::model::{MAX_MODEL_BYTES, ModelError};
 use engine_common::brain_controls::{
-    BrainBinding, CONTRA_PROFILE, CONTRA_SENSES, CONTRA_SLOTS, CREATURE_PROFILE, CREATURE_SENSES,
-    CREATURE_SLOTS, CROW_PROFILE, CROW_SENSES, CROW_SLOTS, SHIP_PROFILE, SHIP_SENSES, SHIP_SLOTS,
-    SMB2_PROFILE, SMB2_SENSES, SMB2_SLOTS, SPACELING_PROFILE, SPACELING_SENSES, SPACELING_SLOTS,
-    TANK_PROFILE, TANK_SENSES, TANK_SLOTS,
+    BUBBLE_BOBBLE_PROFILE, BUBBLE_BOBBLE_SENSES, BUBBLE_BOBBLE_SLOTS, BrainBinding, CONTRA_PROFILE,
+    CONTRA_SENSES, CONTRA_SLOTS, CREATURE_PROFILE, CREATURE_SENSES, CREATURE_SLOTS, CROW_PROFILE,
+    CROW_SENSES, CROW_SLOTS, SHIP_PROFILE, SHIP_SENSES, SHIP_SLOTS, SMB2_PROFILE, SMB2_SENSES,
+    SMB2_SLOTS, SPACELING_PROFILE, SPACELING_SENSES, SPACELING_SLOTS, TANK_PROFILE, TANK_SENSES,
+    TANK_SLOTS,
 };
 use engine_rapier::world::polar::policy::{
-    CONTRA_EXTRA_FEATURES, CREATURE_SELF_FEATURES, CROW_EXTRA_FEATURES, SHIP_EXTRA_FEATURES,
-    SMB2_EXTRA_FEATURES, SPACELING_EXTRA_FEATURES, TANK_EXTRA_FEATURES,
+    BUBBLE_BOBBLE_EXTRA_FEATURES, CONTRA_EXTRA_FEATURES, CREATURE_SELF_FEATURES,
+    CROW_EXTRA_FEATURES, SHIP_EXTRA_FEATURES, SMB2_EXTRA_FEATURES, SPACELING_EXTRA_FEATURES,
+    TANK_EXTRA_FEATURES,
 };
 pub use engine_rapier::world::polar::{
     PolarSensor,
@@ -215,6 +217,7 @@ impl C3Lesion {
                 observation.ship_extras[12..20].fill(0.0);
                 observation.contra_extras[10] = 0.0;
                 observation.smb2_extras[10..12].fill(0.0);
+                observation.bb_extras[12] = 0.0;
             }
             Self::None | Self::NoMemory | Self::NoSlowMem | Self::NoFastMem => {}
         }
@@ -248,6 +251,7 @@ enum SensesSchema {
     Ship,
     Contra,
     Smb2,
+    BubbleBobble,
 }
 
 #[derive(Debug)]
@@ -469,6 +473,8 @@ fn self_width_for_binding(binding: &BrainBinding) -> Option<usize> {
         Some(CREATURE_SELF_FEATURES.len() + CONTRA_EXTRA_FEATURES.len())
     } else if binding.profile == SMB2_PROFILE && binding.senses == SMB2_SENSES {
         Some(CREATURE_SELF_FEATURES.len() + SMB2_EXTRA_FEATURES.len())
+    } else if binding.profile == BUBBLE_BOBBLE_PROFILE && binding.senses == BUBBLE_BOBBLE_SENSES {
+        Some(CREATURE_SELF_FEATURES.len() + BUBBLE_BOBBLE_EXTRA_FEATURES.len())
     } else {
         None
     }
@@ -488,6 +494,8 @@ fn shapes_for_binding(binding: &BrainBinding) -> Option<BTreeMap<String, Vec<usi
         CONTRA_SLOTS.len()
     } else if binding.profile == SMB2_PROFILE {
         SMB2_SLOTS.len()
+    } else if binding.profile == BUBBLE_BOBBLE_PROFILE {
+        BUBBLE_BOBBLE_SLOTS.len()
     } else {
         CREATURE_SLOTS.len()
     };
@@ -627,6 +635,8 @@ impl C3Genome {
             SensesSchema::Contra
         } else if file.binding.senses == SMB2_SENSES {
             SensesSchema::Smb2
+        } else if file.binding.senses == BUBBLE_BOBBLE_SENSES {
+            SensesSchema::BubbleBobble
         } else {
             SensesSchema::Creature
         };
@@ -1148,6 +1158,8 @@ impl C3Genome {
             &CONTRA_SLOTS
         } else if file.binding.profile == SMB2_PROFILE {
             &SMB2_SLOTS
+        } else if file.binding.profile == BUBBLE_BOBBLE_PROFILE {
+            &BUBBLE_BOBBLE_SLOTS
         } else {
             &["move", "jump"]
         };
@@ -1307,6 +1319,31 @@ impl C3Genome {
         Ok(actions[..6].try_into().expect("validated ship width"))
     }
 
+    /// Evaluates a three-output Bubble Bobble decision (`[move_x, jump, bubble]`),
+    /// advancing `state` in place.
+    pub fn infer_bubble_bobble(
+        &self,
+        observation: &CreatureObservation,
+        state: &mut C3State,
+    ) -> Result<[f32; 3], ModelError> {
+        self.infer_n::<3>(observation, state)
+    }
+
+    /// Evaluates a three-output Bubble Bobble decision under `lesion`, advancing
+    /// `state`.
+    pub fn infer_bubble_bobble_lesioned(
+        &self,
+        observation: &CreatureObservation,
+        state: &mut C3State,
+        lesion: C3Lesion,
+    ) -> Result<[f32; 3], ModelError> {
+        self.require_action_count::<3>()?;
+        let (actions, _) = self.infer_actions_lesioned(observation, state, lesion)?;
+        Ok(actions[..3]
+            .try_into()
+            .expect("validated bubble bobble width"))
+    }
+
     /// The body decoder validates the four post-activation outputs together
     /// and records a neutral decision if any slot is invalid. Advances `state`
     /// in place with the new recurrent hidden vector.
@@ -1440,6 +1477,11 @@ impl C3Genome {
             SensesSchema::Smb2 => {
                 let end = base + SMB2_EXTRA_FEATURES.len();
                 buf[base..end].copy_from_slice(&observation.smb2_extras);
+                &buf[..end]
+            }
+            SensesSchema::BubbleBobble => {
+                let end = base + BUBBLE_BOBBLE_EXTRA_FEATURES.len();
+                buf[base..end].copy_from_slice(&observation.bb_extras);
                 &buf[..end]
             }
         }

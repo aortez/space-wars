@@ -29,6 +29,10 @@ pub const SMB2_PROFILE: &str = "smb2_controls_v1";
 pub const SMB2_SENSES: &str = "smb2_polar_v1";
 pub const SMB2_SLOTS: [&str; 4] = ["move_x", "move_y", "jump", "action"];
 
+pub const BUBBLE_BOBBLE_PROFILE: &str = "bubble_bobble_controls_v1";
+pub const BUBBLE_BOBBLE_SENSES: &str = "bubble_bobble_polar_v1";
+pub const BUBBLE_BOBBLE_SLOTS: [&str; 3] = ["move_x", "jump", "bubble"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrainBinding {
@@ -121,6 +125,14 @@ impl BodyProfile<'static> {
         }
     }
 
+    pub const fn nes_bubble_bobble() -> Self {
+        Self {
+            profile: BUBBLE_BOBBLE_PROFILE,
+            senses: BUBBLE_BOBBLE_SENSES,
+            controls: &BUBBLE_BOBBLE_SLOTS,
+        }
+    }
+
     /// Number of actor output slots expected by this body's control decoder,
     /// independent of absent optional actuators (such as `run`/`dive` on NES Falling).
     pub fn action_width(&self) -> usize {
@@ -131,6 +143,7 @@ impl BodyProfile<'static> {
             SPACELING_PROFILE => SPACELING_SLOTS.len(),
             CONTRA_PROFILE => CONTRA_SLOTS.len(),
             SMB2_PROFILE => SMB2_SLOTS.len(),
+            BUBBLE_BOBBLE_PROFILE => BUBBLE_BOBBLE_SLOTS.len(),
             _ => CREATURE_SLOTS.len(),
         }
     }
@@ -190,6 +203,17 @@ impl BrainBinding {
             profile: SMB2_PROFILE.into(),
             senses: SMB2_SENSES.into(),
             required_controls: SMB2_SLOTS.iter().map(|slot| (*slot).into()).collect(),
+        }
+    }
+
+    pub fn bubble_bobble() -> Self {
+        Self {
+            profile: BUBBLE_BOBBLE_PROFILE.into(),
+            senses: BUBBLE_BOBBLE_SENSES.into(),
+            required_controls: BUBBLE_BOBBLE_SLOTS
+                .iter()
+                .map(|slot| (*slot).into())
+                .collect(),
         }
     }
 
@@ -562,6 +586,50 @@ impl Smb2Controls {
     }
 }
 
+/// Lossless 3-channel NES Bubble Bobble controller profile: horizontal walk
+/// (`Left`/`Right`), `Jump` (`A`: rising jumps, held bounces off bubbles),
+/// and `Bubble` (`B`: rising edge blows a bubble). Up and Down are masked out
+/// by the Bubble Bobble ROM during gameplay.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BubbleBobbleControls {
+    /// Horizontal D-pad intent in -1000..=1000 (`<-250` Left, `>250` Right).
+    pub move_x_milli: i16,
+    /// Held above zero: maps to NES `A` (jump + bubble-bounce).
+    pub jump: bool,
+    /// Held above zero: maps to NES `B` (rising-edge bubble blow).
+    pub bubble: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BubbleBobbleDecision {
+    pub controls: BubbleBobbleControls,
+    pub invalid: bool,
+}
+
+impl BubbleBobbleControls {
+    /// The three signed outputs are post-activation in `[-1, 1]`. Zero is neutral
+    /// for every slot. Reject the entire decision on any malformed slot.
+    pub fn decode(output: &[f32], body: &BodyProfile<'_>) -> BubbleBobbleDecision {
+        if body.profile != BUBBLE_BOBBLE_PROFILE
+            || output.len() != BUBBLE_BOBBLE_SLOTS.len()
+            || output.iter().any(|value| !(-1.0..=1.0).contains(value))
+        {
+            return BubbleBobbleDecision {
+                invalid: true,
+                ..Default::default()
+            };
+        }
+        BubbleBobbleDecision {
+            controls: Self {
+                move_x_milli: (output[0] * 1000.0).round() as i16,
+                jump: output[1] > 0.0 && body.controls.contains(&"jump"),
+                bubble: output[2] > 0.0 && body.controls.contains(&"bubble"),
+            },
+            invalid: false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -867,5 +935,38 @@ mod tests {
         let binding = BrainBinding::smb2();
         assert!(binding.bind(&smb2).is_ok());
         assert!(binding.bind(&BodyProfile::nes_contra()).is_err());
+    }
+
+    #[test]
+    fn bubble_bobble_decode_and_binding_validate_all_three_slots() {
+        let bb = BodyProfile::nes_bubble_bobble();
+        assert_eq!(
+            BubbleBobbleControls::decode(&[0.0; 3], &bb),
+            BubbleBobbleDecision::default()
+        );
+        let active = BubbleBobbleControls::decode(&[0.75, 0.25, -0.4], &bb);
+        assert!(!active.invalid);
+        assert_eq!(
+            active.controls,
+            BubbleBobbleControls {
+                move_x_milli: 750,
+                jump: true,
+                bubble: false,
+            }
+        );
+        for invalid in [
+            &[f32::NAN, 0.0, 0.0][..],
+            &[0.0, f32::INFINITY, 0.0],
+            &[0.0, 0.0, -1.01],
+            &[0.0, 0.0, 0.0, 0.0],
+        ] {
+            let decision = BubbleBobbleControls::decode(invalid, &bb);
+            assert!(decision.invalid);
+            assert_eq!(decision.controls, BubbleBobbleControls::default());
+        }
+        assert!(BubbleBobbleControls::decode(&[0.0; 3], &BodyProfile::nes_smb2()).invalid);
+        let binding = BrainBinding::bubble_bobble();
+        assert!(binding.bind(&bb).is_ok());
+        assert!(binding.bind(&BodyProfile::nes_smb2()).is_err());
     }
 }

@@ -3,14 +3,24 @@ use std::time::{Duration, Instant};
 use engine_agent::{
     creature_brains::LiveCreatureDriver,
     nes_training::{
-        ContraAdapter, NesGameAdapter, Smb2Adapter, SmbAdapter, contra::is_contra_cartridge,
-        smb::is_smb1_cartridge, smb2::is_smb2_cartridge,
+        BubbleBobbleAdapter, ContraAdapter, NesGameAdapter, Smb2Adapter, SmbAdapter,
+        bubble_bobble::{
+            controls_to_nes_buttons as bb_controls_to_nes_buttons, is_bubble_bobble_cartridge,
+            is_ram_gameplay_active as bb_is_ram_gameplay_active,
+            is_ram_in_game_session as bb_is_ram_in_game_session,
+            is_ram_seat_dying as bb_is_ram_seat_dying, ram_seat_lives as bb_ram_seat_lives,
+        },
+        contra::is_contra_cartridge,
+        smb::is_smb1_cartridge,
+        smb2::is_smb2_cartridge,
     },
 };
 use engine_common::{
     Action, NativePixelFormat, NativeVideoFrame, NativeVideoTiming, NesContraCoursePattern,
     NesSmb2CoursePattern, NesSmbCoursePattern, RenderFrame, Settings, StepResult, TickModel,
-    brain_controls::{BodyProfile, ContraControls, CreatureControls, Smb2Controls},
+    brain_controls::{
+        BodyProfile, BubbleBobbleControls, ContraControls, CreatureControls, Smb2Controls,
+    },
 };
 use engine_nes::{AudioOutput, ControllerButtons, FrameInput, NES_PALETTE_RGB565};
 use scenario_nes::{NesAction, NesScenarioConfig, NesScenarioError, NesScenarioState};
@@ -244,6 +254,129 @@ enum LiveNesBrain {
     Smb(LiveSmbBrain),
     Contra(LiveContraBrain),
     Smb2(LiveSmb2Brain),
+    BubbleBobble(LiveBubbleBobbleBrain),
+}
+
+struct LiveBubbleBobbleBrain {
+    drivers: [LiveCreatureDriver; 2],
+    adapter: BubbleBobbleAdapter,
+    observation: CreatureObservation,
+    prev_controls: [BubbleBobbleControls; 2],
+    play_tick: u64,
+    handover_frames: usize,
+    in_episode: [bool; 2],
+    prev_lives: [u8; 2],
+    active: [bool; 2],
+}
+
+impl LiveBubbleBobbleBrain {
+    fn new(driver: LiveCreatureDriver) -> Self {
+        let p2_driver = driver.clone();
+        Self {
+            drivers: [driver, p2_driver],
+            adapter: BubbleBobbleAdapter::new_live(true),
+            observation: CreatureObservation::default(),
+            prev_controls: [BubbleBobbleControls::default(); 2],
+            play_tick: 0,
+            handover_frames: 0,
+            in_episode: [false; 2],
+            prev_lives: [0; 2],
+            active: [true; 2],
+        }
+    }
+
+    fn yield_seat_to_human(&mut self, seat: usize) {
+        let seat = seat.min(1);
+        self.active[seat] = false;
+        self.in_episode[seat] = false;
+    }
+
+    fn reset_seat(&mut self, seat: usize) {
+        self.drivers[seat].reset();
+        self.prev_controls[seat] = BubbleBobbleControls::default();
+        self.in_episode[seat] = false;
+    }
+
+    fn reset_both(&mut self) {
+        self.reset_seat(0);
+        self.reset_seat(1);
+        self.play_tick = 0;
+        self.handover_frames = 0;
+    }
+
+    fn next_buttons_pair(&mut self, state: &NesScenarioState) -> [ControllerButtons; 2] {
+        let machine = state.machine();
+        let ram = machine.bus().ram();
+        if !bb_is_ram_in_game_session(ram) {
+            self.reset_both();
+            return [ControllerButtons::NONE; 2];
+        }
+        self.adapter.update_live_velocities(ram);
+        let gameplay_active = bb_is_ram_gameplay_active(ram);
+        if !gameplay_active {
+            let mut out = [ControllerButtons::NONE; 2];
+            for seat in 0..2 {
+                if self.active[seat] && self.in_episode[seat] {
+                    out[seat] = bb_controls_to_nes_buttons(self.prev_controls[seat]);
+                }
+            }
+            if self.in_episode[0] || self.in_episode[1] {
+                self.play_tick = self.play_tick.saturating_add(1);
+            }
+            return out;
+        }
+        if !self.in_episode[0] && !self.in_episode[1] {
+            self.handover_frames += 1;
+            if self.handover_frames < engine_agent::nes_training::bubble_bobble::HANDOVER_FRAMES {
+                return [ControllerButtons::NONE; 2];
+            }
+        }
+        let mut out = [ControllerButtons::NONE; 2];
+        for seat in 0..2 {
+            if !self.active[seat] {
+                continue;
+            }
+            let lives = bb_ram_seat_lives(ram, seat);
+            if lives == 0 {
+                if self.in_episode[seat] {
+                    self.reset_seat(seat);
+                }
+                continue;
+            }
+            if self.in_episode[seat]
+                && (bb_is_ram_seat_dying(ram, seat) || lives < self.prev_lives[seat])
+            {
+                self.reset_seat(seat);
+                self.prev_lives[seat] = lives;
+                continue;
+            }
+            if !self.in_episode[seat] {
+                self.drivers[seat].reset();
+                self.prev_controls[seat] = BubbleBobbleControls::default();
+                self.in_episode[seat] = true;
+                self.prev_lives[seat] = lives;
+            } else {
+                self.prev_lives[seat] = lives;
+            }
+            if self
+                .adapter
+                .encode_ram_into(
+                    ram,
+                    seat,
+                    self.play_tick,
+                    self.prev_controls[seat],
+                    &mut self.observation,
+                )
+                .is_ok()
+            {
+                let controls = self.drivers[seat].decide_bubble_bobble(&self.observation);
+                self.prev_controls[seat] = controls;
+                out[seat] = bb_controls_to_nes_buttons(controls);
+            }
+        }
+        self.play_tick = self.play_tick.saturating_add(1);
+        out
+    }
 }
 
 struct LiveSmb2Brain {
@@ -346,35 +479,60 @@ impl LiveSmb2Brain {
 }
 
 impl LiveNesBrain {
-    fn is_active(&self) -> bool {
-        match self {
-            Self::Smb(b) => b.active,
-            Self::Contra(b) => b.active,
-            Self::Smb2(b) => b.active,
-        }
-    }
-
     fn is_gameplay_active(&self, state: &NesScenarioState) -> bool {
         match self {
             Self::Smb(b) => b.adapter.is_gameplay_active(state.machine()),
             Self::Contra(b) => b.adapter.is_gameplay_active(state.machine()),
             Self::Smb2(b) => b.adapter.is_gameplay_active(state.machine()),
+            Self::BubbleBobble(b) => b.adapter.is_gameplay_active(state.machine()),
         }
     }
 
-    fn yield_to_human(&mut self) {
+    fn apply_frame(&mut self, state: &NesScenarioState, controllers: &mut [ControllerButtons; 2]) {
+        let active_play = self.is_gameplay_active(state);
         match self {
-            Self::Smb(b) => b.yield_to_human(),
-            Self::Contra(b) => b.yield_to_human(),
-            Self::Smb2(b) => b.yield_to_human(),
-        }
-    }
-
-    fn next_buttons(&mut self, state: &NesScenarioState) -> ControllerButtons {
-        match self {
-            Self::Smb(b) => b.next_buttons(state),
-            Self::Contra(b) => b.next_buttons(state),
-            Self::Smb2(b) => b.next_buttons(state),
+            Self::BubbleBobble(b) => {
+                // Independent per-seat human takeover so a player can either watch
+                // 2P Bot+Bot co-op OR take over P1 Bub and play co-op with Bot Bob!
+                for seat in 0..2 {
+                    if controllers[seat] != ControllerButtons::NONE && active_play {
+                        b.yield_seat_to_human(seat);
+                    }
+                }
+                let bot_btns = b.next_buttons_pair(state);
+                for seat in 0..2 {
+                    if controllers[seat] == ControllerButtons::NONE && b.active[seat] {
+                        controllers[seat] = bot_btns[seat];
+                    }
+                }
+            }
+            Self::Smb(b) => {
+                if controllers[0] != ControllerButtons::NONE {
+                    if active_play {
+                        b.yield_to_human();
+                    }
+                } else if b.active {
+                    controllers[0] = b.next_buttons(state);
+                }
+            }
+            Self::Contra(b) => {
+                if controllers[0] != ControllerButtons::NONE {
+                    if active_play {
+                        b.yield_to_human();
+                    }
+                } else if b.active {
+                    controllers[0] = b.next_buttons(state);
+                }
+            }
+            Self::Smb2(b) => {
+                if controllers[0] != ControllerButtons::NONE {
+                    if active_play {
+                        b.yield_to_human();
+                    }
+                } else if b.active {
+                    controllers[0] = b.next_buttons(state);
+                }
+            }
         }
     }
 }
@@ -427,6 +585,13 @@ fn create(
             BodyProfile::nes_smb2(),
         )
         .map(|d| LiveNesBrain::Smb2(LiveSmb2Brain::new(d)))
+    } else if is_bubble_bobble_cartridge(&asset.image, Some(&asset.display_name)) {
+        resolve_live_driver(
+            settings.creature_brains.nes_brain.as_deref(),
+            ENV_NES_BRAIN,
+            BodyProfile::nes_bubble_bobble(),
+        )
+        .map(|d| LiveNesBrain::BubbleBobble(LiveBubbleBobbleBrain::new(d)))
     } else {
         None
     };
@@ -614,15 +779,7 @@ impl RealtimeNesCore for CartridgeRealtimeCore {
 
     fn advance_frame(&mut self, mut input: FrameInput) -> Result<RealtimeNesFrame<'_>, String> {
         if let Some(brain) = &mut self.live_brain {
-            if input.controllers[0] != ControllerButtons::NONE {
-                // Allow pressing Start on the title screen without latching
-                // takeover; any human input during active gameplay latches manual control.
-                if brain.is_gameplay_active(&self.state) {
-                    brain.yield_to_human();
-                }
-            } else if brain.is_active() {
-                input.controllers[0] = brain.next_buttons(&self.state);
-            }
+            brain.apply_frame(&self.state, &mut input.controllers);
         }
         let start_ppu_clocks = self.state.machine().ppu().timing().clocks;
         let visible_crop = self.state.native_video_frame().visible_crop;
@@ -763,5 +920,35 @@ mod tests {
         });
         assert!(!endpoint.telemetry().muted);
         scenario.shutdown_realtime();
+    }
+
+    #[test]
+    fn bubble_bobble_live_brain_supports_independent_per_seat_human_takeover() {
+        use engine_common::brain_controls::BrainBinding;
+        use spacewars_ai::c3::C3Genome;
+        use std::sync::Arc;
+
+        let genome = Arc::new(C3Genome::random_for_binding(
+            19,
+            0,
+            BrainBinding::bubble_bobble(),
+        ));
+        let driver = LiveCreatureDriver::from_genome(
+            "bb-test",
+            "BB Test",
+            genome,
+            BodyProfile::nes_bubble_bobble(),
+        )
+        .unwrap();
+        let mut brain = LiveBubbleBobbleBrain::new(driver);
+        assert_eq!(brain.active, [true, true]);
+
+        // Human grabs P1 Bub -> P1 yields to human while P2 Bob remains bot-controlled!
+        brain.yield_seat_to_human(0);
+        assert_eq!(brain.active, [false, true]);
+
+        // Human also grabs P2 Bob -> both seats manual.
+        brain.yield_seat_to_human(1);
+        assert_eq!(brain.active, [false, false]);
     }
 }

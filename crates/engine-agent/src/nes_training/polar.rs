@@ -23,7 +23,7 @@ const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 const MAX_STACK_BOXES: usize = 128;
 const MAX_DYNAMIC_BOXES: usize = 16;
 const MAX_STACK_OBJECTS: usize = 64;
-pub const MAX_TILE_GRID_ROWS: usize = 16;
+pub const MAX_TILE_GRID_ROWS: usize = 24;
 
 /// Axis-aligned solid obstacle in world Y-up coordinates (e.g. pixels).
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -151,6 +151,29 @@ pub const SMB2_EXTRA_FEATURES: [&str; 14] = [
     "facing_x",
 ];
 
+/// Extra Bubble Bobble body, bubble-action, power-up, stage airflow, round/boss
+/// pressure, and 2P co-op twin features appended after `CREATURE_SELF_FEATURES`
+/// under the `bubble_bobble_polar_v1` schema (`31 + 17 = 48`).
+pub const BUBBLE_BOBBLE_EXTRA_FEATURES: [&str; 17] = [
+    "facing_x",
+    "bubble_cooldown",
+    "on_bubble",
+    "invuln_fraction",
+    "shoe_speed",
+    "rapid_fire",
+    "special_breath",
+    "airflow_x",
+    "airflow_y",
+    "trapped_ratio",
+    "remaining_ratio",
+    "hurry_pressure",
+    "goal_is_pop_or_pickup",
+    "is_boss_stage",
+    "partner_alive",
+    "partner_dx",
+    "partner_dy",
+];
+
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 /// Presence, the object-kind vocabulary, then eleven motion/extent features.
 pub const CREATURE_OBJECT_WIDTH: usize = OBJECT_MOTION_START + 11;
@@ -229,6 +252,10 @@ pub struct CreatureObservation {
     /// area orientation, subspace/jar, key/boss/Hawkmouth flags, and character traits).
     /// Ignored by non-SMB2 encoders.
     pub smb2_extras: [f32; SMB2_EXTRA_FEATURES.len()],
+    /// Populated for `bubble_bobble_polar_v1` (facing, bubble cooldown/contact,
+    /// power-ups, stage air current, trapped/remaining/hurry pressure, boss flag,
+    /// and 2P co-op twin partner state). Ignored by non-Bubble-Bobble encoders.
+    pub bb_extras: [f32; BUBBLE_BOBBLE_EXTRA_FEATURES.len()],
     pub geometry: PolicyGeometry,
     /// Presence, six kind flags in ObjectKind order, then the eleven object
     /// motion/extent values. Empty rows are zero including their presence.
