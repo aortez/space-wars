@@ -126,6 +126,13 @@ exec "$local_bin_dir/engine-client" --training-remote "\${SPACEWARS_TRAINING_REM
 EOF
     chmod 0755 "$wrapper_tmp"
     mv -f "$wrapper_tmp" "$local_bin_dir/spacewars-training"
+    icon_src="$repo_root/crates/engine-client/ui/icons/space-wars.png"
+    if [ -r "$icon_src" ]; then
+        icon_dir="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
+        mkdir -p "$icon_dir"
+        install -m 0644 "$icon_src" "$icon_dir/space-wars.png.new"
+        mv -f "$icon_dir/space-wars.png.new" "$icon_dir/space-wars.png"
+    fi
     printf 'Local: installed engine-client, engine-agent, spacewars-cli, spacewars-training -> %s\n' \
         "$local_bin_dir"
 fi

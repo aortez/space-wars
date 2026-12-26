@@ -1,10 +1,13 @@
+mod build_icon;
+
 fn main() {
     // Source archives may inject an identity; never mistake a runtime checkout
     // or a machine's installed git for the version of this executable.
     println!("cargo:rerun-if-env-changed=SPACEWARS_BUILD_REVISION");
     let manifest_dir =
         std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR");
-    let root = std::path::PathBuf::from(manifest_dir).join("../..");
+    let manifest_path = std::path::PathBuf::from(&manifest_dir);
+    let root = manifest_path.join("../..");
     let git = |args: &[&str]| {
         // An archive inside another checkout must not inherit its identity.
         if !root.join(".git").exists() {
@@ -57,6 +60,26 @@ fn main() {
         })
         .unwrap_or_else(|| "unknown (source archive)".into());
     println!("cargo:rustc-env=SPACEWARS_BUILD_REVISION={revision}");
+
+    let icon_ico = manifest_path.join("ui/icons/space-wars.ico");
+    let icon_png = manifest_path.join("ui/icons/space-wars.png");
+    watch_existing(&icon_ico);
+    watch_existing(&icon_png);
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        let ico = std::fs::read(&icon_ico).expect("read ui/icons/space-wars.ico");
+        let res = build_icon::build_icon_res(&ico).expect("build Windows icon .res");
+        let out_dir =
+            std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
+        let res_path = out_dir.join("space-wars-icon.res");
+        std::fs::write(&res_path, res).expect("write space-wars-icon.res");
+        println!(
+            "cargo:rustc-link-arg-bin=engine-client={}",
+            res_path.display()
+        );
+    }
+
     // Slint recursively compiles the UI tree. The Windows build-script main
     // stack is too small for this UI, so give compilation its own bounded stack.
     std::thread::Builder::new()

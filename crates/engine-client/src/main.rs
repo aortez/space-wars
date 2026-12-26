@@ -5151,4 +5151,71 @@ mod tests {
         assert!(normalize_launch_settings(&mut settings));
         assert_eq!(settings.launch.scenario, "spacewars");
     }
+
+    #[test]
+    fn windows_icon_res_embeds_all_duck_icon_sizes_with_valid_headers() {
+        let ico = include_bytes!("../ui/icons/space-wars.ico");
+        let res = super::build_icon::build_icon_res(ico).expect("valid .res");
+        assert!(res.len().is_multiple_of(4));
+        // 32-byte Win32 sentinel header
+        assert_eq!(u32::from_le_bytes(res[0..4].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(res[4..8].try_into().unwrap()), 32);
+        assert_eq!(u16::from_le_bytes(res[8..10].try_into().unwrap()), 0xFFFF);
+        assert_eq!(u16::from_le_bytes(res[10..12].try_into().unwrap()), 0);
+
+        let mut pos = 32usize;
+        let mut icon_ids = Vec::new();
+        let mut group_payload = None;
+        while pos < res.len() {
+            let data_size = u32::from_le_bytes(res[pos..pos + 4].try_into().unwrap()) as usize;
+            let header_size =
+                u32::from_le_bytes(res[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            assert_eq!(header_size, 32);
+            let type_id = u16::from_le_bytes(res[pos + 10..pos + 12].try_into().unwrap());
+            let name_id = u16::from_le_bytes(res[pos + 14..pos + 16].try_into().unwrap());
+            let payload = &res[pos + 32..pos + 32 + data_size];
+            match type_id {
+                3 => {
+                    assert_eq!(&payload[..8], b"\x89PNG\r\n\x1a\n");
+                    icon_ids.push(name_id);
+                }
+                14 => {
+                    assert_eq!(name_id, 1);
+                    group_payload = Some(payload);
+                }
+                other => panic!("unexpected Win32 resource type {other}"),
+            }
+            pos += header_size + data_size;
+            while !pos.is_multiple_of(4) {
+                assert_eq!(res[pos], 0);
+                pos += 1;
+            }
+        }
+        assert_eq!(icon_ids, vec![1, 2, 3, 4, 5, 6, 7]);
+        let group = group_payload.expect("RT_GROUP_ICON present");
+        assert_eq!(u16::from_le_bytes(group[0..2].try_into().unwrap()), 0);
+        assert_eq!(u16::from_le_bytes(group[2..4].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(group[4..6].try_into().unwrap()), 7);
+        assert_eq!(group.len(), 6 + 7 * 14);
+        let dims: Vec<u16> = (0..7)
+            .map(|i| {
+                let entry = &group[6 + i * 14..6 + (i + 1) * 14];
+                let w = if entry[0] == 0 {
+                    256
+                } else {
+                    u16::from(entry[0])
+                };
+                let planes = u16::from_le_bytes([entry[4], entry[5]]);
+                let nid = u16::from_le_bytes([entry[12], entry[13]]);
+                assert_eq!(planes, 1);
+                assert_eq!(nid, (i + 1) as u16);
+                w
+            })
+            .collect();
+        assert_eq!(dims, vec![16, 24, 32, 48, 64, 128, 256]);
+    }
 }
+
+#[cfg(test)]
+#[path = "../build_icon.rs"]
+mod build_icon;
