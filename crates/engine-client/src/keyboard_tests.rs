@@ -237,7 +237,13 @@ fn clock_generation_selector_wraps_and_starts_a_long_run() {
     assert_eq!(window.get_training_generations(), 64);
     activate("training.generations.next");
     assert_eq!(window.get_training_generations(), 1);
-    activate("training.recipe.previous");
+    for _ in 0..7 {
+        activate("training.recipe.previous");
+        if window.get_training_recipe() == crate::duck_training::RECIPE {
+            break;
+        }
+    }
+    assert_eq!(window.get_training_recipe(), crate::duck_training::RECIPE);
     assert_eq!(window.get_training_generations(), 8);
     // A Clock run starts from Auto-start's population, and the arrows step from it.
     assert_eq!(window.get_training_population(), 50);

@@ -1638,6 +1638,7 @@ impl View {
                     .playing
                     .iter_mut()
                     .flatten()
+                    .filter(|p| !p.terminal())
                     .map(Playback::available_steps)
                     .min()
                     .unwrap_or(0)
