@@ -532,11 +532,11 @@ impl SurfaceSortieState {
             && (f.smelting || (f.ore_ready && !matches!(o.hand, Some(SurfaceHand::Holding { .. }))))
         {
             return Some(if f.smelting {
-                HudPrompt::new("Smelting base mineral ingot (+25)", "Keep holding RB / J")
+                HudPrompt::new("Smelting base minerals (+25)", "Keep holding RB / J")
                     .progress(f.progress)
             } else {
                 HudPrompt::new(
-                    "Foundry ready · +25 base minerals",
+                    "Foundry ready (+25 minerals)",
                     "Stand beside foundry hearth · hold RB / J for 1.5 s (75 kg ORE)",
                 )
             });
@@ -918,7 +918,7 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
         if pad.orbital_target {
             if pad.orbital_ready {
                 return HudPrompt::new(
-                    format!("AIRLOCK READY  {:.1} m", pad.target_distance),
+                    format!("{tag}AIRLOCK READY · {:.0} m", pad.target_distance),
                     format!(
                         "Press X / B to board starship · Rel {:.1} m/s",
                         pad.target_rel_speed
@@ -927,22 +927,19 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
             }
             if !pad.harnessed {
                 return HudPrompt::new(
+                    format!("{tag}ORBITAL EVA · {:.0} m", pad.target_distance),
                     format!(
-                        "ORBITAL EVA  {:.1} m · {:.1} m/s",
-                        pad.target_distance, pad.target_rel_speed
+                        "Rel {:.1} m/s · A/D + Space RCS · X / B boards (<5 m)",
+                        pad.target_rel_speed
                     ),
-                    "A/D + Space suit RCS · X / B boards within 5 m & 8 m/s · R restarts",
                 );
             }
             if pad.burning {
                 return HudPrompt::new(
+                    format!("{tag}Orbital burn · {:.0} m", pad.height.max(0.)),
                     format!(
-                        "Orbital burn  {:.0} m · Ship {:.0} m",
-                        pad.height.max(0.),
-                        pad.target_distance
-                    ),
-                    format!(
-                        "{:.0}/{:.0} kg fuel · D pitches CW · Release K for MECO",
+                        "Ship {:.0} m · {:.0}/{:.0} kg fuel · D pitches CW · Release K",
+                        pad.target_distance,
                         pad.tank.fuel * 1000.,
                         pad.tank.capacity * 1000.
                     ),
@@ -950,14 +947,10 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
                 .progress(fuel_frac);
             }
             return HudPrompt::new(
+                format!("{tag}Orbital coast · {:.0} m", pad.height.max(0.)),
                 format!(
-                    "Orbital coast  {:.0} m · Ship {:.0} m",
-                    pad.height.max(0.),
-                    pad.target_distance
-                ),
-                format!(
-                    "Rel {:.1} m/s · Tap S / Down near apogee to separate for EVA",
-                    pad.target_rel_speed
+                    "Ship {:.0} m · Rel {:.1} m/s · Tap S / Down near apogee for EVA",
+                    pad.target_distance, pad.target_rel_speed
                 ),
             );
         }
@@ -1014,22 +1007,22 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
     }
     if pad.hand.is_some() {
         let title = if pad.foundry.is_some_and(|f| f.anchoring) {
-            "Anchoring field foundry to rock".to_string()
+            "Anchoring field foundry".to_string()
         } else if let Some(recipe) = pad
             .foundry
             .filter(|f| f.smelting)
             .and_then(|f| f.active_recipe)
         {
-            format!("Smelting {}", recipe.label())
+            format!("Smelting {}", recipe.short_label())
         } else if pad.anchoring_sill {
-            "Anchoring rail sill to rock".to_string()
+            "Anchoring rail sill".to_string()
         } else if pad.bolting_gantry {
-            "Bolting gantry structure".to_string()
+            "Bolting gantry".to_string()
         } else if pad.locking_sled {
             "Locking crawler sled".to_string()
         } else if pad.pressing_fuel {
             if pad.isru_mode {
-                "Pressing 75 kg ore propellant".to_string()
+                "Pressing 75 kg ore fuel".to_string()
             } else {
                 "Pressing 75 kg propellant".to_string()
             }
@@ -1047,7 +1040,7 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
                     format!(
                         "{tag}{}",
                         if pad.broken {
-                            "Re-anchor field foundry"
+                            "Re-anchor foundry"
                         } else {
                             "Anchor field foundry"
                         }
@@ -1061,7 +1054,7 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
                 format!(
                     "{tag}{}",
                     if pad.broken {
-                        "Re-anchor left rail sill"
+                        "Re-anchor left sill"
                     } else {
                         "Anchor left rail sill"
                     }
@@ -1074,7 +1067,7 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
                 format!(
                     "{tag}{}",
                     if pad.broken {
-                        "Re-anchor right rail sill"
+                        "Re-anchor right sill"
                     } else {
                         "Anchor right rail sill"
                     }
@@ -1088,13 +1081,19 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
         {
             if !f.bed_clear {
                 return HudPrompt::new(
-                    format!("{tag}Clear hearth to cast {}", recipe.label()),
-                    "Step onto left rail sill beside foundry · hold RB / J for 1.5 s",
+                    format!("{tag}Clear hearth"),
+                    format!(
+                        "Step onto left rail sill to cast {} · hold RB / J for 1.5 s",
+                        recipe.label()
+                    ),
                 );
             }
             return HudPrompt::new(
-                format!("{tag}Smelt & cast {}", recipe.label()),
-                "Stand beside foundry hearth · hold RB / J for 1.5 s (75 kg ORE -> steel)",
+                format!("{tag}Smelt {}", recipe.short_label()),
+                format!(
+                    "Stand beside hearth for {} · hold RB / J for 1.5 s (75 kg ORE)",
+                    recipe.label()
+                ),
             );
         }
         if let Some(f) = pad.foundry
@@ -1112,12 +1111,15 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
             let have_loose_ore = pad.feedstock_count > pad.ore_on_gantry;
             if have_loose_ore {
                 return HudPrompt::new(
-                    format!("{tag}Feed foundry for {}", recipe.label()),
-                    "Grip 75 kg ore boulder (Down / S) · stage on foundry hearth",
+                    format!("{tag}Feed ORE: {}", recipe.short_label()),
+                    format!(
+                        "Grip 75 kg ore (Down / S) · stage on hearth for {}",
+                        recipe.label()
+                    ),
                 );
             }
             return HudPrompt::new(
-                format!("{tag}Quarry golden ORE for {}", recipe.label()),
+                format!("{tag}Mine ORE: {}", recipe.short_label()),
                 format!(
                     "Mine golden ORE vein left of foundry with RT / E (2 cells = 75 kg · {} cast)",
                     f.casts_completed
@@ -1127,26 +1129,26 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
         if pad.scratch_pad {
             if pad.piers[0].is_none() {
                 return HudPrompt::new(
-                    format!("{tag}Erect front gantry pier (72 kg)"),
-                    "Carry crib pier onto left sill stop mark · hold RB / J for 1 s",
+                    format!("{tag}Erect front pier"),
+                    "Carry 72 kg crib pier onto left sill stop mark · hold RB / J for 1 s",
                 );
             }
             if pad.piers[1].is_none() {
                 return HudPrompt::new(
-                    format!("{tag}Erect rear gantry pier (72 kg)"),
-                    "Carry rear crib pier onto left sill mark · hold RB / J for 1 s",
+                    format!("{tag}Erect rear pier"),
+                    "Carry 72 kg rear pier onto left sill mark · hold RB / J for 1 s",
                 );
             }
             if !pad.deck_bolted {
                 return HudPrompt::new(
-                    format!("{tag}Hoist 3.1 m alloy truss deck (72 kg)"),
-                    "Launch truss girder across both bolted piers · hold RB / J for 1 s",
+                    format!("{tag}Hoist truss deck"),
+                    "Place 3.1 m alloy truss across both piers · hold RB / J for 1 s",
                 );
             }
         }
         if !pad.trench_clear || pad.trench_depth < 2.15 {
             return HudPrompt::new(
-                format!("{tag}Excavate blast trench  {:.1}/2.2 m", pad.trench_depth),
+                format!("{tag}Dig trench {:.1}/2.2 m", pad.trench_depth),
                 "Stand on right rim · aim down · hold RT / E (Y / T cycles width)",
             )
             .progress((pad.trench_depth / 2.2).clamp(0., 1.));
@@ -1154,8 +1156,8 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
         if pad.isru_mode && !pad.airborne && !pad.harnessed {
             if !pad.tank_on_gantry {
                 return HudPrompt::new(
-                    "Salvage 45 kg heavy tank",
-                    "Grip tank on bare rock (Down / S) · jetpack-lift onto gantry deck",
+                    format!("{tag}Airlift heavy tank"),
+                    "Grip 45 kg tank on rock (Down / S) · jetpack-lift onto gantry deck",
                 );
             }
             let needed = ((pad.tank.capacity - pad.tank.fuel) / 0.075).round() as usize;
@@ -1163,15 +1165,12 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
                 let loose_ground_ore = pad.feedstock_count > pad.ore_on_gantry;
                 if loose_ground_ore {
                     return HudPrompt::new(
-                        format!(
-                            "Airlift 75 kg ore boulder  {}/{}",
-                            pad.ore_on_gantry, needed
-                        ),
-                        "Grip mined ore (Down / S) · jetpack-lift onto gantry left of tank",
+                        format!("{tag}Airlift ore {}/{}", pad.ore_on_gantry, needed),
+                        "Grip 75 kg ore (Down / S) · jetpack-lift onto gantry left of tank",
                     );
                 }
                 return HudPrompt::new(
-                    format!("Quarry golden ore vein  {}/{}", pad.ore_on_gantry, needed),
+                    format!("{tag}Mine fuel ore {}/{}", pad.ore_on_gantry, needed),
                     "Mine golden ORE beside left sill with RT / E (2 cells = 75 kg boulder)",
                 );
             }
@@ -1185,7 +1184,7 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
             if pad.orbital_target {
                 if pad.launch_window_open {
                     return HudPrompt::new(
-                        format!("{tag}WINDOW OPEN · Ship {:.0} m", pad.target_distance),
+                        format!("{tag}WINDOW OPEN · {:.0} m", pad.target_distance),
                         format!(
                             "Hold X / K to ignite ({:.0} kg) · D pitches CW · S unlatches",
                             pad.tank.fuel * 1000.
@@ -1195,7 +1194,7 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
                 }
                 return HudPrompt::new(
                     format!(
-                        "{tag}Launch window in {:.0} s · Ship {:.0} m",
+                        "{tag}Window in {:.0} s · {:.0} m",
                         pad.launch_window_eta.ceil(),
                         pad.target_distance
                     ),
@@ -1228,25 +1227,25 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
     if !pad.sled_locked {
         if pad.exhaust_clear {
             return HudPrompt::new(
-                "Sled over trench",
+                format!("{tag}Lock crawler sled"),
                 "Stand beside right runner · hold RB / J for 1 s to lock",
             );
         }
         return HudPrompt::new(
-            "Roll crawler sled",
+            format!("{tag}Roll crawler sled"),
             "135 kg booster won't lift · Down / S grips sled handle · push left to gantry",
         );
     }
     if !pad.mounted {
         return HudPrompt::new(
-            "Mount dry 45 kg tank",
-            "Hop onto gantry · Down / S slides tank onto booster · RB / J clamps",
+            format!("{tag}Mount heavy tank"),
+            "Hop onto gantry · Down / S slides 45 kg tank onto booster · RB / J clamps",
         );
     }
     if pad.tank.fuel < pad.tank.capacity - 1e-4 && pad.feedstock_count > 0 {
         return HudPrompt::new(
             format!(
-                "Fuel  {:.0}/{:.0} kg",
+                "{tag}Fuel {:.0}/{:.0} kg",
                 pad.tank.fuel * 1000.,
                 pad.tank.capacity * 1000.
             ),
@@ -1254,7 +1253,7 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
         );
     }
     HudPrompt::new(
-        "Board crew deck",
+        format!("{tag}Board crew deck"),
         "Hop atop the heavy tank, center boots, and hold RB / J to latch harness",
     )
 }

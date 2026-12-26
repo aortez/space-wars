@@ -92,6 +92,16 @@ impl FoundryRecipe {
             Self::MineralIngot => "Base mineral ingot (+25 minerals)",
         }
     }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::FrontPier => "front pier",
+            Self::RearPier => "rear pier",
+            Self::TrussDeck => "truss deck",
+            Self::HeavyTank => "heavy tank",
+            Self::MineralIngot => "base minerals",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
