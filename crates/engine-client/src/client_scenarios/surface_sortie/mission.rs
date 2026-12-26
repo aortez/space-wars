@@ -830,7 +830,7 @@ impl ClientScenario for MaterialMissionClientScenario {
         };
         let drag = self.sortie.state.last_step_metrics().drag;
         let profiles = self.sortie.state.atmosphere_profiles();
-        let air_line = if self.registration.id != MATCH_REGISTRATION.id {
+        let mut air_line = if self.registration.id != MATCH_REGISTRATION.id {
             String::new()
         } else if profiles.is_empty() {
             "\nmatch_atmospheres=off".to_owned()
@@ -857,6 +857,20 @@ impl ClientScenario for MaterialMissionClientScenario {
                 drag.elapsed.as_micros(),
             )
         };
+        if scenario_spacewars::atmosphere::profiling::enabled() {
+            use std::fmt::Write;
+            let counts = self.sortie.state.air_workload();
+            let _ = write!(
+                air_line,
+                "\nair_bodies={}\nair_debris={}\nair_loose_cells={}\nair_fragments={}\nair_removed_cells={}\nair_deposited_cells={}",
+                counts.bodies,
+                counts.debris,
+                counts.loose,
+                counts.fragments,
+                counts.removed,
+                counts.deposited
+            );
+        }
         let water_line =
             self.sortie
                 .state

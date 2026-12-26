@@ -842,6 +842,7 @@ fn draw_atmospheres(
     view: Option<engine_common::RenderRect>,
 ) {
     use crate::atmosphere::Profile;
+    let _timer = crate::atmosphere::profiling::BANDS.start();
     let Ok(field) = state.atmosphere_field() else {
         return;
     };
