@@ -228,6 +228,20 @@ fn position(roots: &RootUptake<'_>, cell: [i32; 2]) -> Vec2 {
         .unwrap()
 }
 
+// The interpolated rim can pass through either half of a cell. Check
+// shoreline clearance at the same position used for light, damage and drawing.
+fn projected_local(r: &RootUptake<'_>, cell: [i32; 2], up: [i32; 2], local: Vec2) -> Vec2 {
+    let offset = vector(up) * 0.5;
+    r.geometry
+        .project_source_surface(
+            r.terrain,
+            CellCoord::new(cell[0] - up[0], cell[1] - up[1]),
+            local - offset,
+            vector(up),
+        )
+        .map_or(local, |(foot, _)| foot + offset)
+}
+
 fn biological_up(
     world: &SpacewarsState,
     roots: &RootUptake<'_>,

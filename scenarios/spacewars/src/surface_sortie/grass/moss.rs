@@ -264,6 +264,7 @@ impl Bed {
             )
             .unwrap();
             let support = r.assembly.plant_support();
+            let motion = r.world.motion(r.assembly.body()).unwrap();
             let count = if wanted == SOIL.id { 2 } else { CANDIDATES };
             let first = random_range_f32(&mut rng, 0., count as f32) as usize;
             let mut placed = false;
@@ -313,8 +314,10 @@ impl Bed {
                     })
                     || (0..2).any(|j| {
                         let c = site.cell(j, 1);
-                        let point = position(&r, [c.x, c.y]);
-                        flag.is_some_and(|f| f.distance_to(r.terrain.cell_center(c)) < 3.)
+                        let local =
+                            projected_local(&r, [c.x, c.y], site.up, r.terrain.cell_center(c));
+                        let point = motion.position + local.rotate_radians(motion.angle);
+                        flag.is_some_and(|f| f.distance_to(local) < 3.)
                             || garrison.is_some_and(|g| g.distance_to(point) < 7.)
                             || world
                                 .ships

@@ -9,7 +9,14 @@ fn ordinary(seed: u64) -> SurfaceSortieState {
 
 #[test]
 fn sparse_patches_preserve_ore_surface_and_spawns_and_start_with_finite_stores() {
-    for seed in (0..16).chain([42]) {
+    #[cfg(feature = "plant-qualification")]
+    let seeds = 0..128;
+    #[cfg(not(feature = "plant-qualification"))]
+    let seeds = (0..16).chain([23, 42, 79]);
+    let surveyed = seeds.clone().count();
+    let mut full = 0;
+    let mut max_refusals = 0;
+    for seed in seeds {
         let mut game = ordinary(seed);
         let mut plain = game.clone();
         let mut grass = game.clone();
@@ -23,6 +30,13 @@ fn sparse_patches_preserve_ore_surface_and_spawns_and_start_with_finite_stores()
         assert_ne!(setup.hash, control.hash);
         let pairs = setup.moss.len();
         assert!((2..=3).contains(&pairs), "seed {seed} {setup:?}");
+        full += usize::from(pairs == 3);
+        max_refusals = max_refusals.max(setup.moss_rejected_sites);
+        if seed == 79 {
+            // Both grass beds face the reserved approach. The rock sites remain available.
+            assert_eq!(pairs, 2);
+            assert!(setup.moss.iter().all(|p| p.material == ROCK.0));
+        }
         assert!(setup.moss_rejected_sites + pairs <= 522);
         assert_eq!(
             setup
@@ -90,7 +104,8 @@ fn sparse_patches_preserve_ore_surface_and_spawns_and_start_with_finite_stores()
                 assert!(
                     !game
                         .world
-                        .is_world_point_wet(patch.planet, t.pose.position, 0.5)
+                        .is_world_point_wet(patch.planet, t.pose.position, 0.5),
+                    "wet moss on seed {seed} at {patch:?}"
                 );
                 let s = m.surfaces.iter().find(|s| s.tissue == *id).unwrap();
                 assert_eq!(s.material, patch.material);
@@ -127,6 +142,9 @@ fn sparse_patches_preserve_ore_surface_and_spawns_and_start_with_finite_stores()
             plain.seat_owned_planet_counts()
         );
     }
+    println!("{full}/{surveyed} worlds with three moss pairs, at most {max_refusals} refusals");
+    // Keep three pairs typical without forcing the last patch onto unsuitable ground.
+    assert!(full * 10 >= surveyed * 9);
 }
 
 #[test]
@@ -159,6 +177,9 @@ fn light_drives_paid_growth_in_a_match_and_short_nights_are_survivable() {
     let mut saw_night = false;
     let mut paid = 0;
     let mut peak = 0;
+    let mut moss_cells = 2 * start.moss.len();
+    let mut moss_cost = 0;
+    let mut shaded = false;
     for second in 1..=60 {
         advance(&mut game, 60);
         let o = game.grass_observation().unwrap();
@@ -168,11 +189,31 @@ fn light_drives_paid_growth_in_a_match_and_short_nights_are_survivable() {
         assert_eq!(light.step, second * 60);
         saw_day |= o.energy > 0;
         saw_night |= o.energy == 0 && o.tissues.iter().any(|t| t.shade_seconds > 0);
+        let m = o.moss.as_ref().unwrap();
+        if m.surfaces.len() > moss_cells {
+            assert_eq!(m.surfaces.len(), moss_cells + 1);
+            assert_eq!(o.growth, [20; 3]);
+            moss_cells += 1;
+            moss_cost += 20;
+        }
+        assert!(m.surfaces.len() <= 21 && m.neighbor_checks <= 84);
+        for patch in &start.patches {
+            let body = Some(physics::planet_entity(patch.planet).value());
+            assert!(o.tissues.iter().filter(|t| t.support == body).count() <= 21);
+        }
+        shaded |= o
+            .tissues
+            .iter()
+            .any(|t| t.role == Role::Moss && t.shade_seconds > 0);
         paid += o.growth[2];
         peak = peak.max(o.tissues.iter().filter(|t| t.role == Role::Shoot).count());
         assert!(o.tissues.len() <= 42 && o.tissues.iter().all(|t| t.health == 100));
         assert_eq!(game.match_planting(), Some(&start));
     }
+    let o = game.grass_observation().unwrap();
+    assert_eq!(o.tissues.len(), 42);
+    assert!(shaded && moss_cost > 0 && paid > moss_cost);
+    assert!(o.moss.unwrap().simultaneous > 0);
     assert!(
         saw_day && saw_night && peak > 6 && paid > 0,
         "{saw_day} {saw_night} {peak} {paid}"
@@ -279,15 +320,22 @@ fn dense_cut_pairs_use_the_same_ground_and_keep_one_clock() {
         if let Some(mode) = mode {
             off.enable_dirt_mode(mode);
         }
+        let mut grass = off.clone();
+        grass.enable_grass_control();
         let mut on = off.clone();
         on.enable_match_plants();
+        assert_eq!(
+            grass.match_planting().unwrap().patches,
+            on.match_planting().unwrap().patches
+        );
+        assert!(grass.grass_observation().unwrap().moss.is_none());
         let patch = &on.match_planting().unwrap().patches[1];
         assert_eq!(
             (patch.planet, patch.origin, patch.up),
             (0, [36, 2], [0, -1])
         );
         let initial = off.terrain_diagnostics().occupied_cells;
-        for state in [&mut off, &mut on] {
+        for state in [&mut off, &mut grass, &mut on] {
             assert!(state.queue_qualification_cut().is_err());
             advance(state, 1800);
             if let Some(o) = state.grass_observation() {
@@ -315,6 +363,10 @@ fn dense_cut_pairs_use_the_same_ground_and_keep_one_clock() {
         assert_eq!(
             off.terrain_diagnostics().occupied_cells,
             on.terrain_diagnostics().occupied_cells
+        );
+        assert_eq!(
+            grass.terrain_diagnostics().motion_hash,
+            on.terrain_diagnostics().motion_hash
         );
         assert!(off.grass_profile().is_none() && off.world.grass_damage.is_none());
         let p = on.grass_profile().unwrap();
@@ -380,4 +432,103 @@ fn identical_controls_over_the_same_soil_keep_the_same_flight_and_shot_history()
         game.terrain_diagnostics().motion_hash,
         control.terrain_diagnostics().motion_hash
     );
+}
+
+#[test]
+fn a_match_cut_carries_the_soil_pair_on_the_broken_bank() {
+    let mut game = ordinary(42);
+    game.enable_match_plants();
+    let sites = game.match_planting().unwrap().clone();
+    let mat = &sites.moss[0];
+    assert_eq!(
+        (mat.planet, mat.origin, mat.material),
+        (0, [39, 1], SOIL.id.0)
+    );
+    advance(&mut game, 1800);
+    let before = game.grass_observation().unwrap();
+    // Mirror the qualification cut to free the bank carrying the moss.
+    for ((a, b), (c, d)) in [((36, 1), (36, 4)), ((36, 4), (40, 4)), ((40, 4), (40, 1))] {
+        game.world
+            .queue_planet_edit(
+                0,
+                TerrainEdit {
+                    brush: Brush::Capsule {
+                        start: CellCoord::new(a, b),
+                        end: CellCoord::new(c, d),
+                        radius: 0,
+                    },
+                    mode: EditMode::Remove,
+                },
+            )
+            .unwrap();
+    }
+    advance(&mut game, 1);
+    let o = game.grass_observation().unwrap();
+    let piece = game.world.terrain_fragments().next().unwrap().id().value();
+    for id in &mat.tissues {
+        let t = o.tissues.iter().find(|t| t.id == *id).unwrap();
+        assert_eq!(t.support, Some(piece));
+        assert_eq!(
+            t.stores,
+            before.tissues.iter().find(|t| t.id == *id).unwrap().stores
+        );
+    }
+    assert!(o.connections.contains(&(mat.tissues[0], mat.tissues[1])));
+    assert!(o.severed > 0 && o.detached > 0 && o.tissues.len() == 42);
+    advance(&mut game, 59);
+    let ledger = game.grass.as_ref().unwrap().plants.observe().ledger;
+    for id in &mat.tissues {
+        assert_eq!(ledger.surfaces[id].offered, [2, 2, 0]);
+    }
+    assert!(game.terrain_diagnostics().issues.is_empty());
+}
+
+#[test]
+fn a_beam_across_a_match_bed_hits_moss_and_grass_without_spending_twice() {
+    let mut game = ordinary(42);
+    game.enable_match_plants();
+    advance(&mut game, 1);
+    let before = game.grass_observation().unwrap();
+    let id = game.match_planting().unwrap().moss[0].tissues[0];
+    let mat = before.tissues.iter().find(|t| t.id == id).unwrap();
+    // The two feet can sit at different heights on an interpolated rim.
+    // Aim through the center of each soft section.
+    let shoot = before
+        .tissues
+        .iter()
+        .find(|t| t.support == mat.support && t.role == Role::Shoot)
+        .unwrap();
+    let center = mat.pose.position - mat.pose.up * 0.33;
+    let direction = (shoot.pose.position - shoot.pose.up * 0.15 - center).normalized();
+    let head = center - direction * 0.25;
+    damage_tests::pulse(&mut game, head, direction);
+    let o = game.grass_observation().unwrap();
+    assert!(
+        o.tissues
+            .iter()
+            .any(|t| t.role == Role::Shoot && t.health == 0)
+    );
+    assert!(o.tissues.iter().any(|t| t.id == id && t.health == 0));
+    // Established shoots are size two. Each cushion is size one.
+    let dead = o.tissues.iter().filter(|t| t.health == 0);
+    assert_eq!(o.damage.failures, dead.clone().count() as u64);
+    let size: u16 = dead.map(|t| t.size).sum();
+    // A connected group redistributes its finite pool at each failure.
+    // Account for the entire group, including the surviving members.
+    for (i, lost) in o.damage.loss.into_iter().enumerate() {
+        let stores =
+            |snapshot: &GrassObservation| snapshot.tissues.iter().map(|t| t.stores[i]).sum::<u64>();
+        assert!(lost > 0);
+        assert_eq!(stores(&before), stores(&o) + lost);
+    }
+    assert!(
+        (o.damage.laser_work - 0.03 * f64::from(size)).abs() < 1e-6,
+        "{:?}, size {size}",
+        o.damage
+    );
+    damage_tests::pulse(&mut game, head, direction);
+    assert_eq!(game.grass_observation().unwrap().damage, o.damage);
+    for t in before.tissues.iter().filter(|t| t.support != mat.support) {
+        assert!(o.tissues.contains(t));
+    }
 }

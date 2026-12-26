@@ -169,3 +169,82 @@ fn a_tank_flattens_exposed_moss_and_grass_on_the_rotating_bed() {
         }
     }
 }
+
+#[test]
+fn both_match_views_show_moss_next_to_the_grass_on_the_ledge() {
+    let frames = std::env::var_os("SPACEWARS_MATCH_MOSS_FRAMES").map(std::path::PathBuf::from);
+    if let Some(dir) = &frames {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let output = std::env::var_os("SPACEWARS_MOSS_ARTIFACTS").map(std::path::PathBuf::from);
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    state.enable_seeded_atmospheres(42);
+    state.enable_seeded_planet_water(42);
+    state.enable_dirt_mode(engine_common::DirtMode::Angular);
+    state.enable_match_plants();
+    let id = state.match_planting().unwrap().moss[0].tissues[0];
+    let mut pool = engine_common::RenderPointPool::new(1 << 20);
+    let dt = Duration::from_nanos(16_666_667);
+    // Five samples per second through growth, then every physics step
+    // for the two seconds following the optional qualification cut.
+    let ticks = (0..=1800).step_by(12).chain(1801..=1920);
+    for (index, tick) in ticks.enumerate() {
+        let checkpoint = matches!(tick, 0 | 1800 | 1920);
+        if !checkpoint && frames.is_none() {
+            continue;
+        }
+        while state.tick() < tick {
+            SurfaceSortieScenario::step(&mut state, &[], dt);
+        }
+        let bed = state.grass_observation().unwrap();
+        let mat = bed.tissues.iter().find(|t| t.id == id).unwrap().pose;
+        let right = engine_core::Vec2::new(mat.up.y, -mat.up.x);
+        let p = mat.position + right * 2.5 + mat.up * 0.45;
+        let camera = Camera2::with_rotation(
+            RenderPoint::new(p.x, p.y),
+            6.6,
+            Camera2::rotation_for_up(mat.up.x, mat.up.y),
+        );
+        for (player, w, h) in [(0, 800., 480.), (1, 1024., 768.)] {
+            let view = Some(RenderPoint::new(w, h));
+            let frame =
+                SurfaceSortieScenario::player_frame_with_camera(&state, player, camera, view);
+            let mut retained = SurfaceSortieScenario::player_frame_deferred(
+                &state, player, camera, view, &mut pool,
+            );
+            retained.materialize_retained_groups();
+            assert!(frame.layers == retained.layers);
+            let image = raster(&frame, Viewport::new(w, h));
+            if checkpoint && let Some(dir) = &output {
+                write_png(&dir.join(format!("match-moss-{tick}-{player}.png")), &image);
+            }
+            if player == 0
+                && let Some(dir) = &frames
+            {
+                write_png(&dir.join(format!("ledge-{index:03}.png")), &image);
+                println!(
+                    "ledge {index} {tick} {} {}",
+                    bed.tissues.len(),
+                    bed.moss.as_ref().unwrap().surfaces.len()
+                );
+            }
+            let green = image
+                .as_slice()
+                .iter()
+                .filter(|p| p.r < 55 && p.g > 90 && p.b > 80)
+                .count();
+            assert!(
+                green > 300,
+                "{green} moss pixels at {tick} for player {player}"
+            );
+        }
+        assert_eq!(state.grass_observation().unwrap(), bed);
+        #[cfg(feature = "plant-qualification")]
+        if tick == 1800 {
+            state.queue_qualification_cut().unwrap();
+        }
+    }
+}
