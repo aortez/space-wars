@@ -373,6 +373,10 @@ cargo run --locked --release -p engine-client -- --scenario spacewars-classic --
 
 ## Validation and remaining work
 
+The match assigns [planetary atmosphere profiles](design/spacewars-atmospheres.md)
+from its seed. Flight and visuals are unchanged while the field and drag
+calculation are being tested.
+
 Client contracts cover all four seat combinations, pad ownership/disconnection,
 rejection of direct human actions for bot seats, paused policy updates, bot HUD
 labels, same-seed restart and saved-setting migration. Host checks cover the

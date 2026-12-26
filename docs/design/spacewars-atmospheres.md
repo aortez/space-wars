@@ -1,0 +1,101 @@
+# Planetary atmospheres
+
+The normal material match assigns atmospheres when the client creates the
+world. The field and drag calculation are available to fixtures. Live flight
+integration (#432), drawing and settings (#433) come next. Classic, labs
+and historical comparisons still start in vacuum.
+
+## Profiles and sampling (#430)
+
+Each planet keeps its profile at its stable `PlanetId` index in
+`SpacewarsState`. The V1 defaults are simulation values for flight trials.
+
+| Profile | Height above nominal radius (m) | Surface density (t/m³) | Display color |
+| --- | ---: | ---: | --- |
+| Airless | 0 | 0 | transparent |
+| Thin | 23 | 0.02045 | `#8bbfff` |
+| Thick | 39 | 0.0625 | `#ffc17e` |
+
+A private generator seeded with the match seed XOR `0x4149525f42414701`
+shuffles a bag of all three profiles and repeats with fresh bags as needed.
+A small system takes a prefix. A rematch repeats the assignment. Clones
+carry the profile array. Off leaves the array empty. Layout, spawns and
+water use their own streams. Color and ownership never enter the calculation.
+
+Build one `AtmosphereField` per frame. For the upcoming step use
+`SpacewarsState::atmosphere_field(dt)` after scheduling kinematic poses.
+Observers use zero for the completed frame. Each layer follows the actual
+Rapier body. At point `p` the air velocity is the body's center-of-mass
+velocity plus angular velocity times the perpendicular to `p − COM`.
+This distinction matters when carving a lake moves the center of mass.
+Calm air has no extra wind.
+
+For altitude `h = |p − center| − radius`, set
+`u = clamp(1 − h / height, 0, 1)`. Density is
+`surface_density × u² × (3 − 2u)`. This reaches zero with zero slope at
+the outer edge. The floor stays at surface density even in excavations and
+sealed cavities. There is no gas flow through terrain. Airless contributes
+nothing. In overlaps we add densities and take the density-weighted mean
+velocity, so each object receives one sample and one response.
+
+The field stores at most 99 layers. Sampling scans them in planet order
+without allocation, rejects distant layers by squared distance and records
+positive contributors in a 128-bit mask. A vacuum sample has zero density,
+zero velocity and no sources. Invalid steps, missing bodies, invalid planet
+frames or nonfinite query points return a field error.
+
+## Translational drag (#431)
+
+Use the [world scale](world-scale.md) and the
+[represented thickness convention](material-damage.md#units-and-geometry).
+The default is one meter into the screen and a dimensionless blunt-body
+coefficient `Cd = 1`. Both are explicit `DragModel` inputs. A body's
+projected area `A` in m² is its width perpendicular to the relative flow
+times this thickness. Mass `m` in tonnes comes from Rapier.
+
+For air density `ρ` and relative velocity `v = v_body − v_air` in m/s,
+
+```text
+F = −0.5 ρ Cd A |v| v
+x = 0.5 ρ Cd A |v| dt / m
+J = −m v x / (1 + x)
+```
+
+`drag_impulse` computes the exact impulse `J` for fixed air and attitude
+over `dt` seconds using double precision intermediates. With drag alone
+the remaining relative speed is `|v| / (1 + x)`. A tailwind can increase
+world speed. Dissipated relative kinetic energy never supplies damage or
+an impact source.
+
+`PhysicsWorld::apply_air_drag` samples once at the center of mass and
+applies the impulse there before the solver step. It preserves accumulated
+forces, constraints and locked axes. It skips sleeping, disabled and
+non-dynamic bodies. The adapter checks the solver's single precision
+velocity update, rounding the impulse toward zero by up to three floats
+if it would cross the air velocity. Invalid inputs or an unrepresentable
+response return a drag error before applying anything.
+
+Keep one `DragGeometry` per participant. Solid collider shapes and their
+local poses key a cache of points and rounding radii. Replacing the hull,
+moving a foot or cutting a fragment rebuilds it. As for other fields, the
+owner must refresh mass properties after editing geometry. Each query
+projects the current orientation and merges one-dimensional intervals.
+Overlapping parts count once, gaps stay open and sensors contribute nothing.
+For C colliders, P pieces and V points the work is O(C + V + P log P).
+Limits per body are 16,384 colliders, 16,384 pieces and 131,072 points.
+Exceeding any limit rejects the whole query with `GeometryLimit`.
+
+## Reference checks and limits
+
+In a controlled coast, a 31.25 t ship with wings open presents 11 m²
+nose-first. Starting at 100 m/s, 60 drag impulses over one second at
+constant surface density give 100.00 m/s in vacuum, 73.53 in Thin and
+47.62 in Thick. The fixture checks unrounded speeds within 0.0001 m/s.
+A moving-air ball test checks that same tolerance against the analytic
+solution with 1, 30, 60, 120 and 240 steps. The fast-fragment test starts
+at (1,000,000, −500,000) m/s and includes a mass of 10⁻¹⁰ t.
+
+These isolate drag. A single center sample misses variations across a large
+hull and within a fast boundary crossing. Full flight, contact and debris
+workloads still need qualification. V1 omits lift, torque, angular drag,
+sheltering between bodies, wakes, heating and pressure forces.

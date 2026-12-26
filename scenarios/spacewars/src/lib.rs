@@ -4,6 +4,7 @@
 //! collision response, damage, debris, asteroids, weapons, exhaust trails, and
 //! escape pods. Sounds, scoring, and final HUD polish land in later slices.
 
+pub mod atmosphere;
 pub mod bases;
 mod contact_charges;
 pub mod guard_fixture;
@@ -553,6 +554,7 @@ pub struct SpacewarsState {
     pub player_view_heights: Vec<f32>,
     pub last_step_metrics: SpacewarsStepMetrics,
     terrain: terrain::TerrainState,
+    atmospheres: Box<[atmosphere::Profile]>,
     planetary_water: Option<Box<planetary_water::live::SpacewarsWater>>,
     physics: physics::SpacewarsPhysics,
     gravity_solver: GravitySolver,
@@ -1423,6 +1425,7 @@ impl Scenario for SpacewarsScenario {
             last_step_metrics: SpacewarsStepMetrics::default(),
             physics,
             terrain: terrain::TerrainState::default(),
+            atmospheres: Box::default(),
             planetary_water: None,
             gravity_solver: GravitySolver::new(),
             gravity_participants: Vec::new(),
