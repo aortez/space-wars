@@ -73,7 +73,15 @@ impl Bed {
                 let point = |x, y| render_point(p + right * x + up * y);
                 let x = offset + lean;
                 let y = length * h;
-                let fill = if t.health < 50 { fiber } else { color };
+                // Show the last physiological sample, independent of camera
+                // and renderer. A shaded blade is still alive.
+                let fill = if t.health < 50 {
+                    fiber
+                } else if t.shade_ticks > 0 {
+                    RenderColor::rgb(0.25 * color.r, 0.55 * color.g, 0.75 * color.b + 0.18)
+                } else {
+                    color
+                };
                 frame.push_primitive(
                     layer,
                     RenderPrimitive::Polygon(RenderPolygon::filled(

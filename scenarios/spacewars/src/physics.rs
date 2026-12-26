@@ -1587,8 +1587,7 @@ impl SpacewarsPhysics {
 
     fn insert_sun(&mut self, sun: SunState) -> bool {
         let entity = sun_entity();
-        let mut collider =
-            ColliderSpec::ball(collider_id(entity, BODY_SURFACE_ROLE, 0), sun.radius);
+        let mut collider = ColliderSpec::ball(sun_collider(), sun.radius);
         collider.density = 0.0;
         collider.friction = 0.0;
         collider.restitution = PLANET_ELASTICITY;
@@ -2124,6 +2123,10 @@ pub(super) fn spaceport_sensor_id(index: usize) -> ColliderId {
 
 fn world_entity() -> PhysicsId {
     PhysicsId::new(WORLD_ENTITY_VALUE)
+}
+
+pub(super) fn sun_collider() -> ColliderId {
+    collider_id(sun_entity(), BODY_SURFACE_ROLE, 0)
 }
 
 fn sun_entity() -> PhysicsId {

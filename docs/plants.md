@@ -404,12 +404,12 @@ outside #211; no visible presentation or device performance is established here.
 ## Grass on a Spacewars planet (#299)
 
 The [orbiting grass fixture](../scenarios/spacewars/src/surface_sortie/grass.rs)
-starts with one root. In full sun on seed 1, it grew seven shoots in 20
+starts with one root. On seed 1, seven shoots were growing after 30
 simulated seconds. Digging a hole through the original root took out three
 shoots. Four remained connected to soil on the two banks. The gold lines
 show the plant's actual connections in cross-section.
 
-| After 20 seconds | One physics step after excavation |
+| After 30 seconds | One physics step after excavation |
 | --- | --- |
 | ![Seven tufts above the soil and their connected roots](screenshots/spacewars/grass-grown.png) | ![Two tufts remain on either side of the hole](screenshots/spacewars/grass-cut.png) |
 
@@ -430,9 +430,8 @@ original material palette and skip all planting and growth work.
   The shared grass policy starts with 30 units of each resource. A size-two
   root in soil can offer 16 nutrients and 16 water per second, limited by
   available storage. A new root costs six units of each resource, a runner
-  two and a shoot four. These are tuning values. The fixture supplies
-  constant light and independently adjustable nutrient and water fractions
-  for tests. Sunlight and shade follow in #300.
+  two and a shoot four. Tests can vary water and nutrient availability
+  independently. The planet's motion determines when the bed faces the sun.
 - **Attachment.** Roots sample the current material at their cell centers.
   The local direction of growth comes from the shared gravity field and
   the support's completed pose. Removing soil discards unsupported tissue
@@ -453,6 +452,52 @@ The visual test turns the camera view by 180 degrees after simulation and
 compares visible blade coverage in both views. Set `SPACEWARS_GRASS_FRAMES`
 to a separate output directory for a frame every six steps up to the cut.
 At 30 FPS this shows growth at three times simulation speed.
+
+### Sunlight and survival (#300)
+
+On seed 7 the planet spins at 0.015 radians/s and orbits at 0.065 radians/s.
+One turn takes about 419 seconds, one orbit 97 seconds and one solar day
+126 seconds. By 20 seconds the bed had seven shoots. They began shading
+each other as the sun sank. Direct intake fell to zero at 29 seconds.
+At 60 seconds the planet itself blocked every ray. At 97 seconds the first
+shoot saw the sun again. By 107 seconds all seven had recovered to full
+health.
+
+Once per simulated second, after physics and terrain edits and before growth,
+each living shoot gets one [direct light](lighting.md) sample. The ray runs
+from the sunward edge of the shoot toward the sun's center, stopping at the
+near surface of the sun. The visibility test trims up to 1 mm (at most a
+quarter of the segment) only for the named shoot and sun at their respective
+ends. Another surface at the same point still blocks light. Terrain, detached
+fragments, other planets and solid actors can all cast shadows. Shoot and
+runner disks have radius `0.25 × √size` meters. Roots, sensors and display
+geometry cast no shadows.
+
+An unobstructed shoot gets 1,000 units of light and offers eight units of
+energy per size per second. A blocked shoot gets zero. This first model
+omits distance falloff, indirect light and heat. Each unit of root or runner
+size costs one nutrient, one water and one energy per second. Shoots cost
+one nutrient, two water and two energy. A shoot below 250 light has 60 seconds
+of grace, then loses one health per second. Even with six healthy neighbors
+it dies after 160 consecutive seconds in shade. Surviving tissue with enough
+light and paid upkeep recovers ten health per second, up to 100. Roots and
+runners need upkeep but have no light requirement.
+
+`grass_observation()` reports the sample step, sun position, per-shoot ray,
+intensity and blocker ID, plus shade duration and energy intake. A new shoot
+first samples on the next update. Between updates the last reading is at most
+59 physics steps old. Pausing or drawing another view leaves the reading
+and stores unchanged. A missing or invalid sun gives zero intake and a
+diagnostic status. The fixture caps
+the batch at 21 tissues, 2,048 bodies and 2,048 colliders, with the shared
+shape budget. Exceeding a limit or providing invalid geometry rejects the
+whole update and leaves the last completed plant ledger intact.
+
+To export a solar day, set `SPACEWARS_SUN_FRAMES="$out/day"` on the client
+test above and append `--nocapture`. The test writes 378 pairs of orbit and
+ground views at three samples per simulated second. Each `frame` line gives
+the frame number, lit and sampled shoot counts, energy intake and lowest
+health. Playing at 24 FPS shows the day at eight times simulation speed.
 
 ## Paid shoot development runtime (issue #472 checkpoint)
 

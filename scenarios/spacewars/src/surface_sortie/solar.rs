@@ -1,5 +1,31 @@
-//! Solar heat in material combat scenes; collision response stays in the solver.
+//! Sunlight and corona heat from the same Spacewars sun.
 use super::*;
+use engine_core::lighting::{EmissionPoint, LightRay, Receiver};
+use engine_rapier::world::{OpaqueFootprint, light_collider_id};
+
+/// Finite, surface-to-surface direct light. The shared visibility service
+/// trims only the two named surfaces, so adjacent terrain still blocks.
+pub(super) fn sunlight_ray(sun: SunState, disk: OpaqueFootprint) -> Option<(LightRay, Vec2)> {
+    let offset = sun.position - disk.center;
+    let distance = offset.length();
+    if !distance.is_finite() || distance <= disk.radius + sun.radius {
+        return None;
+    }
+    let direction = offset / distance;
+    Some((
+        LightRay {
+            receiver: Receiver {
+                position: disk.center + direction * disk.radius,
+                surface: Some(disk.id),
+            },
+            endpoint: EmissionPoint {
+                position: sun.position - direction * sun.radius,
+                surface: Some(light_collider_id(physics::sun_collider())),
+            },
+        },
+        direction,
+    ))
+}
 
 pub(super) const CORONA_WIDTH: f32 = 24.0;
 const MAX_DAMAGE_FRACTION_PER_SECOND: f32 = 0.20;

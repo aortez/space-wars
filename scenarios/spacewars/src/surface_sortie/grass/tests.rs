@@ -16,6 +16,14 @@ fn fixture(seed: u64) -> SurfaceSortieState {
     SurfaceSortieScenario::init_grass_fixture(seed, None).unwrap()
 }
 
+// Hold the existing planet at local noon to isolate an occluder from sunset.
+fn noon() -> SurfaceSortieState {
+    let mut game = fixture(7);
+    game.motion_preset = SurfaceMotionPreset::Stationary;
+    game.world.planets[0].wrapper_omega = 0.;
+    game
+}
+
 fn origin(state: &SurfaceSortieState) -> CellCoord {
     let [x, y] = state.grass.as_ref().unwrap().grass.origin;
     CellCoord::new(x, y)
@@ -89,17 +97,11 @@ fn admission_is_bounded_repeatable_and_preserves_ore_footings_and_spawns() {
 }
 
 #[test]
-fn orbit_spin_and_three_bearings_have_the_same_paid_growth_in_all_dirt_modes() {
-    let mut bearings = BTreeSet::new();
+fn orbit_and_spin_have_the_same_paid_growth_in_all_dirt_modes() {
     let mut reference = None;
-    for (seed, mode) in [
-        (1, None),
-        (2, Some(DirtMode::Round)),
-        (7, Some(DirtMode::Angular)),
-    ] {
-        let mut state = SurfaceSortieScenario::init_grass_fixture(seed, mode).unwrap();
+    for mode in [None, Some(DirtMode::Round), Some(DirtMode::Angular)] {
+        let mut state = SurfaceSortieScenario::init_grass_fixture(7, mode).unwrap();
         let start = state.grass_observation().unwrap();
-        bearings.insert(state.grass.as_ref().unwrap().grass.up);
         let mut control = state.clone();
         control.grass = None;
         let mut paid = 0;
@@ -144,12 +146,11 @@ fn orbit_spin_and_three_bearings_have_the_same_paid_growth_in_all_dirt_modes() {
             .collect();
         assert_eq!(reference.get_or_insert(history.clone()), &history);
     }
-    assert_eq!(bearings.len(), FACES.len());
 }
 
 #[test]
 fn pause_clone_and_excavation_reconcile_before_further_intake() {
-    let mut state = fixture(1);
+    let mut state = fixture(7);
     advance(&mut state, 1200);
     state.cut_grass_bed().unwrap();
     let before = SurfaceSortieScenario::observe(&state).payload;
@@ -186,7 +187,7 @@ fn pause_clone_and_excavation_reconcile_before_further_intake() {
 
 #[test]
 fn only_real_soil_supplies_roots_and_repeated_samples_do_not_feed_them() {
-    let mut state = fixture(7);
+    let mut state = noon();
     let r = uptake(&state.world, [1000; 2]).unwrap();
     let before = state.grass_observation().unwrap();
     for id in [ROCK, ORE, MaterialId::VOID, SOIL.id] {
@@ -333,7 +334,7 @@ fn obstruction_rejects_the_whole_site_and_also_blocks_new_shoots() {
     let shoot = site.cell(0, 1);
     let clear = |game: &SurfaceSortieState| {
         let r = uptake(&game.world, [1000; 2]).unwrap();
-        Habitat(&r).space_available([shoot.x, shoot.y], Role::Shoot, 1)
+        Habitat(&r, None).space_available([shoot.x, shoot.y], Role::Shoot, 1)
     };
     assert!(clear(&game));
     block(&mut game.world, 90003, o.position + o.up, 0.2);
@@ -376,3 +377,5 @@ fn changing_soil_to_rock_or_replacing_the_body_cannot_revive_the_patch() {
     advance(&mut state, 119);
     assert_eq!(state.grass_observation().unwrap().offered, [0; 3]);
 }
+
+mod sunlight;

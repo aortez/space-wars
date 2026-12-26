@@ -15,6 +15,8 @@ use engine_terrain::{CellCoord, MaterialId, Terrain, TerrainError};
 use terrain::{ORE, ROCK, SOIL};
 
 mod draw;
+mod sunlight;
+pub use sunlight::{ShootLight, SunStatus, Sunlight};
 #[cfg(test)]
 mod tests;
 
@@ -149,6 +151,7 @@ impl SurfaceSortieScenario {
 pub(super) struct Bed {
     grass: Grass,
     plants: Plants,
+    sunlight: Option<Sunlight>,
     availability: [u16; 2],
     revision: u64,
     rejected_sites: usize,
@@ -194,13 +197,12 @@ fn biological_up(
 
 /// The shared habitat tests terrain. The host checks additional bodies only
 /// for new placements, so walking through a tuft cannot uproot it.
-struct Habitat<'a>(&'a RootUptake<'a>);
+struct Habitat<'a>(&'a RootUptake<'a>, Option<&'a Sunlight>);
 
 impl Environment for Habitat<'_> {
     fn exposure(&self, t: &Tissue) -> Exposure {
-        // Controlled full sun until the planetary lighting work in #300.
         Exposure {
-            light: 1000,
+            light: self.1.map_or(0, |s| s.intensity(t.id)),
             ..self.0.exposure(t)
         }
     }
@@ -262,11 +264,12 @@ impl Bed {
         )
         .unwrap();
         grass
-            .plant(&mut plants, &Habitat(&roots))
+            .plant(&mut plants, &Habitat(&roots, None))
             .map_err(|_| TerrainError("grass seed rejected by the habitat"))?;
         Ok(Self {
             grass,
             plants,
+            sunlight: None,
             availability,
             revision: roots.terrain.revision(),
             rejected_sites,
@@ -280,6 +283,7 @@ impl Bed {
         let Some(roots) = uptake(world, self.availability)
             .filter(|r| r.support_valid(Some(self.grass.support), self.grass.origin))
         else {
+            self.sunlight = None;
             self.stale_support += 1;
             self.detach(None);
             return;
@@ -291,8 +295,18 @@ impl Bed {
         if !world.tick.is_multiple_of(TICKS_PER_SECOND) {
             return;
         }
-        let env = Habitat(&roots);
         let before = self.plants.observe();
+        let light = self
+            .sunlight
+            .insert(Sunlight::measure(world, &roots, &before.tissues));
+        // Admission errors cannot earn energy or masquerade as a real night.
+        if matches!(
+            light.status,
+            SunStatus::Capacity | SunStatus::InvalidGeometry
+        ) {
+            return;
+        }
+        let env = Habitat(&roots, Some(light));
         let plan = if let Some(up) = biological_up(world, &roots, self.grass.origin) {
             self.grass.up = up;
             self.grass.plan(&before, &env)
@@ -364,6 +378,8 @@ pub struct GrassObservation {
     pub position: Vec2,
     pub up: Vec2,
     pub tissues: Vec<GrassTissue>,
+    pub sunlight: Option<Sunlight>,
+    pub energy: u64,
     pub contacts: usize,
     pub offered: plants::Resources,
     pub accepted: plants::Resources,
@@ -381,6 +397,7 @@ pub struct GrassTissue {
     pub role: Role,
     pub size: u16,
     pub health: u16,
+    pub shade_seconds: u32,
     pub stores: plants::Resources,
 }
 
@@ -414,9 +431,12 @@ impl SurfaceSortieState {
                     role: t.role,
                     size: t.size,
                     health: t.health,
+                    shade_seconds: t.shade_ticks,
                     stores: t.stores,
                 })
                 .collect(),
+            sunlight: bed.sunlight.clone(),
+            energy: o.ledger.intake[2],
             contacts: o
                 .tissues
                 .iter()

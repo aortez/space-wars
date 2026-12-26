@@ -8,11 +8,12 @@ use engine_common::{Camera2, RenderFrame, RenderPoint, RenderPrimitive, Scenario
 use scenario_spacewars::surface_sortie::{SurfaceSortieScenario, SurfaceSortieState};
 use std::time::Duration;
 
-fn half_turn(frame: &mut RenderFrame) {
+fn orient(frame: &mut RenderFrame, up: engine_core::Vec2) {
     let center = frame.camera.center;
     let turn = |p: &mut RenderPoint| {
-        p.x = 2. * center.x - p.x;
-        p.y = 2. * center.y - p.y;
+        let (x, y) = (p.x - center.x, p.y - center.y);
+        p.x = center.x + x * up.y - y * up.x;
+        p.y = center.y + x * up.x + y * up.y;
     };
     frame.geometry_hints.clear();
     for primitive in frame.layers.iter_mut().flat_map(|l| &mut l.primitives) {
@@ -49,9 +50,9 @@ fn planetary_grass_tracks_the_rotating_bed_and_loses_excavated_shoots() {
     for (name, tick) in [
         ("seed", 0),
         ("sprout", 60),
-        ("spread", 600),
-        ("grown", 1200),
-        ("cut", 1201),
+        ("spread", 960),
+        ("grown", 1800),
+        ("cut", 1801),
     ] {
         if name == "cut" {
             state.cut_grass_bed().unwrap();
@@ -61,7 +62,7 @@ fn planetary_grass_tracks_the_rotating_bed_and_loses_excavated_shoots() {
                 && state.tick().is_multiple_of(6)
             {
                 let mut frame = close_up(&state);
-                half_turn(&mut frame);
+                orient(&mut frame, -engine_core::Vec2::Y);
                 write_png(
                     &dir.join(format!("{:03}.png", state.tick() / 6)),
                     &raster(&frame, Viewport::new(960., 540.)),
@@ -81,7 +82,7 @@ fn planetary_grass_tracks_the_rotating_bed_and_loses_excavated_shoots() {
             (image, blades)
         };
         let (_, normal) = count(&frame);
-        half_turn(&mut frame);
+        orient(&mut frame, -engine_core::Vec2::Y);
         let (image, rotated) = count(&frame);
         assert!(
             normal.abs_diff(rotated) < 150,
@@ -96,4 +97,80 @@ fn planetary_grass_tracks_the_rotating_bed_and_loses_excavated_shoots() {
     assert_eq!(green[0], 0);
     assert!(green[..4].windows(2).all(|p| p[0] < p[1]), "{green:?}");
     assert!(green[4] > 0 && green[4] < green[3], "{green:?}");
+}
+
+#[test]
+fn grass_color_tracks_the_same_sunlight_as_growth() {
+    let frames = std::env::var_os("SPACEWARS_SUN_FRAMES").map(std::path::PathBuf::from);
+    if let Some(dir) = &frames {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut state = SurfaceSortieScenario::init_grass_fixture(7, None).unwrap();
+    let mut seen = Vec::new();
+    for tick in 1..=126 * 60 {
+        SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+        let checkpoint = matches!(tick, 1200 | 3600 | 7560);
+        if !checkpoint && (frames.is_none() || tick % 20 != 0) {
+            continue;
+        }
+        let bed = state.grass_observation().unwrap();
+        let mut detail = close_up(&state);
+        orient(&mut detail, bed.up);
+        let image = raster(&detail, Viewport::new(756., 450.));
+        if checkpoint {
+            let bright = image
+                .as_slice()
+                .iter()
+                .any(|p| p.g > 150 && p.g > p.r && p.b < 100);
+            assert_eq!(bright, bed.energy > 0);
+            seen.push(bright);
+        }
+        if let Some(dir) = &frames {
+            let index = tick / 20;
+            write_png(&dir.join(format!("bed-{index:03}.png")), &image);
+            // Show the same step at orbital scale. The ring marks the actual bed.
+            let sun = state.solar_hazard().unwrap().position;
+            let camera = Camera2::new(RenderPoint::new(sun.x, sun.y), 600.);
+            let mut wide = SurfaceSortieScenario::player_frame_with_camera(&state, 0, camera, None);
+            for (layer, center, radius, color, width) in [
+                (
+                    -25,
+                    camera.center,
+                    state.planets()[0].orbit_radius,
+                    engine_common::RenderColor::rgb(0.13, 0.21, 0.29),
+                    1.,
+                ),
+                (
+                    15,
+                    detail.camera.center,
+                    14.,
+                    engine_common::RenderColor::rgb(0.5, 0.96, 0.71),
+                    2.,
+                ),
+            ] {
+                wide.push_primitive(
+                    layer,
+                    RenderPrimitive::Circle(engine_common::RenderCircle {
+                        center,
+                        radius,
+                        fill: None,
+                        stroke: Some(engine_common::Stroke::new(color, width)),
+                    }),
+                );
+            }
+            write_png(
+                &dir.join(format!("orbit-{index:03}.png")),
+                &raster(&wide, Viewport::new(450., 450.)),
+            );
+            let samples = bed.sunlight.as_ref().map_or(&[][..], |s| &s.samples[..]);
+            println!(
+                "frame {index} {} {} {} {}",
+                samples.iter().filter(|s| s.intensity > 0).count(),
+                samples.len(),
+                bed.energy,
+                bed.tissues.iter().map(|t| t.health).min().unwrap()
+            );
+        }
+    }
+    assert_eq!(seen, [true, false, true]);
 }
