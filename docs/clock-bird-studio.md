@@ -1,15 +1,15 @@
 # Art Studio
 
 Open **Art Studio** beside Training and Genomes in the Space-Wars launcher.
-Choose **Birds**, **Fish**, **Spider** or **Spaceling**, then **Open PNG folder**. All ten
-drawings live together in **Clock Art**. Paint in your own pixel editor and
-save to compare your PNG with the template. You can switch groups with a
-mouse or touch, or move up from a bird to the groups and use Left, Right and
-Confirm on a keyboard or controller.
+Choose **Birds**, **Fish**, **Spider**, **Spaceling** or **Sheep**, then
+**Open PNG folder**. All eleven drawings live together in **Clock Art**.
+Paint in your own pixel editor and save to compare your PNG with the
+template. Switch groups with a mouse or touch. On a keyboard or controller,
+move up from a bird to the groups and use Left, Right and Confirm.
 
 On Windows, use **Extract All** on [windows-client.zip](https://github.com/aortez/space-wars/releases/download/nightly/windows-client.zip).
 Choose a new writable folder for each build so extraction won't replace your
-edits. The ten PNGs are already in **Clock Art**. Double-click `clock-art.cmd`
+edits. The eleven PNGs are already in **Clock Art**. Double-click `clock-art.cmd`
 to go straight to Art Studio in a window with software rendering. If Windows
 hides extensions, look for **clock-art** (Windows Command Script).
 
@@ -85,11 +85,32 @@ The suit also appears on pilots escaping tanks. This PNG applies only to
 Clock. The close-up lasts for the trial and never becomes a saved camera
 setting.
 
+## Sheep
+
+Open `sheep.png` and paint the fleece, ears and face on the 20 × 12 canvas.
+Face right. Clock flicks the tail in the first two columns on the left and
+bobs the head in the last nine columns. Clock draws the legs and brass
+bell behind your PNG. Leave a little space under the jaw so you can see
+the bell strap. Use **Tuck legs** to check the silhouette over the fence,
+then **Animate** and **Face left** to check the other direction.
+
+Choose **Try in Clock** to see [Counting Sheep](clock.md#counting-sheep).
+The built-in flock has several coat colors. With a local PNG, all six
+wear your drawing, even when they stop, back up or doze off. Keep the
+template's four eye pixels to see the blink, or paint your own eye and
+Clock will leave it alone.
+
+Save a change while the flock is passing to see it in motion. If you
+reopen Art Studio from the paused game, trying the same sheep again
+keeps the count and resumes that jump. If a present or another object
+blocks the floor, launch **Art Studio** from the main menu for a fresh
+trial. Trying a sheep in an existing Clock leaves its scenery alone.
+
 ## Templates and original art
 
 **PNG template** shows a pixel-art starting point for creatures that Clock
-normally draws from shapes. **Original** shows the built-in drawing when
-one is available. A trial or
+draws from shapes or with several coat colors. **Original** shows the
+built-in drawing when one is available. A trial or
 **Local PNGs** uses the PNGs for all the creatures in the folder, including
 templates you have yet to change.
 
@@ -153,12 +174,12 @@ Use the same trusted ZIP at all three stages. Record its SHA-256 so everyone
 can tell which build was tested. Keep the screenshots and logs outside Git.
 
 1. **Wine on Linux.** Run the command below with the combined Windows ZIP.
-   It uses a disposable Wine prefix and Xvfb. It checks the ten bundled
+   It uses a disposable Wine prefix and Xvfb. It checks the eleven bundled
    PNGs before launch, compares both panes through an edit, a broken save
    and recovery, switches poses, checks animation and reopens the studio after
-   removing one drawing. It tries a duck, a neon tetra, the spider and a
-   spaceling in Clock and checks that new colors reach the running game. It prints the
-   screenshot and log folder.
+   removing one drawing. It tries a duck, a neon tetra,
+   the spider, a spaceling and the sheep in Clock and checks that new colors
+   reach the running game. It prints the screenshot and log folder.
    Install Wine with a working 64-bit loader, Xvfb, xauth, Python 3, Pillow,
    Python Xlib and a TrueType font such as DejaVu Sans.
 
@@ -168,12 +189,14 @@ can tell which build was tested. Keep the screenshots and logs outside Git.
 
 2. **Windows VM.** Start with a clean Windows desktop. Copy the ZIP into the
    guest and use Explorer's **Extract All** in a writable folder with spaces.
-   Check the ten PNGs in `Clock Art` and edit `duck.png` before the first
+   Check the eleven PNGs in `Clock Art` and edit `duck.png` before the first
    launch. Open `clock-art.cmd` and check that the edited duck appears.
    Click **Open PNG folder** and save a second change to the same file.
    Check both preview sizes and switch poses with animation on. Try a fish
    turning and the spider hanging on its silk. Try a spaceling with
    **Follow pilot in Clock** on, then switch it off during the visit.
+   Check **Sheep → Tuck legs** and try the flock in Clock. Return to
+   the launcher to start a fresh trial.
    Select Duck and **Try in Clock**. Save a new color while playing, then
    restore the default artwork and confirm the PNG still has your color.
    Close the game, move one unedited file aside,

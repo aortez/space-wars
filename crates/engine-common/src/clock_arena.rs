@@ -65,6 +65,8 @@ pub enum ClockArenaOwner {
     Soil,
     /// The resident tree, its root ball and all its fragments.
     Evergreen,
+    /// Wrapped Christmas presents left on the floor by Santa Duck.
+    Presents,
     /// One of the arena fixture's owners, a resident.
     Fixture { index: u8 },
     /// The spider, a temporary actor that climbs the digits and the frame.

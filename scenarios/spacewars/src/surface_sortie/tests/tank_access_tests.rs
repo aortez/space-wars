@@ -1269,3 +1269,23 @@ fn a_pilot_sliding_beside_its_tank_must_settle_to_board_it() {
     assert!(snapshot.grounded() && snapshot.balance == SpacelingBalance::Balanced);
     assert_eq!(state.transfer_readiness(0), TransferResult::MustBeSupported);
 }
+
+#[test]
+fn atmosphere_observation_follows_the_pilot_from_foot_to_moving_chassis() {
+    let (mut state, tank) = beside_own_tank(round());
+    state.world.atmospheres =
+        vec![crate::atmosphere::Profile::Thick; state.planets().len()].into_boxed_slice();
+    let walking = state.pilot_observation(0, None);
+    assert_eq!(walking.location, PilotLocation::OnFoot);
+    let air = walking.atmosphere.unwrap();
+    assert!(air.density > 0.);
+    interact(&mut state);
+    assert_eq!(state.location(0), PilotLocation::InTank(tank));
+    slide(&mut state, tank, 8.0);
+    let riding = state.pilot_observation(0, None);
+    assert_eq!(riding.flight_acceleration(), riding.gravity);
+    let tank_air = riding.atmosphere.unwrap();
+    assert_ne!(tank_air.body, air.body);
+    assert!(tank_air.relative_velocity.length() > 7.);
+    assert!(tank_air.acceleration.dot(tank_air.relative_velocity) < 0.);
+}

@@ -309,29 +309,148 @@ fn build_progress_sparkline(history: &[GenerationSummary], max_points: usize) ->
     out
 }
 
-pub fn continuous_progress_percent(g: &GenerationSummary) -> f32 {
-    let cases = g.config.cases_per_generation.max(1) as f64;
-    let exits = g.best_terms[0];
-    let crossings = g.best_terms[1];
-    let progress = g.best_terms[4];
-    let legs_per_visit = match g.config.task {
+/// Expected sub-exit legs/checkpoints per visit for continuous progress
+/// charts across all creature tasks and curriculum tiers.
+pub fn expected_legs_per_visit(
+    task: CreatureTask,
+    tier: Option<u8>,
+    case_mix: &[CoursePattern],
+    auto_curriculum: bool,
+) -> f64 {
+    expected_legs_per_visit_for_batch(task, 1, tier, case_mix, auto_curriculum)
+}
+
+fn expected_legs_per_visit_for_batch(
+    task: CreatureTask,
+    cases: usize,
+    tier: Option<u8>,
+    case_mix: &[CoursePattern],
+    auto_curriculum: bool,
+) -> f64 {
+    match task {
         CreatureTask::Spaceling => 2.0,
         CreatureTask::ClockCrow => 3.0,
         CreatureTask::ClockTank => 4.0,
         CreatureTask::SpacewarsShip => 3.0,
-        CreatureTask::ClockDuck => {
-            let is_2d = g.config.auto_curriculum
-                || (!g.config.case_mix.is_empty()
-                    && g.config
-                        .case_mix
+        CreatureTask::NesFalling => {
+            let pattern = tier
+                .and_then(engine_common::NesFallingCoursePattern::from_tier)
+                .or_else(|| {
+                    case_mix.iter().find_map(|p| match p {
+                        CoursePattern::NesFalling(f) => Some(*f),
+                        _ => None,
+                    })
+                })
+                .unwrap_or(engine_common::NesFallingCoursePattern::FallingSurvive);
+            (pattern.visit_ticks() / 300).max(1) as f64
+        }
+        CreatureTask::NesSmb => {
+            const SINGLE_STAGE_LEGS: f64 = 6.25;
+            const WORLD1_EXTRA_LEGS: f64 = 18.75; // 25.0 - 6.25
+            let cases = cases.max(1);
+            if !auto_curriculum {
+                let smb_patterns: Vec<engine_common::NesSmbCoursePattern> = case_mix
+                    .iter()
+                    .filter_map(|p| match p {
+                        CoursePattern::NesSmb(s) => Some(*s),
+                        _ => None,
+                    })
+                    .collect();
+                if !smb_patterns.is_empty() {
+                    let sum: f64 = smb_patterns
                         .iter()
-                        .all(|p| p.curriculum_tier().is_some()));
+                        .map(|p| {
+                            if *p == engine_common::NesSmbCoursePattern::SmbWorld1 {
+                                SINGLE_STAGE_LEGS + WORLD1_EXTRA_LEGS
+                            } else {
+                                SINGLE_STAGE_LEGS
+                            }
+                        })
+                        .sum();
+                    return sum / smb_patterns.len() as f64;
+                }
+            }
+            let active_tier = tier.unwrap_or_else(|| {
+                case_mix
+                    .iter()
+                    .filter_map(|p| match p {
+                        CoursePattern::NesSmb(s) => Some(s.tier()),
+                        _ => None,
+                    })
+                    .max()
+                    .unwrap_or(0)
+            });
+            let review_slots = if !auto_curriculum || active_tier == 0 || cases < 2 {
+                0
+            } else if active_tier >= 2 && cases >= 6 {
+                (cases / 3).max(2).min(cases - 2)
+            } else {
+                (cases / 4).max(1).min(cases - 1)
+            };
+            let primary_slots = cases - review_slots;
+            let expected_world1_slots = match active_tier {
+                4 => primary_slots as f64,
+                5 if review_slots >= 2 => 1.0,
+                5 if review_slots == 1 => 1.0 / 5.0,
+                t if t >= 6 && review_slots >= 2 => (review_slots - 1) as f64 / f64::from(t - 1),
+                t if t >= 6 && review_slots == 1 => 1.0 / f64::from(t),
+                _ => 0.0,
+            };
+            SINGLE_STAGE_LEGS + (expected_world1_slots * WORLD1_EXTRA_LEGS) / cases as f64
+        }
+        CreatureTask::ClockDuck => {
+            let is_2d = auto_curriculum
+                || (!case_mix.is_empty() && case_mix.iter().all(|p| p.curriculum_tier().is_some()));
             if is_2d { 4.0 } else { 3.0 }
         }
+    }
+}
+
+/// Computes normalized `0..=100%` course progress from aggregate visit terms
+/// (`[exits, crossings, gaps, gap_reached, progress_milli, ticks]`).
+///
+/// For `NesFalling`, surviving visits retain their survival stages and
+/// `1000`-milli completion in `crossings` / `progress` for coin/life tie-breaks,
+/// so those completed-visit contributions are subtracted before computing
+/// fractional credit for the remaining non-exiting visits.
+pub fn continuous_progress_percent_from_terms(
+    task: CreatureTask,
+    cases: usize,
+    tier: Option<u8>,
+    case_mix: &[CoursePattern],
+    auto_curriculum: bool,
+    terms: [f64; 6],
+    partial_cap_fraction: f64,
+) -> f64 {
+    let cases_usize = cases.max(1);
+    let cases = cases_usize as f64;
+    let exits = terms[0].clamp(0.0, cases);
+    let non_exit = (cases - exits).max(0.0);
+    let legs_per_visit =
+        expected_legs_per_visit_for_batch(task, cases_usize, tier, case_mix, auto_curriculum);
+    let (crossings, progress_milli) = if task == CreatureTask::NesFalling {
+        (
+            (terms[1] - exits * legs_per_visit).max(0.0),
+            (terms[4] - exits * 1000.0).max(0.0),
+        )
+    } else {
+        (terms[1].max(0.0), terms[4].max(0.0))
     };
-    let partial = (crossings + (progress / 1000.0).clamp(0.0, 1.0)) / legs_per_visit;
-    let total = (exits + partial.min((cases - exits).max(0.0))) / cases;
-    (total.clamp(0.0, 1.0) * 100.0) as f32
+    let partial_legs = crossings + (progress_milli / 1000.0).clamp(0.0, non_exit);
+    let partial = (partial_legs / legs_per_visit).min(non_exit * partial_cap_fraction);
+    ((exits + partial) / cases * 100.0).clamp(0.0, 100.0)
+}
+
+pub fn continuous_progress_percent(g: &GenerationSummary) -> f32 {
+    continuous_progress_percent_from_terms(
+        g.config.task,
+        g.config.cases_per_generation,
+        g.curriculum_tier,
+        &g.config.case_mix,
+        g.config.auto_curriculum,
+        g.best_terms,
+        0.95,
+    ) as f32
 }
 
 fn short_mix_label(
@@ -367,6 +486,12 @@ fn short_mix_label(
             CreatureTask::SpacewarsShip => SpacewarsShipCoursePattern::from_tier(tier)
                 .unwrap_or(SpacewarsShipCoursePattern::ShipDogfight)
                 .label(),
+            CreatureTask::NesFalling => engine_common::NesFallingCoursePattern::from_tier(tier)
+                .unwrap_or(engine_common::NesFallingCoursePattern::FallingTurbo)
+                .short_label(),
+            CreatureTask::NesSmb => engine_common::NesSmbCoursePattern::from_tier(tier)
+                .unwrap_or(engine_common::NesSmbCoursePattern::SmbFullGame)
+                .short_label(),
         };
         return match task {
             CreatureTask::ClockDuck => format!("T{tier} {name}"),
@@ -374,6 +499,8 @@ fn short_mix_label(
             CreatureTask::ClockTank => format!("TK T{tier} {name}"),
             CreatureTask::Spaceling => format!("SL T{tier} {name}"),
             CreatureTask::SpacewarsShip => format!("SH T{tier} {name}"),
+            CreatureTask::NesFalling => format!("NES T{tier} {name}"),
+            CreatureTask::NesSmb => format!("SMB T{tier} {name}"),
         };
     }
     if mix.len() == 1 {
@@ -392,6 +519,8 @@ fn short_mix_label(
             CoursePattern::ClockTank(p) => p.label(),
             CoursePattern::Spaceling(p) => p.short_label(),
             CoursePattern::SpacewarsShip(p) => p.label(),
+            CoursePattern::NesFalling(p) => p.short_label(),
+            CoursePattern::NesSmb(p) => p.short_label(),
         }
         .to_string();
     }

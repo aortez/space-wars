@@ -43,6 +43,180 @@ pub(crate) fn render_loose(
 ) {
     for wood in state.terrain.wood.values() {
         let pose = state.physics.world.motion(wood.body).expect("loose wood");
+        let heavy = state.terrain.heavy_launch.as_ref();
+        let is_ore = heavy.is_some_and(|h| h.ore_boulders.contains(&wood.body.entity));
+        if is_ore {
+            let hx = wood.half.x;
+            let hy = wood.half.y;
+            let c = 0.62;
+            let outer = [
+                Vec2::new(-hx, -hy * c),
+                Vec2::new(-hx * c, -hy),
+                Vec2::new(hx * c, -hy),
+                Vec2::new(hx, -hy * c),
+                Vec2::new(hx, hy * c),
+                Vec2::new(hx * c, hy),
+                Vec2::new(-hx * c, hy),
+                Vec2::new(-hx, hy * c),
+            ];
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Polygon(RenderPolygon {
+                    points: outer
+                        .into_iter()
+                        .map(|p| render_point(pose.position + p.rotate_radians(pose.angle)))
+                        .collect(),
+                    fill: Some(Fill::new(RenderColor::rgb(0.24, 0.34, 0.42))),
+                    stroke: Some(Stroke::new(RenderColor::rgb(0.95, 0.82, 0.28), 1.4)),
+                }),
+            );
+            let vein = [
+                Vec2::new(-hx * 0.68, -hy * 0.18),
+                Vec2::new(-hx * 0.10, -hy * 0.58),
+                Vec2::new(hx * 0.68, hy * 0.14),
+                Vec2::new(hx * 0.12, hy * 0.58),
+            ];
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Polygon(RenderPolygon {
+                    points: vein
+                        .into_iter()
+                        .map(|p| render_point(pose.position + p.rotate_radians(pose.angle)))
+                        .collect(),
+                    fill: Some(Fill::new(RenderColor::rgb(0.80, 0.72, 0.24))),
+                    stroke: None,
+                }),
+            );
+            continue;
+        }
+        // Render the Field Foundry steel hearth slab distinctly from timber.
+        if let Some(h) = heavy
+            && h.foundry
+                .as_ref()
+                .is_some_and(|f| wood.body.entity == f.hearth.timber.body.entity)
+        {
+            let hx = wood.half.x;
+            let hy = wood.half.y;
+            let to_world = |p: Vec2| render_point(pose.position + p.rotate_radians(pose.angle));
+            let box_pts = [
+                Vec2::new(-hx, -hy),
+                Vec2::new(hx, -hy),
+                Vec2::new(hx, hy),
+                Vec2::new(-hx, hy),
+            ];
+            let anchored = h
+                .foundry
+                .as_ref()
+                .is_some_and(|f| f.anchored(&state.physics.world));
+            let trim = if anchored {
+                RenderColor::rgb(0.95, 0.56, 0.16)
+            } else {
+                RenderColor::rgb(0.55, 0.62, 0.68)
+            };
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Polygon(RenderPolygon {
+                    points: box_pts.into_iter().map(to_world).collect(),
+                    fill: Some(Fill::new(RenderColor::rgb(0.18, 0.22, 0.27))),
+                    stroke: Some(Stroke::new(trim, 1.8)),
+                }),
+            );
+            // Central induction coil strip along the top casting deck.
+            frame.push_primitive(
+                PLANET_LAYER + 2,
+                RenderPrimitive::Line(engine_common::RenderLine::new(
+                    to_world(Vec2::new(-hx * 0.65, hy * 0.45)),
+                    to_world(Vec2::new(hx * 0.65, hy * 0.45)),
+                    Stroke::new(trim, 1.6),
+                )),
+            );
+            continue;
+        }
+        // In scratch-pad mode, render the 72 kg modular 3.10 m hollow alloy
+        // truss bridge and 72 kg square crib piers distinctly from solid wood.
+        if let Some(h) = heavy.filter(|h| h.scratch_pad) {
+            let entity = wood.body.entity;
+            let to_world = |p: Vec2| render_point(pose.position + p.rotate_radians(pose.angle));
+            if entity == h.pad.gantry_deck.body.entity {
+                let hx = wood.half.x;
+                let hy = wood.half.y;
+                let box_pts = [
+                    Vec2::new(-hx, -hy),
+                    Vec2::new(hx, -hy),
+                    Vec2::new(hx, hy),
+                    Vec2::new(-hx, hy),
+                ];
+                frame.push_primitive(
+                    PLANET_LAYER + 2,
+                    RenderPrimitive::Polygon(RenderPolygon {
+                        points: box_pts.into_iter().map(to_world).collect(),
+                        fill: Some(Fill::new(RenderColor::rgb(0.20, 0.28, 0.34))),
+                        stroke: Some(Stroke::new(RenderColor::rgb(0.55, 0.82, 0.90), 1.6)),
+                    }),
+                );
+                // Diagonal lattice truss struts along the 3.10 m girder span.
+                let bays = 8usize;
+                for i in 0..bays {
+                    let x0 = -hx + (i as f32) * (2.0 * hx / bays as f32);
+                    let x1 = -hx + ((i + 1) as f32) * (2.0 * hx / bays as f32);
+                    let (a, b) = if i % 2 == 0 {
+                        (Vec2::new(x0, -hy * 0.85), Vec2::new(x1, hy * 0.85))
+                    } else {
+                        (Vec2::new(x0, hy * 0.85), Vec2::new(x1, -hy * 0.85))
+                    };
+                    frame.push_primitive(
+                        PLANET_LAYER + 2,
+                        RenderPrimitive::Line(engine_common::RenderLine::new(
+                            to_world(a),
+                            to_world(b),
+                            Stroke::new(RenderColor::rgb(0.45, 0.72, 0.82), 1.2),
+                        )),
+                    );
+                }
+                continue;
+            }
+            if entity == h.pier.timber.body.entity
+                || h.rear_pier
+                    .is_some_and(|rear| entity == rear.timber.body.entity)
+            {
+                let hx = wood.half.x;
+                let hy = wood.half.y;
+                let box_pts = [
+                    Vec2::new(-hx, -hy),
+                    Vec2::new(hx, -hy),
+                    Vec2::new(hx, hy),
+                    Vec2::new(-hx, hy),
+                ];
+                frame.push_primitive(
+                    PLANET_LAYER + 2,
+                    RenderPrimitive::Polygon(RenderPolygon {
+                        points: box_pts.into_iter().map(to_world).collect(),
+                        fill: Some(Fill::new(RenderColor::rgb(0.42, 0.30, 0.20))),
+                        stroke: Some(Stroke::new(RenderColor::rgb(0.82, 0.76, 0.54), 1.6)),
+                    }),
+                );
+                for (a, b) in [
+                    (
+                        Vec2::new(-hx * 0.82, -hy * 0.82),
+                        Vec2::new(hx * 0.82, hy * 0.82),
+                    ),
+                    (
+                        Vec2::new(-hx * 0.82, hy * 0.82),
+                        Vec2::new(hx * 0.82, -hy * 0.82),
+                    ),
+                ] {
+                    frame.push_primitive(
+                        PLANET_LAYER + 2,
+                        RenderPrimitive::Line(engine_common::RenderLine::new(
+                            to_world(a),
+                            to_world(b),
+                            Stroke::new(RenderColor::rgb(0.60, 0.70, 0.76), 1.3),
+                        )),
+                    );
+                }
+                continue;
+            }
+        }
         engine_common::draw_loose_wood(
             frame,
             render_point(pose.position),

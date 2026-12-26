@@ -1169,8 +1169,8 @@ restart and a relaunch.
 ## Events
 
 Choose **Clock → Settings → Event Profile** using touch, keyboard, or gamepad.
-The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, **Snow**, **Evergreen**, **Cocoa** and **Game of Life** controls select the periodic event mix.
-**Digit Slide** enables minute-change transitions. All switches
+The **Falling**, **Color Cycle**, **Meltdown**, **Duck**, **Crow**, **Marquee**, **Rain**, **Explosion**, **Aquarium**, **Cell Swap**, **Grass**, **Slot Machine**, **Spider**, **Coins**, **Tanks**, **Chess**, **Snow**, **Evergreen**, **Cocoa**, **Game of Life**, **Counting Sheep**, **Calendar** and **Night Sky** controls select the periodic event mix.
+**Digit Slide** enables minute-change transitions, **Santa** enables the calendar-triggered Christmas Eve midnight visit, and **New Year** enables the New Year's Eve 10-second countdown and midnight fireworks. All switches
 default to On and are saved with the other Clock settings. These values
 can also be changed live through **Pause → Settings → Events**, without relaunching.
 
@@ -1185,7 +1185,7 @@ kind when another is eligible. Adding event types does not multiply the trigger
 rate. Timed animations never overlap. Duck, Crow and Spider are admissions into separately
 timed visits: admitting one from idle immediately releases the animation slot into cooldown,
 so an ordinary subsequent event can play on its course. Chess is a visit too, but it
-holds the slot, as Tanks does, until its birds and their board have gone
+holds the slot, as Tanks and Counting Sheep do, until its birds and their board have gone
 ([When the birds come](#when-the-birds-come)). After completion or cancellation, there is a shared
 2-second cooldown, followed by a new idle wait for periodic events. Digit Slide
 preserves the pending periodic deadline instead of restarting that wait; a
@@ -1212,6 +1212,9 @@ the Off profile still disables every automatic event.
 | `tanks` | Two CPU tanks duel on destructible hills below the reading, whose lit cells stop their shells | At most 129 s, including entry, a sudden death and departure | 120 s |
 | `chess` | A duck and a crow play a slow game of chess below the reading, in the run's arena | At most 10 min, including setting up and leaving | 120 s after departure |
 | `life` | [Game of Life](#game-of-life) on the face and garden | Up to 16, 30 or 52 s | 120 s |
+| `counting-sheep` | [Six sheep jump a wooden fence](#counting-sheep) below the time | 30 s | 120 s |
+| `calendar` | [This month with today highlighted](#calendar) and a small clock | 15 s | 60 s |
+| `night-sky` | [Twinkling starfield, Aurora Borealis curtains, shooting stars, and digit-bouncing molten meteorites](#night-sky) | 32 s (2.5 s arrive + 26.5 s show + 3 s fade) | 45 s |
 
 Falling, Meltdown, the Digit Slide, the drains of Rain and the Aquarium, and
 the spider's visit go at the display's pace, so the table gives their lengths
@@ -1224,6 +1227,180 @@ portrait. Falling lasts 9.7 s on the HyperPixel and 16.2 s in portrait,
 Meltdown 16.5 s and 27.5 s, the Digit Slide 1.55 s and 2.58 s and Rain's drain
 38.8 s and 64.7 s, and a spider's visit lasts at most 58 s and 97 s, with up
 to 20 s and 33 s more to finish leaving.
+
+### Calendar
+
+Pause Clock and choose **Events → Calendar**. The large digits fade out for
+one second. The current month stays in view for 13 seconds, then fades back
+to the latest time in one second. Today has a gold square. Saturday and
+Sunday have gold headings, and the time at the top follows the usual 12- or
+24-hour setting. At midnight the date, highlight and time change together,
+even if that means turning the page to a new month.
+
+![At 11:59 PM on September 30 the highlight is in the sixth row, under Monday. A tree is still growing beside the calendar.](screenshots/clock/calendar.png)
+
+Calendar waits for a quiet room. A visitor, a player or an event already in
+progress keeps its place. If Calendar cannot start, the chooser stays open
+and explains why. There is no pending request. Plants keep growing behind
+the page. A new visitor cannot join until the page closes. Choose **Next
+Event** to return to the digits early. Pausing freezes the fades and the
+15-second timer while the date and time stay current.
+
+**Settings → Look → Week starts on** puts Monday (the default) or Sunday
+in the left column. Changing it while paused rearranges the current month.
+**Show Date** controls the ordinary date line independently.
+The **Settings → Events → Digits → Calendar** switch defaults to On for
+both new and existing installs.
+Calm and Demo share the usual event schedule, with a 60-second wait before
+Calendar can come up again. A manual visit works with this switch or the
+event profile off.
+
+Calendar needs a trusted reading with a local date and at least 360 × 320
+logical pixels within Clock's supported aspect ratios. If either becomes
+unavailable, the page closes immediately. The clock shows the current time
+or its usual unknown-time face. A later correction never replays the visit.
+
+To try a complete visit in a quiet Clock with the control socket enabled, run
+
+```sh
+spacewars-cli clock trigger calendar --json
+spacewars-cli clock wait --event calendar --phase presenting --json
+spacewars-cli clock state --json
+spacewars-cli clock wait --lifecycle cooldown --timeout 25s --json
+```
+
+The `calendar` object reports elapsed `ticks` out of 900, `phase` (opening,
+presenting or closing), `opacity_milli`, local `date` as year, month and day,
+formatted `time`, `week_start` and `today_index`. Index zero is the top left
+day cell. September 30, 2024 falls at index 35 with Monday first. The object
+is null outside the visit. The event catalog's `blocked_by_calendar` gives
+the reason when applicable (`active`, `busy`, `no-date` or `too-small`).
+
+#### Checking the month in the client
+
+The native renderer test compares September 1 and 30 in two six-row
+months. The first day starts at the top right, and the 30th ends at the
+bottom left. Run it to export PNG and SVG pairs for both week starts at
+all three display sizes. Leave the output directory outside the checkout.
+
+```sh
+SPACEWARS_CALENDAR_ARTIFACTS=/tmp/clock-month \
+  cargo test --locked -p engine-client --bin engine-client --profile ci \
+  clock_calendar_month_moves_today
+cargo test --locked -p scenario-clock --profile ci --lib -- events::month::
+```
+
+For a live comparison, start a fresh client with
+`SPACEWARS_CLOCK_ARENA_FIXTURE=evergreen`, turn the event profile off and
+try the commands above. Check that the tree is still present when the
+large digits return. For an automatic visit, enable only Calendar, then
+choose Demo or Calm. After the visit, the catalog's
+`automatic_ready_at_tick` for Calendar is 3,600 ticks past the end.
+
+Desktop checks used Xvfb for the software and OpenGL clients, with Mesa
+llvmpipe for OpenGL. Simulated keyboard, gamepad and pointer input reached
+Calendar through Events. With only Calendar enabled, Demo started at tick
+420 with seed 4242 and Calm at tick 3,060 with seed 4243. Both returned to
+Clock after 900 ticks. A Windows GNU build under Wine also completed an
+automatic visit, highlighting Thursday, December 24, 2026.
+
+The table compares software rendering on a Ryzen 7 9800X3D. Each run used
+an empty room, steady lamps, Classic digits and a local reading crossing
+from September 30 to October 1, 2024. For each run we measured the 95th
+percentile across 780 frames and report the median of three runs.
+Timings cover frame construction and rasterization to RGB during the
+13-second hold. Window presentation is outside the sample.
+
+| Logical pixels | Ordinary time | Calendar |
+| --- | ---: | ---: |
+| 800 × 480 | 1.76 ms | 0.93 ms |
+| 1024 × 768 | 2.94 ms | 1.81 ms |
+| 480 × 800 | 1.60 ms | 1.35 ms |
+
+The page and time buffers reserve 1,120 strokes together, about 39 KiB
+on this build. This example used 850 strokes before midnight and 863
+afterward. The busiest 800 × 480 frame during a fade contained 1,477
+primitives including the room. An ordinary simulation tick between reading
+changes made the same six allocations with or without Calendar. The
+Pi 4/Picade and Pi 5/HyperPixel still need checks of physical controls,
+readability, memory use and frame pacing on the devices.
+
+### Counting Sheep
+
+Pause Clock and choose **Events → Counting Sheep**. A small fence rises
+from the floor. Six sheep come in from one side and take turns jumping it.
+Watch the brass plate below the fence. The number goes up and a stud
+lights when the back of a sheep clears the far rail with its feet above
+the wood. The last sheep walks out with the six still showing, then the
+fence and plate sink into the frame.
+
+![At noon the fourth sheep is over the rail. The plate still shows three because the back feet have yet to cross.](screenshots/clock/counting-sheep.png)
+
+Watch the honey-colored sheep stop to size up the fence and back up for
+a running start. The silvery one nods as it trots. A quick runner can
+make up ground on the way in, and the show-off tucks its feet for a
+particularly high jump. Each landing kicks up a puff of dust. The fleece
+and bell keep moving for a moment after the hooves touch down.
+
+On a clear center course with room for the full jumps, about one visit
+in eight ends with a charcoal sheep. It might peek in, back out of sight
+and race in again. Or it might bump the rail and fall asleep against it.
+The counter waits at five through either routine.
+
+A visit takes 30 seconds of play. The menu freezes it, including a jump
+in progress. Switching desktop windows leaves Clock running unless you
+pause it first. The clock can change minutes, switch from AM to PM or
+show an unknown time during the visit. **Next Event** packs the visit away
+early. To change automatic visits, go to
+**Settings → Events → Visitors → Counting Sheep**. Calm and Demo use the
+shared schedule and wait at least two minutes before selecting sheep again.
+You can still start a visit yourself with the switch or the whole profile off.
+
+The sheep need a quiet room with continuous, dry ground. Clock checks
+the run from door to door, including headroom under the digits and AM/PM.
+It can take lower jumps, move the fence aside to clear an overhang or
+send faster runners across a longer floor. A busy room or a blocked
+route leaves the menu open with a reason. A wrapped present on the floor
+can block the run, too. Plants keep growing and other
+objects keep moving. A sheep that misses can back up for one more attempt.
+If the route becomes unsafe, no more sheep enter. Everyone brakes on
+the ground. A sheep already in flight can still earn its point before
+the flock fades out.
+
+To paint the flock, open [Art Studio → Sheep](clock-bird-studio.md#sheep).
+To inspect a visit from the command line, run these from an idle Clock.
+
+```sh
+spacewars-cli clock trigger counting-sheep --json
+spacewars-cli clock wait --event counting-sheep --phase running --min-phase-tick 420 --json
+spacewars-cli clock state --json
+```
+
+The `counting_sheep` object includes the direction, fence height,
+`admitted`, `crossed`, `exited` and the motion of each sheep. The final
+sample keeps the ending (`completed`, `blocked`, `timed-out` or `cancelled`)
+until another flock arrives or Clock restarts. Check the live event ID
+and kind to tell whether a flock is still on screen. The event list
+reports `blocked_by_sheep` for a conflict and `blocked_by_arena` if the
+course does not fit.
+
+#### Checking a flock
+
+Run `cargo test --locked --profile ci -p scenario-clock --lib events::sheep`
+for the physics and timing checks. The clear course tests run in both
+directions with every font at 800×480, 1024×768, 480×800 and 16:9.
+To replay a lineup, start a fresh Clock at 800×480 with automatic events
+off and trigger Counting Sheep first. With seed 57 the first and last
+crossings were at ticks 378 and 1389. Seed 26 shows the nap, and seed
+8 shows the peek. All three visits released the fence and the last
+claim at tick 1800. The falling obstacle test compares the same room
+with and without sheep, interrupting both before and after a takeoff.
+
+On the Linux workstation, 100 consecutive visits starting with seed 4242
+gave 600 crossings. At most four sheep, one fence and the ordinary floor
+shared the arena at once. Every visit released its bodies and its claim.
+The software and OpenGL client checks used Xvfb at the three pixel sizes
+above. OpenGL used Mesa llvmpipe. Physical Pi 4 and Pi 5 checks remain open.
 
 ### Game of Life
 
@@ -5425,64 +5602,45 @@ works even with the switch/profile Off and is reported as `preview: true`.
 
 ### Slot Machine
 
-The four digit slots turn like reels, scramble through glyphs, then decelerate
-and lock left to right onto the live reading, with a chase over the settled time.
-It is a periodic spectacle and not a replacement for the minute transition: Digit
-Slide keeps the quiet `TimeChange` roll it already owns, and the catalog does not
-permit two events over the digits at once.
+Each of the four digits becomes a number wheel in the current Clock font.
+Starting from the digit on the face, each wheel counts up through 0 to 9 twice,
+wrapping from 9 to 0. One blank row separates neighboring digits on the strip.
+The window stays nine rows tall, so the top of the next digit stays distinct
+from the bottom of the last one. Font changes wait until the spin finishes.
 
-The 300 ticks (5 seconds) are allocated as named engineering defaults:
+Slot Machine is a periodic event. Digit Slide still handles minute changes when
+the face is free. The spin takes 300 ticks (5 seconds).
 
 | Phase | Ticks | What happens |
 | --- | --- | --- |
-| `spin-up` | 60 | Every reel accelerates from rest. |
-| `spinning` | 120 | Full speed, one glyph passing every 6 ticks. |
-| `settling` | 90 | Slots 0 to 3 begin stopping 22 ticks apart and each eases down over 24. |
-| `payout` | 30 | The settled reading runs a chase. |
+| `spin-up` | 60 | Every wheel accelerates from rest. |
+| `spinning` | 120 | Each wheel holds its own speed, from about 7.4 digits per second on the left to 5.3 on the right. |
+| `settling` | 90 | The wheels brake from left to right, starting 22 ticks apart. Each eases to a stop over 24 ticks. |
+| `payout` | 30 | A light chases across the settled time. |
 
-A reel's position is sampled from the tick rather than accumulated, so a replay
-is identical and a paused event cannot drift. The natural distance a reel covers
-is rounded to a whole stop and the profile scaled to it, about one percent of its
-speed, so every reel comes to rest on a glyph instead of between two. Cells
-travel and are clipped to their own slot, reusing Digit Slide's clipping, which
-separates the fill from the edge so the slot boundary neither gains a false
-stroke nor leaks half a stroke into the arena. The dim slot anchors stay fixed
-throughout, and the colon and AM/PM follow the latest reading without spinning.
+Every wheel covers 20 stops. The later a wheel locks, the more slowly it turns.
+The event calculates position from the tick, so pausing and replaying preserve
+the motion. The renderer clips moving cells to the same band as Digit Slide.
+The dim anchors stay fixed, and the colon and AM/PM follow the live reading.
 
-**The reels scramble, they do not spell.** This is a measured limit:
-`fonts::glyph` composes Classic, the default font, from seven bar regions, so a
-seven-segment face cannot express most letters; `build.rs` samples the bundled
-DejaVu outlines for `'0'..='9'` alone; and at 6x9 cells O/0, D/Q, I/1, S/5, B/8
-and Z/2 are indistinguishable anyway. Every scramble frame is therefore drawn
-through `fonts::sampled`, the 5x7 upsample the Matrix face is built from, whoever
-the selected face font is. The **first** frame of each reel is the digit the face
-was showing, so the takeover begins by moving rather than by replacing, and the
-**last two** stops before each lock are digits in the face's own font, so a reel
-resolves out of noise into legitimate readings and never comes to rest on a
-letter.
+If the minute changes, each wheel still turning takes the new landing digit
+without restarting or changing the numbers already passing through the window.
+The `retargets` counter records the change. A wheel that has locked keeps its
+digit until the ordinary face takes over. In 12-hour mode a blank leading slot
+turns from the zero position and can land on a blank again.
 
-The reels land on live time. A reel still turning adopts a newer reading without
-restarting, so a minute rolling over mid-spin is invisible and is counted as a
-`retargets` in diagnostics; a slot that has already locked keeps what it landed
-on until the ordinary face takes over at completion. A blank leading digit in
-12-hour mode is a real stop, so that reel still turns and still locks.
+A manual preview spins the live reading even with the switch or profile Off
+and reports `preview: true`. A scheduled spin reports `false`.
 
-Preview spins and lands on the current reading and never fabricates a different
-time, works with the switch or profile Off, and reports `preview: true`. A
-scheduled admission reports `false`: a periodic event has no previous reading
-either, so unlike Digit Slide's time-change roll the flag has to come from the
-admission rather than from the snapshot. The
-event creates no physics. Its measured worst frame is **1028 draw primitives**
-across wide, narrow and portrait, held at 1100 by the contract below. That is
-well above Digit Slide's documented sub-300 for a comparable transition, and the
-difference is real rather than waste: a slide moves only the slots whose digit
-changed, through one step, while every reel here turns continuously with two
-glyph frames in its window. A cell is drawn through the cheaper unclipped path
-unless it straddles the band's edge, which also gives it a proper stroke instead
-of two rectangles. The clock's own frame ceiling is 1800.
-`render::slot_machine_contract` holds the travel, the anchors, the brightness and
-that budget; `events::slot_machine::tests` holds the phase partition, the lock
-order, retargeting and replay.
+The event creates no physics bodies. In the 10:42 rendering test across all
+four fonts and three screen shapes, the busiest frame used 1,041 draw primitives
+with Sans at 800×480. The test's 1,100 limit applies to that reading. The amount
+of ink and the AM/PM label also affect the count. For example, at 1:24 AM in
+Sans on the same screen, the busiest frame used 1,227 primitives.
+
+`render::slot_machine_contract` checks the draw count, travel, anchors and
+brightness. `events::slot_machine::tests` checks the digit sequence, timing,
+lock order and changes to the reading.
 
 Falling releases the illuminated digit pieces as compound rigid
 bodies: their square cells stay together while the bars tumble and collide
@@ -5992,7 +6150,10 @@ and a request for any other reports that the spider is visiting; another
 Spider admission waits for its visit to end, and the spider itself waits for a
 duck, a crow or an event it would not keep live. While the birds are at the
 chess board, Next has them pack up and starts nothing until they have gone
-([When the birds come](#when-the-birds-come)). Preferences are unchanged. During Game of Life, Next returns to the live scene. The Clock action protocol is version 20. `NextEvent`
+([When the birds come](#when-the-birds-come)). Preferences are unchanged.
+During Game of Life, Counting Sheep or Calendar, Next returns to the live
+scene. In the
+[Clock action protocol](#public-controls-and-synchronized-captures), `NextEvent`
 (kind 6) has no payload after the version prefix.
 Physical cabinet mappings are documented in [Picade controls](picade.md).
 
@@ -7065,7 +7226,7 @@ What each event does with the face's surfaces:
 | Marquee, clock recipes | The face's surfaces ride the recipe's transform, at the opacity the recipe draws. The fading anchored copy is presentation and owns nothing |
 | Marquee, text recipes | The face's surfaces are carried clear of the frame and brought back as themselves |
 | Cell Swap | Each surface rides its exchange to the cell it lands on. A reading that changes fades surfaces out and new ones in |
-| Slot Machine | The opening glyph rides its reel out departing. Each reel's lock glyph is admitted when it comes into the window. Scrambled frames are texture and carry nothing |
+| Slot Machine | The opening glyph rides its reel out departing. Each reel's landing digit is admitted when it comes into the window. The numbers between them carry no surfaces |
 | Color Cycle, Rain, Aquarium, visitors | The face stays anchored |
 
 An event cut short, by a preview, a resize or anything else that ends it
@@ -8025,10 +8186,10 @@ captures, run wait and screenshot in the same SSH session; do not manually race
 the animation or sleep a guessed duration. A screenshot captures the next
 available rendered frame, not an exact simulation tick.
 
-`clock state` uses schema version **39** and reports scenario-instance revision,
+`clock state` uses schema version **43** and reports scenario-instance revision,
 event ID, lifecycle (`idle`, `active`, `cooldown`), active event kind, event-local
 phase (`falling`, `reforming`, `cycling`, `melting`, `draining`, `opening`, `running`,
-`exiting`, `resetting`, `presenting`, `sliding`, `raining`, `growing`, `snowing`, `settling`, `clearing`, `warning`, `exploding`, `arriving`, `leaving`), pause state, profile, schedule, current
+`exiting`, `resetting`, `presenting`, `sliding`, `raining`, `growing`, `snowing`, `settling`, `clearing`, `warning`, `exploding`, `arriving`, `leaving`, `closing`), pause state, profile, schedule, current
 reading/target digits, active font, palette RGB, physics counts, floor ownership mode, the run's `arena`, its `digit_surfaces`, and typed live `settings`.
 Kind and phase are null
 outside an active event. `phase_tick` counts ticks in the event's current phase,
@@ -8118,22 +8279,30 @@ to the chess board while there is one, and `chess_run` the run's match in
 hand, its last departure and its last refusal, between visits as well
 ([Seeing the board in the real client](#seeing-the-board-in-the-real-client)).
 `chess_run` and the visit's time and ending default to null or zero when
-reading older payloads. Use matching client and CLI builds. Version 39 adds Game of Life, the `life_preset` setting and the suspension diagnostics. Version 38
+reading older payloads. Use matching client and CLI builds. Version 43 adds
+[Night Sky](#night-sky), its automatic switch and `night_sky` diagnostics.
+Version 41 adds
+[Calendar](#calendar), its automatic switch, `week_start`, the current
+`calendar` display and the catalog's `blocked_by_calendar` reason.
+Version 40 added [Counting Sheep](#counting-sheep), the `counting_sheep` switch and visit
+diagnostics and the catalog's `blocked_by_sheep` flag. Version 39 added
+Game of Life, the `life_preset` setting and suspension diagnostics. Version 38
 adds the Fireside Cocoa event, the `snow_amount` setting, and deep snowpack
 diagnostics (`deep_drift` and `peak_drift_milli`).
 Clock requests and replies must use the current schema. The internal
-Clock action payload is version 20.
+Clock action payload is version 23.
 Event ordinals 0–9 are unchanged. Cell Swap is 10, Snow is 17, Evergreen is
-18, Cocoa is 19 and Game of Life is 20. Configure contains a little-endian u32 switch mask
-(bits 0–20, one per event, with unknown bits rejected),
+18, Cocoa is 19, Game of Life is 20, Santa is 21, New Year is 22,
+Counting Sheep is 23, Calendar is 24 and Night Sky is 25. Configure contains a little-endian
+u32 switch mask (bits 0–25, one per event, with unknown bits rejected),
 validated recipe and rain-amount bytes, a `show_date` byte (0/1),
 font ID, rotation (0/1) and nonempty four-bit font-pool bytes, a crow-water-tolerance
 byte (0 Varied, 1 Shy, 2 Hardy), a lamps byte (0 Steady, 1 Lively), a theme byte
 (0 Auto, 1 Normal, 2 Christmas), a duck-brains byte (0 Mix, 1 Neural, 2 Scripted),
 a snow-amount byte (0 Varied, 1 Flurry, 2 Deep), an afterglow byte (0 Off,
 1 Pinpoints, 2 Embers, 3 Ghost digits, 4 Constellations, 5 Random), a Life preset byte
-(0 Random, 1 Bloom, 2 Quick, 3 Rewind, 4 Long rewind), and 1–32 message
-bytes. Kind 10 carried a theme
+(0 Random, 1 Bloom, 2 Quick, 3 Rewind, 4 Long rewind), a week-start byte
+(0 Monday, 1 Sunday) and 1–32 message bytes. Kind 10 carried a theme
 on its own in version 14 and is not reused. Reading actions contain either three time bytes or those
 same bytes followed by a little-endian u16 year and u8 month/day. Actions of
 any other version are rejected. Observation version 2 appends `show_date`, year/month/day
@@ -8165,7 +8334,7 @@ arena's counts, claims, run totals and last step, and `clock events` shows each
 event's refusal.
 
 `clock message TEXT` requires a paused active Clock. The raw request
-includes schema version 39, `message`, `expected_scenario_revision`, and
+includes schema version 43, `message`, `expected_scenario_revision`, and
 `expected_message`.
 The CLI fetches both guards automatically; `--expect-scenario-revision` can pin
 the instance explicitly. Only the message is changed, using the latest values
@@ -8183,11 +8352,109 @@ a pending trigger. `clock wait` binds to the current instance by default and
 fails if it changes. `--timeout` bounds the entire CLI operation. Structured
 failures retain the current Clock state when available, including on timeout.
 Wait predicates can combine lifecycle, kind, phase, event ID, and minimum phase
-tick. A raw `clock trigger` request must include schema version 39, `event`
+tick. A raw `clock trigger` request must include schema version 43, `event`
 (`falling`, `color-cycle`, `meltdown`, `duck`, `marquee`, `digit-slide`, `rain`, `crow`,
 `explosion`, `aquarium`, `cell-swap`, `grass`, `slot-machine`, `spider`, `coins`,
-`tanks`, `chess`, `snow`, `evergreen`, `cocoa` or `life`), `expected_scenario_revision`, and
+`tanks`, `chess`, `snow`, `evergreen`, `cocoa`, `life`, `santa`, `new-year`,
+`counting-sheep`, `calendar` or `night-sky`), `expected_scenario_revision`, and
 `expected_event_id`. Unknown events, missing guards, and old schemas are rejected.
+
+### Night Sky
+
+Pause Clock and choose **Events → Night Sky**, or run
+`spacewars-cli clock trigger night-sky`. A 56-star multi-tier twinkling
+starfield and two layered vertical Aurora Borealis curtains (a 5-band hero
+curtain and 4-band background curtain with magnetic-zenith drapery rays) unfurl
+across the interior wall behind the live digits over 2.5 seconds (casting a
+subtle shifting emerald-cyan-violet reflection sheen across the tops of the lit
+digits), play for 26.5 seconds with 14 shooting stars — including twin meteor
+pairs and two flaring bolide fireballs — and fade serenely away over 3 seconds.
+
+Each flaring bolide drops a real physical molten meteorite pebble directly into
+Clock's shared `ClockArena` (`engine_rapier::SURFACE_GRAVITY`, 18 m/s²) with
+live synchronized colliders for the anchored lit digit blocks and interior
+walls. The glowing rock physically collides with everything in the room — the
+digits, wooden floor, soil, evergreen trees, Christmas presents, visiting ducks
+and courses, crows, and fixtures — illuminating each struck digit block with a
+radiant shock-shimmer and cascading ricocheting sparks down through the digit
+gaps and across the floor, before cooling to dark basalt and dissolving into
+rising stardust motes. In Lively lamp mode, the corner lamps dim gently for
+stargazing while resting and automatically swing their golden spotlights to
+track each falling and bouncing meteorite through shared arena perception.
+
+Night Sky leaves the digits and `DigitSurface`s intact, runs even when time is
+unknown, and shares the room peacefully with visiting ducks, crows, resident
+trees, presents, and Christmas string lights (waiting only when a spider holds
+the arena). In automatic scheduling it
+is weighted 3× higher during Clock night hours (`22:00–07:00`). The optional `night_sky` object on `clock state` reports `ticks`,
+`strength_milli`, `star_count`, `active_meteors`, `meteors_seen`,
+`bolides_seen`, `wake_embers`, `active_meteorites`, `meteorites_spawned`,
+physical meteorite `digit_bounces` and `floor_bounces`, and decorative
+`spark_bounces`.
+
+### Santa Duck and Christmas presents
+
+Around midnight on Christmas Eve (`Dec 24 23:59:15–59` hush, arriving at
+`Dec 25 00:00:00` with a catch-up window through `00:30:59`, once per year;
+always previewable from **Events → Santa** or `spacewars-cli clock trigger santa`),
+Santa Duck enters through the room's hinged wooden door wearing a pixel-art
+red-and-white Santa hat and carrying a velvet gift sack. Santa sets three to
+four physical wrapped gift boxes beside the tallest resident evergreen (or on a
+clear stretch of the wooden floor), gives two celebratory hops, and leaves
+through the doorway while the presents stay behind in `ClockArena`
+(`Owner::Presents`).
+
+The presents follow a staged Christmas Day lifecycle:
+
+- **Overnight (`Dec 25 00:00–08:59`)**: Boxes remain wrapped and protected from
+  open floor drains (`Rain` / `Meltdown`) and newly raised `Duck` course banks.
+  When live Clock starts on December 25 between 00:31 and 13:59 with
+  automatic events and Santa enabled, it restores the presents beneath
+  the tree after five seconds of play. If a timed event is running then,
+  restoration waits until it finishes. A fresh Art Studio trial or Clock
+  Launch preview starts with its own floor clear of gifts. Opening Art
+  Studio in a paused Clock leaves that room and its presents intact.
+- **Christmas morning (`Dec 25 09:00–13:59`)**: Contact with any visiting Duck
+  (AI or player), Crow, or Stranded Spaceling pops a wrapped present open with
+  a spinning ribboned lid and confetti burst. Opened boxes remain live physical
+  rigid bodies that can be bumped around, tumbled, or knocked off cliffs/pits.
+- **Afternoon cleanup (`Dec 25 14:00+`)**: Any boxes still remaining in the
+  room crumble smoothly into `CLOCK_DIRT` deposited into `SoilHabitat` at their
+  resting positions (where grass can also sprout).
+- **On-demand preview controls**: `spacewars-cli clock presents seed|unwrap|decay`
+  places wrapped boxes, unlocks morning visitor unwrapping immediately, or
+  triggers the turn-to-dirt crumble on demand.
+
+| Santa Duck admiring the wrapped pile under the tree | Presents remaining on Christmas morning |
+| --- | --- |
+| ![Santa Duck with hat, gift sack, and presents](screenshots/clock/santa-duck.png) | ![Wrapped physical presents beneath the lit evergreen](screenshots/clock/santa-presents.png) |
+
+### New Year's Eve countdown, allied tank demolition, and fireworks
+
+On December 31 (`23:59:30–49` hush, starting at `23:59:50` with a catch-up
+window on `Jan 1 00:00:00–05:59`, once per year; always previewable from
+**Events → New Year** or `spacewars-cli clock trigger new-year`), the face
+switches to a centered, font-native 10-second countdown (`10..1`) with
+expanding champagne shockwave rings and anticipatory floor spark fountains on
+`3..1` while two allied Clock tanks beam down onto the floor flanks and aim
+upward. At midnight, the outgoing year (for example `2026`) lights up solid
+across the face and both tanks coordinate their fire to shoot out every single
+digit block of the old year in mid-air with arcing shells, fireballs,
+shockwaves, and vaporizing shards. Once the last block of the old year is blown
+away, the four digits of the new year (`2027`) roll mechanically into place
+slot-by-slot at full brightness in champagne gold as an opening triple-salvo
+fireworks fan erupts overhead. After a twin skyward salute and tank beam-out,
+Clock's Marquee ribbon sweeps `2027` off to the left and scrolls
+`2027, AHH YEAHHH!` once across the face while fireworks burst overhead, then
+sweeps live `00:00` time cleanly back in from the right into the 42-second
+multi-salvo fireworks show (Chrysanthemum, Double Ring, Golden Willow, Palm,
+Crackle Peony with crackling sub-bursts, Brocade Cascade falling glitter rain,
+and a 5-rocket grand finale, all clipped cleanly above the floor and inside the
+cabinet frame).
+
+| 10-second countdown (`3`) | Midnight year reveal (`2027`) | Grand finale over live `00:00` |
+| --- | --- | --- |
+| ![Centered champagne countdown digit with pulse ring and floor fountains](screenshots/clock/nye-countdown.png) | ![Champagne-gold 2027 reveal with opening fireworks](screenshots/clock/nye-2027.png) | ![Five-rocket grand finale over live 00:00](screenshots/clock/nye-finale.png) |
 
 ## Verification
 

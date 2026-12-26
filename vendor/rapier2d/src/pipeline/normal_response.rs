@@ -181,17 +181,12 @@ impl SolverContactBatchContext<'_> {
             self.bodies[handle].wake_up(true);
         }
         for request in requests {
-            let pair = self
-                .narrow_phase
-                .contact_pair_mut(request.colliders[0], request.colliders[1])
-                .unwrap();
-            let manifold = &mut pair.manifolds[request.manifold];
-            let contact = &mut manifold.data.solver_contacts[request.contact];
-            contact.restitution = 0.0;
-            contact.warmstart_impulse = 0.0;
-            contact.warmstart_tangent_impulse = na::zero();
-            contact.warmstart_twist_impulse = 0.0;
-            manifold.points[contact.contact_id[0] as usize].data = Default::default();
+            self.narrow_phase.clear_solver_contact_warmstart(
+                request.colliders[0],
+                request.colliders[1],
+                request.manifold,
+                request.contact,
+            );
         }
         true
     }

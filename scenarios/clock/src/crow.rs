@@ -212,6 +212,7 @@ fn perches(
                 | ClockEventKind::Marquee
                 | ClockEventKind::Explosion
                 | ClockEventKind::Coins
+                | ClockEventKind::NewYear
         )
     ) {
         return result;
@@ -736,19 +737,23 @@ impl Crow {
             self.leave();
         }
         self.phase_tick += 1;
-        // A landing on a bare cell during a storm needs actual contact
-        // there. A predicted contact with a passing flake is not a perch.
+        // A landing on a bare cell while falling bodies share the air (snow
+        // flakes or Night Sky meteorites) needs actual contact at the perch:
+        // a passing flake or meteorite is not a perch, and being bumped off
+        // the perch makes the crow startle and escape.
+        let falling_bodies = storm || event == Some(ClockEventKind::NightSky);
         let supported = if let Some(top) = self.treetop() {
             self.body.on_wood(world, top.body)
         } else {
-            !storm
+            !falling_bodies
                 || self.on_snow
                 || self.target.is_some_and(|p| {
                     (self.position.y - p.feet().y).abs() < self.layout.pitch * 0.01
                 })
         };
-        let slipped =
-            (was_on_snow && !self.on_snow && !footing) || !supported || (storm && !self.on_spot());
+        let slipped = (was_on_snow && !self.on_snow && !footing)
+            || !supported
+            || (falling_bodies && !self.on_spot());
         if matches!(self.phase, Phase::Perched | Phase::Pecking)
             && (slipped || self.knocked_off(footing))
         {
@@ -803,7 +808,7 @@ impl Crow {
         if self.phase == Phase::Hopping {
             if self.phase_tick < self.duration {
                 self.hop();
-            } else if self.on_spot() && supported && (!storm || footing) {
+            } else if self.on_spot() && supported && (!falling_bodies || footing) {
                 self.land();
             } else if let Some(target) = self.target {
                 // Something stopped the hop short. The wings take it the rest

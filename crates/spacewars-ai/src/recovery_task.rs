@@ -935,7 +935,7 @@ impl RecoverShipTask {
         let desired_velocity =
             site.normal * (error.dot(site.normal) * 0.7) + right * (error.dot(right) * 0.8);
         let desired_velocity = desired_velocity.normalized() * desired_velocity.length().min(speed);
-        let acceleration = -p.gravity + desired_velocity * 4.0;
+        let acceleration = -p.flight_acceleration() + desired_velocity * 4.0;
         let desired = if acceleration.length_squared() > 0.1 {
             acceleration.normalized()
         } else {

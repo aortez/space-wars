@@ -227,28 +227,3 @@ fn face(
     }
     fade_into(frame, marks, 1.0 - event.strength());
 }
-
-// Fade the foreground only. The frame, lamps, canopy and date stay in place.
-fn fade_into(frame: &mut RenderFrame, room: RenderFrame, opacity: f32) {
-    for layer in room.layers {
-        for mut primitive in layer.primitives {
-            let (fill, stroke) = match &mut primitive {
-                RenderPrimitive::Circle(c) => (&mut c.fill, &mut c.stroke),
-                RenderPrimitive::Polygon(p) => (&mut p.fill, &mut p.stroke),
-                RenderPrimitive::Line(l) => {
-                    l.stroke.color.a *= opacity;
-                    frame.push_primitive(layer.z, primitive);
-                    continue;
-                }
-                RenderPrimitive::Text(_) => continue,
-            };
-            if let Some(fill) = fill {
-                fill.color.a *= opacity;
-            }
-            if let Some(stroke) = stroke {
-                stroke.color.a *= opacity;
-            }
-            frame.push_primitive(layer.z, primitive);
-        }
-    }
-}

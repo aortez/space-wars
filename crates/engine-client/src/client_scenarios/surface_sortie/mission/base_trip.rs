@@ -67,7 +67,11 @@ pub(crate) fn visit(mut picture: impl FnMut(&str, &dyn ClientScenario)) {
     use GameKey::{
         P1Laser as Jump, P1Reverse as Transfer, P1TurnLeft as Left, P1TurnRight as Right,
     };
-    let game = &mut *start(2, &Settings::default());
+    // The recorded jetpack flight and walk to the healing bay were timed
+    // in vacuum. Replay that world for these outpost HUD snapshots.
+    let mut settings = Settings::default();
+    settings.spacewars_match.atmospheres = false;
+    let game = &mut *start(2, &settings);
     let mut hold = keyboard();
     let ship = state(game).location(0);
     assert!(matches!(ship, PilotLocation::Aboard(_)));
@@ -190,7 +194,7 @@ pub(crate) fn visit(mut picture: impl FnMut(&str, &dyn ClientScenario)) {
     assert_eq!(state(game).match_outcome(), None);
     picture("base-return", game);
 
-    let fresh = start(2, &Settings::default());
+    let fresh = start(2, &settings);
     assert_eq!(base(&*fresh).phase, BasePhase::WaitingForClaim);
     assert!(base(&*fresh).stores.is_none());
     assert!(state(&*fresh).base_events().is_empty());

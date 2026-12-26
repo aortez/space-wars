@@ -991,12 +991,51 @@ gaps when a crossing reaches the opposite wall and counts only the crossing
 under way in `Score::gaps`, so equal-crossing exits (including fully exited
 training batches) compare on ticks alone.
 
-## Falling
+## NES games (`nes-falling` and `nes-smb`)
 
-After the duck beats random play, its replay works in Training, and the same
-command runs on a Pi, add the bundled NES game. Its adapter steps an emulated
-frame and applies ordinary pad input. Give it a game-specific observation,
-pad decoder and scoring recipe. RAM exposes state, position, lives and score.
-Choose RAM, pixels or both and the corresponding network with the Falling
-recipe. Reuse the runner, history, checkpoint and Latest/Best view through
-the same trainee interface. [#758](https://github.com/aortez/space-wars/issues/758)
+NES cartridges train through the shared `C3Genome` (`creature_polar_v2` senses
+and `creature_controls_v1` outputs) and `CreatureTask` runner rather than a
+separate trainer stack, inheriting island evolution, Rank-NES + mutation arms,
+remote `engine-agent serve` hosting, Brain Inspector, lesion knockouts, and
+cross-body transfer tests. [#758](https://github.com/aortez/space-wars/issues/758)
+
+Each game implements `NesGameAdapter` (`crates/engine-agent/src/nes_training/`),
+stepping `engine-nes` at 60 Hz with ordinary NES controller buttons during
+gameplay (no game modifications; non-1-1 SMB1 starts only write SMB1's three
+level-select bytes during boot). Headless training runs with
+`VideoOutput::Disabled` and caches per-phase post-boot `RollbackSlot` snapshots
+for fast episode resets, while Training UI replay enables `VideoOutput::Enabled`
+and presents cropped native NES frames (`256×224`) alongside the Brain
+Inspector polar view.
+
+- **`nes-falling`** uses the bundled MIT-licensed `falling.nes` cartridge
+  (`scenarios/falling/assets/falling.nes`). Its polar sensor projects the shaft
+  walls and rising hazard bars with exact velocities, plus coin and heart
+  pickups as ego-centric objects. Curriculum tiers advance from 30s (`falling-survive`)
+  through 45s (`falling-arcade`), mode 1 (`falling-night`), and 60s (`falling-turbo`),
+  ranking full survival first, then 5s stages, coins collected, lives kept, and
+  ticks alive.
+- **`nes-smb`** targets user-supplied NTSC *Super Mario Bros.* `.nes` ROMs—never
+  committed to the repository—supplied via `--rom <PATH>`, `SPACEWARS_NES_SMB_ROM`,
+  or auto-discovered in `<config-dir>/roms/`. It defaults to population 100 across
+  4 islands with 6 cases per generation. Its polar sensor projects SMB1's live
+  2-screen `$0500..$069F` collision ring buffer (exact `$DF96` solidity minus
+  `$DEBD` veto `0x5F`/`0x60`, bounded by the `$0725:$0726` loader head), dynamic
+  moving platforms and elevators (`0x24..=0x2C`) with exact velocities, rotating
+  firebars (`0x1B..=0x1F` via `$CCC7` positions), enemies (including Bullet Bills
+  `0x33` and Bowser `0x2D`) using ROM `$E1FD` bounding boxes, Hammer Bro and
+  Bowser hammers (`$002A..$0032`), underwater physics and whirlpool currents
+  (`$0704` / `$046B..$047C`), power-ups, coins, and flagpole/castle-axe goals
+  (`$24`/`$25`/`$C5`) into `CreatureObservation`, mapping `move`/`jump`/`run`/`dive`
+  onto D-pad Left/Right, A, B, and Down. Its 10-tier curriculum (`smb-1-1` through
+  `smb-full-game`) boots any of SMB1's 32 stages via three boot-time RAM writes
+  (`$075F`/`$0760` on the title screen one frame before Start, and `$075C` right
+  after Start switches `$0770` to `1`; `smb-1-1` and `smb-world-1` boot
+  completely cold with zero RAM writes), drives all subsequent gameplay strictly
+  through NES controller inputs, disallows warp-pipe skips, and progresses
+  through 1-1, 1-2, 1-3, 1-4, the continuous World 1 gauntlet, underwater
+  swimming (2-2/7-2), World 2, Worlds 3–5, Worlds 6–8, and all 32 levels.
+- **Live scenario playback:** Saved or promoted C3 brains can drive the live
+  `falling` and `nes` (SMB1) client scenarios via `SPACEWARS_FALLING_BRAIN` /
+  `SPACEWARS_NES_BRAIN` or `Settings.creature_brains.{falling_brain,nes_brain}`,
+  with immediate human controller takeover whenever any button is pressed.

@@ -20,6 +20,22 @@ pub(super) const SENSORY_LABELS: [&str; 8] = [
 
 const RAY_COUNT: usize = 128;
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
+const OBJECT_HAZARD_ENABLED: usize = OBJECT_MOTION_START + 9;
+
+#[derive(Clone, Copy)]
+enum RadarObjectKind {
+    Entrance,
+    Exit,
+    Powerup,
+    Hazard,
+}
+
+#[derive(Clone, Copy)]
+struct RadarObject {
+    kind: RadarObjectKind,
+    local_pos: Vec2,
+    local_vel: Vec2,
+}
 
 pub(super) struct Decision {
     pub task: CreatureTask,
@@ -45,8 +61,8 @@ pub(super) struct Decision {
     cells: Box<[u8]>,
     /// Quantized ray hit distance fraction (`0` = no hit, `1..=255` = distance / range).
     ray_hits: [u8; RAY_COUNT],
-    /// Up to two detected portal landmarks: `(kind: 1=entrance / 2=exit, local_pos)`.
-    portals: [(u8, Vec2); 2],
+    /// Active non-static objects & landmarks (hazards/enemies, power-ups, coins, doors/exits).
+    objects: Vec<RadarObject>,
     goal: Vec2,
 }
 
@@ -106,25 +122,31 @@ impl Decision {
                 *dst = q.saturating_add(1);
             }
         }
-        let mut portals = [(0_u8, Vec2::ZERO); 2];
-        let mut portal_count = 0_usize;
+        let mut objects = Vec::new();
         for row in &observation.objects {
-            if row[0] < 0.5 || portal_count >= portals.len() {
+            if row[0] < 0.5 {
                 continue;
             }
-            let kind = if row[ObjectKind::ClockExit as usize] > 0.5 {
-                2
+            let kind = if row[OBJECT_HAZARD_ENABLED] > 0.5 || row[ObjectKind::Sun as usize] > 0.5 {
+                Some(RadarObjectKind::Hazard)
+            } else if row[ObjectKind::ClockExit as usize] > 0.5 {
+                Some(RadarObjectKind::Exit)
             } else if row[ObjectKind::ClockEntrance as usize] > 0.5 {
-                1
+                Some(RadarObjectKind::Entrance)
+            } else if row[ObjectKind::Planet as usize] > 0.5 {
+                Some(RadarObjectKind::Powerup)
             } else {
-                0
+                None
             };
-            if kind != 0 {
-                portals[portal_count] = (
+            if let Some(kind) = kind {
+                objects.push(RadarObject {
                     kind,
-                    Vec2::new(row[OBJECT_MOTION_START], row[OBJECT_MOTION_START + 1]),
-                );
-                portal_count += 1;
+                    local_pos: Vec2::new(row[OBJECT_MOTION_START], row[OBJECT_MOTION_START + 1]),
+                    local_vel: Vec2::new(
+                        row[OBJECT_MOTION_START + 2],
+                        row[OBJECT_MOTION_START + 3],
+                    ),
+                });
             }
         }
         // The goal is relative to the center of mass. The polar sensor is at the body origin.
@@ -154,7 +176,7 @@ impl Decision {
             attribution,
             cells,
             ray_hits,
-            portals,
+            objects,
             goal,
         })
     }
@@ -261,6 +283,8 @@ impl Decision {
                 CreatureTask::ClockTank => "Ready",
                 CreatureTask::Spaceling => "Knocked",
                 CreatureTask::SpacewarsShip => "Swept",
+                CreatureTask::NesFalling => "Invuln",
+                CreatureTask::NesSmb => "Super",
             }
         } else if self.grounded {
             if self.task == CreatureTask::SpacewarsShip {
@@ -304,20 +328,28 @@ impl Decision {
             plot_dot(pixels, px, py, 0, ray_color);
         }
 
-        // Overlay detected portal landmarks (entrance = green diamond, exit = bright gold cross).
-        for &(kind, local) in &self.portals {
-            if kind == 0 {
+        // Overlay non-hazard landmarks & pickups (entrance/coin = green diamond,
+        // power-up/planet = violet diamond, exit/flagpole = bright gold cross).
+        for obj in &self.objects {
+            if matches!(obj.kind, RadarObjectKind::Hazard) {
                 continue;
             }
-            let dir = Vec2::new(local.x, -local.y);
+            let dir = Vec2::new(obj.local_pos.x, -obj.local_pos.y);
             let len = dir.length();
             let clamped = if len > 1.0 { dir / len } else { dir };
             let px = (CENTER + clamped.x * RADIUS).round() as i32;
             let py = (CENTER + clamped.y * RADIUS).round() as i32;
-            if kind == 1 {
-                plot_diamond(pixels, px, py, Rgb8Pixel::new(92, 232, 152));
-            } else {
-                plot_cross(pixels, px, py, Rgb8Pixel::new(255, 238, 128));
+            match obj.kind {
+                RadarObjectKind::Entrance => {
+                    plot_diamond(pixels, px, py, Rgb8Pixel::new(92, 232, 152));
+                }
+                RadarObjectKind::Powerup => {
+                    plot_diamond(pixels, px, py, Rgb8Pixel::new(212, 130, 255));
+                }
+                RadarObjectKind::Exit => {
+                    plot_cross(pixels, px, py, Rgb8Pixel::new(255, 238, 128));
+                }
+                RadarObjectKind::Hazard => {}
             }
         }
 
@@ -342,6 +374,32 @@ impl Decision {
             line_colored(pixels, center, tip, gold);
             line_colored(pixels, tip, base + wing, gold);
             line_colored(pixels, tip, base - wing, gold);
+        }
+
+        // Overlay active hazards / enemies on top of the goal vector so threats
+        // directly ahead (e.g. SMB1 Goombas/Koopas along +x) remain clearly visible.
+        let hazard_color = Rgb8Pixel::new(255, 82, 82);
+        let hazard_vel_color = Rgb8Pixel::new(255, 148, 102);
+        for obj in &self.objects {
+            if !matches!(obj.kind, RadarObjectKind::Hazard) {
+                continue;
+            }
+            let dir = Vec2::new(obj.local_pos.x, -obj.local_pos.y);
+            let len = dir.length();
+            let clamped = if len > 1.0 { dir / len } else { dir };
+            let pos = Vec2::new(CENTER + clamped.x * RADIUS, CENTER + clamped.y * RADIUS);
+            let rel_vel = Vec2::new(obj.local_vel.x, -obj.local_vel.y);
+            if rel_vel.length() > 0.04 {
+                let tick = (rel_vel * 10.0).clamp_length(14.0);
+                thin_line_colored(pixels, pos, pos + tick, hazard_vel_color);
+            }
+            plot_dot(
+                pixels,
+                pos.x.round() as i32,
+                pos.y.round() as i32,
+                2,
+                hazard_color,
+            );
         }
 
         // Actor center dot.
@@ -513,6 +571,20 @@ fn line_colored(pixels: &mut [Rgb8Pixel], from: Vec2, to: Vec2, color: Rgb8Pixel
     }
 }
 
+fn thin_line_colored(pixels: &mut [Rgb8Pixel], from: Vec2, to: Vec2, color: Rgb8Pixel) {
+    let delta = to - from;
+    let steps = delta.x.abs().max(delta.y.abs()).ceil().max(1.) as usize;
+    for i in 0..=steps {
+        let point = from + delta * (i as f32 / steps as f32);
+        set_pixel(
+            pixels,
+            point.x.round() as i32,
+            point.y.round() as i32,
+            color,
+        );
+    }
+}
+
 trait ClampLength {
     fn clamp_length(self, max_len: f32) -> Self;
 }
@@ -639,5 +711,53 @@ mod tests {
             }
             assert!(count > 20);
         }
+    }
+
+    #[test]
+    fn polar_image_plots_active_nes_hazards_on_radar() {
+        use engine_agent::creature_task::{CreatureCase, EpisodeDriver};
+        use engine_agent::nes_training::NesFallingCase;
+        use engine_common::NesFallingCoursePattern;
+
+        let case = CreatureCase::NesFalling(NesFallingCase::seeded(
+            7,
+            NesFallingCoursePattern::FallingSurvive,
+            false,
+        ));
+        let mut episode = CreatureEpisode::new(case, EpisodeDriver::Scripted).unwrap();
+        let sensor = episode.shared_sensor().unwrap();
+        let genome = C3Genome::random(3, 0);
+        let mut state = C3State::default();
+        let hazard_rgb = Rgb8Pixel::new(255, 82, 82);
+        let mut saw_hazard_pixels = false;
+
+        for _ in 0..180 {
+            let tick = episode.progress().tick;
+            if tick.is_multiple_of(u64::from(DECISION_TICKS)) && episode.controls_active() {
+                let decision = Decision::read(
+                    &episode,
+                    &sensor,
+                    &genome,
+                    &mut state,
+                    C3Lesion::None,
+                    tick,
+                    false,
+                    false,
+                )
+                .unwrap();
+                let image = decision.polar_image().to_rgb8().unwrap();
+                if image.as_slice().contains(&hazard_rgb) {
+                    saw_hazard_pixels = true;
+                    break;
+                }
+            }
+            if episode.step(Default::default()).outcome.is_some() {
+                break;
+            }
+        }
+        assert!(
+            saw_hazard_pixels,
+            "active NES hazards must be plotted as red markers on the Polar senses view"
+        );
     }
 }

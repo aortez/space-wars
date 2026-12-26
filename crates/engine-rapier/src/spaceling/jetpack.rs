@@ -13,6 +13,12 @@ pub const RECHARGE_SECONDS: f32 = 4.0;
 pub const RISE_SPEED: f32 = 9.0;
 pub const AIR_SPEED: f32 = 10.0;
 pub const AIR_ACCELERATION: f32 = 20.0;
+/// Below this local gravity (m/s²), an airborne jetpack-equipped pilot is in
+/// orbital/high-altitude microgravity (`h > 44 m` above Spacewars' 60 m planet)
+/// and fires pure Newtonian suit RCS without surface speed clamps or phantom
+/// damping toward launch-pad velocity. Surface/Clock/Lab (`18 m/s²`) stays
+/// strictly above this threshold.
+pub const MICROGRAVITY_EVA_MAX_G: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JetpackSnapshot {

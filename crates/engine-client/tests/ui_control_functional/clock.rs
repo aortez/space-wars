@@ -6,6 +6,46 @@ use std::collections::BTreeMap;
 
 #[test]
 #[ignore = "requires an explicit display and real client"]
+fn art_studio_tries_sheep_and_resumes_the_same_flock() {
+    run_functional_test("clock-art-sheep", |h| {
+        let launcher = h.wait_until_ready();
+        let studio = h.activate_guarded("launcher.art-studio", &launcher);
+        let sheep = h.activate_guarded("art.sheep", &studio);
+        assert_eq!(control_value(&sheep, "art.sheep"), Some("On"));
+        let tucked = h.activate_guarded("art.accessory", &sheep);
+        let animated = h.activate_guarded("art.animate", &tucked);
+        h.capture_screenshot("sheep-art.png");
+        h.activate_guarded("art.try", &animated);
+        let game = h.wait_clock_screen(UiScreen::Gameplay, animated.revision);
+        let started = h.clock_until("first sheep", TRANSITION_TIMEOUT, |state| {
+            state
+                .counting_sheep
+                .as_ref()
+                .is_some_and(|s| s.admitted > 0)
+        });
+        assert_eq!(started.event_kind, Some(ClockEventKind::CountingSheep));
+        let settings = h.open_clock_settings(&game, UiScreen::PauseClock);
+        let look = h.activate_guarded("pause.clock.look", &settings);
+        let artwork = h.activate_guarded("pause.clock.artwork", &look);
+        let studio = h.activate_guarded("pause.clock.art-studio", &artwork);
+        assert_eq!(control_value(&studio, "art.try"), None);
+        assert_eq!(selected_control(&studio), "art.sheep");
+        let held = h.clock_state().counting_sheep.unwrap();
+        h.activate_guarded("art.try", &studio);
+        h.wait_clock_screen(UiScreen::Gameplay, studio.revision);
+        let resumed = h.clock_until("same flock moving", TRANSITION_TIMEOUT, |state| {
+            state
+                .counting_sheep
+                .as_ref()
+                .is_some_and(|s| s.ticks > held.ticks)
+        });
+        assert_eq!(resumed.event_id, started.event_id);
+        assert_eq!(resumed.settings, started.settings);
+    });
+}
+
+#[test]
+#[ignore = "requires an explicit display and real client"]
 fn art_studio_navigates_the_library_and_invites_the_selected_creature() {
     run_functional_test("clock-art-library", |h| {
         let launcher = h.wait_until_ready();
@@ -75,7 +115,9 @@ fn art_studio_brings_the_spaceling_straight_to_the_digits() {
         let launcher = h.wait_until_ready();
         let studio = h.activate_guarded("launcher.art-studio", &launcher);
         let birds = h.press_guarded(UiAction::Up, &studio);
-        let pilot = h.press_guarded(UiAction::Left, &birds);
+        let sheep = h.press_guarded(UiAction::Left, &birds);
+        assert_eq!(selected_control(&sheep), "art.sheep");
+        let pilot = h.press_guarded(UiAction::Left, &sheep);
         assert_eq!(selected_control(&pilot), "art.spaceling");
         let pilot = h.press_guarded(UiAction::Confirm, &pilot);
         assert_eq!(control_value(&pilot, "art.spaceling"), Some("On"));
@@ -142,7 +184,11 @@ fn art_studio_tries_a_bird_without_saving_then_keeps_only_the_chosen_pack() {
         let studio = h.activate_guarded("launcher.art-studio", &initial);
         assert_eq!(studio.screen, UiScreen::LauncherArtStudio);
         assert_eq!(selected_control(&studio), "art.duck");
-        assert_eq!(fs::read_dir(&drawings).unwrap().count(), 10);
+        let sprites = scenario_clock::creature_art::Sprite::ALL;
+        assert_eq!(fs::read_dir(&drawings).unwrap().count(), sprites.len());
+        for sprite in sprites {
+            assert!(drawings.join(sprite.filename()).is_file());
+        }
         let path = drawings.join("duck.png");
         let mut edit = Vec::new();
         {
@@ -1199,8 +1245,10 @@ fn marquee_preview_settings_and_recovery_smoke() {
     run_functional_test("marquee-smoke", |h| {
         let ready = h.wait_until_ready();
         let launcher = h.activate_until_scenario("clock", ready);
-        h.activate_guarded("launcher.start", &launcher);
-        let game = h.wait_clock_screen(UiScreen::Gameplay, launcher.revision);
+        let settings = h.activate_guarded("launcher.settings", &launcher);
+        let settings = h.disable_clock_holidays(&settings);
+        h.activate_guarded("launcher.settings.start", &settings);
+        let game = h.wait_clock_screen(UiScreen::Gameplay, settings.revision);
         let page = h.open_clock_settings(&game, UiScreen::PauseClock);
         let page = h.activate_guarded("pause.clock.events", &page);
         let page = h.change_clock_setting("pause.clock.event-profile.previous", "Off", &page);
@@ -1567,6 +1615,23 @@ fn marquee_message_guards_validation_and_save_failure_retry() {
     });
 }
 
+/// Every event appears once, visitors stay under Invite, and Back comes last.
+fn event_controls(page: &UiState) -> Vec<&str> {
+    use scenario_clock::{ActivityGroup, ClockActivity};
+    let mut expected: BTreeSet<_> = ClockEventKind::ALL
+        .into_iter()
+        .filter(|&kind| ClockActivity::Event(kind).group() == ActivityGroup::Events)
+        .map(|kind| format!("pause.events.{}", kind.as_str()))
+        .collect();
+    let mut ids = control_ids(page);
+    assert_eq!(ids.pop(), Some("pause.events.back"));
+    for &id in &ids {
+        assert!(expected.remove(id), "unexpected or repeated event {id}");
+    }
+    assert!(expected.is_empty(), "missing events {expected:?}");
+    ids
+}
+
 /// The pause menu's activity pages, through the real client: Invite, Play as
 /// for each seat, and Events, by control ID, by the menu's keys and by each
 /// player's controller. A choice the Clock makes closes the menu; one it
@@ -1720,15 +1785,26 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
             let menu = h.wait_clock_screen(UiScreen::PauseMain, requested.revision);
             let events = h.activate_guarded("pause.events", &menu);
             assert_eq!(events.screen, UiScreen::PauseEvents);
-            let ids = control_ids(&events);
-            assert_eq!(ids.len(), 18);
+            let ids = event_controls(&events);
+            assert_eq!(
+                control_value(&events, "pause.events.counting-sheep"),
+                Some("Start")
+            );
             assert_eq!(control_value(&events, "pause.events.life"), Some("Start"));
+            assert_eq!(
+                control_value(&events, "pause.events.calendar"),
+                Some("Start")
+            );
             assert_eq!(control_value(&events, "pause.events.snow"), Some("Start"));
             assert_eq!(
                 control_value(&events, "pause.events.evergreen"),
                 Some("Start")
             );
-            assert_eq!(ids.last(), Some(&"pause.events.back"));
+            assert_eq!(control_value(&events, "pause.events.santa"), Some("Start"));
+            assert_eq!(
+                control_value(&events, "pause.events.new-year"),
+                Some("Start")
+            );
             assert!(ids.contains(&"pause.events.rain") && !ids.contains(&"pause.events.crow"));
             assert_eq!(control_value(&events, "pause.events.rain"), Some("Start"));
             h.activate_guarded("pause.events.rain", &events);
@@ -1747,6 +1823,13 @@ fn activity_pages_invite_play_and_start_events_through_the_real_client() {
             assert_eq!(
                 control_value(&events, "pause.events.falling"),
                 Some("Replaces Rain")
+            );
+            let events = refuse(
+                h,
+                &events,
+                "pause.events.calendar",
+                "Busy",
+                "Calendar waits for a quiet room",
             );
             let menu = h.activate_guarded("pause.events.back", &events);
             assert_eq!(menu.selected_control.as_deref(), Some("pause.events"));
@@ -2069,7 +2152,44 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
         4242,
         Some(settings),
         |h| {
-            let first = start_clock(h);
+            let initial = start_clock(h);
+            choose_from_play(h, "pause.events", &[], "pause.events.calendar");
+            let shown = h.clock_until("Calendar presenting", TRANSITION_TIMEOUT, |state| {
+                state
+                    .calendar
+                    .as_ref()
+                    .is_some_and(|c| c.phase == "presenting")
+            });
+            assert_eq!(shown.event_id, initial.event_id + 1);
+            assert_eq!(shown.settings, initial.settings);
+            assert_eq!(Some(shown.calendar.unwrap().date), shown.date);
+            h.capture_screenshot("clock-calendar.png");
+            let events = open_from_play(h, "pause.events");
+            let held = h.clock_state().calendar.unwrap();
+            let events = refuse(
+                h,
+                &events,
+                "pause.events.calendar",
+                "Busy",
+                "Calendar is showing. Use Next to return to Clock.",
+            );
+            assert_eq!(h.clock_state().calendar.unwrap().ticks, held.ticks);
+            assert_eq!(
+                control_value(&events, "pause.events.rain"),
+                Some("Replaces Calendar")
+            );
+            h.activate_guarded("pause.events.rain", &events);
+            h.wait_clock_screen(UiScreen::Gameplay, events.revision);
+            let rain = h.clock_state();
+            assert!(rain.calendar.is_none());
+            assert_eq!(rain.event_kind, Some(ClockEventKind::Rain));
+            assert_eq!(rain.event_id, shown.event_id + 1);
+            let play = h.state();
+            let menu = h.pause_guarded(&play);
+            let menu = h.wait_clock_screen(UiScreen::PauseMain, menu.revision);
+            h.clock_more("pause.restart", &menu);
+            h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+            let first = h.clock_state();
             choose_from_play(h, "pause.events", &[], "pause.events.life");
             let life = h.clock_until("Life evolving", TRANSITION_TIMEOUT, |state| {
                 state.life.is_some_and(|life| life.generation > 0)
@@ -2092,6 +2212,32 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
             h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
             let initial = h.clock_state();
             assert!(initial.life.is_none());
+            choose_from_play(h, "pause.events", &[], "pause.events.counting-sheep");
+            let visit = h.clock_until("first sheep across", Duration::from_secs(20), |state| {
+                state
+                    .counting_sheep
+                    .as_ref()
+                    .is_some_and(|s| s.crossed == 1)
+            });
+            assert_eq!(visit.event_id, initial.event_id + 1);
+            assert_eq!(visit.settings, initial.settings);
+            h.capture_screenshot("clock-counting-sheep.png");
+            let events = open_from_play(h, "pause.events");
+            let held = h.clock_state();
+            let events = refuse(
+                h,
+                &events,
+                "pause.events.counting-sheep",
+                "Busy",
+                "Counting Sheep is running. Use Next to return to Clock.",
+            );
+            assert_eq!(h.clock_state().counting_sheep, held.counting_sheep);
+            let menu = h.activate_guarded("pause.events.back", &events);
+            h.clock_more("pause.restart", &menu);
+            h.wait_clock_screen(UiScreen::Gameplay, menu.revision);
+            let initial = h.clock_state();
+            assert!(initial.counting_sheep.is_none());
+            assert_eq!(initial.body_count, 0);
             // Invite › Duck: the visiting duck comes in, beside the event
             // slot.
             choose_from_play(h, "pause.invite", &[], "pause.invite.duck");
@@ -2155,14 +2301,20 @@ fn activity_menu_makes_every_choice_it_offers_through_the_real_client() {
 
             // Plant last so the earlier events still have both banks.
             let events = open_from_play(h, "pause.events");
-            let mut ids: Vec<String> = control_ids(&events)
+            let mut ids: Vec<String> = event_controls(&events)
                 .into_iter()
-                .filter(|id| *id != "pause.events.back")
                 .map(str::to_owned)
                 .collect();
-            assert_eq!(ids.len(), 17);
-            // Life needs a quiet room and was exercised before the visitors.
-            ids.retain(|id| id != "pause.events.evergreen" && id != "pause.events.life");
+            // The quiet-room previews were exercised before the visitors.
+            ids.retain(|id| {
+                !matches!(
+                    id.as_str(),
+                    "pause.events.evergreen"
+                        | "pause.events.life"
+                        | "pause.events.counting-sheep"
+                        | "pause.events.calendar"
+                )
+            });
             ids.sort_by_key(|id| id == "pause.events.tanks");
             resume_from(h, &events, "pause.events.back");
             for id in &ids {
@@ -2283,6 +2435,25 @@ fn activity_menu_keeps_the_arenas_residents_and_ends_with_the_run() {
             };
             let initial = start_clock(h);
             fresh(&initial);
+
+            // The residents have settled across the sheep's path. Opening
+            // the page and trying the row both leave those residents alone.
+            h.clock_until("the floor is occupied", TRANSITION_TIMEOUT, |s| {
+                s.events.iter().any(|event| {
+                    event.kind == ClockEventKind::CountingSheep
+                        && event.blocked_by_arena == Some(ClockArenaUnavailable::Placement)
+                })
+            });
+            let page = open_from_play(h, "pause.events");
+            let refused = refuse(
+                h,
+                &page,
+                "pause.events.counting-sheep",
+                "Unavailable",
+                "The sheep need a clear, dry path across the floor",
+            );
+            assert!(h.clock_state().counting_sheep.is_none());
+            resume_from(h, &refused, "pause.events.back");
 
             // Invite › Duck: a visit joins the residents' world.
             choose_from_play(h, "pause.invite", &[], "pause.invite.duck");
@@ -2415,6 +2586,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         let state = harness.activate_guarded("launcher.settings", &state);
         // This workflow checks explicit event IDs, not host wall-clock edges.
         let state = harness.activate_launcher_clock("launcher.settings.clock.digit-slide", &state);
+        let state = harness.disable_clock_holidays(&state);
         harness.activate_guarded("launcher.settings.start", &state);
         let gameplay = harness.wait_clock_screen(UiScreen::Gameplay, state.revision);
         let initial = harness.clock_state();
@@ -2442,7 +2614,10 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             "tanks",
             "chess",
             "cocoa",
+            "counting-sheep",
+            "calendar",
             "evergreen",
+            "night-sky",
         ] {
             page = harness.change_clock_setting(&format!("pause.clock.{event}"), "Off", &page);
         }
@@ -2521,6 +2696,11 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
         );
         page = harness.change_clock_setting("pause.clock.afterglow.next", "Pinpoints", &page);
         page = harness.change_clock_setting("pause.clock.afterglow.next", "Embers", &page);
+        assert_eq!(
+            control_value(&page, "pause.clock.week-start.next"),
+            Some("Monday")
+        );
+        page = harness.change_clock_setting("pause.clock.week-start.next", "Sunday", &page);
         let configured = harness.clock_settings_settled();
         assert_eq!(
             configured.settings.afterglow,
@@ -2531,6 +2711,10 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved.clock, configured.settings);
         assert!(configured.settings.show_date);
+        assert_eq!(
+            configured.settings.week_start,
+            engine_common::ClockWeekStart::Sunday
+        );
         assert_eq!(
             configured.settings.duck_brains,
             engine_common::ClockDuckBrainMode::Scripted
@@ -2635,6 +2819,7 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             ("launcher.settings.clock.show-date", "On"),
             ("launcher.settings.clock.lamps.next", "Steady"),
             ("launcher.settings.clock.afterglow.next", "Embers"),
+            ("launcher.settings.clock.week-start.next", "Sunday"),
             ("launcher.settings.clock.theme.next", "Christmas"),
         ] {
             assert_eq!(control_value(&look, id), Some(value), "{id}");
@@ -2646,6 +2831,8 @@ fn live_clock_controls_preserve_events_preview_and_persist_across_restart_and_re
             ("launcher.settings.clock.grass", "Off"),
             ("launcher.settings.clock.marquee.next", "Off"),
             ("launcher.settings.clock.life.next", "Off"),
+            ("launcher.settings.clock.counting-sheep", "Off"),
+            ("launcher.settings.clock.calendar", "Off"),
         ] {
             assert_eq!(control_value(&events, id), Some(value), "{id}");
         }
@@ -2703,6 +2890,19 @@ impl FunctionalHarness {
         assert!(applied.controls.iter().all(|control| control.enabled));
         assert_eq!(applied.error, None);
         applied
+    }
+
+    /// Keep the test's event IDs and empty floor independent of the host date.
+    fn disable_clock_holidays(&mut self, settings: &UiState) -> UiState {
+        let mut state = settings.clone();
+        for event in scenario_clock::EVENT_CATALOG {
+            if event.trigger == engine_common::ClockEventTrigger::Calendar {
+                let id = format!("launcher.settings.clock.{}", event.kind.as_str());
+                state = self.activate_launcher_clock(&id, &state);
+                assert_eq!(control_value(&state, &id), Some("Off"));
+            }
+        }
+        state
     }
 
     /// Presses a control in the launcher's Clock settings from whichever of
@@ -2919,8 +3119,10 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
         let state =
             harness.activate_launcher_clock("launcher.settings.clock.event-profile.next", &state);
         // Keep the periodic schedule test independent of when a real minute
-        // rolls over. Time-change triggers are driven by injected core readings.
+        // rolls over or calendar holiday triggers fire. Time-change triggers
+        // are driven by injected core readings.
         let state = harness.activate_launcher_clock("launcher.settings.clock.digit-slide", &state);
+        let state = harness.disable_clock_holidays(&state);
         // This real-time UI smoke checks timed-event cadence. Resident-actor
         // scheduling/composition is covered at exact ticks in headless tests.
         let state =
@@ -3024,6 +3226,22 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                     let snow = active.snow.unwrap();
                     assert!(snow.peak_live <= 256);
                 }
+                ClockEventKind::Calendar => {
+                    let month = active.calendar.as_ref().unwrap();
+                    assert_eq!(Some(month.date), active.date);
+                    assert_eq!(month.week_start, active.settings.week_start);
+                    assert_eq!((active.body_count, active.collider_count), (0, 0));
+                }
+                ClockEventKind::NightSky => {
+                    let sky = active.night_sky.unwrap();
+                    assert!(sky.star_count > 0 && sky.strength_milli <= 1000);
+                    assert!(active.body_count <= 8 && active.collider_count <= 260);
+                }
+                ClockEventKind::CountingSheep => {
+                    let visit = active.counting_sheep.as_ref().unwrap();
+                    assert!(visit.admitted <= 6 && visit.crossed <= visit.admitted);
+                    assert_eq!(visit.ending, None);
+                }
                 ClockEventKind::Life => {
                     let life = active.life.unwrap();
                     assert!(life.digit_cells > 0 && life.grid.iter().all(|size| *size <= 160));
@@ -3054,7 +3272,9 @@ fn demo_profile_automatically_runs_multiple_bounded_events() {
                 | ClockEventKind::DigitSlide
                 | ClockEventKind::Chess
                 | ClockEventKind::Evergreen
-                | ClockEventKind::Grass => {
+                | ClockEventKind::Grass
+                | ClockEventKind::Santa
+                | ClockEventKind::NewYear => {
                     panic!("a kind this smoke switches off was admitted: {kind:?}");
                 }
             }
@@ -3097,7 +3317,12 @@ fn color_cycle_preview_preserves_time_and_resets_after_pause_restart_and_relaunc
             "launcher.settings.clock.tanks",
             "launcher.settings.clock.chess",
             "launcher.settings.clock.cocoa",
+            "launcher.settings.clock.counting-sheep",
+            "launcher.settings.clock.calendar",
+            "launcher.settings.clock.night-sky",
             "launcher.settings.clock.evergreen",
+            "launcher.settings.clock.santa",
+            "launcher.settings.clock.new-year",
         ] {
             assert_eq!(control_value(&state, id), Some("On"));
             state = harness.activate_guarded(id, &state);
@@ -3733,18 +3958,29 @@ fn arena_residents_share_a_visit_refuse_what_has_no_room_and_end_with_the_run() 
         let arena = resting.arena.as_ref().unwrap();
         assert_eq!(arena.claims, initial.arena.as_ref().unwrap().claims);
         assert!(arena.last_step.is_some());
-        // The residents occupy the hills and board sites. Snow reserves
-        // the visit's panels even before the first duck arrives.
+        // The residents occupy the hills, board sites and the flock's path.
+        // Snow reserves the visit's panels before the first duck arrives.
         for event in &resting.events {
             let expected = match event.kind {
-                ClockEventKind::Tanks | ClockEventKind::Chess | ClockEventKind::Evergreen => {
-                    Some(ClockArenaUnavailable::Placement)
-                }
+                ClockEventKind::Tanks
+                | ClockEventKind::Chess
+                | ClockEventKind::Evergreen
+                | ClockEventKind::CountingSheep => Some(ClockArenaUnavailable::Placement),
                 ClockEventKind::Snow => Some(ClockArenaUnavailable::Capacity),
                 _ => None,
             };
             assert_eq!(event.blocked_by_arena, expected, "{:?}", event.kind);
         }
+        let failure = harness.clock_trigger_refusal(&resting, ClockEventKind::CountingSheep);
+        assert_eq!(failure.code, ControlFailureCode::ActionUnavailable);
+        assert_eq!(
+            failure.message,
+            "The sheep need a clear, dry path across the floor"
+        );
+        let unchanged = failure.current_clock_state.unwrap();
+        assert_eq!(unchanged.event_id, resting.event_id);
+        assert_eq!(unchanged.arena.unwrap().claims, arena.claims);
+        assert!(unchanged.counting_sheep.is_none());
         harness.capture_screenshot("clock-arena-residents.png");
 
         // A visit joins their world. Beside it, the two leave no room for the
@@ -4502,6 +4738,11 @@ fn chess_schedule_switch_trigger_and_restart_through_the_real_client() {
         evergreen: false,
         cocoa: false,
         life: false,
+        santa: false,
+        new_year: false,
+        counting_sheep: false,
+        calendar: false,
+        night_sky: false,
     };
     run_functional_test_with_settings(
         "clock-chess-schedule",

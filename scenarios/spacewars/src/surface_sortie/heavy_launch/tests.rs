@@ -1,0 +1,1499 @@
+use super::*;
+use engine_terrain::{Brush, EditMode, TerrainEdit};
+
+fn step(state: &mut SurfaceSortieState, action: SurfaceSortieAction, tool: bool, fire: bool) {
+    let actions = action.with_launch(PlayerId::PLAYER_1, tool, fire);
+    SurfaceSortieScenario::step(state, &actions, STEP);
+}
+
+#[test]
+fn canonical_crew_launcher_escapes_rotating_planet_carrying_armored_spaceling() {
+    let mut state =
+        SurfaceSortieScenario::init_crewed_escape_trial(42).expect("crewed escape pad initializes");
+    let start_obs = state.heavy_launch(0).expect("heavy launch observation");
+    assert!(
+        !start_obs.exhaust_clear,
+        "staged off-pit booster should have blocked exhaust"
+    );
+    assert!(!start_obs.sled_locked);
+    assert!(!start_obs.mounted);
+    assert!(!start_obs.harnessed);
+    assert_eq!(start_obs.feedstock_count, 2);
+
+    // Verify the pilot has real unmodified 250.7 kg armored suit mass.
+    let pilot_mass = state
+        .world
+        .physics
+        .world
+        .body_mass(state.pilots[0].body().unwrap().body())
+        .unwrap();
+    assert!(
+        (pilot_mass - 0.2507).abs() < 0.002,
+        "expected canonical ~250.7 kg armored spaceling, got {pilot_mass:.4} t"
+    );
+
+    let mut launcher = state
+        .crew_launch_controller()
+        .expect("crew launcher initializes");
+    assert_eq!(launcher.stage(), CrewLaunchStage::ApproachSled);
+
+    let mut reached_burnout = false;
+    let mut burnout_obs = start_obs;
+    for _ in 0..4200 {
+        let actions = state
+            .crew_launcher_actions(&mut launcher)
+            .expect("crew launcher actions");
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        assert_ne!(
+            launcher.stage(),
+            CrewLaunchStage::Stopped,
+            "CrewLauncher halted unexpectedly on rotating 60 m planet"
+        );
+        if launcher.stage() == CrewLaunchStage::Launched {
+            burnout_obs = state.heavy_launch(0).unwrap();
+            reached_burnout = true;
+            break;
+        }
+    }
+    assert!(reached_burnout, "expected autonomous crewed burnout");
+    assert!(burnout_obs.sled_locked);
+    assert!(burnout_obs.mounted);
+    assert!(burnout_obs.harnessed);
+    assert!(burnout_obs.airborne);
+    assert_eq!(burnout_obs.feedstock_count, 0);
+    assert_eq!(burnout_obs.tank.fuel, 0.0);
+    assert!(
+        burnout_obs.escaped
+            && burnout_obs.specific_energy > 0.0
+            && burnout_obs.speed > burnout_obs.escape_speed,
+        "expected crewed hyperbolic planetary escape at burnout: h={:.2} m, v={:.2} m/s, v_esc={:.2} m/s, E={:.1} J/kg",
+        burnout_obs.height,
+        burnout_obs.speed,
+        burnout_obs.escape_speed,
+        burnout_obs.specific_energy
+    );
+
+    // Coast for 3.0 s after burnout with zero input and verify the harnessed
+    // 250.7 kg spaceling rides cleanly away into hyperbolic deep space.
+    for _ in 0..180 {
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    let coast_obs = state.heavy_launch(0).unwrap();
+    let pilot_pos = state.spaceling_snapshot(0).unwrap().motion.position;
+    let pilot_height = pilot_pos.distance_to(state.world.planets[0].position) - SURFACE_RADIUS;
+    assert!(
+        coast_obs.harnessed,
+        "pilot remains strapped in during coast"
+    );
+    assert!(
+        coast_obs.escaped && coast_obs.height > burnout_obs.height + 60.0,
+        "expected continued hyperbolic climb: burnout={:.1} m, coast={:.1} m, E={:.1}",
+        burnout_obs.height,
+        coast_obs.height,
+        coast_obs.specific_energy
+    );
+    assert!(
+        pilot_height > 120.0,
+        "armored 250.7 kg spaceling itself should be > 120 m above planet surface, got {pilot_height:.1} m"
+    );
+}
+
+#[test]
+fn crewed_single_block_flies_suborbital_and_midflight_harness_bailout_cuts_thrust() {
+    let mut state =
+        SurfaceSortieScenario::init_crewed_escape_trial(42).expect("crewed escape pad initializes");
+    // Remove one of the two 75 kg blocks so CrewLauncher fuels only 1 block
+    // (75 kg, 1.50 s burn) -> crewed suborbital arc, then verify bailout.
+    let second = state
+        .world
+        .terrain
+        .heavy_launch
+        .as_mut()
+        .unwrap()
+        .feedstock
+        .pop()
+        .unwrap();
+    state.world.physics.world.remove_entity(second.body.entity);
+    state.world.terrain.wood.remove(&second.body.entity);
+
+    let mut launcher = state.crew_launch_controller().unwrap();
+    for _ in 0..3600 {
+        let actions = state.crew_launcher_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        assert_ne!(launcher.stage(), CrewLaunchStage::Stopped);
+        if launcher.stage() == CrewLaunchStage::Launched {
+            break;
+        }
+    }
+    assert_eq!(launcher.stage(), CrewLaunchStage::Launched);
+    let burnout = state.heavy_launch(0).unwrap();
+    assert!(burnout.airborne && burnout.harnessed);
+    assert!(
+        !burnout.escaped && burnout.specific_energy < 0.0,
+        "1 block (75 kg) should stay suborbital, got E={:.1}",
+        burnout.specific_energy
+    );
+    for _ in 0..240 {
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    let coast = state.heavy_launch(0).unwrap();
+    assert!(
+        coast.apogee > 25.0 && !coast.escaped,
+        "1-block crewed flight should reach > 25 m suborbital apogee, got {:.1} m",
+        coast.apogee
+    );
+
+    // Now test mid-burn harness bailout with fresh 2-block launch.
+    let mut bail = SurfaceSortieScenario::init_crewed_escape_trial(42).unwrap();
+    let mut auto = bail.crew_launch_controller().unwrap();
+    // Run autonomously until 0.6 s after liftoff (mid-burn).
+    let mut air_ticks = 0;
+    for _ in 0..4200 {
+        let actions = bail.crew_launcher_actions(&mut auto).unwrap();
+        SurfaceSortieScenario::step(&mut bail, &actions, STEP);
+        if bail.heavy_launch(0).unwrap().airborne {
+            air_ticks += 1;
+            if air_ticks >= 36 {
+                break;
+            }
+        }
+    }
+    let before_bail = bail.heavy_launch(0).unwrap();
+    assert!(before_bail.airborne && before_bail.burning && before_bail.harnessed);
+    assert!(before_bail.tank.fuel > 0.10);
+
+    // Tap S / D-pad Down (brake_held) to unlatch harness mid-burn.
+    step(
+        &mut bail,
+        SurfaceSortieAction {
+            brake_held: true,
+            ..Default::default()
+        },
+        false,
+        true,
+    );
+    let after_bail = bail.heavy_launch(0).unwrap();
+    assert!(
+        !after_bail.harnessed,
+        "S / Down should unlatch crew harness"
+    );
+    assert!(
+        !after_bail.burning,
+        "dead-man switch must cut thrust immediately on harness unlatch"
+    );
+    let preserved = after_bail.tank.fuel;
+    // Holding fire afterwards spends zero remaining propellant.
+    for _ in 0..10 {
+        step(&mut bail, SurfaceSortieAction::default(), false, true);
+    }
+    assert_eq!(bail.heavy_launch(0).unwrap().tank.fuel, preserved);
+}
+
+#[test]
+fn crewed_gimbal_steering_and_cratered_pad_halt_work_honestly() {
+    // Run autonomously until right at harness lock (just before ignition), then
+    // fork the live state to verify +1 vs -1 manual gimbal steering AND pad
+    // cratering safety.
+    let mut base = SurfaceSortieScenario::init_crewed_escape_trial(42).unwrap();
+    let mut launcher = base.crew_launch_controller().unwrap();
+    for _ in 0..4000 {
+        if base.heavy_launch(0).unwrap().ready {
+            break;
+        }
+        let actions = base.crew_launcher_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut base, &actions, STEP);
+        assert_ne!(launcher.stage(), CrewLaunchStage::Stopped);
+    }
+    assert!(base.heavy_launch(0).unwrap().ready);
+
+    // 1. Fork left (-1.0) vs right (+1.0) manual gimbal steering for 1.0 s.
+    let mut left_run = base.clone();
+    let mut right_run = base.clone();
+    for _ in 0..60 {
+        step(
+            &mut left_run,
+            SurfaceSortieAction {
+                horizontal: -1.0,
+                ..Default::default()
+            },
+            false,
+            true,
+        );
+        step(
+            &mut right_run,
+            SurfaceSortieAction {
+                horizontal: 1.0,
+                ..Default::default()
+            },
+            false,
+            true,
+        );
+    }
+    let a0 = base.heavy_launch(0).unwrap().booster_angle;
+    let a_left = left_run.heavy_launch(0).unwrap().booster_angle - a0;
+    let a_right = right_run.heavy_launch(0).unwrap().booster_angle - a0;
+    assert!(
+        a_left > 0.15 && a_right < -0.15,
+        "manual A/D gimbal steering should pitch opposite ways: left={a_left:+.3}, right={a_right:+.3}"
+    );
+
+    // 2. Crater the rock bank beneath LEFT_SILL -> disarms pad without spending
+    //    propellant and halts CrewLauncher cleanly in Stopped.
+    let mut cratered = base;
+    let fuel_before = cratered.heavy_launch(0).unwrap().tank.fuel;
+    let sill_pin = cratered.heavy_launch(0).unwrap().sills[0].unwrap();
+    let frame = cratered.planet_motion(0);
+    let local = (sill_pin - frame.position).rotate_radians(-frame.angle);
+    let cell = cratered
+        .world
+        .terrain
+        .planets
+        .get(&0)
+        .unwrap()
+        .field
+        .local_to_cell(local)
+        .unwrap();
+    cratered
+        .world
+        .queue_planet_edit(
+            0,
+            TerrainEdit {
+                brush: Brush::Circle {
+                    center: cell,
+                    radius: 2,
+                },
+                mode: EditMode::Remove,
+            },
+        )
+        .unwrap();
+    for _ in 0..10 {
+        SurfaceSortieScenario::step(&mut cratered, &[], STEP);
+    }
+    let obs = cratered.heavy_launch(0).unwrap();
+    assert!(!obs.ready, "cratered sill must disarm heavy pad");
+    step(&mut cratered, SurfaceSortieAction::default(), false, true);
+    assert_eq!(cratered.heavy_launch(0).unwrap().tank.fuel, fuel_before);
+    let resumed = cratered.crew_launch_controller().unwrap();
+    assert_eq!(resumed.stage(), CrewLaunchStage::Stopped);
+}
+
+#[test]
+fn autonomous_orbital_rendezvous_separates_performs_eva_boards_starship_and_flies_away() {
+    let mut state = SurfaceSortieScenario::init_crewed_rendezvous_trial(42)
+        .expect("orbital rendezvous pad initializes");
+    assert!(state.is_crewed_rendezvous_trial());
+    assert!(!state.world.ships[0].dead);
+    assert_eq!(state.location(0), PilotLocation::OnFoot);
+
+    let start = state.heavy_launch(0).expect("heavy launch observation");
+    assert!(start.orbital_target);
+    assert!(!start.boarded);
+    let planet_center = state.world.planets[0].position;
+    let ship0 = start.target_ship.expect("orbiting starship present");
+    let start_orbit_r = ship0.distance_to(planet_center);
+    assert!(
+        (start_orbit_r - RENDEZVOUS_ORBIT_RADIUS).abs() < 1.0,
+        "expected circular orbit at r={RENDEZVOUS_ORBIT_RADIUS}, got {start_orbit_r:.2}"
+    );
+
+    let mut launcher = state
+        .rendezvous_controller()
+        .expect("rendezvous controller initializes");
+    assert!(matches!(launcher.stage(), RendezvousStage::Assemble(_)));
+
+    let mut saw_wait = false;
+    let mut saw_turn = false;
+    let mut saw_coast = false;
+    let mut saw_separate = false;
+    let mut saw_eva = false;
+    let mut saw_board = false;
+    let mut saw_aboard = false;
+    let mut energy_before_eva = 1.0_f32;
+    let mut energy_at_board = 1.0_f32;
+    let mut wait_start_tick = 0_u64;
+    let mut liftoff_tick = 0_u64;
+    let mut sep_info = String::new();
+    let mut min_eva_dist = f32::INFINITY;
+    let mut min_eva_rel_speed = f32::INFINITY;
+
+    for _ in 0..8500 {
+        let prev = launcher.stage();
+        let actions = state
+            .rendezvous_launcher_actions(&mut launcher)
+            .expect("rendezvous actions");
+        let stage = launcher.stage();
+        if stage != prev {
+            match stage {
+                RendezvousStage::WaitWindow => {
+                    saw_wait = true;
+                    wait_start_tick = state.tick();
+                }
+                RendezvousStage::GravityTurn => {
+                    saw_turn = true;
+                    liftoff_tick = state.tick();
+                }
+                RendezvousStage::Coast => saw_coast = true,
+                RendezvousStage::Separate => {
+                    saw_separate = true;
+                    if let Some(snap) = state.spaceling_snapshot(0) {
+                        energy_before_eva = snap.energy;
+                        let obs = state.heavy_launch(0).unwrap();
+                        let rel = snap.motion.position - planet_center;
+                        let r = rel.length();
+                        let up = rel / r;
+                        let tang = Vec2::new(up.y, -up.x);
+                        let vr = snap.motion.linear_velocity.dot(up);
+                        let vt = snap.motion.linear_velocity.dot(tang);
+                        let ship_p = obs.target_ship.unwrap() - planet_center;
+                        let phase_ccw =
+                            libm::atan2f(rel.x * ship_p.y - rel.y * ship_p.x, rel.dot(ship_p));
+                        sep_info = format!(
+                            "sep@tick={} r={r:.1} vr={vr:.1} vt={vt:.1} phase_ccw={phase_ccw:+.2} dist={:.1} rel_v={:.1} fuel={:.3}",
+                            state.tick(),
+                            obs.target_distance,
+                            obs.target_rel_speed,
+                            obs.tank.fuel
+                        );
+                    }
+                }
+                RendezvousStage::EvaApproach => saw_eva = true,
+                RendezvousStage::BoardShip => {
+                    saw_board = true;
+                    if let Some(snap) = state.spaceling_snapshot(0) {
+                        energy_at_board = snap.energy;
+                    }
+                }
+                RendezvousStage::AboardFlight => saw_aboard = true,
+                _ => {}
+            }
+        }
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        assert_ne!(
+            launcher.stage(),
+            RendezvousStage::Stopped,
+            "RendezvousLauncher halted unexpectedly at tick {} (prev={:?}, obs={:?}, ship_dead={})",
+            state.tick(),
+            prev,
+            state.heavy_launch(0),
+            state.world.ships[0].dead
+        );
+        if matches!(
+            launcher.stage(),
+            RendezvousStage::EvaApproach | RendezvousStage::BoardShip
+        ) {
+            let obs = state.heavy_launch(0).unwrap();
+            min_eva_dist = min_eva_dist.min(obs.target_distance);
+            min_eva_rel_speed = min_eva_rel_speed.min(obs.target_rel_speed);
+        }
+        if launcher.stage() == RendezvousStage::Complete {
+            break;
+        }
+    }
+
+    let end = state
+        .heavy_launch(0)
+        .expect("heavy launch remains observable after boarding");
+    let final_ship_r = state
+        .world
+        .physics
+        .world
+        .motion(state.world.physics.ship_body(0))
+        .unwrap()
+        .position
+        .distance_to(state.world.planets[0].position);
+    let booster_r = end.booster.distance_to(state.world.planets[0].position);
+
+    assert_eq!(
+        launcher.stage(),
+        RendezvousStage::Complete,
+        "did not finish orbital rendezvous: stage={:?}, tick={}, wait_start={}, liftoff={}, {sep_info}, min_eva_dist={:.2} m, min_eva_rel_v={:.2} m/s, obs={:?}",
+        launcher.stage(),
+        state.tick(),
+        wait_start_tick,
+        liftoff_tick,
+        min_eva_dist,
+        min_eva_rel_speed,
+        end
+    );
+    assert!(
+        saw_wait && saw_turn && saw_coast && saw_separate && saw_eva && saw_board && saw_aboard,
+        "expected every mission stage: wait={saw_wait} turn={saw_turn} coast={saw_coast} sep={saw_separate} eva={saw_eva} board={saw_board} aboard={saw_aboard}"
+    );
+    assert!(
+        liftoff_tick.saturating_sub(wait_start_tick) < 900,
+        "starship should pass into launch window on the first pass after assembly (waited {} ticks)",
+        liftoff_tick.saturating_sub(wait_start_tick)
+    );
+    assert!(
+        energy_at_board < energy_before_eva && energy_at_board > 0.05,
+        "microgravity EVA should spend real suit energy with margin: before={energy_before_eva:.3}, at_board={energy_at_board:.3}"
+    );
+    assert!(end.boarded && !end.harnessed);
+    assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
+    assert!(state.spaceling_snapshot(0).is_none());
+    assert!(
+        booster_r > 85.0,
+        "spent booster should remain drifting in space after separation, r={booster_r:.1} m"
+    );
+    assert!(
+        final_ship_r > RENDEZVOUS_ORBIT_RADIUS + 18.0,
+        "boarded starship should climb away under its own engine, final r={final_ship_r:.1} m"
+    );
+}
+
+#[test]
+fn orbital_boarding_gate_refuses_harnessed_far_or_fast_approaches_and_accepts_matched_eva() {
+    let mut state = SurfaceSortieScenario::init_crewed_rendezvous_trial(42)
+        .expect("orbital rendezvous pad initializes");
+
+    // 1. On the ground, the orbiting ship is not landed -> ShipNotSettled.
+    assert_eq!(state.try_transfer(0), TransferResult::ShipNotSettled);
+
+    // 2. While strapped into the booster harness at orbital altitude right
+    //    beside a real hull hatch, the orbital boarding gate refuses boarding
+    //    (MustBeSupported) until the pilot explicitly unlatches the harness.
+    let hatches = state.ship_hatches(0).expect("orbiting hatches");
+    let ship_motion = state
+        .world
+        .physics
+        .world
+        .motion(state.world.physics.ship_body(0))
+        .unwrap();
+    let pilot_body = state.pilots[0].body().unwrap().body();
+    let tank_body = state
+        .world
+        .terrain
+        .heavy_launch
+        .as_ref()
+        .unwrap()
+        .tank
+        .as_ref()
+        .unwrap()
+        .body();
+    let harness_joint = state
+        .world
+        .terrain
+        .heavy_launch
+        .as_ref()
+        .unwrap()
+        .pad
+        .harness;
+    assert!(state.world.physics.world.set_pose(
+        tank_body,
+        hatches[0] + Vec2::new(1.0, -0.8),
+        0.0,
+        true
+    ));
+    assert!(state.world.physics.world.set_pose(
+        pilot_body,
+        hatches[0] + Vec2::new(1.0, 0.0),
+        0.0,
+        true
+    ));
+    assert!(state.world.physics.world.set_velocity(
+        pilot_body,
+        ship_motion.linear_velocity,
+        0.0,
+        true
+    ));
+    state
+        .world
+        .physics
+        .world
+        .insert_connection(
+            harness_joint,
+            engine_rapier::world::ConnectionSpec {
+                root_body: tank_body,
+                body: pilot_body,
+                root: hatches[0] + Vec2::new(1.0, -0.4),
+                axis: Vec2::Y,
+                connection: engine_material::Connection::new(
+                    engine_material::HULL,
+                    engine_material::Beam::new(0.25, 0.25, 0.4),
+                )
+                .unwrap(),
+                bends: false,
+            },
+        )
+        .unwrap();
+    assert!(
+        state.pilots[0]
+            .body_mut()
+            .unwrap()
+            .attach_harness(&mut state.world.physics.world, harness_joint)
+    );
+    assert_eq!(state.try_transfer(0), TransferResult::MustBeSupported);
+    assert!(
+        state.pilots[0]
+            .body_mut()
+            .unwrap()
+            .detach_harness(&mut state.world.physics.world)
+    );
+
+    // 3. Unharnessed at orbital altitude, 15 m away (> 5.0 m) -> TooFar.
+    assert!(state.world.physics.world.set_pose(
+        pilot_body,
+        hatches[0] + Vec2::new(15.0, 0.0),
+        0.0,
+        true
+    ));
+    assert!(state.world.physics.world.set_velocity(
+        pilot_body,
+        ship_motion.linear_velocity,
+        0.0,
+        true
+    ));
+    assert_eq!(state.try_transfer(0), TransferResult::TooFar);
+
+    // 4. Within 2.0 m of real hull hatch, but flying past at 14 m/s (> 8.0 m/s)
+    //    -> MustBeSupported.
+    assert!(state.world.physics.world.set_pose(
+        pilot_body,
+        hatches[0] + Vec2::new(2.0, 0.0),
+        0.0,
+        true
+    ));
+    assert!(state.world.physics.world.set_velocity(
+        pilot_body,
+        ship_motion.linear_velocity + Vec2::new(14.0, 0.0),
+        0.0,
+        true
+    ));
+    assert_eq!(state.try_transfer(0), TransferResult::MustBeSupported);
+
+    // 5. Within 2.0 m of real hull hatch AND velocity matched (1.5 m/s <= 8.0 m/s)
+    //    -> Boarded into PilotLocation::Aboard(VehicleId(0))!
+    assert!(state.world.physics.world.set_velocity(
+        pilot_body,
+        ship_motion.linear_velocity + Vec2::new(1.5, 0.0),
+        0.0,
+        true
+    ));
+    assert!(state.heavy_launch(0).unwrap().orbital_ready);
+    assert_eq!(state.try_transfer(0), TransferResult::Boarded);
+    assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
+    assert!(state.heavy_launch(0).unwrap().boarded);
+}
+
+#[test]
+fn field_rescue_excavates_real_trench_anchors_sills_and_boards_orbiting_starship() {
+    let mut state = SurfaceSortieScenario::init_field_rescue_trial(42).expect("field rescue trial");
+    assert!(state.is_field_rescue_trial());
+    assert!(!state.is_crewed_rendezvous_trial());
+
+    // Start on completely intact, unexcavated planetary rock with neither rail
+    // sill anchored yet.
+    assert_eq!(
+        state.mining_observation(0).unwrap().removed_cells,
+        0,
+        "planet must start 100% intact before the pilot mines"
+    );
+    let start = state.heavy_launch(0).expect("heavy launch observation");
+    assert!(start.field_prep);
+    assert!(start.orbital_target);
+    assert!(
+        !start.trench_clear,
+        "intact rock must block the blast trench"
+    );
+    assert!(
+        start.trench_depth < 0.25,
+        "expected intact surface at pit throat, got {:.2} m",
+        start.trench_depth
+    );
+    assert_eq!(
+        start.sills,
+        [None, None],
+        "both rail sills must start unanchored"
+    );
+
+    let mut launcher = state
+        .field_rescue_controller()
+        .expect("field rescue controller");
+    assert_eq!(launcher.stage(), FieldRescueStage::AnchorLeftSill);
+
+    let mut saw_mining_beam = false;
+    let mut saw_trench_clear = false;
+    let mut saw_left_anchor = false;
+    let mut saw_right_anchor = false;
+    let mut saw_assemble = false;
+    let mut saw_gravity_turn = false;
+    let mut saw_eva = false;
+    let mut saw_boarded = false;
+    let mut prev_stage = launcher.stage();
+
+    for tick in 0..10_500 {
+        let actions = state
+            .field_rescue_actions(&mut launcher)
+            .expect("field rescue actions");
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(0).unwrap();
+        if state
+            .mining_observation(0)
+            .is_some_and(|m| m.held && m.beam.is_some())
+        {
+            saw_mining_beam = true;
+        }
+        if obs.trench_clear && obs.trench_depth >= 2.15 {
+            saw_trench_clear = true;
+        }
+        if obs.sills[0].is_some() {
+            saw_left_anchor = true;
+        }
+        if obs.sills[1].is_some() {
+            saw_right_anchor = true;
+        }
+        match launcher.stage() {
+            FieldRescueStage::Rendezvous(RendezvousStage::Assemble(_)) => {
+                saw_assemble = true;
+                assert!(
+                    obs.trench_clear,
+                    "trench_clear must stay true once the sled rolls over the hand-dug pit (tick {tick}, obs={obs:?})"
+                );
+            }
+            FieldRescueStage::Rendezvous(RendezvousStage::WaitWindow) => {
+                assert!(
+                    obs.trench_clear,
+                    "trench_clear must stay true while awaiting launch window (tick {tick})"
+                );
+            }
+            FieldRescueStage::Rendezvous(RendezvousStage::GravityTurn) => saw_gravity_turn = true,
+            FieldRescueStage::Rendezvous(
+                RendezvousStage::Separate | RendezvousStage::EvaApproach,
+            ) => saw_eva = true,
+            FieldRescueStage::Rendezvous(RendezvousStage::AboardFlight) => saw_boarded = true,
+            FieldRescueStage::Stopped | FieldRescueStage::Rendezvous(RendezvousStage::Stopped) => {
+                let suit = state.spaceling_snapshot(0);
+                let pose = state.heavy_pad_pose();
+                let local = suit.zip(pose).map(|(s, (o, u, r))| {
+                    let d = s.motion.position - o;
+                    Vec2::new(d.dot(r), d.dot(u))
+                });
+                panic!(
+                    "FieldRescueLauncher halted at tick {tick} (prev={prev_stage:?}, stage={:?}, removed={}, local={local:?}, obs={obs:?})",
+                    launcher.stage(),
+                    state.mining_observation(0).unwrap().removed_cells,
+                );
+            }
+            FieldRescueStage::Rendezvous(RendezvousStage::Complete) => break,
+            _ => {}
+        }
+        prev_stage = launcher.stage();
+    }
+
+    let final_obs = state.heavy_launch(0).unwrap();
+    assert_eq!(
+        launcher.stage(),
+        FieldRescueStage::Rendezvous(RendezvousStage::Complete),
+        "did not finish field rescue: stage={:?}, saw_eva={saw_eva}, saw_boarded={saw_boarded}, obs={final_obs:?}",
+        launcher.stage(),
+    );
+    assert!(
+        saw_mining_beam,
+        "pilot must fire real SurfaceMiningAction beam"
+    );
+    assert!(
+        state.mining_observation(0).unwrap().removed_cells > 0,
+        "mining laser must actually remove real rock cells"
+    );
+    assert!(
+        saw_trench_clear,
+        "hand-mined trench must pass 2.0 m exhaust clearance"
+    );
+    assert!(
+        saw_left_anchor,
+        "pilot must anchor left sill into solid rock"
+    );
+    assert!(
+        saw_right_anchor,
+        "pilot must anchor right sill into solid rock"
+    );
+    assert!(saw_assemble, "must hand off to canonical CrewLauncher");
+    assert!(
+        saw_gravity_turn,
+        "must launch out of the hand-dug trench into gravity turn"
+    );
+    assert!(saw_eva, "must separate and fly microgravity EVA");
+    assert!(
+        saw_boarded,
+        "must board the live orbiting Spacewars starship"
+    );
+    assert!(final_obs.boarded);
+    assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
+}
+
+#[test]
+fn field_rescue_refuses_unanchored_sills_shallow_trench_and_overmined_bank() {
+    // 1. Unbolted sills refuse CrewLauncher assembly before anchoring.
+    let state = SurfaceSortieScenario::init_field_rescue_trial(42).expect("field rescue trial");
+    assert_eq!(
+        state.crew_launch_controller().unwrap().stage(),
+        CrewLaunchStage::Stopped,
+        "unbolted rail sills must fail pad_intact until anchored"
+    );
+
+    // 2. Over-mining the rock bank directly beneath LEFT_SILL refuses rock anchoring
+    //    even if the pilot stands steadily on LEFT_SILL holding J / RB for 2 seconds.
+    let mut undermined =
+        SurfaceSortieScenario::init_field_rescue_trial(42).expect("field rescue trial");
+    let (pad_origin, pad_up, pad_right) = undermined.heavy_pad_pose().unwrap();
+    let frame = undermined.planet_motion(0);
+    let crater_world = pad_origin + pad_right * -1.85 - pad_up * 0.45;
+    let crater_local = (crater_world - frame.position).rotate_radians(-frame.angle);
+    let cell = undermined
+        .world
+        .terrain
+        .planets
+        .get(&0)
+        .unwrap()
+        .field
+        .local_to_cell(crater_local)
+        .unwrap();
+    undermined
+        .world
+        .queue_planet_edit(
+            0,
+            TerrainEdit {
+                brush: Brush::Circle {
+                    center: cell,
+                    radius: 2,
+                },
+                mode: EditMode::Remove,
+            },
+        )
+        .unwrap();
+    for _ in 0..5 {
+        SurfaceSortieScenario::step(&mut undermined, &[], STEP);
+    }
+
+    // Place the pilot cleanly on the left tail of LEFT_SILL and hold J / RB for 2 s.
+    let (pad_origin, pad_up, pad_right) = undermined.heavy_pad_pose().unwrap();
+    let frame = undermined.planet_motion(0);
+    let stand = pad_origin
+        + pad_right * -3.65
+        + pad_up * (SILL_TOP + SurfaceSortieState::spec().half_height() + 0.02);
+    let pilot_body = undermined.pilots[0].body().unwrap().body();
+    assert!(undermined.world.physics.world.set_pose(
+        pilot_body,
+        stand,
+        rotation_for_direction(pad_up),
+        true
+    ));
+    assert!(undermined.world.physics.world.set_velocity(
+        pilot_body,
+        motion::point_velocity(frame, stand),
+        frame.angular_velocity,
+        true
+    ));
+    for _ in 0..120 {
+        let actions = SurfaceSortieAction::default().with_launch(PlayerId::PLAYER_1, true, false);
+        SurfaceSortieScenario::step(&mut undermined, &actions, STEP);
+    }
+    assert!(
+        undermined.heavy_launch(0).unwrap().sills[0].is_none(),
+        "over-mined rock footing must refuse sill anchoring honestly"
+    );
+}
+
+#[test]
+fn isru_rescue_rock_mining_yields_zero_ore_while_ore_vein_calves_real_75kg_boulders() {
+    for seed in [42_u64, 7, 13] {
+        let state = SurfaceSortieScenario::init_isru_rescue_trial(seed)
+            .expect("ISRU rescue trial finds a natural golden ORE deposit");
+        let obs = state.heavy_launch(0).unwrap();
+        assert!(obs.isru_mode);
+        assert_eq!(state.mining_observation(0).unwrap().removed_cells, 0);
+        assert_eq!(obs.sills, [None, None]);
+        assert_eq!(obs.feedstock_count, 0, "zero pre-staged propellant blocks");
+        assert!(!obs.tank_on_gantry, "salvaged 45 kg tank starts off gantry");
+        assert!(
+            obs.ore_target.is_some(),
+            "natural golden ORE vein must be exposed on seed {seed}"
+        );
+    }
+
+    // Mining plain ROCK beneath the blast throat removes rock cells without
+    // calving any mineral ORE boulders.
+    let mut state = SurfaceSortieScenario::init_isru_rescue_trial(42).expect("ISRU rescue trial");
+    let (pad_origin, pad_up, _) = state.heavy_pad_pose().unwrap();
+    let frame = state.planet_motion(0);
+    let rock_world = pad_origin - pad_up * 0.85;
+    let rock_local = (rock_world - frame.position).rotate_radians(-frame.angle);
+    let rock_cell = state
+        .world
+        .terrain
+        .planets
+        .get(&0)
+        .unwrap()
+        .field
+        .local_to_cell(rock_local)
+        .unwrap();
+    state
+        .world
+        .queue_planet_edit(
+            0,
+            TerrainEdit {
+                brush: Brush::Circle {
+                    center: rock_cell,
+                    radius: 1,
+                },
+                mode: EditMode::Damage(100),
+            },
+        )
+        .unwrap();
+    for _ in 0..3 {
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    let after_rock = state.heavy_launch(0).unwrap();
+    assert!(
+        state.mining_observation(0).unwrap().removed_cells > 0,
+        "rock edit must excavate planetary cells"
+    );
+    assert_eq!(
+        after_rock.ore_spawned, 0,
+        "plain ROCK excavation must not spawn golden ORE boulders"
+    );
+    assert_eq!(after_rock.feedstock_count, 0);
+
+    // Mining real golden ORE cells (hardness 180 -> 2 laser pulses of 100)
+    // physically calves a real dynamic 75.0 kg mineral ore boulder.
+    let (ore_world, _) = state
+        .nearest_surface_ore_cell()
+        .expect("exposed golden ORE cell");
+    let frame = state.planet_motion(0);
+    let ore_local = (ore_world - frame.position).rotate_radians(-frame.angle);
+    let ore_cell = state
+        .world
+        .terrain
+        .planets
+        .get(&0)
+        .unwrap()
+        .field
+        .local_to_cell(ore_local)
+        .unwrap();
+    for _ in 0..2 {
+        state
+            .world
+            .queue_planet_edit(
+                0,
+                TerrainEdit {
+                    brush: Brush::Circle {
+                        center: ore_cell,
+                        radius: 1,
+                    },
+                    mode: EditMode::Damage(100),
+                },
+            )
+            .unwrap();
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    let after_ore = state.heavy_launch(0).unwrap();
+    assert!(
+        after_ore.ore_cells_mined >= ORE_CELLS_PER_BOULDER,
+        "expected >= 2 golden ORE cells excavated, got {}",
+        after_ore.ore_cells_mined
+    );
+    assert!(
+        after_ore.ore_spawned >= 1 && after_ore.feedstock_count >= 1,
+        "excavated golden ORE cells must calve a real mineral ore boulder"
+    );
+    let boulder = state.world.terrain.heavy_launch.as_ref().unwrap().feedstock[0];
+    let mass = state
+        .world
+        .physics
+        .world
+        .body_mass(boulder.body)
+        .expect("ore boulder mass");
+    assert!(
+        (mass - 0.075).abs() < 1e-4,
+        "mined ore boulder must weigh exactly 75.0 kg (0.075 t), got {mass}"
+    );
+}
+
+#[test]
+fn isru_rescue_salvages_tank_mines_real_ore_airlifts_and_boards_orbiting_starship() {
+    for seed in [0_u64, 42, 7] {
+        run_isru_rescue_end_to_end(seed);
+    }
+}
+
+fn run_isru_rescue_end_to_end(seed: u64) {
+    let mut state = SurfaceSortieScenario::init_isru_rescue_trial(seed).expect("ISRU rescue trial");
+    assert_eq!(state.mining_observation(0).unwrap().removed_cells, 0);
+    let start = state.heavy_launch(0).unwrap();
+    assert!(start.isru_mode);
+    assert_eq!(start.sills, [None, None]);
+    assert_eq!(start.feedstock_count, 0);
+    assert!(!start.tank_on_gantry);
+    assert_eq!(start.ore_on_gantry, 0);
+
+    let mut launcher = state
+        .isru_rescue_controller()
+        .expect("ISRU rescue controller");
+    assert_eq!(launcher.stage(), IsruRescueStage::AnchorLeftSill);
+
+    let mut saw_trench_clear = false;
+    let mut saw_tank_airlifted = false;
+    let mut saw_ore_mined = false;
+    let mut saw_ore_staged = false;
+    let mut saw_assemble = false;
+    let mut saw_fuel_full = false;
+    let mut saw_gravity_turn = false;
+    let mut saw_eva = false;
+    let mut saw_boarded = false;
+    let mut prev_stage = launcher.stage();
+
+    for tick in 0..16_000 {
+        let actions = state
+            .isru_rescue_actions(&mut launcher)
+            .expect("ISRU rescue actions");
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(0).unwrap();
+        if obs.trench_clear && obs.trench_depth >= 2.15 {
+            saw_trench_clear = true;
+        }
+        if obs.tank_on_gantry {
+            saw_tank_airlifted = true;
+        }
+        if obs.ore_cells_mined >= 2 * ORE_CELLS_PER_BOULDER && obs.ore_spawned >= 2 {
+            saw_ore_mined = true;
+        }
+        if obs.ore_on_gantry >= 2 {
+            saw_ore_staged = true;
+        }
+        if obs.tank.fuel >= 0.149 {
+            saw_fuel_full = true;
+        }
+        match launcher.stage() {
+            IsruRescueStage::Rendezvous(RendezvousStage::Assemble(_)) => {
+                saw_assemble = true;
+                assert!(
+                    obs.trench_clear,
+                    "trench_clear must remain true during assembly (tick {tick})"
+                );
+            }
+            IsruRescueStage::Rendezvous(RendezvousStage::WaitWindow) => {
+                assert!(
+                    obs.trench_clear,
+                    "trench_clear must remain true while waiting for starship window (tick {tick})"
+                );
+            }
+            IsruRescueStage::Rendezvous(RendezvousStage::GravityTurn) => saw_gravity_turn = true,
+            IsruRescueStage::Rendezvous(
+                RendezvousStage::Separate | RendezvousStage::EvaApproach,
+            ) => saw_eva = true,
+            IsruRescueStage::Rendezvous(RendezvousStage::AboardFlight) => saw_boarded = true,
+            IsruRescueStage::Stopped | IsruRescueStage::Rendezvous(RendezvousStage::Stopped) => {
+                let suit = state.spaceling_snapshot(0);
+                let pose = state.heavy_pad_pose();
+                let local = suit.zip(pose).map(|(s, (o, u, r))| {
+                    let d = s.motion.position - o;
+                    Vec2::new(d.dot(r), d.dot(u))
+                });
+                let tank_local = pose.map(|(o, u, r)| {
+                    let d = obs.tank.position - o;
+                    Vec2::new(d.dot(r), d.dot(u))
+                });
+                let mining = state.mining_observation(0);
+                let ore_cell = state.nearest_surface_ore_cell();
+                let boulders: Vec<Vec2> = state
+                    .world
+                    .terrain
+                    .heavy_launch
+                    .as_ref()
+                    .unwrap()
+                    .feedstock
+                    .iter()
+                    .filter_map(|p| {
+                        let m = state.world.physics.world.motion(p.body)?;
+                        let (o, u, r) = pose?;
+                        let d = m.position - o;
+                        Some(Vec2::new(d.dot(r), d.dot(u)))
+                    })
+                    .collect();
+                panic!(
+                    "IsruRescueLauncher(seed={seed}) halted at tick {tick} (prev={prev_stage:?}, stage={:?}, removed={}, local={local:?}, tank_local={tank_local:?}, boulders={boulders:?}, suit_rel_v={:?}, grounded={:?}, mining={mining:?}, ore_cell={ore_cell:?}, obs={obs:?})",
+                    launcher.stage(),
+                    state.mining_observation(0).unwrap().removed_cells,
+                    suit.map(|s| s.relative_speed),
+                    suit.map(|s| s.grounded()),
+                );
+            }
+            IsruRescueStage::Rendezvous(RendezvousStage::Complete) => break,
+            _ => {}
+        }
+        prev_stage = launcher.stage();
+    }
+
+    let final_obs = state.heavy_launch(0).unwrap();
+    assert_eq!(
+        launcher.stage(),
+        IsruRescueStage::Rendezvous(RendezvousStage::Complete),
+        "did not finish ISRU rescue: stage={:?}, saw_tank={saw_tank_airlifted}, saw_ore={saw_ore_mined}, saw_staged={saw_ore_staged}, saw_eva={saw_eva}, obs={final_obs:?}",
+        launcher.stage(),
+    );
+    assert!(saw_trench_clear, "must excavate real 2.2 m blast trench");
+    assert!(
+        saw_tank_airlifted,
+        "must jetpack-airlift salvaged 45 kg tank from bare rock onto gantry"
+    );
+    assert!(
+        saw_ore_mined,
+        "must mine real golden ORE cells to calve >= 2 mineral ore boulders"
+    );
+    assert!(
+        saw_ore_staged,
+        "must airlift both self-mined 75 kg ore boulders onto gantry"
+    );
+    assert!(saw_assemble, "must hand off to canonical CrewLauncher");
+    assert!(
+        saw_fuel_full,
+        "must press both mined ore boulders into 150 kg of live propellant"
+    );
+    assert!(
+        saw_gravity_turn,
+        "must launch out of hand-dug trench into orbit"
+    );
+    assert!(saw_eva, "must separate and fly microgravity EVA");
+    assert!(saw_boarded, "must board the orbiting Spacewars starship");
+    assert!(final_obs.boarded);
+    assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
+}
+
+#[test]
+fn scratch_pad_starts_with_zero_gantry_and_refuses_unbolted_or_misaligned_assembly() {
+    for seed in [0_u64, 42, 7] {
+        let state = SurfaceSortieScenario::init_scratch_pad_trial(seed)
+            .unwrap_or_else(|| panic!("scratch pad trial failed to initialize on seed {seed}"));
+        let obs = state.heavy_launch(0).unwrap();
+        assert!(obs.scratch_pad);
+        assert!(obs.isru_mode);
+        assert!(obs.field_prep);
+        assert_eq!(state.mining_observation(0).unwrap().removed_cells, 0);
+        assert_eq!(obs.sills, [None, None]);
+        assert_eq!(obs.piers, [None, None]);
+        assert!(!obs.deck_bolted);
+        assert_eq!(obs.feedstock_count, 0);
+        assert!(!obs.tank_on_gantry);
+        assert!(!obs.ready);
+
+        let heavy = state.world.terrain.heavy_launch.as_ref().unwrap();
+        assert!(
+            !heavy.pad.pad_intact(&state.world.physics.world),
+            "pad_intact must be false while gantry piers and truss deck sit loose on rock"
+        );
+        for (name, body) in [
+            ("front pier", heavy.pier.timber.body),
+            ("rear pier", heavy.rear_pier.unwrap().timber.body),
+            ("truss deck", heavy.pad.gantry_deck.body),
+        ] {
+            let mass = state.world.physics.world.body_mass(body).unwrap();
+            assert!(
+                (mass - 0.072).abs() < 1e-4,
+                "{name} must weigh 72.0 kg (0.072 t), got {mass}"
+            );
+        }
+    }
+
+    // Holding the bolting tool on bare rock beside unpositioned piers refuses
+    // to bolt any gantry structure.
+    let mut state = SurfaceSortieScenario::init_scratch_pad_trial(42).expect("scratch pad");
+    let hold_tool = SurfaceSortieAction::default().with_launch(PlayerId::PLAYER_1, true, false);
+    for _ in 0..80 {
+        SurfaceSortieScenario::step(&mut state, &hold_tool, STEP);
+    }
+    let obs = state.heavy_launch(0).unwrap();
+    assert_eq!(obs.sills, [None, None]);
+    assert_eq!(obs.piers, [None, None]);
+    assert!(!obs.deck_bolted);
+}
+
+#[test]
+fn scratch_pad_erects_gantry_mines_ore_launches_and_boards_orbiting_starship() {
+    for seed in [0_u64, 42, 7] {
+        run_scratch_pad_end_to_end(seed);
+    }
+}
+
+fn run_scratch_pad_end_to_end(seed: u64) {
+    let mut state = SurfaceSortieScenario::init_scratch_pad_trial(seed).expect("scratch pad");
+    let start = state.heavy_launch(0).unwrap();
+    assert!(start.scratch_pad);
+    assert_eq!(start.sills, [None, None]);
+    assert_eq!(start.piers, [None, None]);
+    assert!(!start.deck_bolted);
+    assert_eq!(start.feedstock_count, 0);
+
+    let mut launcher = state
+        .scratch_pad_controller()
+        .expect("scratch pad controller");
+    assert_eq!(launcher.stage(), ScratchPadStage::AnchorLeftSill);
+
+    let mut saw_front_pier = false;
+    let mut saw_rear_pier = false;
+    let mut saw_deck_bolted = false;
+    let mut saw_handoff = false;
+    let mut saw_fuel_full = false;
+    let mut saw_gravity_turn = false;
+    let mut saw_eva = false;
+    let mut saw_boarded = false;
+    let mut prev_stage = launcher.stage();
+
+    for tick in 0..24_000 {
+        let actions = state
+            .scratch_pad_actions(&mut launcher)
+            .expect("scratch pad actions");
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(0).unwrap();
+        if obs.piers[0].is_some() {
+            saw_front_pier = true;
+        }
+        if obs.piers[1].is_some() {
+            saw_rear_pier = true;
+        }
+        if obs.deck_bolted {
+            saw_deck_bolted = true;
+        }
+        if obs.tank.fuel >= 0.149 {
+            saw_fuel_full = true;
+        }
+        match launcher.stage() {
+            ScratchPadStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::GravityTurn)) => {
+                saw_handoff = true;
+                saw_gravity_turn = true;
+            }
+            ScratchPadStage::HandOff(IsruRescueStage::Rendezvous(
+                RendezvousStage::Separate | RendezvousStage::EvaApproach,
+            )) => {
+                saw_handoff = true;
+                saw_eva = true;
+            }
+            ScratchPadStage::HandOff(IsruRescueStage::Rendezvous(
+                RendezvousStage::AboardFlight,
+            )) => {
+                saw_handoff = true;
+                saw_boarded = true;
+            }
+            ScratchPadStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::Complete)) => {
+                saw_handoff = true;
+                break;
+            }
+            ScratchPadStage::Stopped
+            | ScratchPadStage::HandOff(
+                IsruRescueStage::Stopped | IsruRescueStage::Rendezvous(RendezvousStage::Stopped),
+            ) => {
+                let suit = state.spaceling_snapshot(0);
+                let pose = state.heavy_pad_pose();
+                let heavy = state.world.terrain.heavy_launch.as_ref().unwrap();
+                let to_loc = |b| {
+                    let m = state.world.physics.world.motion(b)?;
+                    let (o, u, r) = pose?;
+                    let d = m.position - o;
+                    Some((Vec2::new(d.dot(r), d.dot(u)), m.angle))
+                };
+                let pilot_loc = suit.zip(pose).map(|(s, (o, u, r))| {
+                    let d = s.motion.position - o;
+                    Vec2::new(d.dot(r), d.dot(u))
+                });
+                panic!(
+                    "ScratchPadLauncher(seed={seed}) halted at tick {tick} (prev={prev_stage:?}, stage={:?}, pilot={pilot_loc:?}, front_pier={:?}, rear_pier={:?}, deck={:?}, tank={:?}, grounded={:?}, holding={:?}, obs={obs:?})",
+                    launcher.stage(),
+                    to_loc(heavy.pier.timber.body),
+                    heavy.rear_pier.and_then(|p| to_loc(p.timber.body)),
+                    to_loc(heavy.pad.gantry_deck.body),
+                    heavy.tank.as_ref().and_then(|t| to_loc(t.body())),
+                    suit.map(|s| s.grounded()),
+                    state.pilots[0]
+                        .body()
+                        .and_then(|b| b.grip(&state.world.physics.world))
+                        .map(|g| g.collider),
+                );
+            }
+            ScratchPadStage::HandOff(_) => {
+                saw_handoff = true;
+            }
+            _ => {}
+        }
+        prev_stage = launcher.stage();
+    }
+
+    let final_obs = state.heavy_launch(0).unwrap();
+    assert_eq!(
+        launcher.stage(),
+        ScratchPadStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::Complete)),
+        "did not complete scratch-pad rescue (seed={seed}): stage={:?}, front={saw_front_pier}, rear={saw_rear_pier}, deck={saw_deck_bolted}, handoff={saw_handoff}, fuel={saw_fuel_full}, launch={saw_gravity_turn}, eva={saw_eva}, obs={final_obs:?}",
+        launcher.stage(),
+    );
+    assert!(saw_front_pier, "must erect and bolt front 72 kg crib pier");
+    assert!(saw_rear_pier, "must erect and bolt rear 72 kg crib pier");
+    assert!(
+        saw_deck_bolted,
+        "must incrementally launch and bolt 3.10 m truss deck across both piers"
+    );
+    assert!(saw_handoff, "must hand off cleanly to IsruRescueLauncher");
+    assert!(saw_fuel_full, "must press 150 kg mined ore propellant");
+    assert!(saw_gravity_turn, "must launch out of hand-dug trench");
+    assert!(saw_eva, "must separate and fly microgravity EVA");
+    assert!(saw_boarded, "must board orbiting Spacewars starship");
+    assert!(final_obs.boarded);
+    assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
+}
+
+#[test]
+fn foundry_starts_with_zero_gantry_or_tank_and_enforces_honest_smelting() {
+    for seed in [0_u64, 42, 7] {
+        let state = SurfaceSortieScenario::init_foundry_trial(seed)
+            .unwrap_or_else(|| panic!("foundry trial failed to initialize on seed {seed}"));
+        let obs = state.heavy_launch(0).unwrap();
+        let foundry = obs.foundry.expect("foundry observation");
+        assert!(obs.scratch_pad);
+        assert!(obs.isru_mode);
+        assert!(obs.field_prep);
+        assert_eq!(state.mining_observation(0).unwrap().removed_cells, 0);
+        assert!(!foundry.anchored);
+        assert_eq!(foundry.casts_completed, 0);
+        assert_eq!(foundry.active_recipe, Some(FoundryRecipe::FrontPier));
+        assert!(!obs.tank_cast);
+        assert_eq!(obs.sills, [None, None]);
+        assert_eq!(obs.piers, [None, None]);
+        assert!(!obs.deck_bolted);
+        assert_eq!(obs.feedstock_count, 0);
+
+        let heavy = state.world.terrain.heavy_launch.as_ref().unwrap();
+        let world = &state.world.physics.world;
+        assert!(
+            !heavy.pad.pad_intact(world),
+            "pad_intact must be false when no gantry exists"
+        );
+        assert!(world.body_mass(heavy.pier.timber.body).is_none());
+        assert!(
+            world
+                .body_mass(heavy.rear_pier.unwrap().timber.body)
+                .is_none()
+        );
+        assert!(world.body_mass(heavy.pad.gantry_deck.body).is_none());
+        assert!(heavy.tank.is_none());
+        assert!(world.body_mass(physics::primary_body(HEAVY_TANK)).is_none());
+    }
+
+    // 1. Anchoring works on solid bedrock (`1.0 s`), and smelting without an
+    //    ore boulder on the hearth refuses to cast anything.
+    let mut state = SurfaceSortieScenario::init_foundry_trial(42).expect("foundry");
+    let hold_tool = SurfaceSortieAction::default().with_launch(PlayerId::PLAYER_1, true, false);
+    for _ in 0..80 {
+        SurfaceSortieScenario::step(&mut state, &hold_tool, STEP);
+    }
+    let after_anchor = state.heavy_launch(0).unwrap();
+    assert!(
+        after_anchor.foundry.unwrap().anchored,
+        "holding RB / J for 1 s on solid foundry hearth must bolt foundry to bedrock"
+    );
+    for _ in 0..120 {
+        SurfaceSortieScenario::step(&mut state, &hold_tool, STEP);
+    }
+    let no_ore = state.heavy_launch(0).unwrap();
+    assert_eq!(no_ore.foundry.unwrap().casts_completed, 0);
+    assert!(
+        state
+            .world
+            .physics
+            .world
+            .body_mass(physics::primary_body(GANTRY_PIER))
+            .is_none(),
+        "foundry must refuse casting without a real 75 kg ore boulder"
+    );
+
+    // 2. Cratering bedrock underneath the anchored foundry breaks its footing
+    //    and halts smelting honestly.
+    let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose().unwrap();
+    let frame = state.planet_motion(0);
+    let under_foundry = pad_origin + pad_right * super::super::foundry::FOUNDRY_X - pad_up * 0.45;
+    let local_under = (under_foundry - frame.position).rotate_radians(-frame.angle);
+    let cell = state
+        .world
+        .terrain
+        .planets
+        .get(&0)
+        .unwrap()
+        .field
+        .local_to_cell(local_under)
+        .unwrap();
+    state
+        .world
+        .queue_planet_edit(
+            0,
+            TerrainEdit {
+                brush: Brush::Circle {
+                    center: cell,
+                    radius: 3,
+                },
+                mode: EditMode::Remove,
+            },
+        )
+        .unwrap();
+    for _ in 0..10 {
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    assert!(
+        !state.heavy_launch(0).unwrap().foundry.unwrap().anchored,
+        "cratering bedrock beneath foundry must break its structural anchor"
+    );
+}
+
+#[test]
+fn foundry_quarries_ore_smelts_gantry_and_tank_launches_and_boards_starship() {
+    for seed in [0_u64, 42, 7] {
+        run_foundry_end_to_end(seed);
+    }
+}
+
+fn run_foundry_end_to_end(seed: u64) {
+    let mut state = SurfaceSortieScenario::init_foundry_trial(seed).expect("foundry");
+    let start = state.heavy_launch(0).unwrap();
+    assert!(!start.foundry.unwrap().anchored);
+    assert!(!start.tank_cast);
+    assert_eq!(start.feedstock_count, 0);
+
+    let mut launcher = state.foundry_controller().expect("foundry controller");
+    assert_eq!(launcher.stage(), FoundryStage::AnchorFoundry);
+
+    let mut saw_foundry_anchored = false;
+    let mut saw_all_four_casts = false;
+    let mut saw_deck_bolted = false;
+    let mut saw_handoff = false;
+    let mut saw_fuel_full = false;
+    let mut saw_gravity_turn = false;
+    let mut saw_eva = false;
+    let mut saw_boarded = false;
+    let mut prev_stage = launcher.stage();
+
+    for tick in 0..34_000 {
+        let actions = state
+            .foundry_actions(&mut launcher)
+            .expect("foundry actions");
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(0).unwrap();
+        if let Some(f) = obs.foundry {
+            if f.anchored {
+                saw_foundry_anchored = true;
+            }
+            if f.casts_completed >= 4 {
+                saw_all_four_casts = true;
+            }
+        }
+        if obs.deck_bolted {
+            saw_deck_bolted = true;
+        }
+        if obs.tank.fuel >= 0.149 {
+            saw_fuel_full = true;
+        }
+        match launcher.stage() {
+            FoundryStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::GravityTurn)) => {
+                saw_handoff = true;
+                saw_gravity_turn = true;
+            }
+            FoundryStage::HandOff(IsruRescueStage::Rendezvous(
+                RendezvousStage::Separate | RendezvousStage::EvaApproach,
+            )) => {
+                saw_handoff = true;
+                saw_eva = true;
+            }
+            FoundryStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::AboardFlight)) => {
+                saw_handoff = true;
+                saw_boarded = true;
+            }
+            FoundryStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::Complete)) => {
+                saw_handoff = true;
+                break;
+            }
+            FoundryStage::Stopped
+            | FoundryStage::HandOff(
+                IsruRescueStage::Stopped | IsruRescueStage::Rendezvous(RendezvousStage::Stopped),
+            ) => {
+                let suit = state.spaceling_snapshot(0);
+                let pose = state.heavy_pad_pose();
+                let heavy = state.world.terrain.heavy_launch.as_ref().unwrap();
+                let to_loc = |b| {
+                    let m = state.world.physics.world.motion(b)?;
+                    let (o, u, r) = pose?;
+                    let d = m.position - o;
+                    Some((Vec2::new(d.dot(r), d.dot(u)), m.angle))
+                };
+                let pilot_loc = suit.zip(pose).map(|(s, (o, u, r))| {
+                    let d = s.motion.position - o;
+                    Vec2::new(d.dot(r), d.dot(u))
+                });
+                let ores: Vec<_> = heavy
+                    .feedstock
+                    .iter()
+                    .filter_map(|p| to_loc(p.body))
+                    .collect();
+                let (o, u, r) = pose.unwrap();
+                let s_depth = |dx: f32| {
+                    state
+                        .world
+                        .physics
+                        .material_ground_ray(0, o + r * dx + u * SILL_TOP, -u, 6.0)
+                        .map_or(6.0, |h| (h.distance - SILL_TOP).max(0.0))
+                };
+                let depths = [
+                    s_depth(-0.14),
+                    s_depth(-0.10),
+                    s_depth(0.0),
+                    s_depth(0.10),
+                    s_depth(0.14),
+                ];
+                let ls = to_loc(heavy.sills[0].timber.body);
+                let rs = to_loc(heavy.sills[1].timber.body);
+                let frags = state.world.terrain.fragments.len();
+                panic!(
+                    "FoundryLauncher(seed={seed}) halted at tick {tick} (prev={prev_stage:?}, stage={:?}, pilot={pilot_loc:?}, energy={:?}, rel_speed={:?}, support={:?}, depths={depths:?}, ls={ls:?}, rs={rs:?}, frags={frags}, front_pier={:?}, rear_pier={:?}, deck={:?}, tank={:?}, ores={ores:?}, grounded={:?}, holding={:?}, obs={obs:?})",
+                    launcher.stage(),
+                    suit.map(|s| s.energy),
+                    suit.map(|s| s.relative_speed),
+                    suit.and_then(|s| s.support.map(|c| c.collider.entity)),
+                    to_loc(heavy.pier.timber.body),
+                    heavy.rear_pier.and_then(|p| to_loc(p.timber.body)),
+                    to_loc(heavy.pad.gantry_deck.body),
+                    heavy.tank.as_ref().and_then(|t| to_loc(t.body())),
+                    suit.map(|s| s.grounded()),
+                    state.pilots[0]
+                        .body()
+                        .and_then(|b| b.grip(&state.world.physics.world))
+                        .map(|g| g.collider),
+                );
+            }
+            FoundryStage::HandOff(_) => {
+                saw_handoff = true;
+            }
+            _ => {}
+        }
+        prev_stage = launcher.stage();
+    }
+
+    let final_obs = state.heavy_launch(0).unwrap();
+    assert_eq!(
+        launcher.stage(),
+        FoundryStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::Complete)),
+        "did not complete foundry rescue (seed={seed}): stage={:?}, anchored={saw_foundry_anchored}, casts={saw_all_four_casts}, deck={saw_deck_bolted}, handoff={saw_handoff}, fuel={saw_fuel_full}, launch={saw_gravity_turn}, eva={saw_eva}, obs={final_obs:?}",
+        launcher.stage(),
+    );
+    assert!(saw_foundry_anchored, "must anchor Field Foundry to bedrock");
+    assert!(
+        saw_all_four_casts,
+        "must smelt all 4 hardware parts (front pier, rear pier, truss deck, heavy tank)"
+    );
+    assert!(
+        final_obs.ore_spawned >= 6 && final_obs.ore_cells_mined >= 12,
+        "must quarry at least 6 real 75 kg ore boulders (450 kg of planet), got {} boulders / {} cells",
+        final_obs.ore_spawned,
+        final_obs.ore_cells_mined
+    );
+    assert!(saw_deck_bolted, "must erect and bolt forged truss gantry");
+    assert!(saw_handoff, "must hand off cleanly to IsruRescueLauncher");
+    assert!(saw_fuel_full, "must press 150 kg mined ore propellant");
+    assert!(saw_gravity_turn, "must launch out of hand-dug trench");
+    assert!(saw_eva, "must separate and fly microgravity EVA");
+    assert!(saw_boarded, "must board orbiting Spacewars starship");
+    assert!(final_obs.boarded);
+    assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
+}

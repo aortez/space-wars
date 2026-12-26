@@ -187,6 +187,10 @@ pub struct CreatureBrainSettings {
     pub spaceling_lab_brain: Option<String>,
     /// C3 brain slug (or JSON path) driving on-foot pilots in Spacewars surface scenarios.
     pub surface_pilot_brain: Option<String>,
+    /// C3 brain slug (or JSON path) driving autonomous play in the Falling NES scenario.
+    pub falling_brain: Option<String>,
+    /// C3 brain slug (or JSON path) driving autonomous play in user-supplied NES ROMs (e.g. SMB1).
+    pub nes_brain: Option<String>,
 }
 
 /// Device-wide launcher presentation, independent of launch and simulation settings.
@@ -389,6 +393,7 @@ pub struct ClockSettings {
     pub time_format: ClockTimeFormat,
     /// Optional local weekday/date in the Clock's upper band; off in old settings.
     pub show_date: bool,
+    pub week_start: ClockWeekStart,
     pub event_profile: ClockEventProfile,
     pub events: ClockEvents,
     pub marquee_preset: ClockMarqueePreset,
@@ -410,6 +415,61 @@ pub struct ClockSettings {
     pub life_preset: ClockLifePreset,
     /// The look the Clock wears (#458); Auto in old settings.
     pub theme: ClockThemeChoice,
+}
+
+/// First column of the Clock's local month view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum ClockWeekStart {
+    #[default]
+    Monday,
+    Sunday,
+}
+
+impl ClockWeekStart {
+    pub const ALL: [Self; 2] = [Self::Monday, Self::Sunday];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Monday => "Monday",
+            Self::Sunday => "Sunday",
+        }
+    }
+}
+
+/// What the Calendar is showing, sampled at the same tick as the Clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockCalendarState {
+    pub ticks: u64,
+    pub phase: String,
+    pub opacity_milli: u16,
+    /// Local year, month and day.
+    pub date: [u16; 3],
+    pub time: String,
+    pub week_start: ClockWeekStart,
+    /// Zero-based position of today in the six rows, in reading order.
+    pub today_index: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockCalendarBlock {
+    Active,
+    Busy,
+    NoDate,
+    TooSmall,
+}
+
+impl ClockCalendarBlock {
+    pub const fn notice(self) -> &'static str {
+        match self {
+            Self::Active => "Calendar is showing. Use Next to return to Clock.",
+            Self::Busy => "Calendar waits for a quiet room",
+            Self::NoDate => "Calendar needs the local date",
+            Self::TooSmall => "Calendar needs a larger window",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -945,6 +1005,7 @@ pub struct ClockMarqueeState {
 pub enum ClockEventTrigger {
     Periodic,
     TimeChange,
+    Calendar,
 }
 
 impl ClockEventTrigger {
@@ -952,6 +1013,7 @@ impl ClockEventTrigger {
         match self {
             Self::Periodic => "periodic",
             Self::TimeChange => "time-change",
+            Self::Calendar => "calendar",
         }
     }
 }
@@ -1051,10 +1113,15 @@ pub enum ClockEventKind {
     Evergreen = 18,
     Cocoa = 19,
     Life = 20,
+    Santa = 21,
+    NewYear = 22,
+    CountingSheep = 23,
+    Calendar = 24,
+    NightSky = 25,
 }
 
 impl ClockEventKind {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 26] = [
         Self::Falling,
         Self::ColorCycle,
         Self::Meltdown,
@@ -1076,6 +1143,11 @@ impl ClockEventKind {
         Self::Evergreen,
         Self::Cocoa,
         Self::Life,
+        Self::Santa,
+        Self::NewYear,
+        Self::CountingSheep,
+        Self::Calendar,
+        Self::NightSky,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1101,6 +1173,11 @@ impl ClockEventKind {
             Self::Evergreen => "evergreen",
             Self::Cocoa => "cocoa",
             Self::Life => "life",
+            Self::Santa => "santa",
+            Self::NewYear => "new-year",
+            Self::CountingSheep => "counting-sheep",
+            Self::Calendar => "calendar",
+            Self::NightSky => "night-sky",
         }
     }
 
@@ -1127,8 +1204,36 @@ impl ClockEventKind {
             Self::Evergreen => "Evergreen",
             Self::Cocoa => "Cocoa",
             Self::Life => "Game of Life",
+            Self::Santa => "Santa",
+            Self::NewYear => "New Year",
+            Self::CountingSheep => "Counting Sheep",
+            Self::Calendar => "Calendar",
+            Self::NightSky => "Night Sky",
         }
     }
+}
+
+/// Live diagnostics for the Night Sky aurora and meteor shower appearance event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockNightSkyState {
+    pub ticks: u64,
+    /// Combined sky effect strength in 0..=1000.
+    pub strength_milli: u32,
+    pub star_count: u32,
+    pub active_meteors: u32,
+    pub meteors_seen: u32,
+    pub bolides_seen: u32,
+    pub wake_embers: u32,
+    #[serde(default)]
+    pub active_meteorites: u32,
+    #[serde(default)]
+    pub meteorites_spawned: u32,
+    #[serde(default)]
+    pub digit_bounces: u32,
+    #[serde(default)]
+    pub floor_bounces: u32,
+    #[serde(default)]
+    pub spark_bounces: u32,
 }
 
 /// Physical snow and the water it became. Areas are millionths of a square
@@ -1169,6 +1274,45 @@ pub struct ClockSnowState {
     pub peak_drift_milli: u32,
 }
 
+/// Snapshot of one member of the flock, with a stable one-based number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockSheepMotion {
+    pub number: u8,
+    pub position_mm: [i32; 2],
+    pub velocity_mm_s: [i32; 2],
+    pub grounded: bool,
+    pub in_flight: bool,
+    pub attempts: u8,
+    pub cleared: bool,
+    pub landed: bool,
+    pub blocked: bool,
+    pub exited: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockSheepEnding {
+    Completed,
+    Blocked,
+    TimedOut,
+    Cancelled,
+}
+
+/// The active flock, or its last result until the next visit or restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockSheepState {
+    pub phase: String,
+    pub ticks: u64,
+    pub moving_right: bool,
+    pub fence_x_mm: i32,
+    pub fence_height_mm: u32,
+    pub admitted: u8,
+    pub crossed: u8,
+    pub exited: u8,
+    pub ending: Option<ClockSheepEnding>,
+    pub flock: Vec<ClockSheepMotion>,
+}
+
 /// Automatic event selection. Explicit previews also work for disabled events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1194,6 +1338,11 @@ pub struct ClockEvents {
     pub evergreen: bool,
     pub cocoa: bool,
     pub life: bool,
+    pub santa: bool,
+    pub new_year: bool,
+    pub counting_sheep: bool,
+    pub calendar: bool,
+    pub night_sky: bool,
 }
 
 impl Default for ClockEvents {
@@ -1220,6 +1369,11 @@ impl Default for ClockEvents {
             evergreen: true,
             cocoa: true,
             life: true,
+            santa: true,
+            new_year: true,
+            counting_sheep: true,
+            calendar: true,
+            night_sky: true,
         }
     }
 }
@@ -1248,8 +1402,67 @@ impl ClockEvents {
             ClockEventKind::Evergreen => self.evergreen,
             ClockEventKind::Cocoa => self.cocoa,
             ClockEventKind::Life => self.life,
+            ClockEventKind::Santa => self.santa,
+            ClockEventKind::NewYear => self.new_year,
+            ClockEventKind::CountingSheep => self.counting_sheep,
+            ClockEventKind::Calendar => self.calendar,
+            ClockEventKind::NightSky => self.night_sky,
         }
     }
+}
+
+/// On-demand preview/operator actions for Christmas presents in the Clock room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockPresentsAction {
+    /// Place a fresh wrapped set of Christmas presents under the tree (or floor flank).
+    Seed,
+    /// Enable Christmas-morning visitor-contact unwrapping immediately (seeding
+    /// wrapped presents first if none are on the floor).
+    Unwrap,
+    /// Start the 2:00 PM turn-to-dirt crumble animation for all presents on the floor.
+    Decay,
+}
+
+impl ClockPresentsAction {
+    pub const ALL: [Self; 3] = [Self::Seed, Self::Unwrap, Self::Decay];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Seed => "seed",
+            Self::Unwrap => "unwrap",
+            Self::Decay => "decay",
+        }
+    }
+
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Seed => 0,
+            Self::Unwrap => 1,
+            Self::Decay => 2,
+        }
+    }
+
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Seed),
+            1 => Some(Self::Unwrap),
+            2 => Some(Self::Decay),
+            _ => None,
+        }
+    }
+}
+
+/// Live summary of Santa's Christmas presents in the Clock room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClockPresentsState {
+    pub total: usize,
+    pub wrapped: usize,
+    pub opening: usize,
+    pub opened: usize,
+    pub turning_to_dirt: usize,
+    /// True when Christmas-morning unwrapping is active (Dec 25 09:00–13:59 or preview).
+    pub unwrap_ready: bool,
 }
 
 /// Persistent Clock habitat and paid plant diagnostics, including between events.
@@ -2251,6 +2464,92 @@ pub struct ClockWorkshop {
     pub delivery: Option<ClockPlankDelivery>,
 }
 
+/// What the stranded pilot is doing on an elevated timber launch trestle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockLaunchStage {
+    PegStop,
+    CrossToTable,
+    PegTable,
+    FetchFuel,
+    CarryFuel,
+    PressFuel,
+    GripPayload,
+    SeatPayload,
+    ClampPayload,
+    UnpinProof,
+    Retreat,
+    Ignite,
+    Launched,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockLaunch {
+    pub stage: ClockLaunchStage,
+    /// Propellant currently stored in the rocket tank, in grams.
+    pub fuel_grams: u16,
+    /// Milliseconds of thrust remaining in the salvaged pod motor's own charge.
+    pub remaining_ms: u16,
+    /// The motor delivered thrust during this physics step.
+    pub firing: bool,
+    /// The vehicle has lifted off the trestle into vertical flight.
+    pub airborne: bool,
+    /// Altitude above the trestle deck in millimeters.
+    pub height_milli: i32,
+    /// Highest altitude reached above the trestle deck in millimeters.
+    pub apogee_milli: i32,
+    /// The rocket cleared the top of the Clock frame into space.
+    pub departed: bool,
+}
+
+/// What the stranded pilot is doing on an elevated Tier-2 heavy launch complex
+/// and two-stage crewed escape out the top of the Clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockCrewLaunchStage {
+    ApproachSled,
+    GripSled,
+    RollSled,
+    LockSled,
+    ClimbGantry,
+    GripTank,
+    SeatTank,
+    ClampTank,
+    FetchBlock,
+    CarryBlock,
+    PressBlock,
+    BoardTank,
+    LatchHarness,
+    Ignite,
+    BoosterBurn,
+    StageSeparation,
+    JetpackClimb,
+    Escaped,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockCrewLaunch {
+    pub stage: ClockCrewLaunchStage,
+    /// Propellant currently stored in the heavy rocket tank, in grams.
+    pub fuel_grams: u32,
+    /// The heavy booster delivered thrust during this physics step.
+    pub firing: bool,
+    /// The pilot's real structural crew harness is bolted to the heavy tank.
+    pub harnessed: bool,
+    /// The crewed stack has lifted off the heavy trestle into vertical flight.
+    pub airborne: bool,
+    /// Stage 1 burned out and the pilot unlatched into Stage-2 suit-jetpack climb.
+    pub separated: bool,
+    /// Pilot altitude above the heavy trestle deck in millimeters.
+    pub height_milli: i32,
+    /// Highest altitude reached above the heavy trestle deck in millimeters.
+    pub apogee_milli: i32,
+    /// The spaceling cleared the top of the Clock frame under its own power.
+    pub escaped: bool,
+}
+
 /// A losing tank's spaceling that the hills left behind, staying on the
 /// clock for a while.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2274,6 +2573,13 @@ pub struct ClockStrandedSpaceling {
     /// Present when this pilot's pod released its auxiliary engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workshop: Option<ClockWorkshop>,
+    /// Present when this pilot is assembling or launching a rocket from the Clock floor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<ClockLaunch>,
+    /// Present when this pilot is assembling or riding a Tier-2 crewed heavy
+    /// rocket out of the Clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew_launch: Option<ClockCrewLaunch>,
     /// The flags it has planted.
     pub flags: u32,
     /// The times its jetpack has carried it to another place.
@@ -2330,6 +2636,13 @@ pub struct ClockStrandedAccounting {
     /// Those a blow killed.
     #[serde(default)]
     pub died: u32,
+    /// Rockets assembled, fueled, and launched out the top of the Clock frame.
+    #[serde(default)]
+    pub rockets_launched: u32,
+    /// Stranded spacelings that built and rode a crewed rocket out the top of
+    /// the Clock frame under their own power.
+    #[serde(default)]
+    pub escaped_by_rocket: u32,
 }
 
 /// The spaceling a Tanks fight's hills left behind, the flag one planted,
@@ -2685,15 +2998,19 @@ pub enum CreatureTask {
     ClockTank,
     Spaceling,
     SpacewarsShip,
+    NesFalling,
+    NesSmb,
 }
 
 impl CreatureTask {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::ClockDuck,
         Self::ClockCrow,
         Self::ClockTank,
         Self::Spaceling,
         Self::SpacewarsShip,
+        Self::NesFalling,
+        Self::NesSmb,
     ];
 
     pub const fn slug(self) -> &'static str {
@@ -2703,6 +3020,8 @@ impl CreatureTask {
             Self::ClockTank => "clock-tank",
             Self::Spaceling => "spaceling",
             Self::SpacewarsShip => "spacewars-ship",
+            Self::NesFalling => "nes-falling",
+            Self::NesSmb => "nes-smb",
         }
     }
 
@@ -2713,6 +3032,8 @@ impl CreatureTask {
             Self::ClockTank => "Clock Tank",
             Self::Spaceling => "Spaceling",
             Self::SpacewarsShip => "Spacewars Ship",
+            Self::NesFalling => "NES Falling",
+            Self::NesSmb => "NES Super Mario Bros.",
         }
     }
 
@@ -2723,6 +3044,8 @@ impl CreatureTask {
             Self::ClockTank => "Tank",
             Self::Spaceling => "Spaceling",
             Self::SpacewarsShip => "Ship",
+            Self::NesFalling => "Falling",
+            Self::NesSmb => "SMB",
         }
     }
 
@@ -2732,8 +3055,14 @@ impl CreatureTask {
             Self::ClockCrow => Self::ClockTank,
             Self::ClockTank => Self::Spaceling,
             Self::Spaceling => Self::SpacewarsShip,
-            Self::SpacewarsShip => Self::ClockDuck,
+            Self::SpacewarsShip => Self::NesFalling,
+            Self::NesFalling => Self::NesSmb,
+            Self::NesSmb => Self::ClockDuck,
         }
+    }
+
+    pub const fn is_nes(self) -> bool {
+        matches!(self, Self::NesFalling | Self::NesSmb)
     }
 
     pub fn parse_slug(value: &str) -> Option<Self> {
@@ -2741,10 +3070,13 @@ impl CreatureTask {
             "clock-duck" | "clock_duck" | "duck" | "clock" => Some(Self::ClockDuck),
             "clock-crow" | "clock_crow" | "crow" => Some(Self::ClockCrow),
             "clock-tank" | "clock_tank" | "tank" | "tanks" => Some(Self::ClockTank),
-            "spaceling" | "spacelings" => Some(Self::Spaceling),
+            "spaceling" | "spacelings" | "spaceling-flat" | "spaceling_flat"
+            | "spaceling-planet" | "spaceling_planet" | "planet" => Some(Self::Spaceling),
             "spacewars-ship" | "spacewars_ship" | "ship" | "ships" | "ship-spacewars" => {
                 Some(Self::SpacewarsShip)
             }
+            "nes-falling" | "nes_falling" | "falling" => Some(Self::NesFalling),
+            "nes-smb" | "nes_smb" | "smb" | "smb1" | "mario" => Some(Self::NesSmb),
             _ => None,
         }
     }
@@ -2756,6 +3088,8 @@ impl CreatureTask {
             Self::ClockTank => brain_controls::BodyProfile::tank(),
             Self::Spaceling => brain_controls::BodyProfile::spaceling(),
             Self::SpacewarsShip => brain_controls::BodyProfile::ship(),
+            Self::NesFalling => brain_controls::BodyProfile::nes_falling(),
+            Self::NesSmb => brain_controls::BodyProfile::nes_smb(),
         }
     }
 
@@ -2766,6 +3100,8 @@ impl CreatureTask {
             Self::ClockTank => ClockTankCoursePattern::CURRICULUM.len(),
             Self::Spaceling => SpacelingCoursePattern::CURRICULUM.len(),
             Self::SpacewarsShip => SpacewarsShipCoursePattern::CURRICULUM.len(),
+            Self::NesFalling => NesFallingCoursePattern::CURRICULUM.len(),
+            Self::NesSmb => NesSmbCoursePattern::CURRICULUM.len(),
         }
     }
 
@@ -2791,6 +3127,14 @@ impl CreatureTask {
                 .into_iter()
                 .map(CoursePattern::SpacewarsShip)
                 .collect(),
+            Self::NesFalling => NesFallingCoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::NesFalling)
+                .collect(),
+            Self::NesSmb => NesSmbCoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::NesSmb)
+                .collect(),
         }
     }
 
@@ -2803,6 +3147,8 @@ impl CreatureTask {
             Self::SpacewarsShip => {
                 CoursePattern::SpacewarsShip(SpacewarsShipCoursePattern::ShipFlight)
             }
+            Self::NesFalling => CoursePattern::NesFalling(NesFallingCoursePattern::FallingSurvive),
+            Self::NesSmb => CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1),
         }
     }
 }
@@ -3124,6 +3470,343 @@ impl SpacewarsShipCoursePattern {
     }
 }
 
+/// Curriculum tiers for bundled NES `falling.nes` training.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NesFallingCoursePattern {
+    /// Tier 0: 30s survival and coin collection in mode 0.
+    #[default]
+    FallingSurvive,
+    /// Tier 1: 45s deeper speed-ramp survival and coin collection in mode 0.
+    FallingArcade,
+    /// Tier 2: 45s survival and coin collection in mode 1.
+    FallingNight,
+    /// Tier 3: 60s endurance survival and coin hunt in mode 2.
+    FallingTurbo,
+}
+
+impl NesFallingCoursePattern {
+    pub const CURRICULUM: [Self; 4] = [
+        Self::FallingSurvive,
+        Self::FallingArcade,
+        Self::FallingNight,
+        Self::FallingTurbo,
+    ];
+
+    pub const ALL: [Self; 4] = Self::CURRICULUM;
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::FallingSurvive => 0,
+            Self::FallingArcade => 1,
+            Self::FallingNight => 2,
+            Self::FallingTurbo => 3,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::FallingSurvive),
+            1 => Some(Self::FallingArcade),
+            2 => Some(Self::FallingNight),
+            3 => Some(Self::FallingTurbo),
+            _ => None,
+        }
+    }
+
+    /// Title screen mode index (`0..=2`) selected via D-pad Down before Start.
+    pub const fn game_mode(self) -> u8 {
+        match self {
+            Self::FallingSurvive | Self::FallingArcade => 0,
+            Self::FallingNight => 1,
+            Self::FallingTurbo => 2,
+        }
+    }
+
+    pub const fn visit_ticks(self) -> u64 {
+        match self {
+            Self::FallingSurvive => 1_800,
+            Self::FallingArcade | Self::FallingNight => 2_700,
+            Self::FallingTurbo => 3_600,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::FallingSurvive => "falling-survive",
+            Self::FallingArcade => "falling-arcade",
+            Self::FallingNight => "falling-night",
+            Self::FallingTurbo => "falling-turbo",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::FallingSurvive => "Falling 30s (T0)",
+            Self::FallingArcade => "Falling 45s (T1)",
+            Self::FallingNight => "Falling Night (T2)",
+            Self::FallingTurbo => "Falling 60s (T3)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::FallingSurvive => "30s",
+            Self::FallingArcade => "45s",
+            Self::FallingNight => "Night",
+            Self::FallingTurbo => "60s",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "falling-survive" | "falling_survive" | "survive" => Some(Self::FallingSurvive),
+            "falling-arcade" | "falling_arcade" | "arcade" => Some(Self::FallingArcade),
+            "falling-night" | "falling_night" | "night" => Some(Self::FallingNight),
+            "falling-turbo" | "falling_turbo" | "turbo" => Some(Self::FallingTurbo),
+            _ => None,
+        }
+    }
+}
+
+/// Curriculum tiers for external user-supplied Super Mario Bros. (NTSC NES) training.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NesSmbCoursePattern {
+    /// Tier 0: World 1-1 full clear (60s budget, 4s stall cutoff).
+    #[default]
+    #[serde(rename = "smb-1-1")]
+    Smb1_1,
+    /// Tier 1: World 1-2 underground, pipes & vertical elevators (60s budget).
+    #[serde(rename = "smb-1-2")]
+    Smb1_2,
+    /// Tier 2: World 1-3 treetops, wide gaps & moving platforms (60s budget).
+    #[serde(rename = "smb-1-3")]
+    Smb1_3,
+    /// Tier 3: World 1-4 castle, firebars, lava, Bowser & axe (60s budget).
+    #[serde(rename = "smb-1-4")]
+    Smb1_4,
+    /// Tier 4: Continuous cold-boot World 1 gauntlet (1-1 → 1-4, 180s budget).
+    #[serde(rename = "smb-world-1")]
+    SmbWorld1,
+    /// Tier 5: Underwater swimming levels (2-2 & 7-2: Bloopers, Cheep-Cheeps, whirlpools, 80s).
+    #[serde(rename = "smb-water")]
+    SmbWater,
+    /// Tier 6: World 2 mix (2-1..2-4: springs, water, flying Cheep-Cheeps, castle lifts, 75s).
+    #[serde(rename = "smb-world-2")]
+    SmbWorld2,
+    /// Tier 7: Worlds 3–5 mix (3-1..5-4: Hammer Bros, Lakitu, Bullet Bills, 4-4 maze, 80s).
+    #[serde(rename = "smb-mid-game")]
+    SmbMidGame,
+    /// Tier 8: Worlds 6–8 mix (6-1..8-4: fast narrow lifts, 12-ball firebars, 7-4/8-4 mazes, 90s).
+    #[serde(rename = "smb-late-game")]
+    SmbLateGame,
+    /// Tier 9: Full-game mastery across all 32 starts (Worlds 1–8, 120s budget).
+    #[serde(rename = "smb-full-game")]
+    SmbFullGame,
+}
+
+impl NesSmbCoursePattern {
+    pub const CURRICULUM: [Self; 10] = [
+        Self::Smb1_1,
+        Self::Smb1_2,
+        Self::Smb1_3,
+        Self::Smb1_4,
+        Self::SmbWorld1,
+        Self::SmbWater,
+        Self::SmbWorld2,
+        Self::SmbMidGame,
+        Self::SmbLateGame,
+        Self::SmbFullGame,
+    ];
+
+    pub const ALL: [Self; 10] = Self::CURRICULUM;
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::Smb1_1 => 0,
+            Self::Smb1_2 => 1,
+            Self::Smb1_3 => 2,
+            Self::Smb1_4 => 3,
+            Self::SmbWorld1 => 4,
+            Self::SmbWater => 5,
+            Self::SmbWorld2 => 6,
+            Self::SmbMidGame => 7,
+            Self::SmbLateGame => 8,
+            Self::SmbFullGame => 9,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::Smb1_1),
+            1 => Some(Self::Smb1_2),
+            2 => Some(Self::Smb1_3),
+            3 => Some(Self::Smb1_4),
+            4 => Some(Self::SmbWorld1),
+            5 => Some(Self::SmbWater),
+            6 => Some(Self::SmbWorld2),
+            7 => Some(Self::SmbMidGame),
+            8 => Some(Self::SmbLateGame),
+            9 => Some(Self::SmbFullGame),
+            _ => None,
+        }
+    }
+
+    /// 1-based `(world, level)` (`1..=8`, `1..=4`) booted for this tier and case seed.
+    /// Mixes `seed` with an independent SplitMix64 finalizer so level selection is
+    /// uncorrelated with upstream `seed % mix.len()` pattern selection while keeping
+    /// paired timing variants (identical `seed`, opposite `entrance_right`) on the
+    /// exact same stage.
+    pub const fn start_level(self, seed: u64) -> (u8, u8) {
+        let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let mixed = z ^ (z >> 31);
+        match self {
+            Self::Smb1_1 | Self::SmbWorld1 => (1, 1),
+            Self::Smb1_2 => (1, 2),
+            Self::Smb1_3 => (1, 3),
+            Self::Smb1_4 => (1, 4),
+            Self::SmbWater => {
+                if (mixed & 1) == 0 {
+                    (2, 2)
+                } else {
+                    (7, 2)
+                }
+            }
+            Self::SmbWorld2 => (2, (mixed % 4) as u8 + 1),
+            Self::SmbMidGame => {
+                let idx = (mixed % 12) as u8;
+                (3 + idx / 4, (idx % 4) + 1)
+            }
+            Self::SmbLateGame => {
+                let idx = (mixed % 12) as u8;
+                (6 + idx / 4, (idx % 4) + 1)
+            }
+            Self::SmbFullGame => {
+                let idx = (mixed % 32) as u8;
+                (1 + idx / 4, (idx % 4) + 1)
+            }
+        }
+    }
+
+    /// True when this tier samples across multiple starting levels by case seed.
+    pub const fn has_multiple_levels(self) -> bool {
+        matches!(
+            self,
+            Self::SmbWater
+                | Self::SmbWorld2
+                | Self::SmbMidGame
+                | Self::SmbLateGame
+                | Self::SmbFullGame
+        )
+    }
+
+    /// Number of consecutive levels Mario must clear to finish an episode on this tier.
+    pub const fn levels_to_clear(self) -> u8 {
+        match self {
+            Self::SmbWorld1 => 4,
+            Self::Smb1_1
+            | Self::Smb1_2
+            | Self::Smb1_3
+            | Self::Smb1_4
+            | Self::SmbWater
+            | Self::SmbWorld2
+            | Self::SmbMidGame
+            | Self::SmbLateGame
+            | Self::SmbFullGame => 1,
+        }
+    }
+
+    pub const fn visit_ticks(self) -> u64 {
+        match self {
+            Self::Smb1_1 | Self::Smb1_2 | Self::Smb1_3 | Self::Smb1_4 => 3_600,
+            Self::SmbWorld1 => 10_800,
+            Self::SmbWater | Self::SmbMidGame => 4_800,
+            Self::SmbWorld2 => 4_500,
+            Self::SmbLateGame => 5_400,
+            Self::SmbFullGame => 7_200,
+        }
+    }
+
+    pub const fn stall_ticks(self) -> u64 {
+        match self {
+            Self::Smb1_1 => 240,
+            Self::Smb1_2
+            | Self::Smb1_3
+            | Self::Smb1_4
+            | Self::SmbWorld1
+            | Self::SmbWater
+            | Self::SmbWorld2
+            | Self::SmbMidGame
+            | Self::SmbLateGame
+            | Self::SmbFullGame => 300,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Smb1_1 => "smb-1-1",
+            Self::Smb1_2 => "smb-1-2",
+            Self::Smb1_3 => "smb-1-3",
+            Self::Smb1_4 => "smb-1-4",
+            Self::SmbWorld1 => "smb-world-1",
+            Self::SmbWater => "smb-water",
+            Self::SmbWorld2 => "smb-world-2",
+            Self::SmbMidGame => "smb-mid-game",
+            Self::SmbLateGame => "smb-late-game",
+            Self::SmbFullGame => "smb-full-game",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Smb1_1 => "SMB 1-1 (T0)",
+            Self::Smb1_2 => "SMB 1-2 (T1)",
+            Self::Smb1_3 => "SMB 1-3 (T2)",
+            Self::Smb1_4 => "SMB 1-4 (T3)",
+            Self::SmbWorld1 => "SMB World 1 (T4)",
+            Self::SmbWater => "SMB Water (T5)",
+            Self::SmbWorld2 => "SMB World 2 (T6)",
+            Self::SmbMidGame => "SMB Worlds 3–5 (T7)",
+            Self::SmbLateGame => "SMB Worlds 6–8 (T8)",
+            Self::SmbFullGame => "SMB Full Game (T9)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Smb1_1 => "1-1",
+            Self::Smb1_2 => "1-2",
+            Self::Smb1_3 => "1-3",
+            Self::Smb1_4 => "1-4",
+            Self::SmbWorld1 => "W1",
+            Self::SmbWater => "Water",
+            Self::SmbWorld2 => "W2",
+            Self::SmbMidGame => "W3-5",
+            Self::SmbLateGame => "W6-8",
+            Self::SmbFullGame => "Full",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "smb-1-1" | "smb_1_1" | "1-1" | "w1-1" => Some(Self::Smb1_1),
+            "smb-1-2" | "smb_1_2" | "1-2" | "w1-2" => Some(Self::Smb1_2),
+            "smb-1-3" | "smb_1_3" | "1-3" | "w1-3" => Some(Self::Smb1_3),
+            "smb-1-4" | "smb_1_4" | "1-4" | "w1-4" => Some(Self::Smb1_4),
+            "smb-world-1" | "smb_world_1" | "world-1" | "w1" => Some(Self::SmbWorld1),
+            "smb-water" | "smb_water" | "water" => Some(Self::SmbWater),
+            "smb-world-2" | "smb_world_2" | "world-2" | "w2" => Some(Self::SmbWorld2),
+            "smb-mid-game" | "smb_mid_game" | "mid-game" | "w3-5" => Some(Self::SmbMidGame),
+            "smb-late-game" | "smb_late_game" | "late-game" | "w6-8" => Some(Self::SmbLateGame),
+            "smb-full-game" | "smb_full_game" | "full-game" | "full" => Some(Self::SmbFullGame),
+            _ => None,
+        }
+    }
+}
+
 /// Unified course pattern across all creature training tasks.
 /// Uses `#[serde(untagged)]` because each task's pattern slugs are disjoint,
 /// preserving exact wire/checkpoint compatibility for Clock Duck runs.
@@ -3135,6 +3818,8 @@ pub enum CoursePattern {
     ClockTank(ClockTankCoursePattern),
     Spaceling(SpacelingCoursePattern),
     SpacewarsShip(SpacewarsShipCoursePattern),
+    NesFalling(NesFallingCoursePattern),
+    NesSmb(NesSmbCoursePattern),
 }
 
 impl Default for CoursePattern {
@@ -3151,6 +3836,8 @@ impl CoursePattern {
             Self::ClockTank(_) => CreatureTask::ClockTank,
             Self::Spaceling(_) => CreatureTask::Spaceling,
             Self::SpacewarsShip(_) => CreatureTask::SpacewarsShip,
+            Self::NesFalling(_) => CreatureTask::NesFalling,
+            Self::NesSmb(_) => CreatureTask::NesSmb,
         }
     }
 
@@ -3161,6 +3848,8 @@ impl CoursePattern {
             Self::ClockTank(p) => p.slug(),
             Self::Spaceling(p) => p.slug(),
             Self::SpacewarsShip(p) => p.slug(),
+            Self::NesFalling(p) => p.slug(),
+            Self::NesSmb(p) => p.slug(),
         }
     }
 
@@ -3171,6 +3860,8 @@ impl CoursePattern {
             Self::ClockTank(p) => p.label(),
             Self::Spaceling(p) => p.label(),
             Self::SpacewarsShip(p) => p.label(),
+            Self::NesFalling(p) => p.label(),
+            Self::NesSmb(p) => p.label(),
         }
     }
 
@@ -3181,6 +3872,8 @@ impl CoursePattern {
             Self::ClockTank(p) => Some(p.tier()),
             Self::Spaceling(p) => Some(p.tier()),
             Self::SpacewarsShip(p) => Some(p.tier()),
+            Self::NesFalling(p) => Some(p.tier()),
+            Self::NesSmb(p) => Some(p.tier()),
         }
     }
 
@@ -3210,6 +3903,14 @@ impl CoursePattern {
                 Some(p) => Some(Self::SpacewarsShip(p)),
                 None => None,
             },
+            CreatureTask::NesFalling => match NesFallingCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::NesFalling(p)),
+                None => None,
+            },
+            CreatureTask::NesSmb => match NesSmbCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::NesSmb(p)),
+                None => None,
+            },
         }
     }
 
@@ -3219,6 +3920,8 @@ impl CoursePattern {
             .or_else(|| ClockTankCoursePattern::parse_slug(value).map(Self::ClockTank))
             .or_else(|| ClockCrowCoursePattern::parse_slug(value).map(Self::ClockCrow))
             .or_else(|| SpacelingCoursePattern::parse_slug(value).map(Self::Spaceling))
+            .or_else(|| NesFallingCoursePattern::parse_slug(value).map(Self::NesFalling))
+            .or_else(|| NesSmbCoursePattern::parse_slug(value).map(Self::NesSmb))
             .or_else(|| ClockDuckCoursePattern::parse_slug(value).map(Self::ClockDuck))
     }
 
@@ -3252,6 +3955,10 @@ impl CoursePattern {
                 "terrain" => Some(Self::SpacewarsShip(SpacewarsShipCoursePattern::ShipTerrain)),
                 _ => SpacewarsShipCoursePattern::parse_slug(&lower).map(Self::SpacewarsShip),
             },
+            CreatureTask::NesFalling => {
+                NesFallingCoursePattern::parse_slug(&lower).map(Self::NesFalling)
+            }
+            CreatureTask::NesSmb => NesSmbCoursePattern::parse_slug(&lower).map(Self::NesSmb),
         }
     }
 }

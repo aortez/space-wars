@@ -863,6 +863,11 @@ mod tests {
             evergreen: false,
             cocoa: true,
             life: false,
+            santa: false,
+            new_year: false,
+            counting_sheep: false,
+            calendar: false,
+            night_sky: false,
         };
         let mut s = ClockScenario::init(
             ClockConfig {
@@ -895,6 +900,7 @@ mod tests {
         let mut crow_only = events;
         crow_only.cocoa = false;
         crow_only.life = false;
+        crow_only.counting_sheep = false;
         crow_only.crow = true;
         let mut inv = ClockScenario::init(
             ClockConfig {

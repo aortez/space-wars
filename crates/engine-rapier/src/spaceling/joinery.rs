@@ -16,12 +16,17 @@ use engine_core::Vec2;
 use engine_material::{Beam, Connection, WOOD};
 
 mod freight;
+mod fuel;
+pub mod heavy_launch;
 mod launch;
 mod sled;
 mod splice;
 mod stack;
 mod stand;
 pub use freight::{PLANK_THICKNESS, PlankCut};
+pub use fuel::{FEED_RANGE, FuelPress};
+pub use heavy_launch::{CrawlerSled, CrewedFlight, HeavyLaunchPad};
+pub(in crate::spaceling) use launch::ground_root;
 pub use launch::{LaunchCradle, VerticalFlight};
 pub use sled::{RUNOUT, SledRun};
 pub use splice::{TimberBeam, TimberEnd};

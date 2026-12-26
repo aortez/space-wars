@@ -131,6 +131,7 @@ enum ScenarioControlRequest {
     Benchmark,
     ClockBenchmark(client_scenarios::ClockBenchmarkConfig),
     ClockEvent(engine_common::ClockEventKind),
+    ClockPresents(engine_common::ClockPresentsAction),
     ClockSettings(engine_common::ClockSettings),
     /// A Clock activity chosen while the run numbered `revision` was paused.
     ClockActivity {
@@ -420,6 +421,8 @@ impl ScenarioControls {
                 )
             );
             state.can_trigger &= self.request.is_none();
+            state.presents_pending =
+                matches!(self.request, Some(ScenarioControlRequest::ClockPresents(_)));
             state.settings_pending =
                 matches!(self.request, Some(ScenarioControlRequest::ClockSettings(_)));
             state
@@ -444,6 +447,23 @@ impl ScenarioControls {
             return false;
         }
         self.request = Some(ScenarioControlRequest::ClockEvent(event));
+        true
+    }
+
+    pub fn request_clock_presents(&mut self, action: engine_common::ClockPresentsAction) -> bool {
+        if self.request.is_some()
+            || !self.clock_state.as_ref().is_some_and(|state| {
+                !state.paused
+                    && state.life.is_none()
+                    && (action == engine_common::ClockPresentsAction::Decay
+                        || (action == engine_common::ClockPresentsAction::Unwrap
+                            && state.presents.as_ref().is_some_and(|p| p.total > 0))
+                        || state.presents_blocked_by_arena.is_none())
+            })
+        {
+            return false;
+        }
+        self.request = Some(ScenarioControlRequest::ClockPresents(action));
         true
     }
 
@@ -834,8 +854,13 @@ pub fn start_scenario_loop(
     let scenario_name = scenario.to_string();
     let mut seed = seed;
     let initial_viewport = Viewport::from_window(window.window());
+    let art_trial = scenario_name == "clock" && window.get_art_trial();
     let start_mode = if start_benchmark {
         ScenarioStartMode::Benchmark(benchmark_configuration)
+    } else if art_trial {
+        // The studio chooses the first activity. Like a probe, it needs a
+        // fresh scene even on mornings when Clock would restore presents.
+        ScenarioStartMode::Normal
     } else {
         ScenarioStartMode::Live
     };
@@ -880,7 +905,7 @@ pub fn start_scenario_loop(
     let controls = controls.unwrap_or_else(new_scenario_controls);
     // A new art trial starts in an empty Clock. Make the same numbered
     // choice used by a paused studio before publishing the first frame.
-    if scenario_name == "clock" && window.get_art_trial() {
+    if art_trial {
         let request = controls.borrow_mut().next_clock_activity(
             crate::clock_art::visit(window),
             Some(scenario_clock::ActivityOutcome::Start),
@@ -1614,6 +1639,12 @@ fn step_scenario_inner(
                 }
                 return HostStepResult::default();
             }
+            ScenarioControlRequest::ClockPresents(action) => {
+                if !*paused {
+                    scenario.inner.apply_clock_presents(action);
+                }
+                return HostStepResult::default();
+            }
             ScenarioControlRequest::Pause => {
                 if !scenario.is_game_over() {
                     *paused = true;
@@ -1855,6 +1886,9 @@ fn step_scenario_inner(
     }
 
     if *paused || scenario.is_game_over() {
+        if *paused && !*benchmark_active {
+            scenario.inner.refresh_paused_calendar();
+        }
         if scenario_name == "remote" {
             // Release any held buttons and pointer grabs while the guest's local
             // pause or game-over menu is open.
@@ -3314,6 +3348,8 @@ mod tests {
                     | ClockEventKind::Grass
                     | ClockEventKind::SlotMachine
                     | ClockEventKind::Coins
+                    | ClockEventKind::NewYear
+                    | ClockEventKind::NightSky
             );
             assert_eq!(controls.request_clock_event(event), expected, "{event:?}");
             if expected {

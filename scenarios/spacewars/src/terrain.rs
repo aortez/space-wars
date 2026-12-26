@@ -29,12 +29,12 @@ pub use motion_trace::{
 };
 
 pub(super) const FRAGMENT_ID_BASE: u64 = 1 << 50;
-const ROCK: MaterialId = MaterialId(1);
+pub(crate) const ROCK: MaterialId = MaterialId(1);
 const SURFACE_ROCK: Material = Material {
     id: ROCK,
     hardness: 100,
 };
-const ORE: MaterialId = MaterialId(2);
+pub(crate) const ORE: MaterialId = MaterialId(2);
 const CANNON_WORK: u8 = 160;
 const CANNON_RADIUS: u32 = 6;
 const MAX_CANNON_HITS: usize = 4;
@@ -66,6 +66,8 @@ pub(super) struct TerrainState {
     pub fragments: BTreeMap<u64, TerrainFragment>,
     pub wood: BTreeMap<PhysicsId, engine_rapier::tree::LooseWood>,
     pub workshop: Option<Box<surface_sortie::workshop::Workshop>>,
+    pub launch: Option<Box<surface_sortie::launch::Launch>>,
+    pub heavy_launch: Option<Box<surface_sortie::heavy_launch::HeavyLaunch>>,
     pending: Vec<PendingEdit>,
     pending_blasts: Vec<(PhysicsId, RadialImpulse)>,
     pub loose: Option<LooseTerrain>,
@@ -82,6 +84,9 @@ pub(super) struct TerrainState {
     pub follow_ship: bool,
     previous_controls: [bool; 2],
     pub removed_cells: u64,
+    /// `ORE` cells excavated by mining edits during the most recent `commit`,
+    /// recording `(body, brush_center, ore_cells_removed)` for ISRU recovery.
+    pub mined_ore_sites: Vec<(PhysicsId, CellCoord, u32)>,
     pub cannon_hits: u64,
     /// The shells that terrain stopped in this step, by physics id.
     pub cannon_struck: Vec<u64>,
@@ -99,6 +104,8 @@ impl Default for TerrainState {
             fragments: BTreeMap::new(),
             wood: BTreeMap::new(),
             workshop: None,
+            launch: None,
+            heavy_launch: None,
             pending: Vec::new(),
             pending_blasts: Vec::new(),
             loose: None,
@@ -113,6 +120,7 @@ impl Default for TerrainState {
             follow_ship: false,
             previous_controls: [false; 2],
             removed_cells: 0,
+            mined_ore_sites: Vec::new(),
             cannon_hits: 0,
             cannon_struck: Vec::new(),
             budget_skips: 0,
@@ -404,6 +412,7 @@ fn insert_fragment(
 pub(super) fn commit(state: &mut SpacewarsState) {
     #[cfg(feature = "ccd-diagnostics")]
     let _span = step_diagnostics::Scope::new("terrain.commit");
+    state.terrain.mined_ore_sites.clear();
     let mut changed = BTreeMap::<PhysicsId, bool>::new();
     let pending = std::mem::take(&mut state.terrain.pending);
     #[cfg(feature = "ccd-diagnostics")]
@@ -445,6 +454,24 @@ pub(super) fn commit(state: &mut SpacewarsState) {
             .map(|m| u64::from(m.cells))
             .sum::<u64>();
         state.terrain.removed_cells += removed;
+        if pending.blast.is_none() {
+            let ore_cells = result
+                .removed
+                .iter()
+                .filter(|m| m.material == ORE)
+                .map(|m| m.cells)
+                .sum::<u32>();
+            if ore_cells > 0 {
+                let center = match pending.edit.brush {
+                    Brush::Circle { center, .. } => center,
+                    Brush::Capsule { start, .. } => start,
+                };
+                state
+                    .terrain
+                    .mined_ore_sites
+                    .push((pending.body, center, ore_cells));
+            }
+        }
         *changed.entry(pending.body).or_default() |= removed != 0;
     }
     for (id, removed) in changed {

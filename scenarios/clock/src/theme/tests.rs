@@ -502,6 +502,11 @@ fn changes_of_theme_leave_the_world_as_it_would_have_been() {
             snow: false,
             cocoa: false,
             life: false,
+            santa: false,
+            new_year: false,
+            counting_sheep: false,
+            calendar: false,
+            night_sky: false,
             ..Default::default()
         },
         show_date: true,

@@ -235,6 +235,11 @@ fn scheduled_meltdown_starts_without_an_extra_player_tick() {
         evergreen: false,
         cocoa: false,
         life: false,
+        santa: false,
+        new_year: false,
+        counting_sheep: false,
+        calendar: false,
+        night_sky: false,
     };
     state.configure(settings);
     ticks(&mut state, crate::events::COOLDOWN_TICKS as usize);

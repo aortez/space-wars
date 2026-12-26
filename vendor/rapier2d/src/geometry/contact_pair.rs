@@ -158,6 +158,11 @@ pub struct ContactPair {
     pub manifolds: Vec<ContactManifold>,
     /// Was a `CollisionEvent::Started` emitted for this collider?
     pub(crate) start_event_emitted: bool,
+    /// Conservative narrow-phase hint: when `true`, no manifold in this pair
+    /// currently holds active solver contacts. Skipped by serde so deserialized
+    /// pairs default to `false` and are inspected normally.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    pub(crate) no_active_contacts: bool,
     pub(crate) workspace: Option<ContactManifoldsWorkspace>,
 }
 
@@ -174,6 +179,7 @@ impl ContactPair {
             collider2,
             manifolds: Vec::new(),
             start_event_emitted: false,
+            no_active_contacts: true,
             workspace: None,
         }
     }
@@ -188,6 +194,7 @@ impl ContactPair {
     /// Clears all the contacts of this contact pair.
     pub fn clear(&mut self) {
         self.manifolds.clear();
+        self.no_active_contacts = true;
         self.workspace = None;
     }
 

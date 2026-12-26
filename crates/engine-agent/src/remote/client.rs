@@ -565,6 +565,16 @@ impl RemoteHandle {
         &self,
         run_name: &str,
     ) -> Result<(u32, Arc<C3Genome>, Option<CreatureCase>), String> {
+        let (generation, arc, sample_case, _) = self.get_run_champion_with_rom(run_name)?;
+        Ok((generation, arc, sample_case))
+    }
+
+    /// Statelessly fetches the latest champion genome, representative course
+    /// case, and recorded external ROM identity (if any) for a catalog run.
+    pub fn get_run_champion_with_rom(
+        &self,
+        run_name: &str,
+    ) -> Result<(u32, Arc<C3Genome>, Option<CreatureCase>, Option<String>), String> {
         let name = run_name.to_string();
         match self.shared.rpc(
             |request_id| ClientMsg::GetRunChampion {
@@ -578,6 +588,7 @@ impl RemoteHandle {
                 genome_id,
                 genome_json,
                 sample_case,
+                rom_identity,
                 ..
             } => {
                 let genome = C3Genome::from_json(genome_json.as_bytes())
@@ -590,7 +601,7 @@ impl RemoteHandle {
                 }
                 let arc = Arc::new(genome);
                 self.shared.cache_genome(genome_id, Arc::clone(&arc));
-                Ok((generation, arc, sample_case))
+                Ok((generation, arc, sample_case, rom_identity))
             }
             ResponsePayload::Error { message } => Err(message),
             other => Err(format!("Unexpected GetRunChampion response: {other:?}")),

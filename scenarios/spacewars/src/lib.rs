@@ -4,6 +4,7 @@
 //! collision response, damage, debris, asteroids, weapons, exhaust trails, and
 //! escape pods. Sounds, scoring, and final HUD polish land in later slices.
 
+pub mod atmosphere;
 pub mod bases;
 mod contact_charges;
 pub mod guard_fixture;
@@ -553,6 +554,8 @@ pub struct SpacewarsState {
     pub player_view_heights: Vec<f32>,
     pub last_step_metrics: SpacewarsStepMetrics,
     terrain: terrain::TerrainState,
+    atmospheres: Box<[atmosphere::Profile]>,
+    drag_cache: atmosphere::DragCache,
     planetary_water: Option<Box<planetary_water::live::SpacewarsWater>>,
     physics: physics::SpacewarsPhysics,
     gravity_solver: GravitySolver,
@@ -598,6 +601,7 @@ pub struct SpacewarsStepMetrics {
     pub added: usize,
     pub removed: usize,
     pub gravity: GravityStepMetrics,
+    pub drag: atmosphere::DragDiagnostics,
     pub rapier: PhysicsStepMetrics,
 }
 
@@ -1423,6 +1427,8 @@ impl Scenario for SpacewarsScenario {
             last_step_metrics: SpacewarsStepMetrics::default(),
             physics,
             terrain: terrain::TerrainState::default(),
+            atmospheres: Box::default(),
+            drag_cache: atmosphere::DragCache::default(),
             planetary_water: None,
             gravity_solver: GravitySolver::new(),
             gravity_participants: Vec::new(),
@@ -1624,6 +1630,14 @@ impl SpacewarsScenario {
         if let Some(shop) = &mut state.terrain.workshop {
             shop.proof_burn(surface_pilots.first(), &mut state.physics.world, dt);
         }
+        if let Some(pad) = &mut state.terrain.launch {
+            let center = state.planets[0].position;
+            pad.burn(surface_pilots.first(), &mut state.physics.world, center, dt);
+        }
+        if let Some(heavy) = &mut state.terrain.heavy_launch {
+            let center = state.planets[0].position;
+            heavy.burn(surface_pilots.first(), &mut state.physics.world, center, dt);
+        }
 
         let mut thruster_outputs = [thrusters::ThrusterOutput::default(); MAX_SPACEWARS_SEATS];
         for pilot in surface_pilots.iter_mut().filter(|_| !passive_pilots) {
@@ -1635,6 +1649,9 @@ impl SpacewarsScenario {
             );
         }
 
+        // Include control and recoil in the air-relative velocity. Every
+        // impact observer below must see the same post-drag incoming motion.
+        let drag = atmosphere::apply_drag(state, surface_pilots, dt);
         terrain::loose::capture_impacts(state, dt);
         let shots = shots::prepare(state, dt);
         let bind_started = Instant::now();
@@ -1651,6 +1668,34 @@ impl SpacewarsScenario {
         let rapier = state.physics.step(dt);
         if let Some(shop) = &state.terrain.workshop {
             state.physics.world.clear_body_forces(shop.mill.jet.body());
+        }
+        if let Some(pad) = &mut state.terrain.launch {
+            state.physics.world.clear_body_forces(pad.jet.body());
+            let planet_vel = state
+                .physics
+                .world
+                .motion(state.physics.planet_body(0))
+                .map_or(Vec2::ZERO, |m| m.linear_velocity);
+            pad.record_flight(
+                &state.physics.world,
+                &state.planets[0],
+                planet_vel,
+                state.config.delta_time(),
+            );
+        }
+        if let Some(heavy) = &mut state.terrain.heavy_launch {
+            state.physics.world.clear_body_forces(heavy.booster.body());
+            let planet_vel = state
+                .physics
+                .world
+                .motion(state.physics.planet_body(0))
+                .map_or(Vec2::ZERO, |m| m.linear_velocity);
+            heavy.record_flight(
+                &state.physics.world,
+                &state.planets[0],
+                planet_vel,
+                state.config.delta_time(),
+            );
         }
         planetary_water::live::advance_after_physics(state, dt);
         terrain::loose::sample_impacts(state, dt);
@@ -1755,6 +1800,7 @@ impl SpacewarsScenario {
             added: lifecycle.added,
             removed: lifecycle.removed,
             gravity,
+            drag,
             rapier,
         };
         StepResult::default()
@@ -3014,6 +3060,24 @@ fn apply_world_gravity_with_pilots(
         .map(|fragment| fragment.assembly.body())
         .chain(terrain.wood.values().map(|wood| wood.body))
         .chain(terrain.workshop.iter().map(|shop| shop.mill.jet.body()))
+        .chain(terrain.launch.iter().map(|pad| pad.jet.body()))
+        .chain(terrain.launch.iter().filter_map(|pad| {
+            pad.tank
+                .as_ref()
+                .map(engine_rapier::thruster::PropellantTank::body)
+        }))
+        .chain(terrain.heavy_launch.iter().flat_map(|heavy| {
+            [
+                Some(heavy.pad.sled.body()),
+                Some(heavy.booster.body()),
+                heavy
+                    .tank
+                    .as_ref()
+                    .map(engine_rapier::thruster::PropellantTank::body),
+            ]
+            .into_iter()
+            .flatten()
+        }))
         .chain(
             terrain
                 .fracture

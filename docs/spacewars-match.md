@@ -9,8 +9,23 @@ restart and relaunch.
 
 **Settings → Starfield** sets the brightness of the sky in player views.
 Choose **Off**, **Dim**, **Normal** (the default) or **Bright**. Stars drift
-as you travel and hold their size through camera zooms. A rematch keeps the
-same sky. A new world gets its own pattern. Minimap markers stay clear.
+opposite your direction of travel, even when you turn while coasting. Larger
+stars pass faster than smaller ones, so you can judge motion in open space.
+When the camera pans to include an opponent, the three depths pan together.
+Stars keep their size through zooms and stay off the minimap. A rematch keeps
+the same sky. A new world gets its own pattern.
+
+**Settings → Atmospheres** defaults to **On**. Look for a narrow blue glow
+around a planet with thin air and a deeper amber glow around one with thick
+air. An airless planet has no glow. The colors stay with the planets as
+they orbit and change hands. A rematch repeats the same arrangement.
+
+Drag slows coasting ships and shortens the range of physical rounds.
+It's strongest near the surface. Folding the wings reduces the area facing
+the air when flying nose-first. Laser and mining beams pass through air
+unchanged. See the [flight tests](design/spacewars-atmospheres.md) for examples.
+Choose **Off** to remove both drag and glow from the next match. You can
+replay the same world with the same terrain and lakes either way.
 
 **Recovery bot v1** is the live candidate: Value bot v13's mission decisions
 with bounded terrain recovery, precise rebuild approach and supported hatch

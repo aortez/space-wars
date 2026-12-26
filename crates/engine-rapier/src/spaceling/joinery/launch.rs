@@ -1,10 +1,12 @@
 //! A casing rests on the two lips of a vent. The pegged guides stay on
 //! the bank. Only the clamped nose board goes with the motor.
-use super::{Board, GAP, REACH, SpacelingAssembly, TestStand, TimberPeg, right, solid};
+use super::{
+    Board, GAP, MAX_BEARING_SPIN, REACH, SpacelingAssembly, TestStand, TimberPeg, right, solid,
+};
 use crate::{
-    thruster::{self, Thruster},
+    thruster::{self, PropellantTank, Thruster},
     tree::LooseWood,
-    world::{BodyId, ConnectionSpec, JointId, PhysicsWorld},
+    world::{BodyId, BodyKind, ConnectionSpec, JointId, PhysicsWorld},
 };
 use engine_core::Vec2;
 use engine_material::{Beam, Connection, WOOD};
@@ -20,11 +22,33 @@ pub struct LaunchCradle {
 }
 
 /// Issued by the first live pulse. Nothing here constrains the trajectory.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct VerticalFlight {
     motor: BodyId,
     board: BodyId,
     clamp: JointId,
+}
+
+/// Follow intact structural anchors from a pegged sill or gantry deck up to
+/// its rigid ground body. Lets operators, guides, gantry decks, and casing
+/// lips bear either directly on terrain or on multi-course timber structures
+/// anchored to that same terrain. Any broken link stops at a dynamic body.
+pub(in crate::spaceling) fn ground_root(world: &PhysicsWorld, mut body: BodyId) -> BodyId {
+    for _ in 0..8 {
+        let Some(parent) = world
+            .joints_on(body)
+            .filter_map(|id| world.connection(id))
+            .find(|c| c.failure.is_none() && c.body == body)
+            .map(|c| c.root_body)
+        else {
+            break;
+        };
+        if parent == body {
+            break;
+        }
+        body = parent;
+    }
+    body
 }
 
 impl LaunchCradle {
@@ -41,11 +65,12 @@ impl LaunchCradle {
         jet: &Thruster,
     ) -> Option<(Vec2, BodyId)> {
         let suit = pilot.snapshot(world)?;
-        let ground = world.collider_body(suit.support?.collider)?;
+        let ground = ground_root(world, world.collider_body(suit.support?.collider)?);
         let pose = world.motion(jet.body())?;
         let axis = Vec2::from_radians(pose.angle);
         let [table, stop] = self.guides;
-        if suit.needs_get_up()
+        if world.body_kind(ground) == Some(BodyKind::Dynamic)
+            || suit.needs_get_up()
             || suit.relative_speed.abs() > 0.12
             || pilot.grip(world).is_some()
             || table.timber.body == stop.timber.body
@@ -56,7 +81,7 @@ impl LaunchCradle {
         // distance around a curved bank with a different radial up.
         for peg in self.guides {
             let (_, angle) = world.connection_pose(peg.foot)?;
-            if world.collider_body(peg.support)? != ground
+            if ground_root(world, world.collider_body(peg.support)?) != ground
                 || !peg.anchored(world)
                 || axis.dot(Vec2::from_radians(angle)) < 0.99
             {
@@ -67,7 +92,8 @@ impl LaunchCradle {
     }
 
     // The pilot, guides and both casing edges can all touch different
-    // faces of one moving support. Measure slip at the nozzle itself.
+    // faces of one moving support, or timber sills anchored to it.
+    // Measure slip at the nozzle itself.
     fn seated(
         self,
         pilot: &SpacelingAssembly,
@@ -80,18 +106,21 @@ impl LaunchCradle {
         let slip =
             world.velocity_at_point(jet.body(), bell)? - world.velocity_at_point(ground, bell)?;
         if slip.length() > 0.05
-            || (pose.angular_velocity - world.motion(ground)?.angular_velocity).abs() > 0.05
+            || (pose.angular_velocity - world.motion(ground)?.angular_velocity).abs()
+                > MAX_BEARING_SPIN
         {
             return None;
         }
         let mut lips = [false; 2];
         for c in world.surface_contacts(jet.collider()) {
-            if world.collider_body(c.collider) != Some(ground)
-                || !Board::bears(&c, axis, Board::max_sink(world))
+            let Some(body) = world.collider_body(c.collider) else {
+                continue;
+            };
+            if ground_root(world, body) != ground || !Board::bears(&c, axis, Board::max_sink(world))
             {
                 continue;
             }
-            let point = world.body_point_to_world(ground, c.local_surface.position)?;
+            let point = world.body_point_to_world(body, c.local_surface.position)?;
             let offset = (point - bell).dot(right(axis));
             if offset.abs() >= thruster::NOZZLE_RADIUS {
                 lips[usize::from(offset > 0.)] = true;
@@ -210,8 +239,19 @@ impl LaunchCradle {
         jet: &mut Thruster,
         dt: f32,
     ) -> f32 {
-        if self.proof_ready(pilot, world, jet) {
-            jet.fire(world, dt)
+        self.proof_fire_with_tank(pilot, world, jet, None, dt)
+    }
+
+    pub fn proof_fire_with_tank(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &mut PhysicsWorld,
+        jet: &mut Thruster,
+        tank: Option<&mut PropellantTank>,
+        dt: f32,
+    ) -> f32 {
+        if self.proof_ready_with_tank(pilot, world, jet, tank.as_deref()) {
+            jet.fire_with_tank(world, tank.filter(|t| t.body() == self.board.body), dt)
         } else {
             0.
         }
@@ -223,14 +263,32 @@ impl LaunchCradle {
         world: &PhysicsWorld,
         jet: &Thruster,
     ) -> bool {
+        self.proof_ready_with_tank(pilot, world, jet, None)
+    }
+
+    pub fn proof_ready_with_tank(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        jet: &Thruster,
+        tank: Option<&PropellantTank>,
+    ) -> bool {
         self.restrained(world)
             && self.mounted(world, jet)
             && self.station(pilot, world, jet).is_some()
-            && Self::clear(pilot, world, jet)
+            && self.clear(pilot, world, jet, tank)
     }
 
-    fn clear(pilot: &SpacelingAssembly, world: &PhysicsWorld, jet: &Thruster) -> bool {
-        jet.remaining() > 0.
+    fn clear(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        jet: &Thruster,
+        tank: Option<&PropellantTank>,
+    ) -> bool {
+        let has_propellant = jet.remaining() > 0.
+            || tank.is_some_and(|t| t.body() == self.board.body && t.fuel() > 0.);
+        has_propellant
             && world
                 .motion(pilot.body())
                 .zip(world.motion(jet.body()))
@@ -239,12 +297,22 @@ impl LaunchCradle {
     }
 
     pub fn ready(self, pilot: &SpacelingAssembly, world: &PhysicsWorld, jet: &Thruster) -> bool {
+        self.ready_with_tank(pilot, world, jet, None)
+    }
+
+    pub fn ready_with_tank(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        jet: &Thruster,
+        tank: Option<&PropellantTank>,
+    ) -> bool {
         self.mounted(world, jet)
             && self.seated(pilot, world, jet).is_some()
             && world.joints_on(jet.body()).eq([self.clamp])
             && world.joints_on(self.board.body).eq([self.clamp])
             && world.connection(self.restraint).is_none()
-            && Self::clear(pilot, world, jet)
+            && self.clear(pilot, world, jet, tank)
     }
 
     /// Check the pad and deliver the first pulse in the same step.
@@ -255,7 +323,20 @@ impl LaunchCradle {
         jet: &mut Thruster,
         dt: f32,
     ) -> Option<VerticalFlight> {
-        if !self.ready(pilot, world, jet) || jet.fire(world, dt) <= 0. {
+        self.ignite_with_tank(pilot, world, jet, None, dt)
+    }
+
+    pub fn ignite_with_tank(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &mut PhysicsWorld,
+        jet: &mut Thruster,
+        tank: Option<&mut PropellantTank>,
+        dt: f32,
+    ) -> Option<VerticalFlight> {
+        if !self.ready_with_tank(pilot, world, jet, tank.as_deref())
+            || jet.fire_with_tank(world, tank.filter(|t| t.body() == self.board.body), dt) <= 0.
+        {
             return None;
         }
         Some(VerticalFlight {
@@ -270,6 +351,16 @@ impl VerticalFlight {
     /// Once clear of the pad, neither the guides nor the operator set
     /// the axis. A lost mount or an obstruction still closes the valve.
     pub fn fire(&self, world: &mut PhysicsWorld, jet: &mut Thruster, dt: f32) -> f32 {
+        self.fire_with_tank(world, jet, None, dt)
+    }
+
+    pub fn fire_with_tank(
+        &self,
+        world: &mut PhysicsWorld,
+        jet: &mut Thruster,
+        tank: Option<&mut PropellantTank>,
+        dt: f32,
+    ) -> f32 {
         if jet.body() != self.motor
             || !world.connection(self.clamp).is_some_and(|c| {
                 c.failure.is_none() && c.root_body == self.board && c.body == self.motor
@@ -278,7 +369,7 @@ impl VerticalFlight {
         {
             return 0.;
         }
-        jet.fire(world, dt)
+        jet.fire_with_tank(world, tank.filter(|t| t.body() == self.board), dt)
     }
 }
 

@@ -93,6 +93,38 @@ impl NativeVideoRenderer {
         })
     }
 
+    /// Expands only `frame.visible_crop` into a triple-buffered `slint::Image`,
+    /// suited to single-image viewports such as Training replay panes.
+    pub fn present_cropped(
+        &mut self,
+        frame: NativeVideoFrame<'_>,
+    ) -> Result<Image, NativeVideoError> {
+        if !frame.has_valid_layout() {
+            return Err(NativeVideoError::InvalidLayout);
+        }
+        let crop = frame.visible_crop;
+        self.ensure_size(crop.width, crop.height);
+        let buffer_index = self.active_buffer;
+        self.active_buffer = (self.active_buffer + 1) % self.buffers.len();
+        let stride = frame.width as usize;
+        let crop_x = crop.x as usize;
+        let crop_y = crop.y as usize;
+        let crop_w = crop.width as usize;
+        let crop_h = crop.height as usize;
+        match frame.pixel_format {
+            NativePixelFormat::Indexed8Rgb565 => {
+                let dst = self.buffers[buffer_index].make_mut_slice();
+                for row in 0..crop_h {
+                    let src_start = (crop_y + row) * stride + crop_x;
+                    let src_slice = &frame.pixels[src_start..src_start + crop_w];
+                    let dst_slice = &mut dst[row * crop_w..(row + 1) * crop_w];
+                    expand_indexed_rgb565(src_slice, frame.palette_rgb565, dst_slice)?;
+                }
+            }
+        }
+        Ok(Image::from_rgb8(self.buffers[buffer_index].clone()))
+    }
+
     fn ensure_size(&mut self, width: u32, height: u32) {
         if self.width == width && self.height == height && self.buffers.len() == BUFFER_COUNT {
             return;
@@ -209,6 +241,50 @@ mod tests {
                 index: 2,
                 palette_len: 1,
             }
+        );
+    }
+
+    #[test]
+    fn present_cropped_extracts_only_visible_crop_region() {
+        let indices = [0_u8, 0, 0, 1, 1, 0, 0, 1, 0];
+        let palette = [0x0000, 0xffff];
+        let mut renderer = NativeVideoRenderer::new();
+        let image = renderer
+            .present_cropped(NativeVideoFrame {
+                width: 3,
+                height: 3,
+                visible_crop: NativeVideoCrop {
+                    x: 1,
+                    y: 1,
+                    width: 2,
+                    height: 2,
+                },
+                pixel_format: NativePixelFormat::Indexed8Rgb565,
+                frame_id: 2,
+                pixels: &indices,
+                palette_rgb565: &palette,
+                timing: None,
+            })
+            .unwrap();
+        assert_eq!(image.size().width, 2);
+        assert_eq!(image.size().height, 2);
+        let pixels = image.to_rgb8().unwrap();
+        assert_eq!(
+            pixels.as_slice(),
+            &[
+                Rgb8Pixel {
+                    r: 255,
+                    g: 255,
+                    b: 255
+                },
+                Rgb8Pixel { r: 0, g: 0, b: 0 },
+                Rgb8Pixel {
+                    r: 255,
+                    g: 255,
+                    b: 255
+                },
+                Rgb8Pixel { r: 0, g: 0, b: 0 },
+            ]
         );
     }
 }

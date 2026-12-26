@@ -258,8 +258,11 @@ pub(super) struct LoadingState {
     pub(in crate::world) dynamic_compression: Option<response::dynamic_compression::Continuation>,
     #[serde(skip)]
     bound_handles: Vec<ColliderHandle>,
+    /// Per collider arena slot: 0 = unbound, 1 = bound (walked), 2 = bound on
+    /// the single highest-collider-count body (skipped during walk and visited
+    /// from its partner's edges, since same-body colliders never contact).
     #[serde(skip)]
-    bound_slots: Vec<bool>,
+    bound_slots: Vec<u8>,
     #[serde(skip)]
     handles_synced: bool,
 }
@@ -298,18 +301,47 @@ impl LoadingState {
         colliders: &[super::ColliderEntry],
     ) {
         self.bound_handles.clear();
-        self.bound_slots.fill(false);
+        self.bound_slots.fill(0);
+        // Skip walking the single bound body with the most bound colliders
+        // (typically a multi-chunk terrain planet with hundreds of unbound
+        // dust contacts). Because two colliders on the same body never produce
+        // a contact pair in Rapier, every valid bound-bound pair touches at
+        // least one collider outside `skip_body`.
+        let mut body_counts: Vec<(BodyId, usize)> = Vec::new();
+        let mut body_index: super::FastMap<BodyId, usize> = super::FastMap::default();
         for id in self.bindings.keys() {
             let Some(&index) = collider_indices.get(id) else {
                 continue;
             };
-            let handle = colliders[index].handle;
-            self.bound_handles.push(handle);
+            let parent = colliders[index].parent;
+            if let Some(&pos) = body_index.get(&parent) {
+                body_counts[pos].1 += 1;
+            } else {
+                body_index.insert(parent, body_counts.len());
+                body_counts.push((parent, 1));
+            }
+        }
+        let skip_body = body_counts
+            .into_iter()
+            .max_by_key(|&(_, count)| count)
+            .filter(|&(_, count)| count >= 2)
+            .map(|(body, _)| body);
+
+        for id in self.bindings.keys() {
+            let Some(&index) = collider_indices.get(id) else {
+                continue;
+            };
+            let entry = colliders[index];
+            let handle = entry.handle;
+            let skipped = skip_body == Some(entry.parent);
+            if !skipped {
+                self.bound_handles.push(handle);
+            }
             let slot = handle.into_raw_parts().0 as usize;
             if slot >= self.bound_slots.len() {
-                self.bound_slots.resize(slot + 1, false);
+                self.bound_slots.resize(slot + 1, 0);
             }
-            self.bound_slots[slot] = true;
+            self.bound_slots[slot] = if skipped { 2 } else { 1 };
         }
         self.handles_synced = true;
     }
@@ -613,11 +645,14 @@ impl LoadingState {
         if self.handles_synced {
             for &handle in &self.bound_handles {
                 for pair in context.contact_pairs_with(handle) {
-                    if pair.collider1 != handle {
-                        continue;
-                    }
-                    let slot2 = pair.collider2.into_raw_parts().0 as usize;
-                    if !self.bound_slots.get(slot2).copied().unwrap_or(false) {
+                    let other = if pair.collider1 == handle {
+                        pair.collider2
+                    } else {
+                        pair.collider1
+                    };
+                    let other_slot = other.into_raw_parts().0 as usize;
+                    let state = self.bound_slots.get(other_slot).copied().unwrap_or(0);
+                    if state == 0 || (state == 1 && pair.collider1 != handle) {
                         continue;
                     }
                     record_pair(pair, false)?;

@@ -537,9 +537,12 @@ impl Stranded {
     }
 
     pub(super) fn hand(&self) -> Option<Vec2> {
-        self.workshop
+        self.heavy_launch
             .as_ref()
-            .and_then(|shop| shop.hand)
+            .and_then(|heavy| heavy.tool.hand())
+            .or_else(|| self.launch.as_ref().and_then(|pad| pad.tool.hand()))
+            .or_else(|| self.launch_prep.as_ref().and_then(|prep| prep.hand))
+            .or_else(|| self.workshop.as_ref().and_then(|shop| shop.hand))
             .or_else(|| self.trip?.hand)
     }
 

@@ -266,6 +266,11 @@ fn automatic_rain_and_wet_digit_changes_preserve_the_visit_settings_and_volume()
         evergreen: false,
         cocoa: false,
         life: false,
+        santa: false,
+        new_year: false,
+        counting_sheep: false,
+        calendar: false,
+        night_sky: false,
     };
     state.configure(settings);
     let session = state.player_duck_session();

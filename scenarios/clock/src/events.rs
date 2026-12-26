@@ -9,6 +9,11 @@ pub(crate) mod falling;
 pub(crate) mod life;
 pub(crate) mod marquee;
 pub(crate) mod meltdown;
+pub(crate) mod month;
+pub(crate) mod new_year;
+pub(crate) mod night_sky;
+pub(crate) mod santa;
+pub(crate) mod sheep;
 pub(crate) mod slot_machine;
 pub(crate) mod snow;
 pub(crate) mod tanks;
@@ -216,6 +221,9 @@ impl EventDefinition {
                 | ClockEventKind::Coins
                 | ClockEventKind::Tanks
                 | ClockEventKind::Cocoa
+                | ClockEventKind::Santa
+                | ClockEventKind::CountingSheep
+                | ClockEventKind::NightSky
         )
     }
 }
@@ -384,6 +392,41 @@ pub const EVENT_CATALOG: [EventDefinition; ClockEventKind::ALL.len()] = [
         duration_ticks: life::MAX_TICKS,
         cooldown_ticks: 120 * FIXED_HZ as u64,
     },
+    EventDefinition {
+        kind: ClockEventKind::Santa,
+        trigger: ClockEventTrigger::Calendar,
+        effect: EventEffect::Arena,
+        duration_ticks: santa::VISIT_TICKS,
+        cooldown_ticks: santa::REUSE_TICKS,
+    },
+    EventDefinition {
+        kind: ClockEventKind::NewYear,
+        trigger: ClockEventTrigger::Calendar,
+        effect: EventEffect::DigitGeometry,
+        duration_ticks: new_year::TOTAL_TICKS,
+        cooldown_ticks: new_year::REUSE_TICKS,
+    },
+    EventDefinition {
+        kind: ClockEventKind::CountingSheep,
+        trigger: ClockEventTrigger::Periodic,
+        effect: EventEffect::Arena,
+        duration_ticks: sheep::VISIT_TICKS,
+        cooldown_ticks: 120 * FIXED_HZ as u64,
+    },
+    EventDefinition {
+        kind: ClockEventKind::Calendar,
+        trigger: ClockEventTrigger::Periodic,
+        effect: EventEffect::Content,
+        duration_ticks: month::TOTAL_TICKS,
+        cooldown_ticks: 60 * FIXED_HZ as u64,
+    },
+    EventDefinition {
+        kind: ClockEventKind::NightSky,
+        trigger: ClockEventTrigger::Periodic,
+        effect: EventEffect::Arena,
+        duration_ticks: night_sky::NIGHT_SKY_TICKS,
+        cooldown_ticks: night_sky::REUSE_TICKS,
+    },
 ];
 
 pub(super) struct EventContext<'a> {
@@ -407,7 +450,12 @@ pub(super) enum ActiveEvent {
     Rain(Box<crate::rain::RainEvent>),
     Snow(Box<snow::Snow>),
     Cocoa(Box<cocoa::CocoaVisit>),
+    Santa(Box<santa::SantaVisit>),
+    NewYear(Box<new_year::NewYearEvent>),
     Life(Box<life::LifeEvent>),
+    CountingSheep(Box<sheep::Visit>),
+    Calendar(Box<month::Calendar>),
+    NightSky(Box<night_sky::NightSkyEvent>),
     Explosion(ExplosionEvent),
     /// Explosion's batch as round pieces that drop; see `explosion::Debris`.
     Coins(ExplosionEvent),
@@ -447,8 +495,17 @@ impl ActiveEvent {
                 unreachable!("Tanks attaches to the canonical arena at admission")
             }
             ClockEventKind::Life => unreachable!("Life samples the retained scene at admission"),
-            ClockEventKind::Cocoa => {
-                unreachable!("Cocoa attaches to the canonical arena at admission")
+            ClockEventKind::Cocoa | ClockEventKind::CountingSheep => {
+                unreachable!("the visit attaches to the canonical arena at admission")
+            }
+            ClockEventKind::Santa => {
+                unreachable!("Santa attaches to the canonical arena at admission")
+            }
+            ClockEventKind::Calendar => {
+                unreachable!("Calendar captures a dated reading at admission")
+            }
+            ClockEventKind::NewYear => {
+                unreachable!("NewYear captures the live clock reading at admission")
             }
             ClockEventKind::Grass => Self::Grass(crate::grass::Introduction::default()),
             ClockEventKind::Aquarium => {
@@ -458,6 +515,9 @@ impl ActiveEvent {
             ClockEventKind::Explosion => Self::Explosion(ExplosionEvent::new(context, seed)),
             ClockEventKind::Coins => Self::Coins(ExplosionEvent::coins(context, seed)),
             ClockEventKind::ColorCycle => Self::ColorCycle(ColorCycle::default()),
+            ClockEventKind::NightSky => {
+                unreachable!("NightSky attaches to the canonical arena at admission")
+            }
             ClockEventKind::Meltdown => Self::Meltdown(Box::new(MeltdownEvent::new(
                 context,
                 seed,
@@ -483,7 +543,7 @@ impl ActiveEvent {
             // A periodic event has no previous reading either, so the
             // admission has to say whether a person asked for this one.
             ClockEventKind::SlotMachine => Self::SlotMachine(Box::new(
-                SlotMachineEvent::new(context.display, seed, preview).hold(context.surfaces),
+                SlotMachineEvent::new(context.display, preview).hold(context.surfaces),
             )),
             ClockEventKind::CellSwap => Self::CellSwap(Box::new(cell_swap::CellSwapEvent::new(
                 context.display,
@@ -512,6 +572,11 @@ impl ActiveEvent {
             Self::Grass(_) => ClockEventKind::Grass,
             Self::Snow(event) => event.kind,
             Self::Cocoa(_) => ClockEventKind::Cocoa,
+            Self::Santa(_) => ClockEventKind::Santa,
+            Self::NewYear(_) => ClockEventKind::NewYear,
+            Self::CountingSheep(_) => ClockEventKind::CountingSheep,
+            Self::Calendar(_) => ClockEventKind::Calendar,
+            Self::NightSky(_) => ClockEventKind::NightSky,
             Self::Life(_) => ClockEventKind::Life,
             Self::Tanks(_) => ClockEventKind::Tanks,
             Self::Falling(_) => ClockEventKind::Falling,
@@ -529,13 +594,31 @@ impl ActiveEvent {
 
     pub fn shares_visit_arena(&self) -> bool {
         match self {
-            Self::Tanks(_) | Self::Snow(_) | Self::Cocoa(_) => true,
+            Self::Tanks(_)
+            | Self::Snow(_)
+            | Self::Cocoa(_)
+            | Self::Santa(_)
+            | Self::CountingSheep(_)
+            | Self::NightSky(_) => true,
             Self::Aquarium(event) => event.shares_visit_arena(),
             Self::Falling(event) => event.shares_visit_arena(),
             Self::Explosion(event) | Self::Coins(event) => event.shares_visit_arena(),
             Self::Meltdown(event) => event.shares_visit_arena(),
             _ => false,
         }
+    }
+
+    /// Whether this event leases a visiting duck's arena terrain, so a
+    /// departing duck leaves its terrain in `arena.vacant` for the event to
+    /// hold until it finishes.
+    ///
+    /// `NightSky` shares `ClockArena` without leasing a visit's terrain:
+    /// `Owner::rests()` gives it the arena floor automatically whenever no
+    /// visit holds the floor, so an existing duck can depart cleanly and a
+    /// player duck can join beside it (deliberate Duck previews still replace
+    /// the active event under Clock's normal preview rule).
+    pub fn leases_visit_arena(&self) -> bool {
+        self.shares_visit_arena() && !matches!(self, Self::NightSky(_))
     }
 
     /// Whether a player who joins this event brings it into the arena, so
@@ -623,6 +706,9 @@ impl ActiveEvent {
         match self {
             Self::Snow(event) => event.release(player, arena),
             Self::Cocoa(event) => event.release(arena),
+            Self::Santa(event) => event.release(arena),
+            Self::CountingSheep(event) => event.release(arena),
+            Self::NightSky(event) => event.release(arena),
             Self::Tanks(event) => event.release(arena),
             Self::Aquarium(event) => event.release(player, arena),
             Self::Falling(event) => event.release(player, arena),
@@ -645,6 +731,24 @@ impl ActiveEvent {
         match self {
             Self::Snow(event) => event.step(visit, arena),
             Self::Cocoa(event) => event.step(arena),
+            Self::Santa(_) => unreachable!("Santa advances with persistent presents"),
+            Self::NewYear(event) => {
+                let finished = event.step();
+                if !event.owns_face() {
+                    for slot in 0..crate::DIGIT_SLOT_COUNT {
+                        if context.surfaces.held(slot) {
+                            context.surfaces.release(slot);
+                        }
+                    }
+                }
+                finished
+            }
+            Self::Calendar(event) => event.step(),
+            Self::NightSky(event) => event.step(context, arena),
+            Self::CountingSheep(event) => {
+                event.drive(arena);
+                false
+            }
             Self::Life(_) => unreachable!("Life advances with the arena suspended"),
             Self::Grass(event) => event.step(),
             Self::Tanks(event) => {
@@ -685,6 +789,9 @@ impl ActiveEvent {
             Self::Aquarium(event) => event.observe(visit, arena),
             Self::Snow(event) => event.observe(arena),
             Self::Cocoa(event) => event.observe(arena),
+            Self::Santa(event) => event.observe(arena),
+            Self::CountingSheep(event) => event.observe(arena),
+            Self::NightSky(event) => event.observe(context, arena),
             Self::Tanks(event) => event.observe(context, arena),
             Self::Falling(event) => event.observe(context, arena),
             Self::Explosion(event) | Self::Coins(event) => {
@@ -717,6 +824,11 @@ impl ActiveEvent {
             }
             Self::Snow(event) => event.phase().0,
             Self::Cocoa(event) => event.phase(),
+            Self::Santa(event) => event.phase(),
+            Self::NewYear(event) => event.phase(),
+            Self::Calendar(event) => event.phase(),
+            Self::NightSky(event) => event.phase(),
+            Self::CountingSheep(event) => event.phase(),
             Self::Life(event) => event.phase,
             Self::Rain(event) => event.phase(),
         }
@@ -745,6 +857,11 @@ impl ActiveEvent {
             }
             Self::Snow(event) => event.phase().1,
             Self::Cocoa(event) => event.phase_tick(),
+            Self::Santa(event) => event.phase_tick(),
+            Self::NewYear(event) => event.phase_tick(),
+            Self::Calendar(event) => event.phase_tick(),
+            Self::NightSky(event) => event.phase_tick(),
+            Self::CountingSheep(event) => event.phase_tick(),
             Self::Life(event) => event.phase_tick,
             Self::Rain(event) => event.phase_tick(),
         }
@@ -756,6 +873,11 @@ impl ActiveEvent {
         match self {
             Self::Snow(_)
             | Self::Cocoa(_)
+            | Self::Santa(_)
+            | Self::NewYear(_)
+            | Self::Calendar(_)
+            | Self::CountingSheep(_)
+            | Self::NightSky(_)
             | Self::Life(_)
             | Self::Grass(_)
             | Self::Aquarium(_)
@@ -846,6 +968,9 @@ impl ActiveEvent {
     }
 
     pub fn holds_lit_segments(&self) -> bool {
+        if matches!(self, Self::NewYear(_)) {
+            return false;
+        }
         matches!(
             self,
             Self::Life(_) | Self::Snow(_) | Self::Rain(_) | Self::Aquarium(_)
@@ -937,8 +1062,20 @@ impl EventSchedule {
         if self.profile == profile && self.enabled == enabled {
             return;
         }
+        // Being able to display a month can change with the date source,
+        // viewport or a passing visit. Keep an existing shared deadline
+        // whenever another periodic choice remains available.
+        let keep_deadline = self.next_event_tick.is_some()
+            && EVENT_CATALOG.iter().any(|event| {
+                event.kind != ClockEventKind::Calendar
+                    && event.trigger == ClockEventTrigger::Periodic
+                    && enabled.enabled(event.kind)
+            });
         let periodic_changed = self.profile != profile
             || EVENT_CATALOG.iter().any(|event| {
+                if event.kind == ClockEventKind::Calendar && keep_deadline {
+                    return false;
+                }
                 event.trigger == ClockEventTrigger::Periodic
                     && self.enabled.enabled(event.kind) != enabled.enabled(event.kind)
             });
@@ -1045,14 +1182,18 @@ impl EventSchedule {
                     r.second(),
                 )
             });
-        if !december && !rollover {
+        let night = eligible.contains(&ClockEventKind::NightSky)
+            && reading.is_some_and(night_sky::is_night_hour);
+        if !december && !rollover && !night {
             return Some(eligible[self.rng.random_range(0..eligible.len())]);
         }
         // On December dates, weight winter Snow and Fireside Cocoa higher so
         // holiday scenes appear regularly alongside the rest of the catalog.
+        // During night hours (22:00–07:00), weight Night Sky higher too.
         let weight = |kind: ClockEventKind| match kind {
             ClockEventKind::Snow | ClockEventKind::Cocoa if december => 3usize,
             ClockEventKind::Life if rollover => 3,
+            ClockEventKind::NightSky if night => 3,
             _ => 1usize,
         };
         let total: usize = eligible.iter().map(|&kind| weight(kind)).sum();
@@ -1099,5 +1240,11 @@ impl EventSchedule {
             })
             .flatten()
             .map(|event| event.kind)
+    }
+
+    /// Clears a reuse cooldown when an automatic countdown is aborted before
+    /// its celebration actually began (e.g. lost time or clock correction).
+    pub fn clear_cooldown(&mut self, kind: ClockEventKind) {
+        self.ready_at[kind as usize] = self.tick;
     }
 }

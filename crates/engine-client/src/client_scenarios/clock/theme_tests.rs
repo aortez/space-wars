@@ -436,3 +436,211 @@ fn christmas_fireside_cocoa_renders_fire_mugs_and_birds_in_the_rasters_pixels() 
         );
     }
 }
+
+#[test]
+fn christmas_santa_duck_renders_hat_sack_and_presents_in_the_rasters_pixels() {
+    use engine_common::ClockEventKind;
+    let dt = Duration::from_nanos(16_666_667);
+    let xmas_midnight = ClockReading::new(0, 0, 0)
+        .unwrap()
+        .with_date(scenario_clock::ClockDate::new(2026, 12, 25).unwrap());
+    for viewport in [Viewport::new(800.0, 480.0), Viewport::new(1024.0, 768.0)] {
+        let size = format!("{}x{}", viewport.width, viewport.height);
+        let mut clock = face(
+            viewport,
+            ClockThemeChoice::Christmas,
+            ClockTimeFormat::TwelveHour,
+        );
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::set_reading(xmas_midnight)],
+            Duration::ZERO,
+        );
+        // Grow a lit evergreen first so Santa sets the presents right beside it.
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::trigger_event(ClockEventKind::Evergreen)],
+            Duration::ZERO,
+        );
+        for _ in 0..380 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        let (_, bare_pixels) = render(&clock, viewport);
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::preview_event(ClockEventKind::Santa)],
+            Duration::ZERO,
+        );
+        // Step into Arriving (~4.5 s): Santa Duck striding across with his full velvet gift sack.
+        for _ in 0..270 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        let (_, arriving_pixels) = render(&clock, viewport);
+        save(&arriving_pixels, &format!("xmas-{size}-santa-arriving.png"));
+
+        // Step into Presenting (~20.5 s): all gifts are down and Santa Duck is
+        // admiring the pile beside the lit tree in his Santa hat & sack.
+        for _ in 0..960 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        assert_eq!(clock.state.event_kind(), Some(ClockEventKind::Santa));
+        assert!(clock.state.presents_count() >= 3);
+        let (frames, pixels) = render(&clock, viewport);
+        assert_eq!(frames, clock.render_frames(viewport));
+        save(&pixels, &format!("xmas-{size}-santa-duck.png"));
+
+        let w = pixels.width() as usize;
+        let h = pixels.height() as usize;
+        let floor_band = |img: &slint::SharedPixelBuffer<slint::Rgb8Pixel>,
+                          pred: fn(&slint::Rgb8Pixel) -> bool| {
+            img.as_slice()
+                .iter()
+                .enumerate()
+                .filter(|&(i, p)| {
+                    let row = i / w;
+                    row > h * 65 / 100 && row < h * 92 / 100 && pred(p)
+                })
+                .count()
+        };
+        let is_duck = |p: &slint::Rgb8Pixel| p.r > 235 && p.g > 210 && p.b < 60;
+        let is_santa_red = |p: &slint::Rgb8Pixel| p.r > 180 && p.g < 70 && p.b < 75;
+        let is_hat_trim = |p: &slint::Rgb8Pixel| p.r > 230 && p.g > 230 && p.b > 230;
+        assert!(
+            floor_band(&pixels, is_duck) > floor_band(&bare_pixels, is_duck) + 30,
+            "{size}: Santa duck body missing in floor band"
+        );
+        assert!(
+            floor_band(&pixels, is_santa_red) > floor_band(&bare_pixels, is_santa_red) + 60,
+            "{size}: Santa hat/sack/crimson wrap missing in floor band"
+        );
+        assert!(
+            floor_band(&pixels, is_hat_trim) > floor_band(&bare_pixels, is_hat_trim) + 15,
+            "{size}: white hat trim/ribbon missing in floor band"
+        );
+
+        // Finish Santa's visit and verify the wrapped presents stay on the floor.
+        for _ in 0..500 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        assert_eq!(clock.state.event_kind(), None);
+        assert_eq!(clock.state.presents_count(), 4);
+        let (_, after_pixels) = render(&clock, viewport);
+        save(&after_pixels, &format!("xmas-{size}-santa-presents.png"));
+    }
+}
+
+#[test]
+fn new_years_eve_countdown_year_reveal_and_fireworks_render_in_rasters_pixels() {
+    use engine_common::ClockEventKind;
+    let dt = Duration::from_nanos(16_666_667);
+    let nye = ClockReading::new(23, 59, 50)
+        .unwrap()
+        .with_date(scenario_clock::ClockDate::new(2026, 12, 31).unwrap());
+    for viewport in [Viewport::new(800.0, 480.0), Viewport::new(1024.0, 768.0)] {
+        let size = format!("{}x{}", viewport.width, viewport.height);
+        let mut clock = face(
+            viewport,
+            ClockThemeChoice::Normal,
+            ClockTimeFormat::TwentyFourHour,
+        );
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::set_reading(nye)],
+            Duration::ZERO,
+        );
+        let (_, bare_pixels) = render(&clock, viewport);
+
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::preview_event(ClockEventKind::NewYear)],
+            Duration::ZERO,
+        );
+        // Step to countdown `3` (t = 7.15 s) to see the big centered glowing digit,
+        // expanding champagne shockwave ring, and floor spark fountains!
+        for _ in 0..428 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        assert_eq!(clock.state.event_kind(), Some(ClockEventKind::NewYear));
+        let (_, countdown_pixels) = render(&clock, viewport);
+        save(&countdown_pixels, &format!("nye-{size}-countdown.png"));
+
+        // Step across midnight, let both allied tanks shoot out every `2026`
+        // block, roll `2027` solidly into gold, and burst the opening fireworks
+        // fan (around show tick ~440–470).
+        ClockScenario::step(
+            &mut clock.state,
+            &[ClockAction::set_reading(
+                ClockReading::new(0, 0, 0)
+                    .unwrap()
+                    .with_date(scenario_clock::ClockDate::new(2027, 1, 1).unwrap()),
+            )],
+            Duration::ZERO,
+        );
+        for _ in 0..640 {
+            ClockScenario::step(&mut clock.state, &[], dt);
+            if clock.state.event_phase() == Some(scenario_clock::EventPhase::Presenting)
+                && clock.state.phase_tick() >= 455
+            {
+                break;
+            }
+        }
+        assert_eq!(clock.state.event_kind(), Some(ClockEventKind::NewYear));
+        assert_eq!(
+            clock.state.event_phase(),
+            Some(scenario_clock::EventPhase::Presenting)
+        );
+        let (_, year_pixels) = render(&clock, viewport);
+        save(&year_pixels, &format!("nye-{size}-2027-burst.png"));
+
+        // Step into the 5-rocket grand finale climax (show tick >= 2290) with
+        // live `00:00` digits already restored after the Marquee scroll.
+        while clock.state.event_kind() == Some(ClockEventKind::NewYear)
+            && clock.state.phase_tick() < 2310
+        {
+            ClockScenario::step(&mut clock.state, &[], dt);
+        }
+        assert_eq!(clock.state.event_kind(), Some(ClockEventKind::NewYear));
+        assert_eq!(
+            clock.state.display().digits,
+            [Some(0), Some(0), Some(0), Some(0)]
+        );
+        // Verify the underlying live segments actually rolled from 23:59 to 00:00
+        // (i.e. all 4 middle horizontal segments are unlit for `00:00`).
+        assert!(
+            clock
+                .state
+                .segments()
+                .iter()
+                .filter(|s| s.id.kind == scenario_clock::SegmentKind::Middle)
+                .all(|s| !s.lit),
+            "live segments must reflect 00:00 after the year reveal fades"
+        );
+        let (frames, finale_pixels) = render(&clock, viewport);
+        assert_eq!(frames, clock.render_frames(viewport));
+        save(&finale_pixels, &format!("nye-{size}-finale.png"));
+
+        let gold_or_color = |img: &slint::SharedPixelBuffer<slint::Rgb8Pixel>| {
+            img.as_slice()
+                .iter()
+                .filter(|p| {
+                    (p.r > 210 && p.g > 170 && p.b < 185)
+                        || (p.r > 200 && p.g < 90 && p.b < 110)
+                        || (p.r > 130 && p.g < 110 && p.b > 190)
+                        || (p.r < 90 && p.g > 190 && p.b > 90 && p.b < 170)
+                })
+                .count()
+        };
+        assert!(
+            gold_or_color(&countdown_pixels) > gold_or_color(&bare_pixels) + 200,
+            "{size}: countdown gold digits & pulse ring missing"
+        );
+        assert!(
+            gold_or_color(&year_pixels) > gold_or_color(&bare_pixels) + 400,
+            "{size}: 2027 champagne reveal & opening fireworks missing"
+        );
+        assert!(
+            gold_or_color(&finale_pixels) > gold_or_color(&bare_pixels) + 200,
+            "{size}: finale fireworks sparks missing"
+        );
+    }
+}

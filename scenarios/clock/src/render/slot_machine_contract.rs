@@ -8,21 +8,22 @@ use crate::{
     ClockAction, ClockConfig, ClockReading, ClockScenario, ClockState,
     events::slot_machine::SLOT_MACHINE_TICKS,
 };
-use engine_common::{ClockEventKind, ClockEventProfile, Scenario};
+use engine_common::{ClockEventKind, ClockEventProfile, ClockFont, ClockFontSettings, Scenario};
 use std::time::Duration;
 
 const ASPECT: f32 = 800.0 / 480.0;
-/// Measured worst case is 1028 across wide, narrow and portrait, so this holds
-/// the reels near where they are. Digit Slide's comparable transition documents
-/// fewer than 300, and the difference is honest: it moves only the slots whose
-/// digit changed, one step, while every reel here turns continuously with two
-/// glyph frames in its window. The clock's own frame ceiling is 1800.
+/// The 10:42 fixture peaks at 1041 across all four fonts and three aspect
+/// ratios. The clock's overall frame ceiling is 1800.
 const PRIMITIVE_BUDGET: usize = 1100;
 
-fn spinning(aspect: f32) -> ClockState {
+fn spinning(aspect: f32, font: ClockFont) -> ClockState {
     let mut state = ClockScenario::init(
         ClockConfig {
             aspect_ratio: aspect,
+            fonts: ClockFontSettings {
+                selected: font,
+                ..Default::default()
+            },
             event_profile: ClockEventProfile::Off,
             ..ClockConfig::default()
         },
@@ -80,7 +81,7 @@ fn cells(frame: &RenderFrame, z: i32, side: f32) -> Vec<(Vec2, f32)> {
 /// be a dissolve dressed up as a spin.
 #[test]
 fn slot_render_contract_the_reels_are_seen_between_the_grid_rows() {
-    let mut state = spinning(ASPECT);
+    let mut state = spinning(ASPECT, ClockFont::Classic);
     let layout = Layout::new(ASPECT);
     let side = layout.pitch * 0.8;
     let rows: Vec<f32> = (0..9)
@@ -112,7 +113,7 @@ fn slot_render_contract_the_reels_are_seen_between_the_grid_rows() {
 /// move, exactly as a fall or an explosion leaves them.
 #[test]
 fn slot_render_contract_the_anchors_never_move() {
-    let mut state = spinning(ASPECT);
+    let mut state = spinning(ASPECT, ClockFont::Classic);
     let layout = Layout::new(ASPECT);
     let side = layout.pitch * 0.8;
     let first = cells(&render_frame(&state), INACTIVE_CELL_LAYER, side);
@@ -149,7 +150,7 @@ fn slot_render_contract_the_anchors_never_move() {
 /// or part of the payout's chase, which never drops a cell below half.
 #[test]
 fn slot_render_contract_no_cell_is_faded_onto_the_grid() {
-    let mut state = spinning(ASPECT);
+    let mut state = spinning(ASPECT, ClockFont::Classic);
     let layout = Layout::new(ASPECT);
     let side = layout.pitch * 0.8;
     for tick in 0..SLOT_MACHINE_TICKS {
@@ -176,25 +177,25 @@ fn slot_render_contract_no_cell_is_faded_onto_the_grid() {
 /// A spectacle on a Pi stays bounded, and it creates no physics at all.
 #[test]
 fn slot_render_contract_the_whole_spin_stays_within_its_budget() {
-    for aspect in [0.6, ASPECT, 1024.0 / 768.0] {
-        let mut state = spinning(aspect);
-        let mut worst = 0;
-        for tick in 0..SLOT_MACHINE_TICKS {
-            advance(&mut state);
-            let frame = render_frame(&state);
-            let primitives: usize = frame.layers.iter().map(|l| l.primitives.len()).sum();
-            worst = worst.max(primitives);
-            assert!(
-                primitives <= PRIMITIVE_BUDGET,
-                "aspect {aspect} drew {primitives} primitives at tick {tick}"
-            );
-            assert_eq!(
-                (state.body_count(), state.collider_count()),
-                (0, 0),
-                "the reels own no physics"
-            );
+    for font in ClockFont::ALL {
+        for aspect in [0.6, ASPECT, 1024.0 / 768.0] {
+            let mut state = spinning(aspect, font);
+            assert_eq!(state.active_font(), font);
+            for tick in 1..=SLOT_MACHINE_TICKS {
+                advance(&mut state);
+                let frame = render_frame(&state);
+                let primitives: usize = frame.layers.iter().map(|l| l.primitives.len()).sum();
+                assert!(
+                    (1..=PRIMITIVE_BUDGET).contains(&primitives),
+                    "{font:?} at aspect {aspect} drew {primitives} primitives at tick {tick}"
+                );
+                assert_eq!(
+                    (state.body_count(), state.collider_count()),
+                    (0, 0),
+                    "the reels own no physics"
+                );
+            }
         }
-        assert!(worst > 0, "aspect {aspect} drew the reels at all");
     }
 }
 
@@ -217,7 +218,7 @@ fn slot_render_contract_the_face_returns_when_the_reels_are_done() {
         )],
         Duration::ZERO,
     );
-    let mut state = spinning(ASPECT);
+    let mut state = spinning(ASPECT, ClockFont::Classic);
     for _ in 0..SLOT_MACHINE_TICKS {
         advance(&mut state);
     }
@@ -238,7 +239,7 @@ fn slot_render_contract_the_face_returns_when_the_reels_are_done() {
 /// lit once rather than the sweep stalling partway across the face.
 #[test]
 fn slot_render_contract_the_payout_sweeps_every_cell() {
-    let mut state = spinning(ASPECT);
+    let mut state = spinning(ASPECT, ClockFont::Classic);
     let layout = Layout::new(ASPECT);
     let side = layout.pitch * 0.8;
     let mut brightest: Vec<(Vec2, f32)> = Vec::new();

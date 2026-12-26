@@ -437,7 +437,8 @@ impl RulePilotV1 {
         // Brake is a bounded physical -4*v controller relative to the moving
         // surface. Supply the gravity compensation and target velocity through
         // the same binary thrust available to humans, using deterministic PWM.
-        let acceleration = -o.gravity + up * (vertical_speed * 4.0) + right * (lateral_speed * 4.0);
+        let acceleration =
+            -o.flight_acceleration() + up * (vertical_speed * 4.0) + right * (lateral_speed * 4.0);
         let desired = if acceleration.length_squared() > 0.1 {
             acceleration.normalized()
         } else {

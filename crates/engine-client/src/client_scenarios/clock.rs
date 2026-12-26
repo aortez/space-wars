@@ -73,6 +73,28 @@ pub(super) const REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     create,
 };
 
+pub(super) const LAUNCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "clock-launch",
+    launcher_category: crate::client_scenarios::LauncherCategory::Extra,
+    capabilities: ScenarioCapabilities {
+        headless_benchmark: false,
+        ..REGISTRATION.capabilities
+    },
+    controls_help: "Clock Launch: watch the canonical stranded spaceling assemble its elevated timber launch trestle on the live Clock floor, press two 11.25 kg workshop floorboards into propellant, clamp the tank onto its salvaged pod thruster, retreat clear, and launch straight past the digits out the top of the Clock.\nPause / menu: P / Esc / Start (trigger Rain, Color Cycle, or other live Clock events mid-build to watch it pause and resume). Duck join/dismiss: D. Restart: R.",
+    create: create_launch,
+};
+
+pub(super) const CREWED_LAUNCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "clock-crewed-launch",
+    launcher_category: crate::client_scenarios::LauncherCategory::Extra,
+    capabilities: ScenarioCapabilities {
+        headless_benchmark: false,
+        ..REGISTRATION.capabilities
+    },
+    controls_help: "Clock Crewed Launch: watch the canonical 250.7 kg armored spaceling roll a 135 kg Tier-2 heavy booster across its elevated 2.20 m Clock launch gantry on a 130 kg crawler sled, clamp the 45 kg heavy tank, press two 75 kg evergreen timber blocks into 150 kg of propellant, bolt its structural crew harness, ride the 14.4 kN Stage-1 burn past the digits, unlatch at burnout, and climb out the top of the Clock on its suit jetpack.\nPause / menu: P / Esc / Start (trigger live Clock events mid-build to watch it pause and resume). Duck join/dismiss: D. Restart: R.",
+    create: create_crewed_launch,
+};
+
 const CHESS_INVITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct PendingDuckCrossing {
@@ -1169,7 +1191,57 @@ fn create(
         }));
     }
     let time = TimeSource::from_override(std::env::var("SPACEWARS_CLOCK_TIME").ok().as_deref());
-    Ok(Box::new(live(seed, settings, viewport, time)))
+    Ok(Box::new(live(seed, settings, viewport, mode, time)))
+}
+
+fn create_launch(
+    seed: u64,
+    settings: &Settings,
+    viewport: Viewport,
+    mode: ScenarioStartMode,
+    _asset: &ScenarioAsset,
+) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    if matches!(mode, ScenarioStartMode::Benchmark(_)) {
+        return Err(ScenarioCreateError::BenchmarkUnsupported {
+            name: "clock-launch",
+        });
+    }
+    let time = TimeSource::from_override(std::env::var("SPACEWARS_CLOCK_TIME").ok().as_deref());
+    // This preview builds its own launch pad on a fresh floor.
+    let mut host = live(seed, settings, viewport, ScenarioStartMode::Normal, time);
+    let _ = host.state.admit_evergreen();
+    if !host.state.start_spaceling_launch() {
+        return Err(ScenarioCreateError::RuntimeInitialization {
+            name: "clock-launch",
+            detail: "Could not build the elevated timber launch trestle on the Clock floor".into(),
+        });
+    }
+    Ok(Box::new(host))
+}
+
+fn create_crewed_launch(
+    seed: u64,
+    settings: &Settings,
+    viewport: Viewport,
+    mode: ScenarioStartMode,
+    _asset: &ScenarioAsset,
+) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
+    if matches!(mode, ScenarioStartMode::Benchmark(_)) {
+        return Err(ScenarioCreateError::BenchmarkUnsupported {
+            name: "clock-crewed-launch",
+        });
+    }
+    let time = TimeSource::from_override(std::env::var("SPACEWARS_CLOCK_TIME").ok().as_deref());
+    let mut host = live(seed, settings, viewport, ScenarioStartMode::Normal, time);
+    let _ = host.state.admit_evergreen();
+    if !host.state.start_spaceling_crewed_launch() {
+        return Err(ScenarioCreateError::RuntimeInitialization {
+            name: "clock-crewed-launch",
+            detail: "Could not build the elevated Tier-2 heavy launch complex on the Clock floor"
+                .into(),
+        });
+    }
+    Ok(Box::new(host))
 }
 
 /// A Clock that shows only the time its source vouches for, from its first
@@ -1178,6 +1250,7 @@ fn live(
     seed: u64,
     settings: &Settings,
     viewport: Viewport,
+    mode: ScenarioStartMode,
     time: TimeSource,
 ) -> ClockClientScenario {
     let grass_fixture = std::env::var("SPACEWARS_CLOCK_GRASS_FIXTURE").unwrap_or_default();
@@ -1191,6 +1264,7 @@ fn live(
             grass_inspection: std::env::var("SPACEWARS_CLOCK_GRASS_INSPECT")
                 .is_ok_and(|v| v == "1"),
             favorable_grass_fixture: grass_fixture == "favorable-v1",
+            restore_presents: mode == ScenarioStartMode::Live,
             fonts: settings.clock.fonts,
             aspect_ratio: viewport.aspect_ratio(),
             water_lab: scenario_clock::ClockWaterLab::from_override(
@@ -1217,6 +1291,7 @@ fn live(
             ),
             time_format: settings.clock.time_format,
             show_date: settings.clock.show_date,
+            week_start: settings.clock.week_start,
             duck_course_pattern: duck_course_pattern(
                 std::env::var("SPACEWARS_CLOCK_DUCK_COURSE").ok().as_deref(),
             ),
@@ -1236,6 +1311,7 @@ fn live(
         },
         seed,
     );
+    state.set_viewport(viewport.width, viewport.height);
     // Both reference sequences measure one plant step per second. The
     // ceiling fixture keeps the room light and water supply unchanged.
     if matches!(grass_fixture.as_str(), "shortage-v1" | "ceiling-v1") {
@@ -1283,7 +1359,13 @@ fn duck_course_pattern(value: Option<&str>) -> Option<engine_common::ClockDuckCo
 
 impl ClientScenario for ClockClientScenario {
     fn registration(&self) -> &'static ScenarioRegistration {
-        &REGISTRATION
+        if self.state.is_crewed_launch_preview() {
+            &CREWED_LAUNCH_REGISTRATION
+        } else if self.state.is_launch_preview() {
+            &LAUNCH_REGISTRATION
+        } else {
+            &REGISTRATION
+        }
     }
 
     fn tick_model(&self) -> TickModel {
@@ -1339,6 +1421,26 @@ impl ClientScenario for ClockClientScenario {
                 roster.drivers().len(),
                 brain.decisions,
             ));
+        }
+        if let Some(state) = self.state.stranded_state() {
+            if let Some(launch) = state.spaceling.and_then(|p| p.launch) {
+                diag.push_str(&format!(
+                    "\nclock_launch_stage={:?}\nclock_launch_fuel_grams={}\nclock_launch_departed={}",
+                    launch.stage, launch.fuel_grams, launch.departed,
+                ));
+            }
+            if let Some(crew) = state.spaceling.and_then(|p| p.crew_launch) {
+                diag.push_str(&format!(
+                    "\nclock_crew_launch_stage={:?}\nclock_crew_launch_fuel_grams={}\nclock_crew_launch_harnessed={}\nclock_crew_launch_separated={}\nclock_crew_launch_escaped={}",
+                    crew.stage, crew.fuel_grams, crew.harnessed, crew.separated, crew.escaped,
+                ));
+            }
+            if state.accounting.escaped_by_rocket > 0 {
+                diag.push_str(&format!(
+                    "\nclock_escaped_by_rocket={}",
+                    state.accounting.escaped_by_rocket
+                ));
+            }
         }
         diag
     }
@@ -1412,7 +1514,7 @@ impl ClientScenario for ClockClientScenario {
     }
 
     fn set_viewport(&mut self, viewport: Viewport) {
-        self.state.set_aspect_ratio(viewport.aspect_ratio());
+        self.state.set_viewport(viewport.width, viewport.height);
     }
 
     fn clock_state(&self) -> Option<spacewars_control::ClockState> {
@@ -1452,6 +1554,8 @@ impl ClientScenario for ClockClientScenario {
                     blocked_by_spider: self.state.event_blocked_by_spider(event.kind),
                     blocked_by_chess: self.state.events_blocked_by_chess(),
                     blocked_by_life: self.state.event_blocked_by_life(event.kind),
+                    blocked_by_sheep: self.state.event_blocked_by_sheep(event.kind),
+                    blocked_by_calendar: self.state.calendar_block(event.kind),
                     blocked_by_arena: self.state.event_blocked_by_arena(event.kind),
                     blocked_by_unknown_time: self.state.event_blocked_by_unknown_time(event.kind),
                     automatic_ready_at_tick: self.state.event_ready_at_tick(event.kind),
@@ -1485,11 +1589,17 @@ impl ClientScenario for ClockClientScenario {
             digit_slide: self.state.digit_slide_state(),
             cell_swap: self.state.cell_swap_state(),
             life: self.state.life_state(),
+            counting_sheep: self.state.sheep_state(),
+            calendar: self.state.calendar_state(),
+            night_sky: self.state.night_sky_state(),
             grass: Some(self.state.grass_state()),
             snow: self.state.snow_state(),
             rain: self.state.rain_state(),
             aquarium: self.state.aquarium_state(),
             slot_machine: self.state.slot_machine_state(),
+            presents: self.state.presents_state(),
+            presents_blocked_by_arena: self.state.presents_blocked_by_arena(),
+            presents_action_sequence: self.state.presents_action_sequence(),
             reading: self
                 .state
                 .reading()
@@ -1509,9 +1619,19 @@ impl ClientScenario for ClockClientScenario {
             date_label: self.state.date_label().map(str::to_owned),
             can_trigger: self.state.can_trigger_event(),
             trigger_pending: false,
+            presents_pending: false,
             settings_pending: false,
             settings_error: None,
         })
+    }
+
+    fn refresh_paused_calendar(&mut self) {
+        if self.state.event_kind() == Some(engine_common::ClockEventKind::Calendar) {
+            let actions = self.actions_for_now();
+            if !actions.is_empty() {
+                ClockScenario::step(&mut self.state, &actions, Duration::ZERO);
+            }
+        }
     }
 
     fn trigger_clock_event(&mut self, event: engine_common::ClockEventKind) {
@@ -1519,6 +1639,12 @@ impl ClientScenario for ClockClientScenario {
         // a pause, before choosing which lit bars to release.
         let mut actions = self.actions_for_now();
         actions.push(ClockAction::trigger_event(event));
+        ClockScenario::step(&mut self.state, &actions, Duration::ZERO);
+    }
+
+    fn apply_clock_presents(&mut self, action: engine_common::ClockPresentsAction) {
+        let mut actions = self.actions_for_now();
+        actions.push(ClockAction::presents(action));
         ClockScenario::step(&mut self.state, &actions, Duration::ZERO);
     }
 
@@ -1540,7 +1666,7 @@ impl ClientScenario for ClockClientScenario {
 
     fn clock_menu_time(&self) -> Option<String> {
         Some(match ClockTime::now(&self.time) {
-            ClockTime::Reading(reading) => menu_time(reading, self.state.time_format()),
+            ClockTime::Reading(reading) => reading.time_label(self.state.time_format()),
             ClockTime::Unknown => "--:--".into(),
         })
     }
@@ -1563,24 +1689,6 @@ impl ClientScenario for ClockClientScenario {
     #[cfg(test)]
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
-    }
-}
-
-/// The time `reading` tells, as the face shows it in `format`: 14:05, or
-/// 2:05 PM.
-fn menu_time(reading: ClockReading, format: engine_common::ClockTimeFormat) -> String {
-    match format {
-        engine_common::ClockTimeFormat::TwentyFourHour => {
-            format!("{:02}:{:02}", reading.hour(), reading.minute())
-        }
-        engine_common::ClockTimeFormat::TwelveHour => {
-            let hour = match reading.hour() % 12 {
-                0 => 12,
-                hour => hour,
-            };
-            let meridiem = if reading.hour() < 12 { "AM" } else { "PM" };
-            format!("{hour}:{:02} {meridiem}", reading.minute())
-        }
     }
 }
 
@@ -1644,6 +1752,62 @@ mod tests {
             );
             day = day.succ_opt().unwrap();
         }
+    }
+
+    #[test]
+    fn christmas_morning_restores_gifts_for_live_play_and_keeps_art_trials_clear() {
+        use engine_common::ClockEventKind;
+        use scenario_clock::{ActivityOutlook, ActivityRefusal, ClockActivity};
+        use std::sync::{Arc, Mutex};
+
+        let reading = ClockReading::new(8, 30, 0)
+            .unwrap()
+            .with_date(ClockDate::new(2026, 12, 25).unwrap());
+        let time = TimeSource::Scripted(Arc::new(Mutex::new(Some(reading))));
+        let viewport = Viewport::new(800.0, 480.0);
+        let settings = Settings::default();
+        let sheep = ClockEventKind::CountingSheep;
+        let mut room = live(
+            42,
+            &settings,
+            viewport,
+            ScenarioStartMode::Live,
+            time.clone(),
+        );
+        let mut trial = live(42, &settings, viewport, ScenarioStartMode::Normal, time);
+        // A time sync has no physical effects. Only the live room should
+        // restore gifts once five seconds of simulation have elapsed.
+        let tick = Duration::from_nanos(16_666_667);
+        for _ in 0..5 * 60 {
+            assert_eq!(room.state.presents_count(), 0);
+            assert_eq!(trial.state.presents_count(), 0);
+            room.step(&[], tick);
+            trial.step(&[], tick);
+        }
+        assert!((3..=4).contains(&room.state.presents_count()));
+        assert_eq!(
+            room.state.activity_outlook(ClockActivity::Event(sheep)),
+            ActivityOutlook::Refused(ActivityRefusal::SheepCourse)
+        );
+        let gifts = room.state.presents_state();
+        room.step(&[ClockAction::configure(settings.clock)], Duration::ZERO);
+        assert_eq!(room.state.presents_state(), gifts);
+
+        room.step(&[ClockAction::preview_event(sheep)], Duration::ZERO);
+        assert_eq!(room.state.event_kind(), None);
+        assert_eq!(room.state.presents_state(), gifts);
+
+        assert_eq!(trial.state.presents_count(), 0);
+        trial.step(&[ClockAction::preview_event(sheep)], Duration::ZERO);
+        trial.step(&[ClockAction::configure(settings.clock)], Duration::ZERO);
+        assert_eq!(trial.state.event_kind(), Some(sheep));
+        trial.step(&[ClockAction::next_event()], Duration::ZERO);
+        let aquarium = ClockEventKind::Aquarium;
+        trial.step(&[ClockAction::preview_event(aquarium)], Duration::ZERO);
+        trial.step(&[ClockAction::configure(settings.clock)], Duration::ZERO);
+        assert_eq!(trial.state.event_kind(), Some(aquarium));
+        assert_eq!(trial.state.presents_count(), 0);
+        assert_eq!(trial.state.settings(), settings.clock);
     }
 
     #[test]
@@ -2540,7 +2704,13 @@ mod tests {
         let viewport = Viewport::new(800.0, 480.0);
         let mut settings = Settings::default();
         settings.clock.event_profile = engine_common::ClockEventProfile::Off;
-        let mut scenario = live(19, &settings, viewport, TimeSource::Host);
+        let mut scenario = live(
+            19,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
         let genome = Arc::new(spacewars_ai::c3::C3Genome::random(7, 0));
         let driver =
             LiveCreatureDriver::from_genome("duck-test", "Duck Test", genome, BodyProfile::duck())
@@ -2578,7 +2748,13 @@ mod tests {
         let viewport = Viewport::new(800.0, 480.0);
         let mut settings = Settings::default();
         settings.clock.event_profile = engine_common::ClockEventProfile::Off;
-        let mut scenario = live(23, &settings, viewport, TimeSource::Host);
+        let mut scenario = live(
+            23,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
         let d1 = LiveCreatureDriver::from_genome(
             "duck-alpha",
             "Duck Alpha",
@@ -2695,7 +2871,13 @@ mod tests {
         let mut settings = Settings::default();
         settings.clock.event_profile = engine_common::ClockEventProfile::Off;
         settings.clock.duck_brains = ClockDuckBrainMode::Scripted;
-        let mut scenario = live(0, &settings, viewport, TimeSource::Host);
+        let mut scenario = live(
+            0,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
         scenario.duck_brain = Some(ClockDuckBrainHost::configured(
             None,
             ClockDuckBrainMode::Scripted,
@@ -2755,7 +2937,13 @@ mod tests {
         let viewport = Viewport::new(800.0, 480.0);
         let mut settings = Settings::default();
         settings.clock.event_profile = engine_common::ClockEventProfile::Off;
-        let mut scenario = live(19, &settings, viewport, TimeSource::Host);
+        let mut scenario = live(
+            19,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
         let genome = Arc::new(spacewars_ai::c3::C3Genome::random_for_binding(
             7,
             0,
@@ -2800,7 +2988,13 @@ mod tests {
         let viewport = Viewport::new(800.0, 480.0);
         let mut settings = Settings::default();
         settings.clock.event_profile = engine_common::ClockEventProfile::Off;
-        let mut scenario = live(23, &settings, viewport, TimeSource::Host);
+        let mut scenario = live(
+            23,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
         let d1 = LiveCreatureDriver::from_genome(
             "crow-alpha",
             "Crow Alpha",
@@ -2906,7 +3100,13 @@ mod tests {
         let mut settings = Settings::default();
         settings.clock.event_profile = engine_common::ClockEventProfile::Off;
         settings.clock.crow_brains = ClockCrowBrainMode::Scripted;
-        let mut scenario = live(0, &settings, viewport, TimeSource::Host);
+        let mut scenario = live(
+            0,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
         scenario.crow_brain = Some(ClockCrowBrainHost::configured(
             None,
             ClockCrowBrainMode::Scripted,
@@ -2959,7 +3159,13 @@ mod tests {
         let viewport = Viewport::new(800.0, 480.0);
         let mut settings = Settings::default();
         settings.clock.event_profile = engine_common::ClockEventProfile::Off;
-        let mut scenario = live(29, &settings, viewport, TimeSource::Host);
+        let mut scenario = live(
+            29,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
         let d0 = LiveCreatureDriver::from_genome(
             "crow-i0",
             "Crow Island 0",
@@ -3011,5 +3217,67 @@ mod tests {
             scenario.crow_brain.as_ref().unwrap().decisions >= 60,
             "expected all 3 flockmates to step their independent C3 drivers"
         );
+    }
+
+    #[test]
+    fn clock_launch_registers_runs_autonomous_launch_and_renders() {
+        let viewport = Viewport::new(1024.0, 768.0);
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        let mut scenario = LAUNCH_REGISTRATION
+            .create(42, &settings, viewport, ScenarioStartMode::Normal)
+            .unwrap();
+        assert_eq!(scenario.registration().id, "clock-launch");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("clock_launch_stage=PegStop")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let dt = Duration::from_nanos(16_666_667);
+        for _ in 0..120 {
+            scenario.step(&[], dt);
+        }
+        let diag = scenario.runtime_diagnostics();
+        assert!(
+            !diag.contains("clock_launch_stage=PegStop"),
+            "clock-launch should peg STOP and advance autonomously: {diag}"
+        );
+        assert!(!diag.contains("clock_launch_stage=Stopped"));
+        let later = scenario.render_frames(viewport);
+        assert!(!later.is_empty());
+    }
+
+    #[test]
+    fn clock_crewed_launch_registers_runs_and_renders() {
+        let viewport = Viewport::new(1024.0, 768.0);
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        let mut scenario = CREWED_LAUNCH_REGISTRATION
+            .create(42, &settings, viewport, ScenarioStartMode::Normal)
+            .unwrap();
+        assert_eq!(scenario.registration().id, "clock-crewed-launch");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("clock_crew_launch_stage=ApproachSled")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let dt = Duration::from_nanos(16_666_667);
+        for _ in 0..180 {
+            scenario.step(&[], dt);
+        }
+        let diag = scenario.runtime_diagnostics();
+        assert!(
+            !diag.contains("clock_crew_launch_stage=ApproachSled"),
+            "clock-crewed-launch should grip and roll the sled autonomously: {diag}"
+        );
+        assert!(!diag.contains("clock_crew_launch_stage=Stopped"));
+        let later = scenario.render_frames(viewport);
+        assert!(!later.is_empty());
     }
 }

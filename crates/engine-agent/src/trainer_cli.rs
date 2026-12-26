@@ -29,6 +29,9 @@ pub(super) enum Command {
         /// Directory for checkpoints, genomes, replays and generation history.
         #[arg(long)]
         out: PathBuf,
+        /// External `.nes` ROM image path for user-supplied NES recipes (e.g. `nes-smb`).
+        #[arg(long, value_name = "PATH")]
+        rom: Option<PathBuf>,
         #[arg(long)]
         seed: Option<u64>,
         #[arg(long)]
@@ -57,6 +60,9 @@ pub(super) enum Command {
     /// Continue an exact checkpoint from the same engine build.
     Resume {
         directory: PathBuf,
+        /// Optional external `.nes` ROM path override (e.g. for `nes-smb` runs).
+        #[arg(long, value_name = "PATH")]
+        rom: Option<PathBuf>,
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         stop_after: Option<u32>,
         #[command(flatten)]
@@ -64,12 +70,15 @@ pub(super) enum Command {
     },
     /// Run a persistent headless trainer daemon that remote UI heads can attach to.
     Serve {
-        /// Default training task when starting a fresh run (`duck-clock`, `crow-clock`, `tank-clock`, or `spaceling`).
+        /// Default training task when starting a fresh run (`duck-clock`, `crow-clock`, `tank-clock`, `spaceling`, `ship-spacewars`, `nes-falling`, or `nes-smb`).
         #[arg(long, value_enum, default_value_t = Recipe::DuckClock)]
         recipe: Recipe,
         /// Root directory where managed runs (`run-*`) and `last-run` are stored.
         #[arg(long)]
         root: PathBuf,
+        /// Optional external `.nes` ROM image path for `nes-smb` managed runs.
+        #[arg(long, value_name = "PATH")]
+        rom: Option<PathBuf>,
         /// Additional run directories or parent folders to expose alongside the managed run.
         #[arg(long = "watch-dir")]
         watch_dirs: Vec<PathBuf>,
@@ -120,10 +129,13 @@ pub(super) enum Command {
     /// doors of qualification courses, which no run trains or checks on.
     Evaluate {
         directory: PathBuf,
-        /// Override evaluation task (enables cross-task evaluation for compatible
-        /// genome bindings).
+        /// Override evaluation task (enables cross-body transfer tests for compatible
+        /// genome bindings, such as evaluating a Clock Duck genome on `spaceling` or `nes-falling`).
         #[arg(long, value_enum)]
         task: Option<Recipe>,
+        /// Optional external `.nes` ROM image path for `nes-smb` evaluation.
+        #[arg(long, value_name = "PATH")]
+        rom: Option<PathBuf>,
         /// Saved genome file or ID in the run's store. Defaults to the latest champion.
         #[arg(long, value_name = "FILE_OR_ID")]
         genome: Option<String>,
@@ -152,9 +164,12 @@ pub(super) enum Command {
     /// Analyze trained vs. untrained behavior, sensory reliance, weight drift,
     /// and population diversity across one or more saved runs (read-only).
     Analyze {
-        /// One or more Clock duck training run directories.
+        /// One or more training run directories.
         #[arg(required = true)]
         directories: Vec<PathBuf>,
+        /// Optional external `.nes` ROM image path for `nes-smb` analysis.
+        #[arg(long, value_name = "PATH")]
+        rom: Option<PathBuf>,
         /// Restrict the held-out suite to a single course pattern.
         #[arg(long, value_parser = pattern, conflicts_with = "suite")]
         pattern: Option<CoursePattern>,
@@ -259,6 +274,9 @@ pub(super) enum QueueCommand {
         /// Run `engine-agent analyze` automatically when this job finishes and save under `<root>/reports/`.
         #[arg(long)]
         auto_analyze: bool,
+        /// Optional external `.nes` ROM image path for `nes-smb` jobs.
+        #[arg(long, value_name = "PATH")]
+        rom: Option<PathBuf>,
         #[command(flatten)]
         settings: Settings,
     },
@@ -399,6 +417,10 @@ pub(super) enum AnalyzeSuiteArg {
     Spaceling,
     #[value(name = "spacewars-ship")]
     SpacewarsShip,
+    #[value(name = "nes-falling")]
+    NesFalling,
+    #[value(name = "nes-smb")]
+    NesSmb,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -414,6 +436,8 @@ pub(super) enum Recipe {
     TankClock,
     Spaceling,
     ShipSpacewars,
+    NesFalling,
+    NesSmb,
 }
 
 impl Recipe {
@@ -424,6 +448,8 @@ impl Recipe {
             Self::TankClock => CreatureTask::ClockTank,
             Self::Spaceling => CreatureTask::Spaceling,
             Self::ShipSpacewars => CreatureTask::SpacewarsShip,
+            Self::NesFalling => CreatureTask::NesFalling,
+            Self::NesSmb => CreatureTask::NesSmb,
         }
     }
 }
@@ -431,7 +457,7 @@ impl Recipe {
 fn pattern(value: &str) -> Result<CoursePattern, String> {
     CoursePattern::parse_slug(value).ok_or_else(|| {
         format!(
-            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, crow-flight, crow-perches, crow-digits, crow-forage, tank-range, tank-digits, tank-duel, spaceling-footing, spaceling-gaps, spaceling-jetpack, spaceling-recovery or spaceling-carry."
+            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, crow-flight, crow-perches, crow-digits, crow-forage, tank-range, tank-digits, tank-duel, spaceling-footing, spaceling-gaps, spaceling-jetpack, spaceling-recovery, spaceling-carry, ship-flight, ship-terrain, ship-landing, ship-gunnery, ship-dogfight, falling-survive, falling-arcade, falling-night, falling-turbo, smb-1-1, smb-1-2, smb-1-3, smb-1-4, smb-world-1, smb-water, smb-world-2, smb-mid-game, smb-late-game or smb-full-game."
         )
     })
 }
@@ -641,6 +667,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         Command::Train {
             recipe,
             out,
+            rom,
             seed,
             generations,
             workers,
@@ -658,6 +685,8 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Recipe::TankClock => TrainerConfig::clock_tank(),
                 Recipe::Spaceling => TrainerConfig::spaceling(),
                 Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
+                Recipe::NesFalling => TrainerConfig::nes_falling(),
+                Recipe::NesSmb => TrainerConfig::nes_smb(rom),
             };
             if let Some(seed) = seed {
                 config.seed = seed;
@@ -707,15 +736,21 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Resume {
             directory,
+            rom,
             stop_after,
             serve_args,
         } => {
             let serve_options = serve_args.into_options()?;
-            advance(Trainer::resume(directory)?, stop_after, serve_options)
+            advance(
+                Trainer::resume_with_rom(directory, rom)?,
+                stop_after,
+                serve_options,
+            )
         }
         Command::Serve {
             recipe,
             root,
+            rom,
             watch_dirs,
             bind,
             name,
@@ -733,6 +768,8 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Recipe::TankClock => TrainerConfig::clock_tank(),
                 Recipe::Spaceling => TrainerConfig::spaceling(),
                 Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
+                Recipe::NesFalling => TrainerConfig::nes_falling(),
+                Recipe::NesSmb => TrainerConfig::nes_smb(rom),
             };
             default_config.generations = 25_000;
             if let Some(seed) = seed {
@@ -746,6 +783,13 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             }
             settings.apply(&mut default_config);
             default_config.validate()?;
+            if default_config.task == CreatureTask::NesSmb {
+                let _ = engine_agent::nes_training::smb::resolve_rom_for_run(
+                    default_config.rom_path.as_deref(),
+                    None,
+                    default_config.rom_identity.as_deref(),
+                )?;
+            }
             let bind_addr = if bind.contains(':') {
                 bind
             } else {
@@ -805,12 +849,35 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         Command::Evaluate {
             directory,
             task,
+            rom,
             genome,
             pattern,
             seed,
             cases,
             workers,
         } => {
+            let saved_cfg = Trainer::read_config(&directory).ok();
+            let resolved_task = task
+                .map(Recipe::task)
+                .or_else(|| pattern.map(CoursePattern::task))
+                .or_else(|| saved_cfg.as_ref().map(|cfg| cfg.task))
+                .unwrap_or(CreatureTask::ClockDuck);
+            if resolved_task == CreatureTask::NesSmb {
+                let saved_rom = saved_cfg
+                    .as_ref()
+                    .filter(|c| c.task == CreatureTask::NesSmb)
+                    .and_then(|c| c.rom_path.as_deref());
+                let expected_id = saved_cfg
+                    .as_ref()
+                    .filter(|c| c.task == CreatureTask::NesSmb)
+                    .and_then(|c| c.rom_identity.as_deref());
+                let image = engine_agent::nes_training::smb::resolve_rom_for_run(
+                    rom.as_deref(),
+                    saved_rom,
+                    expected_id,
+                )?;
+                engine_agent::nes_training::smb::register_rom_image(image);
+            }
             let pool = EpisodePool::new(workers.map_or_else(WorkerConfig::default, |workers| {
                 WorkerConfig::Fixed { workers }
             }))?;
@@ -818,11 +885,6 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Some(value) => warm_genome(&value, &directory.join("genomes"))?,
                 None => Trainer::read_champion(&directory)?,
             };
-            let resolved_task = task
-                .map(Recipe::task)
-                .or_else(|| pattern.map(CoursePattern::task))
-                .or_else(|| Trainer::read_config(&directory).ok().map(|cfg| cfg.task))
-                .unwrap_or(CreatureTask::ClockDuck);
             let report = duck_recipe::evaluate_held_out_for_task(
                 resolved_task,
                 &champion,
@@ -857,6 +919,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Analyze {
             directories,
+            rom,
             pattern,
             suite,
             seed,
@@ -869,6 +932,35 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             workers,
             no_lesions,
         } => {
+            let mut smb_saved_path: Option<PathBuf> = None;
+            let mut smb_expected_ids: Vec<String> = Vec::new();
+            let mut needs_smb = pattern.is_some_and(|p| p.task() == CreatureTask::NesSmb)
+                || matches!(suite, AnalyzeSuiteArg::NesSmb);
+            for dir in &directories {
+                if let Ok(cfg) = Trainer::read_config(dir)
+                    && cfg.task == CreatureTask::NesSmb
+                {
+                    needs_smb = true;
+                    if smb_saved_path.is_none() {
+                        smb_saved_path = cfg.rom_path;
+                    }
+                    if let Some(id) = cfg.rom_identity {
+                        smb_expected_ids.push(id);
+                    }
+                }
+            }
+            if needs_smb {
+                let first_expected = smb_expected_ids.first().map(String::as_str);
+                let image = engine_agent::nes_training::smb::resolve_rom_for_run(
+                    rom.as_deref(),
+                    smb_saved_path.as_deref(),
+                    first_expected,
+                )?;
+                for expected in &smb_expected_ids {
+                    engine_agent::nes_training::smb::verify_rom_identity(&image, expected)?;
+                }
+                engine_agent::nes_training::smb::register_rom_image(image);
+            }
             let pool = EpisodePool::new(workers.map_or_else(WorkerConfig::default, |workers| {
                 WorkerConfig::Fixed { workers }
             }))?;
@@ -882,6 +974,8 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     AnalyzeSuiteArg::ClockTank => AnalysisSuite::ClockTank,
                     AnalyzeSuiteArg::Spaceling => AnalysisSuite::Spaceling,
                     AnalyzeSuiteArg::SpacewarsShip => AnalysisSuite::SpacewarsShip,
+                    AnalyzeSuiteArg::NesFalling => AnalysisSuite::NesFalling,
+                    AnalyzeSuiteArg::NesSmb => AnalysisSuite::NesSmb,
                 },
             };
             let config = AnalysisConfig {
@@ -943,6 +1037,7 @@ fn run_queue_command(
             stagnation_limit,
             target_tier,
             auto_analyze,
+            rom,
             settings,
         } => {
             let mut config = match recipe {
@@ -951,6 +1046,8 @@ fn run_queue_command(
                 Recipe::TankClock => TrainerConfig::clock_tank(),
                 Recipe::Spaceling => TrainerConfig::spaceling(),
                 Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
+                Recipe::NesFalling => TrainerConfig::nes_falling(),
+                Recipe::NesSmb => TrainerConfig::nes_smb(rom),
             };
             if let Some(seed) = seed {
                 config.seed = seed;

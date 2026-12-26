@@ -134,6 +134,9 @@ fn player_duck_is_observable_and_renders_through_both_production_adapters() {
                 ClockEventKind::Chess,
                 ClockEventKind::Cocoa,
                 ClockEventKind::Life,
+                ClockEventKind::Santa,
+                ClockEventKind::CountingSheep,
+                ClockEventKind::Calendar,
             ]
         );
         assert!(current.body_count <= 10 && current.collider_count <= 10);

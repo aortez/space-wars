@@ -29,6 +29,11 @@ fn events(enabled: impl Fn(ClockEventKind) -> bool) -> ClockEvents {
         evergreen: enabled(ClockEventKind::Evergreen),
         cocoa: enabled(ClockEventKind::Cocoa),
         life: enabled(ClockEventKind::Life),
+        santa: enabled(ClockEventKind::Santa),
+        new_year: enabled(ClockEventKind::NewYear),
+        counting_sheep: enabled(ClockEventKind::CountingSheep),
+        calendar: enabled(ClockEventKind::Calendar),
+        night_sky: enabled(ClockEventKind::NightSky),
     }
 }
 
@@ -298,6 +303,8 @@ fn the_events_on_the_digits_are_the_ones_that_move_or_replace_them() {
             ClockEventKind::SlotMachine,
             ClockEventKind::Coins,
             ClockEventKind::Life,
+            ClockEventKind::NewYear,
+            ClockEventKind::Calendar,
         ]
     );
 }
@@ -517,6 +524,8 @@ fn the_rest_of_the_scene_carries_on_while_the_time_is_unknown() {
     config.events.evergreen = false;
     config.events.cocoa = false;
     config.events.life = false;
+    config.events.counting_sheep = false;
+    config.events.night_sky = false;
     let mut state = clock(config, 6);
     act(&mut state, ClockAction::set_time_unknown());
     let mut started = Vec::new();

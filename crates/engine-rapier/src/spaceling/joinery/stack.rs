@@ -123,7 +123,7 @@ impl TimberPeg {
         {
             return None;
         }
-        let hand = pilot.grip_point(world, solid(self.timber), facing)?;
+        let grip = pilot.grip_point(world, solid(self.timber), facing);
         // The boots, centre and near end can be on separate faces of
         // one rigid support. Drill where the timber actually bears.
         self.bearings(world, suit.up)
@@ -134,6 +134,10 @@ impl TimberPeg {
                 {
                     return None;
                 }
+                let hand = grip.or_else(|| {
+                    let side = board.center - right(up) * (facing.signum() * board.half_width);
+                    pilot.reachable_surface(world, solid(self.timber), facing, Some(side))
+                })?;
                 let bottom = board.center - up * board.half_height;
                 let at = bottom - right(up) * (facing.signum() * (board.half_width - FOOT_RADIUS));
                 let (foot, inside) = world.nearest_boundary_point(face, at)?;

@@ -129,3 +129,89 @@ impl RulePilotV3 {
         intent
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_common::Scenario;
+    use scenario_spacewars::{
+        PlayerId,
+        atmosphere::Profile,
+        surface_sortie::{
+            SurfaceSortieScenario, impact::SurfaceImpactAction, pilot::MaterialFlightStart,
+        },
+    };
+    use std::time::Duration;
+
+    #[test]
+    fn atmosphere_recovery_after_an_asteroid_impact_respects_opposition() {
+        for (seed, profile) in [
+            (0, Profile::Airless),
+            (7, Profile::Thin),
+            (11, Profile::Thick),
+        ] {
+            for players in [1, 2] {
+                let owner = PlayerId::PLAYER_1;
+                let mut state = SurfaceSortieScenario::init_material_flight(
+                    42,
+                    players,
+                    &[(
+                        owner,
+                        MaterialFlightStart {
+                            bearing: 0.,
+                            altitude: 100.,
+                            radial_speed: 0.,
+                            lateral_speed: 0.,
+                            heading_offset: 0.,
+                        },
+                    )],
+                );
+                state.enable_seeded_atmospheres(seed);
+                assert_eq!(state.atmosphere_profiles(), &[profile]);
+                let mut brain = RulePilotV3::new(BrainReset {
+                    actor: owner,
+                    episode_seed: 42,
+                });
+                let mut fired = false;
+                let mut pod = false;
+                for _ in 0..3600 {
+                    let o = state.recovery_task_observation(0, brain.site_request());
+                    let [controls, wings] = brain.intent(&o).encode(owner);
+                    pod |= o.flight.pilot.ship_form == ShipForm::EscapePod;
+                    let held = !fired && o.flight.pilot.controls_armed;
+                    let hit = SurfaceImpactAction {
+                        held,
+                        ..Default::default()
+                    }
+                    .encode(owner);
+                    fired |= held;
+                    SurfaceSortieScenario::step(
+                        &mut state,
+                        &[controls, wings, hit],
+                        Duration::from_nanos(16_666_667),
+                    );
+                    if brain.telemetry().departed_tick.is_some()
+                        || brain.label() == crate::recovery_task::OPPOSED_CAPTURE_REASON
+                    {
+                        break;
+                    }
+                }
+                let t = brain.telemetry();
+                eprintln!(
+                    "{profile:?} players={players} recovered={:?} departed={:?} status={}",
+                    t.recovered_tick,
+                    t.departed_tick,
+                    brain.label()
+                );
+                assert!(pod);
+                if players == 1 {
+                    assert_eq!(t.completed_recoveries, 1);
+                    assert!(t.departed_tick.is_some());
+                } else {
+                    assert_eq!(brain.label(), crate::recovery_task::OPPOSED_CAPTURE_REASON);
+                    assert_eq!(t.completed_recoveries, 0);
+                }
+            }
+        }
+    }
+}

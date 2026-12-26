@@ -175,7 +175,10 @@ impl ClockState {
                     | ClockEventKind::Tanks
                     | ClockEventKind::Chess
                     | ClockEventKind::Cocoa
+                    | ClockEventKind::Santa
                     | ClockEventKind::Life
+                    | ClockEventKind::CountingSheep
+                    | ClockEventKind::Calendar
             ) || (kind == ClockEventKind::Meltdown
                 && self.config.water_lab != ClockWaterLab::Off))
     }
@@ -205,6 +208,11 @@ impl ClockState {
             evergreen: enabled(ClockEventKind::Evergreen),
             cocoa: enabled(ClockEventKind::Cocoa),
             life: enabled(ClockEventKind::Life),
+            santa: enabled(ClockEventKind::Santa),
+            new_year: enabled(ClockEventKind::NewYear),
+            counting_sheep: enabled(ClockEventKind::CountingSheep),
+            calendar: enabled(ClockEventKind::Calendar),
+            night_sky: enabled(ClockEventKind::NightSky),
         };
         self.schedule
             .configure(self.config.event_profile, effective);
@@ -219,7 +227,11 @@ impl ClockState {
     pub(super) fn toggle_player_duck(&mut self, player: u8) {
         // A player's duck is the room's own business, so it comes and goes
         // whether or not the clock knows the time.
-        if !self.heard_the_time() || self.life_active() {
+        if !self.heard_the_time()
+            || self.life_active()
+            || self.sheep_active()
+            || self.calendar_active()
+        {
             return;
         }
         if self.event_kind() == Some(ClockEventKind::Tanks) {
@@ -276,8 +288,16 @@ impl ClockState {
         if !self.heard_the_time() {
             return ActivityOutlook::Refused(Refusal::NoTime);
         }
+        if self.calendar_active() {
+            return ActivityOutlook::Refused(Refusal::Calendar(
+                engine_common::ClockCalendarBlock::Active,
+            ));
+        }
         if self.life_active() {
             return ActivityOutlook::Refused(Refusal::Life);
+        }
+        if self.sheep_active() {
+            return ActivityOutlook::Refused(Refusal::Sheep);
         }
         if self.event_kind() == Some(ClockEventKind::Tanks) {
             return ActivityOutlook::Refused(Refusal::Tanks);
@@ -313,13 +333,16 @@ impl ClockState {
         let Some(event) = &self.active_event else {
             return ActivityOutlook::Ready(Outcome::Start);
         };
-        // A fading automatic duck leaves its terrain to an event that shares
-        // the arena, and the player's duck takes it up.
+        // A fading automatic duck leaves its terrain to an event that leases
+        // the visit's arena, and the player's duck takes it up.
         let vacant = self.arena.vacant.is_some()
-            || (self.duck_visit.is_some() && event.shares_visit_arena());
+            || (self.duck_visit.is_some() && event.leases_visit_arena());
         let kind = event.kind();
         ActivityOutlook::Ready(
-            if vacant || event.joins_into_arena() || kind == ClockEventKind::Rain {
+            if vacant
+                || event.joins_into_arena()
+                || matches!(kind, ClockEventKind::Rain | ClockEventKind::NightSky)
+            {
                 Outcome::Join(kind)
             } else if EVENT_CATALOG[kind as usize].uses_floor() {
                 Outcome::Replace(kind)
@@ -433,9 +456,8 @@ impl ClockState {
             return joined;
         }
         let mut outcome = Outcome::Start;
-        let is_rain = matches!(self.active_event, Some(ActiveEvent::Rain(_)));
-        if is_rain {
-            outcome = Outcome::Join(ClockEventKind::Rain);
+        if let Some(kind @ (ClockEventKind::Rain | ClockEventKind::NightSky)) = self.event_kind() {
+            outcome = Outcome::Join(kind);
         } else if let Some(kind) = self
             .event_kind()
             .filter(|kind| EVENT_CATALOG[*kind as usize].uses_floor())
@@ -606,7 +628,7 @@ impl ClockState {
             }
             self.schedule.retire(ClockEventKind::Duck);
             if let Some(event) = &self.active_event
-                && event.shares_visit_arena()
+                && event.leases_visit_arena()
             {
                 duck.leave_arena(&mut self.arena);
             } else {

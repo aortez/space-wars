@@ -199,6 +199,8 @@ fn launcher_navigation_uses_the_public_control_api() {
                 "launcher.settings.match.starfield.next",
                 "launcher.settings.match.water.previous",
                 "launcher.settings.match.water.next",
+                "launcher.settings.match.atmospheres.previous",
+                "launcher.settings.match.atmospheres.next",
                 "launcher.settings.back",
                 "launcher.settings.start",
             ]

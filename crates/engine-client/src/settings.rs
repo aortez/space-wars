@@ -616,6 +616,11 @@ enabled = true
                 evergreen: false,
                 cocoa: false,
                 life: false,
+                santa: false,
+                new_year: false,
+                counting_sheep: false,
+                calendar: false,
+                night_sky: false,
             };
             save_settings(&loaded.settings, &path).unwrap();
             assert_eq!(
@@ -811,6 +816,34 @@ enabled = true
     }
 
     #[test]
+    fn calendar_defaults_preserve_existing_preferences_and_round_trip() {
+        use engine_common::{ClockEventProfile, ClockTimeFormat, ClockWeekStart};
+        let mut settings: Settings = toml::from_str(
+            "[clock]\nevent_profile = 'off'\ntime_format = '12-hour'\nshow_date = true\n[clock.events]\ncounting_sheep = false\n"
+        ).unwrap();
+        assert_eq!(settings.clock.event_profile, ClockEventProfile::Off);
+        assert_eq!(settings.clock.time_format, ClockTimeFormat::TwelveHour);
+        assert!(settings.clock.show_date);
+        assert!(!settings.clock.events.counting_sheep);
+        assert!(settings.clock.events.calendar);
+        assert_eq!(settings.clock.week_start, ClockWeekStart::Monday);
+        settings.clock.events.calendar = false;
+        settings.clock.week_start = ClockWeekStart::Sunday;
+        let restored: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.clock, settings.clock);
+    }
+
+    #[test]
+    fn clock_keeps_old_event_choices_and_saves_the_counting_sheep_switch() {
+        let mut settings: Settings = toml::from_str("[clock.events]\nlife = false\n").unwrap();
+        assert!(settings.clock.events.counting_sheep);
+        assert!(!settings.clock.events.life);
+        settings.clock.events.counting_sheep = false;
+        let restored: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.clock, settings.clock);
+    }
+
+    #[test]
     fn theme_is_auto_in_old_settings_and_round_trips_every_choice() {
         use engine_common::ClockThemeChoice;
         let mut settings: Settings =
@@ -856,6 +889,11 @@ enabled = true
                         | engine_common::ClockEventKind::Evergreen
                         | engine_common::ClockEventKind::Cocoa
                         | engine_common::ClockEventKind::Life
+                        | engine_common::ClockEventKind::Santa
+                        | engine_common::ClockEventKind::NewYear
+                        | engine_common::ClockEventKind::CountingSheep
+                        | engine_common::ClockEventKind::Calendar
+                        | engine_common::ClockEventKind::NightSky
                 )
             );
         }
@@ -891,6 +929,11 @@ enabled = true
                         | engine_common::ClockEventKind::Evergreen
                         | engine_common::ClockEventKind::Cocoa
                         | engine_common::ClockEventKind::Life
+                        | engine_common::ClockEventKind::Santa
+                        | engine_common::ClockEventKind::NewYear
+                        | engine_common::ClockEventKind::CountingSheep
+                        | engine_common::ClockEventKind::Calendar
+                        | engine_common::ClockEventKind::NightSky
                 )
             );
         }

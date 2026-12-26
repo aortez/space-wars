@@ -13,6 +13,7 @@ use engine_common::{
 use std::time::Duration;
 
 mod jetpack;
+mod launch;
 mod wood;
 
 const DIGIT_SLIDE_ONLY: ClockEvents = ClockEvents {
@@ -37,6 +38,11 @@ const DIGIT_SLIDE_ONLY: ClockEvents = ClockEvents {
     evergreen: false,
     cocoa: false,
     life: false,
+    santa: false,
+    new_year: false,
+    counting_sheep: false,
+    calendar: false,
+    night_sky: false,
 };
 
 fn ready_with(aspect: f32, seed: u64, time: [u8; 3], sliding: bool) -> ClockState {

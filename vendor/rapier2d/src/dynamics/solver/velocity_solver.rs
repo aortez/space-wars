@@ -177,7 +177,16 @@ impl VelocitySolver {
         for substep_id in 0..num_substeps {
             let is_last_substep = substep_id == num_substeps - 1;
 
-            // TODO PERF: could easily use SIMD.
+            #[cfg(all(feature = "dim2", feature = "f32", not(feature = "simd-is-enabled")))]
+            for (solver_vels, incr) in self
+                .solver_bodies
+                .vels
+                .iter_mut()
+                .zip(self.solver_vels_increment.iter())
+            {
+                *solver_vels = SolverVel::from_f32x4(solver_vels.to_f32x4() + incr.to_f32x4());
+            }
+            #[cfg(not(all(feature = "dim2", feature = "f32", not(feature = "simd-is-enabled"))))]
             for (solver_vels, incr) in self
                 .solver_bodies
                 .vels

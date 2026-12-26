@@ -5,7 +5,7 @@ use engine_core::Vec2;
 
 use crate::world::{
     BodyId, BodyMotion, BodyRole, BodySpec, ColliderId, ColliderRole, ColliderSpec,
-    CollisionGroups, PhysicsId, PhysicsWorld, SurfaceContact,
+    CollisionGroups, JointId, PhysicsId, PhysicsWorld, SurfaceContact,
 };
 
 pub mod clearance;
@@ -270,6 +270,7 @@ pub struct SpacelingAssembly {
     held: Option<grip::Hold>,
     pull: grip::Pull,
     lost_grip: Option<(grip::GripLoss, f32)>,
+    harness: Option<JointId>,
     swim: swimming::SwimState,
 }
 
@@ -341,12 +342,68 @@ impl SpacelingAssembly {
             held: None,
             pull: grip::Pull::default(),
             lost_grip: None,
+            harness: None,
             swim: swimming::SwimState::default(),
         })
     }
 
     pub fn body(&self) -> BodyId {
         self.body
+    }
+
+    /// Live structural harness joint strapping the spaceling to a vehicle, if
+    /// still intact in `world`.
+    pub fn harness(&self, world: &PhysicsWorld) -> Option<JointId> {
+        let id = self.harness?;
+        world
+            .connection(id)
+            .is_some_and(|c| c.failure.is_none() && c.body == self.body)
+            .then_some(id)
+    }
+
+    /// Bind the spaceling to an already-inserted structural harness connection
+    /// so on-foot boot traction and uprighting overrides stand down while real
+    /// rigid-body mass, inertia, and gravity remain active.
+    pub fn attach_harness(&mut self, world: &mut PhysicsWorld, joint: JointId) -> bool {
+        if !world
+            .connection(joint)
+            .is_some_and(|c| c.failure.is_none() && c.body == self.body)
+        {
+            return false;
+        }
+        self.release_grip(world);
+        self.set_balance(world, SpacelingBalance::Balanced);
+        self.expected_velocity = None;
+        self.jump_cut_armed = false;
+        self.pending_get_up = false;
+        if let Some(pack) = &mut self.jetpack {
+            pack.active = false;
+            pack.armed = false;
+        }
+        self.harness = Some(joint);
+        true
+    }
+
+    /// Unlatch the pilot harness, removing its structural joint and returning
+    /// the spaceling to ordinary on-foot/airborne motion at its live pose and
+    /// velocity.
+    pub fn detach_harness(&mut self, world: &mut PhysicsWorld) -> bool {
+        let Some(id) = self.harness.take() else {
+            return false;
+        };
+        let removed = world.remove_connection(id);
+        self.expected_velocity = None;
+        self.jump_cut_armed = false;
+        self.pending_get_up = false;
+        if let Some(motion) = world.motion(self.body) {
+            self.air_reference_velocity = motion.linear_velocity;
+            if let Some(pack) = &mut self.jetpack {
+                pack.reference_velocity = motion.linear_velocity;
+                pack.active = false;
+                pack.armed = false;
+            }
+        }
+        removed
     }
 
     pub fn collider(&self) -> ColliderId {
@@ -476,6 +533,32 @@ impl SpacelingAssembly {
         if has_gravity {
             self.up = gravity.normalized() * -1.0;
         }
+        if let Some(id) = self.harness {
+            if physics
+                .connection(id)
+                .is_some_and(|c| c.failure.is_none() && c.body == self.body)
+            {
+                self.jump_was_held = control.jump_held;
+                self.jump_cut_armed = false;
+                self.pending_get_up = false;
+                self.expected_velocity = None;
+                self.balance_support_weight = 0.0;
+                if let Some(pack) = &mut self.jetpack {
+                    pack.active = false;
+                    pack.armed = false;
+                }
+                return false;
+            }
+            // The harness connection failed or was externally removed; resume
+            // ordinary rigid-body balance and flight from the live state.
+            self.harness = None;
+            if let Some(motion) = physics.motion(self.body) {
+                self.air_reference_velocity = motion.linear_velocity;
+                if let Some(pack) = &mut self.jetpack {
+                    pack.reference_velocity = motion.linear_velocity;
+                }
+            }
+        }
         let Some(snapshot) = self.snapshot(physics) else {
             return false;
         };
@@ -590,6 +673,43 @@ impl SpacelingAssembly {
         };
         let normal = snapshot.support.map_or(self.up, |contact| contact.normal);
         let tangent = right(normal);
+        let microgravity_eva = !snapshot.grounded()
+            && !recovering
+            && !self.swim.active
+            && !self.swim.blocks_jetpack()
+            && gravity.length() < jetpack::MICROGRAVITY_EVA_MAX_G
+            && self.jetpack.is_some();
+        if microgravity_eva {
+            // Orbital / microgravity EVA suit RCS: apply pure Newtonian thrust
+            // deltas along local tangent (`walk`) and local outward radial
+            // (`jump_held`), consuming real suit energy with zero phantom drag
+            // or launch-pad speed caps when coasting.
+            if let Some(pack) = &mut self.jetpack {
+                let tangent_accel = tangent * (walk * jetpack::AIR_ACCELERATION);
+                let radial_accel = if control.jump_held {
+                    self.up * jetpack::THRUST
+                } else {
+                    Vec2::ZERO
+                };
+                let desired_dv = (tangent_accel + radial_accel) * dt;
+                let dv_mag = desired_dv.length();
+                let max_dv = self.energy * jetpack::THRUST * jetpack::BURN_SECONDS;
+                if dv_mag > 1e-6 && max_dv > 0.0 {
+                    let scale = (max_dv / dv_mag).min(1.0);
+                    physics.apply_velocity_delta(self.body, desired_dv * scale, true);
+                    let burn = (dv_mag * scale) / jetpack::THRUST;
+                    self.energy = (self.energy - burn / jetpack::BURN_SECONDS).max(0.0);
+                    pack.burn_seconds += burn;
+                    pack.active = true;
+                    pack.armed = true;
+                    self.jump_cut_armed = false;
+                }
+            }
+            self.expected_velocity = physics
+                .motion(self.body)
+                .map(|motion| motion.linear_velocity + gravity * dt);
+            return false;
+        }
         let acceleration = if snapshot.grounded() {
             if self.held.is_some() && walk != 0.0 {
                 // Ease into a pull. Full acceleration jerks a heavy load

@@ -91,6 +91,44 @@ impl TestStand {
         false
     }
 
+    /// The clamp seam on a horizontally mounted mill motor, reachable from the
+    /// motor side facing the resting timber block once sawing is finished.
+    pub fn low_unclamping_point(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        jet: &Thruster,
+        facing: f32,
+    ) -> Option<Vec2> {
+        let suit = self.operator(pilot, world)?;
+        let (board, up) = self.resting_mill(world, suit.up)?;
+        let forward = self.low_mount(world, jet, &board, up)?;
+        let (root, _) = world.connection_pose(self.clamp)?;
+        if !self.clamped(world, jet)
+            || !world.joints_on(jet.body()).eq([self.clamp])
+            || forward.dot(right(up)) * facing <= 0.
+            || suit.motion.position.distance_to(root) > REACH
+        {
+            return None;
+        }
+        pilot.grip_point(world, solid(self.timber), facing)?;
+        Some(root)
+    }
+
+    /// Release a horizontally mounted mill motor from its real clamp joint so
+    /// the salvaged thruster can be reused on a rocket launch cradle.
+    pub fn unmount_low(
+        self,
+        pilot: &mut SpacelingAssembly,
+        world: &mut PhysicsWorld,
+        jet: &Thruster,
+        facing: f32,
+    ) -> bool {
+        self.low_unclamping_point(pilot, world, jet, facing)
+            .is_some()
+            && world.remove_connection(self.clamp)
+    }
+
     // The pin disables contacts between its two bodies. Check the
     // board against the actual surface until the pin comes out.
     fn pinned_board(self, world: &PhysicsWorld, up: Vec2) -> Option<(Board, Vec2)> {

@@ -547,6 +547,8 @@ pub enum ResponsePayload {
         genome_id: String,
         genome_json: String,
         sample_case: Option<CreatureCase>,
+        #[serde(default)]
+        rom_identity: Option<String>,
     },
     Queue {
         snapshot: QueueSnapshot,

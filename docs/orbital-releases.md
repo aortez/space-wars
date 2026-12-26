@@ -112,3 +112,50 @@ about 0.23 seconds. Depositing and settling loose material took about
 terrain measurement is to separate `loose::commit_deposits` from
 `fracture::settle` and count how many grains and dust packets actually
 settle on those ticks.
+
+## Follow-up: three bit-exact Pi 4 optimization passes
+
+Three subsequent passes merged on `main` (`#1112` integrated via `#1117`,
+`#1121`, and `#1125`) cut the 600-tick parked Orbital Escape run on
+`sw-picade-2` to less than half its direct-lookup time while preserving
+bit-exact simulation output:
+
+- **Pass 1 (`#1112`, `#1117`):** optimized Rapier narrow-phase, CCD, and
+  solver hot paths, tightened fracture waves and loose-material settling,
+  and added bounded 2-thread burst parallelism (`SPACEWARS_PARALLEL_WORKERS=2`,
+  zero helper wakeups during quiet ticks).
+- **Pass 2 (`#1121`):** added parallel dense/sparse fracture kernels,
+  narrow-phase contact caching, and terrain commit fast paths.
+- **Pass 3 (`#1125`):** cached inline ball radii on `Collider`, indexed
+  active narrow-phase edges, inlined `EventSortKey` fields, vectorized 2D
+  tangent/velocity solver updates, deduplicated `PairBits` lookups in the
+  broad phase, and tightened fracture wave, pulse emission, and nested
+  dissection work.
+
+Each pass was verified on `sw-picade-2` with paired A/B/B/A 64-bit headless
+release runs (seed 7, parked tank, 600 ticks) and 10-repetition paired
+medians for the three opening break ticks (no rendering included):
+
+| Stage (2 threads unless noted) | 600-tick total | Mean tick | Heavy rubble (T450–600) | Ticks > 16.67 ms | Blast T65 / T66 / T67 median |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Direct lookup (`3009a8ee`, 1T) | 10.96 s | 18.26 ms | — | — | 91.67 / 62.41 / 66.77 ms |
+| After Pass 1 (`d66a2c79`) | 6.14 s | 10.22 ms | 18.32 ms | 99.5 | — |
+| After Pass 2 (`27a26831`) | 5.33 s | 8.87 ms | 16.31 ms | 61.5 | 43.00 / 20.80 / 26.20 ms |
+| After Pass 3 (`ee2c380d`, 2T) | 5.04 s | 8.39 ms | 15.64 ms | 56.0 | 42.92 / 18.81 / 24.25 ms |
+| After Pass 3 (`ee2c380d`, 1T) | 5.52 s | 9.20 ms | 17.31 ms | 77.5 | — |
+
+The Pass 3 table rows come from `pass3-final-abba.log` (recorded on the
+pre-guard Pass 3 commit `4d813fbd`, with `27a26831` in the same A/B/B/A
+series); Pass 1 comes from `pass2-final-abba.log`. Quiet ticks (T1–64)
+kept zero helper wakeups (`pass3-abba.log`). Every ARM64 run produced the
+same end record (21,635 cells conserved, three cracks at T65–67, 474.5 t
+release at T67, tank strike at T348, crush at T392 with 100 armor, 4
+landings opening 46 cells with 0 stale), and x86_64 `--escape` traces
+matched `main-d66a2c79-escape.log` byte for byte in both 1-thread and
+2-thread runs.
+
+Remaining over-budget ticks are concentrated in the opening blast and the
+four major slab impacts (35–43 ms), where further bit-exact micro-tuning
+faces diminishing returns; cutting those spikes under 16.67 ms would need
+a non-bit-exact or cross-tick scheduling change, and interactive Pi 4
+headroom now depends on measuring rendering alongside simulation.

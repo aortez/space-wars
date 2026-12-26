@@ -916,6 +916,17 @@ impl SpacewarsPhysics {
         direction: Vec2,
         distance: f32,
     ) -> Option<engine_rapier::world::RayHit> {
+        self.material_ground_ray_excluding(planet, origin, direction, distance, None)
+    }
+
+    pub(super) fn material_ground_ray_excluding(
+        &self,
+        planet: usize,
+        origin: Vec2,
+        direction: Vec2,
+        distance: f32,
+        exclude_entity: Option<PhysicsId>,
+    ) -> Option<engine_rapier::world::RayHit> {
         if self.material_queries_dirty {
             return None;
         }
@@ -925,6 +936,7 @@ impl SpacewarsPhysics {
             RayCastOptions {
                 max_distance: distance,
                 collision_groups: CollisionGroups::new(GROUP_SPACELING, GROUP_MATERIAL),
+                exclude_entity,
                 ..RayCastOptions::default()
             },
         )?;

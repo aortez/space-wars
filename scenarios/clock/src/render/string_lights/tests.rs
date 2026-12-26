@@ -864,6 +864,7 @@ fn rain_and_the_aquarium_wear_the_theme() {
 fn color_cycle_and_the_face_events_wear_the_theme() {
     for kind in [
         ClockEventKind::ColorCycle,
+        ClockEventKind::NightSky,
         ClockEventKind::Life,
         ClockEventKind::CellSwap,
         ClockEventKind::SlotMachine,
@@ -898,6 +899,7 @@ fn a_visit_wears_the_theme() {
         ClockEventKind::Spider,
         ClockEventKind::Crow,
         ClockEventKind::Cocoa,
+        ClockEventKind::CountingSheep,
         ClockEventKind::Snow,
     ] {
         let ticks = wears_the_theme(kind, |config| {

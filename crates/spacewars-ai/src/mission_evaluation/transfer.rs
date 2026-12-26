@@ -20,6 +20,8 @@ pub struct TransferSource {
     ship: PilotMotion,
     frame: usize,
     gravity: Vec2,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    climb_drag: Option<f32>,
     limits: FlightControlLimits,
     bodies: Vec<Body>,
     sun: Option<MissionObstacle>,
@@ -70,6 +72,24 @@ impl TransferReference {
     }
 }
 
+// The reference's only in-shell powered leg is the initial climb to 70 m.
+// Budget one local sample at the reference climb speed. Cruise and arrival
+// terminate outside even a Thick shell. Keep the conservative brake reserve.
+fn climb_drag(o: &MissionObservationV1) -> Option<f32> {
+    let p = &o.local.combat.recovery.flight.pilot;
+    let air = p.atmosphere.as_ref()?;
+    let up = (p.ship.position - p.planet.motion.position).normalized();
+    let flow = air.field.sample(p.ship.position).ok()?.air;
+    let velocity = p.planet.velocity_at(p.ship.position) + up * 18.;
+    let delta = air.body.delta(
+        flow,
+        velocity,
+        -up.angle_radians() - std::f32::consts::FRAC_PI_2,
+        1. / 60.,
+    );
+    Some((-delta.dot(up) * 60.).max(0.))
+}
+
 impl TransferSource {
     pub fn from_observation(o: &MissionObservationV1) -> Self {
         let f = &o.local.combat.recovery.flight;
@@ -77,6 +97,7 @@ impl TransferSource {
             ship: f.pilot.ship,
             frame: f.pilot.planet.index,
             gravity: f.pilot.gravity,
+            climb_drag: climb_drag(o),
             limits: f.flight.limits,
             bodies: o
                 .planets
@@ -104,6 +125,11 @@ impl TransferSource {
             && angle_distance(self.ship.angle, p.ship.angle) <= 0.1
             && (self.ship.spin - p.ship.spin).abs() <= 0.2
             && self.gravity.distance_to(p.gravity) <= 0.5
+            && match (self.climb_drag, climb_drag(o)) {
+                (None, None) => true,
+                (Some(a), Some(b)) => (a - b).abs() <= 0.5,
+                _ => false,
+            }
             && self.limits == o.local.combat.recovery.flight.flight.limits
             && self.sun == o.sun
             && self.boundary == o.boundary
@@ -187,7 +213,11 @@ impl TransferSource {
         let mut heading = Vec2::Y.rotate_radians(self.ship.angle);
         if climb > 0.0 {
             result.turn_seconds += turn_seconds(heading, up, self.ship.spin, limits);
-            result.climb_seconds = rest_to_rest(climb, acceleration.min(brake), 18.0);
+            let lift = acceleration - self.climb_drag.unwrap_or_default();
+            if lift <= 0.0 {
+                return Err("transfer climb authority unmodelled");
+            }
+            result.climb_seconds = rest_to_rest(climb, lift.min(brake), 18.0);
             if let Some(d) = diagnostic {
                 d.climb_stages = Some(result);
             }
@@ -382,6 +412,7 @@ mod tests {
             },
             frame: 0,
             gravity: Vec2::new(0.0, -10.0),
+            climb_drag: None,
             limits: FlightControlLimits::for_sweep(0.0),
             bodies: vec![
                 Body {
@@ -403,6 +434,18 @@ mod tests {
                 radius: 2000.0,
             },
         }
+    }
+
+    #[test]
+    fn atmosphere_reduces_climb_authority_and_withholds_an_infeasible_estimate() {
+        let mut s = source();
+        let baseline = s.estimate(1).unwrap();
+        s.climb_drag = Some(7.0);
+        let thick = s.estimate(1).unwrap();
+        assert!(thick.climb_seconds > baseline.climb_seconds);
+        assert_eq!(thick.cruise_seconds, baseline.cruise_seconds);
+        s.climb_drag = Some(40.);
+        assert_eq!(s.estimate(1), Err("transfer climb authority unmodelled"));
     }
 
     #[test]

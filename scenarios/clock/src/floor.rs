@@ -60,7 +60,12 @@ impl FloorManager {
             | ClockEventKind::Tanks
             | ClockEventKind::Chess
             | ClockEventKind::Cocoa
-            | ClockEventKind::Life => ClockFloorMode::Closed,
+            | ClockEventKind::Santa
+            | ClockEventKind::NewYear
+            | ClockEventKind::Life
+            | ClockEventKind::Calendar
+            | ClockEventKind::NightSky
+            | ClockEventKind::CountingSheep => ClockFloorMode::Closed,
         };
     }
 

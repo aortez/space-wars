@@ -26,6 +26,18 @@ pub mod compatibility;
 pub mod destination_cover;
 mod field_trial;
 pub use field_trial::FieldBuildObservation;
+pub(crate) mod foundry;
+pub use foundry::{FoundryObservation, FoundryRecipe};
+pub(crate) mod heavy_launch;
+pub use engine_rapier::spaceling::shelter::crew_launch::{CrewLaunchStage, CrewLauncher};
+pub use heavy_launch::{
+    FieldRescueLauncher, FieldRescueStage, FoundryLauncher, FoundryStage, HeavyLaunchObservation,
+    IsruRescueLauncher, IsruRescueStage, RendezvousLauncher, RendezvousStage, ScratchPadLauncher,
+    ScratchPadStage,
+};
+pub(crate) mod launch;
+pub use engine_rapier::spaceling::shelter::launch::{LaunchStage, Launcher};
+pub use launch::{LaunchObservation, TankObservation};
 pub(crate) mod workshop;
 pub use workshop::WorkshopObservation;
 pub mod flight;
@@ -69,6 +81,7 @@ pub mod rebuild_placement;
 mod recovery;
 pub mod recovery_sensors;
 mod render;
+pub use render::{ATMOSPHERE_BANDS, ATMOSPHERE_LAYER};
 pub mod return_trial;
 #[cfg(feature = "sensor-profile")]
 pub mod sensor_profile;
@@ -107,6 +120,11 @@ pub(super) fn pilot_physics_id(player: PlayerId) -> PhysicsId {
 }
 const SURFACE_RADIUS: f32 = 60.0;
 const BOARDING_RANGE: f32 = 3.0;
+/// Microgravity EVA boarding envelope around either real hull hatch `(±8, -5)`
+/// of a live orbiting Spacewars starship.
+pub(super) const ORBITAL_BOARDING_RANGE: f32 = 5.0;
+pub(super) const ORBITAL_BOARDING_SPEED: f32 = 8.0;
+pub(super) const ORBITAL_MIN_ALTITUDE: f32 = 20.0;
 
 // Index zero remains the normal exit. Index one mirrors it across the hull.
 fn hatch_offset(form: ShipForm, side: usize) -> Vec2 {
@@ -537,6 +555,10 @@ pub struct SurfaceSortieObservation {
     pub field_build: Option<FieldBuildObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workshop: Option<WorkshopObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch: Option<LaunchObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heavy_launch: Option<HeavyLaunchObservation>,
     pub ship_position: Vec2,
     pub ship_health: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -680,6 +702,8 @@ impl SurfaceSortieState {
             hand: self.hand(player),
             field_build: self.field_build(player),
             workshop: self.workshop(player),
+            launch: self.launch(player),
+            heavy_launch: self.heavy_launch(player),
             ship_position: ship.position,
             ship_health: ship.life,
             pilot_vitals: self.pilots[player].vitals,
@@ -841,6 +865,92 @@ impl SurfaceSortieState {
         }
     }
 
+    /// World positions of the two real hull airlock hatches on `player`'s live
+    /// ship (in clear space beside the port and starboard wings).
+    pub(super) fn ship_hatches(&self, player: usize) -> Option<[Vec2; 2]> {
+        if !self.vehicle_accessible(player) {
+            return None;
+        }
+        let ship = &self.world.ships[self.pilots[player].vehicle.0];
+        let body = self
+            .world
+            .physics
+            .world
+            .motion(self.world.physics.ship_body(self.pilots[player].vehicle.0));
+        let (center, angle) = body.map_or(
+            (
+                ship.position + physics::ship_pivot(ship.form),
+                ship.rotation_radians,
+            ),
+            |m| (m.position, m.angle),
+        );
+        Some([0, 1].map(|side| center + hatch_offset(ship.form, side).rotate_radians(angle)))
+    }
+
+    /// Nearest orbital airlock hatch and relative velocity of `player`'s
+    /// on-foot spaceling with respect to its orbiting starship.
+    pub(super) fn orbital_hatch_approach(&self, player: usize) -> Option<(Vec2, f32, Vec2, f32)> {
+        let snapshot = self.spaceling_snapshot(player)?;
+        let hatches = self.ship_hatches(player)?;
+        let ship = &self.world.ships[self.pilots[player].vehicle.0];
+        let ship_vel = self
+            .world
+            .physics
+            .world
+            .motion(self.world.physics.ship_body(self.pilots[player].vehicle.0))
+            .map_or(ship.velocity, |m| m.linear_velocity);
+        let pilot_pos = snapshot.motion.position;
+        let (hatch, dist) = hatches
+            .into_iter()
+            .map(|h| (h, pilot_pos.distance_to(h)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let rel_vel = snapshot.motion.linear_velocity - ship_vel;
+        Some((hatch, dist, rel_vel, rel_vel.length()))
+    }
+
+    /// Microgravity orbital EVA boarding gate: an unharnessed, balanced
+    /// airborne pilot at orbital altitude (`>= ORBITAL_MIN_ALTITUDE`) can
+    /// board its live orbiting starship when within `ORBITAL_BOARDING_RANGE`
+    /// of either real hull hatch and matched within `ORBITAL_BOARDING_SPEED`.
+    fn orbital_ship_readiness(
+        &self,
+        player: usize,
+        snapshot: SpacelingSnapshot,
+    ) -> Option<TransferResult> {
+        let pilot = &self.pilots[player];
+        let body = pilot.body()?;
+        let planet = &self.world.planets[pilot.planet];
+        let ship = &self.world.ships[pilot.vehicle.0];
+        let ship_center = self
+            .world
+            .physics
+            .world
+            .motion(self.world.physics.ship_body(pilot.vehicle.0))
+            .map_or(ship.position + physics::ship_pivot(ship.form), |m| {
+                m.position
+            });
+        let pilot_altitude = snapshot.motion.position.distance_to(planet.position) - planet.radius;
+        let ship_altitude = ship_center.distance_to(planet.position) - planet.radius;
+        if snapshot.grounded()
+            || pilot_altitude < ORBITAL_MIN_ALTITUDE
+            || ship_altitude < ORBITAL_MIN_ALTITUDE
+        {
+            return None;
+        }
+        // Must unlatch any structural booster harness before EVA boarding.
+        if body.harness(&self.world.physics.world).is_some() {
+            return Some(TransferResult::MustBeSupported);
+        }
+        let (_, dist, _, rel_speed) = self.orbital_hatch_approach(player)?;
+        if dist > ORBITAL_BOARDING_RANGE {
+            return Some(TransferResult::TooFar);
+        }
+        if snapshot.balance != SpacelingBalance::Balanced || rel_speed > ORBITAL_BOARDING_SPEED {
+            return Some(TransferResult::MustBeSupported);
+        }
+        Some(TransferResult::Ready)
+    }
+
     /// Whether `player`'s pilot can board its ship, or get out of it, now,
     /// and if not, why.
     fn ship_readiness(&self, player: usize) -> TransferResult {
@@ -848,6 +958,11 @@ impl SurfaceSortieState {
             return TransferResult::VehicleUnavailable;
         }
         if !self.vehicle_settled(player) {
+            if let Some(snapshot) = self.spaceling_snapshot(player)
+                && let Some(orbital) = self.orbital_ship_readiness(player, snapshot)
+            {
+                return orbital;
+            }
             return TransferResult::ShipNotSettled;
         }
         if let Some(snapshot) = self.spaceling_snapshot(player) {
@@ -1170,6 +1285,10 @@ impl Scenario for SurfaceSortieScenario {
             state.control_fastening(player, dt.as_secs_f32());
             if state.is_workshop_trial() {
                 state.control_workshop(player, dt.as_secs_f32());
+            } else if state.is_launch_trial() {
+                state.control_launch(player, dt.as_secs_f32());
+            } else if state.is_crewed_escape_trial() {
+                state.control_heavy_launch(player, dt.as_secs_f32());
             }
         }
         state.update_base_doors();
@@ -1228,6 +1347,7 @@ impl Scenario for SurfaceSortieScenario {
         state.update_outpost(Duration::from_secs_f32(dt));
         state.update_planet_claims(match_dt);
         state.update_recovery(Duration::from_secs_f32(dt));
+        state.spawn_mined_isru_ore();
         state.update_mining();
         state.update_construction(match_dt);
         state.finish_round(true);

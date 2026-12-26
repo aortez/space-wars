@@ -233,9 +233,9 @@ impl BroadPhaseBvh {
         let mut pairs_collector = |co1: u32, co2: u32| {
             assert_ne!(co1, co2);
 
-            if let Some(exists) = active_bits.contains_raw(co1, co2) {
-                if exists {
-                    seen_bits.set_if_capacity_raw(co1, co2);
+            if let Some((hi, word, mask)) = PairBits::location_raw(co1, co2) {
+                if active_bits.contains_loc(word, mask) {
+                    seen_bits.set_loc(hi, word, mask);
                     return;
                 }
                 let Some((_, mut handle1)) = colliders.get_unknown_gen(co1) else {
@@ -247,8 +247,8 @@ impl BroadPhaseBvh {
                 if co1 > co2 {
                     core::mem::swap(&mut handle1, &mut handle2);
                 }
-                active_bits.insert_raw(co1, co2);
-                seen_bits.set_if_capacity_raw(co1, co2);
+                active_bits.set_loc(hi, word, mask);
+                seen_bits.set_loc(hi, word, mask);
                 pairs.push(((handle1, handle2), frame_index));
                 events.push(BroadPhasePairEvent::AddPair(ColliderPair::new(
                     handle1, handle2,
@@ -297,17 +297,23 @@ impl BroadPhaseBvh {
         self.pairs.retain_mut(|((h0, h1), timestamp)| {
             let s0 = h0.into_raw_parts().0;
             let s1 = h1.into_raw_parts().0;
-            let seen = match seen_bits.contains_ordered_raw(s0, s1) {
-                Some(true) => {
-                    *timestamp = frame_index;
-                    true
+            let loc = PairBits::location_ordered_raw(s0, s1);
+            let seen = match loc {
+                Some((word, mask)) => {
+                    if seen_bits.contains_loc(word, mask) {
+                        *timestamp = frame_index;
+                        true
+                    } else {
+                        false
+                    }
                 }
-                Some(false) => false,
                 None => *timestamp == frame_index,
             };
             if !seen {
                 let (Some(node0), Some(node1)) = (tree.leaf_node(s0), tree.leaf_node(s1)) else {
-                    active_bits.remove_raw(s0, s1);
+                    if let Some((word, mask)) = loc {
+                        active_bits.remove_loc(word, mask);
+                    }
                     removed_any = true;
                     return false;
                 };
@@ -321,7 +327,9 @@ impl BroadPhaseBvh {
                 }
 
                 if has_removals && (!colliders.contains(*h0) || !colliders.contains(*h1)) {
-                    active_bits.remove_raw(s0, s1);
+                    if let Some((word, mask)) = loc {
+                        active_bits.remove_loc(word, mask);
+                    }
                     removed_any = true;
                     return false;
                 }
@@ -329,7 +337,9 @@ impl BroadPhaseBvh {
                 if (!Self::CHANGE_DETECTION_ENABLED || node0.is_changed() || node1.is_changed())
                     && !node0.intersects(node1)
                 {
-                    active_bits.remove_raw(s0, s1);
+                    if let Some((word, mask)) = loc {
+                        active_bits.remove_loc(word, mask);
+                    }
                     removed_any = true;
                     events.push(BroadPhasePairEvent::DeletePair(ColliderPair::new(*h0, *h1)));
                     false

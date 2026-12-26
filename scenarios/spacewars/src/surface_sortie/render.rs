@@ -5,6 +5,11 @@ const LIGHT: RenderColor = RenderColor::rgb(0.86, 0.93, 0.97);
 const CYAN: RenderColor = RenderColor::rgb(0.25, 0.93, 0.8);
 const ORANGE: RenderColor = RenderColor::rgb(1.0, 0.58, 0.23);
 const AMBER: RenderColor = RenderColor::rgb(1.0, 0.82, 0.25);
+/// Each shell is a run of concentric disks in descending radius. The
+/// rasterizer can blend their quadratic fade in one pass. Other renderers
+/// (including remote viewers) can draw the individual primitives directly.
+pub const ATMOSPHERE_LAYER: i32 = -23;
+pub const ATMOSPHERE_BANDS: usize = 20;
 
 fn camera(state: &SurfaceSortieState, player: usize) -> Camera2 {
     super::camera::target(state, player, false).camera
@@ -57,6 +62,7 @@ pub(super) fn frame_with_storage(
             bounds
         });
     let mut frame = RenderFrame::new(camera);
+    draw_atmospheres(&mut frame, state, view);
     let mut art =
         cfg!(feature = "render-hints").then(|| state.world.terrain.render_art.borrow_mut());
     if let Some(sun) = state.world.sun {
@@ -152,7 +158,9 @@ pub(super) fn frame_with_storage(
         && (mining.held
             || (!state.is_grip_trial()
                 && observation.field_build.is_none()
-                && observation.workshop.is_none()))
+                && observation.workshop.is_none()
+                && observation.launch.is_none()
+                && observation.heavy_launch.is_none()))
         && let Some((start, end)) = mining.beam
     {
         line(
@@ -220,6 +228,20 @@ pub(super) fn frame_with_storage(
     if let Some(shop) = observation.workshop {
         draw_workshop(&mut frame, shop);
     }
+    if let Some(pad) = observation.launch {
+        draw_launch(&mut frame, pad);
+    }
+    if let Some(pad) = observation.heavy_launch {
+        draw_heavy_launch(&mut frame, pad);
+        if pad.orbital_target && !pad.boarded {
+            draw_orbital_rendezvous_guides(
+                &mut frame,
+                pad,
+                state.ship_hatches(player),
+                observation.position,
+            );
+        }
+    }
     if state.surface_comparison.is_some() {
         for (&index, terrain) in &state.world.terrain.planets {
             let motion = motion::SurfaceFrame::read(&state.world.physics, index);
@@ -265,6 +287,7 @@ pub(super) fn minimap_with_camera(
         render_point(Vec2::splat(radius)),
         radius * 2.08,
     ));
+    draw_atmospheres(&mut map, state, None);
     map.push_primitive(
         -20,
         RenderPrimitive::Circle(RenderCircle {
@@ -811,6 +834,53 @@ fn circle(frame: &mut RenderFrame, layer: i32, center: Vec2, radius: f32, color:
     );
 }
 
+/// The terrain masks the inner disks. Put them behind every planet and
+/// marker on both maps, with no outline that could look like a claim.
+fn draw_atmospheres(
+    frame: &mut RenderFrame,
+    state: &SurfaceSortieState,
+    view: Option<engine_common::RenderRect>,
+) {
+    use crate::atmosphere::Profile;
+    let Ok(field) = state.atmosphere_field() else {
+        return;
+    };
+    for layer in field.layers() {
+        let params = layer.profile.v1();
+        let outer = layer.radius + params.height;
+        let center = layer.center;
+        if view.is_some_and(|v| {
+            center.x + outer < v.min.x
+                || center.y + outer < v.min.y
+                || center.x - outer > v.max.x
+                || center.y - outer > v.max.y
+        }) {
+            continue;
+        }
+        let opacity = match layer.profile {
+            Profile::Airless => continue,
+            Profile::Thin => 0.32,
+            Profile::Thick => 0.48,
+        };
+        // Accumulate a quadratic fade with ordinary source-over blending.
+        // Each disk supplies only the opacity missing after the larger ones.
+        let mut previous = 0.0;
+        for i in 0..ATMOSPHERE_BANDS {
+            let depth = (i + 1) as f32 / ATMOSPHERE_BANDS as f32;
+            let target = opacity * depth * depth;
+            let alpha = (target - previous) / (1.0 - previous);
+            circle(
+                frame,
+                ATMOSPHERE_LAYER,
+                center,
+                outer - params.height * (i as f32 / ATMOSPHERE_BANDS as f32),
+                with_alpha(render_color(params.color), alpha),
+            );
+            previous = target;
+        }
+    }
+}
+
 fn draw_corona(frame: &mut RenderFrame, state: &SurfaceSortieState, sun: SunState, layer: i32) {
     if !state.combat_enabled() {
         return;
@@ -1040,5 +1110,445 @@ fn draw_workshop(frame: &mut RenderFrame, shop: WorkshopObservation) {
     {
         layer.disc(pin, 0.065, LIGHT);
         layer.disc(pin, 0.045, ORANGE);
+    }
+}
+
+fn draw_launch(frame: &mut RenderFrame, pad: LaunchObservation) {
+    use engine_core::{
+        canvas::{Canvas, Layer},
+        workshop,
+    };
+    use engine_rapier::thruster::{EXHAUST_LENGTH, HALF, NOZZLE_RADIUS, tank};
+    let mut layer = Layer(frame, 6);
+    let axis = Vec2::from_radians(pad.angle);
+    if pad.burning {
+        let bell = pad.motor - axis * HALF.x;
+        let edge = Vec2::new(-axis.y, axis.x) * NOZZLE_RADIUS;
+        for (scale, color) in [(1., ORANGE), (0.65, LIGHT)] {
+            layer.polygon(
+                &[
+                    bell - edge * scale,
+                    bell + edge * scale,
+                    bell - axis * (EXHAUST_LENGTH * scale),
+                ],
+                color,
+            );
+        }
+    }
+    if let Some(vessel) = pad.tank {
+        let up = Vec2::from_radians(vessel.angle);
+        let side = Vec2::new(-up.y, up.x);
+        let rect = |x0: f32, x1: f32, y: f32| {
+            [
+                vessel.position + up * x0 - side * y,
+                vessel.position + up * x1 - side * y,
+                vessel.position + up * x1 + side * y,
+                vessel.position + up * x0 + side * y,
+            ]
+        };
+        // Outer pressure-vessel shell and end rim.
+        layer.polygon(
+            &rect(-tank::HALF.x, tank::HALF.x, tank::HALF.y),
+            RenderColor::rgb(0.32, 0.39, 0.46),
+        );
+        layer.polygon(
+            &rect(
+                -tank::HALF.x + 0.012,
+                tank::HALF.x - 0.012,
+                tank::HALF.y - 0.018,
+            ),
+            RenderColor::rgb(0.50, 0.58, 0.66),
+        );
+        // Sight-glass cutout + live propellant fill bar rising from nozzle end.
+        let gx0 = -tank::HALF.x + 0.022;
+        let gx1 = tank::HALF.x - 0.022;
+        let gy = tank::HALF.y - 0.055;
+        layer.polygon(&rect(gx0, gx1, gy), RenderColor::rgb(0.09, 0.13, 0.18));
+        let frac = if vessel.capacity > 0. {
+            (vessel.fuel / vessel.capacity).clamp(0., 1.)
+        } else {
+            0.
+        };
+        if frac > 0.005 {
+            let fill = gx0 + (gx1 - gx0) * frac;
+            layer.polygon(&rect(gx0, fill, gy - 0.008), CYAN);
+        }
+    }
+    workshop::engine(&mut layer, pad.motor, pad.angle, HALF.x, pad.burning);
+    if let Some((root, angle)) = pad.clamp {
+        workshop::clamp(&mut layer, root, angle, pad.angle, HALF);
+    }
+    if let Some(point) = pad.hand {
+        layer.disc(point, 0.08, LIGHT);
+        layer.disc(point, 0.08 * pad.progress, CYAN);
+    }
+    for pin in pad
+        .sills
+        .into_iter()
+        .chain(pad.guides)
+        .chain([pad.restraint])
+        .flatten()
+    {
+        layer.disc(pin, 0.065, LIGHT);
+        layer.disc(pin, 0.045, ORANGE);
+    }
+}
+
+fn draw_heavy_launch(frame: &mut RenderFrame, pad: HeavyLaunchObservation) {
+    use engine_core::{
+        canvas::{Canvas, Layer},
+        workshop,
+    };
+    use engine_rapier::{
+        spaceling::joinery::heavy_launch::SLED_COLLIDER_BOXES,
+        thruster::{TankSpec, ThrusterSpec},
+    };
+    // Field Foundry furnace hood, twin flue stacks, and glowing molten crucible
+    // rendered behind the pilot & cast parts on layer 4.
+    if let Some(f) = pad.foundry {
+        let mut back = Layer(frame, 4);
+        let f_right = Vec2::from_radians(f.angle);
+        let f_up = Vec2::new(-f_right.y, f_right.x);
+        let f_pt = |x: f32, y: f32| f.position + f_right * x + f_up * y;
+        let f_rect = |x0: f32, x1: f32, y0: f32, y1: f32| {
+            [f_pt(x0, y0), f_pt(x1, y0), f_pt(x1, y1), f_pt(x0, y1)]
+        };
+        // Twin industrial exhaust stacks flanking the crucible hood.
+        back.polygon(
+            &f_rect(-0.70, -0.54, 0.10, 0.78),
+            RenderColor::rgb(0.18, 0.22, 0.27),
+        );
+        back.polygon(
+            &f_rect(0.54, 0.70, 0.10, 0.78),
+            RenderColor::rgb(0.18, 0.22, 0.27),
+        );
+        // Main steel furnace arch & crucible housing.
+        back.polygon(
+            &f_rect(-0.62, 0.62, 0.10, 0.56),
+            RenderColor::rgb(0.22, 0.27, 0.33),
+        );
+        back.polygon(
+            &f_rect(-0.50, 0.50, 0.12, 0.48),
+            RenderColor::rgb(0.11, 0.13, 0.16),
+        );
+        // Glowing molten induction hearth interior.
+        let glow_color = if f.cast_flash > 0.05 || f.smelting {
+            RenderColor::rgb(1.0, 0.78, 0.22)
+        } else if f.anchored {
+            RenderColor::rgb(0.86, 0.36, 0.08)
+        } else {
+            RenderColor::rgb(0.26, 0.30, 0.35)
+        };
+        back.polygon(&f_rect(-0.38, 0.38, 0.13, 0.34), glow_color);
+        if f.smelting || f.cast_flash > 0.05 {
+            let core_r =
+                0.22 + f.cast_flash * 0.28 + if f.smelting { f.progress * 0.14 } else { 0.0 };
+            back.disc(
+                f_pt(0.0, 0.28),
+                core_r,
+                RenderColor::rgba(1.0, 0.65, 0.14, 0.42),
+            );
+            back.disc(f_pt(0.0, 0.28), 0.11, LIGHT);
+        }
+        if f.anchored {
+            let pin = f_pt(0.0, -0.10);
+            back.disc(pin, 0.07, LIGHT);
+            back.disc(pin, 0.05, ORANGE);
+        } else if let Some(target) = f.anchor_target {
+            back.disc(target, 0.11, RenderColor::rgba(1.0, 0.78, 0.20, 0.35));
+            back.disc(target, 0.05, ORANGE);
+        }
+    }
+    let mut layer = Layer(frame, 6);
+    let band = |layer: &mut Layer<'_>, a: Vec2, b: Vec2, width: f32, color: RenderColor| {
+        let dir = (b - a).normalized();
+        let n = Vec2::new(-dir.y, dir.x) * (width * 0.5);
+        layer.polygon(&[a - n, b - n, b + n, a + n], color);
+    };
+    let sled_right = Vec2::from_radians(pad.sled_angle);
+    let sled_up = Vec2::new(-sled_right.y, sled_right.x);
+    let sled_box = |center: Vec2, half: Vec2| {
+        let p = |x, y| pad.sled + sled_right * (center.x + x) + sled_up * (center.y + y);
+        [
+            p(-half.x, -half.y),
+            p(half.x, -half.y),
+            p(half.x, half.y),
+            p(-half.x, half.y),
+        ]
+    };
+    for (part, (center, half)) in SLED_COLLIDER_BOXES.into_iter().enumerate() {
+        let color = if part < 2 {
+            workshop::STEEL
+        } else if part < 4 {
+            RenderColor::rgb(0.28, 0.35, 0.42)
+        } else if part == 6 {
+            workshop::BRASS
+        } else {
+            RenderColor::rgb(0.22, 0.29, 0.36)
+        };
+        layer.polygon(&sled_box(center, half), color);
+    }
+
+    // Heavy Tier-2 booster exhaust plume (shows live ±5 deg gimbal deflection!).
+    let spec = ThrusterSpec::HEAVY;
+    let axis = Vec2::from_radians(pad.booster_angle);
+    let plume_axis = Vec2::from_radians(pad.booster_angle + pad.gimbal);
+    if pad.burning {
+        let bell = pad.booster - axis * spec.half.x;
+        let edge = Vec2::new(-plume_axis.y, plume_axis.x) * (spec.nozzle_radius * 1.15);
+        for (scale, color) in [(1.0, ORANGE), (0.62, LIGHT)] {
+            layer.polygon(
+                &[
+                    bell - edge * scale,
+                    bell + edge * scale,
+                    bell - plume_axis * (spec.exhaust_length * scale),
+                ],
+                color,
+            );
+        }
+    }
+
+    // Heavy Tier-2 booster casing and wide flared de Laval nozzle bell.
+    let at = |x: f32, y: f32| pad.booster + Vec2::new(x, y).rotate_radians(pad.booster_angle);
+    layer.polygon(
+        &[
+            at(-spec.half.x, -spec.nozzle_radius * 1.1),
+            at(-0.08, -spec.half.y * 0.65),
+            at(-0.08, spec.half.y * 0.65),
+            at(-spec.half.x, spec.nozzle_radius * 1.1),
+        ],
+        workshop::STEEL,
+    );
+    layer.polygon(
+        &[
+            at(-0.10, -spec.half.y),
+            at(spec.half.x, -spec.half.y),
+            at(spec.half.x, spec.half.y),
+            at(-0.10, spec.half.y),
+        ],
+        RenderColor::rgb(0.24, 0.30, 0.37),
+    );
+    layer.polygon(
+        &[
+            at(-0.05, -spec.half.y + 0.04),
+            at(spec.half.x - 0.03, -spec.half.y + 0.04),
+            at(spec.half.x - 0.03, spec.half.y - 0.04),
+            at(-0.05, spec.half.y - 0.04),
+        ],
+        RenderColor::rgb(0.84, 0.32, 0.11),
+    );
+    band(
+        &mut layer,
+        at(-spec.half.x + 0.02, -spec.nozzle_radius * 1.08),
+        at(-spec.half.x + 0.02, spec.nozzle_radius * 1.08),
+        0.045,
+        if pad.burning {
+            workshop::BRASS
+        } else {
+            workshop::EDGE
+        },
+    );
+    band(
+        &mut layer,
+        at(spec.half.x - 0.02, -spec.half.y),
+        at(spec.half.x - 0.02, spec.half.y),
+        0.04,
+        workshop::EDGE,
+    );
+
+    // Heavy propellant tank + crew saddle + live cyan propellant sight glass
+    // (hidden until smelted & cast in `spacewars-foundry`).
+    if pad.tank_cast {
+        let t_spec = TankSpec::HEAVY;
+        let vessel = pad.tank;
+        let up = Vec2::from_radians(vessel.angle);
+        let side = Vec2::new(-up.y, up.x);
+        let rect = |x0: f32, x1: f32, y: f32| {
+            [
+                vessel.position + up * x0 - side * y,
+                vessel.position + up * x1 - side * y,
+                vessel.position + up * x1 + side * y,
+                vessel.position + up * x0 + side * y,
+            ]
+        };
+        layer.polygon(
+            &rect(-t_spec.half.x, t_spec.half.x, t_spec.half.y),
+            RenderColor::rgb(0.28, 0.35, 0.42),
+        );
+        layer.polygon(
+            &rect(
+                -t_spec.half.x + 0.025,
+                t_spec.half.x - 0.025,
+                t_spec.half.y - 0.028,
+            ),
+            RenderColor::rgb(0.48, 0.56, 0.65),
+        );
+        let gx0 = -t_spec.half.x + 0.05;
+        let gx1 = t_spec.half.x - 0.05;
+        let gy = t_spec.half.y - 0.08;
+        layer.polygon(&rect(gx0, gx1, gy), RenderColor::rgb(0.08, 0.12, 0.17));
+        let frac = if vessel.capacity > 0. {
+            (vessel.fuel / vessel.capacity).clamp(0., 1.)
+        } else {
+            0.
+        };
+        if frac > 0.005 {
+            let fill = gx0 + (gx1 - gx0) * frac;
+            layer.polygon(&rect(gx0, fill, gy - 0.015), CYAN);
+        }
+        // Crew saddle bulkhead rail along top of the heavy tank.
+        band(
+            &mut layer,
+            vessel.position + up * (t_spec.half.x + 0.015) - side * (t_spec.half.y - 0.02),
+            vessel.position + up * (t_spec.half.x + 0.015) + side * (t_spec.half.y - 0.02),
+            0.04,
+            if pad.harnessed { CYAN } else { workshop::BRASS },
+        );
+    }
+
+    if let Some((root, angle)) = pad.clamp {
+        workshop::clamp(&mut layer, root, angle, pad.booster_angle, spec.half);
+    }
+    // Structural crew harness straps flanking the seated pilot when latched.
+    if let Some((root, angle)) = pad.harness_pin {
+        let h_up = Vec2::from_radians(angle);
+        let h_side = Vec2::new(-h_up.y, h_up.x);
+        for s in [-1.0_f32, 1.0] {
+            band(
+                &mut layer,
+                root + h_side * (s * 0.22),
+                root + h_side * (s * 0.14) + h_up * 0.42,
+                0.04,
+                workshop::BRASS,
+            );
+        }
+        layer.disc(root + h_up * 0.34, 0.06, CYAN);
+    }
+    if let Some(point) = pad.hand {
+        layer.disc(point, 0.09, LIGHT);
+        layer.disc(point, 0.09 * pad.progress, CYAN);
+    }
+    for pin in pad
+        .sills
+        .into_iter()
+        .chain(pad.piers)
+        .chain([pad.lock_pin])
+        .flatten()
+    {
+        layer.disc(pin, 0.07, LIGHT);
+        layer.disc(pin, 0.05, ORANGE);
+    }
+    if pad.field_prep && !pad.airborne {
+        for target in pad.sill_targets.into_iter().flatten() {
+            layer.disc(target, 0.11, RenderColor::rgba(1.0, 0.78, 0.20, 0.35));
+            layer.disc(target, 0.05, ORANGE);
+        }
+        if let Some(ore) = pad.ore_target {
+            layer.disc(ore, 0.22, RenderColor::rgba(0.95, 0.82, 0.24, 0.30));
+            layer.disc(ore, 0.08, RenderColor::rgb(1.0, 0.88, 0.30));
+        }
+        if pad.scratch_pad {
+            let up = Vec2::Y.rotate_radians(pad.sled_angle);
+            let side = Vec2::new(up.y, -up.x);
+            let ghost_box =
+                |frame: &mut RenderFrame, center: Vec2, half: Vec2, color: RenderColor| {
+                    let corners = [
+                        center - side * half.x - up * half.y,
+                        center + side * half.x - up * half.y,
+                        center + side * half.x + up * half.y,
+                        center - side * half.x + up * half.y,
+                    ];
+                    for i in 0..4 {
+                        line(frame, 8, corners[i], corners[(i + 1) % 4], color, 1.4);
+                    }
+                };
+            for target in pad.pier_targets.into_iter().flatten() {
+                ghost_box(
+                    frame,
+                    target,
+                    super::heavy_launch::SCRATCH_PIER_HALF,
+                    RenderColor::rgba(0.95, 0.78, 0.25, 0.50),
+                );
+            }
+            if let Some(target) = pad.deck_target {
+                ghost_box(
+                    frame,
+                    target,
+                    Vec2::new(1.55, 0.089),
+                    RenderColor::rgba(0.35, 0.88, 0.92, 0.55),
+                );
+            }
+        }
+    }
+}
+
+fn draw_orbital_rendezvous_guides(
+    frame: &mut RenderFrame,
+    pad: HeavyLaunchObservation,
+    hatches: Option<[Vec2; 2]>,
+    pilot_pos: Vec2,
+) {
+    let ring =
+        |frame: &mut RenderFrame, center: Vec2, radius: f32, color: RenderColor, width: f32| {
+            const SEGMENTS: usize = 20;
+            for i in 0..SEGMENTS {
+                let a0 = core::f32::consts::TAU * (i as f32) / (SEGMENTS as f32);
+                let a1 = core::f32::consts::TAU * ((i + 1) as f32) / (SEGMENTS as f32);
+                line(
+                    frame,
+                    8,
+                    center + Vec2::from_radians(a0) * radius,
+                    center + Vec2::from_radians(a1) * radius,
+                    color,
+                    width,
+                );
+            }
+        };
+    if let Some(hatches) = hatches {
+        let nearest = pad.target_hatch;
+        for hatch in hatches {
+            let is_nearest = nearest.is_some_and(|h| h.distance_to(hatch) < 0.5);
+            let color = if pad.orbital_ready && is_nearest {
+                RenderColor::rgb(0.35, 1.0, 0.55)
+            } else if is_nearest {
+                CYAN
+            } else {
+                RenderColor::rgba(0.25, 0.93, 0.8, 0.45)
+            };
+            ring(frame, hatch, 1.5, color, if is_nearest { 2.0 } else { 1.2 });
+            if pad.airborne && !pad.harnessed && is_nearest {
+                // Show the physical 5.0 m EVA boarding envelope around the active airlock.
+                ring(
+                    frame,
+                    hatch,
+                    ORBITAL_BOARDING_RANGE,
+                    RenderColor::rgba(0.25, 0.93, 0.8, 0.35),
+                    1.0,
+                );
+            }
+        }
+    }
+    // Subtle bearing chevron near the pilot pointing toward the orbiting starship
+    // while waiting for the launch window or climbing toward rendezvous.
+    if (pad.ready || pad.airborne)
+        && let Some(target) = pad.target_hatch.or(pad.target_ship)
+    {
+        let to_target = target - pilot_pos;
+        let dist = to_target.length();
+        if dist > 8.0 {
+            let dir = to_target / dist;
+            let perp = Vec2::new(-dir.y, dir.x);
+            let offset = if pad.airborne { 3.2 } else { 1.9 };
+            let tip = pilot_pos + dir * (offset + 0.85);
+            let base = pilot_pos + dir * offset;
+            let wing = perp * 0.45;
+            let color = if pad.orbital_ready {
+                RenderColor::rgb(0.35, 1.0, 0.55)
+            } else {
+                CYAN
+            };
+            line(frame, 9, base - wing, tip, color, 2.0);
+            line(frame, 9, base + wing, tip, color, 2.0);
+        }
     }
 }

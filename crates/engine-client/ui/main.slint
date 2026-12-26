@@ -1339,8 +1339,9 @@ export component MainWindow inherits Window {
     in-out property <string> launcher-match-length: "10 min";
     in-out property <string> launcher-match-starfield: "Normal";
     in-out property <bool> launcher-match-water: true;
+    in-out property <bool> launcher-match-atmospheres: true;
     private property <int> match-tuning-start: launcher-match-seat-count == 2 ? 3 : (launcher-match-seat-count == 3 ? 7 : 9);
-    private property <int> match-back-index: match-tuning-start + 8;
+    private property <int> match-back-index: match-tuning-start + 9;
     in-out property <bool> autostart-settings-visible: false;
     in-out property <int> autostart-focus-index: 0;
     in property <string> autostart-choice: "Off";
@@ -2811,7 +2812,7 @@ export component MainWindow inherits Window {
                         private property <int> seats: root.launcher-match-seat-count;
                         private property <int> tuning-start: root.match-tuning-start;
                         private property <length> tuning-y: self.stacked ? self.tuning-start * 52px : (seats == 2 ? 104px : (seats == 3 ? 208px : 260px));
-                        private property <length> total-height: self.stacked ? root.match-back-index * 52px : (tuning-y + 208px);
+                        private property <length> total-height: self.stacked ? root.match-back-index * 52px : (tuning-y + 260px);
 
                         pure function focus-row-y(index: int) -> length {
                             if self.stacked { return index * 52px; }
@@ -2823,7 +2824,8 @@ export component MainWindow inherits Window {
                             if index < self.tuning-start + 2 { return self.tuning-y; }
                             if index < self.tuning-start + 4 { return self.tuning-y + 52px; }
                             if index < self.tuning-start + 6 { return self.tuning-y + 104px; }
-                            return self.tuning-y + 156px;
+                            if index < self.tuning-start + 8 { return self.tuning-y + 156px; }
+                            return self.tuning-y + 208px;
                         }
 
                         match-scroll := Flickable {
@@ -3063,6 +3065,18 @@ export component MainWindow inherits Window {
                                 selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start + 7;
                                 previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 7; root.ui-action(2); }
                                 next => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 7; root.ui-action(3); }
+                            }
+                            ChoiceRow {
+                                x: 0px;
+                                y: match-settings-panel.tuning-y + (match-settings-panel.stacked ? 416px : 208px);
+                                width: parent.width;
+                                height: 48px;
+                                label: "Atmospheres · next match";
+                                label-fraction: match-settings-panel.stacked ? 0.56 : 0.40;
+                                value: root.launcher-match-atmospheres ? "On" : "Off";
+                                selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start + 8;
+                                previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 8; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 8; root.ui-action(3); }
                             }
                         }
                         if match-scroll.scroll-limit > 0px: Rectangle {

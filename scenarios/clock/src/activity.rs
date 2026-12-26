@@ -6,7 +6,7 @@
 //! paused. A numbered request makes a choice at most once, and only while it
 //! would still do what its menu showed.
 
-use engine_common::{Action, ClockEventKind};
+use engine_common::{Action, ClockCalendarBlock, ClockEventKind};
 
 use crate::events::ActiveEvent;
 use crate::{CLOCK_ACTION_ACTIVITY, CLOCK_ACTION_VERSION, ClockState, Unavailable, chess};
@@ -168,6 +168,10 @@ pub enum Refusal {
     Chess(chess::Refusal),
     Life,
     LifeWaits,
+    Calendar(ClockCalendarBlock),
+    Sheep,
+    SheepWaits,
+    SheepCourse,
     /// Tanks is using the arena.
     Tanks,
     /// Grass seeding is switched off in the Clock's settings.
@@ -200,8 +204,12 @@ impl Refusal {
     /// time, the settings or the room the scene has.
     pub const fn busy(self) -> bool {
         match self {
+            Self::Calendar(block) => {
+                matches!(block, ClockCalendarBlock::Active | ClockCalendarBlock::Busy)
+            }
             Self::NoTime
             | Self::TimeUnknown
+            | Self::SheepCourse
             | Self::GrassOff
             | Self::Arena(_)
             | Self::NotPlaying(_)
@@ -210,6 +218,8 @@ impl Refusal {
             | Self::Chess(_)
             | Self::Life
             | Self::LifeWaits
+            | Self::Sheep
+            | Self::SheepWaits
             | Self::Tanks
             | Self::CeilingOpen
             | Self::Crow
@@ -233,8 +243,12 @@ impl Refusal {
             Self::ChessVisit { packing: true } => "The birds are packing up their chess board",
             Self::Chess(refusal) => refusal.notice(),
             Self::Tanks => "Tanks is using the arena",
+            Self::Calendar(block) => block.notice(),
             Self::Life => "Game of Life is running. Use Next to return to Clock.",
             Self::LifeWaits => "Game of Life waits for a quiet room",
+            Self::Sheep => "Counting Sheep is running. Use Next to return to Clock.",
+            Self::SheepWaits => "Counting Sheep waits for a quiet room",
+            Self::SheepCourse => "The sheep need a clear, dry path across the floor",
             Self::GrassOff => "Future grass seeding is disabled",
             Self::CeilingOpen => "Ceiling opening is already active",
             Self::Crow => "Crow is already visiting",
@@ -372,6 +386,9 @@ impl ClockState {
     pub fn activity_outlook(&self, activity: ClockActivity) -> Outlook {
         if self.life_active() {
             return Outlook::Refused(Refusal::Life);
+        }
+        if self.sheep_active() {
+            return Outlook::Refused(Refusal::Sheep);
         }
         match activity {
             ClockActivity::PlayDuck(seat) => self.play_duck_outlook(seat),

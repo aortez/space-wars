@@ -32,6 +32,11 @@ fn ready(aspect: f32, seed: u64) -> ClockState {
                 evergreen: false,
                 cocoa: false,
                 life: false,
+                santa: false,
+                new_year: false,
+                counting_sheep: false,
+                calendar: false,
+                night_sky: false,
                 ..Default::default()
             },
             ..Default::default()
@@ -321,6 +326,11 @@ fn disabled_events_and_off_profile_do_not_disable_player_visits_or_change_prefer
         evergreen: false,
         cocoa: false,
         life: false,
+        santa: false,
+        new_year: false,
+        counting_sheep: false,
+        calendar: false,
+        night_sky: false,
     };
     ClockScenario::step(
         &mut state,
@@ -499,8 +509,12 @@ fn replacing_events_and_player_visits_resize_and_repeated_cleanup_are_bounded() 
             );
             assert_eq!(
                 state.event_kind(),
-                active_at_spawn
-                    .filter(|kind| !matches!(kind, ClockEventKind::Duck | ClockEventKind::Cocoa))
+                active_at_spawn.filter(|kind| {
+                    !matches!(
+                        kind,
+                        ClockEventKind::Duck | ClockEventKind::Cocoa | ClockEventKind::Santa
+                    )
+                })
             );
             assert_eq!(
                 state.rain_state().is_some(),

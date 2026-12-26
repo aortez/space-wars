@@ -9,8 +9,10 @@ use engine_common::{
 use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
 use scenario_spacewars::PlayerId;
 use scenario_spacewars::surface_sortie::{
-    PilotLocation, SurfaceMiningAction, SurfaceMotionPreset, SurfaceSortieAction,
-    SurfaceSortieScenario, SurfaceSortieState, SurfaceTankAction, SurfaceWingAction,
+    CrewLauncher, FieldRescueLauncher, FoundryLauncher, IsruRescueLauncher, Launcher,
+    PilotLocation, RendezvousLauncher, ScratchPadLauncher, SurfaceMiningAction,
+    SurfaceMotionPreset, SurfaceSortieAction, SurfaceSortieScenario, SurfaceSortieState,
+    SurfaceTankAction, SurfaceWingAction,
     combat::SurfaceWeaponAction,
     impact::{ImpactKind, SurfaceImpactAction},
     pilot::MaterialFlightStart,
@@ -127,6 +129,20 @@ struct SurfaceSortieClientScenario {
     cameras: Vec<camera::PlayerCamera>,
     starfield: Option<starfield::Pinpoints>,
     tank_control_lab: bool,
+    auto_escape: bool,
+    auto_crewed_escape: bool,
+    auto_rendezvous: bool,
+    auto_field_rescue: bool,
+    auto_isru_rescue: bool,
+    auto_scratch_pad: bool,
+    auto_foundry: bool,
+    launcher: Option<Launcher>,
+    crew_launcher: Option<CrewLauncher>,
+    rendezvous_launcher: Option<RendezvousLauncher>,
+    field_rescue_launcher: Option<FieldRescueLauncher>,
+    isru_rescue_launcher: Option<IsruRescueLauncher>,
+    scratch_pad_launcher: Option<ScratchPadLauncher>,
+    foundry_launcher: Option<FoundryLauncher>,
     tour: Option<Box<return_trip::HatchTour>>,
     on_foot_brains: Vec<Option<SurfaceOnFootBrain>>,
 }
@@ -198,6 +214,356 @@ pub(super) const WORKSHOP_REGISTRATION: ScenarioRegistration = ScenarioRegistrat
         Ok(Box::new(SurfaceSortieClientScenario::new(state)))
     },
     ..TERRAIN_REGISTRATION
+};
+
+pub(super) const LAUNCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-launch",
+    controls_help: concat!(
+        "Hold RB / J for a second to peg the stop. Hop left over the vent with A / Space.\n",
+        "Walk up to the loading table and hold RB / J to peg it onto the left sill.\n",
+        "Tap Down / S to grip the board, slide it flush against the stop, tap to release.\n",
+        "Let it settle, then hold RB / J to clamp the board onto the motor nose.\n",
+        "Optional proof: hold RB / J to pin the overhang, back 2 m clear, hold pad X / K.\n",
+        "Pull the proof pin with RB / J, stand 2 m clear, hold pad X / K to launch.\n",
+        "RT / E mines the rock banks. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_launch_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-launch",
+                detail: "Could not excavate and crib the planetary launch pad".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..TERRAIN_REGISTRATION
+};
+
+pub(super) const ESCAPE_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-escape",
+    controls_help: concat!(
+        "A spent 0.0 s motor, dry 12.5 kg tank, and two 11.25 kg workshop boards.\n",
+        "Peg the stop (RB / J), hop left over the vent (A / Space), peg the table.\n",
+        "Carry one or two boards beside the tank with Down / S; hold RB / J for 1 s\n",
+        "facing the tank to press each board into real propellant mass.\n",
+        "Slide the tank flush against the stop with Down / S, let it settle, hold RB / J to clamp.\n",
+        "Stand 2 m clear on the left bank and hold pad X / K through burnout:\n",
+        "1 board reaches ~59 m suborbital apogee; 2 boards escape the 60 m planet. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_escape_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-escape",
+                detail: "Could not excavate and crib the planetary escape pad".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..TERRAIN_REGISTRATION
+};
+
+pub(super) const ESCAPE_AUTO_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-escape-auto",
+    controls_help: concat!(
+        "Watch the canonical Launcher controller assemble the pad, press both workshop\n",
+        "boards into propellant, clamp the tank, retreat clear, and launch to escape.\n",
+        "Any movement, grip, tool, valve, or mining input takes manual control immediately.\n",
+        "R restarts the autonomous run.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_escape_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-escape-auto",
+                detail: "Could not excavate and crib the planetary escape pad".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new_auto_escape(
+            state,
+        )))
+    },
+    ..ESCAPE_REGISTRATION
+};
+
+pub(super) const CREWED_ESCAPE_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-crewed-escape",
+    controls_help: concat!(
+        "Ride your 250.7 kg armored spaceling off the rotating 60 m planet.\n",
+        "Grip the steel crawler sled handle (Down / S) to roll the 135 kg booster over the pit,\n",
+        "release, and hold RB / J to lock the sled. Climb the gantry (A / Space), slide the dry\n",
+        "45 kg tank onto the booster nose (Down / S), release, and hold RB / J to clamp.\n",
+        "Haul one or two 75 kg blocks beside the tank and hold RB / J to press fuel.\n",
+        "Climb onto the tank crew deck and hold RB / J to latch your harness.\n",
+        "Hold pad X / K to ignite, steer the nozzle gimbal with A / D, tap Down / S to unlatch\n",
+        "and cut thrust (dead-man switch). 1 block flies suborbital; 2 blocks escape. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_crewed_escape_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-crewed-escape",
+                detail: "Could not excavate and crib the heavy crewed launch complex".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..TERRAIN_REGISTRATION
+};
+
+pub(super) const CREWED_ESCAPE_AUTO_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-crewed-escape-auto",
+    controls_help: concat!(
+        "Watch the canonical CrewLauncher roll the 135 kg heavy booster over the pit on its\n",
+        "crawler sled, lock the sled, mount and clamp the heavy tank, press two 75 kg blocks\n",
+        "into 150 kg of propellant, board the tank, latch the harness, and ride off the planet.\n",
+        "Any movement, grip, tool, valve, or mining input takes manual control immediately.\n",
+        "R restarts the autonomous run.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_crewed_escape_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-crewed-escape-auto",
+                detail: "Could not excavate and crib the heavy crewed launch complex".into(),
+            }
+        })?;
+        Ok(Box::new(
+            SurfaceSortieClientScenario::new_auto_crewed_escape(state),
+        ))
+    },
+    ..CREWED_ESCAPE_REGISTRATION
+};
+
+pub(super) const RENDEZVOUS_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-rendezvous",
+    controls_help: concat!(
+        "Assemble the heavy booster, launch into orbit, EVA to your orbiting Spacewars\n",
+        "starship, and board it in zero-g.\n",
+        "Pad assembly: S / Down grips, RB / J locks sled, clamps tank, presses 75 kg blocks,\n",
+        "and latches harness. Wait for the starship to rise overhead, hold X / K to ignite,\n",
+        "steer CW with D for a prograde gravity turn, and release K near apogee for MECO.\n",
+        "Tap S / Down to unlatch the crew harness, use A / D + Space for microgravity EVA\n",
+        "RCS, and press B / X within 5 m and 8 m/s of either cyan hull airlock to board.\n",
+        "Once aboard, fly your Spacewars starship freely. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_crewed_rendezvous_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-rendezvous",
+                detail: "Could not initialize orbital rendezvous launch complex".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..CREWED_ESCAPE_REGISTRATION
+};
+
+pub(super) const RENDEZVOUS_AUTO_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-rendezvous-auto",
+    controls_help: concat!(
+        "Watch the autonomous spaceling assemble and fuel the heavy booster on the rotating\n",
+        "planet, wait for the orbiting starship's launch window, fly a gimbaled gravity turn\n",
+        "to MECO, separate from the spent stage, fly microgravity EVA to a hull airlock,\n",
+        "board the live Spacewars starship, and fire its main engine into deep space.\n",
+        "Any movement, grip, tool, valve, transfer, or mining input takes manual control.\n",
+        "R restarts the autonomous run.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_crewed_rendezvous_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-rendezvous-auto",
+                detail: "Could not initialize orbital rendezvous launch complex".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new_auto_rendezvous(
+            state,
+        )))
+    },
+    ..RENDEZVOUS_REGISTRATION
+};
+
+pub(super) const FIELD_RESCUE_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-field-rescue",
+    controls_help: concat!(
+        "Stranded on intact rotating rock with your Spacewars starship orbiting overhead.\n",
+        "1. Anchor both unbolted rail sills into intact solid rock with RB / J (1 s each):\n",
+        "   first the left rail tail, then the right sill behind the crawler sled.\n",
+        "2. Stand on the right rail rim beside the open throat, aim down, and mine a 2.2 m\n",
+        "   blast trench with RT / E (Y / T cycles cut width: 1-cell throat, radius-1 chamber).\n",
+        "3. Roll the 135 kg booster sled over your trench, lock, clamp & fuel the heavy tank,\n",
+        "   latch harness, launch into a gravity turn, EVA to a cyan hull airlock, and board.\n",
+        "R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_field_rescue_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-field-rescue",
+                detail: "Could not stage field rescue pad on intact planetary rock".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..RENDEZVOUS_REGISTRATION
+};
+
+pub(super) const FIELD_RESCUE_AUTO_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-field-rescue-auto",
+    controls_help: concat!(
+        "Watch the autonomous spaceling anchor both rail sills into intact rotating rock,\n",
+        "mine its own 2.2 m exhaust trench between them, assemble and fuel the heavy booster,\n",
+        "launch into orbit, EVA to its orbiting starship, and fly away.\n",
+        "Any movement, grip, tool, valve, transfer, or mining input takes manual control.\n",
+        "R restarts the autonomous run.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_field_rescue_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-field-rescue-auto",
+                detail: "Could not stage field rescue pad on intact planetary rock".into(),
+            }
+        })?;
+        Ok(Box::new(
+            SurfaceSortieClientScenario::new_auto_field_rescue(state),
+        ))
+    },
+    ..FIELD_RESCUE_REGISTRATION
+};
+
+pub(super) const ISRU_RESCUE_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-isru-rescue",
+    controls_help: concat!(
+        "Stranded on intact rotating rock with zero pre-staged fuel blocks and an empty gantry.\n",
+        "1. Anchor both unbolted rail sills into intact rock with RB / J (1 s each).\n",
+        "2. Excavate a 2.2 m blast trench down the throat with RT / E (Y / T cycles cut width).\n",
+        "3. Grip the salvaged 45 kg heavy tank on bare planetary rock (Down / S) and jetpack-lift\n",
+        "   it onto the cantilevered gantry deck.\n",
+        "4. Quarry the golden ORE vein left of the pad (RT / E) to calve two 75 kg mineral ore\n",
+        "   boulders, jetpack-lift both onto the gantry, press them into 150 kg of live propellant,\n",
+        "   launch into orbit, EVA to your orbiting Spacewars starship, and board. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_isru_rescue_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-isru-rescue",
+                detail: "Could not stage ISRU planetary rescue site beside natural ore vein".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..FIELD_RESCUE_REGISTRATION
+};
+
+pub(super) const ISRU_RESCUE_AUTO_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-isru-rescue-auto",
+    controls_help: concat!(
+        "Watch the autonomous spaceling anchor both rail sills into intact rotating rock,\n",
+        "excavate its 2.2 m blast trench, jetpack-airlift its salvaged 45 kg tank from bare rock\n",
+        "onto the empty gantry, mine two 75 kg golden ORE boulders straight out of the planet,\n",
+        "airlift both onto the gantry, press 150 kg of ore propellant, launch into orbit, EVA to\n",
+        "its orbiting starship, and fly away. Any manual input takes control; R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_isru_rescue_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-isru-rescue-auto",
+                detail: "Could not stage ISRU planetary rescue site beside natural ore vein".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new_auto_isru_rescue(
+            state,
+        )))
+    },
+    ..ISRU_RESCUE_REGISTRATION
+};
+
+pub(super) const SCRATCH_PAD_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-scratch-pad",
+    controls_help: concat!(
+        "Zero pre-built gantry, zero pre-staged fuel, intact rotating rock.\n",
+        "1. Anchor both rail sills into solid bedrock with RB / J (1 s each).\n",
+        "2. Carry both 72 kg square crib piers onto the left rail sill marks and bolt them.\n",
+        "3. Incrementally launch the 72 kg 3.10 m alloy truss deck across both piers and bolt it.\n",
+        "4. Mine a 2.2 m blast trench (RT / E), airlift the salvaged 45 kg tank onto your gantry,\n",
+        "   quarry golden ORE into two 75 kg boulders, press 150 kg propellant, launch into orbit,\n",
+        "   EVA to your orbiting Spacewars starship, and board. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_scratch_pad_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-scratch-pad",
+                detail: "Could not stage from-scratch launch pad site beside natural ore vein"
+                    .into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..ISRU_RESCUE_REGISTRATION
+};
+
+pub(super) const SCRATCH_PAD_AUTO_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-scratch-pad-auto",
+    controls_help: concat!(
+        "Watch the autonomous spaceling build its entire Tier-2 launch gantry from scratch on\n",
+        "intact rotating rock: bolt both rail sills, erect and bolt both 72 kg crib piers,\n",
+        "incrementally launch and bolt the 3.10 m alloy truss deck, mine the 2.2 m blast trench,\n",
+        "salvage the 45 kg tank, mine two 75 kg golden ORE boulders, fuel the booster, launch\n",
+        "into orbit, EVA to its orbiting starship, and fly away. Any manual input takes control; R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_scratch_pad_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-scratch-pad-auto",
+                detail: "Could not stage from-scratch launch pad site beside natural ore vein"
+                    .into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new_auto_scratch_pad(
+            state,
+        )))
+    },
+    ..SCRATCH_PAD_REGISTRATION
+};
+
+pub(super) const FOUNDRY_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-foundry",
+    controls_help: concat!(
+        "Zero pre-built gantry, zero dry propellant tank, zero pre-staged fuel on intact rock.\n",
+        "1. Anchor the Field Foundry hearth and both rail sills into solid bedrock with RB / J (1 s).\n",
+        "2. Quarry natural golden ORE (RT / E; 2 cells = 75 kg boulder) and haul it onto the hearth.\n",
+        "3. Step onto left rail sill beside the foundry and hold RB / J (1.5 s) to smelt & cast:\n",
+        "   Front Crib Pier (72 kg) -> Rear Crib Pier (72 kg) -> 3.10 m Truss Deck (72 kg) -> Tank (45 kg).\n",
+        "4. Erect & bolt your forged gantry, mine a 2.2 m blast trench, mine 2 more ORE boulders for\n",
+        "   150 kg propellant, launch into orbit, EVA, and board the orbiting Spacewars starship. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_foundry_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-foundry",
+                detail: "Could not stage Field Foundry site beside natural golden ore vein".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..SCRATCH_PAD_REGISTRATION
+};
+
+pub(super) const FOUNDRY_AUTO_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-foundry-auto",
+    controls_help: concat!(
+        "Watch the autonomous spaceling quarry 450 kg of golden planetary ORE to forge its own\n",
+        "launch gantry piers, 3.10 m steel truss deck, 45 kg propellant pressure tank, and 150 kg\n",
+        "of live rocket propellant inside a bedrock-anchored Field Foundry before launching into\n",
+        "orbit, flying microgravity EVA, and boarding its orbiting starship. Any input takes control; R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_foundry_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-foundry-auto",
+                detail: "Could not stage Field Foundry site beside natural golden ore vein".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new_auto_foundry(
+            state,
+        )))
+    },
+    ..FOUNDRY_REGISTRATION
 };
 
 pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -919,6 +1285,51 @@ impl ClientScenario for SurfaceSortieClientScenario {
         if self.state.is_workshop_trial() {
             return &WORKSHOP_REGISTRATION;
         }
+        if self.auto_escape {
+            return &ESCAPE_AUTO_REGISTRATION;
+        }
+        if self.state.is_escape_trial() {
+            return &ESCAPE_REGISTRATION;
+        }
+        if self.auto_foundry {
+            return &FOUNDRY_AUTO_REGISTRATION;
+        }
+        if self.state.is_foundry_trial() {
+            return &FOUNDRY_REGISTRATION;
+        }
+        if self.auto_scratch_pad {
+            return &SCRATCH_PAD_AUTO_REGISTRATION;
+        }
+        if self.state.is_scratch_pad_trial() {
+            return &SCRATCH_PAD_REGISTRATION;
+        }
+        if self.auto_isru_rescue {
+            return &ISRU_RESCUE_AUTO_REGISTRATION;
+        }
+        if self.state.is_isru_rescue_trial() {
+            return &ISRU_RESCUE_REGISTRATION;
+        }
+        if self.auto_field_rescue {
+            return &FIELD_RESCUE_AUTO_REGISTRATION;
+        }
+        if self.state.is_field_rescue_trial() {
+            return &FIELD_RESCUE_REGISTRATION;
+        }
+        if self.auto_rendezvous {
+            return &RENDEZVOUS_AUTO_REGISTRATION;
+        }
+        if self.state.is_crewed_rendezvous_trial() {
+            return &RENDEZVOUS_REGISTRATION;
+        }
+        if self.auto_crewed_escape {
+            return &CREWED_ESCAPE_AUTO_REGISTRATION;
+        }
+        if self.state.is_crewed_escape_trial() {
+            return &CREWED_ESCAPE_REGISTRATION;
+        }
+        if self.state.is_launch_trial() {
+            return &LAUNCH_REGISTRATION;
+        }
         if self.tank_control_lab {
             return &TANK_CONTROL_REGISTRATION;
         }
@@ -953,6 +1364,8 @@ impl ClientScenario for SurfaceSortieClientScenario {
     }
     fn step(&mut self, actions: &[Action], dt: Duration) -> StepResult {
         let automatic;
+        let launcher_actions;
+        let field_actions;
         let brain_actions;
         let actions = if self.tour.is_some() && !dt.is_zero() {
             let Some(action) = self.tour_action(actions) else {
@@ -960,6 +1373,104 @@ impl ClientScenario for SurfaceSortieClientScenario {
             };
             automatic = [action];
             &automatic[..]
+        } else if !dt.is_zero() && self.launcher.is_some() {
+            if manual_override_requested(actions) {
+                self.launcher = None;
+                actions
+            } else if let Some(auto) = self
+                .launcher
+                .as_mut()
+                .and_then(|launcher| self.state.launcher_actions(launcher))
+            {
+                launcher_actions = auto;
+                &launcher_actions[..]
+            } else {
+                actions
+            }
+        } else if !dt.is_zero() && self.crew_launcher.is_some() {
+            if manual_override_requested(actions) {
+                self.crew_launcher = None;
+                actions
+            } else if let Some(auto) = self
+                .crew_launcher
+                .as_mut()
+                .and_then(|launcher| self.state.crew_launcher_actions(launcher))
+            {
+                launcher_actions = auto;
+                &launcher_actions[..]
+            } else {
+                actions
+            }
+        } else if !dt.is_zero() && self.foundry_launcher.is_some() {
+            if manual_override_requested(actions) {
+                self.foundry_launcher = None;
+                actions
+            } else if let Some(auto) = self
+                .foundry_launcher
+                .as_mut()
+                .and_then(|launcher| self.state.foundry_actions(launcher))
+            {
+                field_actions = auto;
+                &field_actions[..]
+            } else {
+                actions
+            }
+        } else if !dt.is_zero() && self.scratch_pad_launcher.is_some() {
+            if manual_override_requested(actions) {
+                self.scratch_pad_launcher = None;
+                actions
+            } else if let Some(auto) = self
+                .scratch_pad_launcher
+                .as_mut()
+                .and_then(|launcher| self.state.scratch_pad_actions(launcher))
+            {
+                field_actions = auto;
+                &field_actions[..]
+            } else {
+                actions
+            }
+        } else if !dt.is_zero() && self.isru_rescue_launcher.is_some() {
+            if manual_override_requested(actions) {
+                self.isru_rescue_launcher = None;
+                actions
+            } else if let Some(auto) = self
+                .isru_rescue_launcher
+                .as_mut()
+                .and_then(|launcher| self.state.isru_rescue_actions(launcher))
+            {
+                field_actions = auto;
+                &field_actions[..]
+            } else {
+                actions
+            }
+        } else if !dt.is_zero() && self.field_rescue_launcher.is_some() {
+            if manual_override_requested(actions) {
+                self.field_rescue_launcher = None;
+                actions
+            } else if let Some(auto) = self
+                .field_rescue_launcher
+                .as_mut()
+                .and_then(|launcher| self.state.field_rescue_actions(launcher))
+            {
+                field_actions = auto;
+                &field_actions[..]
+            } else {
+                actions
+            }
+        } else if !dt.is_zero() && self.rendezvous_launcher.is_some() {
+            if manual_override_requested(actions) {
+                self.rendezvous_launcher = None;
+                actions
+            } else if let Some(auto) = self
+                .rendezvous_launcher
+                .as_mut()
+                .and_then(|launcher| self.state.rendezvous_launcher_actions(launcher))
+            {
+                launcher_actions = auto;
+                &launcher_actions[..]
+            } else {
+                actions
+            }
         } else if !dt.is_zero() && self.on_foot_brains.iter().any(Option::is_some) {
             brain_actions = self.merge_on_foot_brain_actions(actions);
             &brain_actions[..]
@@ -1002,6 +1513,27 @@ impl ClientScenario for SurfaceSortieClientScenario {
         let mut text = String::new();
         if let Some(tour) = &self.tour {
             text.push_str(&tour.diagnostics());
+        }
+        if let Some(launcher) = self.launcher {
+            text.push_str(&format!("launcher_stage={:?}\n", launcher.stage()));
+        }
+        if let Some(launcher) = self.crew_launcher {
+            text.push_str(&format!("crew_launcher_stage={:?}\n", launcher.stage()));
+        }
+        if let Some(launcher) = self.rendezvous_launcher {
+            text.push_str(&format!("rendezvous_stage={:?}\n", launcher.stage()));
+        }
+        if let Some(launcher) = self.field_rescue_launcher {
+            text.push_str(&format!("field_rescue_stage={:?}\n", launcher.stage()));
+        }
+        if let Some(launcher) = self.isru_rescue_launcher {
+            text.push_str(&format!("isru_rescue_stage={:?}\n", launcher.stage()));
+        }
+        if let Some(launcher) = self.scratch_pad_launcher {
+            text.push_str(&format!("scratch_pad_stage={:?}\n", launcher.stage()));
+        }
+        if let Some(launcher) = self.foundry_launcher {
+            text.push_str(&format!("foundry_stage={:?}\n", launcher.stage()));
         }
         for player in 0..self.state.player_count() {
             let seat = player + 1;
@@ -1052,9 +1584,79 @@ impl SurfaceSortieClientScenario {
             cameras,
             starfield: None,
             tank_control_lab: false,
+            auto_escape: false,
+            auto_crewed_escape: false,
+            auto_rendezvous: false,
+            auto_field_rescue: false,
+            auto_isru_rescue: false,
+            auto_scratch_pad: false,
+            auto_foundry: false,
+            launcher: None,
+            crew_launcher: None,
+            rendezvous_launcher: None,
+            field_rescue_launcher: None,
+            isru_rescue_launcher: None,
+            scratch_pad_launcher: None,
+            foundry_launcher: None,
             tour: None,
             on_foot_brains: (0..player_count).map(|_| None).collect(),
         }
+    }
+
+    fn new_auto_escape(state: SurfaceSortieState) -> Self {
+        let launcher = state.launch_controller();
+        let mut host = Self::new(state);
+        host.auto_escape = true;
+        host.launcher = launcher;
+        host
+    }
+
+    fn new_auto_crewed_escape(state: SurfaceSortieState) -> Self {
+        let crew_launcher = state.crew_launch_controller();
+        let mut host = Self::new(state);
+        host.auto_crewed_escape = true;
+        host.crew_launcher = crew_launcher;
+        host
+    }
+
+    fn new_auto_rendezvous(state: SurfaceSortieState) -> Self {
+        let rendezvous_launcher = state.rendezvous_controller();
+        let mut host = Self::new(state);
+        host.auto_rendezvous = true;
+        host.rendezvous_launcher = rendezvous_launcher;
+        host
+    }
+
+    fn new_auto_field_rescue(state: SurfaceSortieState) -> Self {
+        let field_rescue_launcher = state.field_rescue_controller();
+        let mut host = Self::new(state);
+        host.auto_field_rescue = true;
+        host.field_rescue_launcher = field_rescue_launcher;
+        host
+    }
+
+    fn new_auto_isru_rescue(state: SurfaceSortieState) -> Self {
+        let isru_rescue_launcher = state.isru_rescue_controller();
+        let mut host = Self::new(state);
+        host.auto_isru_rescue = true;
+        host.isru_rescue_launcher = isru_rescue_launcher;
+        host
+    }
+
+    fn new_auto_scratch_pad(state: SurfaceSortieState) -> Self {
+        let scratch_pad_launcher = state.scratch_pad_controller();
+        let mut host = Self::new(state);
+        host.auto_scratch_pad = true;
+        host.scratch_pad_launcher = scratch_pad_launcher;
+        host
+    }
+
+    fn new_auto_foundry(state: SurfaceSortieState) -> Self {
+        let foundry_launcher = state.foundry_controller();
+        let mut host = Self::new(state);
+        host.auto_foundry = true;
+        host.foundry_launcher = foundry_launcher;
+        host
     }
 
     fn with_settings_brains(self, settings: &Settings) -> Self {
@@ -1209,7 +1811,8 @@ impl SurfaceSortieClientScenario {
         let mut frames = Vec::with_capacity(count * 2 + 1);
         for &viewer in &visible {
             let viewed = self.state.spectate_target(viewer).unwrap_or(viewer);
-            let mut camera = self.cameras[viewer].displayed(aspect);
+            let player_camera = &self.cameras[viewer];
+            let mut camera = player_camera.displayed(aspect);
             if self.tour.is_some() && aspect > 0. {
                 // Keep the full log in view when the pilot turns away
                 // from the hatch, even on a narrow portrait display.
@@ -1239,7 +1842,7 @@ impl SurfaceSortieClientScenario {
                 ),
             };
             if let Some(stars) = &self.starfield {
-                stars.draw(&mut frame, aspect);
+                stars.draw(&mut frame, aspect, player_camera.sky_anchor());
             }
             frames.push(frame);
         }
@@ -1252,14 +1855,47 @@ impl SurfaceSortieClientScenario {
                 frames[pane_idx].camera,
             ));
         }
+        let auto_launch = self
+            .launcher
+            .map(|l| hud::AutoLaunchOverlay::Small(l.stage()))
+            .or_else(|| {
+                self.crew_launcher
+                    .map(|l| hud::AutoLaunchOverlay::Crew(l.stage()))
+            })
+            .or_else(|| {
+                self.rendezvous_launcher
+                    .map(|l| hud::AutoLaunchOverlay::Rendezvous(l.stage()))
+            });
         frames.push(hud::frame_for_seats(
             &self.state,
             viewport,
             &visible,
             self.tour.as_deref(),
+            auto_launch,
         ));
         frames
     }
+}
+
+fn manual_override_requested(actions: &[Action]) -> bool {
+    actions.iter().any(|action| {
+        if let Some((_, pilot)) = SurfaceSortieAction::decode(action) {
+            return pilot.horizontal != 0.0
+                || pilot.primary_held
+                || pilot.brake_held
+                || pilot.interact_held;
+        }
+        if let Some((_, wing)) = SurfaceWingAction::decode(action) {
+            return wing.closed;
+        }
+        if let Some((_, impact)) = SurfaceImpactAction::decode(action) {
+            return impact.held;
+        }
+        if let Some((_, mining)) = SurfaceMiningAction::decode(action) {
+            return mining.held || mining.cycle || mining.aim.length_squared() > 0.01;
+        }
+        false
+    })
 }
 
 /// The controls a sortie reads for each update. The layout is fixed when it
@@ -1334,7 +1970,753 @@ mod hud;
 mod tests {
     use super::*;
     use crate::input::{GameKey, GamepadInput, GamepadSeatInput};
+    use scenario_spacewars::surface_sortie::{CrewLaunchStage, LaunchStage, RendezvousStage};
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn launch_shares_the_tool_and_valve_between_keyboard_and_pad() {
+        let viewport = Viewport::new(800., 480.);
+        let mut scenario = LAUNCH_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-launch");
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        input.press(GameKey::P1Wing);
+        for tick in 0..60 {
+            if tick == 30 {
+                input.release(GameKey::P1Wing);
+                pads.borrow_mut().set_seat(
+                    0,
+                    GamepadSeatInput {
+                        connected: true,
+                        right_bumper: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+        }
+        assert!(host.state.launch(0).unwrap().guides[1].is_some());
+        for pad in [false, true] {
+            pads.borrow_mut().set_seat(
+                0,
+                GamepadSeatInput {
+                    connected: pad,
+                    west: pad,
+                    ..Default::default()
+                },
+            );
+            if !pad {
+                input.press(GameKey::P1Cannon);
+            }
+            let actions = host.map_input(&mut input, false);
+            assert!(
+                actions
+                    .iter()
+                    .find_map(SurfaceImpactAction::decode)
+                    .unwrap()
+                    .1
+                    .held
+            );
+            assert!(
+                !actions
+                    .iter()
+                    .find_map(SurfaceMiningAction::decode)
+                    .unwrap()
+                    .1
+                    .held
+            );
+            assert_eq!(
+                actions
+                    .iter()
+                    .find_map(SurfaceSortieAction::decode)
+                    .unwrap()
+                    .1,
+                SurfaceSortieAction::default()
+            );
+            input.release(GameKey::P1Cannon);
+        }
+        let restarted = LAUNCH_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn escape_shares_the_tool_and_valve_between_keyboard_and_pad() {
+        let viewport = Viewport::new(800., 480.);
+        let mut scenario = ESCAPE_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-escape");
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let start = host.state.launch(0).unwrap();
+        assert!(start.tank.is_some());
+        assert_eq!(start.remaining, 0.0);
+        assert_eq!(start.feedstock_count, 2);
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        input.press(GameKey::P1Wing);
+        for tick in 0..60 {
+            if tick == 30 {
+                input.release(GameKey::P1Wing);
+                pads.borrow_mut().set_seat(
+                    0,
+                    GamepadSeatInput {
+                        connected: true,
+                        right_bumper: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+        }
+        assert!(host.state.launch(0).unwrap().guides[1].is_some());
+        let restarted = ESCAPE_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn escape_auto_registers_runs_launcher_and_yields_to_manual_input() {
+        let viewport = Viewport::new(800., 480.);
+        let mut scenario = ESCAPE_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-escape-auto");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("launcher_stage=PegStop")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+
+        // Hands-free stepping drives the stop peg autonomously via Launcher.
+        for _ in 0..90 {
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+        }
+        assert!(host.launcher.is_some());
+        assert!(
+            host.state.launch(0).unwrap().guides[1].is_some(),
+            "spacewars-escape-auto should peg the stop unassisted"
+        );
+        assert_ne!(host.launcher.unwrap().stage(), LaunchStage::PegStop);
+
+        // Any manual control yields control cleanly while keeping the auto registration for R-restart.
+        input.press(GameKey::P1TurnLeft);
+        let actions = host.map_input(&mut input, false);
+        host.step(&actions, Duration::from_nanos(16_666_667));
+        assert!(host.launcher.is_none());
+        assert_eq!(host.registration().id, "spacewars-escape-auto");
+        assert!(!host.runtime_diagnostics().contains("launcher_stage="));
+
+        let restarted = ESCAPE_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn crewed_escape_registers_maps_controls_and_renders() {
+        let viewport = Viewport::new(800., 480.);
+        let mut scenario = CREWED_ESCAPE_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-crewed-escape");
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let start = host.state.heavy_launch(0).unwrap();
+        assert!(!start.sled_locked);
+        assert!(!start.mounted);
+        assert!(!start.harnessed);
+        assert_eq!(start.tank.fuel, 0.0);
+        assert_eq!(start.feedstock_count, 2);
+
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        for pad in [false, true] {
+            pads.borrow_mut().set_seat(
+                0,
+                GamepadSeatInput {
+                    connected: pad,
+                    right_bumper: pad,
+                    west: pad,
+                    ..Default::default()
+                },
+            );
+            if !pad {
+                input.press(GameKey::P1Wing);
+                input.press(GameKey::P1Cannon);
+            }
+            let actions = host.map_input(&mut input, false);
+            assert!(
+                actions
+                    .iter()
+                    .find_map(SurfaceWingAction::decode)
+                    .unwrap()
+                    .1
+                    .closed
+            );
+            assert!(
+                actions
+                    .iter()
+                    .find_map(SurfaceImpactAction::decode)
+                    .unwrap()
+                    .1
+                    .held
+            );
+            input.release(GameKey::P1Wing);
+            input.release(GameKey::P1Cannon);
+        }
+
+        let restarted = CREWED_ESCAPE_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn crewed_escape_auto_registers_runs_crew_launcher_and_yields_to_manual_input() {
+        let viewport = Viewport::new(800., 480.);
+        let mut scenario = CREWED_ESCAPE_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-crewed-escape-auto");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("crew_launcher_stage=ApproachSled")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+
+        // Hands-free stepping rolls the 135 kg booster over the pit and locks the crawler sled.
+        for _ in 0..420 {
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+        }
+        assert!(host.crew_launcher.is_some());
+        assert!(
+            host.state.heavy_launch(0).unwrap().sled_locked,
+            "spacewars-crewed-escape-auto should roll and lock the sled unassisted"
+        );
+        assert_ne!(
+            host.crew_launcher.unwrap().stage(),
+            CrewLaunchStage::ApproachSled
+        );
+
+        // Any manual control yields cleanly while keeping the auto registration for R-restart.
+        input.press(GameKey::P1TurnLeft);
+        let actions = host.map_input(&mut input, false);
+        host.step(&actions, Duration::from_nanos(16_666_667));
+        assert!(host.crew_launcher.is_none());
+        assert_eq!(host.registration().id, "spacewars-crewed-escape-auto");
+        assert!(!host.runtime_diagnostics().contains("crew_launcher_stage="));
+
+        let restarted = CREWED_ESCAPE_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn rendezvous_registers_maps_controls_and_renders_orbiting_starship() {
+        let viewport = Viewport::new(800., 480.);
+        let mut scenario = RENDEZVOUS_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-rendezvous");
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let start = host.state.heavy_launch(0).unwrap();
+        assert!(start.orbital_target);
+        assert!(start.target_ship.is_some());
+        assert!(!start.boarded);
+        assert!(!start.sled_locked);
+
+        let restarted = RENDEZVOUS_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn rendezvous_auto_registers_advances_and_yields_to_manual_input() {
+        let viewport = Viewport::new(800., 480.);
+        let mut scenario = RENDEZVOUS_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-rendezvous-auto");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("rendezvous_stage=Assemble(ApproachSled)")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+
+        for _ in 0..420 {
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+        }
+        assert!(host.rendezvous_launcher.is_some());
+        assert!(host.state.heavy_launch(0).unwrap().sled_locked);
+        assert_ne!(
+            host.rendezvous_launcher.unwrap().stage(),
+            RendezvousStage::Assemble(CrewLaunchStage::ApproachSled)
+        );
+
+        // Any manual control yields immediately while preserving R-restart.
+        input.press(GameKey::P1TurnRight);
+        let actions = host.map_input(&mut input, false);
+        host.step(&actions, Duration::from_nanos(16_666_667));
+        assert!(host.rendezvous_launcher.is_none());
+        assert_eq!(host.registration().id, "spacewars-rendezvous-auto");
+        assert!(!host.runtime_diagnostics().contains("rendezvous_stage="));
+
+        let restarted = RENDEZVOUS_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn field_rescue_registers_excavates_and_yields_to_manual_input() {
+        let viewport = Viewport::new(800., 480.);
+        let manual = FIELD_RESCUE_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(manual.registration().id, "spacewars-field-rescue");
+        assert!(!manual.render_frames(viewport).is_empty());
+
+        let mut scenario = FIELD_RESCUE_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-field-rescue-auto");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("field_rescue_stage=AnchorLeftSill")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        assert_eq!(host.state.mining_observation(0).unwrap().removed_cells, 0);
+        assert_eq!(host.state.heavy_launch(0).unwrap().sills, [None, None]);
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+
+        for _ in 0..900 {
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+            if host
+                .state
+                .heavy_launch(0)
+                .is_some_and(|obs| obs.sills[0].is_some() && obs.sills[1].is_some())
+                && host
+                    .state
+                    .mining_observation(0)
+                    .is_some_and(|m| m.removed_cells > 0)
+            {
+                break;
+            }
+        }
+        assert!(host.field_rescue_launcher.is_some());
+        let obs = host.state.heavy_launch(0).unwrap();
+        assert!(
+            obs.sills[0].is_some() && obs.sills[1].is_some(),
+            "spacewars-field-rescue-auto should anchor both rail sills unassisted"
+        );
+        assert!(
+            host.state.mining_observation(0).unwrap().removed_cells > 0,
+            "spacewars-field-rescue-auto should mine real rock cells unassisted"
+        );
+
+        // Any manual control yields immediately while preserving R-restart.
+        input.press(GameKey::P1TurnLeft);
+        let actions = host.map_input(&mut input, false);
+        host.step(&actions, Duration::from_nanos(16_666_667));
+        assert!(host.field_rescue_launcher.is_none());
+        assert_eq!(host.registration().id, "spacewars-field-rescue-auto");
+        assert!(!host.runtime_diagnostics().contains("field_rescue_stage="));
+
+        let restarted = FIELD_RESCUE_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn isru_rescue_registers_anchors_and_yields_to_manual_input() {
+        let viewport = Viewport::new(800., 480.);
+        let manual = ISRU_RESCUE_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(manual.registration().id, "spacewars-isru-rescue");
+        assert!(!manual.render_frames(viewport).is_empty());
+
+        let mut scenario = ISRU_RESCUE_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-isru-rescue-auto");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("isru_rescue_stage=AnchorLeftSill")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        assert_eq!(host.state.mining_observation(0).unwrap().removed_cells, 0);
+        let start_obs = host.state.heavy_launch(0).unwrap();
+        assert!(start_obs.isru_mode);
+        assert_eq!(start_obs.feedstock_count, 0);
+        assert!(!start_obs.tank_on_gantry);
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+
+        for _ in 0..900 {
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+            if host
+                .state
+                .heavy_launch(0)
+                .is_some_and(|obs| obs.sills[0].is_some() && obs.sills[1].is_some())
+                && host
+                    .state
+                    .mining_observation(0)
+                    .is_some_and(|m| m.removed_cells > 0)
+            {
+                break;
+            }
+        }
+        assert!(host.isru_rescue_launcher.is_some());
+        let obs = host.state.heavy_launch(0).unwrap();
+        assert!(obs.sills[0].is_some() && obs.sills[1].is_some());
+        assert!(host.state.mining_observation(0).unwrap().removed_cells > 0);
+
+        // Any manual control yields immediately while preserving R-restart.
+        input.press(GameKey::P1TurnLeft);
+        let actions = host.map_input(&mut input, false);
+        host.step(&actions, Duration::from_nanos(16_666_667));
+        assert!(host.isru_rescue_launcher.is_none());
+        assert_eq!(host.registration().id, "spacewars-isru-rescue-auto");
+        assert!(!host.runtime_diagnostics().contains("isru_rescue_stage="));
+
+        let restarted = ISRU_RESCUE_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn scratch_pad_registers_erects_and_yields_to_manual_input() {
+        let viewport = Viewport::new(800., 480.);
+        let manual = SCRATCH_PAD_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(manual.registration().id, "spacewars-scratch-pad");
+        assert!(!manual.render_frames(viewport).is_empty());
+
+        let mut scenario = SCRATCH_PAD_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-scratch-pad-auto");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("scratch_pad_stage=AnchorLeftSill")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let start_obs = host.state.heavy_launch(0).unwrap();
+        assert!(start_obs.scratch_pad);
+        assert_eq!(start_obs.piers, [None, None]);
+        assert!(!start_obs.deck_bolted);
+        assert_eq!(start_obs.feedstock_count, 0);
+
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        for _ in 0..700 {
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+            if host
+                .state
+                .heavy_launch(0)
+                .is_some_and(|obs| obs.sills[0].is_some() && obs.sills[1].is_some())
+            {
+                break;
+            }
+        }
+        assert!(host.scratch_pad_launcher.is_some());
+        let obs = host.state.heavy_launch(0).unwrap();
+        assert!(obs.sills[0].is_some() && obs.sills[1].is_some());
+
+        input.press(GameKey::P1TurnLeft);
+        let actions = host.map_input(&mut input, false);
+        host.step(&actions, Duration::from_nanos(16_666_667));
+        assert!(host.scratch_pad_launcher.is_none());
+        assert_eq!(host.registration().id, "spacewars-scratch-pad-auto");
+        assert!(!host.runtime_diagnostics().contains("scratch_pad_stage="));
+
+        let restarted = SCRATCH_PAD_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn foundry_registers_anchors_and_yields_to_manual_input() {
+        let viewport = Viewport::new(800., 480.);
+        let manual = FOUNDRY_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(manual.registration().id, "spacewars-foundry");
+        assert!(!manual.render_frames(viewport).is_empty());
+
+        let mut scenario = FOUNDRY_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-foundry-auto");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("foundry_stage=AnchorFoundry")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let start_obs = host.state.heavy_launch(0).unwrap();
+        let start_foundry = start_obs.foundry.expect("foundry observation");
+        assert!(!start_foundry.anchored);
+        assert!(!start_obs.tank_cast);
+        assert_eq!(start_obs.piers, [None, None]);
+        assert!(!start_obs.deck_bolted);
+        assert_eq!(start_obs.feedstock_count, 0);
+
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        for _ in 0..400 {
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+            if host.state.heavy_launch(0).is_some_and(|obs| {
+                obs.foundry.is_some_and(|f| f.anchored) && obs.sills[0].is_some()
+            }) {
+                break;
+            }
+        }
+        assert!(host.foundry_launcher.is_some());
+        let obs = host.state.heavy_launch(0).unwrap();
+        assert!(obs.foundry.unwrap().anchored);
+        assert!(obs.sills[0].is_some());
+
+        input.press(GameKey::P1TurnLeft);
+        let actions = host.map_input(&mut input, false);
+        host.step(&actions, Duration::from_nanos(16_666_667));
+        assert!(host.foundry_launcher.is_none());
+        assert_eq!(host.registration().id, "spacewars-foundry-auto");
+        assert!(!host.runtime_diagnostics().contains("foundry_stage="));
+
+        let restarted = FOUNDRY_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
 
     #[test]
     fn workshop_shares_the_tool_and_valve_between_keyboard_and_pad() {

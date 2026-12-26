@@ -1,7 +1,7 @@
 //! Resolve four neighboring cells together. Cells and joints retain the
 //! (x, y) order of Mesh::trace, including the order in which cracks spend work.
 use super::*;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use wide::f32x4 as Four;
 
 const FLAG_OPEN: u8 = 0x40;
@@ -10,6 +10,12 @@ const FLAG_SPECIAL: u8 = 0x80;
 #[cfg(test)]
 thread_local! {
     pub(super) static TEST_INJECT_WAVE_PANIC: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    pub(super) static TEST_FORCE_FALLBACK_AFTER_STEP: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(usize::MAX) };
+    pub(super) static TEST_PARALLEL_JOIN_RUNS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    pub(super) static TEST_PARALLEL_BREAKS_RESOLVED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 const Z: f32 = 0.0;
@@ -353,6 +359,9 @@ pub(super) struct ContactProjection {
     pub inertia: f32,
 }
 
+#[repr(align(64))]
+struct CachePadded<T>(T);
+
 pub(super) struct Wave {
     slots: Vec<(usize, usize)>,
     cells: Vec<Cells>,
@@ -371,6 +380,8 @@ pub(super) struct Wave {
     cells_next: Vec<Cells>,
     peaks_next: Vec<Four>,
     from_left_r: Vec<Incoming>,
+    seam_pos: Vec<u16>,
+    seam_right: Vec<Response>,
     par_split: Option<(usize, Vec<usize>)>,
 }
 
@@ -441,6 +452,15 @@ impl Wave {
         }
         let ring_len = (max_delta + 1).next_power_of_two();
         let par_split = find_parallel_split(&compact);
+        let (seam_pos, seam_right) = if let Some((mid, ref seam)) = par_split {
+            let mut pos = vec![u16::MAX; mid];
+            for (k, &strip) in seam.iter().enumerate() {
+                pos[strip] = k as u16;
+            }
+            (pos, vec![Response::default(); seam.len()])
+        } else {
+            (Vec::new(), Vec::new())
+        };
         Self {
             slots,
             cells,
@@ -454,6 +474,8 @@ impl Wave {
             cells_next: Vec::new(),
             peaks_next: Vec::new(),
             from_left_r: Vec::new(),
+            seam_pos,
+            seam_right,
             par_split,
         }
     }
@@ -478,6 +500,7 @@ impl Wave {
         self.cells[i].set(lane, node);
     }
 
+    #[cfg(test)]
     pub fn take_peak(&mut self, index: usize) -> f32 {
         let (i, lane) = self.slots[index];
         std::mem::take(&mut self.peaks[i].as_mut_array()[lane])
@@ -509,12 +532,13 @@ impl Wave {
         open: &mut BTreeSet<Edge>,
     ) {
         if is_exact_pow2(step.mass) {
-            self.transmit_step::<false, true>(links, step, ms, burst, open);
+            self.transmit_step::<false, true, true>(links, step, ms, burst, open);
         } else {
-            self.transmit_step::<false, false>(links, step, ms, burst, open);
+            self.transmit_step::<false, false, true>(links, step, ms, burst, open);
         }
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn run_steps(
         &mut self,
@@ -527,84 +551,209 @@ impl Wave {
         burst: &mut Burst,
         open: &mut BTreeSet<Edge>,
     ) {
-        let pow2_mass = is_exact_pow2(step.mass);
-        if count > 0 && self.par_split.is_some() && engine_core::parallel::enabled() {
-            if pow2_mass {
-                self.run_steps_parallel::<true>(
-                    links,
-                    step,
-                    contact,
-                    first_step,
-                    count,
-                    total_steps,
-                    burst,
-                    open,
-                );
-            } else {
-                self.run_steps_parallel::<false>(
-                    links,
-                    step,
-                    contact,
-                    first_step,
-                    count,
-                    total_steps,
-                    burst,
-                    open,
-                );
-            }
-            return;
-        }
-        self.run_steps_seq(
+        self.run_frames_inner(
             links,
             step,
             contact,
             first_step,
             count,
+            1,
             total_steps,
-            pow2_mass,
             burst,
             open,
+            |_, _| {},
         );
     }
 
+    /// Run all `frames` intervals of `interval` steps inside a single parallel
+    /// region so the helper thread stays hot across frame boundaries without
+    /// repeated condvar wakeups, falling back sequentially only on fracturing
+    /// steps.
     #[allow(clippy::too_many_arguments)]
-    fn run_steps_seq(
+    pub fn run_all_frames(
+        &mut self,
+        cells: &[CellCoord],
+        field: &Terrain,
+        links: &[Joint],
+        step: Step,
+        contact: ContactProjection,
+        interval: usize,
+        frames: usize,
+        total_steps: usize,
+        burst: &mut Burst,
+        open: &mut BTreeSet<Edge>,
+    ) {
+        let mut frame_bufs: Vec<Vec<(Vec2, f32)>> = Vec::with_capacity(frames);
+        self.run_frames_inner(
+            links,
+            step,
+            contact,
+            1,
+            interval,
+            frames,
+            total_steps,
+            burst,
+            open,
+            |peaks, slots| {
+                frame_bufs.push(
+                    cells
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, &c)| {
+                            let (strip, lane) = slots[i];
+                            let load = std::mem::take(&mut peaks[strip].as_mut_array()[lane]);
+                            (load.abs() > 0.0001).then(|| (field.cell_center(c), load))
+                        })
+                        .collect(),
+                );
+            },
+        );
+        burst.frames.extend(frame_bufs);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_frames_inner(
         &mut self,
         links: &[Joint],
         step: Step,
         contact: ContactProjection,
         first_step: usize,
-        count: usize,
+        interval: usize,
+        frames: usize,
+        total_steps: usize,
+        burst: &mut Burst,
+        open: &mut BTreeSet<Edge>,
+        mut on_frame: impl FnMut(&mut [Four], &[(usize, usize)]) + Send,
+    ) {
+        let pow2_mass = is_exact_pow2(step.mass);
+        let total_count = interval * frames;
+        if total_count > 0 && self.par_split.is_some() && engine_core::parallel::enabled() {
+            if pow2_mass {
+                self.run_frames_parallel::<true>(
+                    links,
+                    step,
+                    contact,
+                    first_step,
+                    interval,
+                    total_count,
+                    total_steps,
+                    burst,
+                    open,
+                    &mut on_frame,
+                );
+            } else {
+                self.run_frames_parallel::<false>(
+                    links,
+                    step,
+                    contact,
+                    first_step,
+                    interval,
+                    total_count,
+                    total_steps,
+                    burst,
+                    open,
+                    &mut on_frame,
+                );
+            }
+            return;
+        }
+        self.run_frames_seq(
+            links,
+            step,
+            contact,
+            first_step,
+            0,
+            interval,
+            total_count,
+            total_steps,
+            pow2_mass,
+            burst,
+            open,
+            &mut on_frame,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_frames_seq(
+        &mut self,
+        links: &[Joint],
+        step: Step,
+        contact: ContactProjection,
+        first_step: usize,
+        step_offset: usize,
+        interval: usize,
+        total_count: usize,
         total_steps: usize,
         pow2_mass: bool,
         burst: &mut Burst,
         open: &mut BTreeSet<Edge>,
+        on_frame: &mut (impl FnMut(&mut [Four], &[(usize, usize)]) + Send),
     ) {
-        for s in 0..count {
-            let cur_step = first_step + s;
+        let mut can_break = refresh_min_prices(
+            &mut self.compact,
+            &self.full_faces,
+            burst.fracture,
+            burst.work,
+        );
+        for k in 0..total_count {
+            let cur_step = first_step + k;
             let ms = cur_step as f32 * step.dt * 1000.;
             self.apply_contact(contact);
             let drift_next = cur_step < total_steps;
-            match (drift_next, pow2_mass) {
-                (true, true) => self.transmit_step::<true, true>(links, step, ms, burst, open),
-                (false, true) => self.transmit_step::<false, true>(links, step, ms, burst, open),
-                (true, false) => self.transmit_step::<true, false>(links, step, ms, burst, open),
-                (false, false) => self.transmit_step::<false, false>(links, step, ms, burst, open),
+            let prev_breaks = burst.breaks.len();
+            match (drift_next, pow2_mass, can_break) {
+                (true, true, true) => {
+                    self.transmit_step::<true, true, true>(links, step, ms, burst, open)
+                }
+                (false, true, true) => {
+                    self.transmit_step::<false, true, true>(links, step, ms, burst, open)
+                }
+                (true, false, true) => {
+                    self.transmit_step::<true, false, true>(links, step, ms, burst, open)
+                }
+                (false, false, true) => {
+                    self.transmit_step::<false, false, true>(links, step, ms, burst, open)
+                }
+                (true, true, false) => {
+                    self.transmit_step::<true, true, false>(links, step, ms, burst, open)
+                }
+                (false, true, false) => {
+                    self.transmit_step::<false, true, false>(links, step, ms, burst, open)
+                }
+                (true, false, false) => {
+                    self.transmit_step::<true, false, false>(links, step, ms, burst, open)
+                }
+                (false, false, false) => {
+                    self.transmit_step::<false, false, false>(links, step, ms, burst, open)
+                }
+            }
+            if can_break && burst.breaks.len() != prev_breaks {
+                can_break = refresh_min_prices(
+                    &mut self.compact,
+                    &self.full_faces,
+                    burst.fracture,
+                    burst.work,
+                );
+            }
+            if interval > 0 && (step_offset + k + 1).is_multiple_of(interval) {
+                on_frame(&mut self.peaks, &self.slots);
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_steps_parallel<const POW2_MASS: bool>(
+    fn run_frames_parallel<const POW2_MASS: bool>(
         &mut self,
         links: &[Joint],
         step: Step,
         contact: ContactProjection,
         first_step: usize,
-        count: usize,
+        interval: usize,
+        total_count: usize,
         total_steps: usize,
         burst: &mut Burst,
         open: &mut BTreeSet<Edge>,
+        on_frame: &mut (impl FnMut(&mut [Four], &[(usize, usize)]) + Send),
     ) {
         let n = self.compact.len();
         if self.cells_next.len() != n {
@@ -613,150 +762,281 @@ impl Wave {
             self.from_left_r
                 .resize(self.ring_mask + 1, Incoming::default());
         }
-        let mut s = 0usize;
-        while s < count {
-            let Some((mid, seam)) = self.par_split.as_ref() else {
-                break;
-            };
-            let mid = *mid;
-            let go = AtomicUsize::new(0);
-            let done = AtomicUsize::new(0);
-            let step_flags = AtomicU8::new(0);
-            let worker_hit = AtomicBool::new(false);
+        let Some((mid, seam)) = self.par_split.as_ref() else {
+            self.run_frames_seq(
+                links,
+                step,
+                contact,
+                first_step,
+                0,
+                interval,
+                total_count,
+                total_steps,
+                POW2_MASS,
+                burst,
+                open,
+                on_frame,
+            );
+            return;
+        };
+        let mid = *mid;
+        let initial_can_break = refresh_min_prices(
+            &mut self.compact,
+            &self.full_faces,
+            burst.fracture,
+            burst.work,
+        );
 
-            #[derive(Copy, Clone)]
-            struct WavePtrs {
-                cells: [*mut Cells; 2],
-                peaks: [*mut Four; 2],
-                fl_l: *mut Incoming,
-                fl_r: *mut Incoming,
-                compact: *const CompactStrip,
-                full: *const [Faces; 2],
+        #[cfg(test)]
+        let force_fallback_after = TEST_FORCE_FALLBACK_AFTER_STEP.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let force_fallback_after = usize::MAX;
+
+        if force_fallback_after == 0 {
+            self.run_frames_seq(
+                links,
+                step,
+                contact,
+                first_step,
+                0,
+                interval,
+                total_count,
+                total_steps,
+                POW2_MASS,
+                burst,
+                open,
+                on_frame,
+            );
+            return;
+        }
+
+        // Separate Thread 0 and Thread 1 atomics onto distinct 64-byte
+        // cache lines to eliminate false sharing across step barriers.
+        let go = CachePadded((AtomicUsize::new(0), AtomicU8::new(0), AtomicU32::new(0)));
+        let done = CachePadded((AtomicUsize::new(0), AtomicBool::new(false)));
+
+        #[derive(Copy, Clone)]
+        struct WavePtrs {
+            cells: [*mut Cells; 2],
+            peaks: [*mut Four; 2],
+            fl_l: *mut Incoming,
+            fl_r: *mut Incoming,
+            compact: *mut CompactStrip,
+            full: *mut [Faces; 2],
+            seam_pos: *const u16,
+            seam_right: *mut Response,
+        }
+        // SAFETY: Thread 0 exclusively writes `dst[1..mid]`, `fl_l`, and
+        // `seam_right`, while Thread 1 exclusively writes `dst[mid..n]` and
+        // `fl_r`. Both only read `src[0..n]`, `compact`, and `full` during
+        // the parallel region; Thread 0 updates `src` (contact), `fl_r`
+        // (seam), `compact`/`full` (in-place fracturing step), and `peaks`
+        // (on frame boundaries) strictly while Thread 1 is parked before
+        // `go.0.0.store(seq, Release)` and inspects results only after
+        // `done.0.0.load(Acquire) == seq`.
+        unsafe impl Send for WavePtrs {}
+        unsafe impl Sync for WavePtrs {}
+
+        let ptrs = WavePtrs {
+            cells: [self.cells.as_mut_ptr(), self.cells_next.as_mut_ptr()],
+            peaks: [self.peaks.as_mut_ptr(), self.peaks_next.as_mut_ptr()],
+            fl_l: self.from_left.as_mut_ptr(),
+            fl_r: self.from_left_r.as_mut_ptr(),
+            compact: self.compact.as_mut_ptr(),
+            full: self.full_faces.as_mut_ptr(),
+            seam_pos: self.seam_pos.as_ptr(),
+            seam_right: self.seam_right.as_mut_ptr(),
+        };
+        let ring_mask = self.ring_mask;
+        let ring_len = ring_mask + 1;
+        let base_k = self.base_k;
+        let slots: &[(usize, usize)] = &self.slots;
+        let strip_joints: &[std::ops::Range<usize>] = &self.strip_joints;
+        let seam_slice: &[usize] = seam;
+        let work = burst.work;
+        #[cfg(test)]
+        let inject_panic = TEST_INJECT_WAVE_PANIC.with(std::cell::Cell::get);
+
+        struct FinishGuard<'a>(&'a AtomicUsize);
+        impl Drop for FinishGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(usize::MAX, Ordering::Release);
             }
-            // SAFETY: Thread 0 exclusively writes `dst[1..mid]` and `fl_l`,
-            // while Thread 1 exclusively writes `dst[mid..n]` and `fl_r`. Both
-            // only read `src[0..n]`, `compact`, and `full` during the parallel
-            // region; Thread 0 updates `src` (contact) and `fl_r` (seam) only
-            // before `go.store(seq, Release)` and inspects results only after
-            // `done.load(Acquire) == seq`.
-            unsafe impl Send for WavePtrs {}
-            unsafe impl Sync for WavePtrs {}
-
-            let ptrs = WavePtrs {
-                cells: [self.cells.as_mut_ptr(), self.cells_next.as_mut_ptr()],
-                peaks: [self.peaks.as_mut_ptr(), self.peaks_next.as_mut_ptr()],
-                fl_l: self.from_left.as_mut_ptr(),
-                fl_r: self.from_left_r.as_mut_ptr(),
-                compact: self.compact.as_ptr(),
-                full: self.full_faces.as_ptr(),
-            };
-            let ring_mask = self.ring_mask;
-            let base_k = self.base_k;
-            let slots: &[(usize, usize)] = &self.slots;
-            let seam_slice: &[usize] = seam;
-            let fracture = burst.fracture;
-            let work = burst.work;
-            #[cfg(test)]
-            let inject_panic = TEST_INJECT_WAVE_PANIC.with(std::cell::Cell::get);
-
-            struct FinishGuard<'a>(&'a AtomicUsize);
-            impl Drop for FinishGuard<'_> {
-                fn drop(&mut self) {
+        }
+        struct WorkerAbortGuard<'a>(&'a AtomicUsize, bool);
+        impl Drop for WorkerAbortGuard<'_> {
+            fn drop(&mut self) {
+                if !self.1 {
                     self.0.store(usize::MAX, Ordering::Release);
                 }
             }
-            struct WorkerAbortGuard<'a>(&'a AtomicUsize, bool);
-            impl Drop for WorkerAbortGuard<'_> {
-                fn drop(&mut self) {
-                    if !self.1 {
-                        self.0.store(usize::MAX, Ordering::Release);
-                    }
-                }
-            }
+        }
 
-            let joined = engine_core::parallel::try_join(
-                || {
-                    let ptrs = ptrs;
-                    let _finish = FinishGuard(&go);
-                    let mut src_idx = 0usize;
-                    let mut seq = 0usize;
-                    let mut cur_s = s;
-                    let mut broke = false;
-                    while cur_s < count {
-                        let cur_step = first_step + cur_s;
-                        let drift_next = cur_step < total_steps;
-                        let dst_idx = src_idx ^ 1;
-                        // SAFETY: `Thread 1` is parked at the `go` barrier and
-                        // does not read `src_idx` or `fl_r` until `go` advances.
-                        unsafe {
-                            apply_contact_ptr(ptrs.cells[src_idx], slots, contact);
-                            if seed_seam(
+        let joined = engine_core::parallel::try_join(
+            || {
+                #[cfg(test)]
+                TEST_PARALLEL_JOIN_RUNS.with(|c| c.set(c.get() + 1));
+                let ptrs = ptrs;
+                let _finish = FinishGuard(&go.0.0);
+                let mut src_idx = 0usize;
+                let mut seq = 0usize;
+                let mut cur_s = 0usize;
+                let mut can_break = initial_can_break;
+                while cur_s < total_count {
+                    if cur_s >= force_fallback_after {
+                        break;
+                    }
+                    let cur_step = first_step + cur_s;
+                    let drift_next = cur_step < total_steps;
+                    let dst_idx = src_idx ^ 1;
+                    let fracture = burst.fracture;
+                    // SAFETY: Thread 1 is parked at `go` and does not read
+                    // `src_idx`, `fl_r`, `compact`, `full`, or `seam_right`
+                    // until `go` advances.
+                    let seam_broke = unsafe {
+                        apply_contact_ptr(ptrs.cells[src_idx], slots, contact);
+                        if can_break {
+                            seed_seam::<true>(
                                 seam_slice,
                                 ptrs.cells[src_idx],
                                 ptrs.compact,
                                 ptrs.full,
                                 ptrs.fl_r,
+                                ptrs.seam_right,
                                 ring_mask,
                                 base_k,
                                 step,
                                 fracture,
                                 work,
-                            ) {
-                                broke = true;
-                                break;
-                            }
+                            )
+                        } else {
+                            seed_seam::<false>(
+                                seam_slice,
+                                ptrs.cells[src_idx],
+                                ptrs.compact,
+                                ptrs.full,
+                                ptrs.fl_r,
+                                ptrs.seam_right,
+                                ring_mask,
+                                base_k,
+                                step,
+                                fracture,
+                                work,
+                            )
                         }
+                    };
+                    let broke = if seam_broke {
+                        true
+                    } else {
                         seq += 1;
-                        step_flags.store(
-                            (src_idx as u8) | ((drift_next as u8) << 1),
+                        go.0.1.store(
+                            (src_idx as u8) | ((drift_next as u8) << 1) | ((can_break as u8) << 2),
                             Ordering::Relaxed,
                         );
-                        go.store(seq, Ordering::Release);
+                        go.0.2.store(fracture.to_bits(), Ordering::Relaxed);
+                        go.0.0.store(seq, Ordering::Release);
                         let hit_l = unsafe {
-                            if drift_next {
-                                sweep_range_double_buf::<true, POW2_MASS>(
-                                    1,
-                                    mid,
-                                    mid,
-                                    Four::ZERO,
-                                    Four::ZERO,
-                                    Four::ZERO,
-                                    Four::ZERO,
-                                    ptrs.cells[src_idx],
-                                    ptrs.cells[dst_idx],
-                                    ptrs.peaks[src_idx],
-                                    ptrs.peaks[dst_idx],
-                                    ptrs.compact,
-                                    ptrs.full,
-                                    ptrs.fl_l,
-                                    ring_mask,
-                                    base_k,
-                                    step,
-                                    fracture,
-                                    work,
-                                )
-                            } else {
-                                sweep_range_double_buf::<false, POW2_MASS>(
-                                    1,
-                                    mid,
-                                    mid,
-                                    Four::ZERO,
-                                    Four::ZERO,
-                                    Four::ZERO,
-                                    Four::ZERO,
-                                    ptrs.cells[src_idx],
-                                    ptrs.cells[dst_idx],
-                                    ptrs.peaks[src_idx],
-                                    ptrs.peaks[dst_idx],
-                                    ptrs.compact,
-                                    ptrs.full,
-                                    ptrs.fl_l,
-                                    ring_mask,
-                                    base_k,
-                                    step,
-                                    fracture,
-                                    work,
-                                )
+                            match (drift_next, can_break) {
+                                (true, true) => {
+                                    sweep_range_double_buf::<true, POW2_MASS, true, true>(
+                                        1,
+                                        mid,
+                                        mid,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        ptrs.cells[src_idx],
+                                        ptrs.cells[dst_idx],
+                                        ptrs.peaks[src_idx],
+                                        ptrs.peaks[dst_idx],
+                                        ptrs.compact,
+                                        ptrs.full,
+                                        ptrs.fl_l,
+                                        ring_mask,
+                                        base_k,
+                                        step,
+                                        fracture,
+                                        work,
+                                        ptrs.seam_pos,
+                                        ptrs.seam_right,
+                                    )
+                                }
+                                (false, true) => {
+                                    sweep_range_double_buf::<false, POW2_MASS, true, true>(
+                                        1,
+                                        mid,
+                                        mid,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        ptrs.cells[src_idx],
+                                        ptrs.cells[dst_idx],
+                                        ptrs.peaks[src_idx],
+                                        ptrs.peaks[dst_idx],
+                                        ptrs.compact,
+                                        ptrs.full,
+                                        ptrs.fl_l,
+                                        ring_mask,
+                                        base_k,
+                                        step,
+                                        fracture,
+                                        work,
+                                        ptrs.seam_pos,
+                                        ptrs.seam_right,
+                                    )
+                                }
+                                (true, false) => {
+                                    sweep_range_double_buf::<true, POW2_MASS, true, false>(
+                                        1,
+                                        mid,
+                                        mid,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        ptrs.cells[src_idx],
+                                        ptrs.cells[dst_idx],
+                                        ptrs.peaks[src_idx],
+                                        ptrs.peaks[dst_idx],
+                                        ptrs.compact,
+                                        ptrs.full,
+                                        ptrs.fl_l,
+                                        ring_mask,
+                                        base_k,
+                                        step,
+                                        fracture,
+                                        work,
+                                        ptrs.seam_pos,
+                                        ptrs.seam_right,
+                                    )
+                                }
+                                (false, false) => {
+                                    sweep_range_double_buf::<false, POW2_MASS, true, false>(
+                                        1,
+                                        mid,
+                                        mid,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        Four::ZERO,
+                                        ptrs.cells[src_idx],
+                                        ptrs.cells[dst_idx],
+                                        ptrs.peaks[src_idx],
+                                        ptrs.peaks[dst_idx],
+                                        ptrs.compact,
+                                        ptrs.full,
+                                        ptrs.fl_l,
+                                        ring_mask,
+                                        base_k,
+                                        step,
+                                        fracture,
+                                        work,
+                                        ptrs.seam_pos,
+                                        ptrs.seam_right,
+                                    )
+                                }
                             }
                         };
                         #[cfg(test)]
@@ -764,7 +1044,7 @@ impl Wave {
                             panic!("injected shatter wave caller panic");
                         }
                         let d = loop {
-                            let v = done.load(Ordering::Acquire);
+                            let v = done.0.0.load(Ordering::Acquire);
                             if v >= seq {
                                 break v;
                             }
@@ -775,129 +1055,251 @@ impl Wave {
                             // output so `try_join` propagates the helper panic.
                             break;
                         }
-                        let hit_r = worker_hit.load(Ordering::Relaxed);
-                        if hit_l || hit_r {
-                            broke = true;
-                            break;
+                        hit_l || done.0.1.load(Ordering::Relaxed)
+                    };
+
+                    if broke {
+                        #[cfg(test)]
+                        TEST_PARALLEL_BREAKS_RESOLVED.with(|c| c.set(c.get() + 1));
+                        // Thread 1 is parked at `go`; resolve this fracturing
+                        // step sequentially in place on `src_idx` without
+                        // tearing down `try_join`.
+                        let ms = cur_step as f32 * step.dt * 1000.;
+                        unsafe {
+                            let cells_s = std::slice::from_raw_parts_mut(ptrs.cells[src_idx], n);
+                            let peaks_s = std::slice::from_raw_parts_mut(ptrs.peaks[src_idx], n);
+                            let compact_s = std::slice::from_raw_parts_mut(ptrs.compact, n);
+                            let full_s = std::slice::from_raw_parts_mut(ptrs.full, n);
+                            let fl_l_s = std::slice::from_raw_parts_mut(ptrs.fl_l, ring_len);
+                            let fl_r_s = std::slice::from_raw_parts_mut(ptrs.fl_r, ring_len);
+                            fl_l_s.fill(Incoming::default());
+                            fl_r_s.fill(Incoming::default());
+                            if drift_next {
+                                transmit_step_slices::<true, POW2_MASS, true>(
+                                    cells_s,
+                                    peaks_s,
+                                    compact_s,
+                                    full_s,
+                                    fl_l_s,
+                                    strip_joints,
+                                    slots,
+                                    ring_mask,
+                                    base_k,
+                                    links,
+                                    step,
+                                    ms,
+                                    burst,
+                                    open,
+                                );
+                            } else {
+                                transmit_step_slices::<false, POW2_MASS, true>(
+                                    cells_s,
+                                    peaks_s,
+                                    compact_s,
+                                    full_s,
+                                    fl_l_s,
+                                    strip_joints,
+                                    slots,
+                                    ring_mask,
+                                    base_k,
+                                    links,
+                                    step,
+                                    ms,
+                                    burst,
+                                    open,
+                                );
+                            }
+                            can_break =
+                                refresh_min_prices(compact_s, full_s, burst.fracture, burst.work);
                         }
+                        cur_s += 1;
+                    } else {
                         src_idx = dst_idx;
                         cur_s += 1;
                     }
-                    (cur_s, src_idx, broke)
-                },
-                || {
-                    let ptrs = ptrs;
-                    let mut abort_guard = WorkerAbortGuard(&done, false);
-                    let mut expected = 1usize;
-                    loop {
-                        let g = loop {
-                            let v = go.load(Ordering::Acquire);
-                            if v >= expected {
-                                break v;
-                            }
-                            std::hint::spin_loop();
-                        };
-                        if g == usize::MAX {
-                            abort_guard.1 = true;
-                            break;
-                        }
-                        #[cfg(test)]
-                        if inject_panic == 2 {
-                            panic!("injected shatter wave helper panic");
-                        }
-                        let flags = step_flags.load(Ordering::Relaxed);
-                        let src_idx = (flags & 1) as usize;
-                        let dst_idx = src_idx ^ 1;
-                        let drift_next = (flags & 2) != 0;
-                        let hit_r = unsafe {
-                            if drift_next {
-                                sweep_range_double_buf::<true, POW2_MASS>(
-                                    mid,
-                                    n,
-                                    n,
-                                    Four::ZERO,
-                                    Four::splat(-0.0),
-                                    Four::ZERO,
-                                    Four::splat(-0.0),
-                                    ptrs.cells[src_idx],
-                                    ptrs.cells[dst_idx],
-                                    ptrs.peaks[src_idx],
-                                    ptrs.peaks[dst_idx],
-                                    ptrs.compact,
-                                    ptrs.full,
-                                    ptrs.fl_r,
-                                    ring_mask,
-                                    base_k,
-                                    step,
-                                    fracture,
-                                    work,
-                                )
-                            } else {
-                                sweep_range_double_buf::<false, POW2_MASS>(
-                                    mid,
-                                    n,
-                                    n,
-                                    Four::ZERO,
-                                    Four::splat(-0.0),
-                                    Four::ZERO,
-                                    Four::splat(-0.0),
-                                    ptrs.cells[src_idx],
-                                    ptrs.cells[dst_idx],
-                                    ptrs.peaks[src_idx],
-                                    ptrs.peaks[dst_idx],
-                                    ptrs.compact,
-                                    ptrs.full,
-                                    ptrs.fl_r,
-                                    ring_mask,
-                                    base_k,
-                                    step,
-                                    fracture,
-                                    work,
-                                )
-                            }
-                        };
-                        worker_hit.store(hit_r, Ordering::Relaxed);
-                        done.store(expected, Ordering::Release);
-                        expected += 1;
-                    }
-                },
-            );
 
-            let Ok(((cur_s, src_idx, broke), ())) = joined else {
-                self.run_steps_seq(
-                    links,
-                    step,
-                    contact,
-                    first_step + s,
-                    count - s,
-                    total_steps,
-                    POW2_MASS,
-                    burst,
-                    open,
-                );
-                return;
-            };
-            if src_idx == 1 {
-                std::mem::swap(&mut self.cells, &mut self.cells_next);
-                std::mem::swap(&mut self.peaks, &mut self.peaks_next);
-            }
-            if broke {
-                // `apply_contact` already ran on `self.cells` for `cur_s`; clear
-                // any partially populated ring-buffer entries and resolve this
-                // fracturing step sequentially for exact crack/budget order.
-                self.from_left.fill(Incoming::default());
-                self.from_left_r.fill(Incoming::default());
-                let cur_step = first_step + cur_s;
-                let ms = cur_step as f32 * step.dt * 1000.;
-                if cur_step < total_steps {
-                    self.transmit_step::<true, POW2_MASS>(links, step, ms, burst, open);
-                } else {
-                    self.transmit_step::<false, POW2_MASS>(links, step, ms, burst, open);
+                    if interval > 0 && cur_s.is_multiple_of(interval) {
+                        // SAFETY: Thread 1 is parked at `go`; Thread 0 has
+                        // exclusive access to `peaks[src_idx]`.
+                        let peaks_slice =
+                            unsafe { std::slice::from_raw_parts_mut(ptrs.peaks[src_idx], n) };
+                        on_frame(peaks_slice, slots);
+                    }
                 }
-                s = cur_s + 1;
-            } else {
-                s = cur_s;
-            }
+                (cur_s, src_idx)
+            },
+            || {
+                let ptrs = ptrs;
+                let mut abort_guard = WorkerAbortGuard(&done.0.0, false);
+                let mut expected = 1usize;
+                loop {
+                    let g = loop {
+                        let v = go.0.0.load(Ordering::Acquire);
+                        if v >= expected {
+                            break v;
+                        }
+                        std::hint::spin_loop();
+                    };
+                    if g == usize::MAX {
+                        abort_guard.1 = true;
+                        break;
+                    }
+                    #[cfg(test)]
+                    if inject_panic == 2 {
+                        panic!("injected shatter wave helper panic");
+                    }
+                    let flags = go.0.1.load(Ordering::Relaxed);
+                    let src_idx = (flags & 1) as usize;
+                    let dst_idx = src_idx ^ 1;
+                    let drift_next = (flags & 2) != 0;
+                    let can_break = (flags & 4) != 0;
+                    let fracture = f32::from_bits(go.0.2.load(Ordering::Relaxed));
+                    let hit_r = unsafe {
+                        match (drift_next, can_break) {
+                            (true, true) => sweep_range_double_buf::<true, POW2_MASS, false, true>(
+                                mid,
+                                n,
+                                n,
+                                Four::ZERO,
+                                Four::splat(-0.0),
+                                Four::ZERO,
+                                Four::splat(-0.0),
+                                ptrs.cells[src_idx],
+                                ptrs.cells[dst_idx],
+                                ptrs.peaks[src_idx],
+                                ptrs.peaks[dst_idx],
+                                ptrs.compact,
+                                ptrs.full,
+                                ptrs.fl_r,
+                                ring_mask,
+                                base_k,
+                                step,
+                                fracture,
+                                work,
+                                core::ptr::null(),
+                                core::ptr::null(),
+                            ),
+                            (false, true) => {
+                                sweep_range_double_buf::<false, POW2_MASS, false, true>(
+                                    mid,
+                                    n,
+                                    n,
+                                    Four::ZERO,
+                                    Four::splat(-0.0),
+                                    Four::ZERO,
+                                    Four::splat(-0.0),
+                                    ptrs.cells[src_idx],
+                                    ptrs.cells[dst_idx],
+                                    ptrs.peaks[src_idx],
+                                    ptrs.peaks[dst_idx],
+                                    ptrs.compact,
+                                    ptrs.full,
+                                    ptrs.fl_r,
+                                    ring_mask,
+                                    base_k,
+                                    step,
+                                    fracture,
+                                    work,
+                                    core::ptr::null(),
+                                    core::ptr::null(),
+                                )
+                            }
+                            (true, false) => {
+                                sweep_range_double_buf::<true, POW2_MASS, false, false>(
+                                    mid,
+                                    n,
+                                    n,
+                                    Four::ZERO,
+                                    Four::splat(-0.0),
+                                    Four::ZERO,
+                                    Four::splat(-0.0),
+                                    ptrs.cells[src_idx],
+                                    ptrs.cells[dst_idx],
+                                    ptrs.peaks[src_idx],
+                                    ptrs.peaks[dst_idx],
+                                    ptrs.compact,
+                                    ptrs.full,
+                                    ptrs.fl_r,
+                                    ring_mask,
+                                    base_k,
+                                    step,
+                                    fracture,
+                                    work,
+                                    core::ptr::null(),
+                                    core::ptr::null(),
+                                )
+                            }
+                            (false, false) => {
+                                sweep_range_double_buf::<false, POW2_MASS, false, false>(
+                                    mid,
+                                    n,
+                                    n,
+                                    Four::ZERO,
+                                    Four::splat(-0.0),
+                                    Four::ZERO,
+                                    Four::splat(-0.0),
+                                    ptrs.cells[src_idx],
+                                    ptrs.cells[dst_idx],
+                                    ptrs.peaks[src_idx],
+                                    ptrs.peaks[dst_idx],
+                                    ptrs.compact,
+                                    ptrs.full,
+                                    ptrs.fl_r,
+                                    ring_mask,
+                                    base_k,
+                                    step,
+                                    fracture,
+                                    work,
+                                    core::ptr::null(),
+                                    core::ptr::null(),
+                                )
+                            }
+                        }
+                    };
+                    done.0.1.store(hit_r, Ordering::Relaxed);
+                    done.0.0.store(expected, Ordering::Release);
+                    expected += 1;
+                }
+            },
+        )
+        .ok();
+
+        let Some(((cur_s, src_idx), ())) = joined else {
+            self.run_frames_seq(
+                links,
+                step,
+                contact,
+                first_step,
+                0,
+                interval,
+                total_count,
+                total_steps,
+                POW2_MASS,
+                burst,
+                open,
+                on_frame,
+            );
+            return;
+        };
+        if src_idx == 1 {
+            std::mem::swap(&mut self.cells, &mut self.cells_next);
+            std::mem::swap(&mut self.peaks, &mut self.peaks_next);
+        }
+        if cur_s < total_count {
+            self.run_frames_seq(
+                links,
+                step,
+                contact,
+                first_step + cur_s,
+                cur_s,
+                interval,
+                total_count - cur_s,
+                total_steps,
+                POW2_MASS,
+                burst,
+                open,
+                on_frame,
+            );
         }
     }
 
@@ -965,298 +1367,8 @@ impl Wave {
         *cs
     }
 
-    #[cold]
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    fn step_strip_slow<const DRIFT_NEXT: bool, const POW2_MASS: bool>(
-        &mut self,
-        hit: HitState,
-        links: &[Joint],
-        step: Step,
-        ms: f32,
-        burst: &mut Burst,
-        open: &mut BTreeSet<Edge>,
-    ) -> Incoming {
-        let i = hit.strip;
-        let bottom = hit.bottom;
-        let mut right = hit.right;
-        let mut top = hit.top;
-        let dt = Four::splat(step.dt);
-        let h = Four::splat(step.h);
-        let mass_or_inv = Four::splat(if POW2_MASS {
-            1.0 / step.mass
-        } else {
-            step.mass
-        });
-        let inertia = Four::splat(step.inertia);
-
-        let updated = Self::break_both(
-            &mut self.compact[i],
-            &mut self.full_faces[i],
-            &links[self.strip_joints[i].clone()],
-            &self.slots,
-            right.energy,
-            top.energy,
-            ms,
-            burst,
-            open,
-        );
-        if (updated.h_meta & FLAG_OPEN) != 0 {
-            let om = Four::from_array(LANE_MASKS[(!updated.closed_h & 0x0F) as usize]);
-            release_with_mask(&mut right, om, hit.ext_h);
-        }
-        if (updated.v_meta & FLAG_OPEN) != 0 {
-            let om = Four::from_array(LANE_MASKS[(!updated.closed_v & 0x0F) as usize]);
-            release_with_mask(&mut top, om, hit.ext_v);
-        }
-
-        let right_idx = updated.right as usize;
-        let ring_mask = self.ring_mask;
-        let left = std::mem::take(&mut self.from_left[i & ring_mask]);
-        let h_top_shear = h * top.shear;
-        let next = Incoming {
-            fx: top.shear,
-            fy: -top.axial,
-            spin: h_top_shear - top.bend,
-            sample: top.sample,
-        };
-        let down = Incoming {
-            fx: below(bottom.fx, next.fx),
-            fy: below(bottom.fy, next.fy),
-            spin: below(bottom.spin, next.spin),
-            sample: below(bottom.sample, next.sample),
-        };
-        let h_right_shear = h * right.shear;
-        if right_idx != 0 {
-            self.from_left[right_idx & ring_mask] = Incoming {
-                fx: -right.axial,
-                fy: -right.shear,
-                spin: h_right_shear - right.bend,
-                sample: right.sample,
-            };
-        }
-        let mut peak = self.peaks[i];
-        let mut peak_abs = peak.abs();
-        for sample in [left.sample, down.sample, right.sample, top.sample] {
-            let s_abs = sample.abs();
-            peak = s_abs.simd_gt(peak_abs).select(sample, peak);
-            peak_abs = peak_abs.fast_max(s_abs);
-        }
-        self.peaks[i] = peak;
-        let x = left.fx + down.fx + right.axial - top.shear;
-        let y = left.fy + down.fy + right.shear + top.axial;
-        let spin = left.spin + down.spin + (h_right_shear + right.bend) + (h_top_shear + top.bend);
-        let row = &mut self.cells[i];
-        if POW2_MASS {
-            row.rate[0] += x * mass_or_inv;
-            row.rate[1] += y * mass_or_inv;
-        } else {
-            row.rate[0] += x / mass_or_inv;
-            row.rate[1] += y / mass_or_inv;
-        }
-        row.rate[2] += spin / inertia;
-        if DRIFT_NEXT {
-            row.u[0] += row.rate[0] * dt;
-            row.u[1] += row.rate[1] * dt;
-            row.u[2] += row.rate[2] * dt;
-        }
-        next
-    }
-
-    /// Call-free hot sweep from `start..n`. Computes both faces before a single
-    /// combined fracture check so LLVM keeps all force math above the branch,
-    /// avoiding NEON-to-GPR serialization stalls and ABI register clobbers.
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    fn transmit_fast<const DRIFT_NEXT: bool, const POW2_MASS: bool>(
-        &mut self,
-        start: usize,
-        mut b_fx: Four,
-        mut b_fy: Four,
-        mut b_spin: Four,
-        mut b_sample: Four,
-        step: Step,
-        out_hit: &mut HitState,
-    ) -> bool {
-        let n = self.compact.len();
-        if start >= n {
-            return false;
-        }
-        let ring_mask = self.ring_mask;
-        assert!(self.cells.len() >= n && self.peaks.len() >= n && self.full_faces.len() >= n);
-        assert!(self.from_left.len() == ring_mask + 1);
-
-        let dt = Four::splat(step.dt);
-        let damp = Four::splat(step.damping);
-        let h = Four::splat(step.h);
-        let mass_or_inv = Four::splat(if POW2_MASS {
-            1.0 / step.mass
-        } else {
-            step.mass
-        });
-        let inertia = Four::splat(step.inertia);
-        let v_kx = Four::splat(self.base_k[0]);
-        let v_ky = Four::splat(self.base_k[1]);
-        let v_kt = Four::splat(self.base_k[2]);
-
-        let cells_ptr = self.cells.as_mut_ptr();
-        let peaks_ptr = self.peaks.as_mut_ptr();
-        let compact_ptr = self.compact.as_ptr();
-        let full_ptr = self.full_faces.as_ptr();
-        let fl_ptr = self.from_left.as_mut_ptr();
-
-        // SAFETY: `n == compact.len() <= cells.len(), peaks.len(), full_faces.len()`;
-        // all `cs.right` and `cs.above` are valid strip indices `< n` constructed
-        // in `Wave::new`; `idx & ring_mask < from_left.len()`.
-        unsafe {
-            for i in start..n {
-                let cs = *compact_ptr.add(i);
-                let right_idx = cs.right as usize;
-                let above_idx = cs.above as usize;
-                let min_p = Four::splat(cs.min_price);
-                let a = *cells_ptr.add(i);
-                let b = *cells_ptr.add(right_idx);
-                let c = a.upper(*cells_ptr.add(above_idx));
-
-                let (right, top) = if cs.is_all_intact() {
-                    let right = eval_response_intact::<false>(v_kx, v_ky, v_kt, a, b, h, damp, dt);
-                    let top = eval_response_intact::<true>(v_kx, v_ky, v_kt, a, c, h, damp, dt);
-                    if (right.energy.simd_ge(min_p) | top.energy.simd_ge(min_p)).any() {
-                        *out_hit = HitState {
-                            strip: i,
-                            bottom: Incoming {
-                                fx: b_fx,
-                                fy: b_fy,
-                                spin: b_spin,
-                                sample: b_sample,
-                            },
-                            right,
-                            top,
-                            ext_h: b.u[0] - a.u[0],
-                            ext_v: c.u[1] - a.u[1],
-                        };
-                        return true;
-                    }
-                    (right, top)
-                } else {
-                    let h_open = Four::from_array(LANE_MASKS[(!cs.closed_h & 0x0F) as usize]);
-                    let (hkx, hky, hkt) = if (cs.h_meta & FLAG_SPECIAL) == 0 {
-                        let mask = Four::from_array(LANE_MASKS[(cs.h_meta & 0x0F) as usize]);
-                        (v_kx & mask, v_ky & mask, v_kt & mask)
-                    } else {
-                        let f = &(*full_ptr.add(i))[0];
-                        (f.k[0], f.k[1], f.k[2])
-                    };
-                    let mut right =
-                        eval_response::<false>(hkx, hky, hkt, h_open, a, b, h, damp, dt);
-
-                    let v_open = Four::from_array(LANE_MASKS[(!cs.closed_v & 0x0F) as usize]);
-                    let (vkx, vky, vkt) = if (cs.v_meta & FLAG_SPECIAL) == 0 {
-                        let mask = Four::from_array(LANE_MASKS[(cs.v_meta & 0x0F) as usize]);
-                        (v_kx & mask, v_ky & mask, v_kt & mask)
-                    } else {
-                        let f = &(*full_ptr.add(i))[1];
-                        (f.k[0], f.k[1], f.k[2])
-                    };
-                    let mut top = eval_response::<true>(vkx, vky, vkt, v_open, a, c, h, damp, dt);
-
-                    if (right.energy.simd_ge(min_p) | top.energy.simd_ge(min_p)).any() {
-                        *out_hit = HitState {
-                            strip: i,
-                            bottom: Incoming {
-                                fx: b_fx,
-                                fy: b_fy,
-                                spin: b_spin,
-                                sample: b_sample,
-                            },
-                            right,
-                            top,
-                            ext_h: b.u[0] - a.u[0],
-                            ext_v: c.u[1] - a.u[1],
-                        };
-                        return true;
-                    }
-
-                    if ((cs.h_meta | cs.v_meta) & FLAG_OPEN) != 0 {
-                        if (cs.h_meta & FLAG_OPEN) != 0 {
-                            release_with_mask(&mut right, h_open, b.u[0] - a.u[0]);
-                        }
-                        if (cs.v_meta & FLAG_OPEN) != 0 {
-                            release_with_mask(&mut top, v_open, c.u[1] - a.u[1]);
-                        }
-                    }
-                    (right, top)
-                };
-
-                // Scatter once per cell in original order (left, below, right,
-                // above). Keep the first signed peak on a tie.
-                let fl_slot = fl_ptr.add(i & ring_mask);
-                let left = *fl_slot;
-                *fl_slot = Incoming::default();
-                let h_top_shear = h * top.shear;
-                let n_fx = top.shear;
-                let n_fy = -top.axial;
-                let n_spin = h_top_shear - top.bend;
-                let n_sample = top.sample;
-                let d_fx = below(b_fx, n_fx);
-                let d_fy = below(b_fy, n_fy);
-                let d_spin = below(b_spin, n_spin);
-                let d_sample = below(b_sample, n_sample);
-                b_fx = n_fx;
-                b_fy = n_fy;
-                b_spin = n_spin;
-                b_sample = n_sample;
-
-                let h_right_shear = h * right.shear;
-                if right_idx != 0 {
-                    *fl_ptr.add(right_idx & ring_mask) = Incoming {
-                        fx: -right.axial,
-                        fy: -right.shear,
-                        spin: h_right_shear - right.bend,
-                        sample: right.sample,
-                    };
-                }
-
-                let mut peak = *peaks_ptr.add(i);
-                let mut peak_abs = peak.abs();
-                let l_abs = left.sample.abs();
-                peak = l_abs.simd_gt(peak_abs).select(left.sample, peak);
-                peak_abs = peak_abs.fast_max(l_abs);
-                let d_abs = d_sample.abs();
-                peak = d_abs.simd_gt(peak_abs).select(d_sample, peak);
-                peak_abs = peak_abs.fast_max(d_abs);
-                let r_abs = right.sample.abs();
-                peak = r_abs.simd_gt(peak_abs).select(right.sample, peak);
-                peak_abs = peak_abs.fast_max(r_abs);
-                let t_abs = top.sample.abs();
-                peak = t_abs.simd_gt(peak_abs).select(top.sample, peak);
-                *peaks_ptr.add(i) = peak;
-
-                let x = left.fx + d_fx + right.axial - top.shear;
-                let y = left.fy + d_fy + right.shear + top.axial;
-                let spin =
-                    left.spin + d_spin + (h_right_shear + right.bend) + (h_top_shear + top.bend);
-                let row = &mut *cells_ptr.add(i);
-                if POW2_MASS {
-                    row.rate[0] += x * mass_or_inv;
-                    row.rate[1] += y * mass_or_inv;
-                } else {
-                    row.rate[0] += x / mass_or_inv;
-                    row.rate[1] += y / mass_or_inv;
-                }
-                row.rate[2] += spin / inertia;
-                if DRIFT_NEXT {
-                    row.u[0] += row.rate[0] * dt;
-                    row.u[1] += row.rate[1] * dt;
-                    row.u[2] += row.rate[2] * dt;
-                }
-            }
-        }
-        false
-    }
-
     #[inline(always)]
-    fn transmit_step<const DRIFT_NEXT: bool, const POW2_MASS: bool>(
+    fn transmit_step<const DRIFT_NEXT: bool, const POW2_MASS: bool, const CAN_BREAK: bool>(
         &mut self,
         links: &[Joint],
         step: Step,
@@ -1264,25 +1376,419 @@ impl Wave {
         burst: &mut Burst,
         open: &mut BTreeSet<Edge>,
     ) {
-        let mut start = 1usize;
-        let mut bottom = Incoming::default();
-        let mut hit = HitState::default();
-        while start < self.compact.len() {
-            if !self.transmit_fast::<DRIFT_NEXT, POW2_MASS>(
-                start,
-                bottom.fx,
-                bottom.fy,
-                bottom.spin,
-                bottom.sample,
-                step,
-                &mut hit,
-            ) {
-                break;
+        transmit_step_slices::<DRIFT_NEXT, POW2_MASS, CAN_BREAK>(
+            &mut self.cells,
+            &mut self.peaks,
+            &mut self.compact,
+            &mut self.full_faces,
+            &mut self.from_left,
+            &self.strip_joints,
+            &self.slots,
+            self.ring_mask,
+            self.base_k,
+            links,
+            step,
+            ms,
+            burst,
+            open,
+        );
+    }
+}
+
+fn refresh_min_prices(
+    compact: &mut [CompactStrip],
+    full_faces: &[[Faces; 2]],
+    fracture: f32,
+    work: f32,
+) -> bool {
+    let mut any_breakable = false;
+    for (cs, faces) in compact.iter_mut().zip(full_faces.iter()).skip(1) {
+        if cs.min_price.is_finite() {
+            if !(fracture + cs.min_price <= work) {
+                cs.min_price = Wave::recompute_min_price(faces, fracture, work);
             }
-            bottom =
-                self.step_strip_slow::<DRIFT_NEXT, POW2_MASS>(hit, links, step, ms, burst, open);
-            start = hit.strip + 1;
+            if cs.min_price.is_finite() {
+                any_breakable = true;
+            }
         }
+    }
+    any_breakable
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn step_strip_slow_slices<const DRIFT_NEXT: bool, const POW2_MASS: bool>(
+    cells: &mut [Cells],
+    peaks: &mut [Four],
+    compact: &mut [CompactStrip],
+    full_faces: &mut [[Faces; 2]],
+    from_left: &mut [Incoming],
+    strip_joints: &[std::ops::Range<usize>],
+    slots: &[(usize, usize)],
+    ring_mask: usize,
+    hit: HitState,
+    links: &[Joint],
+    step: Step,
+    ms: f32,
+    burst: &mut Burst,
+    open: &mut BTreeSet<Edge>,
+) -> Incoming {
+    let i = hit.strip;
+    let bottom = hit.bottom;
+    let mut right = hit.right;
+    let mut top = hit.top;
+    let dt = Four::splat(step.dt);
+    let h = Four::splat(step.h);
+    let mass_or_inv = Four::splat(if POW2_MASS {
+        1.0 / step.mass
+    } else {
+        step.mass
+    });
+    let inertia = Four::splat(step.inertia);
+
+    let updated = Wave::break_both(
+        &mut compact[i],
+        &mut full_faces[i],
+        &links[strip_joints[i].clone()],
+        slots,
+        right.energy,
+        top.energy,
+        ms,
+        burst,
+        open,
+    );
+    if (updated.h_meta & FLAG_OPEN) != 0 {
+        let om = Four::from_array(LANE_MASKS[(!updated.closed_h & 0x0F) as usize]);
+        release_with_mask(&mut right, om, hit.ext_h);
+    }
+    if (updated.v_meta & FLAG_OPEN) != 0 {
+        let om = Four::from_array(LANE_MASKS[(!updated.closed_v & 0x0F) as usize]);
+        release_with_mask(&mut top, om, hit.ext_v);
+    }
+
+    let right_idx = updated.right as usize;
+    let left = std::mem::take(&mut from_left[i & ring_mask]);
+    let h_top_shear = h * top.shear;
+    let next = Incoming {
+        fx: top.shear,
+        fy: -top.axial,
+        spin: h_top_shear - top.bend,
+        sample: top.sample,
+    };
+    let down = Incoming {
+        fx: below(bottom.fx, next.fx),
+        fy: below(bottom.fy, next.fy),
+        spin: below(bottom.spin, next.spin),
+        sample: below(bottom.sample, next.sample),
+    };
+    let h_right_shear = h * right.shear;
+    if right_idx != 0 {
+        from_left[right_idx & ring_mask] = Incoming {
+            fx: -right.axial,
+            fy: -right.shear,
+            spin: h_right_shear - right.bend,
+            sample: right.sample,
+        };
+    }
+    let mut peak = peaks[i];
+    let mut peak_abs = peak.abs();
+    for sample in [left.sample, down.sample, right.sample, top.sample] {
+        let s_abs = sample.abs();
+        peak = s_abs.simd_gt(peak_abs).select(sample, peak);
+        peak_abs = peak_abs.fast_max(s_abs);
+    }
+    peaks[i] = peak;
+    let x = left.fx + down.fx + right.axial - top.shear;
+    let y = left.fy + down.fy + right.shear + top.axial;
+    let spin = left.spin + down.spin + (h_right_shear + right.bend) + (h_top_shear + top.bend);
+    let row = &mut cells[i];
+    if POW2_MASS {
+        row.rate[0] += x * mass_or_inv;
+        row.rate[1] += y * mass_or_inv;
+    } else {
+        row.rate[0] += x / mass_or_inv;
+        row.rate[1] += y / mass_or_inv;
+    }
+    row.rate[2] += spin / inertia;
+    if DRIFT_NEXT {
+        row.u[0] += row.rate[0] * dt;
+        row.u[1] += row.rate[1] * dt;
+        row.u[2] += row.rate[2] * dt;
+    }
+    next
+}
+
+/// Call-free hot sweep from `start..n`. Computes both faces before a single
+/// combined fracture check so LLVM keeps all force math above the branch,
+/// avoiding NEON-to-GPR serialization stalls and ABI register clobbers.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn transmit_fast_slices<const DRIFT_NEXT: bool, const POW2_MASS: bool, const CAN_BREAK: bool>(
+    cells: &mut [Cells],
+    peaks: &mut [Four],
+    compact: &[CompactStrip],
+    full_faces: &[[Faces; 2]],
+    from_left: &mut [Incoming],
+    ring_mask: usize,
+    base_k: [f32; 3],
+    start: usize,
+    mut b_fx: Four,
+    mut b_fy: Four,
+    mut b_spin: Four,
+    mut b_sample: Four,
+    step: Step,
+    out_hit: &mut HitState,
+) -> bool {
+    let n = compact.len();
+    if start >= n {
+        return false;
+    }
+    assert!(cells.len() >= n && peaks.len() >= n && full_faces.len() >= n);
+    assert!(from_left.len() == ring_mask + 1);
+
+    let dt = Four::splat(step.dt);
+    let damp = Four::splat(step.damping);
+    let h = Four::splat(step.h);
+    let mass_or_inv = Four::splat(if POW2_MASS {
+        1.0 / step.mass
+    } else {
+        step.mass
+    });
+    let inertia = Four::splat(step.inertia);
+    let v_kx = Four::splat(base_k[0]);
+    let v_ky = Four::splat(base_k[1]);
+    let v_kt = Four::splat(base_k[2]);
+
+    let cells_ptr = cells.as_mut_ptr();
+    let peaks_ptr = peaks.as_mut_ptr();
+    let compact_ptr = compact.as_ptr();
+    let full_ptr = full_faces.as_ptr();
+    let fl_ptr = from_left.as_mut_ptr();
+
+    // SAFETY: `n == compact.len() <= cells.len(), peaks.len(), full_faces.len()`;
+    // all `cs.right` and `cs.above` are valid strip indices `< n` constructed
+    // in `Wave::new`; `idx & ring_mask < from_left.len()`.
+    unsafe {
+        for i in start..n {
+            let cs = *compact_ptr.add(i);
+            let right_idx = cs.right as usize;
+            let above_idx = cs.above as usize;
+            let a = *cells_ptr.add(i);
+
+            let (right, top) = if cs.is_all_intact() {
+                let b = *cells_ptr.add(right_idx);
+                let right = eval_response_intact::<false>(v_kx, v_ky, v_kt, a, b, h, damp, dt);
+                let ext_h = if CAN_BREAK {
+                    b.u[0] - a.u[0]
+                } else {
+                    Four::ZERO
+                };
+                let c = a.upper(*cells_ptr.add(above_idx));
+                let top = eval_response_intact::<true>(v_kx, v_ky, v_kt, a, c, h, damp, dt);
+                if CAN_BREAK {
+                    let min_p = Four::splat(cs.min_price);
+                    if (right.energy.simd_ge(min_p) | top.energy.simd_ge(min_p)).any() {
+                        *out_hit = HitState {
+                            strip: i,
+                            bottom: Incoming {
+                                fx: b_fx,
+                                fy: b_fy,
+                                spin: b_spin,
+                                sample: b_sample,
+                            },
+                            right,
+                            top,
+                            ext_h,
+                            ext_v: c.u[1] - a.u[1],
+                        };
+                        return true;
+                    }
+                }
+                (right, top)
+            } else {
+                let b = *cells_ptr.add(right_idx);
+                let h_open = Four::from_array(LANE_MASKS[(!cs.closed_h & 0x0F) as usize]);
+                let (hkx, hky, hkt) = if (cs.h_meta & FLAG_SPECIAL) == 0 {
+                    let mask = Four::from_array(LANE_MASKS[(cs.h_meta & 0x0F) as usize]);
+                    (v_kx & mask, v_ky & mask, v_kt & mask)
+                } else {
+                    let f = &(*full_ptr.add(i))[0];
+                    (f.k[0], f.k[1], f.k[2])
+                };
+                let mut right = eval_response::<false>(hkx, hky, hkt, h_open, a, b, h, damp, dt);
+                let ext_h = b.u[0] - a.u[0];
+                if !CAN_BREAK && (cs.h_meta & FLAG_OPEN) != 0 {
+                    release_with_mask(&mut right, h_open, ext_h);
+                }
+
+                let c = a.upper(*cells_ptr.add(above_idx));
+                let v_open = Four::from_array(LANE_MASKS[(!cs.closed_v & 0x0F) as usize]);
+                let (vkx, vky, vkt) = if (cs.v_meta & FLAG_SPECIAL) == 0 {
+                    let mask = Four::from_array(LANE_MASKS[(cs.v_meta & 0x0F) as usize]);
+                    (v_kx & mask, v_ky & mask, v_kt & mask)
+                } else {
+                    let f = &(*full_ptr.add(i))[1];
+                    (f.k[0], f.k[1], f.k[2])
+                };
+                let mut top = eval_response::<true>(vkx, vky, vkt, v_open, a, c, h, damp, dt);
+                let ext_v = c.u[1] - a.u[1];
+
+                if CAN_BREAK {
+                    let min_p = Four::splat(cs.min_price);
+                    if (right.energy.simd_ge(min_p) | top.energy.simd_ge(min_p)).any() {
+                        *out_hit = HitState {
+                            strip: i,
+                            bottom: Incoming {
+                                fx: b_fx,
+                                fy: b_fy,
+                                spin: b_spin,
+                                sample: b_sample,
+                            },
+                            right,
+                            top,
+                            ext_h,
+                            ext_v,
+                        };
+                        return true;
+                    }
+                    if ((cs.h_meta | cs.v_meta) & FLAG_OPEN) != 0 {
+                        if (cs.h_meta & FLAG_OPEN) != 0 {
+                            release_with_mask(&mut right, h_open, ext_h);
+                        }
+                        if (cs.v_meta & FLAG_OPEN) != 0 {
+                            release_with_mask(&mut top, v_open, ext_v);
+                        }
+                    }
+                } else if (cs.v_meta & FLAG_OPEN) != 0 {
+                    release_with_mask(&mut top, v_open, ext_v);
+                }
+                (right, top)
+            };
+
+            // Scatter once per cell in original order (left, below, right,
+            // above). Keep the first signed peak on a tie.
+            let fl_slot = fl_ptr.add(i & ring_mask);
+            let left = *fl_slot;
+            *fl_slot = Incoming::default();
+            let h_top_shear = h * top.shear;
+            let n_fx = top.shear;
+            let n_fy = -top.axial;
+            let n_spin = h_top_shear - top.bend;
+            let n_sample = top.sample;
+            let d_fx = below(b_fx, n_fx);
+            let d_fy = below(b_fy, n_fy);
+            let d_spin = below(b_spin, n_spin);
+            let d_sample = below(b_sample, n_sample);
+            b_fx = n_fx;
+            b_fy = n_fy;
+            b_spin = n_spin;
+            b_sample = n_sample;
+
+            let h_right_shear = h * right.shear;
+            if right_idx != 0 {
+                *fl_ptr.add(right_idx & ring_mask) = Incoming {
+                    fx: -right.axial,
+                    fy: -right.shear,
+                    spin: h_right_shear - right.bend,
+                    sample: right.sample,
+                };
+            }
+
+            let mut peak = *peaks_ptr.add(i);
+            let mut peak_abs = peak.abs();
+            let l_abs = left.sample.abs();
+            peak = l_abs.simd_gt(peak_abs).select(left.sample, peak);
+            peak_abs = peak_abs.fast_max(l_abs);
+            let d_abs = d_sample.abs();
+            peak = d_abs.simd_gt(peak_abs).select(d_sample, peak);
+            peak_abs = peak_abs.fast_max(d_abs);
+            let r_abs = right.sample.abs();
+            peak = r_abs.simd_gt(peak_abs).select(right.sample, peak);
+            peak_abs = peak_abs.fast_max(r_abs);
+            let t_abs = top.sample.abs();
+            peak = t_abs.simd_gt(peak_abs).select(top.sample, peak);
+            *peaks_ptr.add(i) = peak;
+
+            let x = left.fx + d_fx + right.axial - top.shear;
+            let y = left.fy + d_fy + right.shear + top.axial;
+            let spin = left.spin + d_spin + (h_right_shear + right.bend) + (h_top_shear + top.bend);
+            let row = &mut *cells_ptr.add(i);
+            if POW2_MASS {
+                row.rate[0] += x * mass_or_inv;
+                row.rate[1] += y * mass_or_inv;
+            } else {
+                row.rate[0] += x / mass_or_inv;
+                row.rate[1] += y / mass_or_inv;
+            }
+            row.rate[2] += spin / inertia;
+            if DRIFT_NEXT {
+                row.u[0] += row.rate[0] * dt;
+                row.u[1] += row.rate[1] * dt;
+                row.u[2] += row.rate[2] * dt;
+            }
+        }
+    }
+    false
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn transmit_step_slices<const DRIFT_NEXT: bool, const POW2_MASS: bool, const CAN_BREAK: bool>(
+    cells: &mut [Cells],
+    peaks: &mut [Four],
+    compact: &mut [CompactStrip],
+    full_faces: &mut [[Faces; 2]],
+    from_left: &mut [Incoming],
+    strip_joints: &[std::ops::Range<usize>],
+    slots: &[(usize, usize)],
+    ring_mask: usize,
+    base_k: [f32; 3],
+    links: &[Joint],
+    step: Step,
+    ms: f32,
+    burst: &mut Burst,
+    open: &mut BTreeSet<Edge>,
+) {
+    let mut start = 1usize;
+    let mut bottom = Incoming::default();
+    let mut hit = HitState::default();
+    while start < compact.len() {
+        if !transmit_fast_slices::<DRIFT_NEXT, POW2_MASS, CAN_BREAK>(
+            cells,
+            peaks,
+            compact,
+            full_faces,
+            from_left,
+            ring_mask,
+            base_k,
+            start,
+            bottom.fx,
+            bottom.fy,
+            bottom.spin,
+            bottom.sample,
+            step,
+            &mut hit,
+        ) {
+            break;
+        }
+        bottom = step_strip_slow_slices::<DRIFT_NEXT, POW2_MASS>(
+            cells,
+            peaks,
+            compact,
+            full_faces,
+            from_left,
+            strip_joints,
+            slots,
+            ring_mask,
+            hit,
+            links,
+            step,
+            ms,
+            burst,
+            open,
+        );
+        start = hit.strip + 1;
     }
 }
 
@@ -1293,14 +1799,14 @@ fn is_exact_pow2(v: f32) -> bool {
 
 fn find_parallel_split(compact: &[CompactStrip]) -> Option<(usize, Vec<usize>)> {
     let n = compact.len();
-    if n < 64 {
+    if n < 32 {
         return None;
     }
     let target = n / 2;
     let mut best_mid = None;
     for delta in 0..(n / 2) {
         for cand in [target + delta, target.saturating_sub(delta)] {
-            if cand >= 16 && n - cand >= 16 && compact[cand - 1].above == 0 {
+            if cand >= 8 && n - cand >= 8 && compact[cand - 1].above == 0 {
                 best_mid = Some(cand);
                 break;
             }
@@ -1347,11 +1853,11 @@ unsafe fn apply_contact_ptr(cells_ptr: *mut Cells, slots: &[(usize, usize)], c: 
 
 #[cold]
 #[inline(never)]
-fn seam_actually_breaks(face: &Faces, right_energy: Four, fracture: f32, work: f32) -> bool {
-    if !right_energy.simd_ge(face.price).any() {
+fn face_actually_breaks(face: &Faces, energy: Four, fracture: f32, work: f32) -> bool {
+    if !energy.simd_ge(face.price).any() {
         return false;
     }
-    let e = right_energy.as_array();
+    let e = energy.as_array();
     let p = face.price.as_array();
     for lane in 0..4 {
         if e[lane] >= p[lane] && fracture + p[lane] <= work {
@@ -1388,12 +1894,13 @@ fn strip_actually_breaks(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-unsafe fn seed_seam(
+unsafe fn seed_seam<const CAN_BREAK: bool>(
     seam: &[usize],
     src_cells: *const Cells,
     compact_ptr: *const CompactStrip,
     full_ptr: *const [Faces; 2],
     fl_r_ptr: *mut Incoming,
+    seam_right_ptr: *mut Response,
     ring_mask: usize,
     base_k: [f32; 3],
     step: Step,
@@ -1406,10 +1913,9 @@ unsafe fn seed_seam(
     let v_kx = Four::splat(base_k[0]);
     let v_ky = Four::splat(base_k[1]);
     let v_kt = Four::splat(base_k[2]);
-    for &i in seam {
+    for (k, &i) in seam.iter().enumerate() {
         let cs = unsafe { *compact_ptr.add(i) };
         let right_idx = cs.right as usize;
-        let min_p = Four::splat(cs.min_price);
         let a = unsafe { *src_cells.add(i) };
         let b = unsafe { *src_cells.add(right_idx) };
         let mut right = if cs.is_all_intact() {
@@ -1425,15 +1931,18 @@ unsafe fn seed_seam(
             };
             eval_response::<false>(hkx, hky, hkt, h_open, a, b, h, damp, dt)
         };
-        if right.energy.simd_ge(min_p).any()
-            && seam_actually_breaks(
-                unsafe { &(*full_ptr.add(i))[0] },
-                right.energy,
-                fracture,
-                work,
-            )
-        {
-            return true;
+        if CAN_BREAK {
+            let min_p = Four::splat(cs.min_price);
+            if right.energy.simd_ge(min_p).any()
+                && face_actually_breaks(
+                    unsafe { &(*full_ptr.add(i))[0] },
+                    right.energy,
+                    fracture,
+                    work,
+                )
+            {
+                return true;
+            }
         }
         if (cs.h_meta & FLAG_OPEN) != 0 {
             let h_open = Four::from_array(LANE_MASKS[(!cs.closed_h & 0x0F) as usize]);
@@ -1441,6 +1950,7 @@ unsafe fn seed_seam(
         }
         let h_right_shear = h * right.shear;
         unsafe {
+            *seam_right_ptr.add(k) = right;
             *fl_r_ptr.add(right_idx & ring_mask) = Incoming {
                 fx: -right.axial,
                 fy: -right.shear,
@@ -1454,7 +1964,12 @@ unsafe fn seed_seam(
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-unsafe fn sweep_range_double_buf<const DRIFT_NEXT: bool, const POW2_MASS: bool>(
+unsafe fn sweep_range_double_buf<
+    const DRIFT_NEXT: bool,
+    const POW2_MASS: bool,
+    const HAS_SEAM: bool,
+    const CAN_BREAK: bool,
+>(
     lo: usize,
     hi: usize,
     right_limit: usize,
@@ -1474,6 +1989,8 @@ unsafe fn sweep_range_double_buf<const DRIFT_NEXT: bool, const POW2_MASS: bool>(
     step: Step,
     fracture: f32,
     work: f32,
+    seam_pos_ptr: *const u16,
+    seam_right_ptr: *const Response,
 ) -> bool {
     let dt = Four::splat(step.dt);
     let damp = Four::splat(step.damping);
@@ -1493,68 +2010,134 @@ unsafe fn sweep_range_double_buf<const DRIFT_NEXT: bool, const POW2_MASS: bool>(
             let cs = *compact_ptr.add(i);
             let right_idx = cs.right as usize;
             let above_idx = cs.above as usize;
-            let min_p = Four::splat(cs.min_price);
             let mut a = *src_cells.add(i);
-            let b = *src_cells.add(right_idx);
-            let c = a.upper(*src_cells.add(above_idx));
+            let is_seam = HAS_SEAM && right_idx >= right_limit;
 
-            let (right, top) = if cs.is_all_intact() {
-                let right = eval_response_intact::<false>(v_kx, v_ky, v_kt, a, b, h, damp, dt);
-                let top = eval_response_intact::<true>(v_kx, v_ky, v_kt, a, c, h, damp, dt);
-                if (right.energy.simd_ge(min_p) | top.energy.simd_ge(min_p)).any()
-                    && strip_actually_breaks(
-                        &*full_ptr.add(i),
-                        right.energy,
-                        top.energy,
-                        fracture,
-                        work,
-                    )
-                {
-                    return true;
-                }
-                (right, top)
-            } else {
-                let h_open = Four::from_array(LANE_MASKS[(!cs.closed_h & 0x0F) as usize]);
-                let (hkx, hky, hkt) = if (cs.h_meta & FLAG_SPECIAL) == 0 {
-                    let mask = Four::from_array(LANE_MASKS[(cs.h_meta & 0x0F) as usize]);
-                    (v_kx & mask, v_ky & mask, v_kt & mask)
+            let (right, top) = if is_seam {
+                // `seed_seam` already evaluated, fracture-checked, and released
+                // the horizontal seam response; reuse it directly.
+                let right = *seam_right_ptr.add(*seam_pos_ptr.add(i) as usize);
+                let c = a.upper(*src_cells.add(above_idx));
+                let top = if cs.is_all_intact() {
+                    let top = eval_response_intact::<true>(v_kx, v_ky, v_kt, a, c, h, damp, dt);
+                    if CAN_BREAK {
+                        let min_p = Four::splat(cs.min_price);
+                        if top.energy.simd_ge(min_p).any()
+                            && face_actually_breaks(
+                                &(*full_ptr.add(i))[1],
+                                top.energy,
+                                fracture,
+                                work,
+                            )
+                        {
+                            return true;
+                        }
+                    }
+                    top
                 } else {
-                    let f = &(*full_ptr.add(i))[0];
-                    (f.k[0], f.k[1], f.k[2])
-                };
-                let mut right = eval_response::<false>(hkx, hky, hkt, h_open, a, b, h, damp, dt);
-
-                let v_open = Four::from_array(LANE_MASKS[(!cs.closed_v & 0x0F) as usize]);
-                let (vkx, vky, vkt) = if (cs.v_meta & FLAG_SPECIAL) == 0 {
-                    let mask = Four::from_array(LANE_MASKS[(cs.v_meta & 0x0F) as usize]);
-                    (v_kx & mask, v_ky & mask, v_kt & mask)
-                } else {
-                    let f = &(*full_ptr.add(i))[1];
-                    (f.k[0], f.k[1], f.k[2])
-                };
-                let mut top = eval_response::<true>(vkx, vky, vkt, v_open, a, c, h, damp, dt);
-
-                if (right.energy.simd_ge(min_p) | top.energy.simd_ge(min_p)).any()
-                    && strip_actually_breaks(
-                        &*full_ptr.add(i),
-                        right.energy,
-                        top.energy,
-                        fracture,
-                        work,
-                    )
-                {
-                    return true;
-                }
-
-                if ((cs.h_meta | cs.v_meta) & FLAG_OPEN) != 0 {
-                    if (cs.h_meta & FLAG_OPEN) != 0 {
-                        release_with_mask(&mut right, h_open, b.u[0] - a.u[0]);
+                    let v_open = Four::from_array(LANE_MASKS[(!cs.closed_v & 0x0F) as usize]);
+                    let (vkx, vky, vkt) = if (cs.v_meta & FLAG_SPECIAL) == 0 {
+                        let mask = Four::from_array(LANE_MASKS[(cs.v_meta & 0x0F) as usize]);
+                        (v_kx & mask, v_ky & mask, v_kt & mask)
+                    } else {
+                        let f = &(*full_ptr.add(i))[1];
+                        (f.k[0], f.k[1], f.k[2])
+                    };
+                    let mut top = eval_response::<true>(vkx, vky, vkt, v_open, a, c, h, damp, dt);
+                    if CAN_BREAK {
+                        let min_p = Four::splat(cs.min_price);
+                        if top.energy.simd_ge(min_p).any()
+                            && face_actually_breaks(
+                                &(*full_ptr.add(i))[1],
+                                top.energy,
+                                fracture,
+                                work,
+                            )
+                        {
+                            return true;
+                        }
                     }
                     if (cs.v_meta & FLAG_OPEN) != 0 {
                         release_with_mask(&mut top, v_open, c.u[1] - a.u[1]);
                     }
-                }
+                    top
+                };
                 (right, top)
+            } else {
+                let b = *src_cells.add(right_idx);
+                if cs.is_all_intact() {
+                    let right = eval_response_intact::<false>(v_kx, v_ky, v_kt, a, b, h, damp, dt);
+                    let c = a.upper(*src_cells.add(above_idx));
+                    let top = eval_response_intact::<true>(v_kx, v_ky, v_kt, a, c, h, damp, dt);
+                    if CAN_BREAK {
+                        let min_p = Four::splat(cs.min_price);
+                        if (right.energy.simd_ge(min_p) | top.energy.simd_ge(min_p)).any()
+                            && strip_actually_breaks(
+                                &*full_ptr.add(i),
+                                right.energy,
+                                top.energy,
+                                fracture,
+                                work,
+                            )
+                        {
+                            return true;
+                        }
+                    }
+                    (right, top)
+                } else {
+                    let h_open = Four::from_array(LANE_MASKS[(!cs.closed_h & 0x0F) as usize]);
+                    let (hkx, hky, hkt) = if (cs.h_meta & FLAG_SPECIAL) == 0 {
+                        let mask = Four::from_array(LANE_MASKS[(cs.h_meta & 0x0F) as usize]);
+                        (v_kx & mask, v_ky & mask, v_kt & mask)
+                    } else {
+                        let f = &(*full_ptr.add(i))[0];
+                        (f.k[0], f.k[1], f.k[2])
+                    };
+                    let mut right =
+                        eval_response::<false>(hkx, hky, hkt, h_open, a, b, h, damp, dt);
+                    let ext_h = b.u[0] - a.u[0];
+                    if !CAN_BREAK && (cs.h_meta & FLAG_OPEN) != 0 {
+                        release_with_mask(&mut right, h_open, ext_h);
+                    }
+
+                    let c = a.upper(*src_cells.add(above_idx));
+                    let v_open = Four::from_array(LANE_MASKS[(!cs.closed_v & 0x0F) as usize]);
+                    let (vkx, vky, vkt) = if (cs.v_meta & FLAG_SPECIAL) == 0 {
+                        let mask = Four::from_array(LANE_MASKS[(cs.v_meta & 0x0F) as usize]);
+                        (v_kx & mask, v_ky & mask, v_kt & mask)
+                    } else {
+                        let f = &(*full_ptr.add(i))[1];
+                        (f.k[0], f.k[1], f.k[2])
+                    };
+                    let mut top = eval_response::<true>(vkx, vky, vkt, v_open, a, c, h, damp, dt);
+                    let ext_v = c.u[1] - a.u[1];
+
+                    if CAN_BREAK {
+                        let min_p = Four::splat(cs.min_price);
+                        if (right.energy.simd_ge(min_p) | top.energy.simd_ge(min_p)).any()
+                            && strip_actually_breaks(
+                                &*full_ptr.add(i),
+                                right.energy,
+                                top.energy,
+                                fracture,
+                                work,
+                            )
+                        {
+                            return true;
+                        }
+                        if ((cs.h_meta | cs.v_meta) & FLAG_OPEN) != 0 {
+                            if (cs.h_meta & FLAG_OPEN) != 0 {
+                                release_with_mask(&mut right, h_open, ext_h);
+                            }
+                            if (cs.v_meta & FLAG_OPEN) != 0 {
+                                release_with_mask(&mut top, v_open, ext_v);
+                            }
+                        }
+                    } else if (cs.v_meta & FLAG_OPEN) != 0 {
+                        release_with_mask(&mut top, v_open, ext_v);
+                    }
+                    (right, top)
+                }
             };
 
             let fl_slot = fl_ptr.add(i & ring_mask);
@@ -1575,7 +2158,7 @@ unsafe fn sweep_range_double_buf<const DRIFT_NEXT: bool, const POW2_MASS: bool>(
             b_sample = n_sample;
 
             let h_right_shear = h * right.shear;
-            if right_idx != 0 && right_idx < right_limit {
+            if right_idx != 0 && !is_seam {
                 *fl_ptr.add(right_idx & ring_mask) = Incoming {
                     fx: -right.axial,
                     fy: -right.shear,

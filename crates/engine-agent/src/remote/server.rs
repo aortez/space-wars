@@ -1138,6 +1138,9 @@ impl RemoteHub {
                 message: format!("Run '{run_name}' not found"),
             };
         };
+        let rom_identity = Trainer::read_config(&dir)
+            .ok()
+            .and_then(|cfg| cfg.rom_identity);
         match Trainer::read_champion_with_case(&dir).and_then(
             |(generation, genome, sample_case)| {
                 let genome_id = genome.id().to_string();
@@ -1151,6 +1154,7 @@ impl RemoteHub {
                 genome_id,
                 genome_json,
                 sample_case,
+                rom_identity,
             },
             Err(message) => ResponsePayload::Error { message },
         }

@@ -387,23 +387,23 @@ fn patches_in_tile(
                 }
                 continue;
             }
-            let polygons = owners.entry((y, x)).or_insert_with(|| {
-                let polygons = match surface {
-                    TerrainSurface::Contour => {
-                        let mut polygons = vec![surface::cell_polygon(t, owner)];
-                        polygons.extend(surface::fills(t, owner).into_iter().map(|p| p.vertices));
-                        polygons
-                    }
-                    TerrainSurface::Interpolated => surface::interpolated::owned_polygons(t, owner)
+            let polygons = owners.entry((y, x)).or_insert_with(|| match surface {
+                TerrainSurface::Contour => {
+                    let mut polygons = vec![surface::cell_polygon(t, owner)];
+                    polygons.extend(surface::fills(t, owner).into_iter().map(|p| p.vertices));
+                    polygons
                         .into_iter()
-                        .map(|p| p.vertices)
-                        .collect(),
-                    TerrainSurface::Blocks => unreachable!(),
-                };
-                polygons
-                    .into_iter()
-                    .map(|vertices| vertices.iter().map(|v| [v.x.into(), v.y.into()]).collect())
-                    .collect()
+                        .map(|vertices| vertices.iter().map(|v| [v.x.into(), v.y.into()]).collect())
+                        .collect()
+                }
+                TerrainSurface::Interpolated => {
+                    let mut out = Vec::new();
+                    surface::interpolated::visit_owned_polygons(t, owner, |vertices| {
+                        out.push(vertices.iter().map(|v| [v.x.into(), v.y.into()]).collect());
+                    });
+                    out
+                }
+                TerrainSurface::Blocks => unreachable!(),
             });
             for polygon in polygons {
                 let (p_min_x, p_max_x, p_min_y, p_max_y) = poly_bounds(polygon);
@@ -423,8 +423,14 @@ fn patches_in_tile(
                     continue;
                 }
                 let mut p = polygon.clone();
-                for (a, b) in edges(clip) {
+                let n = clip.len();
+                for i in 0..n {
+                    let a = clip[i];
+                    let b = clip[if i + 1 < n { i + 1 } else { 0 }];
                     clipping.clip(&mut p, a, b, true);
+                    if p.is_empty() {
+                        break;
+                    }
                 }
                 if !p.is_empty() {
                     result.push(p);
@@ -449,15 +455,23 @@ fn edges(p: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
         .zip(p.iter().copied().cycle().skip(1))
         .take(p.len())
 }
+#[inline(always)]
 fn cross(a: Point, b: Point, p: Point) -> f64 {
     (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
 }
+#[inline]
 fn area(p: &[Point]) -> f64 {
-    edges(p)
-        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
-        .sum::<f64>()
-        .abs()
-        * 0.5
+    let n = p.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0;
+    for i in 0..n {
+        let a = p[i];
+        let b = p[if i + 1 < n { i + 1 } else { 0 }];
+        sum += a[0] * b[1] - a[1] * b[0];
+    }
+    sum.abs() * 0.5
 }
 // Scratch belongs to a single preview, never terrain state. Keep the same
 // half-plane arithmetic, vertex order and degenerate-polygon handling while
@@ -469,13 +483,17 @@ struct PolygonScratch {
 }
 
 impl PolygonScratch {
+    #[inline]
     fn clip(&mut self, p: &mut Polygon, a: Point, b: Point, inside: bool) {
         half_plane_into(p, a, b, inside, &mut self.clipped);
         std::mem::swap(p, &mut self.clipped);
     }
 
     fn subtract_into(&mut self, mut subject: Polygon, clip: &Polygon, outside: &mut Vec<Polygon>) {
-        for (a, b) in edges(clip) {
+        let n = clip.len();
+        for i in 0..n {
+            let a = clip[i];
+            let b = clip[if i + 1 < n { i + 1 } else { 0 }];
             half_plane_into(&subject, a, b, false, &mut self.outside);
             if !self.outside.is_empty() {
                 outside.push(std::mem::take(&mut self.outside));
@@ -488,11 +506,19 @@ impl PolygonScratch {
     }
 }
 
+#[inline]
 fn half_plane_into(p: &[Point], a: Point, b: Point, inside: bool, out: &mut Polygon) {
     out.clear();
-    for (start, end) in edges(p) {
-        let ds = cross(a, b, start) * if inside { 1.0 } else { -1.0 };
-        let de = cross(a, b, end) * if inside { 1.0 } else { -1.0 };
+    let n = p.len();
+    if n == 0 {
+        return;
+    }
+    let sign = if inside { 1.0 } else { -1.0 };
+    for i in 0..n {
+        let start = p[i];
+        let end = p[if i + 1 < n { i + 1 } else { 0 }];
+        let ds = cross(a, b, start) * sign;
+        let de = cross(a, b, end) * sign;
         if ds >= 0.0 {
             out.push(start);
         }

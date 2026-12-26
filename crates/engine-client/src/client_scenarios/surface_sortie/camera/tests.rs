@@ -72,6 +72,20 @@ fn camera_carries_active_actor_motion_without_follow_lag() {
         desired.camera.center.y -= 2.0;
         camera.advance(desired, Duration::from_secs_f64(1.0 / 60.0));
         assert_eq!(camera.displayed(1.0), desired.camera);
+        assert_eq!(camera.sky_anchor(), desired.anchor);
+    }
+}
+
+#[test]
+fn framing_an_opponent_leaves_the_sky_anchor_on_the_ship() {
+    let solo = target(0.0, 0.0, 260.0);
+    let mut pair = target(100.0, 0.0, 200.0 / 0.6);
+    pair.framed_opponent = true;
+    let mut camera = PlayerCamera::new(solo);
+    for (desired, halfway) in [(pair, 50.0), (solo, 25.0)] {
+        camera.advance(desired, Duration::from_secs_f32(FOCUS_HALF_LIFE));
+        near(camera.displayed(1.0).center.x, halfway);
+        assert_eq!(camera.sky_anchor(), solo.anchor);
     }
 }
 
@@ -87,14 +101,18 @@ fn camera_boarding_changes_anchor_without_an_instant_focus_jump() {
     let first = camera.displayed(1.0);
     assert!(first.center.x > 0.0 && first.center.x < 1.0, "{first:?}");
     assert!(first.center.y > 0.0 && first.center.y < 1.0);
+    near(camera.sky_anchor().x, first.center.x);
+    near(camera.sky_anchor().y, 0.0);
     for _ in 0..120 {
         camera.advance(on_foot, dt);
     }
     let before_board = camera.displayed(1.0);
+    near(camera.sky_anchor().x, on_foot.anchor.x);
     camera.advance(aboard, dt);
     let after_board = camera.displayed(1.0);
     assert!(after_board.center.x < before_board.center.x);
     assert!(after_board.center.x > before_board.center.x - 1.0);
+    near(camera.sky_anchor().x, after_board.center.x);
 }
 
 #[test]

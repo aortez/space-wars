@@ -25,6 +25,11 @@ fn catalog_covers_every_kind_once_and_has_bounded_timing() {
             ClockEventKind::Chess => 10 * 60 * 60,
             ClockEventKind::Cocoa => cocoa::VISIT_TICKS,
             ClockEventKind::Life => life::MAX_TICKS,
+            ClockEventKind::Santa => santa::VISIT_TICKS,
+            ClockEventKind::NewYear => new_year::TOTAL_TICKS,
+            ClockEventKind::CountingSheep => sheep::VISIT_TICKS,
+            ClockEventKind::Calendar => month::TOTAL_TICKS,
+            ClockEventKind::NightSky => night_sky::NIGHT_SKY_TICKS,
             _ => 12 * 60,
         };
         assert!(definition.duration_ticks > 0 && definition.duration_ticks <= max_duration);
@@ -83,6 +88,11 @@ fn automatic_selection_respects_enablement_and_each_events_reuse_delay() {
             evergreen: kind == ClockEventKind::Evergreen,
             cocoa: kind == ClockEventKind::Cocoa,
             life: kind == ClockEventKind::Life,
+            santa: kind == ClockEventKind::Santa,
+            new_year: kind == ClockEventKind::NewYear,
+            counting_sheep: kind == ClockEventKind::CountingSheep,
+            calendar: kind == ClockEventKind::Calendar,
+            night_sky: kind == ClockEventKind::NightSky,
         };
         let mut schedule = EventSchedule::new(ClockEventProfile::Demo, enabled, 2);
         let wait = schedule.next_event_tick.unwrap();
@@ -133,6 +143,11 @@ fn off_and_an_empty_enabled_set_never_schedule_automatic_events() {
                 evergreen: false,
                 cocoa: false,
                 life: false,
+                santa: false,
+                new_year: false,
+                counting_sheep: false,
+                calendar: false,
+                night_sky: false,
             },
         ),
     ] {
@@ -191,6 +206,11 @@ fn slide_only_configuration_never_schedules_periodic_work() {
         evergreen: false,
         cocoa: false,
         life: false,
+        santa: false,
+        new_year: false,
+        counting_sheep: false,
+        calendar: false,
+        night_sky: false,
     };
     let mut schedule = EventSchedule::new(ClockEventProfile::Calm, events, 4);
     assert_eq!(schedule.next_event_tick, None);
@@ -248,17 +268,22 @@ fn random_marquee_is_seeded_concrete_and_preserves_explicit_recipes() {
 
 #[test]
 fn demo_smoke_seed_resident_id_does_not_imply_active_lifecycle() {
-    let mut enabled = ClockEvents::default();
-    enabled.duck = false;
-    enabled.digit_slide = false;
-    enabled.spider = false;
-    enabled.coins = false;
-    enabled.tanks = false;
-    enabled.chess = false;
-    enabled.snow = false;
-    enabled.evergreen = false;
-    enabled.cocoa = false;
-    enabled.life = false;
+    let enabled = ClockEvents {
+        duck: false,
+        digit_slide: false,
+        spider: false,
+        coins: false,
+        tanks: false,
+        chess: false,
+        snow: false,
+        evergreen: false,
+        cocoa: false,
+        life: false,
+        counting_sheep: false,
+        calendar: false,
+        night_sky: false,
+        ..ClockEvents::default()
+    };
     let mut schedule = EventSchedule::new(ClockEventProfile::Demo, enabled, 4242);
     advance(&mut schedule, 420);
     assert_eq!(schedule.due_event(true), Some(ClockEventKind::ColorCycle));
@@ -365,6 +390,7 @@ fn rollover_only_weights_an_eligible_rewind_at_an_existing_deadline() {
         assert_ne!(schedule.due_event_at(true, reading, Rewind), Some(Life));
         schedule.ready_at[Life as usize] = 0;
         schedule.enabled.life = false;
+        schedule.enabled.counting_sheep = false;
         assert_ne!(schedule.due_event_at(true, reading, Rewind), Some(Life));
     }
 }

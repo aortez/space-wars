@@ -199,14 +199,15 @@ pub(super) struct MultiPlot {
 /// Continuous sub-exit course progress (`0..=100%`) derived from the population
 /// mean terms so early generations show smooth forward progress before the first exit.
 fn continuous_course_progress_pct(g: &Trend) -> f64 {
-    let cases = g.cases.max(1) as f64;
-    let exits = g.mean[0].clamp(0.0, cases);
-    let non_exit = (cases - exits).max(0.0);
-    let expected_legs = if g.tier == Some(0) { 2.0 } else { 3.0 };
-    let waypoints = g.mean[1].max(0.0);
-    let geodesic = g.mean[4].max(0.0) / 1000.0;
-    let partial = ((waypoints + geodesic) / expected_legs).min(non_exit * 0.92);
-    ((exits + partial) / cases * 100.0).clamp(0.0, 100.0)
+    engine_agent::remote::catalog::continuous_progress_percent_from_terms(
+        g.task,
+        g.cases,
+        g.tier,
+        &g.mix,
+        g.auto_curriculum,
+        g.mean,
+        0.92,
+    )
 }
 
 fn champ_exit_pct(g: &Trend) -> f64 {
@@ -1617,6 +1618,7 @@ mod tests {
 
     fn trend(generation: u32, best: f64, mean: f64, promoted: bool) -> Trend {
         Trend {
+            task: engine_common::CreatureTask::ClockDuck,
             generation,
             best: [best, 0., 0., 0., 0., 0.],
             mean: [mean, 0., 0., 0., 0., 0.],
@@ -1740,6 +1742,7 @@ mod tests {
                     vec![CoursePattern::ClockDuck(Pattern::Overhangs)]
                 };
                 Trend {
+                    task: engine_common::CreatureTask::ClockDuck,
                     generation: g,
                     best: [
                         if g > 15 { 3.0 } else { 0.0 },
@@ -2002,6 +2005,7 @@ mod tests {
                     vec![CoursePattern::ClockDuck(Pattern::Overhangs)]
                 };
                 Trend {
+                    task: engine_common::CreatureTask::ClockDuck,
                     generation: g,
                     best: [4.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                     mean: [2.0, 0.0, 0.0, 0.0, 0.0, 0.0],

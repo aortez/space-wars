@@ -17,60 +17,32 @@ use parry::shape::{Shape, TriMeshBuilderError, TriMeshFlags};
 use parry::transformation::voxelization::FillMode;
 #[cfg(feature = "dim3")]
 use parry::utils::Array2;
-use core::sync::atomic::Ordering;
 
-#[cfg(feature = "f32")]
-type ThicknessAtomic = core::sync::atomic::AtomicU32;
-#[cfg(feature = "f64")]
-type ThicknessAtomic = core::sync::atomic::AtomicU64;
-
-#[cfg(feature = "f32")]
-const THICKNESS_UNSET: u32 = u32::MAX;
-#[cfg(feature = "f64")]
-const THICKNESS_UNSET: u64 = u64::MAX;
-
-/// Lazy cache of `Collider.shape.ccd_thickness()` for immutable `Compound`
-/// shapes. Invalidated whenever `shape` is replaced or mutably borrowed.
-pub(crate) struct CachedThickness(ThicknessAtomic);
-
-impl Default for CachedThickness {
-    #[inline]
-    fn default() -> Self {
-        Self(ThicknessAtomic::new(THICKNESS_UNSET))
-    }
+#[cfg(target_has_atomic = "64")]
+#[inline]
+fn next_shape_version() -> u64 {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-impl Clone for CachedThickness {
-    #[inline]
-    fn clone(&self) -> Self {
-        Self(ThicknessAtomic::new(self.0.load(Ordering::Relaxed)))
-    }
+#[cfg(not(target_has_atomic = "64"))]
+#[inline]
+fn next_shape_version() -> u64 {
+    0
 }
 
-impl core::fmt::Debug for CachedThickness {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_tuple("CachedThickness").field(&self.get()).finish()
-    }
+#[inline]
+fn unknown_ball_radius() -> Real {
+    -2.0
 }
 
-impl CachedThickness {
-    #[inline]
-    pub(crate) fn get(&self) -> Option<Real> {
-        let bits = self.0.load(Ordering::Relaxed);
-        (bits != THICKNESS_UNSET).then(|| Real::from_bits(bits))
-    }
-
-    #[inline]
-    pub(crate) fn set(&self, value: Real) {
-        let bits = value.to_bits();
-        if bits != THICKNESS_UNSET {
-            self.0.store(bits, Ordering::Relaxed);
-        }
-    }
-
-    #[inline]
-    pub(crate) fn clear(&self) {
-        self.0.store(THICKNESS_UNSET, Ordering::Relaxed);
+#[inline]
+fn cached_ball_radius(shape: &SharedShape) -> Real {
+    match shape.as_ball() {
+        Some(ball) if ball.radius >= 0.0 && ball.radius.is_finite() => ball.radius,
+        Some(_) => -2.0,
+        None => -1.0,
     }
 }
 
@@ -107,8 +79,17 @@ impl CachedThickness {
 pub struct Collider {
     pub(crate) coll_type: ColliderType,
     pub(crate) shape: ColliderShape,
-    #[cfg_attr(feature = "serde-serialize", serde(skip))]
-    pub(crate) cached_compound_thickness: CachedThickness,
+    /// Monotonic process-local shape version bumped on every shape assignment,
+    /// in-place mutable borrow, copy, or deserialization so CCD thickness
+    /// caches cannot observe stale measurements across pipelines or worlds.
+    #[cfg_attr(feature = "serde-serialize", serde(skip, default = "next_shape_version"))]
+    pub(crate) shape_version: u64,
+    /// Inline cached radius when `shape` is a `Ball` with a finite non-negative
+    /// radius (`>= 0.0`), `-1.0` for a known non-ball, or `-2.0` when invalidated
+    /// (by `shape_mut`, deserialization, or a non-finite/negative ball radius) so
+    /// callers fall back to `self.shape`.
+    #[cfg_attr(feature = "serde-serialize", serde(skip, default = "unknown_ball_radius"))]
+    pub(crate) ball_radius: Real,
     pub(crate) mprops: ColliderMassProps,
     pub(crate) changes: ColliderChanges,
     pub(crate) parent: Option<ColliderParent>,
@@ -179,7 +160,8 @@ impl Collider {
         let Collider {
             coll_type,
             shape,
-            cached_compound_thickness,
+            shape_version: _shape_version,
+            ball_radius: _ball_radius,
             mprops,
             changes: _changes, // Will be set to ALL.
             parent: _parent,   // This function cannot be used to reparent the collider.
@@ -197,7 +179,8 @@ impl Collider {
 
         self.coll_type = *coll_type;
         self.shape = shape.clone();
-        self.cached_compound_thickness = cached_compound_thickness.clone();
+        self.shape_version = next_shape_version();
+        self.ball_radius = cached_ball_radius(&self.shape);
         self.mprops = mprops.clone();
         self.material = *material;
         self.contact_force_event_threshold = *contact_force_event_threshold;
@@ -576,6 +559,35 @@ impl Collider {
         self.shape.as_ref()
     }
 
+    /// Returns the ball radius inline without virtual dispatch or `Arc`
+    /// indirection when cached, or `None` for non-balls and invalidated shapes.
+    #[inline(always)]
+    pub(crate) fn ball_radius_inline(&self) -> Option<Real> {
+        (self.ball_radius >= 0.0).then_some(self.ball_radius)
+    }
+
+    /// True when the collider's inline ball cache was invalidated (via
+    /// `shape_mut`, deserialization, or a non-finite/negative ball radius) and
+    /// callers must inspect `self.shape` to know whether it is a `Ball`.
+    #[inline(always)]
+    pub(crate) fn ball_radius_unknown(&self) -> bool {
+        self.ball_radius < -1.5
+    }
+
+    /// Returns the `Ball` radius without virtual dispatch for cached balls and
+    /// known non-balls, falling back to `self.shape.as_ball()` only when the
+    /// inline cache has been invalidated.
+    #[inline(always)]
+    pub(crate) fn ball_radius(&self) -> Option<Real> {
+        if let Some(r) = self.ball_radius_inline() {
+            Some(r)
+        } else if self.ball_radius_unknown() {
+            self.shape.as_ball().map(|b| b.radius)
+        } else {
+            None
+        }
+    }
+
     /// A mutable reference to the geometric shape of this collider.
     ///
     /// If that shape is shared by multiple colliders, it will be
@@ -583,14 +595,16 @@ impl Collider {
     /// shape that you can modify.
     pub fn shape_mut(&mut self) -> &mut dyn Shape {
         self.changes.insert(ColliderChanges::SHAPE);
-        self.cached_compound_thickness.clear();
+        self.shape_version = next_shape_version();
+        self.ball_radius = unknown_ball_radius();
         self.shape.make_mut()
     }
 
     /// Sets the shape of this collider.
     pub fn set_shape(&mut self, shape: SharedShape) {
         self.changes.insert(ColliderChanges::SHAPE);
-        self.cached_compound_thickness.clear();
+        self.shape_version = next_shape_version();
+        self.ball_radius = cached_ball_radius(&shape);
         self.shape = shape;
     }
 
@@ -606,6 +620,10 @@ impl Collider {
     /// The AABB is the smallest box (aligned with world axes) that contains the shape.
     /// Doesn't include contact skin.
     pub fn compute_aabb(&self) -> Aabb {
+        if let Some(r) = self.ball_radius_inline() {
+            let v = Vector::splat(r);
+            return Aabb::new(self.pos.0.translation - v, self.pos.0.translation + v);
+        }
         self.shape.compute_aabb(&self.pos)
     }
 
@@ -613,9 +631,7 @@ impl Collider {
     ///
     /// This is the AABB used for collision detection (slightly larger than the visual shape).
     pub fn compute_collision_aabb(&self, prediction: Real) -> Aabb {
-        self.shape
-            .compute_aabb(&self.pos)
-            .loosened(self.contact_skin + prediction)
+        self.compute_aabb().loosened(self.contact_skin + prediction)
     }
 
     /// Computes the AABB swept from current position to `next_position`.
@@ -623,6 +639,14 @@ impl Collider {
     /// Returns a box that contains the shape at both positions plus everything in between.
     /// Used for continuous collision detection.
     pub fn compute_swept_aabb(&self, next_position: &Pose) -> Aabb {
+        if let Some(r) = self.ball_radius_inline() {
+            let v = Vector::splat(r);
+            let a0_min = self.pos.0.translation - v;
+            let a0_max = self.pos.0.translation + v;
+            let a1_min = next_position.translation - v;
+            let a1_max = next_position.translation + v;
+            return Aabb::new(a0_min.min(a1_min), a0_max.max(a1_max));
+        }
         self.shape.compute_swept_aabb(&self.pos, next_position)
     }
 
@@ -650,10 +674,13 @@ impl Collider {
         let prediction_distance = params.prediction_distance();
         let mut aabb = self.compute_collision_aabb(prediction_distance / 2.0);
         if let Some(next_pose) = next_pose {
-            let next_aabb = self
-                .shape
-                .compute_aabb(&next_pose)
-                .loosened(self.contact_skin() + prediction_distance / 2.0);
+            let next_aabb = if let Some(r) = self.ball_radius_inline() {
+                let v = Vector::splat(r);
+                Aabb::new(next_pose.translation - v, next_pose.translation + v)
+            } else {
+                self.shape.compute_aabb(&next_pose)
+            }
+            .loosened(self.contact_skin() + prediction_distance / 2.0);
             aabb.merge(&next_aabb);
         }
 
@@ -1484,9 +1511,11 @@ impl ColliderBuilder {
             ColliderType::Solid
         };
 
+        let ball_radius = cached_ball_radius(&shape);
         Collider {
             shape,
-            cached_compound_thickness: CachedThickness::default(),
+            shape_version: next_shape_version(),
+            ball_radius,
             mprops: self.mass_properties.clone(),
             material,
             parent: None,

@@ -65,6 +65,7 @@ mod player;
 #[cfg(test)]
 mod player_tests;
 mod presentation;
+mod presents;
 mod rain;
 mod render;
 pub use render::creature_art;
@@ -104,11 +105,11 @@ pub use digits::{
 pub use chess::RemoteRole as ClockChessRemoteRole;
 pub use crow::episode as crow_training;
 use engine_common::{
-    Action, ClockAfterglow, ClockCrowBrainMode, ClockCrowWaterTolerance, ClockDuckBrainMode,
-    ClockEventKind, ClockEventProfile, ClockEvents, ClockFont, ClockFontPool, ClockFontSettings,
-    ClockLampMode, ClockLifePreset, ClockMarqueeMessage, ClockMarqueePreset, ClockRainAmount,
-    ClockSettings, ClockSnowAmount, ClockTheme, ClockThemeChoice, ClockTimeFormat, Observation,
-    RenderFrame, Scenario, StepResult, TickModel,
+    Action, ClockAfterglow, ClockCalendarBlock, ClockCrowBrainMode, ClockCrowWaterTolerance,
+    ClockDuckBrainMode, ClockEventKind, ClockEventProfile, ClockEvents, ClockFont, ClockFontPool,
+    ClockFontSettings, ClockLampMode, ClockLifePreset, ClockMarqueeMessage, ClockMarqueePreset,
+    ClockRainAmount, ClockSettings, ClockSnowAmount, ClockTheme, ClockThemeChoice, ClockTimeFormat,
+    ClockWeekStart, Observation, RenderFrame, Scenario, StepResult, TickModel,
 };
 pub use events::cell_swap::{CELL_SWAP_FADE_TICKS, CELL_SWAP_MAX_TICKS, CELL_SWAP_TICKS};
 pub use events::digit_slide::DIGIT_SLIDE_TICKS;
@@ -191,7 +192,7 @@ pub fn chess_uses_compact_face(aspect_ratio: f32) -> bool {
     Layout::new(aspect_ratio).compact_chess_face().is_some()
 }
 
-pub const CLOCK_ACTION_VERSION: u16 = 21;
+pub const CLOCK_ACTION_VERSION: u16 = 24;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
 pub const CLOCK_ACTION_CONFIGURE: u32 = 4;
@@ -203,15 +204,16 @@ pub const CLOCK_ACTION_SET_TIME_UNKNOWN: u32 = 9;
 // Kind 10 carried a theme on its own (#457) until the theme became a setting
 // (#458). It is not reused.
 pub const CLOCK_ACTION_ACTIVITY: u32 = 11;
-pub const CLOCK_ACTION_TOGGLE_PLAYER_CROW: u32 = 12;
-pub const CLOCK_ACTION_PLAYER_CROW_INPUT: u32 = 13;
+pub const CLOCK_ACTION_PRESENTS: u32 = 12;
+pub const CLOCK_ACTION_TOGGLE_PLAYER_CROW: u32 = 13;
+pub const CLOCK_ACTION_PLAYER_CROW_INPUT: u32 = 14;
 pub use player::{ClockCrowInput, ClockDuckInput};
 pub const CLOCK_OBSERVATION_VERSION: u16 = 2;
 
 const DEFAULT_ASPECT_RATIO: f32 = 800.0 / 480.0;
 const MIN_ASPECT_RATIO: f32 = 0.25;
 const MAX_ASPECT_RATIO: f32 = 4.0;
-const CONFIGURE_HEADER: usize = 22;
+const CONFIGURE_HEADER: usize = 23;
 const MIN_CONFIGURE_BYTES: usize = CONFIGURE_HEADER + 1;
 const MAX_CONFIGURE_BYTES: usize = CONFIGURE_HEADER + engine_common::MAX_CLOCK_MESSAGE_BYTES;
 
@@ -254,6 +256,24 @@ impl ClockReading {
         self
     }
 
+    /// The time `reading` tells, as the face shows it in `format`: 14:05, or
+    /// 2:05 PM.
+    pub fn time_label(self, format: ClockTimeFormat) -> String {
+        match format {
+            ClockTimeFormat::TwentyFourHour => {
+                format!("{:02}:{:02}", self.hour(), self.minute())
+            }
+            ClockTimeFormat::TwelveHour => {
+                let hour = match self.hour() % 12 {
+                    0 => 12,
+                    hour => hour,
+                };
+                let meridiem = if self.hour() < 12 { "AM" } else { "PM" };
+                format!("{hour}:{:02} {meridiem}", self.minute())
+            }
+        }
+    }
+
     pub const fn date(self) -> Option<ClockDate> {
         self.date
     }
@@ -275,6 +295,8 @@ pub enum ClockAction {
     PlayerCrowInput(ClockCrowInput),
     /// A numbered choice from a menu of activities (#409).
     Activity(ActivityRequest),
+    /// On-demand preview/operator lifecycle controls for Christmas presents.
+    Presents(engine_common::ClockPresentsAction),
 }
 
 impl ClockAction {
@@ -315,6 +337,7 @@ impl ClockAction {
         payload.push(settings.snow_amount as u8);
         payload.push(settings.afterglow as u8);
         payload.push(settings.life_preset as u8);
+        payload.push(settings.week_start as u8);
         payload.push(settings.crow_brains as u8);
         debug_assert_eq!(payload.len(), CONFIGURE_HEADER);
         payload.extend_from_slice(settings.marquee_message.as_str().as_bytes());
@@ -352,6 +375,12 @@ impl ClockAction {
         )
     }
 
+    pub fn presents(action: engine_common::ClockPresentsAction) -> Action {
+        let mut payload = CLOCK_ACTION_VERSION.to_le_bytes().to_vec();
+        payload.push(action.code());
+        Action::scenario(CLOCK_ACTION_PRESENTS, payload)
+    }
+
     pub fn decode(action: &Action) -> Option<Self> {
         let Action::Scenario { kind, payload } = action else {
             return None;
@@ -374,6 +403,9 @@ impl ClockAction {
                 ClockCrowInput::decode(&payload[2..]).map(Self::PlayerCrowInput)
             }
             (CLOCK_ACTION_ACTIVITY, 14) => Self::decode_activity(&payload[2..]),
+            (CLOCK_ACTION_PRESENTS, 3) => {
+                engine_common::ClockPresentsAction::from_code(payload[2]).map(Self::Presents)
+            }
             (CLOCK_ACTION_NEXT_EVENT, 2) => Some(Self::NextEvent),
             (CLOCK_ACTION_SET_TIME_UNKNOWN, 2) => Some(Self::SetTimeUnknown),
             (CLOCK_ACTION_SET_READING, 5) => {
@@ -444,19 +476,25 @@ impl ClockAction {
                         evergreen: on(ClockEventKind::Evergreen),
                         cocoa: on(ClockEventKind::Cocoa),
                         life: on(ClockEventKind::Life),
+                        santa: on(ClockEventKind::Santa),
+                        new_year: on(ClockEventKind::NewYear),
+                        counting_sheep: on(ClockEventKind::CountingSheep),
+                        calendar: on(ClockEventKind::Calendar),
+                        night_sky: on(ClockEventKind::NightSky),
                     },
                     marquee_preset: *ClockMarqueePreset::ALL.get(usize::from(payload[8]))?,
                     rain_amount: *ClockRainAmount::ALL.get(usize::from(payload[9]))?,
                     snow_amount: *ClockSnowAmount::ALL.get(usize::from(payload[18]))?,
                     crow_water_tolerance: *ClockCrowWaterTolerance::ALL
                         .get(usize::from(payload[14]))?,
-                    crow_brains: *ClockCrowBrainMode::ALL.get(usize::from(payload[21]))?,
+                    crow_brains: *ClockCrowBrainMode::ALL.get(usize::from(payload[22]))?,
                     duck_brains: *ClockDuckBrainMode::ALL.get(usize::from(payload[17]))?,
                     lamps: *ClockLampMode::ALL.get(usize::from(payload[15]))?,
                     afterglow: *ClockAfterglow::ALL.get(usize::from(payload[19]))?,
                     life_preset: *ClockLifePreset::ALL.get(usize::from(payload[20]))?,
                     theme: *ClockThemeChoice::ALL.get(usize::from(payload[16]))?,
                     show_date: payload[10] != 0,
+                    week_start: *ClockWeekStart::ALL.get(usize::from(payload[21]))?,
                     marquee_message: std::str::from_utf8(&payload[CONFIGURE_HEADER..])
                         .ok()?
                         .parse()
@@ -562,6 +600,9 @@ pub struct ClockConfig {
     pub water_lab: ClockWaterLab,
     /// Development-only arena fixtures, residents from the run's start.
     pub arena_fixture: arena_fixture::FixtureStart,
+    /// A live Clock may recover Christmas morning gifts after a reboot.
+    /// Caller-directed previews start on clear ground.
+    pub restore_presents: bool,
     /// Development-only: where the run's first chess match starts.
     pub chess_fixture: chess::Fixture,
     /// Explicit reproducible full-sun fixture; ordinary Clock remains dim.
@@ -587,6 +628,7 @@ pub struct ClockConfig {
     pub duck_course_pattern: Option<engine_common::ClockDuckCoursePattern>,
     pub time_format: ClockTimeFormat,
     pub show_date: bool,
+    pub week_start: ClockWeekStart,
     pub event_profile: ClockEventProfile,
     pub events: ClockEvents,
     pub marquee_preset: ClockMarqueePreset,
@@ -613,6 +655,7 @@ impl Default for ClockConfig {
             duck_direct_flap_landing: false,
             water_lab: ClockWaterLab::Off,
             arena_fixture: arena_fixture::FixtureStart::None,
+            restore_presents: true,
             chess_fixture: chess::Fixture::None,
             favorable_grass_fixture: false,
             ceiling_sunlight: true,
@@ -624,6 +667,7 @@ impl Default for ClockConfig {
             duck_course_pattern: None,
             time_format: ClockTimeFormat::TwentyFourHour,
             show_date: false,
+            week_start: ClockWeekStart::default(),
             event_profile: ClockEventProfile::default(),
             events: ClockEvents::default(),
             marquee_preset: ClockMarqueePreset::default(),
@@ -650,6 +694,7 @@ impl ClockConfig {
             duck_direct_flap_landing: self.duck_direct_flap_landing,
             water_lab: self.water_lab,
             arena_fixture: self.arena_fixture,
+            restore_presents: self.restore_presents,
             chess_fixture: self.chess_fixture,
             favorable_grass_fixture: self.favorable_grass_fixture,
             ceiling_sunlight: self.ceiling_sunlight,
@@ -661,6 +706,7 @@ impl ClockConfig {
             duck_course_pattern: self.duck_course_pattern,
             time_format: self.time_format,
             show_date: self.show_date,
+            week_start: self.week_start,
             event_profile: self.event_profile,
             events: self.events,
             marquee_preset: self.marquee_preset,
@@ -691,6 +737,7 @@ pub struct ClockState {
     /// The look on the face, fading toward the theme the Clock wears (#457).
     look: theme::Look,
     date_label: Option<String>,
+    viewport: events::month::Viewport,
     display: DisplaySnapshot,
     segments: Vec<SegmentState>,
     // Who the lit digit cells are and what has happened to them. The face
@@ -731,6 +778,11 @@ pub struct ClockState {
     // request.
     arena_fixtures: Vec<arena_fixture::ArenaFixture>,
     grove: Vec<evergreen::Evergreen>,
+    presents: presents::Presents,
+    presents_action_sequence: u64,
+    santa_visited_year: Option<u16>,
+    presents_decayed_year: Option<u16>,
+    new_year_celebrated_year: Option<u16>,
     // The spider in the arena, admitted only on request, and what became of
     // the spiders the run has had.
     spider: Option<spider::SpiderFixture>,
@@ -746,6 +798,7 @@ pub struct ClockState {
     // The match the crow and the duck play over their visits, kept for the
     // run.
     last_snow: Option<engine_common::ClockSnowState>,
+    last_sheep: Option<engine_common::ClockSheepState>,
     chess: chess::Exhibition,
     // The visit to the board, from its admission until its birds and its
     // board have gone.
@@ -1182,6 +1235,7 @@ impl ClockState {
             fonts: self.config.fonts,
             time_format: self.config.time_format,
             show_date: self.config.show_date,
+            week_start: self.config.week_start,
             event_profile: self.config.event_profile,
             events: self.config.events,
             marquee_preset: self.config.marquee_preset,
@@ -1213,6 +1267,7 @@ impl ClockState {
         self.config.fonts = settings.fonts;
         self.config.time_format = settings.time_format;
         self.config.show_date = settings.show_date;
+        self.config.week_start = settings.week_start;
         self.config.event_profile = settings.event_profile;
         if !settings.events.grass {
             self.ceiling.disable_delivery();
@@ -1270,7 +1325,10 @@ impl ClockState {
 
     /// Change geometry only between timed effects; visitors keep their worlds.
     fn apply_pending_font(&mut self) {
-        if (self.active_event.is_some() && !self.life_active())
+        if (self.active_event.is_some()
+            && !self.life_active()
+            && !self.sheep_active()
+            && !self.calendar_active())
             || !(self.font_change_pending || self.font_rotation_pending)
         {
             return;
@@ -1337,7 +1395,9 @@ impl ClockState {
             .as_ref()
             .map_or(SurfaceSource::Anchored, ActiveEvent::face_source);
         self.surfaces.reconcile(&self.segments, source);
-        if self.active_event.is_none() {
+        // Calendar covers the face without moving or holding any surfaces.
+        // A new reading or a resize still invalidates the anchored poses.
+        if self.active_event.is_none() || self.calendar_active() {
             let aspect_bits = self.aspect_ratio().to_bits();
             let blend_bits = self.chess_face_blend.to_bits();
             let key = (
@@ -1376,9 +1436,30 @@ impl ClockState {
         self.floor.mode()
     }
 
+    /// The logical viewport is needed for legibility even when the aspect
+    /// ratio has not changed. Aspect-only callers use the cabinet short side.
+    pub fn set_viewport(&mut self, width: f32, height: f32) {
+        self.resize(
+            normalize_aspect_ratio(width / height),
+            events::month::Viewport { width, height },
+        );
+    }
+
     pub fn set_aspect_ratio(&mut self, aspect_ratio: f32) {
         let aspect_ratio = normalize_aspect_ratio(aspect_ratio);
+        self.resize(aspect_ratio, events::month::Viewport::nominal(aspect_ratio));
+    }
+
+    fn resize(&mut self, aspect_ratio: f32, viewport: events::month::Viewport) {
+        let was_supported = self.viewport.fits();
+        if self.viewport != viewport {
+            self.viewport = viewport;
+            self.sync_calendar();
+        }
         if self.config.aspect_ratio == aspect_ratio {
+            if was_supported != viewport.fits() {
+                self.sync_event_schedule();
+            }
             return;
         }
         let previous = Layout::new(self.config.aspect_ratio);
@@ -1397,7 +1478,7 @@ impl ClockState {
         self.finish_chess_visit(Some(chess::Ending::Resized));
         self.chess_face_blend = 0.0;
         self.clear_stranded();
-        if self.active_event.is_some() {
+        if self.active_event.is_some() && !self.calendar_active() {
             self.finish_event();
         }
         let layout = Layout::new(aspect_ratio);
@@ -1531,6 +1612,171 @@ impl ClockState {
         state
     }
 
+    /// Number of persistent Christmas presents currently resting in the arena.
+    pub fn presents_count(&self) -> usize {
+        self.presents.len()
+    }
+
+    /// Summary of persistent Christmas presents and their Christmas-day lifecycle.
+    pub fn presents_state(&self) -> Option<engine_common::ClockPresentsState> {
+        self.presents.snapshot(self.presents_can_unwrap())
+    }
+
+    fn presents_can_unwrap(&self) -> bool {
+        if self.presents.unwrap_preview_enabled() {
+            return true;
+        }
+        let Some(reading) = self.reading else {
+            return false;
+        };
+        let Some(date) = reading.date() else {
+            return false;
+        };
+        date.month() == 12
+            && date.day() == 25
+            && reading.hour() >= presents::UNWRAP_HOUR
+            && reading.hour() < presents::DIRT_HOUR
+    }
+
+    fn presents_should_turn_to_dirt(&self) -> bool {
+        if self.presents.decay_preview_requested() {
+            return true;
+        }
+        let Some(reading) = self.reading else {
+            return false;
+        };
+        let Some(date) = reading.date() else {
+            return false;
+        };
+        date.month() == 12 && date.day() == 25 && reading.hour() >= presents::DIRT_HOUR
+    }
+
+    fn evergreen_sites(&self) -> Vec<(f32, usize)> {
+        self.arena
+            .world()
+            .map(|world| {
+                self.grove
+                    .iter()
+                    .filter_map(|tree| {
+                        let x = world.motion(tree.ball())?.position.x;
+                        Some((x, tree.summary().live_wood))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn presents_action_sequence(&self) -> u64 {
+        self.presents_action_sequence
+    }
+
+    /// Why claiming `Owner::Presents` would be refused right now, if it would.
+    pub fn presents_blocked_by_arena(&self) -> Option<Unavailable> {
+        if self.arena.layout_incompatible() {
+            return Some(Unavailable::LayoutIncompatible);
+        }
+        let mut owners = self.arena_owners();
+        if !owners.contains(&arena::Owner::Presents) {
+            owners.push(arena::Owner::Presents);
+        }
+        self.arena.admissible(&owners).err()
+    }
+
+    fn seed_christmas_presents(&mut self, placed_on: Option<ClockDate>) -> bool {
+        if self.life_active() {
+            return false;
+        }
+        let mut owners = self.arena_owners();
+        if !owners.contains(&arena::Owner::Presents) {
+            owners.push(arena::Owner::Presents);
+        }
+        if self.arena.layout_incompatible() || self.arena.admit(&owners).is_err() {
+            return false;
+        }
+        let layout = Layout::new(self.aspect_ratio());
+        let evergreens = self.evergreen_sites();
+        let seed = self
+            .player_seed
+            .wrapping_add(self.schedule.tick.wrapping_mul(0x9e37_79b9))
+            ^ 0x1225_5eed;
+        self.presents.clear(&mut self.arena);
+        events::santa::seed_christmas_presents(
+            &mut self.arena,
+            layout,
+            seed,
+            &evergreens,
+            placed_on,
+            &mut self.presents,
+        );
+        self.sync_event_schedule();
+        true
+    }
+
+    fn apply_presents_action(&mut self, action: engine_common::ClockPresentsAction) {
+        self.presents_action_sequence = self.presents_action_sequence.wrapping_add(1);
+        if self.life_active() {
+            return;
+        }
+        let placed_on = self.reading.and_then(ClockReading::date);
+        match action {
+            engine_common::ClockPresentsAction::Seed => {
+                self.seed_christmas_presents(placed_on);
+            }
+            engine_common::ClockPresentsAction::Unwrap => {
+                if self.presents.is_empty() && !self.seed_christmas_presents(placed_on) {
+                    return;
+                }
+                self.presents.enable_unwrap_preview();
+            }
+            engine_common::ClockPresentsAction::Decay => {
+                if !self.presents.is_empty() {
+                    self.presents.request_decay_preview();
+                }
+            }
+        }
+    }
+
+    fn deposit_present_dirt(&mut self, x: f32) {
+        let layout = Layout::new(self.aspect_ratio());
+        let cell = self
+            .soil
+            .as_ref()
+            .map_or(grass::SOIL_CELL_SIZE, grass::SoilHabitat::cell);
+        let reach = 2.0 * cell;
+        let inset = layout.frame_width + reach + cell;
+        let x = x.clamp(layout.bounds_min.x + inset, layout.bounds_max.x - inset);
+        self.admit_soil_where(|site| site.min.x - reach <= x && x < site.max.x + reach);
+        let Some(soil) = &self.soil else {
+            return;
+        };
+        let column = soil.column_at(x);
+        let dirt = soil
+            .terrain()
+            .cell(engine_terrain::CellCoord::new(
+                column,
+                grass::SOIL_DEPTH_CELLS as i32 - 1,
+            ))
+            .is_some_and(|cell| cell.material == grass::CLOCK_DIRT);
+        if dirt && self.config.events.grass && self.plants.grass_tissues() == 0 {
+            let _ = self.plant_grass(column);
+        }
+    }
+
+    fn active_drain_open(&self) -> bool {
+        if self.floor.mode() == engine_common::ClockFloorMode::DrainOpen {
+            return true;
+        }
+        match &self.active_event {
+            Some(ActiveEvent::Rain(rain)) => {
+                rain.responsive_floor().is_some_and(|f| f.opening > 0.01)
+            }
+            Some(ActiveEvent::Meltdown(meltdown)) => {
+                meltdown.floor.as_ref().is_some_and(|f| f.opening > 0.01)
+            }
+            _ => false,
+        }
+    }
+
     /// Timings and populations from this tick's arena step, or none on a
     /// tick that did not step the arena.
     pub fn last_arena_step_metrics(&self) -> engine_rapier::world::PhysicsStepMetrics {
@@ -1556,7 +1802,7 @@ impl ClockState {
         &mut self,
         balls: &[arena_fixture::FixtureBall],
     ) -> Result<usize, Unavailable> {
-        if self.life_active() {
+        if self.life_active() || self.sheep_active() {
             return Err(Unavailable::Placement);
         }
         let index = (0..arena_fixture::MAX_FIXTURES as u8)
@@ -1576,7 +1822,7 @@ impl ClockState {
     /// every other owner as it is. Returns false when there is no such
     /// fixture.
     pub fn remove_arena_fixture(&mut self, index: usize) -> bool {
-        if self.life_active() {
+        if self.life_active() || self.sheep_active() {
             return false;
         }
         let Some(position) = self
@@ -1620,7 +1866,7 @@ impl ClockState {
             accounting.refused += 1;
             Err(refusal)
         };
-        if self.life_active() {
+        if self.life_active() || self.sheep_active() || self.calendar_active() {
             return refused(&mut self.spider_accounting, spider::SpiderRefusal::Blocked);
         }
         if self.spider.is_some() {
@@ -1819,7 +2065,26 @@ impl ClockState {
     /// out: on a stage the floor holds up, clear of the plants, of water and
     /// of every body.
     fn chess_stage(&self, layout: Layout) -> Result<chess::stage::Stage, chess::stage::Refusal> {
-        use chess::stage::{Scene, Side, Stage};
+        use chess::stage::{Side, Stage};
+        self.with_stage(layout, |scene| Stage::find(scene, Side::Left))
+    }
+
+    fn sheep_course(&self) -> Option<events::sheep::Course> {
+        if self.floor.mode() != engine_common::ClockFloorMode::Closed {
+            return None;
+        }
+        let seed = self.schedule.next_seed(ClockEventKind::CountingSheep);
+        self.with_stage(Layout::new(self.aspect_ratio()), |scene| {
+            events::sheep::Course::find(scene, seed)
+        })
+    }
+
+    /// Borrow the same ground, residents, plants and water for both visits.
+    fn with_stage<T>(
+        &self,
+        layout: Layout,
+        inspect: impl FnOnce(&chess::stage::Scene<'_>) -> T,
+    ) -> T {
         let support: Vec<_> = self.floor.geometry(layout).support().collect();
         let plants = self.plant_areas();
         // The residents stay in the arena's world while an event simulates
@@ -1828,14 +2093,14 @@ impl ClockState {
             .into_iter()
             .flatten()
             .collect();
-        let scene = Scene {
+        let scene = chess::stage::Scene {
             layout,
             support: &support,
             worlds: &worlds,
             plants: &plants,
             water: self.scene_water(),
         };
-        Stage::find(&scene, Side::Left)
+        inspect(&scene)
     }
 
     /// Whether the birds are at the chess board, so that every event waits
@@ -2127,7 +2392,13 @@ impl ClockState {
             ClockEventKind::Spider => vec![arena::Owner::Spider],
             ClockEventKind::Crow => vec![arena::Owner::Crow],
             ClockEventKind::Chess => vec![arena::Owner::Chess],
-            ClockEventKind::Tanks | ClockEventKind::Cocoa => vec![arena::Owner::Event(kind)],
+            ClockEventKind::Tanks
+            | ClockEventKind::Cocoa
+            | ClockEventKind::CountingSheep
+            | ClockEventKind::NightSky => {
+                vec![arena::Owner::Event(kind)]
+            }
+            ClockEventKind::Santa => vec![arena::Owner::Event(kind), arena::Owner::Presents],
             ClockEventKind::Evergreen if self.grove.is_empty() => vec![
                 arena::Owner::Visit,
                 arena::Owner::Event(kind),
@@ -2199,6 +2470,12 @@ impl ClockState {
             && (EVENT_CATALOG[kind as usize].uses_floor() || kind == ClockEventKind::Chess)
         {
             return Some(Unavailable::LayoutIncompatible);
+        }
+        if kind == ClockEventKind::CountingSheep
+            && !self.event_blocked_by_sheep(kind)
+            && self.sheep_course().is_none()
+        {
+            return Some(Unavailable::Placement);
         }
         if kind == ClockEventKind::Evergreen && self.grove.is_empty() {
             let outgoing = self.outgoing_event_ids();
@@ -2450,9 +2727,15 @@ impl ClockState {
                 | ClockEventKind::Tanks
                 | ClockEventKind::Chess
                 | ClockEventKind::Cocoa
+                | ClockEventKind::Santa
                 | ClockEventKind::Life
+                | ClockEventKind::CountingSheep
         ) && (self.crow_visit.is_some() || self.player_crow.is_some()))
-            || (kind == ClockEventKind::Crow && self.event_kind() == Some(ClockEventKind::Cocoa))
+            || (kind == ClockEventKind::Crow
+                && matches!(
+                    self.event_kind(),
+                    Some(ClockEventKind::Cocoa | ClockEventKind::Santa)
+                ))
     }
 
     pub fn event_blocked_by_tanks(&self, kind: ClockEventKind) -> bool {
@@ -2463,6 +2746,7 @@ impl ClockState {
                 | ClockEventKind::Spider
                 | ClockEventKind::Chess
                 | ClockEventKind::Cocoa
+                | ClockEventKind::Santa
         ) && self.event_kind() == Some(ClockEventKind::Tanks)
     }
 
@@ -2512,20 +2796,93 @@ impl ClockState {
     /// A Life preview never replaces a performance or evicts a visitor.
     /// A running visit owns the room until it returns or Next cancels it.
     pub fn event_blocked_by_life(&self, kind: ClockEventKind) -> bool {
-        self.life_active()
-            || (kind == ClockEventKind::Life
-                && (self.active_event.is_some()
-                    || self.chess_visit.is_some()
-                    || self.duck_visit.is_some()
-                    || self.crow_visit.is_some()
-                    || self.player_crow.is_some()
-                    || self.spider.is_some()
-                    || self.stranded.spaceling.is_some()
-                    || self.ceiling.phase != ceiling::Phase::Closed))
+        self.life_active() || (kind == ClockEventKind::Life && self.room_busy())
+    }
+
+    fn room_busy(&self) -> bool {
+        self.active_event.is_some()
+            || self.chess_visit.is_some()
+            || self.duck_visit.is_some()
+            || self.crow_visit.is_some()
+            || self.player_crow.is_some()
+            || self.spider.is_some()
+            || self.stranded.spaceling.is_some()
+            || self.ceiling.phase != ceiling::Phase::Closed
+    }
+
+    fn sheep_active(&self) -> bool {
+        matches!(self.active_event, Some(ActiveEvent::CountingSheep(_)))
+    }
+
+    pub fn event_blocked_by_sheep(&self, kind: ClockEventKind) -> bool {
+        self.sheep_active()
+            || (kind == ClockEventKind::CountingSheep
+                && (self.room_busy() || self.chess_invite_pending_until.is_some()))
+    }
+
+    fn calendar_active(&self) -> bool {
+        matches!(self.active_event, Some(ActiveEvent::Calendar(_)))
+    }
+
+    /// A visitor cannot join a Calendar, nor can Calendar remove a visitor
+    /// or interrupt another performance. Ordinary explicit replacements can
+    /// give the face back first.
+    pub fn calendar_block(&self, kind: ClockEventKind) -> Option<ClockCalendarBlock> {
+        if self.calendar_active()
+            && (Self::comes_beside(kind)
+                || matches!(kind, ClockEventKind::Duck | ClockEventKind::Calendar))
+        {
+            return Some(ClockCalendarBlock::Active);
+        }
+        if kind != ClockEventKind::Calendar {
+            return None;
+        }
+        if self.reading.and_then(ClockReading::date).is_none() {
+            return Some(ClockCalendarBlock::NoDate);
+        }
+        if !self.viewport.fits() {
+            return Some(ClockCalendarBlock::TooSmall);
+        }
+        (self.room_busy() || self.chess_invite_pending_until.is_some())
+            .then_some(ClockCalendarBlock::Busy)
+    }
+
+    pub fn calendar_state(&self) -> Option<engine_common::ClockCalendarState> {
+        match &self.active_event {
+            Some(ActiveEvent::Calendar(event)) => Some(event.diagnostics()),
+            _ => None,
+        }
+    }
+
+    pub fn night_sky_state(&self) -> Option<engine_common::ClockNightSkyState> {
+        match &self.active_event {
+            Some(ActiveEvent::NightSky(event)) => Some(event.diagnostics()),
+            _ => None,
+        }
+    }
+
+    fn sync_calendar(&mut self) {
+        if let Some(ActiveEvent::Calendar(event)) = &mut self.active_event {
+            if let Some(reading) = self.reading
+                && reading.date().is_some()
+                && self.viewport.fits()
+            {
+                event.sync(
+                    reading,
+                    self.config.time_format,
+                    self.config.week_start,
+                    self.viewport,
+                );
+            } else {
+                self.finish_event();
+            }
+        }
     }
 
     fn event_blocked(&self, kind: ClockEventKind) -> bool {
         self.event_blocked_by_life(kind)
+            || self.event_blocked_by_sheep(kind)
+            || self.calendar_block(kind).is_some()
             || self.events_blocked_by_chess()
             || self.event_blocked_by_tanks(kind)
             || self.event_blocked_by_duck(kind)
@@ -2574,12 +2931,16 @@ impl ClockState {
             self.stranded.clear_ledges(world);
         }
         self.stranded.flag = None;
+        self.stranded.monument = None;
+        self.stranded.recovery_drop = None;
         if self.stranded.spaceling.is_some() {
             let world = self
                 .arena
                 .held_mut(arena::Owner::Stranded)
                 .expect("the stranded pilot holds the arena");
             self.stranded.end(world, stranded::Gone::Cleared);
+            self.arena.release(arena::Owner::Stranded);
+        } else if self.arena.held_mut(arena::Owner::Stranded).is_some() {
             self.arena.release(arena::Owner::Stranded);
         }
     }
@@ -2651,7 +3012,9 @@ impl ClockState {
             return;
         };
         let mut owners = self.arena.owners().to_vec();
-        owners.push(arena::Owner::Stranded);
+        if !owners.contains(&arena::Owner::Stranded) {
+            owners.push(arena::Owner::Stranded);
+        }
         if self.stranded.spaceling.is_some() || self.arena.admit(&owners).is_err() {
             return;
         }
@@ -2675,7 +3038,7 @@ impl ClockState {
             self.stranded
                 .tend_ledges(world, layout, &self.published, &self.grove);
         }
-        if self.stranded.spaceling.is_none() {
+        if self.stranded.spaceling.is_none() && self.stranded.monument.is_none() {
             return;
         }
         let around = stranded::Surroundings {
@@ -2694,6 +3057,7 @@ impl ClockState {
             .expect("the stranded spaceling's claim keeps a world");
         if advance {
             let gone = self.stranded.step(world, around);
+            self.stranded.step_monument(world, layout);
             if let Some(pilot) = &mut self.stranded.spaceling {
                 pilot.finish_cut(world, &mut self.grove);
                 pilot.finish_plank(world, &mut self.grove);
@@ -2701,7 +3065,7 @@ impl ClockState {
             if let Some(x) = self.stranded.take_burial() {
                 self.bury_stranded(x);
             }
-            if gone {
+            if gone && self.stranded.monument.is_none() {
                 self.arena.release(arena::Owner::Stranded);
             }
         } else if let Some(spaceling) = &mut self.stranded.spaceling {
@@ -2741,6 +3105,13 @@ impl ClockState {
         if dirt && self.config.events.grass && self.plants.grass_tissues() == 0 {
             // The plants refuse it when they have no room for it.
             let _ = self.plant_grass(column);
+        }
+    }
+
+    pub fn sheep_state(&self) -> Option<engine_common::ClockSheepState> {
+        match &self.active_event {
+            Some(ActiveEvent::CountingSheep(visit)) => Some(visit.diagnostics(false)),
+            _ => self.last_sheep.clone(),
         }
     }
 
@@ -2797,7 +3168,11 @@ impl ClockState {
 
     fn trigger_event(&mut self, kind: ClockEventKind) {
         if self.can_trigger_event() && !self.event_blocked(kind) {
-            self.start_event(kind);
+            if matches!(kind, ClockEventKind::Santa | ClockEventKind::NewYear) {
+                self.start_preview(kind);
+            } else {
+                self.start_event(kind);
+            }
         } else if self.event_blocked_by_unknown_time(kind) {
             self.refuse_while_time_unknown();
         } else if kind == ClockEventKind::Tanks {
@@ -2892,6 +3267,9 @@ impl ClockState {
                 None => ActivityRefusal::Duck,
             });
         }
+        if let Some(block) = self.calendar_block(kind) {
+            return Some(ActivityRefusal::Calendar(block));
+        }
         if self.event_blocked_by_life(kind) {
             return Some(if self.life_active() {
                 ActivityRefusal::Life
@@ -2899,10 +3277,21 @@ impl ClockState {
                 ActivityRefusal::LifeWaits
             });
         }
+        if self.event_blocked_by_sheep(kind) {
+            return Some(if self.sheep_active() {
+                ActivityRefusal::Sheep
+            } else {
+                ActivityRefusal::SheepWaits
+            });
+        }
         // The arena refuses before anything changes, the event this one
         // would replace included.
-        self.event_blocked_by_arena(kind)
-            .map(ActivityRefusal::Arena)
+        match self.event_blocked_by_arena(kind) {
+            Some(Unavailable::Placement) if kind == ClockEventKind::CountingSheep => {
+                Some(ActivityRefusal::SheepCourse)
+            }
+            other => other.map(ActivityRefusal::Arena),
+        }
     }
 
     /// Says over the scene why the preview of `kind` did not start.
@@ -2946,8 +3335,18 @@ impl ClockState {
     }
 
     fn next_event(&mut self) {
-        if self.life_active() {
+        if self.life_active() || self.sheep_active() || self.calendar_active() {
             self.finish_event();
+            return;
+        }
+        // Cycling with Calendar as the only choice is a Calendar request,
+        // including when a visit, open ceiling or missing date prevents it.
+        if self.config.events.calendar
+            && ClockEventKind::ALL
+                .into_iter()
+                .all(|kind| kind == ClockEventKind::Calendar || !self.config.events.enabled(kind))
+        {
+            self.preview_event(ClockEventKind::Calendar);
             return;
         }
         // Next sends the birds at the chess board home, and nothing else
@@ -2966,6 +3365,9 @@ impl ClockState {
             self.refuse_while_time_unknown();
             return;
         }
+        // Cycling normally closes an open ceiling. That must not turn a
+        // blocked Calendar into the chosen event in the same action.
+        let ceiling_open = self.ceiling.phase != ceiling::Phase::Closed;
         self.cancel_ceiling();
         if !self.heard_the_time() {
             return;
@@ -2974,7 +3376,11 @@ impl ClockState {
         let start = self.last_started_event.map_or(0, |kind| kind as usize + 1);
         let next = (0..kinds.len())
             .map(|offset| kinds[(start + offset) % kinds.len()])
-            .find(|kind| self.config.events.enabled(*kind) && !self.event_blocked(*kind));
+            .find(|kind| {
+                self.config.events.enabled(*kind)
+                    && !(ceiling_open && *kind == ClockEventKind::Calendar)
+                    && !self.event_blocked(*kind)
+            });
         let message = if let Some(kind) = next {
             // The preview path owns cancellation/restoration for every event.
             // Manual cycling ignores automatic cooldowns, not enabled switches.
@@ -3125,6 +3531,29 @@ impl ClockState {
             self.cancel_ceiling();
         }
         self.chess_face_blend = 0.0;
+        if kind == ClockEventKind::Calendar {
+            self.schedule.start(kind);
+            self.active_event = Some(ActiveEvent::Calendar(Box::new(
+                events::month::Calendar::new(
+                    self.reading.expect("Calendar needs a dated reading"),
+                    self.config.time_format,
+                    self.config.week_start,
+                    self.viewport,
+                ),
+            )));
+            return;
+        }
+        if kind == ClockEventKind::CountingSheep {
+            let course = self.sheep_course().expect("a clear course at admission");
+            let layout = Layout::new(self.aspect_ratio());
+            let seed = self.schedule.start(kind);
+            self.floor.acquire(kind);
+            self.last_sheep = None;
+            self.active_event = Some(ActiveEvent::CountingSheep(Box::new(
+                events::sheep::Visit::new(&mut self.arena, layout, course, seed),
+            )));
+            return;
+        }
         if kind == ClockEventKind::Life {
             self.settle_surfaces();
             let seed = self.schedule.next_seed(kind);
@@ -3216,6 +3645,12 @@ impl ClockState {
             ))));
             return;
         }
+        if kind == ClockEventKind::NightSky {
+            self.active_event = Some(ActiveEvent::NightSky(Box::new(
+                events::night_sky::NightSkyEvent::new(&mut self.arena, layout, seed),
+            )));
+            return;
+        }
         if kind == ClockEventKind::Cocoa {
             let evergreen_xs: Vec<f32> = self
                 .arena
@@ -3231,6 +3666,53 @@ impl ClockState {
             self.active_event = Some(ActiveEvent::Cocoa(Box::new(
                 events::cocoa::CocoaVisit::new(&mut self.arena, layout, seed, &evergreen_xs),
             )));
+            return;
+        }
+        if kind == ClockEventKind::Santa {
+            self.presents.clear(&mut self.arena);
+            let evergreens: Vec<(f32, usize)> = self
+                .arena
+                .world()
+                .map(|world| {
+                    self.grove
+                        .iter()
+                        .filter_map(|tree| {
+                            let x = world.motion(tree.ball())?.position.x;
+                            Some((x, tree.summary().live_wood))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let placed_on = self.reading.and_then(ClockReading::date);
+            self.floor.acquire(kind);
+            self.active_event = Some(ActiveEvent::Santa(Box::new(
+                events::santa::SantaVisit::new(
+                    &mut self.arena,
+                    layout,
+                    seed,
+                    &evergreens,
+                    placed_on,
+                ),
+            )));
+            return;
+        }
+        if kind == ClockEventKind::NewYear {
+            self.floor.acquire(kind);
+            for slot in 0..DIGIT_SLOT_COUNT {
+                self.surfaces
+                    .hold_empty(slot, digit_surfaces::Retirement::Replaced);
+            }
+            let event = events::new_year::NewYearEvent::new(
+                layout,
+                seed,
+                self.reading,
+                self.display.font,
+                preview,
+            );
+            if !preview && event.in_show() {
+                self.new_year_celebrated_year = Some(event.target_year);
+            }
+            self.active_event = Some(ActiveEvent::NewYear(Box::new(event)));
             return;
         }
         if kind == ClockEventKind::Rain
@@ -3353,7 +3835,23 @@ impl ClockState {
                     tree.catch_snow(self.arena.world_mut().unwrap(), false);
                 }
             }
+            if let ActiveEvent::Santa(visit) = &event {
+                if visit.placed_count() > 0
+                    && let Some(year) = self.reading.and_then(events::santa::midnight_window_year)
+                {
+                    self.santa_visited_year = Some(year);
+                }
+                if let Some(date) = self.reading.and_then(ClockReading::date)
+                    && self.presents.should_expire(date)
+                {
+                    self.presents.clear(&mut self.arena);
+                    self.sync_event_schedule();
+                }
+            }
             event.release_arena(self.duck_visit.as_deref_mut(), &mut self.arena);
+            if let ActiveEvent::CountingSheep(visit) = &event {
+                self.last_sheep = Some(visit.diagnostics(true));
+            }
             if let ActiveEvent::Snow(snow) = &event {
                 self.last_snow = Some(snow.diagnostics());
             }
@@ -3376,7 +3874,13 @@ impl ClockState {
             );
             self.schedule.finish(kind);
             self.floor.release(kind);
-            if matches!(kind, ClockEventKind::Tanks | ClockEventKind::Life) {
+            if matches!(
+                kind,
+                ClockEventKind::Tanks
+                    | ClockEventKind::Life
+                    | ClockEventKind::CountingSheep
+                    | ClockEventKind::Calendar
+            ) {
                 self.sync_event_schedule();
             }
         }
@@ -3431,7 +3935,70 @@ impl ClockState {
         let stepping = if self.active_event.is_some() {
             true
         } else {
-            if self.chess_invite_pending_until.is_none()
+            // Automatic reboot recovery on Christmas Day (Dec 25 00:31..13:59):
+            // if the Clock boots or restarts after Santa's midnight arrival window
+            // and before 2:00 PM dirt cleanup, wait a brief live settle window
+            // before restoring the wrapped presents under the tree so initial
+            // `Duration::ZERO` syncs and immediate startup pause/configuration
+            // changes never leave unexpected bodies in `ClockArena`.
+            if self.config.restore_presents
+                && let Some(reading) = self.reading
+                && let Some(date) = reading.date
+                && self.heard_the_time()
+                && self.schedule.tick >= presents::REBOOT_RESTORE_DELAY_TICKS
+                && date.month() == 12
+                && date.day() == 25
+                && (reading.hour() > 0 || reading.minute() > 30)
+                && reading.hour() < presents::DIRT_HOUR
+                && self.config.event_profile != ClockEventProfile::Off
+                && self.config.events.santa
+                && self.presents.is_empty()
+                && self.santa_visited_year != Some(date.year())
+                && self.presents_decayed_year != Some(date.year())
+                && self.presents_blocked_by_arena().is_none()
+                && self.seed_christmas_presents(Some(date))
+            {
+                self.santa_visited_year = Some(date.year());
+            }
+            let new_year_due = self
+                .reading
+                .and_then(events::new_year::trigger_window)
+                .filter(|&(year, _)| {
+                    self.heard_the_time()
+                        && self.config.event_profile != ClockEventProfile::Off
+                        && self.config.events.new_year
+                        && self.chess_invite_pending_until.is_none()
+                        && self.new_year_celebrated_year != Some(year)
+                        && self.schedule.tick >= self.event_ready_at_tick(ClockEventKind::NewYear)
+                        && !self.event_blocked(ClockEventKind::NewYear)
+                });
+            let santa_year = self
+                .reading
+                .and_then(events::santa::midnight_window_year)
+                .filter(|&year| {
+                    self.heard_the_time()
+                        && self.config.event_profile != ClockEventProfile::Off
+                        && self.config.events.santa
+                        && self.chess_invite_pending_until.is_none()
+                        && self.santa_visited_year != Some(year)
+                        && self.schedule.tick >= self.event_ready_at_tick(ClockEventKind::Santa)
+                        && !self.event_blocked(ClockEventKind::Santa)
+                });
+            let holiday_hush = self.config.event_profile != ClockEventProfile::Off
+                && ((self.config.events.santa
+                    && self
+                        .reading
+                        .is_some_and(events::santa::in_pre_midnight_hush))
+                    || (self.config.events.new_year
+                        && self
+                            .reading
+                            .is_some_and(events::new_year::in_pre_countdown_hush)));
+            if new_year_due.is_some() {
+                self.start_event(ClockEventKind::NewYear);
+            } else if santa_year.is_some() {
+                self.start_event(ClockEventKind::Santa);
+            } else if !holiday_hush
+                && self.chess_invite_pending_until.is_none()
                 && let Some(kind) = self.schedule.due_event_at(
                     self.heard_the_time(),
                     self.reading,
@@ -3507,6 +4074,23 @@ impl ClockState {
         let fitted = self.arena.floor_layout(layout);
         self.arena
             .bind_floor(self.active_event.as_ref(), self.floor.geometry(fitted));
+        // Protect persistent Christmas presents from newly raised Duck course
+        // banks and (while still wrapped overnight) from open floor drains.
+        if !self.presents.is_empty() {
+            if let Some(duck) = &self.duck_visit
+                && duck.terrain.course.is_some()
+            {
+                let slabs =
+                    events::duck::arena::CourseGeometry::from_terrain(&duck.terrain).slabs();
+                self.presents
+                    .lift_onto_slabs(&mut self.arena, layout, &slabs);
+            }
+            if self.active_drain_open() {
+                let (surfaces, _) = self.soil_surfaces();
+                self.presents
+                    .protect_wrapped_from_drain(&mut self.arena, layout, &surfaces);
+            }
+        }
         // The crows' perches take the face as the step will find it, and each
         // crow's body the velocity it chose after the last step.
         if let Some(crow) = &mut self.crow_visit {
@@ -3534,18 +4118,21 @@ impl ClockState {
         // A stranded spaceling's perch goes where it stands or is going, and
         // its body takes what it does next.
         let around = self.stranded_view();
-        if let Some(spaceling) = &mut self.stranded.spaceling {
+        if self.stranded.spaceling.is_some() || self.stranded.recovery_drop.is_some() {
             let world = self
                 .arena
                 .held_mut(arena::Owner::Stranded)
                 .expect("the stranded spaceling's claim keeps a world");
-            spaceling.drive(
-                world,
-                stranded::Surroundings {
-                    pools: Self::stranded_pools(self.active_event.as_ref()),
-                    ..around
-                },
-            );
+            if let Some(spaceling) = &mut self.stranded.spaceling {
+                spaceling.drive(
+                    world,
+                    stranded::Surroundings {
+                        pools: Self::stranded_pools(self.active_event.as_ref()),
+                        ..around
+                    },
+                );
+            }
+            self.stranded.drive_recovery_drop(world, layout);
         }
         self.stranded
             .drive_ledges(&mut self.arena, layout, self.spider.as_ref());
@@ -3592,6 +4179,7 @@ impl ClockState {
         // The arena's one rigid step this tick, whoever holds it.
         self.arena.step(events::duck::DT);
         let trees = self.grove.len();
+        let presents_before = self.presents.len();
         if let Some(world) = self.arena.held_mut(arena::Owner::Evergreen) {
             self.grove.retain_mut(|tree| {
                 if tree.observe(world, layout) {
@@ -3605,6 +4193,32 @@ impl ClockState {
                 self.arena.release(arena::Owner::Evergreen);
             }
         }
+        let mut present_visitors = Vec::new();
+        if let Some(duck) = &self.duck_visit
+            && let Some(world) = self.arena.world()
+            && let Some(pos) = duck.world_position(world)
+        {
+            present_visitors.push((pos, events::santa::DUCK_RADIUS + 0.45));
+        }
+        if let Some(visit) = &self.crow_visit {
+            for crow in visit.crows() {
+                present_visitors.push((crow.position, 1.15));
+            }
+        }
+        if let Some(spaceling) = &self.stranded.spaceling
+            && spaceling.is_alive()
+        {
+            present_visitors.push((spaceling.motion().position, 1.15));
+        }
+        let can_unwrap = self.presents_can_unwrap();
+        let trigger_dirt = self.presents_should_turn_to_dirt();
+        let dirt_sites = self.presents.step(
+            &mut self.arena,
+            layout,
+            &present_visitors,
+            can_unwrap,
+            trigger_dirt,
+        );
         if let Some(spider) = &mut self.spider {
             spider.observe();
         }
@@ -3624,6 +4238,18 @@ impl ClockState {
             }
             _ => false,
         };
+        for x in dirt_sites {
+            self.deposit_present_dirt(x);
+            if let Some(date) = self.reading.and_then(ClockReading::date)
+                && date.month() == 12
+                && date.day() == 25
+                && self
+                    .reading
+                    .is_some_and(|r| r.hour() >= presents::DIRT_HOUR)
+            {
+                self.presents_decayed_year = Some(date.year());
+            }
+        }
         if let Some(finished) = shared {
             let finished = self.observe_active_event(layout) || finished;
             self.take_strand(layout);
@@ -3639,7 +4265,7 @@ impl ClockState {
         if self.spider_visit.as_ref().is_some_and(|visit| visit.done()) {
             self.finish_spider_visit();
         }
-        if fixture_left || self.grove.len() < trees {
+        if fixture_left || self.grove.len() < trees || self.presents.len() < presents_before {
             self.sync_event_schedule();
         }
         self.update_crow(true);
@@ -3895,7 +4521,19 @@ impl ClockState {
     /// so far.
     fn step_active_event(&mut self, layout: Layout) -> Option<bool> {
         self.synchronize_soil();
+        if let Some(ActiveEvent::Santa(visit)) = &mut self.active_event {
+            let finished = visit.step(&mut self.arena, &mut self.presents);
+            return Some(finished);
+        }
+        let course_blocked = matches!(&self.active_event,
+            Some(ActiveEvent::CountingSheep(visit)) if visit.needs_check()
+                && (self.floor.mode() != engine_common::ClockFloorMode::Closed
+                    || !self.with_stage(layout, |scene| visit.clear(scene)))
+        );
         let event = self.active_event.as_mut().expect("active event");
+        if course_blocked && let ActiveEvent::CountingSheep(visit) = event {
+            visit.blocked();
+        }
         let shared = event.shares_visit_arena();
         let context = EventContext {
             segments: &mut self.segments,
@@ -3959,12 +4597,40 @@ impl ClockState {
             });
         if self.reading.and_then(ClockReading::date) != reading.date {
             self.date_label = reading.date.map(ClockDate::label);
+            if let Some(date) = reading.date {
+                self.presents.adopt_date_if_missing(date);
+                if self.presents.should_expire(date)
+                    && !matches!(self.active_event, Some(ActiveEvent::Santa(_)))
+                {
+                    self.presents.clear(&mut self.arena);
+                    self.sync_event_schedule();
+                }
+            }
         }
+        let date_available_changed =
+            self.reading.and_then(ClockReading::date).is_some() != reading.date.is_some();
         self.reading = Some(reading);
+        self.sync_calendar();
         self.lamp_reading = Some(reading);
+        let mut cancel_stale_new_year = false;
+        let mut celebrated_year = None;
+        if let Some(ActiveEvent::NewYear(event)) = &mut self.active_event {
+            if event.sync_reading(reading) {
+                cancel_stale_new_year = true;
+            } else if event.is_live_sync() && event.in_show() {
+                celebrated_year = Some(event.target_year);
+            }
+        }
+        if let Some(year) = celebrated_year {
+            self.new_year_celebrated_year = Some(year);
+        }
+        if cancel_stale_new_year {
+            self.finish_event();
+            self.schedule.clear_cooldown(ClockEventKind::NewYear);
+        }
         // The digit events come back into the schedule, which starts a fresh
         // wait if it is idle rather than fire a deadline that passed meanwhile.
-        if std::mem::take(&mut self.time_unknown) {
+        if std::mem::take(&mut self.time_unknown) || date_available_changed {
             self.sync_event_schedule();
         }
         self.show(next, minute_changed);
@@ -3984,6 +4650,7 @@ impl ClockState {
         self.time_unknown = true;
         self.reading = None;
         self.date_label = None;
+        self.sync_calendar();
         // The digit events leave the schedule until the time returns.
         self.sync_event_schedule();
         let next = DisplaySnapshot::unknown(self.display.font);
@@ -3996,7 +4663,14 @@ impl ClockState {
             self.event_phase(),
             Some(EventPhase::Warning | EventPhase::Minting)
         ) {
+            let aborted_live_countdown = matches!(
+                &self.active_event,
+                Some(ActiveEvent::NewYear(event)) if event.is_live_sync() && !event.in_show()
+            );
             self.finish_event();
+            if aborted_live_countdown {
+                self.schedule.clear_cooldown(ClockEventKind::NewYear);
+            }
         }
     }
 
@@ -4057,6 +4731,14 @@ impl ClockState {
         if let Some(ActiveEvent::Meltdown(event)) = &mut self.active_event {
             event.synchronize(&self.segments, &mut self.surfaces);
         }
+        if let Some(ActiveEvent::NightSky(event)) = &mut self.active_event {
+            event.synchronize(
+                Layout::new(self.config.aspect_ratio),
+                self.display,
+                &self.segments,
+                &mut self.arena,
+            );
+        }
     }
 }
 
@@ -4106,12 +4788,22 @@ impl Scenario for ClockScenario {
             lamp_reading: None,
             look,
             date_label: None,
+            viewport: events::month::Viewport::nominal(normalize_aspect_ratio(config.aspect_ratio)),
             display: DisplaySnapshot::unsynchronized(),
             segments: digits::create_segments(),
             surfaces: digit_surfaces::SurfaceLedger::new(),
             published: Vec::new(),
             published_anchored: None,
-            schedule: EventSchedule::new(config.event_profile, config.events, seed),
+            // No date has arrived yet. Do not schedule an ineligible Calendar
+            // and then move the deadline at the first eligibility refresh.
+            schedule: EventSchedule::new(
+                config.event_profile,
+                ClockEvents {
+                    calendar: false,
+                    ..config.events
+                },
+                seed,
+            ),
             active_event: None,
             random_afterglow: ClockAfterglow::Off,
             floor: floor::FloorManager::default(),
@@ -4132,6 +4824,11 @@ impl Scenario for ClockScenario {
             arena: arena::ClockArena::default(),
             arena_fixtures: Vec::new(),
             grove: Vec::new(),
+            presents: presents::Presents::default(),
+            presents_action_sequence: 0,
+            santa_visited_year: None,
+            presents_decayed_year: None,
+            new_year_celebrated_year: None,
             spider: None,
             spider_visit: None,
             spider_accounting: spider::SpiderAccounting::default(),
@@ -4139,6 +4836,7 @@ impl Scenario for ClockScenario {
             player_crow: None,
             crow_visit_size: None,
             last_snow: None,
+            last_sheep: None,
             chess: chess::Exhibition::with_fixture(
                 seed ^ 0x4348_4553_5300_0000,
                 config.chess_fixture,
@@ -4187,6 +4885,7 @@ impl Scenario for ClockScenario {
                 ClockAction::TogglePlayerCrow(player) => state.toggle_player_crow(player),
                 ClockAction::PlayerCrowInput(input) => state.apply_player_crow_input(input),
                 ClockAction::Activity(request) => state.apply_activity(request),
+                ClockAction::Presents(action) => state.apply_presents_action(action),
             }
         }
         // A reading or the settings may have changed the theme. Before the

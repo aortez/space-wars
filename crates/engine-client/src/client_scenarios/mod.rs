@@ -339,7 +339,12 @@ pub trait ClientScenario {
     fn clock_state(&self) -> Option<spacewars_control::ClockState> {
         None
     }
+    /// Keep the current month authoritative without advancing a paused scene.
+    fn refresh_paused_calendar(&mut self) {}
+
     fn trigger_clock_event(&mut self, _event: engine_common::ClockEventKind) {}
+
+    fn apply_clock_presents(&mut self, _action: engine_common::ClockPresentsAction) {}
 
     fn configure_clock(&mut self, _settings: engine_common::ClockSettings) {}
 
@@ -591,6 +596,8 @@ static SCENARIOS: &[ScenarioRegistration] = &[
     remote_guest::REGISTRATION,
     chess::REGISTRATION,
     clock::REGISTRATION,
+    clock::LAUNCH_REGISTRATION,
+    clock::CREWED_LAUNCH_REGISTRATION,
     falling::REGISTRATION,
     garden_lab::REGISTRATION,
     material_lab::REGISTRATION,
@@ -620,6 +627,21 @@ static SCENARIOS: &[ScenarioRegistration] = &[
     surface_sortie::GRIP_REGISTRATION,
     surface_sortie::FIELD_BUILD_REGISTRATION,
     surface_sortie::WORKSHOP_REGISTRATION,
+    surface_sortie::LAUNCH_REGISTRATION,
+    surface_sortie::ESCAPE_REGISTRATION,
+    surface_sortie::ESCAPE_AUTO_REGISTRATION,
+    surface_sortie::CREWED_ESCAPE_REGISTRATION,
+    surface_sortie::CREWED_ESCAPE_AUTO_REGISTRATION,
+    surface_sortie::RENDEZVOUS_REGISTRATION,
+    surface_sortie::RENDEZVOUS_AUTO_REGISTRATION,
+    surface_sortie::FIELD_RESCUE_REGISTRATION,
+    surface_sortie::FIELD_RESCUE_AUTO_REGISTRATION,
+    surface_sortie::ISRU_RESCUE_REGISTRATION,
+    surface_sortie::ISRU_RESCUE_AUTO_REGISTRATION,
+    surface_sortie::SCRATCH_PAD_REGISTRATION,
+    surface_sortie::SCRATCH_PAD_AUTO_REGISTRATION,
+    surface_sortie::FOUNDRY_REGISTRATION,
+    surface_sortie::FOUNDRY_AUTO_REGISTRATION,
     surface_sortie::RETURN_REGISTRATION,
     surface_sortie::TANK_CONTROL_REGISTRATION,
     surface_sortie::SURFACE_BLOCKS_REGISTRATION,
@@ -713,6 +735,8 @@ mod tests {
             vec![
                 "chess",
                 "clock",
+                "clock-launch",
+                "clock-crewed-launch",
                 "falling",
                 "garden-lab",
                 "material-lab",
@@ -742,6 +766,21 @@ mod tests {
                 "spacewars-grip",
                 "spacewars-field-build",
                 "spacewars-workshop",
+                "spacewars-launch",
+                "spacewars-escape",
+                "spacewars-escape-auto",
+                "spacewars-crewed-escape",
+                "spacewars-crewed-escape-auto",
+                "spacewars-rendezvous",
+                "spacewars-rendezvous-auto",
+                "spacewars-field-rescue",
+                "spacewars-field-rescue-auto",
+                "spacewars-isru-rescue",
+                "spacewars-isru-rescue-auto",
+                "spacewars-scratch-pad",
+                "spacewars-scratch-pad-auto",
+                "spacewars-foundry",
+                "spacewars-foundry-auto",
                 "spacewars-return",
                 "spacewars-tank-control",
                 "spacewars-surface-blocks",

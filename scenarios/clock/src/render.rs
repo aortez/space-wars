@@ -30,13 +30,20 @@ mod frame;
 mod glow;
 pub(crate) mod grass_inspection;
 mod lamp;
+mod launch;
 mod life;
 pub(crate) mod lightning;
 mod magpie;
 mod marquee;
 mod meltdown;
 mod meridiem;
+pub(crate) mod month;
+pub(crate) mod new_year;
+mod night_sky;
+mod presents;
 mod rain;
+mod santa;
+mod sheep;
 mod slot_machine;
 #[cfg(test)]
 mod slot_machine_contract;
@@ -123,6 +130,7 @@ pub fn render_frame(state: &ClockState) -> RenderFrame {
     lamp::illuminate(&mut frame, state, Layout::new(state.aspect_ratio()));
     // A lightning flash lights the room, the spotlights' pools with it.
     lightning::flash(&mut frame, flash_level(state));
+    month::overlay(&mut frame, state);
     creature_art::trial_camera(state, &mut frame);
     frame
 }
@@ -138,7 +146,34 @@ fn flash_level(state: &ClockState) -> f32 {
 /// The frame as the scene draws it, before the spotlights light it.
 #[cfg(test)]
 pub(crate) fn render_unlit(state: &ClockState) -> RenderFrame {
-    compose(state)
+    let mut frame = compose(state);
+    month::overlay(&mut frame, state);
+    frame
+}
+
+// Fade the foreground only. The frame, lamps, canopy and date stay in place.
+fn fade_into(frame: &mut RenderFrame, room: RenderFrame, opacity: f32) {
+    for layer in room.layers {
+        for mut primitive in layer.primitives {
+            let (fill, stroke) = match &mut primitive {
+                RenderPrimitive::Circle(c) => (&mut c.fill, &mut c.stroke),
+                RenderPrimitive::Polygon(p) => (&mut p.fill, &mut p.stroke),
+                RenderPrimitive::Line(l) => {
+                    l.stroke.color.a *= opacity;
+                    frame.push_primitive(layer.z, primitive);
+                    continue;
+                }
+                RenderPrimitive::Text(_) => continue,
+            };
+            if let Some(fill) = fill {
+                fill.color.a *= opacity;
+            }
+            if let Some(stroke) = stroke {
+                stroke.color.a *= opacity;
+            }
+            frame.push_primitive(layer.z, primitive);
+        }
+    }
 }
 
 fn compose(state: &ClockState) -> RenderFrame {
@@ -162,6 +197,7 @@ fn compose(state: &ClockState) -> RenderFrame {
             }),
         );
     } else if state.config.show_date
+        && !state.calendar_active()
         && state.player_duck_session().is_none()
         && let Some(label) = state.date_label()
     {
@@ -196,6 +232,9 @@ fn compose(state: &ClockState) -> RenderFrame {
             flash_level(state),
             state.schedule.tick,
         );
+    }
+    if let Some(crate::events::ActiveEvent::NightSky(event)) = &state.active_event {
+        night_sky::render_sky(&mut frame, event, layout);
     }
     if state.spider.is_some() {
         spider::render_hatch(&mut frame, layout);
@@ -278,6 +317,19 @@ fn compose(state: &ClockState) -> RenderFrame {
     if let Some(view) = crate::grass::inspection::snapshot(state) {
         grass_inspection::render(&mut frame, &view, layout);
     }
+    if let Some(crate::events::ActiveEvent::Calendar(event)) = &state.active_event {
+        // Only fade the visible face. Plants still see the same digit
+        // surfaces and light, even while the calendar is fully opaque.
+        let opacity = 1.0 - event.opacity();
+        if opacity > 0.0 {
+            let mut face = RenderFrame::default();
+            render_segments(&mut face, state, layout);
+            render_colon(&mut face, state, layout);
+            render_meridiem(&mut face, state, layout);
+            fade_into(&mut frame, face, opacity);
+        }
+        return frame;
+    }
     if let Some(crate::events::ActiveEvent::Tanks(event)) = &state.active_event {
         tanks::render(
             &mut frame,
@@ -309,6 +361,18 @@ fn compose(state: &ClockState) -> RenderFrame {
     }
     if let Some(crate::events::ActiveEvent::Cocoa(visit)) = &state.active_event {
         cocoa::render(&mut frame, visit);
+    }
+    if let Some(crate::events::ActiveEvent::Santa(visit)) = &state.active_event {
+        santa::render(&mut frame, visit);
+    }
+    if let Some(crate::events::ActiveEvent::NewYear(event)) = &state.active_event {
+        new_year::render_fireworks(&mut frame, event, layout);
+    }
+    if let Some(crate::events::ActiveEvent::NightSky(event)) = &state.active_event {
+        night_sky::render_room(&mut frame, state, event, layout);
+    }
+    if let Some(crate::events::ActiveEvent::CountingSheep(visit)) = &state.active_event {
+        sheep::render(&mut frame, visit, layout);
     }
     if !colon_behind {
         render_colon(&mut frame, state, face);
@@ -439,6 +503,9 @@ pub(crate) fn residents(frame: &mut RenderFrame, state: &ClockState, capture: bo
         }
         for (at, angle) in state.stranded.fastenings(world, &state.grove) {
             stranded::inlay(frame, at, angle);
+        }
+        if capture {
+            presents::render(frame, &state.presents, world, true, state.schedule.tick);
         }
     }
     for fixture in state.arena_fixtures() {
@@ -705,6 +772,7 @@ pub(crate) fn digit_cell_polygons(state: &ClockState) -> Vec<(Vec<Vec2>, f32)> {
             render_segments(&mut frame, state, layout);
             meltdown::render_solids(&mut frame, event, layout, state.appearance());
         }
+        Some(crate::events::ActiveEvent::NewYear(event)) if event.owns_face() => {}
         _ => render_segments(&mut frame, state, state.face_layout(layout)),
     }
     filled_polygons_with_alpha(&frame, ACTIVE_CELL_LAYER)
@@ -814,6 +882,14 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
             );
         }
     }
+    // Draw persistent Christmas presents AFTER Duck custom-course banks so
+    // boxes lifted onto raised wooden banks are never occluded behind the bank
+    // sprite, while staying behind digits, shots, and creatures.
+    if let Some(world) = state.arena.world() {
+        presents::render(frame, &state.presents, world, false, state.schedule.tick);
+    } else if state.presents.has_effects() {
+        presents::render_effects(frame, &state.presents);
+    }
     let mut badge_row = 0.0;
     if let Some((_, player)) = state.player_duck_session() {
         frame.push_primitive(
@@ -853,7 +929,7 @@ fn render_player_and_course(frame: &mut RenderFrame, state: &ClockState, layout:
 fn shared_mechanics_arena(state: &ClockState) -> Option<&crate::events::duck::ArenaTerrain> {
     let event = state.active_event.as_ref()?;
     event
-        .shares_visit_arena()
+        .leases_visit_arena()
         .then(|| {
             state
                 .duck_visit
@@ -925,6 +1001,12 @@ fn render_segments(frame: &mut RenderFrame, state: &ClockState, layout: Layout) 
     }
     if let Some(crate::events::ActiveEvent::SlotMachine(event)) = &state.active_event {
         slot_machine::render(frame, event, layout, state.palette());
+        return;
+    }
+    if let Some(crate::events::ActiveEvent::NewYear(event)) = &state.active_event
+        && event.owns_face()
+    {
+        new_year::render_face(frame, state, event, layout);
         return;
     }
     if matches!(&state.active_event, Some(crate::events::ActiveEvent::Meltdown(event))
@@ -1045,6 +1127,11 @@ pub(crate) fn colon_centers(layout: Layout) -> [Vec2; 2] {
 }
 
 fn render_colon(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
+    if let Some(crate::events::ActiveEvent::NewYear(event)) = &state.active_event
+        && event.owns_face()
+    {
+        return;
+    }
     let suppress_lit = matches!(
         &state.active_event,
         Some(crate::events::ActiveEvent::Tanks(event)) if !event.with_digits()
@@ -1064,6 +1151,11 @@ fn render_colon(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
 }
 
 fn render_meridiem(frame: &mut RenderFrame, state: &ClockState, layout: Layout) {
+    if let Some(crate::events::ActiveEvent::NewYear(event)) = &state.active_event
+        && event.owns_face()
+    {
+        return;
+    }
     meridiem::render(frame, state, layout);
 }
 

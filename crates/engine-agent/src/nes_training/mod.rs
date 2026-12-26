@@ -1,0 +1,346 @@
+//! Extensible NES training harness (`NesGameAdapter`, cached rollback boot,
+//! headless evaluation, and native-video replay episodes).
+
+pub mod falling;
+pub mod polar;
+pub mod smb;
+
+use crate::creature_task::{CreatureTickSample, EpisodeDriver};
+use engine_common::{
+    NativePixelFormat, NativeVideoCrop, NativeVideoFrame, NativeVideoTiming, RenderFrame,
+    brain_controls::CreatureControls,
+};
+use engine_nes::{
+    AudioOutput, CartridgeImage, ControllerButtons, FRAME_HEIGHT, FRAME_WIDTH, FrameInput,
+    MachineConfig, NES_PALETTE_RGB565, NesMachine, RollbackSlot, VideoOutput,
+};
+use scenario_clock::duck_training::DuckProgress;
+use spacewars_ai::c3::{CreatureObservation, PolarSensor};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+pub use falling::{FallingAdapter, NesFallingCase};
+pub use smb::{NesSmbCase, SmbAdapter};
+
+const MAX_BOOT_CACHE_ENTRIES: usize = 1024;
+
+/// Game-specific bridge projecting an NES cartridge into the shared
+/// `C3Genome` (`creature_polar_v2` + `creature_controls_v1`) training loop.
+pub trait NesGameAdapter: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn body_length_px(&self) -> f32;
+    fn visible_crop(&self) -> NativeVideoCrop;
+    fn max_ticks(&self) -> u64;
+    /// Deterministic key identifying equivalent post-boot hardware states for
+    /// rollback snapshot caching across training episodes.
+    fn boot_cache_key(&self, seed: u64, variant: u8) -> u64;
+    fn controls_to_buttons(&self, controls: CreatureControls) -> ControllerButtons;
+    fn boot_to_gameplay(
+        &self,
+        machine: &mut NesMachine,
+        seed: u64,
+        variant: u8,
+    ) -> Result<(), String>;
+    fn is_gameplay_active(&self, machine: &NesMachine) -> bool;
+    fn reset_episode_tracker(&mut self, machine: &NesMachine);
+    fn update_after_step(
+        &mut self,
+        machine: &NesMachine,
+        tick: u64,
+        controls: CreatureControls,
+    ) -> DuckProgress;
+    fn observe_into(
+        &self,
+        machine: &NesMachine,
+        tick: u64,
+        prev_controls: CreatureControls,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str>;
+    /// Game-specific secondary status badge (e.g. SMB Super/Fire state or
+    /// Falling invulnerability), kept separate from physical ledge contact.
+    fn secondary_posture(&self, _machine: &NesMachine) -> bool {
+        false
+    }
+    fn tick_sample(&self, machine: &NesMachine) -> Option<CreatureTickSample>;
+    fn scripted_controls(&self, machine: &NesMachine) -> CreatureControls;
+}
+
+type BootCacheKey = (u64, u64, &'static str, u64);
+
+fn boot_cache() -> &'static Mutex<HashMap<BootCacheKey, Arc<RollbackSlot>>> {
+    static CACHE: OnceLock<Mutex<HashMap<BootCacheKey, Arc<RollbackSlot>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_boot_slot(
+    image: &CartridgeImage,
+    adapter: &dyn NesGameAdapter,
+    seed: u64,
+    variant: u8,
+) -> Result<Arc<RollbackSlot>, String> {
+    let id = image.identity();
+    let key = (
+        id.byte_len as u64,
+        id.fnv1a64,
+        adapter.name(),
+        adapter.boot_cache_key(seed, variant),
+    );
+    if let Some(slot) = boot_cache().lock().unwrap().get(&key) {
+        return Ok(Arc::clone(slot));
+    }
+    let mut machine = NesMachine::power_on(
+        image.clone(),
+        MachineConfig {
+            video: VideoOutput::Disabled,
+            audio: AudioOutput::Disabled,
+            ..MachineConfig::default()
+        },
+    );
+    adapter.boot_to_gameplay(&mut machine, seed, variant)?;
+    let slot = Arc::new(machine.rollback_slot());
+    let mut guard = boot_cache().lock().unwrap();
+    if guard.len() >= MAX_BOOT_CACHE_ENTRIES {
+        guard.clear();
+    }
+    guard.insert(key, Arc::clone(&slot));
+    Ok(slot)
+}
+
+/// Deterministic NES training / replay episode backed by [`NesMachine`] and any
+/// [`NesGameAdapter`]. Runs headlessly (`VideoOutput::Disabled`) during training
+/// and optionally with `VideoOutput::Enabled` for live UI replay rendering.
+pub struct NesEpisode {
+    machine: Option<NesMachine>,
+    video: VideoOutput,
+    adapter: Box<dyn NesGameAdapter>,
+    driver: EpisodeDriver,
+    progress: DuckProgress,
+    prev_controls: CreatureControls,
+    next_input_seq: u64,
+}
+
+thread_local! {
+    /// Per-worker reusable headless `NesMachine` avoiding repeated 76 KiB buffer
+    /// allocations (framebuffer, nametables, RAM) across training episodes.
+    static HEADLESS_MACHINE_CACHE: RefCell<Option<(u64, u64, NesMachine)>> = const { RefCell::new(None) };
+}
+
+impl Drop for NesEpisode {
+    fn drop(&mut self) {
+        if matches!(self.video, VideoOutput::Disabled)
+            && let Some(machine) = self.machine.take()
+        {
+            let id = machine.cartridge_identity();
+            let _ = HEADLESS_MACHINE_CACHE.try_with(|slot| {
+                *slot.borrow_mut() = Some((id.byte_len as u64, id.fnv1a64, machine));
+            });
+        }
+    }
+}
+
+impl NesEpisode {
+    pub fn new(
+        image: Arc<CartridgeImage>,
+        mut adapter: Box<dyn NesGameAdapter>,
+        seed: u64,
+        variant: u8,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+    ) -> Result<Self, String> {
+        let machine = match video {
+            VideoOutput::Disabled => {
+                let id = image.identity();
+                let key = (id.byte_len as u64, id.fnv1a64);
+                let cached = HEADLESS_MACHINE_CACHE.with(|slot| {
+                    let mut guard = slot.borrow_mut();
+                    match guard.as_ref() {
+                        Some((len, hash, _)) if (*len, *hash) == key => {
+                            guard.take().map(|(_, _, m)| m)
+                        }
+                        _ => None,
+                    }
+                });
+                let mut m = cached.unwrap_or_else(|| {
+                    NesMachine::power_on(
+                        (*image).clone(),
+                        MachineConfig {
+                            video: VideoOutput::Disabled,
+                            audio: AudioOutput::Disabled,
+                            ..MachineConfig::default()
+                        },
+                    )
+                });
+                let slot = cached_boot_slot(&image, adapter.as_ref(), seed, variant)?;
+                m.restore_rollback(&slot)
+                    .map_err(|e| format!("failed to restore NES boot snapshot: {e}"))?;
+                m
+            }
+            VideoOutput::Enabled => {
+                // Full video boot populates the initial PPU framebuffer with bit-identical
+                // hardware state to the headless rollback snapshot.
+                let mut m = NesMachine::power_on(
+                    (*image).clone(),
+                    MachineConfig {
+                        video: VideoOutput::Enabled,
+                        audio: AudioOutput::Disabled,
+                        ..MachineConfig::default()
+                    },
+                );
+                adapter.boot_to_gameplay(&mut m, seed, variant)?;
+                m
+            }
+        };
+        adapter.reset_episode_tracker(&machine);
+        let next_input_seq = machine.last_applied_input().sequence_id.wrapping_add(1);
+        Ok(Self {
+            machine: Some(machine),
+            video,
+            adapter,
+            driver,
+            progress: DuckProgress::default(),
+            prev_controls: CreatureControls::default(),
+            next_input_seq,
+        })
+    }
+
+    pub fn new_falling(
+        case: NesFallingCase,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+    ) -> Result<Self, String> {
+        let image = falling::cartridge_image().map_err(str::to_owned)?;
+        Self::new(
+            image,
+            Box::new(FallingAdapter::new(case.pattern)),
+            case.seed,
+            u8::from(case.entrance_right),
+            driver,
+            video,
+        )
+    }
+
+    pub fn new_smb(
+        case: NesSmbCase,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+    ) -> Result<Self, String> {
+        let image = smb::resolve_rom()?;
+        Self::new_smb_with_rom(case, driver, video, image)
+    }
+
+    pub fn new_smb_with_rom(
+        case: NesSmbCase,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+        image: Arc<CartridgeImage>,
+    ) -> Result<Self, String> {
+        Self::new(
+            image,
+            Box::new(SmbAdapter::new(case.pattern)),
+            case.seed,
+            u8::from(case.entrance_right),
+            driver,
+            video,
+        )
+    }
+
+    pub fn progress(&self) -> DuckProgress {
+        self.progress
+    }
+
+    pub fn controls_active(&self) -> bool {
+        self.progress.outcome.is_none() && self.adapter.is_gameplay_active(self.machine())
+    }
+
+    pub fn secondary_posture(&self) -> bool {
+        self.adapter.secondary_posture(self.machine())
+    }
+
+    pub fn shared_sensor(&self) -> Result<Arc<PolarSensor>, &'static str> {
+        PolarSensor::shared_for_body_length(self.adapter.body_length_px())
+    }
+
+    pub fn observation_into(&self, out: &mut CreatureObservation) -> Result<(), &'static str> {
+        self.adapter
+            .observe_into(self.machine(), self.progress.tick, self.prev_controls, out)
+    }
+
+    pub fn step(&mut self, external_controls: CreatureControls) -> DuckProgress {
+        self.step_inner(external_controls, false)
+    }
+
+    /// Advances one emulated NES frame while skipping PPU pixel rendering and
+    /// audio mixing. Hardware state remains bit-identical to [`Self::step`],
+    /// so callers displaying video can skip intermediate frames during
+    /// fast-forward or scrubbing and call [`Self::step`] on the displayed frame.
+    pub fn step_headless(&mut self, external_controls: CreatureControls) -> DuckProgress {
+        self.step_inner(external_controls, true)
+    }
+
+    fn step_inner(&mut self, external_controls: CreatureControls, headless: bool) -> DuckProgress {
+        if self.progress.outcome.is_some() {
+            return self.progress;
+        }
+        let controls = match self.driver {
+            EpisodeDriver::External => external_controls,
+            EpisodeDriver::Scripted => self.adapter.scripted_controls(self.machine()),
+        };
+        let buttons = self.adapter.controls_to_buttons(controls);
+        let input = FrameInput::new(self.next_input_seq, [buttons, ControllerButtons::NONE]);
+        self.next_input_seq = self.next_input_seq.wrapping_add(1);
+        let machine = self.machine.as_mut().expect("machine present until drop");
+        let step_result = if headless {
+            machine.run_frame_headless(input).map(|_| ())
+        } else {
+            machine.run_frame_with_input(input).map(|_| ())
+        };
+        if step_result.is_err() {
+            self.progress.tick = self.progress.tick.saturating_add(1);
+            self.progress.outcome = Some(engine_common::ClockDuckOutcome::Fell);
+            return self.progress;
+        }
+        self.prev_controls = controls;
+        let next_tick = self.progress.tick.saturating_add(1);
+        let machine_ref = self.machine.as_ref().expect("machine present until drop");
+        self.progress = self
+            .adapter
+            .update_after_step(machine_ref, next_tick, controls);
+        self.progress
+    }
+
+    pub fn tick_sample(&self) -> Option<CreatureTickSample> {
+        self.adapter.tick_sample(self.machine())
+    }
+
+    pub fn native_video_frame(&self) -> Option<NativeVideoFrame<'_>> {
+        let machine = self.machine();
+        let pixels = machine.ppu().framebuffer()?;
+        Some(NativeVideoFrame {
+            width: FRAME_WIDTH as u32,
+            height: FRAME_HEIGHT as u32,
+            visible_crop: self.adapter.visible_crop(),
+            pixel_format: NativePixelFormat::Indexed8Rgb565,
+            frame_id: machine.ppu().frame_id(),
+            pixels,
+            palette_rgb565: &NES_PALETTE_RGB565,
+            timing: Some(NativeVideoTiming {
+                emulated_ticks: machine.ppu().timing().clocks,
+                input_sequence_id: machine.last_applied_input().sequence_id,
+            }),
+        })
+    }
+
+    pub fn render_frame(&self) -> RenderFrame {
+        RenderFrame::default()
+    }
+
+    pub fn machine(&self) -> &NesMachine {
+        self.machine.as_ref().expect("machine present until drop")
+    }
+}
+
+#[cfg(test)]
+mod tests;

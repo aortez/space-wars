@@ -30,6 +30,11 @@ fn ready(profile: ClockEventProfile, seed: u64) -> ClockState {
                 evergreen: false,
                 cocoa: false,
                 life: false,
+                santa: false,
+                new_year: false,
+                counting_sheep: false,
+                calendar: false,
+                night_sky: false,
             },
             ..ClockConfig::default()
         },
@@ -265,7 +270,8 @@ fn arena_side_walls_keep_falling_cell_geometry_inside_the_view() {
     }
 }
 
-/// At the end of an event only the resident grove and its floor may remain.
+/// At the end of an event only resident evergreens, Santa's presents, and
+/// their floor may remain.
 pub(crate) fn assert_cleanup(state: &ClockState, kind: ClockEventKind) {
     if kind == ClockEventKind::Evergreen {
         assert_eq!(state.arena.owners(), [arena::Owner::Evergreen]);
@@ -277,16 +283,27 @@ pub(crate) fn assert_cleanup(state: &ClockState, kind: ClockEventKind) {
             .count();
         let parts = trees.iter().map(|t| t.wood.len() + 2).sum::<usize>() + floor;
         assert_eq!((state.body_count(), state.collider_count()), (parts, parts));
+    } else if kind == ClockEventKind::Santa && state.presents_count() > 0 {
+        assert_eq!(state.arena.owners(), [arena::Owner::Presents]);
+        let world = state.arena.world().unwrap();
+        let floor = world
+            .body_ids()
+            .filter(|body| arena::ids::canonical::ARENA_FLOOR.contains(&body.entity.value()))
+            .count();
+        let parts = state.presents_count() + floor;
+        assert_eq!((state.body_count(), state.collider_count()), (parts, parts));
     } else {
         assert_eq!((state.body_count(), state.collider_count()), (0, 0));
     }
 }
 
-/// Compare the entire face with a bare Clock, even after planting.
+/// Compare the entire face with a bare Clock, even after planting or gifts.
 pub(crate) fn bare_frame(state: &mut ClockState) -> RenderFrame {
     let resident = std::mem::take(&mut state.grove);
+    let presents = std::mem::take(&mut state.presents);
     let frame = ClockScenario::render_frame(state);
     state.grove = resident;
+    state.presents = presents;
     frame
 }
 
@@ -303,6 +320,8 @@ fn timed_events_obey_the_same_lifecycle_and_cleanup_contract() {
     }) {
         let kind = definition.kind;
         let mut state = ready(ClockEventProfile::Off, 9);
+        let date = ClockDate::new(2026, 10, 16).unwrap();
+        state.apply_reading(state.reading().unwrap().with_date(date), false);
         let trigger = ClockAction::trigger_event(kind);
         assert_eq!(
             ClockAction::decode(&trigger),
@@ -326,7 +345,7 @@ fn timed_events_obey_the_same_lifecycle_and_cleanup_contract() {
         assert_eq!(state.event_id(), 1);
 
         // Time correction during any event must not restore stale digits/color.
-        let reading = ClockAction::set_reading(ClockReading::new(0, 1, 0).unwrap());
+        let reading = ClockAction::set_reading(ClockReading::new(0, 1, 0).unwrap().with_date(date));
         ClockScenario::step(&mut state, std::slice::from_ref(&reading), Duration::ZERO);
         for _ in partial..definition.duration_ticks {
             if state.event_kind().is_none() {
@@ -358,6 +377,12 @@ fn timed_events_obey_the_same_lifecycle_and_cleanup_contract() {
         state.set_aspect_ratio(state.aspect_ratio());
         assert_eq!(state.event_kind(), Some(kind));
         state.set_aspect_ratio(0.75);
+        if kind == ClockEventKind::Calendar {
+            // The card can follow a supported resize without a physics remap.
+            assert_eq!(state.event_kind(), Some(kind));
+            assert_eq!(state.calendar_state().unwrap().ticks, partial);
+            state.set_viewport(180.0, 240.0);
+        }
         assert_eq!(state.lifecycle(), EventLifecycle::Cooldown);
         assert_cleanup(&state, kind);
         assert_eq!(state.palette(), DigitPalette::default());
@@ -434,17 +459,20 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
         event_profile: ClockEventProfile::Demo,
         ..ClockConfig::default()
     };
-    // The hills need a clear floor. This seed visits them before a
-    // permanent resident can occupy either bank.
-    let mut a = ClockScenario::init(config, 6);
-    let mut b = ClockScenario::init(config, 6);
-    let reading = ClockAction::set_reading(ClockReading::new(23, 58, 0).unwrap());
+    // Chess, sheep and crows arrive before permanent scenery can occupy
+    // their routes. A dated reading makes the whole periodic mix eligible.
+    let mut a = ClockScenario::init(config, 12274);
+    let mut b = ClockScenario::init(config, 12274);
+    let reading = ClockAction::set_reading(
+        ClockReading::new(23, 58, 0)
+            .unwrap()
+            .with_date(ClockDate::new(2026, 10, 16).unwrap()),
+    );
     ClockScenario::step(&mut a, std::slice::from_ref(&reading), Duration::ZERO);
     ClockScenario::step(&mut b, &[reading], Duration::ZERO);
     let mut seen = [false; ClockEventKind::ALL.len()];
-    // Every periodic kind turns up in a seeded Demo run within half an hour;
-    // the loop runs on to forty in case a draw is unlucky, and stops as soon
-    // as the catalog is covered. Two turns into its play, a visit to the chess
+    // Every periodic kind turns up within forty simulated minutes. Stop as
+    // soon as the catalog is covered. Two turns into its play, a visit to the chess
     // board skips to three turns before it packs up, or its ten minutes would
     // take most of that time.
     let covered = |seen: &[bool]| {
@@ -492,8 +520,11 @@ fn mixed_events_replay_schedule_color_and_physics_exactly() {
         assert_eq!(a.marquee_state(), b.marquee_state());
         assert_eq!(a.cell_swap_state(), b.cell_swap_state());
         assert_eq!(a.life_state(), b.life_state());
+        assert_eq!(a.sheep_state(), b.sheep_state());
         assert_eq!(a.chess_state(), b.chess_state());
         assert_eq!(a.snow_state(), b.snow_state());
+        assert_eq!(a.calendar_state(), b.calendar_state());
+        assert_eq!(a.night_sky_state(), b.night_sky_state());
         if a.simulation_tick().is_multiple_of(60) {
             assert_eq!(a.evergreens(), b.evergreens());
         }
@@ -978,6 +1009,11 @@ fn slot_machine_reports_a_preview_only_when_a_person_asked_for_one() {
         evergreen: false,
         cocoa: false,
         life: false,
+        santa: false,
+        new_year: false,
+        counting_sheep: false,
+        calendar: false,
+        night_sky: false,
     };
     let mut state = ready(ClockEventProfile::Demo, 7);
     let mut settings = state.settings();

@@ -219,8 +219,45 @@ unsafe fn emit_frame_row_ptr(
     half_mass: f32,
     grid: PulseGridPtrs,
 ) {
+    use wide::f32x4 as Four;
+    let v_zero = Four::ZERO;
+    let v_half_mass = Four::splat(half_mass);
+    let v_thresh = Four::splat(0.0001);
+    let mut gx = r_lo;
     unsafe {
-        for gx in r_lo..=r_hi {
+        while gx + 3 <= r_hi {
+            let slot = base + gx;
+            let sp = load4_ptr(grid.signed_peak, slot);
+            if sp.simd_ne(v_zero).any() {
+                let sp_abs = sp.abs();
+                let st = load4_ptr(grid.strain_sq, slot);
+                store4_ptr(grid.strain_sq, slot, sp_abs.simd_gt(st).select(sp_abs, st));
+                // `sweep_pulse_row` starts from `+0.0` and only overwrites a
+                // lane when `st > |sp|`, so normal accumulation never leaves
+                // `-0.0` in `signed_peak`; zeroing all 4 lanes is therefore
+                // identical to clearing only nonzero lanes.
+                store4_ptr(grid.signed_peak, slot, v_zero);
+                let sw = sp * v_half_mass;
+                if sw.abs().simd_gt(v_thresh).any() {
+                    let sw_arr = sw.to_array();
+                    for (lane, &signed_work) in sw_arr.iter().enumerate() {
+                        if signed_work.abs() > 0.0001 {
+                            let lane_slot = slot + lane;
+                            frame.push(Sample {
+                                cell: CellCoord::new(base_cell_x + (gx + lane) as i32, cy),
+                                signed_work,
+                                velocity: Vec2::new(
+                                    *grid.vx.add(lane_slot),
+                                    *grid.vy.add(lane_slot),
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+            gx += 4;
+        }
+        while gx <= r_hi {
             let slot = base + gx;
             let sp = *grid.signed_peak.add(slot);
             if sp != 0.0 {
@@ -239,6 +276,7 @@ unsafe fn emit_frame_row_ptr(
                 }
                 *grid.signed_peak.add(slot) = 0.0;
             }
+            gx += 1;
         }
     }
 }
@@ -886,6 +924,9 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
 
         let mut ran_parallel = false;
         if EXTENDED && engine_core::parallel::enabled() {
+            #[repr(align(64))]
+            struct CachePadded<T>(T);
+
             #[derive(Copy, Clone, Default)]
             struct ParStepParams {
                 y_mid: usize,
@@ -898,28 +939,28 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                 emit_frame: bool,
             }
             struct SharedSeam {
-                params: std::cell::UnsafeCell<ParStepParams>,
-                seam: std::cell::UnsafeCell<SeamDown>,
+                params: CachePadded<std::cell::UnsafeCell<ParStepParams>>,
+                seam: CachePadded<std::cell::UnsafeCell<SeamDown>>,
                 frame_hi: std::cell::UnsafeCell<Vec<Sample>>,
             }
             impl SharedSeam {
                 #[inline(always)]
                 fn params(&self) -> *mut ParStepParams {
-                    self.params.get()
+                    self.params.0.get()
                 }
                 #[inline(always)]
                 fn seam(&self) -> *mut SeamDown {
-                    self.seam.get()
+                    self.seam.0.get()
                 }
                 #[inline(always)]
                 fn frame_hi(&self) -> *mut Vec<Sample> {
                     self.frame_hi.get()
                 }
             }
-            // SAFETY: Thread 0 writes `params` strictly before `go.store(seq, Release)`
-            // and reads `seam`/`frame_hi` strictly after `done.load(Acquire) == seq`.
-            // Thread 1 reads `params` strictly after `go.load(Acquire) == seq` and
-            // writes `seam`/`frame_hi` strictly before `done.store(seq, Release)`.
+            // SAFETY: Thread 0 writes `params` strictly before `go.0.store(seq, Release)`
+            // and reads `seam`/`frame_hi` strictly after `done.0.load(Acquire) == seq`.
+            // Thread 1 reads `params` strictly after `go.0.load(Acquire) == seq` and
+            // writes `seam`/`frame_hi` strictly before `done.0.store(seq, Release)`.
             unsafe impl Sync for SharedSeam {}
 
             struct FinishGuard<'a>(&'a AtomicUsize);
@@ -937,11 +978,11 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                 }
             }
 
-            let go = AtomicUsize::new(0);
-            let done = AtomicUsize::new(0);
+            let go = CachePadded(AtomicUsize::new(0));
+            let done = CachePadded(AtomicUsize::new(0));
             let shared = SharedSeam {
-                params: std::cell::UnsafeCell::new(ParStepParams::default()),
-                seam: std::cell::UnsafeCell::new(SeamDown::default()),
+                params: CachePadded(std::cell::UnsafeCell::new(ParStepParams::default())),
+                seam: CachePadded(std::cell::UnsafeCell::new(SeamDown::default())),
                 frame_hi: std::cell::UnsafeCell::new(Vec::new()),
             };
             let row_min_ref = &row_min_x;
@@ -956,7 +997,7 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                 || {
                     let grid = grid;
                     let shared = &shared;
-                    let _finish = FinishGuard(&go);
+                    let _finish = FinishGuard(&go.0);
                     let mut seq = 0usize;
                     for step in 0..steps {
                         for (slot, lift) in &mut supports {
@@ -1034,7 +1075,7 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                                 }
                             }
                         }
-                        let split_mid = if y_hi >= y_lo + 3 && total_cells >= 900 {
+                        let split_mid = if y_hi >= y_lo + 3 && total_cells >= 200 {
                             let half = total_cells / 2;
                             let mut acc = 0usize;
                             let mut chosen = None;
@@ -1070,7 +1111,7 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                                     emit_frame,
                                 };
                             }
-                            go.store(seq, Ordering::Release);
+                            go.0.store(seq, Ordering::Release);
 
                             unsafe {
                                 for gy in y_lo..=y_mid {
@@ -1127,7 +1168,7 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                             }
 
                             let d = loop {
-                                let v = done.load(Ordering::Acquire);
+                                let v = done.0.load(Ordering::Acquire);
                                 if v >= seq {
                                     break v;
                                 }
@@ -1248,7 +1289,7 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                 || {
                     let grid = grid;
                     let shared = &shared;
-                    let mut abort_guard = WorkerAbortGuard(&done, false);
+                    let mut abort_guard = WorkerAbortGuard(&done.0, false);
                     let mut w_prev_ix = [0.0_f32; STRIDE];
                     let mut w_prev_iy = [0.0_f32; STRIDE];
                     let mut w_cur_ix = [0.0_f32; STRIDE];
@@ -1256,7 +1297,7 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                     let mut expected = 1usize;
                     loop {
                         let g = loop {
-                            let v = go.load(Ordering::Acquire);
+                            let v = go.0.load(Ordering::Acquire);
                             if v >= expected {
                                 break v;
                             }
@@ -1368,7 +1409,7 @@ fn run<const SIDE: usize, const EXTENDED: bool>(
                                 base_cell_y,
                             );
                         }
-                        done.store(expected, Ordering::Release);
+                        done.0.store(expected, Ordering::Release);
                         expected += 1;
                     }
                 },

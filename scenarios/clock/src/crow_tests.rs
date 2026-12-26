@@ -274,6 +274,11 @@ fn crow_only_schedule_blocks_duplicates_then_obeys_departure_cooldown() {
         evergreen: false,
         cocoa: false,
         life: false,
+        santa: false,
+        new_year: false,
+        counting_sheep: false,
+        calendar: false,
+        night_sky: false,
     };
     state.configure(settings);
     assert!(state.automatic_events_suspended());

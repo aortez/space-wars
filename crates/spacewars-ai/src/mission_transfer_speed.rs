@@ -60,7 +60,7 @@ fn limits(o: &MissionObservationV1, destination: usize) -> Vec<TransferSpeedLimi
             let clearance = offset.length() - v.radius;
             let closing_speed = (-(p.ship.velocity - v.motion.velocity).dot(normal)).max(0.0);
             let deceleration = (f.flight.limits.brake_acceleration * 0.5
-                - (-p.gravity.dot(normal)).max(0.0))
+                - (-p.flight_acceleration().dot(normal)).max(0.0))
             .clamp(5.0, 25.0);
             let reserve = deceleration * turn_seconds;
             let maximum_closing_speed =

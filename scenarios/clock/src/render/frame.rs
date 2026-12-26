@@ -30,10 +30,16 @@ pub(super) fn render(frame: &mut RenderFrame, state: &ClockState, layout: Layout
         .and_then(|visit| visit.duck().door())
         .or_else(|| match &state.active_event {
             Some(crate::events::ActiveEvent::Cocoa(visit)) => visit.door(),
+            Some(crate::events::ActiveEvent::Santa(visit)) => visit.door(),
             Some(crate::events::ActiveEvent::Snow(snow)) => snow.door(),
             _ => None,
         });
-    let doors = door_panels(state.duck_scene().as_deref(), chess);
+    let doors = match &state.active_event {
+        Some(crate::events::ActiveEvent::CountingSheep(visit)) => {
+            super::sheep::doors(visit, layout)
+        }
+        _ => door_panels(state.duck_scene().as_deref(), chess),
+    };
     inner_shadow(frame, layout, width, doors);
     for door in doors.into_iter().flatten() {
         door_shadow(frame, door, width);

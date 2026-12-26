@@ -3,6 +3,9 @@
 use super::*;
 use engine_rapier::world::RayHit;
 
+mod air;
+pub use air::{AirBody, PilotAtmosphere};
+
 pub const PILOT_OBSERVATION_VERSION: u32 = 1;
 pub const LANDING_SITE_COUNT: u8 = 64;
 
@@ -114,6 +117,9 @@ pub struct PilotObservationV1 {
     /// Last shared gravity solve expressed as acceleration at the scenario's
     /// fixed 60 Hz. Zero before the first completed tick.
     pub gravity: Vec2,
+    /// Conditions at the occupied ship, pod, external pilot or tank chassis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub atmosphere: Option<Box<PilotAtmosphere>>,
     pub ship_available: bool,
     pub ship_form: ShipForm,
     pub ship_health: f32,
@@ -124,6 +130,10 @@ pub struct PilotObservationV1 {
     pub field_build: Option<FieldBuildObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workshop: Option<WorkshopObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch: Option<LaunchObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heavy_launch: Option<HeavyLaunchObservation>,
     pub actor_up: Vec2,
     pub supported_planet: Option<usize>,
     pub balanced: bool,
@@ -257,6 +267,7 @@ impl SurfaceSortieState {
             },
             ship_available: self.vehicle_accessible(player),
             gravity: pilot.ship_gravity_delta * 60.0,
+            atmosphere: self.pilot_atmosphere(player),
             ship_form: ship.form,
             ship_health: ship.life,
             actor: snapshot.map(|s| PilotMotion {
@@ -268,6 +279,8 @@ impl SurfaceSortieState {
             hand: self.hand(player),
             field_build: self.field_build(player),
             workshop: self.workshop(player),
+            launch: self.launch(player),
+            heavy_launch: self.heavy_launch(player),
             actor_up: snapshot.map_or(Vec2::Y, |s| s.up),
             supported_planet: self.pilot_support_planet(player),
             balanced: snapshot.is_some_and(|s| s.balance == SpacelingBalance::Balanced),

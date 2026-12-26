@@ -926,7 +926,7 @@ impl TacticalSortiePilot {
         let p = &f.pilot;
         let relative = p.ship.velocity - p.planet.velocity_at(p.ship.position);
         let brake = desired.length() < 10.0 || relative.length() > desired.length() + 4.0;
-        let acceleration = (desired - relative) * 2.0 - p.gravity + feedforward
+        let acceleration = (desired - relative) * 2.0 - p.flight_acceleration() + feedforward
             - if brake {
                 f.flight.limits.braking(relative)
             } else {

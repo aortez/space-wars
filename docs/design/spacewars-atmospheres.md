@@ -1,0 +1,256 @@
+# Planetary atmospheres
+
+The normal material match assigns atmospheres when the client creates the
+world. Air resistance affects the ordinary physics step. Classic, labs and
+historical comparisons still start in vacuum.
+
+## Profiles (#430)
+
+Each planet keeps its profile at its stable `PlanetId` index in
+`SpacewarsState`. The V1 defaults are simulation values for flight trials.
+
+| Profile | Height above nominal radius (m) | Surface density (t/m³) | Display color |
+| --- | ---: | ---: | --- |
+| Airless | 0 | 0 | transparent |
+| Thin | 23 | 0.02045 | `#8bbfff` |
+| Thick | 39 | 0.0625 | `#ffc17e` |
+
+A private generator seeded with the match seed XOR `0x4149525f42414701`
+shuffles a bag of all three profiles and repeats with fresh bags as needed.
+A small system takes a prefix. A rematch repeats the assignment. Clones
+carry the profile array. Off leaves the array empty. Layout, spawns and
+water use their own streams. Color and ownership never enter the calculation.
+
+## Match settings and drawing (#433)
+
+The normal match reads `spacewars_match.atmospheres` once at creation.
+The default is true, including for older saves without this key. The
+launcher labels the choice “next match”. Restart, Play Again, New Match
+and unattended repeats create a new world with the selected setting.
+The live worker and direct host both receive the same configured state.
+Runtime status gives `match_atmospheres=on` or `off` and, when enabled,
+`planet_atmospheres` lists the profiles in planet index order.
+
+Both player views and their minimaps draw the completed physics field
+behind terrain, capture markings and actors. Each shell fades from its
+nominal radius to its physical top. A stack of 20 translucent disks
+encodes the quadratic fade for ordinary circle renderers. The rasterizer
+recognizes complete stacks and blends each covered pixel once using the
+continuous curve. Incomplete stacks fall back to the original circles.
+This tint provides no light, water or nutrients.
+
+## Motion and sampling
+
+Build one `AtmosphereField` per frame. For the upcoming step use
+`SpacewarsState::atmosphere_field(dt)` after scheduling kinematic poses.
+Observers use zero for the completed frame. Each layer follows the actual
+Rapier body. At point `p` the air velocity is the body's center-of-mass
+velocity plus angular velocity times the perpendicular to `p − COM`.
+This distinction matters when carving a lake moves the center of mass.
+Calm air has no extra wind.
+
+For altitude `h = |p − center| − radius`, set
+`u = clamp(1 − h / height, 0, 1)`. Density is
+`surface_density × u² × (3 − 2u)`. This reaches zero with zero slope at
+the outer edge. The floor stays at surface density even in excavations and
+sealed cavities. There is no gas flow through terrain. Airless contributes
+nothing. In overlaps we add densities and take the density-weighted mean
+velocity, so each object receives one sample and one response.
+
+The field stores at most 99 layers. Sampling scans them in planet order
+without allocation, rejects distant layers by squared distance and records
+positive contributors in a 128-bit mask. A vacuum sample has zero density,
+zero velocity and no sources. Invalid steps, missing bodies, invalid planet
+frames or nonfinite query points return a field error.
+
+## Translational drag (#431)
+
+Use the [world scale](world-scale.md) and the
+[represented thickness convention](material-damage.md#units-and-geometry).
+The default is one meter into the screen and a dimensionless blunt-body
+coefficient `Cd = 1`. Both are explicit `DragModel` inputs. A body's
+projected area `A` in m² is its width perpendicular to the relative flow
+times this thickness. Mass `m` in tonnes comes from Rapier.
+
+For air density `ρ` and relative velocity `v = v_body − v_air` in m/s,
+
+```text
+F = −0.5 ρ Cd A |v| v
+x = 0.5 ρ Cd A |v| dt / m
+J = −m v x / (1 + x)
+```
+
+`drag_impulse` computes the exact impulse `J` for fixed air and attitude
+over `dt` seconds using double precision intermediates. With drag alone
+the remaining relative speed is `|v| / (1 + x)`. A tailwind can increase
+world speed. Dissipated relative kinetic energy never supplies damage or
+an impact source.
+
+`PhysicsWorld::apply_air_drag` samples once at the center of mass and
+applies the impulse there before the solver step. It preserves accumulated
+forces, constraints and locked axes. It skips sleeping, disabled and
+non-dynamic bodies. The adapter checks the solver's single precision
+velocity update, rounding the impulse toward zero by up to three floats
+if it would cross the air velocity. Invalid inputs or an unrepresentable
+response return a drag error before applying anything.
+
+Keep one `DragGeometry` per participant. Solid collider shapes and their
+local poses key a cache of points and rounding radii. Replacing the hull,
+moving a foot or cutting a fragment rebuilds it. As for other fields, the
+owner must refresh mass properties after editing geometry. Each query
+projects the current orientation and merges one-dimensional intervals.
+Overlapping parts count once, gaps stay open and sensors contribute nothing.
+For C colliders, P pieces and V points the work is O(C + V + P log P).
+Limits per body are 16,384 colliders, 16,384 pieces and 131,072 points.
+Exceeding any limit rejects the whole query with `GeometryLimit`.
+
+## Live material matches (#432)
+
+The step admits fired rounds, reconciles hulls and terrain, sets up gravity
+and water, and runs the pilots' controls before applying drag. Dirt impacts,
+weapon hits and contact charges all read the incoming motion after drag.
+Rapier solves contacts and continuous collision detection as usual. The
+game never reapplies drag when it reads motion back. Like gravity, drag
+first reaches a garrison tank on the step after its late admission.
+
+Each exposed dynamic body gets one response. An empty hull still coasts.
+A pilot contributes a separate capsule only on foot. A tank's chassis and
+two wheels retain their own masses and joints. The live pass takes thickness
+from the existing material sections, independently of health.
+
+| Body | Thickness into the screen |
+| --- | --- |
+| Ship, ship round, asteroid, ship fragment, tank parts | 2 m |
+| Pod and base frame | 1 m |
+| Exposed pilot | Capsule diameter |
+| Tank round | 0.5 m |
+| Detached terrain, loose dirt and wood | 1 m |
+
+A body's stable ID keys its geometry cache. A second registration in the
+same pass is rejected. Entries absent from a pass are retired. Clones
+rebuild geometry on demand. Static ground, beams, exhaust and other visual
+effects never register. Turning off atmospheres clears the assignments and
+cache without changing motion.
+
+The client reports the latest step under `air_drag_*` in runtime diagnostics.
+Counts cover candidate bodies, samples in air, nonzero impulses and rejected
+inputs. Peak density (t/m³), peak relative speed (m/s) and the sum of impulse
+magnitudes (t·m/s) describe that step. Elapsed microseconds are part of the
+existing workload time and never drive the simulation.
+
+## Reference checks and limits
+
+The adapter test uses its default one-meter thickness, so a 31.25 t ship
+with wings open presents 11 m² nose-first. Starting at 100 m/s, 60 drag
+impulses over one second at constant surface density give 100.00 m/s
+in vacuum, 73.53 in Thin and 47.62 in Thick. The fixture checks unrounded
+speeds within 0.0001 m/s.
+A moving-air ball test checks that same tolerance against the analytic
+solution with 1, 30, 60, 120 and 240 steps. The fast-fragment test starts
+at (1,000,000, −500,000) m/s and includes a mass of 10⁻¹⁰ t.
+
+The material host test starts 12 m above the nominal surface on a tangent
+at 100 m/s, with gravity and spin disabled. Bodies move through the real
+density gradient for 60 ticks. Ships use their two-meter section here.
+
+| Speed after one second | Airless | Thin | Thick |
+| --- | ---: | ---: | ---: |
+| Ship | 100.00 m/s | 91.90 m/s | 49.81 m/s |
+| Pod | 100.00 m/s | 79.98 m/s | 20.63 m/s |
+
+Two simultaneous rounds entering at 900 m/s each excavated one crater.
+A 30-second heavy asteroid run on a rotating planet released and redeposited
+dirt with all cells accounted for. A separate 12-step capacity test ran
+two ships, 1,000 asteroids and 192 angular grains together. The local
+optimized build spent about 0.2 ms per step on drag in that test. This is
+a workstation measurement. Pi qualification remains open in #435.
+
+A single center sample misses variations across a large hull and within a
+fast boundary crossing. A body starting outside feels air at the first
+step that starts inside. V1 omits lift, torque, angular drag, sheltering
+between bodies, wakes, heating and pressure forces.
+
+## Pilot guidance and forecasts (#434)
+
+The normal match gives Legacy, Planner, Destination, Value and Recovery
+pilots the same optional atmosphere reading. It includes the V1 profiles
+in planet order, density, velocity relative to the air and the change in
+velocity per second predicted at the occupied body's center of mass.
+Off omits this field. Leaving the ship switches the sensor to the pilot's
+capsule. Boarding a tank switches it to the chassis.
+
+The pilot compensates for measured drag alongside gravity during climb,
+travel, braking, landing and pod recovery. The local stopping estimate
+weights current drag by half to allow for falling airspeed. The staged
+transfer estimate checks lift at the ordinary 18 m/s climb speed. If the
+estimate lacks enough lift, it returns an unknown cost. The ship still
+uses the player's ordinary controls, landing tests and engine limits.
+
+Free-flight forecasts project the current solid outlines, including feet,
+through the same cross-flow calculation and quadratic impulse as the live
+step. They update the swept hull when the wings move. Kinematic planet
+frames move the air with the predicted orbit. Jetpack crossings use the
+upright capsule. Opponent branches assume a standard open ship initially
+and have no access to private controls or damage. Forecasts retain their
+existing horizons, work charges and terrain query limits.
+
+For a visible target in cannon range, a single trial ray follows the
+spinning round through up to 60 air samples. It starts at the ship origin
+and assumes constant target velocity and coasting planet centers. The
+pilot corrects the lead for the predicted miss and holds fire if the round
+falls short within one second. Rail offsets, future turns and contacts can
+still spoil a shot. Laser tracing, supply and recoil use the usual rules.
+
+### Reproducing the V1 pilot checks
+
+Run these from the repository root on an optimized workstation build.
+
+```sh
+cargo test --locked --profile ci -p engine-client --bin engine-client paired_atmosphere_matches -- --ignored --nocapture --test-threads=1
+cargo test --locked --profile ci -p spacewars-ai --features terrain-recovery --lib atmosphere -- --nocapture
+cargo test --locked --profile ci -p scenario-spacewars --features terrain-recovery --lib atmosphere
+```
+
+The first command uses the normal two-seat registration, default terrain
+and match settings, and the named controllers and time limits below.
+The Off reference is `819650e7`. The On measurements use the #434 pilot
+code, the V1 profile bag and a drag coefficient of 1. The fixture samples
+every 15 ticks. A departure clears 40 m above the current nominal surface.
+A landing requires a subsequent `Landed` reading. The five-second traces,
+replan counts and finishing states for all five one-minute Off runs matched
+the reference. Every run ended at its time limit.
+
+| Seed | Seats 1 and 2 | Profiles by planet | Landed by 60 s, Off / On | Replans by 60 s, On by seat |
+| ---: | --- | --- | --- | --- |
+| 7 | Legacy, Planner | Thin, Airless, Thick | 2 / 2 | 0, 0 |
+| 11 | Planner, Destination | Thick, Thin, Airless | 2 / 2 | 1, 1 |
+| 42 | Destination, Value | Thick, Airless, Thin | 0 / 1 | 2, 2 |
+| 2 | Value, Recovery | Thin, Thick, Airless | 0 / 0 | 1, 2 |
+| 0 | Recovery, Legacy | Airless, Thin, Thick | 2 / 2 | 0, 0 |
+
+All ten seats departed with either setting. The earlier pilots on
+`819650e7` also recorded seven landings with air on. The clearest
+improvement was in prediction. Over 24 single-tick comparisons with live
+braking, steering and wing changes in Thick air, mean velocity error
+fell from 0.442 m/s for a vacuum forecast to 0.003 m/s with drag.
+
+For the five one-minute pairs, the 95th percentile time for both seats
+together ranged from 73 to 129 µs per tick with air off and 77 to 126 µs
+with air on. This includes sensing, decisions and advancing the planners.
+These are local measurements under variable workstation load. They exclude
+the physics step and rendering.
+
+On seeds 42 and 2, both seats landed with each setting in the three-minute
+runs. With air on, both players owned a planet at the end of each run.
+Seed 42 ended with a capture attempt and an attack on a defender. On seed
+2 the Value pilot reported no reachable standing site with hatch access in
+both settings. With air on, it replanned three times and the Recovery pilot
+five times. The latter was attempting capture at timeout.
+
+The separate impact fixture uses material flight seed 42, a 100 m start
+and assignment seeds 0, 7 and 11. After losing its ship, the solo recovery
+pilot took off again and cleared 55 m at 26.8 s on Airless, 29.7 s on Thin
+and 29.2 s on Thick. A second crew on the same planet prevented capture in
+all three cases. The action-only control fixture also landed the pod,
+rebuilt, reboarded and took off on each profile. These results kept the
+V1 densities and ordinary thrust unchanged.

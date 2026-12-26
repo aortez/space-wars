@@ -92,6 +92,48 @@ pub struct NarrowPhase {
     #[cfg(not(feature = "parallel"))]
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     parallel_join: Option<fn(&mut (dyn FnMut() + Send), &mut (dyn FnMut() + Send))>,
+    /// Ascending indices into `contact_graph.graph.edges` for edges that may
+    /// hold active contacts after `compute_contacts`. Invalidated on any graph
+    /// edge/node removal or deserialization.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    active_edge_indices: Vec<u32>,
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    active_edges_valid: bool,
+}
+
+pub enum ActiveContactPairs<'a> {
+    Indexed {
+        edges: &'a [crate::data::graph::Edge<ContactPair>],
+        indices: core::slice::Iter<'a, u32>,
+    },
+    Full(core::slice::Iter<'a, crate::data::graph::Edge<ContactPair>>),
+}
+
+impl<'a> Iterator for ActiveContactPairs<'a> {
+    type Item = &'a ContactPair;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            ActiveContactPairs::Indexed { edges, indices } => {
+                for &idx in indices.by_ref() {
+                    let pair = &edges[idx as usize].weight;
+                    if !pair.no_active_contacts && !pair.manifolds.is_empty() {
+                        return Some(pair);
+                    }
+                }
+                None
+            }
+            ActiveContactPairs::Full(iter) => {
+                for edge in iter.by_ref() {
+                    if !edge.weight.no_active_contacts && !edge.weight.manifolds.is_empty() {
+                        return Some(&edge.weight);
+                    }
+                }
+                None
+            }
+        }
+    }
 }
 
 pub(crate) type ContactManifoldIndex = usize;
@@ -123,6 +165,8 @@ impl NarrowPhase {
             skip_empty_ball_manifolds: false,
             #[cfg(not(feature = "parallel"))]
             parallel_join: None,
+            active_edge_indices: Vec::new(),
+            active_edges_valid: true,
         }
     }
 
@@ -318,16 +362,60 @@ impl NarrowPhase {
             .map(|c| c.2)
     }
 
-    pub(crate) fn contact_pair_mut(
+    /// Sets `restitution` on all existing solver contacts of one manifold
+    /// without altering contact-graph topology or active-contact presence,
+    /// preserving `active_edge_indices`.
+    pub(crate) fn set_manifold_restitution(
         &mut self,
         collider1: ColliderHandle,
         collider2: ColliderHandle,
-    ) -> Option<&mut ContactPair> {
-        let id1 = self.graph_indices.get(collider1.0)?;
-        let id2 = self.graph_indices.get(collider2.0)?;
-        self.contact_graph
+        manifold: usize,
+        coefficient: Real,
+    ) -> bool {
+        let Some(id1) = self.graph_indices.get(collider1.0) else {
+            return false;
+        };
+        let Some(id2) = self.graph_indices.get(collider2.0) else {
+            return false;
+        };
+        let Some(manifold) = self
+            .contact_graph
             .interaction_pair_mut(id1.contact_graph_index, id2.contact_graph_index)
-            .map(|c| c.2)
+            .and_then(|(_, _, pair)| pair.manifolds.get_mut(manifold))
+        else {
+            return false;
+        };
+        for contact in &mut manifold.data.solver_contacts {
+            contact.restitution = coefficient;
+        }
+        true
+    }
+
+    /// Clears restitution and warmstart impulses on one existing solver
+    /// contact without altering contact-graph topology or active-contact
+    /// presence, preserving `active_edge_indices`.
+    #[cfg(all(feature = "alloc", feature = "dim2"))]
+    pub(crate) fn clear_solver_contact_warmstart(
+        &mut self,
+        collider1: ColliderHandle,
+        collider2: ColliderHandle,
+        manifold: usize,
+        contact: usize,
+    ) {
+        let id1 = self.graph_indices.get(collider1.0).unwrap();
+        let id2 = self.graph_indices.get(collider2.0).unwrap();
+        let pair = self
+            .contact_graph
+            .interaction_pair_mut(id1.contact_graph_index, id2.contact_graph_index)
+            .unwrap()
+            .2;
+        let manifold = &mut pair.manifolds[manifold];
+        let sc = &mut manifold.data.solver_contacts[contact];
+        sc.restitution = 0.0;
+        sc.warmstart_impulse = 0.0;
+        sc.warmstart_tangent_impulse = na::zero();
+        sc.warmstart_twist_impulse = 0.0;
+        manifold.points[sc.contact_id[0] as usize].data = Default::default();
     }
 
     /// The intersection pair involving two specific colliders.
@@ -364,6 +452,30 @@ impl NarrowPhase {
     /// All the contact pairs maintained by this narrow-phase.
     pub fn contact_pairs(&self) -> impl Iterator<Item = &ContactPair> {
         self.contact_graph.interactions()
+    }
+
+    /// Number of contact pairs currently tracked by this narrow-phase.
+    #[inline]
+    pub fn contact_pair_count(&self) -> usize {
+        self.contact_graph.graph.edges.len()
+    }
+
+    /// Contact pairs that may hold at least one active solver contact.
+    ///
+    /// Uses the compact active-edge index populated by `compute_contacts` when
+    /// valid, falling back to a full edge scan after graph mutations or
+    /// snapshot restoration.
+    #[inline]
+    pub fn active_contact_pairs(&self) -> ActiveContactPairs<'_> {
+        let edges = &self.contact_graph.graph.edges;
+        if self.active_edges_valid {
+            ActiveContactPairs::Indexed {
+                edges,
+                indices: self.active_edge_indices.iter(),
+            }
+        } else {
+            ActiveContactPairs::Full(edges.iter())
+        }
     }
 
     /// All the intersection pairs maintained by this narrow-phase.
@@ -447,6 +559,7 @@ impl NarrowPhase {
         contact_id_remap: &mut HashMap<ColliderHandle, ColliderGraphIndex>,
         events: &dyn EventHandler,
     ) {
+        self.active_edges_valid = false;
         // Wake up every body in contact with the deleted collider and generate Stopped collision events.
         if let Some(islands) = islands {
             for (a, b, pair) in self.contact_graph.interactions_with(contact_graph_id) {
@@ -690,6 +803,7 @@ impl NarrowPhase {
                     // Emit a contact stopped event if we had a contact before removing the edge.
                     // Also wake up the dynamic bodies that were in contact.
                     if let Some(mut ctct) = contact_pair {
+                        self.active_edges_valid = false;
                         if let Some(slots) = &mut self.contact_slots {
                             slots.remove(pair.collider1, pair.collider2);
                         }
@@ -940,6 +1054,10 @@ impl NarrowPhase {
         hooks: &dyn PhysicsHooks,
         events: &dyn EventHandler,
     ) {
+        // Invalidate the cached active-edge index before mutating pairs or
+        // invoking user hooks so a caught panic falls back to a full scan.
+        self.active_edges_valid = false;
+
         let query_dispatcher = &*self.query_dispatcher;
         #[cfg(feature = "dim2")]
         let fast_2d_narrow_phase = self.fast_2d_narrow_phase;
@@ -968,19 +1086,20 @@ impl NarrowPhase {
         }
         let has_multibody_joints = !multibody_joints.multibodies.is_empty();
 
-        // Only wake the helper thread once contact-graph density enters heavy
-        // rubble; ordinary scenes (< 3,000 edges) finish well under frame
-        // budget on a single core without thread-wakeup overhead.
-        const PARALLEL_MIN_EDGES: usize = 3_000;
+        // Only wake the helper thread once contact-graph density enters dense
+        // debris/rubble; quiet scenes and ordinary gameplay (< 1,000 edges)
+        // finish well under frame budget on a single core with zero wakeups.
+        const PARALLEL_MIN_EDGES: usize = 1_000;
         #[cfg(not(feature = "parallel"))]
         if let Some(join_fn) = self.parallel_join
             && self.contact_graph.graph.edges.len() >= PARALLEL_MIN_EDGES
         {
             use core::sync::atomic::{AtomicUsize, Ordering};
 
-            const CHUNK_SIZE: usize = 128;
+            const CHUNK_SIZE: usize = 64;
             let edges = &mut self.contact_graph.graph.edges;
             let edge_len = edges.len();
+            assert!(edge_len <= u32::MAX as usize);
             let num_chunks = edge_len.div_ceil(CHUNK_SIZE);
             let next_chunk = AtomicUsize::new(0);
 
@@ -992,8 +1111,10 @@ impl NarrowPhase {
                     self.0
                 }
             }
-            // SAFETY: Each thread exclusively claims disjoint chunk indices via
-            // `next_chunk.fetch_add(1)` and accesses only `[chunk*CHUNK_SIZE..end)`.
+            // SAFETY: Each chunk index in `0..num_chunks` is claimed at most
+            // once via bounded `compare_exchange_weak` (never wrapping past
+            // `num_chunks`), so `[chunk*CHUNK_SIZE..end)` is disjoint across
+            // all workers.
             unsafe impl Send for SendEdgesPtr {}
             unsafe impl Sync for SendEdgesPtr {}
             let edges_ptr = SendEdgesPtr(edges.as_mut_ptr());
@@ -1002,27 +1123,47 @@ impl NarrowPhase {
             let mut def_r = Vec::<usize>::new();
             let mut tr_l = Vec::<(usize, Option<RigidBodyHandle>, Option<RigidBodyHandle>, bool)>::new();
             let mut tr_r = Vec::<(usize, Option<RigidBodyHandle>, Option<RigidBodyHandle>, bool)>::new();
+            let mut act_l = core::mem::take(&mut self.active_edge_indices);
+            act_l.clear();
+            let mut act_r = Vec::<u32>::new();
 
             let bodies_ref: &RigidBodySet = bodies;
-            {
+            let workers_completed = {
                 let run_worker = |def: &mut Vec<usize>,
                                   tr: &mut Vec<(
                     usize,
                     Option<RigidBodyHandle>,
                     Option<RigidBodyHandle>,
                     bool,
-                )>| {
+                )>,
+                                  act: &mut Vec<u32>| {
                     #[cfg(feature = "dim2")]
                     let mut cached_polyline_disk = None;
                     loop {
-                        let chunk_id = next_chunk.fetch_add(1, Ordering::Relaxed);
-                        if chunk_id >= num_chunks {
+                        let chunk_id = loop {
+                            let cur = next_chunk.load(Ordering::Relaxed);
+                            if cur >= num_chunks {
+                                break None;
+                            }
+                            if next_chunk
+                                .compare_exchange_weak(
+                                    cur,
+                                    cur + 1,
+                                    Ordering::Relaxed,
+                                    Ordering::Relaxed,
+                                )
+                                .is_ok()
+                            {
+                                break Some(cur);
+                            }
+                        };
+                        let Some(chunk_id) = chunk_id else {
                             break;
-                        }
+                        };
                         let start = chunk_id * CHUNK_SIZE;
                         let end = (start + CHUNK_SIZE).min(edge_len);
-                        // SAFETY: `chunk_id` is uniquely claimed by this thread, so
-                        // `[start..end)` is disjoint from every other chunk and within `edge_len`.
+                        // SAFETY: `chunk_id` is uniquely claimed once in `0..num_chunks`,
+                        // so `[start..end)` is disjoint from every other chunk and within `edge_len`.
                         let slice = unsafe {
                             core::slice::from_raw_parts_mut(
                                 edges_ptr.as_ptr().add(start),
@@ -1030,6 +1171,7 @@ impl NarrowPhase {
                             )
                         };
                         for (local_i, edge) in slice.iter_mut().enumerate() {
+                            let edge_idx = start + local_i;
                             match compute_contact_pair::<false>(
                                 &mut edge.weight,
                                 prediction_distance,
@@ -1053,19 +1195,53 @@ impl NarrowPhase {
                                 #[cfg(feature = "dim2")]
                                 &mut cached_polyline_disk,
                             ) {
-                                PairOutcome::Unchanged => {}
-                                PairOutcome::DeferredHook => def.push(start + local_i),
+                                PairOutcome::Unchanged => {
+                                    if !edge.weight.no_active_contacts
+                                        && !edge.weight.manifolds.is_empty()
+                                    {
+                                        act.push(edge_idx as u32);
+                                    }
+                                }
+                                PairOutcome::DeferredHook => def.push(edge_idx),
                                 PairOutcome::Transition(rb1, rb2, active) => {
-                                    tr.push((start + local_i, rb1, rb2, active));
+                                    tr.push((edge_idx, rb1, rb2, active));
+                                    if !edge.weight.no_active_contacts
+                                        && !edge.weight.manifolds.is_empty()
+                                    {
+                                        act.push(edge_idx as u32);
+                                    }
                                 }
                             }
                         }
                     }
                 };
-                let mut run_left = || run_worker(&mut def_l, &mut tr_l);
-                let mut run_right = || run_worker(&mut def_r, &mut tr_r);
+                let mut ran_l = false;
+                let mut ran_r = false;
+                let mut done_l = false;
+                let mut done_r = false;
+                let mut run_left = || {
+                    if !ran_l {
+                        ran_l = true;
+                        run_worker(&mut def_l, &mut tr_l, &mut act_l);
+                        done_l = true;
+                    }
+                };
+                let mut run_right = || {
+                    if !ran_r {
+                        ran_r = true;
+                        run_worker(&mut def_r, &mut tr_r, &mut act_r);
+                        done_r = true;
+                    }
+                };
                 join_fn(&mut run_left, &mut run_right);
-            }
+                let completed = (!ran_l || done_l) && (!ran_r || done_r);
+                // If a custom safe `join_fn` omitted invoking a worker, drain
+                // any unclaimed chunks on the calling thread.
+                if next_chunk.load(Ordering::Relaxed) < num_chunks {
+                    run_worker(&mut def_l, &mut tr_l, &mut act_l);
+                }
+                completed
+            };
 
             // Restore strict ascending edge order before replaying hooks,
             // events, and island transitions so results are 100% bit-exact.
@@ -1073,6 +1249,7 @@ impl NarrowPhase {
             tr_l.sort_unstable_by_key(|t| t.0);
             def_l.extend(def_r);
             def_l.sort_unstable();
+            act_l.extend(act_r);
 
             let apply_transition = |edge_idx: usize,
                                     rb_handle1: Option<RigidBodyHandle>,
@@ -1142,6 +1319,11 @@ impl NarrowPhase {
                             #[cfg(feature = "dim2")]
                             &mut cached_polyline_disk,
                         );
+                        if !edges[edge_idx].weight.no_active_contacts
+                            && !edges[edge_idx].weight.manifolds.is_empty()
+                        {
+                            act_l.push(edge_idx as u32);
+                        }
                         if let PairOutcome::Transition(rb1, rb2, active) = outcome {
                             apply_transition(edge_idx, rb1, rb2, active, edges, islands, bodies);
                         }
@@ -1151,72 +1333,128 @@ impl NarrowPhase {
                     }
                 }
             }
+            if workers_completed {
+                act_l.sort_unstable();
+                self.active_edge_indices = act_l;
+                self.active_edges_valid = true;
+            } else {
+                self.active_edge_indices.clear();
+                self.active_edges_valid = false;
+            }
             return;
         }
 
-        #[cfg(all(feature = "dim2", not(feature = "parallel")))]
-        let mut cached_polyline_disk: Option<(ColliderHandle, Option<(crate::math::Vector, Real)>)> =
-            None;
-        #[cfg(feature = "parallel")]
-        let (snd, rcv) = std::sync::mpsc::channel();
-
-        // TODO PERF: don't iterate on all the edges.
-        par_iter_mut!(&mut self.contact_graph.graph.edges).for_each(|edge| {
-            let outcome = compute_contact_pair::<true>(
-                &mut edge.weight,
-                prediction_distance,
-                dt,
-                bodies,
-                colliders,
-                impulse_joints,
-                multibody_joints,
-                query_dispatcher,
-                Some(hooks),
-                #[cfg(feature = "dim2")]
-                fast_2d_narrow_phase,
-                #[cfg(feature = "dim2")]
-                skip_empty_ball_manifolds,
-                #[cfg(feature = "dim2")]
-                any_soft_ccd,
-                has_disabled_impulse_joints,
-                &disabled_joint_bits,
-                disabled_joint_overflow,
-                has_multibody_joints,
-                #[cfg(all(feature = "dim2", not(feature = "parallel")))]
-                &mut cached_polyline_disk,
-            );
-            if let PairOutcome::Transition(rb_handle1, rb_handle2, has_any_active_contact) = outcome
-            {
-                let pair = &mut edge.weight;
-                let co1 = &colliders[pair.collider1];
-                let co2 = &colliders[pair.collider2];
-                let active_events = co1.flags.active_events | co2.flags.active_events;
-                if active_events.contains(ActiveEvents::COLLISION_EVENTS) {
-                    if has_any_active_contact {
-                        pair.emit_start_event(bodies, colliders, events);
-                    } else {
-                        pair.emit_stop_event(bodies, colliders, events);
-                    }
-                }
-
-                #[cfg(not(feature = "parallel"))]
-                islands.interaction_started_or_stopped(
+        #[cfg(not(feature = "parallel"))]
+        {
+            #[cfg(feature = "dim2")]
+            let mut cached_polyline_disk: Option<(
+                ColliderHandle,
+                Option<(crate::math::Vector, Real)>,
+            )> = None;
+            self.active_edge_indices.clear();
+            assert!(self.contact_graph.graph.edges.len() <= u32::MAX as usize);
+            for (edge_idx, edge) in self.contact_graph.graph.edges.iter_mut().enumerate() {
+                let outcome = compute_contact_pair::<true>(
+                    &mut edge.weight,
+                    prediction_distance,
+                    dt,
                     bodies,
-                    rb_handle1,
-                    rb_handle2,
-                    has_any_active_contact,
-                    true,
+                    colliders,
+                    impulse_joints,
+                    multibody_joints,
+                    query_dispatcher,
+                    Some(hooks),
+                    #[cfg(feature = "dim2")]
+                    fast_2d_narrow_phase,
+                    #[cfg(feature = "dim2")]
+                    skip_empty_ball_manifolds,
+                    #[cfg(feature = "dim2")]
+                    any_soft_ccd,
+                    has_disabled_impulse_joints,
+                    &disabled_joint_bits,
+                    disabled_joint_overflow,
+                    has_multibody_joints,
+                    #[cfg(feature = "dim2")]
+                    &mut cached_polyline_disk,
                 );
-                #[cfg(feature = "parallel")]
+                if !edge.weight.no_active_contacts && !edge.weight.manifolds.is_empty() {
+                    self.active_edge_indices.push(edge_idx as u32);
+                }
+                if let PairOutcome::Transition(rb_handle1, rb_handle2, has_any_active_contact) =
+                    outcome
                 {
-                    // When running in parallel mode, defer the islands call after the loop.
-                    let _ = snd.send((rb_handle1, rb_handle2, has_any_active_contact));
+                    let pair = &mut edge.weight;
+                    let co1 = &colliders[pair.collider1];
+                    let co2 = &colliders[pair.collider2];
+                    let active_events = co1.flags.active_events | co2.flags.active_events;
+                    if active_events.contains(ActiveEvents::COLLISION_EVENTS) {
+                        if has_any_active_contact {
+                            pair.emit_start_event(bodies, colliders, events);
+                        } else {
+                            pair.emit_stop_event(bodies, colliders, events);
+                        }
+                    }
+                    islands.interaction_started_or_stopped(
+                        bodies,
+                        rb_handle1,
+                        rb_handle2,
+                        has_any_active_contact,
+                        true,
+                    );
                 }
             }
-        });
+            self.active_edges_valid = true;
+            return;
+        }
 
         #[cfg(feature = "parallel")]
         {
+            self.active_edges_valid = false;
+            let (snd, rcv) = std::sync::mpsc::channel();
+
+            // TODO PERF: don't iterate on all the edges.
+            par_iter_mut!(&mut self.contact_graph.graph.edges).for_each(|edge| {
+                let outcome = compute_contact_pair::<true>(
+                    &mut edge.weight,
+                    prediction_distance,
+                    dt,
+                    bodies,
+                    colliders,
+                    impulse_joints,
+                    multibody_joints,
+                    query_dispatcher,
+                    Some(hooks),
+                    #[cfg(feature = "dim2")]
+                    fast_2d_narrow_phase,
+                    #[cfg(feature = "dim2")]
+                    skip_empty_ball_manifolds,
+                    #[cfg(feature = "dim2")]
+                    any_soft_ccd,
+                    has_disabled_impulse_joints,
+                    &disabled_joint_bits,
+                    disabled_joint_overflow,
+                    has_multibody_joints,
+                );
+                if let PairOutcome::Transition(rb_handle1, rb_handle2, has_any_active_contact) =
+                    outcome
+                {
+                    let pair = &mut edge.weight;
+                    let co1 = &colliders[pair.collider1];
+                    let co2 = &colliders[pair.collider2];
+                    let active_events = co1.flags.active_events | co2.flags.active_events;
+                    if active_events.contains(ActiveEvents::COLLISION_EVENTS) {
+                        if has_any_active_contact {
+                            pair.emit_start_event(bodies, colliders, events);
+                        } else {
+                            pair.emit_stop_event(bodies, colliders, events);
+                        }
+                    }
+
+                    // When running in parallel mode, defer the islands call after the loop.
+                    let _ = snd.send((rb_handle1, rb_handle2, has_any_active_contact));
+                }
+            });
+
             drop(snd);
             for (parent1, parent2, any_active_contact) in rcv.iter() {
                 islands.interaction_started_or_stopped(
@@ -1240,68 +1478,111 @@ impl NarrowPhase {
         out_manifolds: &mut Vec<&'a mut ContactManifold>,
         out: &mut [Vec<ContactManifoldIndex>],
     ) {
-        for out_island in &mut out[..islands.active_islands().len()] {
+        let num_active_islands = islands.active_islands().len();
+        for out_island in &mut out[..num_active_islands] {
             out_island.clear();
         }
+        if num_active_islands == 0 {
+            return;
+        }
+        let single_island = num_active_islands == 1;
 
-        // TODO: don't iterate through all the interactions.
-        for (pair_id, inter) in self.contact_graph.graph.edges.iter_mut().enumerate() {
+        let mut process_pair = |pair_id: usize, pair: &'a mut ContactPair| {
+            if pair.no_active_contacts || pair.manifolds.is_empty() {
+                return;
+            }
+
             let mut push_pair = false;
+            let mut resolved_island: Option<Option<usize>> = None;
 
-            for manifold in &mut inter.weight.manifolds {
+            for manifold in &mut pair.manifolds {
                 if manifold
                     .data
                     .solver_flags
                     .contains(SolverFlags::COMPUTE_IMPULSES)
                     && manifold.data.num_active_contacts() != 0
                 {
-                    let (active_island_id1, rb_type1, sleeping1) =
-                        if let Some(handle1) = manifold.data.rigid_body1 {
-                            let rb1 = &bodies[handle1];
-                            (
-                                rb1.ids.active_island_id,
-                                rb1.body_type,
-                                rb1.activation.sleeping,
-                            )
-                        } else {
-                            (0, RigidBodyType::Fixed, true)
-                        };
+                    let island_awake_index = *resolved_island.get_or_insert_with(|| {
+                        let (active_island_id1, rb_type1, sleeping1) =
+                            if let Some(handle1) = manifold.data.rigid_body1 {
+                                let rb1 = &bodies[handle1];
+                                (
+                                    rb1.ids.active_island_id,
+                                    rb1.body_type,
+                                    rb1.activation.sleeping,
+                                )
+                            } else {
+                                (0, RigidBodyType::Fixed, true)
+                            };
 
-                    let (active_island_id2, rb_type2, sleeping2) =
-                        if let Some(handle2) = manifold.data.rigid_body2 {
-                            let rb2 = &bodies[handle2];
-                            (
-                                rb2.ids.active_island_id,
-                                rb2.body_type,
-                                rb2.activation.sleeping,
-                            )
-                        } else {
-                            (0, RigidBodyType::Fixed, true)
-                        };
+                        let (active_island_id2, rb_type2, sleeping2) =
+                            if let Some(handle2) = manifold.data.rigid_body2 {
+                                let rb2 = &bodies[handle2];
+                                (
+                                    rb2.ids.active_island_id,
+                                    rb2.body_type,
+                                    rb2.activation.sleeping,
+                                )
+                            } else {
+                                (0, RigidBodyType::Fixed, true)
+                            };
 
-                    if (rb_type1.is_dynamic() || rb_type2.is_dynamic())
-                        && (!rb_type1.is_dynamic() || !sleeping1)
-                        && (!rb_type2.is_dynamic() || !sleeping2)
-                    {
-                        let island_awake_index = if !rb_type1.is_dynamic() {
-                            islands.islands[active_island_id2]
-                                .id_in_awake_list()
-                                .expect("Internal error: island should be awake.")
+                        if (rb_type1.is_dynamic() || rb_type2.is_dynamic())
+                            && (!rb_type1.is_dynamic() || !sleeping1)
+                            && (!rb_type2.is_dynamic() || !sleeping2)
+                        {
+                            Some(if single_island {
+                                0
+                            } else if !rb_type1.is_dynamic() {
+                                islands.islands[active_island_id2]
+                                    .id_in_awake_list()
+                                    .expect("Internal error: island should be awake.")
+                            } else {
+                                islands.islands[active_island_id1]
+                                    .id_in_awake_list()
+                                    .expect("Internal error: island should be awake.")
+                            })
                         } else {
-                            islands.islands[active_island_id1]
-                                .id_in_awake_list()
-                                .expect("Internal error: island should be awake.")
-                        };
+                            None
+                        }
+                    });
 
-                        out[island_awake_index].push(out_manifolds.len());
+                    if let Some(idx) = island_awake_index {
+                        out[idx].push(out_manifolds.len());
                         out_manifolds.push(manifold);
                         push_pair = true;
+                    } else {
+                        break;
                     }
                 }
             }
 
             if push_pair {
                 out_contact_pairs.push(EdgeIndex::new(pair_id as u32));
+            }
+        };
+
+        if self.active_edges_valid {
+            // Walk strictly ascending indices by splitting the mutable slice
+            // so Rust statically enforces disjoint manifold borrows.
+            let mut rest = self.contact_graph.graph.edges.as_mut_slice();
+            let mut cursor = 0usize;
+            for &idx in &self.active_edge_indices {
+                let pair_id = idx as usize;
+                let skip = pair_id
+                    .checked_sub(cursor)
+                    .expect("active_edge_indices must be strictly ascending");
+                let (_, tail) = rest.split_at_mut(skip);
+                let (edge, next_rest) = tail
+                    .split_first_mut()
+                    .expect("active_edge_indices entry out of bounds");
+                process_pair(pair_id, &mut edge.weight);
+                rest = next_rest;
+                cursor = pair_id + 1;
+            }
+        } else {
+            for (pair_id, inter) in self.contact_graph.graph.edges.iter_mut().enumerate() {
+                process_pair(pair_id, &mut inter.weight);
             }
         }
     }
@@ -1639,16 +1920,34 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
         return PairOutcome::DeferredHook;
     }
 
+    // Use inline cached Ball radii first so separated (and contacting) Ball-Ball
+    // pairs bypass virtual `as_typed_shape()` calls and `Arc<dyn Shape>` loads.
+    #[cfg(feature = "dim2")]
+    let inline_ball1 = if fast_2d_narrow_phase {
+        co1.ball_radius_inline().map(parry::shape::Ball::new)
+    } else {
+        None
+    };
+    #[cfg(feature = "dim2")]
+    let inline_ball2 = if fast_2d_narrow_phase {
+        co2.ball_radius_inline().map(parry::shape::Ball::new)
+    } else {
+        None
+    };
+
     // Early reject for separated Ball-Ball pairs that carry no active
     // contacts yet. When no body uses soft CCD and no pair hooks are
     // attached, all downstream branches leave the pair empty with no
     // events or island transitions.
     #[cfg(feature = "dim2")]
+    let mut deferred_typed_shapes: Option<(
+        parry::shape::TypedShape<'_>,
+        parry::shape::TypedShape<'_>,
+    )> = None;
+    #[cfg(feature = "dim2")]
     if skip_empty_ball_manifolds
         && !any_soft_ccd
         && pair.workspace.is_none()
-        && co1.shape.shape_type() == parry::shape::ShapeType::Ball
-        && co2.shape.shape_type() == parry::shape::ShapeType::Ball
         && !active_hooks
             .intersects(ActiveHooks::FILTER_CONTACT_PAIRS | ActiveHooks::MODIFY_SOLVER_CONTACTS)
         && (pair.manifolds.is_empty()
@@ -1656,31 +1955,64 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
                 && pair.manifolds[0].points.is_empty()
                 && pair.manifolds[0].data.solver_contacts.is_empty()))
     {
-        let ball1 = co1.shape.as_ball().unwrap();
-        let ball2 = co2.shape.as_ball().unwrap();
-        let d = co2.pos.translation - co1.pos.translation;
-        let max_dist =
-            ball1.radius + ball2.radius + prediction_distance + co1.contact_skin() + co2.contact_skin();
-        let coord_scale = co1.pos.translation.x.abs() + co1.pos.translation.y.abs();
-        let safe = max_dist * 1.001 + 1.0e-4 + coord_scale * 4.0e-6;
-        if d.length_squared() > safe * safe {
-            if !pair.manifolds.is_empty() {
-                let m = &mut pair.manifolds[0];
-                let rb_handle1 = co1.parent.map(|p| p.handle);
-                let rb_handle2 = co2.parent.map(|p| p.handle);
-                if rb_handle1 != rb_handle2 || co1.parent.is_none() {
-                    m.data.rigid_body1 = rb_handle1;
-                    m.data.rigid_body2 = rb_handle2;
-                    m.data.normal = co1.pos.rotation * m.local_n1;
+        let fast_balls = match (inline_ball1, inline_ball2) {
+            (Some(b1), Some(b2)) => Some((b1, b2)),
+            (Some(b1), None) if co2.ball_radius_unknown() => {
+                let ts2 = co2.shape.as_typed_shape();
+                match ts2 {
+                    parry::shape::TypedShape::Ball(b2) => Some((b1, *b2)),
+                    _ => None,
+                }
+            }
+            (None, Some(b2)) if co1.ball_radius_unknown() => {
+                let ts1 = co1.shape.as_typed_shape();
+                match ts1 {
+                    parry::shape::TypedShape::Ball(b1) => Some((*b1, b2)),
+                    _ => None,
+                }
+            }
+            (None, None) if co1.ball_radius_unknown() && co2.ball_radius_unknown() => {
+                let ts = (co1.shape.as_typed_shape(), co2.shape.as_typed_shape());
+                deferred_typed_shapes = Some(ts);
+                match ts {
+                    (parry::shape::TypedShape::Ball(b1), parry::shape::TypedShape::Ball(b2)) => {
+                        Some((*b1, *b2))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some((ball1, ball2)) = fast_balls {
+            let d = co2.pos.translation - co1.pos.translation;
+            let max_dist = ball1.radius
+                + ball2.radius
+                + prediction_distance
+                + co1.contact_skin()
+                + co2.contact_skin();
+            let coord_scale = co1.pos.translation.x.abs() + co1.pos.translation.y.abs();
+            let safe = max_dist * 1.001 + 1.0e-4 + coord_scale * 4.0e-6;
+            if d.length_squared() > safe * safe {
+                if !pair.manifolds.is_empty() {
+                    let m = &mut pair.manifolds[0];
+                    let rb_handle1 = co1.parent.map(|p| p.handle);
+                    let rb_handle2 = co2.parent.map(|p| p.handle);
+                    if rb_handle1 != rb_handle2 || co1.parent.is_none() {
+                        m.data.rigid_body1 = rb_handle1;
+                        m.data.rigid_body2 = rb_handle2;
+                        m.data.normal = co1.pos.rotation * m.local_n1;
+                        pair.no_active_contacts = true;
+                        return PairOutcome::Unchanged;
+                    }
+                } else {
+                    pair.no_active_contacts = true;
                     return PairOutcome::Unchanged;
                 }
-            } else {
-                return PairOutcome::Unchanged;
             }
         }
     }
 
-    let had_any_active_contact = pair.has_any_active_contact();
+    let had_any_active_contact = !pair.no_active_contacts && pair.has_any_active_contact();
     let rb_handle1 = co1.parent.map(|p| p.handle);
     let rb_handle2 = co2.parent.map(|p| p.handle);
 
@@ -1827,12 +2159,33 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
             };
 
         #[cfg(feature = "dim2")]
-        if fast_2d_narrow_phase {
-            let (ty1, ty2) = (co1.shape.shape_type(), co2.shape.shape_type());
+        let typed_shapes = if fast_2d_narrow_phase {
+            if let (Some(b1), Some(b2)) = (&inline_ball1, &inline_ball2) {
+                Some((
+                    parry::shape::TypedShape::Ball(b1),
+                    parry::shape::TypedShape::Ball(b2),
+                ))
+            } else if let Some(ts) = deferred_typed_shapes {
+                Some(ts)
+            } else {
+                let ts1 = match &inline_ball1 {
+                    Some(b1) => parry::shape::TypedShape::Ball(b1),
+                    None => co1.shape.as_typed_shape(),
+                };
+                let ts2 = match &inline_ball2 {
+                    Some(b2) => parry::shape::TypedShape::Ball(b2),
+                    None => co2.shape.as_typed_shape(),
+                };
+                Some((ts1, ts2))
+            }
+        } else {
+            None
+        };
 
-            if ty1 == parry::shape::ShapeType::Ball && ty2 == parry::shape::ShapeType::Ball {
-                let ball1 = co1.shape.as_ball().unwrap();
-                let ball2 = co2.shape.as_ball().unwrap();
+        #[cfg(feature = "dim2")]
+        if let Some((ts1, ts2)) = typed_shapes {
+            use parry::shape::TypedShape;
+            if let (TypedShape::Ball(ball1), TypedShape::Ball(ball2)) = (ts1, ts2) {
                 let d = co2.pos.translation - co1.pos.translation;
                 let max_dist = ball1.radius + ball2.radius + effective_prediction_distance;
                 let coord_scale = co1.pos.translation.x.abs() + co1.pos.translation.y.abs();
@@ -1841,6 +2194,7 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
                     if pair.manifolds.is_empty() {
                         if skip_empty_ball_manifolds && pair.workspace.is_none() {
                             if !had_any_active_contact {
+                                pair.no_active_contacts = true;
                                 return PairOutcome::Unchanged;
                             }
                             break 'emit_events;
@@ -1886,18 +2240,16 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
             } else {
                 #[cfg(not(feature = "parallel"))]
                 {
-                    let poly_pair = if ty2 == parry::shape::ShapeType::Polyline {
-                        co2.shape
-                            .as_polyline()
-                            .map(|line| (pair.collider2, co2, line, co1))
-                    } else if ty1 == parry::shape::ShapeType::Polyline {
-                        co1.shape
-                            .as_polyline()
-                            .map(|line| (pair.collider1, co1, line, co2))
-                    } else {
-                        None
+                    let poly_pair = match (ts1, ts2) {
+                        (_, TypedShape::Polyline(line)) => {
+                            Some((pair.collider2, co2, line, co1, ts1))
+                        }
+                        (TypedShape::Polyline(line), _) => {
+                            Some((pair.collider1, co1, line, co2, ts2))
+                        }
+                        _ => None,
                     };
-                    if let Some((poly_handle, poly_co, line, other_co)) = poly_pair {
+                    if let Some((poly_handle, poly_co, line, other_co, other_ts)) = poly_pair {
                         let disk = match *cached_polyline_disk {
                             Some((h, d)) if h == poly_handle => d,
                             _ => {
@@ -1918,7 +2270,7 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
                                     .max(r_in)
                                     * (32.0 * Real::EPSILON),
                             );
-                            let far_inside = if let Some(ball) = other_co.shape.as_ball() {
+                            let far_inside = if let TypedShape::Ball(ball) = other_ts {
                                 let h = ball.radius + effective_prediction_distance + pad_other;
                                 let dx = (other_co.pos.translation.x - center.x).abs() + h;
                                 let dy = (other_co.pos.translation.y - center.y).abs() + h;
@@ -1939,6 +2291,7 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
                             };
                             if far_inside {
                                 if pair.manifolds.is_empty() && !had_any_active_contact {
+                                    pair.no_active_contacts = true;
                                     return PairOutcome::Unchanged;
                                 }
                                 pair.clear();
@@ -1949,71 +2302,77 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
                 }
 
                 let pos12 = co1.pos.inv_mul(&co2.pos);
-                use parry::shape::ShapeType;
-                match (ty1, ty2) {
-                    (ShapeType::Compound, b_ty) if is_simple_convex(b_ty) => {
+                match (ts1, ts2) {
+                    (TypedShape::Compound(c1), b_ts) if is_simple_convex_typed(b_ts) => {
                         contact_manifolds_compound_convex(
                             query_dispatcher,
                             &pos12,
-                            co1.shape.as_compound().unwrap(),
+                            c1,
                             &*co2.shape,
+                            match b_ts {
+                                TypedShape::Ball(b) => Some(b),
+                                _ => None,
+                            },
                             effective_prediction_distance,
                             &mut pair.manifolds,
                             &mut pair.workspace,
                             false,
                         );
                     }
-                    (a_ty, ShapeType::Compound) if is_simple_convex(a_ty) => {
+                    (a_ts, TypedShape::Compound(c2)) if is_simple_convex_typed(a_ts) => {
                         contact_manifolds_compound_convex(
                             query_dispatcher,
                             &pos12,
-                            co2.shape.as_compound().unwrap(),
+                            c2,
                             &*co1.shape,
+                            match a_ts {
+                                TypedShape::Ball(b) => Some(b),
+                                _ => None,
+                            },
                             effective_prediction_distance,
                             &mut pair.manifolds,
                             &mut pair.workspace,
                             true,
                         );
                     }
-                    (ShapeType::Compound, ShapeType::Compound) => {
+                    (TypedShape::Compound(c1), TypedShape::Compound(c2)) => {
                         contact_manifolds_compound_compound(
                             query_dispatcher,
                             &pos12,
-                            co1.shape.as_compound().unwrap(),
-                            co2.shape.as_compound().unwrap(),
+                            c1,
+                            c2,
                             effective_prediction_distance,
                             &mut pair.manifolds,
                             &mut pair.workspace,
                         );
                     }
-                    (ShapeType::ConvexPolygon, ShapeType::Ball) => {
+                    (TypedShape::ConvexPolygon(poly), TypedShape::Ball(ball)) => {
                         if pair.manifolds.is_empty() {
                             pair.manifolds.push(ContactManifold::new());
                         }
                         contact_manifold_convex_polygon_ball(
                             &pos12,
-                            co1.shape.as_convex_polygon().unwrap(),
-                            co2.shape.as_ball().unwrap(),
+                            poly,
+                            ball,
                             effective_prediction_distance,
                             &mut pair.manifolds[0],
                             false,
                         );
                     }
-                    (ShapeType::Ball, ShapeType::ConvexPolygon) => {
+                    (TypedShape::Ball(ball), TypedShape::ConvexPolygon(poly)) => {
                         if pair.manifolds.is_empty() {
                             pair.manifolds.push(ContactManifold::new());
                         }
                         contact_manifold_convex_polygon_ball(
                             &pos12.inverse(),
-                            co2.shape.as_convex_polygon().unwrap(),
-                            co1.shape.as_ball().unwrap(),
+                            poly,
+                            ball,
                             effective_prediction_distance,
                             &mut pair.manifolds[0],
                             true,
                         );
                     }
-                    (ShapeType::Polyline, b_ty) if is_simple_convex(b_ty) => {
-                        let line = co1.shape.as_polyline().unwrap();
+                    (TypedShape::Polyline(line), b_ts) if is_simple_convex_typed(b_ts) => {
                         let ls_aabb = co2
                             .shape
                             .compute_aabb(&pos12)
@@ -2032,8 +2391,7 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
                             );
                         }
                     }
-                    (a_ty, ShapeType::Polyline) if is_simple_convex(a_ty) => {
-                        let line = co2.shape.as_polyline().unwrap();
+                    (a_ts, TypedShape::Polyline(line)) if is_simple_convex_typed(a_ts) => {
                         let ls_aabb = co1
                             .shape
                             .compute_aabb(&pos12.inverse())
@@ -2227,6 +2585,7 @@ fn compute_contact_pair<const ALLOW_HOOKS: bool>(
     }
 
     let has_any_active_contact = pair.has_any_active_contact();
+    pair.no_active_contacts = !has_any_active_contact;
     if has_any_active_contact != had_any_active_contact {
         PairOutcome::Transition(rb_handle1, rb_handle2, has_any_active_contact)
     } else {
@@ -2281,34 +2640,36 @@ fn polyline_aabb_clear_disk(
 
 #[cfg(feature = "dim2")]
 #[inline]
-fn is_simple_convex(shape_type: parry::shape::ShapeType) -> bool {
-    use parry::shape::ShapeType;
+fn is_simple_convex_typed(shape: parry::shape::TypedShape<'_>) -> bool {
+    use parry::shape::TypedShape;
     matches!(
-        shape_type,
-        ShapeType::Ball
-            | ShapeType::Cuboid
-            | ShapeType::Capsule
-            | ShapeType::Segment
-            | ShapeType::Triangle
-            | ShapeType::ConvexPolygon
-            | ShapeType::RoundCuboid
-            | ShapeType::RoundTriangle
-            | ShapeType::RoundConvexPolygon
+        shape,
+        TypedShape::Ball(_)
+            | TypedShape::Cuboid(_)
+            | TypedShape::Capsule(_)
+            | TypedShape::Segment(_)
+            | TypedShape::Triangle(_)
+            | TypedShape::ConvexPolygon(_)
+            | TypedShape::RoundCuboid(_)
+            | TypedShape::RoundTriangle(_)
+            | TypedShape::RoundConvexPolygon(_)
     )
 }
 
 #[cfg(feature = "dim2")]
+#[allow(clippy::too_many_arguments)]
 fn contact_manifolds_compound_convex(
     dispatcher: &dyn PersistentQueryDispatcher<ContactManifoldData, ContactData>,
     pos12: &crate::math::Pose,
     compound: &parry::shape::Compound,
     other: &dyn parry::shape::Shape,
+    other_ball: Option<&parry::shape::Ball>,
     prediction: Real,
     manifolds: &mut Vec<ContactManifold>,
     workspace: &mut Option<parry::query::ContactManifoldsWorkspace>,
     flipped: bool,
 ) {
-    use parry::bounding_volume::BoundingVolume;
+    use parry::bounding_volume::{Aabb, BoundingVolume};
     use parry::query::details::{contact_manifold_ball_ball, contact_manifold_convex_ball};
 
     *workspace = None;
@@ -2320,7 +2681,12 @@ fn contact_manifolds_compound_convex(
         (*pos12, crate::math::Pose::IDENTITY)
     };
 
-    let ls_aabb = other.compute_aabb(&pos_c2).loosened(prediction);
+    let ls_aabb = if let Some(ball) = other_ball {
+        let r = crate::math::Vector::splat(ball.radius);
+        Aabb::new(pos_c2.translation - r, pos_c2.translation + r).loosened(prediction)
+    } else {
+        other.compute_aabb(&pos_c2).loosened(prediction)
+    };
     let mut leaves_buf = [0u32; 32];
     let mut overflow: Option<Vec<u32>> = None;
     let mut count = 0usize;
@@ -2349,7 +2715,6 @@ fn contact_manifolds_compound_convex(
         return;
     }
 
-    let other_ball = other.as_ball();
     let shapes = compound.shapes();
 
     for (out_idx, &leaf) in leaves.iter().enumerate() {

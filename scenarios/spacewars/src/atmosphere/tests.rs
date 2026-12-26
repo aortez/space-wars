@@ -1,0 +1,342 @@
+use super::*;
+use crate::{
+    SpacewarsConfig, SpacewarsScenario,
+    surface_sortie::{SurfaceMotionPreset, SurfaceSortieScenario},
+};
+use engine_common::Scenario;
+use std::time::Duration;
+
+#[test]
+fn seeded_bags_cover_small_empty_and_large_systems_and_all_six_orders() {
+    let mut orders = Vec::new();
+    for seed in 0..32 {
+        let all = assignments(seed, MAX_PLANETS);
+        for count in [0, 1, 2, 3, 4, 5, MAX_PLANETS] {
+            assert_eq!(&*assignments(seed, count), &all[..count]);
+        }
+        for bag in all.as_chunks::<3>().0 {
+            assert!(bag.contains(&Profile::Airless));
+            assert!(bag.contains(&Profile::Thin));
+            assert!(bag.contains(&Profile::Thick));
+        }
+        let order = [all[0], all[1], all[2]];
+        if !orders.contains(&order) {
+            orders.push(order);
+        }
+    }
+    assert_eq!(orders.len(), 6);
+}
+
+#[test]
+fn air_does_not_change_generation_lakes_or_spawns_and_survives_bed_edits() {
+    let seed = 7;
+    let mut dry = SurfaceSortieScenario::init_material_match(seed);
+    let mut with_air = SurfaceSortieScenario::init_material_match(seed);
+    assert!(dry.atmosphere_profiles().is_empty());
+    with_air.enable_seeded_atmospheres(seed);
+    assert_eq!(dry.planets(), with_air.planets());
+    let profiles = with_air.atmosphere_profiles().to_vec();
+    let initial = with_air.atmosphere_field().unwrap();
+    assert!(!initial.layers().is_empty());
+    assert!(dry.enable_seeded_planet_water(seed) > 0);
+    with_air.enable_seeded_planet_water(seed);
+    assert_eq!(dry.wet_planet_indices(), with_air.wet_planet_indices());
+    let columns = |state: &SurfaceSortieState| {
+        state
+            .world
+            .planetary_water()
+            .unwrap()
+            .planets()
+            .iter()
+            .map(|p| p.volumes().to_vec())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(columns(&dry), columns(&with_air));
+    for (a, b) in dry.world.ships.iter().zip(&with_air.world.ships) {
+        assert_eq!((a.position, a.velocity), (b.position, b.velocity));
+    }
+    let mut copy = with_air.clone();
+    copy.world.planets[0].owner_id = Some(1);
+    SurfaceSortieScenario::step(&mut copy, &[], Duration::ZERO);
+    assert_eq!(copy.atmosphere_profiles(), profiles);
+    // Rebuilding terrain can move the solver COM. Compare the field at each
+    // surface point, independent of the internal mass distribution.
+    for layer in initial.layers() {
+        let point = layer.center + Vec2::Y * layer.radius;
+        assert_eq!(
+            copy.atmosphere_field().unwrap().sample(point),
+            initial.sample(point)
+        );
+    }
+    dry.enable_seeded_atmospheres(seed);
+    assert_eq!(dry.atmosphere_profiles(), profiles);
+    assert_eq!(dry.atmosphere_field(), copy.atmosphere_field());
+}
+
+fn shell(index: u32, profile: Profile, velocity: Vec2) -> Layer {
+    Layer {
+        planet: PlanetId(index),
+        profile,
+        center: Vec2::ZERO,
+        radius: 40.0,
+        center_of_mass: Vec2::ZERO,
+        velocity,
+        spin: 0.0,
+    }
+}
+
+#[test]
+fn compact_profiles_have_a_flat_floor_and_smooth_finite_edge() {
+    let thin = Profile::Thin.v1();
+    let thick = Profile::Thick.v1();
+    assert!(thick.height > thin.height && thick.surface_density > 2.0 * thin.surface_density);
+    assert_ne!(thin.color, thick.color);
+    for profile in [Profile::Thin, Profile::Thick] {
+        let layer = shell(0, profile, Vec2::X);
+        let params = profile.v1();
+        let field = AtmosphereField {
+            layers: vec![layer],
+        };
+        let at = |alt| field.sample(Vec2::Y * (layer.radius + alt)).unwrap();
+        assert_eq!(at(-10.0), at(0.0));
+        assert_eq!(at(0.0).air.density, params.surface_density);
+        assert_eq!(
+            at(params.height / 2.0).air.density,
+            params.surface_density / 2.0
+        );
+        let mut previous = params.surface_density;
+        for i in 1..100 {
+            let rho = at(params.height * i as f32 / 100.0).air.density;
+            assert!(rho > 0.0 && rho < previous);
+            previous = rho;
+        }
+        assert!(previous < 0.001 * params.surface_density);
+        assert_eq!(at(params.height), Sample::default());
+        assert_eq!(at(params.height + 1.0), Sample::default());
+    }
+}
+
+#[test]
+fn overlapping_layers_contribute_to_just_one_velocity_in_planet_order() {
+    let a = shell(1, Profile::Thin, Vec2::X * 3.0);
+    let b = shell(98, Profile::Thick, Vec2::Y * -4.0);
+    let field = AtmosphereField { layers: vec![a, b] };
+    let sample = field.sample(Vec2::ZERO).unwrap();
+    assert_eq!(sample.sources().collect::<Vec<_>>(), [a.planet, b.planet]);
+    let rho_a = a.profile.v1().surface_density;
+    let rho_b = b.profile.v1().surface_density;
+    assert_eq!(sample.air.density, rho_a + rho_b);
+    let expected = (a.velocity * rho_a + b.velocity * rho_b) / (rho_a + rho_b);
+    assert!((sample.air.velocity - expected).length() < 1.0e-6);
+}
+
+#[test]
+fn classic_empty_off_and_airless_worlds_are_vacuum() {
+    for use_planets in [true, false] {
+        let mut world = SpacewarsScenario::init(
+            SpacewarsConfig {
+                use_planets,
+                ..Default::default()
+            },
+            0,
+        );
+        assert_eq!(world.planets.is_empty(), !use_planets);
+        assert_eq!(
+            world.atmosphere_field(0.0).unwrap(),
+            AtmosphereField::default()
+        );
+        world.atmospheres = vec![Profile::Airless; world.planets.len()].into_boxed_slice();
+        assert_eq!(
+            world.atmosphere_field(0.0).unwrap().sample(Vec2::ZERO),
+            Ok(Sample::default())
+        );
+    }
+}
+
+#[test]
+fn prescribed_translation_and_rotation_come_from_the_solver_even_with_stale_orbit_data() {
+    let mut state = SurfaceSortieScenario::init(SurfaceMotionPreset::Stationary, 9);
+    let world = &mut state.world;
+    world.atmospheres = Box::new([Profile::Thick]);
+    world.planets[0].orbit_omega = 2.0;
+    world.planets[0].wrapper_omega = 4.0;
+    let body = world.physics.planet_body(0);
+    let initial = world.physics.world.motion(body).unwrap();
+    let arm = Vec2::X * world.planets[0].radius;
+    let dt = 1.0 / 60.0;
+    let at_surface = |world: &SpacewarsState, dt| {
+        let field = world.atmosphere_field(dt).unwrap();
+        field
+            .sample(field.layers()[0].center + arm)
+            .unwrap()
+            .air
+            .velocity
+    };
+    assert_eq!(at_surface(world, dt), Vec2::ZERO);
+    let next = initial.position + Vec2::new(0.25, -0.125);
+    assert!(
+        world
+            .physics
+            .world
+            .set_next_kinematic_pose(body, next, initial.angle + dt * 0.5)
+    );
+    let pending = at_surface(world, dt);
+    // The fixture's surface terminal puts its center of mass off-axis.
+    // Compare the same arm from the COM on each side of the step.
+    let com_before = world.physics.world.center_of_mass(body).unwrap();
+    let offset = initial.position + arm - com_before;
+    assert_ne!(at_surface(world, 0.0), pending);
+    world.physics.world.step(dt);
+    let com_after = world.physics.world.center_of_mass(body).unwrap();
+    let actual = world
+        .physics
+        .world
+        .velocity_at_point(body, next + arm)
+        .unwrap();
+    assert_eq!(at_surface(world, 0.0), actual);
+    let expected = world
+        .physics
+        .world
+        .velocity_at_point(body, com_after + offset)
+        .unwrap();
+    assert!(
+        (pending - expected).length() < 0.002,
+        "{pending:?} {expected:?}"
+    );
+    assert!((world.physics.world.motion(body).unwrap().angular_velocity - 0.5).abs() < 1.0e-5);
+    assert_eq!(at_surface(world, dt), Vec2::ZERO);
+}
+
+#[test]
+fn live_orbit_samples_match_the_completed_surface_velocity() {
+    let mut state = SurfaceSortieScenario::init(SurfaceMotionPreset::Orbit, 3);
+    state.world.atmospheres = Box::new([Profile::Thin]);
+    for _ in 0..8 {
+        SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+        let field = state.atmosphere_field().unwrap();
+        let layer = field.layers()[0];
+        let point = layer.center + Vec2::Y * (layer.radius + 5.0);
+        let sample = field.sample(point).unwrap();
+        let physics = &state.world.physics;
+        let carried = physics
+            .world
+            .velocity_at_point(physics.planet_body(0), point)
+            .unwrap();
+        assert!(carried.length() > 1.0);
+        assert_eq!(carried - sample.air.velocity, Vec2::ZERO);
+    }
+}
+
+#[test]
+fn malformed_samples_are_diagnosed() {
+    let mut state = SurfaceSortieScenario::init(SurfaceMotionPreset::Stationary, 9);
+    state.world.atmospheres = Box::new([Profile::Thick]);
+    let field = state.atmosphere_field().unwrap();
+    for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(
+            field.sample(Vec2::splat(invalid)),
+            Err(FieldError::InvalidPoint)
+        );
+        assert_eq!(
+            state.world.atmosphere_field(invalid),
+            Err(FieldError::InvalidStep)
+        );
+        state.world.planets[0].radius = invalid;
+        assert_eq!(
+            state.atmosphere_field(),
+            Err(FieldError::InvalidPlanet(PlanetId(0)))
+        );
+    }
+    assert_eq!(
+        state.world.atmosphere_field(-0.1),
+        Err(FieldError::InvalidStep)
+    );
+    state.world.planets.clear();
+    assert_eq!(
+        state.atmosphere_field(),
+        Err(FieldError::MismatchedAssignments)
+    );
+}
+
+#[test]
+fn real_surface_ship_wings_and_pod_change_the_drag_on_the_same_body_id() {
+    use crate::{MAX_WING_THETA, ShipForm};
+    use engine_rapier::world::drag::{DragGeometry, DragModel};
+
+    let mut state = SurfaceSortieScenario::init_material_match(7);
+    let world = &mut state.world;
+    world.atmospheres = vec![Profile::Thin; world.planets.len()].into_boxed_slice();
+    let field = world.atmosphere_field(0.0).unwrap();
+    let layer = field.layers()[0];
+    let physics = &mut world.physics;
+    let body = physics.ship_body(0);
+    let mut geometry = DragGeometry::default();
+    let mut ship = world.ships[0].clone();
+    let mut areas = Vec::new();
+    for (form, wing) in [
+        (ShipForm::Ship, 0.),
+        (ShipForm::Ship, MAX_WING_THETA),
+        (ShipForm::EscapePod, 0.),
+    ] {
+        ship.form = form;
+        ship.wing_theta = wing;
+        ship.rotation_radians = 0.0;
+        ship.velocity = Vec2::Y * 100.;
+        ship.position = layer.center + Vec2::Y * layer.radius;
+        physics.reconcile_surface_vehicle(0, &ship);
+        let solver = &mut physics.world;
+        let report = solver
+            .apply_air_drag(
+                body,
+                &mut geometry,
+                DragModel::default(),
+                1. / 60.,
+                |point| Some(field.sample(point).unwrap().air),
+            )
+            .unwrap();
+        assert!(report.air.density > 0.);
+        assert!((solver.body_mass(body).unwrap() - ship.mass()).abs() < 1.0e-4);
+        assert!(report.impulse.y < 0.);
+        areas.push(report.area);
+    }
+    assert!((areas[0] - 11.0).abs() < 1.0e-5);
+    assert!(areas[0] > areas[1] && areas[1] > areas[2], "{areas:?}");
+}
+
+#[test]
+fn one_second_reference_coast_in_uniform_surface_air() {
+    use engine_rapier::world::drag::{DragGeometry, DragModel};
+    let mut state = SurfaceSortieScenario::init_material_match(7);
+    let physics = &mut state.world.physics;
+    let body = physics.ship_body(0);
+    let mut ship = state.world.ships[0].clone();
+    ship.wing_theta = 0.0;
+    ship.rotation_radians = 0.0;
+    physics.reconcile_surface_vehicle(0, &ship);
+    let mut geometry = DragGeometry::default();
+    for (profile, expected) in [
+        (Profile::Airless, 100.0),
+        (Profile::Thin, 73.533_74),
+        (Profile::Thick, 47.619_05),
+    ] {
+        let solver = &mut physics.world;
+        assert!(solver.set_velocity(body, Vec2::Y * 100., 0., true));
+        let air = Air {
+            density: profile.v1().surface_density,
+            velocity: Vec2::ZERO,
+        };
+        // Hold altitude and attitude fixed and isolate only the drag impulse.
+        for _ in 0..60 {
+            solver
+                .apply_air_drag(body, &mut geometry, DragModel::default(), 1. / 60., |_| {
+                    Some(air)
+                })
+                .unwrap();
+        }
+        let v = solver.motion(body).unwrap().linear_velocity;
+        assert!(
+            (v - Vec2::Y * expected).length() < 0.0001,
+            "{profile:?} {v:?}"
+        );
+    }
+}

@@ -197,9 +197,9 @@ export component DuckBrainPanel inherits Rectangle {
         x: 7px; y: root.body-top; width: root.map-width; height: root.map-height; background: #0c1723; border-radius: 4px; clip: true;
         Text { x: 7px; y: 2px; width: parent.width - 14px; height: 16px; text: "Polar senses"; font-size: 11.5px; font-weight: 600; color: #dee8ef; }
         Image { x: 3px; y: 18px; width: parent.width - 6px; height: max(8px, parent.height - 34px); source: root.polar; image-fit: contain; }
-        for label[index] in ["Cells", "Rays", "Goal", "Vel"]: Text {
-            x: index * parent.width / 4; y: parent.height - 14px; width: parent.width / 4; height: 13px;
-            text: label; color: [#7ddbe2, #8aecfc, #ffc159, #f284a8][index]; font-size: 9px;
+        for label[index] in ["Cells", "Rays", "Haz", "Goal", "Vel"]: Text {
+            x: index * parent.width / 5; y: parent.height - 14px; width: parent.width / 5; height: 13px;
+            text: label; color: [#7ddbe2, #8aecfc, #ff5252, #ffc159, #f284a8][index]; font-size: 9px;
             horizontal-alignment: center;
         }
     }
