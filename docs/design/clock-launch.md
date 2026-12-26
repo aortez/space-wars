@@ -98,53 +98,78 @@ autonomous rocket construction (`scenarios/clock/src/stranded/launch/progression
    `LaunchPrep` cleanly without losing the motor or sawn board and resumes
    once quiet weather returns.
 
-## Crewed Clock escape (`clock-crewed-launch` and Living Clock Act II)
+## Crewed Field Foundry & Starship Core escape (`clock-crewed-launch` and Living Clock Act II)
 
 Launching the Tier-1 beacon rocket (`rockets_launched == 1`) is no longer the
 end of the Clock story — it unlocks **Act II**, where the `250.7 kg` armored
-spaceling itself leaves the Clock under its own power using the canonical
-Tier-2 heavy launch stack (`CrawlerSled`, `HeavyLaunchPad`, `ThrusterSpec::HEAVY`,
-`TankSpec::HEAVY`, `CrewLauncher`, and `CrewedFlight`):
+spaceling operates a real **Field Foundry** on the Clock floor, smelts and
+casts its own `45 kg` heavy propellant tank and `45 kg` `StarshipCore`
+(`PayloadStage`), assembles and fuels the canonical Tier-2 heavy rocket, and
+leaves the Clock under its own power in its unfolded Spacewars starship:
 
 ```sh
 cargo run --locked --profile ci -p engine-client -- --scenario clock-crewed-launch --seed 42
 ```
 
-### Elevated heavy launch complex & two-stage physics under 18 m/s²
+### Elevated heavy launch & foundry complex under 18 m/s²
 
 Because Clock's uniform `18 m/s²` gravity never falls off with altitude and
 `ThrusterSpec::HEAVY` requires `2.00 m` of clear exhaust space:
 
-- **Elevated `2.20 m` heavy trestle & cantilevered gantry:** Two compound
-  timber bents (`HEAVY_LEFT_TRESTLE`, `HEAVY_RIGHT_TRESTLE`) bolt onto the
-  same static `ARENA_FLOOR` slab via real `house_pin` joints (`2.20 m > 2.00 m`
-  exhaust clearance), carrying the cantilevered `3.70 m` service deck, the
-  `130 kg` open-throat `CrawlerSled`, the unliftable `135 kg` dry heavy
-  booster (`14.4 kN`), the dry `45 kg` heavy tank, and two `75.0 kg`
-  evergreen-density timber blocks (`150.0 kg` fuel). Breaking a trestle floor
-  anchor or obstructing the `2.20 m` blast shaft halts ignition honestly
-  without spending propellant.
+- **Elevated `2.20 m` heavy trestle, Field Foundry apron, and cantilevered
+  gantry:** Two compound timber bents (`HEAVY_LEFT_TRESTLE`, `HEAVY_RIGHT_TRESTLE`)
+  bolt onto the same static `ARENA_FLOOR` slab via real `house_pin` joints
+  (`2.20 m > 2.00 m` exhaust clearance). The left apron carries the unanchored
+  `1.70 m × 0.20 m` `ClockFoundry` hearth (`-6.05 m`) and two `75.0 kg` golden
+  alloy ingots (`-7.30 m`, `-7.95 m`) beside the cantilevered `3.70 m` service
+  deck (carrying two `75.0 kg` evergreen-density timber fuel blocks), the
+  `130 kg` open-throat `CrawlerSled`, and the dry `135 kg` heavy booster
+  (`14.4 kN`). Neither `HeavyTank` nor `StarshipCore` exists at start — both
+  must be physically forged on the hearth.
+- **Physically honest induction smelting (`ClockFoundry`):** Shares exact
+  physical rules with Spacewars' `FieldFoundry`:
+  - The hearth must be bolted (`1.0 s`, `HULL` anchor `foundry_pin`) onto
+    `HEAVY_LEFT_TRESTLE` while rooted to `ARENA_FLOOR`; breaking `foundry_pin`
+    or a trestle floor anchor halts fabrication without spending ore or energy.
+  - Each `1.5 s` induction pour consumes one steady `75.0 kg` alloy ingot staged
+    on the crucible (`output_mass = 45.0 kg <= 75.0 kg`, remainder slag), draws
+    `0.45 / s` from the suit's unified energy pool (`-30%` net grounded energy),
+    and checks the volume above the hearth via `current_cuboid_is_clear`.
+  - Cast 1 produces the dry `45.0 kg` `TankSpec::HEAVY` propellant tank; the
+    spaceling airlifts it onto the gantry deck (`Carry::over_ledge`), hops over
+    to roll and lock `CrawlerSled` + `HeavyBooster` over the `0.42 m` blast
+    shaft, clamps the forged tank, and presses both `75.0 kg` timber blocks
+    into `150.0 kg` of propellant (`50 kg/s`, `v_e = 288 m/s`).
+  - Cast 2 produces the square-symmetric `45.0 kg` `StarshipCore`
+    (`0.44 m × 0.44 m`, matching Spacewars Planetary Start); the spaceling
+    airlifts it onto the now-empty gantry deck, seats it atop the fueled
+    `HeavyTank`, and bolts `core_clamp` (`Job::PayloadClamp` in `engine-rapier`).
 - **Stage 1 — `14.4 kN` heavy booster burn (`3.00 s`):** Canonical
-  `CrewLauncher` rolls the `265 kg` sled+booster over the `0.42 m` pit, locks
-  the sled, slides and clamps the `45 kg` heavy tank, presses both `75 kg`
-  blocks into `150 kg` of live propellant (`50 kg/s`, `v_e = 288 m/s`), climbs
-  onto the tank bulkhead, bolts its real `FixedJoint` structural crew harness,
-  and ignites. The `580.7 -> 430.7 kg` crewed stack lifts straight past the
-  lower Clock digits to **`~44 m` altitude at `+32 m/s`**.
-- **Stage 2 — Burnout stage separation & suit-jetpack climb:** The tick the
-  heavy tank burns dry, the pilot unlatches its structural crew harness
-  (`SpacelingAssembly::detach_harness`), syncing `jetpack.reference_velocity`
-  to the live `+32 m/s` upward velocity. While the spent `180 kg` Stage-1
-  booster and empty tank separate onto a real ballistic arc, the armored
-  spaceling lights its canonical suit jetpack off the live climb frame and
-  climbs at `+41 m/s` cleanly out the top of **4:3 cabinet (`94 m`)**,
+  `CrewLauncher` climbs atop the bolted `StarshipCore` (`PayloadStage`), bolts
+  its real `FixedJoint` structural crew harness, and opens the valve. The
+  `625.7 -> 475.7 kg` crewed stack lifts straight past the lower Clock digits
+  to **`~33 m` altitude at `+25 m/s`**. Breaking a trestle floor anchor or
+  obstructing the `2.20 m` blast shaft halts ignition honestly without
+  spending propellant.
+- **Stage 2 — Burnout stage separation & unfolded starship climb:** The tick
+  the heavy tank burns dry, `core_clamp` releases with a real
+  momentum-conserving separation kick (`-2.5 m/s` on the spent `180 kg`
+  Stage-1 `HeavyBooster + HeavyTank`, balanced by `+1.52 m/s` on the
+  `295.7 kg` crewed upper stage). While the spent Stage-1 hull arcs back down
+  onto the Clock floor, the forged `StarshipCore` unfolds its seat-colored
+  Spacewars delta wings and lights its `45.0 m/s²` Spacewars-spec main drive
+  (verified against the intact structural crew harness, with inertia-scaled
+  attitude stabilization and banking authority up to `±0.55 rad` to cancel
+  Stage-1 drift), climbing cleanly out the top of **4:3 cabinet (`94 m`)**,
   **5:3 HyperPixel (`75 m`)**, and **16:9 (`71 m`)** Clock frames
   (`Gone::EscapedByRocket`, `accounting.escaped_by_rocket += 1`).
-- **Persistent monuments after departure:** Once the spaceling leaves the
-  Clock (`spaceling` becomes `None`), `Scene.monument` (`HeavyMonument`) keeps
-  the elevated heavy trestle, cantilevered gantry, locked crawler sled, and
-  returning/settled spent Stage-1 booster physically live and rendered on the
-  Clock floor alongside any standing treehouse and Tier-1 trestle.
+- **Persistent monuments after departure:** Once the spaceling and its
+  departed `StarshipCore` leave the Clock (`spaceling` becomes `None`),
+  `Scene.monument` (`HeavyMonument`) keeps the elevated launch trestle,
+  anchored **Field Foundry**, cantilevered gantry, locked crawler sled, and
+  returning/settled spent Stage-1 booster & empty tank physically live and
+  rendered on the Clock floor alongside any standing treehouse and Tier-1
+  trestle.
 
 ### Living Clock Act I → Act II bridge (`RecoveryDrop`)
 
@@ -153,23 +178,26 @@ of calm floor after a naturally stranded spaceling's Tier-1 beacon rocket
 clears the top of the Clock (`rockets_launched == 1`), a retro-braked orbital
 recovery capsule (`RECOVERY_POD`) descends from the top border under real
 `18 m/s²` gravity with guided retro-thrust, touches down on a clear floor
-bank away from the treehouse and Tier-1 trestle, and unpacks the dry Tier-2
-heavy launch complex. The spaceling jetpacks over to the `2.20 m` complex,
-runs canonical `CrewLauncher`, rides the two-stage ascent out the top of the
-Clock (`rockets_launched == 2`, `escaped_by_rocket == 1`), and leaves its
-treehouse, workshop, Tier-1 trestle, and Tier-2 heavy gantry standing behind.
+bank away from the treehouse and Tier-1 trestle, and unpacks the Field
+Foundry, alloy ingots, and dry Tier-2 heavy rail kit. The spaceling jetpacks
+over to the `2.20 m` foundry deck, anchors the hearth, smelts and mounts both
+`HeavyTank` and `StarshipCore`, rides the two-stage starship ascent out the
+top of the Clock (`rockets_launched == 2`, `escaped_by_rocket == 1`), and
+leaves its treehouse, workshop, Tier-1 trestle, anchored Field Foundry, and
+Tier-2 heavy gantry standing behind.
 
 ## Weather and Clock event honesty
 
 - Triggering a live Clock event mid-build (such as `ColorCycle` or
-  `DigitSlide`) pauses `Launcher` or `CrewLauncher` cleanly, releases any hand
-  grip, and preserves all pegged guides, locked sleds, and pressed propellant
-  mass. When quiet floor returns, the pilot flies back onto the deck if it
-  left and resumes right where it stopped.
+  `DigitSlide`) pauses foundry work, `Launcher`, or `CrewLauncher` cleanly,
+  releases any hand grip, and preserves the anchored Field Foundry, cast
+  hardware, pegged guides, locked sleds, and pressed propellant mass. When
+  quiet floor returns, the pilot flies back onto the complex if it left and
+  resumes right where it stopped.
 - During `Rain`, the pilot pauses assembly and shelters cleanly while
-  conserving pressed fuel; if a draining panel snaps shut before closing
-  and unseats a trestle floor anchor, resume detects the broken support
-  honestly and halts (`Stopped`) without wasting propellant.
+  conserving forged hardware and pressed fuel; if a draining panel snaps shut
+  before closing and unseats a trestle floor anchor, resume detects the broken
+  support honestly and halts (`Stopped`) without wasting ore or propellant.
 
 ## Verification commands
 

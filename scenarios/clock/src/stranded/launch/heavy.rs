@@ -1,24 +1,33 @@
-//! Elevated Tier-2 crewed heavy launch complex (`HeavyPadLaunch`), two-stage
-//! physical escape out the top of the Clock (`BoosterBurn` -> `StageSeparation`
-//! -> `JetpackClimb`), persistent floor monument (`HeavyMonument`), and the
-//! retro-braked orbital `RecoveryDrop` that answers a living Clock's Tier-1
-//! beacon rocket (`rockets_launched >= 1`).
+//! Elevated Tier-2 Field Foundry & crewed heavy launch complex
+//! (`HeavyPadLaunch`), two-stage physical starship escape out the top of the
+//! Clock (`BoosterBurn` -> `StageSeparation` -> `StarshipClimb`), persistent
+//! floor monument (`HeavyMonument`), and the retro-braked orbital
+//! `RecoveryDrop` that answers a living Clock's Tier-1 beacon rocket
+//! (`rockets_launched >= 1`).
 //!
-//! All heavy hardware is 100% canonical `engine-rapier`:
+//! All heavy hardware is 100% canonical `engine-rapier` + shared Spacewars
+//! foundry physics:
+//! - `ClockFoundry` (`1.70 m x 0.20 m` crucible hearth bolted to the elevated
+//!   trestle via a `HULL` anchor; smelts real `75.0 kg` alloy ingots with
+//!   `-30%` suit energy drain and real `current_cuboid_is_clear` bed checks)
 //! - `CrawlerSled` (`130 kg` open-throat steel table with curved runners)
 //! - `ThrusterSpec::HEAVY` (`135 kg` dry, `14.4 kN`, `2.00 m` exhaust length)
-//! - `TankSpec::HEAVY` (`45 kg` dry, `150 kg` propellant capacity, `50 kg/s`)
-//! - Two `75.0 kg` (`0.50 m x 0.50 m`) evergreen-density timber blocks
-//! - Autonomous `CrewLauncher` + `CrewedFlight` + real `FixedJoint` harness.
+//! - Foundry-forged `TankSpec::HEAVY` (`45 kg` dry, `150 kg` propellant
+//!   capacity, `50 kg/s`), fueled by two `75.0 kg` evergreen timber blocks
+//! - Foundry-forged `StarshipCore` (`45 kg`, `0.44 m x 0.44 m` square-symmetric
+//!   `PayloadStage` bolted atop `HeavyTank` via `Job::PayloadClamp`)
+//! - Autonomous `ClockFoundryDriver` + canonical `CrewLauncher` + `CrewedFlight`
+//!   + real `FixedJoint` crew harness bolted to `StarshipCore`.
 //!
-//! Because Clock's uniform `18 m/s^2` gravity never falls off with altitude,
-//! the `3.0 s` Stage-1 heavy booster burn carries the `580.7 -> 430.7 kg`
-//! stack to `~44 m` altitude at `+32 m/s` (past the lower Clock digits). At
-//! tank burnout, the pilot releases its real structural crew harness
-//! (`detach_harness`), leaving the spent `180 kg` Stage-1 booster + empty tank
-//! to arc ballistically back down while the armored spaceling lights its
-//! canonical suit jetpack off the live `+32 m/s` velocity frame and climbs at
-//! `+41 m/s` right out the top of 4:3, 5:3, and 16:9 Clock frames.
+//! Under Clock's uniform `18 m/s^2` gravity, the `3.0 s` Stage-1 heavy booster
+//! burn carries the `625.7 -> 475.7 kg` stack to `~33 m` altitude at `+25 m/s`
+//! (into the Clock digits). At tank burnout, the pilot releases `core_clamp`
+//! with a momentum-conserving separation kick (`-2.5 m/s` on the spent `180 kg`
+//! Stage-1 booster + empty tank, `+1.52 m/s` on the `295.7 kg` crewed
+//! `StarshipCore`). The spent Stage-1 hull arcs back down onto the Clock floor
+//! (`HeavyMonument`) while the forged `StarshipCore` unfolds its seat-colored
+//! delta wings and lights its Spacewars-spec `45.0 m/s^2` main drive straight
+//! out the top of 4:3, 5:3, and 16:9 Clock frames.
 
 use super::*;
 use engine_common::{ClockCrewLaunch, ClockCrewLaunchStage};
@@ -26,7 +35,7 @@ use engine_material::{Beam, Connection, HULL};
 use engine_rapier::{
     spaceling::{
         joinery::{
-            CrawlerSled, CrewedFlight, HeavyLaunchPad,
+            CrawlerSled, CrewedFlight, HeavyLaunchPad, PayloadStage,
             heavy_launch::{
                 GANTRY_DECK_EDGE_X, SLED_DECK_HEIGHT, SLED_OUTER_HALF, SLED_SKID_HALF_Y,
             },
@@ -44,6 +53,13 @@ use engine_rapier::{
     },
 };
 use std::f32::consts::FRAC_PI_2;
+
+pub(crate) mod foundry;
+pub(crate) use foundry::{
+    CLOCK_FOUNDRY, CLOCK_FOUNDRY_HALF, CLOCK_FOUNDRY_X, CLOCK_ORE_HALF, CLOCK_ORE_INGOTS,
+    CLOCK_ORE_XS, CLOCK_STARSHIP_CORE, ClockFoundry, ClockFoundryDriver, ClockFoundryRecipe,
+    FoundryPhase, STARSHIP_CORE_HALF, STARSHIP_CORE_MASS, insert_starship_core,
+};
 
 pub(crate) const HEAVY_LEFT_TRESTLE: PhysicsId =
     PhysicsId::new(canonical::STRANDED_HEAVY_LAUNCH.start);
@@ -69,31 +85,40 @@ pub(crate) const RECOVERY_POD: PhysicsId =
 pub(crate) const HEAVY_DECK_TOP: f32 = 2.20;
 pub(crate) const HEAVY_SILL_HALF_Y: f32 = 0.10;
 const HEAVY_VENT_HALF: f32 = 0.21;
-const HEAVY_LEFT_OUTER: f32 = 4.20;
+/// Left span covers the cantilevered gantry, open smelt bay, Field Foundry
+/// hearth (`-6.05 m`), and two staged `75 kg` alloy ingots (`-7.30`, `-7.95`).
+const HEAVY_LEFT_OUTER: f32 = 8.45;
 const HEAVY_RIGHT_OUTER: f32 = 2.81;
 const HEAVY_LEFT_HALF_X: f32 = (HEAVY_LEFT_OUTER - HEAVY_VENT_HALF) * 0.5;
 const HEAVY_RIGHT_HALF_X: f32 = (HEAVY_RIGHT_OUTER - HEAVY_VENT_HALF) * 0.5;
 const HEAVY_LEFT_CENTER_X: f32 = -HEAVY_VENT_HALF - HEAVY_LEFT_HALF_X;
 const HEAVY_RIGHT_CENTER_X: f32 = HEAVY_VENT_HALF + HEAVY_RIGHT_HALF_X;
 const HEAVY_PIER_HALF: Vec2 = Vec2::new(0.25, (HEAVY_DECK_TOP - 2.0 * HEAVY_SILL_HALF_Y) * 0.5);
-const HEAVY_LEFT_OUTER_LEG_X: f32 = -3.45;
 const HEAVY_LEFT_INNER_LEG_X: f32 = -0.75;
+const HEAVY_LEFT_MID_LEG_X: f32 = -3.45;
+const HEAVY_LEFT_FOUNDRY_LEG_X: f32 = -6.05;
+const HEAVY_LEFT_OUTER_LEG_X: f32 = -7.95;
 const HEAVY_RIGHT_INNER_LEG_X: f32 = 0.75;
 const HEAVY_RIGHT_OUTER_LEG_X: f32 = 2.30;
 const GANTRY_PIER_HEIGHT: f32 = 0.56;
 const SLED_START_X: f32 = 0.95;
-/// Starting pilot offset on `HEAVY_RIGHT_TRESTLE` beside the parked crawler sled.
-pub(crate) const HEAVY_START_OFFSET_X: f32 = 1.88;
+/// Starting pilot offset atop the unanchored Field Foundry hearth.
+pub(crate) const HEAVY_START_OFFSET_X: f32 = CLOCK_FOUNDRY_X;
 /// Quiet calm ticks after a living Clock's Tier-1 beacon rocket departs before
-/// an orbital recovery drop descends to unlock Stage-2 crewed Clock escape.
+/// an orbital recovery drop descends to unlock Stage-2 foundry + starship escape.
 pub(crate) const BEACON_RESPONSE_DELAY: u64 = 20 * SECOND;
 /// Half-extents of the retro-braked orbital supply capsule (`0.50 m x 0.36 m`).
 pub(crate) const RECOVERY_POD_HALF: Vec2 = Vec2::new(0.25, 0.18);
 const RECOVERY_POD_MASS: f32 = 0.18;
+/// Real Spacewars starship main engine acceleration (`landing::THRUST_ACCELERATION`).
+const STARSHIP_THRUST_ACCEL: f32 = 45.0;
+/// Stage-1 separation kick imparted downward to the spent `180 kg` lower stage
+/// (`m/s`), balanced by an equal-and-opposite upward impulse on the crewed core.
+const STAGE_SEPARATION_DV: f32 = 2.5;
 
 /// Local `(offset, half_extents)` parts of `HEAVY_LEFT_TRESTLE` relative to its
 /// body origin at `(pad_x + HEAVY_LEFT_CENTER_X, floor_y)`.
-pub(crate) const HEAVY_LEFT_PARTS: [(Vec2, Vec2); 3] = [
+pub(crate) const HEAVY_LEFT_PARTS: [(Vec2, Vec2); 5] = [
     (
         Vec2::new(0.0, HEAVY_DECK_TOP - HEAVY_SILL_HALF_Y),
         Vec2::new(HEAVY_LEFT_HALF_X, HEAVY_SILL_HALF_Y),
@@ -101,6 +126,20 @@ pub(crate) const HEAVY_LEFT_PARTS: [(Vec2, Vec2); 3] = [
     (
         Vec2::new(
             HEAVY_LEFT_INNER_LEG_X - HEAVY_LEFT_CENTER_X,
+            HEAVY_PIER_HALF.y,
+        ),
+        HEAVY_PIER_HALF,
+    ),
+    (
+        Vec2::new(
+            HEAVY_LEFT_MID_LEG_X - HEAVY_LEFT_CENTER_X,
+            HEAVY_PIER_HALF.y,
+        ),
+        HEAVY_PIER_HALF,
+    ),
+    (
+        Vec2::new(
+            HEAVY_LEFT_FOUNDRY_LEG_X - HEAVY_LEFT_CENTER_X,
             HEAVY_PIER_HALF.y,
         ),
         HEAVY_PIER_HALF,
@@ -137,10 +176,10 @@ pub(crate) const HEAVY_RIGHT_PARTS: [(Vec2, Vec2); 3] = [
     ),
 ];
 
-/// Pick a clear closed-slab floor site for the `7.0 m` wide heavy launch
-/// complex where both trestle bents bolt onto the same static floor body, clear
-/// of the center drain, evergreen trunks, and any excluded sites (e.g. a
-/// standing Tier-1 trestle or workshop mill).
+/// Pick a clear closed-slab floor site for the `11.3 m` wide heavy foundry &
+/// launch complex where both trestle bents bolt onto the same static floor
+/// body, clear of the center drain, evergreen trunks, and any excluded sites
+/// (e.g. a standing Tier-1 trestle or workshop mill).
 pub(crate) fn choose_heavy_pad_x(
     layout: Layout,
     grove: &[crate::evergreen::Evergreen],
@@ -148,10 +187,10 @@ pub(crate) fn choose_heavy_pad_x(
     avoid_xs: &[f32],
 ) -> Option<f32> {
     let candidates = [
-        -18.0_f32, 18.0, 26.0, -26.0, 34.0, -34.0, 14.0, -14.0, 42.0, -42.0,
+        -18.0_f32, 22.0, 30.0, -26.0, 38.0, -34.0, 46.0, -42.0, 52.0, -48.0,
     ];
-    let min_x = layout.bounds_min.x + layout.frame_width + HEAVY_LEFT_OUTER + 1.5;
-    let max_x = layout.bounds_max.x - layout.frame_width - HEAVY_RIGHT_OUTER - 1.5;
+    let min_x = layout.bounds_min.x + layout.frame_width + HEAVY_LEFT_OUTER + 1.2;
+    let max_x = layout.bounds_max.x - layout.frame_width - HEAVY_RIGHT_OUTER - 1.2;
     let drain = layout.drain_half_width();
     let mut tree_xs = Vec::new();
     for tree in grove {
@@ -163,14 +202,22 @@ pub(crate) fn choose_heavy_pad_x(
         if x < min_x || x > max_x {
             continue;
         }
+        let left_edge = x - HEAVY_LEFT_OUTER;
+        let right_edge = x + HEAVY_RIGHT_OUTER;
         // Keep the entire heavy trestle span outside the center drain.
-        if (x - HEAVY_LEFT_OUTER) < drain + 1.0 && (x + HEAVY_RIGHT_OUTER) > -(drain + 1.0) {
+        if left_edge < drain + 1.0 && right_edge > -(drain + 1.0) {
             continue;
         }
-        if tree_xs.iter().any(|&tx| (tx - x).abs() < 8.5) {
+        if tree_xs
+            .iter()
+            .any(|&tx| tx > left_edge - 4.0 && tx < right_edge + 4.0)
+        {
             continue;
         }
-        if avoid_xs.iter().any(|&ax| (ax - x).abs() < 10.0) {
+        if avoid_xs
+            .iter()
+            .any(|&ax| ax > left_edge - 4.5 && ax < right_edge + 4.5)
+        {
             continue;
         }
         let Some((left_floor, _)) = find_floor_body(world, x + HEAVY_LEFT_CENTER_X, layout.floor_y)
@@ -194,31 +241,39 @@ pub(crate) enum HeavyAscent {
     OnPad,
     BoosterBurn,
     StageSeparation,
-    JetpackClimb,
+    StarshipClimb,
     Escaped,
 }
 
-/// Active elevated Tier-2 crewed heavy launch complex and two-stage escape
-/// state owned by a stranded spaceling while it builds, launches, and climbs
-/// out the top of the Clock.
+/// Active elevated Tier-2 Field Foundry + crewed heavy launch complex and
+/// two-stage starship escape state owned by a stranded spaceling while it
+/// smelts, assembles, launches, and climbs out the top of the Clock.
 pub(crate) struct HeavyPadLaunch {
     pub(crate) pad_x: f32,
     pub(crate) deck_y: f32,
     pub(crate) trestles: [BodyId; 2],
     pub(crate) trestle_pins: [JointId; 2],
+    pub(crate) foundry: ClockFoundry,
+    pub(crate) ore_ingots: Vec<LooseWood>,
     pub(crate) pier: LooseWood,
     pub(crate) pier_joint: JointId,
     pub(crate) deck_joint: JointId,
     pub(crate) pad: HeavyLaunchPad,
     pub(crate) booster: Thruster,
-    pub(crate) tank: PropellantTank,
+    /// Forged on `CLOCK_FOUNDRY` from the 1st `75 kg` alloy ingot (`None` until cast).
+    pub(crate) tank: Option<PropellantTank>,
+    /// Forged on `CLOCK_FOUNDRY` from the 2nd `75 kg` alloy ingot (`None` until cast).
+    pub(crate) starship_core: Option<LooseWood>,
     pub(crate) feedstock: Vec<LooseWood>,
     pub(crate) flight: Option<CrewedFlight>,
+    pub(crate) foundry_driver: ClockFoundryDriver,
     pub(crate) launcher: CrewLauncher,
     pub(crate) tool: Fastening,
     pub(crate) ascent: HeavyAscent,
     pub(crate) paused: bool,
     pub(crate) firing: bool,
+    pub(crate) foundry_anchored: bool,
+    pub(crate) core_mounted: bool,
     pub(crate) harnessed: bool,
     pub(crate) fired: u64,
     pub(crate) origin_y: f32,
@@ -227,20 +282,23 @@ pub(crate) struct HeavyPadLaunch {
     pub(crate) departed_stage: bool,
 }
 
-/// Persistent heavy launch monument retained by `Scene` after the spaceling
-/// leaves the Clock under its own power (`Gone::EscapedByRocket`): keeps the
-/// elevated timber trestle, cantilevered gantry, locked crawler sled, and the
-/// ballistically returning/settled spent Stage-1 heavy booster & empty tank
-/// physically live and rendered on the Clock floor.
+/// Persistent Field Foundry & heavy launch monument retained by `Scene` after
+/// the spaceling leaves the Clock in its forged starship (`Gone::EscapedByRocket`):
+/// keeps the elevated timber trestle, anchored Field Foundry, cantilevered
+/// gantry, locked crawler sled, and returning/settled spent Stage-1 heavy
+/// booster & empty tank physically live and rendered on the Clock floor.
 pub(crate) struct HeavyMonument {
     pub(crate) trestles: [BodyId; 2],
+    pub(crate) foundry: LooseWood,
+    pub(crate) foundry_pin: JointId,
+    pub(crate) ore_ingots: Vec<LooseWood>,
     pub(crate) pier: LooseWood,
     pub(crate) gantry_deck: LooseWood,
     pub(crate) sled: CrawlerSled,
     pub(crate) sled_lock: JointId,
     pub(crate) clamp: JointId,
     pub(crate) booster: Thruster,
-    pub(crate) tank: PropellantTank,
+    pub(crate) tank: Option<PropellantTank>,
     pub(crate) feedstock: Vec<LooseWood>,
     pub(crate) stage_removed: bool,
 }
@@ -253,25 +311,27 @@ impl HeavyMonument {
         if world.contains_body(self.booster.body()) {
             world.clear_body_forces(self.booster.body());
         }
-        if world.contains_body(self.tank.body()) {
-            world.clear_body_forces(self.tank.body());
+        if let Some(tank) = &self.tank
+            && world.contains_body(tank.body())
+        {
+            world.clear_body_forces(tank.body());
         }
-        // On shorter widescreen frames (e.g. 16:9), the uncrewed spent Stage-1
-        // booster can coast past the top border; retire it cleanly once out.
         if let Some(pose) = world.motion(self.booster.body())
             && pose.position.y > layout.bounds_max.y + DEPARTURE_MARGIN
         {
             world.remove_connection(self.clamp);
             world.remove_entity(self.booster.body().entity);
-            world.remove_entity(self.tank.body().entity);
+            if let Some(tank) = &self.tank {
+                world.remove_entity(tank.body().entity);
+            }
             self.stage_removed = true;
         }
     }
 }
 
 /// Retro-braked orbital supply capsule that descends into a living Clock after
-/// a stranded spaceling launches its Tier-1 beacon rocket, delivering the dry
-/// Tier-2 heavy extraction kit onto a clear floor bank.
+/// a stranded spaceling launches its Tier-1 beacon rocket, delivering the
+/// Field Foundry kit, alloy ingots, and heavy rail hardware onto a clear bank.
 pub(crate) struct RecoveryDrop {
     pub(crate) body: BodyId,
     pub(crate) pad_x: f32,
@@ -326,14 +386,12 @@ impl RecoveryDrop {
             return;
         }
         let g = -world.gravity().y;
-        // Guided descent speed tapers smoothly down to a 0.6 m/s soft touchdown.
         let desired_vy = -(0.6 + height * 0.45).min(14.0);
         let ay = (g + (desired_vy - pose.linear_velocity.y) * 5.0).clamp(0.0, g * 2.8);
         let ax = ((self.pad_x - pose.position.x) * 2.5 - pose.linear_velocity.x * 2.0)
             .clamp(-10.0, 10.0);
         let force = Vec2::new(ax, ay) * RECOVERY_POD_MASS;
         world.apply_force(self.body, force, true);
-        // Gently keep the capsule upright.
         let torque = (-pose.angle * 3.0 - pose.angular_velocity * 1.5) * RECOVERY_POD_MASS;
         world.apply_torque(self.body, torque, true);
         self.firing = ay > g * 0.2;
@@ -373,10 +431,10 @@ impl RecoveryDrop {
 }
 
 impl HeavyPadLaunch {
-    /// Build the elevated `2.20 m` heavy timber launch trestle, cantilevered
-    /// gantry service deck, `130 kg` `CrawlerSled`, dry `135 kg` heavy booster,
-    /// dry `45 kg` heavy propellant tank, and two `75 kg` evergreen-density
-    /// timber fuel blocks on the live Clock floor.
+    /// Build the elevated `2.20 m` heavy launch & foundry trestle, unanchored
+    /// Field Foundry hearth, two `75 kg` alloy ingots (to forge `HeavyTank` and
+    /// `StarshipCore`), cantilevered gantry deck with two `75 kg` timber fuel
+    /// blocks, `130 kg` `CrawlerSled`, and dry `135 kg` heavy booster.
     pub(crate) fn insert(
         world: &mut PhysicsWorld,
         layout: Layout,
@@ -431,9 +489,24 @@ impl HeavyPadLaunch {
             }
         }
 
-        // Cantilevered gantry platform matching `CrewLauncher`'s exact geometry:
-        // `-0.002` matches Spacewars' `heavy_launch.rs` so the gantry lip sits
-        // flush (~0.6 mm) with the settled heavy booster nose under 18 m/s^2.
+        let foundry = ClockFoundry::insert(world, pad_x, deck_y)?;
+
+        // Two 75.0 kg golden alloy/ore ingots staged on the left foundry apron.
+        let mut ore_ingots = Vec::with_capacity(2);
+        for (id, offset_x) in CLOCK_ORE_INGOTS.into_iter().zip(CLOCK_ORE_XS) {
+            let ingot = insert_timber(
+                world,
+                id,
+                CLOCK_ORE_HALF,
+                Vec2::new(pad_x + offset_x, deck_y + CLOCK_ORE_HALF.y),
+                0.0,
+                8,
+            )?;
+            world.set_damping(ingot.body, DRAG, DRAG);
+            ore_ingots.push(ingot);
+        }
+
+        // Cantilevered gantry platform matching `CrewLauncher`'s exact geometry.
         let gantry_top =
             HEAVY_DECK_TOP + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002;
         let pier_half = Vec2::new(1.50, GANTRY_PIER_HEIGHT * 0.5);
@@ -498,8 +571,6 @@ impl HeavyPadLaunch {
             return None;
         }
 
-        // Park the 130 kg steel crawler sled + dry 135 kg heavy booster on the
-        // right trestle rail (exhaust blocked until rolled over the 0.42 m pit).
         let sled = CrawlerSled::insert(
             world,
             HEAVY_SLED,
@@ -524,23 +595,11 @@ impl HeavyPadLaunch {
             0.0,
         )?;
 
-        // Dry 45 kg heavy tank + two 75.0 kg evergreen-density timber blocks on
-        // the cantilevered gantry service deck.
-        let tank = PropellantTank::insert_with_spec(
-            world,
-            HEAVY_TANK,
-            BodyMotion {
-                position: Vec2::new(pad_x - 0.86, floor_y + gantry_top + TankSpec::HEAVY.half.x),
-                angle: FRAC_PI_2,
-                linear_velocity: Vec2::ZERO,
-                angular_velocity: 0.0,
-            },
-            TankSpec::HEAVY,
-            0.0,
-        )?;
-
+        // Two 75.0 kg evergreen-density timber fuel blocks staged on the left
+        // half of the cantilevered gantry deck, leaving `[-2.65, -0.64]` open
+        // for the foundry-forged HeavyTank airlift.
         let mut feedstock = Vec::with_capacity(2);
-        for (id, offset_x) in HEAVY_FEEDSTOCK.into_iter().zip([-2.55_f32, -3.20]) {
+        for (id, offset_x) in HEAVY_FEEDSTOCK.into_iter().zip([-2.90_f32, -3.55]) {
             let block = insert_timber(
                 world,
                 id,
@@ -568,19 +627,25 @@ impl HeavyPadLaunch {
             deck_y,
             trestles: [left_trestle, right_trestle],
             trestle_pins: [left_pin, right_pin],
+            foundry,
+            ore_ingots,
             pier,
             pier_joint,
             deck_joint,
             pad,
             booster,
-            tank,
+            tank: None,
+            starship_core: None,
             feedstock,
             flight: None,
+            foundry_driver: ClockFoundryDriver::default(),
             launcher: CrewLauncher::default(),
             tool: Fastening::default(),
             ascent: HeavyAscent::OnPad,
             paused: false,
             firing: false,
+            foundry_anchored: false,
+            core_mounted: false,
             harnessed: false,
             fired: 0,
             origin_y: booster_y,
@@ -590,35 +655,53 @@ impl HeavyPadLaunch {
         })
     }
 
-    pub(crate) fn view(&self) -> CrewLaunchView<'_> {
-        CrewLaunchView {
+    pub(crate) fn view(&self) -> Option<CrewLaunchView<'_>> {
+        let tank = self.tank.as_ref()?;
+        Some(CrewLaunchView {
             pad: self.pad,
             booster: &self.booster,
-            tank: &self.tank,
+            tank,
             feedstock: &self.feedstock,
             airborne: self.flight.is_some(),
-        }
+        })
     }
 
     pub(crate) fn diagnostics(&self) -> ClockCrewLaunch {
         let stage = match self.ascent {
-            HeavyAscent::OnPad => map_crew_stage(self.launcher.stage()),
+            HeavyAscent::OnPad => match self.foundry_driver.phase {
+                FoundryPhase::AnchorFoundry => ClockCrewLaunchStage::AnchorFoundry,
+                FoundryPhase::FetchOreTank => ClockCrewLaunchStage::FetchOreTank,
+                FoundryPhase::SmeltTank => ClockCrewLaunchStage::SmeltTank,
+                FoundryPhase::AirliftTank => ClockCrewLaunchStage::AirliftTank,
+                FoundryPhase::FetchOreCore => ClockCrewLaunchStage::FetchOreCore,
+                FoundryPhase::SmeltCore => ClockCrewLaunchStage::SmeltCore,
+                FoundryPhase::AirliftCore => ClockCrewLaunchStage::AirliftCore,
+                FoundryPhase::MountCore => ClockCrewLaunchStage::MountCore,
+                FoundryPhase::Stopped => ClockCrewLaunchStage::Stopped,
+                FoundryPhase::HandedOffToCrew | FoundryPhase::ReadyForBoard => {
+                    map_crew_stage(self.launcher.stage())
+                }
+            },
             HeavyAscent::BoosterBurn => ClockCrewLaunchStage::BoosterBurn,
             HeavyAscent::StageSeparation => ClockCrewLaunchStage::StageSeparation,
-            HeavyAscent::JetpackClimb => ClockCrewLaunchStage::JetpackClimb,
+            HeavyAscent::StarshipClimb => ClockCrewLaunchStage::StarshipClimb,
             HeavyAscent::Escaped => ClockCrewLaunchStage::Escaped,
         };
+        let fuel_grams = self.tank.as_ref().map_or(0, |t| {
+            (t.fuel() * 1_000_000.0).round().clamp(0.0, 999_999.0) as u32
+        });
         ClockCrewLaunch {
             stage,
-            fuel_grams: (self.tank.fuel() * 1_000_000.0)
-                .round()
-                .clamp(0.0, 999_999.0) as u32,
+            foundry_anchored: self.foundry_anchored,
+            casts_completed: self.foundry.casts_completed,
+            core_mounted: self.core_mounted,
+            fuel_grams,
             firing: self.firing,
             harnessed: self.harnessed,
             airborne: self.flight.is_some(),
             separated: matches!(
                 self.ascent,
-                HeavyAscent::StageSeparation | HeavyAscent::JetpackClimb | HeavyAscent::Escaped
+                HeavyAscent::StageSeparation | HeavyAscent::StarshipClimb | HeavyAscent::Escaped
             ),
             height_milli: (self.height * 1000.0).round() as i32,
             apogee_milli: (self.apogee * 1000.0).round() as i32,
@@ -626,12 +709,26 @@ impl HeavyPadLaunch {
         }
     }
 
-    pub(crate) fn can_grip(&self, sled_locked: bool, mounted: bool, collider: ColliderId) -> bool {
+    pub(crate) fn can_grip(
+        &self,
+        sled_locked: bool,
+        mounted: bool,
+        core_mounted: bool,
+        collider: ColliderId,
+    ) -> bool {
         if self.flight.is_some() {
             return false;
         }
         (!sled_locked && self.pad.sled.is_handle(collider))
-            || (!mounted && collider == self.tank.collider())
+            || (!mounted && self.tank.as_ref().is_some_and(|t| collider == t.collider()))
+            || (!core_mounted
+                && self
+                    .starship_core
+                    .is_some_and(|c| c.body.entity == collider.entity))
+            || self
+                .ore_ingots
+                .iter()
+                .any(|piece| piece.body.entity == collider.entity)
             || self
                 .feedstock
                 .iter()
@@ -645,36 +742,58 @@ impl HeavyPadLaunch {
         let entity = support.collider.entity;
         entity == HEAVY_LEFT_TRESTLE
             || entity == HEAVY_RIGHT_TRESTLE
+            || entity == CLOCK_FOUNDRY
             || entity == HEAVY_GANTRY_PIER
             || entity == HEAVY_GANTRY_DECK
             || entity == HEAVY_SLED
             || entity == HEAVY_BOOSTER
             || entity == HEAVY_TANK
+            || entity == CLOCK_STARSHIP_CORE
+            || self.ore_ingots.iter().any(|p| p.body.entity == entity)
             || self.feedstock.iter().any(|p| p.body.entity == entity)
     }
 
     fn revisit_spot(&self, world: &PhysicsWorld) -> Vec2 {
-        if !self.pad.sled_locked(world) {
-            Vec2::new(self.pad_x + HEAVY_START_OFFSET_X, self.deck_y)
-        } else {
-            let gantry_top = self.deck_y + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x;
-            Vec2::new(self.pad_x - 1.55, gantry_top)
+        let gantry_top = self.deck_y + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x;
+        let foundry_top = self.deck_y + 2.0 * CLOCK_FOUNDRY_HALF.y;
+        if !self.foundry.anchored(world, self.trestles[0]) || self.tank.is_none() {
+            return Vec2::new(self.pad_x + CLOCK_FOUNDRY_X, foundry_top);
         }
+        let tank = self.tank.as_ref().expect("checked tank");
+        let tank_mounted = self.pad.mounted(world, &self.booster, tank);
+        let tank_on_gantry = world.motion(tank.body()).is_some_and(|m| {
+            m.position.y >= gantry_top - 0.20 && m.position.x >= self.pad_x - 4.25
+        });
+        if !tank_mounted && !tank_on_gantry {
+            return Vec2::new(self.pad_x + CLOCK_FOUNDRY_X, foundry_top);
+        }
+        if !self.pad.sled_locked(world) {
+            return Vec2::new(self.pad_x + 1.88, self.deck_y);
+        }
+        let needs_core_smelt =
+            tank_mounted && tank.remaining_capacity() <= 1e-4 && self.starship_core.is_none();
+        if needs_core_smelt {
+            return Vec2::new(self.pad_x + CLOCK_FOUNDRY_X, foundry_top);
+        }
+        Vec2::new(self.pad_x - 1.55, gantry_top)
     }
 
-    /// Pause assembly cleanly on a Clock event without losing locked sled,
-    /// clamped tank, or pressed propellant mass. Once ignited, ascent never
-    /// pauses.
+    /// Pause assembly cleanly on a Clock event without losing anchored foundry,
+    /// forged hardware, locked sled, clamped tank, or pressed propellant mass.
+    /// Once ignited, ascent never pauses.
     pub(crate) fn pause(&mut self, world: &mut PhysicsWorld, spaceling: &mut SpacelingAssembly) {
         if self.flight.is_some() {
             return;
         }
         spaceling.release_grip(world);
         self.tool = Fastening::default();
+        self.foundry.reset_work();
+        self.foundry_driver.reset_transient();
         self.paused = true;
     }
 
-    /// Pre-step Stage-1 heavy booster ignition and continuous burn.
+    /// Pre-step Stage-1 heavy booster ignition/burn and Stage-2 unfolded
+    /// `StarshipCore` Spacewars-spec main engine thrust (`45.0 m/s^2`).
     pub(crate) fn drive_engine(
         &mut self,
         pilot: &SpacelingAssembly,
@@ -685,27 +804,96 @@ impl HeavyPadLaunch {
             self.firing = false;
             return;
         }
+        if self.ascent == HeavyAscent::StarshipClimb {
+            let Some(core) = self.starship_core else {
+                self.firing = false;
+                return;
+            };
+            let (Some(core_pose), Some(pilot_pose)) =
+                (world.motion(core.body), world.motion(pilot.body()))
+            else {
+                self.firing = false;
+                return;
+            };
+            // Verify the pilot's real structural harness to StarshipCore is
+            // still intact before lighting the Stage-2 starship drive.
+            let harnessed_to_core = pilot.harness(world) == Some(self.pad.harness)
+                && world.connection(self.pad.harness).is_some_and(|c| {
+                    c.failure.is_none() && c.root_body == core.body && c.body == pilot.body()
+                });
+            if !harnessed_to_core {
+                self.firing = false;
+                return;
+            }
+            let m_core = world.body_mass(core.body).unwrap_or(STARSHIP_CORE_MASS);
+            let m_pilot = world.body_mass(pilot.body()).unwrap_or(0.2507);
+            // Use the upright pilot's skyward frame (`pilot_pose.angle`, always
+            // near 0.0 regardless of the square-symmetric core's 90°/180° bolt
+            // orientation) and apply thrust through the combined vehicle CoM.
+            let sky_angle = pilot_pose.angle;
+            // In 2D right-handed coords, `Vec2::Y.rotate_radians(+theta)` tilts
+            // LEFT (`-x`), so positive x-error (`core.x > pad_x`) commands a
+            // positive (leftward) tilt to cancel Stage-1 drift and exit cleanly
+            // through the top of 4:3, 5:3, and 16:9 frames (`cos(0.55)*45 = 38.4 m/s^2 > 18`).
+            let target_tilt = ((core_pose.position.x - self.pad_x) * 0.025
+                + core_pose.linear_velocity.x * 0.055)
+                .clamp(-0.55, 0.55);
+            let thrust_dir = Vec2::Y.rotate_radians(sky_angle);
+            world.apply_force(
+                core.body,
+                thrust_dir * (m_core * STARSHIP_THRUST_ACCEL),
+                true,
+            );
+            world.apply_force(
+                pilot.body(),
+                thrust_dir * (m_pilot * STARSHIP_THRUST_ACCEL),
+                true,
+            );
+            let i_core = world.dynamic_body_inertia(core.body).unwrap_or(0.002);
+            let i_pilot = world.dynamic_body_inertia(pilot.body()).unwrap_or(0.02);
+            // Critically damped attitude stabilization scaled by true body
+            // rotational inertia (`omega_n = 8 rad/s`, `kd * dt = 0.27 << 2`).
+            let accel_alpha = (target_tilt - sky_angle) * 64.0 - pilot_pose.angular_velocity * 16.0;
+            world.apply_torque(core.body, accel_alpha * i_core, true);
+            world.apply_torque(pilot.body(), accel_alpha * i_pilot, true);
+            self.firing = true;
+            self.fired += 1;
+            return;
+        }
+
         let burned = if let Some(flight) = &self.flight {
             if self.ascent == HeavyAscent::BoosterBurn && self.firing {
-                flight.fire(world, &mut self.booster, &mut self.tank, 0.0, DT) > 0.0
+                if let Some(tank) = &mut self.tank {
+                    flight.fire(world, &mut self.booster, tank, 0.0, DT) > 0.0
+                } else {
+                    false
+                }
             } else {
                 false
             }
-        } else if around.quiet_floor() && self.launcher.fire_held() {
-            self.flight = self
-                .pad
-                .ignite(pilot, world, &mut self.booster, &mut self.tank, 0.0, DT);
-            if self.flight.is_some() {
-                if let Some(pose) = world.motion(pilot.body()) {
-                    self.origin_y = pose.position.y;
+        } else if around.quiet_floor()
+            && self.foundry_driver.phase == FoundryPhase::ReadyForBoard
+            && self.launcher.fire_held()
+        {
+            if let Some(tank) = &mut self.tank {
+                self.flight = self
+                    .pad
+                    .ignite(pilot, world, &mut self.booster, tank, 0.0, DT);
+                if self.flight.is_some() {
+                    if let Some(pose) = world.motion(pilot.body()) {
+                        self.origin_y = pose.position.y;
+                    }
+                    world.set_damping(self.booster.body(), 0.0, 0.0);
+                    world.set_damping(tank.body(), 0.0, 0.0);
+                    if let Some(core) = self.starship_core {
+                        world.set_damping(core.body, 0.0, 0.0);
+                    }
+                    self.ascent = HeavyAscent::BoosterBurn;
                 }
-                // Clear air drag on the ascending rocket bodies so the Stage-1
-                // burn matches true canonical vacuum/high-altitude ballistics.
-                world.set_damping(self.booster.body(), 0.0, 0.0);
-                world.set_damping(self.tank.body(), 0.0, 0.0);
-                self.ascent = HeavyAscent::BoosterBurn;
+                self.flight.is_some()
+            } else {
+                false
             }
-            self.flight.is_some()
         } else {
             false
         };
@@ -715,10 +903,9 @@ impl HeavyPadLaunch {
         }
     }
 
-    /// Clear booster forces after the physics step, track pilot altitude and
-    /// exhaust puffs, transition cleanly from Stage-1 burnout -> Stage-2
-    /// harness separation -> suit jetpack climb, and return `true` the tick
-    /// the spaceling clears the top of the Clock frame into space.
+    /// Clear thrust forces after the physics step, track altitude & exhaust
+    /// puffs, and return `true` the tick the crewed `StarshipCore` clears the
+    /// top of the Clock frame into space.
     pub(crate) fn post_step(
         &mut self,
         pilot: &mut SpacelingAssembly,
@@ -727,13 +914,33 @@ impl HeavyPadLaunch {
         puffs: &mut Vec<Puff>,
         age: u64,
     ) -> bool {
+        self.foundry.tick_flash();
         if world.contains_body(self.booster.body()) {
             world.clear_body_forces(self.booster.body());
         }
-        if world.contains_body(self.tank.body()) {
-            world.clear_body_forces(self.tank.body());
+        if let Some(tank) = &self.tank
+            && world.contains_body(tank.body())
+        {
+            world.clear_body_forces(tank.body());
         }
-        self.harnessed = self.pad.harnessed(pilot, world, &self.tank);
+        if let Some(core) = self.starship_core
+            && world.contains_body(core.body)
+        {
+            world.clear_body_forces(core.body);
+        }
+        if self.ascent == HeavyAscent::StarshipClimb && world.contains_body(pilot.body()) {
+            world.clear_body_forces(pilot.body());
+        }
+        self.foundry_anchored = self.foundry.anchored(world, self.trestles[0]);
+        self.core_mounted = self.starship_core.is_some()
+            && self
+                .tank
+                .as_ref()
+                .is_some_and(|t| self.pad.payload_mounted(world, t));
+        self.harnessed = self
+            .tank
+            .as_ref()
+            .is_some_and(|t| self.pad.harnessed(pilot, world, t));
         if let Some(pose) = world.motion(pilot.body()) {
             let h = pose.position.y - self.origin_y;
             self.height = h;
@@ -741,16 +948,33 @@ impl HeavyPadLaunch {
                 self.apogee = h;
             }
             if self.flight.is_some() && pose.position.y > layout.bounds_max.y + DEPARTURE_MARGIN {
-                // Make sure harness is unlatched before the pilot exits the world.
                 pilot.detach_harness(world);
+                if let Some(core) = self.starship_core.take() {
+                    if let Some(stage) = self.pad.payload.take() {
+                        world.remove_connection(stage.clamp);
+                    }
+                    world.remove_entity(core.body.entity);
+                }
                 self.harnessed = false;
                 self.firing = false;
                 self.ascent = HeavyAscent::Escaped;
                 return true;
             }
         }
+        if self.ascent == HeavyAscent::StarshipClimb
+            && self.firing
+            && age.is_multiple_of(2)
+            && let Some(core) = self.starship_core
+            && let Some(pose) = world.motion(core.body)
+        {
+            let up = Vec2::Y.rotate_radians(pose.angle);
+            puffs.push(Puff {
+                point: pose.position - up * (STARSHIP_CORE_HALF.y + 0.30),
+                tick: age,
+            });
+        }
         if let Some(pose) = world.motion(self.booster.body()) {
-            if self.firing && age.is_multiple_of(2) {
+            if self.ascent == HeavyAscent::BoosterBurn && self.firing && age.is_multiple_of(2) {
                 let axis = Vec2::from_radians(pose.angle);
                 puffs.push(Puff {
                     point: pose.position - axis * (ThrusterSpec::HEAVY.half.x + 0.36),
@@ -763,7 +987,9 @@ impl HeavyPadLaunch {
             {
                 world.remove_connection(self.pad.clamp);
                 world.remove_entity(self.booster.body().entity);
-                world.remove_entity(self.tank.body().entity);
+                if let Some(tank) = &self.tank {
+                    world.remove_entity(tank.body().entity);
+                }
                 self.departed_stage = true;
             }
         }
@@ -773,6 +999,9 @@ impl HeavyPadLaunch {
     pub(crate) fn into_monument(self) -> HeavyMonument {
         HeavyMonument {
             trestles: self.trestles,
+            foundry: self.foundry.hearth,
+            foundry_pin: self.foundry.pin,
+            ore_ingots: self.ore_ingots,
             pier: self.pier,
             gantry_deck: self.pad.gantry_deck,
             sled: self.pad.sled,
@@ -835,31 +1064,85 @@ impl Stranded {
         };
         if heavy.ascent == HeavyAscent::Escaped
             || (heavy.ascent == HeavyAscent::OnPad
-                && heavy.launcher.stage() == CrewLaunchStage::Stopped)
+                && (heavy.foundry_driver.phase == FoundryPhase::Stopped
+                    || (matches!(
+                        heavy.foundry_driver.phase,
+                        FoundryPhase::HandedOffToCrew | FoundryPhase::ReadyForBoard
+                    ) && heavy.launcher.stage() == CrewLaunchStage::Stopped)))
         {
             self.heavy_launch = Some(heavy);
             return false;
         }
 
-        // Active two-stage ascent: Stage-1 heavy booster burn -> real harness
-        // separation at tank burnout -> Stage-2 canonical suit jetpack climb.
+        // Active two-stage ascent: Stage-1 heavy booster burn -> real
+        // `core_clamp` separation at tank burnout -> Stage-2 unfolded
+        // `StarshipCore` climb straight out the top of the Clock.
         if heavy.flight.is_some() {
             match heavy.ascent {
                 HeavyAscent::BoosterBurn => {
-                    if heavy.tank.fuel() <= 1e-4 || !heavy.firing {
-                        // Stage-1 MECO / burnout: unlatch the real structural
-                        // crew harness so the spent 180 kg booster falls away
-                        // while `pack.reference_velocity` locks onto the live
-                        // `+32 m/s` climb velocity.
+                    let fuel = heavy.tank.as_ref().map_or(0.0, PropellantTank::fuel);
+                    if fuel <= 1e-4 || !heavy.firing {
+                        // Stage-1 MECO / burnout: release `core_clamp` while
+                        // keeping the pilot's structural crew harness bolted to
+                        // `StarshipCore`, and impart a momentum-conserving
+                        // separation kick (`-2.5 m/s` lower stage / `+1.52 m/s`
+                        // crewed upper stage).
                         heavy.firing = false;
-                        self.spaceling.detach_harness(world);
-                        // Restore mild atmospheric damping on the spent Stage-1
-                        // hull so it arcs back down cleanly.
-                        if world.contains_body(heavy.booster.body()) {
+                        if let Some(stage) = heavy.pad.payload {
+                            world.remove_connection(stage.clamp);
+                        }
+                        let m_lower = world
+                            .body_mass(heavy.booster.body())
+                            .unwrap_or(ThrusterSpec::HEAVY.mass)
+                            + heavy
+                                .tank
+                                .as_ref()
+                                .and_then(|t| world.body_mass(t.body()))
+                                .unwrap_or(TankSpec::HEAVY.dry_mass);
+                        let m_upper = heavy
+                            .starship_core
+                            .and_then(|c| world.body_mass(c.body))
+                            .unwrap_or(STARSHIP_CORE_MASS)
+                            + world.body_mass(self.spaceling.body()).unwrap_or(0.2507);
+                        let upper_dv = (m_lower * STAGE_SEPARATION_DV / m_upper.max(0.05)).min(3.5);
+
+                        if let Some(m) = world.motion(heavy.booster.body()) {
+                            world.set_velocity(
+                                heavy.booster.body(),
+                                m.linear_velocity - Vec2::Y * STAGE_SEPARATION_DV,
+                                m.angular_velocity - 0.22,
+                                true,
+                            );
                             world.set_damping(heavy.booster.body(), DRAG, DRAG);
                         }
-                        if world.contains_body(heavy.tank.body()) {
-                            world.set_damping(heavy.tank.body(), DRAG, DRAG);
+                        if let Some(tank) = &heavy.tank
+                            && let Some(m) = world.motion(tank.body())
+                        {
+                            world.set_velocity(
+                                tank.body(),
+                                m.linear_velocity - Vec2::Y * STAGE_SEPARATION_DV,
+                                m.angular_velocity - 0.22,
+                                true,
+                            );
+                            world.set_damping(tank.body(), DRAG, DRAG);
+                        }
+                        if let Some(core) = heavy.starship_core
+                            && let Some(m) = world.motion(core.body)
+                        {
+                            world.set_velocity(
+                                core.body,
+                                m.linear_velocity + Vec2::Y * upper_dv,
+                                m.angular_velocity,
+                                true,
+                            );
+                        }
+                        if let Some(m) = world.motion(self.spaceling.body()) {
+                            world.set_velocity(
+                                self.spaceling.body(),
+                                m.linear_velocity + Vec2::Y * upper_dv,
+                                m.angular_velocity,
+                                true,
+                            );
                         }
                         heavy.ascent = HeavyAscent::StageSeparation;
                         self.control = SpacelingControl::default();
@@ -871,27 +1154,17 @@ impl Stranded {
                     }
                 }
                 HeavyAscent::StageSeparation => {
-                    // Arm and ignite the canonical suit jetpack on the very
-                    // next physics tick (`prev_jump_held` was false -> rising
-                    // edge arms the pack off the `+32 m/s` booster velocity!).
-                    heavy.ascent = HeavyAscent::JetpackClimb;
+                    heavy.ascent = HeavyAscent::StarshipClimb;
                     if self.phase != Phase::Standing {
                         self.enter(Phase::Standing);
                     }
-                    let walk = ((-suit.motion.linear_velocity.x) * 0.15).clamp(-0.5, 0.5);
-                    self.control = SpacelingControl {
-                        walk,
-                        jump_held: true,
-                    };
+                    self.control = SpacelingControl::default();
                 }
-                HeavyAscent::JetpackClimb => {
-                    let walk = ((-suit.motion.linear_velocity.x) * 0.15
-                        + (heavy.pad_x - suit.motion.position.x) * 0.05)
-                        .clamp(-0.5, 0.5);
-                    self.control = SpacelingControl {
-                        walk,
-                        jump_held: true,
-                    };
+                HeavyAscent::StarshipClimb => {
+                    if self.phase != Phase::Standing {
+                        self.enter(Phase::Standing);
+                    }
+                    self.control = SpacelingControl::default();
                 }
                 HeavyAscent::OnPad | HeavyAscent::Escaped => {}
             }
@@ -907,13 +1180,34 @@ impl Stranded {
 
         if heavy.paused || (!heavy.on_complex(suit) && suit.grounded() && !suit.needs_get_up()) {
             if heavy.on_complex(suit) && suit.grounded() && !suit.needs_get_up() {
+                heavy.ore_ingots.retain(|p| world.contains_body(p.body));
                 heavy.feedstock.retain(|p| world.contains_body(p.body));
-                heavy.launcher = CrewLauncher::resume(heavy.view(), &self.spaceling, world);
+                heavy.foundry_driver.resume(
+                    world,
+                    heavy.pad_x,
+                    heavy.deck_y,
+                    heavy.trestles[0],
+                    heavy.pad,
+                    &heavy.foundry,
+                    &heavy.booster,
+                    heavy.tank.as_ref(),
+                    heavy.starship_core,
+                    &heavy.ore_ingots,
+                    &heavy.feedstock,
+                );
+                if matches!(
+                    heavy.foundry_driver.phase,
+                    FoundryPhase::HandedOffToCrew | FoundryPhase::ReadyForBoard
+                ) && let Some(view) = heavy.view()
+                {
+                    heavy.launcher = CrewLauncher::resume(view, &self.spaceling, world);
+                }
                 heavy.paused = false;
             } else {
                 heavy.paused = true;
                 self.spaceling.release_grip(world);
                 heavy.tool = Fastening::default();
+                heavy.foundry.reset_work();
                 if suit.grounded() && !suit.needs_get_up() && self.spaceling.energy() >= 0.85 {
                     let spot = heavy.revisit_spot(world);
                     let destination = if self.reachable(world, spot) {
@@ -937,9 +1231,204 @@ impl Stranded {
             }
         }
 
+        heavy.ore_ingots.retain(|p| world.contains_body(p.body));
         heavy.feedstock.retain(|p| world.contains_body(p.body));
+
+        // Intercept canonical CrewLauncher right after both 75 kg timber blocks
+        // are pressed so the pilot returns to the Field Foundry to smelt and
+        // mount the 45 kg StarshipCore before boarding!
+        if heavy.foundry_driver.phase == FoundryPhase::HandedOffToCrew
+            && heavy.starship_core.is_none()
+            && let Some(tank) = &heavy.tank
+            && heavy.pad.mounted(world, &heavy.booster, tank)
+            && tank.remaining_capacity() <= 1e-4
+        {
+            self.spaceling.release_grip(world);
+            heavy.tool = Fastening::default();
+            heavy.foundry_driver.enter(FoundryPhase::FetchOreCore);
+        }
+
+        // Phase A/C: Field Foundry anchoring, ore feeding, induction smelting,
+        // hardware airlift, and StarshipCore mounting.
+        if !matches!(
+            heavy.foundry_driver.phase,
+            FoundryPhase::HandedOffToCrew | FoundryPhase::ReadyForBoard
+        ) {
+            let step = heavy.foundry_driver.step(
+                world,
+                &self.spaceling,
+                suit,
+                self.facing,
+                heavy.pad_x,
+                heavy.deck_y,
+                heavy.trestles[0],
+                heavy.pad,
+                &heavy.foundry,
+                heavy.tank.as_ref(),
+                heavy.starship_core,
+                &heavy.ore_ingots,
+            );
+            if heavy.foundry_driver.phase == FoundryPhase::Stopped {
+                self.spaceling.release_grip(world);
+                heavy.tool = Fastening::default();
+                heavy.foundry.reset_work();
+                self.pause_on_floor();
+                self.heavy_launch = Some(heavy);
+                return false;
+            }
+            if matches!(
+                heavy.foundry_driver.phase,
+                FoundryPhase::HandedOffToCrew | FoundryPhase::ReadyForBoard
+            ) && let Some(view) = heavy.view()
+            {
+                heavy.launcher = CrewLauncher::resume(view, &self.spaceling, world);
+            }
+            if let Some(want) = step.want_facing {
+                self.facing = want;
+            }
+            let sled_locked = heavy.pad.sled_locked(world);
+            let mounted = heavy
+                .tank
+                .as_ref()
+                .is_some_and(|t| heavy.pad.mounted(world, &heavy.booster, t));
+            let core_mounted = heavy.starship_core.is_some()
+                && heavy
+                    .tank
+                    .as_ref()
+                    .is_some_and(|t| heavy.pad.payload_mounted(world, t));
+            let grip_ok = |c: ColliderId| heavy.can_grip(sled_locked, mounted, core_mounted, c);
+            self.spaceling.control_grip(
+                world,
+                &mut self.facing,
+                step.control.walk,
+                step.toggle_grip,
+                grip_ok,
+            );
+            let phase = if step.control.walk == 0.0 {
+                Phase::Standing
+            } else {
+                Phase::Walking
+            };
+            if self.phase != phase {
+                self.enter(phase);
+            }
+            self.control = step.control;
+            self.place = Place::Floor(self.feet);
+
+            if step.anchor_tool {
+                let holding = self.spaceling.grip(world).is_some();
+                let anchored = heavy.foundry.step_anchor(
+                    world,
+                    heavy.trestles[0],
+                    suit,
+                    holding,
+                    heavy.pad_x,
+                    heavy.deck_y,
+                    DT,
+                );
+                if anchored {
+                    heavy.foundry_driver.enter(FoundryPhase::FetchOreTank);
+                }
+            } else if let Some(recipe) = step.smelt_recipe {
+                if let Some((idx, ingot_id, pos, angle)) = heavy.foundry.step_smelt(
+                    world,
+                    heavy.trestles[0],
+                    &mut self.spaceling,
+                    suit,
+                    &heavy.ore_ingots,
+                    recipe,
+                    heavy.pad_x,
+                    heavy.deck_y,
+                    DT,
+                ) {
+                    world.remove_entity(ingot_id);
+                    if idx < heavy.ore_ingots.len() {
+                        heavy.ore_ingots.remove(idx);
+                    }
+                    match recipe {
+                        ClockFoundryRecipe::HeavyTank => {
+                            heavy.tank = PropellantTank::insert_with_spec(
+                                world,
+                                HEAVY_TANK,
+                                BodyMotion {
+                                    position: pos,
+                                    angle,
+                                    linear_velocity: Vec2::ZERO,
+                                    angular_velocity: 0.0,
+                                },
+                                TankSpec::HEAVY,
+                                0.0,
+                            );
+                            heavy.foundry_driver.enter(FoundryPhase::AirliftTank);
+                        }
+                        ClockFoundryRecipe::StarshipCore => {
+                            if let Some(core) = insert_starship_core(world, pos, angle) {
+                                heavy.starship_core = Some(core);
+                                heavy.pad.payload = Some(PayloadStage {
+                                    body: core,
+                                    clamp: JointId::new(CLOCK_STARSHIP_CORE, JointRole::PRIMARY),
+                                });
+                                heavy.foundry_driver.enter(FoundryPhase::AirliftCore);
+                            } else {
+                                heavy.foundry_driver.enter(FoundryPhase::Stopped);
+                            }
+                        }
+                    }
+                }
+            } else {
+                heavy.foundry.reset_work();
+            }
+
+            if step.pad_tool
+                && let Some(tank) = &mut heavy.tank
+            {
+                let pad = heavy.pad;
+                let _ = heavy.tool.work_heavy_launch(
+                    pad,
+                    &heavy.booster,
+                    tank,
+                    &heavy.feedstock,
+                    &mut self.spaceling,
+                    world,
+                    self.facing,
+                    true,
+                    DT,
+                );
+                if heavy.pad.payload_mounted(world, tank) {
+                    heavy.foundry_driver.enter(FoundryPhase::ReadyForBoard);
+                    if let Some(view) = heavy.view() {
+                        heavy.launcher = CrewLauncher::resume(view, &self.spaceling, world);
+                    }
+                }
+            } else {
+                heavy.tool = Fastening::default();
+            }
+
+            heavy.foundry_anchored = heavy.foundry.anchored(world, heavy.trestles[0]);
+            heavy.core_mounted = heavy.starship_core.is_some()
+                && heavy
+                    .tank
+                    .as_ref()
+                    .is_some_and(|t| heavy.pad.payload_mounted(world, t));
+            heavy.harnessed = heavy
+                .tank
+                .as_ref()
+                .is_some_and(|t| heavy.pad.harnessed(&self.spaceling, world, t));
+            self.heavy_launch = Some(heavy);
+            return true;
+        }
+
+        // Phase B/D: Canonical `CrewLauncher` handles sled roll/lock, clamping
+        // the forged HeavyTank, pressing both 75 kg timber blocks, and (after
+        // StarshipCore is bolted) boarding StarshipCore, latching the harness,
+        // and firing the 14.4 kN Stage-1 booster.
+        let Some(view) = heavy.view() else {
+            heavy.foundry_driver.enter(FoundryPhase::FetchOreTank);
+            self.heavy_launch = Some(heavy);
+            return true;
+        };
         let mut launcher = heavy.launcher;
-        let action = launcher.decide(heavy.view(), &self.spaceling, world, self.facing, DT);
+        let action = launcher.decide(view, &self.spaceling, world, self.facing, DT);
         heavy.launcher = launcher;
         if heavy.launcher.stage() == CrewLaunchStage::Stopped {
             self.spaceling.release_grip(world);
@@ -949,8 +1438,16 @@ impl Stranded {
             return false;
         }
         let sled_locked = heavy.pad.sled_locked(world);
-        let mounted = heavy.pad.mounted(world, &heavy.booster, &heavy.tank);
-        let grip_ok = |c: ColliderId| heavy.can_grip(sled_locked, mounted, c);
+        let mounted = heavy
+            .tank
+            .as_ref()
+            .is_some_and(|t| heavy.pad.mounted(world, &heavy.booster, t));
+        let core_mounted = heavy.starship_core.is_some()
+            && heavy
+                .tank
+                .as_ref()
+                .is_some_and(|t| heavy.pad.payload_mounted(world, t));
+        let grip_ok = |c: ColliderId| heavy.can_grip(sled_locked, mounted, core_mounted, c);
         self.spaceling
             .control_grip(world, &mut self.facing, action.walk, action.toggle, grip_ok);
         let phase = if action.walk == 0.0 {
@@ -968,20 +1465,25 @@ impl Stranded {
         self.place = Place::Floor(self.feet);
         let pad = heavy.pad;
         let tool_held = heavy.launcher.tool_held();
-        if let Some(consumed) = heavy.tool.work_heavy_launch(
-            pad,
-            &heavy.booster,
-            &mut heavy.tank,
-            &heavy.feedstock,
-            &mut self.spaceling,
-            world,
-            self.facing,
-            tool_held,
-            DT,
-        ) {
+        if let Some(tank) = &mut heavy.tank
+            && let Some(consumed) = heavy.tool.work_heavy_launch(
+                pad,
+                &heavy.booster,
+                tank,
+                &heavy.feedstock,
+                &mut self.spaceling,
+                world,
+                self.facing,
+                tool_held,
+                DT,
+            )
+        {
             heavy.feedstock.retain(|p| p.body.entity != consumed);
         }
-        heavy.harnessed = heavy.pad.harnessed(&self.spaceling, world, &heavy.tank);
+        heavy.harnessed = heavy
+            .tank
+            .as_ref()
+            .is_some_and(|t| heavy.pad.harnessed(&self.spaceling, world, t));
         self.heavy_launch = Some(heavy);
         true
     }
@@ -989,18 +1491,19 @@ impl Stranded {
 
 impl crate::ClockState {
     /// Whether this Clock run was started in the opt-in `clock-crewed-launch`
-    /// crewed heavy booster escape scene.
+    /// Field Foundry + crewed starship escape scene.
     pub fn is_crewed_launch_preview(&self) -> bool {
         self.stranded.crewed_launch_preview
     }
 
-    /// Admit a stranded spaceling onto an elevated `2.20 m` heavy timber
-    /// launch trestle + cantilevered gantry on the Clock floor so canonical
-    /// `CrewLauncher` rolls the 135 kg heavy booster over the blast shaft,
-    /// clamps the 45 kg heavy tank, presses two 75 kg evergreen blocks into
-    /// 150 kg of propellant, bolts its structural crew harness, fires the
-    /// 14.4 kN booster, stages at burnout, and climbs out the top of the Clock
-    /// under its own power.
+    /// Admit a stranded spaceling onto an elevated `2.20 m` Field Foundry &
+    /// heavy launch trestle on the Clock floor so it anchors the Field Foundry,
+    /// smelts a `45 kg` heavy propellant tank from a `75 kg` alloy ingot,
+    /// rolls the `135 kg` heavy booster over the blast shaft, clamps and fuels
+    /// the tank with two `75 kg` timber blocks, smelts and mounts a `45 kg`
+    /// `StarshipCore` (`PayloadStage`), boards & harnesses atop the core, fires
+    /// the `14.4 kN` Stage-1 booster, separates at burnout, and rockets out the
+    /// top of the Clock in its forged starship.
     pub fn start_spaceling_crewed_launch(&mut self) -> bool {
         let layout = Layout::new(self.aspect_ratio());
         let mut owners = self.arena_owners();
@@ -1032,7 +1535,10 @@ impl crate::ClockState {
             self.arena.release(crate::arena::Owner::Stranded);
             return false;
         };
-        let feet = Vec2::new(pad_x + HEAVY_START_OFFSET_X, heavy.deck_y);
+        let feet = Vec2::new(
+            pad_x + HEAVY_START_OFFSET_X,
+            heavy.deck_y + 2.0 * CLOCK_FOUNDRY_HALF.y,
+        );
         let position = feet + Vec2::Y * spec(1.0).half_height();
         let strand = Strand {
             slot: 0,
@@ -1042,7 +1548,7 @@ impl crate::ClockState {
                 linear_velocity: Vec2::ZERO,
                 angular_velocity: 0.0,
             },
-            facing: -1.0,
+            facing: 1.0,
             scale: 1.0,
             fall: -world.gravity().y,
             energy: 1.0,

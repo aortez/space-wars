@@ -236,7 +236,7 @@ impl Owner {
                     + count(&ids::canonical::STRANDED_HEAVY_LAUNCH);
                 Population {
                     bodies,
-                    colliders: bodies + 16,
+                    colliders: bodies + 20,
                     joints: 24,
                 }
             }

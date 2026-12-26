@@ -2543,10 +2543,14 @@ pub struct ClockLaunch {
 }
 
 /// What the stranded pilot is doing on an elevated Tier-2 heavy launch complex
-/// and two-stage crewed escape out the top of the Clock.
+/// with its Field Foundry and two-stage starship escape out the top of the Clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClockCrewLaunchStage {
+    AnchorFoundry,
+    FetchOreTank,
+    SmeltTank,
+    AirliftTank,
     ApproachSled,
     GripSled,
     RollSled,
@@ -2558,12 +2562,17 @@ pub enum ClockCrewLaunchStage {
     FetchBlock,
     CarryBlock,
     PressBlock,
+    FetchOreCore,
+    SmeltCore,
+    AirliftCore,
+    MountCore,
     BoardTank,
     LatchHarness,
     Ignite,
     BoosterBurn,
     StageSeparation,
     JetpackClimb,
+    StarshipClimb,
     Escaped,
     Stopped,
 }
@@ -2571,15 +2580,21 @@ pub enum ClockCrewLaunchStage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockCrewLaunch {
     pub stage: ClockCrewLaunchStage,
+    /// The Field Foundry hearth is structurally bolted to the heavy trestle / floor.
+    pub foundry_anchored: bool,
+    /// Number of alloy hardware casts completed on the Field Foundry (`0..=2`).
+    pub casts_completed: u8,
+    /// The forged 45 kg StarshipCore is structurally clamped atop the HeavyTank.
+    pub core_mounted: bool,
     /// Propellant currently stored in the heavy rocket tank, in grams.
     pub fuel_grams: u32,
-    /// The heavy booster delivered thrust during this physics step.
+    /// The heavy booster or upper-stage starship delivered thrust during this physics step.
     pub firing: bool,
-    /// The pilot's real structural crew harness is bolted to the heavy tank.
+    /// The pilot's real structural crew harness is bolted to the heavy rocket / core.
     pub harnessed: bool,
     /// The crewed stack has lifted off the heavy trestle into vertical flight.
     pub airborne: bool,
-    /// Stage 1 burned out and the pilot unlatched into Stage-2 suit-jetpack climb.
+    /// Stage 1 burned out and separated from the upper stage.
     pub separated: bool,
     /// Pilot altitude above the heavy trestle deck in millimeters.
     pub height_milli: i32,
