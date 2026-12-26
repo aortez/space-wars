@@ -9,10 +9,10 @@ use engine_common::{
 use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
 use scenario_spacewars::PlayerId;
 use scenario_spacewars::surface_sortie::{
-    CrewLaunchStage, CrewLauncher, FieldRescueLauncher, FoundryLauncher, IsruRescueLauncher,
-    LaunchStage, Launcher, PilotLocation, RendezvousLauncher, RendezvousStage, ScratchPadLauncher,
-    SurfaceMiningAction, SurfaceMotionPreset, SurfaceSortieAction, SurfaceSortieScenario,
-    SurfaceSortieState, SurfaceTankAction, SurfaceWingAction,
+    CrewLauncher, FieldRescueLauncher, FoundryLauncher, IsruRescueLauncher, Launcher,
+    PilotLocation, RendezvousLauncher, ScratchPadLauncher, SurfaceMiningAction,
+    SurfaceMotionPreset, SurfaceSortieAction, SurfaceSortieScenario, SurfaceSortieState,
+    SurfaceTankAction, SurfaceWingAction,
     combat::SurfaceWeaponAction,
     impact::{ImpactKind, SurfaceImpactAction},
     pilot::MaterialFlightStart,
@@ -1969,6 +1969,7 @@ mod hud;
 mod tests {
     use super::*;
     use crate::input::{GameKey, GamepadInput, GamepadSeatInput};
+    use scenario_spacewars::surface_sortie::{CrewLaunchStage, LaunchStage, RendezvousStage};
     use std::{cell::RefCell, rc::Rc};
 
     #[test]
