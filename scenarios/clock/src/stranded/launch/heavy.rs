@@ -560,6 +560,7 @@ impl HeavyPadLaunch {
             gantry_deck,
             clamp: JointId::new(HEAVY_BOOSTER, JointRole::PRIMARY),
             harness: JointId::new(pilot_entity, JointRole::new(31)),
+            payload: None,
         };
 
         Some(Self {

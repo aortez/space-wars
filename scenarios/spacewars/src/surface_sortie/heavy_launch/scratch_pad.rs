@@ -98,7 +98,7 @@ impl ScratchPadLauncher {
             grip_cooldown: 0,
             prev_jump: false,
         };
-        if obs.broken || (!obs.boarded && obs.target_ship.is_none()) {
+        if obs.broken || (!obs.boarded && obs.target_ship.is_none() && !obs.scratch_ship) {
             return Some(me);
         }
         if obs.boarded || obs.airborne || obs.deck_bolted {
@@ -160,7 +160,7 @@ impl ScratchPadLauncher {
         if self.stage == ScratchPadStage::Stopped {
             return Some(neutral());
         }
-        if obs.broken || (!obs.boarded && obs.target_ship.is_none()) {
+        if obs.broken || (!obs.boarded && obs.target_ship.is_none() && !obs.scratch_ship) {
             self.stage = ScratchPadStage::Stopped;
             return Some(neutral());
         }

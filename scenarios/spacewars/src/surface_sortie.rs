@@ -1055,10 +1055,15 @@ impl SurfaceSortieState {
             return TransferResult::BoardingCanceled;
         }
         match self.pilots[player].occupancy {
-            Occupancy::OnFoot(_) => match self.tank_target(player) {
-                Some(tank) => self.request_tank(player, tank),
-                None => self.board_ship(player),
-            },
+            Occupancy::OnFoot(_) => {
+                if self.try_deploy_scratch_starship(player) {
+                    return TransferResult::Boarded;
+                }
+                match self.tank_target(player) {
+                    Some(tank) => self.request_tank(player, tank),
+                    None => self.board_ship(player),
+                }
+            }
             Occupancy::Ship => self.exit_ship(player),
             Occupancy::Tank(tank) => self.exit_tank(player, tank),
         }

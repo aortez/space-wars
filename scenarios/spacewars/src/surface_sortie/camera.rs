@@ -43,7 +43,7 @@ pub(super) fn target(
         {
             if pad.airborne {
                 let focus_pos = if pad.harnessed {
-                    pad.tank.position
+                    pad.core_position.map_or(pad.tank.position, |(pos, _)| pos)
                 } else {
                     pilot
                 };
@@ -61,6 +61,11 @@ pub(super) fn target(
                         let height = (10.0 + pad.height.max(0.0) * 0.85).clamp(10.0, 210.0);
                         (focus_pos, height, horizon)
                     }
+                } else if pad.scratch_ship && pad.scratch_deploy_ready {
+                    // Unwind smoothly to north-up once space clears so stage
+                    // separation into Spacewars flight never spins the view.
+                    let height = (14.0 + pad.height.max(0.0) * 0.95).clamp(24.0, 210.0);
+                    (focus_pos, height, 0.0)
                 } else {
                     let height = (10.0 + pad.height.max(0.0) * 0.85).clamp(10.0, 210.0);
                     (focus_pos, height, horizon)

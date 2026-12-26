@@ -213,6 +213,20 @@ impl CrawlerSled {
     }
 }
 
+/// Optional forged upper-stage spacecraft core bolted axially atop the heavy
+/// propellant tank before crew harness latching and liftoff.
+#[derive(Debug, Clone, Copy)]
+pub struct PayloadStage {
+    pub body: LooseWood,
+    pub clamp: JointId,
+}
+
+impl PayloadStage {
+    pub fn collider(self) -> ColliderId {
+        ColliderId::new(self.body.body.entity, ColliderRole::PRIMARY, 0)
+    }
+}
+
 /// Structural assembly rules for a Tier-2 crewed heavy launch complex.
 #[derive(Debug, Clone, Copy)]
 pub struct HeavyLaunchPad {
@@ -224,10 +238,12 @@ pub struct HeavyLaunchPad {
     pub gantry_deck: LooseWood,
     pub clamp: JointId,
     pub harness: JointId,
+    pub payload: Option<PayloadStage>,
 }
 
-/// Issued by the first live heavy ignition pulse. Rechecks clamp, crew harness,
-/// and exhaust clearance on every burn step without constraining trajectory.
+/// Issued by the first live heavy ignition pulse. Rechecks clamp, optional
+/// upper-stage payload clamp, crew harness, and exhaust clearance on every
+/// burn step without constraining trajectory.
 #[derive(Debug, Clone)]
 pub struct CrewedFlight {
     motor: BodyId,
@@ -235,6 +251,8 @@ pub struct CrewedFlight {
     pilot: BodyId,
     clamp: JointId,
     harness: JointId,
+    harness_root: BodyId,
+    payload: Option<(BodyId, JointId)>,
 }
 
 impl HeavyLaunchPad {
@@ -268,15 +286,27 @@ impl HeavyLaunchPad {
         })
     }
 
+    /// True when no upper-stage payload is configured, or when the configured
+    /// payload core is structurally clamped onto the heavy propellant tank.
+    pub fn payload_mounted(self, world: &PhysicsWorld, tank: &PropellantTank) -> bool {
+        match self.payload {
+            None => true,
+            Some(stage) => world.connection(stage.clamp).is_some_and(|c| {
+                c.failure.is_none() && c.root_body == tank.body() && c.body == stage.body.body
+            }),
+        }
+    }
+
     pub fn harnessed(
         self,
         pilot: &SpacelingAssembly,
         world: &PhysicsWorld,
         tank: &PropellantTank,
     ) -> bool {
+        let root_body = self.payload.map_or(tank.body(), |stage| stage.body.body);
         pilot.harness(world) == Some(self.harness)
             && world.connection(self.harness).is_some_and(|c| {
-                c.failure.is_none() && c.root_body == tank.body() && c.body == pilot.body()
+                c.failure.is_none() && c.root_body == root_body && c.body == pilot.body()
             })
     }
 
@@ -499,8 +529,89 @@ impl HeavyLaunchPad {
         ))
     }
 
+    /// Clamp the forged upper-stage spacecraft core axially atop the mounted
+    /// heavy propellant tank once it rests upright, centered, and steady.
+    pub(in crate::spaceling) fn payload_clamp_fit(
+        self,
+        pilot: &SpacelingAssembly,
+        world: &PhysicsWorld,
+        booster: &Thruster,
+        tank: &PropellantTank,
+        facing: f32,
+    ) -> Option<(Vec2, ConnectionSpec)> {
+        let stage = self.payload?;
+        if !self.sled_locked(world)
+            || !self.pad_intact(world)
+            || !self.mounted(world, booster, tank)
+            || self.payload_mounted(world, tank)
+            || world.connection(stage.clamp).is_some()
+            || world.joints_on(stage.body.body).next().is_some()
+        {
+            return None;
+        }
+        let (_, ground) = self.support_ground(world)?;
+        let suit = pilot.snapshot(world)?;
+        if ground_root(world, world.collider_body(suit.support?.collider)?) != ground
+            || suit.needs_get_up()
+            || suit.relative_speed.abs() > 0.15
+            || pilot.grip(world).is_some()
+            || pilot.harness(world).is_some()
+        {
+            return None;
+        }
+        let axis = self.booster_seated(world, booster)?;
+        let tank_pose = world.motion(tank.body())?;
+        let core_pose = world.motion(stage.body.body)?;
+        let core_up = Vec2::Y.rotate_radians(core_pose.angle);
+        let core_right = Vec2::X.rotate_radians(core_pose.angle);
+        let upright = core_up.dot(axis).abs() >= 0.96;
+        let sideways_flat = (stage.body.half.x - stage.body.half.y).abs() < 1e-4
+            && core_right.dot(axis).abs() >= 0.96;
+        if !upright && !sideways_flat {
+            return None;
+        }
+        let root = tank_pose.position + axis * tank.spec().half.x;
+        let core_bottom = core_pose.position - axis * stage.body.half.y;
+        if (core_bottom - root).dot(axis).abs() > 0.045
+            || (core_pose.position - root).dot(right(axis)).abs() > 0.065
+        {
+            return None;
+        }
+        let slip = world.velocity_at_point(stage.body.body, root)?
+            - world.velocity_at_point(tank.body(), root)?;
+        if slip.length() > 0.20
+            || (core_pose.angular_velocity - tank_pose.angular_velocity).abs() > MAX_BEARING_SPIN
+        {
+            return None;
+        }
+        let core_collider = stage.collider();
+        let touches_tank = world
+            .surface_contacts(core_collider)
+            .any(|c| c.collider == tank.collider());
+        if !touches_tank {
+            return None;
+        }
+        let across = right(axis);
+        let corner = root - across * (facing.signum() * stage.body.half.x) + axis * 0.08;
+        let hand = pilot
+            .reachable_surface(world, core_collider, facing, Some(corner))
+            .or_else(|| pilot.reachable_surface(world, core_collider, facing, None))?;
+        Some((
+            hand,
+            ConnectionSpec {
+                root_body: tank.body(),
+                body: stage.body.body,
+                root,
+                axis,
+                connection: Connection::new(HULL, Beam::new(0.20, 0.44, 0.24)).ok()?,
+                bends: false,
+            },
+        ))
+    }
+
     /// Bolt the structural crew harness between the heavy tank's top crew deck
-    /// and the armored spaceling standing centered on top of it.
+    /// (or the bolted upper-stage spacecraft core when present) and the armored
+    /// spaceling standing centered on top of it.
     pub(in crate::spaceling) fn harness_fit(
         self,
         pilot: &SpacelingAssembly,
@@ -511,6 +622,7 @@ impl HeavyLaunchPad {
         if !self.sled_locked(world)
             || !self.pad_intact(world)
             || !self.mounted(world, booster, tank)
+            || !self.payload_mounted(world, tank)
             || pilot.harness(world).is_some()
             || world.connection(self.harness).is_some()
             || pilot.grip(world).is_some()
@@ -519,14 +631,27 @@ impl HeavyLaunchPad {
         }
         let axis = self.booster_seated(world, booster)?;
         let suit = pilot.snapshot(world)?;
+        let (root_body, expected_collider, deck) = if let Some(stage) = self.payload {
+            let core_pose = world.motion(stage.body.body)?;
+            (
+                stage.body.body,
+                stage.collider(),
+                core_pose.position + axis * stage.body.half.y,
+            )
+        } else {
+            let tank_pose = world.motion(tank.body())?;
+            (
+                tank.body(),
+                tank.collider(),
+                tank_pose.position + axis * tank.spec().half.x,
+            )
+        };
         if suit.needs_get_up()
             || suit.relative_speed.abs() > 0.15
-            || suit.support?.collider != tank.collider()
+            || suit.support?.collider != expected_collider
         {
             return None;
         }
-        let tank_pose = world.motion(tank.body())?;
-        let deck = tank_pose.position + axis * tank.spec().half.x;
         let across = right(axis);
         if (suit.motion.position - deck).dot(across).abs() > HARNESS_SEAT_TOLERANCE
             || Vec2::Y.rotate_radians(suit.motion.angle).dot(axis) < 0.96
@@ -536,7 +661,7 @@ impl HeavyLaunchPad {
         Some((
             deck,
             ConnectionSpec {
-                root_body: tank.body(),
+                root_body,
                 body: pilot.body(),
                 root: deck,
                 axis,
@@ -555,9 +680,20 @@ impl HeavyLaunchPad {
     ) -> bool {
         let has_propellant = tank.fuel() > 0.0 || booster.remaining() > 0.0;
         let tank_joints: Vec<_> = world.joints_on(tank.body()).collect();
-        let tank_clean = tank_joints.len() == 2
-            && tank_joints.contains(&self.clamp)
-            && tank_joints.contains(&self.harness);
+        let stack_clean = if let Some(stage) = self.payload {
+            let core_joints: Vec<_> = world.joints_on(stage.body.body).collect();
+            self.payload_mounted(world, tank)
+                && tank_joints.len() == 2
+                && tank_joints.contains(&self.clamp)
+                && tank_joints.contains(&stage.clamp)
+                && core_joints.len() == 2
+                && core_joints.contains(&stage.clamp)
+                && core_joints.contains(&self.harness)
+        } else {
+            tank_joints.len() == 2
+                && tank_joints.contains(&self.clamp)
+                && tank_joints.contains(&self.harness)
+        };
         self.sled_locked(world)
             && self.pad_intact(world)
             && self.mounted(world, booster, tank)
@@ -566,11 +702,11 @@ impl HeavyLaunchPad {
             && has_propellant
             && booster.exhaust_clear(world)
             && world.joints_on(booster.body()).eq([self.clamp])
-            && tank_clean
+            && stack_clean
     }
 
-    /// Verify pad, mount, crew harness, and exhaust, then deliver the first
-    /// heavy ignition pulse in the same step.
+    /// Verify pad, mount, optional upper-stage payload, crew harness, and
+    /// exhaust, then deliver the first heavy ignition pulse in the same step.
     pub fn ignite(
         self,
         pilot: &SpacelingAssembly,
@@ -591,14 +727,17 @@ impl HeavyLaunchPad {
             pilot: pilot.body(),
             clamp: self.clamp,
             harness: self.harness,
+            harness_root: self.payload.map_or(tank.body(), |s| s.body.body),
+            payload: self.payload.map(|s| (s.body.body, s.clamp)),
         })
     }
 }
 
 impl CrewedFlight {
-    /// Recheck the booster clamp, pilot harness (dead-man switch), and clear
-    /// exhaust on every flight step. Unlatching or losing a joint closes the
-    /// valve immediately without spending remaining propellant.
+    /// Recheck the booster clamp, optional payload clamp, pilot harness
+    /// (dead-man switch), and clear exhaust on every flight step. Unlatching
+    /// or losing a joint closes the valve immediately without spending
+    /// remaining propellant.
     pub fn fire(
         &self,
         world: &mut PhysicsWorld,
@@ -610,12 +749,18 @@ impl CrewedFlight {
         let clamp_ok = world.connection(self.clamp).is_some_and(|c| {
             c.failure.is_none() && c.root_body == self.tank && c.body == self.motor
         });
+        let payload_ok = self.payload.is_none_or(|(core_body, core_clamp)| {
+            world.connection(core_clamp).is_some_and(|c| {
+                c.failure.is_none() && c.root_body == self.tank && c.body == core_body
+            })
+        });
         let harness_ok = world.connection(self.harness).is_some_and(|c| {
-            c.failure.is_none() && c.root_body == self.tank && c.body == self.pilot
+            c.failure.is_none() && c.root_body == self.harness_root && c.body == self.pilot
         });
         if booster.body() != self.motor
             || tank.body() != self.tank
             || !clamp_ok
+            || !payload_ok
             || !harness_ok
             || !booster.nozzle_clear(world)
         {

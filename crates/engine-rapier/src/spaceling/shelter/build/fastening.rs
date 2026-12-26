@@ -23,6 +23,7 @@ enum Job {
         withdraw: bool,
     },
     Nose(JointId, BodyId, BodyId),
+    PayloadClamp(JointId, BodyId, BodyId),
     PressFuel(BodyId, BodyId),
     LockSled(JointId, BodyId, BodyId),
     Harness(JointId, BodyId, BodyId),
@@ -59,6 +60,10 @@ impl Fastening {
 
     pub fn locking_sled(&self) -> bool {
         matches!(self.job, Some(Job::LockSled(..)))
+    }
+
+    pub fn clamping_payload(&self) -> bool {
+        matches!(self.job, Some(Job::PayloadClamp(..)))
     }
 
     pub fn harnessing(&self) -> bool {
@@ -356,6 +361,18 @@ impl Fastening {
             if let Some(consumed) = (FuelPress { feedstock }).press(tank, pilot, world, facing) {
                 self.wait_for_release();
                 return Some(consumed);
+            }
+        } else if let Some((hand, spec)) =
+            pad.payload_clamp_fit(pilot, world, booster, tank, facing)
+        {
+            let clamp = pad.payload.unwrap().clamp;
+            self.start(Job::PayloadClamp(clamp, spec.root_body, spec.body));
+            if !self.press(hand, dt) {
+                return None;
+            }
+            if world.insert_connection(clamp, spec).is_ok() {
+                self.wait_for_release();
+                return None;
             }
         } else if let Some((hand, spec)) = pad.harness_fit(pilot, world, booster, tank) {
             self.start(Job::Harness(pad.harness, spec.root_body, spec.body));

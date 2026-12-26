@@ -238,20 +238,28 @@ pub(super) fn frame_with_storage(
     }
     for seat in 0..state.player_count() {
         if let Some(pad) = state.heavy_launch(seat) {
-            draw_heavy_launch(&mut frame, pad);
+            let color = render_color(state.world.players[state.pilots[seat].owner.index()].color);
+            draw_heavy_launch(&mut frame, pad, color);
         }
     }
     if let Some(pad) = observation.heavy_launch
-        && pad.orbital_target
         && !pad.boarded
         && !pad.launch_phase_complete()
     {
-        draw_orbital_rendezvous_guides(
-            &mut frame,
-            pad,
-            state.ship_hatches(player),
-            observation.position,
-        );
+        if pad.orbital_target {
+            draw_orbital_rendezvous_guides(
+                &mut frame,
+                pad,
+                state.ship_hatches(player),
+                observation.position,
+            );
+        } else if pad.scratch_ship && pad.airborne && pad.scratch_deploy_ready {
+            draw_scratch_deploy_ring(
+                &mut frame,
+                pad.core_position
+                    .map_or(observation.position, |(pos, _)| pos),
+            );
+        }
     }
     if state.surface_comparison.is_some() {
         for (&index, terrain) in &state.world.terrain.planets {
@@ -1199,7 +1207,11 @@ fn draw_launch(frame: &mut RenderFrame, pad: LaunchObservation) {
     }
 }
 
-fn draw_heavy_launch(frame: &mut RenderFrame, pad: HeavyLaunchObservation) {
+fn draw_heavy_launch(
+    frame: &mut RenderFrame,
+    pad: HeavyLaunchObservation,
+    seat_color: RenderColor,
+) {
     use engine_core::{
         canvas::{Canvas, Layer},
         workshop,
@@ -1407,12 +1419,101 @@ fn draw_heavy_launch(frame: &mut RenderFrame, pad: HeavyLaunchObservation) {
             vessel.position + up * (t_spec.half.x + 0.015) - side * (t_spec.half.y - 0.02),
             vessel.position + up * (t_spec.half.x + 0.015) + side * (t_spec.half.y - 0.02),
             0.04,
-            if pad.harnessed { CYAN } else { workshop::BRASS },
+            if pad.harnessed || pad.core_mounted {
+                CYAN
+            } else {
+                workshop::BRASS
+            },
+        );
+    }
+
+    // Forged 45 kg Starship Core capsule (folded seat-colored delta wing
+    // fairings, beveled cockpit canopy, brass lower docking ring, and live
+    // cyan avionics status strip when bolted atop the fueled heavy tank).
+    if let Some((core_pos, raw_core_angle)) = pad.core_position {
+        let c_half = super::foundry::STARSHIP_CORE_HALF;
+        let core_angle = if pad.core_mounted {
+            pad.booster_angle - core::f32::consts::FRAC_PI_2
+        } else {
+            raw_core_angle
+        };
+        let c_right = Vec2::from_radians(core_angle);
+        let c_up = Vec2::new(-c_right.y, c_right.x);
+        let cp = |x: f32, y: f32| core_pos + c_right * x + c_up * y;
+        // Main alloy fuselage casing.
+        layer.polygon(
+            &[
+                cp(-c_half.x, -c_half.y),
+                cp(c_half.x, -c_half.y),
+                cp(c_half.x * 0.86, c_half.y),
+                cp(-c_half.x * 0.86, c_half.y),
+            ],
+            RenderColor::rgb(0.24, 0.30, 0.37),
+        );
+        // Folded seat-colored delta wing fairings flanking the core.
+        for s in [-1.0_f32, 1.0] {
+            layer.polygon(
+                &[
+                    cp(s * (c_half.x - 0.01), -c_half.y + 0.02),
+                    cp(s * (c_half.x + 0.07), -c_half.y + 0.02),
+                    cp(s * (c_half.x - 0.01), c_half.y - 0.03),
+                ],
+                seat_color,
+            );
+        }
+        // Center cockpit canopy shell & dark viewport glass.
+        layer.polygon(
+            &[
+                cp(-0.14, -0.05),
+                cp(0.14, -0.05),
+                cp(0.10, c_half.y - 0.03),
+                cp(-0.10, c_half.y - 0.03),
+            ],
+            RenderColor::rgb(0.08, 0.14, 0.22),
+        );
+        layer.polygon(
+            &[
+                cp(-0.09, -0.01),
+                cp(0.09, -0.01),
+                cp(0.06, c_half.y - 0.06),
+                cp(-0.06, c_half.y - 0.06),
+            ],
+            if pad.scratch_deploy_ready {
+                RenderColor::rgb(0.35, 1.0, 0.55)
+            } else if pad.core_mounted {
+                CYAN
+            } else {
+                RenderColor::rgb(0.45, 0.72, 0.88)
+            },
+        );
+        // Brass lower docking flange & top harness bulkhead rail.
+        band(
+            &mut layer,
+            cp(-c_half.x, -c_half.y + 0.02),
+            cp(c_half.x, -c_half.y + 0.02),
+            0.04,
+            workshop::BRASS,
+        );
+        band(
+            &mut layer,
+            cp(-c_half.x * 0.84, c_half.y + 0.01),
+            cp(c_half.x * 0.84, c_half.y + 0.01),
+            0.035,
+            if pad.harnessed { CYAN } else { seat_color },
         );
     }
 
     if let Some((root, angle)) = pad.clamp {
         workshop::clamp(&mut layer, root, angle, pad.booster_angle, spec.half);
+    }
+    if let Some((root, angle)) = pad.core_clamp {
+        workshop::clamp(
+            &mut layer,
+            root,
+            angle,
+            pad.tank.angle,
+            TankSpec::HEAVY.half,
+        );
     }
     // Structural crew harness straps flanking the seated pilot when latched.
     if let Some((root, angle)) = pad.harness_pin {
@@ -1554,6 +1655,25 @@ fn draw_orbital_rendezvous_guides(
             };
             line(frame, 9, base - wing, tip, color, 2.0);
             line(frame, 9, base + wing, tip, color, 2.0);
+        }
+    }
+}
+
+fn draw_scratch_deploy_ring(frame: &mut RenderFrame, center: Vec2) {
+    const SEGMENTS: usize = 24;
+    let color = RenderColor::rgb(0.35, 1.0, 0.55);
+    for (radius, width) in [(1.4, 2.2), (2.4, 1.2)] {
+        for i in 0..SEGMENTS {
+            let a0 = core::f32::consts::TAU * (i as f32) / (SEGMENTS as f32);
+            let a1 = core::f32::consts::TAU * ((i + 1) as f32) / (SEGMENTS as f32);
+            line(
+                frame,
+                8,
+                center + Vec2::from_radians(a0) * radius,
+                center + Vec2::from_radians(a1) * radius,
+                color,
+                width,
+            );
         }
     }
 }

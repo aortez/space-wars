@@ -25,6 +25,10 @@ use engine_rapier::{
 pub(crate) const FOUNDRY: PhysicsId = PhysicsId::new(44_010);
 pub(crate) const FOUNDRY_HALF: Vec2 = Vec2::new(0.85, 0.10);
 pub(crate) const FOUNDRY_X: f32 = -5.50;
+/// Forged upper-stage spacecraft core half-extents (`0.44 m × 0.44 m`, 45 kg).
+/// Square symmetry prevents sideways snagging during field airlift and seats
+/// squarely inside the 0.56 m HeavyTank top flange.
+pub(crate) const STARSHIP_CORE_HALF: Vec2 = Vec2::splat(0.22);
 pub(crate) const FOUNDRY_ANCHOR_SECONDS: f32 = 1.0;
 pub(crate) const FOUNDRY_SMELT_SECONDS: f32 = 1.5;
 /// Induction power draw from the suit's unified energy pool during smelting
@@ -45,16 +49,18 @@ pub enum FoundryRecipe {
     RearPier,
     TrussDeck,
     HeavyTank,
+    StarshipCore,
     MineralIngot,
 }
 
 impl FoundryRecipe {
-    pub const fn all() -> [Self; 5] {
+    pub const fn all() -> [Self; 6] {
         [
             Self::FrontPier,
             Self::RearPier,
             Self::TrussDeck,
             Self::HeavyTank,
+            Self::StarshipCore,
             Self::MineralIngot,
         ]
     }
@@ -64,7 +70,8 @@ impl FoundryRecipe {
             Self::FrontPier => Self::RearPier,
             Self::RearPier => Self::TrussDeck,
             Self::TrussDeck => Self::HeavyTank,
-            Self::HeavyTank => Self::MineralIngot,
+            Self::HeavyTank => Self::StarshipCore,
+            Self::StarshipCore => Self::MineralIngot,
             Self::MineralIngot => Self::FrontPier,
         }
     }
@@ -78,7 +85,7 @@ impl FoundryRecipe {
     pub const fn output_mass(self) -> f32 {
         match self {
             Self::FrontPier | Self::RearPier | Self::TrussDeck => 0.072,
-            Self::HeavyTank => TankSpec::HEAVY.dry_mass,
+            Self::HeavyTank | Self::StarshipCore => TankSpec::HEAVY.dry_mass,
             Self::MineralIngot => 0.025,
         }
     }
@@ -89,6 +96,7 @@ impl FoundryRecipe {
             Self::RearPier => "Rear crib pier (72 kg)",
             Self::TrussDeck => "3.1 m alloy truss deck (72 kg)",
             Self::HeavyTank => "Heavy propellant tank (45 kg)",
+            Self::StarshipCore => "Starship core capsule (45 kg)",
             Self::MineralIngot => "Base mineral ingot (+25 minerals)",
         }
     }
@@ -99,6 +107,7 @@ impl FoundryRecipe {
             Self::RearPier => "rear pier",
             Self::TrussDeck => "truss deck",
             Self::HeavyTank => "heavy tank",
+            Self::StarshipCore => "starship core",
             Self::MineralIngot => "base minerals",
         }
     }
@@ -224,6 +233,13 @@ impl FieldFoundry {
                     + pad_up * (SILL_TOP + TankSpec::HEAVY.half.x + 0.015),
                 upright_angle,
                 TankSpec::HEAVY.half,
+            ),
+            FoundryRecipe::StarshipCore => (
+                pad_origin
+                    + pad_right * FOUNDRY_X
+                    + pad_up * (SILL_TOP + STARSHIP_CORE_HALF.y + 0.015),
+                pad_angle,
+                STARSHIP_CORE_HALF,
             ),
             FoundryRecipe::MineralIngot => (
                 pad_origin + pad_right * FOUNDRY_X + pad_up * (SILL_TOP + 0.16),
