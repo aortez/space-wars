@@ -1023,21 +1023,22 @@ gaps when a crossing reaches the opposite wall and counts only the crossing
 under way in `Score::gaps`, so equal-crossing exits (including fully exited
 training batches) compare on ticks alone.
 
-## NES games (`nes-falling`, `nes-smb`, and `nes-contra`)
+## NES games (`nes-falling`, `nes-smb`, `nes-contra`, and `nes-smb2`)
 
 NES cartridges train through the shared `C3Genome` (`creature_polar_v2` /
-`contra_polar_v1` senses and `creature_controls_v1` / `contra_controls_v1`
-outputs) and `CreatureTask` runner rather than a separate trainer stack,
-inheriting island evolution, Rank-NES + mutation arms, remote `engine-agent
-serve` hosting, Brain Inspector, lesion knockouts, and cross-body transfer
-tests. [#758](https://github.com/aortez/space-wars/issues/758)
+`contra_polar_v1` / `smb2_polar_v1` senses and `creature_controls_v1` /
+`contra_controls_v1` / `smb2_controls_v1` outputs) and `CreatureTask` runner
+rather than a separate trainer stack, inheriting island evolution, Rank-NES +
+mutation arms, remote `engine-agent serve` hosting, Brain Inspector, lesion
+knockouts, and cross-body transfer tests. [#758](https://github.com/aortez/space-wars/issues/758)
 
 Each game implements `NesGameAdapter` (`crates/engine-agent/src/nes_training/`),
 stepping `engine-nes` at 60 Hz with ordinary NES controller buttons during
 gameplay (no game modifications; non-1-1 SMB1 starts only write SMB1's three
-level-select bytes during boot, and non-Stage-1 Contra starts only write
-`$0030` once before `level_routine_00` reads the stage header). Headless
-training runs with `VideoOutput::Disabled` and caches per-phase post-boot
+level-select bytes during boot, non-Stage-1 Contra starts only write `$0030`
+once before `level_routine_00` reads the stage header, and non-1-1 SMB2 starts
+only write `$0635/$0531/$04E7/$0629` once on the Character Select screen before
+SMB2 natively initializes the stage). Headless training runs with `VideoOutput::Disabled` and caches per-phase post-boot
 `RollbackSlot` snapshots for fast episode resets, while Training UI replay
 enables `VideoOutput::Enabled` and presents cropped native NES frames
 (`256×224`) alongside the Brain Inspector polar view.
@@ -1090,8 +1091,35 @@ enables `VideoOutput::Enabled` and presents cropped native NES frames
   (`$003B`). Its 10-tier curriculum (`contra-1` through `contra-full-game`)
   covers all 8 stages individually, 2-stage gauntlets across transitions, and a
   full 1-life 8-stage clear (Stages 1 → 8).
+- **`nes-smb2`** targets user-supplied US NTSC *Super Mario Bros. 2* (Mapper 4
+  / MMC3, 128 KiB PRG, 128 KiB CHR-ROM, 8 KiB PRG-RAM `$6000..$7FFF`) `.nes`
+  ROMs—never committed to the repository—supplied via `--rom <PATH>`,
+  `SPACEWARS_NES_SMB2_ROM`, or auto-discovered in `<config-dir>/roms/`. It
+  defaults to population 100 across 4 islands with 6 cases per generation,
+  rotates deterministically across all 4 playable characters (Mario, Princess,
+  Toad, Luigi) by episode seed using real D-pad presses on the Character Select
+  menu, and uses the 4-slot lossless `smb2_controls_v1` profile (`move_x`,
+  `move_y`, `jump`, `action` mapping onto Left/Right, Up/Down for doors/vines/
+  crouch-charge/digging, NES `A`, and NES `B` for pluck/grab/throw/run) paired
+  with `smb2_polar_v1` (`31 + 14` self features encoding carried item, crouch
+  charge, Princess float timer, climbing/ducking/quicksand posture, horizontal
+  vs. vertical area, Subspace/jar state, key possession, boss/crystal/hawkmouth
+  flags, and live character float/jump traits). Its polar sensor projects SMB2's
+  live decoded PRG-RAM tilemap (`$6000..$695F`, plus `$0700..$07EF` in Subspace
+  and jars) using the exact `TileSolidnessTable` across all 16 X/Y scroll
+  phases, alongside pluckable grass, doors, vines, locked doors, bombs, keys,
+  keys/Phanto/crystal/hawkmouth goals, and 9 object slots split by
+  `SpriteFlags46E` into rideable/liftable vs. top-damage hazards and bosses.
+  Multi-area progress credits distinct visited areas, key pickup/unlock, boss
+  HP damage, crystal grab, and stage clears (waiting for `BonusChance` or
+  `GameMilestoneCounter >= 2` so X-3 Birdo hawkmouths advance into the World
+  Boss room rather than early-clearing, while disallowing Warp Jar skips). Its
+  10-tier curriculum (`smb2-1-1` through `smb2-full-game`) covers 1-1, 1-2,
+  1-3, World 1 continuous (1-1 → 1-3), World 2 desert, World 3, World 4 ice,
+  World 5 midgame, Worlds 6–7 lategame, and a full 20-stage (`1-1` → `7-2`)
+  clear.
 - **Live scenario playback:** Saved or promoted C3 brains can drive the live
-  `falling` and `nes` (SMB1 and Contra) client scenarios via
+  `falling` and `nes` (SMB1, Contra, and SMB2) client scenarios via
   `SPACEWARS_FALLING_BRAIN` / `SPACEWARS_NES_BRAIN` or
   `Settings.creature_brains.{falling_brain,nes_brain}`, with immediate human
   controller takeover whenever any button is pressed.

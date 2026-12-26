@@ -25,6 +25,10 @@ pub const CONTRA_PROFILE: &str = "contra_controls_v1";
 pub const CONTRA_SENSES: &str = "contra_polar_v1";
 pub const CONTRA_SLOTS: [&str; 4] = ["move_x", "aim_y", "jump", "fire"];
 
+pub const SMB2_PROFILE: &str = "smb2_controls_v1";
+pub const SMB2_SENSES: &str = "smb2_polar_v1";
+pub const SMB2_SLOTS: [&str; 4] = ["move_x", "move_y", "jump", "action"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrainBinding {
@@ -109,6 +113,14 @@ impl BodyProfile<'static> {
         }
     }
 
+    pub const fn nes_smb2() -> Self {
+        Self {
+            profile: SMB2_PROFILE,
+            senses: SMB2_SENSES,
+            controls: &SMB2_SLOTS,
+        }
+    }
+
     /// Number of actor output slots expected by this body's control decoder,
     /// independent of absent optional actuators (such as `run`/`dive` on NES Falling).
     pub fn action_width(&self) -> usize {
@@ -118,6 +130,7 @@ impl BodyProfile<'static> {
             TANK_PROFILE => TANK_SLOTS.len(),
             SPACELING_PROFILE => SPACELING_SLOTS.len(),
             CONTRA_PROFILE => CONTRA_SLOTS.len(),
+            SMB2_PROFILE => SMB2_SLOTS.len(),
             _ => CREATURE_SLOTS.len(),
         }
     }
@@ -169,6 +182,14 @@ impl BrainBinding {
             profile: CONTRA_PROFILE.into(),
             senses: CONTRA_SENSES.into(),
             required_controls: CONTRA_SLOTS.iter().map(|slot| (*slot).into()).collect(),
+        }
+    }
+
+    pub fn smb2() -> Self {
+        Self {
+            profile: SMB2_PROFILE.into(),
+            senses: SMB2_SENSES.into(),
+            required_controls: SMB2_SLOTS.iter().map(|slot| (*slot).into()).collect(),
         }
     }
 
@@ -494,6 +515,53 @@ impl ContraControls {
     }
 }
 
+/// Lossless 4-slot projection of the NES controller for Super Mario Bros. 2:
+/// horizontal movement, vertical D-pad axis (doors, vines/ladders, jars, and
+/// crouch-charging Super Jump), jump (`A` — jump, Princess float, Luigi flutter),
+/// and action (`B` — run, pull grass/enemies/blocks, dig sand, throw).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Smb2Controls {
+    /// Horizontal D-pad intent in -1000..=1000 (`< -250` Left, `> 250` Right).
+    pub move_x_milli: i16,
+    /// Vertical D-pad intent in -1000..=1000 (`> 250` Up/Door/Climb, `< -250` Down/Crouch/Jar).
+    pub move_y_milli: i16,
+    /// Held above zero (`> 0.0`): NES `A` button (jump, Super Jump, float).
+    pub jump: bool,
+    /// Held above zero (`> 0.0`): NES `B` button (run, grab/pluck, dig, throw).
+    pub action: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Smb2Decision {
+    pub controls: Smb2Controls,
+    pub invalid: bool,
+}
+
+impl Smb2Controls {
+    /// The four signed outputs are post-activation in `[-1, 1]`. Zero is neutral.
+    /// Rejects the entire decision on any malformed slot.
+    pub fn decode(output: &[f32], body: &BodyProfile<'_>) -> Smb2Decision {
+        if body.profile != SMB2_PROFILE
+            || output.len() != SMB2_SLOTS.len()
+            || output.iter().any(|value| !(-1.0..=1.0).contains(value))
+        {
+            return Smb2Decision {
+                invalid: true,
+                ..Default::default()
+            };
+        }
+        Smb2Decision {
+            controls: Self {
+                move_x_milli: (output[0] * 1000.0).round() as i16,
+                move_y_milli: (output[1] * 1000.0).round() as i16,
+                jump: output[2] > 0.0 && body.controls.contains(&"jump"),
+                action: output[3] > 0.0 && body.controls.contains(&"action"),
+            },
+            invalid: false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -765,5 +833,39 @@ mod tests {
         let binding = BrainBinding::contra();
         assert!(binding.bind(&contra).is_ok());
         assert!(binding.bind(&BodyProfile::nes_smb()).is_err());
+    }
+
+    #[test]
+    fn smb2_decode_and_binding_validate_all_four_slots() {
+        let smb2 = BodyProfile::nes_smb2();
+        assert_eq!(
+            Smb2Controls::decode(&[0.0; 4], &smb2),
+            Smb2Decision::default()
+        );
+        let active = Smb2Controls::decode(&[-0.6, 0.8, 0.3, 0.9], &smb2);
+        assert!(!active.invalid);
+        assert_eq!(
+            active.controls,
+            Smb2Controls {
+                move_x_milli: -600,
+                move_y_milli: 800,
+                jump: true,
+                action: true,
+            }
+        );
+        for invalid in [
+            &[0.0, f32::NAN, 0.0, 0.0][..],
+            &[0.0, 0.0, f32::INFINITY, 0.0],
+            &[-1.1, 0.0, 0.0, 0.0],
+            &[0.0, 0.0, 0.0],
+        ] {
+            let decision = Smb2Controls::decode(invalid, &smb2);
+            assert!(decision.invalid);
+            assert_eq!(decision.controls, Smb2Controls::default());
+        }
+        assert!(Smb2Controls::decode(&[0.0; 4], &BodyProfile::nes_contra()).invalid);
+        let binding = BrainBinding::smb2();
+        assert!(binding.bind(&smb2).is_ok());
+        assert!(binding.bind(&BodyProfile::nes_contra()).is_err());
     }
 }

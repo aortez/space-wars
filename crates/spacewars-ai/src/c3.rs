@@ -3,11 +3,12 @@ use crate::model::{MAX_MODEL_BYTES, ModelError};
 use engine_common::brain_controls::{
     BrainBinding, CONTRA_PROFILE, CONTRA_SENSES, CONTRA_SLOTS, CREATURE_PROFILE, CREATURE_SENSES,
     CREATURE_SLOTS, CROW_PROFILE, CROW_SENSES, CROW_SLOTS, SHIP_PROFILE, SHIP_SENSES, SHIP_SLOTS,
-    SPACELING_PROFILE, SPACELING_SENSES, SPACELING_SLOTS, TANK_PROFILE, TANK_SENSES, TANK_SLOTS,
+    SMB2_PROFILE, SMB2_SENSES, SMB2_SLOTS, SPACELING_PROFILE, SPACELING_SENSES, SPACELING_SLOTS,
+    TANK_PROFILE, TANK_SENSES, TANK_SLOTS,
 };
 use engine_rapier::world::polar::policy::{
     CONTRA_EXTRA_FEATURES, CREATURE_SELF_FEATURES, CROW_EXTRA_FEATURES, SHIP_EXTRA_FEATURES,
-    SPACELING_EXTRA_FEATURES, TANK_EXTRA_FEATURES,
+    SMB2_EXTRA_FEATURES, SPACELING_EXTRA_FEATURES, TANK_EXTRA_FEATURES,
 };
 pub use engine_rapier::world::polar::{
     PolarSensor,
@@ -213,6 +214,7 @@ impl C3Lesion {
                 observation.ship_extras[4] = 0.0;
                 observation.ship_extras[12..20].fill(0.0);
                 observation.contra_extras[10] = 0.0;
+                observation.smb2_extras[10..12].fill(0.0);
             }
             Self::None | Self::NoMemory | Self::NoSlowMem | Self::NoFastMem => {}
         }
@@ -245,6 +247,7 @@ enum SensesSchema {
     Spaceling,
     Ship,
     Contra,
+    Smb2,
 }
 
 #[derive(Debug)]
@@ -464,6 +467,8 @@ fn self_width_for_binding(binding: &BrainBinding) -> Option<usize> {
         Some(CREATURE_SELF_FEATURES.len() + SHIP_EXTRA_FEATURES.len())
     } else if binding.profile == CONTRA_PROFILE && binding.senses == CONTRA_SENSES {
         Some(CREATURE_SELF_FEATURES.len() + CONTRA_EXTRA_FEATURES.len())
+    } else if binding.profile == SMB2_PROFILE && binding.senses == SMB2_SENSES {
+        Some(CREATURE_SELF_FEATURES.len() + SMB2_EXTRA_FEATURES.len())
     } else {
         None
     }
@@ -481,6 +486,8 @@ fn shapes_for_binding(binding: &BrainBinding) -> Option<BTreeMap<String, Vec<usi
         SHIP_SLOTS.len()
     } else if binding.profile == CONTRA_PROFILE {
         CONTRA_SLOTS.len()
+    } else if binding.profile == SMB2_PROFILE {
+        SMB2_SLOTS.len()
     } else {
         CREATURE_SLOTS.len()
     };
@@ -618,6 +625,8 @@ impl C3Genome {
             SensesSchema::Ship
         } else if file.binding.senses == CONTRA_SENSES {
             SensesSchema::Contra
+        } else if file.binding.senses == SMB2_SENSES {
+            SensesSchema::Smb2
         } else {
             SensesSchema::Creature
         };
@@ -1137,6 +1146,8 @@ impl C3Genome {
             &SHIP_SLOTS
         } else if file.binding.profile == CONTRA_PROFILE {
             &CONTRA_SLOTS
+        } else if file.binding.profile == SMB2_PROFILE {
+            &SMB2_SLOTS
         } else {
             &["move", "jump"]
         };
@@ -1424,6 +1435,11 @@ impl C3Genome {
             SensesSchema::Contra => {
                 let end = base + CONTRA_EXTRA_FEATURES.len();
                 buf[base..end].copy_from_slice(&observation.contra_extras);
+                &buf[..end]
+            }
+            SensesSchema::Smb2 => {
+                let end = base + SMB2_EXTRA_FEATURES.len();
+                buf[base..end].copy_from_slice(&observation.smb2_extras);
                 &buf[..end]
             }
         }

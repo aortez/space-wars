@@ -3040,10 +3040,11 @@ pub enum CreatureTask {
     NesFalling,
     NesSmb,
     NesContra,
+    NesSmb2,
 }
 
 impl CreatureTask {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::ClockDuck,
         Self::ClockCrow,
         Self::ClockTank,
@@ -3052,6 +3053,7 @@ impl CreatureTask {
         Self::NesFalling,
         Self::NesSmb,
         Self::NesContra,
+        Self::NesSmb2,
     ];
 
     pub const fn slug(self) -> &'static str {
@@ -3064,6 +3066,7 @@ impl CreatureTask {
             Self::NesFalling => "nes-falling",
             Self::NesSmb => "nes-smb",
             Self::NesContra => "nes-contra",
+            Self::NesSmb2 => "nes-smb2",
         }
     }
 
@@ -3077,6 +3080,7 @@ impl CreatureTask {
             Self::NesFalling => "NES Falling",
             Self::NesSmb => "NES Super Mario Bros.",
             Self::NesContra => "NES Contra",
+            Self::NesSmb2 => "NES Super Mario Bros. 2",
         }
     }
 
@@ -3090,6 +3094,7 @@ impl CreatureTask {
             Self::NesFalling => "Falling",
             Self::NesSmb => "SMB",
             Self::NesContra => "Contra",
+            Self::NesSmb2 => "SMB2",
         }
     }
 
@@ -3102,12 +3107,16 @@ impl CreatureTask {
             Self::SpacewarsShip => Self::NesFalling,
             Self::NesFalling => Self::NesSmb,
             Self::NesSmb => Self::NesContra,
-            Self::NesContra => Self::ClockDuck,
+            Self::NesContra => Self::NesSmb2,
+            Self::NesSmb2 => Self::ClockDuck,
         }
     }
 
     pub const fn is_nes(self) -> bool {
-        matches!(self, Self::NesFalling | Self::NesSmb | Self::NesContra)
+        matches!(
+            self,
+            Self::NesFalling | Self::NesSmb | Self::NesContra | Self::NesSmb2
+        )
     }
 
     pub fn parse_slug(value: &str) -> Option<Self> {
@@ -3123,6 +3132,7 @@ impl CreatureTask {
             "nes-falling" | "nes_falling" | "falling" => Some(Self::NesFalling),
             "nes-smb" | "nes_smb" | "smb" | "smb1" | "mario" => Some(Self::NesSmb),
             "nes-contra" | "nes_contra" | "contra" => Some(Self::NesContra),
+            "nes-smb2" | "nes_smb2" | "smb2" | "mario2" => Some(Self::NesSmb2),
             _ => None,
         }
     }
@@ -3137,6 +3147,7 @@ impl CreatureTask {
             Self::NesFalling => brain_controls::BodyProfile::nes_falling(),
             Self::NesSmb => brain_controls::BodyProfile::nes_smb(),
             Self::NesContra => brain_controls::BodyProfile::nes_contra(),
+            Self::NesSmb2 => brain_controls::BodyProfile::nes_smb2(),
         }
     }
 
@@ -3150,6 +3161,7 @@ impl CreatureTask {
             Self::NesFalling => NesFallingCoursePattern::CURRICULUM.len(),
             Self::NesSmb => NesSmbCoursePattern::CURRICULUM.len(),
             Self::NesContra => NesContraCoursePattern::CURRICULUM.len(),
+            Self::NesSmb2 => NesSmb2CoursePattern::CURRICULUM.len(),
         }
     }
 
@@ -3187,6 +3199,10 @@ impl CreatureTask {
                 .into_iter()
                 .map(CoursePattern::NesContra)
                 .collect(),
+            Self::NesSmb2 => NesSmb2CoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::NesSmb2)
+                .collect(),
         }
     }
 
@@ -3202,6 +3218,7 @@ impl CreatureTask {
             Self::NesFalling => CoursePattern::NesFalling(NesFallingCoursePattern::FallingSurvive),
             Self::NesSmb => CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1),
             Self::NesContra => CoursePattern::NesContra(NesContraCoursePattern::ContraStage1),
+            Self::NesSmb2 => CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2_1_1),
         }
     }
 }
@@ -4076,6 +4093,252 @@ impl NesContraCoursePattern {
     }
 }
 
+/// Curriculum tiers for external user-supplied Super Mario Bros. 2 (US NTSC NES)
+/// training across all 20 stages (Worlds 1-1 through 7-2) and all 4 playable
+/// characters rotated deterministically by case seed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NesSmb2CoursePattern {
+    /// Tier 0: World 1-1 (sky drop, door, vine climb, falling logs, Birdo, Crystal, Hawkmouth).
+    #[default]
+    #[serde(rename = "smb2-1-1")]
+    Smb2_1_1,
+    /// Tier 1: World 1-2 (Pidgit flying carpet, key + Phanto + locked door, Birdo).
+    #[serde(rename = "smb2-1-2")]
+    Smb2_1_2,
+    /// Tier 2: World 1-3 (overworld run, Spark fortress climb, Mouser bomb boss).
+    #[serde(rename = "smb2-1-3")]
+    Smb2_1_3,
+    /// Tier 3: World 1 gauntlet (1-1 -> 1-2 -> 1-3 consecutive, warps disallowed).
+    #[serde(rename = "smb2-world1")]
+    Smb2World1,
+    /// Tier 4: World 2 desert stages (2-1..2-3: sand digging, quicksand, Cobrats, Tryclyde).
+    #[serde(rename = "smb2-desert")]
+    Smb2Desert,
+    /// Tier 5: World 3 stages (3-1..3-3: waterfalls, clouds, key fortress, Mouser).
+    #[serde(rename = "smb2-world3")]
+    Smb2World3,
+    /// Tier 6: World 4 ice stages (4-1..4-3: slippery ice, Autobombs, whales, Fryguy).
+    #[serde(rename = "smb2-ice")]
+    Smb2Ice,
+    /// Tier 7: World 5 night stages (5-1..5-3: falling logs, Albatoss, Clawgrip).
+    #[serde(rename = "smb2-midgame")]
+    Smb2MidGame,
+    /// Tier 8: Worlds 6 & 7 late-game stages (6-1..7-2: pyramids, sky climb, Wart's castle).
+    #[serde(rename = "smb2-lategame")]
+    Smb2LateGame,
+    /// Tier 9: Full game warpless run (1-1 through 7-2, all 20 stages).
+    #[serde(rename = "smb2-full-game")]
+    Smb2FullGame,
+}
+
+impl NesSmb2CoursePattern {
+    pub const CURRICULUM: [Self; 10] = [
+        Self::Smb2_1_1,
+        Self::Smb2_1_2,
+        Self::Smb2_1_3,
+        Self::Smb2World1,
+        Self::Smb2Desert,
+        Self::Smb2World3,
+        Self::Smb2Ice,
+        Self::Smb2MidGame,
+        Self::Smb2LateGame,
+        Self::Smb2FullGame,
+    ];
+
+    pub const ALL: [Self; 10] = Self::CURRICULUM;
+
+    /// `WorldStartingLevel` table from US SMB2 (`0..=19` -> Worlds 1-1..7-2).
+    pub const WORLD_STARTING_LEVEL: [u8; 8] = [0, 3, 6, 9, 12, 15, 18, 20];
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::Smb2_1_1 => 0,
+            Self::Smb2_1_2 => 1,
+            Self::Smb2_1_3 => 2,
+            Self::Smb2World1 => 3,
+            Self::Smb2Desert => 4,
+            Self::Smb2World3 => 5,
+            Self::Smb2Ice => 6,
+            Self::Smb2MidGame => 7,
+            Self::Smb2LateGame => 8,
+            Self::Smb2FullGame => 9,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::Smb2_1_1),
+            1 => Some(Self::Smb2_1_2),
+            2 => Some(Self::Smb2_1_3),
+            3 => Some(Self::Smb2World1),
+            4 => Some(Self::Smb2Desert),
+            5 => Some(Self::Smb2World3),
+            6 => Some(Self::Smb2Ice),
+            7 => Some(Self::Smb2MidGame),
+            8 => Some(Self::Smb2LateGame),
+            9 => Some(Self::Smb2FullGame),
+            _ => None,
+        }
+    }
+
+    /// Maps an absolute 0-based SMB2 level index (`0..=19`) to `(world_0based, stage_in_world_0based)`.
+    pub const fn level_to_world_stage(level_idx: u8) -> (u8, u8) {
+        let mut world = 0_usize;
+        while world < 6 && level_idx >= Self::WORLD_STARTING_LEVEL[world + 1] {
+            world += 1;
+        }
+        (world as u8, level_idx - Self::WORLD_STARTING_LEVEL[world])
+    }
+
+    /// 0-based SMB2 level index (`0..=19`, matching `$0531 CurrentLevel`) booted
+    /// for this tier and case seed. Uses an independent SplitMix64 finalizer so
+    /// multi-level tier sampling stays uncorrelated with upstream `seed % mix.len()`.
+    pub const fn start_level_index(self, seed: u64) -> u8 {
+        let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let mixed = z ^ (z >> 31);
+        match self {
+            Self::Smb2_1_1 | Self::Smb2World1 | Self::Smb2FullGame => 0,
+            Self::Smb2_1_2 => 1,
+            Self::Smb2_1_3 => 2,
+            Self::Smb2Desert => 3 + (mixed % 3) as u8,
+            Self::Smb2World3 => 6 + (mixed % 3) as u8,
+            Self::Smb2Ice => 9 + (mixed % 3) as u8,
+            Self::Smb2MidGame => 12 + (mixed % 3) as u8,
+            Self::Smb2LateGame => 15 + (mixed % 5) as u8,
+        }
+    }
+
+    /// 0-based playable SMB2 character (`0` Mario, `1` Princess, `2` Toad, `3` Luigi)
+    /// rotated evenly across seeds using an independent SplitMix64 salt so character
+    /// choice is uncorrelated with stage sampling.
+    pub const fn start_character(seed: u64) -> u8 {
+        let mut z = seed.wrapping_add(0xd1b5_4a32_d192_ed03);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) & 0x03) as u8
+    }
+
+    pub const fn character_name(character: u8) -> &'static str {
+        match character & 0x03 {
+            0 => "Mario",
+            1 => "Princess",
+            2 => "Toad",
+            _ => "Luigi",
+        }
+    }
+
+    pub const fn has_multiple_levels(self) -> bool {
+        matches!(
+            self,
+            Self::Smb2Desert
+                | Self::Smb2World3
+                | Self::Smb2Ice
+                | Self::Smb2MidGame
+                | Self::Smb2LateGame
+        )
+    }
+
+    /// Number of consecutive stages the player must clear to finish an episode on this tier.
+    pub const fn stages_to_clear(self) -> u8 {
+        match self {
+            Self::Smb2World1 => 3,
+            Self::Smb2FullGame => 20,
+            Self::Smb2_1_1
+            | Self::Smb2_1_2
+            | Self::Smb2_1_3
+            | Self::Smb2Desert
+            | Self::Smb2World3
+            | Self::Smb2Ice
+            | Self::Smb2MidGame
+            | Self::Smb2LateGame => 1,
+        }
+    }
+
+    pub const fn visit_ticks(self) -> u64 {
+        match self {
+            Self::Smb2_1_1
+            | Self::Smb2_1_2
+            | Self::Smb2_1_3
+            | Self::Smb2Desert
+            | Self::Smb2World3
+            | Self::Smb2Ice
+            | Self::Smb2MidGame => 10_800,
+            Self::Smb2LateGame => 12_000,
+            Self::Smb2World1 => 25_200,
+            Self::Smb2FullGame => 54_000,
+        }
+    }
+
+    /// Active-play ticks without forward/area/boss progress before timing out.
+    pub const fn stall_ticks(self) -> u64 {
+        720
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Smb2_1_1 => "smb2-1-1",
+            Self::Smb2_1_2 => "smb2-1-2",
+            Self::Smb2_1_3 => "smb2-1-3",
+            Self::Smb2World1 => "smb2-world1",
+            Self::Smb2Desert => "smb2-desert",
+            Self::Smb2World3 => "smb2-world3",
+            Self::Smb2Ice => "smb2-ice",
+            Self::Smb2MidGame => "smb2-midgame",
+            Self::Smb2LateGame => "smb2-lategame",
+            Self::Smb2FullGame => "smb2-full-game",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Smb2_1_1 => "World 1-1 (T0)",
+            Self::Smb2_1_2 => "World 1-2 (T1)",
+            Self::Smb2_1_3 => "World 1-3 (T2)",
+            Self::Smb2World1 => "World 1 1-1..1-3 (T3)",
+            Self::Smb2Desert => "World 2 Desert (T4)",
+            Self::Smb2World3 => "World 3 Skies (T5)",
+            Self::Smb2Ice => "World 4 Ice (T6)",
+            Self::Smb2MidGame => "World 5 Night (T7)",
+            Self::Smb2LateGame => "Worlds 6–7 Late (T8)",
+            Self::Smb2FullGame => "Full Game 1-1..7-2 (T9)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Smb2_1_1 => "1-1",
+            Self::Smb2_1_2 => "1-2",
+            Self::Smb2_1_3 => "1-3",
+            Self::Smb2World1 => "W1",
+            Self::Smb2Desert => "W2",
+            Self::Smb2World3 => "W3",
+            Self::Smb2Ice => "W4",
+            Self::Smb2MidGame => "W5",
+            Self::Smb2LateGame => "W6-7",
+            Self::Smb2FullGame => "Full",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "smb2-1-1" | "smb2_1_1" | "smb2-1" => Some(Self::Smb2_1_1),
+            "smb2-1-2" | "smb2_1_2" | "smb2-2" => Some(Self::Smb2_1_2),
+            "smb2-1-3" | "smb2_1_3" | "smb2-3" => Some(Self::Smb2_1_3),
+            "smb2-world1" | "smb2_world1" | "smb2-w1" => Some(Self::Smb2World1),
+            "smb2-desert" | "smb2_desert" | "smb2-w2" => Some(Self::Smb2Desert),
+            "smb2-world3" | "smb2_world3" | "smb2-w3" => Some(Self::Smb2World3),
+            "smb2-ice" | "smb2_ice" | "smb2-w4" => Some(Self::Smb2Ice),
+            "smb2-midgame" | "smb2_midgame" | "smb2-w5" => Some(Self::Smb2MidGame),
+            "smb2-lategame" | "smb2_lategame" | "smb2-w6-7" => Some(Self::Smb2LateGame),
+            "smb2-full-game" | "smb2_full_game" | "smb2-full" => Some(Self::Smb2FullGame),
+            _ => None,
+        }
+    }
+}
+
 /// Unified course pattern across all creature training tasks.
 /// Uses `#[serde(untagged)]` because each task's pattern slugs are disjoint,
 /// preserving exact wire/checkpoint compatibility for Clock Duck runs.
@@ -4090,6 +4353,7 @@ pub enum CoursePattern {
     NesFalling(NesFallingCoursePattern),
     NesSmb(NesSmbCoursePattern),
     NesContra(NesContraCoursePattern),
+    NesSmb2(NesSmb2CoursePattern),
 }
 
 impl Default for CoursePattern {
@@ -4109,6 +4373,7 @@ impl CoursePattern {
             Self::NesFalling(_) => CreatureTask::NesFalling,
             Self::NesSmb(_) => CreatureTask::NesSmb,
             Self::NesContra(_) => CreatureTask::NesContra,
+            Self::NesSmb2(_) => CreatureTask::NesSmb2,
         }
     }
 
@@ -4122,6 +4387,7 @@ impl CoursePattern {
             Self::NesFalling(p) => p.slug(),
             Self::NesSmb(p) => p.slug(),
             Self::NesContra(p) => p.slug(),
+            Self::NesSmb2(p) => p.slug(),
         }
     }
 
@@ -4135,6 +4401,7 @@ impl CoursePattern {
             Self::NesFalling(p) => p.label(),
             Self::NesSmb(p) => p.label(),
             Self::NesContra(p) => p.label(),
+            Self::NesSmb2(p) => p.label(),
         }
     }
 
@@ -4148,6 +4415,7 @@ impl CoursePattern {
             Self::NesFalling(p) => Some(p.tier()),
             Self::NesSmb(p) => Some(p.tier()),
             Self::NesContra(p) => Some(p.tier()),
+            Self::NesSmb2(p) => Some(p.tier()),
         }
     }
 
@@ -4189,6 +4457,10 @@ impl CoursePattern {
                 Some(p) => Some(Self::NesContra(p)),
                 None => None,
             },
+            CreatureTask::NesSmb2 => match NesSmb2CoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::NesSmb2(p)),
+                None => None,
+            },
         }
     }
 
@@ -4199,6 +4471,7 @@ impl CoursePattern {
             .or_else(|| ClockCrowCoursePattern::parse_slug(value).map(Self::ClockCrow))
             .or_else(|| SpacelingCoursePattern::parse_slug(value).map(Self::Spaceling))
             .or_else(|| NesFallingCoursePattern::parse_slug(value).map(Self::NesFalling))
+            .or_else(|| NesSmb2CoursePattern::parse_slug(value).map(Self::NesSmb2))
             .or_else(|| NesSmbCoursePattern::parse_slug(value).map(Self::NesSmb))
             .or_else(|| NesContraCoursePattern::parse_slug(value).map(Self::NesContra))
             .or_else(|| ClockDuckCoursePattern::parse_slug(value).map(Self::ClockDuck))
@@ -4241,6 +4514,7 @@ impl CoursePattern {
             CreatureTask::NesContra => {
                 NesContraCoursePattern::parse_slug(&lower).map(Self::NesContra)
             }
+            CreatureTask::NesSmb2 => NesSmb2CoursePattern::parse_slug(&lower).map(Self::NesSmb2),
         }
     }
 }

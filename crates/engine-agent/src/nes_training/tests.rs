@@ -1,12 +1,18 @@
 use super::{
-    ContraAdapter, FallingAdapter, NesContraCase, NesEpisode, NesFallingCase, NesSmbCase,
-    SmbAdapter,
+    ContraAdapter, FallingAdapter, NesContraCase, NesEpisode, NesFallingCase, NesSmb2Case,
+    NesSmbCase, Smb2Adapter, SmbAdapter,
     contra::{
         self, bg_collision_code as contra_bg_collision_code, discover_contra_rom_in_dir_matching,
         format_rom_identity as format_contra_rom_identity, is_contra_cartridge,
         verify_rom_identity as verify_contra_rom_identity,
     },
     smb::{self, SmbTileKind},
+    smb2::{
+        self, discover_smb2_rom_in_dir_matching, format_rom_identity as format_smb2_rom_identity,
+        is_smb2_cartridge, is_tile_climbable as smb2_is_tile_climbable,
+        is_tile_solid_all as smb2_is_tile_solid_all, is_tile_solid_top as smb2_is_tile_solid_top,
+        smb2_tile_at, verify_rom_identity as verify_smb2_rom_identity,
+    },
 };
 use crate::{
     creature_task::{CreatureAction, CreatureCase, EpisodeDriver},
@@ -15,8 +21,8 @@ use crate::{
 };
 use engine_common::{
     ClockDuckOutcome, CoursePattern, CreatureTask, NesContraCoursePattern, NesFallingCoursePattern,
-    NesSmbCoursePattern,
-    brain_controls::{ContraControls, CreatureControls},
+    NesSmb2CoursePattern, NesSmbCoursePattern,
+    brain_controls::{ContraControls, CreatureControls, Smb2Controls},
 };
 use engine_nes::{ControllerButtons, VideoOutput, test_rom::NromBuilder};
 use engine_rapier::world::polar::policy::{CreatureObservation, ObjectKind};
@@ -2739,6 +2745,1059 @@ fn contra_real_rom_boots_all_8_stages_and_observes_cleanly() {
     g2.best.validate_replay().unwrap();
     eprintln!(
         "Contra Trainer smoke OK: gen1={:?} gen2={:?} rom_id={:?}",
+        g1.summary().best_terms,
+        g2.summary().best_terms,
+        g2.summary().config.rom_identity
+    );
+}
+
+#[test]
+fn smb2_controls_case_serde_and_curriculum_sampling_cover_all_20_stages_and_4_characters() {
+    let neutral = Smb2Adapter::controls_to_nes_buttons(Smb2Controls::default());
+    assert_eq!(neutral, ControllerButtons::NONE);
+
+    let full = Smb2Adapter::controls_to_nes_buttons(Smb2Controls {
+        move_x_milli: 1000,
+        move_y_milli: 1000,
+        jump: true,
+        action: true,
+    });
+    assert_eq!(
+        full,
+        ControllerButtons::RIGHT
+            | ControllerButtons::UP
+            | ControllerButtons::A
+            | ControllerButtons::B
+    );
+
+    let duck_left = Smb2Adapter::controls_to_nes_buttons(Smb2Controls {
+        move_x_milli: -800,
+        move_y_milli: -600,
+        jump: false,
+        action: false,
+    });
+    assert_eq!(duck_left, ControllerButtons::LEFT | ControllerButtons::DOWN);
+
+    let deadzone = Smb2Adapter::controls_to_nes_buttons(Smb2Controls {
+        move_x_milli: 250,
+        move_y_milli: -250,
+        jump: false,
+        action: false,
+    });
+    assert_eq!(deadzone, ControllerButtons::NONE);
+
+    assert_eq!(NesSmb2CoursePattern::ALL.len(), 10);
+    for (idx, pattern) in NesSmb2CoursePattern::ALL.into_iter().enumerate() {
+        assert_eq!(pattern.tier(), idx as u8);
+        assert_eq!(NesSmb2CoursePattern::from_tier(idx as u8), Some(pattern));
+        let unified = CoursePattern::NesSmb2(pattern);
+        assert_eq!(CoursePattern::parse_slug(pattern.slug()), Some(unified));
+        assert_eq!(unified.task(), CreatureTask::NesSmb2);
+        assert_eq!(unified.curriculum_tier(), Some(idx as u8));
+    }
+
+    // Verify all 20 levels (`0..20`) are covered across the 10 tiers.
+    let mut covered = [false; 20];
+    for pattern in NesSmb2CoursePattern::ALL {
+        for seed in 0..256_u64 {
+            let lvl = pattern.start_level_index(seed);
+            assert!(lvl < 20, "out-of-range SMB2 level index {lvl}");
+            covered[usize::from(lvl)] = true;
+        }
+    }
+    assert!(
+        covered.iter().all(|&c| c),
+        "curriculum tiers must cover all 20 SMB2 levels (covered={covered:?})"
+    );
+    assert_eq!(NesSmb2CoursePattern::level_to_world_stage(0), (0, 0)); // 1-1
+    assert_eq!(NesSmb2CoursePattern::level_to_world_stage(18), (6, 0)); // 7-1
+    assert_eq!(NesSmb2CoursePattern::level_to_world_stage(19), (6, 1)); // 7-2
+
+    // Verify deterministic 4-character rotation covers Mario, Princess, Toad, Luigi.
+    let mut chars = [0_usize; 4];
+    for seed in 0..400_u64 {
+        let ch = NesSmb2CoursePattern::start_character(seed);
+        assert!(ch < 4);
+        chars[usize::from(ch)] += 1;
+    }
+    for (idx, count) in chars.iter().enumerate() {
+        assert!(
+            *count >= 60,
+            "character {idx} ({}) under-represented: {count}/400",
+            NesSmb2CoursePattern::character_name(idx as u8)
+        );
+    }
+
+    // CreatureCase JSON round-trip.
+    let case = CreatureCase::NesSmb2(NesSmb2Case::seeded(
+        99,
+        NesSmb2CoursePattern::Smb2Desert,
+        false,
+    ));
+    let json = serde_json::to_string(&case).unwrap();
+    let decoded: CreatureCase = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, case);
+    assert_eq!(decoded.task(), CreatureTask::NesSmb2);
+}
+
+#[test]
+fn smb2_tile_lookup_solidness_and_16_scroll_phases_cover_horiz_vert_and_subspace() {
+    // 1. Exact TileSolidnessTable checks.
+    assert!(!smb2_is_tile_solid_top(0x00));
+    assert!(!smb2_is_tile_solid_all(0x00));
+    assert!(smb2_is_tile_solid_top(0x12)); // group 0 top-only platform
+    assert!(!smb2_is_tile_solid_all(0x12));
+    assert!(smb2_is_tile_solid_all(0x18)); // group 0 solid all sides
+    assert!(smb2_is_tile_solid_top(0x18));
+    assert!(smb2_is_tile_solid_top(0x60)); // group 1 top-only platform
+    assert!(!smb2_is_tile_solid_all(0x60));
+    assert!(smb2_is_tile_solid_all(0x69)); // group 1 solid block
+    assert!(smb2_is_tile_solid_top(0x91)); // group 2 top-only platform
+    assert!(!smb2_is_tile_solid_all(0x91));
+    assert!(smb2_is_tile_solid_all(0x98)); // group 2 solid all sides
+    assert!(smb2_is_tile_solid_top(0xca)); // group 3 top-only platform
+    assert!(!smb2_is_tile_solid_all(0xca));
+    assert!(smb2_is_tile_solid_all(0xd5)); // group 3 solid all sides
+
+    // Exact 10-entry US NTSC ClimbableTiles membership across all 256 tiles (no `$C1`).
+    let expected_climbable = [
+        0x07_u8, 0x17, 0x80, 0x81, 0x94, 0x95, 0xc2, 0xc3, 0xc4, 0xd4,
+    ];
+    let actual_climbable: Vec<u8> = (0..=255_u8)
+        .filter(|&t| smb2_is_tile_climbable(t))
+        .collect();
+    assert_eq!(
+        actual_climbable, expected_climbable,
+        "ClimbableTiles must match the exact 10-entry US NTSC ROM table"
+    );
+
+    // 2. Horizontal PRG-RAM tilemap lookup (`page * 240 + row * 16 + col`).
+    let mut ram = [0_u8; 2048];
+    let mut prg_ram = [0_u8; 8192];
+    ram[0x00ec] = 1; // horizontal
+    ram[0x053f] = 3; // 4 pages (0..=3)
+    prg_ram[2 * 240 + 10 * 16 + 5] = 0x45;
+    assert_eq!(
+        smb2_tile_at(&ram, &prg_ram, 2 * 256 + 5 * 16 + 4, 10 * 16 + 8),
+        0x45
+    );
+
+    // 3. Vertical PRG-RAM tilemap lookup wraps at 240 px per vertical page.
+    ram[0x00ec] = 0; // vertical
+    ram[0x053f] = 4;
+    prg_ram[3 * 240 + 2 * 16 + 9] = 0x55;
+    assert_eq!(
+        smb2_tile_at(&ram, &prg_ram, 9 * 16 + 2, 3 * 240 + 2 * 16 + 6),
+        0x55
+    );
+
+    // 4. Subspace / Jar reads CPU RAM `$0700..$07EF`.
+    ram[0x0628] = 1; // InSubspaceOrJar
+    ram[0x0700 + 12 * 16 + 7] = 0x44;
+    assert_eq!(smb2_tile_at(&ram, &prg_ram, 7 * 16 + 3, 12 * 16 + 1), 0x44);
+
+    // 5. All 16 sub-tile scroll phases keep visible bottom-edge solid tiles in polar cells.
+    let adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2_1_1);
+    for phase in 0..16_i32 {
+        let mut r = [0_u8; 2048];
+        let p_empty = [0_u8; 8192];
+        r[0x06f3] = 1;
+        r[0x0100] = 0xc0;
+        r[0x04ae] = 1;
+        r[0x00ec] = 0; // vertical so Y scroll phase shifts
+        r[0x053f] = 3;
+        r[0x00ca] = 0;
+        r[0x00cb] = phase as u8;
+        r[0x0428] = 128;
+        r[0x042b] = 160;
+        r[0x0028] = 128;
+        r[0x0032] = (160 + phase) as u8;
+        r[0x04c2] = 0x1f;
+        r[0x054c] = 0xb4_u8;
+        r[0x0557] = 0x18;
+
+        // Place a solid floor row covering screen Y=223 (world Y = 223 + phase).
+        let mut p_solid = p_empty;
+        let wy = 223 + phase;
+        let page = (wy / 240) as usize;
+        let row = ((wy % 240) / 16) as usize;
+        for col in 0..16 {
+            p_solid[page * 240 + row * 16 + col] = 0x69;
+        }
+        assert_eq!(smb2_tile_at(&r, &p_solid, 128, wy), 0x69);
+
+        let mut obs_empty = CreatureObservation::default();
+        let mut obs_solid = CreatureObservation::default();
+        adapter
+            .encode_ram_into(&r, &p_empty, 10, Smb2Controls::default(), &mut obs_empty)
+            .unwrap();
+        adapter
+            .encode_ram_into(&r, &p_solid, 10, Smb2Controls::default(), &mut obs_solid)
+            .unwrap();
+        assert_ne!(
+            obs_empty.geometry.cells, obs_solid.geometry.cells,
+            "bottom-edge terrain at screen Y=223 must appear in cells for vertical phase {phase}"
+        );
+    }
+}
+
+#[test]
+fn smb2_ram_encoding_classifies_sprites_flags46e_items_and_character_traits() {
+    let mut ram = [0_u8; 2048];
+    let mut prg_ram = [0_u8; 8192];
+    ram[0x06f3] = 1; // GameMilestoneCounter
+    ram[0x0100] = 0xc0; // Gameplay
+    ram[0x04ae] = 1; // AreaInitialized
+    ram[0x00ec] = 1; // Horizontal
+    ram[0x053f] = 2; // 3 pages
+    ram[0x008f] = 1; // Princess
+    ram[0x0028] = 80;
+    ram[0x0032] = 160;
+    ram[0x0428] = 80;
+    ram[0x042b] = 160;
+    ram[0x009c] = 1; // HoldingItem (carrying slot 4, not slot 0)
+    ram[0x042d] = 4; // CarriedObjIndex
+    ram[0x009d] = 1; // Facing right
+    ram[0x04c2] = 0x1f; // 2 HP
+    ram[0x04c9] = 45; // Float timer remaining
+    ram[0x04ca] = 60; // Full crouch charge
+    ram[0x054c] = 0xb4_u8; // Jump
+    ram[0x0553] = 90; // Princess JumpFloatLength
+    ram[0x0557] = 0x18; // Run speed
+    ram[0x04b5] = 12; // Hawkmouth open
+    ram[0x04b8] = 1; // BossBeaten
+
+    // Slot 0: Rideable Shyguy (`$01`, flags46E = 0x00 -> rideable & liftable -> OtherSolid)
+    ram[0x0051] = 1;
+    ram[0x0090] = 0x01;
+    ram[0x0029] = 140;
+    ram[0x0033] = 160;
+    ram[0x046e] = 0x00;
+
+    // Slot 1: Top-damage spiky enemy (`$06` Pokey, flags46E = 0x01 -> Sun hazard)
+    ram[0x0051 + 1] = 1;
+    ram[0x0090 + 1] = 0x06;
+    ram[0x0029 + 1] = 176;
+    ram[0x0033 + 1] = 160;
+    ram[0x046e + 1] = 0x01;
+
+    // Slot 2: Key (`$3D` -> Planet pickup)
+    ram[0x0051 + 2] = 1;
+    ram[0x0090 + 2] = 0x3d;
+    ram[0x0029 + 2] = 112;
+    ram[0x0033 + 2] = 144;
+
+    // Slot 3: Crystal Ball (`$44` -> ClockExit goal)
+    ram[0x0051 + 3] = 1;
+    ram[0x0090 + 3] = 0x44;
+    ram[0x0029 + 3] = 208;
+    ram[0x0033 + 3] = 160;
+
+    // Climbable vine tile (`$80` -> ClockEntrance).
+    prg_ram[10 * 16 + 4] = 0x80;
+
+    let adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2_1_1);
+    let mut obs = CreatureObservation::default();
+    adapter
+        .encode_ram_into(
+            &ram,
+            &prg_ram,
+            60,
+            Smb2Controls {
+                move_x_milli: 1000,
+                move_y_milli: -500,
+                jump: true,
+                action: false,
+            },
+            &mut obs,
+        )
+        .unwrap();
+
+    assert!((obs.self_goal[27] - 1.0).abs() < 1e-4);
+    assert!((obs.self_goal[28] + 0.5).abs() < 1e-4);
+    assert_eq!(obs.self_goal[29], 1.0);
+    assert_eq!(obs.self_goal[30], 0.0);
+
+    assert_eq!(obs.smb2_extras[0], 1.0); // holding_item
+    assert_eq!(obs.smb2_extras[1], 1.0); // crouch_charge
+    assert!((obs.smb2_extras[2] - 0.5).abs() < 1e-4); // float_remaining
+    assert_eq!(obs.smb2_extras[6], 1.0); // is_horizontal
+    assert_eq!(obs.smb2_extras[10], 1.0); // boss_beaten
+    assert_eq!(obs.smb2_extras[11], 1.0); // hawkmouth_open
+    assert_eq!(obs.smb2_extras[12], 1.0); // Princess char_float_ability
+    assert_eq!(obs.smb2_extras[13], 1.0); // facing_x right
+
+    let present: Vec<_> = obs.objects.iter().filter(|r| r[0] > 0.5).collect();
+    assert!(
+        present
+            .iter()
+            .any(|r| r[ObjectKind::OtherSolid as usize] > 0.5),
+        "rideable Shyguy must encode as OtherSolid"
+    );
+    assert!(
+        present
+            .iter()
+            .any(|r| r[ObjectKind::Sun as usize] > 0.5 && r[16] > 0.5),
+        "top-damage enemy (`flags46E & 1`) must encode as Sun hazard"
+    );
+    assert!(
+        present.iter().any(|r| r[ObjectKind::Planet as usize] > 0.5),
+        "Key must encode as Planet pickup"
+    );
+    assert!(
+        present
+            .iter()
+            .any(|r| r[ObjectKind::ClockExit as usize] > 0.5),
+        "Crystal Ball must encode as ClockExit"
+    );
+    assert!(
+        present
+            .iter()
+            .any(|r| r[ObjectKind::ClockEntrance as usize] > 0.5),
+        "Climbable vine must encode as ClockEntrance"
+    );
+
+    // Dead-frame `$FF` PlayerHealth underflow must clamp to 0.0 rather than 1.0.
+    ram[0x04c2] = 0xff;
+    ram[0x009d] = 0; // facing left
+    let mut obs_dead_hp = CreatureObservation::default();
+    adapter
+        .encode_ram_into(
+            &ram,
+            &prg_ram,
+            61,
+            Smb2Controls::default(),
+            &mut obs_dead_hp,
+        )
+        .unwrap();
+    assert_eq!(
+        obs_dead_hp.self_goal[17], 0.0,
+        "dead $FF health must clamp to 0.0"
+    );
+    assert_eq!(
+        obs_dead_hp.smb2_extras[13], -1.0,
+        "PlayerDirection=0 is facing left"
+    );
+}
+
+#[test]
+fn smb2_progress_tracks_areas_anti_bounce_boss_x3_non_early_clear_and_warp_disallow() {
+    let mut ram = [0_u8; 2048];
+    let prg_ram = [0_u8; 8192];
+    ram[0x06f3] = 1; // GameMilestoneCounter
+    ram[0x0100] = 0xc0; // Gameplay
+    ram[0x04ae] = 1; // AreaInitialized
+    ram[0x04ed] = 2; // ExtraLives
+    ram[0x0531] = 2; // Level 2 = World 1-3 (has Birdo -> Mouser!)
+    ram[0x0532] = 0; // Area 0
+    ram[0x00ec] = 1; // horizontal
+    ram[0x053f] = 4;
+    ram[0x0028] = 32;
+    ram[0x0032] = 160;
+    ram[0x0428] = 32;
+    ram[0x042b] = 160;
+
+    let mut adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2_1_3);
+    adapter.reset_from_ram(&ram, &prg_ram);
+
+    // Move right and transition into Area 1 -> earns area bonus.
+    ram[0x0014] = 2;
+    let p_a0 = adapter.update_from_ram(&ram, &prg_ram, 100);
+    ram[0x0532] = 1; // Area 1
+    ram[0x0014] = 0;
+    let p_a1 = adapter.update_from_ram(&ram, &prg_ram, 120);
+    assert!(
+        (p_a1.crossings, p_a1.crossing_milli) > (p_a0.crossings, p_a0.crossing_milli),
+        "entering a new main area must advance progress"
+    );
+
+    // Bouncing back to Area 0, walking around, and re-entering Area 1 must NOT farm progress!
+    ram[0x0532] = 0;
+    ram[0x0014] = 1;
+    let _ = adapter.update_from_ram(&ram, &prg_ram, 130);
+    ram[0x0014] = 2;
+    let _ = adapter.update_from_ram(&ram, &prg_ram, 135);
+    ram[0x0532] = 1;
+    ram[0x0014] = 0;
+    let p_bounce = adapter.update_from_ram(&ram, &prg_ram, 140);
+    assert_eq!(
+        (p_bounce.crossings, p_bounce.crossing_milli),
+        (p_a1.crossings, p_a1.crossing_milli),
+        "re-entering and re-walking already-visited areas must not farm area bonuses or travel progress"
+    );
+
+    // On 1-3, Birdo defeat + Crystal pickup (`$04B5 > 0`) + HawkmouthClosing (`$04B4 = 1`)
+    // leads into Mouser's World Boss room, NOT stage clear, and MUST NOT suppress Mouser HP credit!
+    ram[0x0051] = 1;
+    ram[0x0090] = 0x1c; // Enemy_Birdo
+    ram[0x0465] = 2;
+    let _ = adapter.update_from_ram(&ram, &prg_ram, 150);
+    ram[0x0465] = 0;
+    let _ = adapter.update_from_ram(&ram, &prg_ram, 160);
+    ram[0x0051] = 0;
+    ram[0x04b8] = 1; // BossBeaten (Birdo)
+    ram[0x04b5] = 16; // Crystal grabbed / Hawkmouth open
+    let _ = adapter.update_from_ram(&ram, &prg_ram, 180);
+    ram[0x04b4] = 1; // HawkmouthClosing
+    ram[0x0627] = 1; // DoAreaTransition
+    let p_hawk = adapter.update_from_ram(&ram, &prg_ram, 200);
+    assert_eq!(
+        p_hawk.outcome, None,
+        "X-3 Birdo Hawkmouth transition into World Boss room must NOT early-clear"
+    );
+
+    // Enter Mouser boss room (Area 2) AFTER grabbing the crystal and deal hits over >stall_ticks:
+    // every single hit must strictly advance progress (crystal must not mask World Boss credit).
+    ram[0x04b4] = 0;
+    ram[0x04b5] = 0;
+    ram[0x04b8] = 0;
+    ram[0x0627] = 0;
+    ram[0x0532] = 2;
+    ram[0x0051] = 1; // Alive
+    ram[0x0090] = 0x1d; // Enemy_Mouser boss
+    ram[0x0465] = 2; // 3 hits remaining (2 -> 1 -> 0 -> dead)
+    let mut prev_prog = {
+        let p = adapter.update_from_ram(&ram, &prg_ram, 250);
+        (p.crossings, p.crossing_milli)
+    };
+    let mut tick = 250_u64;
+    for hp in [1_u8, 0] {
+        for _ in 0..250 {
+            tick += 1;
+            let mid = adapter.update_from_ram(&ram, &prg_ram, tick);
+            assert_eq!(mid.outcome, None, "active boss fight must not stall");
+        }
+        tick += 1;
+        ram[0x0465] = hp;
+        let hit = adapter.update_from_ram(&ram, &prg_ram, tick);
+        let cur_prog = (hit.crossings, hit.crossing_milli);
+        assert!(
+            cur_prog > prev_prog,
+            "Mouser HP drop to {hp} after Crystal pickup must strictly advance progress ({prev_prog:?} -> {cur_prog:?})"
+        );
+        prev_prog = cur_prog;
+    }
+
+    // Defeating Mouser awards the boss-beaten bonus, and true stage clear increments durable
+    // `CharacterLevelsCompleted` (`$062D..$0630`) even when transient `GameMode` is already 0!
+    ram[0x0051] = 0;
+    ram[0x04b8] = 1; // BossBeaten
+    let p_mouser_dead = adapter.update_from_ram(&ram, &prg_ram, tick + 10);
+    assert!(
+        (p_mouser_dead.crossings, p_mouser_dead.crossing_milli) > prev_prog,
+        "Mouser defeat must advance progress"
+    );
+    ram[0x04ec] = 0; // GameMode already cleared within the frame!
+    ram[0x062d] = 1; // CharacterLevelsCompleted[Mario] incremented by EndOfLevel
+    let cleared = adapter.update_from_ram(&ram, &prg_ram, tick + 20);
+    assert_eq!(
+        cleared.outcome,
+        Some(ClockDuckOutcome::Exited),
+        "durable CharacterLevelsCompleted increment must credit stage clear even with GameMode==0"
+    );
+
+    // Warp Jar disallow: (a) persistent jar descent (`PlayerState==4 && InJarType==0`) terminates
+    // immediately as TimedOut, and (b) an unexpected level jump without clear evidence also does.
+    let mut warp_ram = [0_u8; 2048];
+    warp_ram[0x06f3] = 1;
+    warp_ram[0x0100] = 0xc0;
+    warp_ram[0x04ae] = 1;
+    warp_ram[0x04ed] = 2;
+    warp_ram[0x0531] = 1; // 1-2
+    let mut warp_adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2World1);
+    warp_adapter.reset_from_ram(&warp_ram, &prg_ram);
+    warp_ram[0x0050] = 4; // PlayerState_GoingDownJar
+    warp_ram[0x04ee] = 0; // InJarType == 0 (Warp Jar)
+    let warped_jar = warp_adapter.update_from_ram(&warp_ram, &prg_ram, 50);
+    assert_eq!(
+        warped_jar.outcome,
+        Some(ClockDuckOutcome::TimedOut),
+        "entering a Warp Jar (`PlayerState==4 && InJarType==0`) must terminate as TimedOut"
+    );
+
+    let mut jump_ram = [0_u8; 2048];
+    jump_ram[0x06f3] = 1;
+    jump_ram[0x0100] = 0xc0;
+    jump_ram[0x04ae] = 1;
+    jump_ram[0x04ed] = 2;
+    jump_ram[0x0531] = 1; // 1-2
+    let mut jump_adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2World1);
+    jump_adapter.reset_from_ram(&jump_ram, &prg_ram);
+    jump_ram[0x0531] = 9; // warped directly to 4-1 without CharacterLevelsCompleted advancing!
+    let warped_jump = jump_adapter.update_from_ram(&jump_ram, &prg_ram, 60);
+    assert_eq!(
+        warped_jump.outcome,
+        Some(ClockDuckOutcome::TimedOut),
+        "unexpected level change without verified clear evidence must terminate as TimedOut"
+    );
+}
+
+#[test]
+fn smb2_fryguy_split_and_wart_hp_and_live_area_refresh_and_dynamic_goal_work() {
+    let prg_ram = [0_u8; 8192];
+
+    // 1. Fryguy (`0x2A` main -> `0x2B` 4 split flames): every single hit on main Fryguy AND
+    //    every single extinguished split flame (`$04F8`: 3 -> 2 -> 1 -> 0 -> dead) must advance
+    //    progress without double-counting the 4 `0x2B` sprites alongside `$04F8`.
+    let mut ram = [0_u8; 2048];
+    ram[0x06f3] = 1;
+    ram[0x0100] = 0xc0;
+    ram[0x04ae] = 1;
+    ram[0x04ed] = 2;
+    ram[0x0531] = 11; // 4-3
+    ram[0x0532] = 4;
+    ram[0x0051] = 1;
+    ram[0x0090] = 0x2a; // Enemy_Fryguy main
+    ram[0x0465] = 4; // 5 hits remaining (4..=0)
+    let mut fry_adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2Ice);
+    fry_adapter.reset_from_ram(&ram, &prg_ram);
+    let mut prev = {
+        let p = fry_adapter.update_from_ram(&ram, &prg_ram, 10);
+        (p.crossings, p.crossing_milli)
+    };
+    for (step, hp) in [3_u8, 2, 1, 0].into_iter().enumerate() {
+        ram[0x0465] = hp;
+        let p = fry_adapter.update_from_ram(&ram, &prg_ram, 20 + step as u64 * 10);
+        let cur = (p.crossings, p.crossing_milli);
+        assert!(cur > prev, "Fryguy main HP {hp} must advance progress");
+        prev = cur;
+    }
+    // Split into 4 `FryguySplit` (`0x2B`) sprites with EnemyHP=0 and `FryguySplitFlames` (`$04F8`) = 3.
+    for slot in 0..4 {
+        ram[0x0051 + slot] = 1;
+        ram[0x0090 + slot] = 0x2b;
+        ram[0x0465 + slot] = 0;
+    }
+    ram[0x04f8] = 3; // 4 flames remaining (`3 + 1`)
+    let p_split = fry_adapter.update_from_ram(&ram, &prg_ram, 80);
+    let cur = (p_split.crossings, p_split.crossing_milli);
+    assert!(
+        cur > prev,
+        "completing Fryguy main phase into split must advance progress"
+    );
+    prev = cur;
+    for (idx, rem_flames) in [2_u8, 1, 0].into_iter().enumerate() {
+        ram[0x0051 + idx] = 0; // flame extinguished
+        ram[0x04f8] = rem_flames;
+        let p = fry_adapter.update_from_ram(&ram, &prg_ram, 100 + idx as u64 * 20);
+        let cur = (p.crossings, p.crossing_milli);
+        assert!(
+            cur > prev,
+            "extinguishing Fryguy split flame (FryguySplitFlames={rem_flames}) must strictly advance progress ({prev:?} -> {cur:?})"
+        );
+        prev = cur;
+    }
+
+    // 2. Wart (`0x2C`): native initial `EnemyHP = 6`, dies when `EnemyHP == 0`.
+    let mut wart_ram = [0_u8; 2048];
+    wart_ram[0x06f3] = 1;
+    wart_ram[0x0100] = 0xc0;
+    wart_ram[0x04ae] = 1;
+    wart_ram[0x04ed] = 2;
+    wart_ram[0x0531] = 19; // 7-2
+    wart_ram[0x0532] = 5;
+    wart_ram[0x0051] = 1;
+    wart_ram[0x0090] = 0x2c; // Enemy_Wart
+    wart_ram[0x0465] = 6;
+    let mut wart_adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2LateGame);
+    wart_adapter.reset_from_ram(&wart_ram, &prg_ram);
+    let mut w_prev = {
+        let p = wart_adapter.update_from_ram(&wart_ram, &prg_ram, 10);
+        (p.crossings, p.crossing_milli)
+    };
+    for hp in (0..6_u8).rev() {
+        wart_ram[0x0465] = hp;
+        let p = wart_adapter.update_from_ram(&wart_ram, &prg_ram, 20 + u64::from(6 - hp) * 10);
+        let cur = (p.crossings, p.crossing_milli);
+        assert!(
+            cur > w_prev,
+            "Wart HP drop to {hp} must strictly advance progress ({w_prev:?} -> {cur:?})"
+        );
+        w_prev = cur;
+    }
+
+    // 3. `sync_live_area_from_ram` updates area exits cleanly for live play (N1).
+    let mut live_ram = [0_u8; 2048];
+    let mut live_prg = [0_u8; 8192];
+    live_ram[0x06f3] = 1;
+    live_ram[0x0100] = 0xc0;
+    live_ram[0x04ae] = 1;
+    live_ram[0x00ec] = 1;
+    live_ram[0x053f] = 1;
+    live_ram[0x0532] = 0; // Area 0: door on the left (col 1, x=24)
+    live_ram[0x0028] = 160;
+    live_ram[0x0032] = 160;
+    live_ram[0x0428] = 160;
+    live_ram[0x042b] = 160;
+    live_ram[0x04c2] = 0x1f;
+    live_ram[0x054c] = 0xb4_u8;
+    live_ram[0x0557] = 0x18;
+    live_prg[10 * 16 + 1] = 0x51; // door to the left of player
+    let mut live_adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2_1_1);
+    live_adapter.reset_from_ram(&live_ram, &live_prg);
+    let mut obs_a0 = CreatureObservation::default();
+    live_adapter
+        .encode_ram_into(
+            &live_ram,
+            &live_prg,
+            1,
+            Smb2Controls::default(),
+            &mut obs_a0,
+        )
+        .unwrap();
+    assert!(obs_a0.self_goal[0] < 0.0, "Area 0 door is to the left");
+
+    // Transition to Area 1 where the door is to the right (page 1 col 12, x=456).
+    live_prg.fill(0);
+    live_prg[240 + 10 * 16 + 12] = 0x51;
+    live_ram[0x0532] = 1;
+    live_adapter.sync_live_area_from_ram(&live_ram, &live_prg);
+    let mut obs_a1 = CreatureObservation::default();
+    live_adapter
+        .encode_ram_into(
+            &live_ram,
+            &live_prg,
+            2,
+            Smb2Controls::default(),
+            &mut obs_a1,
+        )
+        .unwrap();
+    assert!(
+        obs_a1.self_goal[0] > 0.0,
+        "sync_live_area_from_ram must refresh goal to point right in Area 1 (got {})",
+        obs_a1.self_goal[0]
+    );
+}
+
+#[test]
+fn smb2_rom_detection_and_identity_verification_work() {
+    use engine_nes::CartridgeImage;
+
+    // Build a valid synthetic US NTSC SMB2 (Mapper 4 / MMC3, 128 KiB PRG, 128 KiB CHR)
+    // carrying both PRG bank F signatures.
+    let mut bytes = vec![0_u8; 16 + 131_072 + 131_072];
+    bytes[0..4].copy_from_slice(b"NES\x1a");
+    bytes[4] = 8; // 8 * 16 KiB = 128 KiB PRG
+    bytes[5] = 16; // 16 * 8 KiB = 128 KiB CHR
+    bytes[6] = 0x40; // Mapper 4 (MMC3)
+    bytes[16 + 0x1e012..16 + 0x1e01a]
+        .copy_from_slice(&[0x00, 0x03, 0x06, 0x09, 0x0c, 0x0f, 0x12, 0x14]);
+    bytes[16 + 0x1f64e..16 + 0x1f65a].copy_from_slice(&[
+        0x01, 0x43, 0x80, 0xc0, 0x12, 0x60, 0x91, 0xca, 0x18, 0x69, 0x98, 0xd5,
+    ]);
+
+    let img = Arc::new(CartridgeImage::parse(&bytes).unwrap());
+    assert!(is_smb2_cartridge(&img, None));
+
+    // A generic Mapper 4 cartridge without SMB2 signatures is rejected even if named `smb2.nes`.
+    let mut other = bytes.clone();
+    other[16 + 0x1f64e..16 + 0x1f65a].fill(0);
+    let other_img = CartridgeImage::parse(&other).unwrap();
+    assert!(!is_smb2_cartridge(&other_img, Some("smb3.nes")));
+    assert!(!is_smb2_cartridge(&other_img, Some("smb2.nes")));
+
+    let id = format_smb2_rom_identity(img.identity());
+    assert!(verify_smb2_rom_identity(&img, &id).is_ok());
+    assert!(verify_smb2_rom_identity(&img, "262160:0000000000000000").is_err());
+
+    let dir = tempfile::tempdir().unwrap();
+    let fake_path = dir.path().join("fake_smb2.nes");
+    std::fs::write(&fake_path, &other).unwrap();
+    assert!(
+        smb2::resolve_rom_for_run_in_dir(Some(&fake_path), None, None, None).is_err(),
+        "blank Mapper 4 ROM must be rejected as an explicit SMB2 ROM"
+    );
+
+    let falling_path = dir.path().join("falling.nes");
+    std::fs::write(&falling_path, scenario_falling::FALLING_ROM).unwrap();
+    assert!(
+        smb2::resolve_rom_for_run_in_dir(Some(&falling_path), None, None, None).is_err(),
+        "Mapper 0 ROM must be rejected as an explicit SMB2 ROM"
+    );
+
+    std::fs::write(dir.path().join("smb2.nes"), &bytes).unwrap();
+    let found = discover_smb2_rom_in_dir_matching(dir.path(), Some(&id)).unwrap();
+    assert_eq!(format_smb2_rom_identity(found.identity()), id);
+}
+
+#[test]
+fn smb2_progress_percent_is_order_invariant_and_accounts_for_review_slots() {
+    use crate::remote::catalog::continuous_progress_percent_from_terms;
+
+    let mix_a = [
+        CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2_1_1),
+        CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2FullGame),
+    ];
+    let mix_b = [
+        CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2FullGame),
+        CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2_1_1),
+    ];
+    let terms = [0.0, 14.0, 0.0, 0.0, 0.0, 1200.0];
+    let pct_a = continuous_progress_percent_from_terms(
+        CreatureTask::NesSmb2,
+        2,
+        None,
+        &mix_a,
+        false,
+        terms,
+        0.95,
+    );
+    let pct_b = continuous_progress_percent_from_terms(
+        CreatureTask::NesSmb2,
+        2,
+        None,
+        &mix_b,
+        false,
+        terms,
+        0.95,
+    );
+    assert!(
+        (pct_a - pct_b).abs() < 1e-9,
+        "mixed SMB2 progress must be order-invariant ({pct_a} vs {pct_b})"
+    );
+
+    // T3 World 1 (cases=6: 4 primary 3-stage [84] + 2 review 1-stage [14] = 98 total legs).
+    let t3_pct = continuous_progress_percent_from_terms(
+        CreatureTask::NesSmb2,
+        6,
+        Some(3),
+        &[CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2World1)],
+        true,
+        [0.0, 49.0, 0.0, 0.0, 0.0, 3000.0],
+        0.95,
+    );
+    assert!(
+        (t3_pct - 50.0).abs() < 0.1,
+        "T3 World 1 with 49/98 expected legs should report 50%, got {t3_pct:.2}%"
+    );
+
+    // T9 Full Game (cases=6: 4*140 + 1*7 + mean(7,7,7,21,7,7,7,7)=8.75 -> 575.75 total legs).
+    let t9_pct = continuous_progress_percent_from_terms(
+        CreatureTask::NesSmb2,
+        6,
+        Some(9),
+        &[CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2FullGame)],
+        true,
+        [0.0, 287.875, 0.0, 0.0, 0.0, 6000.0],
+        0.95,
+    );
+    assert!(
+        (t9_pct - 50.0).abs() < 0.1,
+        "T9 Full Game with 287.875/575.75 expected legs should report 50%, got {t9_pct:.2}%"
+    );
+
+    // Tier 1 with cases=8 and cases=32 (multiple review slots -> all review Tier 0):
+    // every slot is 1 stage (7 legs), so 50% of 7*cases must report exactly 50% (N4 regression).
+    for cases in [8_usize, 32] {
+        let half_legs = 3.5 * cases as f64;
+        let smb2_t1 = continuous_progress_percent_from_terms(
+            CreatureTask::NesSmb2,
+            cases,
+            Some(1),
+            &[CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2_1_2)],
+            true,
+            [0.0, half_legs, 0.0, 0.0, 0.0, 1200.0],
+            0.95,
+        );
+        assert!(
+            (smb2_t1 - 50.0).abs() < 0.1,
+            "SMB2 Tier 1 with cases={cases} and half legs must report 50%, got {smb2_t1:.2}%"
+        );
+        let contra_t1 = continuous_progress_percent_from_terms(
+            CreatureTask::NesContra,
+            cases,
+            Some(1),
+            &[CoursePattern::NesContra(
+                NesContraCoursePattern::ContraStage2,
+            )],
+            true,
+            [0.0, half_legs, 0.0, 0.0, 0.0, 1200.0],
+            0.95,
+        );
+        assert!(
+            (contra_t1 - 50.0).abs() < 0.1,
+            "Contra Tier 1 with cases={cases} and half legs must report 50%, got {contra_t1:.2}%"
+        );
+    }
+}
+
+#[test]
+#[ignore = "Requires external local US NTSC smb2.nes ROM"]
+fn smb2_real_rom_boots_all_20_stages_and_4_characters_and_trains_cleanly() {
+    let rom = smb2::resolve_rom().expect("local smb2.nes ROM available");
+
+    // Pick one seed per character (`0..4`) so we verify Mario, Princess, Toad, and Luigi.
+    let mut char_seeds = [0_u64; 4];
+    for target_ch in 0..4_u8 {
+        char_seeds[usize::from(target_ch)] = (1..10_000_u64)
+            .find(|&s| NesSmb2CoursePattern::start_character(s) == target_ch)
+            .expect("seed for character");
+    }
+
+    // Boot every single one of SMB2's 20 stages (`1-1` through `7-2`) across all 4 heroes!
+    let stage_patterns: [(u8, NesSmb2CoursePattern); 20] = [
+        (0, NesSmb2CoursePattern::Smb2_1_1),
+        (1, NesSmb2CoursePattern::Smb2_1_2),
+        (2, NesSmb2CoursePattern::Smb2_1_3),
+        (3, NesSmb2CoursePattern::Smb2Desert),
+        (4, NesSmb2CoursePattern::Smb2Desert),
+        (5, NesSmb2CoursePattern::Smb2Desert),
+        (6, NesSmb2CoursePattern::Smb2World3),
+        (7, NesSmb2CoursePattern::Smb2World3),
+        (8, NesSmb2CoursePattern::Smb2World3),
+        (9, NesSmb2CoursePattern::Smb2Ice),
+        (10, NesSmb2CoursePattern::Smb2Ice),
+        (11, NesSmb2CoursePattern::Smb2Ice),
+        (12, NesSmb2CoursePattern::Smb2MidGame),
+        (13, NesSmb2CoursePattern::Smb2MidGame),
+        (14, NesSmb2CoursePattern::Smb2MidGame),
+        (15, NesSmb2CoursePattern::Smb2LateGame),
+        (16, NesSmb2CoursePattern::Smb2LateGame),
+        (17, NesSmb2CoursePattern::Smb2LateGame),
+        (18, NesSmb2CoursePattern::Smb2LateGame),
+        (19, NesSmb2CoursePattern::Smb2LateGame),
+    ];
+
+    for (idx, (level_idx, pattern)) in stage_patterns.into_iter().enumerate() {
+        let target_char = (idx % 4) as u8;
+        let seed = (1..100_000_u64)
+            .find(|&s| {
+                pattern.start_level_index(s) == level_idx
+                    && NesSmb2CoursePattern::start_character(s) == target_char
+            })
+            .unwrap_or_else(|| panic!("seed for level {level_idx} char {target_char}"));
+        let (world, rel) = NesSmb2CoursePattern::level_to_world_stage(level_idx);
+        let video = if level_idx == 0 {
+            VideoOutput::Enabled
+        } else {
+            VideoOutput::Disabled
+        };
+        let case = NesSmb2Case::seeded(seed, pattern, false);
+        let mut ep =
+            NesEpisode::new_smb2_with_rom(case, EpisodeDriver::Scripted, video, Arc::clone(&rom))
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "SMB2 {}-{} ({}) failed to boot: {e}",
+                        world + 1,
+                        rel + 1,
+                        NesSmb2CoursePattern::character_name(target_char)
+                    )
+                });
+
+        assert!(
+            ep.controls_active(),
+            "SMB2 {}-{} should hand over in active play",
+            world + 1,
+            rel + 1
+        );
+        let ram = ep.machine().bus().ram();
+        assert_eq!(ram[0x0531], level_idx, "CurrentLevel mismatch");
+        assert_eq!(ram[0x0635], world, "CurrentWorld mismatch");
+        assert_eq!(ram[0x008f] & 0x03, target_char, "CurrentCharacter mismatch");
+        if level_idx == 0 {
+            assert!(ep.native_video_frame().is_some());
+        }
+
+        let mut obs = CreatureObservation::default();
+        ep.observation_into(&mut obs).unwrap();
+        let active_cells = obs.geometry.cells.iter().filter(|c| c[0] > 0.0).count();
+        let hit_rays = obs.geometry.rays.iter().filter(|r| r[0] > 0.5).count();
+        if target_char == 1 {
+            assert!(
+                obs.smb2_extras[12] > 0.5,
+                "Princess must report non-zero char_float_ability (got {})",
+                obs.smb2_extras[12]
+            );
+        } else {
+            assert_eq!(
+                obs.smb2_extras[12], 0.0,
+                "Non-Princess character must report 0 char_float_ability"
+            );
+        }
+
+        let mut last_prog = ep.progress();
+        let mut peak_rays = hit_rays;
+        let mut peak_cells = active_cells;
+        for _ in 0..180 {
+            last_prog = ep.step_headless_action(CreatureAction::Smb2(Smb2Controls::default()));
+            if last_prog.outcome.is_some() {
+                break;
+            }
+            ep.observation_into(&mut obs).unwrap();
+            peak_rays = peak_rays.max(obs.geometry.rays.iter().filter(|r| r[0] > 0.5).count());
+            peak_cells = peak_cells.max(obs.geometry.cells.iter().filter(|c| c[0] > 0.0).count());
+        }
+        assert!(
+            peak_rays > 0 && peak_cells > 0,
+            "SMB2 {}-{} polar sensor should see terrain during early play (peak_cells={peak_cells}, peak_rays={peak_rays})",
+            world + 1,
+            rel + 1
+        );
+        eprintln!(
+            "SMB2 {}-{} ({:8}) OK: cells={peak_cells:4} rays={peak_rays:3}/128 horiz={} tick={} xng={} milli={} outcome={:?}",
+            world + 1,
+            rel + 1,
+            NesSmb2CoursePattern::character_name(target_char),
+            obs.smb2_extras[6],
+            last_prog.tick,
+            last_prog.crossings,
+            last_prog.crossing_milli,
+            last_prog.outcome,
+        );
+    }
+
+    // Real-ROM transition regressions (B1/B2/B3/N5):
+    // 1. Single-stage 1-1 native EndOfLevel (transient GameMode==3 cleared mid-frame) -> Exited!
+    {
+        let case = NesSmb2Case::seeded(1, NesSmb2CoursePattern::Smb2_1_1, false);
+        let mut ep = NesEpisode::new_smb2_with_rom(
+            case,
+            EpisodeDriver::External,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        ep.machine_mut().bus_mut().ram_mut()[0x04ec] = 3; // trigger native EndOfLevel
+        let mut outcome = None;
+        for _ in 0..30 {
+            let p = ep.step_headless_action(CreatureAction::Smb2(Smb2Controls::default()));
+            if p.outcome.is_some() {
+                outcome = p.outcome;
+                break;
+            }
+        }
+        assert_eq!(
+            outcome,
+            Some(ClockDuckOutcome::Exited),
+            "B1 regression: single-stage 1-1 native EndOfLevel must return Exited"
+        );
+    }
+
+    // 2. Multi-stage World 1 with 1 Bonus Chance coin (`$062B = 1`): native EndOfLevel must
+    //    auto-spin & stop the Bonus Chance reels via menu_override_buttons, select the hero
+    //    on Character Select, and land cleanly in active 1-2 gameplay!
+    {
+        let case = NesSmb2Case::seeded(1, NesSmb2CoursePattern::Smb2World1, false);
+        let mut ep = NesEpisode::new_smb2_with_rom(
+            case,
+            EpisodeDriver::External,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        {
+            let ram = ep.machine_mut().bus_mut().ram_mut();
+            let page = usize::from(ram[0x0535]);
+            ram[0x051d + page * 2] = 1; // AreaPointersByPage: exit to Level 1-2 (like boss room)
+            ram[0x051e + page * 2] = 0; // Area 0, entry page 0
+            ram[0x062b] = 1; // 1 SlotMachineCoin
+            ram[0x04ec] = 3; // trigger native EndOfLevel -> Bonus Chance
+        }
+        let mut reached_1_2 = false;
+        for _ in 0..900 {
+            let p = ep.step_headless_action(CreatureAction::Smb2(Smb2Controls::default()));
+            assert_eq!(
+                p.outcome, None,
+                "World 1 post-clear Bonus Chance transition must not terminate prematurely"
+            );
+            if ep.controls_active() && ep.machine().bus().ram()[0x0531] == 1 {
+                reached_1_2 = true;
+                break;
+            }
+        }
+        assert!(
+            reached_1_2,
+            "B3 regression: World 1 with 1 Bonus Chance coin must advance through Bonus Chance + Character Select into active 1-2 (got level={} coins={} active={})",
+            ep.machine().bus().ram()[0x0531],
+            ep.machine().bus().ram()[0x062b],
+            ep.controls_active(),
+        );
+    }
+
+    // 3. Real-ROM Warp (`GameMode = 4` -> native DoWorldWarp): must terminate as TimedOut!
+    {
+        let case = NesSmb2Case::seeded(1, NesSmb2CoursePattern::Smb2World1, false);
+        let mut ep = NesEpisode::new_smb2_with_rom(
+            case,
+            EpisodeDriver::External,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        ep.machine_mut().bus_mut().ram_mut()[0x04ec] = 4; // trigger native DoWorldWarp
+        let mut outcome = None;
+        for _ in 0..30 {
+            let p = ep.step_headless_action(CreatureAction::Smb2(Smb2Controls::default()));
+            if p.outcome.is_some() {
+                outcome = p.outcome;
+                break;
+            }
+        }
+        assert_eq!(
+            outcome,
+            Some(ClockDuckOutcome::TimedOut),
+            "B2 regression: native DoWorldWarp must terminate immediately as TimedOut"
+        );
+    }
+
+    // 4. `tick_sample().goal` matches `encode_ram_into`'s dynamic boss goal (N5).
+    {
+        let case = NesSmb2Case::seeded(1, NesSmb2CoursePattern::Smb2_1_1, false);
+        let mut ep = NesEpisode::new_smb2_with_rom(
+            case,
+            EpisodeDriver::External,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        {
+            let ram = ep.machine_mut().bus_mut().ram_mut();
+            let px = ram[0x0428];
+            let py = ram[0x042b];
+            let cx = (i32::from(ram[0x04be]) << 8) | i32::from(ram[0x04c0]);
+            let cy = (i32::from(ram[0x00ca] as i8) << 8) | i32::from(ram[0x00cb]);
+            let bx = cx + i32::from(px.saturating_sub(48));
+            let by = cy + i32::from(py);
+            ram[0x0051] = 1; // slot 0 alive
+            ram[0x0090] = 0x1c; // Birdo to the left of player
+            ram[0x0015] = ((bx >> 8) & 0xff) as u8;
+            ram[0x0029] = (bx & 0xff) as u8;
+            ram[0x001f] = ((by >> 8) & 0xff) as u8;
+            ram[0x0033] = (by & 0xff) as u8;
+        }
+        let mut obs = CreatureObservation::default();
+        ep.observation_into(&mut obs).unwrap();
+        let sample = ep.tick_sample().unwrap();
+        assert!(
+            obs.self_goal[0] < 0.0 && (sample.goal.x - sample.position.x) < 0.0,
+            "N5 regression: tick_sample goal ({:?}) must match dynamic observation goal X ({})",
+            sample.goal - sample.position,
+            obs.self_goal[0]
+        );
+    }
+
+    // End-to-end 2-generation Trainer + resume smoke check with smb2_controls_v1.
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = TrainerConfig::nes_smb2(None);
+    cfg.population = 4;
+    cfg.islands = 2;
+    cfg.cases_per_generation = 1;
+    cfg.generations = 2;
+    cfg.workers = 2;
+    let mut trainer = Trainer::new(cfg, dir.path().to_path_buf()).unwrap();
+    let g1 = trainer.run_generation().unwrap();
+    assert_eq!(g1.summary().generation, 1);
+    assert!(g1.summary().config.rom_identity.is_some());
+    assert_eq!(g1.best.case.task(), CreatureTask::NesSmb2);
+    g1.best.validate_replay().unwrap();
+    drop(trainer);
+
+    let mut resumed = Trainer::resume(dir.path().to_path_buf()).unwrap();
+    let g2 = resumed.run_generation().unwrap();
+    assert_eq!(g2.summary().generation, 2);
+    g2.best.validate_replay().unwrap();
+    eprintln!(
+        "SMB2 Trainer smoke OK: gen1={:?} gen2={:?} rom_id={:?}",
         g1.summary().best_terms,
         g2.summary().best_terms,
         g2.summary().config.rom_identity

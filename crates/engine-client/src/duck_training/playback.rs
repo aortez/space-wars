@@ -1521,6 +1521,7 @@ impl Playback {
                         CreatureTask::NesFalling => " · Invuln".into(),
                         CreatureTask::NesSmb => " · Super".into(),
                         CreatureTask::NesContra => " · Armed".into(),
+                        CreatureTask::NesSmb2 => " · Carry".into(),
                     }
                 } else {
                     String::new()
@@ -1550,6 +1551,18 @@ impl Playback {
                     format!("{} · S{stage}", p.label())
                 } else {
                     p.label().to_owned()
+                }
+            }
+            engine_common::CoursePattern::NesSmb2(p) => {
+                let level = p.start_level_index(case.seed());
+                let (w, s) = engine_common::NesSmb2CoursePattern::level_to_world_stage(level);
+                let hero = engine_common::NesSmb2CoursePattern::character_name(
+                    engine_common::NesSmb2CoursePattern::start_character(case.seed()),
+                );
+                if p.has_multiple_levels() {
+                    format!("{} · W{}-{}/{hero}", p.label(), w + 1, s + 1)
+                } else {
+                    format!("{} · {hero}", p.label())
                 }
             }
         };
@@ -1616,6 +1629,7 @@ mod tests {
             ship_controls: Vec::new(),
             enemy_ship_controls: Vec::new(),
             contra_controls: Vec::new(),
+            smb2_controls: Vec::new(),
             behavior: None,
         };
         let mut value = serde_json::to_value(&visit).unwrap();

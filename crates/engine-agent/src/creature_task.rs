@@ -8,16 +8,17 @@
 
 use crate::{
     evolution::EvolutionError,
-    nes_training::{NesContraCase, NesEpisode, NesFallingCase, NesSmbCase},
+    nes_training::{NesContraCase, NesEpisode, NesFallingCase, NesSmb2Case, NesSmbCase},
 };
 use engine_common::{
     ClockCrowCoursePattern, ClockDuckCoursePattern, ClockTankCoursePattern, CoursePattern,
     CreatureTask, NativeVideoFrame, NesContraCoursePattern, NesFallingCoursePattern,
-    NesSmbCoursePattern, RenderFrame, SpacelingCoursePattern, SpacewarsShipCoursePattern,
+    NesSmb2CoursePattern, NesSmbCoursePattern, RenderFrame, SpacelingCoursePattern,
+    SpacewarsShipCoursePattern,
     brain_controls::{
         BodyProfile, BrainBinding, CONTRA_PROFILE, CROW_PROFILE, ContraControls, CreatureControls,
-        CrowControls, SHIP_PROFILE, SPACELING_PROFILE, ShipControls, SpacelingControls,
-        TANK_PROFILE, TankControls,
+        CrowControls, SHIP_PROFILE, SMB2_PROFILE, SPACELING_PROFILE, ShipControls, Smb2Controls,
+        SpacelingControls, TANK_PROFILE, TankControls,
     },
 };
 use engine_core::Vec2;
@@ -48,6 +49,7 @@ pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v1";
 pub const NES_FALLING_RECIPE: &str = "nes_falling_survival_v1";
 pub const NES_SMB_RECIPE: &str = "nes_smb_clear_v1";
 pub const NES_CONTRA_RECIPE: &str = "nes_contra_clear_v1";
+pub const NES_SMB2_RECIPE: &str = "nes_smb2_clear_v1";
 pub const SHARED_SCORE_ID: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
 
 /// Unified case descriptor across all creature training tasks.
@@ -65,6 +67,7 @@ pub enum CreatureCase {
     NesFalling(NesFallingCase),
     NesSmb(NesSmbCase),
     NesContra(NesContraCase),
+    NesSmb2(NesSmb2Case),
 }
 
 impl From<DuckCase> for CreatureCase {
@@ -115,6 +118,12 @@ impl From<NesContraCase> for CreatureCase {
     }
 }
 
+impl From<NesSmb2Case> for CreatureCase {
+    fn from(case: NesSmb2Case) -> Self {
+        Self::NesSmb2(case)
+    }
+}
+
 impl CreatureCase {
     pub const fn task(self) -> CreatureTask {
         match self {
@@ -126,6 +135,7 @@ impl CreatureCase {
             Self::NesFalling(_) => CreatureTask::NesFalling,
             Self::NesSmb(_) => CreatureTask::NesSmb,
             Self::NesContra(_) => CreatureTask::NesContra,
+            Self::NesSmb2(_) => CreatureTask::NesSmb2,
         }
     }
 
@@ -139,6 +149,7 @@ impl CreatureCase {
             Self::NesFalling(c) => CoursePattern::NesFalling(c.pattern),
             Self::NesSmb(c) => CoursePattern::NesSmb(c.pattern),
             Self::NesContra(c) => CoursePattern::NesContra(c.pattern),
+            Self::NesSmb2(c) => CoursePattern::NesSmb2(c.pattern),
         }
     }
 
@@ -152,6 +163,7 @@ impl CreatureCase {
             Self::NesFalling(c) => c.seed,
             Self::NesSmb(c) => c.seed,
             Self::NesContra(c) => c.seed,
+            Self::NesSmb2(c) => c.seed,
         }
     }
 
@@ -165,6 +177,7 @@ impl CreatureCase {
             Self::NesFalling(c) => c.entrance_right,
             Self::NesSmb(c) => c.entrance_right,
             Self::NesContra(c) => c.entrance_right,
+            Self::NesSmb2(c) => c.entrance_right,
         }
     }
 
@@ -202,6 +215,10 @@ impl CreatureCase {
                 entrance_right,
                 ..c
             }),
+            Self::NesSmb2(c) => Self::NesSmb2(NesSmb2Case {
+                entrance_right,
+                ..c
+            }),
         }
     }
 
@@ -215,6 +232,7 @@ impl CreatureCase {
             Self::NesFalling(c) => c.width,
             Self::NesSmb(c) => c.width,
             Self::NesContra(c) => c.width,
+            Self::NesSmb2(c) => c.width,
         }
     }
 
@@ -228,6 +246,7 @@ impl CreatureCase {
             Self::NesFalling(c) => c.height,
             Self::NesSmb(c) => c.height,
             Self::NesContra(c) => c.height,
+            Self::NesSmb2(c) => c.height,
         }
     }
 
@@ -243,6 +262,7 @@ impl CreatureCase {
             Self::NesFalling(c) => c.visit_ticks(),
             Self::NesSmb(c) => c.visit_ticks(),
             Self::NesContra(c) => c.visit_ticks(),
+            Self::NesSmb2(c) => c.visit_ticks(),
         }
     }
 
@@ -258,6 +278,7 @@ impl CreatureCase {
             Self::NesFalling(c) => c.visit_ticks(),
             Self::NesSmb(c) => c.visit_ticks(),
             Self::NesContra(c) => c.visit_ticks(),
+            Self::NesSmb2(c) => c.visit_ticks(),
         }
     }
 
@@ -278,7 +299,8 @@ impl CreatureCase {
             | Self::SpacewarsShip(_)
             | Self::NesFalling(_)
             | Self::NesSmb(_)
-            | Self::NesContra(_) => None,
+            | Self::NesContra(_)
+            | Self::NesSmb2(_) => None,
         }
     }
 
@@ -321,6 +343,11 @@ impl CreatureCase {
                 NesContraCoursePattern::ContraStage1,
                 false,
             )),
+            CreatureTask::NesSmb2 => Self::NesSmb2(NesSmb2Case::seeded(
+                seed,
+                NesSmb2CoursePattern::Smb2_1_1,
+                false,
+            )),
         }
     }
 }
@@ -332,6 +359,7 @@ pub fn binding_for_task(task: CreatureTask) -> BrainBinding {
         CreatureTask::Spaceling => BrainBinding::spaceling(),
         CreatureTask::SpacewarsShip => BrainBinding::ship(),
         CreatureTask::NesContra => BrainBinding::contra(),
+        CreatureTask::NesSmb2 => BrainBinding::smb2(),
         CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
             BrainBinding::creature()
         }
@@ -340,7 +368,7 @@ pub fn binding_for_task(task: CreatureTask) -> BrainBinding {
 
 /// Decoded action across creature control profiles (`creature_controls_v1`,
 /// `crow_controls_v1`, `tank_controls_v1`, `spaceling_controls_v1`,
-/// `ship_controls_v1`, and `contra_controls_v1`).
+/// `ship_controls_v1`, `contra_controls_v1`, and `smb2_controls_v1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreatureAction {
     Creature(CreatureControls),
@@ -349,6 +377,7 @@ pub enum CreatureAction {
     Spaceling(SpacelingControls),
     Ship(ShipControls),
     Contra(ContraControls),
+    Smb2(Smb2Controls),
 }
 
 impl Default for CreatureAction {
@@ -392,6 +421,12 @@ impl CreatureAction {
                 jump: false,
                 fire: false,
             }),
+            CreatureTask::NesSmb2 => Self::Smb2(Smb2Controls {
+                move_x_milli: 0,
+                move_y_milli: 0,
+                jump: false,
+                action: false,
+            }),
             CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
                 Self::Creature(CreatureControls {
                     move_milli: 0,
@@ -419,6 +454,9 @@ impl CreatureAction {
         } else if body.profile == CONTRA_PROFILE {
             let decision = ContraControls::decode(output, body);
             (Self::Contra(decision.controls), decision.invalid)
+        } else if body.profile == SMB2_PROFILE {
+            let decision = Smb2Controls::decode(output, body);
+            (Self::Smb2(decision.controls), decision.invalid)
         } else {
             let decision = CreatureControls::decode(output, body);
             (Self::Creature(decision.controls), decision.invalid)
@@ -459,6 +497,12 @@ impl CreatureAction {
                 run: c.fire,
                 dive: c.aim_y_milli > 250 || c.aim_y_milli < -250,
             },
+            Self::Smb2(c) => CreatureControls {
+                move_milli: c.move_x_milli,
+                jump: c.jump,
+                run: c.action,
+                dive: c.move_y_milli < -250,
+            },
         }
     }
 }
@@ -491,6 +535,7 @@ pub enum CreatureEpisode {
     NesFalling(Box<NesEpisode>),
     NesSmb(Box<NesEpisode>),
     NesContra(Box<NesEpisode>),
+    NesSmb2(Box<NesEpisode>),
 }
 
 impl CreatureEpisode {
@@ -590,6 +635,13 @@ impl CreatureEpisode {
                 };
                 Ok(Self::NesContra(Box::new(ep)))
             }
+            CreatureCase::NesSmb2(c) => {
+                let ep = match smb_rom {
+                    Some(img) => NesEpisode::new_smb2_with_rom(c, driver, video, img)?,
+                    None => NesEpisode::new_smb2(c, driver, video)?,
+                };
+                Ok(Self::NesSmb2(Box::new(ep)))
+            }
         }
     }
 
@@ -665,6 +717,7 @@ impl CreatureEpisode {
             Self::NesFalling(_) => CreatureTask::NesFalling,
             Self::NesSmb(_) => CreatureTask::NesSmb,
             Self::NesContra(_) => CreatureTask::NesContra,
+            Self::NesSmb2(_) => CreatureTask::NesSmb2,
         }
     }
 
@@ -683,7 +736,9 @@ impl CreatureEpisode {
             Self::ClockTank(ep) => ep.progress(),
             Self::Spaceling(ep) => spaceling_progress_to_duck(ep.progress()),
             Self::SpacewarsShip(ep) => ship_progress_to_duck(ep.progress()),
-            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) => ep.progress(),
+            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) | Self::NesSmb2(ep) => {
+                ep.progress()
+            }
         }
     }
 
@@ -694,15 +749,17 @@ impl CreatureEpisode {
             Self::ClockTank(ep) => ep.controls_active(),
             Self::Spaceling(ep) => ep.controls_active(),
             Self::SpacewarsShip(ep) => ep.controls_active(),
-            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) => ep.controls_active(),
+            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) | Self::NesSmb2(ep) => {
+                ep.controls_active()
+            }
         }
     }
 
     /// Secondary contact/posture flag for behavior telemetry and timeline pins:
     /// ledge hang on Clock Duck, open-wing flight on Clock Crow, reload-ready
     /// on Clock Tank, knockdown on Spaceling, swept wings on Spacewars Ship,
-    /// invulnerability on Falling, powered-up state on SMB, or upgraded weapon
-    /// on Contra.
+    /// invulnerability on Falling, powered-up state on SMB, upgraded weapon
+    /// on Contra, or holding an item on SMB2.
     pub fn secondary_posture(&self) -> bool {
         match self {
             Self::ClockDuck(ep) => ep.ledge_attached(),
@@ -710,7 +767,9 @@ impl CreatureEpisode {
             Self::ClockTank(ep) => ep.tick_sample().is_some_and(|s| s.reload_ready),
             Self::Spaceling(ep) => ep.tick_sample().is_some_and(|s| s.knocked_down),
             Self::SpacewarsShip(ep) => ep.tick_sample().is_some_and(|s| s.wings_swept),
-            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) => ep.secondary_posture(),
+            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) | Self::NesSmb2(ep) => {
+                ep.secondary_posture()
+            }
         }
     }
 
@@ -723,7 +782,8 @@ impl CreatureEpisode {
             | Self::SpacewarsShip(_)
             | Self::NesFalling(_)
             | Self::NesSmb(_)
-            | Self::NesContra(_) => 0,
+            | Self::NesContra(_)
+            | Self::NesSmb2(_) => 0,
         }
     }
 
@@ -736,7 +796,8 @@ impl CreatureEpisode {
             | Self::SpacewarsShip(_)
             | Self::NesFalling(_)
             | Self::NesSmb(_)
-            | Self::NesContra(_) => 0,
+            | Self::NesContra(_)
+            | Self::NesSmb2(_) => 0,
         }
     }
 
@@ -749,7 +810,8 @@ impl CreatureEpisode {
             | Self::SpacewarsShip(_)
             | Self::NesFalling(_)
             | Self::NesSmb(_)
-            | Self::NesContra(_) => false,
+            | Self::NesContra(_)
+            | Self::NesSmb2(_) => false,
         }
     }
 
@@ -760,7 +822,9 @@ impl CreatureEpisode {
             Self::ClockTank(ep) => ep.shared_sensor(),
             Self::Spaceling(ep) => ep.polar_sensor_shared(),
             Self::SpacewarsShip(ep) => ep.shared_sensor(),
-            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) => ep.shared_sensor(),
+            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) | Self::NesSmb2(ep) => {
+                ep.shared_sensor()
+            }
         }
     }
 
@@ -775,7 +839,7 @@ impl CreatureEpisode {
             Self::ClockTank(ep) => ep.observation_into(sensor, out),
             Self::Spaceling(ep) => ep.polar_observation_into(sensor, out),
             Self::SpacewarsShip(ep) => ep.observation_into(sensor, out),
-            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) => {
+            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) | Self::NesSmb2(ep) => {
                 ep.observation_into(out)
             }
         }
@@ -800,7 +864,7 @@ impl CreatureEpisode {
 
     pub fn step_headless_action(&mut self, action: CreatureAction) -> DuckProgress {
         match self {
-            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) => {
+            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) | Self::NesSmb2(ep) => {
                 ep.step_headless_action(action)
             }
             _ => self.step_action(action),
@@ -821,7 +885,7 @@ impl CreatureEpisode {
             (Self::NesFalling(ep) | Self::NesSmb(ep), CreatureAction::Creature(controls)) => {
                 ep.step(controls)
             }
-            (Self::NesContra(ep), action) => ep.step_action(action),
+            (Self::NesContra(ep) | Self::NesSmb2(ep), action) => ep.step_action(action),
             (Self::Spaceling(ep), CreatureAction::Creature(controls)) => {
                 spaceling_progress_to_duck(ep.step(SpacelingControls {
                     move_milli: controls.move_milli,
@@ -901,7 +965,7 @@ impl CreatureEpisode {
 
     pub fn native_video_frame(&self) -> Option<NativeVideoFrame<'_>> {
         match self {
-            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) => {
+            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) | Self::NesSmb2(ep) => {
                 ep.native_video_frame()
             }
             Self::ClockDuck(_)
@@ -919,7 +983,9 @@ impl CreatureEpisode {
             Self::ClockTank(ep) => ep.render_frame(),
             Self::Spaceling(ep) => ep.render_frame(),
             Self::SpacewarsShip(ep) => ep.render_frame(),
-            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) => ep.render_frame(),
+            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) | Self::NesSmb2(ep) => {
+                ep.render_frame()
+            }
         }
     }
 
@@ -980,7 +1046,9 @@ impl CreatureEpisode {
                 wall_slide_ticks: 0,
                 wall_sliding: false,
             }),
-            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) => ep.tick_sample(),
+            Self::NesFalling(ep) | Self::NesSmb(ep) | Self::NesContra(ep) | Self::NesSmb2(ep) => {
+                ep.tick_sample()
+            }
         }
     }
 }
@@ -1023,6 +1091,7 @@ pub const fn recipe_id(task: CreatureTask) -> &'static str {
         CreatureTask::NesFalling => NES_FALLING_RECIPE,
         CreatureTask::NesSmb => NES_SMB_RECIPE,
         CreatureTask::NesContra => NES_CONTRA_RECIPE,
+        CreatureTask::NesSmb2 => NES_SMB2_RECIPE,
     }
 }
 
@@ -1104,6 +1173,14 @@ pub const fn term_names(task: CreatureTask, is_2d: bool) -> [&'static str; 6] {
             "Advance",
             "Tick score",
         ],
+        CreatureTask::NesSmb2 => [
+            "Clears",
+            "Zones",
+            "Segments",
+            "Midpoint",
+            "Progress",
+            "Tick score",
+        ],
     }
 }
 
@@ -1125,6 +1202,7 @@ fn case_seed(task: CreatureTask, run: u64, generation: u64, index: usize, set: u
         CreatureTask::NesFalling => hash.update(b"spacewars.nes_falling_cases.v1\0"),
         CreatureTask::NesSmb => hash.update(b"spacewars.nes_smb_cases.v1\0"),
         CreatureTask::NesContra => hash.update(b"spacewars.nes_contra_cases.v1\0"),
+        CreatureTask::NesSmb2 => hash.update(b"spacewars.nes_smb2_cases.v1\0"),
     }
     for term in [run, generation, index as u64, set] {
         hash.update(term.to_le_bytes());
@@ -1166,6 +1244,7 @@ fn build_case(seed: u64, pattern: CoursePattern) -> CreatureCase {
         CoursePattern::NesContra(p) => {
             CreatureCase::NesContra(NesContraCase::seeded(seed, p, false))
         }
+        CoursePattern::NesSmb2(p) => CreatureCase::NesSmb2(NesSmb2Case::seeded(seed, p, false)),
     }
 }
 
@@ -1208,6 +1287,7 @@ fn courses(
         CreatureTask::NesFalling => NesFallingCoursePattern::ALL.len(),
         CreatureTask::NesSmb => NesSmbCoursePattern::ALL.len(),
         CreatureTask::NesContra => NesContraCoursePattern::ALL.len(),
+        CreatureTask::NesSmb2 => NesSmb2CoursePattern::ALL.len(),
     };
     if count == 0
         || mix.is_empty()
@@ -1349,7 +1429,8 @@ pub fn qualification_cases(
                 | CoursePattern::SpacewarsShip(_)
                 | CoursePattern::NesFalling(_)
                 | CoursePattern::NesSmb(_)
-                | CoursePattern::NesContra(_) => None,
+                | CoursePattern::NesContra(_)
+                | CoursePattern::NesSmb2(_) => None,
             })
             .collect();
         (0..)

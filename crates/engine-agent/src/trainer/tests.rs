@@ -284,6 +284,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
             ship_controls: Vec::new(),
             enemy_ship_controls: Vec::new(),
             contra_controls: Vec::new(),
+            smb2_controls: Vec::new(),
             behavior: None,
         };
         Replay {
@@ -1299,6 +1300,7 @@ fn pick_best_replay_prefers_active_primary_tier_over_higher_scoring_review_visit
             ship_controls: Vec::new(),
             enemy_ship_controls: Vec::new(),
             contra_controls: Vec::new(),
+            smb2_controls: Vec::new(),
             behavior: None,
         };
         Replay {

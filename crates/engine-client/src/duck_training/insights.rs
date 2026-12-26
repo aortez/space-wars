@@ -182,6 +182,7 @@ impl InsightsState {
                 CreatureTask::NesFalling => AnalysisSuite::NesFalling,
                 CreatureTask::NesSmb => AnalysisSuite::NesSmb,
                 CreatureTask::NesContra => AnalysisSuite::NesContra,
+                CreatureTask::NesSmb2 => AnalysisSuite::NesSmb2,
             }
         } else {
             AnalysisSuite::Auto
@@ -537,6 +538,7 @@ impl InsightsState {
                             CreatureTask::Spaceling => &["Move", "Jump", "Grip", "Tool"],
                             CreatureTask::SpacewarsShip => &["Turn", "Thrust", "Brake", "Wings"],
                             CreatureTask::NesContra => &["Move X", "Aim Y", "Jump", "Fire"],
+                            CreatureTask::NesSmb2 => &["Move X", "Move Y", "Jump", "Grab/B"],
                             CreatureTask::ClockDuck
                             | CreatureTask::NesFalling
                             | CreatureTask::NesSmb => &["Move", "Jump", "Run", "Dive"],

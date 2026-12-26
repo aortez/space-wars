@@ -14,8 +14,8 @@ use engine_common::{
     CreatureTask,
     brain_controls::{
         BodyProfile, BrainBinding, CONTRA_PROFILE, CROW_PROFILE, ContraControls, CreatureControls,
-        CrowControls, SHIP_PROFILE, SPACELING_PROFILE, ShipControls, SpacelingControls,
-        TANK_PROFILE, TankControls,
+        CrowControls, SHIP_PROFILE, SMB2_PROFILE, SPACELING_PROFILE, ShipControls, Smb2Controls,
+        SpacelingControls, TANK_PROFILE, TankControls,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -771,6 +771,8 @@ pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, Evolutio
             CreatureTask::SpacewarsShip
         } else if genome.binding().profile == CONTRA_PROFILE {
             CreatureTask::NesContra
+        } else if genome.binding().profile == SMB2_PROFILE {
+            CreatureTask::NesSmb2
         } else {
             CreatureTask::ClockDuck
         };
@@ -851,6 +853,7 @@ pub struct LiveCreatureDriver {
     last_spaceling_controls: SpacelingControls,
     last_ship_controls: ShipControls,
     last_contra_controls: ContraControls,
+    last_smb2_controls: Smb2Controls,
     invalid_decisions: u64,
 }
 
@@ -872,6 +875,7 @@ impl LiveCreatureDriver {
             last_spaceling_controls: SpacelingControls::default(),
             last_ship_controls: ShipControls::default(),
             last_contra_controls: ContraControls::default(),
+            last_smb2_controls: Smb2Controls::default(),
             invalid_decisions: 0,
         })
     }
@@ -895,6 +899,7 @@ impl LiveCreatureDriver {
             last_spaceling_controls: SpacelingControls::default(),
             last_ship_controls: ShipControls::default(),
             last_contra_controls: ContraControls::default(),
+            last_smb2_controls: Smb2Controls::default(),
             invalid_decisions: 0,
         })
     }
@@ -935,6 +940,10 @@ impl LiveCreatureDriver {
         self.last_contra_controls
     }
 
+    pub fn last_smb2_controls(&self) -> Smb2Controls {
+        self.last_smb2_controls
+    }
+
     pub fn invalid_decisions(&self) -> u64 {
         self.invalid_decisions
     }
@@ -950,6 +959,7 @@ impl LiveCreatureDriver {
         self.last_spaceling_controls = SpacelingControls::default();
         self.last_ship_controls = ShipControls::default();
         self.last_contra_controls = ContraControls::default();
+        self.last_smb2_controls = Smb2Controls::default();
     }
 
     /// Runs one forward step through the C3 network and decodes ordinary
@@ -1069,6 +1079,26 @@ impl LiveCreatureDriver {
             }
         };
         self.last_contra_controls = controls;
+        controls
+    }
+
+    /// Runs one forward step through the C3 network and decodes ordinary
+    /// [`Smb2Controls`] for a bound `smb2_controls_v1` body profile.
+    pub fn decide_smb2(&mut self, observation: &CreatureObservation) -> Smb2Controls {
+        let controls = match self.genome.infer(observation, &mut self.state) {
+            Ok(raw) => {
+                let decoded = Smb2Controls::decode(&raw, &self.body);
+                if decoded.invalid {
+                    self.invalid_decisions += 1;
+                }
+                decoded.controls
+            }
+            Err(_) => {
+                self.invalid_decisions += 1;
+                Smb2Controls::default()
+            }
+        };
+        self.last_smb2_controls = controls;
         controls
     }
 }

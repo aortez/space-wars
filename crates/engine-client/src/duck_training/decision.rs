@@ -157,8 +157,8 @@ impl Decision {
         let grounded = motion[18] > 0.5;
         let ledge_attached = episode.secondary_posture();
         let waypoints = episode.progress().crossings;
-        let fire_rising =
-            matches!(action, CreatureAction::Contra(c) if c.fire && motion[30] <= 0.5);
+        let fire_rising = matches!(action, CreatureAction::Contra(c) if c.fire && motion[30] <= 0.5)
+            || matches!(action, CreatureAction::Smb2(c) if c.action && motion[30] <= 0.5);
         Ok(Self {
             task: episode.task(),
             tick,
@@ -274,6 +274,26 @@ impl Decision {
                 0.0,
                 0.0,
             ],
+            CreatureAction::Smb2(c) => [
+                if c.move_x_milli > 250 {
+                    1.0
+                } else if c.move_x_milli < -250 {
+                    -1.0
+                } else {
+                    0.0
+                },
+                if c.move_y_milli > 250 {
+                    1.0
+                } else if c.move_y_milli < -250 {
+                    -1.0
+                } else {
+                    0.0
+                },
+                f32::from(u8::from(c.jump)),
+                f32::from(u8::from(c.action)),
+                0.0,
+                0.0,
+            ],
         }
     }
 
@@ -285,6 +305,7 @@ impl Decision {
             CreatureAction::Spaceling(_) => 1,
             CreatureAction::Ship(_) => 1,
             CreatureAction::Contra(_) => 2,
+            CreatureAction::Smb2(_) => 2,
         }
     }
 
@@ -296,7 +317,9 @@ impl Decision {
         (0..count)
             .map(|n| {
                 let rising = (n == rising_slot && self.jump_rising)
-                    || (self.task == CreatureTask::NesContra && n == 3 && self.fire_rising);
+                    || (matches!(self.task, CreatureTask::NesContra | CreatureTask::NesSmb2)
+                        && n == 3
+                        && self.fire_rising);
                 let unused = self.task == CreatureTask::NesFalling && n >= 2;
                 crate::DuckOutput {
                     name: names[n].into(),
@@ -326,6 +349,7 @@ pub(super) fn channel_names(task: CreatureTask) -> &'static [&'static str] {
         CreatureTask::NesFalling => &["Move", "Jump", "—", "—"],
         CreatureTask::NesSmb => &["Move", "Jump", "Run/B", "Duck"],
         CreatureTask::NesContra => &["Move X", "Aim Y", "Jump", "Fire"],
+        CreatureTask::NesSmb2 => &["Move X", "Move Y", "Jump", "Grab/B"],
     }
 }
 
@@ -421,6 +445,30 @@ pub(super) fn channel_status(
             "Off"
         }
         .into(),
+        (CreatureTask::NesSmb2, 1) => if applied < 0.0 {
+            "Down"
+        } else if applied > 0.0 {
+            "Up"
+        } else {
+            "Level"
+        }
+        .into(),
+        (CreatureTask::NesSmb2, 2) => if rising {
+            "Tap!"
+        } else if applied > 0.0 {
+            "Jump"
+        } else {
+            "Off"
+        }
+        .into(),
+        (CreatureTask::NesSmb2, 3) => if rising {
+            "Grab!"
+        } else if applied > 0.0 {
+            "Hold"
+        } else {
+            "Off"
+        }
+        .into(),
         _ => if rising {
             "Tap!"
         } else if applied > 0.0 {
@@ -478,6 +526,9 @@ pub(super) fn brain_footer_legend(task: CreatureTask) -> &'static str {
         CreatureTask::NesContra => {
             "Teal + / Orange - · Timeline pins: Jump (teal) · Weapon (gold) · Leg (blue) · End (pink) · Click track to scrub"
         }
+        CreatureTask::NesSmb2 => {
+            "Teal + / Orange - · Timeline pins: Jump (teal) · Carry (gold) · Leg (blue) · End (pink) · Click track to scrub"
+        }
         CreatureTask::ClockDuck => {
             "Teal + / Orange - · Timeline pins: Jump (teal) · Ledge (gold) · Leg (blue) · End (pink) · Click track to scrub"
         }
@@ -496,6 +547,7 @@ impl Decision {
                 CreatureTask::NesFalling => "Invuln",
                 CreatureTask::NesSmb => "Super",
                 CreatureTask::NesContra => "Armed",
+                CreatureTask::NesSmb2 => "Carry",
             }
         } else if self.grounded {
             if self.task == CreatureTask::SpacewarsShip {
@@ -660,6 +712,8 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.ship_extras[11] = 0.0;
                     scratch.contra_extras[..10].fill(0.0);
                     scratch.contra_extras[11] = 0.0;
+                    scratch.smb2_extras[..10].fill(0.0);
+                    scratch.smb2_extras[12..14].fill(0.0);
                 }
                 // Cells
                 2 => scratch.geometry.cells.fill([0.0; 2]),
@@ -674,6 +728,7 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.ship_extras[..2].fill(0.0);
                     scratch.ship_extras[12..20].fill(0.0);
                     scratch.contra_extras[10] = 0.0;
+                    scratch.smb2_extras[10..12].fill(0.0);
                 }
                 // Objects
                 4 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
