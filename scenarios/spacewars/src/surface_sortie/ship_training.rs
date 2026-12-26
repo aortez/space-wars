@@ -1008,10 +1008,10 @@ impl ShipTrainingEpisode {
     /// Renders the live Spacewars scene plus crisp goal/pad/target reticle
     /// overlays for training playback and `garden.local`.
     pub fn render_frame(&self) -> RenderFrame {
-        let camera = Camera2 {
-            center: RenderPoint::new(self.camera_center.x, self.camera_center.y),
-            height: self.camera_height,
-        };
+        let camera = Camera2::new(
+            RenderPoint::new(self.camera_center.x, self.camera_center.y),
+            self.camera_height,
+        );
         let mut frame = super::render::frame_with_camera(&self.state, 0, camera, None);
 
         let ship_pos = self

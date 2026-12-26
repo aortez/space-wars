@@ -355,14 +355,32 @@ fn autonomous_orbital_rendezvous_separates_performs_eva_boards_starship_and_flie
                         );
                     }
                 }
-                RendezvousStage::EvaApproach => saw_eva = true,
+                RendezvousStage::EvaApproach => {
+                    saw_eva = true;
+                    assert_eq!(
+                        SurfaceSortieScenario::camera_target(&state, 0, false)
+                            .camera
+                            .rotation,
+                        0.0,
+                        "EVA approach should unwind to north-up"
+                    );
+                }
                 RendezvousStage::BoardShip => {
                     saw_board = true;
                     if let Some(snap) = state.spaceling_snapshot(0) {
                         energy_at_board = snap.energy;
                     }
                 }
-                RendezvousStage::AboardFlight => saw_aboard = true,
+                RendezvousStage::AboardFlight => {
+                    saw_aboard = true;
+                    assert_eq!(
+                        SurfaceSortieScenario::camera_target(&state, 0, false)
+                            .camera
+                            .rotation,
+                        0.0,
+                        "starship flight should remain north-up"
+                    );
+                }
                 _ => {}
             }
         }

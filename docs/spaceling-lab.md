@@ -39,11 +39,12 @@ backend. Text diagnostics are a Slint overlay in either mode.
 - Keyboard X: the same test shove. It pushes outward and in the facing direction.
 - Start or Esc: pause. R or the pause menu: restart.
 
-On the planet, the camera follows the spaceling without rotating. Walking right goes clockwise
-around the planet; at the bottom, the spaceling is upside down on screen. The two
-orange slopes are real colliders. Short surface marks rotate with the planet,
-making moving-ground behavior visible. The spaceling is Spacewars' pilot,
-0.9 m tall, and the camera shows 8 m of the world's height.
+On the planet, the camera follows the spaceling horizon-up, keeping local
+radial gravity straight down so walking right goes clockwise around the globe
+and screen-right everywhere. The two orange slopes are real colliders. Short
+surface marks rotate with the planet, making moving-ground behavior visible.
+The spaceling is Spacewars' pilot, 0.9 m tall, and the camera shows 8 m of the
+world's height.
 
 Press B/X after settling, then watch the spaceling tumble, land, and stand up.
 Try it facing either direction, on a slope, while jumping, or again during

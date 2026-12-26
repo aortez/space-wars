@@ -30,12 +30,13 @@ pub(super) fn target(
     let snapshot = state.spaceling_snapshot(player);
     let tank = state.pilots[player]
         .tank()
-        .and_then(|tank| state.tank_chassis(tank));
+        .and_then(|tank| state.tank_snapshot(tank));
     let ship = &state.world.ships[state.pilots[player].vehicle.0];
     let parked = state.vehicle_settled(player);
     let mut framed_opponent = false;
-    let (center, height) = if let Some(snapshot) = snapshot {
+    let (center, height, rotation) = if let Some(snapshot) = snapshot {
         let pilot = snapshot.motion.position;
+        let horizon = Camera2::rotation_for_up(snapshot.up.x, snapshot.up.y);
         let ship_center = ship.position + physics::ship_pivot(ship.form);
         if let Some(pad) = state.heavy_launch(player)
             && !(state.combat_enabled() && pad.boarded_once)
@@ -53,35 +54,37 @@ pub(super) fn target(
                     if !pad.harnessed || dist < 110.0 {
                         let mid = (focus_pos + target) * 0.5;
                         let height = (dist * 1.45 + 18.0).clamp(26.0, 210.0);
-                        (mid, height)
+                        // Unwind smoothly to north-up during EVA / orbital
+                        // approach so boarding the starship never spins the view.
+                        (mid, height, 0.0)
                     } else {
                         let height = (10.0 + pad.height.max(0.0) * 0.85).clamp(10.0, 210.0);
-                        (focus_pos, height)
+                        (focus_pos, height, horizon)
                     }
                 } else {
                     let height = (10.0 + pad.height.max(0.0) * 0.85).clamp(10.0, 210.0);
-                    (focus_pos, height)
+                    (focus_pos, height, horizon)
                 }
             } else {
-                (pilot + snapshot.up * 0.8, 10.0)
+                (pilot + snapshot.up * 0.8, 10.0, horizon)
             }
         } else if let Some(pad) = state.launch(player) {
             if pad.airborne {
                 let max_height = if pad.tank.is_some() { 180.0 } else { 48.0 };
                 let scale = if pad.tank.is_some() { 0.85 } else { 0.65 };
                 let height = (8.0 + pad.height.max(0.0) * scale).clamp(8.0, max_height);
-                (pad.motor, height)
+                (pad.motor, height, horizon)
             } else {
-                (pilot + snapshot.up * 0.6, 8.0)
+                (pilot + snapshot.up * 0.6, 8.0, horizon)
             }
         } else if state.is_field_build_trial() || state.is_workshop_trial() {
-            (pilot + snapshot.up * 0.6, 8.0)
+            (pilot + snapshot.up * 0.6, 8.0, horizon)
         } else if state.is_grip_trial()
             && !snapshot.grounded()
             && state.pilots[player].jetpack_charge.is_some()
         {
             // Keep the hull in view while crossing to the far entrance.
-            ((ship_center + pilot) * 0.5, 27.)
+            ((ship_center + pilot) * 0.5, 27., horizon)
         } else if state.is_grip_trial() {
             // Keep the hatch in place while the pilot pulls the beam past
             // it. Follow the pilot again on a longer walk.
@@ -92,26 +95,28 @@ pub(super) fn target(
             let along = (hatch - pilot)
                 .dot(right)
                 .clamp(-BOARDING_RANGE, BOARDING_RANGE);
-            (pilot + right * along + snapshot.up * 0.8, 8.0)
+            (pilot + right * along + snapshot.up * 0.8, 8.0, horizon)
         } else if parked && pilot.distance_to(ship_center) < 32.0 {
-            // North-up framing keeps a nearby parked ship and pilot together,
-            // including on the sides and underside of a planet.
+            // Horizon-up framing keeps a nearby parked ship and pilot together
+            // using local vertical separation anywhere around the planet.
             let separation = ship_center - pilot;
-            let height = 44.0_f32.max((separation.y.abs() + 12.0) / 0.48);
-            ((pilot + ship_center) * 0.5, height)
+            let height = 44.0_f32.max((separation.dot(snapshot.up).abs() + 12.0) / 0.48);
+            ((pilot + ship_center) * 0.5, height, horizon)
         } else {
-            (pilot + snapshot.up * 7.0, 44.0)
+            (pilot + snapshot.up * 7.0, 44.0, horizon)
         }
-    } else if let Some(chassis) = tank {
+    } else if let Some(ref tank) = tank {
         (
-            chassis.position + Vec2::Y.rotate_radians(chassis.angle) * 4.0,
+            tank.assembly.chassis.position + tank.up * 4.0,
             44.0,
+            Camera2::rotation_for_up(tank.up.x, tank.up.y),
         )
     } else if state.is_grip_trial() && state.pilots[player].jetpack_charge.is_some() {
         let up = Vec2::Y.rotate_radians(ship.rotation_radians);
         (
             ship.position + physics::ship_pivot(ship.form) - up * 2.,
             34.,
+            0.0,
         )
     } else if parked {
         // Compose around the hull and nominal hatch from their transforms.
@@ -126,7 +131,7 @@ pub(super) fn target(
             + physics::ship_pivot(ship.form)
             + hatch_offset.rotate_radians(ship.rotation_radians);
         let up = Vec2::Y.rotate_radians(ship.rotation_radians);
-        ((ship.position + hatch) * 0.5 + up * 2.0, 44.0)
+        ((ship.position + hatch) * 0.5 + up * 2.0, 44.0, 0.0)
     } else {
         let range = if hold_combat_frame {
             COMBAT_EXIT_DISTANCE
@@ -162,6 +167,7 @@ pub(super) fn target(
                     .max(separation.x.abs() / 0.6)
                     .max(separation.y.abs() / 0.35))
                 .min(440.0),
+                0.0,
             )
         } else {
             (
@@ -171,6 +177,7 @@ pub(super) fn target(
                 } else {
                     100.0
                 },
+                0.0,
             )
         }
     };
@@ -191,12 +198,12 @@ pub(super) fn target(
     } else {
         render_point(match (snapshot, tank) {
             (Some(s), _) => s.motion.position,
-            (None, Some(chassis)) => chassis.position,
+            (None, Some(tank)) => tank.assembly.chassis.position,
             (None, None) => ship.position,
         })
     };
     CameraTarget {
-        camera: Camera2::new(render_point(center), height),
+        camera: Camera2::with_rotation(render_point(center), height, rotation),
         anchor,
         focus: if snapshot.is_some() {
             CameraFocus::Spaceling
