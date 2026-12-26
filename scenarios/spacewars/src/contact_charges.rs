@@ -316,7 +316,8 @@ pub(super) fn price(state: &mut SpacewarsState, pilots: &[SurfacePilot]) -> Vec<
         .iter()
         .flat_map(|batch| &batch.events)
         .any(|event| event.transition == EpisodeTransition::Impact);
-    if !impacts && physics.bases.live.is_empty() {
+    let has_grass = state.grass_damage.as_deref().is_some_and(|g| g.active());
+    if !impacts && physics.bases.live.is_empty() && !has_grass {
         // A blow may only just have reached the wheels.
         physics.tanks.load_frames(&mut physics.world, &[]);
         return wear;
@@ -347,6 +348,7 @@ pub(super) fn price(state: &mut SpacewarsState, pilots: &[SurfacePilot]) -> Vec<
     }
     let mut surfaces = Surfaces {
         transient: transient_loads(physics),
+        grass: has_grass,
         bodies: Bodies::new(ships, debris, tanks, exposed, &physics.bases),
         ships,
         sun: *sun,
@@ -367,7 +369,7 @@ pub(super) fn price(state: &mut SpacewarsState, pilots: &[SurfacePilot]) -> Vec<
         regions.diagnostics.unpriced += usize::from(hit.unpriced.is_some());
         contact_hits.push(hit);
     }
-    if physics.bases.live.is_empty() {
+    if physics.bases.live.is_empty() && !has_grass {
         return wear;
     }
     // The adapter excludes arrivals and fast sliding contacts. Price steady
@@ -376,6 +378,9 @@ pub(super) fn price(state: &mut SpacewarsState, pilots: &[SurfacePilot]) -> Vec<
         .world
         .charge_contact_supports(&mut surfaces)
         .expect("loading capture enabled");
+    if let Some(grass) = state.grass_damage.as_deref_mut() {
+        grass.crush(&physics.world, &loads, state.config.delta_time());
+    }
     BaseCharge::from_loads(loads, &mut wear, &mut regions.diagnostics);
     wear
 }
@@ -496,6 +501,7 @@ impl BaseCharge {
 /// The surfaces behind the bodies with regions, as the step left them, and
 /// the work each body's impacts consumed since.
 struct Surfaces<'a> {
+    grass: bool,
     transient: BTreeSet<u64>,
     bodies: Bodies<'a>,
     ships: &'a [ShipState],
@@ -653,6 +659,9 @@ impl ContactSurfaces for Surfaces<'_> {
     }
 
     fn prices_support(&self, sources: [ContactSource; 2]) -> bool {
+        if self.grass && surface_sortie::grass::Damage::vehicle_support(sources) {
+            return true;
+        }
         sources
             .iter()
             .any(|&s| bases::BaseId::of_entity(entity(s)).is_some())

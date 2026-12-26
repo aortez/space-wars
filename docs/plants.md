@@ -538,6 +538,62 @@ split, set `SPACEWARS_CLIPPING_FRAMES="$out/split"` on the client test above
 and append `--nocapture`. The capture includes every step for two seconds
 and then samples every half second through 190 seconds after the cut.
 
+### Driving and shooting through grass (#302)
+
+On seed 1, place a tank five metres left of the bed after 30 seconds of growth.
+The [client test](../crates/engine-client/src/planetary_grass_visual_tests.rs)
+drives it over all seven shoots. All seven roots keep their soil.
+The first new shoot appears eight seconds after placing the tank. By
+11 seconds, four shoots have grown back at a cost of 16 units each of
+energy, water and nutrients. Over the next four seconds the plant invests
+four more units of each in shoot development. The tank occupies three
+sites. Once it leaves, all seven shoots can grow again. A completely dead bed
+stays dead. Set `SPACEWARS_GRASS_DRIVE_FRAMES` to a local directory and run
+the client tests above with `--nocapture` to see the crossing and costs.
+
+Each living shoot has a small [material region](../crates/engine-material/src/tissue.rs)
+and a query disk centered halfway up its drawn height, capped at 0.45 m
+radius. It has no collider, navigation role or allegiance. In paired trials
+a spaceling walks the same path and a tank follows the same track with and
+without the bed. An approaching ship applies no load in flight. Its landing
+breaks two shoots. Roots and runners under the surface follow the soil
+through the existing edit and transfer rules.
+
+The [damage adapter](../scenarios/spacewars/src/surface_sortie/grass/damage.rs)
+uses the reference soft tissue, with 0.0005 m³ per size unit and a 0.01 m
+thick section deforming over 0.1 m. A new size-one shoot can absorb
+0.03 tonne m²/s² of permanent work. One failed region costs the plant that
+tissue's share of stores exactly once. The material and physiology records
+remain separate until failure.
+
+- A laser pulse shares its energy with the shoots along its traced path.
+  Seven size-one shoots absorb 0.21 in total. The asteroid behind them
+  still takes over 90% of the bare-ground damage at the same point.
+- Shells use the [source law's weak coupling](design/material-sources.md).
+  Each pass draws from one launch budget and treats the shoot as stationary
+  at its sampled pose. Flight continues unchanged. The hard hit uses the
+  actual relative motion of both bodies and can exceed the launch budget.
+  A shell that hits terrain or a laser still sweeps its final segment. A tank
+  round lobbed from six metres left of the bed deposits 0.03 in one shoot
+  and another 0.18 in six from the single payload. Its burst time and
+  position match the bare trial. Terrain cuts and attribution stay with
+  the original shot.
+- Steady contacts use the shared support charge. For arrivals and sliding
+  contacts the final solve's applied normal impulse, excluding its warm
+  start, gives the mean force over the step. Each patch divides its load
+  by overlap at the shoot bases in the support's local frame. All points
+  of one vehicle pressing one shoot make one sustained load. The shared
+  plastic deformation model integrates overload over simulation time.
+  Safe stress costs nothing. The support estimate inherits the roughly
+  2.3% maximum overestimate observed at partition seams in #694.
+
+The 21-tissue ceiling bounds each footprint scan. The extra contact search
+has 512 visits per step including skipped pairs, manifolds and points.
+Exhaustion discards the contact sample. Shell and blast visibility checks
+share 65,536 traversal visits per step. A ray which cannot finish omits
+the shoot before energy allocation. `grass_observation().damage` reports
+search work, rejected samples, work by source, failures and lost stores.
+
 ## Paid shoot development runtime (issue #472 checkpoint)
 
 `Intent::Develop { tissue }` purchases at most one unit of each still-needed

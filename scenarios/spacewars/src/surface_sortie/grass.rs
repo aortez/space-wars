@@ -15,6 +15,9 @@ use engine_terrain::{CellCoord, MaterialId, Terrain, TerrainError};
 use terrain::{ORE, ROCK, SOIL};
 
 mod clipping;
+mod damage;
+pub(crate) use damage::Damage;
+pub use damage::GrassDamage;
 mod draw;
 mod physiology;
 mod transfer;
@@ -313,6 +316,7 @@ pub struct GrassObservation {
     pub severed: usize,
     pub crushed: usize,
     pub crush_loss: plants::Resources,
+    pub damage: GrassDamage,
     pub loss: plants::Resources,
     pub offered: plants::Resources,
     pub accepted: plants::Resources,
@@ -383,6 +387,11 @@ impl SurfaceSortieState {
             severed: bed.severed,
             crushed: bed.crushed,
             crush_loss: bed.crush_loss,
+            damage: self
+                .world
+                .grass_damage
+                .as_ref()
+                .map_or(GrassDamage::default(), |d| d.stats),
             loss: o.ledger.loss,
             contacts: o
                 .tissues
@@ -439,5 +448,24 @@ impl SurfaceSortieState {
             )?;
         }
         Ok(())
+    }
+}
+
+impl SurfaceSortieState {
+    /// Place a normal physical, manually commanded tank on the fixture's
+    /// ground. The offset is metres clockwise of the bed's center.
+    pub fn place_grass_tank(&mut self, across: f32) -> Option<TankId> {
+        let o = self.grass_observation()?;
+        let right = Vec2::new(o.up.y, -o.up.x);
+        self.world.place_tank(
+            o.position + o.up * 5. + right * across,
+            -o.up,
+            Allegiance::INITIAL_GOVERNMENT,
+        )
+    }
+
+    /// Supply one frame of ordinary tank controls in the grass fixture.
+    pub fn command_grass_tank(&mut self, tank: TankId, input: tanks::TankCommand) -> bool {
+        self.grass.is_some() && self.world.command_tank(tank, input)
     }
 }

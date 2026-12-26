@@ -562,6 +562,8 @@ pub struct SpacewarsState {
     gravity_participants: Vec<GravityParticipant>,
     /// What each shell's shot charged in this step, by the shell's physics id.
     shot_hits: BTreeMap<u64, shots::ShotHit>,
+    /// Mechanical regions of the optional surface bed. Never a collision layer.
+    grass_damage: Option<Box<surface_sortie::grass::Damage>>,
     /// What each payload's blast charged the bodies it reached in this step.
     blast_hits: Vec<shots::BlastHit>,
     /// How the shot of each tank's round that ended in this step ended, by
@@ -1433,6 +1435,7 @@ impl Scenario for SpacewarsScenario {
             gravity_solver: GravitySolver::new(),
             gravity_participants: Vec::new(),
             shot_hits: BTreeMap::new(),
+            grass_damage: None,
             blast_hits: Vec::new(),
             round_ends: BTreeMap::new(),
         }

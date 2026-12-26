@@ -241,3 +241,71 @@ fn split_bed_keeps_the_rooted_banks_and_withers_the_free_shoot() {
     assert_eq!(views[3].1, 0);
     assert!(views[3].2 > 0 && views[3].0 >= 6);
 }
+
+#[test]
+fn a_tank_crosses_the_bed_and_only_clear_ground_regrows() {
+    use engine_core::plants::Role;
+    use scenario_spacewars::tanks::TankCommand;
+    let frames = std::env::var_os("SPACEWARS_GRASS_DRIVE_FRAMES").map(std::path::PathBuf::from);
+    if let Some(dir) = &frames {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut game = SurfaceSortieScenario::init_grass_fixture(1, None).unwrap();
+    let step = |game: &mut SurfaceSortieState| {
+        SurfaceSortieScenario::step(game, &[], Duration::from_nanos(16_666_667));
+    };
+    for _ in 0..1800 {
+        step(&mut game);
+    }
+    let tank = game.place_grass_tank(-5.).unwrap();
+    let mut index = 0;
+    let mut stages = Vec::new();
+    let mut paid = 0;
+    for tick in 0..=900 {
+        if tick > 0 {
+            let driving = (61..=260).contains(&tick);
+            assert!(game.command_grass_tank(
+                tank,
+                TankCommand {
+                    drive: if driving { 1. } else { 0. },
+                    brake: !driving,
+                    ..Default::default()
+                }
+            ));
+            step(&mut game);
+        }
+        if tick > 300 && tick % 60 == 0 {
+            paid += game.grass_observation().unwrap().growth[2];
+        }
+        let snapshot = matches!(tick, 60 | 300 | 900);
+        if !snapshot && (frames.is_none() || (tick > 300 && tick % 4 != 0)) {
+            continue;
+        }
+        let o = game.grass_observation().unwrap();
+        let shoots = o
+            .tissues
+            .iter()
+            .filter(|t| t.role == Role::Shoot && t.health > 0)
+            .count();
+        let p = o.position + o.up * 1.15;
+        let camera = Camera2::new(RenderPoint::new(p.x, p.y), 8.6);
+        let mut frame = SurfaceSortieScenario::player_frame_with_camera(&game, 0, camera, None);
+        orient(&mut frame, o.up);
+        let image = raster(&frame, Viewport::new(960., 540.));
+        if snapshot {
+            stages.push((shoots, o.contacts, o.damage.failures));
+            assert_eq!(o, game.grass_observation().unwrap());
+        }
+        if let Some(dir) = &frames {
+            write_png(&dir.join(format!("drive-{index:03}.png")), &image);
+            println!(
+                "drive {index} {tick} {shoots} {} {} {paid}",
+                o.contacts, o.damage.failures
+            );
+            index += 1;
+        }
+    }
+    assert_eq!(stages[0], (7, 7, 0));
+    assert_eq!(stages[1], (0, 7, 7));
+    assert!((1..7).contains(&stages[2].0) && stages[2].1 == 7 && paid > 0);
+}
