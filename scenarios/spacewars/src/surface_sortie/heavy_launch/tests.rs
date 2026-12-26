@@ -1534,18 +1534,26 @@ fn planetary_start_initializes_per_seat_foundries_on_orbiting_match_planets_avoi
             assert!(!foundry.anchored);
             assert_eq!(foundry.casts_completed, 0);
             assert!(!obs.tank_cast);
+            assert!(!obs.core_cast);
+            assert!(!obs.core_mounted);
+            assert!(obs.scratch_ship);
+            assert!(!obs.orbital_target);
+            assert!(obs.deploy_altitude >= 36.0);
             assert!(!obs.deck_bolted);
             assert_eq!(obs.sills, [None, None]);
             assert_eq!(obs.feedstock_count, 0);
             assert!(!obs.boarded);
             assert!(!obs.boarded_once);
-            assert!(obs.target_ship.is_some());
+            assert!(
+                obs.target_ship.is_none() && state.world.ships[seat].dead,
+                "Planetary Start seat {seat} must have zero pre-placed ship in orbit"
+            );
             assert_eq!(state.location(seat), PilotLocation::OnFoot);
         }
 
         // Step 600 ticks (10 seconds) with neutral inputs: orbiting planets
-        // revolve around the sun, both ships stay cleanly in orbit around their
-        // moving planets, and both pads remain intact and dry.
+        // revolve around the sun, no free ship is conjured before launch, and
+        // both pads remain intact and dry.
         for _ in 0..600 {
             SurfaceSortieScenario::step(&mut state, &[], STEP);
         }
@@ -1554,15 +1562,10 @@ fn planetary_start_initializes_per_seat_foundries_on_orbiting_match_planets_avoi
             "no pilot should die during 10s idle on seed {seed}"
         );
         for seat in 0..2 {
-            let heavy = state.world.terrain.heavy_launch(seat).unwrap();
-            let planet = state.world.planets[heavy.planet];
             let obs = state.heavy_launch(seat).unwrap();
-            let ship_pos = obs.target_ship.expect("orbiting starship still alive");
-            let alt = ship_pos.distance_to(planet.position) - planet.radius;
             assert!(
-                alt > 25.0 && alt < 160.0,
-                "seat {seat} starship on seed {seed} drifted out of orbit: alt={alt:.1} m (R={:.1})",
-                planet.radius
+                state.world.ships[seat].dead && !obs.boarded,
+                "no ship may be conjured while idle before scratch launch on seed {seed}"
             );
             assert!(!obs.broken, "pad must not break while idle on seed {seed}");
         }
@@ -1605,8 +1608,10 @@ fn planetary_start_two_seats_smelt_launch_and_board_orbiting_starships_in_live_m
                 .expect("seat 1 foundry launcher"),
         ];
         let mut boarded = [false; 2];
+        let mut saw_core_mounted = [false; 2];
+        let mut deploy_ticks = [0u32; 2];
 
-        for tick in 0..38_000 {
+        for tick in 0..44_000 {
             let mut actions = Vec::new();
             for seat in 0..2 {
                 if boarded[seat] {
@@ -1620,10 +1625,37 @@ fn planetary_start_two_seats_smelt_launch_and_board_orbiting_starships_in_live_m
             for seat in 0..2 {
                 if !boarded[seat] {
                     let obs = state.heavy_launch(seat).unwrap();
+                    saw_core_mounted[seat] |= obs.core_mounted;
                     if obs.boarded {
                         boarded[seat] = true;
+                        deploy_ticks[seat] = tick;
                         assert!(obs.boarded_once);
+                        assert!(
+                            saw_core_mounted[seat],
+                            "seat {seat} must forge and mount its StarshipCore before deploying"
+                        );
                         assert_eq!(state.location(seat), PilotLocation::Aboard(VehicleId(seat)));
+                        let ship = &state.world.ships[seat];
+                        assert!(!ship.dead && ship.form == ShipForm::Ship);
+                        let heavy = state.world.terrain.heavy_launch(seat).unwrap();
+                        assert!(
+                            state
+                                .world
+                                .physics
+                                .world
+                                .motion(heavy.booster.body())
+                                .is_some(),
+                            "spent HeavyBooster lower stage must stay drifting in space"
+                        );
+                        assert!(
+                            state
+                                .world
+                                .physics
+                                .world
+                                .motion(physics::primary_body(heavy.ids.starship_core))
+                                .is_none(),
+                            "StarshipCore rigid body should transition into the live Spacewars starship"
+                        );
                     } else if matches!(
                         launchers[seat].stage(),
                         FoundryStage::Stopped
@@ -1635,8 +1667,32 @@ fn planetary_start_two_seats_smelt_launch_and_board_orbiting_starships_in_live_m
                         let heavy = state.world.terrain.heavy_launch(seat).unwrap();
                         let planet = state.world.planets[heavy.planet];
                         let atmo = state.atmosphere_profiles().get(heavy.planet).copied();
+                        let pad = state.heavy_pad_pose_for(seat);
+                        let pilot_loc =
+                            state
+                                .spaceling_snapshot(seat)
+                                .zip(pad)
+                                .map(|(s, (o, u, r))| {
+                                    let d = s.motion.position - o;
+                                    (
+                                        Vec2::new(d.dot(r), d.dot(u)),
+                                        s.grounded(),
+                                        s.energy,
+                                        s.relative_speed,
+                                    )
+                                });
+                        let ores: Vec<_> = heavy
+                            .feedstock
+                            .iter()
+                            .filter_map(|p| {
+                                let m = state.world.physics.world.motion(p.body)?;
+                                let (o, u, r) = pad?;
+                                let d = m.position - o;
+                                Some(Vec2::new(d.dot(r), d.dot(u)))
+                            })
+                            .collect();
                         panic!(
-                            "Planetary Start seat {seat} (seed={seed}, planet={}, R={:.1}, atmo={atmo:?}) halted at tick {tick}: stage={:?}, other_boarded={}, other_stage={:?}, obs={obs:?}",
+                            "Planetary Start seat {seat} (seed={seed}, planet={}, R={:.1}, atmo={atmo:?}) halted at tick {tick}: stage={:?}, other_boarded={}, other_stage={:?}, pilot={pilot_loc:?}, ores={ores:?}, obs={obs:?}",
                             heavy.planet,
                             planet.radius,
                             launchers[seat].stage(),
@@ -1652,12 +1708,12 @@ fn planetary_start_two_seats_smelt_launch_and_board_orbiting_starships_in_live_m
         }
         assert!(
             boarded[0] && boarded[1],
-            "both seats must finish Planetary Start and board their orbiting starships on seed {seed}: boarded={boarded:?}, stages=[{:?}, {:?}]",
+            "both seats must finish scratch-built StarshipCore launch on seed {seed}: boarded={boarded:?}, deploy_ticks={deploy_ticks:?}, stages=[{:?}, {:?}]",
             launchers[0].stage(),
             launchers[1].stage(),
         );
-        // Once boarded in a live match, controls remain intact for real flight
-        // and the match continues cleanly without game-over.
+        // Once commissioned in a live match, controls remain intact for real
+        // flight and the match continues cleanly without game-over.
         assert!(state.match_result_message().is_none());
     }
 }
@@ -1953,7 +2009,25 @@ fn planetary_start_anchored_foundry_doubles_ship_rebuild_speed_until_unbolted() 
         base_state.spaceling_snapshot(0),
     );
 
+    // Before achieving first scratch-built spaceflight, standing still on the
+    // claimed homeworld must NOT trigger SurfaceRecovery to conjure a free ship.
+    for _ in 0..300 {
+        SurfaceSortieScenario::step(&mut base_state, &stop, STEP);
+    }
+    assert!(
+        base_state.world.ships[0].dead,
+        "SurfaceRecovery must remain locked until first spaceflight is achieved"
+    );
+    assert_eq!(base_state.observation(0).recovery.unwrap().rebuilds, 0);
+
+    // Simulate post-launch combat ship loss (after achieving spaceflight):
     // Branch B: intact anchored foundry -> 2x (4.0 s) foundry-assisted rebuild.
+    base_state
+        .world
+        .terrain
+        .heavy_launch_mut(0)
+        .unwrap()
+        .boarded_once = true;
     let mut anchored = base_state;
     // Branch A: identical footing with foundry anchor broken -> standard 8.0 s rebuild.
     let mut unanchored = anchored.clone();
@@ -2045,8 +2119,9 @@ fn planetary_start_hud_reports_stage_badge_launch_window_and_rival_in_orbit() {
 
     let obs0 = state.heavy_launch(0).unwrap();
     assert!(!obs0.rival_in_orbit);
-    assert!(obs0.launch_window_eta.is_finite() && obs0.launch_window_eta >= 0.0);
+    assert!(obs0.scratch_ship && obs0.target_ship.is_none());
     let hud0 = state.player_hud_for_viewer(0);
+    assert_eq!(hud0.note, "Launch pad active");
     assert!(
         hud0.prompt
             .as_ref()
@@ -2055,7 +2130,10 @@ fn planetary_start_hud_reports_stage_badge_launch_window_and_rival_in_orbit() {
         hud0.prompt
     );
 
-    // Put rival seat 1 aboard its orbiting starship and check seat 0's alert.
+    // Put rival seat 1 aboard its commissioned starship and check seat 0's alert.
+    state.world.ships[1].dead = false;
+    state.world.ships[1].life = state.world.ships[1].life_max;
+    state.world.ships[1].form = ShipForm::Ship;
     assert!(state.pilots[1].board(Occupancy::Ship).is_some());
     let obs0_after = state.heavy_launch(0).unwrap();
     assert!(obs0_after.rival_in_orbit);
@@ -2065,4 +2143,54 @@ fn planetary_start_hud_reports_stage_badge_launch_window_and_rival_in_orbit() {
         "expected RIVAL IN ORBIT alert in seat 0 HUD note, got {:?}",
         hud0_after.note
     );
+}
+
+#[test]
+fn planetary_start_scratch_deploy_refuses_ground_or_atmosphere_and_reforges_lost_core() {
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    state.enable_seeded_atmospheres(42);
+    state.enable_seeded_planet_water(42);
+    assert!(state.enable_planetary_start());
+
+    // On the ground at tick 0, stage separation must be refused cleanly.
+    assert!(!state.scratch_deploy_ready(1));
+    assert!(!state.try_deploy_scratch_starship(1));
+
+    // Advance seat 1 autonomously until it mounts its forged 45 kg StarshipCore
+    // and lifts off into powered ascent inside the atmosphere.
+    let mut launcher = state.foundry_controller_for(1).unwrap();
+    let mut saw_airborne_refused = false;
+    let mut saw_deploy_hud = false;
+    let mut deployed = false;
+    for _ in 0..22_000 {
+        let actions = state.foundry_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(1).unwrap();
+        if obs.airborne && !obs.scratch_deploy_ready && !obs.boarded {
+            assert!(!state.try_deploy_scratch_starship(1));
+            saw_airborne_refused = true;
+        }
+        if obs.scratch_deploy_ready && !obs.boarded {
+            let hud = state.player_hud_for_viewer(1);
+            saw_deploy_hud |= hud
+                .prompt
+                .as_ref()
+                .is_some_and(|p| p.title.contains("[6/6] SPACE CLEAR"));
+        }
+        if obs.boarded {
+            deployed = true;
+            break;
+        }
+    }
+    assert!(
+        saw_airborne_refused,
+        "deployment must be refused while climbing inside the atmosphere"
+    );
+    assert!(
+        saw_deploy_hud,
+        "HUD must display [6/6] SPACE CLEAR once clear of the atmosphere"
+    );
+    assert!(deployed, "seat 1 must deploy its scratch-built starship");
+    assert!(state.world.ships[1].weapon_supply().is_some());
+    assert!(!state.world.ships[1].dead && !state.world.ships[1].fragmented);
 }

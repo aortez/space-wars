@@ -89,10 +89,11 @@ impl RendezvousLauncher {
         self.stage
     }
 
-    /// Resume autonomous orbital rendezvous for `player` without mutating physics.
+    /// Resume autonomous orbital rendezvous (or scratch-ship ascent & stage
+    /// separation) for `player` without mutating physics.
     pub(crate) fn resume_for(state: &SurfaceSortieState, player: usize) -> Option<Self> {
         let obs = state.heavy_launch(player)?;
-        if !obs.orbital_target {
+        if !obs.orbital_target && !obs.scratch_ship {
             return None;
         }
         if obs.boarded {
@@ -111,7 +112,7 @@ impl RendezvousLauncher {
                 aboard_ticks: 0,
             });
         }
-        if obs.broken || obs.target_ship.is_none() {
+        if obs.broken || (!obs.scratch_ship && obs.target_ship.is_none()) {
             return Some(Self {
                 player,
                 crew: None,
@@ -153,7 +154,19 @@ impl RendezvousLauncher {
                 aboard_ticks: 0,
             });
         }
-        let stage = if obs.harnessed {
+        let stage = if obs.scratch_ship {
+            if obs.scratch_deploy_ready {
+                RendezvousStage::BoardShip
+            } else if obs.harnessed {
+                if obs.burning || obs.remaining > 0.0 {
+                    RendezvousStage::GravityTurn
+                } else {
+                    RendezvousStage::Coast
+                }
+            } else {
+                RendezvousStage::Stopped
+            }
+        } else if obs.harnessed {
             if obs.burning {
                 RendezvousStage::GravityTurn
             } else {
@@ -184,15 +197,16 @@ impl RendezvousLauncher {
         let owner = pilot.owner;
         let neutral = || SurfaceSortieAction::default().with_launch(owner, false, false);
         let obs = state.heavy_launch(player)?;
-        if !obs.orbital_target {
+        if !obs.orbital_target && !obs.scratch_ship {
             self.stage = RendezvousStage::Stopped;
             return Some(neutral());
         }
 
         // Handle assembly phase via canonical CrewLauncher until harness latch
-        // makes the pad ready for orbital launch window wait.
+        // makes the pad ready for orbital launch window wait (or immediate
+        // scratch-ship liftoff).
         if let RendezvousStage::Assemble(_) = self.stage {
-            if obs.broken || obs.target_ship.is_none() {
+            if obs.broken || (!obs.scratch_ship && obs.target_ship.is_none()) {
                 self.stage = RendezvousStage::Stopped;
                 return Some(neutral());
             }
@@ -281,6 +295,121 @@ impl RendezvousLauncher {
                 }
                 .with_launch(owner, false, false),
             );
+        }
+
+        // Scratch-built StarshipCore ascent & vacuum stage separation (no
+        // pre-placed orbiting starship to rendezvous with).
+        if obs.scratch_ship {
+            match self.stage {
+                RendezvousStage::WaitWindow => {
+                    if obs.broken
+                        || !obs.harnessed
+                        || !obs.mounted
+                        || !obs.core_mounted
+                        || !obs.sled_locked
+                        || obs.sills.iter().any(Option::is_none)
+                    {
+                        self.stage = RendezvousStage::Stopped;
+                        return Some(neutral());
+                    }
+                    if !obs.ready {
+                        return Some(neutral());
+                    }
+                    self.stage = RendezvousStage::GravityTurn;
+                    self.burn_ticks = 0;
+                    return Some(SurfaceSortieAction::default().with_launch(owner, false, true));
+                }
+                RendezvousStage::GravityTurn => {
+                    if obs.scratch_deploy_ready {
+                        self.stage = RendezvousStage::BoardShip;
+                        self.board_pulse = true;
+                        return Some(
+                            SurfaceSortieAction {
+                                interact_held: true,
+                                ..Default::default()
+                            }
+                            .with_launch(owner, false, false),
+                        );
+                    }
+                    if !obs.harnessed {
+                        self.stage = RendezvousStage::Stopped;
+                        return Some(neutral());
+                    }
+                    if obs.airborne {
+                        self.burn_ticks += 1;
+                    }
+                    let booster_motion = state.world.physics.world.motion(heavy.booster.body())?;
+                    let rel_pos = booster_motion.position - planet_center;
+                    let rel_vel = booster_motion.linear_velocity - planet_vel;
+                    let apogee = kepler_apogee_radius(rel_pos, rel_vel, mu);
+                    let target_apogee_r = planet.radius + obs.deploy_altitude + 24.0;
+                    let fuel_spent = obs.airborne && self.burn_ticks > 2 && !obs.burning;
+                    if fuel_spent
+                        || (obs.airborne && obs.height >= 14.0 && apogee >= target_apogee_r)
+                    {
+                        self.stage = RendezvousStage::Coast;
+                        return Some(neutral());
+                    }
+                    // Climb cleanly vertically clear of the gantry deck, then
+                    // pitch ~18 deg prograde so the scratch-built starship
+                    // carries clean orbital momentum into vacuum space.
+                    let steer = if !obs.airborne || obs.height < 3.0 {
+                        0.0
+                    } else {
+                        let upright = libm::atan2f(rel_pos.y, rel_pos.x);
+                        let target_pitch = 0.32;
+                        let desired = upright - target_pitch;
+                        let err = wrap_angle(desired - booster_motion.angle);
+                        (-(err * 4.0)).clamp(-1.0, 1.0)
+                    };
+                    return Some(
+                        SurfaceSortieAction {
+                            horizontal: steer,
+                            ..Default::default()
+                        }
+                        .with_launch(owner, false, true),
+                    );
+                }
+                RendezvousStage::Coast => {
+                    if obs.scratch_deploy_ready {
+                        self.stage = RendezvousStage::BoardShip;
+                        self.board_pulse = true;
+                        return Some(
+                            SurfaceSortieAction {
+                                interact_held: true,
+                                ..Default::default()
+                            }
+                            .with_launch(owner, false, false),
+                        );
+                    }
+                    if !obs.harnessed {
+                        self.stage = RendezvousStage::Stopped;
+                    }
+                    return Some(neutral());
+                }
+                RendezvousStage::BoardShip => {
+                    if !obs.scratch_deploy_ready {
+                        self.stage = if obs.harnessed {
+                            RendezvousStage::Coast
+                        } else {
+                            RendezvousStage::Stopped
+                        };
+                        return Some(neutral());
+                    }
+                    self.board_pulse = !self.board_pulse;
+                    return Some(
+                        SurfaceSortieAction {
+                            interact_held: self.board_pulse,
+                            ..Default::default()
+                        }
+                        .with_launch(owner, false, false),
+                    );
+                }
+                _ => {
+                    self.stage = RendezvousStage::Stopped;
+                    return Some(neutral());
+                }
+            }
         }
 
         let Some(ship_pos) = obs.target_ship else {

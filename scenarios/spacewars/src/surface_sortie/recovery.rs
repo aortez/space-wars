@@ -352,6 +352,12 @@ impl SurfaceSortieState {
             if self.pilots[player].recovery.is_none() {
                 continue;
             }
+            if self.awaiting_scratch_launch(player) {
+                let recovery = self.pilots[player].recovery.as_mut().unwrap();
+                recovery.reset_rebuild();
+                recovery.status = SurfaceRecoveryStatus::ShipAvailable;
+                continue;
+            }
             let candidate = if self.vehicle_available(player) {
                 Err(SurfaceRecoveryStatus::ShipAvailable)
             } else {

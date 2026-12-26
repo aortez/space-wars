@@ -70,13 +70,13 @@ pub(crate) const MATCH_REGISTRATION: ScenarioRegistration = ScenarioRegistration
 pub(crate) const PLANETARY_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars-planetary",
     controls_help: concat!(
-        "Spacewars Planetary Start: every pilot begins on foot atop an unbolted Field Foundry\n",
-        "on their own orbiting planet while their live starship orbits overhead.\n",
-        "Anchor the foundry & rail sills (J / RB, 1s), quarry golden ORE (E / RT),\n",
-        "smelt gantry piers, truss deck & 45 kg tank, dig the blast trench, fuel, launch,\n",
-        "EVA and board your orbiting starship to wage the live Spacewars match!\n",
-        "Pad: A jump/jetpack, Down grip/unlatch, RB tool/smelt, RT mine, X fire, B board.\n",
-        "P1:  A/D move, Space jump/jetpack, S grip/unlatch, J tool/smelt, E mine, K fire, X board."
+        "Spacewars Planetary Start: every pilot begins stranded on foot atop an unbolted\n",
+        "Field Foundry on their own orbiting planet with zero pre-placed ship in orbit.\n",
+        "Anchor foundry & rail sills (J / RB, 1s), quarry golden ORE (E / RT), smelt gantry\n",
+        "& 45 kg tank, dig the blast trench, fuel, smelt & bolt the 45 kg Starship Core,\n",
+        "ignite through the atmosphere, and press X / B in space to deploy your Starship!\n",
+        "Pad: A jump/jetpack, Down grip/unlatch, RB tool/smelt, RT mine, X fire, B deploy.\n",
+        "P1:  A/D move, Space jump/jetpack, S grip/unlatch, J tool/smelt, E mine, K fire, X deploy."
     ),
     create: create_planetary_match,
     ..ARENA_REGISTRATION
@@ -104,6 +104,8 @@ fn foundry_stage_summary(stage: FoundryStage) -> &'static str {
             "Erect Truss Deck"
         }
         FoundryStage::Erect(_) => "Erect Gantry",
+        FoundryStage::AirliftCore => "Airlift Starship Core",
+        FoundryStage::MountCore => "Mount Starship Core",
         FoundryStage::HandOff(IsruRescueStage::ExcavateTrench) => "Mine Blast Trench",
         FoundryStage::HandOff(IsruRescueStage::SalvageTank) => "Airlift Tank",
         FoundryStage::HandOff(IsruRescueStage::MineOre) => "Mine Fuel Ore",
@@ -2743,11 +2745,17 @@ fn planetary_start_setting_and_shortcut_launch_live_match_with_foundry_bot_hando
     assert!(host.planetary_launchers[0].is_some());
     assert!(host.runtime_diagnostics().contains("planetary_p1_stage="));
 
-    // Continue stepping until seat 1 finishes smelting, launches off its
-    // orbiting planet, boards its orbiting starship, and hands off seamlessly
-    // from FoundryLauncher to MissionBot.
+    // Continue stepping until seat 1 finishes smelting (including the 45 kg
+    // StarshipCore), launches through the atmosphere, stage-separates into its
+    // live Spacewars starship, and hands off seamlessly to MissionBot.
+    assert!(
+        host.sortie
+            .state
+            .heavy_launch(1)
+            .is_some_and(|o| o.scratch_ship && o.target_ship.is_none())
+    );
     let mut handed_off = false;
-    for _ in 0..24_000 {
+    for _ in 0..32_000 {
         host.step(&[], dt);
         if host.sortie.state.heavy_launch(1).is_some_and(|o| o.boarded)
             && host.planetary_launchers[1].is_none()
@@ -2794,12 +2802,12 @@ fn planetary_start_setting_and_shortcut_launch_live_match_with_foundry_bot_hando
 
 #[cfg(test)]
 #[test]
-fn planetary_start_waiting_ship_loss_hands_off_to_mission_bot_without_soft_lock() {
+fn planetary_start_has_zero_pre_placed_ships_and_blocks_pre_launch_recovery() {
     let viewport = Viewport::new(1024.0, 768.0);
     let dt = Duration::from_nanos(16_666_667);
     let mut settings = Settings::default();
     settings.spacewars_match.start = engine_common::MatchStart::Planetary;
-    settings.spacewars.player_1_controller = engine_common::SpacewarsController::RuleBot;
+    settings.spacewars.player_1_controller = engine_common::SpacewarsController::Human;
     settings.spacewars.player_2_controller = engine_common::SpacewarsController::RuleBot;
 
     let mut scenario = MATCH_REGISTRATION
@@ -2809,48 +2817,32 @@ fn planetary_start_waiting_ship_loss_hands_off_to_mission_bot_without_soft_lock(
         .as_any_mut()
         .downcast_mut::<MaterialMissionClientScenario>()
         .expect("MaterialMissionClientScenario");
-    assert!(host.planetary_launchers[0].is_some());
+    assert!(host.planetary_launchers[0].is_none());
     assert!(host.planetary_launchers[1].is_some());
 
-    // Step 100 ticks so seat 1 begins anchoring its foundry, then destroy seat 1's
-    // unoccupied waiting starship in orbit through the real ship-loss pipeline
-    // (simulating an early orbital raid).
-    for _ in 0..100 {
+    // Zero pre-placed starships in orbit at tick 0: neither seat has a live
+    // vehicle to scuttle, and standing idle never conjures a free starship.
+    assert!(!host.sortie.state.scuttle_vehicle(0));
+    assert!(!host.sortie.state.scuttle_vehicle(1));
+    for _ in 0..360 {
         host.step(&[], dt);
     }
-    assert!(host.sortie.state.scuttle_vehicle(1));
-
-    // Step twice: tick 1 runs physical ship breakup & recovery activation;
-    // tick 2 senses the lost waiting ship, exits FoundryLauncher cleanly,
-    // expands the surface camera to 44 m, and hands off to MissionBot.
-    host.step(&[], dt);
-    host.step(&[], dt);
     assert!(
-        host.planetary_launchers[1].is_none(),
-        "seat 1 must hand off from FoundryLauncher to MissionBot when its waiting ship is destroyed"
+        host.sortie
+            .state
+            .heavy_launch(0)
+            .is_some_and(|obs| obs.scratch_ship && obs.target_ship.is_none() && !obs.boarded)
+    );
+    assert!(
+        host.planetary_launchers[1].is_some(),
+        "bot seat 1 stays in FoundryLauncher until first scratch-built launch completes"
     );
     assert!(
         host.sortie
             .state
-            .heavy_launch(1)
-            .is_some_and(|obs| obs.launch_phase_complete())
+            .observation(0)
+            .recovery
+            .is_some_and(|r| r.rebuilds == 0),
+        "human seat 0 must not conjure a free ship via recovery before launching"
     );
-    assert!(
-        host.planetary_launchers[0].is_some(),
-        "unaffected seat 0 should keep running FoundryLauncher"
-    );
-    let cam = scenario_spacewars::surface_sortie::SurfaceSortieScenario::camera_target(
-        &host.sortie.state,
-        1,
-        false,
-    );
-    assert!(
-        cam.camera.height >= 40.0,
-        "lost waiting ship should switch seat 1 out of tight pad zoom: height={}",
-        cam.camera.height
-    );
-    for _ in 0..60 {
-        host.step(&[], dt);
-    }
-    assert!(host.planetary_launchers[1].is_none());
 }

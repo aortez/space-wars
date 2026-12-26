@@ -9,7 +9,7 @@ use engine_material::{Beam, Connection, HULL};
 use engine_rapier::{
     spaceling::{
         joinery::{
-            CrawlerSled, CrewedFlight, HeavyLaunchPad, TimberPeg,
+            CrawlerSled, CrewedFlight, HeavyLaunchPad, PayloadStage, TimberPeg,
             heavy_launch::{
                 GANTRY_DECK_EDGE_X, SLED_DECK_HEIGHT, SLED_OUTER_HALF, SLED_SKID_HALF_Y,
             },
@@ -48,6 +48,7 @@ pub(crate) const BOOSTER: PhysicsId = PhysicsId::new(44_005);
 pub(crate) const HEAVY_TANK: PhysicsId = PhysicsId::new(44_006);
 pub(crate) const FEEDSTOCK: [PhysicsId; 2] = [PhysicsId::new(44_007), PhysicsId::new(44_008)];
 pub(crate) const GANTRY_PIER_REAR: PhysicsId = PhysicsId::new(44_009);
+pub(crate) const STARSHIP_CORE: PhysicsId = PhysicsId::new(44_011);
 const ORE_BOULDER_BASE: u64 = 44_020;
 
 /// Non-colliding per-seat physics entity ID block for multi-site heavy launch
@@ -65,6 +66,7 @@ pub(crate) struct LaunchSiteIds {
     pub(crate) feedstock: [PhysicsId; 2],
     pub(crate) gantry_pier_rear: PhysicsId,
     pub(crate) foundry: PhysicsId,
+    pub(crate) starship_core: PhysicsId,
     pub(crate) ore_boulder_base: u64,
 }
 
@@ -85,6 +87,7 @@ impl LaunchSiteIds {
             ],
             gantry_pier_rear: PhysicsId::new(GANTRY_PIER_REAR.value() + offset),
             foundry: PhysicsId::new(super::foundry::FOUNDRY.value() + offset),
+            starship_core: PhysicsId::new(STARSHIP_CORE.value() + offset),
             ore_boulder_base: ORE_BOULDER_BASE + offset,
         }
     }
@@ -151,7 +154,11 @@ pub(crate) struct HeavyLaunch {
     pub(crate) ids: LaunchSiteIds,
     pub(crate) surface_radius: f32,
     pub(crate) orbit_radius: f32,
+    pub(crate) deploy_altitude: f32,
     pub(crate) boarded_once: bool,
+    pub(crate) scratch_ship: bool,
+    pub(crate) crash_settle_ticks: u16,
+    pub(crate) crash_recovered: bool,
     pub(crate) sills: [TimberPeg; 2],
     pub(crate) pier: TimberPeg,
     pub(crate) rear_pier: Option<TimberPeg>,
@@ -161,6 +168,7 @@ pub(crate) struct HeavyLaunch {
     pub(crate) sled_chock: Option<JointId>,
     pub(crate) booster: Thruster,
     pub(crate) tank: Option<PropellantTank>,
+    pub(crate) starship_core: Option<LooseWood>,
     pub(crate) foundry: Option<super::foundry::FieldFoundry>,
     pub(crate) feedstock: Vec<LooseWood>,
     pub(crate) flight: Option<CrewedFlight>,
@@ -203,6 +211,16 @@ pub struct HeavyLaunchObservation {
     pub gimbal: f32,
     pub tank: TankObservation,
     pub tank_cast: bool,
+    pub scratch_ship: bool,
+    pub core_cast: bool,
+    pub core_mounted: bool,
+    pub core_on_gantry: bool,
+    pub core_position: Option<(Vec2, f32)>,
+    pub core_clamp: Option<(Vec2, f32)>,
+    pub clamping_core: bool,
+    pub deploy_altitude: f32,
+    pub scratch_deploy_ready: bool,
+    pub crash_recovered: bool,
     pub foundry: Option<super::foundry::FoundryObservation>,
     pub remaining: f32,
     pub burning: bool,
@@ -261,10 +279,13 @@ pub struct HeavyLaunchObservation {
 
 impl HeavyLaunchObservation {
     /// Whether the opening surface-to-orbit launch phase is finished in a live
-    /// combat match (either the pilot boarded its orbiting starship or that
-    /// waiting starship was destroyed before launch, activating recovery).
+    /// combat match (either the pilot launched and commissioned/boarded its
+    /// starship, a failed first launch crashed back to rest, or a legacy
+    /// waiting orbiting starship was destroyed before launch).
     pub const fn launch_phase_complete(self) -> bool {
-        self.boarded_once || (self.orbital_target && !self.boarded && self.target_ship.is_none())
+        self.boarded_once
+            || self.crash_recovered
+            || (self.orbital_target && !self.boarded && self.target_ship.is_none())
     }
 }
 
@@ -1286,6 +1307,7 @@ impl SurfaceSortieScenario {
             gantry_deck,
             clamp: JointId::new(BOOSTER, JointRole::PRIMARY),
             harness: JointId::new(pilot_id, JointRole::new(31)),
+            payload: None,
         };
         let origin_radius = booster_pos.distance_to(frame.position);
         s.world.terrain.heavy_launches.push(HeavyLaunch {
@@ -1294,7 +1316,11 @@ impl SurfaceSortieScenario {
             ids: LaunchSiteIds::for_seat(0),
             surface_radius: SURFACE_RADIUS,
             orbit_radius: RENDEZVOUS_ORBIT_RADIUS,
+            deploy_altitude: 40.0,
             boarded_once: false,
+            scratch_ship: false,
+            crash_settle_ticks: 0,
+            crash_recovered: false,
             sills: [left_peg, right_peg],
             pier: pier_peg,
             rear_pier,
@@ -1304,6 +1330,7 @@ impl SurfaceSortieScenario {
             sled_chock: None,
             booster,
             tank,
+            starship_core: None,
             foundry,
             feedstock,
             flight: None,
@@ -1657,6 +1684,7 @@ impl SurfaceSortieScenario {
             gantry_deck,
             clamp: JointId::new(BOOSTER, JointRole::PRIMARY),
             harness: JointId::new(pilot_id, JointRole::new(31)),
+            payload: None,
         };
         let pad_local_origin = (pad_origin - frame.position).rotate_radians(-frame.angle);
         let pad_local_up = pad_up.rotate_radians(-frame.angle);
@@ -1667,7 +1695,11 @@ impl SurfaceSortieScenario {
             ids: LaunchSiteIds::for_seat(0),
             surface_radius: SURFACE_RADIUS,
             orbit_radius: RENDEZVOUS_ORBIT_RADIUS,
+            deploy_altitude: 40.0,
             boarded_once: false,
+            scratch_ship: false,
+            crash_settle_ticks: 0,
+            crash_recovered: false,
             sills: [left_peg, right_peg],
             pier: pier_peg,
             rear_pier: None,
@@ -1677,6 +1709,7 @@ impl SurfaceSortieScenario {
             sled_chock: None,
             booster,
             tank: Some(tank),
+            starship_core: None,
             foundry: None,
             feedstock,
             flight: None,
@@ -1759,6 +1792,21 @@ impl HeavyLaunch {
                     return Some(recipe);
                 }
             }
+            if self.scratch_ship {
+                let tank_ready = self.tank.as_ref().is_some_and(|t| {
+                    self.pad.mounted(world, &self.booster, t) && t.fuel() >= t.capacity() - 1e-4
+                });
+                if tank_ready
+                    && !self.recipe_part_exists(
+                        world,
+                        pad_origin,
+                        super::foundry::FoundryRecipe::StarshipCore,
+                        allow_repair,
+                    )
+                {
+                    return Some(super::foundry::FoundryRecipe::StarshipCore);
+                }
+            }
         }
         if base_needs_minerals {
             Some(super::foundry::FoundryRecipe::MineralIngot)
@@ -1796,6 +1844,13 @@ impl HeavyLaunch {
             ),
             super::foundry::FoundryRecipe::HeavyTank => self.tank.as_ref().is_some_and(|t| {
                 within_pad(t.body(), world.connection_pose(self.pad.clamp).is_some())
+            }),
+            super::foundry::FoundryRecipe::StarshipCore => self.starship_core.is_some_and(|core| {
+                let secured = self
+                    .tank
+                    .as_ref()
+                    .is_some_and(|t| self.pad.payload_mounted(world, t));
+                within_pad(core.body, secured)
             }),
             super::foundry::FoundryRecipe::MineralIngot => false,
         }
@@ -1865,6 +1920,23 @@ impl HeavyLaunch {
             let h = radius - self.origin_radius;
             if h > self.apogee {
                 self.apogee = h;
+            }
+            if self.scratch_ship && !self.boarded_once && !self.crash_recovered {
+                let remaining = self.booster.remaining()
+                    + self.tank.as_ref().map_or(0.0, PropellantTank::burn_seconds);
+                let unharnessed = world.connection_pose(self.pad.harness).is_none();
+                if !self.burning
+                    && (remaining <= 1e-4 || unharnessed)
+                    && h < 8.0
+                    && self.speed < 1.5
+                {
+                    self.crash_settle_ticks = self.crash_settle_ticks.saturating_add(1);
+                    if self.crash_settle_ticks >= 120 {
+                        self.crash_recovered = true;
+                    }
+                } else {
+                    self.crash_settle_ticks = 0;
+                }
             }
         }
     }
@@ -2388,15 +2460,38 @@ impl SurfaceSortieState {
         self.pilots[seat].facing = 1.0;
         self.pilots[seat].controls_armed = true;
 
-        place_ship_in_prograde_orbit(
-            self,
-            seat,
-            planet_index,
-            pad_up,
-            INITIAL_ORBIT_PHASE,
-            orbit_radius,
-        );
+        // Zero pre-placed starship in orbit: the seat begins with no live ship
+        // and must forge, mount, and launch its 45 kg StarshipCore through the
+        // atmosphere before commissioning a live Spacewars starship in space.
+        let vehicle = self.pilots[seat].vehicle.0;
+        {
+            let ship = &mut self.world.ships[vehicle];
+            ship.dead = true;
+            ship.fragmented = true;
+            ship.life = 0.0;
+            ship.form = ShipForm::Ship;
+            ship.set_thrust(0.0);
+            ship.set_turn(0.0);
+            ship.set_brake(0.0);
+            ship.set_laser(false);
+            ship.set_cannon(false);
+            ship.exhaust_trails.clear();
+            ship.thrusters = None;
+        }
+        self.world
+            .physics
+            .reconcile_surface_vehicle(vehicle, &self.world.ships[vehicle]);
+        self.pilots[seat].landing = LandingTelemetry::default();
 
+        let deploy_altitude = (atmo_height + 16.0)
+            .max(40.0)
+            .min((orbit_radius - planet_radius - 6.0).max(36.0));
+        let core_placeholder = LooseWood {
+            body: physics::primary_body(ids.starship_core),
+            half: super::foundry::STARSHIP_CORE_HALF,
+            rounded: false,
+        };
+        let core_clamp = JointId::new(ids.starship_core, JointRole::PRIMARY);
         let pad = HeavyLaunchPad {
             sled,
             sled_support: solid(right_sill),
@@ -2404,6 +2499,10 @@ impl SurfaceSortieState {
             gantry_deck: deck_placeholder,
             clamp: JointId::new(ids.booster, JointRole::PRIMARY),
             harness: JointId::new(pilot_id, JointRole::new(31)),
+            payload: Some(PayloadStage {
+                body: core_placeholder,
+                clamp: core_clamp,
+            }),
         };
         let origin_radius = booster_pos.distance_to(frame.position);
         self.world.terrain.heavy_launches.push(HeavyLaunch {
@@ -2412,7 +2511,11 @@ impl SurfaceSortieState {
             ids,
             surface_radius,
             orbit_radius,
+            deploy_altitude,
             boarded_once: false,
+            scratch_ship: true,
+            crash_settle_ticks: 0,
+            crash_recovered: false,
             sills: [left_peg, right_peg],
             pier: pier_peg,
             rear_pier,
@@ -2422,10 +2525,11 @@ impl SurfaceSortieState {
             sled_chock,
             booster,
             tank: None,
+            starship_core: None,
             foundry: Some(foundry),
             feedstock: Vec::new(),
             flight: None,
-            orbital_target: true,
+            orbital_target: false,
             field_prep: true,
             isru_mode: true,
             scratch_pad: true,
@@ -2463,6 +2567,181 @@ impl SurfaceSortieState {
 
     pub fn is_planetary_start(&self) -> bool {
         self.combat_enabled() && !self.world.terrain.heavy_launches.is_empty()
+    }
+
+    /// True while a Planetary Start seat has not yet achieved its first
+    /// scratch-built spaceflight (and has not crashed a first launch), gating
+    /// surface ship recovery so a pilot cannot skip building & launching.
+    pub(super) fn awaiting_scratch_launch(&self, player: usize) -> bool {
+        self.world
+            .terrain
+            .heavy_launch(player)
+            .is_some_and(|h| h.scratch_ship && !h.boarded_once && !h.crash_recovered)
+    }
+
+    /// True when `player`'s scratch-built `StarshipCore` has climbed clear of
+    /// its homeworld's atmosphere under real rocket thrust and is ready for
+    /// stage separation and live Spacewars starship commissioning (`X / B`).
+    pub(super) fn scratch_deploy_ready(&self, player: usize) -> bool {
+        let Some(heavy) = self.world.terrain.heavy_launch(player) else {
+            return false;
+        };
+        if !heavy.scratch_ship || heavy.boarded_once || heavy.flight.is_none() {
+            return false;
+        }
+        let Some(core) = heavy.starship_core else {
+            return false;
+        };
+        let Some(tank) = heavy.tank.as_ref() else {
+            return false;
+        };
+        let Some(pilot) = self.pilots.get(player).and_then(SurfacePilot::body) else {
+            return false;
+        };
+        let world = &self.world.physics.world;
+        if !heavy.pad.payload_mounted(world, tank) || !heavy.pad.harnessed(pilot, world, tank) {
+            return false;
+        }
+        let Some(core_pose) = world.motion(core.body) else {
+            return false;
+        };
+        let planet = &self.world.planets[heavy.planet];
+        let rel_pos = core_pose.position - planet.position;
+        let radius = rel_pos.length().max(1.0);
+        let altitude = radius - planet.radius;
+        if altitude < heavy.deploy_altitude {
+            return false;
+        }
+        let planet_vel = self.planet_frame(heavy.planet).linear_velocity;
+        let rel_vel = core_pose.linear_velocity - planet_vel;
+        let radial_v = rel_vel.dot(rel_pos / radius);
+        let dt = STEP.as_secs_f32();
+        let mu = crate::GRAVITY * planet.mass / dt;
+        let v_circ = libm::sqrtf(mu / radius);
+        radial_v >= -4.0 || rel_vel.length() >= 0.45 * v_circ
+    }
+
+    /// Separate the forged `45 kg` `StarshipCore` from the spent `HeavyBooster`
+    /// + `HeavyTank` lower stage in vacuum space, leaving the spent lower stage
+    /// drifting physically behind while commissioning `player`'s live armed
+    /// Spacewars starship at exact flight heading and momentum.
+    pub(super) fn try_deploy_scratch_starship(&mut self, player: usize) -> bool {
+        if !self.scratch_deploy_ready(player) {
+            return false;
+        }
+        let Some((
+            planet_index,
+            core_id,
+            core_clamp,
+            harness_id,
+            booster_body,
+            tank_body,
+            core_pose,
+            axis,
+            tank_top,
+        )) = self.world.terrain.heavy_launch(player).and_then(|heavy| {
+            let core = heavy.starship_core?;
+            let stage = heavy.pad.payload?;
+            let tank = heavy.tank.as_ref()?;
+            let world = &self.world.physics.world;
+            let booster_pose = world.motion(heavy.booster.body())?;
+            let core_pose = world.motion(core.body)?;
+            let tank_pose = world.motion(tank.body())?;
+            let axis = Vec2::from_radians(booster_pose.angle).normalized();
+            let tank_top = tank_pose.position + axis * tank.spec().half.x;
+            Some((
+                heavy.planet,
+                heavy.ids.starship_core,
+                stage.clamp,
+                heavy.pad.harness,
+                heavy.booster.body(),
+                tank.body(),
+                core_pose,
+                axis,
+                tank_top,
+            ))
+        })
+        else {
+            return false;
+        };
+
+        let v_core = core_pose.linear_velocity;
+        let ship_center = tank_top + axis * 5.0;
+
+        // Release stage-separation clamp & harness and impart a real backward
+        // separation delta-v onto the spent HeavyBooster + HeavyTank lower stage.
+        let _ = self.world.physics.world.remove_connection(core_clamp);
+        let _ = self.world.physics.world.remove_connection(harness_id);
+        let _ = self
+            .world
+            .physics
+            .world
+            .apply_velocity_delta(booster_body, -axis * 2.5, true);
+        let _ = self
+            .world
+            .physics
+            .world
+            .apply_velocity_delta(tank_body, -axis * 2.5, true);
+
+        // Remove the external StarshipCore rigid body and external pilot body,
+        // transferring the pilot inside the newly commissioned starship.
+        self.world.physics.world.remove_entity(core_id);
+        self.world.terrain.wood.remove(&core_id);
+        let body = self.pilots[player]
+            .board(Occupancy::Ship)
+            .expect("pilot on foot during scratch starship deployment");
+        if let Some(pack) = body.jetpack() {
+            self.pilots[player].jetpack_charge = Some(pack.charge);
+        }
+        self.world
+            .physics
+            .world
+            .remove_entity(pilot_physics_id(self.pilots[player].owner));
+
+        // Commission live armed Spacewars Starship at exact flight velocity.
+        let vehicle = self.pilots[player].vehicle.0;
+        let mut ship = self.replacement_ship(player);
+        ship.position = ship_center - SHIP_PIVOT;
+        ship.rotation_radians = rotation_for_direction(axis);
+        ship.direction = axis;
+        ship.velocity = v_core;
+        ship.omega = 0.0;
+        ship.dead = false;
+        ship.life = ship.life_max;
+        ship.form = ShipForm::Ship;
+        self.world.ships[vehicle] = ship;
+        self.world
+            .physics
+            .reconcile_surface_vehicle(vehicle, &self.world.ships[vehicle]);
+        let ship_body = self.world.physics.ship_body(vehicle);
+        if let Some(origin_vel) = self
+            .world
+            .physics
+            .world
+            .velocity_at_point(ship_body, ship_center)
+        {
+            let _ =
+                self.world
+                    .physics
+                    .world
+                    .apply_velocity_delta(ship_body, v_core - origin_vel, true);
+        }
+        if let Some(motion) = self.world.physics.world.motion(ship_body) {
+            self.world.ships[vehicle].velocity = motion.linear_velocity;
+        }
+
+        let pilot = &mut self.pilots[player];
+        pilot.planet = planet_index;
+        pilot.landing = LandingTelemetry::default();
+        pilot.landing.phase = LandingPhase::Flying;
+        pilot.controls_armed = false;
+        if let Some(heavy) = self.world.terrain.heavy_launch_mut(player) {
+            heavy.boarded_once = true;
+            heavy.burning = false;
+            heavy.starship_core = None;
+        }
+        self.world.physics.material_queries_dirty = true;
+        true
     }
 
     pub fn is_crewed_escape_trial(&self) -> bool {
@@ -2970,6 +3249,7 @@ impl SurfaceSortieState {
             heavy.rear_deck_joint,
             Some(heavy.pad.sled_lock),
             Some(heavy.pad.clamp),
+            heavy.pad.payload.map(|s| s.clamp),
             Some(heavy.pad.harness),
         ];
         let front_pier_pin = world.connection_pose(heavy.pier.foot).map(|p| p.0);
@@ -3060,6 +3340,30 @@ impl SurfaceSortieState {
                             && upright
                     })
                 }));
+        let core_pose = heavy.starship_core.and_then(|c| world.motion(c.body));
+        let core_cast = heavy.starship_core.is_some() && core_pose.is_some();
+        let core_mounted = heavy
+            .tank
+            .as_ref()
+            .is_some_and(|t| heavy.pad.payload.is_some() && heavy.pad.payload_mounted(world, t));
+        let core_clamp = heavy
+            .pad
+            .payload
+            .and_then(|s| world.connection_pose(s.clamp));
+        let core_on_gantry = core_mounted
+            || (deck_bolted
+                && heavy.starship_core.zip(core_pose).is_some_and(|(c, cp)| {
+                    pad_pose.is_some_and(|(origin, up, right)| {
+                        if held_collider == Some(solid(c)) {
+                            return false;
+                        }
+                        let d = cp.position - origin;
+                        let loc = Vec2::new(d.dot(right), d.dot(up));
+                        (-3.42..=-0.28).contains(&loc.x)
+                            && (gantry_top + 0.08..=gantry_top + 0.52).contains(&loc.y)
+                    })
+                }));
+        let scratch_deploy_ready = self.scratch_deploy_ready(player);
         let ore_on_gantry = if deck_bolted {
             pad_pose.map_or(0, |(origin, up, right)| {
                 heavy
@@ -3203,6 +3507,16 @@ impl SurfaceSortieState {
             },
             tank,
             tank_cast,
+            scratch_ship: heavy.scratch_ship,
+            core_cast,
+            core_mounted,
+            core_on_gantry,
+            core_position: core_pose.map(|p| (p.position, p.angle)),
+            core_clamp,
+            clamping_core: !anchoring_sill && !bolting_gantry && heavy.tool.clamping_payload(),
+            deploy_altitude: heavy.deploy_altitude,
+            scratch_deploy_ready,
+            crash_recovered: heavy.crash_recovered,
             foundry: foundry_obs,
             remaining,
             burning: heavy.burning,
@@ -3915,6 +4229,26 @@ impl SurfaceSortieState {
                             heavy.tank = Some(tank);
                         }
                     }
+                    super::foundry::FoundryRecipe::StarshipCore => {
+                        if allow_repair && heavy.starship_core.is_some() {
+                            physics.world.remove_entity(ids.starship_core);
+                            terrain_wood.remove(&ids.starship_core);
+                            heavy.starship_core = None;
+                        }
+                        if let Some(core) = insert_gantry_part_into(
+                            &mut physics.world,
+                            terrain_wood,
+                            ids.starship_core,
+                            super::foundry::STARSHIP_CORE_HALF,
+                            TankSpec::HEAVY.dry_mass,
+                            0.75,
+                            req.position,
+                            req.angle,
+                            planet_frame,
+                        ) {
+                            heavy.starship_core = Some(core);
+                        }
+                    }
                     super::foundry::FoundryRecipe::MineralIngot => {
                         if base_operational
                             && let Some(base) = physics.bases.live.get_mut(&planet_index)
@@ -3945,6 +4279,14 @@ impl SurfaceSortieState {
             return;
         };
         let world = &mut physics.world;
+        if allow_repair
+            && let Some(stage) = heavy.pad.payload
+            && world
+                .connection(stage.clamp)
+                .is_some_and(|c| c.failure.is_some())
+        {
+            let _ = world.remove_connection(stage.clamp);
+        }
         if let Some(consumed) = heavy.tool.work_heavy_launch(
             heavy.pad,
             &heavy.booster,

@@ -191,6 +191,7 @@ fn build_flat_heavy_pad(sled_x: f32, tank_x: f32, pilot_x: f32, pilot_y: f32) ->
         gantry_deck,
         clamp: JointId::new(booster.body().entity, JointRole::PRIMARY),
         harness: JointId::new(pilot.body().entity, JointRole::new(31)),
+        payload: None,
     };
     FlatHeavyPad {
         world,
@@ -550,4 +551,282 @@ fn heavy_pad_assembles_presses_fuel_latches_harness_launches_and_cuts_on_bailout
         "unlatching mid-burn must close the engine valve immediately"
     );
     assert_eq!(h.tank.fuel(), fuel_at_bailout);
+}
+
+#[test]
+fn payload_stage_clamps_atop_heavy_tank_gates_harness_and_survives_live_burn() {
+    let mut h = build_flat_heavy_pad(0.0, -0.74, -0.58, GANTRY_TOP);
+    let gravity = Vec2::new(0.0, -SURFACE_GRAVITY);
+    let spec = SpacelingSpec::default();
+    let mut tool = Fastening::default();
+
+    // Insert a real 45 kg forged upper-stage spacecraft core beside the pad.
+    let core_id = PhysicsId::new(30);
+    let core_half = Vec2::new(0.26, 0.17);
+    let core_body = BodyId::new(core_id, BodyRole::PRIMARY);
+    let core_mass = 0.045_f32;
+    let mut core_col = ColliderSpec::cuboid(
+        ColliderId::new(core_id, ColliderRole::PRIMARY, 0),
+        core_half.x,
+        core_half.y,
+    );
+    core_col.friction = 0.75;
+    core_col.mass_properties = Some(ColliderMassProperties {
+        center: Vec2::ZERO,
+        mass: core_mass,
+        inertia: core_mass * (core_half.x * core_half.x + core_half.y * core_half.y) / 3.0,
+    });
+    assert!(h.world.insert_body(
+        core_body,
+        BodySpec {
+            position: Vec2::new(-2.4, GANTRY_TOP + core_half.y + 0.01),
+            ccd_enabled: true,
+            additional_solver_iterations: 12,
+            ..Default::default()
+        },
+        &[core_col],
+    ));
+    let core = LooseWood {
+        body: core_body,
+        half: core_half,
+        rounded: false,
+    };
+    let core_clamp = JointId::new(core_id, JointRole::PRIMARY);
+    h.pad.payload = Some(PayloadStage {
+        body: core,
+        clamp: core_clamp,
+    });
+
+    // 1. Lock sled and clamp heavy tank onto booster nose.
+    assert!(h.world.set_pose(
+        h.pilot.body(),
+        Vec2::new(SLED_OUTER_HALF + 0.25, SILL_TOP + spec.half_height() + 0.01),
+        0.0,
+        true
+    ));
+    for _ in 0..30 {
+        h.pilot
+            .apply_control(&mut h.world, SpacelingControl::default(), gravity, DT);
+        h.world.step(DT);
+    }
+    for _ in 0..75 {
+        tool.work_heavy_launch(
+            h.pad,
+            &h.booster,
+            &mut h.tank,
+            &h.feedstock,
+            &mut h.pilot,
+            &mut h.world,
+            -1.0,
+            true,
+            DT,
+        );
+        h.pilot
+            .apply_control(&mut h.world, SpacelingControl::default(), gravity, DT);
+        h.world.step(DT);
+    }
+    tool.interrupt(false);
+    assert!(h.pad.sled_locked(&h.world));
+
+    let booster_nose =
+        h.world.motion(h.booster.body()).unwrap().position.y + ThrusterSpec::HEAVY.half.x;
+    assert!(h.world.set_pose(
+        h.tank.body(),
+        Vec2::new(0.0, booster_nose + TankSpec::HEAVY.half.x),
+        std::f32::consts::FRAC_PI_2,
+        true
+    ));
+    assert!(h.world.set_pose(
+        h.pilot.body(),
+        Vec2::new(-0.62, GANTRY_TOP + spec.half_height() + 0.01),
+        0.0,
+        true
+    ));
+    for _ in 0..35 {
+        h.pilot
+            .apply_control(&mut h.world, SpacelingControl::default(), gravity, DT);
+        h.world.step(DT);
+    }
+    for _ in 0..75 {
+        tool.work_heavy_launch(
+            h.pad,
+            &h.booster,
+            &mut h.tank,
+            &h.feedstock,
+            &mut h.pilot,
+            &mut h.world,
+            1.0,
+            true,
+            DT,
+        );
+        h.pilot
+            .apply_control(&mut h.world, SpacelingControl::default(), gravity, DT);
+        h.world.step(DT);
+    }
+    tool.interrupt(false);
+    assert!(h.pad.mounted(&h.world, &h.booster, &h.tank));
+    assert!(!h.pad.payload_mounted(&h.world, &h.tank));
+
+    // Press both 75 kg blocks into 150 kg propellant.
+    for _ in 0..2 {
+        let block = h.feedstock[0];
+        assert!(
+            h.world
+                .set_pose(block.body, Vec2::new(-0.90, GANTRY_TOP + 0.25), 0.0, true)
+        );
+        for _ in 0..25 {
+            h.pilot
+                .apply_control(&mut h.world, SpacelingControl::default(), gravity, DT);
+            h.world.step(DT);
+        }
+        for _ in 0..75 {
+            if let Some(consumed) = tool.work_heavy_launch(
+                h.pad,
+                &h.booster,
+                &mut h.tank,
+                &h.feedstock,
+                &mut h.pilot,
+                &mut h.world,
+                1.0,
+                true,
+                DT,
+            ) {
+                h.feedstock.retain(|p| p.body.entity != consumed);
+                break;
+            }
+            h.pilot
+                .apply_control(&mut h.world, SpacelingControl::default(), gravity, DT);
+            h.world.step(DT);
+        }
+        tool.interrupt(false);
+    }
+    assert!((h.tank.fuel() - TankSpec::HEAVY.capacity).abs() < 1e-4);
+
+    // 2. Attempting to harness directly onto the tank while payload is
+    //    unmounted must be refused honestly.
+    let tank_top = h.world.motion(h.tank.body()).unwrap().position.y + TankSpec::HEAVY.half.x;
+    assert!(h.world.set_pose(
+        h.pilot.body(),
+        Vec2::new(0.0, tank_top + spec.half_height() + 0.01),
+        0.0,
+        true
+    ));
+    for _ in 0..30 {
+        h.pilot
+            .apply_control(&mut h.world, SpacelingControl::default(), gravity, DT);
+        h.world.step(DT);
+    }
+    assert!(
+        h.pad
+            .harness_fit(&h.pilot, &h.world, &h.booster, &h.tank)
+            .is_none(),
+        "harness must refuse raw tank when payload stage is required"
+    );
+
+    // 3. Seat the 45 kg StarshipCore atop the fueled tank and clamp it.
+    assert!(
+        h.world
+            .set_pose(core.body, Vec2::new(0.0, tank_top + core_half.y), 0.0, true)
+    );
+    assert!(h.world.set_pose(
+        h.pilot.body(),
+        Vec2::new(-0.62, GANTRY_TOP + spec.half_height() + 0.01),
+        0.0,
+        true
+    ));
+    for _ in 0..35 {
+        h.pilot
+            .apply_control(&mut h.world, SpacelingControl::default(), gravity, DT);
+        h.world.step(DT);
+    }
+    let mut saw_clamping_payload = false;
+    for _ in 0..75 {
+        tool.work_heavy_launch(
+            h.pad,
+            &h.booster,
+            &mut h.tank,
+            &h.feedstock,
+            &mut h.pilot,
+            &mut h.world,
+            1.0,
+            true,
+            DT,
+        );
+        saw_clamping_payload |= tool.clamping_payload();
+        h.pilot
+            .apply_control(&mut h.world, SpacelingControl::default(), gravity, DT);
+        h.world.step(DT);
+    }
+    tool.interrupt(false);
+    assert!(saw_clamping_payload);
+    assert!(
+        h.pad.payload_mounted(&h.world, &h.tank),
+        "45 kg payload stage should clamp onto the fueled tank"
+    );
+
+    // 4. Stand atop the bolted StarshipCore, latch harness, and ignite!
+    let core_top = h.world.motion(core.body).unwrap().position.y + core_half.y;
+    assert!(h.world.set_pose(
+        h.pilot.body(),
+        Vec2::new(0.0, core_top + spec.half_height() + 0.01),
+        0.0,
+        true
+    ));
+    for _ in 0..40 {
+        h.pilot
+            .apply_control(&mut h.world, SpacelingControl::default(), gravity, DT);
+        h.world.step(DT);
+    }
+    for _ in 0..75 {
+        tool.work_heavy_launch(
+            h.pad,
+            &h.booster,
+            &mut h.tank,
+            &h.feedstock,
+            &mut h.pilot,
+            &mut h.world,
+            1.0,
+            true,
+            DT,
+        );
+        h.pilot
+            .apply_control(&mut h.world, SpacelingControl::default(), gravity, DT);
+        h.world.step(DT);
+    }
+    tool.interrupt(false);
+    assert!(h.pad.harnessed(&h.pilot, &h.world, &h.tank));
+    assert!(h.pad.ready(&h.pilot, &h.world, &h.booster, &h.tank));
+
+    let start_core_y = h.world.motion(core.body).unwrap().position.y;
+    let flight = h
+        .pad
+        .ignite(&h.pilot, &mut h.world, &mut h.booster, &mut h.tank, 0.0, DT)
+        .expect("3-stage crewed ignition with payload should succeed");
+    h.pilot
+        .apply_control(&mut h.world, SpacelingControl::default(), gravity, DT);
+    h.world.step(DT);
+    h.world.clear_body_forces(h.booster.body());
+    for _ in 0..59 {
+        let burned = flight.fire(&mut h.world, &mut h.booster, &mut h.tank, 0.0, DT);
+        assert!(burned > 0.0);
+        h.pilot
+            .apply_control(&mut h.world, SpacelingControl::default(), gravity, DT);
+        h.world.step(DT);
+        h.world.clear_body_forces(h.booster.body());
+    }
+    let climbed = h.world.motion(core.body).unwrap().position.y - start_core_y;
+    assert!(
+        climbed > 2.0,
+        "full 625.7 kg 3-stage stack should climb > 2 m in 1.0 s at 18 m/s^2, got {climbed:.2} m"
+    );
+
+    // 5. Removing payload clamp immediately cuts booster thrust without
+    //    spending remaining fuel (honest stage-separation safety).
+    let fuel_left = h.tank.fuel();
+    assert!(h.world.remove_connection(core_clamp));
+    assert_eq!(
+        flight.fire(&mut h.world, &mut h.booster, &mut h.tank, 0.0, DT),
+        0.0
+    );
+    assert_eq!(h.tank.fuel(), fuel_left);
 }

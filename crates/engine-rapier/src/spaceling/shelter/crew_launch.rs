@@ -86,6 +86,9 @@ struct HeavyPadFrame {
     booster_x: f32,
     tank_x: f32,
     tank_top_y: f32,
+    harness_collider: ColliderId,
+    harness_x: f32,
+    harness_top_y: f32,
 }
 
 impl HeavyPadFrame {
@@ -120,6 +123,20 @@ impl HeavyPadFrame {
         let local_x = |p: Vec2| (p - origin).dot(to_right);
         let local_y = |p: Vec2| (p - origin).dot(up);
         let tank_y = local_y(tank_pose.position);
+        let tank_x = local_x(tank_pose.position);
+        let tank_top_y = tank_y + view.tank.spec().half.x;
+        let (harness_collider, harness_x, harness_top_y) = if let Some(stage) = view.pad.payload
+            && view.pad.payload_mounted(world, view.tank)
+            && let Some(core_pose) = world.motion(stage.body.body)
+        {
+            (
+                stage.collider(),
+                local_x(core_pose.position),
+                local_y(core_pose.position) + stage.body.half.y,
+            )
+        } else {
+            (view.tank.collider(), tank_x, tank_top_y)
+        };
         Some(Self {
             origin,
             up,
@@ -130,8 +147,11 @@ impl HeavyPadFrame {
             deck_right_x: -GANTRY_DECK_EDGE_X,
             sled_x: local_x(sled_pose.position),
             booster_x: local_x(booster_pose.position),
-            tank_x: local_x(tank_pose.position),
-            tank_top_y: tank_y + view.tank.spec().half.x,
+            tank_x,
+            tank_top_y,
+            harness_collider,
+            harness_x,
+            harness_top_y,
         })
     }
 
@@ -245,7 +265,9 @@ impl CrewLauncher {
         let on_gantry_or_tank = pilot.snapshot(world).is_some_and(|s| {
             let loc = frame.local(s.motion.position);
             s.support.is_some_and(|c| {
-                c.collider == solid(view.pad.gantry_deck) || c.collider == view.tank.collider()
+                c.collider == solid(view.pad.gantry_deck)
+                    || c.collider == view.tank.collider()
+                    || c.collider == frame.harness_collider
             }) || (loc.y > frame.deck_top_y + 0.25 && loc.x < frame.deck_right_x + 0.35)
         });
         if !on_gantry_or_tank {
@@ -279,7 +301,7 @@ impl CrewLauncher {
         let on_tank = pilot
             .snapshot(world)
             .and_then(|s| s.support)
-            .is_some_and(|c| c.collider == view.tank.collider());
+            .is_some_and(|c| c.collider == frame.harness_collider);
         me.stage = if on_tank { LatchHarness } else { BoardTank };
         me
     }
@@ -388,7 +410,7 @@ impl CrewLauncher {
             .is_some_and(|s| s.collider == solid(view.pad.gantry_deck));
         let on_tank = suit
             .support
-            .is_some_and(|s| s.collider == view.tank.collider());
+            .is_some_and(|s| s.collider == frame.harness_collider);
 
         match self.stage {
             ApproachSled => {
@@ -985,7 +1007,8 @@ impl CrewLauncher {
                     return HandAction::default();
                 }
                 // Stand near the right edge of the gantry deck, then hop cleanly
-                // 0.48 m up onto the flat 0.56 m crew deck atop the heavy tank.
+                // up onto the flat crew deck atop the heavy tank (or bolted
+                // upper-stage spacecraft core).
                 let launch_x = frame.deck_right_x - 0.22;
                 if on_gantry && here.x < launch_x - 0.14 {
                     return HandAction {
@@ -993,10 +1016,10 @@ impl CrewLauncher {
                         ..Default::default()
                     };
                 }
-                let target_x = frame.tank_x;
-                let clear_y = frame.tank_top_y + half_h + 0.10;
-                let need_lift = here.y < clear_y && here.x < frame.tank_x - 0.05;
-                let walk = if here.y >= frame.tank_top_y + half_h - 0.08 || !on_gantry {
+                let target_x = frame.harness_x;
+                let clear_y = frame.harness_top_y + half_h + 0.10;
+                let need_lift = here.y < clear_y && here.x < frame.harness_x - 0.05;
+                let walk = if here.y >= frame.harness_top_y + half_h - 0.08 || !on_gantry {
                     frame.walk_to(here.x, target_x, 0.45)
                 } else {
                     0.20 * frame.side
@@ -1024,7 +1047,7 @@ impl CrewLauncher {
                     self.enter(BoardTank);
                     return HandAction::default();
                 }
-                let dx = frame.tank_x - here.x;
+                let dx = frame.harness_x - here.x;
                 let harness_tol = if was_tool { 0.08 } else { 0.06 };
                 if dx.abs() > harness_tol {
                     return HandAction {
@@ -1276,6 +1299,7 @@ mod tests {
                 gantry_deck,
                 clamp: JointId::new(booster.body().entity, JointRole::PRIMARY),
                 harness: JointId::new(pilot.body().entity, JointRole::new(31)),
+                payload: None,
             };
             Self {
                 world,

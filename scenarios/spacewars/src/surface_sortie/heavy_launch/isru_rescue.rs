@@ -103,7 +103,7 @@ impl IsruRescueLauncher {
             prev_jump: false,
             sweep: 0,
         };
-        if obs.broken || (!obs.boarded && obs.target_ship.is_none()) {
+        if obs.broken || (!obs.boarded && obs.target_ship.is_none() && !obs.scratch_ship) {
             return Some(me);
         }
         if obs.boarded || obs.airborne {
@@ -185,7 +185,7 @@ impl IsruRescueLauncher {
         if self.stage == IsruRescueStage::Stopped {
             return Some(neutral());
         }
-        if obs.broken || obs.target_ship.is_none() {
+        if obs.broken || (obs.target_ship.is_none() && !obs.scratch_ship) {
             self.stage = IsruRescueStage::Stopped;
             return Some(neutral());
         }

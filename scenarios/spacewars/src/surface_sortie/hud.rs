@@ -211,6 +211,15 @@ impl SurfaceSortieState {
                 "Pilot {:.0}% · protected",
                 observation.pilot_vitals.unwrap().health
             )
+        } else if on_foot
+            && let Some(pad) = observation.heavy_launch
+            && self.awaiting_scratch_launch(player)
+        {
+            if pad.rival_in_orbit {
+                "RIVAL IN ORBIT".into()
+            } else {
+                "Launch pad active".into()
+            }
         } else if ship.dead || ship.form == ShipForm::EscapePod {
             "Ship lost".into()
         } else if self.is_grip_trial()
@@ -883,7 +892,22 @@ fn heavy_launch_stage_tag(pad: HeavyLaunchObservation) -> &'static str {
     if pad.foundry.is_none() {
         return "";
     }
-    if pad.airborne {
+    if pad.scratch_ship {
+        if pad.scratch_deploy_ready {
+            "[6/6] "
+        } else if pad.airborne || pad.ready {
+            "[5/6] "
+        } else if pad.foundry.is_some_and(|f| !f.anchored) || pad.sills.iter().any(Option::is_none)
+        {
+            "[1/6] "
+        } else if !pad.deck_bolted || !pad.tank_cast {
+            "[2/6] "
+        } else if !pad.trench_clear || pad.trench_depth < 2.15 {
+            "[3/6] "
+        } else {
+            "[4/6] "
+        }
+    } else if pad.airborne {
         if pad.harnessed { "[5/6] " } else { "[6/6] " }
     } else if pad.foundry.is_some_and(|f| !f.anchored) || pad.sills.iter().any(Option::is_none) {
         "[1/6] "
@@ -915,6 +939,40 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
         } else {
             0.
         };
+        if pad.scratch_ship {
+            if pad.scratch_deploy_ready {
+                return HudPrompt::new(
+                    format!("{tag}SPACE CLEAR · Press X / B"),
+                    "Separate spent booster & deploy your scratch-built Starship",
+                )
+                .progress(1.0);
+            }
+            let climb_frac = (pad.height / pad.deploy_altitude.max(1.0)).clamp(0., 1.);
+            if pad.burning {
+                return HudPrompt::new(
+                    format!(
+                        "{tag}Ascent · {:.0}/{:.0} m",
+                        pad.height.max(0.),
+                        pad.deploy_altitude
+                    ),
+                    format!(
+                        "{:.0}/{:.0} kg fuel · D pitches CW · clear atmo to deploy",
+                        pad.tank.fuel * 1000.,
+                        pad.tank.capacity * 1000.
+                    ),
+                )
+                .progress(climb_frac);
+            }
+            return HudPrompt::new(
+                format!(
+                    "{tag}Coast · {:.0}/{:.0} m",
+                    pad.height.max(0.),
+                    pad.deploy_altitude
+                ),
+                "Coasting above atmosphere · X / B deploys once space clears",
+            )
+            .progress(climb_frac);
+        }
         if pad.orbital_target {
             if pad.orbital_ready {
                 return HudPrompt::new(
@@ -1026,6 +1084,8 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
             } else {
                 "Pressing 75 kg propellant".to_string()
             }
+        } else if pad.clamping_core {
+            "Bolting starship core".to_string()
         } else if pad.harnessing {
             "Latching pilot harness".to_string()
         } else {
@@ -1105,6 +1165,12 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
                     pad.piers[0].is_some() && pad.piers[1].is_some() && !pad.deck_bolted
                 }
                 FoundryRecipe::HeavyTank => pad.deck_bolted && !pad.tank_cast,
+                FoundryRecipe::StarshipCore => {
+                    pad.scratch_ship
+                        && pad.mounted
+                        && pad.tank.fuel >= pad.tank.capacity - 1e-4
+                        && !pad.core_cast
+                }
                 FoundryRecipe::MineralIngot => false,
             })
         {
@@ -1181,6 +1247,17 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
     }
     if pad.harnessed {
         if pad.ready {
+            if pad.scratch_ship {
+                return HudPrompt::new(
+                    format!("{tag}READY FOR LIFTOFF"),
+                    format!(
+                        "Hold X / K to ignite ({:.0} kg) · climb past {:.0} m to deploy",
+                        pad.tank.fuel * 1000.,
+                        pad.deploy_altitude
+                    ),
+                )
+                .progress(1.0);
+            }
             if pad.orbital_target {
                 if pad.launch_window_open {
                     return HudPrompt::new(
@@ -1250,6 +1327,18 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
                 pad.tank.capacity * 1000.
             ),
             "Pull 75 kg blocks toward tank · stand between · face tank + RB / J",
+        );
+    }
+    if pad.scratch_ship && !pad.core_mounted {
+        return HudPrompt::new(
+            format!("{tag}Mount starship core"),
+            "Airlift 45 kg core atop fueled tank · stand beside + hold RB / J",
+        );
+    }
+    if pad.scratch_ship {
+        return HudPrompt::new(
+            format!("{tag}Board starship core"),
+            "Hop atop bolted starship core, center boots, and hold RB / J",
         );
     }
     HudPrompt::new(
