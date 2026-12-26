@@ -33,7 +33,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     let spaceling = state.spaceling_snapshot();
     let center = spaceling.motion.position;
     let mut frame = match &state.ground {
-        Ground::Planet(_) => planet(state, center),
+        Ground::Planet(_) => planet(state, center, spaceling.up),
         Ground::Launch(course) => launch::landscape(state, course, center),
         Ground::Bank(trial) => bank::landscape(state, trial, center),
     };
@@ -269,30 +269,26 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
         bank::controls(&mut frame, prompt, trial.layout, state.builder.is_some());
         return frame;
     }
+    let rotation = frame.camera.rotation;
+    let hud = |x: f32, y: f32| center + Vec2::new(x, y).rotate_radians(rotation);
+    text(&mut frame, hud(0.0, 3.50), "SPACELING LAB", LIGHT, 20.0);
     text(
         &mut frame,
-        center + Vec2::new(0.0, 3.50),
-        "SPACELING LAB",
-        LIGHT,
-        20.0,
-    );
-    text(
-        &mut frame,
-        center + Vec2::new(0.0, 3.18),
+        hud(0.0, 3.18),
         "D-pad / A,D / arrows: walk    A / Space: jump or get up",
         LIGHT,
         14.0,
     );
     text(
         &mut frame,
-        center + Vec2::new(0.0, 2.94),
+        hud(0.0, 2.94),
         "B / X  shove    K / West  shelter    W / Up  counterweight    U / LB  scavenge",
         LIGHT,
         14.0,
     );
     text(
         &mut frame,
-        center + Vec2::new(0.0, 2.46),
+        hud(0.0, 2.46),
         format!("{prompt}    Slips {}", state.slips),
         YELLOW,
         16.0,
@@ -305,7 +301,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     };
     text(
         &mut frame,
-        center + Vec2::new(0.0, -2.80),
+        hud(0.0, -2.80),
         format!(
             "{balance}    recovery {:.0}%    knockdowns {}    recoveries {}    shoves {}",
             spaceling.recovery_progress * 100.0,
@@ -333,7 +329,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     );
     text(
         &mut frame,
-        center + Vec2::new(0.0, -3.10),
+        hud(0.0, -3.10),
         format!(
             "{status}    support {support}    contacts {}    relative speed {:+.2}",
             spaceling.contacts, spaceling.relative_speed,
@@ -348,7 +344,7 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     };
     text(
         &mut frame,
-        center + Vec2::new(0.0, -3.40),
+        hud(0.0, -3.40),
         format!(
             "gravity {:.1}    jumps {}    landings {}    air {:.2}s    planet {:.3} rad/s",
             state.gravity.length(),
@@ -363,8 +359,9 @@ pub(super) fn frame(state: &SpacelingLabState) -> RenderFrame {
     frame
 }
 
-fn planet(state: &SpacelingLabState, center: Vec2) -> RenderFrame {
-    let mut frame = RenderFrame::new(Camera2::new(point(center), VIEW_HEIGHT));
+fn planet(state: &SpacelingLabState, center: Vec2, up: Vec2) -> RenderFrame {
+    let rotation = Camera2::rotation_for_up(up.x, up.y);
+    let mut frame = RenderFrame::new(Camera2::with_rotation(point(center), VIEW_HEIGHT, rotation));
     frame.push_primitive(
         -20,
         RenderPrimitive::Circle(RenderCircle {

@@ -86,6 +86,11 @@ without weakening game rules:
   minus centrifugal lift, and lets a powered EVA suit spend a small (`3%`) RCS
   detumble pulse after a brief daze so brushing a starship hull in free fall
   never permanently soft-locks an astronaut.
+- **Horizon-up surface camera:** While on foot, driving a surface tank, or
+  climbing under booster power, the camera aligns to local radial gravity-up
+  so controls stay screen-aligned around rotating planets, then smoothly eases
+  back to galactic north-up during EVA orbital approach and starship flight
+  while the minimap stays north-up with a rotated viewport box.
 
 ## Verified end-to-end results
 

@@ -7,6 +7,19 @@ use scenario_spacewars::surface_sortie::camera::{CameraFocus, CameraTarget};
 
 const FOCUS_HALF_LIFE: f32 = 0.14;
 const ZOOM_HALF_LIFE: f32 = 0.16;
+const ROTATION_HALF_LIFE: f32 = 0.22;
+
+fn wrap_angle(angle: f32) -> f32 {
+    if !angle.is_finite() || angle == 0.0 {
+        return 0.0;
+    }
+    let mut wrapped =
+        (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    if wrapped <= -std::f32::consts::PI {
+        wrapped += std::f32::consts::TAU;
+    }
+    if wrapped == 0.0 { 0.0 } else { wrapped }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct PlayerCamera {
@@ -15,6 +28,7 @@ pub(super) struct PlayerCamera {
     // The part of the offset due to changing actors, independent of framing.
     handoff_offset: RenderPoint,
     height: f32,
+    rotation: f32,
     focus: CameraFocus,
     pub(super) framed_opponent: bool,
 }
@@ -29,6 +43,7 @@ impl PlayerCamera {
             ),
             handoff_offset: RenderPoint::ZERO,
             height: target.camera.height,
+            rotation: wrap_angle(target.camera.rotation),
             focus: target.focus,
             framed_opponent: target.framed_opponent,
         }
@@ -73,6 +88,15 @@ impl PlayerCamera {
             self.height =
                 (self.height.ln() + (target.camera.height.ln() - self.height.ln()) * blend).exp();
         }
+        let target_rotation = wrap_angle(target.camera.rotation);
+        let delta = wrap_angle(target_rotation - self.rotation);
+        if delta.abs() < 0.0005 {
+            self.rotation = target_rotation;
+        } else {
+            let blend =
+                1.0 - (-std::f32::consts::LN_2 * dt.as_secs_f32() / ROTATION_HALF_LIFE).exp();
+            self.rotation = wrap_angle(self.rotation + delta * blend);
+        }
         self.anchor = target.anchor;
         self.focus = target.focus;
         self.framed_opponent = target.framed_opponent;
@@ -92,16 +116,26 @@ impl PlayerCamera {
         } else {
             1.0
         };
+        let (offset_x, offset_y) = if self.rotation == 0.0 {
+            (self.offset.x, self.offset.y)
+        } else {
+            let (sin, cos) = self.rotation.sin_cos();
+            (
+                self.offset.x * cos + self.offset.y * sin,
+                -self.offset.x * sin + self.offset.y * cos,
+            )
+        };
         // During zoom-in, an old framing offset must not push the active actor
         // off-screen. Fit it with 10% margins, including narrow split panes.
         // This also keeps paired framing usable on portrait displays.
         let height = self
             .height
-            .max(self.offset.x.abs() / (aspect * 0.4))
-            .max(self.offset.y.abs() / 0.4);
-        Camera2::new(
+            .max(offset_x.abs() / (aspect * 0.4))
+            .max(offset_y.abs() / 0.4);
+        Camera2::with_rotation(
             RenderPoint::new(self.anchor.x + self.offset.x, self.anchor.y + self.offset.y),
             height,
+            self.rotation,
         )
     }
 }

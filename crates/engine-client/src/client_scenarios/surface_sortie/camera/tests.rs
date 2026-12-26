@@ -143,3 +143,49 @@ fn camera_keeps_active_actor_visible_while_zooming_in_on_narrow_panes() {
         }
     }
 }
+
+#[test]
+fn camera_rotation_eases_via_shortest_arc_and_wraps_cleanly_at_south_pole() {
+    let mut from = target(0.0, 0.0, 44.0);
+    from.camera.rotation = 3.05;
+    let mut to = target(0.0, 0.0, 44.0);
+    to.camera.rotation = -3.05;
+    let dt = Duration::from_secs_f64(1.0 / 60.0);
+    let mut camera = PlayerCamera::new(from);
+    let mut prev_err = wrap_angle(to.camera.rotation - from.camera.rotation).abs();
+    assert!(
+        prev_err < 0.2,
+        "should cross seam via short arc: {prev_err}"
+    );
+    for _ in 0..180 {
+        camera.advance(to, dt);
+        let cur = camera.displayed(1.0).rotation;
+        let err = wrap_angle(to.camera.rotation - cur).abs();
+        assert!(err <= prev_err + 1e-5, "overshot: {err} > {prev_err}");
+        // Must stay near ±π rather than swinging through 0.
+        assert!(cur.abs() > 2.9, "swung the long way around: {cur}");
+        prev_err = err;
+    }
+    assert!(wrap_angle(to.camera.rotation - camera.displayed(1.0).rotation).abs() < 0.002);
+}
+
+#[test]
+fn rotated_camera_keeps_active_actor_inside_narrow_pane_margins() {
+    let mut initial = target(125.0, -80.0, 440.0);
+    initial.camera.rotation = 0.0;
+    let mut desired = target(0.0, 0.0, 10.0);
+    desired.camera.rotation = -1.9;
+    let mut camera = PlayerCamera::new(initial);
+    for _ in 0..120 {
+        camera.advance(desired, Duration::from_secs_f64(1.0 / 60.0));
+        for aspect in [0.18, 512.0 / 768.0, 1.0, 16.0 / 9.0] {
+            let view = camera.displayed(aspect);
+            let subject = view.world_to_viewport(RenderPoint::ZERO, aspect);
+            assert!(
+                (0.0999..=0.9001).contains(&subject.x) && (0.0999..=0.9001).contains(&subject.y),
+                "aspect={aspect} rot={} subject={subject:?}",
+                view.rotation
+            );
+        }
+    }
+}

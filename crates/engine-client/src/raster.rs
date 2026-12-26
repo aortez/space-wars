@@ -1134,6 +1134,7 @@ struct StarfieldCacheKey {
     viewport_width: u32,
     viewport_height: u32,
     camera_height_milli: u32,
+    rotated: bool,
     primitive_count: usize,
     first_x_bits: u32,
     first_y_bits: u32,
@@ -1171,11 +1172,22 @@ impl StarfieldVisibilityCache {
             return &self.entries[position].indices;
         }
 
-        let bounds = camera_world_bounds(
-            camera,
-            viewport,
-            STARFIELD_CACHE_CELL_SIZE + world_units_per_pixel(camera, viewport) * 4.0,
-        );
+        let padding = STARFIELD_CACHE_CELL_SIZE + world_units_per_pixel(camera, viewport) * 4.0;
+        let bounds = if camera.rotation == 0.0 {
+            camera_world_bounds(camera, viewport, padding)
+        } else {
+            let radius = camera
+                .visible_width(viewport.aspect_ratio())
+                .hypot(camera.height)
+                * 0.5
+                + padding;
+            WorldBounds {
+                min_x: camera.center.x - radius,
+                max_x: camera.center.x + radius,
+                min_y: camera.center.y - radius,
+                max_y: camera.center.y + radius,
+            }
+        };
         let indices = primitives
             .iter()
             .enumerate()
@@ -1353,6 +1365,7 @@ fn starfield_cache_key(
         viewport_width: viewport.width.round().max(0.0) as u32,
         viewport_height: viewport.height.round().max(0.0) as u32,
         camera_height_milli: (camera.height * 1000.0).round().max(0.0) as u32,
+        rotated: camera.rotation != 0.0,
         primitive_count: primitives.len(),
         first_x_bits,
         first_y_bits,

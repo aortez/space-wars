@@ -76,6 +76,7 @@ fn camera_transition_uses_displayed_view_for_culling_maps_and_pointer_projection
     let mut wide = desired;
     wide.camera.center.x -= 100.0;
     wide.camera.height = 260.0;
+    wide.camera.rotation = 1.15;
     scenario.cameras[0] = PlayerCamera::new(wide);
     let mut culled_raster = RasterRenderer::new();
     let mut full_raster = RasterRenderer::new();
@@ -91,9 +92,9 @@ fn camera_transition_uses_displayed_view_for_culling_maps_and_pointer_projection
                 assert_eq!(projections.len(), 2);
                 for seat in 0..2 {
                     assert_eq!(projections[seat].camera, frames[seat].camera);
-                    let bounds = frames[seat]
+                    let corners = frames[seat]
                         .camera
-                        .world_bounds(projections[seat].viewport.aspect_ratio());
+                        .viewport_corners(projections[seat].viewport.aspect_ratio());
                     let map = frames[seat + 2]
                         .ordered_layers()
                         .into_iter()
@@ -102,8 +103,7 @@ fn camera_transition_uses_displayed_view_for_culling_maps_and_pointer_projection
                     let RenderPrimitive::Polygon(footprint) = &map.primitives[0] else {
                         panic!("footprint")
                     };
-                    assert_eq!(footprint.points[0], bounds.min);
-                    assert_eq!(footprint.points[2], bounds.max);
+                    assert_eq!(footprint.points.as_slice(), corners.as_slice());
                 }
                 for scale in [1.0, 2.0] {
                     let internal = Viewport::new(viewport.width * scale, viewport.height * scale);

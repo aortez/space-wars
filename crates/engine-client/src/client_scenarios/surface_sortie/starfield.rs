@@ -81,32 +81,45 @@ impl Pinpoints {
         // so the pan doesn't look like the ship accelerating.
         let pan_x = (center.x - anchor.x) * FAR_DRIFT;
         let pan_y = (center.y - anchor.y) * FAR_DRIFT;
-        let half_width = 0.5 * (HEIGHT * aspect).min(8. * TILE);
+        let view_half_width = 0.5 * (HEIGHT * aspect).min(8. * TILE);
+        let view_half_height = HEIGHT * 0.5;
+        let (half_width, half_height) = if frame.camera.rotation == 0.0 {
+            (view_half_width, view_half_height)
+        } else {
+            let (sin, cos) = libm::sincosf(frame.camera.rotation);
+            let s = sin.abs();
+            let c = cos.abs();
+            (
+                (view_half_width * c + view_half_height * s).min(4. * TILE),
+                (view_half_width * s + view_half_height * c).min(4. * TILE),
+            )
+        };
         let mut layer = RenderLayer::new(PINPOINT_LAYER);
-        layer
-            .primitives
-            .reserve((COUNT as f32 * 2. * half_width / TILE) as usize);
+        layer.primitives.reserve(
+            (COUNT as f32 * (2. * half_width / TILE).max(1.) * (2. * half_height / TILE).max(1.))
+                as usize,
+        );
         for star in &self.0 {
-            // The tile is taller than a pane. Repeat horizontally, including
-            // partial dots at either edge, even on a wide single-player view.
-            let y = (star.y + dy * star.pixels_per_metre + pan_y).rem_euclid(TILE) - TILE * 0.5;
-            if y.abs() > HEIGHT * 0.5 + star.radius {
-                continue;
-            }
-            let edge = half_width + star.radius;
-            let mut x = (star.x - TILE * 0.5 - dx * star.pixels_per_metre - pan_x + edge)
-                .rem_euclid(TILE)
-                - edge;
-            while x <= edge {
-                let at = RenderPoint::new(center.x + x * units, center.y - y * units);
-                layer
-                    .primitives
-                    .push(RenderPrimitive::Circle(RenderCircle::filled(
-                        at,
-                        star.radius * units,
-                        star.color,
-                    )));
-                x += TILE;
+            let edge_y = half_height + star.radius;
+            let edge_x = half_width + star.radius;
+            let y_base = star.y - TILE * 0.5 + dy * star.pixels_per_metre + pan_y;
+            let mut y = (y_base + edge_y).rem_euclid(TILE) - edge_y;
+            while y <= edge_y {
+                let mut x = (star.x - TILE * 0.5 - dx * star.pixels_per_metre - pan_x + edge_x)
+                    .rem_euclid(TILE)
+                    - edge_x;
+                while x <= edge_x {
+                    let at = RenderPoint::new(center.x + x * units, center.y - y * units);
+                    layer
+                        .primitives
+                        .push(RenderPrimitive::Circle(RenderCircle::filled(
+                            at,
+                            star.radius * units,
+                            star.color,
+                        )));
+                    x += TILE;
+                }
+                y += TILE;
             }
         }
         // Appending preserves the indices in the terrain geometry hints.

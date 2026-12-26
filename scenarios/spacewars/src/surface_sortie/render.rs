@@ -471,19 +471,10 @@ pub(super) fn minimap_with_camera(
     } else {
         1.0
     };
-    let half = Vec2::new(camera.height * aspect, camera.height) * 0.5;
-    let center = Vec2::new(camera.center.x, camera.center.y);
     map.push_primitive(
         0,
         RenderPrimitive::Polygon(RenderPolygon {
-            points: [
-                Vec2::new(-half.x, -half.y),
-                Vec2::new(half.x, -half.y),
-                half,
-                Vec2::new(-half.x, half.y),
-            ]
-            .map(|offset| render_point(center + offset))
-            .to_vec(),
+            points: camera.viewport_corners(aspect).to_vec(),
             fill: None,
             stroke: Some(Stroke::new(LIGHT, 1.0)),
         }),

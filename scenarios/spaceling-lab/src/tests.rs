@@ -570,3 +570,41 @@ fn the_shared_clearance_controller_can_free_a_spot_on_the_lab_planet() {
         assert!((start - wood(&state)) * walk > 0.55);
     }
 }
+
+#[test]
+fn planet_camera_stays_horizon_up_and_keeps_hud_upright_as_spaceling_walks_around() {
+    use engine_common::{Camera2, RenderPoint, RenderPrimitive};
+
+    let mut state = SpacelingLabScenario::init(SpacelingLabConfig::default(), 0);
+    for _ in 0..600 {
+        step(&mut state, 1.0, false);
+    }
+    let snap = state.spaceling_snapshot();
+    assert!(
+        snap.up.x.abs() > 0.25,
+        "spaceling should walk well off north: up={:?}",
+        snap.up
+    );
+    let frame = SpacelingLabScenario::render_frame(&state);
+    let expected_rot = Camera2::rotation_for_up(snap.up.x, snap.up.y);
+    assert!((frame.camera.rotation - expected_rot).abs() < 1e-5);
+    let overhead = snap.motion.position + snap.up * 2.0;
+    let uv = frame
+        .camera
+        .world_to_viewport(RenderPoint::new(overhead.x, overhead.y), 16.0 / 9.0);
+    assert!((uv.x - 0.5).abs() < 1e-3 && uv.y < 0.3, "{uv:?}");
+    let title = frame
+        .layers
+        .iter()
+        .flat_map(|l| &l.primitives)
+        .find_map(|p| match p {
+            RenderPrimitive::Text(t) if t.text == "SPACELING LAB" => Some(t.position),
+            _ => None,
+        })
+        .expect("title text");
+    let title_uv = frame.camera.world_to_viewport(title, 16.0 / 9.0);
+    assert!(
+        (title_uv.x - 0.5).abs() < 1e-3 && title_uv.y < 0.1,
+        "HUD title should stay at top center of viewport: {title_uv:?}"
+    );
+}

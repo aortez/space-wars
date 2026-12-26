@@ -3735,10 +3735,18 @@ mod tests {
                     else {
                         panic!("camera footprint");
                     };
-                    let width = polygon.points[1].x - polygon.points[0].x;
+                    let width = (polygon.points[1].x - polygon.points[0].x)
+                        .hypot(polygon.points[1].y - polygon.points[0].y);
                     assert!(
                         (width - frames[player].camera.height * panes[player].aspect_ratio()).abs()
                             < 0.001
+                    );
+                    assert_eq!(
+                        polygon.points.as_slice(),
+                        frames[player]
+                            .camera
+                            .viewport_corners(panes[player].aspect_ratio())
+                            .as_slice()
                     );
                 }
                 assert_eq!(frames.len(), 5);

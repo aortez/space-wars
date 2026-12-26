@@ -273,35 +273,103 @@ impl Default for RenderLayer {
 }
 
 /// Camera describing the visible world-space rectangle.
+///
+/// `rotation` rotates the camera counter-clockwise in world space (radians),
+/// so `0.0` is north-up (`+Y` up on screen) and [`Camera2::rotation_for_up`]
+/// aligns an arbitrary local `up` direction to screen top.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Camera2 {
     pub center: RenderPoint,
     pub height: f32,
+    #[serde(default)]
+    pub rotation: f32,
 }
 
 impl Camera2 {
     pub const DEFAULT_HEIGHT: f32 = 720.0;
 
     pub const fn new(center: RenderPoint, height: f32) -> Self {
-        Self { center, height }
+        Self {
+            center,
+            height,
+            rotation: 0.0,
+        }
+    }
+
+    pub const fn with_rotation(center: RenderPoint, height: f32, rotation: f32) -> Self {
+        Self {
+            center,
+            height,
+            rotation,
+        }
+    }
+
+    pub const fn rotated(mut self, rotation: f32) -> Self {
+        self.rotation = rotation;
+        self
+    }
+
+    /// Camera rotation in radians that places `(up_x, up_y)` at screen top.
+    pub fn rotation_for_up(up_x: f32, up_y: f32) -> f32 {
+        if up_x * up_x + up_y * up_y < 1e-12 {
+            return 0.0;
+        }
+        let angle = libm::atan2f(-up_x, up_y);
+        if angle == 0.0 { 0.0 } else { angle }
     }
 
     pub fn visible_width(self, aspect_ratio: f32) -> f32 {
         self.height * aspect_ratio
     }
 
+    /// Axis-aligned world bounds enclosing the visible viewport rectangle.
     pub fn world_bounds(self, aspect_ratio: f32) -> RenderRect {
         let width = self.visible_width(aspect_ratio);
-        RenderRect {
-            min: RenderPoint::new(
-                self.center.x - width * 0.5,
-                self.center.y - self.height * 0.5,
-            ),
-            max: RenderPoint::new(
-                self.center.x + width * 0.5,
-                self.center.y + self.height * 0.5,
-            ),
+        if self.rotation == 0.0 {
+            return RenderRect {
+                min: RenderPoint::new(
+                    self.center.x - width * 0.5,
+                    self.center.y - self.height * 0.5,
+                ),
+                max: RenderPoint::new(
+                    self.center.x + width * 0.5,
+                    self.center.y + self.height * 0.5,
+                ),
+            };
         }
+        let (sin, cos) = libm::sincosf(self.rotation);
+        let half_x = (width * cos.abs() + self.height * sin.abs()) * 0.5;
+        let half_y = (width * sin.abs() + self.height * cos.abs()) * 0.5;
+        RenderRect {
+            min: RenderPoint::new(self.center.x - half_x, self.center.y - half_y),
+            max: RenderPoint::new(self.center.x + half_x, self.center.y + half_y),
+        }
+    }
+
+    /// Visible viewport corners in world space: bottom-left, bottom-right,
+    /// top-right, top-left.
+    pub fn viewport_corners(self, aspect_ratio: f32) -> [RenderPoint; 4] {
+        let half_w = self.visible_width(aspect_ratio) * 0.5;
+        let half_h = self.height * 0.5;
+        if self.rotation == 0.0 {
+            return [
+                RenderPoint::new(self.center.x - half_w, self.center.y - half_h),
+                RenderPoint::new(self.center.x + half_w, self.center.y - half_h),
+                RenderPoint::new(self.center.x + half_w, self.center.y + half_h),
+                RenderPoint::new(self.center.x - half_w, self.center.y + half_h),
+            ];
+        }
+        let (sin, cos) = libm::sincosf(self.rotation);
+        let rx = half_w * cos;
+        let ry = half_w * sin;
+        let ux = -half_h * sin;
+        let uy = half_h * cos;
+        [
+            RenderPoint::new(self.center.x - rx - ux, self.center.y - ry - uy),
+            RenderPoint::new(self.center.x + rx - ux, self.center.y + ry - uy),
+            RenderPoint::new(self.center.x + rx + ux, self.center.y + ry + uy),
+            RenderPoint::new(self.center.x - rx + ux, self.center.y - ry + uy),
+        ]
     }
 
     /// Convert world coordinates to normalized viewport coordinates.
@@ -309,23 +377,42 @@ impl Camera2 {
     /// The returned point uses `[0, 1]` coordinates with `(0, 0)` at the top
     /// left and `(1, 1)` at the bottom right.
     pub fn world_to_viewport(self, point: RenderPoint, aspect_ratio: f32) -> RenderPoint {
-        let bounds = self.world_bounds(aspect_ratio);
-        let width = bounds.width();
-        let height = bounds.height();
-        RenderPoint::new(
-            (point.x - bounds.min.x) / width,
-            (bounds.max.y - point.y) / height,
-        )
+        if self.rotation == 0.0 {
+            let bounds = self.world_bounds(aspect_ratio);
+            let width = bounds.width();
+            let height = bounds.height();
+            return RenderPoint::new(
+                (point.x - bounds.min.x) / width,
+                (bounds.max.y - point.y) / height,
+            );
+        }
+        let width = self.visible_width(aspect_ratio);
+        let (sin, cos) = libm::sincosf(self.rotation);
+        let dx = point.x - self.center.x;
+        let dy = point.y - self.center.y;
+        let cx = dx * cos + dy * sin;
+        let cy = -dx * sin + dy * cos;
+        RenderPoint::new(0.5 + cx / width, 0.5 - cy / self.height)
     }
 
     /// Convert normalized viewport coordinates back into world coordinates.
     ///
     /// The input uses `[0, 1]` coordinates with `(0, 0)` at the top left.
     pub fn viewport_to_world(self, point: RenderPoint, aspect_ratio: f32) -> RenderPoint {
-        let bounds = self.world_bounds(aspect_ratio);
+        if self.rotation == 0.0 {
+            let bounds = self.world_bounds(aspect_ratio);
+            return RenderPoint::new(
+                bounds.min.x + point.x * bounds.width(),
+                bounds.max.y - point.y * bounds.height(),
+            );
+        }
+        let width = self.visible_width(aspect_ratio);
+        let (sin, cos) = libm::sincosf(self.rotation);
+        let cx = (point.x - 0.5) * width;
+        let cy = (0.5 - point.y) * self.height;
         RenderPoint::new(
-            bounds.min.x + point.x * bounds.width(),
-            bounds.max.y - point.y * bounds.height(),
+            self.center.x + cx * cos - cy * sin,
+            self.center.y + cx * sin + cy * cos,
         )
     }
 }
@@ -620,6 +707,49 @@ mod tests {
             camera.world_to_viewport(RenderPoint::new(100.0, -50.0), 2.0),
             RenderPoint::new(1.0, 1.0),
         );
+    }
+
+    #[test]
+    fn rotated_camera_aligns_local_up_and_round_trips_viewport_coordinates() {
+        let center = RenderPoint::new(20.0, -10.0);
+        // Standing on the east side of a planet: local up is +X, local right is -Y.
+        let east = Camera2::with_rotation(center, 100.0, Camera2::rotation_for_up(1.0, 0.0));
+        assert_point_close(
+            east.world_to_viewport(RenderPoint::new(center.x + 50.0, center.y), 2.0),
+            RenderPoint::new(0.5, 0.0),
+        );
+        assert_point_close(
+            east.world_to_viewport(RenderPoint::new(center.x, center.y - 100.0), 2.0),
+            RenderPoint::new(1.0, 0.5),
+        );
+        // Standing upside down at the south pole: local up is -Y, local right is -X.
+        let south = Camera2::with_rotation(center, 100.0, Camera2::rotation_for_up(0.0, -1.0));
+        assert_point_close(
+            south.world_to_viewport(RenderPoint::new(center.x, center.y - 50.0), 2.0),
+            RenderPoint::new(0.5, 0.0),
+        );
+        assert_point_close(
+            south.world_to_viewport(RenderPoint::new(center.x - 100.0, center.y), 2.0),
+            RenderPoint::new(1.0, 0.5),
+        );
+        for angle in [-2.3_f32, -0.7, 0.0, 0.9, core::f32::consts::PI] {
+            let camera = Camera2::with_rotation(center, 80.0, angle);
+            let aspect = 1.6;
+            let bounds = camera.world_bounds(aspect);
+            let corners = camera.viewport_corners(aspect);
+            let expected_uv = [
+                RenderPoint::new(0.0, 1.0),
+                RenderPoint::new(1.0, 1.0),
+                RenderPoint::new(1.0, 0.0),
+                RenderPoint::new(0.0, 0.0),
+            ];
+            for (corner, uv) in corners.into_iter().zip(expected_uv) {
+                assert_point_close(camera.world_to_viewport(corner, aspect), uv);
+                assert_point_close(camera.viewport_to_world(uv, aspect), corner);
+                assert!(corner.x >= bounds.min.x - 1e-4 && corner.x <= bounds.max.x + 1e-4);
+                assert!(corner.y >= bounds.min.y - 1e-4 && corner.y <= bounds.max.y + 1e-4);
+            }
+        }
     }
 
     #[test]

@@ -593,12 +593,26 @@ pub fn run_scorched_barrage(out_dir: Option<&Path>) -> WorkloadSummary {
 
 const FOCUS_HALF_LIFE: f32 = 0.14;
 const ZOOM_HALF_LIFE: f32 = 0.16;
+const ROTATION_HALF_LIFE: f32 = 0.22;
+
+fn wrap_angle(angle: f32) -> f32 {
+    if !angle.is_finite() || angle == 0.0 {
+        return 0.0;
+    }
+    let mut wrapped =
+        (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    if wrapped <= -std::f32::consts::PI {
+        wrapped += std::f32::consts::TAU;
+    }
+    if wrapped == 0.0 { 0.0 } else { wrapped }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct PlayerCamera {
     anchor: RenderPoint,
     offset: RenderPoint,
     height: f32,
+    rotation: f32,
     focus: CameraFocus,
     framed_opponent: bool,
 }
@@ -612,6 +626,7 @@ impl PlayerCamera {
                 target.camera.center.y - target.anchor.y,
             ),
             height: target.camera.height,
+            rotation: wrap_angle(target.camera.rotation),
             focus: target.focus,
             framed_opponent: target.framed_opponent,
         }
@@ -642,6 +657,15 @@ impl PlayerCamera {
             let h_ln = libm::logf(self.height);
             self.height = libm::expf(h_ln + (libm::logf(target.camera.height) - h_ln) * blend);
         }
+        let target_rotation = wrap_angle(target.camera.rotation);
+        let delta = wrap_angle(target_rotation - self.rotation);
+        if delta.abs() < 0.0005 {
+            self.rotation = target_rotation;
+        } else {
+            let blend =
+                1.0 - libm::expf(-std::f32::consts::LN_2 * dt.as_secs_f32() / ROTATION_HALF_LIFE);
+            self.rotation = wrap_angle(self.rotation + delta * blend);
+        }
         self.anchor = target.anchor;
         self.focus = target.focus;
         self.framed_opponent = target.framed_opponent;
@@ -649,13 +673,23 @@ impl PlayerCamera {
 
     fn displayed(&self, aspect: f32) -> Camera2 {
         let aspect = aspect.max(0.001);
+        let (offset_x, offset_y) = if self.rotation == 0.0 {
+            (self.offset.x, self.offset.y)
+        } else {
+            let (sin, cos) = libm::sincosf(self.rotation);
+            (
+                self.offset.x * cos + self.offset.y * sin,
+                -self.offset.x * sin + self.offset.y * cos,
+            )
+        };
         let height = self
             .height
-            .max(self.offset.x.abs() / (aspect * 0.4))
-            .max(self.offset.y.abs() / 0.4);
-        Camera2::new(
+            .max(offset_x.abs() / (aspect * 0.4))
+            .max(offset_y.abs() / 0.4);
+        Camera2::with_rotation(
             RenderPoint::new(self.anchor.x + self.offset.x, self.anchor.y + self.offset.y),
             height,
+            self.rotation,
         )
     }
 }

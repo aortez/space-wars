@@ -253,7 +253,7 @@ pub(super) fn frame_scene(
                     first: start,
                     definition: group.geometry.clone(),
                     scale: viewport.height / frame.camera.height,
-                    angle: group.angle,
+                    angle: group.angle - frame.camera.rotation,
                     translation,
                     unprojected: None,
                 };
@@ -312,7 +312,7 @@ pub(super) fn frame_scene(
                     first: range[0],
                     definition: hint.geometry.clone(),
                     scale: viewport.height / frame.camera.height,
-                    angle: hint.angle,
+                    angle: hint.angle - frame.camera.rotation,
                     translation,
                     unprojected: None,
                 };
@@ -492,12 +492,21 @@ impl Unprojected {
             pos_y: f64::from(self.position.y),
             sin: f64::from(self.rotation.0),
             cos: f64::from(self.rotation.1),
+            center_x: f64::from(self.camera.center.x),
+            center_y: f64::from(self.camera.center.y),
+            cam_w: f64::from(self.camera.width),
+            cam_h: f64::from(self.camera.height),
+            cam_sin: f64::from(self.camera.sin),
+            cam_cos: f64::from(self.camera.cos),
+            rotated: self.camera.rotation != 0.0,
             left: f64::from(self.camera.left),
             top: f64::from(self.camera.top),
             inv_w: f64::from(self.viewport.width) / f64::from(self.camera.width),
             inv_h: f64::from(self.viewport.height) / f64::from(self.camera.height),
             vp_x: f64::from(self.viewport.x),
             vp_y: f64::from(self.viewport.y),
+            vp_w: f64::from(self.viewport.width),
+            vp_h: f64::from(self.viewport.height),
         }
     }
 
@@ -517,12 +526,21 @@ pub(crate) struct UnprojectedStrokeCuller {
     pos_y: f64,
     sin: f64,
     cos: f64,
+    center_x: f64,
+    center_y: f64,
+    cam_w: f64,
+    cam_h: f64,
+    cam_sin: f64,
+    cam_cos: f64,
+    rotated: bool,
     left: f64,
     top: f64,
     inv_w: f64,
     inv_h: f64,
     vp_x: f64,
     vp_y: f64,
+    vp_w: f64,
+    vp_h: f64,
 }
 
 impl UnprojectedStrokeCuller {
@@ -547,40 +565,76 @@ impl UnprojectedStrokeCuller {
         let ly0 = f64::from(local_min[1]);
         let ly1 = f64::from(local_max[1]);
 
-        let ax0 = lx0 * self.cos;
-        let ax1 = lx1 * self.cos;
-        let bx0 = -ly0 * self.sin;
-        let bx1 = -ly1 * self.sin;
-        let wx0 = self.pos_x + ax0.min(ax1) + bx0.min(bx1);
-        let wx1 = self.pos_x + ax0.max(ax1) + bx0.max(bx1);
+        let (sx0, sx1, sy0, sy1, world_mag) = if !self.rotated {
+            let ax0 = lx0 * self.cos;
+            let ax1 = lx1 * self.cos;
+            let bx0 = -ly0 * self.sin;
+            let bx1 = -ly1 * self.sin;
+            let wx0 = self.pos_x + ax0.min(ax1) + bx0.min(bx1);
+            let wx1 = self.pos_x + ax0.max(ax1) + bx0.max(bx1);
 
-        let ay0 = lx0 * self.sin;
-        let ay1 = lx1 * self.sin;
-        let by0 = ly0 * self.cos;
-        let by1 = ly1 * self.cos;
-        let wy0 = self.pos_y + ay0.min(ay1) + by0.min(by1);
-        let wy1 = self.pos_y + ay0.max(ay1) + by0.max(by1);
+            let ay0 = lx0 * self.sin;
+            let ay1 = lx1 * self.sin;
+            let by0 = ly0 * self.cos;
+            let by1 = ly1 * self.cos;
+            let wy0 = self.pos_y + ay0.min(ay1) + by0.min(by1);
+            let wy1 = self.pos_y + ay0.max(ay1) + by0.max(by1);
 
-        let sx0 = self.vp_x + (wx0 - self.left) * self.inv_w;
-        let sx1 = self.vp_x + (wx1 - self.left) * self.inv_w;
-        let sy0 = self.vp_y + (self.top - wy1) * self.inv_h;
-        let sy1 = self.vp_y + (self.top - wy0) * self.inv_h;
+            let sx0 = self.vp_x + (wx0 - self.left) * self.inv_w;
+            let sx1 = self.vp_x + (wx1 - self.left) * self.inv_w;
+            let sy0 = self.vp_y + (self.top - wy1) * self.inv_h;
+            let sy1 = self.vp_y + (self.top - wy0) * self.inv_h;
+            let world_mag = self.pos_x.abs()
+                + self.pos_y.abs()
+                + self.left.abs()
+                + self.top.abs()
+                + lx0.abs().max(lx1.abs())
+                + ly0.abs().max(ly1.abs());
+            (sx0, sx1, sy0, sy1, world_mag)
+        } else {
+            let dx = self.pos_x - self.center_x;
+            let dy = self.pos_y - self.center_y;
+            let cx_base = dx * self.cam_cos + dy * self.cam_sin;
+            let cy_base = -dx * self.cam_sin + dy * self.cam_cos;
+            let c_net = self.cos * self.cam_cos + self.sin * self.cam_sin;
+            let s_net = self.sin * self.cam_cos - self.cos * self.cam_sin;
+            let ax0 = lx0 * c_net;
+            let ax1 = lx1 * c_net;
+            let bx0 = -ly0 * s_net;
+            let bx1 = -ly1 * s_net;
+            let cx0 = cx_base + ax0.min(ax1) + bx0.min(bx1);
+            let cx1 = cx_base + ax0.max(ax1) + bx0.max(bx1);
+            let ay0 = lx0 * s_net;
+            let ay1 = lx1 * s_net;
+            let by0 = ly0 * c_net;
+            let by1 = ly1 * c_net;
+            let cy0 = cy_base + ay0.min(ay1) + by0.min(by1);
+            let cy1 = cy_base + ay0.max(ay1) + by0.max(by1);
+            let sx0 = self.vp_x + (0.5 + cx0 / self.cam_w) * self.vp_w;
+            let sx1 = self.vp_x + (0.5 + cx1 / self.cam_w) * self.vp_w;
+            let sy0 = self.vp_y + (0.5 - cy1 / self.cam_h) * self.vp_h;
+            let sy1 = self.vp_y + (0.5 - cy0 / self.cam_h) * self.vp_h;
+            let world_mag = self.pos_x.abs()
+                + self.pos_y.abs()
+                + self.center_x.abs()
+                + self.center_y.abs()
+                + lx0.abs().max(lx1.abs())
+                + ly0.abs().max(ly1.abs());
+            (sx0, sx1, sy0, sy1, world_mag)
+        };
 
         let max_coord = sx0.abs().max(sx1.abs()).max(sy0.abs()).max(sy1.abs());
         if !max_coord.is_finite() || max_coord > 16_000.0 {
             return false;
         }
-        let world_mag = self.pos_x.abs()
-            + self.pos_y.abs()
-            + self.left.abs()
-            + self.top.abs()
-            + lx0.abs().max(lx1.abs())
-            + ly0.abs().max(ly1.abs());
         if !world_mag.is_finite() || world_mag > 1e20 || self.inv_w > 1e10 || self.inv_h > 1e10 {
             return false;
         }
+        let factor = if self.rotated { 32.0 } else { 16.0 };
         let eps = 1.0
-            + 16.0 * f64::from(f32::EPSILON) * (world_mag * self.inv_w.max(self.inv_h) + max_coord);
+            + factor
+                * f64::from(f32::EPSILON)
+                * (world_mag * self.inv_w.max(self.inv_h) + max_coord);
         if !eps.is_finite() || max_coord + eps > 16_384.0 {
             return false;
         }
@@ -634,28 +688,59 @@ struct Projection<'a> {
 /// multiplication or folding the translations can change close-up pixels.
 #[derive(Clone, Copy, Debug)]
 struct PreparedCamera {
+    center: RenderPoint,
     left: f32,
     top: f32,
     width: f32,
     height: f32,
+    rotation: f32,
+    sin: f32,
+    cos: f32,
 }
 
 impl PreparedCamera {
     fn new(camera: Camera2, viewport: Viewport) -> Self {
-        let bounds = camera.world_bounds(viewport.aspect_ratio());
-        Self {
-            left: bounds.min.x,
-            top: bounds.max.y,
-            width: bounds.width(),
-            height: bounds.height(),
+        let aspect = viewport.aspect_ratio();
+        if camera.rotation == 0.0 {
+            let bounds = camera.world_bounds(aspect);
+            Self {
+                center: camera.center,
+                left: bounds.min.x,
+                top: bounds.max.y,
+                width: bounds.width(),
+                height: bounds.height(),
+                rotation: 0.0,
+                sin: 0.0,
+                cos: 1.0,
+            }
+        } else {
+            let (sin, cos) = libm::sincosf(camera.rotation);
+            Self {
+                center: camera.center,
+                left: 0.0,
+                top: 0.0,
+                width: camera.visible_width(aspect),
+                height: camera.height,
+                rotation: camera.rotation,
+                sin,
+                cos,
+            }
         }
     }
 
     fn normalized(&self, point: RenderPoint) -> RenderPoint {
-        RenderPoint::new(
-            (point.x - self.left) / self.width,
-            (self.top - point.y) / self.height,
-        )
+        if self.rotation == 0.0 {
+            RenderPoint::new(
+                (point.x - self.left) / self.width,
+                (self.top - point.y) / self.height,
+            )
+        } else {
+            let dx = point.x - self.center.x;
+            let dy = point.y - self.center.y;
+            let cx = dx * self.cos + dy * self.sin;
+            let cy = -dx * self.sin + dy * self.cos;
+            RenderPoint::new(0.5 + cx / self.width, 0.5 - cy / self.height)
+        }
     }
 }
 
@@ -665,6 +750,7 @@ impl<'a> Projection<'a> {
             .iter()
             .all(|v| v.is_finite() && *v > 0.0)
             || !finite(camera.center)
+            || !camera.rotation.is_finite()
             || !viewport.x.is_finite()
             || !viewport.y.is_finite()
             || viewport.width > 16384.0
@@ -752,7 +838,7 @@ impl<'a> Projection<'a> {
                 first: 0,
                 definition: hint.geometry.clone(),
                 scale: self.viewport.height / self.camera.height,
-                angle: hint.angle,
+                angle: hint.angle - self.camera.rotation,
                 translation,
                 unprojected: None,
             };
@@ -770,8 +856,15 @@ impl<'a> Projection<'a> {
             // geometry's extent, and projection is monotonic in each axis, so
             // if these corners project to finite points, so do all the points.
             let reach = (2. * hint.geometry.extent()) as f32;
-            if [-reach, reach].into_iter().any(|r| {
-                self.point(RenderPoint::new(position.x + r, position.y + r))
+            if [
+                (-reach, -reach),
+                (reach, -reach),
+                (reach, reach),
+                (-reach, reach),
+            ]
+            .into_iter()
+            .any(|(rx, ry)| {
+                self.point(RenderPoint::new(position.x + rx, position.y + ry))
                     .is_err()
             }) {
                 return None;
@@ -804,7 +897,7 @@ impl<'a> Projection<'a> {
                 first: 0,
                 definition: group.geometry.clone(),
                 scale: self.viewport.height / self.camera.height,
-                angle: group.angle,
+                angle: group.angle - self.camera.rotation,
                 translation,
                 unprojected: None,
             };
@@ -814,8 +907,15 @@ impl<'a> Projection<'a> {
             let position = Vec2::new(group.position.x, group.position.y);
             let rotation = libm::sincosf(group.angle);
             let reach = (2. * group.geometry.extent()) as f32;
-            if [-reach, reach].into_iter().any(|r| {
-                self.point(RenderPoint::new(position.x + r, position.y + r))
+            if [
+                (-reach, -reach),
+                (reach, -reach),
+                (reach, reach),
+                (-reach, reach),
+            ]
+            .into_iter()
+            .any(|(rx, ry)| {
+                self.point(RenderPoint::new(position.x + rx, position.y + ry))
                     .is_err()
             }) {
                 return None;
@@ -961,7 +1061,7 @@ impl<'a> Projection<'a> {
         let p = super::reusable::Polygon {
             definition: polygon.definition.clone(),
             scale: self.viewport.height / self.camera.height * t.scale.x,
-            angle: t.rotation_radians,
+            angle: t.rotation_radians - self.camera.rotation,
             translation: self.point(RenderPoint::new(origin.x, origin.y))?,
         };
         // Validate before either cached or ordinary submission; never rely on a

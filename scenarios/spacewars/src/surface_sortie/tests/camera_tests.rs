@@ -55,5 +55,27 @@ fn camera_landing_and_disembarking_intents_are_read_only() {
         foot.anchor,
         render_point(state.spaceling_snapshot(0).unwrap().motion.position)
     );
+    let snap = state.spaceling_snapshot(0).unwrap();
+    assert!(
+        (foot.camera.rotation - Camera2::rotation_for_up(snap.up.x, snap.up.y)).abs() < 1e-5,
+        "on-foot camera should align to local planet up"
+    );
+    assert_eq!(aboard.camera.rotation, 0.0);
     assert_eq!(before, SurfaceSortieScenario::observe(&state).payload);
+}
+
+#[test]
+fn planetary_start_camera_is_horizon_up_on_surface_and_north_up_in_space() {
+    let mut state = SurfaceSortieScenario::init_material_combat(42);
+    assert!(state.enable_planetary_start());
+    for seat in 0..2 {
+        let snap = state.spaceling_snapshot(seat).unwrap();
+        let intent = SurfaceSortieScenario::camera_target(&state, seat, false);
+        assert_eq!(intent.focus, camera::CameraFocus::Spaceling);
+        assert!(
+            (intent.camera.rotation - Camera2::rotation_for_up(snap.up.x, snap.up.y)).abs() < 1e-5,
+            "seat {seat}: expected horizon-up rotation, got {}",
+            intent.camera.rotation
+        );
+    }
 }

@@ -37,8 +37,14 @@ pub(super) fn render_episode(ep: &PlanetEpisode) -> RenderFrame {
         },
         |s| s.motion.position,
     );
+    let up = snap.map_or_else(|| (pos - ep.course.planet.center).normalized(), |s| s.up);
+    let rotation = Camera2::rotation_for_up(up.x, up.y);
     let view_height = 14.0_f32;
-    let mut frame = RenderFrame::new(Camera2::new(RenderPoint::new(pos.x, pos.y), view_height));
+    let mut frame = RenderFrame::new(Camera2::with_rotation(
+        RenderPoint::new(pos.x, pos.y),
+        view_height,
+        rotation,
+    ));
 
     let pad = view_height * 2.5;
     rect(
@@ -294,7 +300,7 @@ pub(super) fn render_episode(ep: &PlanetEpisode) -> RenderFrame {
         }
     }
 
-    let hud_pos = Vec2::new(pos.x - view_height * 0.65, pos.y + view_height * 0.43);
+    let hud_pos = pos + Vec2::new(-view_height * 0.65, view_height * 0.43).rotate_radians(rotation);
     let mode_tag = if ep.course.cargo.is_some() {
         "Carry"
     } else if ep.goal_is_dwell() {
