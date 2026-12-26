@@ -56,6 +56,7 @@ fn meridiem_events_reach_both_render_paths_and_recover_latest_time_pixels() {
                     stations: Default::default(),
                     duck_brain: None,
                     crow_brain: None,
+                    tank_brain: None,
                 };
                 let mut renderer = crate::raster::RasterRenderer::new();
                 let normal_pixels = renderer

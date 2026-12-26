@@ -980,7 +980,7 @@ impl TanksEvent {
     // and the duel steps again only while the winner's parting shell flies.
     // Its CPUs neither aim nor drive by then, so nothing changes the latched
     // result, and nothing makes bodies once the withdrawal has captured them.
-    fn simulates_duel(&self) -> bool {
+    pub(crate) fn simulates_duel(&self) -> bool {
         self.phase != EventPhase::Withdrawing
             && (self.result.is_none() || self.duel.active_shells() > 0)
     }

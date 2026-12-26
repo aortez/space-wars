@@ -1108,6 +1108,255 @@ impl ClockCrowBrainHost {
     }
 }
 
+struct ClockTankBrainHost {
+    roster: Option<LiveBrainRoster>,
+    override_spec: Option<String>,
+    mode: engine_common::ClockTankBrainMode,
+    pending_mode: Option<engine_common::ClockTankBrainMode>,
+    library_dir_override: Option<std::path::PathBuf>,
+    seed: u64,
+    visit_index: u64,
+    seat_drivers: [Option<LiveCreatureDriver>; 2],
+    last_shots: [u64; 2],
+    last_shot_tick: [Option<u64>; 2],
+    last_health: [Option<f32>; 2],
+    last_hit_tick: [Option<u64>; 2],
+    event_tick: u64,
+    sensor: Option<Arc<PolarSensor>>,
+    obs: CreatureObservation,
+    last_event_seed: Option<u64>,
+    decisions: u64,
+}
+
+impl ClockTankBrainHost {
+    #[cfg(test)]
+    fn new(driver: LiveCreatureDriver) -> Self {
+        Self::from_roster(LiveBrainRoster::single(driver), 0)
+    }
+
+    #[cfg(test)]
+    fn from_roster(roster: LiveBrainRoster, seed: u64) -> Self {
+        Self {
+            roster: Some(roster),
+            override_spec: None,
+            mode: engine_common::ClockTankBrainMode::Mix,
+            pending_mode: None,
+            library_dir_override: None,
+            seed,
+            visit_index: 0,
+            seat_drivers: [None, None],
+            last_shots: [0, 0],
+            last_shot_tick: [None, None],
+            last_health: [None, None],
+            last_hit_tick: [None, None],
+            event_tick: 0,
+            sensor: None,
+            obs: CreatureObservation::default(),
+            last_event_seed: None,
+            decisions: 0,
+        }
+    }
+
+    fn configured(
+        override_spec: Option<String>,
+        mode: engine_common::ClockTankBrainMode,
+        seed: u64,
+        library_dir_override: Option<std::path::PathBuf>,
+    ) -> Self {
+        let roster = Self::resolve(
+            library_dir_override.as_deref(),
+            override_spec.as_deref(),
+            mode,
+        );
+        Self {
+            roster,
+            override_spec,
+            mode,
+            pending_mode: None,
+            library_dir_override,
+            seed,
+            visit_index: 0,
+            seat_drivers: [None, None],
+            last_shots: [0, 0],
+            last_shot_tick: [None, None],
+            last_health: [None, None],
+            last_hit_tick: [None, None],
+            event_tick: 0,
+            sensor: None,
+            obs: CreatureObservation::default(),
+            last_event_seed: None,
+            decisions: 0,
+        }
+    }
+
+    fn resolve(
+        library_dir_override: Option<&std::path::Path>,
+        override_spec: Option<&str>,
+        mode: engine_common::ClockTankBrainMode,
+    ) -> Option<LiveBrainRoster> {
+        let effective = override_spec.or_else(|| mode.roster_spec());
+        if let Some(dir) = library_dir_override {
+            crate::creature_brain_host::resolve_live_roster_with_dir(
+                Some(dir),
+                effective,
+                None,
+                CreatureTask::ClockTank,
+                BodyProfile::tank(),
+            )
+        } else {
+            crate::creature_brain_host::resolve_live_roster(
+                effective,
+                crate::creature_brain_host::ENV_CLOCK_TANK_BRAIN,
+                CreatureTask::ClockTank,
+                BodyProfile::tank(),
+            )
+        }
+    }
+
+    fn set_mode(&mut self, mode: engine_common::ClockTankBrainMode, event_active: bool) {
+        if mode == self.mode && self.pending_mode.is_none() {
+            return;
+        }
+        if event_active {
+            self.pending_mode = Some(mode);
+        } else {
+            self.apply_mode(mode);
+        }
+    }
+
+    fn apply_mode(&mut self, mode: engine_common::ClockTankBrainMode) {
+        self.pending_mode = None;
+        self.mode = mode;
+        self.seat_drivers = [None, None];
+        self.last_shots = [0, 0];
+        self.last_shot_tick = [None, None];
+        self.last_health = [None, None];
+        self.last_hit_tick = [None, None];
+        self.event_tick = 0;
+        self.sensor = None;
+        self.roster = Self::resolve(
+            self.library_dir_override.as_deref(),
+            self.override_spec.as_deref(),
+            mode,
+        );
+    }
+
+    fn active_label(&self) -> String {
+        let Some(roster) = &self.roster else {
+            return "scripted".into();
+        };
+        if self.last_event_seed.is_some() {
+            let labels: Vec<&str> = self
+                .seat_drivers
+                .iter()
+                .map(|slot| slot.as_ref().map_or("scripted", LiveCreatureDriver::slug))
+                .collect();
+            return labels.join(",");
+        }
+        roster
+            .drivers()
+            .first()
+            .map_or_else(|| "scripted".into(), |d| d.slug().to_owned())
+    }
+
+    fn update(&mut self, state: &mut ClockState) {
+        if !state.has_tanks_event() {
+            if self.last_event_seed.is_some() {
+                self.seat_drivers = [None, None];
+                self.last_shots = [0, 0];
+                self.last_shot_tick = [None, None];
+                self.last_health = [None, None];
+                self.last_hit_tick = [None, None];
+                self.event_tick = 0;
+                self.last_event_seed = None;
+                self.sensor = None;
+            }
+            if let Some(pending) = self.pending_mode.take() {
+                self.apply_mode(pending);
+            }
+            return;
+        }
+        let Some(roster) = &self.roster else {
+            return;
+        };
+        let event_seed = state.tanks_event_seed();
+        if self.last_event_seed != event_seed {
+            self.seat_drivers = [None, None];
+            self.last_shots = [0, 0];
+            self.last_shot_tick = [None, None];
+            self.last_health = [None, None];
+            self.last_hit_tick = [None, None];
+            self.event_tick = 0;
+            self.sensor = None;
+            self.last_event_seed = event_seed;
+            let drivers = roster.drivers();
+            for slot in 0..2 {
+                let pick = roster.select_visit(self.seed, self.visit_index);
+                self.visit_index = self.visit_index.wrapping_add(1);
+                if let Some(idx) = pick {
+                    let mut cloned = drivers[idx % drivers.len()].clone();
+                    cloned.reset();
+                    self.seat_drivers[slot] = Some(cloned);
+                    state.set_brain_tank_controls(
+                        slot,
+                        Some(engine_common::brain_controls::TankControls::default()),
+                    );
+                } else {
+                    state.set_brain_tank_controls(slot, None);
+                }
+            }
+        }
+        if !state.tanks_combat_active() || self.seat_drivers.iter().all(Option::is_none) {
+            return;
+        }
+        self.event_tick = self.event_tick.saturating_add(1);
+        if self.sensor.is_none() {
+            self.sensor = state.tank_polar_sensor_shared().ok();
+        }
+        let Some(sensor) = &self.sensor else {
+            return;
+        };
+        for slot in 0..2 {
+            let Some(driver) = self.seat_drivers[slot].as_mut() else {
+                continue;
+            };
+            if let Some((shots, health)) = state.tank_combat_telemetry(slot) {
+                if shots > self.last_shots[slot] {
+                    self.last_shots[slot] = shots;
+                    self.last_shot_tick[slot] = Some(self.event_tick);
+                }
+                if let Some(prev_health) = self.last_health[slot]
+                    && health + 0.5 < prev_health
+                {
+                    self.last_hit_tick[slot] = Some(self.event_tick);
+                }
+                self.last_health[slot] = Some(health);
+            }
+            let last_shot_ago =
+                self.last_shot_tick[slot].map_or(300, |t| self.event_tick.saturating_sub(t));
+            let took_hit_ago =
+                self.last_hit_tick[slot].map_or(180, |t| self.event_tick.saturating_sub(t));
+            let prev = driver.last_tank_controls();
+            if state
+                .tank_polar_observation_into(
+                    slot,
+                    sensor,
+                    prev,
+                    last_shot_ago,
+                    took_hit_ago,
+                    &mut self.obs,
+                )
+                .is_ok()
+            {
+                let controls = driver.decide_tank(&self.obs);
+                if state.set_brain_tank_controls(slot, Some(controls)) {
+                    self.decisions += 1;
+                }
+            }
+        }
+    }
+}
+
 pub(crate) struct ClockClientScenario {
     pub(crate) state: ClockState,
     /// Whether the host's time may be shown.
@@ -1117,6 +1366,7 @@ pub(crate) struct ClockClientScenario {
     stations: ClockStationBridge,
     duck_brain: Option<ClockDuckBrainHost>,
     crow_brain: Option<ClockCrowBrainHost>,
+    tank_brain: Option<ClockTankBrainHost>,
 }
 
 impl Drop for ClockClientScenario {
@@ -1188,6 +1438,7 @@ fn create(
             stations: ClockStationBridge::default(),
             duck_brain: None,
             crow_brain: None,
+            tank_brain: None,
         }));
     }
     let time = TimeSource::from_override(std::env::var("SPACEWARS_CLOCK_TIME").ok().as_deref());
@@ -1303,6 +1554,7 @@ fn live(
             snow_amount: settings.clock.snow_amount,
             crow_water_tolerance: settings.clock.crow_water_tolerance,
             crow_brains: settings.clock.crow_brains,
+            tank_brains: settings.clock.tank_brains,
             duck_brains: settings.clock.duck_brains,
             lamps: settings.clock.lamps,
             afterglow: settings.clock.afterglow,
@@ -1334,6 +1586,12 @@ fn live(
         seed,
         None,
     ));
+    let tank_brain = Some(ClockTankBrainHost::configured(
+        settings.creature_brains.clock_tank_brain.clone(),
+        settings.clock.tank_brains,
+        seed,
+        None,
+    ));
     ClockClientScenario {
         state,
         time,
@@ -1342,6 +1600,7 @@ fn live(
         stations: ClockStationBridge::default(),
         duck_brain,
         crow_brain,
+        tank_brain,
     }
 }
 
@@ -1389,6 +1648,9 @@ impl ClientScenario for ClockClientScenario {
             if let Some(brain) = &mut self.crow_brain {
                 brain.update(&mut self.state);
             }
+            if let Some(brain) = &mut self.tank_brain {
+                brain.update(&mut self.state);
+            }
         }
         self.stations.poll(&mut self.state);
         result
@@ -1417,6 +1679,16 @@ impl ClientScenario for ClockClientScenario {
         {
             diag.push_str(&format!(
                 "\nclock_crow_brain={}\nclock_crow_roster={}\nclock_crow_brain_decisions={}",
+                brain.active_label(),
+                roster.drivers().len(),
+                brain.decisions,
+            ));
+        }
+        if let Some(brain) = &self.tank_brain
+            && let Some(roster) = &brain.roster
+        {
+            diag.push_str(&format!(
+                "\nclock_tank_brain={}\nclock_tank_roster={}\nclock_tank_brain_decisions={}",
                 brain.active_label(),
                 roster.drivers().len(),
                 brain.decisions,
@@ -1657,6 +1929,9 @@ impl ClientScenario for ClockClientScenario {
         }
         if let Some(brain) = &mut self.crow_brain {
             brain.set_mode(settings.crow_brains, self.state.has_crow_visit());
+        }
+        if let Some(brain) = &mut self.tank_brain {
+            brain.set_mode(settings.tank_brains, self.state.has_tanks_event());
         }
     }
 
@@ -1964,6 +2239,7 @@ mod tests {
                 stations: ClockStationBridge::default(),
                 duck_brain: None,
                 crow_brain: None,
+                tank_brain: None,
             };
             let actions = scenario.actions_for(ClockTime::Reading(to));
             scenario.step(&actions, Duration::from_nanos(16_666_667));
@@ -2084,6 +2360,7 @@ mod tests {
                     stations: ClockStationBridge::default(),
                     duck_brain: None,
                     crow_brain: None,
+                    tank_brain: None,
                 };
                 let mut renderer = crate::raster::RasterRenderer::new();
                 let mut previous_frame = None;
@@ -2206,6 +2483,7 @@ mod tests {
                     stations: ClockStationBridge::default(),
                     duck_brain: None,
                     crow_brain: None,
+                    tank_brain: None,
                 };
                 let mut renderer = crate::raster::RasterRenderer::new();
                 let (mut appeared, mut raised) = (false, false);
@@ -2461,6 +2739,7 @@ mod tests {
                 stations: ClockStationBridge::default(),
                 duck_brain: None,
                 crow_brain: None,
+                tank_brain: None,
             };
             let frames = scenario.render_frames(viewport);
             assert_eq!(frames, scenario.render_frames(viewport));
@@ -2606,6 +2885,7 @@ mod tests {
                 stations: ClockStationBridge::default(),
                 duck_brain: None,
                 crow_brain: None,
+                tank_brain: None,
             };
             let mut renderer = crate::raster::RasterRenderer::new();
             let mut final_reforming_pixels = None;
@@ -3216,6 +3496,97 @@ mod tests {
         assert!(
             scenario.crow_brain.as_ref().unwrap().decisions >= 60,
             "expected all 3 flockmates to step their independent C3 drivers"
+        );
+    }
+
+    #[test]
+    fn neural_tank_brain_drives_live_clock_tanks_event_and_reloads_between_events() {
+        use engine_agent::creature_brains::{
+            CreatureBrainEntry, CreatureBrainOrigin, LiveCreatureDriver, save_compressed,
+        };
+        use engine_common::{ClockEventKind, ClockEventProfile, ClockTankBrainMode};
+        use spacewars_ai::c3::C3Genome;
+
+        let dir = tempfile::tempdir().unwrap();
+        let genome = Arc::new(C3Genome::random_for_binding(
+            41,
+            0,
+            engine_common::brain_controls::BrainBinding::tank(),
+        ));
+        let entry = CreatureBrainEntry::new(
+            "tank-live",
+            CreatureBrainOrigin {
+                name: "Tank Live".into(),
+                task: CreatureTask::ClockTank,
+                source_run_id: None,
+                generation: Some(10),
+                recipe: None,
+                notes: None,
+            },
+            (*genome).clone(),
+        )
+        .unwrap();
+        save_compressed(dir.path(), &entry, false).unwrap();
+
+        let viewport = Viewport::new(800.0, 480.0);
+        let mut settings = Settings::default();
+        settings.clock.event_profile = ClockEventProfile::Off;
+        settings.clock.tank_brains = ClockTankBrainMode::Scripted;
+        let mut scenario = live(
+            42,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
+        scenario.tank_brain = Some(ClockTankBrainHost::configured(
+            None,
+            ClockTankBrainMode::Scripted,
+            0,
+            Some(dir.path().to_path_buf()),
+        ));
+
+        let dt = Duration::from_nanos(16_666_667);
+        // Trigger a live Tanks event in Scripted mode; switching to Neural mid-event
+        // must defer until the next Tanks event instead of disrupting the active duel.
+        scenario.step(&[ClockAction::trigger_event(ClockEventKind::Tanks)], dt);
+        assert!(scenario.state.has_tanks_event());
+        let mut next = scenario.state.settings();
+        next.tank_brains = ClockTankBrainMode::Neural;
+        scenario.configure_clock(next);
+        for _ in 0..240 {
+            scenario.step(&[], dt);
+        }
+        assert_eq!(scenario.tank_brain.as_ref().unwrap().decisions, 0);
+
+        // Fresh scenario in Neural mode drives both seats once Tanks enters combat.
+        let driver =
+            LiveCreatureDriver::from_genome("tank-test", "Tank Test", genome, BodyProfile::tank())
+                .unwrap();
+        let mut live_scenario = live(
+            99,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
+        live_scenario.tank_brain = Some(ClockTankBrainHost::new(driver));
+        live_scenario.step(&[ClockAction::trigger_event(ClockEventKind::Tanks)], dt);
+        assert!(live_scenario.state.has_tanks_event());
+        for _ in 0..420 {
+            live_scenario.step(&[], dt);
+            if live_scenario.tank_brain.as_ref().unwrap().decisions >= 20 {
+                break;
+            }
+        }
+        let diag = live_scenario.runtime_diagnostics();
+        assert!(
+            diag.contains("clock_tank_brain=tank-test,tank-test"),
+            "{diag}"
+        );
+        assert!(
+            live_scenario.tank_brain.as_ref().unwrap().decisions >= 20,
+            "expected neural tank brain decisions during live Clock Tanks combat: {diag}"
         );
     }
 

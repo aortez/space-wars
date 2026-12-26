@@ -183,10 +183,14 @@ pub struct CreatureBrainSettings {
     pub clock_duck_brain: Option<String>,
     /// C3 brain slug (or JSON path) driving automatic Clock crow visits.
     pub clock_crow_brain: Option<String>,
+    /// C3 brain slug (or JSON path) driving tanks in live Clock Tanks events.
+    pub clock_tank_brain: Option<String>,
     /// C3 brain slug (or JSON path) driving Spaceling Lab in autonomous mode.
     pub spaceling_lab_brain: Option<String>,
     /// C3 brain slug (or JSON path) driving on-foot pilots in Spacewars surface scenarios.
     pub surface_pilot_brain: Option<String>,
+    /// C3 brain slug (or JSON path) driving ships aboard in Spacewars surface scenarios.
+    pub spacewars_ship_brain: Option<String>,
     /// C3 brain slug (or JSON path) driving autonomous play in the Falling NES scenario.
     pub falling_brain: Option<String>,
     /// C3 brain slug (or JSON path) driving autonomous play in user-supplied NES ROMs (e.g. SMB1).
@@ -405,6 +409,8 @@ pub struct ClockSettings {
     pub crow_water_tolerance: ClockCrowWaterTolerance,
     /// Chosen once per visit; live setting changes affect the next crow.
     pub crow_brains: ClockCrowBrainMode,
+    /// Chosen once per event; live setting changes affect the next Tanks duel.
+    pub tank_brains: ClockTankBrainMode,
     /// Chosen once per visit; live setting changes affect the next duck.
     pub duck_brains: ClockDuckBrainMode,
     /// Whether the corner lamps act on what they see, whatever the event
@@ -706,6 +712,39 @@ pub enum ClockCrowBrainMode {
 }
 
 impl ClockCrowBrainMode {
+    pub const ALL: [Self; 3] = [Self::Mix, Self::Neural, Self::Scripted];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mix => "Mix",
+            Self::Neural => "Neural",
+            Self::Scripted => "Scripted",
+        }
+    }
+
+    pub const fn roster_spec(self) -> Option<&'static str> {
+        match self {
+            Self::Mix => Some("mix"),
+            Self::Neural => Some("neural"),
+            Self::Scripted => None,
+        }
+    }
+}
+
+/// How Clock Tanks events choose between trained neural tank brains and
+/// scripted Scorched Earth AI. `Mix` blends all installed tank brains with
+/// scripted seats and falls back cleanly to scripted when no tank brains exist.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum ClockTankBrainMode {
+    #[default]
+    Mix = 0,
+    Neural = 1,
+    Scripted = 2,
+}
+
+impl ClockTankBrainMode {
     pub const ALL: [Self; 3] = [Self::Mix, Self::Neural, Self::Scripted];
 
     pub const fn label(self) -> &'static str {

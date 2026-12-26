@@ -12,8 +12,10 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const ENV_CLOCK_DUCK_BRAIN: &str = "SPACEWARS_CLOCK_DUCK_BRAIN";
 pub(crate) const ENV_CLOCK_CROW_BRAIN: &str = "SPACEWARS_CLOCK_CROW_BRAIN";
+pub(crate) const ENV_CLOCK_TANK_BRAIN: &str = "SPACEWARS_CLOCK_TANK_BRAIN";
 pub(crate) const ENV_SPACELING_BRAIN: &str = "SPACEWARS_SPACELING_BRAIN";
 pub(crate) const ENV_SURFACE_PILOT_BRAIN: &str = "SPACEWARS_SURFACE_PILOT_BRAIN";
+pub(crate) const ENV_SPACEWARS_SHIP_BRAIN: &str = "SPACEWARS_SHIP_BRAIN";
 pub(crate) const ENV_FALLING_BRAIN: &str = "SPACEWARS_FALLING_BRAIN";
 pub(crate) const ENV_NES_BRAIN: &str = "SPACEWARS_NES_BRAIN";
 

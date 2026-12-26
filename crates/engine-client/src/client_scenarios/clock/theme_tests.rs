@@ -41,6 +41,7 @@ fn face(
         stations: Default::default(),
         duck_brain: None,
         crow_brain: None,
+        tank_brain: None,
     }
 }
 

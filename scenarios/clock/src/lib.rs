@@ -108,8 +108,9 @@ use engine_common::{
     Action, ClockAfterglow, ClockCalendarBlock, ClockCrowBrainMode, ClockCrowWaterTolerance,
     ClockDuckBrainMode, ClockEventKind, ClockEventProfile, ClockEvents, ClockFont, ClockFontPool,
     ClockFontSettings, ClockLampMode, ClockLifePreset, ClockMarqueeMessage, ClockMarqueePreset,
-    ClockRainAmount, ClockSettings, ClockSnowAmount, ClockTheme, ClockThemeChoice, ClockTimeFormat,
-    ClockWeekStart, Observation, RenderFrame, Scenario, StepResult, TickModel,
+    ClockRainAmount, ClockSettings, ClockSnowAmount, ClockTankBrainMode, ClockTheme,
+    ClockThemeChoice, ClockTimeFormat, ClockWeekStart, Observation, RenderFrame, Scenario,
+    StepResult, TickModel,
 };
 pub use events::cell_swap::{CELL_SWAP_FADE_TICKS, CELL_SWAP_MAX_TICKS, CELL_SWAP_TICKS};
 pub use events::digit_slide::DIGIT_SLIDE_TICKS;
@@ -192,7 +193,7 @@ pub fn chess_uses_compact_face(aspect_ratio: f32) -> bool {
     Layout::new(aspect_ratio).compact_chess_face().is_some()
 }
 
-pub const CLOCK_ACTION_VERSION: u16 = 24;
+pub const CLOCK_ACTION_VERSION: u16 = 25;
 pub const CLOCK_ACTION_SET_READING: u32 = 1;
 pub const CLOCK_ACTION_TRIGGER_EVENT: u32 = 3;
 pub const CLOCK_ACTION_CONFIGURE: u32 = 4;
@@ -213,7 +214,7 @@ pub const CLOCK_OBSERVATION_VERSION: u16 = 2;
 const DEFAULT_ASPECT_RATIO: f32 = 800.0 / 480.0;
 const MIN_ASPECT_RATIO: f32 = 0.25;
 const MAX_ASPECT_RATIO: f32 = 4.0;
-const CONFIGURE_HEADER: usize = 23;
+const CONFIGURE_HEADER: usize = 24;
 const MIN_CONFIGURE_BYTES: usize = CONFIGURE_HEADER + 1;
 const MAX_CONFIGURE_BYTES: usize = CONFIGURE_HEADER + engine_common::MAX_CLOCK_MESSAGE_BYTES;
 
@@ -339,6 +340,7 @@ impl ClockAction {
         payload.push(settings.life_preset as u8);
         payload.push(settings.week_start as u8);
         payload.push(settings.crow_brains as u8);
+        payload.push(settings.tank_brains as u8);
         debug_assert_eq!(payload.len(), CONFIGURE_HEADER);
         payload.extend_from_slice(settings.marquee_message.as_str().as_bytes());
         Action::scenario(CLOCK_ACTION_CONFIGURE, payload)
@@ -488,6 +490,7 @@ impl ClockAction {
                     crow_water_tolerance: *ClockCrowWaterTolerance::ALL
                         .get(usize::from(payload[14]))?,
                     crow_brains: *ClockCrowBrainMode::ALL.get(usize::from(payload[22]))?,
+                    tank_brains: *ClockTankBrainMode::ALL.get(usize::from(payload[23]))?,
                     duck_brains: *ClockDuckBrainMode::ALL.get(usize::from(payload[17]))?,
                     lamps: *ClockLampMode::ALL.get(usize::from(payload[15]))?,
                     afterglow: *ClockAfterglow::ALL.get(usize::from(payload[19]))?,
@@ -637,6 +640,7 @@ pub struct ClockConfig {
     pub snow_amount: ClockSnowAmount,
     pub crow_water_tolerance: ClockCrowWaterTolerance,
     pub crow_brains: ClockCrowBrainMode,
+    pub tank_brains: ClockTankBrainMode,
     pub duck_brains: ClockDuckBrainMode,
     pub lamps: ClockLampMode,
     pub afterglow: ClockAfterglow,
@@ -676,6 +680,7 @@ impl Default for ClockConfig {
             snow_amount: ClockSnowAmount::default(),
             crow_water_tolerance: ClockCrowWaterTolerance::default(),
             crow_brains: ClockCrowBrainMode::default(),
+            tank_brains: ClockTankBrainMode::default(),
             duck_brains: ClockDuckBrainMode::default(),
             lamps: ClockLampMode::default(),
             afterglow: ClockAfterglow::default(),
@@ -715,6 +720,7 @@ impl ClockConfig {
             snow_amount: self.snow_amount,
             crow_water_tolerance: self.crow_water_tolerance,
             crow_brains: self.crow_brains,
+            tank_brains: self.tank_brains,
             duck_brains: self.duck_brains,
             lamps: self.lamps,
             afterglow: self.afterglow,
@@ -1244,6 +1250,7 @@ impl ClockState {
             snow_amount: self.config.snow_amount,
             crow_water_tolerance: self.config.crow_water_tolerance,
             crow_brains: self.config.crow_brains,
+            tank_brains: self.config.tank_brains,
             duck_brains: self.config.duck_brains,
             lamps: self.config.lamps,
             afterglow: self.config.afterglow,
@@ -1285,6 +1292,7 @@ impl ClockState {
         self.config.snow_amount = settings.snow_amount;
         self.config.crow_water_tolerance = settings.crow_water_tolerance;
         self.config.crow_brains = settings.crow_brains;
+        self.config.tank_brains = settings.tank_brains;
         self.config.duck_brains = settings.duck_brains;
         self.config.lamps = settings.lamps;
         self.config.afterglow = settings.afterglow;
