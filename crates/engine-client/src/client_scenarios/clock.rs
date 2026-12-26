@@ -91,7 +91,7 @@ pub(super) const CREWED_LAUNCH_REGISTRATION: ScenarioRegistration = ScenarioRegi
         headless_benchmark: false,
         ..REGISTRATION.capabilities
     },
-    controls_help: "Clock Crewed Launch: watch the canonical 250.7 kg armored spaceling roll a 135 kg Tier-2 heavy booster across its elevated 2.20 m Clock launch gantry on a 130 kg crawler sled, clamp the 45 kg heavy tank, press two 75 kg evergreen timber blocks into 150 kg of propellant, bolt its structural crew harness, ride the 14.4 kN Stage-1 burn past the digits, unlatch at burnout, and climb out the top of the Clock on its suit jetpack.\nPause / menu: P / Esc / Start (trigger live Clock events mid-build to watch it pause and resume). Duck join/dismiss: D. Restart: R.",
+    controls_help: "Clock Crewed Launch: watch the canonical 250.7 kg armored spaceling anchor its Field Foundry on the elevated 2.20 m Clock trestle, smelt a 45 kg heavy tank from a 75 kg alloy ingot, roll the 135 kg heavy booster over the blast shaft, clamp and fuel the tank with two 75 kg timber blocks, smelt and bolt a 45 kg StarshipCore atop the rocket, launch through the digits on the 14.4 kN Stage-1 burn, separate at burnout, and rocket out the top of the Clock in its unfolded starship.\nPause / menu: P / Esc / Start (trigger live Clock events mid-build to watch it pause and resume). Duck join/dismiss: D. Restart: R.",
     create: create_crewed_launch,
 };
 
@@ -1703,8 +1703,15 @@ impl ClientScenario for ClockClientScenario {
             }
             if let Some(crew) = state.spaceling.and_then(|p| p.crew_launch) {
                 diag.push_str(&format!(
-                    "\nclock_crew_launch_stage={:?}\nclock_crew_launch_fuel_grams={}\nclock_crew_launch_harnessed={}\nclock_crew_launch_separated={}\nclock_crew_launch_escaped={}",
-                    crew.stage, crew.fuel_grams, crew.harnessed, crew.separated, crew.escaped,
+                    "\nclock_crew_launch_stage={:?}\nclock_crew_launch_foundry_anchored={}\nclock_crew_launch_casts={}\nclock_crew_launch_core_mounted={}\nclock_crew_launch_fuel_grams={}\nclock_crew_launch_harnessed={}\nclock_crew_launch_separated={}\nclock_crew_launch_escaped={}",
+                    crew.stage,
+                    crew.foundry_anchored,
+                    crew.casts_completed,
+                    crew.core_mounted,
+                    crew.fuel_grams,
+                    crew.harnessed,
+                    crew.separated,
+                    crew.escaped,
                 ));
             }
             if state.accounting.escaped_by_rocket > 0 {
@@ -3633,7 +3640,7 @@ mod tests {
         assert!(
             scenario
                 .runtime_diagnostics()
-                .contains("clock_crew_launch_stage=ApproachSled")
+                .contains("clock_crew_launch_stage=AnchorFoundry")
         );
         let initial = scenario.render_frames(viewport);
         assert!(!initial.is_empty());
@@ -3644,8 +3651,12 @@ mod tests {
         }
         let diag = scenario.runtime_diagnostics();
         assert!(
-            !diag.contains("clock_crew_launch_stage=ApproachSled"),
-            "clock-crewed-launch should grip and roll the sled autonomously: {diag}"
+            diag.contains("clock_crew_launch_foundry_anchored=true"),
+            "clock-crewed-launch should anchor its Field Foundry autonomously: {diag}"
+        );
+        assert!(
+            !diag.contains("clock_crew_launch_stage=AnchorFoundry"),
+            "clock-crewed-launch should advance past AnchorFoundry autonomously: {diag}"
         );
         assert!(!diag.contains("clock_crew_launch_stage=Stopped"));
         let later = scenario.render_frames(viewport);

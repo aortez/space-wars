@@ -795,25 +795,37 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
     ] {
         let mut state = crewed_launch_clock(aspect, 42);
         let init_diag = spaceling(&state).diagnostics().crew_launch.unwrap();
-        assert_eq!(init_diag.stage, ClockCrewLaunchStage::ApproachSled);
+        assert_eq!(init_diag.stage, ClockCrewLaunchStage::AnchorFoundry);
+        assert!(!init_diag.foundry_anchored);
+        assert_eq!(init_diag.casts_completed, 0);
+        assert!(!init_diag.core_mounted);
         assert_eq!(init_diag.fuel_grams, 0);
         assert!(!init_diag.harnessed);
         assert!(!init_diag.airborne);
         assert!(!init_diag.separated);
         assert!(!init_diag.escaped);
+        assert!(heavy_pad(&state).tank.is_none());
+        assert!(heavy_pad(&state).starship_core.is_none());
 
+        let mut saw_foundry_anchored = false;
+        let mut saw_tank_cast = false;
         let mut saw_sled_locked = false;
         let mut saw_press_one = false;
         let mut saw_press_two = false;
+        let mut saw_core_cast = false;
+        let mut saw_core_mounted = false;
         let mut saw_harnessed = false;
         let mut saw_booster_burn = false;
         let mut saw_separation = false;
-        let mut saw_jetpack_climb = false;
+        let mut saw_starship_climb = false;
         let mut peak_height_milli = 0;
+        let mut last_pilot = Vec2::ZERO;
+        let mut last_vel = Vec2::ZERO;
+        let mut last_angle = 0.0_f32;
         let mut escaped_tick = None;
 
         let mut last_stage = init_diag.stage;
-        for step in 0..55 * SECOND {
+        for step in 0..140 * SECOND {
             tick(&mut state);
             if state.stranded.spaceling.is_none() {
                 escaped_tick = Some(step);
@@ -824,16 +836,28 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
                 let w = state.arena.world().unwrap();
                 let hp = heavy_pad(&state);
                 panic!(
-                    "{label}: CrewLauncher halted unexpectedly at tick {step} from {last_stage:?} ({diag:?}, pilot={:?}, sled={:?}, booster={:?}, tank={:?}, deck={:?})",
+                    "{label}: Clock foundry/crew launch halted unexpectedly at tick {step} from {last_stage:?} ({diag:?}, pilot={:?}, sled={:?}, booster={:?}, tank={:?}, core={:?}, ingots={:?})",
                     spaceling(&state).feet,
                     w.motion(hp.pad.sled.body()).map(|m| (m.position, m.angle)),
                     w.motion(hp.booster.body()).map(|m| (m.position, m.angle)),
-                    w.motion(hp.tank.body()).map(|m| (m.position, m.angle)),
-                    w.motion(hp.pad.gantry_deck.body)
-                        .map(|m| (m.position, m.angle)),
+                    hp.tank
+                        .as_ref()
+                        .and_then(|t| w.motion(t.body()).map(|m| (m.position, m.angle))),
+                    hp.starship_core
+                        .and_then(|c| w.motion(c.body).map(|m| (m.position, m.angle))),
+                    hp.ore_ingots
+                        .iter()
+                        .filter_map(|p| w.motion(p.body).map(|m| m.position))
+                        .collect::<Vec<_>>(),
                 );
             }
             last_stage = diag.stage;
+            if diag.foundry_anchored {
+                saw_foundry_anchored = true;
+            }
+            if diag.casts_completed >= 1 {
+                saw_tank_cast = true;
+            }
             if matches!(
                 diag.stage,
                 ClockCrewLaunchStage::ClimbGantry
@@ -849,6 +873,12 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
             if diag.fuel_grams >= 149_000 {
                 saw_press_two = true;
             }
+            if diag.casts_completed >= 2 {
+                saw_core_cast = true;
+            }
+            if diag.core_mounted {
+                saw_core_mounted = true;
+            }
             if diag.harnessed {
                 saw_harnessed = true;
             }
@@ -858,8 +888,17 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
             if diag.separated {
                 saw_separation = true;
             }
-            if diag.stage == ClockCrewLaunchStage::JetpackClimb {
-                saw_jetpack_climb = true;
+            if diag.stage == ClockCrewLaunchStage::StarshipClimb {
+                saw_starship_climb = true;
+            }
+            if let Some(m) = state
+                .arena
+                .world()
+                .and_then(|w| w.motion(spaceling(&state).spaceling.body()))
+            {
+                last_pilot = m.position;
+                last_vel = m.linear_velocity;
+                last_angle = m.angle;
             }
             peak_height_milli = peak_height_milli.max(diag.height_milli);
         }
@@ -874,32 +913,52 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
                     .and_then(|s| s.diagnostics().crew_launch)
             )
         });
+        assert!(
+            saw_foundry_anchored,
+            "{label}: expected Field Foundry anchored"
+        );
+        assert!(
+            saw_tank_cast,
+            "{label}: expected 45 kg HeavyTank forged on foundry"
+        );
         assert!(saw_sled_locked, "{label}: expected crawler sled locked");
         assert!(saw_press_one, "{label}: expected 1st 75 kg block pressed");
         assert!(saw_press_two, "{label}: expected 2nd 75 kg block pressed");
+        assert!(
+            saw_core_cast,
+            "{label}: expected 45 kg StarshipCore forged on foundry"
+        );
+        assert!(
+            saw_core_mounted,
+            "{label}: expected StarshipCore bolted atop HeavyTank"
+        );
         assert!(saw_harnessed, "{label}: expected structural crew harness");
         assert!(
             saw_booster_burn,
             "{label}: expected 14.4 kN Stage-1 booster burn"
         );
+        assert!(saw_separation, "{label}: expected burnout stage separation");
         assert!(
-            saw_separation,
-            "{label}: expected burnout stage separation (detach_harness)"
+            saw_starship_climb,
+            "{label}: expected Stage-2 unfolded StarshipCore climb out top of Clock"
         );
-        assert!(
-            saw_jetpack_climb,
-            "{label}: expected Stage-2 suit jetpack climb out top of Clock"
+        assert_eq!(
+            state.stranded.accounting.escaped_by_rocket,
+            1,
+            "{label}: accounting={:?}, peak_height={peak_height_milli}, tick={escaped_tick}, last_stage={last_stage:?}, last_pilot={last_pilot:?}, last_vel={last_vel:?}, last_angle={last_angle:.3}, layout={:?}",
+            state.stranded.accounting,
+            Layout::new(aspect),
         );
         assert!(
             peak_height_milli > 65_000,
             "{label}: expected > 65 m climb before exiting top of Clock, got {peak_height_milli} mm (tick {escaped_tick})"
         );
-        assert_eq!(state.stranded.accounting.escaped_by_rocket, 1);
         assert_eq!(state.stranded.accounting.rockets_launched, 1);
         assert!(state.stranded.spaceling.is_none());
 
-        // Heavy gantry, trestles, and locked crawler sled stay standing as a
-        // live physical monument on the Clock floor even after the pilot leaves.
+        // Anchored Field Foundry, heavy gantry, trestles, and locked crawler
+        // sled stay standing as a live physical monument on the Clock floor
+        // while the departed pilot & StarshipCore left the arena cleanly.
         let monument = state
             .stranded
             .monument
@@ -908,8 +967,15 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
         let world = state.arena.world().expect("monument keeps Stranded world");
         assert!(world.contains_body(monument.trestles[0]));
         assert!(world.contains_body(monument.trestles[1]));
+        assert!(world.contains_body(monument.foundry.body));
+        assert!(
+            world
+                .connection(monument.foundry_pin)
+                .is_some_and(|c| c.failure.is_none())
+        );
         assert!(world.contains_body(monument.sled.body()));
         assert!(!world.contains_entity(PhysicsId::new(canonical::STRANDED.start)));
+        assert!(!world.contains_entity(launch::heavy::CLOCK_STARSHIP_CORE));
 
         // Let the spent Stage-1 booster coast/settle cleanly for 6 seconds.
         for _ in 0..6 * SECOND {
@@ -923,22 +989,27 @@ fn autonomous_crewed_clock_launch_stages_and_escapes_cabinet_and_widescreen_fram
 fn crewed_clock_launch_pauses_for_event_and_resumes_with_preserved_fuel() {
     let mut state = crewed_launch_clock(4.0 / 3.0, 42);
 
-    // Run until the 1st 75 kg block has been pressed into TankSpec::HEAVY.
+    // Run until the foundry casts HeavyTank and the 1st 75 kg block is pressed.
     let mut pressed_first = false;
-    for _ in 0..35 * SECOND {
+    for _ in 0..95 * SECOND {
         tick(&mut state);
-        if heavy_pad(&state).tank.fuel() >= 0.074 {
+        if heavy_pad(&state)
+            .tank
+            .as_ref()
+            .is_some_and(|t| t.fuel() >= 0.074)
+        {
             pressed_first = true;
             break;
         }
     }
     assert!(
         pressed_first,
-        "expected 1st 75 kg fuel block pressed before interruption"
+        "expected HeavyTank forged and 1st 75 kg fuel block pressed before interruption (stage={:?})",
+        spaceling(&state).diagnostics().crew_launch
     );
-    let saved_fuel = heavy_pad(&state).tank.fuel();
+    let saved_fuel = heavy_pad(&state).tank.as_ref().unwrap().fuel();
 
-    // Trigger live ColorCycle mid-build -> pauses without losing pressed fuel.
+    // Trigger live ColorCycle mid-build -> pauses without losing forged tank or pressed fuel.
     state.preview_event(ClockEventKind::ColorCycle);
     assert_eq!(state.event_kind(), Some(ClockEventKind::ColorCycle));
 
@@ -958,13 +1029,13 @@ fn crewed_clock_launch_pauses_for_event_and_resumes_with_preserved_fuel() {
     );
     assert!(state.event_kind().is_none(), "ColorCycle should finish");
     assert!(
-        (heavy_pad(&state).tank.fuel() - saved_fuel).abs() < 1e-6,
+        (heavy_pad(&state).tank.as_ref().unwrap().fuel() - saved_fuel).abs() < 1e-6,
         "pressed heavy propellant must survive Clock event interruption"
     );
 
-    // Resumes cleanly, presses the 2nd 75 kg block, launches, stages, and escapes.
+    // Resumes cleanly, presses the 2nd 75 kg block, smelts & mounts StarshipCore, and escapes.
     let mut escaped = false;
-    for _ in 0..50 * SECOND {
+    for _ in 0..100 * SECOND {
         tick(&mut state);
         if state.stranded.spaceling.is_none() {
             escaped = true;
@@ -973,14 +1044,19 @@ fn crewed_clock_launch_pauses_for_event_and_resumes_with_preserved_fuel() {
     }
     assert!(
         escaped,
-        "CrewLauncher should resume after ColorCycle and complete crewed escape"
+        "Clock foundry/crew launch should resume after ColorCycle and complete starship escape (ended at {:?})",
+        state
+            .stranded
+            .spaceling
+            .as_ref()
+            .and_then(|s| s.diagnostics().crew_launch)
     );
     assert_eq!(state.stranded.accounting.escaped_by_rocket, 1);
 }
 
 #[test]
 fn broken_heavy_pier_or_blocked_exhaust_halts_crewed_clock_launch_honestly() {
-    // 1. Breaking a heavy trestle floor anchor halts CrewLauncher with 0 fuel burned.
+    // 1. Breaking a heavy trestle floor anchor halts immediately with 0 casts & 0 fuel burned.
     let mut broken = crewed_launch_clock(4.0 / 3.0, 42);
     let pin = heavy_pad(&broken).trestle_pins[0];
     assert!(broken.arena.world_mut().unwrap().remove_connection(pin));
@@ -991,8 +1067,9 @@ fn broken_heavy_pier_or_blocked_exhaust_halts_crewed_clock_launch_honestly() {
     assert_eq!(
         diag.stage,
         ClockCrewLaunchStage::Stopped,
-        "broken heavy trestle floor anchor must halt CrewLauncher honestly"
+        "broken heavy trestle floor anchor must halt honestly"
     );
+    assert_eq!(diag.casts_completed, 0);
     assert!(!diag.airborne);
     assert_eq!(broken.stranded.accounting.escaped_by_rocket, 0);
 
@@ -1006,13 +1083,13 @@ fn broken_heavy_pier_or_blocked_exhaust_halts_crewed_clock_launch_honestly() {
     let blocker_col = ColliderId::new(blocker, ColliderRole::PRIMARY, 0);
     let mut placed_blocker = false;
     let mut reached_ignite = false;
-    for _ in 0..45 * SECOND {
+    for _ in 0..125 * SECOND {
         tick(&mut blocked);
         let Some(pilot) = &blocked.stranded.spaceling else {
             panic!("blocked heavy exhaust must never allow liftoff");
         };
         let diag = pilot.diagnostics().crew_launch.unwrap();
-        if !placed_blocker && diag.harnessed && diag.fuel_grams >= 149_000 {
+        if !placed_blocker && diag.harnessed && diag.core_mounted && diag.fuel_grams >= 149_000 {
             assert!(blocked.arena.world_mut().unwrap().insert_body(
                 blocker_body,
                 BodySpec {
@@ -1034,13 +1111,99 @@ fn broken_heavy_pier_or_blocked_exhaust_halts_crewed_clock_launch_honestly() {
     }
     assert!(
         placed_blocker && reached_ignite,
-        "CrewLauncher should finish assembly, harness up, and then fail exhaust clearance at Ignite"
+        "CrewLauncher should finish foundry + core assembly, harness up, and then fail exhaust clearance at Ignite"
     );
     assert_eq!(blocked.stranded.accounting.escaped_by_rocket, 0);
     assert!(
-        heavy_pad(&blocked).tank.fuel() >= 0.149,
+        heavy_pad(&blocked).tank.as_ref().unwrap().fuel() >= 0.149,
         "blocked exhaust must not consume pressed propellant"
     );
+}
+
+#[test]
+fn clock_foundry_refuses_broken_anchor_or_obstructed_casting_bed() {
+    // 1. Breaking the foundry's HULL anchor after bolting halts honestly without
+    //    consuming either 75 kg alloy ingot.
+    let mut unbolted = crewed_launch_clock(4.0 / 3.0, 42);
+    for _ in 0..5 * SECOND {
+        tick(&mut unbolted);
+        if spaceling(&unbolted)
+            .diagnostics()
+            .crew_launch
+            .unwrap()
+            .foundry_anchored
+        {
+            break;
+        }
+    }
+    assert!(
+        spaceling(&unbolted)
+            .diagnostics()
+            .crew_launch
+            .unwrap()
+            .foundry_anchored
+    );
+    let foundry_pin = heavy_pad(&unbolted).foundry.pin;
+    assert!(
+        unbolted
+            .arena
+            .world_mut()
+            .unwrap()
+            .remove_connection(foundry_pin)
+    );
+    for _ in 0..2 * SECOND {
+        tick(&mut unbolted);
+    }
+    let diag = spaceling(&unbolted).diagnostics().crew_launch.unwrap();
+    assert_eq!(diag.stage, ClockCrewLaunchStage::Stopped);
+    assert_eq!(diag.casts_completed, 0);
+    assert_eq!(heavy_pad(&unbolted).ore_ingots.len(), 2);
+
+    // 2. Placing a fixed obstacle inside the casting bed above the hearth
+    //    prevents HeavyTank casting without consuming the staged 75 kg ingot.
+    let mut blocked_bed = crewed_launch_clock(4.0 / 3.0, 42);
+    let mut reached_smelt = false;
+    for _ in 0..25 * SECOND {
+        tick(&mut blocked_bed);
+        if spaceling(&blocked_bed)
+            .diagnostics()
+            .crew_launch
+            .unwrap()
+            .stage
+            == ClockCrewLaunchStage::SmeltTank
+        {
+            reached_smelt = true;
+            break;
+        }
+    }
+    assert!(reached_smelt, "pilot should stage 1st ingot onto hearth");
+    let pad_x = heavy_pad(&blocked_bed).pad_x;
+    let deck_y = heavy_pad(&blocked_bed).deck_y;
+    let (bed_pos, _, _) = launch::heavy::ClockFoundry::casting_geometry(
+        launch::heavy::ClockFoundryRecipe::HeavyTank,
+        pad_x,
+        deck_y,
+    );
+    let blocker = PhysicsId::new(canonical::STRANDED_HEAVY_LAUNCH.end - 1);
+    assert!(blocked_bed.arena.world_mut().unwrap().insert_body(
+        BodyId::new(blocker, BodyRole::PRIMARY),
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: bed_pos + Vec2::Y * 0.25,
+            ..Default::default()
+        },
+        &[ColliderSpec::cuboid(
+            ColliderId::new(blocker, ColliderRole::PRIMARY, 0),
+            0.22,
+            0.18,
+        )],
+    ));
+    for _ in 0..4 * SECOND {
+        tick(&mut blocked_bed);
+    }
+    assert_eq!(heavy_pad(&blocked_bed).foundry.casts_completed, 0);
+    assert!(heavy_pad(&blocked_bed).tank.is_none());
+    assert_eq!(heavy_pad(&blocked_bed).ore_ingots.len(), 2);
 }
 
 #[test]
@@ -1051,10 +1214,13 @@ fn living_clock_beacon_triggers_recovery_drop_and_crewed_escape_from_combat() {
     let mut saw_beacon_launch = false;
     let mut saw_recovery_drop = false;
     let mut saw_heavy_pad = false;
+    let mut saw_foundry_anchored = false;
+    let mut saw_core_mounted = false;
     let mut saw_separation = false;
+    let mut saw_starship_climb = false;
     let mut escaped = false;
 
-    for step in 0..240 * SECOND {
+    for step in 0..320 * SECOND {
         advance_clock(&mut state);
         if state.stranded.accounting.rockets_launched >= 1 {
             saw_beacon_launch = true;
@@ -1070,10 +1236,33 @@ fn living_clock_beacon_triggers_recovery_drop_and_crewed_escape_from_combat() {
             assert_ne!(
                 diag.stage,
                 ClockCrewLaunchStage::Stopped,
-                "living Clock Stage-2 CrewLauncher halted at tick {step}: {diag:?}"
+                "living Clock Stage-2 foundry/crew launcher halted at tick {step}: {diag:?}, pilot={:?}, pad_x={}, tank={:?}, core={:?}, deck={:?}",
+                pilot.feet,
+                heavy.pad_x,
+                heavy
+                    .tank
+                    .as_ref()
+                    .and_then(|t| state.arena.world().unwrap().motion(t.body())),
+                heavy
+                    .starship_core
+                    .and_then(|c| state.arena.world().unwrap().motion(c.body)),
+                state
+                    .arena
+                    .world()
+                    .unwrap()
+                    .motion(heavy.pad.gantry_deck.body),
             );
+            if diag.foundry_anchored {
+                saw_foundry_anchored = true;
+            }
+            if diag.core_mounted {
+                saw_core_mounted = true;
+            }
             if diag.separated {
                 saw_separation = true;
+            }
+            if diag.stage == ClockCrewLaunchStage::StarshipClimb {
+                saw_starship_climb = true;
             }
         }
         if state.stranded.accounting.escaped_by_rocket == 1 {
@@ -1092,11 +1281,23 @@ fn living_clock_beacon_triggers_recovery_drop_and_crewed_escape_from_combat() {
     );
     assert!(
         saw_heavy_pad,
-        "Act II: expected recovery pod to unpack the Tier-2 heavy launch complex"
+        "Act II: expected recovery pod to unpack the Field Foundry & heavy launch complex"
+    );
+    assert!(
+        saw_foundry_anchored,
+        "Act II: expected spaceling to anchor the Field Foundry"
+    );
+    assert!(
+        saw_core_mounted,
+        "Act II: expected spaceling to smelt and mount StarshipCore atop HeavyTank"
     );
     assert!(
         saw_separation,
-        "Act II: expected Stage-1 burnout separation into suit-jetpack ascent"
+        "Act II: expected Stage-1 burnout separation into Stage-2 starship ascent"
+    );
+    assert!(
+        saw_starship_climb,
+        "Act II: expected unfolded StarshipCore climb out top of Clock"
     );
     assert!(
         escaped,
@@ -1107,8 +1308,8 @@ fn living_clock_beacon_triggers_recovery_drop_and_crewed_escape_from_combat() {
     assert!(state.stranded.spaceling.is_none());
     assert!(state.stranded.monument.is_some());
 
-    // Both the treehouse in the evergreen boughs AND the heavy launch gantry
-    // remain standing as persistent monuments after the spaceling leaves!
+    // Treehouse, anchored Field Foundry, AND heavy launch gantry all remain
+    // standing as persistent monuments after the spaceling leaves!
     let world = state.arena.world().expect("live world with monuments");
     assert!(
         world
@@ -1121,9 +1322,9 @@ fn living_clock_beacon_triggers_recovery_drop_and_crewed_escape_from_combat() {
     );
     let monument = state.stranded.monument.as_ref().unwrap();
     assert!(world.contains_body(monument.trestles[0]));
+    assert!(world.contains_body(monument.foundry.body));
     assert!(world.contains_body(monument.sled.body()));
 
-    // Post-escape frame renders cleanly with persistent monuments and no pilot.
     let frame = ClockScenario::render_frame(&state);
     assert!(
         frame
@@ -1148,16 +1349,29 @@ fn crewed_clock_launch_renders_assembly_staging_and_persistent_monument() {
             > 50
     );
 
+    let mut smelted = false;
     let mut burned = false;
     let mut separated = false;
     let mut escaped = false;
-    for _ in 0..55 * SECOND {
+    for _ in 0..140 * SECOND {
         tick(&mut state);
         if state.stranded.spaceling.is_none() {
             escaped = true;
             break;
         }
         let diag = spaceling(&state).diagnostics().crew_launch.unwrap();
+        if diag.stage == ClockCrewLaunchStage::SmeltTank && !smelted {
+            smelted = true;
+            let frame = ClockScenario::render_frame(&state);
+            assert!(
+                frame
+                    .layers
+                    .iter()
+                    .map(|l| l.primitives.len())
+                    .sum::<usize>()
+                    > 50
+            );
+        }
         if diag.stage == ClockCrewLaunchStage::BoosterBurn && !burned {
             burned = true;
             let frame = ClockScenario::render_frame(&state);
@@ -1170,7 +1384,7 @@ fn crewed_clock_launch_renders_assembly_staging_and_persistent_monument() {
                     > 50
             );
         }
-        if diag.stage == ClockCrewLaunchStage::JetpackClimb && !separated {
+        if diag.stage == ClockCrewLaunchStage::StarshipClimb && !separated {
             separated = true;
             let frame = ClockScenario::render_frame(&state);
             assert!(
@@ -1183,11 +1397,12 @@ fn crewed_clock_launch_renders_assembly_staging_and_persistent_monument() {
             );
         }
     }
+    assert!(smelted);
     assert!(burned);
     assert!(separated);
     assert!(escaped);
 
-    // Monument still renders cleanly with no active spaceling.
+    // Monument (including anchored Field Foundry) still renders cleanly with no active spaceling.
     let after_frame = ClockScenario::render_frame(&state);
     assert!(
         after_frame

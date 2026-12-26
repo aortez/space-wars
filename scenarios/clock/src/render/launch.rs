@@ -12,7 +12,10 @@ use crate::{
         Scene, Stranded,
         launch::{
             HeavyMonument, LEFT_TRESTLE_PARTS, RIGHT_TRESTLE_PARTS, RecoveryDrop,
-            heavy::{HEAVY_LEFT_PARTS, HEAVY_RIGHT_PARTS, RECOVERY_POD_HALF},
+            heavy::{
+                CLOCK_FOUNDRY_HALF, HEAVY_LEFT_PARTS, HEAVY_RIGHT_PARTS, HeavyAscent,
+                RECOVERY_POD_HALF, STARSHIP_CORE_HALF,
+            },
         },
     },
 };
@@ -27,11 +30,22 @@ use engine_rapier::{
 const TIMBER_BODY: RenderColor = RenderColor::rgb(0.47, 0.30, 0.16);
 const TIMBER_TRIM: RenderColor = RenderColor::rgb(0.32, 0.19, 0.09);
 const BOARD_BODY: RenderColor = RenderColor::rgb(0.62, 0.43, 0.24);
+const ORE_GOLD: RenderColor = RenderColor::rgb(0.86, 0.67, 0.20);
+const ORE_TRIM: RenderColor = RenderColor::rgb(0.46, 0.33, 0.08);
+const FOUNDRY_STEEL: RenderColor = RenderColor::rgb(0.24, 0.28, 0.33);
+const FOUNDRY_BED: RenderColor = RenderColor::rgb(0.11, 0.13, 0.16);
+const MOLTEN_GLOW: RenderColor = RenderColor::rgba(1.0, 0.56, 0.12, 0.94);
+const MOLTEN_CORE: RenderColor = RenderColor::rgba(1.0, 0.92, 0.62, 0.98);
 const TANK_SHELL: RenderColor = RenderColor::rgb(0.36, 0.42, 0.48);
 const TANK_WINDOW: RenderColor = RenderColor::rgb(0.10, 0.14, 0.18);
 const SLED_STEEL: RenderColor = RenderColor::rgb(0.28, 0.33, 0.38);
 const BOOSTER_BODY: RenderColor = RenderColor::rgb(0.32, 0.36, 0.41);
+const CORE_CHASSIS: RenderColor = RenderColor::rgb(0.76, 0.80, 0.85);
+const CORE_WING_BLUE: RenderColor = RenderColor::rgb(0.20, 0.56, 0.95);
+const CORE_WING_ORANGE: RenderColor = RenderColor::rgb(0.95, 0.45, 0.16);
 const FUEL_CYAN: RenderColor = RenderColor::rgb(0.24, 0.90, 0.88);
+const PLASMA_OUTER: RenderColor = RenderColor::rgba(0.24, 0.78, 1.0, 0.92);
+const PLASMA_CORE: RenderColor = RenderColor::rgba(0.92, 0.98, 1.0, 0.98);
 const AMBER: RenderColor = RenderColor::rgb(1.0, 0.78, 0.25);
 const FLAME_OUTER: RenderColor = RenderColor::rgba(1.0, 0.48, 0.12, 0.92);
 const FLAME_CORE: RenderColor = RenderColor::rgba(1.0, 0.94, 0.72, 0.98);
@@ -311,12 +325,264 @@ fn draw_heavy_plume(
     polygon(frame, CREATURE_LAYER, inner, bounds, FLAME_CORE);
 }
 
+fn draw_starship_plume(
+    frame: &mut RenderFrame,
+    bounds: Bounds,
+    nozzle: Vec2,
+    out: Vec2,
+    fired: u64,
+) {
+    let across = Vec2::new(-out.y, out.x);
+    let flicker = 1.0 + 0.14 * libm::sinf(fired as f32 * 1.15);
+    let len = 2.40 * flicker;
+    let width = 0.26;
+    let outer = vec![
+        nozzle - across * width,
+        nozzle + across * width,
+        nozzle + out * len,
+    ];
+    polygon(frame, CREATURE_LAYER, outer, bounds, PLASMA_OUTER);
+    let inner = vec![
+        nozzle - across * (width * 0.52),
+        nozzle + across * (width * 0.52),
+        nozzle + out * (len * 0.66),
+    ];
+    polygon(frame, CREATURE_LAYER, inner, bounds, PLASMA_CORE);
+}
+
+fn draw_foundry(
+    frame: &mut RenderFrame,
+    world: &PhysicsWorld,
+    bounds: Bounds,
+    hearth: LooseWood,
+    foundry_pin: JointId,
+    smelting: bool,
+    progress: f32,
+    cast_flash: f32,
+) {
+    let Some(pose) = world.motion(hearth.body) else {
+        return;
+    };
+    let half = CLOCK_FOUNDRY_HALF;
+    let up = Vec2::Y.rotate_radians(pose.angle);
+    let right = Vec2::X.rotate_radians(pose.angle);
+    draw_box(
+        frame,
+        bounds,
+        pose.position,
+        pose.angle,
+        half,
+        FOUNDRY_STEEL,
+        Some(EDGE),
+    );
+    // Recessed crucible hearth bed + brass induction rails.
+    draw_box(
+        frame,
+        bounds,
+        pose.position + up * 0.03,
+        pose.angle,
+        Vec2::new(half.x * 0.76, half.y * 0.52),
+        FOUNDRY_BED,
+        None,
+    );
+    for sign in [-1.0_f32, 1.0] {
+        let rail = pose.position + right * (sign * (half.x - 0.10));
+        strip(
+            frame,
+            CREATURE_LAYER,
+            rail - up * (half.y - 0.01),
+            rail + up * (half.y + 0.02),
+            0.06,
+            bounds,
+            BRASS,
+        );
+    }
+    if smelting {
+        let glow_w = half.x * (0.35 + 0.40 * progress.clamp(0.0, 1.0));
+        draw_box(
+            frame,
+            bounds,
+            pose.position + up * 0.04,
+            pose.angle,
+            Vec2::new(glow_w, half.y * 0.44),
+            MOLTEN_GLOW,
+            None,
+        );
+        draw_box(
+            frame,
+            bounds,
+            pose.position + up * 0.06,
+            pose.angle,
+            Vec2::new(glow_w * 0.62, half.y * 0.25),
+            MOLTEN_CORE,
+            None,
+        );
+    }
+    if cast_flash > 0.02 {
+        disc(
+            frame,
+            CREATURE_LAYER,
+            pose.position + up * (half.y + 0.22),
+            0.18 + 0.24 * cast_flash,
+            bounds,
+            RenderColor::rgba(1.0, 0.88, 0.45, (0.75 * cast_flash).clamp(0.0, 0.85)),
+        );
+    }
+    if let Some((root, angle)) = world.connection_pose(foundry_pin) {
+        draw_bolt(frame, bounds, root, angle, 0.24);
+    }
+}
+
+fn draw_ore_ingot(frame: &mut RenderFrame, world: &PhysicsWorld, bounds: Bounds, ingot: LooseWood) {
+    let Some(pose) = world.motion(ingot.body) else {
+        return;
+    };
+    draw_box(
+        frame,
+        bounds,
+        pose.position,
+        pose.angle,
+        ingot.half,
+        ORE_GOLD,
+        Some(ORE_TRIM),
+    );
+    let right = Vec2::X.rotate_radians(pose.angle);
+    let up = Vec2::Y.rotate_radians(pose.angle);
+    strip(
+        frame,
+        CREATURE_LAYER,
+        pose.position - right * (ingot.half.x * 0.65) - up * (ingot.half.y * 0.35),
+        pose.position + right * (ingot.half.x * 0.65) + up * (ingot.half.y * 0.35),
+        0.045,
+        bounds,
+        AMBER,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_starship_core(
+    frame: &mut RenderFrame,
+    world: &PhysicsWorld,
+    bounds: Bounds,
+    core: LooseWood,
+    clamp: Option<JointId>,
+    slot: usize,
+    unfolded_angle: Option<f32>,
+    firing: bool,
+    fired: u64,
+) {
+    let Some(pose) = world.motion(core.body) else {
+        return;
+    };
+    let layer = CREATURE_LAYER;
+    let wing_color = if slot == 0 {
+        CORE_WING_BLUE
+    } else {
+        CORE_WING_ORANGE
+    };
+    let draw_angle = unfolded_angle.unwrap_or(pose.angle);
+    let up = Vec2::Y.rotate_radians(draw_angle);
+    let right = Vec2::X.rotate_radians(draw_angle);
+    let half = STARSHIP_CORE_HALF;
+
+    if unfolded_angle.is_some() {
+        if firing {
+            draw_starship_plume(
+                frame,
+                bounds,
+                pose.position - up * (half.y + 0.14),
+                -up,
+                fired,
+            );
+        }
+        // Unfolded Spacewars delta starship wings & nosecone carrying the pilot!
+        let left_wing = vec![
+            pose.position - right * (half.x * 0.65) + up * (half.y * 0.55),
+            pose.position - right * 0.92 - up * (half.y * 1.15),
+            pose.position - right * (half.x * 0.55) - up * (half.y * 0.90),
+        ];
+        let right_wing = vec![
+            pose.position + right * (half.x * 0.65) + up * (half.y * 0.55),
+            pose.position + right * 0.92 - up * (half.y * 1.15),
+            pose.position + right * (half.x * 0.55) - up * (half.y * 0.90),
+        ];
+        polygon(frame, layer, left_wing, bounds, wing_color);
+        polygon(frame, layer, right_wing, bounds, wing_color);
+        let nose = vec![
+            pose.position - right * (half.x * 0.92) + up * (half.y * 0.85),
+            pose.position + right * (half.x * 0.92) + up * (half.y * 0.85),
+            pose.position + up * (half.y * 2.15),
+        ];
+        polygon(frame, layer, nose, bounds, CORE_CHASSIS);
+    }
+
+    draw_box(
+        frame,
+        bounds,
+        pose.position,
+        draw_angle,
+        half,
+        CORE_CHASSIS,
+        Some(EDGE),
+    );
+    // Folded seat-colored delta side fairings.
+    for sign in [-1.0_f32, 1.0] {
+        let fairing = pose.position + right * (sign * (half.x - 0.055));
+        draw_box(
+            frame,
+            bounds,
+            fairing,
+            draw_angle,
+            Vec2::new(0.045, half.y * 0.72),
+            wing_color,
+            None,
+        );
+    }
+    // Glowing cyan cockpit canopy & brass collar.
+    draw_box(
+        frame,
+        bounds,
+        pose.position + up * (half.y * 0.28),
+        draw_angle,
+        Vec2::new(half.x * 0.48, half.y * 0.30),
+        FUEL_CYAN,
+        Some(TANK_WINDOW),
+    );
+    let collar = pose.position - up * (half.y - 0.03);
+    strip(
+        frame,
+        layer,
+        collar - right * (half.x - 0.02),
+        collar + right * (half.x - 0.02),
+        0.05,
+        bounds,
+        BRASS,
+    );
+    if let Some(clamp_id) = clamp
+        && let Some((root, angle)) = world.connection_pose(clamp_id)
+    {
+        tools::clamp(
+            &mut canvas(frame, layer, bounds),
+            root,
+            angle,
+            pose.angle + std::f32::consts::FRAC_PI_2,
+            half,
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_heavy_complex(
     frame: &mut RenderFrame,
     world: &PhysicsWorld,
     bounds: Bounds,
     trestles: [BodyId; 2],
+    foundry: LooseWood,
+    foundry_pin: JointId,
+    foundry_smelting: bool,
+    foundry_progress: f32,
+    foundry_flash: f32,
+    ore_ingots: &[LooseWood],
     pier: LooseWood,
     gantry_deck: LooseWood,
     sled_body: BodyId,
@@ -324,9 +590,10 @@ fn draw_heavy_complex(
     clamp: JointId,
     harness: Option<JointId>,
     booster: &Thruster,
-    tank: &PropellantTank,
+    tank: Option<&PropellantTank>,
+    starship_core: Option<(LooseWood, Option<JointId>, usize, Option<f32>, bool)>,
     feedstock: &[LooseWood],
-    firing: bool,
+    booster_firing: bool,
     fired: u64,
 ) {
     let layer = CREATURE_LAYER;
@@ -356,6 +623,19 @@ fn draw_heavy_complex(
             );
         }
     }
+    draw_foundry(
+        frame,
+        world,
+        bounds,
+        foundry,
+        foundry_pin,
+        foundry_smelting,
+        foundry_progress,
+        foundry_flash,
+    );
+    for &ingot in ore_ingots {
+        draw_ore_ingot(frame, world, bounds, ingot);
+    }
     draw_timber(frame, world, bounds, pier, TIMBER_BODY);
     draw_timber(frame, world, bounds, gantry_deck, BOARD_BODY);
 
@@ -382,8 +662,10 @@ fn draw_heavy_complex(
         draw_timber(frame, world, bounds, block, BOARD_BODY);
     }
 
-    // Heavy PropellantTank (45 kg dry / 195 kg wet) with live cyan sight-glass.
-    if let Some(pose) = world.motion(tank.body()) {
+    // Foundry-cast Heavy PropellantTank (45 kg dry / 195 kg wet) with live cyan sight-glass.
+    if let Some(tank) = tank
+        && let Some(pose) = world.motion(tank.body())
+    {
         let half = TankSpec::HEAVY.half;
         draw_box(
             frame,
@@ -434,13 +716,28 @@ fn draw_heavy_complex(
         }
     }
 
+    // Forged 45 kg StarshipCore (folded on pad / Stage-1, unfolded Spacewars delta starship in Stage-2).
+    if let Some((core, core_clamp, slot, unfolded_angle, core_firing)) = starship_core {
+        draw_starship_core(
+            frame,
+            world,
+            bounds,
+            core,
+            core_clamp,
+            slot,
+            unfolded_angle,
+            core_firing,
+            fired,
+        );
+    }
+
     // Heavy 135 kg booster casing, brass bands, flared nozzle, and 14.4 kN plume.
     if let Some(pose) = world.motion(booster.body()) {
         let half = ThrusterSpec::HEAVY.half;
         let axis = Vec2::from_radians(pose.angle);
         let across = Vec2::new(-axis.y, axis.x);
         let nozzle_base = pose.position - axis * half.x;
-        if firing {
+        if booster_firing {
             let plume_dir = (-axis).rotate_radians(booster.last_gimbal());
             draw_heavy_plume(
                 frame,
@@ -507,11 +804,29 @@ pub(super) fn render_heavy(
     let Some(heavy) = &pilot.heavy_launch else {
         return;
     };
+    let unfolded_angle = (heavy.ascent == HeavyAscent::StarshipClimb).then_some(pilot.angle);
+    let booster_firing = heavy.ascent == HeavyAscent::BoosterBurn && heavy.firing;
+    let core_firing = unfolded_angle.is_some() && heavy.firing;
+    let core_draw = heavy.starship_core.map(|core| {
+        (
+            core,
+            heavy.pad.payload.map(|p| p.clamp),
+            pilot.slot,
+            unfolded_angle,
+            core_firing,
+        )
+    });
     draw_heavy_complex(
         frame,
         world,
         bounds,
         heavy.trestles,
+        heavy.foundry.hearth,
+        heavy.foundry.pin,
+        heavy.foundry.smelting(),
+        heavy.foundry.progress(),
+        f32::from(heavy.foundry.cast_flash_ticks) / 30.0,
+        &heavy.ore_ingots,
         heavy.pier,
         heavy.pad.gantry_deck,
         heavy.pad.sled.body(),
@@ -519,9 +834,10 @@ pub(super) fn render_heavy(
         heavy.pad.clamp,
         Some(heavy.pad.harness),
         &heavy.booster,
-        &heavy.tank,
+        heavy.tank.as_ref(),
+        core_draw,
         &heavy.feedstock,
-        heavy.firing,
+        booster_firing,
         heavy.fired,
     );
     for pin in heavy.trestle_pins {
@@ -534,6 +850,22 @@ pub(super) fn render_heavy(
     }
     if let Some((root, angle)) = world.connection_pose(heavy.deck_joint) {
         draw_bolt(frame, bounds, root, angle, 0.24);
+    }
+    if let Some(hand) = heavy.foundry.hand {
+        let progress = heavy.foundry.progress();
+        let color = if heavy.foundry.smelting() {
+            MOLTEN_GLOW
+        } else {
+            AMBER
+        };
+        disc(
+            frame,
+            CREATURE_LAYER,
+            hand,
+            0.07 + 0.06 * progress,
+            bounds,
+            color,
+        );
     }
     if let Some(hand) = heavy.tool.hand() {
         let progress = heavy.tool.progress().clamp(0.0, 1.0);
@@ -616,6 +948,12 @@ fn render_monument(
         world,
         bounds,
         monument.trestles,
+        monument.foundry,
+        monument.foundry_pin,
+        false,
+        0.0,
+        0.0,
+        &monument.ore_ingots,
         monument.pier,
         monument.gantry_deck,
         monument.sled.body(),
@@ -623,7 +961,8 @@ fn render_monument(
         monument.clamp,
         None,
         &monument.booster,
-        &monument.tank,
+        monument.tank.as_ref(),
+        None,
         &monument.feedstock,
         false,
         0,
