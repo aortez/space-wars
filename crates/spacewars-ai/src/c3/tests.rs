@@ -212,6 +212,7 @@ fn observation() -> CreatureObservation {
         spaceling_extras: [0.; SPACELING_EXTRA_FEATURES.len()],
         ship_extras: [0.; SHIP_EXTRA_FEATURES.len()],
         contra_extras: [0.; CONTRA_EXTRA_FEATURES.len()],
+        smb2_extras: [0.; SMB2_EXTRA_FEATURES.len()],
         geometry: PolicyGeometry {
             cells: vec![[0., 0.]; 1472],
             rays: vec![[0.; 4]; 128],
@@ -1433,4 +1434,51 @@ fn contra_binding_genome_roundtrips_infers_and_masks_indoor_clear_on_no_goal() {
     C3Lesion::NoGoal.apply_observation(&mut obs_nogoal);
     assert_eq!(obs_nogoal.contra_extras[10], 0.0);
     assert_eq!(obs_nogoal.contra_extras[6], 1.0);
+}
+
+#[test]
+fn smb2_binding_genome_roundtrips_infers_and_masks_boss_and_hawkmouth_on_no_goal() {
+    let model = C3Genome::random_for_binding(43, 0, BrainBinding::smb2());
+    assert_eq!(model.binding().profile, SMB2_PROFILE);
+    assert_eq!(model.binding().senses, SMB2_SENSES);
+    assert_eq!(model.action_count(), 4);
+    let bytes = model.to_json().unwrap();
+    let loaded = C3Genome::from_json(&bytes).unwrap();
+    assert_eq!(loaded.id(), model.id());
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::nes_smb2())
+            .is_ok()
+    );
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::nes_contra())
+            .is_err()
+    );
+
+    let mut obs = observation();
+    obs.smb2_extras = [
+        1.0, 0.5, 0.25, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.8,
+    ];
+    let mut state = C3State::default();
+    let out = loaded.infer(&obs, &mut state).unwrap();
+    let decoded = engine_common::brain_controls::Smb2Controls::decode(
+        &out,
+        &engine_common::brain_controls::BodyProfile::nes_smb2(),
+    );
+    assert!(!decoded.invalid);
+
+    let mut obs_alt = obs.clone();
+    obs_alt.smb2_extras[0] = 0.0;
+    let out_alt = loaded.infer(&obs_alt, &mut C3State::default()).unwrap();
+    assert_ne!(out, out_alt);
+
+    let mut obs_nogoal = obs.clone();
+    C3Lesion::NoGoal.apply_observation(&mut obs_nogoal);
+    assert_eq!(obs_nogoal.smb2_extras[10], 0.0);
+    assert_eq!(obs_nogoal.smb2_extras[11], 0.0);
+    assert_eq!(obs_nogoal.smb2_extras[0], 1.0);
+    assert_eq!(obs_nogoal.smb2_extras[12], 1.0);
 }

@@ -563,6 +563,20 @@ pub(crate) fn publish_setup(window: &MainWindow) {
                 .into(),
             );
         }
+        engine_common::CreatureTask::NesSmb2 => {
+            window.set_training_recipe_label("NES · Super Mario Bros. 2".into());
+            window.set_training_setup_detail(
+                "User-supplied NTSC SMB2 ROM (roms/ or SPACEWARS_NES_SMB2_ROM): 4-character, 20-stage curriculum."
+                    .into(),
+            );
+            window.set_training_budget(
+                format!(
+                    "SMB2 polar senses (tiles, doors, veggies, keys, bosses, 4 heroes) · 4 islands · {}",
+                    window.get_training_worker_label()
+                )
+                .into(),
+            );
+        }
     }
     window.set_training_seed_label(
         format!("{} random C3 genomes", window.get_training_population()).into(),
@@ -595,7 +609,9 @@ fn adjust(window: &MainWindow, id: &str) {
         window.set_training_recipe(recipe);
         window.set_training_generations(8);
         match crate::duck_training::task_for_recipe(recipe) {
-            engine_common::CreatureTask::NesSmb | engine_common::CreatureTask::NesContra => {
+            engine_common::CreatureTask::NesSmb
+            | engine_common::CreatureTask::NesContra
+            | engine_common::CreatureTask::NesSmb2 => {
                 window.set_training_population(SMB_POPULATION);
             }
             _ => {

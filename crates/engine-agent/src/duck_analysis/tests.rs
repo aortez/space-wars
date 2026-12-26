@@ -875,3 +875,138 @@ fn resolve_external_rom_for_snapshots_uses_saved_path_and_verifies_identity() {
         "mismatched saved rom_identity must error"
     );
 }
+
+#[test]
+fn smb2_sensory_sensitivity_tracks_smb2_extras_and_uses_smb2_head_labels() {
+    use crate::nes_training::Smb2Adapter;
+    use engine_common::{
+        NesSmb2CoursePattern,
+        brain_controls::{BrainBinding, Smb2Controls},
+    };
+    use engine_rapier::world::polar::policy::CreatureObservation;
+
+    let genome = C3Genome::random_for_binding(88, 0, BrainBinding::smb2());
+    let mut ram = [0_u8; 2048];
+    let prg_ram = [0_u8; 8192];
+    ram[0x06f3] = 1; // GameMilestoneCounter
+    ram[0x0100] = 0xc0; // Stack100_Gameplay
+    ram[0x04ae] = 1; // AreaInitialized
+    ram[0x00ec] = 1; // horizontal
+    ram[0x0428] = 96;
+    ram[0x042b] = 160;
+    ram[0x04c2] = 0x1f; // 2 HP
+    ram[0x054c] = 0xb4_u8; // jump
+    ram[0x0557] = 0x18; // speed
+    let adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2_1_1);
+    let mut base = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, &prg_ram, 10, Smb2Controls::default(), &mut base)
+        .unwrap();
+
+    // Isolated body-feature change (`smb2_extras[0]` holding_item and `smb2_extras[13]` facing_x).
+    let mut body_alt = base.clone();
+    body_alt.smb2_extras[0] = 1.0;
+    body_alt.smb2_extras[13] = 1.0;
+    let (_, body_profile) =
+        analyze_sensory_sensitivity(&genome, &[base.clone(), body_alt]).unwrap();
+    let body_l1 = body_profile
+        .get(SensoryPathway::BodyMotion)
+        .expect("BodyMotion pathway")
+        .mean_l1;
+    let goal_l1_on_body = body_profile
+        .get(SensoryPathway::Goal)
+        .expect("Goal pathway")
+        .mean_l1;
+    assert!(
+        body_l1 > 1e-4,
+        "BodyMotion sensitivity must detect smb2_extras[0/13], got {body_l1}"
+    );
+    assert!(
+        goal_l1_on_body < 1e-6,
+        "Goal sensitivity must stay zero for body-only smb2_extras changes, got {goal_l1_on_body}"
+    );
+
+    // Isolated goal-feature change (`smb2_extras[10..12]` boss_beaten & hawkmouth_open).
+    let mut goal_alt = base.clone();
+    goal_alt.smb2_extras[10] = 1.0;
+    goal_alt.smb2_extras[11] = 1.0;
+    let (_, goal_profile) = analyze_sensory_sensitivity(&genome, &[base, goal_alt]).unwrap();
+    let goal_l1 = goal_profile
+        .get(SensoryPathway::Goal)
+        .expect("Goal pathway")
+        .mean_l1;
+    let body_l1_on_goal = goal_profile
+        .get(SensoryPathway::BodyMotion)
+        .expect("BodyMotion pathway")
+        .mean_l1;
+    assert!(
+        goal_l1 > 1e-4,
+        "Goal sensitivity must detect smb2_extras[10..12], got {goal_l1}"
+    );
+    assert!(
+        body_l1_on_goal < 1e-6,
+        "BodyMotion sensitivity must stay zero for goal-only smb2_extras change, got {body_l1_on_goal}"
+    );
+
+    // Markdown sensory table header uses SMB2's four control heads.
+    let mut md = String::new();
+    format::write_sensory_table(
+        &mut md,
+        CreatureTask::NesSmb2,
+        &goal_profile,
+        &goal_profile,
+        None,
+    );
+    assert!(md.contains("Champ Move X | Champ Move Y | Champ Jump | Champ Grab/B"));
+}
+
+#[test]
+fn resolve_external_rom_for_smb2_snapshots_verifies_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = vec![0_u8; 16 + 131_072 + 131_072];
+    bytes[0..4].copy_from_slice(b"NES\x1a");
+    bytes[4] = 8; // 128 KiB PRG
+    bytes[5] = 16; // 128 KiB CHR
+    bytes[6] = 0x40; // Mapper 4 (MMC3)
+    bytes[16 + 0x1e012..16 + 0x1e01a]
+        .copy_from_slice(&[0x00, 0x03, 0x06, 0x09, 0x0c, 0x0f, 0x12, 0x14]);
+    bytes[16 + 0x1f64e..16 + 0x1f65a].copy_from_slice(&[
+        0x01, 0x43, 0x80, 0xc0, 0x12, 0x60, 0x91, 0xca, 0x18, 0x69, 0x98, 0xd5,
+    ]);
+    let rom_path = dir.path().join("explicit_smb2.nes");
+    std::fs::write(&rom_path, &bytes).unwrap();
+    let img = engine_nes::CartridgeImage::parse(&bytes).unwrap();
+    let rom_id = crate::nes_training::smb2::format_rom_identity(img.identity());
+
+    let mut cfg = TrainerConfig::nes_smb2(Some(rom_path));
+    cfg.rom_identity = Some(rom_id.clone());
+    let snap = RunSnapshot {
+        directory: dir.path().to_path_buf(),
+        run_id: "smb2-snap".into(),
+        completed: 1,
+        curriculum_tier: Some(0),
+        mutation: cfg.mutation(),
+        phase: crate::trainer::Phase::Normal,
+        config: cfg.clone(),
+        effective_config: cfg,
+        history: Vec::new(),
+        champion: None,
+        archive: Vec::new(),
+        population: Vec::new(),
+    };
+
+    let resolved = resolve_external_rom_for_snapshots(CreatureTask::NesSmb2, &[snap.clone()])
+        .expect("resolves saved SMB2 ROM path with matching identity")
+        .expect("Some(rom)");
+    assert_eq!(
+        crate::nes_training::smb2::format_rom_identity(resolved.identity()),
+        rom_id
+    );
+
+    let mut bad_snap = snap;
+    bad_snap.config.rom_identity = Some("262160:0000000000000000".into());
+    assert!(
+        resolve_external_rom_for_snapshots(CreatureTask::NesSmb2, &[bad_snap]).is_err(),
+        "mismatched saved SMB2 rom_identity must error"
+    );
+}

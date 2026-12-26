@@ -5,6 +5,7 @@ pub mod contra;
 pub mod falling;
 pub mod polar;
 pub mod smb;
+pub mod smb2;
 
 use crate::creature_task::{CreatureAction, CreatureTickSample, EpisodeDriver};
 use engine_common::{
@@ -26,6 +27,7 @@ use std::{
 pub use contra::{ContraAdapter, NesContraCase};
 pub use falling::{FallingAdapter, NesFallingCase};
 pub use smb::{NesSmbCase, SmbAdapter};
+pub use smb2::{NesSmb2Case, Smb2Adapter};
 
 const MAX_BOOT_CACHE_ENTRIES: usize = 1024;
 
@@ -44,6 +46,16 @@ pub trait NesGameAdapter: Send + Sync {
     /// rollback snapshot caching across training episodes.
     fn boot_cache_key(&self, seed: u64, variant: u8) -> u64;
     fn controls_to_buttons(&self, action: CreatureAction) -> ControllerButtons;
+    /// Optional non-gameplay menu-advance buttons (e.g. SMB2 Bonus Chance /
+    /// inter-stage Character Select during multi-level runs). Gameplay frames
+    /// always return `None` so actions come strictly from the controller.
+    fn menu_override_buttons(
+        &self,
+        _machine: &NesMachine,
+        _tick: u64,
+    ) -> Option<ControllerButtons> {
+        None
+    }
     fn boot_to_gameplay(
         &self,
         machine: &mut NesMachine,
@@ -280,6 +292,31 @@ impl NesEpisode {
         )
     }
 
+    pub fn new_smb2(
+        case: NesSmb2Case,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+    ) -> Result<Self, String> {
+        let image = smb2::resolve_rom()?;
+        Self::new_smb2_with_rom(case, driver, video, image)
+    }
+
+    pub fn new_smb2_with_rom(
+        case: NesSmb2Case,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+        image: Arc<CartridgeImage>,
+    ) -> Result<Self, String> {
+        Self::new(
+            image,
+            Box::new(Smb2Adapter::new(case.pattern)),
+            case.seed,
+            u8::from(case.entrance_right),
+            driver,
+            video,
+        )
+    }
+
     pub fn progress(&self) -> DuckProgress {
         self.progress
     }
@@ -329,7 +366,14 @@ impl NesEpisode {
             EpisodeDriver::External => external_action,
             EpisodeDriver::Scripted => self.adapter.scripted_controls(self.machine()),
         };
-        let buttons = self.adapter.controls_to_buttons(action);
+        let buttons = if let Some(menu_btns) = self
+            .adapter
+            .menu_override_buttons(self.machine(), self.progress.tick)
+        {
+            menu_btns
+        } else {
+            self.adapter.controls_to_buttons(action)
+        };
         let input = FrameInput::new(self.next_input_seq, [buttons, ControllerButtons::NONE]);
         self.next_input_seq = self.next_input_seq.wrapping_add(1);
         let machine = self.machine.as_mut().expect("machine present until drop");

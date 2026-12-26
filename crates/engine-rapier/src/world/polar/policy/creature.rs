@@ -131,6 +131,26 @@ pub const CONTRA_EXTRA_FEATURES: [&str; 12] = [
     "boss_active",
 ];
 
+/// Extra Super Mario Bros. 2 body, carry/charge/float, character-trait, and
+/// multi-area/boss state features appended after `CREATURE_SELF_FEATURES` under
+/// the `smb2_polar_v1` schema (`31 + 14 = 45`).
+pub const SMB2_EXTRA_FEATURES: [&str; 14] = [
+    "holding_item",
+    "crouch_charge",
+    "float_remaining",
+    "is_climbing",
+    "is_ducking",
+    "in_quicksand",
+    "is_horizontal",
+    "in_subspace_or_jar",
+    "has_key",
+    "boss_active",
+    "boss_beaten",
+    "hawkmouth_open",
+    "char_float_ability",
+    "facing_x",
+];
+
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 /// Presence, the object-kind vocabulary, then eleven motion/extent features.
 pub const CREATURE_OBJECT_WIDTH: usize = OBJECT_MOTION_START + 11;
@@ -205,6 +225,10 @@ pub struct CreatureObservation {
     /// state, weapon mode flags, and outdoor/vertical/indoor/boss mode flags).
     /// Ignored by non-Contra encoders.
     pub contra_extras: [f32; CONTRA_EXTRA_FEATURES.len()],
+    /// Populated for `smb2_polar_v1` (carry/crouch-charge/float state, climbing/ducking/quicksand,
+    /// area orientation, subspace/jar, key/boss/Hawkmouth flags, and character traits).
+    /// Ignored by non-SMB2 encoders.
+    pub smb2_extras: [f32; SMB2_EXTRA_FEATURES.len()],
     pub geometry: PolicyGeometry,
     /// Presence, six kind flags in ObjectKind order, then the eleven object
     /// motion/extent values. Empty rows are zero including their presence.

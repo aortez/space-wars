@@ -1825,7 +1825,9 @@ impl View {
                 let target_task = target.key(*side).2.task();
                 let smb_rom = if matches!(
                     target_task,
-                    engine_common::CreatureTask::NesSmb | engine_common::CreatureTask::NesContra
+                    engine_common::CreatureTask::NesSmb
+                        | engine_common::CreatureTask::NesContra
+                        | engine_common::CreatureTask::NesSmb2
                 ) {
                     let (pane_rom_path, pane_rom_identity) = if i == 1
                         && let Some((ext_path, ext_id)) = &external_best_rom
@@ -1847,6 +1849,13 @@ impl View {
                         let res = match target_task {
                             engine_common::CreatureTask::NesContra => {
                                 engine_agent::nes_training::contra::resolve_rom_for_run(
+                                    None,
+                                    pane_rom_path.as_deref(),
+                                    pane_rom_identity.as_deref(),
+                                )
+                            }
+                            engine_common::CreatureTask::NesSmb2 => {
+                                engine_agent::nes_training::smb2::resolve_rom_for_run(
                                     None,
                                     pane_rom_path.as_deref(),
                                     pane_rom_identity.as_deref(),
@@ -2081,7 +2090,9 @@ impl View {
                 let case = self.roll_random_course();
                 let random_rom = if matches!(
                     case.task(),
-                    engine_common::CreatureTask::NesSmb | engine_common::CreatureTask::NesContra
+                    engine_common::CreatureTask::NesSmb
+                        | engine_common::CreatureTask::NesContra
+                        | engine_common::CreatureTask::NesSmb2
                 ) {
                     self.smb_rom_cache
                         .as_ref()
@@ -2090,6 +2101,14 @@ impl View {
                         .or_else(|| match case.task() {
                             engine_common::CreatureTask::NesContra => {
                                 engine_agent::nes_training::contra::resolve_rom_for_run(
+                                    None,
+                                    local_saved_rom_path.as_deref(),
+                                    self.config.rom_identity.as_deref(),
+                                )
+                                .ok()
+                            }
+                            engine_common::CreatureTask::NesSmb2 => {
+                                engine_agent::nes_training::smb2::resolve_rom_for_run(
                                     None,
                                     local_saved_rom_path.as_deref(),
                                     self.config.rom_identity.as_deref(),

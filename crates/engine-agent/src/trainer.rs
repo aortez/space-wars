@@ -7,8 +7,8 @@ use crate::{
 };
 use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, ClockTankCoursePattern, CoursePattern, CreatureTask,
-    NesContraCoursePattern, NesFallingCoursePattern, NesSmbCoursePattern, SpacelingCoursePattern,
-    SpacewarsShipCoursePattern,
+    NesContraCoursePattern, NesFallingCoursePattern, NesSmb2CoursePattern, NesSmbCoursePattern,
+    SpacelingCoursePattern, SpacewarsShipCoursePattern,
 };
 use serde::{Deserialize, Serialize};
 use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
@@ -270,6 +270,25 @@ impl TrainerConfig {
             case_mix: vec![CoursePattern::NesContra(
                 NesContraCoursePattern::ContraStage1,
             )],
+            cases_per_generation: 6,
+            auto_curriculum: true,
+            rom_path,
+            ..Self::default()
+        }
+    }
+
+    /// Preset starting a Super Mario Bros. 2 curriculum run at Tier 0 (`Smb2_1_1`),
+    /// rotating deterministically across all 4 playable characters (Mario,
+    /// Princess, Toad, Luigi) by seed and advancing automatically across all 20
+    /// stages (`1-1` through `7-2`) using an external user-supplied US NTSC ROM
+    /// (`rom_path`, `SPACEWARS_NES_SMB2_ROM`, or auto-discovered from
+    /// `<config-dir>/roms/`).
+    pub fn nes_smb2(rom_path: Option<PathBuf>) -> Self {
+        Self {
+            task: CreatureTask::NesSmb2,
+            population: 100,
+            islands: 4,
+            case_mix: vec![CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2_1_1)],
             cases_per_generation: 6,
             auto_curriculum: true,
             rom_path,
@@ -761,6 +780,19 @@ impl Trainer {
                 }
                 Some(image)
             }
+            CreatureTask::NesSmb2 => {
+                let image = crate::nes_training::smb2::resolve_rom_for_run(
+                    config.rom_path.as_deref(),
+                    None,
+                    config.rom_identity.as_deref(),
+                )?;
+                if config.rom_identity.is_none() {
+                    config.rom_identity = Some(crate::nes_training::smb2::format_rom_identity(
+                        image.identity(),
+                    ));
+                }
+                Some(image)
+            }
             _ => None,
         };
         if seeds.len() > config.population {
@@ -827,6 +859,14 @@ impl Trainer {
             }
             CreatureTask::NesContra => {
                 let image = crate::nes_training::contra::resolve_rom_for_run(
+                    rom_override.as_deref(),
+                    state.config.rom_path.as_deref(),
+                    state.config.rom_identity.as_deref(),
+                )?;
+                Some(image)
+            }
+            CreatureTask::NesSmb2 => {
+                let image = crate::nes_training::smb2::resolve_rom_for_run(
                     rom_override.as_deref(),
                     state.config.rom_path.as_deref(),
                     state.config.rom_identity.as_deref(),

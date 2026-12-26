@@ -71,6 +71,8 @@ pub enum AnalysisSuite {
     NesSmb,
     /// Evaluate all ten NES Contra curriculum tiers (`contra-1..contra-full-game`).
     NesContra,
+    /// Evaluate all ten NES Super Mario Bros. 2 curriculum tiers (`smb2-1-1..smb2-full-game`).
+    NesSmb2,
     /// Restrict the suite to a single course pattern.
     Pattern(CoursePattern),
 }
@@ -355,6 +357,7 @@ impl SensoryPathway {
                 dst.ship_extras[4] = src.ship_extras[4];
                 dst.ship_extras[12..20].copy_from_slice(&src.ship_extras[12..20]);
                 dst.contra_extras[10] = src.contra_extras[10];
+                dst.smb2_extras[10..12].copy_from_slice(&src.smb2_extras[10..12]);
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].copy_from_slice(&src.self_goal[2..27]);
@@ -368,6 +371,8 @@ impl SensoryPathway {
                 dst.ship_extras[11] = src.ship_extras[11];
                 dst.contra_extras[..10].copy_from_slice(&src.contra_extras[..10]);
                 dst.contra_extras[11] = src.contra_extras[11];
+                dst.smb2_extras[..10].copy_from_slice(&src.smb2_extras[..10]);
+                dst.smb2_extras[12..14].copy_from_slice(&src.smb2_extras[12..14]);
             }
             Self::PrevControls => {
                 dst.self_goal[27..31].copy_from_slice(&src.self_goal[27..31]);
@@ -394,6 +399,7 @@ impl SensoryPathway {
                 dst.ship_extras[4] = 0.0;
                 dst.ship_extras[12..20].fill(0.0);
                 dst.contra_extras[10] = 0.0;
+                dst.smb2_extras[10..12].fill(0.0);
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].fill(0.0);
@@ -407,6 +413,8 @@ impl SensoryPathway {
                 dst.ship_extras[11] = 0.0;
                 dst.contra_extras[..10].fill(0.0);
                 dst.contra_extras[11] = 0.0;
+                dst.smb2_extras[..10].fill(0.0);
+                dst.smb2_extras[12..14].fill(0.0);
             }
             Self::PrevControls => {
                 dst.self_goal[27..31].fill(0.0);
@@ -939,6 +947,7 @@ fn run_profiled_reference_with_rom(
             ship_controls: Vec::new(),
             enemy_ship_controls: Vec::new(),
             contra_controls: Vec::new(),
+            smb2_controls: Vec::new(),
             behavior: None,
         },
         telemetry: state.finish(),
@@ -1001,6 +1010,7 @@ fn run_profiled(
             ship_controls: Vec::new(),
             enemy_ship_controls: Vec::new(),
             contra_controls: Vec::new(),
+            smb2_controls: Vec::new(),
             behavior: None,
         },
         state.finish(),
@@ -2267,6 +2277,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
         AnalysisSuite::NesFalling => CreatureTask::NesFalling.curriculum_tiers(),
         AnalysisSuite::NesSmb => CreatureTask::NesSmb.curriculum_tiers(),
         AnalysisSuite::NesContra => CreatureTask::NesContra.curriculum_tiers(),
+        AnalysisSuite::NesSmb2 => CreatureTask::NesSmb2.curriculum_tiers(),
         AnalysisSuite::Auto => {
             let task = snapshots
                 .first()
@@ -2282,7 +2293,8 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
                 | CreatureTask::SpacewarsShip
                 | CreatureTask::NesFalling
                 | CreatureTask::NesSmb
-                | CreatureTask::NesContra => task.curriculum_tiers(),
+                | CreatureTask::NesContra
+                | CreatureTask::NesSmb2 => task.curriculum_tiers(),
             };
             let mut present = Vec::new();
             for pattern in candidates {
@@ -2357,15 +2369,19 @@ fn sample_indices(len: usize, sample: usize) -> Vec<usize> {
     out
 }
 
-/// Resolves and verifies the external NES cartridge image for `NesSmb` / `NesContra`
-/// analysis runs directly from the snapshots' recorded `rom_path` and `rom_identity`
-/// so library callers (remote Insights, auto-analyze, local UI) never bypass ROM
-/// identity verification or fall back to an incompatible revision.
+/// Resolves and verifies the external NES cartridge image for `NesSmb` /
+/// `NesContra` / `NesSmb2` analysis runs directly from the snapshots' recorded
+/// `rom_path` and `rom_identity` so library callers (remote Insights,
+/// auto-analyze, local UI) never bypass ROM identity verification or fall back
+/// to an incompatible revision.
 fn resolve_external_rom_for_snapshots(
     suite_task: CreatureTask,
     snapshots: &[RunSnapshot],
 ) -> Result<Option<Arc<engine_nes::CartridgeImage>>, String> {
-    if !matches!(suite_task, CreatureTask::NesSmb | CreatureTask::NesContra) {
+    if !matches!(
+        suite_task,
+        CreatureTask::NesSmb | CreatureTask::NesContra | CreatureTask::NesSmb2
+    ) {
         return Ok(None);
     }
     let mut expected_identity: Option<&str> = None;
@@ -2400,6 +2416,9 @@ fn resolve_external_rom_for_snapshots(
             saved_rom_path,
             expected_identity,
         )?,
+        CreatureTask::NesSmb2 => {
+            crate::nes_training::smb2::resolve_rom_for_run(None, saved_rom_path, expected_identity)?
+        }
         _ => unreachable!(),
     };
     Ok(Some(rom))

@@ -3,14 +3,14 @@ use std::time::{Duration, Instant};
 use engine_agent::{
     creature_brains::LiveCreatureDriver,
     nes_training::{
-        ContraAdapter, NesGameAdapter, SmbAdapter, contra::is_contra_cartridge,
-        smb::is_smb1_cartridge,
+        ContraAdapter, NesGameAdapter, Smb2Adapter, SmbAdapter, contra::is_contra_cartridge,
+        smb::is_smb1_cartridge, smb2::is_smb2_cartridge,
     },
 };
 use engine_common::{
     Action, NativePixelFormat, NativeVideoFrame, NativeVideoTiming, NesContraCoursePattern,
-    NesSmbCoursePattern, RenderFrame, Settings, StepResult, TickModel,
-    brain_controls::{BodyProfile, ContraControls, CreatureControls},
+    NesSmb2CoursePattern, NesSmbCoursePattern, RenderFrame, Settings, StepResult, TickModel,
+    brain_controls::{BodyProfile, ContraControls, CreatureControls, Smb2Controls},
 };
 use engine_nes::{AudioOutput, ControllerButtons, FrameInput, NES_PALETTE_RGB565};
 use scenario_nes::{NesAction, NesScenarioConfig, NesScenarioError, NesScenarioState};
@@ -243,6 +243,105 @@ impl LiveContraBrain {
 enum LiveNesBrain {
     Smb(LiveSmbBrain),
     Contra(LiveContraBrain),
+    Smb2(LiveSmb2Brain),
+}
+
+struct LiveSmb2Brain {
+    driver: LiveCreatureDriver,
+    adapter: Smb2Adapter,
+    observation: CreatureObservation,
+    prev_controls: Smb2Controls,
+    play_tick: u64,
+    handover_frames: usize,
+    in_episode: bool,
+    prev_lives: u8,
+    active: bool,
+}
+
+impl LiveSmb2Brain {
+    fn new(driver: LiveCreatureDriver) -> Self {
+        Self {
+            driver,
+            adapter: Smb2Adapter::new(NesSmb2CoursePattern::Smb2_1_1),
+            observation: CreatureObservation::default(),
+            prev_controls: Smb2Controls::default(),
+            play_tick: 0,
+            handover_frames: 0,
+            in_episode: false,
+            prev_lives: 0,
+            active: true,
+        }
+    }
+
+    fn yield_to_human(&mut self) {
+        self.active = false;
+        self.handover_frames = 0;
+        self.in_episode = false;
+    }
+
+    fn reset_episode(&mut self) {
+        self.driver.reset();
+        self.prev_controls = Smb2Controls::default();
+        self.play_tick = 0;
+        self.handover_frames = 0;
+        self.in_episode = false;
+    }
+
+    fn next_buttons(&mut self, state: &NesScenarioState) -> ControllerButtons {
+        if !self.active {
+            return ControllerButtons::NONE;
+        }
+        let machine = state.machine();
+        let ram = machine.bus().ram();
+        if !Smb2Adapter::is_ram_in_game_session(ram) {
+            self.reset_episode();
+            return ControllerButtons::NONE;
+        }
+        let lives = Smb2Adapter::ram_lives(ram);
+        if self.in_episode && (Smb2Adapter::is_ram_dying(ram) || lives < self.prev_lives) {
+            self.reset_episode();
+            return ControllerButtons::NONE;
+        }
+        if !self.in_episode {
+            if !Smb2Adapter::is_ram_gameplay_active(ram) {
+                self.handover_frames = 0;
+                return ControllerButtons::NONE;
+            }
+            self.handover_frames += 1;
+            if self.handover_frames < engine_agent::nes_training::smb2::HANDOVER_FRAMES {
+                return ControllerButtons::NONE;
+            }
+            self.driver.reset();
+            self.adapter.reset_episode_tracker(machine);
+            self.prev_controls = Smb2Controls::default();
+            self.play_tick = 0;
+            self.in_episode = true;
+            self.prev_lives = lives;
+        } else if !self.adapter.is_gameplay_active(machine) {
+            self.play_tick = self.play_tick.saturating_add(1);
+            return Smb2Adapter::controls_to_nes_buttons(self.prev_controls);
+        } else {
+            self.prev_lives = lives;
+        }
+        let prg_ram = machine.bus().cartridge().prg_ram();
+        if self
+            .adapter
+            .encode_ram_into(
+                ram,
+                prg_ram,
+                self.play_tick,
+                self.prev_controls,
+                &mut self.observation,
+            )
+            .is_ok()
+        {
+            let controls = self.driver.decide_smb2(&self.observation);
+            self.prev_controls = controls;
+            self.play_tick = self.play_tick.saturating_add(1);
+            return Smb2Adapter::controls_to_nes_buttons(controls);
+        }
+        ControllerButtons::NONE
+    }
 }
 
 impl LiveNesBrain {
@@ -250,6 +349,7 @@ impl LiveNesBrain {
         match self {
             Self::Smb(b) => b.active,
             Self::Contra(b) => b.active,
+            Self::Smb2(b) => b.active,
         }
     }
 
@@ -257,6 +357,7 @@ impl LiveNesBrain {
         match self {
             Self::Smb(b) => b.adapter.is_gameplay_active(state.machine()),
             Self::Contra(b) => b.adapter.is_gameplay_active(state.machine()),
+            Self::Smb2(b) => b.adapter.is_gameplay_active(state.machine()),
         }
     }
 
@@ -264,6 +365,7 @@ impl LiveNesBrain {
         match self {
             Self::Smb(b) => b.yield_to_human(),
             Self::Contra(b) => b.yield_to_human(),
+            Self::Smb2(b) => b.yield_to_human(),
         }
     }
 
@@ -271,6 +373,7 @@ impl LiveNesBrain {
         match self {
             Self::Smb(b) => b.next_buttons(state),
             Self::Contra(b) => b.next_buttons(state),
+            Self::Smb2(b) => b.next_buttons(state),
         }
     }
 }
@@ -316,6 +419,13 @@ fn create(
             BodyProfile::nes_contra(),
         )
         .map(|d| LiveNesBrain::Contra(LiveContraBrain::new(d)))
+    } else if is_smb2_cartridge(&asset.image, Some(&asset.display_name)) {
+        resolve_live_driver(
+            settings.creature_brains.nes_brain.as_deref(),
+            ENV_NES_BRAIN,
+            BodyProfile::nes_smb2(),
+        )
+        .map(|d| LiveNesBrain::Smb2(LiveSmb2Brain::new(d)))
     } else {
         None
     };
