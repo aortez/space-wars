@@ -114,6 +114,23 @@ pub const SHIP_EXTRA_FEATURES: [&str; 20] = [
     "fire_target_health",
 ];
 
+/// Extra Contra-specific body, weapon, and stage-mode features appended after
+/// `CREATURE_SELF_FEATURES` under the `contra_polar_v1` schema (`31 + 12 = 43`).
+pub const CONTRA_EXTRA_FEATURES: [&str; 12] = [
+    "aim_dir_x",
+    "aim_dir_y",
+    "is_prone",
+    "in_water",
+    "invincible",
+    "weapon_auto",
+    "weapon_spread",
+    "rapid_fire",
+    "is_indoor",
+    "is_vertical",
+    "indoor_cleared",
+    "boss_active",
+];
+
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 /// Presence, the object-kind vocabulary, then eleven motion/extent features.
 pub const CREATURE_OBJECT_WIDTH: usize = OBJECT_MOTION_START + 11;
@@ -184,6 +201,10 @@ pub struct CreatureObservation {
     /// recency, and independent nav/land/weapons orders). Ignored by
     /// non-ship encoders.
     pub ship_extras: [f32; SHIP_EXTRA_FEATURES.len()],
+    /// Populated for `contra_polar_v1` (aim unit vector, prone/water/invincible
+    /// state, weapon mode flags, and outdoor/vertical/indoor/boss mode flags).
+    /// Ignored by non-Contra encoders.
+    pub contra_extras: [f32; CONTRA_EXTRA_FEATURES.len()],
     pub geometry: PolicyGeometry,
     /// Presence, six kind flags in ObjectKind order, then the eleven object
     /// motion/extent values. Empty rows are zero including their presence.

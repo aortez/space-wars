@@ -28,8 +28,9 @@ pub(super) const MANIFEST: &str = "checkpoint.json";
 const HISTORY: &str = "generations.jsonl";
 const MAILBOX: &str = "pending-edit.json";
 const MANIFEST_LIMIT: usize = 1024 * 1024;
-/// Worst-case 60 Hz generation (three traces up to 4,800 ticks on multi-stage
-/// NES episodes plus robust check) stays comfortably below 4 MiB.
+/// Worst-case 60 Hz generation (three traces up to 54,000 ticks on Contra
+/// full-game episodes via compact packed controls, plus robust check) stays
+/// comfortably below 4 MiB.
 const RECORD_LIMIT: usize = 4 * 1024 * 1024;
 const MODEL_LIMIT: usize = 2 * 1024 * 1024;
 const NES_STATE_LIMIT: usize = 8 * 1024 * 1024;
@@ -63,9 +64,12 @@ pub struct Contract {
 }
 impl Contract {
     pub fn for_task(task: CreatureTask) -> Self {
+        let binding = creature_task::binding_for_task(task);
         Self {
             recipe: creature_task::recipe_id(task).into(),
             scoring: creature_task::score_id(task).into(),
+            senses: binding.senses,
+            profile: binding.profile,
             ..Self::default()
         }
     }
@@ -634,6 +638,7 @@ mod tests {
             spaceling_controls: Vec::new(),
             ship_controls: Vec::new(),
             enemy_ship_controls: Vec::new(),
+            contra_controls: Vec::new(),
             behavior: None,
         };
         let genome_id = "a".repeat(64);
@@ -695,6 +700,122 @@ mod tests {
         for replay in [&loaded.current, &loaded.best, &loaded.last_finished] {
             replay.validate_replay().unwrap();
             assert_eq!(replay.controls.len(), control_count);
+        }
+    }
+
+    #[test]
+    fn worst_case_54000_tick_contra_generation_fits_record_limit_and_contract_matches_binding() {
+        use crate::{creature_task::CreatureCase, nes_training::NesContraCase};
+        use engine_common::{NesContraCoursePattern, brain_controls::ContraControls};
+
+        let contract = Contract::for_task(CreatureTask::NesContra);
+        assert_eq!(contract.senses, "contra_polar_v1");
+        assert_eq!(contract.profile, "contra_controls_v1");
+
+        let case = CreatureCase::NesContra(NesContraCase::seeded(
+            42,
+            NesContraCoursePattern::ContraFullGame,
+            false,
+        ));
+        let ticks = NesContraCoursePattern::ContraFullGame.visit_ticks();
+        assert_eq!(ticks, 54_000);
+        let control_count = ticks.div_ceil(u64::from(DECISION_TICKS)) as usize;
+        let progress = DuckProgress {
+            tick: ticks,
+            crossings: 48,
+            cleared: 192,
+            outcome: Some(ClockDuckOutcome::TimedOut),
+            ..Default::default()
+        };
+        let score = Score::of_for_case(progress, case);
+        let contra_controls: Vec<ContraControls> = (0..control_count)
+            .map(|i| ContraControls {
+                move_x_milli: ((i as i32 * 37) % 2001 - 1000) as i16,
+                aim_y_milli: ((i as i32 * 53) % 2001 - 1000) as i16,
+                jump: i % 3 == 0,
+                fire: i % 2 == 0,
+            })
+            .collect();
+        let visit = Visit {
+            case,
+            reference: None,
+            progress,
+            score,
+            invalid_decisions: 0,
+            decision_ticks: DECISION_TICKS,
+            controls: Vec::new(),
+            crow_controls: Vec::new(),
+            tank_controls: Vec::new(),
+            enemy_tank_controls: Vec::new(),
+            spaceling_controls: Vec::new(),
+            ship_controls: Vec::new(),
+            enemy_ship_controls: Vec::new(),
+            contra_controls: contra_controls.clone(),
+            behavior: None,
+        };
+        let genome_id = "c".repeat(64);
+        let replay = Replay {
+            generation: 1,
+            genome_id: genome_id.clone(),
+            live_genome: None,
+            visit,
+        };
+        let fitness = Fitness {
+            worse: score,
+            better: score,
+        };
+        let record = Generation {
+            report: GenerationSummary {
+                run_id: "d".repeat(64),
+                generation: 1,
+                config: TrainerConfig::nes_contra(None),
+                best_terms: score.terms(),
+                door_exits: [[0, 0], [0, 0]],
+                robust: Some(RobustCheck {
+                    genome: genome_id.clone(),
+                    samples: vec![fitness; 3],
+                    fitness,
+                    promoted: true,
+                }),
+                champion: Champion {
+                    genome: genome_id,
+                    generation: 1,
+                    fitness,
+                },
+                mutation: TrainerConfig::nes_contra(None).mutation(),
+                phase: Phase::Normal,
+                mean_terms: score.terms(),
+                spread_terms: [0.; 6],
+                elapsed_seconds: 120.0,
+                episodes_per_second: 4.0,
+                curriculum_tier: Some(9),
+                curriculum_graduation: None,
+                behavior: None,
+                mutation_stats: None,
+            },
+            current: replay.clone(),
+            best: replay.clone(),
+            last_finished: replay,
+        };
+
+        let bytes = serde_json::to_vec(&record).unwrap();
+        assert!(
+            bytes.len() <= RECORD_LIMIT,
+            "worst-case 54,000-tick Contra generation ({} bytes) exceeded RECORD_LIMIT ({RECORD_LIMIT})",
+            bytes.len()
+        );
+        assert!(
+            bytes.len() <= crate::remote::wire::MAX_FRAME_BYTES,
+            "worst-case Contra generation exceeded remote wire frame bound"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1.json");
+        write(&path, &record, RECORD_LIMIT).unwrap();
+        let loaded: Generation = read(&path, RECORD_LIMIT).unwrap();
+        for replay in [&loaded.current, &loaded.best, &loaded.last_finished] {
+            replay.validate_replay().unwrap();
+            assert_eq!(replay.contra_controls, contra_controls);
         }
     }
 }

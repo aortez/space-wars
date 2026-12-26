@@ -7,7 +7,7 @@ use crate::{
 };
 use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
-    brain_controls::{CrowControls, ShipControls, SpacelingControls, TankControls},
+    brain_controls::{ContraControls, CrowControls, ShipControls, SpacelingControls, TankControls},
 };
 pub use scenario_clock::duck_training::{DuckCase, DuckControls};
 use scenario_clock::{
@@ -478,9 +478,179 @@ pub struct Visit {
     /// scripted / single-seat visits).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enemy_ship_controls: Vec<ShipControls>,
+    /// Entry n applies before stepping tick n * decision_ticks (for NES Contra).
+    /// Stored in a compact lossless 5-byte-per-tick base64 representation so
+    /// 54,000-tick Full-Game replays stay comfortably below the checkpoint and
+    /// remote wire size limits.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "compact_contra_controls"
+    )]
+    pub contra_controls: Vec<ContraControls>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behavior: Option<VisitBehavior>,
 }
+mod compact_contra_controls {
+    use engine_common::brain_controls::ContraControls;
+    use serde::{
+        Deserializer, Serializer,
+        de::{self, SeqAccess, Visitor},
+    };
+    use std::fmt;
+
+    const B64_ENCODE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    fn encode_b64(bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        let mut i = 0;
+        while i + 3 <= bytes.len() {
+            let n = (u32::from(bytes[i]) << 16)
+                | (u32::from(bytes[i + 1]) << 8)
+                | u32::from(bytes[i + 2]);
+            out.push(B64_ENCODE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(B64_ENCODE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(B64_ENCODE[((n >> 6) & 0x3f) as usize] as char);
+            out.push(B64_ENCODE[(n & 0x3f) as usize] as char);
+            i += 3;
+        }
+        let rem = bytes.len() - i;
+        if rem == 1 {
+            let n = u32::from(bytes[i]) << 16;
+            out.push(B64_ENCODE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(B64_ENCODE[((n >> 12) & 0x3f) as usize] as char);
+            out.push('=');
+            out.push('=');
+        } else if rem == 2 {
+            let n = (u32::from(bytes[i]) << 16) | (u32::from(bytes[i + 1]) << 8);
+            out.push(B64_ENCODE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(B64_ENCODE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(B64_ENCODE[((n >> 6) & 0x3f) as usize] as char);
+            out.push('=');
+        }
+        out
+    }
+
+    #[inline]
+    fn decode_b64_val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    fn decode_b64(s: &str) -> Result<Vec<u8>, &'static str> {
+        let raw = s.as_bytes();
+        if !raw.len().is_multiple_of(4) {
+            return Err("invalid base64 length for contra_controls");
+        }
+        if raw.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::with_capacity((raw.len() / 4) * 3);
+        let chunks = raw.len() / 4;
+        for (idx, chunk) in raw.chunks_exact(4).enumerate() {
+            let is_last = idx + 1 == chunks;
+            let a = decode_b64_val(chunk[0]).ok_or("invalid base64 char in contra_controls")?;
+            let b = decode_b64_val(chunk[1]).ok_or("invalid base64 char in contra_controls")?;
+            if chunk[2] == b'=' {
+                if !is_last || chunk[3] != b'=' {
+                    return Err("invalid base64 padding in contra_controls");
+                }
+                out.push((a << 2) | (b >> 4));
+            } else {
+                let c = decode_b64_val(chunk[2]).ok_or("invalid base64 char in contra_controls")?;
+                out.push((a << 2) | (b >> 4));
+                if chunk[3] == b'=' {
+                    if !is_last {
+                        return Err("invalid base64 padding in contra_controls");
+                    }
+                    out.push((b << 4) | (c >> 2));
+                } else {
+                    let d =
+                        decode_b64_val(chunk[3]).ok_or("invalid base64 char in contra_controls")?;
+                    out.push((b << 4) | (c >> 2));
+                    out.push((c << 6) | d);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn serialize<S>(controls: &[ContraControls], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut packed = Vec::with_capacity(controls.len() * 5);
+        for c in controls {
+            packed.extend_from_slice(&c.move_x_milli.to_le_bytes());
+            packed.extend_from_slice(&c.aim_y_milli.to_le_bytes());
+            let flags = u8::from(c.jump) | (u8::from(c.fire) << 1);
+            packed.push(flags);
+        }
+        serializer.serialize_str(&encode_b64(&packed))
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<ContraControls>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ContraControlsVisitor;
+
+        impl<'de> Visitor<'de> for ContraControlsVisitor {
+            type Value = Vec<ContraControls>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a packed base64 string or sequence of ContraControls")
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                let bytes = decode_b64(v).map_err(E::custom)?;
+                if !bytes.len().is_multiple_of(5) {
+                    return Err(E::custom(
+                        "packed contra_controls length must be a multiple of 5",
+                    ));
+                }
+                let mut out = Vec::with_capacity(bytes.len() / 5);
+                for rec in bytes.chunks_exact(5) {
+                    let flags = rec[4];
+                    if (flags & !0x03) != 0 {
+                        return Err(E::custom("invalid flags byte in packed contra_controls"));
+                    }
+                    out.push(ContraControls {
+                        move_x_milli: i16::from_le_bytes([rec[0], rec[1]]),
+                        aim_y_milli: i16::from_le_bytes([rec[2], rec[3]]),
+                        jump: (flags & 0x01) != 0,
+                        fire: (flags & 0x02) != 0,
+                    });
+                }
+                Ok(out)
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(item) = seq.next_element()? {
+                    out.push(item);
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_any(ContraControlsVisitor)
+    }
+}
+
 impl Visit {
     pub fn is_tank_dual_seat(&self) -> bool {
         self.case.task() == CreatureTask::ClockTank && !self.enemy_tank_controls.is_empty()
@@ -524,6 +694,9 @@ impl Visit {
             CreatureTask::SpacewarsShip => {
                 CreatureAction::Ship(self.ship_controls.get(index).copied().unwrap_or_default())
             }
+            CreatureTask::NesContra => {
+                CreatureAction::Contra(self.contra_controls.get(index).copied().unwrap_or_default())
+            }
             CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
                 CreatureAction::Creature(self.controls.get(index).copied().unwrap_or_default())
             }
@@ -546,6 +719,7 @@ impl Visit {
                     && self.spaceling_controls.is_empty()
                     && self.ship_controls.is_empty()
                     && self.enemy_ship_controls.is_empty()
+                    && self.contra_controls.is_empty()
                     && self.crow_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.move_x_milli)
                             && (-1000..=1000).contains(&c.flap_y_milli)
@@ -565,6 +739,7 @@ impl Visit {
                     && self.spaceling_controls.is_empty()
                     && self.ship_controls.is_empty()
                     && self.enemy_ship_controls.is_empty()
+                    && self.contra_controls.is_empty()
                     && enemy_ok
                     && self.tank_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.drive_milli)
@@ -580,6 +755,7 @@ impl Visit {
                     && self.enemy_tank_controls.is_empty()
                     && self.ship_controls.is_empty()
                     && self.enemy_ship_controls.is_empty()
+                    && self.contra_controls.is_empty()
                     && self
                         .spaceling_controls
                         .iter()
@@ -600,8 +776,23 @@ impl Visit {
                     && self.tank_controls.is_empty()
                     && self.enemy_tank_controls.is_empty()
                     && self.spaceling_controls.is_empty()
+                    && self.contra_controls.is_empty()
                     && enemy_ok
                     && self.ship_controls.iter().all(valid_ship)
+            }
+            CreatureTask::NesContra => {
+                self.contra_controls.len() == expected
+                    && self.controls.is_empty()
+                    && self.crow_controls.is_empty()
+                    && self.tank_controls.is_empty()
+                    && self.enemy_tank_controls.is_empty()
+                    && self.spaceling_controls.is_empty()
+                    && self.ship_controls.is_empty()
+                    && self.enemy_ship_controls.is_empty()
+                    && self.contra_controls.iter().all(|c| {
+                        (-1000..=1000).contains(&c.move_x_milli)
+                            && (-1000..=1000).contains(&c.aim_y_milli)
+                    })
             }
             CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
                 self.controls.len() == expected
@@ -611,6 +802,7 @@ impl Visit {
                     && self.spaceling_controls.is_empty()
                     && self.ship_controls.is_empty()
                     && self.enemy_ship_controls.is_empty()
+                    && self.contra_controls.is_empty()
                     && self
                         .controls
                         .iter()
@@ -836,6 +1028,7 @@ pub fn run_model_against_tank(
         spaceling_controls: Vec::new(),
         ship_controls: Vec::new(),
         enemy_ship_controls: Vec::new(),
+        contra_controls: Vec::new(),
         behavior: (behavior.active_ticks > 0).then_some(behavior),
     })
 }
@@ -946,6 +1139,7 @@ pub fn run_model_against_ship(
         spaceling_controls: Vec::new(),
         ship_controls: ship_trace,
         enemy_ship_controls: enemy_ship_trace,
+        contra_controls: Vec::new(),
         behavior: (behavior.active_ticks > 0).then_some(behavior),
     })
 }
@@ -1001,6 +1195,7 @@ fn run_with_wall_totals(
     let mut tank_trace = Vec::new();
     let mut spaceling_trace = Vec::new();
     let mut ship_trace = Vec::new();
+    let mut contra_trace = Vec::new();
     let mut invalid_decisions = 0;
     let progress = loop {
         if episode
@@ -1021,6 +1216,7 @@ fn run_with_wall_totals(
                     CreatureAction::Tank(c) => tank_trace.push(c),
                     CreatureAction::Spaceling(c) => spaceling_trace.push(c),
                     CreatureAction::Ship(c) => ship_trace.push(c),
+                    CreatureAction::Contra(c) => contra_trace.push(c),
                 }
             }
         }
@@ -1046,6 +1242,7 @@ fn run_with_wall_totals(
             spaceling_controls: spaceling_trace,
             ship_controls: ship_trace,
             enemy_ship_controls: Vec::new(),
+            contra_controls: contra_trace,
             behavior: None,
         },
         final_wall_jumps,
@@ -1147,7 +1344,8 @@ pub fn evaluate_held_out_for_task(
             | CreatureTask::Spaceling
             | CreatureTask::SpacewarsShip
             | CreatureTask::NesFalling
-            | CreatureTask::NesSmb => task.curriculum_tiers(),
+            | CreatureTask::NesSmb
+            | CreatureTask::NesContra => task.curriculum_tiers(),
         },
         |p| vec![p],
     );

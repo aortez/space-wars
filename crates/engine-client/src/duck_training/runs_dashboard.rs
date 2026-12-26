@@ -159,7 +159,7 @@ pub(super) struct RunsDashboardState {
     dirty_queue: bool,
 }
 
-const QUEUE_DRAFT_TASKS: [CreatureTask; 7] = [
+const QUEUE_DRAFT_TASKS: [CreatureTask; 8] = [
     CreatureTask::ClockTank,
     CreatureTask::ClockCrow,
     CreatureTask::ClockDuck,
@@ -167,6 +167,7 @@ const QUEUE_DRAFT_TASKS: [CreatureTask; 7] = [
     CreatureTask::SpacewarsShip,
     CreatureTask::NesFalling,
     CreatureTask::NesSmb,
+    CreatureTask::NesContra,
 ];
 const QUEUE_DRAFT_GENS: [u32; 6] = [500, 1_000, 2_000, 4_000, 8_000, 25_000];
 const QUEUE_DRAFT_BUDGETS_MIN: [Option<u32>; 5] = [None, Some(60), Some(120), Some(240), Some(480)];
@@ -386,6 +387,7 @@ impl RunsDashboardState {
             CreatureTask::SpacewarsShip => TrainerConfig::spacewars_ship(),
             CreatureTask::NesFalling => TrainerConfig::nes_falling(),
             CreatureTask::NesSmb => TrainerConfig::nes_smb(None),
+            CreatureTask::NesContra => TrainerConfig::nes_contra(None),
         };
         config.generations = self.draft_gens();
         let stop = QueueStopConditions {
@@ -1809,12 +1811,13 @@ fn load_champion_pair(
     let case = a_case
         .or(b_case)
         .unwrap_or_else(|| CreatureCase::default_for_task(CreatureTask::ClockDuck, 1));
-    if case.task() == CreatureTask::NesSmb
+    if matches!(case.task(), CreatureTask::NesSmb | CreatureTask::NesContra)
         && let (Some(id_a), Some(id_b)) = (a_rom_id.as_deref(), b_rom_id.as_deref())
         && id_a != id_b
     {
         return Err(format!(
-            "Cannot compare SMB runs trained on different ROM revisions ({id_a} vs {id_b})"
+            "Cannot compare {} runs trained on different ROM revisions ({id_a} vs {id_b})",
+            case.task().short_label()
         ));
     }
     Ok(LoadedRunPair {

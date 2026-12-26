@@ -1520,6 +1520,7 @@ impl Playback {
                         CreatureTask::SpacewarsShip => " · Swept".into(),
                         CreatureTask::NesFalling => " · Invuln".into(),
                         CreatureTask::NesSmb => " · Super".into(),
+                        CreatureTask::NesContra => " · Armed".into(),
                     }
                 } else {
                     String::new()
@@ -1539,6 +1540,14 @@ impl Playback {
                 let (w, l) = p.start_level(case.seed());
                 if p.has_multiple_levels() {
                     format!("{} · W{w}-{l}", p.label())
+                } else {
+                    p.label().to_owned()
+                }
+            }
+            engine_common::CoursePattern::NesContra(p) => {
+                let stage = p.start_stage(case.seed());
+                if p.has_multiple_stages() {
+                    format!("{} · S{stage}", p.label())
                 } else {
                     p.label().to_owned()
                 }
@@ -1606,6 +1615,7 @@ mod tests {
             spaceling_controls: Vec::new(),
             ship_controls: Vec::new(),
             enemy_ship_controls: Vec::new(),
+            contra_controls: Vec::new(),
             behavior: None,
         };
         let mut value = serde_json::to_value(&visit).unwrap();

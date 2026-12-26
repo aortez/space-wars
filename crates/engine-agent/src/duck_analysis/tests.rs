@@ -746,3 +746,132 @@ fn random_baselines_six_action_ship_analysis_and_seed_binding_validation() {
         "rejected seed must not create a checkpoint on disk"
     );
 }
+
+#[test]
+fn contra_sensory_sensitivity_tracks_contra_extras_and_uses_contra_head_labels() {
+    use crate::nes_training::ContraAdapter;
+    use engine_common::{
+        NesContraCoursePattern,
+        brain_controls::{BrainBinding, ContraControls},
+    };
+    use engine_rapier::world::polar::policy::CreatureObservation;
+
+    let genome = C3Genome::random_for_binding(77, 0, BrainBinding::contra());
+    let mut ram = [0_u8; 2048];
+    ram[0x0018] = 5;
+    ram[0x002c] = 4;
+    ram[0x0030] = 1; // Base 1
+    ram[0x0040] = 1; // indoor
+    ram[0x0090] = 1;
+    ram[0x0334] = 128;
+    ram[0x031a] = 168;
+    let adapter = ContraAdapter::new(NesContraCoursePattern::ContraStage2);
+    let mut base = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 10, ContraControls::default(), &mut base)
+        .unwrap();
+
+    // Isolated body-feature change (`contra_extras[0]` aim_x and `contra_extras[11]` boss_active).
+    let mut body_alt = base.clone();
+    body_alt.contra_extras[0] = 1.0;
+    body_alt.contra_extras[11] = 1.0;
+    let (_, body_profile) =
+        analyze_sensory_sensitivity(&genome, &[base.clone(), body_alt]).unwrap();
+    let body_l1 = body_profile
+        .get(SensoryPathway::BodyMotion)
+        .expect("BodyMotion pathway")
+        .mean_l1;
+    let goal_l1_on_body = body_profile
+        .get(SensoryPathway::Goal)
+        .expect("Goal pathway")
+        .mean_l1;
+    assert!(
+        body_l1 > 1e-4,
+        "BodyMotion sensitivity must detect contra_extras[0/11], got {body_l1}"
+    );
+    assert!(
+        goal_l1_on_body < 1e-6,
+        "Goal sensitivity must stay zero for body-only contra_extras changes, got {goal_l1_on_body}"
+    );
+
+    // Isolated goal-feature change (`contra_extras[10]` indoor_cleared).
+    let mut goal_alt = base.clone();
+    goal_alt.contra_extras[10] = 1.0;
+    let (_, goal_profile) = analyze_sensory_sensitivity(&genome, &[base, goal_alt]).unwrap();
+    let goal_l1 = goal_profile
+        .get(SensoryPathway::Goal)
+        .expect("Goal pathway")
+        .mean_l1;
+    let body_l1_on_goal = goal_profile
+        .get(SensoryPathway::BodyMotion)
+        .expect("BodyMotion pathway")
+        .mean_l1;
+    assert!(
+        goal_l1 > 1e-4,
+        "Goal sensitivity must detect contra_extras[10] (indoor_cleared), got {goal_l1}"
+    );
+    assert!(
+        body_l1_on_goal < 1e-6,
+        "BodyMotion sensitivity must stay zero for goal-only indoor_cleared change, got {body_l1_on_goal}"
+    );
+
+    // Markdown sensory table header uses Contra's four control heads.
+    let mut md = String::new();
+    format::write_sensory_table(
+        &mut md,
+        CreatureTask::NesContra,
+        &goal_profile,
+        &goal_profile,
+        None,
+    );
+    assert!(md.contains("Champ Move X | Champ Aim Y | Champ Jump | Champ Fire"));
+}
+
+#[test]
+fn resolve_external_rom_for_snapshots_uses_saved_path_and_verifies_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = vec![0_u8; 16 + 131_072];
+    bytes[0..4].copy_from_slice(b"NES\x1a");
+    bytes[4] = 8;
+    bytes[5] = 0;
+    bytes[6] = 0x21;
+    bytes[16 + 0xb321..16 + 0xb329]
+        .copy_from_slice(&[0x0b, 0x06, 0xf9, 0xff, 0x05, 0x08, 0x05, 0x08]);
+    let rom_path = dir.path().join("explicit_contra.nes");
+    std::fs::write(&rom_path, &bytes).unwrap();
+    let img = engine_nes::CartridgeImage::parse(&bytes).unwrap();
+    let rom_id = crate::nes_training::contra::format_rom_identity(img.identity());
+
+    let mut cfg = TrainerConfig::nes_contra(Some(rom_path.clone()));
+    cfg.rom_identity = Some(rom_id.clone());
+    let snap = RunSnapshot {
+        directory: dir.path().to_path_buf(),
+        run_id: "contra-snap".into(),
+        completed: 1,
+        curriculum_tier: Some(0),
+        mutation: cfg.mutation(),
+        phase: crate::trainer::Phase::Normal,
+        config: cfg.clone(),
+        effective_config: cfg,
+        history: Vec::new(),
+        champion: None,
+        archive: Vec::new(),
+        population: Vec::new(),
+    };
+
+    let resolved = resolve_external_rom_for_snapshots(CreatureTask::NesContra, &[snap.clone()])
+        .expect("resolves saved ROM path with matching identity")
+        .expect("Some(rom)");
+    assert_eq!(
+        crate::nes_training::contra::format_rom_identity(resolved.identity()),
+        rom_id
+    );
+
+    // Tampered recorded identity must be rejected rather than silently using another cartridge.
+    let mut bad_snap = snap;
+    bad_snap.config.rom_identity = Some("131088:0000000000000000".into());
+    assert!(
+        resolve_external_rom_for_snapshots(CreatureTask::NesContra, &[bad_snap]).is_err(),
+        "mismatched saved rom_identity must error"
+    );
+}

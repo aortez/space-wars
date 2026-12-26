@@ -7,7 +7,7 @@ use crate::{
 };
 use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, ClockTankCoursePattern, CoursePattern, CreatureTask,
-    NesFallingCoursePattern, NesSmbCoursePattern, SpacelingCoursePattern,
+    NesContraCoursePattern, NesFallingCoursePattern, NesSmbCoursePattern, SpacelingCoursePattern,
     SpacewarsShipCoursePattern,
 };
 use serde::{Deserialize, Serialize};
@@ -251,6 +251,25 @@ impl TrainerConfig {
             population: 100,
             islands: 4,
             case_mix: vec![CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1)],
+            cases_per_generation: 6,
+            auto_curriculum: true,
+            rom_path,
+            ..Self::default()
+        }
+    }
+
+    /// Preset starting a Contra curriculum run at Tier 0 (`ContraStage1` — Jungle),
+    /// advancing automatically across all 8 stages, 2-stage gauntlets, and full-game
+    /// 1-credit clears using an external user-supplied US NTSC ROM (`rom_path`,
+    /// `SPACEWARS_NES_CONTRA_ROM`, or auto-discovered from `<config-dir>/roms/`).
+    pub fn nes_contra(rom_path: Option<PathBuf>) -> Self {
+        Self {
+            task: CreatureTask::NesContra,
+            population: 100,
+            islands: 4,
+            case_mix: vec![CoursePattern::NesContra(
+                NesContraCoursePattern::ContraStage1,
+            )],
             cases_per_generation: 6,
             auto_curriculum: true,
             rom_path,
@@ -715,20 +734,34 @@ impl Trainer {
         mut seeds: Vec<C3Genome>,
     ) -> Result<Self, String> {
         config.validate()?;
-        let smb_rom = if config.task == CreatureTask::NesSmb {
-            let image = crate::nes_training::smb::resolve_rom_for_run(
-                config.rom_path.as_deref(),
-                None,
-                config.rom_identity.as_deref(),
-            )?;
-            if config.rom_identity.is_none() {
-                config.rom_identity = Some(crate::nes_training::smb::format_rom_identity(
-                    image.identity(),
-                ));
+        let smb_rom = match config.task {
+            CreatureTask::NesSmb => {
+                let image = crate::nes_training::smb::resolve_rom_for_run(
+                    config.rom_path.as_deref(),
+                    None,
+                    config.rom_identity.as_deref(),
+                )?;
+                if config.rom_identity.is_none() {
+                    config.rom_identity = Some(crate::nes_training::smb::format_rom_identity(
+                        image.identity(),
+                    ));
+                }
+                Some(image)
             }
-            Some(image)
-        } else {
-            None
+            CreatureTask::NesContra => {
+                let image = crate::nes_training::contra::resolve_rom_for_run(
+                    config.rom_path.as_deref(),
+                    None,
+                    config.rom_identity.as_deref(),
+                )?;
+                if config.rom_identity.is_none() {
+                    config.rom_identity = Some(crate::nes_training::contra::format_rom_identity(
+                        image.identity(),
+                    ));
+                }
+                Some(image)
+            }
+            _ => None,
         };
         if seeds.len() > config.population {
             return Err("More starting genomes than population slots".into());
@@ -783,15 +816,24 @@ impl Trainer {
                 "Saved run belongs to an incompatible training contract or format version".into(),
             );
         }
-        let smb_rom = if state.config.task == CreatureTask::NesSmb {
-            let image = crate::nes_training::smb::resolve_rom_for_run(
-                rom_override.as_deref(),
-                state.config.rom_path.as_deref(),
-                state.config.rom_identity.as_deref(),
-            )?;
-            Some(image)
-        } else {
-            None
+        let smb_rom = match state.config.task {
+            CreatureTask::NesSmb => {
+                let image = crate::nes_training::smb::resolve_rom_for_run(
+                    rom_override.as_deref(),
+                    state.config.rom_path.as_deref(),
+                    state.config.rom_identity.as_deref(),
+                )?;
+                Some(image)
+            }
+            CreatureTask::NesContra => {
+                let image = crate::nes_training::contra::resolve_rom_for_run(
+                    rom_override.as_deref(),
+                    state.config.rom_path.as_deref(),
+                    state.config.rom_identity.as_deref(),
+                )?;
+                Some(image)
+            }
+            _ => None,
         };
         let population = state
             .population

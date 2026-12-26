@@ -549,6 +549,20 @@ pub(crate) fn publish_setup(window: &MainWindow) {
                 .into(),
             );
         }
+        engine_common::CreatureTask::NesContra => {
+            window.set_training_recipe_label("NES · Contra".into());
+            window.set_training_setup_detail(
+                "User-supplied NTSC Contra ROM (roms/ or SPACEWARS_NES_CONTRA_ROM): 8-stage + full-game curriculum."
+                    .into(),
+            );
+            window.set_training_budget(
+                format!(
+                    "Contra polar senses (8-way aim, terrain, enemies, bullets, bosses) · 4 islands · {}",
+                    window.get_training_worker_label()
+                )
+                .into(),
+            );
+        }
     }
     window.set_training_seed_label(
         format!("{} random C3 genomes", window.get_training_population()).into(),
@@ -581,7 +595,7 @@ fn adjust(window: &MainWindow, id: &str) {
         window.set_training_recipe(recipe);
         window.set_training_generations(8);
         match crate::duck_training::task_for_recipe(recipe) {
-            engine_common::CreatureTask::NesSmb => {
+            engine_common::CreatureTask::NesSmb | engine_common::CreatureTask::NesContra => {
                 window.set_training_population(SMB_POPULATION);
             }
             _ => {
