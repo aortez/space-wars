@@ -299,25 +299,31 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
             .get_training_worker_status()
             .contains("0 active workers")
     );
+    // Completed runs auto-play immediately instead of freezing until Play is pressed.
+    assert!(!window.get_duck_replay_paused());
+    let initial = window.get_duck_best_details();
+    wait(&|| window.get_duck_best_details() != initial);
+    // Explicit Pause replay holds the frame still.
+    activate("training.duck.replay.toggle");
     assert!(window.get_duck_replay_paused());
     let frozen = window.get_duck_best_details();
     let until = std::time::Instant::now() + Duration::from_millis(120);
     wait(&|| std::time::Instant::now() >= until);
     assert_eq!(window.get_duck_best_details(), frozen);
+    // Switching modes (e.g., to Latest and back to Best) auto-plays again.
+    activate("training.preview.current");
+    assert!(!window.get_duck_replay_paused());
+    activate("training.preview.best");
+    assert!(!window.get_duck_replay_paused());
+    // Cycling speed up to 4x and into Still pauses, then Play replay resumes.
+    activate("training.preview.speed");
     activate("training.preview.speed");
     activate("training.preview.speed");
     assert!(window.get_duck_replay_paused());
     activate("training.duck.replay.toggle");
-    wait(&|| window.get_duck_best_details() != frozen);
-    wait(&|| window.get_duck_replay_paused());
-    let terminal = window.get_duck_best_details();
-    assert!(
-        ["Exited", "Fell", "TimedOut"]
-            .iter()
-            .any(|s| terminal.ends_with(s))
-    );
-    activate("training.duck.replay.toggle");
-    wait(&|| window.get_duck_best_details() != terminal);
+    assert!(!window.get_duck_replay_paused());
+    let resumed = window.get_duck_best_details();
+    wait(&|| window.get_duck_best_details() != resumed);
     assert_eq!(window.get_training_status_code(), "completed");
     assert!(!window.get_duck_phase_badge().is_empty());
     assert_eq!(window.get_training_points().row_count(), 2);

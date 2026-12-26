@@ -34,7 +34,7 @@ pub(super) struct ResolvedBestTarget {
     pub fallback_task: CreatureTask,
 }
 
-fn set_speed(w: &MainWindow, index: i32) {
+pub(super) fn set_speed(w: &MainWindow, index: i32) {
     w.set_training_preview_speed(index);
     w.set_training_preview_speed_label(["1×", "2×", "4×", "Still"][index as usize].into());
 }
@@ -371,6 +371,115 @@ impl View {
         }
     }
 
+    pub(super) fn pause_playback(&mut self, w: &MainWindow) {
+        let speed = w.get_training_preview_speed();
+        if (0..=2).contains(&speed) {
+            self.resume_speed = speed;
+        }
+        set_speed(w, 3);
+    }
+
+    pub(super) fn resume_playback(&mut self, w: &MainWindow) {
+        self.pending_step = false;
+        if self.compare.is_some() {
+            self.reconcile_paired_navigation(false);
+        } else {
+            for p in self.playing.iter_mut().flatten() {
+                p.cancel_navigation();
+            }
+        }
+        if w.get_training_preview_speed() == 3 {
+            let target = if (0..=2).contains(&self.resume_speed) {
+                self.resume_speed
+            } else {
+                0
+            };
+            set_speed(w, target);
+        }
+        if self.paired_nav.is_none() {
+            self.reset_finished_visible_replays(w);
+        }
+        self.fraction = 0.;
+        self.previous = Instant::now();
+    }
+
+    fn reset_finished_visible_replays(&mut self, w: &MainWindow) {
+        let paired = self.compare.is_some();
+        if paired {
+            if self.visible_replays_finished(w) {
+                for player in self.playing.iter_mut().flatten() {
+                    player.reset();
+                }
+            }
+            return;
+        }
+        let two_panes = w.get_duck_wide() && self.split_view;
+        let selected = usize::from(w.get_training_preview_mode() == 2);
+        let visible = [two_panes || selected == 0, two_panes || selected == 1];
+        let resolved_live_best = match self.best_lens {
+            BestLens::Challenge => self
+                .current_challenge_key()
+                .and_then(|key| self.challenge.cached(&key))
+                .and_then(|case| {
+                    let (gen_at, genome) = self.load_current_champion().ok()?;
+                    Some((
+                        PlaybackTarget::LiveGenome {
+                            label: "Challenge".into(),
+                            generation: gen_at,
+                            genome,
+                            case,
+                        },
+                        case.entrance_right(),
+                    ))
+                }),
+            BestLens::Random => self.random_course.and_then(|case| {
+                let (gen_at, genome) = self.load_current_champion().ok()?;
+                Some((
+                    PlaybackTarget::LiveGenome {
+                        label: "Random".into(),
+                        generation: gen_at,
+                        genome,
+                        case,
+                    },
+                    case.entrance_right(),
+                ))
+            }),
+            BestLens::Best => None,
+        };
+        let external_best = self
+            .resolved_best_target()
+            .and_then(|t| t.external_run_name)
+            .is_some();
+        for (i, slot) in self.playing.iter_mut().enumerate() {
+            if !visible[i] {
+                continue;
+            }
+            let Some(player) = slot else { continue };
+            if !player.terminal() {
+                continue;
+            }
+            let newer = if !w.get_training_preview_follow() {
+                false
+            } else if i == 1 && external_best {
+                false
+            } else if i == 1 && self.best_lens.is_live() {
+                let pane_lesion = if w.get_duck_inspect() == 1 {
+                    self.brain_lesion
+                } else {
+                    C3Lesion::None
+                };
+                resolved_live_best.as_ref().is_some_and(|(target, side)| {
+                    !player.matches_target(target, *side, pane_lesion)
+                })
+            } else {
+                self.latest[i].as_ref().is_some_and(|r| !player.matches(r))
+            };
+            if !newer {
+                player.reset();
+            }
+        }
+    }
+
     pub(super) fn end_comparison(&mut self, w: &MainWindow) {
         if let Some(compare) = self.compare.take() {
             self.restore_comparison(w, compare);
@@ -639,6 +748,7 @@ impl View {
         // and place focus on its visible Compare rail button.
         w.set_training_preview_mode(1);
         w.set_training_focus(4);
+        self.resume_playback(w);
         self.sync_compare_properties(w);
         self.play(w);
         Ok(())
@@ -824,6 +934,7 @@ impl View {
         if self.compare.is_none() {
             self.playing[1] = None;
         }
+        self.resume_playback(w);
         self.sync_compare_properties(w);
         self.play(w);
     }
@@ -846,6 +957,7 @@ impl View {
             w.set_duck_split_view(false);
             w.set_training_preview_mode(2);
         }
+        self.resume_playback(w);
         self.sync_compare_properties(w);
         self.play(w);
     }
@@ -1022,16 +1134,7 @@ impl View {
         if self.compare.is_none() {
             self.playing[1] = None;
         }
-        if w.get_duck_result() {
-            if w.get_training_preview_speed() == 3 {
-                set_speed(w, self.resume_speed);
-            }
-            w.set_duck_review_playing(true);
-        } else if w.get_training_preview_speed() == 3 {
-            set_speed(w, self.resume_speed);
-        }
-        self.fraction = 0.;
-        self.previous = Instant::now();
+        self.resume_playback(w);
         self.request_best_showcase_fetches();
         self.sync_compare_properties(w);
     }
@@ -1099,12 +1202,7 @@ impl View {
         }
         let target = (frac * total as f64).round() as u64;
         // Pause playback so scrubbing lands stably on the chosen frame.
-        if w.get_duck_result() {
-            w.set_duck_review_playing(false);
-        } else if w.get_training_preview_speed() != 3 {
-            self.resume_speed = w.get_training_preview_speed();
-            set_speed(w, 3);
-        }
+        self.pause_playback(w);
         self.pending_step = false;
         if self.compare.is_some() {
             self.paired_nav = Some(PairedNav::Seek { target });
@@ -1134,6 +1232,7 @@ impl View {
                 if id.starts_with("training.duck.brain.") && w.get_duck_inspect() == index {
                     self.brain_save_notice = None;
                     self.close_inspector(w);
+                    self.resume_playback(w);
                     return Ok(());
                 }
                 if w.get_duck_inspect() < 0 {
@@ -1174,6 +1273,7 @@ impl View {
             "training.duck.brain.close" => {
                 self.brain_save_notice = None;
                 self.close_inspector(w);
+                self.resume_playback(w);
             }
             "training.duck.brain.save" => {
                 let slug = self.save_inspected_brain_to_library(w)?;
@@ -1198,9 +1298,7 @@ impl View {
                     }
                     self.paired_nav = None;
                 }
-                self.pending_step = false;
-                self.fraction = 0.;
-                self.previous = Instant::now();
+                self.resume_playback(w);
                 self.sync_compare_properties(w);
             }
             "training.duck.brain.compare" => {
@@ -1218,8 +1316,7 @@ impl View {
                         original: std::mem::take(&mut self.playing),
                     });
                 }
-                self.fraction = 0.;
-                self.previous = Instant::now();
+                self.resume_playback(w);
                 self.sync_compare_properties(w);
             }
             "training.duck.brain.vs_scripted" => {
@@ -1245,8 +1342,7 @@ impl View {
                     }
                     w.set_training_preview_mode(1);
                 }
-                self.fraction = 0.;
-                self.previous = Instant::now();
+                self.resume_playback(w);
                 self.sync_compare_properties(w);
             }
             "training.duck.brain.archive" => {
@@ -1275,8 +1371,7 @@ impl View {
                         original: std::mem::take(&mut self.playing),
                     });
                 }
-                self.fraction = 0.;
-                self.previous = Instant::now();
+                self.resume_playback(w);
                 self.sync_compare_properties(w);
             }
             "training.duck.brain.archive_prev" | "training.duck.brain.archive_next" => {
@@ -1289,19 +1384,13 @@ impl View {
                     // Reset both panes so the new archive champion starts synchronized with current.
                     self.playing = Default::default();
                     self.paired_nav = None;
-                    self.fraction = 0.;
-                    self.previous = Instant::now();
+                    self.resume_playback(w);
                 }
                 self.sync_compare_properties(w);
             }
             "training.duck.brain.step_back" => {
                 self.pending_step = false;
-                if w.get_duck_result() {
-                    w.set_duck_review_playing(false);
-                } else if w.get_training_preview_speed() != 3 {
-                    self.resume_speed = w.get_training_preview_speed();
-                    set_speed(w, 3);
-                }
+                self.pause_playback(w);
                 let selected = usize::from(w.get_training_preview_mode() == 2);
                 let watch = usize::try_from(w.get_duck_inspect())
                     .ok()
@@ -1320,12 +1409,7 @@ impl View {
             }
             "training.duck.brain.next_event" => {
                 self.pending_step = false;
-                if w.get_duck_result() {
-                    w.set_duck_review_playing(false);
-                } else if w.get_training_preview_speed() != 3 {
-                    self.resume_speed = w.get_training_preview_speed();
-                    set_speed(w, 3);
-                }
+                self.pause_playback(w);
                 let selected = usize::from(w.get_training_preview_mode() == 2);
                 let watch = usize::try_from(w.get_duck_inspect())
                     .ok()
@@ -1375,84 +1459,13 @@ impl View {
             }
             "training.duck.brain.pause" | "training.duck.replay.toggle" => {
                 self.pending_step = false;
-                let speed = w.get_training_preview_speed();
-                let resuming = if w.get_duck_result() {
-                    w.get_duck_replay_paused()
+                if w.get_training_preview_speed() == 3 {
+                    self.resume_playback(w);
                 } else {
-                    speed == 3
-                };
-                if self.compare.is_some() {
-                    self.reconcile_paired_navigation(!resuming);
-                } else if resuming {
-                    for p in self.playing.iter_mut().flatten() {
-                        p.cancel_navigation();
+                    if self.compare.is_some() {
+                        self.reconcile_paired_navigation(true);
                     }
-                }
-                if w.get_duck_result() {
-                    let play = w.get_duck_replay_paused();
-                    if play && self.paired_nav.is_none() && self.visible_replays_finished(w) {
-                        let selected = usize::from(w.get_training_preview_mode() == 2);
-                        let resolved_live_best = match self.best_lens {
-                            BestLens::Challenge => self
-                                .current_challenge_key()
-                                .and_then(|key| self.challenge.cached(&key))
-                                .and_then(|case| {
-                                    let (gen_at, genome) = self.load_current_champion().ok()?;
-                                    Some((
-                                        PlaybackTarget::LiveGenome {
-                                            label: "Challenge".into(),
-                                            generation: gen_at,
-                                            genome,
-                                            case,
-                                        },
-                                        case.entrance_right(),
-                                    ))
-                                }),
-                            BestLens::Random => self.random_course.and_then(|case| {
-                                let (gen_at, genome) = self.load_current_champion().ok()?;
-                                Some((
-                                    PlaybackTarget::LiveGenome {
-                                        label: "Random".into(),
-                                        generation: gen_at,
-                                        genome,
-                                        case,
-                                    },
-                                    case.entrance_right(),
-                                ))
-                            }),
-                            BestLens::Best => None,
-                        };
-                        for (i, slot) in self.playing.iter_mut().enumerate() {
-                            let Some(player) = slot else { continue };
-                            let newer = if !w.get_training_preview_follow() {
-                                false
-                            } else if i == 1 && self.best_lens.is_live() {
-                                let pane_lesion = if w.get_duck_inspect() == 1 {
-                                    self.brain_lesion
-                                } else {
-                                    C3Lesion::None
-                                };
-                                resolved_live_best.as_ref().is_some_and(|(target, side)| {
-                                    !player.matches_target(target, *side, pane_lesion)
-                                })
-                            } else {
-                                self.latest[i].as_ref().is_some_and(|r| !player.matches(r))
-                            };
-                            if self.compare.is_some() || (i == selected && !newer) {
-                                player.reset();
-                            }
-                        }
-                    }
-                    if play && speed == 3 {
-                        set_speed(w, self.resume_speed);
-                    }
-                    w.set_duck_review_playing(play);
-                    self.previous = Instant::now();
-                } else if speed == 3 {
-                    set_speed(w, self.resume_speed);
-                } else {
-                    self.resume_speed = speed;
-                    set_speed(w, 3);
+                    self.pause_playback(w);
                 }
             }
             "training.duck.brain.step" => {
@@ -1463,14 +1476,7 @@ impl View {
                         p.cancel_navigation();
                     }
                 }
-                if w.get_duck_result() {
-                    w.set_duck_review_playing(false);
-                } else {
-                    if w.get_training_preview_speed() != 3 {
-                        self.resume_speed = w.get_training_preview_speed();
-                    }
-                    set_speed(w, 3);
-                }
+                self.pause_playback(w);
                 self.pending_step = true;
             }
             name => {
@@ -1489,12 +1495,20 @@ impl View {
     }
 
     fn visible_replays_finished(&self, w: &MainWindow) -> bool {
+        let paired = self.compare.is_some();
+        let two_panes = w.get_duck_wide() && (paired || self.split_view);
         let selected = usize::from(w.get_training_preview_mode() == 2);
-        self.playing
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| self.compare.is_some() || *i == selected)
-            .all(|(_, p)| p.as_ref().is_some_and(Playback::terminal))
+        let visible = [two_panes || selected == 0, two_panes || selected == 1];
+        let mut any_visible = false;
+        for (i, p) in self.playing.iter().enumerate() {
+            if paired || visible[i] {
+                any_visible = true;
+                if !p.as_ref().is_some_and(Playback::terminal) {
+                    return false;
+                }
+            }
+        }
+        any_visible
     }
 
     pub(super) fn play(&mut self, w: &MainWindow) {
@@ -2020,9 +2034,12 @@ impl View {
                 let waiting_for_visit = !paired
                     && i == 0
                     && w.get_training_preview_follow()
-                    && self.state != State::Watching;
+                    && matches!(
+                        self.state,
+                        State::Starting | State::Running | State::Pausing | State::Stopping
+                    );
                 if (paired && pair_done || !paired && visible[i] && player.terminal())
-                    && (manual || (speed > 0. && !w.get_duck_result() && !waiting_for_visit))
+                    && (manual || (speed > 0. && !waiting_for_visit))
                 {
                     player.terminal_time += elapsed;
                     if manual || player.terminal_time >= Duration::from_secs(2) {
@@ -2202,13 +2219,6 @@ impl View {
             }
         }
 
-        if w.get_duck_result()
-            && w.get_duck_review_playing()
-            && !nav_active
-            && self.visible_replays_finished(w)
-        {
-            w.set_duck_review_playing(false);
-        }
         for (i, slot) in self.playing.iter_mut().enumerate() {
             if !visible[i] {
                 continue;

@@ -1146,8 +1146,7 @@ export component MainWindow inherits Window {
     in-out property <int> duck-inspect: -1;
     in-out property <bool> duck-compare;
     out property <bool> duck-result: root.training-status-code == "completed" || root.training-status-code == "stopped";
-    in-out property <bool> duck-review-playing;
-    out property <bool> duck-replay-paused: root.training-preview-speed == 3 || (root.duck-result && !root.duck-review-playing);
+    out property <bool> duck-replay-paused: root.training-preview-speed == 3;
     in-out property <int> duck-action;
     in property <[DuckOutput]> duck-current-outputs;
     in property <[DuckOutput]> duck-best-outputs;
