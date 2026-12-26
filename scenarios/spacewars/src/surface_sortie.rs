@@ -26,11 +26,14 @@ pub mod compatibility;
 pub mod destination_cover;
 mod field_trial;
 pub use field_trial::FieldBuildObservation;
+pub(crate) mod foundry;
+pub use foundry::{FoundryObservation, FoundryRecipe};
 pub(crate) mod heavy_launch;
 pub use engine_rapier::spaceling::shelter::crew_launch::{CrewLaunchStage, CrewLauncher};
 pub use heavy_launch::{
-    FieldRescueLauncher, FieldRescueStage, HeavyLaunchObservation, IsruRescueLauncher,
-    IsruRescueStage, RendezvousLauncher, RendezvousStage, ScratchPadLauncher, ScratchPadStage,
+    FieldRescueLauncher, FieldRescueStage, FoundryLauncher, FoundryStage, HeavyLaunchObservation,
+    IsruRescueLauncher, IsruRescueStage, RendezvousLauncher, RendezvousStage, ScratchPadLauncher,
+    ScratchPadStage,
 };
 pub(crate) mod launch;
 pub use engine_rapier::spaceling::shelter::launch::{LaunchStage, Launcher};

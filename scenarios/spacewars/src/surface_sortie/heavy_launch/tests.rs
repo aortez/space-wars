@@ -467,6 +467,8 @@ fn orbital_boarding_gate_refuses_harnessed_far_or_fast_approaches_and_accepts_ma
         .as_ref()
         .unwrap()
         .tank
+        .as_ref()
+        .unwrap()
         .body();
     let harness_joint = state
         .world
@@ -1198,7 +1200,7 @@ fn run_scratch_pad_end_to_end(seed: u64) {
                     to_loc(heavy.pier.timber.body),
                     heavy.rear_pier.and_then(|p| to_loc(p.timber.body)),
                     to_loc(heavy.pad.gantry_deck.body),
-                    to_loc(heavy.tank.body()),
+                    heavy.tank.as_ref().and_then(|t| to_loc(t.body())),
                     suit.map(|s| s.grounded()),
                     state.pilots[0]
                         .body()
@@ -1227,6 +1229,266 @@ fn run_scratch_pad_end_to_end(seed: u64) {
         saw_deck_bolted,
         "must incrementally launch and bolt 3.10 m truss deck across both piers"
     );
+    assert!(saw_handoff, "must hand off cleanly to IsruRescueLauncher");
+    assert!(saw_fuel_full, "must press 150 kg mined ore propellant");
+    assert!(saw_gravity_turn, "must launch out of hand-dug trench");
+    assert!(saw_eva, "must separate and fly microgravity EVA");
+    assert!(saw_boarded, "must board orbiting Spacewars starship");
+    assert!(final_obs.boarded);
+    assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
+}
+
+#[test]
+fn foundry_starts_with_zero_gantry_or_tank_and_enforces_honest_smelting() {
+    for seed in [0_u64, 42, 7] {
+        let state = SurfaceSortieScenario::init_foundry_trial(seed)
+            .unwrap_or_else(|| panic!("foundry trial failed to initialize on seed {seed}"));
+        let obs = state.heavy_launch(0).unwrap();
+        let foundry = obs.foundry.expect("foundry observation");
+        assert!(obs.scratch_pad);
+        assert!(obs.isru_mode);
+        assert!(obs.field_prep);
+        assert_eq!(state.mining_observation(0).unwrap().removed_cells, 0);
+        assert!(!foundry.anchored);
+        assert_eq!(foundry.casts_completed, 0);
+        assert_eq!(foundry.active_recipe, Some(FoundryRecipe::FrontPier));
+        assert!(!obs.tank_cast);
+        assert_eq!(obs.sills, [None, None]);
+        assert_eq!(obs.piers, [None, None]);
+        assert!(!obs.deck_bolted);
+        assert_eq!(obs.feedstock_count, 0);
+
+        let heavy = state.world.terrain.heavy_launch.as_ref().unwrap();
+        let world = &state.world.physics.world;
+        assert!(
+            !heavy.pad.pad_intact(world),
+            "pad_intact must be false when no gantry exists"
+        );
+        assert!(world.body_mass(heavy.pier.timber.body).is_none());
+        assert!(
+            world
+                .body_mass(heavy.rear_pier.unwrap().timber.body)
+                .is_none()
+        );
+        assert!(world.body_mass(heavy.pad.gantry_deck.body).is_none());
+        assert!(heavy.tank.is_none());
+        assert!(world.body_mass(physics::primary_body(HEAVY_TANK)).is_none());
+    }
+
+    // 1. Anchoring works on solid bedrock (`1.0 s`), and smelting without an
+    //    ore boulder on the hearth refuses to cast anything.
+    let mut state = SurfaceSortieScenario::init_foundry_trial(42).expect("foundry");
+    let hold_tool = SurfaceSortieAction::default().with_launch(PlayerId::PLAYER_1, true, false);
+    for _ in 0..80 {
+        SurfaceSortieScenario::step(&mut state, &hold_tool, STEP);
+    }
+    let after_anchor = state.heavy_launch(0).unwrap();
+    assert!(
+        after_anchor.foundry.unwrap().anchored,
+        "holding RB / J for 1 s on solid foundry hearth must bolt foundry to bedrock"
+    );
+    for _ in 0..120 {
+        SurfaceSortieScenario::step(&mut state, &hold_tool, STEP);
+    }
+    let no_ore = state.heavy_launch(0).unwrap();
+    assert_eq!(no_ore.foundry.unwrap().casts_completed, 0);
+    assert!(
+        state
+            .world
+            .physics
+            .world
+            .body_mass(physics::primary_body(GANTRY_PIER))
+            .is_none(),
+        "foundry must refuse casting without a real 75 kg ore boulder"
+    );
+
+    // 2. Cratering bedrock underneath the anchored foundry breaks its footing
+    //    and halts smelting honestly.
+    let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose().unwrap();
+    let frame = state.planet_motion(0);
+    let under_foundry = pad_origin + pad_right * super::super::foundry::FOUNDRY_X - pad_up * 0.45;
+    let local_under = (under_foundry - frame.position).rotate_radians(-frame.angle);
+    let cell = state
+        .world
+        .terrain
+        .planets
+        .get(&0)
+        .unwrap()
+        .field
+        .local_to_cell(local_under)
+        .unwrap();
+    state
+        .world
+        .queue_planet_edit(
+            0,
+            TerrainEdit {
+                brush: Brush::Circle {
+                    center: cell,
+                    radius: 3,
+                },
+                mode: EditMode::Remove,
+            },
+        )
+        .unwrap();
+    for _ in 0..10 {
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    assert!(
+        !state.heavy_launch(0).unwrap().foundry.unwrap().anchored,
+        "cratering bedrock beneath foundry must break its structural anchor"
+    );
+}
+
+#[test]
+fn foundry_quarries_ore_smelts_gantry_and_tank_launches_and_boards_starship() {
+    for seed in [0_u64, 42, 7] {
+        run_foundry_end_to_end(seed);
+    }
+}
+
+fn run_foundry_end_to_end(seed: u64) {
+    let mut state = SurfaceSortieScenario::init_foundry_trial(seed).expect("foundry");
+    let start = state.heavy_launch(0).unwrap();
+    assert!(!start.foundry.unwrap().anchored);
+    assert!(!start.tank_cast);
+    assert_eq!(start.feedstock_count, 0);
+
+    let mut launcher = state.foundry_controller().expect("foundry controller");
+    assert_eq!(launcher.stage(), FoundryStage::AnchorFoundry);
+
+    let mut saw_foundry_anchored = false;
+    let mut saw_all_four_casts = false;
+    let mut saw_deck_bolted = false;
+    let mut saw_handoff = false;
+    let mut saw_fuel_full = false;
+    let mut saw_gravity_turn = false;
+    let mut saw_eva = false;
+    let mut saw_boarded = false;
+    let mut prev_stage = launcher.stage();
+
+    for tick in 0..34_000 {
+        let actions = state
+            .foundry_actions(&mut launcher)
+            .expect("foundry actions");
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(0).unwrap();
+        if let Some(f) = obs.foundry {
+            if f.anchored {
+                saw_foundry_anchored = true;
+            }
+            if f.casts_completed >= 4 {
+                saw_all_four_casts = true;
+            }
+        }
+        if obs.deck_bolted {
+            saw_deck_bolted = true;
+        }
+        if obs.tank.fuel >= 0.149 {
+            saw_fuel_full = true;
+        }
+        match launcher.stage() {
+            FoundryStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::GravityTurn)) => {
+                saw_handoff = true;
+                saw_gravity_turn = true;
+            }
+            FoundryStage::HandOff(IsruRescueStage::Rendezvous(
+                RendezvousStage::Separate | RendezvousStage::EvaApproach,
+            )) => {
+                saw_handoff = true;
+                saw_eva = true;
+            }
+            FoundryStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::AboardFlight)) => {
+                saw_handoff = true;
+                saw_boarded = true;
+            }
+            FoundryStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::Complete)) => {
+                saw_handoff = true;
+                break;
+            }
+            FoundryStage::Stopped
+            | FoundryStage::HandOff(
+                IsruRescueStage::Stopped | IsruRescueStage::Rendezvous(RendezvousStage::Stopped),
+            ) => {
+                let suit = state.spaceling_snapshot(0);
+                let pose = state.heavy_pad_pose();
+                let heavy = state.world.terrain.heavy_launch.as_ref().unwrap();
+                let to_loc = |b| {
+                    let m = state.world.physics.world.motion(b)?;
+                    let (o, u, r) = pose?;
+                    let d = m.position - o;
+                    Some((Vec2::new(d.dot(r), d.dot(u)), m.angle))
+                };
+                let pilot_loc = suit.zip(pose).map(|(s, (o, u, r))| {
+                    let d = s.motion.position - o;
+                    Vec2::new(d.dot(r), d.dot(u))
+                });
+                let ores: Vec<_> = heavy
+                    .feedstock
+                    .iter()
+                    .filter_map(|p| to_loc(p.body))
+                    .collect();
+                let (o, u, r) = pose.unwrap();
+                let s_depth = |dx: f32| {
+                    state
+                        .world
+                        .physics
+                        .material_ground_ray(0, o + r * dx + u * SILL_TOP, -u, 6.0)
+                        .map_or(6.0, |h| (h.distance - SILL_TOP).max(0.0))
+                };
+                let depths = [
+                    s_depth(-0.14),
+                    s_depth(-0.10),
+                    s_depth(0.0),
+                    s_depth(0.10),
+                    s_depth(0.14),
+                ];
+                let ls = to_loc(heavy.sills[0].timber.body);
+                let rs = to_loc(heavy.sills[1].timber.body);
+                let frags = state.world.terrain.fragments.len();
+                panic!(
+                    "FoundryLauncher(seed={seed}) halted at tick {tick} (prev={prev_stage:?}, stage={:?}, pilot={pilot_loc:?}, energy={:?}, rel_speed={:?}, support={:?}, depths={depths:?}, ls={ls:?}, rs={rs:?}, frags={frags}, front_pier={:?}, rear_pier={:?}, deck={:?}, tank={:?}, ores={ores:?}, grounded={:?}, holding={:?}, obs={obs:?})",
+                    launcher.stage(),
+                    suit.map(|s| s.energy),
+                    suit.map(|s| s.relative_speed),
+                    suit.and_then(|s| s.support.map(|c| c.collider.entity)),
+                    to_loc(heavy.pier.timber.body),
+                    heavy.rear_pier.and_then(|p| to_loc(p.timber.body)),
+                    to_loc(heavy.pad.gantry_deck.body),
+                    heavy.tank.as_ref().and_then(|t| to_loc(t.body())),
+                    suit.map(|s| s.grounded()),
+                    state.pilots[0]
+                        .body()
+                        .and_then(|b| b.grip(&state.world.physics.world))
+                        .map(|g| g.collider),
+                );
+            }
+            FoundryStage::HandOff(_) => {
+                saw_handoff = true;
+            }
+            _ => {}
+        }
+        prev_stage = launcher.stage();
+    }
+
+    let final_obs = state.heavy_launch(0).unwrap();
+    assert_eq!(
+        launcher.stage(),
+        FoundryStage::HandOff(IsruRescueStage::Rendezvous(RendezvousStage::Complete)),
+        "did not complete foundry rescue (seed={seed}): stage={:?}, anchored={saw_foundry_anchored}, casts={saw_all_four_casts}, deck={saw_deck_bolted}, handoff={saw_handoff}, fuel={saw_fuel_full}, launch={saw_gravity_turn}, eva={saw_eva}, obs={final_obs:?}",
+        launcher.stage(),
+    );
+    assert!(saw_foundry_anchored, "must anchor Field Foundry to bedrock");
+    assert!(
+        saw_all_four_casts,
+        "must smelt all 4 hardware parts (front pier, rear pier, truss deck, heavy tank)"
+    );
+    assert!(
+        final_obs.ore_spawned >= 6 && final_obs.ore_cells_mined >= 12,
+        "must quarry at least 6 real 75 kg ore boulders (450 kg of planet), got {} boulders / {} cells",
+        final_obs.ore_spawned,
+        final_obs.ore_cells_mined
+    );
+    assert!(saw_deck_bolted, "must erect and bolt forged truss gantry");
     assert!(saw_handoff, "must hand off cleanly to IsruRescueLauncher");
     assert!(saw_fuel_full, "must press 150 kg mined ore propellant");
     assert!(saw_gravity_turn, "must launch out of hand-dug trench");

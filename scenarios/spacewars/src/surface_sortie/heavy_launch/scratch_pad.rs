@@ -69,6 +69,18 @@ impl ScratchPadLauncher {
         self.stage
     }
 
+    pub(super) fn start_at(stage: ScratchPadStage) -> Self {
+        Self {
+            stage,
+            isru: None,
+            carry: None,
+            stage_ticks: 0,
+            settle_ticks: 0,
+            grip_cooldown: 0,
+            prev_jump: false,
+        }
+    }
+
     pub(crate) fn resume(state: &SurfaceSortieState) -> Option<Self> {
         let obs = state.heavy_launch(0)?;
         if !obs.scratch_pad {
@@ -311,6 +323,11 @@ impl ScratchPadLauncher {
                 }
                 let pier_pose = state.world.physics.world.motion(front_pier.body)?;
                 let pier_loc = to_local(pier_pose.position);
+                let target_x = if state.is_foundry_trial() {
+                    -0.970
+                } else {
+                    FRONT_PIER_TARGET_X
+                };
                 Some(self.place_pier(
                     state,
                     &suit,
@@ -322,7 +339,7 @@ impl ScratchPadLauncher {
                     holding,
                     front_pier,
                     pier_loc,
-                    FRONT_PIER_TARGET_X,
+                    target_x,
                     ScratchPadStage::BoltFrontPier,
                     owner,
                 ))
@@ -344,7 +361,11 @@ impl ScratchPadLauncher {
                     self.enter(ScratchPadStage::PlaceFrontPier);
                     return Some(neutral());
                 }
-                let stand_x = pier_loc.x - 0.62;
+                let stand_x = if state.is_foundry_trial() && here.x > pier_loc.x {
+                    (pier_loc.x + 0.54).min(-0.34)
+                } else {
+                    pier_loc.x - 0.62
+                };
                 let err = stand_x - here.x;
                 if on_left_sill && err.abs() <= 0.25 {
                     if suit.relative_speed.abs() > 0.14 {
@@ -352,9 +373,14 @@ impl ScratchPadLauncher {
                     }
                     return Some(pack_action(SurfaceSortieAction::default(), true));
                 }
+                let step_up = state.is_foundry_trial()
+                    && !on_left_sill
+                    && here.x > -0.28
+                    && here.y < SILL_TOP + half_h + 0.18;
                 Some(pack_action(
                     SurfaceSortieAction {
                         horizontal: (err * 2.0).clamp(-0.45, 0.45),
+                        primary_held: self.jump_if(step_up, suit.grounded()),
                         ..Default::default()
                     },
                     false,
@@ -401,7 +427,11 @@ impl ScratchPadLauncher {
                     self.enter(ScratchPadStage::PlaceRearPier);
                     return Some(neutral());
                 }
-                let stand_x = pier_loc.x - 0.62;
+                let stand_x = if state.is_foundry_trial() && here.x > pier_loc.x {
+                    pier_loc.x + 0.58
+                } else {
+                    pier_loc.x - 0.62
+                };
                 let err = stand_x - here.x;
                 if on_left_sill && err.abs() <= 0.25 {
                     if suit.relative_speed.abs() > 0.14 {
@@ -421,7 +451,11 @@ impl ScratchPadLauncher {
             ScratchPadStage::LaunchDeck => {
                 let front_x =
                     to_local(state.world.physics.world.motion(front_pier.body)?.position).x;
-                let target_deck_x = front_x - 0.850;
+                let target_deck_x = if state.is_foundry_trial() {
+                    front_x - 0.869
+                } else {
+                    front_x - 0.850
+                };
                 let deck_pose = state.world.physics.world.motion(deck.body)?;
                 let deck_loc = to_local(deck_pose.position);
                 let deck_axis = Vec2::from_radians(deck_pose.angle);
@@ -430,7 +464,12 @@ impl ScratchPadLauncher {
                 let deck_level = Vec2::Y.rotate_radians(deck_pose.angle).dot(pad_up) >= 0.992;
                 let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
                 let expected_deck_y = SILL_TOP + 2.0 * SCRATCH_PIER_HALF.y + deck_h;
-                let deck_seated = ((front_x - 0.860)..=(front_x - 0.842)).contains(&deck_loc.x)
+                let deck_seated_min = if state.is_foundry_trial() {
+                    front_x - 0.878
+                } else {
+                    front_x - 0.860
+                };
+                let deck_seated = (deck_seated_min..=(front_x - 0.842)).contains(&deck_loc.x)
                     && (deck_loc.y - expected_deck_y).abs() <= 0.04
                     && deck_level;
 
@@ -445,6 +484,7 @@ impl ScratchPadLauncher {
                         return Some(release_grip(self));
                     }
                     return Some(self.incremental_launch_deck(
+                        state.is_foundry_trial(),
                         &suit,
                         here,
                         vy,
@@ -565,7 +605,12 @@ impl ScratchPadLauncher {
                 let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
                 let expected_deck_y = SILL_TOP + 2.0 * SCRATCH_PIER_HALF.y + deck_h;
                 let deck_level = Vec2::Y.rotate_radians(deck_pose.angle).dot(pad_up) >= 0.992;
-                if !((front_x - 0.862)..=(front_x - 0.840)).contains(&deck_loc.x)
+                let deck_x_min = if state.is_foundry_trial() {
+                    front_x - 0.878
+                } else {
+                    front_x - 0.862
+                };
+                if !(deck_x_min..=(front_x - 0.840)).contains(&deck_loc.x)
                     || (deck_loc.y - expected_deck_y).abs() > 0.045
                     || !deck_level
                 {
@@ -661,10 +706,71 @@ impl ScratchPadLauncher {
                 pier_loc.x >= LEFT_SILL_EDGE_X + 0.30 && pier_loc.y >= SILL_TOP + 0.16;
             if on_left_sill && pier_on_sill && here.x >= LEFT_SILL_EDGE_X + 0.12 {
                 self.carry = None;
-                let err = target_x - pier_loc.x;
-                if err.abs() > release_tol {
+                // When towing the front pier from the right (`facing < 0.0`),
+                // release once it is well onto flat `LEFT_SILL` (`x >= -1.65`)
+                // so the pilot switches to its left face and pushes cleanly to
+                // `-0.970 m` without stepping off `LEFT_SILL` into the vent.
+                if state.is_foundry_trial()
+                    && bolt_stage == ScratchPadStage::BoltFrontPier
+                    && state.pilots[0].facing < 0.0
+                    && pier_loc.x >= -1.65
+                {
+                    if self.grip_cooldown == 0 {
+                        self.grip_cooldown = 14;
+                        self.settle_ticks = 0;
+                        return pack_action(SurfaceSortieAction {
+                            brake_held: true,
+                            ..Default::default()
+                        });
+                    }
+                    return pack_action(SurfaceSortieAction::default());
+                }
+                // A 0.57 m square pier pushed from its left face tilts slightly
+                // onto its bottom-right corner (`Δy > 0`, shifting its center
+                // ~1.2 * Δy rightward) and rocks back leftward by the same
+                // amount on release. Compensate so the flat settled center lands
+                // dead-center in the `[-0.990, -0.952]` bolt window.
+                let flat_y = SILL_TOP + SCRATCH_PIER_HALF.y;
+                let settled_x =
+                    if state.is_foundry_trial() && bolt_stage == ScratchPadStage::BoltFrontPier {
+                        pier_loc.x - ((pier_loc.y - flat_y - 0.010).max(0.0) * 1.1).min(0.015)
+                    } else {
+                        pier_loc.x
+                    };
+                let err = target_x - settled_x;
+                if state.is_foundry_trial()
+                    && self.stage_ticks > 750
+                    && err.abs() <= 0.14
+                    && pier_loc.y > SILL_TOP + SCRATCH_PIER_HALF.y + 0.072
+                    && self.grip_cooldown == 0
+                {
+                    // Pier tilted up on a sharp corner and wedged against
+                    // LEFT_SILL friction: drop briefly so gravity seats it flat.
+                    self.grip_cooldown = 18;
                     self.settle_ticks = 0;
-                    let mag: f32 = if err.abs() > 0.18 {
+                    return pack_action(SurfaceSortieAction {
+                        brake_held: true,
+                        ..Default::default()
+                    });
+                }
+                let in_bolt_window = state.is_foundry_trial()
+                    && bolt_stage == ScratchPadStage::BoltFrontPier
+                    && self.stage_ticks > 600
+                    && (-0.980..=-0.962).contains(&settled_x);
+                if err.abs() > release_tol && !in_bolt_window {
+                    self.settle_ticks = 0;
+                    let stuck = suit.relative_speed.abs() < 0.06;
+                    let mag: f32 = if state.is_foundry_trial() {
+                        if err.abs() > 0.18 || (stuck && self.stage_ticks > 700) {
+                            0.48
+                        } else if err.abs() > 0.05 || (stuck && self.stage_ticks > 400) {
+                            0.38
+                        } else if err.abs() > 0.025 {
+                            0.30
+                        } else {
+                            0.22
+                        }
+                    } else if err.abs() > 0.18 {
                         0.48
                     } else if err.abs() > 0.05 {
                         0.36
@@ -692,22 +798,56 @@ impl ScratchPadLauncher {
                 return pack_action(SurfaceSortieAction::default());
             }
 
-            // Still on bare rock left of LEFT_SILL: lift cleanly over the 20 cm
-            // sill step onto LEFT_SILL using canonical Carry::over_ledge.
+            // Still on bare rock or FOUNDRY left of LEFT_SILL: lift cleanly
+            // onto LEFT_SILL using canonical Carry::over_ledge (two-hop via
+            // FOUNDRY if a pier ever slipped deep into the quarry).
             let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose().expect("pad pose");
             let frame = state.planet_motion(0);
-            let target_pilot_x = -3.72;
-            let target_y = if here.x < LEFT_SILL_EDGE_X + 0.12 {
-                SILL_TOP + half_h + 0.58
+            let deep_quarry = state.is_foundry_trial() && here.x < -6.70;
+            let on_foundry_level =
+                state.is_foundry_trial() && here.x >= -6.35 && here.y >= SILL_TOP + half_h - 0.15;
+            let (target_pilot_x, target_y, approach_side) = if deep_quarry {
+                let suit_right = Vec2::new(suit.up.y, -suit.up.x);
+                let tx = (here.x + 1.50).min(-5.50);
+                let base_y = if tx > -6.35 {
+                    SILL_TOP + half_h
+                } else {
+                    -(tx * tx) / (2.0 * SURFACE_RADIUS) + half_h
+                };
+                let ty = if here.x < -6.25 {
+                    base_y + 0.85
+                } else {
+                    base_y
+                };
+                let climb_goal = pad_origin + pad_right * tx + pad_up * ty;
+                let side = -((climb_goal - suit.motion.position).dot(suit_right)).max(0.85);
+                (tx, ty, Some(side))
+            } else if on_foundry_level {
+                // FOUNDRY and LEFT_SILL share the exact same deck height
+                // (`SILL_TOP = 0.20 m`); towing the 72 kg pier behind a
+                // left-facing hand lands pilot at `-3.25 m` with pier cleanly
+                // on `LEFT_SILL` at `-3.80 m` in one effortless arc.
+                let tx = if state.pilots[0].facing < 0.0 {
+                    -3.25
+                } else {
+                    -3.65
+                };
+                (tx, SILL_TOP + half_h, None)
             } else {
-                SILL_TOP + half_h
+                let tx = -3.72;
+                let ty = if here.x < LEFT_SILL_EDGE_X + 0.12 {
+                    SILL_TOP + half_h + 0.58
+                } else {
+                    SILL_TOP + half_h
+                };
+                (tx, ty, Some((LEFT_SILL_EDGE_X - 0.55 - tx).min(-0.8)))
             };
             let goal_pos = pad_origin + pad_right * target_pilot_x + pad_up * target_y;
             let goal_vel = motion::point_velocity(frame, goal_pos);
-            let approach_side = (LEFT_SILL_EDGE_X - 0.55 - target_pilot_x).min(-0.8);
-            let carry = self
-                .carry
-                .get_or_insert_with(|| Carry::over_ledge(approach_side));
+            let carry = self.carry.get_or_insert_with(|| match approach_side {
+                Some(side) => Carry::over_ledge(side),
+                None => Carry::default(),
+            });
             let Some(pack) = state.pilots[0].body().and_then(SpacelingAssembly::jetpack) else {
                 return pack_action(SurfaceSortieAction::default());
             };
@@ -723,11 +863,22 @@ impl ScratchPadLauncher {
                 },
                 STEP.as_secs_f32(),
             );
+            let facing = state.pilots[0].facing;
+            let walk = if state.is_foundry_trial()
+                && carry.launched()
+                && !suit.grounded()
+                && facing > 0.0
+                && ctrl.walk > 0.0
+            {
+                ctrl.walk.min(0.15)
+            } else {
+                ctrl.walk
+            };
             if suit.grounded() && !on_left_sill && carry.launched() && self.stage_ticks % 45 == 0 {
                 self.carry = None;
             }
             return pack_action(SurfaceSortieAction {
-                horizontal: ctrl.walk,
+                horizontal: walk,
                 primary_held: ctrl.jump_held,
                 ..Default::default()
             });
@@ -752,21 +903,72 @@ impl ScratchPadLauncher {
             });
         }
 
-        let approach_x = pier_loc.x - 0.58;
-        // Hop cleanly over the pier itself when approaching from its right side.
-        if here.x > pier_loc.x - 0.18 && here.x < pier_loc.x + 1.15 {
-            if suit.grounded() && energy < 0.70 {
-                return pack_action(SurfaceSortieAction::default());
+        // In foundry mode approach cast piers from their RIGHT side (`facing =
+        // -1.0`) so we step directly from LEFT_SILL onto FOUNDRY without ever
+        // jumping over a pier near the quarry cliff, and tow the 72 kg pier
+        // cleanly behind our hand during Carry onto LEFT_SILL (no Case-B snap).
+        let tow_from_right = state.is_foundry_trial()
+            && pier_loc.x
+                < if bolt_stage == ScratchPadStage::BoltFrontPier {
+                    -1.75
+                } else {
+                    -1.35
+                };
+        let approach_x = if tow_from_right {
+            pier_loc.x + 0.58
+        } else {
+            pier_loc.x - 0.58
+        };
+        let grounded_beside = suit.grounded()
+            && here.y < pier_loc.y + half_h - 0.05
+            && suit.support.is_none_or(|s| s.collider != pier_collider);
+        if tow_from_right {
+            // Hop cleanly over the pier if we ever ended up on its left side.
+            let right_m = if grounded_beside { 0.24 } else { 0.48 };
+            if here.x < pier_loc.x + right_m && here.x > pier_loc.x - 1.65 {
+                if suit.grounded() && energy < 0.70 {
+                    return pack_action(SurfaceSortieAction::default());
+                }
+                let climbing = here.x < pier_loc.x - 0.35 && here.y < pier_loc.y + 0.68 + half_h;
+                let need_lift = here.y < pier_loc.y + 0.85 + half_h;
+                return pack_action(SurfaceSortieAction {
+                    horizontal: if climbing { 0.0 } else { 0.45 },
+                    primary_held: self.jump_if(need_lift, suit.grounded()),
+                    ..Default::default()
+                });
             }
-            let need_lift = here.y < pier_loc.y + 0.52 + half_h;
-            return pack_action(SurfaceSortieAction {
-                horizontal: -0.48,
-                primary_held: self.jump_if(need_lift, suit.grounded()),
-                ..Default::default()
-            });
+        } else {
+            // Hop cleanly over the pier itself when approaching from its right side.
+            let (hop_left_margin, hop_right_margin) = if state.is_foundry_trial() {
+                (if grounded_beside { 0.24 } else { 0.48 }, 1.65)
+            } else {
+                (0.18, 1.15)
+            };
+            if here.x > pier_loc.x - hop_left_margin && here.x < pier_loc.x + hop_right_margin {
+                if suit.grounded() && energy < 0.70 {
+                    return pack_action(SurfaceSortieAction::default());
+                }
+                if state.is_foundry_trial() {
+                    let climbing =
+                        here.x > pier_loc.x + 0.35 && here.y < pier_loc.y + 0.68 + half_h;
+                    let need_lift = here.y < pier_loc.y + 0.85 + half_h;
+                    return pack_action(SurfaceSortieAction {
+                        horizontal: if climbing { 0.0 } else { -0.45 },
+                        primary_held: self.jump_if(need_lift, suit.grounded()),
+                        ..Default::default()
+                    });
+                }
+                let need_lift = here.y < pier_loc.y + 0.52 + half_h;
+                return pack_action(SurfaceSortieAction {
+                    horizontal: -0.48,
+                    primary_held: self.jump_if(need_lift, suit.grounded()),
+                    ..Default::default()
+                });
+            }
         }
         // Walk along LEFT_SILL or bare rock, hopping cleanly up the 20 cm
-        // step onto LEFT_SILL if approaching rightward from bare rock.
+        // step onto LEFT_SILL if approaching rightward from bare rock (or across
+        // the 34 cm foundry/sill gap in foundry mode).
         let err = approach_x - here.x;
         if err.abs() > 0.14 {
             let step_onto_sill = err > 0.0
@@ -774,16 +976,32 @@ impl ScratchPadLauncher {
                 && here.x > LEFT_SILL_EDGE_X - 0.55
                 && here.x < LEFT_SILL_EDGE_X + 0.15
                 && here.y < SILL_TOP + half_h + 0.25;
+            let foundry_gap = state.is_foundry_trial()
+                && here.x > -4.85
+                && here.x < -4.15
+                && here.y < SILL_TOP + half_h + 0.18;
+            let climb_pit = state.is_foundry_trial()
+                && err > 0.0
+                && here.x > -8.50
+                && here.x < -6.30
+                && here.y < SILL_TOP + half_h + 0.12;
+            let climbing_wall = climb_pit && here.x > -6.75 && here.y < -0.05 + half_h;
             return pack_action(SurfaceSortieAction {
-                horizontal: (err * 2.2).clamp(-0.56, 0.56),
-                primary_held: self.jump_if(step_onto_sill, suit.grounded()),
+                horizontal: if climbing_wall {
+                    0.0
+                } else {
+                    (err * 2.2).clamp(-0.56, 0.56)
+                },
+                primary_held: self
+                    .jump_if(step_onto_sill || foundry_gap || climb_pit, suit.grounded()),
                 ..Default::default()
             });
         }
+        let want_facing: f32 = if tow_from_right { -1.0 } else { 1.0 };
         let facing = state.pilots[0].facing;
-        if facing < 0.0 {
+        if facing * want_facing < 0.0 {
             return pack_action(SurfaceSortieAction {
-                horizontal: 0.14,
+                horizontal: 0.14 * want_facing,
                 ..Default::default()
             });
         }
@@ -796,7 +1014,7 @@ impl ScratchPadLauncher {
             });
         }
         pack_action(SurfaceSortieAction {
-            horizontal: 0.22,
+            horizontal: 0.22 * want_facing,
             ..Default::default()
         })
     }
@@ -814,6 +1032,7 @@ impl ScratchPadLauncher {
     #[allow(clippy::too_many_arguments)]
     fn incremental_launch_deck(
         &mut self,
+        is_foundry: bool,
         suit: &SpacelingSnapshot,
         here: Vec2,
         vy: f32,
@@ -835,9 +1054,20 @@ impl ScratchPadLauncher {
 
         // Final fine-positioning once the pilot has crossed the front pier onto
         // intact rock (`here.x > -0.45`) with the deck resting across both piers.
-        if here.x > -0.45 && suit.grounded() {
+        // Over the vent slot, the grip on the deck lip (`y = 0.86`) can suspend
+        // the pilot's boots a few cm off rock; release cleanly once seated.
+        let deck_ok_err = |err: f32| {
+            if is_foundry {
+                (-0.004..=0.004).contains(&err)
+            } else {
+                err.abs() <= 0.007
+            }
+        };
+        if here.x > -0.45
+            && (suit.grounded() || (deck_seated && deck_ok_err(target_deck_x - deck_loc.x)))
+        {
             let err = target_deck_x - deck_loc.x;
-            if deck_seated && err.abs() <= 0.007 {
+            if deck_seated && deck_ok_err(err) {
                 self.settle_ticks = self.settle_ticks.saturating_add(1);
                 if self.settle_ticks >= 6 && self.grip_cooldown == 0 {
                     self.grip_cooldown = 14;
@@ -854,12 +1084,22 @@ impl ScratchPadLauncher {
             // of the vent onto RIGHT_SILL; when already level on both piers,
             // slide smoothly grounded without losing grip.
             let need_lift = (!deck_level && err < -0.04 && here.y < 0.85 + half_h)
-                || (err > 0.02 && here.x < 0.24 && here.y < SILL_TOP + half_h + 0.15);
+                || (err > 0.02 && here.x < 0.24 && here.y < SILL_TOP + half_h + 0.15)
+                || (is_foundry
+                    && err > 0.008
+                    && here.x > 0.00
+                    && here.x < 0.24
+                    && here.y < SILL_TOP + half_h - 0.05);
             let mag: f32 = if err.abs() > 0.06 { 0.34 } else { 0.26 };
             let walk = if need_lift && err > 0.02 {
                 0.42
             } else {
                 mag.copysign(err)
+            };
+            let walk = if is_foundry && here.x >= 0.36 {
+                walk.min(0.0)
+            } else {
+                walk
             };
             return pack_action(SurfaceSortieAction {
                 horizontal: walk,
@@ -889,7 +1129,7 @@ impl ScratchPadLauncher {
             if suit.grounded() && here.x < -3.20 && energy < 0.88 {
                 return pack_action(SurfaceSortieAction::default());
             }
-            let lift_clear = here.y < 1.38 + half_h && here.x < -2.55;
+            let lift_clear = here.y < 1.38 + half_h && here.x < -2.55 && (!is_foundry || vy < 2.4);
             let climbing = here.x < -3.10 && here.y < 1.15 + half_h;
             let brake = !suit.grounded() && here.x >= -2.55 && vy < -2.0;
             let walk = if climbing { 0.08 } else { 0.46 };
@@ -917,7 +1157,9 @@ impl ScratchPadLauncher {
             return pack_action(SurfaceSortieAction::default());
         }
         let target_land_x = target_deck_x + 1.55 + 0.40;
-        let lift_clear = here.x < -0.58 && (here.y < 1.32 + half_h || deck_right.y < 0.86);
+        let lift_clear = here.x < -0.58
+            && (here.y < 1.32 + half_h || deck_right.y < 0.86)
+            && (!is_foundry || vy < 2.4);
         let climbing = here.x < -1.25 && here.y < 1.12 + half_h;
         let brake = !suit.grounded() && here.x >= -0.55 && vy < -2.0;
         let walk = if climbing {

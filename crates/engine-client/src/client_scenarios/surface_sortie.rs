@@ -9,8 +9,8 @@ use engine_common::{
 use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
 use scenario_spacewars::PlayerId;
 use scenario_spacewars::surface_sortie::{
-    CrewLaunchStage, CrewLauncher, FieldRescueLauncher, IsruRescueLauncher, LaunchStage, Launcher,
-    PilotLocation, RendezvousLauncher, RendezvousStage, ScratchPadLauncher, SurfaceMiningAction,
+    CrewLauncher, FieldRescueLauncher, FoundryLauncher, IsruRescueLauncher, Launcher,
+    PilotLocation, RendezvousLauncher, ScratchPadLauncher, SurfaceMiningAction,
     SurfaceMotionPreset, SurfaceSortieAction, SurfaceSortieScenario, SurfaceSortieState,
     SurfaceTankAction, SurfaceWingAction,
     combat::SurfaceWeaponAction,
@@ -135,12 +135,14 @@ struct SurfaceSortieClientScenario {
     auto_field_rescue: bool,
     auto_isru_rescue: bool,
     auto_scratch_pad: bool,
+    auto_foundry: bool,
     launcher: Option<Launcher>,
     crew_launcher: Option<CrewLauncher>,
     rendezvous_launcher: Option<RendezvousLauncher>,
     field_rescue_launcher: Option<FieldRescueLauncher>,
     isru_rescue_launcher: Option<IsruRescueLauncher>,
     scratch_pad_launcher: Option<ScratchPadLauncher>,
+    foundry_launcher: Option<FoundryLauncher>,
     tour: Option<Box<return_trip::HatchTour>>,
     on_foot_brains: Vec<Option<SurfaceOnFootBrain>>,
 }
@@ -517,6 +519,51 @@ pub(super) const SCRATCH_PAD_AUTO_REGISTRATION: ScenarioRegistration = ScenarioR
         )))
     },
     ..SCRATCH_PAD_REGISTRATION
+};
+
+pub(super) const FOUNDRY_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-foundry",
+    controls_help: concat!(
+        "Zero pre-built gantry, zero dry propellant tank, zero pre-staged fuel on intact rock.\n",
+        "1. Anchor the Field Foundry hearth and both rail sills into solid bedrock with RB / J (1 s).\n",
+        "2. Quarry natural golden ORE (RT / E; 2 cells = 75 kg boulder) and haul it onto the hearth.\n",
+        "3. Step onto left rail sill beside the foundry and hold RB / J (1.5 s) to smelt & cast:\n",
+        "   Front Crib Pier (72 kg) -> Rear Crib Pier (72 kg) -> 3.10 m Truss Deck (72 kg) -> Tank (45 kg).\n",
+        "4. Erect & bolt your forged gantry, mine a 2.2 m blast trench, mine 2 more ORE boulders for\n",
+        "   150 kg propellant, launch into orbit, EVA, and board the orbiting Spacewars starship. R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_foundry_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-foundry",
+                detail: "Could not stage Field Foundry site beside natural golden ore vein".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new(state)))
+    },
+    ..SCRATCH_PAD_REGISTRATION
+};
+
+pub(super) const FOUNDRY_AUTO_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
+    id: "spacewars-foundry-auto",
+    controls_help: concat!(
+        "Watch the autonomous spaceling quarry 450 kg of golden planetary ORE to forge its own\n",
+        "launch gantry piers, 3.10 m steel truss deck, 45 kg propellant pressure tank, and 150 kg\n",
+        "of live rocket propellant inside a bedrock-anchored Field Foundry before launching into\n",
+        "orbit, flying microgravity EVA, and boarding its orbiting starship. Any input takes control; R restarts.",
+    ),
+    create: |seed, _, _, _, _| {
+        let state = SurfaceSortieScenario::init_foundry_trial(seed).ok_or_else(|| {
+            ScenarioCreateError::RuntimeInitialization {
+                name: "spacewars-foundry-auto",
+                detail: "Could not stage Field Foundry site beside natural golden ore vein".into(),
+            }
+        })?;
+        Ok(Box::new(SurfaceSortieClientScenario::new_auto_foundry(
+            state,
+        )))
+    },
+    ..FOUNDRY_REGISTRATION
 };
 
 pub(super) const TANK_CONTROL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -1244,6 +1291,12 @@ impl ClientScenario for SurfaceSortieClientScenario {
         if self.state.is_escape_trial() {
             return &ESCAPE_REGISTRATION;
         }
+        if self.auto_foundry {
+            return &FOUNDRY_AUTO_REGISTRATION;
+        }
+        if self.state.is_foundry_trial() {
+            return &FOUNDRY_REGISTRATION;
+        }
         if self.auto_scratch_pad {
             return &SCRATCH_PAD_AUTO_REGISTRATION;
         }
@@ -1345,6 +1398,20 @@ impl ClientScenario for SurfaceSortieClientScenario {
             {
                 launcher_actions = auto;
                 &launcher_actions[..]
+            } else {
+                actions
+            }
+        } else if !dt.is_zero() && self.foundry_launcher.is_some() {
+            if manual_override_requested(actions) {
+                self.foundry_launcher = None;
+                actions
+            } else if let Some(auto) = self
+                .foundry_launcher
+                .as_mut()
+                .and_then(|launcher| self.state.foundry_actions(launcher))
+            {
+                field_actions = auto;
+                &field_actions[..]
             } else {
                 actions
             }
@@ -1465,6 +1532,9 @@ impl ClientScenario for SurfaceSortieClientScenario {
         if let Some(launcher) = self.scratch_pad_launcher {
             text.push_str(&format!("scratch_pad_stage={:?}\n", launcher.stage()));
         }
+        if let Some(launcher) = self.foundry_launcher {
+            text.push_str(&format!("foundry_stage={:?}\n", launcher.stage()));
+        }
         for player in 0..self.state.player_count() {
             let seat = player + 1;
             let Some(pilot) = self.state.spaceling_snapshot(player) else {
@@ -1520,12 +1590,14 @@ impl SurfaceSortieClientScenario {
             auto_field_rescue: false,
             auto_isru_rescue: false,
             auto_scratch_pad: false,
+            auto_foundry: false,
             launcher: None,
             crew_launcher: None,
             rendezvous_launcher: None,
             field_rescue_launcher: None,
             isru_rescue_launcher: None,
             scratch_pad_launcher: None,
+            foundry_launcher: None,
             tour: None,
             on_foot_brains: (0..player_count).map(|_| None).collect(),
         }
@@ -1576,6 +1648,14 @@ impl SurfaceSortieClientScenario {
         let mut host = Self::new(state);
         host.auto_scratch_pad = true;
         host.scratch_pad_launcher = scratch_pad_launcher;
+        host
+    }
+
+    fn new_auto_foundry(state: SurfaceSortieState) -> Self {
+        let foundry_launcher = state.foundry_controller();
+        let mut host = Self::new(state);
+        host.auto_foundry = true;
+        host.foundry_launcher = foundry_launcher;
         host
     }
 
@@ -1889,6 +1969,7 @@ mod hud;
 mod tests {
     use super::*;
     use crate::input::{GameKey, GamepadInput, GamepadSeatInput};
+    use scenario_spacewars::surface_sortie::{CrewLaunchStage, LaunchStage, RendezvousStage};
     use std::{cell::RefCell, rc::Rc};
 
     #[test]
@@ -2549,6 +2630,83 @@ mod tests {
         assert!(!host.runtime_diagnostics().contains("scratch_pad_stage="));
 
         let restarted = SCRATCH_PAD_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(initial, restarted.render_frames(viewport));
+    }
+
+    #[test]
+    fn foundry_registers_anchors_and_yields_to_manual_input() {
+        let viewport = Viewport::new(800., 480.);
+        let manual = FOUNDRY_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(manual.registration().id, "spacewars-foundry");
+        assert!(!manual.render_frames(viewport).is_empty());
+
+        let mut scenario = FOUNDRY_AUTO_REGISTRATION
+            .create(
+                42,
+                &Settings::default(),
+                viewport,
+                ScenarioStartMode::Normal,
+            )
+            .unwrap();
+        assert_eq!(scenario.registration().id, "spacewars-foundry-auto");
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("foundry_stage=AnchorFoundry")
+        );
+        let initial = scenario.render_frames(viewport);
+        assert!(!initial.is_empty());
+
+        let host = scenario
+            .as_any_mut()
+            .downcast_mut::<SurfaceSortieClientScenario>()
+            .unwrap();
+        let start_obs = host.state.heavy_launch(0).unwrap();
+        let start_foundry = start_obs.foundry.expect("foundry observation");
+        assert!(!start_foundry.anchored);
+        assert!(!start_obs.tank_cast);
+        assert_eq!(start_obs.piers, [None, None]);
+        assert!(!start_obs.deck_bolted);
+        assert_eq!(start_obs.feedstock_count, 0);
+
+        let pads = Rc::new(RefCell::new(GamepadInput::default()));
+        let mut input = ClientInput::new(Rc::clone(&pads));
+        for _ in 0..400 {
+            let actions = host.map_input(&mut input, false);
+            host.step(&actions, Duration::from_nanos(16_666_667));
+            if host.state.heavy_launch(0).is_some_and(|obs| {
+                obs.foundry.is_some_and(|f| f.anchored) && obs.sills[0].is_some()
+            }) {
+                break;
+            }
+        }
+        assert!(host.foundry_launcher.is_some());
+        let obs = host.state.heavy_launch(0).unwrap();
+        assert!(obs.foundry.unwrap().anchored);
+        assert!(obs.sills[0].is_some());
+
+        input.press(GameKey::P1TurnLeft);
+        let actions = host.map_input(&mut input, false);
+        host.step(&actions, Duration::from_nanos(16_666_667));
+        assert!(host.foundry_launcher.is_none());
+        assert_eq!(host.registration().id, "spacewars-foundry-auto");
+        assert!(!host.runtime_diagnostics().contains("foundry_stage="));
+
+        let restarted = FOUNDRY_AUTO_REGISTRATION
             .create(
                 42,
                 &Settings::default(),

@@ -3068,10 +3068,15 @@ fn apply_world_gravity_with_pilots(
         }))
         .chain(terrain.heavy_launch.iter().flat_map(|heavy| {
             [
-                heavy.pad.sled.body(),
-                heavy.booster.body(),
-                heavy.tank.body(),
+                Some(heavy.pad.sled.body()),
+                Some(heavy.booster.body()),
+                heavy
+                    .tank
+                    .as_ref()
+                    .map(engine_rapier::thruster::PropellantTank::body),
             ]
+            .into_iter()
+            .flatten()
         }))
         .chain(
             terrain

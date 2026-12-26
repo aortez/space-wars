@@ -57,6 +57,10 @@ fn handles<'a>(
             (heavy.field_prep || heavy.sills[1].anchored(world))
                 .then_some(heavy.sills[1].timber.body.entity),
             heavy
+                .foundry
+                .as_ref()
+                .map(|foundry| foundry.hearth.timber.body.entity),
+            heavy
                 .pier
                 .anchored(world)
                 .then_some(heavy.pier.timber.body.entity),
@@ -73,12 +77,16 @@ fn handles<'a>(
         (heavy.flight.is_none() && !heavy.pad.sled_locked(world)).then_some(heavy.pad.sled)
     });
     let heavy_booster = terrain.heavy_launch.as_ref().and_then(|heavy| {
-        (heavy.flight.is_none() && !heavy.pad.mounted(world, &heavy.booster, &heavy.tank))
-            .then(|| heavy.booster.collider())
+        let mounted = heavy
+            .tank
+            .as_ref()
+            .is_some_and(|t| heavy.pad.mounted(world, &heavy.booster, t));
+        (heavy.flight.is_none() && !mounted).then(|| heavy.booster.collider())
     });
     let heavy_tank = terrain.heavy_launch.as_ref().and_then(|heavy| {
-        (heavy.flight.is_none() && !heavy.pad.mounted(world, &heavy.booster, &heavy.tank))
-            .then(|| heavy.tank.collider())
+        let tank = heavy.tank.as_ref()?;
+        (heavy.flight.is_none() && !heavy.pad.mounted(world, &heavy.booster, tank))
+            .then(|| tank.collider())
     });
     move |id| {
         if deck.is_some_and(|ids| ids.contains(&Some(id.entity)))

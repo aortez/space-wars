@@ -45,6 +45,7 @@ pub struct RendezvousLauncher {
     separate_pulse: bool,
     board_pulse: bool,
     burn_ticks: u32,
+    eva_ticks: u32,
     aboard_ticks: u32,
 }
 
@@ -67,6 +68,7 @@ impl RendezvousLauncher {
                 separate_pulse: false,
                 board_pulse: false,
                 burn_ticks: 0,
+                eva_ticks: 0,
                 aboard_ticks: 0,
             });
         }
@@ -77,6 +79,7 @@ impl RendezvousLauncher {
                 separate_pulse: false,
                 board_pulse: false,
                 burn_ticks: 0,
+                eva_ticks: 0,
                 aboard_ticks: 0,
             });
         }
@@ -88,6 +91,7 @@ impl RendezvousLauncher {
                     separate_pulse: false,
                     board_pulse: false,
                     burn_ticks: 0,
+                    eva_ticks: 0,
                     aboard_ticks: 0,
                 });
             }
@@ -103,6 +107,7 @@ impl RendezvousLauncher {
                 separate_pulse: false,
                 board_pulse: false,
                 burn_ticks: 0,
+                eva_ticks: 0,
                 aboard_ticks: 0,
             });
         }
@@ -123,6 +128,7 @@ impl RendezvousLauncher {
             separate_pulse: false,
             board_pulse: false,
             burn_ticks: 0,
+            eva_ticks: 0,
             aboard_ticks: 0,
         })
     }
@@ -320,6 +326,10 @@ impl RendezvousLauncher {
                 // matches the starship cleanly.
                 let _ = dist_to_ship;
                 if radius >= ship_r - 10.0
+                    || (obs.foundry.is_some()
+                        && radius >= 120.0
+                        && dist_to_ship <= 34.0
+                        && radial_vel <= 8.0)
                     || (radius >= ship_r - 26.0 && radial_vel <= 4.0)
                     || (radius >= 110.0 && radial_vel <= 1.0)
                 {
@@ -338,6 +348,7 @@ impl RendezvousLauncher {
             RendezvousStage::Separate => {
                 if !obs.harnessed {
                     self.stage = RendezvousStage::EvaApproach;
+                    self.eva_ticks = 0;
                     return self.eva_action(state, owner, planet_center, ship_vel);
                 }
                 self.separate_pulse = !self.separate_pulse;
@@ -356,6 +367,19 @@ impl RendezvousLauncher {
                     return Some(
                         SurfaceSortieAction {
                             interact_held: true,
+                            ..Default::default()
+                        }
+                        .with_launch(owner, false, false),
+                    );
+                }
+                self.eva_ticks = self.eva_ticks.saturating_add(1);
+                if obs.foundry.is_some() && self.eva_ticks <= 10 {
+                    // Immediate prograde separation burn clears the 300 kg
+                    // spent booster+tank stack before braking so the spent
+                    // stage can never rear-end the pilot in microgravity.
+                    return Some(
+                        SurfaceSortieAction {
+                            horizontal: 1.0,
                             ..Default::default()
                         }
                         .with_launch(owner, false, false),
