@@ -300,18 +300,22 @@ impl LiveBubbleBobbleBrain {
     fn reset_both(&mut self) {
         self.reset_seat(0);
         self.reset_seat(1);
+        self.adapter.reset_live_stage();
         self.play_tick = 0;
         self.handover_frames = 0;
     }
 
     fn next_buttons_pair(&mut self, state: &NesScenarioState) -> [ControllerButtons; 2] {
-        let machine = state.machine();
-        let ram = machine.bus().ram();
+        self.next_buttons_pair_from_ram(state.machine().bus().ram())
+    }
+
+    fn next_buttons_pair_from_ram(&mut self, ram: &[u8]) -> [ControllerButtons; 2] {
         if !bb_is_ram_in_game_session(ram) {
             self.reset_both();
             return [ControllerButtons::NONE; 2];
         }
         self.adapter.update_live_velocities(ram);
+        self.adapter.sync_live_stage_from_ram(ram);
         let gameplay_active = bb_is_ram_gameplay_active(ram);
         if !gameplay_active {
             let mut out = [ControllerButtons::NONE; 2];
@@ -341,11 +345,19 @@ impl LiveBubbleBobbleBrain {
                 if self.in_episode[seat] {
                     self.reset_seat(seat);
                 }
+                self.prev_lives[seat] = 0;
                 continue;
             }
-            if self.in_episode[seat]
-                && (bb_is_ram_seat_dying(ram, seat) || lives < self.prev_lives[seat])
-            {
+            // Gate unconditionally on non-dying state so a dying seat resets once
+            // and stays silent until its death animation completes.
+            if bb_is_ram_seat_dying(ram, seat) {
+                if self.in_episode[seat] {
+                    self.reset_seat(seat);
+                }
+                self.prev_lives[seat] = lives;
+                continue;
+            }
+            if self.in_episode[seat] && lives < self.prev_lives[seat] {
                 self.reset_seat(seat);
                 self.prev_lives[seat] = lives;
                 continue;
@@ -950,5 +962,73 @@ mod tests {
         // Human also grabs P2 Bob -> both seats manual.
         brain.yield_seat_to_human(1);
         assert_eq!(brain.active, [false, false]);
+    }
+
+    #[test]
+    fn bubble_bobble_live_brain_stays_silent_across_multi_frame_death_animation() {
+        use engine_common::brain_controls::BrainBinding;
+        use spacewars_ai::c3::C3Genome;
+        use std::sync::Arc;
+
+        let genome = Arc::new(C3Genome::random_for_binding(
+            23,
+            0,
+            BrainBinding::bubble_bobble(),
+        ));
+        let driver = LiveCreatureDriver::from_genome(
+            "bb-n3",
+            "BB N3",
+            genome,
+            BodyProfile::nes_bubble_bobble(),
+        )
+        .unwrap();
+        let mut brain = LiveBubbleBobbleBrain::new(driver);
+        brain.yield_seat_to_human(0); // Human P1 + Bot P2 co-op
+
+        let mut ram = [0_u8; 2048];
+        ram[0x0500..0x0800].fill(1);
+        ram[0x0012] = 1;
+        ram[0x0013] = 1;
+        ram[0x0014] = 1;
+        ram[0x0401] = 1;
+        ram[0x002e] = 3; // P1 alive
+        ram[0x0042] = 3; // P2 alive
+        ram[0x0200] = 192;
+        ram[0x0203] = 48;
+        ram[0x0208] = 192;
+        ram[0x020b] = 180;
+        ram[0x0068] = 1;
+        ram[0x0210] = 160;
+        ram[0x0213] = 128;
+
+        // Complete handover frames so P2 enters active episode.
+        for _ in 0..=engine_agent::nes_training::bubble_bobble::HANDOVER_FRAMES {
+            let _ = brain.next_buttons_pair_from_ram(&ram);
+        }
+        assert!(brain.in_episode[1], "P2 bot should enter episode");
+
+        // Trigger P2 death animation ($0045 = 0x80) while lives are still 3.
+        ram[0x0045] = 0x80;
+        for frame in 0..5 {
+            let btns = brain.next_buttons_pair_from_ram(&ram);
+            assert_eq!(
+                btns[1],
+                ControllerButtons::NONE,
+                "N3: P2 must stay silent on dying frame {frame}"
+            );
+            assert!(
+                !brain.in_episode[1],
+                "N3: P2 must not re-enter episode while dying flag is set (frame {frame})"
+            );
+        }
+
+        // Death animation finishes ($0045 = 0x00, lives = 2) -> P2 resumes cleanly.
+        ram[0x0045] = 0x00;
+        ram[0x0042] = 2;
+        let _ = brain.next_buttons_pair_from_ram(&ram);
+        assert!(
+            brain.in_episode[1],
+            "P2 must resume once death animation ends"
+        );
     }
 }

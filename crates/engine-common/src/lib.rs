@@ -4540,7 +4540,7 @@ impl NesBubbleBobbleCoursePattern {
             | Self::BbSecretRounds => 9_000, // 150 s
             Self::BbSuperDrunk => 9_000,             // 150 s
             Self::BbGauntlet10 => 36_000,            // 10 min
-            Self::BbFullRun => 54_000,               // 15 min cap matching store record budget
+            Self::BbFullRun => 180_000, // 50 min: ~62.5k mandatory stage transitions + combat & boss
         }
     }
 

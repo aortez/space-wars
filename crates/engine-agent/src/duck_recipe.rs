@@ -1025,9 +1025,16 @@ impl Visit {
             }
             CreatureTask::NesBubbleBobble => {
                 let valid_bb = |c: &BubbleBobbleControls| (-1000..=1000).contains(&c.move_x_milli);
-                let p2_ok = self.bb_p2_controls.is_empty()
-                    || (self.bb_p2_controls.len() == expected
-                        && self.bb_p2_controls.iter().all(valid_bb));
+                let expected_p2 = match self.case {
+                    CreatureCase::NesBubbleBobble(c)
+                        if c.two_player() && self.reference != Some(Reference::Scripted) =>
+                    {
+                        expected
+                    }
+                    _ => 0,
+                };
+                let p2_ok = self.bb_p2_controls.len() == expected_p2
+                    && self.bb_p2_controls.iter().all(valid_bb);
                 self.bb_controls.len() == expected
                     && self.controls.is_empty()
                     && self.crow_controls.is_empty()

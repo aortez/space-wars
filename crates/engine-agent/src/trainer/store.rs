@@ -28,10 +28,10 @@ pub(super) const MANIFEST: &str = "checkpoint.json";
 const HISTORY: &str = "generations.jsonl";
 const MAILBOX: &str = "pending-edit.json";
 const MANIFEST_LIMIT: usize = 1024 * 1024;
-/// Worst-case 60 Hz generation (three traces up to 54,000 ticks on Contra
-/// full-game episodes via compact packed controls, plus robust check) stays
-/// comfortably below 4 MiB.
-const RECORD_LIMIT: usize = 4 * 1024 * 1024;
+/// Worst-case 60 Hz generation (three traces up to 180,000 ticks on 2P Bubble
+/// Bobble Full Run episodes via compact packed controls, plus robust check)
+/// stays comfortably below 8 MiB.
+const RECORD_LIMIT: usize = 8 * 1024 * 1024;
 const MODEL_LIMIT: usize = 2 * 1024 * 1024;
 const NES_STATE_LIMIT: usize = 8 * 1024 * 1024;
 pub(super) const CHECKPOINT_VERSION: u32 = 1;
@@ -945,7 +945,7 @@ mod tests {
     }
 
     #[test]
-    fn worst_case_54000_tick_2p_bb_generation_fits_record_limit_and_contract_matches_binding() {
+    fn worst_case_180000_tick_2p_bb_generation_fits_record_limit_and_contract_matches_binding() {
         use crate::{creature_task::CreatureCase, nes_training::NesBubbleBobbleCase};
         use engine_common::{NesBubbleBobbleCoursePattern, brain_controls::BubbleBobbleControls};
 
@@ -959,7 +959,7 @@ mod tests {
             false,
         ));
         let ticks = NesBubbleBobbleCoursePattern::BbFullRun.visit_ticks();
-        assert_eq!(ticks, 54_000);
+        assert_eq!(ticks, 180_000);
         let control_count = ticks.div_ceil(u64::from(DECISION_TICKS)) as usize;
         let progress = DuckProgress {
             tick: ticks,
@@ -1051,7 +1051,7 @@ mod tests {
         let bytes = serde_json::to_vec(&record).unwrap();
         assert!(
             bytes.len() <= RECORD_LIMIT,
-            "worst-case 54,000-tick 2P Bubble Bobble generation ({} bytes) exceeded RECORD_LIMIT ({RECORD_LIMIT})",
+            "worst-case 180,000-tick 2P Bubble Bobble generation ({} bytes) exceeded RECORD_LIMIT ({RECORD_LIMIT})",
             bytes.len()
         );
         assert!(

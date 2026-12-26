@@ -1375,10 +1375,10 @@ impl Playback {
             .filter(|src| is_dual_seat_replay(src) && self.case == src.case)
             .cloned();
         let task = self.case.task();
+        let count = (target_tick / u64::from(DECISION_TICKS)) as usize;
         let controls_prefix: Vec<CreatureAction> = if recorded.is_some() {
             Vec::new()
         } else {
-            let count = (target_tick / u64::from(DECISION_TICKS)) as usize;
             (0..count)
                 .map(|i| {
                     self.applied_controls
@@ -1386,6 +1386,17 @@ impl Playback {
                         .copied()
                         .unwrap_or_else(|| CreatureAction::neutral_for(task))
                 })
+                .collect()
+        };
+        let partner_prefix: Vec<Option<CreatureAction>> = if recorded
+            .as_deref()
+            .is_some_and(|r| r.is_bubble_bobble_dual_seat())
+            || dual_source.is_some()
+        {
+            Vec::new()
+        } else {
+            (0..count)
+                .map(|i| self.applied_partner_controls.get(i).copied().flatten())
                 .collect()
         };
         let attr_rom = self.smb_rom.clone();
@@ -1426,16 +1437,22 @@ impl Playback {
                                 .copied()
                                 .unwrap_or_else(|| CreatureAction::neutral_for(case.task()))
                         };
-                        if step_playback_episode(
-                            &mut ep,
-                            action,
-                            dual_source
-                                .as_deref()
-                                .and_then(|src| enemy_action_at(src, t)),
-                            true,
-                        )
-                        .outcome
-                        .is_some()
+                        let partner_action = if let Some(src) = recorded
+                            .as_deref()
+                            .filter(|s| s.is_bubble_bobble_dual_seat())
+                        {
+                            Some(CreatureAction::BubbleBobble(src.partner_bb_control_at(t)))
+                        } else if let Some(src) = dual_source.as_deref() {
+                            enemy_action_at(src, t)
+                        } else {
+                            partner_prefix
+                                .get((t / u64::from(DECISION_TICKS)) as usize)
+                                .copied()
+                                .flatten()
+                        };
+                        if step_playback_episode(&mut ep, action, partner_action, true)
+                            .outcome
+                            .is_some()
                         {
                             return Err("Episode ended before target tick".into());
                         }
@@ -2533,5 +2550,92 @@ mod tests {
         tx.send(Ok((None, None))).unwrap();
         assert_eq!(player.available_steps(), DECISION_TICKS as usize);
         assert_eq!(player.applied_controls[1], d0_action);
+    }
+
+    #[test]
+    #[ignore = "Requires external local US NTSC Bubble Bobble.nes ROM"]
+    fn bubble_bobble_2p_deferred_attribution_matches_live_paired_observation() {
+        use engine_agent::nes_training::{NesBubbleBobbleCase, bubble_bobble};
+        use engine_common::{NesBubbleBobbleCoursePattern, brain_controls::BrainBinding};
+
+        let rom = bubble_bobble::resolve_rom().expect("local Bubble Bobble.nes ROM available");
+        let seed_2p = (1..10_000_u64)
+            .find(|&s| NesBubbleBobbleCoursePattern::BbRound1.start_two_player(s))
+            .expect("2P seed");
+        let case = CreatureCase::NesBubbleBobble(NesBubbleBobbleCase::seeded(
+            seed_2p,
+            NesBubbleBobbleCoursePattern::BbRound1,
+            false,
+        ));
+        let genome = Arc::new(C3Genome::random_for_binding(
+            19,
+            0,
+            BrainBinding::bubble_bobble(),
+        ));
+
+        for lesion in [C3Lesion::None, C3Lesion::NoMemory] {
+            let inspect = Arc::new(AtomicBool::new(false));
+            let mut deferred = Playback::new_live_with_rom(
+                "bb-deferred".into(),
+                1,
+                Arc::clone(&genome),
+                case,
+                lesion,
+                Arc::clone(&inspect),
+                Some(Arc::clone(&rom)),
+            )
+            .unwrap();
+            let mut eager = Playback::new_live_with_rom(
+                "bb-eager".into(),
+                1,
+                Arc::clone(&genome),
+                case,
+                lesion,
+                Arc::new(AtomicBool::new(true)),
+                Some(Arc::clone(&rom)),
+            )
+            .unwrap();
+
+            let target = 85_u64;
+            deferred.request_seek(target);
+            eager.request_seek(target);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while (deferred.has_pending_navigation() || eager.has_pending_navigation())
+                && std::time::Instant::now() < deadline
+            {
+                let _ = deferred.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+                let _ = eager.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(deferred.current_tick(), target);
+            assert_eq!(eager.current_tick(), target);
+
+            // Trigger deferred attribution on the stopped 2P frame.
+            inspect.store(true, Ordering::Relaxed);
+            while deferred.decision().and_then(|d| d.attribution).is_none()
+                && std::time::Instant::now() < deadline
+            {
+                deferred.request_current_attribution();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let d_attr = deferred
+                .decision()
+                .and_then(|d| d.attribution)
+                .expect("deferred attribution populated");
+            let e_attr = eager
+                .decision()
+                .and_then(|d| d.attribution)
+                .expect("eager attribution populated");
+            let mut max_diff = 0.0_f32;
+            for p in 0..8 {
+                for a in 0..3 {
+                    max_diff = max_diff.max((d_attr[p][a] - e_attr[p][a]).abs());
+                }
+            }
+            assert!(
+                max_diff < 1e-6,
+                "N1 regression ({lesion:?}): deferred 2P attribution diverged from paired observation by {max_diff}"
+            );
+        }
     }
 }

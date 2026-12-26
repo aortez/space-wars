@@ -476,6 +476,68 @@ fn player_oam_base(seat: usize) -> usize {
     if seat == 0 { OAM_P1_BASE } else { OAM_P2_BASE }
 }
 
+/// Returns true when `seat` (`0` = P1 Bub, `1` = P2 Bob) is alive, non-dying,
+/// and present in the arena.
+///
+/// Note: A living player falling through a floor wrap opening legitimately
+/// crosses `OAM Y == 0xF4` (244) with `X` in the arena (`16..=224`). Only
+/// inactive/hidden seats have `lives == 0`, the dying flag (`$80`), or the
+/// cleared OAM sentinel `(X=0, Y=0xF4)`.
+#[inline]
+pub fn is_player_present(ram: &[u8], seat: usize) -> bool {
+    if ram.len() < 0x0800 {
+        return false;
+    }
+    let seat = seat.min(1);
+    let base = player_ram_base(seat);
+    let oam = player_oam_base(seat);
+    ram[base + PLAYER_OFF_LIVES] > 0
+        && (ram[base + PLAYER_OFF_VSTATE] & PLAYER_VSTATE_DYING) == 0
+        && !(ram[oam] == OAM_OFFSCREEN_Y && ram[oam + 3] == 0)
+}
+
+/// Exact US NTSC Bubble Bobble ROM tile lookup matching `$D0BE..$D11D`.
+///
+/// Screen rows `32..224` index `$0500..$07FF` directly (`row = (y - 32) / 8`,
+/// `col = x / 8`). Out-of-range Y coordinates (`y < 32` or `y >= 224`) fall
+/// back at `$D107` to bottom row 23 (`$07E0 + col`).
+#[inline]
+pub fn rom_tile_at(ram: &[u8], screen_x: u8, screen_y: u8) -> u8 {
+    let col = usize::from(screen_x >> 3);
+    let row = if (32..224).contains(&screen_y) {
+        usize::from((screen_y - 32) >> 3)
+    } else {
+        BB_GRID_ROWS - 1
+    };
+    ram[ADDR_TILE_MAP + row * BB_GRID_COLS + col]
+}
+
+/// True when Super Drunk is currently vulnerable inside the giant bubble (`$006D == 2`, `HP == 0`).
+/// Distinguishes the giant bubble from Super Drunk's intro (`$006D == 0x0F`, `HP == 60`).
+#[inline]
+pub fn is_boss_in_giant_bubble(ram: &[u8]) -> bool {
+    ram.len() >= 0x0800
+        && ram[ADDR_BOSS_MODE] != 0
+        && ram[ADDR_BOSS_HP] == 0
+        && ram[ADDR_BOSS_PHASE] == 2
+}
+
+/// True once Super Drunk has entered the giant bubble or popped animation (`$006D` in `2..=4`, `HP == 0`).
+#[inline]
+fn is_boss_popped_or_giant(ram: &[u8]) -> bool {
+    ram.len() >= 0x0800
+        && ram[ADDR_BOSS_MODE] != 0
+        && ram[ADDR_BOSS_HP] == 0
+        && matches!(ram[ADDR_BOSS_PHASE], 2..=4)
+}
+
+const BB_MENU_WAIT_FRAMES: [usize; 4] = [0, 7, 15, 23];
+
+#[inline]
+fn bb_phase_bucket(seed: u64, variant: u8) -> u8 {
+    (((seed as u8) & 1) << 1) | (variant & 1)
+}
+
 /// Returns true when the Bubble Bobble ROM is in an active game session
 /// (at least one player has lives remaining and player task is initialized).
 pub fn is_ram_in_game_session(ram: &[u8]) -> bool {
@@ -543,7 +605,7 @@ fn nearest_dist_sq(origin: Vec2, target: Vec2) -> f32 {
 fn compute_dynamic_goal(ram: &[u8], seat: usize) -> DynamicGoal {
     let p_base = player_ram_base(seat);
     let p_oam = player_oam_base(seat);
-    let self_pos = if ram[p_oam] != OAM_OFFSCREEN_Y {
+    let self_pos = if is_player_present(ram, seat) {
         screen_to_world_center(ram[p_oam + 3], ram[p_oam])
     } else {
         Vec2::new(128.0, 48.0)
@@ -583,7 +645,7 @@ fn compute_dynamic_goal(ram: &[u8], seat: usize) -> DynamicGoal {
         } else {
             Vec2::new(128.0, 128.0)
         };
-        let boss_bubbled = ram[ADDR_BOSS_PHASE] == 2;
+        let boss_bubbled = is_boss_in_giant_bubble(ram);
         return DynamicGoal {
             world_pos: boss_pos,
             is_pop_or_pickup: boss_bubbled,
@@ -731,8 +793,7 @@ impl VelocityTracker {
         }
         for seat in 0..2 {
             let oam = player_oam_base(seat);
-            let p_base = player_ram_base(seat);
-            let next = (ram[p_base + PLAYER_OFF_LIVES] > 0 && ram[oam] != OAM_OFFSCREEN_Y)
+            let next = is_player_present(ram, seat)
                 .then(|| screen_to_world_center(ram[oam + 3], ram[oam]));
             Self::update_slot(&mut self.player_pos[seat], &mut self.player_vel[seat], next);
         }
@@ -830,6 +891,7 @@ pub struct BubbleBobbleAdapter {
     best_points: u32,
     best_milestone_points: u32,
     stall_active_ticks: u64,
+    live_stage_initialized: bool,
     velocities: VelocityTracker,
 }
 
@@ -863,12 +925,21 @@ impl BubbleBobbleAdapter {
             best_points: 0,
             best_milestone_points: 0,
             stall_active_ticks: 0,
+            live_stage_initialized: false,
             velocities: VelocityTracker::default(),
         }
     }
 
     pub const fn pattern(&self) -> NesBubbleBobbleCoursePattern {
         self.pattern
+    }
+
+    #[inline]
+    const fn requires_boss_victory(&self) -> bool {
+        matches!(
+            self.pattern,
+            NesBubbleBobbleCoursePattern::BbSuperDrunk | NesBubbleBobbleCoursePattern::BbFullRun
+        )
     }
 
     /// Creates a lightweight live-play adapter for `engine-client` NES scenario.
@@ -881,6 +952,42 @@ impl BubbleBobbleAdapter {
             },
             0,
         )
+    }
+
+    /// Resets live-play stage metadata (call on title screen / game over).
+    pub fn reset_live_stage(&mut self) {
+        self.live_stage_initialized = false;
+        self.velocities = VelocityTracker::default();
+    }
+
+    /// Keeps stage-specific observation denominators (`stage_initial_enemies`,
+    /// `initial_hurry_timer`, `boss_initial_hp`) in parity with training across
+    /// round and Super Drunk transitions during live play.
+    pub fn sync_live_stage_from_ram(&mut self, ram: &[u8]) {
+        if ram.len() < 0x0800 || !is_ram_gameplay_active(ram) {
+            return;
+        }
+        let ram_boss = ram[ADDR_BOSS_MODE] != 0;
+        let ram_round = ram[ADDR_ROUND].max(1);
+        let stage_changed = !self.live_stage_initialized
+            || ram_boss != self.in_boss
+            || (!ram_boss && ram_round != self.current_round);
+        if stage_changed {
+            let ready = if ram_boss {
+                ram[ADDR_BOSS_HP] > 0
+            } else {
+                ram[ADDR_ENEMY_SPAWN_COUNT] > 0 || Self::count_enemy_slots(ram).0 > 0
+            };
+            if ready {
+                self.init_stage_state_from_ram(ram);
+                self.live_stage_initialized = true;
+            }
+        } else if !ram_boss {
+            let (present, _, _, _) = Self::count_enemy_slots(ram);
+            if present > self.stage_initial_enemies {
+                self.stage_initial_enemies = present;
+            }
+        }
     }
 
     pub fn update_live_velocities(&mut self, ram: &[u8]) {
@@ -947,11 +1054,10 @@ impl BubbleBobbleAdapter {
         let mut best_dist = f32::INFINITY;
         let seats = if self.two_player { 2 } else { 1 };
         for seat in 0..seats {
-            let oam = player_oam_base(seat);
-            let p_base = player_ram_base(seat);
-            if ram[p_base + PLAYER_OFF_LIVES] == 0 || ram[oam] == OAM_OFFSCREEN_Y {
+            if !is_player_present(ram, seat) {
                 continue;
             }
+            let oam = player_oam_base(seat);
             let pos = screen_to_world_center(ram[oam + 3], ram[oam]);
             let goal = compute_dynamic_goal(ram, seat);
             let d = (goal.world_pos - pos).length();
@@ -1010,7 +1116,6 @@ impl BubbleBobbleAdapter {
         let other_seat = 1 - seat;
         let p_base = player_ram_base(seat);
         let p_oam = player_oam_base(seat);
-        let o_base = player_ram_base(other_seat);
         let o_oam = player_oam_base(other_seat);
 
         // 1. Build 24×32 solid tile bitmask grid directly from $0500..$07FF.
@@ -1036,7 +1141,7 @@ impl BubbleBobbleAdapter {
         };
 
         // 2. Observing dragon kinematics and body state.
-        let origin = if ram[p_oam] != OAM_OFFSCREEN_Y {
+        let origin = if is_player_present(ram, seat) {
             screen_to_world_center(ram[p_oam + 3], ram[p_oam])
         } else {
             Vec2::new(128.0, 48.0)
@@ -1054,10 +1159,12 @@ impl BubbleBobbleAdapter {
         let on_bubble = ram[p_base + PLAYER_OFF_ON_BUBBLE] != 0;
         let invuln = ram[p_base + PLAYER_OFF_INVULN];
 
-        // Local tile airflow under player center.
-        let tile_col = ((ram[p_oam + 3].saturating_add(8)) / 8).min(31) as usize;
-        let tile_row = (ram[p_oam].saturating_add(8).saturating_sub(32) / 8).min(23) as usize;
-        let local_tile = ram[ADDR_TILE_MAP + tile_row * BB_GRID_COLS + tile_col];
+        // Local tile airflow under player center matching ROM $D0BE..$D11D.
+        let local_tile = rom_tile_at(
+            ram,
+            ram[p_oam + 3].wrapping_add(8),
+            ram[p_oam].wrapping_add(8),
+        );
         let (airflow_x, airflow_y) = tile_airflow_dir(local_tile);
 
         // 3. Gather polar objects (hazards, trapped enemies, floating bubbles, pickups).
@@ -1072,7 +1179,7 @@ impl BubbleBobbleAdapter {
             if ram[OAM_BOSS_CENTER] != OAM_OFFSCREEN_Y && ram[ADDR_BOSS_VICTORY] == 0 {
                 let bpos = screen_to_world_center(ram[OAM_BOSS_CENTER + 3], ram[OAM_BOSS_CENTER]);
                 let bvel = velocities.map_or(Vec2::ZERO, |v| v.boss_vel);
-                let in_giant_bubble = ram[ADDR_BOSS_PHASE] == 2;
+                let in_giant_bubble = is_boss_in_giant_bubble(ram);
                 objects.push(NesObject {
                     kind: if in_giant_bubble {
                         ObjectKind::ClockExit
@@ -1309,7 +1416,11 @@ impl BubbleBobbleAdapter {
         let (trapped_ratio, remaining_ratio) = if boss_mode {
             let max_hp = f32::from(boss_initial_hp.max(1));
             let hp_frac = (f32::from(ram[ADDR_BOSS_HP]) / max_hp).clamp(0.0, 1.0);
-            let trapped_flag = if ram[ADDR_BOSS_PHASE] == 2 { 1.0 } else { 0.0 };
+            let trapped_flag = if is_boss_in_giant_bubble(ram) {
+                1.0
+            } else {
+                0.0
+            };
             (trapped_flag, hp_frac)
         } else {
             (
@@ -1326,9 +1437,7 @@ impl BubbleBobbleAdapter {
             (1.0 - f32::from(ram[ADDR_HURRY_TIMER]) / init_h).clamp(0.0, 1.0)
         };
 
-        let partner_alive = ram[o_base + PLAYER_OFF_LIVES] > 0
-            && ram[o_oam] != OAM_OFFSCREEN_Y
-            && (ram[o_base + PLAYER_OFF_VSTATE] & PLAYER_VSTATE_DYING) == 0;
+        let partner_alive = is_player_present(ram, other_seat);
         let sensor_range = DISTANCE_SCALE * BUBBLE_BOBBLE_BODY_LENGTH_PX;
         let (partner_dx, partner_dy) = if partner_alive {
             let p_pos = screen_to_world_center(ram[o_oam + 3], ram[o_oam]);
@@ -1378,6 +1487,12 @@ impl BubbleBobbleAdapter {
         prev_controls: BubbleBobbleControls,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
+        if ram.len() < 0x0800 {
+            return Err("Bubble Bobble RAM buffer too small");
+        }
+        if self.live_stage_initialized {
+            return self.encode_ram_into(ram, seat, 0, prev_controls, out);
+        }
         let boss_mode = ram[ADDR_BOSS_MODE] != 0;
         let init_enemies = if boss_mode {
             1
@@ -1391,8 +1506,12 @@ impl BubbleBobbleAdapter {
             prev_controls,
             30.0,
             init_enemies,
-            30,
-            SUPER_DRUNK_DEFAULT_HP,
+            ram[ADDR_HURRY_TIMER].max(1),
+            if boss_mode {
+                ram[ADDR_BOSS_HP].max(1)
+            } else {
+                SUPER_DRUNK_DEFAULT_HP
+            },
             Some(&self.velocities),
             out,
         )
@@ -1433,15 +1552,64 @@ impl BubbleBobbleAdapter {
         }
     }
 
+    fn current_stage_milestone_points(&self) -> u32 {
+        let pts = self.current_stage_points();
+        let approach_only = if self.in_boss {
+            !self.boss_grabbed_potion
+        } else {
+            self.stage_ever_trapped_mask == 0 && self.stage_best_killed == 0
+        };
+        if approach_only {
+            pts.saturating_sub(self.stage_best_approach_pts)
+        } else {
+            pts
+        }
+    }
+
+    /// Uncapped cumulative milestone points used solely for stall-timer resets so
+    /// extended Crystal Ball secret rounds (`A0–B2`) continue resetting the stall
+    /// clock on real combat milestones without inflating Full Run boss score.
+    fn raw_milestone_points(&self) -> u32 {
+        u32::from(self.stages_cleared)
+            .saturating_mul(BB_STAGE_POINTS)
+            .saturating_add(self.current_stage_milestone_points())
+    }
+
+    /// Scored progress points mapped onto the tier's `stages_to_clear` scale.
+    /// For boss-ending tiers (`BbSuperDrunk`, `BbFullRun`), non-boss clears cap at
+    /// `(stages_to_clear - 1) * BB_STAGE_POINTS` (even when taking the Round 99
+    /// Crystal Ball into `A0–B2`) so Super Drunk combat always earns strictly more
+    /// progress and only confirmed boss victory (`$0072 != 0`) reaches 100%.
     fn total_points(&self) -> u32 {
+        let target_total = u32::from(self.stages_to_clear.max(1)) * BB_STAGE_POINTS;
+        if self.requires_boss_victory() {
+            if self.boss_defeated {
+                return target_total;
+            }
+            let pre_boss_cap = u32::from(self.stages_to_clear.saturating_sub(1)) * BB_STAGE_POINTS;
+            if self.in_boss {
+                return pre_boss_cap
+                    .saturating_add(self.current_stage_points())
+                    .min(target_total.saturating_sub(50));
+            }
+            return u32::from(self.stages_cleared)
+                .saturating_mul(BB_STAGE_POINTS)
+                .saturating_add(self.current_stage_points())
+                .min(pre_boss_cap);
+        }
         u32::from(self.stages_cleared)
             .saturating_mul(BB_STAGE_POINTS)
             .saturating_add(self.current_stage_points())
+            .min(target_total)
     }
 
     fn compute_progress(&self, tick: u64, outcome: Option<ClockDuckOutcome>) -> DuckProgress {
         let target_total = u32::from(self.stages_to_clear.max(1)) * BB_STAGE_POINTS;
-        let total = self.best_points.max(self.total_points()).min(target_total);
+        let total = if outcome == Some(ClockDuckOutcome::Exited) {
+            target_total
+        } else {
+            self.best_points.max(self.total_points()).min(target_total)
+        };
         let crossings = total / BB_ZONE_POINTS;
         let rem = total % BB_ZONE_POINTS;
         let crossing_cleared = rem / BB_SUB_MILESTONE_POINTS;
@@ -1472,6 +1640,7 @@ impl BubbleBobbleAdapter {
         self.best_points = 0;
         self.best_milestone_points = 0;
         self.stall_active_ticks = 0;
+        self.live_stage_initialized = true;
         self.velocities.reset_from_ram(ram);
     }
 
@@ -1493,27 +1662,25 @@ impl BubbleBobbleAdapter {
             return self.compute_progress(tick, Some(ClockDuckOutcome::Fell));
         }
 
-        // 3. Detect transitions into next round or Super Drunk boss.
+        // 3. Detect transitions into next round (including Round 99 Crystal Ball door
+        //    into A0, which transitions while gameplay is inactive) or Super Drunk boss.
         let active = is_ram_gameplay_active(ram);
         let ram_boss = ram[ADDR_BOSS_MODE] != 0;
         if ram_boss && !self.in_boss {
-            if self.stage_clear_pending {
-                self.stages_cleared = self.stages_cleared.saturating_add(1);
-            }
+            self.stages_cleared = self.stages_cleared.saturating_add(1);
             self.init_stage_state_from_ram(ram);
             self.stall_active_ticks = 0;
-            if self.stages_cleared >= self.stages_to_clear {
+            if !self.requires_boss_victory() && self.stages_cleared >= self.stages_to_clear {
                 self.best_points = self.best_points.max(self.total_points());
                 return self.compute_progress(tick, Some(ClockDuckOutcome::Exited));
             }
         } else if !ram_boss && active {
             let ram_round = ram[ADDR_ROUND].max(1);
-            if self.stage_clear_pending
-                && ram_round != self.current_round
+            if ram_round != self.current_round
                 && (ram[ADDR_ENEMY_SPAWN_COUNT] > 0 || Self::count_enemy_slots(ram).0 > 0)
             {
                 self.stages_cleared = self.stages_cleared.saturating_add(1);
-                if self.stages_cleared >= self.stages_to_clear {
+                if !self.requires_boss_victory() && self.stages_cleared >= self.stages_to_clear {
                     self.stage_clear_pending = false;
                     self.best_points = self
                         .best_points
@@ -1530,7 +1697,10 @@ impl BubbleBobbleAdapter {
         if self.in_boss {
             if ram[ADDR_BOSS_VICTORY] != 0 {
                 self.boss_defeated = true;
-                self.stages_cleared = self.stages_cleared.saturating_add(1);
+                self.stages_cleared = self
+                    .stages_cleared
+                    .saturating_add(1)
+                    .max(self.stages_to_clear);
                 self.best_points = self.best_points.max(self.total_points());
                 return self.compute_progress(tick, Some(ClockDuckOutcome::Exited));
             }
@@ -1545,7 +1715,9 @@ impl BubbleBobbleAdapter {
             if damage > self.boss_best_damage {
                 self.boss_best_damage = damage;
             }
-            if ram[ADDR_BOSS_PHASE] >= 2 {
+            // Exact giant-bubble / pop check (HP == 0 and phase 2..=4); never triggers
+            // on Super Drunk's intro phase (`$006D == 0x0F`, `HP == 60`).
+            if is_boss_popped_or_giant(ram) {
                 self.boss_reached_giant_bubble = true;
             }
             if !self.boss_grabbed_potion {
@@ -1573,7 +1745,9 @@ impl BubbleBobbleAdapter {
             if alive == 0 && self.stage_initial_enemies > 0 {
                 self.stage_clear_pending = true;
                 self.stall_active_ticks = 0;
-                if self.stages_cleared.saturating_add(1) >= self.stages_to_clear {
+                if !self.requires_boss_victory()
+                    && self.stages_cleared.saturating_add(1) >= self.stages_to_clear
+                {
                     self.stages_cleared = self.stages_cleared.saturating_add(1);
                     self.best_points = self
                         .best_points
@@ -1587,17 +1761,7 @@ impl BubbleBobbleAdapter {
         if current_total > self.best_points {
             self.best_points = current_total;
         }
-        let milestone_now = current_total.saturating_sub(if self.in_boss {
-            if self.boss_grabbed_potion {
-                0
-            } else {
-                self.stage_best_approach_pts
-            }
-        } else if self.stage_ever_trapped_mask == 0 && self.stage_best_killed == 0 {
-            self.stage_best_approach_pts
-        } else {
-            0
-        });
+        let milestone_now = self.raw_milestone_points();
         if milestone_now > prev_milestone {
             self.best_milestone_points = milestone_now;
             self.stall_active_ticks = 0;
@@ -1674,8 +1838,10 @@ impl NesGameAdapter for BubbleBobbleAdapter {
         self.two_player
     }
 
-    fn boot_cache_key(&self, _seed: u64, _variant: u8) -> u64 {
-        (u64::from(self.start_round) << 1) | u64::from(self.two_player)
+    fn boot_cache_key(&self, seed: u64, variant: u8) -> u64 {
+        (u64::from(self.start_round) << 3)
+            | (u64::from(self.two_player) << 2)
+            | u64::from(bb_phase_bucket(seed, variant))
     }
 
     fn controls_to_buttons(&self, action: CreatureAction) -> ControllerButtons {
@@ -1695,8 +1861,8 @@ impl NesGameAdapter for BubbleBobbleAdapter {
     fn boot_to_gameplay(
         &self,
         machine: &mut NesMachine,
-        _seed: u64,
-        _variant: u8,
+        seed: u64,
+        variant: u8,
     ) -> Result<(), String> {
         let mut seq = 1_u64;
         let mut step_btn = |m: &mut NesMachine, btn: ControllerButtons| -> Result<(), String> {
@@ -1747,6 +1913,13 @@ impl NesGameAdapter for BubbleBobbleAdapter {
             return Err(format!(
                 "Bubble Bobble boot failed to select menu cursor {desired_cursor}"
             ));
+        }
+
+        // Deterministic menu timing offset so Phase A (`variant=0`) and Phase B
+        // (`variant=1`) enter gameplay on distinct frame-counter / PRNG phases.
+        let wait_frames = BB_MENU_WAIT_FRAMES[usize::from(bb_phase_bucket(seed, variant))];
+        for _ in 0..wait_frames {
+            step_btn(machine, ControllerButtons::NONE)?;
         }
 
         // 3. Press Start to launch game. $CA2F sets $2E = 3 (and $42 = 3 in 2P)
@@ -1882,7 +2055,7 @@ impl NesGameAdapter for BubbleBobbleAdapter {
 
     fn tick_sample(&self, machine: &NesMachine) -> Option<CreatureTickSample> {
         let ram = machine.bus().ram();
-        if ram.len() < 0x0800 || ram[OAM_P1_BASE] == OAM_OFFSCREEN_Y {
+        if !is_player_present(ram, 0) {
             return None;
         }
         let origin = screen_to_world_center(ram[OAM_P1_BASE + 3], ram[OAM_P1_BASE]);
@@ -1911,10 +2084,10 @@ impl NesGameAdapter for BubbleBobbleAdapter {
             return CreatureAction::BubbleBobble(BubbleBobbleControls::default());
         }
         let seat = if self.two_player { seat.min(1) } else { 0 };
-        let oam = player_oam_base(seat);
-        if ram[oam] == OAM_OFFSCREEN_Y {
+        if !is_player_present(ram, seat) {
             return CreatureAction::BubbleBobble(BubbleBobbleControls::default());
         }
+        let oam = player_oam_base(seat);
         let pos = screen_to_world_center(ram[oam + 3], ram[oam]);
         let goal = compute_dynamic_goal(ram, seat);
         let dx = goal.world_pos.x - pos.x;
