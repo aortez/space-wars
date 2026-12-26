@@ -9,7 +9,7 @@ fn living(o: &GrassObservation) -> usize {
 }
 
 // An identical physical world, including the soil. Only tissue is absent.
-fn bare(game: &SurfaceSortieState) -> SurfaceSortieState {
+pub(super) fn bare(game: &SurfaceSortieState) -> SurfaceSortieState {
     let mut plain = game.clone();
     plain.grass = None;
     plain.world.grass_damage = None;
@@ -128,7 +128,7 @@ fn walking_through_the_bed_matches_bare_ground() {
     assert_eq!((living(&o), o.damage.presses), (7, 0));
 }
 
-fn rock(game: &mut SurfaceSortieState, point: Vec2) {
+pub(super) fn rock(game: &mut SurfaceSortieState, point: Vec2) {
     game.world.debris.push(DebrisState::new(
         DebrisKind::Asteroid,
         point,
@@ -142,7 +142,7 @@ fn rock(game: &mut SurfaceSortieState, point: Vec2) {
 
 // Drive the ordinary active-beam resolution directly so the beam can skim
 // the whole row without embedding the firing ship's wings in the surface.
-fn pulse(game: &mut SurfaceSortieState, head: Vec2, right: Vec2) -> Vec<LaserHit> {
+pub(super) fn pulse(game: &mut SurfaceSortieState, head: Vec2, right: Vec2) -> Vec<LaserHit> {
     game.world.ships[0].laser_beam = Some(LaserBeamState {
         head,
         direction: right,
@@ -189,7 +189,7 @@ fn laser_shares_one_pulse_and_keeps_its_solid_target_and_endpoint() {
     assert!(game.grass_observation().unwrap().tissues.is_empty());
 }
 
-fn shell(game: &mut SurfaceSortieState, at: Vec2, velocity: Vec2) {
+pub(super) fn shell(game: &mut SurfaceSortieState, at: Vec2, velocity: Vec2) {
     game.world
         .debris
         .push(DebrisState::new_shell(0, game.world.tick, at, velocity, 0.));

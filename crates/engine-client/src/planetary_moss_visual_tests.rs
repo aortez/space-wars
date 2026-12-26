@@ -113,3 +113,59 @@ fn rotating_moss_and_grass_share_the_planet_and_sun() {
         assert_eq!(bed, state.grass_observation().unwrap());
     }
 }
+
+#[test]
+fn a_tank_flattens_exposed_moss_and_grass_on_the_rotating_bed() {
+    use engine_core::plants::Role;
+    use scenario_spacewars::tanks::TankCommand;
+
+    let frames = std::env::var_os("SPACEWARS_MOSS_DAMAGE_FRAMES").map(std::path::PathBuf::from);
+    if let Some(dir) = &frames {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut state = SurfaceSortieScenario::init_moss_fixture(1, None).unwrap();
+    let dt = Duration::from_nanos(16_666_667);
+    for _ in 0..1800 {
+        SurfaceSortieScenario::step(&mut state, &[], dt);
+    }
+    let tank = state.place_grass_tank(-5.).unwrap();
+    let mut index = 0;
+    for tick in 0..=900 {
+        if tick > 0 {
+            let driving = (61..=260).contains(&tick);
+            assert!(state.command_grass_tank(
+                tank,
+                TankCommand {
+                    drive: if driving { 1. } else { 0. },
+                    brake: !driving,
+                    ..Default::default()
+                }
+            ));
+            SurfaceSortieScenario::step(&mut state, &[], dt);
+        }
+        let checkpoint = matches!(tick, 60 | 300 | 900);
+        if !checkpoint && (frames.is_none() || tick % (if tick <= 300 { 2 } else { 6 }) != 0) {
+            continue;
+        }
+        let bed = state.grass_observation().unwrap();
+        let center = bed.position + bed.up * 1.15;
+        let mut camera = Camera2::new(RenderPoint::new(center.x, center.y), 9.8);
+        camera.rotation = Camera2::rotation_for_up(bed.up.x, bed.up.y);
+        let frame = SurfaceSortieScenario::player_frame_with_camera(&state, 0, camera, None);
+        let image = raster(&frame, Viewport::new(960., 540.));
+        if checkpoint {
+            let dead = |role| bed.tissues.iter().any(|t| t.role == role && t.health == 0);
+            assert_eq!(dead(Role::Moss), tick == 300);
+            assert_eq!(dead(Role::Shoot), tick == 300);
+            assert_eq!(bed, state.grass_observation().unwrap());
+        }
+        if let Some(dir) = &frames {
+            write_png(&dir.join(format!("tank-{index:03}.png")), &image);
+            println!(
+                "tank {index} {tick} {} {}",
+                bed.damage.failures, bed.retired
+            );
+            index += 1;
+        }
+    }
+}

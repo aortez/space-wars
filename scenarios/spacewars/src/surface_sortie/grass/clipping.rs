@@ -65,6 +65,7 @@ impl Clipping {
         world: &SpacewarsState,
         poses: &mut BTreeMap<u64, Pose>,
         dt: f32,
+        reach: f32,
         gravity: impl FnOnce(Vec2) -> Vec2,
     ) {
         let old = poses[&self.members[0]];
@@ -81,11 +82,15 @@ impl Clipping {
                 up: old.up.rotate_radians(old.spin * dt).normalized(),
             };
             let physics = &world.physics.world;
+            // A cushion's sample is above its foot. Sweep the foot, so a
+            // landed clipping remains visible and vulnerable on the ground.
+            let start = old.position - old.up * reach;
+            let path = delta + (old.up - p.up) * reach;
             if let Some(hit) = physics.cast_ray_keeping(
-                old.position,
-                delta,
+                start,
+                path,
                 RayCastOptions {
-                    max_distance: delta.length(),
+                    max_distance: path.length(),
                     ..Default::default()
                 },
                 |id| world.terrain.field(id.entity).is_some(),
@@ -95,11 +100,12 @@ impl Clipping {
                 let normal = if hit.normal.length_squared() > 0.5 {
                     hit.normal
                 } else {
-                    -delta.normalized()
+                    -path.normalized()
                 };
                 let rest = Rest {
                     support: r.assembly.plant_support(),
-                    local: (hit.point + normal * 0.02 - m.position).rotate_radians(-m.angle),
+                    local: (hit.point + normal * 0.02 + p.up * reach - m.position)
+                        .rotate_radians(-m.angle),
                     contact: (hit.point - normal * 0.02 - m.position).rotate_radians(-m.angle),
                     up: p.up.rotate_radians(-m.angle),
                 };

@@ -20,6 +20,7 @@ pub struct MossPatch {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct MossSurface {
+    pub buried: bool,
     pub tissue: u64,
     pub source: [i32; 2],
     pub material: u8,
@@ -45,11 +46,36 @@ pub struct MossObservation {
 /// points, but never changes the offset or selects a replacement neighbor.
 #[derive(Clone, Copy)]
 pub(super) struct Anchor {
+    pub loose: bool,
+    pub buried: bool,
     pub up: [i32; 2],
     pub material: MaterialId,
 }
 
 impl Anchor {
+    pub fn reach(self) -> f32 {
+        if self.up.contains(&0) {
+            0.5
+        } else {
+            std::f32::consts::FRAC_1_SQRT_2
+        }
+    }
+
+    /// A rotating grain packs back into the receiving grid. Select the
+    /// nearest of its eight faces by direction, never by free space.
+    pub fn pack(&mut self, normal: Vec2) {
+        self.up = FACES
+            .into_iter()
+            .chain([[1, 1], [-1, 1], [1, -1], [-1, -1]])
+            .max_by(|&a, &b| {
+                vector(a)
+                    .normalized()
+                    .dot(normal)
+                    .total_cmp(&vector(b).normalized().dot(normal))
+            })
+            .unwrap();
+    }
+
     pub fn source(self, cell: [i32; 2]) -> [i32; 2] {
         [cell[0] - self.up[0], cell[1] - self.up[1]]
     }
@@ -68,6 +94,12 @@ pub(super) fn material(r: &RootUptake<'_>, cell: [i32; 2]) -> Option<MaterialId>
 /// actor, loose object or placed rock with the same material cannot.
 pub(super) fn anchor(r: &RootUptake<'_>, cell: [i32; 2]) -> Option<Anchor> {
     physics::planet_index(r.assembly.body().entity)?;
+    surface(r, cell)
+}
+
+/// Growth can also reach a cropped field through a parent that followed
+/// a committed split. Its air cell may lie one step outside that crop.
+pub(super) fn surface(r: &RootUptake<'_>, cell: [i32; 2]) -> Option<Anchor> {
     let p = r.terrain.cell_center(CellCoord::new(cell[0], cell[1]));
     // Prefer the outward face. At a convex step the shared moss contract
     // allows one diagonal contact, never a second supply.
@@ -79,7 +111,12 @@ pub(super) fn anchor(r: &RootUptake<'_>, cell: [i32; 2]) -> Option<Anchor> {
             if dot > score
                 && let Some(material) = material(r, [cell[0] - up[0], cell[1] - up[1]])
             {
-                best = Some(Anchor { up, material });
+                best = Some(Anchor {
+                    up,
+                    material,
+                    buried: false,
+                    loose: false,
+                });
                 score = dot;
             }
         }
@@ -106,6 +143,7 @@ impl HabitatState {
             {
                 report.surfaces.push(MossSurface {
                     tissue: t.id,
+                    buried: a.buried,
                     source: a.source(t.cell),
                     material: a.material.0,
                 });

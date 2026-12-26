@@ -1,5 +1,5 @@
-//! One material record per tissue. Only live, exposed blades enter weapon
-//! queries. Buried tissue follows the soil through the terrain edit boundary.
+//! One material record per tissue. Only live, exposed shoots and cushions
+//! enter weapon queries. A cover can transmit a real compressive load.
 use super::*;
 use engine_material::{
     Part, Region, SOFT_TISSUE, Section, SustainedLoad, Target, TissueIntegrity, TissueMaterial,
@@ -48,13 +48,16 @@ pub struct GrassDamage {
 }
 
 #[derive(Debug, Clone)]
-struct Blade {
+struct Footprint {
     id: u64,
     body: Option<PhysicsBodyId>,
-    // Support-local for attached blades, world-space for clippings.
+    // Support-local for attached tissues, world-space for clippings.
     foot: Vec2,
     center: Vec2,
     radius: f32,
+    // Pressure acts across a mat's base, even where a low tip would miss a beam.
+    contact_radius: f32,
+    exposed: bool,
     position: Vec2,
 }
 
@@ -62,27 +65,28 @@ struct Blade {
 pub(crate) struct Damage {
     pub(super) stats: GrassDamage,
     material: TissueIntegrity,
-    blades: Vec<Blade>,
+    footprints: Vec<Footprint>,
 }
 
 impl Bed {
     pub(in crate::surface_sortie) fn prepare_damage(&mut self, world: &mut SpacewarsState) {
         self.refresh_poses(world);
+        let observation = self.plants.observe();
         let damage = world.grass_damage.get_or_insert_with(|| {
             Box::new(Damage {
                 stats: GrassDamage::default(),
                 material: TissueIntegrity::new(TABLE, &self.plants).unwrap(),
-                blades: Vec::with_capacity(self.policies.len() * MAX_TISSUES),
+                footprints: Vec::with_capacity(observation.config.max_tissues),
             })
         });
         damage.material.sync(&self.plants).unwrap();
         damage.stats.contact_visits = 0;
         damage.stats.visibility_visits = 0;
         damage.stats.footprint_tests = 0;
-        damage.blades.clear();
+        damage.footprints.clear();
         let physics = &world.physics.world;
-        for t in self.plants.observe().tissues {
-            if t.health == 0 || t.role != Role::Shoot {
+        for t in observation.tissues {
+            if t.health == 0 || !matches!(t.role, Role::Shoot | Role::Moss) {
                 continue;
             }
             let body = t
@@ -93,15 +97,30 @@ impl Bed {
                     .unwrap_or(point)
             };
             let pose = self.poses[&t.id];
-            let foot = pose.position - pose.up * 0.5;
-            let radius = (0.5 * shoot_height(&t)).min(0.45);
+            let (foot, radius, exposed) = if t.role == Role::Moss {
+                let a = self.moss.as_ref().unwrap().anchors[&t.id];
+                let covered = a.buried && body.is_some();
+                // The same thin soft section as a blade, with a disk half
+                // the height of the 0.34 m cushion. A covering cell is hard
+                // terrain. Only a solved press on its face can load the mat.
+                let reach = if covered { a.reach() } else { -a.reach() };
+                (pose.position + pose.up * reach, 0.17, !covered)
+            } else {
+                (
+                    pose.position - pose.up * 0.5,
+                    (0.5 * shoot_height(&t)).min(0.45),
+                    true,
+                )
+            };
             let position = foot + pose.up * radius;
-            damage.blades.push(Blade {
+            damage.footprints.push(Footprint {
                 id: t.id,
+                exposed,
                 body,
                 foot: local(foot),
                 center: local(position),
                 radius,
+                contact_radius: if t.role == Role::Moss { 0.5 } else { radius },
                 position,
             });
         }
@@ -115,7 +134,9 @@ impl Bed {
         }
         let before = self.plants.observe().ledger.loss;
         for id in failures {
-            self.plants.damage(id, 100).expect("live blade of this bed");
+            self.plants
+                .damage(id, 100)
+                .expect("live tissue of this bed");
             damage.stats.failures += 1;
         }
         let after = self.plants.observe().ledger.loss;
@@ -131,13 +152,13 @@ pub(super) fn shoot_height(t: &Tissue) -> f32 {
 
 impl Damage {
     pub(crate) fn active(&self) -> bool {
-        !self.blades.is_empty()
+        !self.footprints.is_empty()
     }
 
     pub(crate) fn circles(&self) -> impl Iterator<Item = Reachable> + '_ {
-        self.blades
+        self.footprints
             .iter()
-            .filter(|b| !self.material.region(b.id).unwrap().failed())
+            .filter(|b| b.exposed && !self.material.region(b.id).unwrap().failed())
             .map(|b| Reachable {
                 recipient: Recipient::Tissue(TISSUE | b.id),
                 center: b.position,
@@ -227,7 +248,7 @@ impl Damage {
     }
 
     pub(crate) fn crush(&mut self, world: &PhysicsWorld, loads: &[SupportCharge], dt: f32) {
-        for b in &mut self.blades {
+        for b in &mut self.footprints {
             if let Some(body) = b.body
                 && let Some(p) = world.body_point_to_world(body, b.center)
             {
@@ -245,22 +266,22 @@ impl Damage {
     }
 
     fn press(&mut self, contacts: impl IntoIterator<Item = Patch>, dt: f32) {
-        // One pressure per actor and shoot, even at collider seams. Patches
+        // One pressure per actor and tissue, even at collider seams. Patches
         // divide force by occupied length before any work is charged.
         let mut pressures = BTreeMap::<(PhysicsId, u64), (f32, f32)>::new();
         for patch in contacts {
             let targets: Vec<_> = self
-                .blades
+                .footprints
                 .iter()
                 .filter(|b| b.body == Some(patch.ground))
                 .map(|b| Target {
                     key: b.id,
                     center: b.foot,
-                    radius: b.radius,
+                    radius: b.contact_radius,
                     thickness: SECTION.thickness,
                 })
                 .collect();
-            self.stats.footprint_tests += self.blades.len();
+            self.stats.footprint_tests += self.footprints.len();
             let half = Vec2::new(patch.normal.y, -patch.normal.x) * (patch.width * 0.5);
             let Ok(overlaps) = footprint_overlaps(patch.point - half, patch.point + half, &targets)
             else {
@@ -427,7 +448,7 @@ mod tests {
     fn a_safe_press_costs_nothing_and_two_contact_points_share_one_overload() {
         let mut game = grown();
         let damage = game.world.grass_damage.as_mut().unwrap();
-        let blade = damage.blades[0].clone();
+        let blade = damage.footprints[0].clone();
         let patch = |width, force| Patch {
             actor: physics::ship_entity(0),
             ground: blade.body.unwrap(),
@@ -460,6 +481,55 @@ mod tests {
     }
 
     #[test]
+    fn covered_moss_transmits_pressure_and_loses_its_stores_only_once() {
+        let mut game = SurfaceSortieScenario::init_moss_fixture(7, None).unwrap();
+        super::super::tests::mixed::cover(&mut game, 2);
+        let bed = game.grass.as_mut().unwrap();
+        bed.prepare_damage(&mut game.world);
+        let damage = game.world.grass_damage.as_mut().unwrap();
+        let mat = damage
+            .footprints
+            .iter()
+            .find(|f| f.id == 2)
+            .unwrap()
+            .clone();
+        assert!(
+            !damage
+                .circles()
+                .any(|c| c.recipient == Recipient::Tissue(TISSUE | 2))
+        );
+        let patch = |force| Patch {
+            actor: physics::ship_entity(0),
+            ground: mat.body.unwrap(),
+            point: mat.foot,
+            normal: (mat.center - mat.foot).normalized(),
+            width: 0.2,
+            force,
+        };
+        let before = damage.material.clone();
+        for _ in 0..60 {
+            damage.press([patch(0.2)], 1. / 60.);
+        }
+        assert_eq!(damage.material, before);
+        damage.press([patch(0.5)], 1. / 60.);
+        assert!(damage.stats.crush_work > 0. && damage.stats.crush_work < 0.03);
+        let partial = damage.material.clone();
+        bed.prepare_damage(&mut game.world);
+        let damage = game.world.grass_damage.as_mut().unwrap();
+        assert_eq!(damage.material, partial);
+        for _ in 0..2 {
+            damage.press([patch(20.)], 1. / 60.);
+        }
+        assert!(damage.material.region(2).unwrap().failed());
+        bed.apply_failures(&mut game.world);
+        bed.apply_failures(&mut game.world);
+        let stats = game.world.grass_damage.as_ref().unwrap().stats;
+        assert_eq!(stats.failures, 1);
+        assert_eq!(stats.loss, [12; 3]);
+        assert!((stats.crush_work - 0.03).abs() < 1e-6);
+    }
+
+    #[test]
     fn exhausted_search_skips_the_whole_press_and_excludes_unverified_tissue() {
         let mut game = grown();
         let physics = &game.world.physics.world;
@@ -471,7 +541,7 @@ mod tests {
                 .is_none()
         );
         damage.stats.visibility_visits = VISIBILITY_BUDGET - 1;
-        let from = damage.blades[0].position;
+        let from = damage.footprints[0].position;
         assert!(!damage.visible(physics, from, from + Vec2::X));
         assert_eq!(damage.stats.visibility_visits, VISIBILITY_BUDGET);
         assert_eq!(damage.stats.rejected_rays, 1);

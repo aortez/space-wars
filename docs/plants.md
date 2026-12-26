@@ -878,8 +878,58 @@ SPACEWARS_MOSS_ARTIFACTS="$out" cargo test --locked --profile ci -p engine-clien
 
 Set `SPACEWARS_MOSS_FRAMES` to another directory for synchronized orbit and
 surface views every 20 physics steps. The explicit fixture leaves ordinary
-matches and the default-off Plants option unchanged. Damage and loose
-material are planned in #335, followed by match admission in #336.
+matches and the default-off Plants option unchanged. Match admission and
+device qualification follow in #336.
+
+### Moss after a crater or impact (#335)
+
+The [transfer pass](../scenarios/spacewars/src/surface_sortie/grass/transfer.rs)
+follows each moss cell's source through a committed cut. Cells on different
+bodies stop sharing stores. A spinning fragment can still grow moss along
+its rim, including air just outside the cropped grid. The bed shares one
+growth allowance across all fragments. The parent needs light at the current
+step, room for a neighbor and 20 units each of nutrients, water and energy.
+On the stationary seed 7 bed a patch reached the newly exposed rock at
+(56, 119) after 13 seconds. A second hole across the planet stayed bare.
+
+A loose grain of soil, ore or rock can carry existing moss in either Round
+or Angular mode. It supplies only the tissue it carries. When it settles,
+the closest of eight directions in the receiving grid preserves the side
+the moss was facing. An occupied site releases the incoming tissue. Burial
+leaves the moss on its source and cuts off light and surface intake. On
+uncovering it after 65 seconds, the test cell recovered from 95 health to
+100 in one second. After 160 seconds underground it was dead.
+
+If the source disappears, the detached mat follows a swept point under
+gravity and spends its remaining stores. Landing offers no new supply.
+Dead tissue disappears after the usual five-second retention period.
+Cleanup leaves the terrain alone.
+
+A laser or shell can hit exposed moss up to its first hard target. The
+[damage pass](../scenarios/spacewars/src/surface_sortie/grass/damage.rs)
+uses the same soft tissue material as grass. In the grazing beam test,
+five cushions and five shoots absorbed 0.30 tonne m²/s² together. The
+beam hit the same hard target at the same point as on bare terrain.
+A shell still damaged four tissues when a full grain pool refused the
+crater. A tank wheel or landing foot can press across the full base of a
+cushion, including through a covering cell. Harmless pressure costs nothing.
+
+On seed 1 the wheels crushed two grass shoots and four moss cushions.
+One cushion survived and spread along the rim. The roots stayed intact.
+
+| Before crossing, 1 s | After crossing, 5 s | New growth, 15 s |
+| --- | --- | --- |
+| ![Tank approaching two shoots and a mat of moss](screenshots/spacewars/moss-tank-030.png) | ![Brown shoots and crushed moss behind the wheels](screenshots/spacewars/moss-tank-150.png) | ![A new cushion beside the survivor at the edge](screenshots/spacewars/moss-tank-250.png) |
+
+The [terrain tests](../scenarios/spacewars/src/surface_sortie/grass/tests/mixed/transitions.rs)
+and [impact tests](../scenarios/spacewars/src/surface_sortie/grass/tests/mixed/impacts.rs)
+run with the habitat tests above. To export the tank crossing and cleanup
+from the client, run
+
+```sh
+out=$(mktemp -d)
+SPACEWARS_MOSS_DAMAGE_FRAMES="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- planetary_moss_visual_tests::a_tank --nocapture
+```
 
 ## Wood (#743)
 

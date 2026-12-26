@@ -54,7 +54,9 @@ impl Bed {
         for t in &o.tissues {
             if t.role == Role::Moss {
                 let anchor = self.moss.as_ref().unwrap().anchors[&t.id];
-                cushion(frame, layer, self.poses[&t.id], t, !anchor.up.contains(&0));
+                if !anchor.buried || t.support.is_none() {
+                    cushion(frame, layer, self.poses[&t.id], t, anchor);
+                }
                 continue;
             }
             if !cross_section && t.role != Role::Shoot {
@@ -119,17 +121,13 @@ impl Bed {
 
 // The silhouette stays fixed to the tissue as the planet turns. Merge
 // neighboring cushions at their feet and keep the tips below a grass blade.
-fn cushion(frame: &mut RenderFrame, layer: i32, pose: Pose, t: &Tissue, corner: bool) {
+fn cushion(frame: &mut RenderFrame, layer: i32, pose: Pose, t: &Tissue, anchor: moss::Anchor) {
     let up = pose.up;
     let right = Vec2::new(up.y, -up.x);
     // A diagonal neighbor touches the vertex, half a cell diagonal
     // from the sample. Fold both halves down their own face.
-    let reach = if corner {
-        std::f32::consts::FRAC_1_SQRT_2
-    } else {
-        0.5
-    };
-    let foot = pose.position - up * reach;
+    let corner = !anchor.up.contains(&0);
+    let foot = pose.position - up * anchor.reach();
     let point = |x: f32, y: f32| {
         let y = if corner { y - x.abs() } else { y };
         render_point(foot + right * x + up * y)
