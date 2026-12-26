@@ -36,6 +36,7 @@ fn managed_floor_is_visible_in_renderer_inputs_and_reported_in_clock_state() {
             stations: Default::default(),
             duck_brain: None,
             crow_brain: None,
+            tank_brain: None,
         };
         let mut renderer = crate::raster::RasterRenderer::new();
         for (event, mode) in [

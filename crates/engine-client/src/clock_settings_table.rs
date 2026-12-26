@@ -5,7 +5,8 @@
 use engine_common::{
     ClockAfterglow, ClockCrowBrainMode, ClockCrowWaterTolerance, ClockDuckBrainMode,
     ClockEventProfile, ClockLampMode, ClockLifePreset, ClockMarqueePreset, ClockRainAmount,
-    ClockSettings, ClockSnowAmount, ClockThemeChoice, ClockTimeFormat, ClockWeekStart,
+    ClockSettings, ClockSnowAmount, ClockTankBrainMode, ClockThemeChoice, ClockTimeFormat,
+    ClockWeekStart,
 };
 
 use crate::ui_navigation;
@@ -87,7 +88,7 @@ impl Section {
 /// The settings in the order the pages list them: the Look page's, then the
 /// Events page's, how often first and then the events by group, alphabetical
 /// within each.
-pub(crate) static SETTINGS: [&dyn ClockSetting; 34] = [
+pub(crate) static SETTINGS: [&dyn ClockSetting; 35] = [
     &Choice::<ClockTimeFormat> {
         about: about("time-format", "Time", Look, "24-hour or 12-hour digits."),
         value: |settings| &mut settings.time_format,
@@ -329,6 +330,15 @@ pub(crate) static SETTINGS: [&dyn ClockSetting; 34] = [
         ),
         on: |settings| &mut settings.events.tanks,
     },
+    &Choice::<ClockTankBrainMode> {
+        about: about(
+            "tank-brains",
+            "Tank Brains",
+            Visitors,
+            "Mix blends trained neural tank brains with scripted Scorched Earth AI.",
+        ),
+        value: |settings| &mut settings.tank_brains,
+    },
     &Switch {
         about: about(
             "aquarium",
@@ -547,6 +557,13 @@ impl Choices for ClockCrowBrainMode {
     const ALL: &'static [Self] = &ClockCrowBrainMode::ALL;
     fn label(self) -> &'static str {
         ClockCrowBrainMode::label(self)
+    }
+}
+
+impl Choices for ClockTankBrainMode {
+    const ALL: &'static [Self] = &ClockTankBrainMode::ALL;
+    fn label(self) -> &'static str {
+        ClockTankBrainMode::label(self)
     }
 }
 
@@ -838,6 +855,7 @@ mod tests {
                         "snow" => rest.snow_amount = start.snow_amount,
                         "crow" => rest.crow_water_tolerance = start.crow_water_tolerance,
                         "crow-brains" => rest.crow_brains = start.crow_brains,
+                        "tank-brains" => rest.tank_brains = start.tank_brains,
                         "duck" => rest.duck_brains = start.duck_brains,
                         _ => {}
                     }

@@ -10,12 +10,13 @@ use engine_rapier::world::polar::{PolarSensor, policy::CreatureObservation};
 use scenario_spacewars::PlayerId;
 use scenario_spacewars::surface_sortie::{
     CrewLauncher, FieldRescueLauncher, FoundryLauncher, IsruRescueLauncher, Launcher,
-    PilotLocation, RendezvousLauncher, ScratchPadLauncher, SurfaceMiningAction,
-    SurfaceMotionPreset, SurfaceSortieAction, SurfaceSortieScenario, SurfaceSortieState,
-    SurfaceTankAction, SurfaceWingAction,
+    PilotLocation, RendezvousLauncher, ScratchPadLauncher, SurfaceFlightAction,
+    SurfaceMiningAction, SurfaceMotionPreset, SurfaceSortieAction, SurfaceSortieScenario,
+    SurfaceSortieState, SurfaceTankAction, SurfaceWingAction,
     combat::SurfaceWeaponAction,
     impact::{ImpactKind, SurfaceImpactAction},
     pilot::MaterialFlightStart,
+    ship_episode::encode_ship_controls,
 };
 use spacewars_ai::{
     BrainReset,
@@ -124,6 +125,31 @@ impl SurfaceOnFootBrain {
     }
 }
 
+struct SurfaceShipBrain {
+    driver: LiveCreatureDriver,
+    sensor: Arc<PolarSensor>,
+    obs: CreatureObservation,
+    was_aboard: bool,
+    last_health: Option<f32>,
+    took_hit_recently: f32,
+    decisions: u64,
+}
+
+impl SurfaceShipBrain {
+    fn new(driver: LiveCreatureDriver, state: &SurfaceSortieState) -> Option<Self> {
+        let sensor = state.ship_creature_sensor_shared().ok()?;
+        Some(Self {
+            driver,
+            sensor,
+            obs: CreatureObservation::default(),
+            was_aboard: false,
+            last_health: None,
+            took_hit_recently: 0.0,
+            decisions: 0,
+        })
+    }
+}
+
 struct SurfaceSortieClientScenario {
     state: SurfaceSortieState,
     cameras: Vec<camera::PlayerCamera>,
@@ -145,6 +171,7 @@ struct SurfaceSortieClientScenario {
     foundry_launcher: Option<FoundryLauncher>,
     tour: Option<Box<return_trip::HatchTour>>,
     on_foot_brains: Vec<Option<SurfaceOnFootBrain>>,
+    ship_brains: Vec<Option<SurfaceShipBrain>>,
 }
 
 pub(super) const TERRAIN_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
@@ -1471,8 +1498,11 @@ impl ClientScenario for SurfaceSortieClientScenario {
             } else {
                 actions
             }
-        } else if !dt.is_zero() && self.on_foot_brains.iter().any(Option::is_some) {
-            brain_actions = self.merge_on_foot_brain_actions(actions);
+        } else if !dt.is_zero()
+            && (self.on_foot_brains.iter().any(Option::is_some)
+                || self.ship_brains.iter().any(Option::is_some))
+        {
+            brain_actions = self.merge_creature_brain_actions(actions);
             &brain_actions[..]
         } else {
             actions
@@ -1537,6 +1567,13 @@ impl ClientScenario for SurfaceSortieClientScenario {
         }
         for player in 0..self.state.player_count() {
             let seat = player + 1;
+            if let Some(Some(brain)) = self.ship_brains.get(player) {
+                text.push_str(&format!(
+                    "ship_p{seat}_brain={}\nship_p{seat}_brain_decisions={}\n",
+                    brain.driver.slug(),
+                    brain.decisions,
+                ));
+            }
             let Some(pilot) = self.state.spaceling_snapshot(player) else {
                 text.push_str(&format!("spaceling_p{seat}_present=false\n"));
                 continue;
@@ -1600,6 +1637,7 @@ impl SurfaceSortieClientScenario {
             foundry_launcher: None,
             tour: None,
             on_foot_brains: (0..player_count).map(|_| None).collect(),
+            ship_brains: (0..player_count).map(|_| None).collect(),
         }
     }
 
@@ -1660,12 +1698,18 @@ impl SurfaceSortieClientScenario {
     }
 
     fn with_settings_brains(self, settings: &Settings) -> Self {
-        let driver = crate::creature_brain_host::resolve_live_driver(
+        let pilot_driver = crate::creature_brain_host::resolve_live_driver(
             settings.creature_brains.surface_pilot_brain.as_deref(),
             crate::creature_brain_host::ENV_SURFACE_PILOT_BRAIN,
             BodyProfile::spaceling(),
         );
-        self.with_on_foot_brain(driver)
+        let ship_driver = crate::creature_brain_host::resolve_live_driver(
+            settings.creature_brains.spacewars_ship_brain.as_deref(),
+            crate::creature_brain_host::ENV_SPACEWARS_SHIP_BRAIN,
+            BodyProfile::ship(),
+        );
+        self.with_on_foot_brain(pilot_driver)
+            .with_ship_brain(ship_driver)
     }
 
     fn with_on_foot_brain(mut self, driver: Option<LiveCreatureDriver>) -> Self {
@@ -1677,10 +1721,19 @@ impl SurfaceSortieClientScenario {
         self
     }
 
-    fn merge_on_foot_brain_actions(&mut self, incoming: &[Action]) -> Vec<Action> {
-        let mut merged: Vec<Action> =
-            Vec::with_capacity(incoming.len() + self.on_foot_brains.len());
-        let mut human_active = vec![false; self.on_foot_brains.len()];
+    fn with_ship_brain(mut self, driver: Option<LiveCreatureDriver>) -> Self {
+        if let Some(template) = driver {
+            self.ship_brains = (0..self.state.player_count())
+                .map(|_| SurfaceShipBrain::new(template.clone(), &self.state))
+                .collect();
+        }
+        self
+    }
+
+    fn merge_creature_brain_actions(&mut self, incoming: &[Action]) -> Vec<Action> {
+        let players = self.state.player_count();
+        let mut merged: Vec<Action> = Vec::with_capacity(incoming.len() + players * 4);
+        let mut human_active = vec![false; players];
         for action in incoming {
             if let Some((owner, decoded)) = SurfaceSortieAction::decode(action) {
                 let idx = owner.index();
@@ -1692,9 +1745,25 @@ impl SurfaceSortieClientScenario {
                 {
                     human_active[idx] = true;
                 }
+            } else if let Some((owner, decoded)) = SurfaceFlightAction::decode(action) {
+                let idx = owner.index();
+                if idx < human_active.len() && (decoded.thrust > 0.0 || decoded.brake > 0.0) {
+                    human_active[idx] = true;
+                }
+            } else if let Some((owner, decoded)) = SurfaceWingAction::decode(action) {
+                let idx = owner.index();
+                if idx < human_active.len() && decoded.closed {
+                    human_active[idx] = true;
+                }
+            } else if let Some((owner, decoded)) = SurfaceWeaponAction::decode(action) {
+                let idx = owner.index();
+                if idx < human_active.len() && (decoded.cannon || decoded.laser) {
+                    human_active[idx] = true;
+                }
             }
         }
-        let mut brain_seats = vec![false; self.on_foot_brains.len()];
+        let mut on_foot_seats = vec![false; players];
+        let mut ship_seats = vec![false; players];
         let mut injected = Vec::new();
         for (player, slot) in self.on_foot_brains.iter_mut().enumerate() {
             let Some(brain) = slot.as_mut() else {
@@ -1727,7 +1796,7 @@ impl SurfaceSortieClientScenario {
             {
                 let controls = brain.driver.decide_spaceling(&brain.obs);
                 brain.decisions += 1;
-                brain_seats[player] = true;
+                on_foot_seats[player] = true;
                 injected.push(
                     SurfaceSortieAction {
                         horizontal: f32::from(controls.move_milli) / 1000.0,
@@ -1739,9 +1808,77 @@ impl SurfaceSortieClientScenario {
                 );
             }
         }
+        let combat_enabled = self.state.combat_enabled();
+        for (player, slot) in self.ship_brains.iter_mut().enumerate() {
+            let Some(brain) = slot.as_mut() else {
+                continue;
+            };
+            if !matches!(self.state.location(player), PilotLocation::Aboard(_)) {
+                if brain.was_aboard {
+                    brain.driver.reset();
+                    brain.was_aboard = false;
+                    brain.last_health = None;
+                    brain.took_hit_recently = 0.0;
+                }
+                continue;
+            }
+            brain.was_aboard = true;
+            brain.took_hit_recently *= 0.96;
+            if let Some(flight) = self.state.free_flight_observation(player) {
+                if let Some(prev) = brain.last_health
+                    && flight.health + 1e-4 < prev
+                {
+                    brain.took_hit_recently = 1.0;
+                }
+                brain.last_health = Some(flight.health);
+            }
+            if human_active[player] {
+                continue;
+            }
+            let Some(owner) = PlayerId::from_index(player) else {
+                continue;
+            };
+            if self
+                .state
+                .ship_creature_observation_into(
+                    player,
+                    &brain.sensor,
+                    brain.driver.last_ship_controls(),
+                    brain.took_hit_recently,
+                    &mut brain.obs,
+                )
+                .is_ok()
+            {
+                let controls = brain.driver.decide_ship(&brain.obs);
+                brain.decisions += 1;
+                ship_seats[player] = true;
+                let encoded = encode_ship_controls(owner, controls);
+                if combat_enabled {
+                    injected.extend(encoded);
+                } else {
+                    injected.extend(encoded.into_iter().take(3));
+                }
+            }
+        }
         for action in incoming {
             if let Some((owner, _)) = SurfaceSortieAction::decode(action)
-                && brain_seats.get(owner.index()).copied().unwrap_or(false)
+                && (on_foot_seats.get(owner.index()).copied().unwrap_or(false)
+                    || ship_seats.get(owner.index()).copied().unwrap_or(false))
+            {
+                continue;
+            }
+            if let Some((owner, _)) = SurfaceFlightAction::decode(action)
+                && ship_seats.get(owner.index()).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            if let Some((owner, _)) = SurfaceWingAction::decode(action)
+                && ship_seats.get(owner.index()).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            if let Some((owner, _)) = SurfaceWeaponAction::decode(action)
+                && ship_seats.get(owner.index()).copied().unwrap_or(false)
             {
                 continue;
             }
@@ -4513,6 +4650,54 @@ mod tests {
             scenario
                 .runtime_diagnostics()
                 .contains("spaceling_p1_brain_decisions=30")
+        );
+    }
+
+    #[test]
+    fn spacewars_ship_brain_drives_live_ship_and_yields_to_human_input() {
+        let dt = Duration::from_nanos(16_666_667);
+        let mut state = SurfaceSortieScenario::init_material(17, 1);
+        assert!(matches!(state.location(0), PilotLocation::Aboard(_)));
+        // Synchronize initial material query pipeline before attaching the live brain.
+        SurfaceSortieScenario::step(&mut state, &[], dt);
+
+        let genome = Arc::new(spacewars_ai::c3::C3Genome::random_for_binding(
+            29,
+            0,
+            engine_common::brain_controls::BrainBinding::ship(),
+        ));
+        let driver = LiveCreatureDriver::from_genome(
+            "sortie-ship",
+            "Sortie Ship",
+            genome,
+            BodyProfile::ship(),
+        )
+        .unwrap();
+        let mut scenario = SurfaceSortieClientScenario::new(state).with_ship_brain(Some(driver));
+        for _ in 0..30 {
+            scenario.step(&[], dt);
+        }
+        let diag = scenario.runtime_diagnostics();
+        assert!(diag.contains("ship_p1_brain=sortie-ship"), "{diag}");
+        assert!(diag.contains("ship_p1_brain_decisions=30"), "{diag}");
+
+        // Non-neutral human flight/wing input yields cleanly without incrementing ship brain decisions.
+        scenario.step(
+            &[SurfaceSortieAction {
+                horizontal: 1.0,
+                ..SurfaceSortieAction::default()
+            }
+            .encode(PlayerId::PLAYER_1)],
+            dt,
+        );
+        scenario.step(
+            &[SurfaceWingAction { closed: true }.encode(PlayerId::PLAYER_1)],
+            dt,
+        );
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("ship_p1_brain_decisions=30")
         );
     }
 }

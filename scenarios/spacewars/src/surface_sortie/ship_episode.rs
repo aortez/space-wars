@@ -109,6 +109,150 @@ fn all_finite(values: &[f32]) -> bool {
 }
 
 impl SurfaceSortieState {
+    /// Cached immutable polar sensor sized to the canonical 8.0 m Spacewars ship.
+    pub fn ship_creature_sensor_shared(&self) -> Result<std::sync::Arc<PolarSensor>, &'static str> {
+        PolarSensor::shared_for_body_length(FLIGHT_BODY_LENGTH)
+    }
+
+    /// Natural live flight/combat orders for `player` in Spacewars surface
+    /// scenarios: engages the nearest alive enemy ship when combat is enabled,
+    /// otherwise approaches the nearest unowned planet (or nearest planet) to land.
+    pub fn ship_live_orders(&self, player: usize) -> Option<ShipOrders> {
+        let flight = self.free_flight_observation(player)?;
+        if !flight.alive
+            || !flight.available
+            || flight.form != ShipForm::Ship
+            || !flight.flight.enabled
+            || flight.location != PilotLocation::Aboard(flight.vehicle)
+        {
+            return None;
+        }
+        let own_owner = self.pilots.get(player)?.owner.index();
+        let ship_pos = flight.ship.position;
+
+        if self.combat_enabled() {
+            let mut best_enemy: Option<(f32, ShipFireTarget)> = None;
+            for (other_idx, other_pilot) in self.pilots.iter().enumerate() {
+                if other_idx == player || other_pilot.owner.index() == own_owner {
+                    continue;
+                }
+                let Some(other_ship) = self.world.ships.get(other_pilot.vehicle.0) else {
+                    continue;
+                };
+                if other_ship.dead || other_ship.form != ShipForm::Ship {
+                    continue;
+                }
+                let other_body = self.world.physics.ship_body(other_pilot.vehicle.0);
+                let Some(pos) = self.world.physics.world.center_of_mass(other_body) else {
+                    continue;
+                };
+                let vel = self
+                    .world
+                    .physics
+                    .world
+                    .motion(other_body)
+                    .map_or(other_ship.velocity, |m| m.linear_velocity);
+                let dist_sq = (pos - ship_pos).length_squared();
+                let health_fraction = if other_ship.life_max > 0.0 {
+                    (other_ship.life / other_ship.life_max).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                if best_enemy.is_none_or(|(best_d, _)| dist_sq < best_d) {
+                    best_enemy = Some((
+                        dist_sq,
+                        ShipFireTarget {
+                            position: pos,
+                            velocity: vel,
+                            health_fraction,
+                        },
+                    ));
+                }
+            }
+            if let Some((_, target)) = best_enemy {
+                return Some(ShipOrders {
+                    has_nav_goal: true,
+                    nav_goal: target.position,
+                    nav_goal_velocity: target.velocity,
+                    want_land: false,
+                    weapons_free: true,
+                    fire_target: Some(target),
+                });
+            }
+        }
+
+        let target_planet = self
+            .world
+            .planets
+            .iter()
+            .filter(|p| p.owner_id != Some(own_owner))
+            .min_by(|a, b| {
+                (a.position - ship_pos)
+                    .length_squared()
+                    .total_cmp(&(b.position - ship_pos).length_squared())
+            })
+            .or_else(|| {
+                self.world.planets.iter().min_by(|a, b| {
+                    (a.position - ship_pos)
+                        .length_squared()
+                        .total_cmp(&(b.position - ship_pos).length_squared())
+                })
+            });
+
+        if let Some(planet) = target_planet {
+            let dir = {
+                let d = ship_pos - planet.position;
+                if d.length_squared() > 1e-4 {
+                    d.normalized()
+                } else {
+                    Vec2::Y
+                }
+            };
+            let goal = planet.position + dir * (planet.radius * BODY_BOUNDS_RADIUS_SCALE + 6.0);
+            let goal_vel = planet_surface_velocity(planet, goal);
+            return Some(ShipOrders {
+                has_nav_goal: true,
+                nav_goal: goal,
+                nav_goal_velocity: goal_vel,
+                want_land: true,
+                weapons_free: false,
+                fire_target: None,
+            });
+        }
+
+        Some(ShipOrders::default())
+    }
+
+    /// Emits a `ship_polar_v1` observation for `player`'s live Spacewars ship
+    /// using [`Self::ship_live_orders`] and [`Self::observe_ship_into`].
+    pub fn ship_creature_observation_into(
+        &self,
+        player: usize,
+        sensor: &PolarSensor,
+        previous_controls: ShipControls,
+        took_hit_recently: f32,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
+        let orders = self
+            .ship_live_orders(player)
+            .ok_or("ship orders unavailable")?;
+        let settle_progress = self.free_flight_observation(player).map_or(0.0, |f| {
+            if f.landing.phase == LandingPhase::Landed {
+                1.0
+            } else {
+                0.0
+            }
+        });
+        let context = ShipObservationContext {
+            orders,
+            remaining_seconds: 30.0,
+            settle_progress,
+            took_hit_recently,
+            previous_controls,
+        };
+        self.observe_ship_into(player, sensor, context, out)
+    }
+
     /// Fills `out` with a `ship_polar_v1` [`CreatureObservation`] in the ship's
     /// body-relative frame (nose = `+y`, starboard = `+x`), reusing the shared
     /// `PolarSensor::shared_for_body_length(8.0)` geometry and local scale.

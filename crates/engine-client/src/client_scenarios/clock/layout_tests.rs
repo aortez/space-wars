@@ -43,6 +43,7 @@ fn centered_clock_and_wooden_floor_render_across_formats_and_layouts() {
                 stations: Default::default(),
                 duck_brain: None,
                 crow_brain: None,
+                tank_brain: None,
             };
             let normal = ClockScenario::render_frame(&scenario.state);
             let normal_pixels = raster(&normal, viewport);

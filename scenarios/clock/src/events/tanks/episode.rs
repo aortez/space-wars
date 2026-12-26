@@ -1550,6 +1550,104 @@ fn tanks_event_mut(state: &mut ClockState) -> Option<&mut TanksEvent> {
     }
 }
 
+impl ClockState {
+    /// True while a live Clock Tanks event is active.
+    pub fn has_tanks_event(&self) -> bool {
+        tanks_event(self).is_some()
+    }
+
+    /// Seed identifying the currently active live Tanks event, if any.
+    pub fn tanks_event_seed(&self) -> Option<u64> {
+        tanks_event(self).map(|event| event.seed)
+    }
+
+    /// True while a live Tanks event is actively simulating tank combat
+    /// (driving/fighting before a winner is decided).
+    pub fn tanks_combat_active(&self) -> bool {
+        tanks_event(self).is_some_and(|event| event.simulates_duel() && event.result.is_none())
+    }
+
+    /// Cached immutable polar sensor scaled to the active Tanks event's tanks.
+    pub fn tank_polar_sensor_shared(&self) -> Result<Arc<PolarSensor>, &'static str> {
+        let scale = tanks_event(self)
+            .ok_or("no tanks event")?
+            .duel
+            .placement()
+            .scale;
+        PolarSensor::shared_for_body_length(TANK_BODY_LENGTH * scale)
+    }
+
+    /// Returns `(shots_fired, health)` for tank `slot` (0 or 1) in the active
+    /// live Tanks event.
+    pub fn tank_combat_telemetry(&self, slot: usize) -> Option<(u64, f32)> {
+        if slot >= 2 {
+            return None;
+        }
+        let world = self.arena.held(OWNER)?;
+        let event = tanks_event(self)?;
+        let tank = event.duel.tanks(world)[slot];
+        Some((tank.shots, tank.health))
+    }
+
+    /// Populates a `tank_polar_v1` observation for live Clock tank `slot` (0 or 1),
+    /// targeting the opposing alive tank while obeying live Clock physics.
+    pub fn tank_polar_observation_into(
+        &self,
+        slot: usize,
+        sensor: &PolarSensor,
+        prev_controls: TankControls,
+        last_shot_ticks_ago: u64,
+        took_hit_ticks_ago: u64,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
+        if slot >= 2 {
+            return Err("invalid tank slot");
+        }
+        let world = self.arena.held(OWNER).ok_or("tanks arena unavailable")?;
+        let event = tanks_event(self).ok_or("no tanks event")?;
+        let enemy_slot = 1 - slot;
+        let tanks = event.duel.tanks(world);
+        let enemy = tanks[enemy_slot];
+        let enemy_ctrl = event.duel.tank_control_state(enemy_slot);
+        let fire_target = (enemy.present && enemy.health > 0.0).then_some(TankTargetMarker {
+            body: enemy.body,
+            health_fraction: enemy_ctrl.health_fraction,
+        });
+        let orders = TankOrders {
+            move_goal: None,
+            fire_targets: fire_target.as_slice(),
+        };
+        let remaining_seconds = VISIT_TICKS.saturating_sub(event.combat_ticks) as f32 * DT;
+        observe_tank_into(
+            world,
+            &event.duel,
+            slot,
+            orders,
+            remaining_seconds,
+            prev_controls,
+            last_shot_ticks_ago,
+            took_hit_ticks_ago,
+            sensor,
+            out,
+        )
+    }
+
+    /// Applies continuous `tank_controls_v1` to live Clock tank `slot` (0 or 1),
+    /// or `None` to return that seat to the native scripted Scorched Earth AI.
+    pub fn set_brain_tank_controls(&mut self, slot: usize, controls: Option<TankControls>) -> bool {
+        if slot >= 2 {
+            return false;
+        }
+        let Some(event) = tanks_event_mut(self) else {
+            return false;
+        };
+        event
+            .duel
+            .set_external_seat(slot, controls.map(SeatControls::from));
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

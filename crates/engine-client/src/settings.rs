@@ -732,12 +732,13 @@ enabled = true
 
     #[test]
     fn duck_brains_defaults_to_mix_for_old_settings_and_round_trips_all_choices() {
-        use engine_common::{ClockCrowBrainMode, ClockDuckBrainMode};
+        use engine_common::{ClockCrowBrainMode, ClockDuckBrainMode, ClockTankBrainMode};
         let mut settings: Settings =
             toml::from_str("[clock]\nevent_profile = 'off'\n[clock.events]\nduck = false\n")
                 .unwrap();
         assert_eq!(settings.clock.duck_brains, ClockDuckBrainMode::Mix);
         assert_eq!(settings.clock.crow_brains, ClockCrowBrainMode::Mix);
+        assert_eq!(settings.clock.tank_brains, ClockTankBrainMode::Mix);
         assert!(!settings.clock.events.duck);
         for mode in ClockDuckBrainMode::ALL {
             settings.clock.duck_brains = mode;
@@ -747,6 +748,12 @@ enabled = true
         }
         for mode in ClockCrowBrainMode::ALL {
             settings.clock.crow_brains = mode;
+            let saved = toml::to_string(&settings).unwrap();
+            let loaded: Settings = toml::from_str(&saved).unwrap();
+            assert_eq!(loaded.clock, settings.clock);
+        }
+        for mode in ClockTankBrainMode::ALL {
+            settings.clock.tank_brains = mode;
             let saved = toml::to_string(&settings).unwrap();
             let loaded: Settings = toml::from_str(&saved).unwrap();
             assert_eq!(loaded.clock, settings.clock);
@@ -1368,13 +1375,17 @@ enabled = true
         let mut loaded = load_settings(&path).unwrap();
         assert_eq!(loaded.settings.creature_brains.clock_duck_brain, None);
         assert_eq!(loaded.settings.creature_brains.clock_crow_brain, None);
+        assert_eq!(loaded.settings.creature_brains.clock_tank_brain, None);
         assert_eq!(loaded.settings.creature_brains.spaceling_lab_brain, None);
         assert_eq!(loaded.settings.creature_brains.surface_pilot_brain, None);
+        assert_eq!(loaded.settings.creature_brains.spacewars_ship_brain, None);
 
         loaded.settings.creature_brains.clock_duck_brain = Some("duck-v13".into());
         loaded.settings.creature_brains.clock_crow_brain = Some("crow-joust-1".into());
+        loaded.settings.creature_brains.clock_tank_brain = Some("tank-v3".into());
         loaded.settings.creature_brains.spaceling_lab_brain = Some("spaceling-g42".into());
         loaded.settings.creature_brains.surface_pilot_brain = Some("spaceling-g42".into());
+        loaded.settings.creature_brains.spacewars_ship_brain = Some("ship-v1".into());
         save_settings(&loaded.settings, &path).unwrap();
         let reloaded = load_settings(&path).unwrap().settings;
         assert_eq!(reloaded.creature_brains, loaded.settings.creature_brains);

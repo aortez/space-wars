@@ -44,6 +44,8 @@ fn settings_actions_round_trip_all_values_and_reject_malformed_payloads() {
                             [bits % ClockCrowWaterTolerance::ALL.len()],
                         crow_brains: ClockCrowBrainMode::ALL
                             [(bits >> 6) % ClockCrowBrainMode::ALL.len()],
+                        tank_brains: ClockTankBrainMode::ALL
+                            [(bits >> 7) % ClockTankBrainMode::ALL.len()],
                         duck_brains: ClockDuckBrainMode::ALL
                             [(bits >> 2) % ClockDuckBrainMode::ALL.len()],
                         lamps: ClockLampMode::ALL[(bits >> 3) % ClockLampMode::ALL.len()],
@@ -238,6 +240,7 @@ fn live_settings_preserve_falling_physics_and_reform_to_the_new_format() {
         snow_amount: ClockSnowAmount::Varied,
         crow_water_tolerance: ClockCrowWaterTolerance::Varied,
         crow_brains: ClockCrowBrainMode::Scripted,
+        tank_brains: ClockTankBrainMode::Scripted,
         duck_brains: ClockDuckBrainMode::Scripted,
         lamps: ClockLampMode::Steady,
         afterglow: ClockAfterglow::GhostDigits,
