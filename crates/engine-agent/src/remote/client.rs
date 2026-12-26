@@ -544,6 +544,17 @@ impl RemoteHandle {
         }
     }
 
+    pub fn queue_prune(&self) -> Result<QueueSnapshot, String> {
+        match self.shared.rpc(
+            |request_id| ClientMsg::QueuePrune { request_id },
+            RPC_TIMEOUT,
+        )? {
+            ResponsePayload::Queue { snapshot } => Ok(snapshot),
+            ResponsePayload::Error { message } => Err(message),
+            other => Err(format!("Unexpected QueuePrune response: {other:?}")),
+        }
+    }
+
     /// Statelessly fetches the full generation history for any run in the
     /// server's catalog without changing this client's active stream.
     pub fn get_run_history(&self, run_name: &str) -> Result<Vec<GenerationSummary>, String> {

@@ -956,6 +956,18 @@ impl QueueSnapshot {
         before - self.items.len()
     }
 
+    /// Removes all finished, stopped, skipped, cancelled, and failed jobs from
+    /// queue history while leaving running and pending queued jobs untouched.
+    pub fn prune_terminal(&mut self) -> usize {
+        let before = self.items.len();
+        self.items.retain(|i| !i.status.is_terminal());
+        before - self.items.len()
+    }
+
+    pub fn terminal_count(&self) -> usize {
+        self.items.iter().filter(|i| i.status.is_terminal()).count()
+    }
+
     pub fn set_run_identity(
         &mut self,
         id: u64,
@@ -1750,5 +1762,28 @@ mod tests {
             )
             .unwrap();
         assert!(q.item(id_u).unwrap().label.len() <= MAX_LABEL_LEN);
+
+        // Pruning terminal history removes finished/failed/skipped items while keeping active/queued.
+        q.mark_finished(
+            id1,
+            QueueJobStatus::Failed,
+            Some("stale build".into()),
+            None,
+        );
+        q.mark_running(
+            id3,
+            CreatureTask::ClockCrow,
+            "run-3".into(),
+            0,
+            100,
+            Some(0),
+        );
+        assert_eq!(q.terminal_count(), 1);
+        assert_eq!(q.prune_terminal(), 1);
+        assert_eq!(q.terminal_count(), 0);
+        assert!(q.item(id1).is_none());
+        assert!(q.item(id3).is_some());
+        assert!(q.item(id2).is_some());
+        assert!(q.item(id4).is_some());
     }
 }

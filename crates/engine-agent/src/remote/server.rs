@@ -2531,6 +2531,30 @@ fn client_reader_loop(
                 };
                 send_response(&tx, request_id, payload);
             }
+            ClientMsg::QueuePrune { request_id } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = match hub.mutate_queue(|q| {
+                    q.prune_terminal();
+                    Ok(())
+                }) {
+                    Ok((_, snapshot)) => ResponsePayload::Queue { snapshot },
+                    Err(message) => ResponsePayload::Error { message },
+                };
+                send_response(&tx, request_id, payload);
+            }
         }
     }
     let _ = tx.try_send(Outbound::Close);

@@ -357,6 +357,7 @@ export component DuckRunsPanel inherits Rectangle {
     in property <bool> queue-available: false;
     in property <bool> queue-can-edit: false;
     in property <int> queue-count: 0;
+    in property <int> queue-history-count: 0;
     in property <bool> queue-has-active: false;
     in property <bool> queue-yielding: false;
     in property <bool> queue-pause-after: false;
@@ -395,6 +396,7 @@ export component DuckRunsPanel inherits Rectangle {
     callback queue-cycle-mode();
     callback queue-cycle-slice();
     callback queue-clear();
+    callback queue-prune();
     callback queue-move-up(int);
     callback queue-move-down(int);
     callback queue-remove(int);
@@ -445,7 +447,7 @@ export component DuckRunsPanel inherits Rectangle {
             width: root.wide ? 104px : 84px; height: 24px;
             text: "Show: " + root.runs-filter-label + " ›";
             primary: root.runs-filter-label != "All";
-            tip: "Filter trainings by status or organism (All, Active, Duck, Crow, Tank)";
+            tip: "Filter trainings by status or organism (All, Active, Duck, Crow, Tank, Spaceling, Ship, NES)";
             selected: root.focus-index == 116;
             hovered-tip(t) => { root.hovered-tip(t); }
             activated => { root.cycle-runs-filter(); }
@@ -668,6 +670,15 @@ export component DuckRunsPanel inherits Rectangle {
                     selected: root.focus-index == 73;
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-clear(); }
+                }
+                if root.queue-history-count > 0: RunsActionButton {
+                    width: root.wide ? 92px : 58px; height: 24px;
+                    text: root.wide ? "Prune (" + root.queue-history-count + ")" : "Prune";
+                    enabled: root.queue-can-edit;
+                    tip: "Remove finished, skipped, and failed jobs from queue history";
+                    selected: root.focus-index == 130;
+                    hovered-tip(t) => { root.hovered-tip(t); }
+                    activated => { root.queue-prune(); }
                 }
             }
             HorizontalLayout {

@@ -2035,6 +2035,36 @@ fn remote_fifo_queue_ui_enqueues_reorders_removes_and_syncs_live() {
     assert!(!viewer.get_duck_queue_yielding());
     assert!(!viewer.get_duck_queue_items().row_data(0).unwrap().is_paused);
 
+    // End the active job cleanly into terminal history (clear queued -> arm End? -> confirm -> Switch now),
+    // then verify `training.duck.queue.prune` clears terminal history.
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.clear"
+    ));
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.remove.0"
+    ));
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.remove.0"
+    ));
+    if viewer.get_duck_queue_yielding() {
+        let _ = ui_activation::activate(&viewer, "training.duck.queue.switch_now");
+    }
+    wait(
+        &|| viewer.get_duck_queue_history_count() >= 1,
+        "ended job appears in terminal queue history",
+    );
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.prune"
+    ));
+    wait(
+        &|| viewer.get_duck_queue_history_count() == 0,
+        "queue history pruned cleanly",
+    );
+
     drop(_job);
     server.shutdown();
 }
@@ -2193,12 +2223,18 @@ fn multi_training_header_chips_split_view_and_cross_organism_best_showcase() {
             .is_selected
     );
     assert!(!viewer.get_duck_show_run_picker());
-    assert!(viewer.get_duck_left_is_crow());
+    let first_channel = |outputs: slint::ModelRc<crate::DuckOutput>| {
+        outputs.row_data(0).map(|row| row.name.to_string())
+    };
+    assert_eq!(
+        first_channel(viewer.get_duck_current_outputs()).as_deref(),
+        Some("Move X")
+    );
 
     // Ensure the Right pane displays Tank (either already on tank-next or after
     // clicking Next to rotate All active from crow-live to tank-next) — proving
     // independent cross-organism Split playback!
-    if !viewer.get_duck_right_is_tank() {
+    if first_channel(viewer.get_duck_best_outputs()).as_deref() != Some("Drive") {
         assert!(ui_activation::activate(
             &viewer,
             "training.duck.random_next"
@@ -2206,8 +2242,8 @@ fn multi_training_header_chips_split_view_and_cross_organism_best_showcase() {
     }
     wait(
         &|| {
-            viewer.get_duck_left_is_crow()
-                && viewer.get_duck_right_is_tank()
+            first_channel(viewer.get_duck_current_outputs()).as_deref() == Some("Move X")
+                && first_channel(viewer.get_duck_best_outputs()).as_deref() == Some("Drive")
                 && viewer.get_duck_right_heading().contains("tank-next")
                 && viewer.get_duck_best_frame().size().width > 0
         },
@@ -2220,7 +2256,8 @@ fn multi_training_header_chips_split_view_and_cross_organism_best_showcase() {
     ));
     wait(
         &|| {
-            viewer.get_duck_right_is_crow() && viewer.get_duck_right_heading().contains("crow-live")
+            first_channel(viewer.get_duck_best_outputs()).as_deref() == Some("Move X")
+                && viewer.get_duck_right_heading().contains("crow-live")
         },
         "All active Next rotates Right pane back to crow-live",
     );

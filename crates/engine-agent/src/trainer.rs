@@ -3,7 +3,6 @@
 use crate::{
     creature_task::{self, CreatureCase},
     duck_recipe::{self, DuckControls, Fitness, Score, Visit},
-    evolution::runtime_id,
     training_workers::{EpisodePool, WorkerConfig, WorkerControl},
 };
 use engine_common::{
@@ -779,8 +778,10 @@ impl Trainer {
     pub fn resume_with_rom(dir: PathBuf, rom_override: Option<PathBuf>) -> Result<Self, String> {
         let owner = store::lock_run(&dir)?;
         let state = store::Checkpoint::load(&dir)?;
-        if state.runtime != runtime_id().map_err(reason)? {
-            return Err("Exact resume requires the original executable and platform".into());
+        if state.runtime != store::compatibility_stamp(state.config.task) {
+            return Err(
+                "Saved run belongs to an incompatible training contract or format version".into(),
+            );
         }
         let smb_rom = if state.config.task == CreatureTask::NesSmb {
             let image = crate::nes_training::smb::resolve_rom_for_run(
@@ -822,16 +823,24 @@ impl Trainer {
         })
     }
 
-    /// Training rolls forward across builds: a run that another build wrote
-    /// is deleted with its genomes rather than resumed or carried over. A run
-    /// that another process holds stays. Returns whether `dir` was deleted.
+    /// Training rolls forward across incompatible contracts or checkpoint
+    /// formats: a run written under another contract/format version is deleted
+    /// with its genomes rather than migrated. Runs matching the current
+    /// contract/format survive daemon/UI/CLI rebuilds. A run that another
+    /// process holds stays. Returns whether `dir` was deleted.
     pub fn delete_if_stale(dir: &Path) -> Result<bool, String> {
         let _owner = store::lock_run(dir)?;
-        if store::written_by(dir) == Some(runtime_id().map_err(reason)?) {
+        if store::is_compatible(dir) {
             return Ok(false);
         }
         fs::remove_dir_all(dir).map_err(reason)?;
         Ok(true)
+    }
+
+    /// Deterministic compatibility stamp for `task` (derived from the task's
+    /// contract and checkpoint format version, independent of daemon binary hash).
+    pub fn compatibility_stamp(task: CreatureTask) -> String {
+        store::compatibility_stamp(task)
     }
 
     pub fn current_contract() -> TrainerContract {

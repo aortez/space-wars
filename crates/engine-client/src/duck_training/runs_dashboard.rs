@@ -819,6 +819,10 @@ impl RunsDashboardState {
         if w.get_duck_queue_count() != q_count {
             w.set_duck_queue_count(q_count);
         }
+        let history_count = self.queue.terminal_count() as i32;
+        if w.get_duck_queue_history_count() != history_count {
+            w.set_duck_queue_history_count(history_count);
+        }
         let has_active = self.queue.running_id().is_some();
         if w.get_duck_queue_has_active() != has_active {
             w.set_duck_queue_has_active(has_active);

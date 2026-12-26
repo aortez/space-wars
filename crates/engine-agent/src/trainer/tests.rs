@@ -44,6 +44,23 @@ fn a_run_from_another_build_is_deleted_and_this_builds_run_stays() {
     let manifest = path.join("checkpoint.json");
     let mut state: serde_json::Value =
         serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(
+        state["runtime"].as_str(),
+        Some(Trainer::compatibility_stamp(CreatureTask::ClockDuck).as_str()),
+        "checkpoint runtime should use deterministic contract compatibility stamp"
+    );
+    // Changing the contract scoring ID alone invalidates and deletes the run.
+    let mut bad_contract = state.clone();
+    bad_contract["contract"]["scoring"] = "stale_scoring_v0".into();
+    fs::write(&manifest, serde_json::to_vec(&bad_contract).unwrap()).unwrap();
+    assert!(Trainer::delete_if_stale(&path).unwrap());
+    assert!(!path.exists());
+
+    // Restore compatible checkpoint, then invalidate via mismatched runtime stamp.
+    let mut job = Trainer::new(small(2, 3), path.clone()).unwrap();
+    job.run_generation().unwrap();
+    drop(job);
+    state = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     state["runtime"] = "another build".into();
     fs::write(&manifest, serde_json::to_vec(&state).unwrap()).unwrap();
     assert!(Trainer::delete_if_stale(&path).unwrap());
