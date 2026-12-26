@@ -1,5 +1,6 @@
 //! Known kinematic trajectories in inertial axes fixed at the measurement epoch.
 use super::*;
+use crate::atmosphere::{AtmosphereField, Profile};
 
 const MAX_SOURCES: usize = 32;
 pub(super) const LAUNCH_WINDOW_TICKS: u64 = live_planning::MAX_SURVEY_AGE_TICKS;
@@ -47,6 +48,8 @@ impl Trajectory {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Source {
+    profile: Option<Profile>,
+    spin: f32,
     path: Trajectory,
     scale: f32,
     radius: f32,
@@ -59,6 +62,7 @@ pub(crate) struct FlightEnvironment {
     angle: f32,
     planet: usize,
     sources: Vec<Source>,
+    air: Option<(AtmosphereField, pilot::AirBody)>,
     pub(super) spin: f32,
 }
 impl FlightEnvironment {
@@ -78,6 +82,8 @@ impl FlightEnvironment {
         for (i, body) in state.world.planets.iter().enumerate() {
             let m = motion::SurfaceFrame::read(&state.world.physics, i);
             sources.push(Source {
+                profile: state.atmosphere_profiles().get(i).copied(),
+                spin: m.angular_velocity,
                 path: Trajectory {
                     position: local(m.position),
                     velocity: m.linear_velocity.rotate_radians(-frame.angle),
@@ -102,6 +108,8 @@ impl FlightEnvironment {
         }
         if let Some(sun) = state.world.sun {
             sources.push(Source {
+                profile: None,
+                spin: 0.0,
                 path: Trajectory {
                     position: local(sun.position),
                     velocity: Vec2::ZERO,
@@ -111,7 +119,16 @@ impl FlightEnvironment {
                 radius: 0.0,
             });
         }
+        let air = p.atmosphere.as_ref().map(|air| {
+            let capsule = if matches!(p.location, PilotLocation::OnFoot) {
+                air.body.clone()
+            } else {
+                pilot::AirBody::spaceling()
+            };
+            (air.field.clone(), capsule)
+        });
         Some(Self {
+            air,
             tick: p.tick,
             origin: frame.position,
             angle: frame.angle,
@@ -149,6 +166,7 @@ impl FlightEnvironment {
             source.path.advance(ticks, self.origin, self.angle);
         }
         self.planet == new.planet
+            && self.air.is_some() == new.air.is_some()
             && predicted.center().distance_to(shift) <= 0.01
             && (self.spin - new.spin).abs() <= 0.0001
             && libm::sinf((angle - self.spin * seconds) * 0.5).abs() <= 0.0001
@@ -172,6 +190,8 @@ impl FlightEnvironment {
                         }
                         _ => false,
                     }
+                    && a.profile == b.profile
+                    && (a.profile.is_none() || (a.spin - b.spin).abs() <= 0.0001)
                     && a.scale == b.scale
                     && a.radius == b.radius
             })
@@ -182,6 +202,24 @@ impl FlightEnvironment {
         for source in &mut self.sources {
             source.path.advance(1, self.origin, self.angle);
         }
+    }
+    /// Integrate in the same inertial axes as this crossing. The motor
+    /// forecast assumes an upright pilot throughout the flight.
+    pub(super) fn drag(&mut self, position: Vec2, velocity: Vec2, up: Vec2) -> Vec2 {
+        let Some((field, body)) = &mut self.air else {
+            return Vec2::ZERO;
+        };
+        field.reframe(|i| {
+            let s = self.sources[i];
+            (s.path.position, s.path.velocity, s.spin)
+        });
+        let air = field.sample(position).unwrap_or_default().air;
+        body.delta(
+            air,
+            velocity,
+            -up.angle_radians() - std::f32::consts::FRAC_PI_2,
+            DT,
+        )
     }
     pub(super) fn center(&self) -> Vec2 {
         self.sources[self.planet].path.position
@@ -204,6 +242,28 @@ impl FlightEnvironment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atmosphere_crossing_uses_capsule_in_moving_frame_and_invalidates_on_change() {
+        let mut state =
+            SurfaceSortieScenario::init_material_moving_crossing_trial(42, 0, 60., 0.015, 0.065);
+        let read = |state: &SurfaceSortieState| {
+            FlightEnvironment::read(state, &state.pilot_observation(0, None)).unwrap()
+        };
+        let vacuum = read(&state);
+        state.enable_seeded_atmospheres(11);
+        let mut flying = read(&state);
+        assert!(!vacuum.compatible(&flying));
+        let offset = Vec2::Y * 62.;
+        let at_rest = flying.surface_velocity(offset);
+        assert!(flying.drag(offset, at_rest, Vec2::Y).length() < 1e-5);
+        let delta = flying.drag(offset, at_rest + Vec2::X * 10., Vec2::Y);
+        assert!(delta.x < 0. && delta.y.abs() < 1e-5);
+        flying.advance();
+        let point = flying.center() + offset;
+        let at_rest = flying.surface_velocity(offset);
+        assert!(flying.drag(point, at_rest, Vec2::Y).length() < 1e-5);
+    }
 
     #[test]
     fn predicted_orbits_match_completed_frames_and_reject_changed_motion_or_sources() {

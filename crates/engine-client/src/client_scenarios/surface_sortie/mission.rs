@@ -18,6 +18,8 @@ const OBSERVATION_WORK: Work = Work {
 };
 
 #[cfg(test)]
+mod atmosphere_trials;
+#[cfg(test)]
 pub(super) mod base_trip;
 #[cfg(test)]
 mod guidance_approach;

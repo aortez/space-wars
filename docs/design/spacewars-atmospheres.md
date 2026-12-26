@@ -163,10 +163,94 @@ A 30-second heavy asteroid run on a rotating planet released and redeposited
 dirt with all cells accounted for. A separate 12-step capacity test ran
 two ships, 1,000 asteroids and 192 angular grains together. The local
 optimized build spent about 0.2 ms per step on drag in that test. This is
-a workstation measurement. Pi performance and bot flight still need
-qualification.
+a workstation measurement. Pi qualification remains open in #435.
 
 A single center sample misses variations across a large hull and within a
 fast boundary crossing. A body starting outside feels air at the first
 step that starts inside. V1 omits lift, torque, angular drag, sheltering
 between bodies, wakes, heating and pressure forces.
+
+## Pilot guidance and forecasts (#434)
+
+The normal match gives Legacy, Planner, Destination, Value and Recovery
+pilots the same optional atmosphere reading. It includes the V1 profiles
+in planet order, density, velocity relative to the air and the change in
+velocity per second predicted at the occupied body's center of mass.
+Off omits this field. Leaving the ship switches the sensor to the pilot's
+capsule. Boarding a tank switches it to the chassis.
+
+The pilot compensates for measured drag alongside gravity during climb,
+travel, braking, landing and pod recovery. The local stopping estimate
+weights current drag by half to allow for falling airspeed. The staged
+transfer estimate checks lift at the ordinary 18 m/s climb speed. If the
+estimate lacks enough lift, it returns an unknown cost. The ship still
+uses the player's ordinary controls, landing tests and engine limits.
+
+Free-flight forecasts project the current solid outlines, including feet,
+through the same cross-flow calculation and quadratic impulse as the live
+step. They update the swept hull when the wings move. Kinematic planet
+frames move the air with the predicted orbit. Jetpack crossings use the
+upright capsule. Opponent branches assume a standard open ship initially
+and have no access to private controls or damage. Forecasts retain their
+existing horizons, work charges and terrain query limits.
+
+For a visible target in cannon range, a single trial ray follows the
+spinning round through up to 60 air samples. It starts at the ship origin
+and assumes constant target velocity and coasting planet centers. The
+pilot corrects the lead for the predicted miss and holds fire if the round
+falls short within one second. Rail offsets, future turns and contacts can
+still spoil a shot. Laser tracing, supply and recoil use the usual rules.
+
+### Reproducing the V1 pilot checks
+
+Run these from the repository root on an optimized workstation build.
+
+```sh
+cargo test --locked --profile ci -p engine-client --bin engine-client paired_atmosphere_matches -- --ignored --nocapture --test-threads=1
+cargo test --locked --profile ci -p spacewars-ai --features terrain-recovery --lib atmosphere -- --nocapture
+cargo test --locked --profile ci -p scenario-spacewars --features terrain-recovery --lib atmosphere
+```
+
+The first command uses the normal two-seat registration, default terrain
+and match settings, and the named controllers and time limits below.
+The Off reference is `819650e7`. The On measurements use the #434 pilot
+code, the V1 profile bag and a drag coefficient of 1. The fixture samples
+every 15 ticks. A departure clears 40 m above the current nominal surface.
+A landing requires a subsequent `Landed` reading. The five-second traces,
+replan counts and finishing states for all five one-minute Off runs matched
+the reference. Every run ended at its time limit.
+
+| Seed | Seats 1 and 2 | Profiles by planet | Landed by 60 s, Off / On | Replans by 60 s, On by seat |
+| ---: | --- | --- | --- | --- |
+| 7 | Legacy, Planner | Thin, Airless, Thick | 2 / 2 | 0, 0 |
+| 11 | Planner, Destination | Thick, Thin, Airless | 2 / 2 | 1, 1 |
+| 42 | Destination, Value | Thick, Airless, Thin | 0 / 1 | 2, 2 |
+| 2 | Value, Recovery | Thin, Thick, Airless | 0 / 0 | 1, 2 |
+| 0 | Recovery, Legacy | Airless, Thin, Thick | 2 / 2 | 0, 0 |
+
+All ten seats departed with either setting. The earlier pilots on
+`819650e7` also recorded seven landings with air on. The clearest
+improvement was in prediction. Over 24 single-tick comparisons with live
+braking, steering and wing changes in Thick air, mean velocity error
+fell from 0.442 m/s for a vacuum forecast to 0.003 m/s with drag.
+
+For the five one-minute pairs, the 95th percentile time for both seats
+together ranged from 73 to 129 µs per tick with air off and 77 to 126 µs
+with air on. This includes sensing, decisions and advancing the planners.
+These are local measurements under variable workstation load. They exclude
+the physics step and rendering.
+
+On seeds 42 and 2, both seats landed with each setting in the three-minute
+runs. With air on, both players owned a planet at the end of each run.
+Seed 42 ended with a capture attempt and an attack on a defender. On seed
+2 the Value pilot reported no reachable standing site with hatch access in
+both settings. With air on, it replanned three times and the Recovery pilot
+five times. The latter was attempting capture at timeout.
+
+The separate impact fixture uses material flight seed 42, a 100 m start
+and assignment seeds 0, 7 and 11. After losing its ship, the solo recovery
+pilot took off again and cleared 55 m at 26.8 s on Airless, 29.7 s on Thin
+and 29.2 s on Thick. A second crew on the same planet prevented capture in
+all three cases. The action-only control fixture also landed the pod,
+rebuilt, reboarded and took off on each profile. These results kept the
+V1 densities and ordinary thrust unchanged.

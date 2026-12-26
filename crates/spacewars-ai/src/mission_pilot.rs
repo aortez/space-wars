@@ -1818,7 +1818,7 @@ impl MaterialMissionPilot {
             (altitude / half_gap).clamp(0.0, 1.0)
         };
         let climb_speed = (p.ship.velocity - p.planet.motion.velocity).dot(up);
-        let down_g = (-p.gravity.dot(up)).max(0.0);
+        let down_g = (-p.flight_acceleration().dot(up)).max(0.0);
         let needs_lift = target > 0.0
             && target < 0.999
             && altitude + climb_speed * 0.5 - 0.125 * down_g < half_gap;
@@ -1858,7 +1858,7 @@ impl MaterialMissionPilot {
             let brake =
                 desired.length() < 10.0 || p.ship.velocity.length() > desired.length() + 4.0;
             let acceleration = (desired - p.ship.velocity) * 2.0
-                - p.gravity
+                - p.flight_acceleration()
                 - if brake { braking } else { Vec2::ZERO };
             acceleration.length_squared() <= 1e-6
                 || nose.dot(acceleration.normalized()) >= FOLLOW_COSINE
@@ -2138,7 +2138,7 @@ impl MaterialMissionPilot {
         let p = &f.pilot;
         let relative = p.ship.velocity - p.planet.velocity_at(p.ship.position);
         let acceleration = (desired_world - p.ship.velocity) * 2.0
-            - p.gravity
+            - p.flight_acceleration()
             - if brake {
                 f.flight.limits.braking(relative)
             } else {

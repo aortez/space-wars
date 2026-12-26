@@ -1,7 +1,7 @@
 //! Physical swept-wing flight. Wing animation changes the collision silhouette
 //! and control envelope, never the body's pose or an instantaneous speed cap.
 use super::*;
-use pilot::{LandingSiteId, LandingSiteQuery, PilotObservationV1};
+use pilot::{LandingSiteId, LandingSiteQuery, PilotAtmosphere, PilotObservationV1};
 
 const WING_ACTION: u32 = 0x5355_0003;
 const ANALOG_ACTION: u32 = 0x5355_0006;
@@ -153,7 +153,7 @@ pub struct SurfaceFlightObservation {
     pub limits: FlightControlLimits,
     pub relative_speed: f32,
     pub forward_speed: f32,
-    /// Ideal stopping distance at full brake, excluding gravity/turning time.
+    /// Local full-brake estimate, excluding gravity/turning time.
     /// Guidance must leave additional clearance and use the observed motion.
     pub stopping_distance: f32,
 }
@@ -205,6 +205,14 @@ impl SurfaceSortieState {
     }
 
     pub fn flight_observation(&self, player: usize) -> SurfaceFlightObservation {
+        self.flight_with_air(player, self.pilot_atmosphere(player).as_deref())
+    }
+
+    fn flight_with_air(
+        &self,
+        player: usize,
+        air: Option<&PilotAtmosphere>,
+    ) -> SurfaceFlightObservation {
         let pilot = &self.pilots[player];
         let ship = &self.world.ships[pilot.vehicle.0];
         let id = self.world.physics.ship_body(pilot.vehicle.0);
@@ -227,7 +235,11 @@ impl SurfaceSortieState {
             relative_speed: relative.length(),
             forward_speed: relative
                 .dot(Vec2::Y.rotate_radians(body.map_or(ship.rotation_radians, |m| m.angle))),
-            stopping_distance: relative.length_squared() / (2.0 * limits.brake_acceleration),
+            stopping_distance: PilotAtmosphere::stopping_distance(
+                air.filter(|_| pilot.aboard_ship()),
+                relative,
+                limits.brake_acceleration,
+            ),
         }
     }
 
@@ -246,10 +258,12 @@ impl SurfaceSortieState {
     ) -> PilotObservationV2 {
         #[cfg(feature = "sensor-profile")]
         let _profile = super::sensor_profile::Scope::new("flight_pilot_observation");
+        let pilot = self.pilot_observation_with_query(player, query);
+        let flight = self.flight_with_air(player, pilot.atmosphere.as_deref());
         PilotObservationV2 {
             version: 2,
-            pilot: self.pilot_observation_with_query(player, query),
-            flight: self.flight_observation(player),
+            pilot,
+            flight,
         }
     }
 
