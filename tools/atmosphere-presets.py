@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write fresh, paired Spacewars settings for atmosphere or plant checks (#435, #304)."""
+"""Write fresh, matched Spacewars settings for atmosphere or plant checks (#435, #304, #336)."""
 
 import argparse
 from pathlib import Path
@@ -79,6 +79,10 @@ def main():
             text = settings(name, True, enabled) if args.plants else settings(name, enabled)
             (args.output / f"{tag}.toml").write_text(text, encoding="utf-8")
     if args.plants:
+        # Identical settings. The qualification build alone can suppress moss.
+        for name in PLANT_PRESETS:
+            (args.output / f"{name}-grass.toml").write_text(
+                settings(name, True, True), encoding="utf-8")
         (args.output / "match-missing.toml").write_text(settings("match", True), encoding="utf-8")
 
 

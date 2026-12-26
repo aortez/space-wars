@@ -1,4 +1,4 @@
-//! Sparse grass v1. This pass runs once, after starting actors, water and
+//! Sparse grass and moss. This pass runs once, after starting actors, water and
 //! structures are in place. It has its own random stream and never moves them.
 use super::*;
 
@@ -22,6 +22,8 @@ pub struct InitialPatch {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct MatchPlanting {
     pub patches: Vec<InitialPatch>,
+    pub moss: Vec<MossPatch>,
+    pub moss_rejected_sites: usize,
     pub skipped_planets: Vec<usize>,
     pub rejected_sites: usize,
     pub policy: u64,
@@ -60,6 +62,22 @@ impl MatchPlanting {
             }
             for v in patch.reserves.into_iter().chain(patch.sizes) {
                 add(v);
+            }
+        }
+        // Grass-only diagnostics retain the original sparse fingerprint.
+        if !self.moss.is_empty() {
+            add(plants::moss::POLICY);
+            add(self.moss.len() as u64);
+            for patch in &self.moss {
+                add(patch.planet as u64);
+                add(patch.material as u64);
+                add(patch.age);
+                for v in patch.origin.into_iter().chain(patch.up) {
+                    add(v as u64);
+                }
+                for v in patch.reserves {
+                    add(v);
+                }
             }
         }
         hash
@@ -218,14 +236,24 @@ impl Bed {
 impl SurfaceSortieState {
     /// Opt in only on a fresh material match, after its other setup choices.
     pub fn enable_match_plants(&mut self) {
+        self.plant_match(true);
+    }
+
+    pub(super) fn plant_match(&mut self, mixed: bool) {
         assert_eq!(self.world.tick, 0, "plant before stepping a match");
         assert!(self.round.is_some() && self.has_material_ground());
         if self.planting.is_some() {
             return;
         }
-        let mut bed = Bed::empty(self.world.seed, PATCH_LIMIT, PATCH_LIMIT);
+        // Each established pair needs an organism ID. All five organisms
+        // share the same 42 slots, one growth intent and one light batch.
+        let organisms = PATCH_LIMIT + if mixed { moss::PATCHES } else { 0 };
+        let mut bed = Bed::empty(self.world.seed, PATCH_LIMIT, organisms);
+        bed.support_limit = MAX_TISSUES;
         let mut planting = MatchPlanting {
             patches: Vec::new(),
+            moss: Vec::new(),
+            moss_rejected_sites: 0,
             skipped_planets: Vec::new(),
             rejected_sites: 0,
             policy: plants::grass::POLICY,
@@ -247,11 +275,17 @@ impl SurfaceSortieState {
             }
         }
         planting.rejected_sites = bed.rejected_sites;
-        planting.hash = planting.fingerprint(self.world.seed);
         if !planting.patches.is_empty() {
+            if mixed {
+                bed.match_moss(self, &planting.patches);
+                let report = &bed.moss.as_ref().unwrap().report;
+                planting.moss = report.patches.clone();
+                planting.moss_rejected_sites = report.obstructed + report.unsuitable_surface;
+            }
             bed.refresh_poses(&self.world);
             self.grass = Some(Box::new(bed));
         }
+        planting.hash = planting.fingerprint(self.world.seed);
         self.planting = Some(Box::new(planting));
     }
 

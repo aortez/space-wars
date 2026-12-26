@@ -4622,6 +4622,8 @@ mod tests {
                     "match_plants=off"
                 }));
                 assert_eq!(current.contains("plant_hash="), plants);
+                assert_eq!(current.contains("plant_moss_patches="), plants);
+                assert_eq!(current.contains("plant_moss_cells="), plants);
                 assert!(!current.contains("plant_tick=") || current.contains("plant_tick=0\n"));
                 assert_eq!(result.new_seed.is_some(), new_match);
                 if let Some(next) = result.new_seed {

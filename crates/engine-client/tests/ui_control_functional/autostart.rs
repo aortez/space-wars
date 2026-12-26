@@ -229,6 +229,8 @@ fn autostart_bot_matches_use_match_results_repeat_fresh_worlds_and_preserve_huma
             assert!(diagnostics.contains("match_finish_reason=Some(TimeLimit)"));
             assert!(diagnostics.contains("match_atmospheres=off"));
             assert!(diagnostics.contains("match_plants=on"));
+            assert!(diagnostics.contains("plant_moss_patches="));
+            assert!(!diagnostics.contains("plant_moss_patches=0"));
             let hash = diagnostics
                 .lines()
                 .find_map(|l| l.strip_prefix("plant_hash="))

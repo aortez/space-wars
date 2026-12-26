@@ -114,6 +114,16 @@ impl Bed {
             target: None,
             moss: self.moss.as_deref(),
         };
+        // Each policy already counts its own cells. Reserve the space
+        // occupied by the other species on the same moving surface too.
+        let limit = |support, policy| {
+            let other = before
+                .tissues
+                .iter()
+                .filter(|t| t.support == Some(support) && t.policy != policy)
+                .count();
+            MAX_TISSUES.min(self.support_limit.saturating_sub(other))
+        };
         let mut plan = plants::Plan::default();
         let mut seen = BTreeSet::new();
         let roots: Vec<_> = before
@@ -140,6 +150,7 @@ impl Bed {
                 };
                 policy.up = up;
             }
+            policy.traits.max_tissues = limit(support, plants::grass::POLICY);
             env.target = Some(support);
             plan = policy.plan(&before, &env);
             self.rejected_growth += plan
@@ -186,6 +197,7 @@ impl Bed {
             for i in 0..carriers.len() {
                 let mut local = policy.clone();
                 local.support = carriers[(turn as usize + i) % carriers.len()];
+                local.traits.max_tissues = limit(local.support, plants::moss::POLICY);
                 env.target = Some(local.support);
                 let spread = local.plan_with_light(&before, &env, |id| {
                     !m.anchors[&id].buried

@@ -26,7 +26,8 @@
 # linuxkms-femtovg or linuxkms-software. See spacewars-atmosphere-qualification.md.
 # MATCH_CAPTURE_SNAPSHOTS=0 omits the two in-play screenshots while retaining
 # the final picture and any KMS trace recording.
-# match-on/off/missing and cut-on/off use the plant qualification build.
+# match-on/grass/off/missing and cut-on/grass/off use the plant qualification build.
+# The grass control uses the same Plants On settings with moss admission suppressed.
 # The cut controller requires seed 42 and queues its edit after 30 seconds.
 set -euo pipefail
 if [[ $EUID != 0 || $# -lt 5 || $# -gt 6 ]]; then
@@ -48,15 +49,16 @@ if [[ -n "$preset" ]]; then
   setting=match_atmospheres
   expected=${preset##*-}
   case "$preset" in
-    match-on|match-off|match-missing)
+    match-on|match-grass|match-off|match-missing)
       [[ "$seed" == 7 ]]
       setting=match_plants
       if [[ "$expected" == missing ]]; then expected=off; fi ;;
-    cut-on|cut-off)
+    cut-on|cut-grass|cut-off)
       [[ "$seed" == 42 ]]
       setting=match_plants ;;
     *) [[ "$preset" =~ ^(quiet|storm|shots)-(on|off)$ ]] ;;
   esac
+  if [[ "$expected" == grass ]]; then expected=on; fi
   [[ -f "$root/$preset.toml" ]]
   [[ "$backend" == linuxkms-femtovg || "$backend" == linuxkms-software ]]
 fi
@@ -133,6 +135,7 @@ install -d -m 0755 "$dropin_dir"
   if [[ "$simulation" == free ]]; then echo "Environment=SPACEWARS_WORKER_DISPLAY_PHASE=0"; fi
   if [[ -n "$preset" ]]; then
     echo "Environment=SPACEWARS_AIR_PROFILE=1"
+    if [[ "$preset" == *-grass ]]; then echo "Environment=SPACEWARS_PLANT_GRASS_ONLY=1"; fi
     if [[ "$preset" == cut-* ]]; then echo "Environment=SPACEWARS_PLANT_CUT=1"; fi
     echo "SLINT_BACKEND=$backend" > "$renderer_env"
     echo "EnvironmentFile=$renderer_env"
@@ -165,6 +168,11 @@ if [[ -n "$preset" ]]; then
       echo "Use the plant-qualification build for planted runs" >&2
       exit 1
     }
+    if [[ "$preset" == *-grass ]]; then
+      grep -qx 'plant_moss_patches=0' "$out/ready.txt"
+    else
+      grep -Eq '^plant_moss_patches=[1-3]$' "$out/ready.txt"
+    fi
   fi
   grep -qx "match_seed=$seed" "$out/ready.txt"
   grep -qx "kms_renderer=${backend#linuxkms-}" "$out/ready.txt"
@@ -247,7 +255,7 @@ if [[ "$preset" == cut-* ]]; then
   # A normal client ignores the test switch. Reject it instead of reporting
   # an untouched control or a growing bed as a damaged run.
   grep -Eq '^air_(removed_cells|fragments|loose_cells)=[1-9]' "$out"/status-*.txt
-  if [[ "$preset" == cut-on ]]; then
+  if [[ "$expected" == on ]]; then
     grep -qx 'plant_tissues=42' "$out"/status-*.txt
     grep -Eq '^plant_severed=[1-9]' "$out"/status-*.txt
   fi

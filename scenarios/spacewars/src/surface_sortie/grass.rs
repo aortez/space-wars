@@ -142,7 +142,7 @@ impl SurfaceSortieScenario {
         Self::plant_fixture(seed, dirt, false)
     }
 
-    /// Mixed habitat on the grass fixture's unchanged planet. No match opts in.
+    /// Mixed habitat on the grass fixture's unchanged planet.
     pub fn init_moss_fixture(
         seed: u64,
         dirt: Option<DirtMode>,
@@ -197,6 +197,7 @@ impl SurfaceSortieScenario {
 pub(super) struct Bed {
     #[cfg(feature = "plant-qualification")]
     pub(super) profile: qualification::Profile,
+    support_limit: usize,
     policies: BTreeMap<plants::OrganismId, Grass>,
     plants: Plants,
     moss: Option<Box<moss::HabitatState>>,
@@ -340,6 +341,7 @@ impl Bed {
         Self {
             #[cfg(feature = "plant-qualification")]
             profile: Default::default(),
+            support_limit: capacity * MAX_TISSUES,
             policies: BTreeMap::new(),
             plants,
             moss: None,

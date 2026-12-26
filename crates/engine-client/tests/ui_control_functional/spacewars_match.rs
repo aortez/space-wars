@@ -532,6 +532,8 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
             let status = performance::wait_status(harness, |s| s.contains_key("match_atmospheres"));
             assert_eq!(status["match_atmospheres"], "off");
             assert_eq!(status["match_plants"], "on");
+            assert!(status["plant_moss_patches"].parse::<usize>().unwrap() > 0);
+            assert!(status["plant_moss_cells"].parse::<usize>().unwrap() > 0);
             assert!(!status.contains_key("planet_atmospheres"));
         };
         check_off(harness);

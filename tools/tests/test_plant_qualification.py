@@ -1,4 +1,4 @@
-"""Paired presets and cumulative diagnostics for the displayed grass runs."""
+"""Paired presets and cumulative diagnostics for the displayed plant runs."""
 from pathlib import Path
 import runpy
 import tomllib
@@ -25,12 +25,16 @@ class PlantQualification(unittest.TestCase):
 
     def test_peaks_and_means_use_distinct_denominators(self):
         early = dict(match_tick='1800', match_seed='42', match_plants='on',
+                     plant_patches='2', plant_moss_patches='3', plant_moss_cells='9',
                      plant_tissues='42', plant_steps='1800', plant_track_ns='1800000')
         late = dict(early, match_tick='3600', plant_steps='3600', plant_track_ns='7200000',
-                    plant_tissues='35', plant_batches='60', plant_light_ns='3600000',
+                    plant_tissues='35', plant_moss_cells='7', plant_batches='60', plant_light_ns='3600000',
                     plant_draw_calls='7200', plant_draw_ns='21600000')
         values = profile({2: late, 0: early, 1: early})
         self.assertEqual(values['peak']['plant_tissues'], 42)
+        self.assertEqual(values['peak']['plant_moss_cells'], 9)
+        self.assertEqual(values['moss_patches'], 3)
+        self.assertEqual(values['grass_patches'], 2)
         self.assertEqual(values['us_per_step']['track'], 2)
         self.assertEqual(values['us_per_light_batch'], 60)
         self.assertEqual(values['us_per_draw'], 3)
