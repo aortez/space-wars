@@ -3,7 +3,7 @@
 use super::*;
 
 mod geometry;
-pub use geometry::DragGeometry;
+pub use geometry::{DragGeometry, DragSection};
 
 /// One sample at the body's center of mass. The default is vacuum.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

@@ -277,7 +277,7 @@ impl RulePilotV4 {
                 cannon_max_range: 220.0,
                 ..Default::default()
             };
-            let solution = combat_solution(
+            let mut solution = combat_solution(
                 local,
                 local_velocity,
                 p.ship.spin,
@@ -294,6 +294,25 @@ impl RulePilotV4 {
             } else {
                 solution.intent.laser
             };
+            if target.visible
+                && !target.ground_occluded
+                && (config.cannon_min_range..=config.cannon_max_range).contains(&solution.distance)
+                && let Some(air) = &p.atmosphere
+            {
+                let trial = solution.aim.rotate_radians(p.ship.angle);
+                match air.cannon_aim(p.ship, target.motion, trial) {
+                    Some(aim) if aim != trial => {
+                        solution.aim = aim.rotate_radians(-p.ship.angle);
+                        solution.intent.cannon =
+                            o.cannon_ready && shortest_heading_error(solution.aim).abs() < 0.08;
+                    }
+                    None => {
+                        solution.intent.cannon = false;
+                        solution.aim = local;
+                    }
+                    _ => {}
+                }
+            }
             if !target.ground_occluded && solution.distance < 260.0 {
                 if self.telemetry.breaks.config.interval_seconds > 0 {
                     if self.telemetry.breaks.remaining_engagement_ticks == 0 {
@@ -412,8 +431,9 @@ impl RulePilotV4 {
         let f = &o.recovery.flight;
         let p = &f.pilot;
         let relative = p.ship.velocity - p.planet.velocity_at(p.ship.position);
-        let acceleration =
-            (relative_velocity - relative) * 1.5 - p.gravity - f.flight.limits.braking(relative);
+        let acceleration = (relative_velocity - relative) * 1.5
+            - p.flight_acceleration()
+            - f.flight.limits.braking(relative);
         let aligned = Vec2::Y
             .rotate_radians(p.ship.angle)
             .dot(acceleration.normalized())

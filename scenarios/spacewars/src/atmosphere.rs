@@ -15,7 +15,7 @@ pub(crate) use live::{DragCache, apply_drag};
 const ATMOSPHERE_SEED_SALT: u64 = 0x4149_525f_4241_4701;
 const _: () = assert!(MAX_PLANETS <= u128::BITS as usize);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum Profile {
     Airless,
     Thin,
@@ -146,11 +146,25 @@ impl AtmosphereField {
     /// Combine all sources before applying a single drag impulse. Incremental
     /// weighting preserves the exact velocity of an isolated or co-moving layer.
     pub fn sample(&self, point: Vec2) -> Result<Sample, FieldError> {
+        self.sample_after(point, 0.0)
+    }
+
+    /// Short coasting prediction between known planet poses. Evaluate in
+    /// each translating frame so the spin arm and overlap weights both move.
+    pub fn sample_after(&self, point: Vec2, seconds: f32) -> Result<Sample, FieldError> {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err(FieldError::InvalidStep);
+        }
         if !finite(point) {
             return Err(FieldError::InvalidPoint);
         }
         let mut sample = Sample::default();
         for layer in &self.layers {
+            let point = if seconds == 0.0 {
+                point
+            } else {
+                point - layer.velocity_at(layer.center) * seconds
+            };
             let density = layer.density(point);
             if density > 0.0 {
                 let air = &mut sample.air;
@@ -163,6 +177,18 @@ impl AtmosphereField {
             }
         }
         Ok(sample)
+    }
+
+    /// Move a forecast into the supplied planet-origin frames. The observed
+    /// velocity already includes any rotation about an offset center of mass.
+    pub(crate) fn reframe(&mut self, motion: impl Fn(usize) -> (Vec2, Vec2, f32)) {
+        for layer in &mut self.layers {
+            let (center, velocity, spin) = motion(layer.planet.index());
+            layer.center = center;
+            layer.center_of_mass = center;
+            layer.velocity = velocity;
+            layer.spin = spin;
+        }
     }
 }
 

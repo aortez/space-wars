@@ -204,7 +204,11 @@ impl MaterialMissionPilot {
                 .and_then(|m| m.remaining_seconds)
                 .map(|seconds| (seconds.max(0.0) / (16_666_667.0 / 1_000_000_000.0)).ceil() as u64),
             report: TransferForecastReport {
-                model: "guided_transfer_forecast_v1",
+                model: if p.atmosphere.is_some() {
+                    "guided_transfer_forecast_air_v1"
+                } else {
+                    "guided_transfer_forecast_v1"
+                },
                 source_tick: p.tick,
                 destination,
                 horizon_ticks,
@@ -254,7 +258,20 @@ impl TransferForecastJob {
             "select motion model before forecasting"
         );
         self.body_motor = Some(BodyOriginMotor::default());
-        self.report.model = "guided_transfer_forecast_body_v2";
+        self.report.model = if self
+            .predicted
+            .local
+            .combat
+            .recovery
+            .flight
+            .pilot
+            .atmosphere
+            .is_some()
+        {
+            "guided_transfer_forecast_body_air_v1"
+        } else {
+            "guided_transfer_forecast_body_v2"
+        };
         self
     }
 
@@ -439,6 +456,7 @@ impl PlanningJob for TransferForecastJob {
                 self.intent.flight,
                 frame_velocity,
                 Vec2::ZERO,
+                p.atmosphere.as_deref_mut().map(|air| air.motor()),
             )
         } else {
             advance_motor(
@@ -447,11 +465,15 @@ impl PlanningJob for TransferForecastJob {
                 self.intent.flight,
                 frame_velocity,
                 Vec2::ZERO,
+                p.atmosphere.as_deref_mut().map(|air| air.motor()),
             )
         };
         p.gravity = gravity;
         p.tick += 1;
         self.environment.advance(&mut self.predicted.planets);
+        if let Some(air) = &mut p.atmosphere {
+            air.refresh(p.ship, &self.predicted.planets);
+        }
         carry_tanks(
             &mut self.predicted.tanks,
             &before_motions,
@@ -468,7 +490,7 @@ impl PlanningJob for TransferForecastJob {
         f.flight.relative_speed = relative.length();
         f.flight.forward_speed = relative.dot(Vec2::Y.rotate_radians(p.ship.angle));
         f.flight.stopping_distance =
-            relative.length_squared() / (2.0 * f.flight.limits.brake_acceleration);
+            p.braking_distance(relative, f.flight.limits.brake_acceleration);
         self.report.ticks += 1;
         self.report.charged_graph += 1;
         let finite = |v: Vec2| v.x.is_finite() && v.y.is_finite();
@@ -708,6 +730,7 @@ pub(super) mod tests {
                     intent.flight,
                     p.planet.velocity_at(p.ship.position),
                     Vec2::ZERO,
+                    None,
                 );
                 SurfaceSortieScenario::step(
                     &mut state,
@@ -765,13 +788,21 @@ pub(super) mod tests {
             let frame = p.planet.velocity_at(p.ship.position);
             body.velocity += gravity * DT;
             point.velocity += gravity * DT;
-            motor.advance(&mut body, &mut body_sweep, intent.flight, frame, Vec2::ZERO);
+            motor.advance(
+                &mut body,
+                &mut body_sweep,
+                intent.flight,
+                frame,
+                Vec2::ZERO,
+                None,
+            );
             advance_motor(
                 &mut point,
                 &mut point_sweep,
                 intent.flight,
                 frame,
                 Vec2::ZERO,
+                None,
             );
             SurfaceSortieScenario::step(
                 &mut state,

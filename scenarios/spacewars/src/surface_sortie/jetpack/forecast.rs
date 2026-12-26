@@ -523,6 +523,7 @@ impl FlightForecastJob {
             return;
         }
         self.velocity += gravity * DT;
+        self.velocity += self.environment.drag(self.position, self.velocity, up);
         self.position += self.velocity * DT;
         self.step += 1;
         self.environment.advance();

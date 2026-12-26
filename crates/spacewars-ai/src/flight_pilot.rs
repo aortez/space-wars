@@ -343,7 +343,7 @@ impl RulePilotV2 {
         let p = &o.pilot;
         let relative = p.ship.velocity - p.planet.velocity_at(p.ship.position);
         let acceleration = (velocity - p.ship.velocity) * 1.5 + feedforward
-            - p.gravity
+            - p.flight_acceleration()
             - o.flight.limits.braking(relative);
         let direction = acceleration.normalized();
         let aligned = Vec2::Y.rotate_radians(p.ship.angle).dot(direction) > 0.97;

@@ -100,7 +100,20 @@ fn scuttle(state: &mut SurfaceSortieState) {
 
 #[test]
 fn action_only_pod_landing_claim_rebuild_and_departure() {
-    let mut state = expedition();
+    recover_and_depart(expedition());
+}
+
+#[test]
+fn atmosphere_action_only_pod_landing_claim_rebuild_and_departure() {
+    use crate::atmosphere::Profile::*;
+    for profile in [Airless, Thin, Thick] {
+        let mut state = expedition();
+        state.world.atmospheres = vec![profile; state.planets().len()].into_boxed_slice();
+        recover_and_depart(state);
+    }
+}
+
+fn recover_and_depart(mut state: SurfaceSortieState) {
     let identity = state.observation(0).spaceling;
     scuttle(&mut state);
     assert_eq!(state.world.ships[0].form, ShipForm::EscapePod);

@@ -104,6 +104,13 @@ pub(super) fn escape_direction(o: &MissionObservationV1, boundary_aware: bool) -
                 Vec2::ZERO
             };
             velocity += (acceleration + p.gravity) * 0.5;
+            if let Some(air) = &p.atmosphere {
+                let sample = air
+                    .field
+                    .sample_after(position, elapsed - 0.5)
+                    .unwrap_or_default();
+                velocity += air.body.delta(sample.air, velocity, p.ship.angle, 0.5);
+            }
             position += velocity * 0.5;
             if boundary_aware {
                 clearance = clearance.min(boundary::stopping_clearance(o, position, velocity));

@@ -196,12 +196,20 @@ impl MaterialMissionPilot {
             opponents.advance(&predicted, tick + 1);
             advance_forecast(&mut predicted, intent);
             opponents.record(&predicted, tick + 1);
-            let elapsed = (tick + 1) as f32 * DT;
+            let coast = opponents.coasting_motion();
             let p = &predicted.local.combat.recovery.flight.pilot;
+            if p.atmosphere.is_some() {
+                if let Some(target) = &mut predicted.local.combat.target {
+                    target.motion = coast;
+                }
+                if let Some(target) = &mut predicted.opponent {
+                    target.motion = coast;
+                }
+            }
             report
                 .boundary
                 .record(predicted.boundary, p.ship.position, tick + 1);
-            let opponent = enemy.position + enemy.velocity * elapsed;
+            let opponent = coast.position;
             report.minimum_range = report
                 .minimum_range
                 .min(p.ship.position.distance_to(opponent));
@@ -260,11 +268,15 @@ fn advance_forecast(o: &mut MissionObservationV1, intent: CombatIntent) {
         intent.flight,
         frame_velocity,
         p.gravity,
+        p.atmosphere.as_deref_mut().map(|air| air.motor()),
     );
     p.tick += 1;
     for planet in &mut o.planets {
         planet.motion.position += planet.motion.velocity * DT;
         planet.motion.angle += planet.motion.spin * DT;
+    }
+    if let Some(air) = &mut p.atmosphere {
+        air.refresh(p.ship, &o.planets);
     }
     if let Some(planet) = o.planets.iter().min_by(|a, b| {
         (p.ship.position.distance_to(a.motion.position) - a.radius)
@@ -278,7 +290,7 @@ fn advance_forecast(o: &mut MissionObservationV1, intent: CombatIntent) {
     let relative = p.ship.velocity - p.planet.velocity_at(p.ship.position);
     f.flight.relative_speed = relative.length();
     f.flight.forward_speed = relative.dot(Vec2::Y.rotate_radians(p.ship.angle));
-    f.flight.stopping_distance = relative.length_squared() / (2.0 * limits.brake_acceleration);
+    f.flight.stopping_distance = p.braking_distance(relative, limits.brake_acceleration);
     if let Some(target) = &mut o.local.combat.target {
         target.motion.position += target.motion.velocity * DT;
     }

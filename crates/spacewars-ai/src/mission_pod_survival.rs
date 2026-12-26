@@ -301,8 +301,9 @@ impl MaterialMissionPilot {
         // spin margin in the release test so high-spin troughs never flicker off.
         let spin_margin = p.ship.spin.abs() * 0.55;
         let closing = out_speed.max(0.0);
-        let decel =
-            (f.flight.limits.brake_acceleration * 0.85 - p.gravity.dot(outward).max(0.0)).max(15.0);
+        let decel = (f.flight.limits.brake_acceleration * 0.85
+            - p.flight_acceleration().dot(outward).max(0.0))
+        .max(15.0);
         let stop_dist = closing * closing / (2.0 * decel) + closing * 0.35 + POD_EDGE_MARGIN;
 
         if !self.pod_survival.edge_rescue {

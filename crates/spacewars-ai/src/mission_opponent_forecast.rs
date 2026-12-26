@@ -3,6 +3,7 @@
 //! observation lacks enemy gravity, wing state and private controller memory.
 use super::*;
 use crate::{RuleShipBrainConfig, combat_solution};
+use scenario_spacewars::surface_sortie::pilot::AirBody;
 
 const RANGE_THRESHOLD: f32 = 300.0;
 
@@ -60,6 +61,7 @@ impl RangeEntryEnvelope {
 #[derive(Clone)]
 pub(super) struct ResponseState {
     initial: PilotMotion,
+    body: Option<AirBody>,
     motion: PilotMotion,
     sweep: f32,
     pwm: f32,
@@ -78,6 +80,10 @@ impl OpponentResponses {
             ]
             .map(|response| ResponseState::new(response, enemy, o)),
         )
+    }
+
+    pub(super) fn coasting_motion(&self) -> PilotMotion {
+        self.0[0].motion()
     }
 
     pub(super) fn forecasts(&self) -> [OpponentForecast; 3] {
@@ -105,6 +111,15 @@ impl ResponseState {
     ) -> Self {
         let mut state = Self {
             initial: enemy,
+            body: o
+                .local
+                .combat
+                .recovery
+                .flight
+                .pilot
+                .atmosphere
+                .as_ref()
+                .map(|_| AirBody::ship(0.0)),
             motion: enemy,
             // Open wings and zero enemy gravity are hypotheses, not sensed state.
             sweep: 0.0,
@@ -131,7 +146,14 @@ impl ResponseState {
     }
 
     pub(super) fn advance(&mut self, o: &MissionObservationV1, tick: u64) {
+        let air = o.local.combat.recovery.flight.pilot.atmosphere.as_ref();
         if self.forecast.response == OpponentResponse::Coast {
+            if let (Some(air), Some(body)) = (air, self.body.as_mut()) {
+                self.motion.velocity += body.ship_step(&air.field, self.motion, self.sweep);
+                self.motion.position += self.motion.velocity * DT;
+                self.motion.angle += self.motion.spin * DT;
+                return;
+            }
             self.motion.position =
                 self.initial.position + self.initial.velocity * (tick as f32 * DT);
             self.motion.angle = self.initial.angle + self.initial.spin * (tick as f32 * DT);
@@ -154,6 +176,7 @@ impl ResponseState {
             intent,
             frame_velocity,
             Vec2::ZERO,
+            air.map(|a| &a.field).zip(self.body.as_mut()),
         );
     }
 

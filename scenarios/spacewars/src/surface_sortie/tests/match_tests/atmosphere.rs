@@ -458,3 +458,54 @@ fn atmosphere_bands_follow_solver_motion_in_both_panes_and_maps() {
         }
     }
 }
+
+#[test]
+fn pilot_reads_live_drag_before_and_after_hull_loss_and_preserves_off() {
+    for form in [ShipForm::Ship, ShipForm::EscapePod] {
+        let mut state = airborne(Thick, form);
+        state.world.ships[0].velocity = Vec2::X * 38.;
+        idle(&mut state, 1);
+        let o = state.flight_pilot_observation(0, None);
+        let p = &o.pilot;
+        let air = p.atmosphere.as_ref().unwrap();
+        assert_eq!(&*air.profiles, state.atmosphere_profiles());
+        assert!(air.density > 0. && air.acceleration.x < 0.);
+        assert_eq!(p.flight_acceleration(), p.gravity + air.acceleration);
+        assert!(
+            o.flight.stopping_distance
+                < o.flight.relative_speed.powi(2) / (2. * o.flight.limits.brake_acceleration)
+        );
+        let before = state.world.ships[0].velocity;
+        idle(&mut state, 1);
+        let after = state.world.ships[0].velocity;
+        assert!(
+            after.distance_to(before + air.acceleration / 60.) < 1e-4,
+            "{form:?} measured={:?} predicted={:?}",
+            after - before,
+            air.acceleration / 60.
+        );
+        state.disable_atmospheres();
+        let off = state.pilot_observation(0, None);
+        assert!(off.atmosphere.is_none());
+        assert_eq!(off.flight_acceleration(), off.gravity);
+    }
+}
+
+#[test]
+fn atmosphere_cannon_lead_extends_in_thin_air_and_withholds_an_unreachable_shot() {
+    let mut leads = Vec::new();
+    for profile in [Airless, Thin, Thick] {
+        let state = airborne(profile, ShipForm::Ship);
+        let p = state.pilot_observation(0, None);
+        let air = p.atmosphere.unwrap();
+        let mut target = p.ship;
+        target.position += Vec2::X * 30.;
+        target.velocity += Vec2::Y * 10.;
+        let trial = Vec2::new(30., 1.);
+        let lead = air.cannon_aim(p.ship, target, trial);
+        leads.push(lead);
+    }
+    assert_eq!(leads[0], Some(Vec2::new(30., 1.)));
+    assert!(leads[1].unwrap().y > 1.05, "{leads:?}");
+    assert!(leads[2].is_none(), "{leads:?}");
+}
