@@ -227,6 +227,7 @@ pub(super) struct Playback {
     renderer: RasterRenderer,
     native_renderer: NativeVideoRenderer,
     last_frame: Option<(u64, u32, u32)>,
+    framebuffer_stale: bool,
     receiver: Option<Receiver<Result<Option<Decision>, String>>>,
     trace_cancel: Arc<AtomicBool>,
     seek_hint: Arc<AtomicU64>,
@@ -467,6 +468,7 @@ impl Playback {
             renderer: RasterRenderer::new(),
             native_renderer: NativeVideoRenderer::new(),
             last_frame: None,
+            framebuffer_stale: false,
             receiver,
             trace_cancel,
             seek_hint,
@@ -534,6 +536,24 @@ impl Playback {
         self.episode.progress().tick
     }
 
+    /// Returns the known number of ticks remaining until termination when
+    /// playing back a recorded visit or after termination has been observed.
+    pub fn known_remaining_ticks(&self) -> Option<u64> {
+        let tick = self.episode.progress().tick;
+        if let Some(src) = self.recorded_source() {
+            Some(src.ticks().saturating_sub(tick))
+        } else {
+            self.terminal_outcome
+                .map(|(term, _)| term.saturating_sub(tick))
+        }
+    }
+
+    /// True when an unrecorded NES episode unexpectedly terminated on a
+    /// headless intermediate step and needs a re-seek to render its final frame.
+    pub fn needs_terminal_frame_refresh(&self) -> bool {
+        self.framebuffer_stale && self.terminal() && self.episode.progress().tick > 0
+    }
+
     pub fn total_ticks(&self) -> u64 {
         let base = if let Some(src) = self.recorded_source() {
             src.ticks().max(1)
@@ -595,6 +615,7 @@ impl Playback {
         match CreatureEpisode::new_for_display(self.case, self.driver) {
             Ok(episode) => {
                 self.episode = episode;
+                self.framebuffer_stale = false;
             }
             Err(err) => {
                 self.error = Some(err);
@@ -668,6 +689,17 @@ impl Playback {
     }
 
     pub fn step(&mut self) {
+        self.step_inner(false);
+    }
+
+    /// Advances one tick while skipping NES PPU pixel rendering on intermediate
+    /// fast-forward or scrub ticks. Follow with [`Self::step`] on the displayed
+    /// tick so the framebuffer reflects the current state.
+    pub fn step_headless(&mut self) {
+        self.step_inner(true);
+    }
+
+    fn step_inner(&mut self, headless: bool) {
         if self.terminal() {
             return;
         }
@@ -682,15 +714,20 @@ impl Playback {
                 .and_then(|d| d.as_ref())
                 .map_or_else(DuckControls::default, |d| d.applied)
         };
-        let progress = self.episode.step(controls);
-        if let Some(outcome) = progress.outcome {
-            if self.terminal_outcome.is_none() {
-                self.terminal_outcome = Some((progress.tick, outcome));
-                self.events.push(TimelineEvent {
-                    tick: progress.tick,
-                    kind: TimelineEventKind::Terminal,
-                });
-            }
+        let progress = if headless {
+            self.episode.step_headless(controls)
+        } else {
+            self.episode.step(controls)
+        };
+        self.framebuffer_stale = headless && self.episode.task().is_nes();
+        if let Some(outcome) = progress.outcome
+            && self.terminal_outcome.is_none()
+        {
+            self.terminal_outcome = Some((progress.tick, outcome));
+            self.events.push(TimelineEvent {
+                tick: progress.tick,
+                kind: TimelineEventKind::Terminal,
+            });
         }
         if let Some(src) = self.recorded_source()
             && self.terminal()
@@ -713,10 +750,13 @@ impl Playback {
         } else {
             self.seek_hint.store(0, Ordering::Relaxed);
         }
-        if target < self.episode.progress().tick {
+        let needs_restart = target < self.episode.progress().tick
+            || (self.framebuffer_stale && target == self.episode.progress().tick);
+        if needs_restart {
             match CreatureEpisode::new_for_display(self.case, self.driver) {
                 Ok(episode) => {
                     self.episode = episode;
+                    self.framebuffer_stale = false;
                     self.terminal_time = Duration::ZERO;
                     self.invalidate_display();
                 }
@@ -813,10 +853,13 @@ impl Playback {
         let target = target.min(self.seek_upper_bound());
         self.pending_seek = Some(target);
         let mut progressed = false;
-        if target < self.episode.progress().tick {
+        let needs_restart = target < self.episode.progress().tick
+            || (self.framebuffer_stale && target == self.episode.progress().tick);
+        if needs_restart {
             match CreatureEpisode::new_for_display(self.case, self.driver) {
                 Ok(episode) => {
                     self.episode = episode;
+                    self.framebuffer_stale = false;
                     self.terminal_time = Duration::ZERO;
                     progressed = true;
                 }
@@ -833,9 +876,21 @@ impl Playback {
             if !self.ready() {
                 break;
             }
-            self.step();
+            let render_this_tick = self.episode.progress().tick + 1 >= target
+                || stepped + 1 >= max_ticks
+                || self.known_remaining_ticks() == Some(1);
+            if render_this_tick {
+                self.step();
+            } else {
+                self.step_headless();
+            }
             stepped += 1;
             progressed = true;
+        }
+        if self.needs_terminal_frame_refresh() {
+            let term_tick = self.episode.progress().tick;
+            self.request_seek(term_tick);
+            return;
         }
         if self.episode.progress().tick >= target || self.terminal() || self.error.is_some() {
             self.pending_seek = None;
@@ -864,7 +919,13 @@ impl Playback {
             if !self.ready() {
                 break;
             }
-            self.step();
+            let render_this_tick =
+                stepped + 1 >= max_ticks || self.known_remaining_ticks() == Some(1);
+            if render_this_tick {
+                self.step();
+            } else {
+                self.step_headless();
+            }
             stepped += 1;
             progressed = true;
             if let Some(dest) = self.next_buffered_event_after(after) {
@@ -882,6 +943,11 @@ impl Playback {
             if let Some(dest) = chosen {
                 self.request_seek(dest);
                 return Some(dest);
+            }
+            if self.needs_terminal_frame_refresh() {
+                let term_tick = self.episode.progress().tick;
+                self.request_seek(term_tick);
+                return None;
             }
             self.invalidate_display();
             return None;
@@ -1104,7 +1170,7 @@ impl Playback {
         let height = (width * u32::from(case.height()) / u32::from(case.width())).max(1);
         let progress = self.episode.progress();
         let key = (progress.tick, width, height);
-        let image = if self.last_frame == Some(key) {
+        let image = if self.framebuffer_stale || self.last_frame == Some(key) {
             None
         } else {
             self.last_frame = Some(key);
@@ -1696,5 +1762,75 @@ mod tests {
             rec_d.memory_units(),
             &[0.0; spacewars_ai::c3::RECURRENT_UNITS]
         );
+    }
+
+    #[test]
+    fn nes_playback_seek_uses_headless_steps_and_renders_exact_destination_frame() {
+        let case = creature_task::qualification_cases(
+            CreatureTask::NesFalling,
+            23,
+            1,
+            &[CoursePattern::NesFalling(
+                engine_common::NesFallingCoursePattern::FallingSurvive,
+            )],
+        )[0][0];
+
+        let mut reference = Playback::new_scripted(case).unwrap();
+        for _ in 0..60 {
+            reference.step();
+        }
+        let ref_pixels = reference
+            .episode
+            .native_video_frame()
+            .expect("reference video frame")
+            .pixels
+            .to_vec();
+
+        let mut sought = Playback::new_scripted(case).unwrap();
+        sought.request_seek(60);
+        assert_eq!(sought.current_tick(), 60);
+        assert!(!sought.framebuffer_stale);
+        assert!(!sought.has_pending_navigation());
+        let sought_pixels = sought
+            .episode
+            .native_video_frame()
+            .expect("sought video frame")
+            .pixels
+            .to_vec();
+        assert_eq!(
+            sought_pixels, ref_pixels,
+            "seeking via headless intermediate steps must render the exact destination frame"
+        );
+        let (_, _, img) = sought.frame(320, 240);
+        assert!(img.is_some(), "destination frame must be ready to present");
+
+        // Seeking a live NES Falling replay past an unknown early death must
+        // re-render the terminal frame rather than leaving a stale framebuffer.
+        let genome = Arc::new(C3Genome::random(91, 0));
+        let mut live = Playback::new_live(
+            "Falling".into(),
+            1,
+            genome,
+            case,
+            C3Lesion::None,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        live.request_seek(1_800);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while live.has_pending_navigation() {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = live.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+            if live.has_pending_navigation() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert!(live.terminal());
+        assert!(
+            !live.framebuffer_stale,
+            "unexpected terminal hit during headless seek must refresh the terminal framebuffer"
+        );
+        let (_, _, term_img) = live.frame(320, 240);
+        assert!(term_img.is_some());
     }
 }

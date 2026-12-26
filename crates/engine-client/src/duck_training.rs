@@ -662,6 +662,22 @@ impl Client {
         view.selected
     }
 
+    /// Advances visible training replays at display cadence (~60 Hz) without
+    /// duplicating the 100 ms event, dashboard, and worker polling work.
+    pub(super) fn tick_replay(&self, w: &MainWindow) {
+        let mut view = self.view.borrow_mut();
+        if !view.selected
+            || !w.get_training_visible()
+            || w.get_training_setup()
+            || w.get_duck_steering()
+            || view.insights.open
+            || w.get_training_history()
+        {
+            return;
+        }
+        view.play(w);
+    }
+
     pub(super) fn refresh(&self, w: &MainWindow) -> bool {
         let mut view = self.view.borrow_mut();
         if view.selected {

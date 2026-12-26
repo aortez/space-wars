@@ -14,6 +14,7 @@ const DUCK_POPULATION: i32 = 50;
 pub(crate) struct Training {
     // Stop refreshing before joining the worker at application shutdown.
     _timer: Timer,
+    _replay_timer: Timer,
     _preview: crate::training_preview::Preview,
     _history: crate::training_history::Browser,
     _manager: TrainingManager,
@@ -352,6 +353,14 @@ fn install_inner(
             publish(&window, &control.snapshot());
         }
     });
+    let replay_timer = Timer::default();
+    let replay_weak = window.as_weak();
+    let duck_replay = duck.client.clone();
+    replay_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+        if let Some(window) = replay_weak.upgrade() {
+            duck_replay.tick_replay(&window);
+        }
+    });
     if let Some((directory, record, history)) = archive {
         window.invoke_training_open();
         duck.client.watch(window, directory, record, history);
@@ -365,6 +374,7 @@ fn install_inner(
     }
     Ok(Training {
         _timer: timer,
+        _replay_timer: replay_timer,
         _preview: preview,
         _history: history,
         _manager: manager,

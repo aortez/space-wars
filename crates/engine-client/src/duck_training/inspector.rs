@@ -1591,7 +1591,9 @@ impl View {
                 .and_then(Playback::decision)
                 .map(|d| d.tick);
             let manual_limit = if watch_scripted { 1 } else { 60 };
-            for _ in 0..if manual { manual_limit } else { steps } {
+            let step_count = if manual { manual_limit } else { steps };
+            for step_idx in 0..step_count {
+                let can_skip_video = !manual && step_idx + 1 < step_count;
                 if paired {
                     if !self
                         .playing
@@ -1601,7 +1603,11 @@ impl View {
                         break;
                     }
                     for p in self.playing.iter_mut().flatten() {
-                        p.step();
+                        if can_skip_video && p.known_remaining_ticks() != Some(1) {
+                            p.step_headless();
+                        } else {
+                            p.step();
+                        }
                     }
                 } else {
                     for (i, p) in self.playing.iter_mut().enumerate() {
@@ -1609,19 +1615,32 @@ impl View {
                             && let Some(p) = p
                             && p.ready()
                         {
-                            p.step();
+                            if can_skip_video && p.known_remaining_ticks() != Some(1) {
+                                p.step_headless();
+                            } else {
+                                p.step();
+                            }
                         }
                     }
                 }
-                if manual && let Some(p) = &self.playing[watch] {
-                    if watch_scripted
+                if manual
+                    && let Some(p) = &self.playing[watch]
+                    && (watch_scripted
                         || p.terminal()
                         || p.error.is_some()
-                        || p.decision().map(|d| d.tick) != before
-                    {
-                        self.pending_step = false;
-                        break;
-                    }
+                        || p.decision().map(|d| d.tick) != before)
+                {
+                    self.pending_step = false;
+                    break;
+                }
+            }
+            for (i, p) in self.playing.iter_mut().enumerate() {
+                if (paired || visible[i])
+                    && let Some(p) = p
+                    && p.needs_terminal_frame_refresh()
+                {
+                    let tick = p.current_tick();
+                    p.request_seek(tick);
                 }
             }
         }
@@ -1642,39 +1661,37 @@ impl View {
                 continue;
             };
             let (id, details, image) = player.frame(width, height);
-            let decision = player.decision();
-            let outputs = decision
-                .map(|d| {
-                    let c = d.applied;
-                    let applied = [
-                        f32::from(c.move_milli) / 1000.,
-                        f32::from(u8::from(c.jump)),
-                        f32::from(u8::from(c.run)),
-                        f32::from(u8::from(c.dive)),
-                    ];
-                    ModelRc::new(VecModel::from(
-                        (0..4)
-                            .map(|n| DuckOutput {
-                                value: d.outputs[n],
-                                applied: applied[n],
-                                rising: n == 1 && d.jump_rising,
-                            })
-                            .collect::<Vec<_>>(),
-                    ))
-                })
-                .unwrap_or_default();
-            if i == 0 {
-                w.set_duck_current_outputs(outputs);
-                w.set_duck_current_id(id.into());
-                w.set_duck_current_details(details.into());
-                if let Some(img) = image {
+            if let Some(img) = image {
+                let decision = player.decision();
+                let outputs = decision
+                    .map(|d| {
+                        let c = d.applied;
+                        let applied = [
+                            f32::from(c.move_milli) / 1000.,
+                            f32::from(u8::from(c.jump)),
+                            f32::from(u8::from(c.run)),
+                            f32::from(u8::from(c.dive)),
+                        ];
+                        ModelRc::new(VecModel::from(
+                            (0..4)
+                                .map(|n| DuckOutput {
+                                    value: d.outputs[n],
+                                    applied: applied[n],
+                                    rising: n == 1 && d.jump_rising,
+                                })
+                                .collect::<Vec<_>>(),
+                        ))
+                    })
+                    .unwrap_or_default();
+                if i == 0 {
+                    w.set_duck_current_outputs(outputs);
+                    w.set_duck_current_id(id.into());
+                    w.set_duck_current_details(details.into());
                     w.set_duck_current_frame(img);
-                }
-            } else {
-                w.set_duck_best_outputs(outputs);
-                w.set_duck_best_id(id.into());
-                w.set_duck_best_details(details.into());
-                if let Some(img) = image {
+                } else {
+                    w.set_duck_best_outputs(outputs);
+                    w.set_duck_best_id(id.into());
+                    w.set_duck_best_details(details.into());
                     w.set_duck_best_frame(img);
                 }
             }

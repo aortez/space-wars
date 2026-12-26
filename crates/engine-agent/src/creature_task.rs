@@ -423,6 +423,18 @@ impl CreatureEpisode {
         }
     }
 
+    /// Advances one simulation tick while skipping video rendering for NES
+    /// episodes. Non-NES tasks do not render during `step`, so they delegate
+    /// directly to [`Self::step`].
+    pub fn step_headless(&mut self, controls: CreatureControls) -> DuckProgress {
+        match self {
+            Self::NesFalling(ep) | Self::NesSmb(ep) => ep.step_headless(controls),
+            Self::ClockDuck(_) | Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => {
+                self.step(controls)
+            }
+        }
+    }
+
     pub fn native_video_frame(&self) -> Option<NativeVideoFrame<'_>> {
         match self {
             Self::NesFalling(ep) | Self::NesSmb(ep) => ep.native_video_frame(),

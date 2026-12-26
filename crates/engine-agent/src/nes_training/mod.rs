@@ -257,6 +257,18 @@ impl NesEpisode {
     }
 
     pub fn step(&mut self, external_controls: CreatureControls) -> DuckProgress {
+        self.step_inner(external_controls, false)
+    }
+
+    /// Advances one emulated NES frame while skipping PPU pixel rendering and
+    /// audio mixing. Hardware state remains bit-identical to [`Self::step`],
+    /// so callers displaying video can skip intermediate frames during
+    /// fast-forward or scrubbing and call [`Self::step`] on the displayed frame.
+    pub fn step_headless(&mut self, external_controls: CreatureControls) -> DuckProgress {
+        self.step_inner(external_controls, true)
+    }
+
+    fn step_inner(&mut self, external_controls: CreatureControls, headless: bool) -> DuckProgress {
         if self.progress.outcome.is_some() {
             return self.progress;
         }
@@ -267,11 +279,12 @@ impl NesEpisode {
         let buttons = self.adapter.controls_to_buttons(controls);
         let input = FrameInput::new(self.next_input_seq, [buttons, ControllerButtons::NONE]);
         self.next_input_seq = self.next_input_seq.wrapping_add(1);
-        let step_result = self
-            .machine
-            .as_mut()
-            .expect("machine present until drop")
-            .run_frame_with_input(input);
+        let machine = self.machine.as_mut().expect("machine present until drop");
+        let step_result = if headless {
+            machine.run_frame_headless(input).map(|_| ())
+        } else {
+            machine.run_frame_with_input(input).map(|_| ())
+        };
         if step_result.is_err() {
             self.progress.tick = self.progress.tick.saturating_add(1);
             self.progress.outcome = Some(engine_common::ClockDuckOutcome::Fell);

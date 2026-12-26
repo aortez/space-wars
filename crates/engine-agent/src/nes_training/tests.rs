@@ -462,8 +462,7 @@ fn smb_controls_and_case_serde_and_rom_detection_work() {
     smb::clear_registered_rom();
     let empty_roms = tempfile::tempdir().unwrap();
     let err = smb::resolve_rom_in_dir(Some(empty_roms.path()))
-        .err()
-        .expect("missing SMB ROM should error cleanly");
+        .expect_err("missing SMB ROM should error cleanly");
     assert!(
         err.contains("Super Mario Bros. ROM not found") || err.contains("SMB"),
         "unexpected error: {err}"
@@ -520,13 +519,13 @@ fn tile_grid_polar_encoder_matches_box_encoder_on_smb_scene() {
     // Build a realistic SMB1-like 32x13 tile grid: ground with pit, pipe, floating bricks.
     let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
     let mut boxes = Vec::new();
-    for r in 0..13 {
+    for (r, row_bits) in solid_rows.iter_mut().take(13).enumerate() {
         for c in 0..32 {
             let is_solid = (r <= 1 && !(10..=11).contains(&c)) // ground with 2-tile pit
                 || ((2..=4).contains(&r) && (14..=15).contains(&c)) // 3-tile tall pipe
                 || (r == 5 && (6..=9).contains(&c)); // floating brick platform
             if is_solid {
-                solid_rows[r] |= 1_u32 << c;
+                *row_bits |= 1_u32 << c;
                 boxes.push(SolidBox {
                     min_x: c as f32 * 16.0,
                     min_y: r as f32 * 16.0,
@@ -599,4 +598,42 @@ fn tile_grid_polar_encoder_matches_box_encoder_on_smb_scene() {
             obs_grid.geometry.nearest
         );
     }
+}
+
+#[test]
+fn step_headless_followed_by_step_matches_full_video_state_and_pixels() {
+    let case = NesFallingCase::seeded(19, NesFallingCoursePattern::FallingSurvive, false);
+    let mut full =
+        NesEpisode::new_falling(case, EpisodeDriver::External, VideoOutput::Enabled).unwrap();
+    let mut fast =
+        NesEpisode::new_falling(case, EpisodeDriver::External, VideoOutput::Enabled).unwrap();
+
+    for tick in 0..60 {
+        let ctrl = CreatureControls {
+            move_milli: if (tick / 15) % 2 == 0 { 1000 } else { -1000 },
+            jump: false,
+            run: false,
+            dive: false,
+        };
+        let p_full = full.step(ctrl);
+        let p_fast = if tick + 1 == 60 {
+            fast.step(ctrl)
+        } else {
+            fast.step_headless(ctrl)
+        };
+        assert_eq!(p_full, p_fast, "progress diverged at tick {tick}");
+    }
+
+    assert_eq!(
+        full.machine().state_hash(),
+        fast.machine().state_hash(),
+        "headless intermediate steps must keep NES hardware state bit-identical"
+    );
+    let full_frame = full.native_video_frame().expect("full video framebuffer");
+    let fast_frame = fast.native_video_frame().expect("fast video framebuffer");
+    assert_eq!(full_frame.frame_id, fast_frame.frame_id);
+    assert_eq!(
+        full_frame.pixels, fast_frame.pixels,
+        "final visual step after headless steps must produce identical pixels"
+    );
 }

@@ -582,13 +582,9 @@ pub fn encode_tile_grid_observation(
                 } else {
                     ((1_u32 << span) - 1) << c0
                 };
-                let mut hit_ovl = false;
-                for r in r0..=r1 {
-                    if (grid.solid_rows[r] & col_mask) != 0 {
-                        hit_ovl = true;
-                        break;
-                    }
-                }
+                let hit_ovl = grid.solid_rows[r0..=r1]
+                    .iter()
+                    .any(|&row_mask| (row_mask & col_mask) != 0);
                 if hit_ovl {
                     ovl += 1;
                     if px >= 0.0 && px < cols_f && py >= 0.0 && py < rows_f {
@@ -692,8 +688,7 @@ pub fn encode_tile_grid_observation(
     let mut best_d2 = max_t_tiles * max_t_tiles;
     let mut best_pt: Option<(f32, f32)> = None;
     let c_clamped = (gx0.floor() as i32).clamp(0, max_col as i32) as usize;
-    for r in 0..grid.rows {
-        let mask = grid.solid_rows[r];
+    for (r, &mask) in grid.solid_rows.iter().take(grid.rows).enumerate() {
         if mask == 0 {
             continue;
         }
