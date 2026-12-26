@@ -624,7 +624,9 @@ fn create_match(
     } else {
         SurfaceSortieScenario::init_material_match_roster(seed, roster)
     };
-    state.enable_seeded_atmospheres(seed);
+    if settings.spacewars_match.atmospheres {
+        state.enable_seeded_atmospheres(seed);
+    }
     let scenario = with_seats(
         state,
         seed,
@@ -825,11 +827,24 @@ impl ClientScenario for MaterialMissionClientScenario {
             return String::new();
         };
         let drag = self.sortie.state.last_step_metrics().drag;
-        let air_line = if self.sortie.state.atmosphere_profiles().is_empty() {
+        let profiles = self.sortie.state.atmosphere_profiles();
+        let air_line = if self.registration.id != MATCH_REGISTRATION.id {
             String::new()
+        } else if profiles.is_empty() {
+            "\nmatch_atmospheres=off".to_owned()
         } else {
+            use scenario_spacewars::atmosphere::Profile;
+            let names = profiles
+                .iter()
+                .map(|profile| match profile {
+                    Profile::Airless => "airless",
+                    Profile::Thin => "thin",
+                    Profile::Thick => "thick",
+                })
+                .collect::<Vec<_>>()
+                .join(",");
             format!(
-                "\nair_drag_candidates={}\nair_drag_in_air={}\nair_drag_affected={}\nair_drag_rejected={}\nair_drag_peak_density={:.6}\nair_drag_peak_relative_speed={:.4}\nair_drag_total_impulse={:.6}\nair_drag_us={}",
+                "\nmatch_atmospheres=on\nplanet_atmospheres={names}\nair_drag_candidates={}\nair_drag_in_air={}\nair_drag_affected={}\nair_drag_rejected={}\nair_drag_peak_density={:.6}\nair_drag_peak_relative_speed={:.4}\nair_drag_total_impulse={:.6}\nair_drag_us={}",
                 drag.candidates,
                 drag.in_air,
                 drag.affected,
@@ -1095,6 +1110,7 @@ mod tests {
                 // The arena has no seeded lakes. Compare both entry points
                 // on the same dry planets, including their orbital motion.
                 settings.material_combat.water = false;
+                settings.spacewars_match.atmospheres = false;
                 settings.material_combat.asteroids.interval_seconds = interval;
                 let mut normal = create_match(
                     seed,
@@ -1104,14 +1120,6 @@ mod tests {
                     &ScenarioAsset::None,
                 )
                 .unwrap();
-                // This historical comparison uses the arena's vacuum too.
-                normal
-                    .as_any_mut()
-                    .downcast_mut::<MaterialMissionClientScenario>()
-                    .unwrap()
-                    .sortie
-                    .state
-                    .disable_atmospheres();
                 let mut arena = create(seed, &settings, true, true);
                 let initial = normal
                     .as_any()
@@ -1154,7 +1162,7 @@ mod tests {
                         break;
                     }
                 }
-                reports.push(serde_json::json!({"seed":seed, "asteroid_interval":interval,
+                reports.push(serde_json::json!({"seed":seed, "asteroid_interval":interval, "atmospheres":settings.spacewars_match.atmospheres,
                     "termination":if normal.is_game_over() {"round_finished"} else {"budget_exhausted"},
                     "outcome":normal.game_over_message(), "samples":samples}));
             }
@@ -1876,7 +1884,42 @@ mod tests {
         assert!(drag.in_air > 0);
         assert_eq!(drag.rejected, 0);
         assert!(wet.runtime_diagnostics().contains("air_drag_candidates=5"));
-        let lab = start(&TANK_CONTROL_REGISTRATION, &settings);
+        let active = wet.runtime_diagnostics();
+        assert!(active.contains("match_atmospheres=on"));
+        let names = active
+            .lines()
+            .find_map(|l| l.strip_prefix("planet_atmospheres="))
+            .unwrap();
+        assert_eq!(
+            names,
+            profiles
+                .iter()
+                .map(|p| format!("{p:?}").to_lowercase())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+
+        // A changed preference only applies on the next construction.
+        settings.spacewars_match.atmospheres = false;
+        let mut off = start(&MATCH_REGISTRATION, &settings);
+        assert_eq!(match_state(&*wet).atmosphere_profiles(), profiles);
+        assert!(match_state(&*off).atmosphere_profiles().is_empty());
+        let mut on = settings.clone();
+        on.spacewars_match.atmospheres = true;
+        let fresh = start(&MATCH_REGISTRATION, &on);
+        assert_eq!(match_state(&*off).planets(), match_state(&*fresh).planets());
+        assert_eq!(
+            match_state(&*off).wet_planet_indices(),
+            match_state(&*fresh).wet_planet_indices()
+        );
+        off.step(&[], Duration::from_nanos(16_666_667));
+        assert_eq!(match_state(&*off).last_step_metrics().drag.candidates, 0);
+        let diagnostics = off.runtime_diagnostics();
+        assert!(diagnostics.contains("match_atmospheres=off"));
+        assert!(!diagnostics.contains("planet_atmospheres="));
+        assert!(!diagnostics.contains("air_drag_candidates"));
+        let lab = start(&TANK_CONTROL_REGISTRATION, &on);
+        assert!(!lab.runtime_diagnostics().contains("match_atmospheres"));
         assert!(!lab.runtime_diagnostics().contains("air_drag_candidates"));
         assert!(match_state(&*lab).atmosphere_profiles().is_empty());
     }

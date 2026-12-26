@@ -10,6 +10,8 @@ pub struct MatchSettings {
     pub time_limit_seconds: u32,
     /// Brightness of the distant stars in player views.
     pub starfield: Starfield,
+    /// Seed air profiles when a normal Spacewars match starts.
+    pub atmospheres: bool,
 }
 
 impl Default for MatchSettings {
@@ -17,6 +19,7 @@ impl Default for MatchSettings {
         Self {
             time_limit_seconds: 600,
             starfield: Starfield::default(),
+            atmospheres: true,
         }
     }
 }
@@ -58,6 +61,15 @@ impl Starfield {
 fn match_sky_defaults_for_older_settings_and_round_trips() {
     let old: MatchSettings = toml::from_str("time_limit_seconds = 60").unwrap();
     assert_eq!(old.starfield, Starfield::Normal);
+    assert!(old.atmospheres);
+    let off: MatchSettings = toml::from_str("atmospheres = false").unwrap();
+    assert!(!off.atmospheres);
+    assert_eq!(
+        toml::from_str::<MatchSettings>(&toml::to_string(&off).unwrap())
+            .unwrap()
+            .normalized(),
+        off
+    );
     for starfield in Starfield::CHOICES {
         let settings = MatchSettings { starfield, ..old };
         let stored = toml::to_string(&settings).unwrap();

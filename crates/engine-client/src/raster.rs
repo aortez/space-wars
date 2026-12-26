@@ -14,6 +14,7 @@ use slint::{Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 
 use crate::render::{self, FrameLayout, Viewport};
 
+mod atmosphere;
 mod blend;
 pub(crate) mod publication;
 pub(crate) mod texture_upload;
@@ -644,6 +645,10 @@ impl<'a> Canvas<'a> {
                     &|_, _| true,
                 );
             } else if !layer_has_groups {
+                if self.draw_atmospheres(frame.camera, viewport, layer, clip) {
+                    timings.add_player_layer(layer.z, layer_started.elapsed());
+                    continue;
+                }
                 for primitive in &layer.primitives {
                     self.draw_primitive(layer.z, frame.camera, viewport, clip, primitive);
                 }
@@ -735,6 +740,12 @@ impl<'a> Canvas<'a> {
             }
 
             if !layer_has_groups {
+                if layer.z == scenario_spacewars::surface_sortie::ATMOSPHERE_LAYER
+                    && layer.primitives.iter().all(|p| include(layer.z, p))
+                    && self.draw_atmospheres(frame.camera, viewport, layer, clip)
+                {
+                    continue;
+                }
                 for primitive in &layer.primitives {
                     if include(layer.z, primitive) {
                         self.draw_primitive(layer.z, frame.camera, viewport, clip, primitive);

@@ -2,10 +2,9 @@
 
 The normal material match assigns atmospheres when the client creates the
 world. Air resistance affects the ordinary physics step. Classic, labs and
-historical comparisons still start in vacuum. Drawing and player settings
-are tracked in #433.
+historical comparisons still start in vacuum.
 
-## Profiles and sampling (#430)
+## Profiles (#430)
 
 Each planet keeps its profile at its stable `PlanetId` index in
 `SpacewarsState`. The V1 defaults are simulation values for flight trials.
@@ -21,6 +20,26 @@ shuffles a bag of all three profiles and repeats with fresh bags as needed.
 A small system takes a prefix. A rematch repeats the assignment. Clones
 carry the profile array. Off leaves the array empty. Layout, spawns and
 water use their own streams. Color and ownership never enter the calculation.
+
+## Match settings and drawing (#433)
+
+The normal match reads `spacewars_match.atmospheres` once at creation.
+The default is true, including for older saves without this key. The
+launcher labels the choice “next match”. Restart, Play Again, New Match
+and unattended repeats create a new world with the selected setting.
+The live worker and direct host both receive the same configured state.
+Runtime status gives `match_atmospheres=on` or `off` and, when enabled,
+`planet_atmospheres` lists the profiles in planet index order.
+
+Both player views and their minimaps draw the completed physics field
+behind terrain, capture markings and actors. Each shell fades from its
+nominal radius to its physical top. A stack of 20 translucent disks
+encodes the quadratic fade for ordinary circle renderers. The rasterizer
+recognizes complete stacks and blends each covered pixel once using the
+continuous curve. Incomplete stacks fall back to the original circles.
+This tint provides no light, water or nutrients.
+
+## Motion and sampling
 
 Build one `AtmosphereField` per frame. For the upcoming step use
 `SpacewarsState::atmosphere_field(dt)` after scheduling kinematic poses.

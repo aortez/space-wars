@@ -2324,6 +2324,7 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
     let windows = Rc::new(RefCell::new(Vec::new()));
     slint::platform::set_platform(Box::new(TestPlatform(windows.clone()))).unwrap();
     let ui = MainWindow::new().unwrap();
+    crate::install_ui_navigation(&ui);
     ui.show().unwrap();
 
     let clicked = Rc::new(Cell::new(None));
@@ -2365,7 +2366,7 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
             ("settings-1v1", 2, "1v1", 0),
             ("settings-3p-ffa", 3, "3P FFA", 6),
             ("settings-2v2-top", 4, "2v2 Teams", 0),
-            ("settings-2v2-bottom", 4, "2v2 Teams", 14),
+            ("settings-2v2-bottom", 4, "2v2 Teams", 17),
         ] {
             reset_panels(&ui);
             ui.set_launcher_visible(true);
@@ -2400,6 +2401,16 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
             let page_w = (width as f32 - 32.0).min(760.0);
             let page_h = (height as f32 - 24.0).min(if width < 600 { 680.0 } else { 440.0 });
             let bar_y = (height as f32 + page_h) / 2.0 - 38.0;
+
+            if tag == "settings-2v2-bottom" {
+                // The last row must scroll into view above the fixed buttons.
+                let next_x = (width as f32 + page_w) / 2.0 - 62.0;
+                assert!(ui.get_launcher_match_atmospheres());
+                click_at(next_x, bar_y - 56.0);
+                assert!(!ui.get_launcher_match_atmospheres(), "{width}x{height}");
+                click_at(next_x, bar_y - 56.0);
+                assert!(ui.get_launcher_match_atmospheres());
+            }
 
             started.set(false);
             let play_x = (width as f32 + page_w) / 2.0 - 114.0;

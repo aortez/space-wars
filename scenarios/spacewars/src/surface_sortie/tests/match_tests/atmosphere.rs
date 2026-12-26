@@ -398,3 +398,63 @@ fn rotating_terrain_releases_and_repacks_dirt_under_heavy_asteroid_pressure() {
         audit.deposited_cells
     );
 }
+
+#[test]
+fn atmosphere_bands_follow_solver_motion_in_both_panes_and_maps() {
+    let mut state = SurfaceSortieScenario::init_material_match(7);
+    state.enable_seeded_atmospheres(7);
+    let frames = |state: &SurfaceSortieState| {
+        [0, 1].map(|seat| {
+            [
+                SurfaceSortieScenario::player_frame(state, seat),
+                SurfaceSortieScenario::minimap_frame(state, seat, 0.6),
+            ]
+        })
+    };
+    for _ in 0..2 {
+        idle(&mut state, 8);
+        let field = state.atmosphere_field().unwrap();
+        assert_eq!(field.layers().len(), 2);
+        // Ignore any differences in metadata. Removing the air layer alone
+        // should recover all the same planet, projectile and HUD primitives.
+        let mut vacuum = state.clone();
+        vacuum.disable_atmospheres();
+        for (mut frame, reference) in frames(&state)
+            .into_iter()
+            .flatten()
+            .zip(frames(&vacuum).into_iter().flatten())
+        {
+            let air = frame.layers.remove(0);
+            assert_eq!(frame.layers, reference.layers);
+            assert!(reference.layers.iter().all(|l| l.z > air.z));
+            let mut bands = air.primitives.iter().peekable();
+            for shell in field.layers() {
+                let params = shell.profile.v1();
+                let mut radius = f32::INFINITY;
+                let mut opacity = 0.;
+                while let Some(RenderPrimitive::Circle(disk)) = bands.peek() {
+                    if disk.center != render_point(shell.center) {
+                        break;
+                    }
+                    assert!(disk.stroke.is_none());
+                    let c = disk.fill.unwrap().color;
+                    assert_eq!(
+                        (c.r, c.g, c.b),
+                        (params.color.r, params.color.g, params.color.b)
+                    );
+                    if radius.is_infinite() {
+                        assert_eq!(disk.radius, shell.radius + params.height);
+                        assert!(c.a < 0.01);
+                    }
+                    assert!(disk.radius < radius && disk.radius > shell.radius);
+                    assert!(c.a > 0. && c.a < 1.);
+                    opacity += (1. - opacity) * c.a;
+                    radius = disk.radius;
+                    bands.next();
+                }
+                assert!((0.2..0.6).contains(&opacity));
+            }
+            assert!(bands.next().is_none());
+        }
+    }
+}

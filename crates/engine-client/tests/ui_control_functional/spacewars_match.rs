@@ -494,6 +494,17 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
         state = harness.activate_guarded("launcher.settings.match.player-1.next", &state);
         state = harness.activate_guarded("launcher.settings.match.asteroid-interval.next", &state);
         state = harness.activate_guarded("launcher.settings.match.break-interval.next", &state);
+        let air = "launcher.settings.match.atmospheres.next";
+        assert_eq!(control_value(&state, air), Some("On"));
+        state = harness.activate_guarded("launcher.settings.match.water.next", &state);
+        state = harness.press_guarded(UiAction::Down, &state);
+        assert_eq!(
+            selected_control(&state),
+            "launcher.settings.match.atmospheres"
+        );
+        state = harness.press_guarded(UiAction::Left, &state);
+        assert_eq!(control_value(&state, air), Some("Off"));
+        harness.capture_screenshot("atmospheres-next-match.png");
         let choices: Vec<_> = state
             .controls
             .iter()
@@ -509,6 +520,12 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
         state = wait_match(harness);
         state = pause_match(harness, &state);
         let first_seed = paused_seed(&state);
+        let check_off = |harness: &mut FunctionalHarness| {
+            let status = performance::wait_status(harness, |s| s.contains_key("match_atmospheres"));
+            assert_eq!(status["match_atmospheres"], "off");
+            assert!(!status.contains_key("planet_atmospheres"));
+        };
+        check_off(harness);
         assert_ne!(first_seed, u64::MAX);
         harness.capture_screenshot("first-new-world.png");
         for action in ["pause.restart", "pause.new-match", "pause.restart"] {
@@ -519,6 +536,7 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
             assert_ne!(state.scenario_revision, old_revision);
             state = pause_match(harness, &state);
             assert_eq!(paused_seed(&state) == old_seed, action == "pause.restart");
+            check_off(harness);
         }
         let final_seed = paused_seed(&state);
         harness.capture_screenshot("new-world-rematched.png");
@@ -548,6 +566,7 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
         state = wait_match(harness);
         state = pause_match(harness, &state);
         assert_eq!(paused_seed(&state), final_seed);
+        check_off(harness);
         // An explicitly supplied seed remains reproducible, even when a different
         // world was saved by the preceding process.
         state = relaunch(
