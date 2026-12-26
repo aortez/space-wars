@@ -3,7 +3,7 @@ import { ArtStudio, ArtOptions, ArtGroup, ArtShelf } from "clock-art.slint";
 export { ArtOptions } from "clock-art.slint";
 import { DuckBrainPanel, DuckSenseDriver, DuckTimelinePin } from "duck-brain.slint";
 import { DuckInsightsPanel, DuckInsightTierRow, DuckInsightSenseRow, DuckInsightArchetypeRow } from "duck-insights.slint";
-import { DuckRunsPanel, DuckRunCardRow, DuckRaceLegendRow } from "duck-runs.slint";
+import { DuckRunsPanel, DuckRaceLegendRow, DuckQueueItemRow } from "duck-runs.slint";
 
 export struct DeviceInfoRow { id: string, label: string, value: string }
 export struct ControllerRow { id: string, label: string }
@@ -25,6 +25,7 @@ export struct DuckOutput { value: float, applied: float, rising: bool }
 export struct DuckScoreTerm { name: string, value: string, fraction: float }
 export struct DuckMixMarker { fraction: float, label: string }
 export struct DuckLegendItem { label: string, color: color, dot: bool }
+export struct DuckActiveChipRow { label: string, run-name: string, is-live: bool, is-selected: bool, is-paused: bool, can-select: bool }
 export struct TrainingPoint { best: float, median: float }
 
 component ScoreboardTable inherits Rectangle {
@@ -243,6 +244,7 @@ component DuckRailTitle inherits Text {
 
 component DuckIconButton inherits Rectangle {
     in property <string> text;
+    in property <string> tip;
     in property <image> icon;
     in property <length> icon-size: 13px;
     in property <bool> align-start: false;
@@ -253,6 +255,7 @@ component DuckIconButton inherits Rectangle {
     in property <bool> primary: false;
     in property <bool> danger: false;
     callback activated();
+    callback hovered-tip(string);
 
     private property <color> fg-color: root.danger
         ? (btn-touch.pressed || root.primary ? #ffe6e0 : #f0c0b8)
@@ -319,6 +322,11 @@ component DuckIconButton inherits Rectangle {
         width: parent.width;
         height: parent.height;
         mouse-cursor: pointer;
+        changed has-hover => {
+            if (root.tip != "") {
+                root.hovered-tip(self.has-hover ? root.tip : "");
+            }
+        }
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) {
                 UserActivity.pointer-held = true;
@@ -345,16 +353,27 @@ component DuckReplayPane inherits Rectangle {
     in property <image> frame;
     in property <color> accent;
     in property <[DuckOutput]> outputs;
+    in property <bool> is-crow: false;
+    in property <bool> is-tank: false;
+    in property <bool> is-spaceling: false;
+    in property <bool> is-ship: false;
     in property <bool> inspecting;
     in property <bool> brain-focus;
     in property <string> compare-label;
+    in property <string> compare-tip;
     in property <bool> compare-primary: false;
     in property <bool> compare-focus: false;
+    in property <string> source-label;
+    in property <string> source-tip;
+    in property <bool> source-primary: false;
+    in property <bool> source-focus: false;
     in property <string> aux-label;
+    in property <string> aux-tip;
     in property <image> aux-icon;
     in property <bool> aux-primary: false;
     in property <bool> aux-focus: false;
     in property <bool> show-next: false;
+    in property <string> next-tip;
     in property <bool> next-focus: false;
     in property <bool> show-play-toggle: false;
     in property <bool> replay-paused: false;
@@ -362,10 +381,12 @@ component DuckReplayPane inherits Rectangle {
     in property <bool> brain-enabled: true;
     callback inspect();
     callback compare-clicked();
+    callback source-clicked();
     callback aux-clicked();
     callback next-clicked();
     callback play-toggle-clicked();
-    private property <bool> compact-header: self.width < 520px;
+    callback hovered-tip(string);
+    private property <bool> compact-header: self.width < 560px;
     background: #0d1827; border-color: #334655; border-width: 1px; border-radius: 6px;
     Rectangle { x: 1px; y: 2px; width: 3px; height: 34px; background: root.accent; }
     HorizontalLayout {
@@ -384,9 +405,17 @@ component DuckReplayPane inherits Rectangle {
         }
         if root.compare-label != "": DuckIconButton {
             horizontal-stretch: 0; width: root.compact-header ? 64px : 76px; height: 26px;
-            text: root.compare-label; text-padding: root.compact-header ? 3px : 5px; text-size: root.compact-header ? 10.5px : 11px;
+            text: root.compare-label; tip: root.compare-tip; text-padding: root.compact-header ? 3px : 5px; text-size: root.compact-header ? 10.5px : 11px;
             primary: root.compare-primary; selected: root.compare-focus;
+            hovered-tip(t) => { root.hovered-tip(t); }
             activated => { root.compare-clicked(); }
+        }
+        if root.source-label != "": DuckIconButton {
+            horizontal-stretch: 0; width: root.compact-header ? 82px : 108px; height: 26px;
+            text: root.source-label + " ›"; tip: root.source-tip; text-padding: root.compact-header ? 4px : 6px; text-size: root.compact-header ? 10.5px : 11px;
+            primary: root.source-primary; selected: root.source-focus;
+            hovered-tip(t) => { root.hovered-tip(t); }
+            activated => { root.source-clicked(); }
         }
         if root.aux-label != "": DuckIconButton {
             horizontal-stretch: 0;
@@ -394,32 +423,39 @@ component DuckReplayPane inherits Rectangle {
                 : root.compact-header ? (root.aux-icon.width > 0 ? 78px : 70px)
                 : (root.aux-icon.width > 0 ? 102px : 96px);
             height: 26px;
-            text: root.aux-label; icon: root.aux-icon; icon-size: 12px;
+            text: root.aux-label; tip: root.aux-tip; icon: root.aux-icon; icon-size: 12px;
             text-padding: root.compact-header ? 4px : 6px; text-size: root.compact-header ? 10.5px : 11px;
             primary: root.aux-primary; selected: root.aux-focus;
+            hovered-tip(t) => { root.hovered-tip(t); }
             activated => { root.aux-clicked(); }
         }
         if root.show-next: DuckIconButton {
             horizontal-stretch: 0; width: root.compact-header ? 28px : 58px; height: 26px;
             text: root.compact-header ? "" : "Next";
+            tip: root.next-tip;
             icon: @image-url("icons/next.svg"); icon-size: 11px;
             text-padding: root.compact-header ? 0px : 5px; text-size: 11px;
             selected: root.next-focus;
+            hovered-tip(t) => { root.hovered-tip(t); }
             activated => { root.next-clicked(); }
         }
         if root.show-play-toggle: DuckIconButton {
             horizontal-stretch: 0; width: root.compact-header ? 28px : 30px; height: 26px;
+            tip: root.replay-paused ? "Resume replay playback" : "Pause replay playback";
             icon: root.replay-paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");
             icon-size: 12px; text-padding: 0px;
             primary: root.replay-paused; selected: root.play-toggle-focus;
+            hovered-tip(t) => { root.hovered-tip(t); }
             activated => { root.play-toggle-clicked(); }
         }
         if root.brain-enabled: DuckIconButton {
             horizontal-stretch: 0; width: root.compact-header ? 60px : 72px; height: 26px;
             text: "Brain";
+            tip: root.inspecting ? "Close the neural brain inspector" : "Inspect this organism's neural activations, memory, and sensory drivers";
             icon: root.inspecting ? @image-url("icons/close.svg") : @image-url("icons/brain.svg");
             icon-size: 12px; text-padding: root.compact-header ? 4px : 6px; text-size: root.compact-header ? 11px : 12px;
             selected: root.brain-focus; primary: root.inspecting;
+            hovered-tip(t) => { root.hovered-tip(t); }
             activated => { root.inspect(); }
         }
     }
@@ -428,26 +464,40 @@ component DuckReplayPane inherits Rectangle {
         background: #080d16;
         Image { width: parent.width; height: parent.height; source: root.frame; image-fit: contain; }
     }
-    for name[i] in ["Move", "Jump", "Run", "Dive"]: Rectangle {
-        x: 6px + i * (parent.width - 9px) / 4; y: parent.height - 65px;
-        width: (parent.width - 21px) / 4; height: 35px;
+    private property <int> channel-count: root.is-ship ? 6 : 4;
+    for name[i] in (root.is-ship ? ["Turn", "Thrust", "Brake", "Wings", "Cannon", "Laser"] : root.is-tank ? ["Drive", "Aim", "Power", "Fire"] : root.is-crow ? ["Move X", "Flap Y", "Flap", "Peck"] : root.is-spaceling ? ["Move", "Jump", "Grip", "Tool"] : ["Move", "Jump", "Run", "Dive"]): Rectangle {
+        x: 6px + i * (parent.width - 9px) / root.channel-count; y: parent.height - 65px;
+        width: (parent.width - 9px - 3px * root.channel-count) / root.channel-count; height: 35px;
         private property <bool> available: i < root.outputs.length;
         private property <float> value: self.available ? clamp(root.outputs[i].value, -1, 1) : 0;
         private property <float> applied: self.available ? root.outputs[i].applied : 0;
         private property <bool> rising: self.available ? root.outputs[i].rising : false;
-        background: self.rising ? #1b3d40 : (i == 3 && self.applied > 0 ? #2a2118 : #132334);
+        private property <bool> weapon-lit: (root.is-ship ? i >= 4 : i == 3) && self.applied > 0;
+        background: self.rising ? #1b3d40 : (self.weapon-lit ? #2a2118 : #132334);
         border-radius: 3px;
-        Text { x: 4px; y: 1px; width: parent.width * 0.48; height: 15px; text: name; color: #d4e1e8; font-size: 11px; font-weight: 600; }
+        Text { x: 4px; y: 1px; width: parent.width * 0.54; height: 15px; text: name; color: #d4e1e8; font-size: root.is-ship ? 9.5px : 11px; font-weight: 600; overflow: elide; }
         Text {
-            x: parent.width * 0.48; y: 1px; width: parent.width * 0.52 - 4px; height: 15px;
-            text: !parent.available ? "—" : i == 0 ? (parent.applied < 0 ? "Left" : parent.applied > 0 ? "Right" : "Idle")
-                : parent.rising ? "Tap!" : parent.applied > 0 ? "Held" : "Off";
-            color: parent.rising ? #ffe58f : (i == 3 && parent.applied > 0 ? #f5bd7a : (parent.applied != 0 ? #96dfc9 : #9db0be));
-            font-size: 10px; font-weight: parent.rising ? 700 : 400; horizontal-alignment: right;
+            x: parent.width * 0.50; y: 1px; width: parent.width * 0.50 - 4px; height: 15px;
+            text: !parent.available ? "—"
+                : (root.is-ship && i == 0) ? (parent.applied < 0 ? "Left" : parent.applied > 0 ? "Right" : "Hold")
+                : (root.is-ship && (i == 1 || i == 2)) ? (parent.applied > 0 ? round(parent.applied * 100) + "%" : "Off")
+                : (root.is-ship && i == 3) ? (parent.applied > 0 ? "Swp" : "Out")
+                : (root.is-ship && i == 4) ? (parent.applied > 0 ? "Fire" : "Off")
+                : (root.is-ship && i == 5) ? (parent.applied > 0 ? "Beam" : "Off")
+                : i == 0 ? (parent.applied < 0 ? "Left" : parent.applied > 0 ? "Right" : "Idle")
+                : (root.is-tank && i == 1) ? (parent.applied < 0 ? "Down" : parent.applied > 0 ? "Up" : "Hold")
+                : (root.is-tank && i == 2) ? (parent.applied < 0 ? "Low" : parent.applied > 0 ? "High" : "Hold")
+                : (root.is-tank && i == 3) ? (parent.rising ? "Fire!" : parent.applied > 0 ? "Fire" : "Off")
+                : (root.is-crow && i == 1) ? (parent.applied < 0 ? "Down" : parent.applied > 0 ? "Up" : "Level")
+                : (root.is-spaceling && i == 2) ? (parent.applied > 0 ? "Grip" : "Off")
+                : (root.is-spaceling && i == 3) ? (parent.applied > 0 ? "Tool" : "Off")
+                : parent.rising ? "Tap!" : parent.applied > 0 ? (root.is-crow && i == 3 ? "Peck" : "Held") : "Off";
+            color: parent.rising ? #ffe58f : (parent.weapon-lit ? #f5bd7a : (parent.applied != 0 ? #96dfc9 : #9db0be));
+            font-size: root.is-ship ? 9px : 10px; font-weight: parent.rising ? 700 : 400; horizontal-alignment: right;
         }
         Rectangle {
             private property <float> signed-value: parent.value;
-            x: 4px; y: 23px; width: parent.width - 42px; height: 4px; background: #334657;
+            x: 4px; y: 23px; width: max(8px, parent.width - (root.is-ship ? 34px : 42px)); height: 4px; background: #334657;
             Rectangle {
                 x: parent.width * 0.5 * (1 + min(0,parent.signed-value));
                 y: 0px; width: parent.width * 0.5 * abs(parent.signed-value);
@@ -456,9 +506,9 @@ component DuckReplayPane inherits Rectangle {
             Rectangle { x: parent.width * 0.5; y: -2px; width: 1px; height: 8px; background: #b0cad4; }
         }
         Text {
-            x: parent.width - 37px; y: 17px; width: 33px; height: 15px;
+            x: parent.width - (root.is-ship ? 30px : 37px); y: 17px; width: root.is-ship ? 27px : 33px; height: 15px;
             text: !parent.available ? "—" : (parent.value > 0 ? "+" : "") + round(parent.value * 100) / 100;
-            color: #d6e3eb; font-size: 10px; horizontal-alignment: right;
+            color: #d6e3eb; font-size: root.is-ship ? 8.5px : 10px; horizontal-alignment: right;
         }
     }
     Text {
@@ -995,6 +1045,8 @@ export component MainWindow inherits Window {
     in-out property <int> training-generations: 48;
     in-out property <int> training-seed: 1;
     in property <string> training-recipe-label: "Stationary";
+    in-out property <int> training-time-cap-minutes: 0;
+    in property <string> training-time-cap-label: "No limit";
     in property <string> training-setup-detail;
     in property <string> training-budget;
     in property <string> training-status;
@@ -1011,6 +1063,9 @@ export component MainWindow inherits Window {
     in property <bool> duck-remote-server-locked: false;
     in property <bool> duck-remote-has-runs: false;
     in property <string> duck-remote-run-label;
+    in property <[DuckActiveChipRow]> duck-active-chips;
+    in property <bool> duck-show-run-picker: false;
+    callback duck-select-active-chip(int);
     in property <string> training-error;
     in property <string> training-launcher-label: "Training";
     in property <bool> training-has-job: false;
@@ -1038,6 +1093,10 @@ export component MainWindow inherits Window {
     out property <int> training-preview-width: Math.max(64, Math.min(root.width / 1px - 32, 760) - 48);
     out property <int> training-preview-height: Math.max(48, Math.min(root.height / 1px - 24, 520) - 386);
     in property <bool> duck-job;
+    in property <bool> duck-is-crow: false;
+    in property <bool> duck-is-tank: false;
+    in property <bool> duck-is-spaceling: false;
+    in property <bool> duck-is-ship: false;
     in property <bool> duck-can-edit;
     in property <bool> duck-can-edit-workers;
     in property <bool> duck-can-edit-generations;
@@ -1055,7 +1114,8 @@ export component MainWindow inherits Window {
     in property <string> duck-runs-status;
     in property <string> duck-runs-error;
     in property <string> duck-runs-compare-a;
-    in property <[DuckRunCardRow]> duck-runs-cards;
+    in property <bool> duck-runs-race-chart-open: false;
+    in property <string> duck-runs-filter-label: "All";
     in property <string> duck-runs-race-metric: "Progress";
     in property <string> duck-runs-race-y-top: "100%";
     in property <string> duck-runs-race-range;
@@ -1065,7 +1125,30 @@ export component MainWindow inherits Window {
     callback duck-runs-open-index(int);
     callback duck-runs-toggle-race(int);
     callback duck-runs-pick-compare(int);
+    callback duck-runs-pin-best(int);
     callback duck-runs-race-plot-resized(length, length);
+    in property <bool> duck-queue-available: false;
+    in property <bool> duck-queue-can-edit: false;
+    in property <int> duck-queue-count: 0;
+    in property <bool> duck-queue-has-active: false;
+    in property <bool> duck-queue-yielding: false;
+    in property <bool> duck-queue-pause-after: false;
+    in property <int> duck-queue-active-slots: 1;
+    in property <string> duck-queue-slots-label: "FIFO (1)";
+    in property <string> duck-queue-slice-label: "15m";
+    in property <string> duck-queue-summary;
+    in property <[DuckQueueItemRow]> duck-queue-items;
+    in property <string> duck-queue-draft-recipe: "Clock Tank";
+    in property <string> duck-queue-draft-gens: "2,000g";
+    in property <string> duck-queue-draft-budget: "No limit";
+    in property <bool> duck-queue-draft-analyze: true;
+    in-out property <string> duck-hover-tip;
+    in property <string> duck-focus-tip;
+    callback duck-queue-resume-row(int);
+    callback duck-queue-move-up(int);
+    callback duck-queue-move-down(int);
+    callback duck-queue-remove(int);
+    callback duck-queue-toggle-pause(int);
     in property <bool> duck-insights-loading;
     in property <string> duck-insights-status;
     in property <string> duck-insights-error;
@@ -1098,6 +1181,18 @@ export component MainWindow inherits Window {
     in property <string> duck-lesion-label: "Lesion";
     in property <bool> duck-lesion-active: false;
     in property <string> duck-best-lens-label: "Best";
+    in property <string> duck-best-source-label;
+    in property <bool> duck-best-source-custom: false;
+    in property <bool> duck-best-can-next: false;
+    in property <bool> duck-split-view: false;
+    in property <bool> duck-left-is-crow: false;
+    in property <bool> duck-left-is-tank: false;
+    in property <bool> duck-left-is-spaceling: false;
+    in property <bool> duck-left-is-ship: false;
+    in property <bool> duck-right-is-crow: false;
+    in property <bool> duck-right-is-tank: false;
+    in property <bool> duck-right-is-spaceling: false;
+    in property <bool> duck-right-is-ship: false;
     in-out property <int> duck-term: 0;
     in property <image> duck-current-frame;
     in property <image> duck-best-frame;
@@ -1182,7 +1277,8 @@ export component MainWindow inherits Window {
     private property <length> duck-work-width: root.width - 2 * root.duck-pad - root.duck-rail-width - root.duck-gap;
     private property <length> duck-deck-width: root.duck-wide ? root.duck-work-width : root.duck-work-width * 0.625;
     private property <bool> duck-paired: root.duck-compare && root.duck-wide;
-    private property <length> duck-pane-width: root.duck-paired ? (root.duck-deck-width - root.duck-gap) / 2 : root.duck-deck-width;
+    private property <bool> duck-two-panes: (root.duck-compare || root.duck-split-view) && root.duck-wide;
+    private property <length> duck-pane-width: root.duck-two-panes ? (root.duck-deck-width - root.duck-gap) / 2 : root.duck-deck-width;
     out property <int> duck-replay-width: max(1, (root.duck-pane-width - 8px) / 1px);
     private property <length> duck-top: root.duck-xl ? 92px : root.duck-wide ? 84px : 62px;
     private property <length> duck-bottom: root.height - (root.duck-xl ? 40px : root.duck-wide ? 36px : 25px);
@@ -2319,6 +2415,8 @@ export component MainWindow inherits Window {
                 if (event.text == Key.Shift) { root.clock-input-key(4, false); }
                 if (event.text == Key.ShiftR) { root.clock-input-key(5, false); }
                 if (event.text == Key.DownArrow) { root.clock-input-key(6, false); }
+                if (event.text == Key.UpArrow) { root.clock-input-key(7, false); }
+                if (event.text == "x" || event.text == "X") { root.clock-input-key(8, false); }
             }
             return reject;
         }
@@ -2355,6 +2453,10 @@ export component MainWindow inherits Window {
                     root.keyboard-action(13, event.repeat);
                     return accept;
                 }
+                if (event.text == "k" || event.text == "K") {
+                    root.keyboard-action(14, event.repeat);
+                    return accept;
+                }
                 // Do not re-latch keys held across pause/focus changes via repeat.
                 if (event.text == Key.LeftArrow) {
                     if (!event.repeat) { root.clock-input-key(0, true); }
@@ -2382,6 +2484,14 @@ export component MainWindow inherits Window {
                 }
                 if (event.text == Key.DownArrow) {
                     if (!event.repeat) { root.clock-input-key(6, true); }
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    if (!event.repeat) { root.clock-input-key(7, true); }
+                    return accept;
+                }
+                if (event.text == "x" || event.text == "X") {
+                    if (!event.repeat) { root.clock-input-key(8, true); }
                     return accept;
                 }
             }
@@ -3590,8 +3700,17 @@ export component MainWindow inherits Window {
                     previous => { root.training-focus = 4; root.training-command("training.initial.previous"); }
                     next => { root.training-focus = 4; root.training-command("training.initial.next"); }
                 }
+                if root.duck-queue-can-edit && root.training-recipe >= 2: ChoiceRow {
+                    x: 0px; y: 252px; width: parent.width; height: 40px;
+                    label: "Time cap"; value: root.training-time-cap-label;
+                    label-fraction: 0.30; enabled: root.training-can-start;
+                    selected: root.training-focus == 11;
+                    previous => { root.training-focus = 11; root.training-command("training.time_cap.previous"); }
+                    next => { root.training-focus = 11; root.training-command("training.time_cap.next"); }
+                }
                 Text {
-                    x: 0px; y: 252px; width: parent.width; height: 36px;
+                    x: 0px; y: (root.duck-queue-can-edit && root.training-recipe >= 2) ? 296px : 252px;
+                    width: parent.width; height: 36px;
                     text: root.training-error != "" ? root.training-error : root.training-setup-detail;
                     color: root.training-error != "" ? #ffb0a0 : #c7d0dc;
                     font-size: 14px; wrap: word-wrap; overflow: elide;
@@ -3691,7 +3810,8 @@ export component MainWindow inherits Window {
                 x: 24px; y: parent.height - 80px; width: parent.width - 48px; height: 48px;
                 MenuButton {
                     x: 0px; y: 0px; width: root.training-has-job ? (parent.width - 20px) / 3 : (parent.width - 10px) / 2; height: parent.height;
-                    text: "Start training"; primary: true; enabled: root.training-can-start;
+                    text: (root.duck-queue-can-edit && root.duck-queue-has-active && root.training-recipe >= 2) ? "Add to queue" : "Start training";
+                    primary: true; enabled: root.training-can-start;
                     selected: root.training-focus == 5;
                     activated => { root.training-command("training.start"); }
                 }
@@ -3703,7 +3823,8 @@ export component MainWindow inherits Window {
                 }
                 if root.training-has-job: MenuButton {
                     y: 0px; x: 2 * (parent.width + 10px) / 3; width: (parent.width - 20px) / 3; height: parent.height;
-                    text: "View saved run"; selected: root.training-focus == 7;
+                    text: (root.duck-queue-can-edit && root.duck-queue-has-active) ? "Back to live" : "View saved run";
+                    selected: root.training-focus == 7;
                     activated => { root.training-command("training.current"); }
                 }
             }
@@ -3750,20 +3871,26 @@ export component MainWindow inherits Window {
         private property <length> rail-base-button-height: root.duck-xl ? 42px : root.duck-wide ? 36px : 30px;
         private property <length> rail-title-height: root.duck-xl ? 22px : 17px;
         private property <length> rail-spacing: root.duck-wide ? 6px : 4px;
-        private property <length> system-card-height: root.duck-xl
-            ? (root.duck-system-health-label != "" ? 130px : 107px)
-            : (root.duck-system-health-label != "" ? 106px : 88px);
+        private property <length> system-card-height: (root.duck-system-visible
+            ? (root.duck-xl
+                ? (root.duck-system-health-label != "" ? 130px : 107px)
+                : (root.duck-system-health-label != "" ? 106px : 88px))
+            : (root.duck-xl ? 34px : 30px))
+            + ((root.duck-remote-active || root.duck-remote-available) ? (root.duck-xl ? 28px : 24px) : 0px);
         private property <int> rail-buttons: 6
+            + (root.duck-wide && !root.duck-compare ? 1 : 0)
             + (root.duck-compare ? 1 : 0)
             + (root.duck-result ? 1 : 0)
             + (root.duck-live-replays ? 1 : 0)
-            + (root.duck-runs-count > 1 ? 1 : 0)
+            + (root.duck-runs-count > 1 || root.duck-queue-available || root.duck-queue-count > 0 ? 1 : 0)
             + (root.duck-run-live ? 1 : 0)
             + (root.duck-run-live && !root.duck-result ? 1 : 0)
             + (root.training-can-start ? 1 : 0);
+        private property <int> inspect-rail-buttons: root.duck-is-ship ? 12 : 10;
+        private property <length> inspect-fit-button-height: floor(((self.height - self.top - self.pad - 8px - 2 * self.rail-title-height - (self.inspect-rail-buttons + 2) * self.rail-spacing) / self.inspect-rail-buttons) / 1px) * 1px;
         private property <length> rail-fit-button-height: floor(((self.height - self.top - self.pad - 8px - 2 * self.rail-title-height - 2px - (self.rail-buttons + 4) * self.rail-spacing) / max(1, self.rail-buttons)) / 1px) * 1px;
         private property <length> rail-button-height: root.duck-inspect >= 0
-            ? self.rail-base-button-height
+            ? min(self.rail-base-button-height, max(20px, self.inspect-fit-button-height))
             : min(self.rail-base-button-height, max(22px, self.rail-fit-button-height));
         private property <length> rail-system-min-height: 8px
             + self.rail-buttons * self.rail-button-height
@@ -3773,19 +3900,10 @@ export component MainWindow inherits Window {
             + (self.rail-buttons + 5) * self.rail-spacing;
         private property <bool> show-rail-system: root.duck-wide
             && root.duck-inspect < 0
-            && root.duck-system-visible
+            && (root.duck-system-visible || root.duck-remote-active || root.duck-remote-available)
             && (self.height - self.top - self.pad) >= self.rail-system-min-height;
         private property <bool> show-header-system: !self.show-rail-system
             && root.duck-system-badge != "";
-        private property <bool> show-header-curriculum: root.duck-wide
-            && root.duck-curriculum-badge != ""
-            && (!self.show-header-system || root.width >= 1140px);
-        private property <bool> show-header-phase: root.duck-wide
-            && root.duck-phase-badge != ""
-            && (root.width >= 1280px
-                || (!self.show-header-system && root.width >= 1024px
-                    && root.training-status-code != "pause_requested"
-                    && root.training-status-code != "stop_requested"));
         Text {
             x: parent.pad; y: root.duck-xl ? 12px : root.duck-wide ? 10px : 3px;
             width: root.duck-xl ? 390px : root.duck-wide ? 330px : parent.width * 0.40;
@@ -3795,11 +3913,30 @@ export component MainWindow inherits Window {
             font-size: root.duck-xl ? 29px : root.duck-wide ? 27px : 20px; font-weight: 700;
             vertical-alignment: center; overflow: elide;
         }
-        Text {
+        HorizontalLayout {
             x: parent.pad; y: root.duck-xl ? 54px : root.duck-wide ? 49px : 32px;
             width: parent.body-width; height: root.duck-xl ? 24px : root.duck-wide ? 22px : 20px;
-            text: root.training-progress-label + " · " + root.training-worker-status;
-            color: #a6bac9; font-size: root.duck-xl ? 15px : root.duck-wide ? 14px : 12px; vertical-alignment: center; overflow: elide;
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 0;
+                text: root.training-progress-label + " · " + root.training-worker-status;
+                color: #a6bac9; font-size: root.duck-xl ? 15px : root.duck-wide ? 14px : 12px;
+                vertical-alignment: center; overflow: elide;
+            }
+            if root.duck-curriculum-badge != "": Text {
+                horizontal-stretch: 0;
+                text: "·  " + root.duck-curriculum-badge;
+                color: #c7ecff; font-size: root.duck-xl ? 14px : root.duck-wide ? 13px : 11.5px;
+                font-weight: 600; vertical-alignment: center; overflow: elide;
+            }
+            if root.duck-phase-badge != "": Text {
+                horizontal-stretch: 1;
+                text: "·  " + root.duck-phase-badge;
+                color: [#c4efe1, #ffe2a8, #ffd2ca][root.duck-phase-tone];
+                font-size: root.duck-xl ? 14px : root.duck-wide ? 13px : 11.5px;
+                font-weight: 600; vertical-alignment: center; overflow: elide;
+            }
+            if root.duck-phase-badge == "": Rectangle { horizontal-stretch: 1; }
         }
         HorizontalLayout {
             x: root.duck-xl ? parent.pad + 394px : root.duck-wide ? parent.pad + 334px : parent.width * 0.41;
@@ -3807,32 +3944,61 @@ export component MainWindow inherits Window {
             width: parent.width - self.x - parent.pad;
             height: root.duck-xl ? 34px : root.duck-wide ? 32px : 24px;
             alignment: end;
-            spacing: root.duck-wide ? 8px : 6px;
-            if root.duck-remote-active || root.duck-remote-available: Rectangle {
-                background: remote-touch.pressed ? #23587a : root.training-focus == 40 ? #1d3c52 : remote-touch.has-hover ? #1d3a54 : root.duck-remote-active ? #163047 : #142433;
-                border-color: root.training-focus == 40 ? #80d8ff : remote-touch.has-hover ? #74bae0 : root.duck-remote-active ? #569bc4 : #3b5870;
-                border-width: root.training-focus == 40 ? 2px : 1px;
+            spacing: root.duck-wide ? 8px : 5px;
+            for chip[idx] in root.duck-active-chips: Rectangle {
+                background: chip-touch.pressed ? #245773
+                    : root.training-focus == 117 + idx ? #204258
+                    : chip.is-selected ? #19445c
+                    : chip.is-paused ? #2b2416
+                    : chip-touch.has-hover ? #1a3448
+                    : #132535;
+                border-color: root.training-focus == 117 + idx ? #80d8ff
+                    : chip.is-selected ? #5fc3df
+                    : chip.is-paused ? #8c7036
+                    : chip.is-live ? #3b9984
+                    : #325066;
+                border-width: (root.training-focus == 117 + idx || chip.is-selected) ? 2px : 1px;
                 border-radius: 6px;
                 HorizontalLayout {
-                    padding-left: root.duck-wide ? 11px : 8px; padding-right: root.duck-wide ? 11px : 8px;
+                    padding-left: root.duck-wide ? 10px : 6px; padding-right: root.duck-wide ? 10px : 6px; spacing: 5px;
+                    if chip.is-live: Rectangle {
+                        width: 7px;
+                        Rectangle {
+                            y: (parent.height - 7px) / 2; width: 7px; height: 7px; border-radius: 3.5px;
+                            background: #58c7ac;
+                        }
+                    }
+                    if !chip.is-live && chip.is-paused: Text {
+                        text: "‖"; color: #f0c97a; font-size: 11px; font-weight: 700; vertical-alignment: center;
+                    }
                     Text {
-                        text: root.duck-remote-active
-                            ? (root.duck-wide ? "Remote · " + root.duck-remote-host + " ›" : root.duck-remote-host + " ›")
-                            : "Local ›";
-                        color: root.duck-remote-active ? #d8f2ff : #c4d7e6;
-                        font-size: root.duck-xl ? 13px : root.duck-wide ? 12px : 11px; font-weight: 600;
+                        text: chip.label;
+                        color: chip.is-selected ? #ffffff : chip.is-paused ? #e6cc98 : #d2e8f5;
+                        font-size: root.duck-xl ? 12.5px : root.duck-wide ? 11.5px : 10.5px;
+                        font-weight: chip.is-selected || chip.is-live ? 700 : 600;
                         vertical-alignment: center; overflow: elide;
                     }
                 }
-                remote-touch := TouchArea {
+                chip-touch := TouchArea {
                     mouse-cursor: pointer;
+                    changed has-hover => {
+                        root.duck-hover-tip = self.has-hover
+                            ? (chip.can-select
+                                ? (chip.is-live
+                                    ? "Active training (currently on CPU) — click to watch its Latest replay and charts"
+                                    : chip.is-paused
+                                        ? "Paused in rotation — click to watch its saved replay and charts"
+                                        : "In active time-slice rotation — click to watch its replay and charts")
+                                : "Queued in active rotation (awaiting first slice) — click to open Training Manager")
+                            : "";
+                    }
                     clicked => {
-                        root.training-focus = 40;
-                        root.training-command("training.host.next");
+                        root.training-focus = 117 + idx;
+                        root.duck-select-active-chip(idx);
                     }
                 }
             }
-            if root.duck-remote-active && root.duck-remote-has-runs: Rectangle {
+            if root.duck-remote-active && root.duck-show-run-picker: Rectangle {
                 background: run-touch.pressed ? #245773 : root.training-focus == 42 ? #203b4a : run-touch.has-hover ? #1c394d : #142c3c;
                 border-color: root.training-focus == 42 ? #80d8ff : run-touch.has-hover ? #6bb2d4 : #4889a8;
                 border-width: root.training-focus == 42 ? 2px : 1px;
@@ -3848,59 +4014,65 @@ export component MainWindow inherits Window {
                 }
                 run-touch := TouchArea {
                     mouse-cursor: pointer;
+                    changed has-hover => {
+                        root.duck-hover-tip = self.has-hover ? "Open Training Manager to browse active, completed, and archived runs" : "";
+                    }
                     clicked => {
                         root.training-focus = 42;
-                        root.training-command("training.duck.remote_run.next");
+                        root.training-command("training.duck.runs");
                     }
                 }
             }
-            if root.duck-remote-active: Rectangle {
+            if !duck-view.show-rail-system && (root.duck-remote-active || root.duck-remote-available): Rectangle {
+                background: remote-touch.pressed ? #23587a : root.training-focus == 40 ? #1d3c52 : remote-touch.has-hover ? #1d3a54 : root.duck-remote-active ? #152b3d : #142433;
+                border-color: root.training-focus == 40 ? #80d8ff : remote-touch.has-hover ? #74bae0 : root.duck-remote-active ? #457da0 : #3b5870;
+                border-width: root.training-focus == 40 ? 2px : 1px;
+                border-radius: 6px;
+                HorizontalLayout {
+                    padding-left: root.duck-wide ? 9px : 7px; padding-right: root.duck-wide ? 9px : 7px;
+                    Text {
+                        text: root.duck-remote-active
+                            ? (root.duck-wide ? "Host: " + root.duck-remote-host + (root.duck-remote-available ? " ›" : "") : root.duck-remote-host)
+                            : "Host: Local ›";
+                        color: root.duck-remote-active ? #cfe9f7 : #c4d7e6;
+                        font-size: root.duck-xl ? 12.5px : root.duck-wide ? 11.5px : 10.5px; font-weight: 600;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                }
+                remote-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        root.duck-hover-tip = self.has-hover ? "Switch between Local and remote training hosts" : "";
+                    }
+                    clicked => {
+                        root.training-focus = 40;
+                        root.training-command("training.host.next");
+                    }
+                }
+            }
+            if !duck-view.show-rail-system && root.duck-remote-active: Rectangle {
                 background: ctrl-touch.pressed ? #1c4c4a : root.training-focus == 41 ? #2c3944 : ctrl-touch.has-hover ? (root.duck-remote-read-only ? #47381a : #184244) : root.duck-remote-read-only ? #382c14 : #123336;
                 border-color: root.training-focus == 41 ? #80d8ff : ctrl-touch.has-hover ? (root.duck-remote-read-only ? #c79c4c : #47ada3) : root.duck-remote-read-only ? #a8833e : #389189;
                 border-width: root.training-focus == 41 ? 2px : 1px;
                 border-radius: root.duck-remote-server-locked ? self.height / 2 : 6px;
                 HorizontalLayout {
-                    padding-left: root.duck-wide ? 10px : 7px; padding-right: root.duck-wide ? 10px : 7px;
+                    padding-left: root.duck-wide ? 9px : 7px; padding-right: root.duck-wide ? 9px : 7px;
                     Text {
                         text: root.duck-remote-read-only ? (root.duck-wide ? "View only" : "View") : (root.duck-wide ? "Control" : "Ctrl");
                         color: root.duck-remote-read-only ? #ffe6b8 : #c7f5ed;
-                        font-size: root.duck-xl ? 13px : root.duck-wide ? 12px : 11px; font-weight: 600;
+                        font-size: root.duck-xl ? 12.5px : root.duck-wide ? 11.5px : 10.5px; font-weight: 600;
                         vertical-alignment: center;
                     }
                 }
                 ctrl-touch := TouchArea {
                     enabled: !root.duck-remote-server-locked;
                     mouse-cursor: root.duck-remote-server-locked ? default : pointer;
+                    changed has-hover => {
+                        root.duck-hover-tip = self.has-hover ? "Toggle remote Control vs read-only View mode" : "";
+                    }
                     clicked => {
                         root.training-focus = 41;
                         root.training-command("training.duck.remote_read_only");
-                    }
-                }
-            }
-            if duck-view.show-header-curriculum: Rectangle {
-                background: #122433;
-                border-color: #2f5872;
-                border-width: 1px; border-radius: self.height / 2;
-                HorizontalLayout {
-                    padding-left: 11px; padding-right: 11px;
-                    Text {
-                        text: root.duck-curriculum-badge; color: #c7ecff;
-                        font-size: root.duck-xl ? 13px : 12px; font-weight: 600;
-                        vertical-alignment: center; overflow: elide;
-                    }
-                }
-            }
-            if duck-view.show-header-phase: Rectangle {
-                background: [#102b30, #312612, #361918, #13253b][root.duck-phase-tone];
-                border-color: [#2b656e, #7d622d, #8a443e, #36658f][root.duck-phase-tone];
-                border-width: 1px; border-radius: self.height / 2;
-                HorizontalLayout {
-                    padding-left: 11px; padding-right: 11px;
-                    Text {
-                        text: root.duck-phase-badge;
-                        color: [#c3f0ec, #ffe3ad, #ffd2ca, #cae7ff][root.duck-phase-tone];
-                        font-size: root.duck-xl ? 13px : 12px; font-weight: 600;
-                        vertical-alignment: center; overflow: elide;
                     }
                 }
             }
@@ -3963,50 +4135,87 @@ export component MainWindow inherits Window {
                 DuckRailTitle { text: root.duck-compare ? "Compare" : "Replay"; height: root.duck-xl ? 22px : 17px; font-size: root.duck-xl ? 13px : 12px; }
                 for label[index] in [root.duck-compare ? root.duck-left-heading : "Latest", root.duck-compare ? root.duck-right-heading : "Best"]: DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size; text: label;
+                    tip: index == 0 ? "Show the Latest scored visit full-width" : "Show the Best / showcase champion replay full-width";
                     icon: index == 0 ? @image-url("icons/pulse.svg") : @image-url("icons/star.svg");
                     enabled: !(root.duck-inspect >= 0 && root.duck-compare-mode == 2 && index == 1);
-                    primary: !root.duck-steering && !root.duck-insights && !root.duck-runs-open && root.training-preview-mode == index + 1;
+                    primary: !root.duck-steering && !root.duck-insights && !root.duck-runs-open && (!root.duck-split-view || root.duck-compare || root.duck-inspect >= 0) && root.training-preview-mode == index + 1;
                     selected: root.training-focus == index + (root.duck-inspect >= 0 ? 10 : 4);
+                    hovered-tip(t) => { root.duck-hover-tip = t; }
                     activated => { root.training-command(index == 0 ? "training.preview.current" : "training.preview.best"); }
+                }
+                if root.duck-inspect < 0 && root.duck-wide && !root.duck-compare: DuckRailButton {
+                    height: rail.button-height; text-size: rail.button-text-size; text: "Split";
+                    tip: "Show Latest (left) and Best / All-active showcase (right) side by side";
+                    icon: @image-url("icons/compare.svg");
+                    primary: !root.duck-steering && !root.duck-insights && !root.duck-runs-open && root.duck-split-view;
+                    selected: root.training-focus == 114;
+                    hovered-tip(t) => { root.duck-hover-tip = t; }
+                    activated => { root.training-command("training.preview.split"); }
                 }
                 if root.duck-inspect < 0 && root.duck-compare: DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size; text: "End compare";
+                    tip: "Exit side-by-side comparison mode";
                     icon: @image-url("icons/close.svg");
                     primary: true; selected: root.training-focus == 27;
+                    hovered-tip(t) => { root.duck-hover-tip = t; }
                     activated => { root.training-command("training.duck.brain.compare"); }
                 }
                 if root.duck-inspect < 0: DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size; text: "Speed " + root.training-preview-speed-label; selected: root.training-focus == 8;
+                    tip: "Cycle replay playback speed (1×, 2×, 4×, Still)";
                     icon: @image-url("icons/speed.svg");
                     enabled: !root.duck-steering && !root.duck-insights && !root.duck-runs-open;
+                    hovered-tip(t) => { root.duck-hover-tip = t; }
                     activated => { root.training-command("training.preview.speed"); }
                 }
                 if root.duck-inspect < 0 && root.duck-result: DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size; text: root.duck-replay-paused ? "Play replay" : "Pause replay";
+                    tip: root.duck-replay-paused ? "Resume replay playback" : "Pause replay playback";
                     icon: root.duck-replay-paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");
                     enabled: !root.duck-steering && !root.duck-insights && !root.duck-runs-open && root.training-points.length > 0; selected: root.training-focus == 1;
+                    hovered-tip(t) => { root.duck-hover-tip = t; }
                     activated => { root.training-command("training.duck.replay.toggle"); }
                 }
                 if root.duck-inspect < 0 && root.duck-live-replays: DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size;
                     text: root.training-preview-follow ? "Pin replay" : "Pinned";
+                    tip: root.training-preview-follow ? "Hold the current replay on screen instead of auto-advancing" : "Resume automatically following new visits and showcase rotations";
                     icon: @image-url("icons/pin.svg");
                     primary: !root.training-preview-follow;
                     selected: root.training-focus == 9;
                     enabled: root.duck-can-follow;
+                    hovered-tip(t) => { root.duck-hover-tip = t; }
                     activated => { root.training-command("training.preview.follow"); }
                 }
                 if root.duck-inspect >= 0: DuckRailTitle { text: "Brain"; height: root.duck-xl ? 22px : 17px; font-size: root.duck-xl ? 13px : 12px; }
-                for label[index] in root.duck-inspect < 0 ? [] : ["Move","Jump","Run","Dive",root.duck-replay-paused ? "Play replay" : "Pause replay","Step decision",root.duck-compare ? "End compare" : "Both doors","Close brain"]: DuckRailButton {
-                    height: rail.button-height; text-size: rail.button-text-size; text: label; primary: index == root.duck-action || (index == 6 && root.duck-compare);
-                    icon: index == 4 ? (root.duck-replay-paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg"))
-                        : index == 5 ? @image-url("icons/step.svg")
-                        : index == 6 ? (root.duck-compare ? @image-url("icons/close.svg") : @image-url("icons/compare.svg"))
-                        : index == 7 ? @image-url("icons/close.svg")
-                        : duck-view.no-icon;
-                    enabled: index != 6 || root.duck-compare || root.training-points.length > 0;
-                    selected: root.training-focus == 12 + index;
-                    activated => { root.training-command("training.duck.brain." + ["move","jump","run","dive","pause","step","compare","close"][index]); }
+                for label[index] in root.duck-inspect < 0 ? [] : (root.duck-is-ship
+                    ? ["Turn","Thrust","Brake","Wings","Cannon","Laser"]
+                    : root.duck-is-tank
+                    ? ["Drive","Aim","Power","Fire"]
+                    : root.duck-is-crow
+                    ? ["Move X","Flap Y","Flap","Peck"]
+                    : root.duck-is-spaceling
+                    ? ["Move","Jump","Grip","Tool"]
+                    : ["Move","Jump","Run","Dive"]): DuckRailButton {
+                    height: rail.button-height; text-size: rail.button-text-size; text: label; primary: index == root.duck-action;
+                    icon: duck-view.no-icon;
+                    selected: root.training-focus == (index < 4 ? 12 + index : 123 + index);
+                    activated => { root.training-command("training.duck.brain." + ["move","jump","run","dive","cannon","laser"][index]); }
+                }
+                for label[index] in root.duck-inspect < 0 ? [] : [
+                    root.duck-replay-paused ? "Play replay" : "Pause replay",
+                    "Step decision",
+                    root.duck-compare ? "End compare" : "Both doors",
+                    "Close brain"
+                ]: DuckRailButton {
+                    height: rail.button-height; text-size: rail.button-text-size; text: label; primary: index == 2 && root.duck-compare;
+                    icon: index == 0 ? (root.duck-replay-paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg"))
+                        : index == 1 ? @image-url("icons/step.svg")
+                        : index == 2 ? (root.duck-compare ? @image-url("icons/close.svg") : @image-url("icons/compare.svg"))
+                        : @image-url("icons/close.svg");
+                    enabled: index != 2 || root.duck-compare || root.training-points.length > 0;
+                    selected: root.training-focus == 16 + index;
+                    activated => { root.training-command("training.duck.brain." + ["pause","step","compare","close"][index]); }
                 }
                 if root.duck-inspect < 0: Rectangle { height: 1px; background: #233647; }
                 if root.duck-inspect < 0: DuckRailTitle { text: "Run"; height: root.duck-xl ? 22px : 17px; font-size: root.duck-xl ? 13px : 12px; }
@@ -4015,21 +4224,31 @@ export component MainWindow inherits Window {
                     height: rail.button-height; text-size: rail.button-text-size; primary: root.duck-steering;
                     icon: @image-url("icons/sliders.svg");
                     text: root.duck-result || root.training-status-code == "watching" || root.training-status-code == "failed" ? "Settings" : "Steer";
+                    tip: "Inspect or live-edit population, mutation, workers, and generation limit";
                     selected: root.training-focus == 7;
+                    hovered-tip(t) => { root.duck-hover-tip = t; }
                     activated => { root.training-command("training.duck.steer"); }
                 }
                 if root.duck-inspect < 0: DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size; primary: root.duck-insights;
                     icon: @image-url("icons/chart.svg");
                     text: root.duck-insights-loading ? "Insights…" : "Insights";
+                    tip: "Analyze population diversity, behavioral archetypes, and sensory usage";
                     selected: root.training-focus == 26;
+                    hovered-tip(t) => { root.duck-hover-tip = t; }
                     activated => { root.training-command("training.duck.insights"); }
                 }
-                if root.duck-inspect < 0 && root.duck-runs-count > 1: DuckRailButton {
+                if root.duck-inspect < 0 && (root.duck-runs-count > 1 || root.duck-queue-available || root.duck-queue-count > 0): DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size; primary: root.duck-runs-open;
                     icon: @image-url("icons/runs.svg");
-                    text: root.duck-wide ? "Runs (" + root.duck-runs-count + ")" : "Runs";
+                    text: root.duck-queue-available
+                        ? (root.duck-queue-count > 0 ? (root.duck-wide ? "Manager · Q" + root.duck-queue-count : "Q" + root.duck-queue-count) : (root.duck-wide ? "Manager" : "Queue"))
+                        : root.duck-runs-count > 1
+                            ? (root.duck-wide ? "Runs (" + root.duck-runs-count + ")" : "Runs")
+                            : "Queue";
+                    tip: "Open Training Manager: schedule time-sliced jobs, resume done runs, compare curves, and browse archives";
                     selected: root.training-focus == 43;
+                    hovered-tip(t) => { root.duck-hover-tip = t; }
                     activated => { root.training-command("training.duck.runs"); }
                 }
                 if root.duck-inspect < 0 && root.duck-run-live: DuckRailButton {
@@ -4037,7 +4256,9 @@ export component MainWindow inherits Window {
                     icon: root.training-can-resume ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");
                     text: root.training-can-resume ? "Resume run" : root.training-status-code == "pause_requested" ? "Pausing…"
                         : root.training-status-code == "starting" ? "Starting…" : "Pause run";
+                    tip: root.training-can-resume ? "Resume training on the current host" : "Pause training after the current generation finishes";
                     selected: root.training-focus == 0;
+                    hovered-tip(t) => { root.duck-hover-tip = t; }
                     activated => { root.training-command(root.training-can-resume ? "training.resume" : "training.pause"); }
                 }
                 if root.duck-inspect < 0 && root.duck-run-live && !root.duck-result: DuckRailButton {
@@ -4045,12 +4266,16 @@ export component MainWindow inherits Window {
                     danger: true; primary: root.duck-stop-armed;
                     icon: @image-url("icons/stop.svg");
                     text: root.training-status-code == "stop_requested" ? "Saving…" : root.duck-stop-armed ? "Confirm stop?" : "Save & stop";
+                    tip: "Save checkpoint and stop the live job (click twice to confirm)";
                     selected: root.training-focus == 1;
+                    hovered-tip(t) => { root.duck-hover-tip = t; }
                     activated => { root.training-command("training.duck.stop_button"); }
                 }
                 if root.duck-inspect < 0 && root.training-can-start: DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size; text: "New run"; selected: root.training-focus == 2;
+                    tip: "Configure and launch or enqueue a new training run";
                     icon: @image-url("icons/plus.svg");
+                    hovered-tip(t) => { root.duck-hover-tip = t; }
                     activated => { root.training-command("training.new"); }
                 }
                 Rectangle { vertical-stretch: 1; }
@@ -4069,14 +4294,14 @@ export component MainWindow inherits Window {
                                 color: #7d96aa;
                                 font-size: root.duck-xl ? 11px : 9.5px; font-weight: 700; vertical-alignment: center; overflow: elide;
                             }
-                            Text {
+                            if root.duck-system-visible: Text {
                                 horizontal-stretch: 0; horizontal-alignment: right; vertical-alignment: center;
                                 text: root.duck-system-cpu-label;
                                 color: [#8be2cc, #f6cf83, #ff9f8e][root.duck-system-tone];
                                 font-size: root.duck-xl ? 12px : 10.5px; font-weight: 700;
                             }
                         }
-                        Rectangle {
+                        if root.duck-system-visible: Rectangle {
                             height: root.duck-xl ? 6px : 5px; background: #1c2e3f; border-radius: 2px;
                             Rectangle {
                                 x: 0px; y: 0px;
@@ -4090,75 +4315,142 @@ export component MainWindow inherits Window {
                                 background: #d6eef8;
                             }
                         }
-                        Rectangle {
+                        if root.duck-system-visible: Rectangle {
                             height: root.duck-xl ? 34px : 28px;
                             background: #09121c; border-radius: 3px;
                             Image { width: parent.width; height: parent.height; source: root.duck-system-sparkline; image-fit: fill; }
                         }
-                        Text {
+                        if root.duck-system-visible: Text {
                             height: root.duck-xl ? 19px : 15px;
                             text: root.duck-system-workers-label; color: #c8dae6;
                             font-size: root.duck-xl ? 12px : 10px; font-weight: 600;
                             vertical-alignment: center; overflow: elide;
                         }
-                        if root.duck-system-health-label != "": Text {
+                        if root.duck-system-visible && root.duck-system-health-label != "": Text {
                             height: root.duck-xl ? 18px : 14px;
                             text: root.duck-system-health-label; color: #8da6b8;
                             font-size: root.duck-xl ? 11.5px : 9.5px;
                             vertical-alignment: center; overflow: elide;
+                        }
+                        if root.duck-remote-active || root.duck-remote-available: HorizontalLayout {
+                            height: root.duck-xl ? 22px : 20px; spacing: 4px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                background: rail-host-touch.pressed ? #23587a : root.training-focus == 40 ? #1d3c52 : rail-host-touch.has-hover ? #1d3a54 : #132535;
+                                border-color: root.training-focus == 40 ? #80d8ff : rail-host-touch.has-hover ? #74bae0 : #34546b;
+                                border-width: root.training-focus == 40 ? 2px : 1px;
+                                border-radius: 4px;
+                                Text {
+                                    width: parent.width; height: parent.height;
+                                    text: root.duck-remote-active ? (root.duck-remote-available ? "Host ›" : "Remote") : "Local ›";
+                                    color: #cfe9f7; font-size: root.duck-xl ? 10.5px : 9.5px; font-weight: 600;
+                                    horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+                                }
+                                rail-host-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    changed has-hover => {
+                                        root.duck-hover-tip = self.has-hover ? "Switch training host (Local / remote trainers on LAN)" : "";
+                                    }
+                                    clicked => {
+                                        root.training-focus = 40;
+                                        root.training-command("training.host.next");
+                                    }
+                                }
+                            }
+                            if root.duck-remote-active: Rectangle {
+                                horizontal-stretch: 1;
+                                background: rail-ctrl-touch.pressed ? #1c4c4a : root.training-focus == 41 ? #2c3944 : rail-ctrl-touch.has-hover ? (root.duck-remote-read-only ? #47381a : #184244) : root.duck-remote-read-only ? #382c14 : #123336;
+                                border-color: root.training-focus == 41 ? #80d8ff : rail-ctrl-touch.has-hover ? (root.duck-remote-read-only ? #c79c4c : #47ada3) : root.duck-remote-read-only ? #a8833e : #389189;
+                                border-width: root.training-focus == 41 ? 2px : 1px;
+                                border-radius: 4px;
+                                Text {
+                                    width: parent.width; height: parent.height;
+                                    text: root.duck-remote-read-only ? "View only" : "Control";
+                                    color: root.duck-remote-read-only ? #ffe6b8 : #c7f5ed;
+                                    font-size: root.duck-xl ? 10.5px : 9.5px; font-weight: 600;
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                }
+                                rail-ctrl-touch := TouchArea {
+                                    enabled: !root.duck-remote-server-locked;
+                                    mouse-cursor: root.duck-remote-server-locked ? default : pointer;
+                                    changed has-hover => {
+                                        root.duck-hover-tip = self.has-hover
+                                            ? (root.duck-remote-read-only
+                                                ? "Read-only viewing — click to enable steering and queue edits"
+                                                : "Remote control active — click to switch to safe view-only mode")
+                                            : "";
+                                    }
+                                    clicked => {
+                                        root.training-focus = 41;
+                                        root.training-command("training.duck.remote_read_only");
+                                    }
+                                }
+                            }
                         }
                     }
                 }
                 if root.duck-inspect < 0: Rectangle { height: 1px; background: #233647; }
                 if root.duck-inspect < 0: DuckRailButton {
                     height: rail.button-height; text-size: rail.button-text-size; text: "Back"; selected: root.training-focus == 3;
+                    tip: "Return to the Space Wars main menu";
                     icon: @image-url("icons/back.svg");
+                    hovered-tip(t) => { root.duck-hover-tip = t; }
                     activated => { root.training-command("training.back"); }
                 }
             }
         }
-        if !root.duck-steering && !root.duck-insights && !root.duck-runs-open && (root.duck-paired || root.training-preview-mode != 2): DuckReplayPane {
+        if !root.duck-steering && !root.duck-insights && !root.duck-runs-open && (root.duck-two-panes || root.training-preview-mode != 2): DuckReplayPane {
             x: parent.work-x; y: parent.top; width: root.duck-pane-width; height: parent.deck-height;
             heading: root.duck-left-heading;
             accent: #86d6ed; frame: root.duck-current-frame;
-            outputs: root.duck-current-outputs; inspecting: root.duck-inspect == 0; brain-focus: root.training-focus == 10 && root.duck-inspect < 0;
+            outputs: root.duck-current-outputs; is-crow: root.duck-left-is-crow; is-tank: root.duck-left-is-tank; is-spaceling: root.duck-left-is-spaceling; is-ship: root.duck-left-is-ship; inspecting: root.duck-inspect == 0; brain-focus: root.training-focus == 10 && root.duck-inspect < 0;
             compare-label: root.duck-compare-mode == 3 ? "Next ›" : (!root.duck-compare && root.duck-inspect < 0 && root.training-points.length > 0 ? "Vs Script" : "");
+            compare-tip: root.duck-compare-mode == 3 ? "Advance to the next archived champion in history" : "Race the current champion side by side against the scripted reference bot";
             compare-primary: root.duck-compare-mode == 2 || root.duck-compare-mode == 3;
             compare-focus: root.training-focus == 28 && root.duck-inspect < 0;
             compare-clicked => {
                 root.training-command(root.duck-compare-mode == 3 ? "training.duck.brain.archive_next" : "training.duck.brain.vs_scripted");
             }
-            show-play-toggle: !root.duck-paired && root.training-points.length > 0;
+            show-play-toggle: !root.duck-two-panes && root.training-points.length > 0;
             replay-paused: root.duck-replay-paused;
             play-toggle-focus: root.training-focus == 70 && root.duck-inspect < 0;
             play-toggle-clicked => {
                 root.training-command(root.duck-inspect >= 0 ? "training.duck.brain.pause" : "training.duck.replay.toggle");
             }
+            hovered-tip(t) => { root.duck-hover-tip = t; }
             inspect => { root.training-command("training.duck.brain.current"); }
             identity: root.duck-current-id; details: root.duck-current-details;
         }
-        if !root.duck-steering && !root.duck-insights && !root.duck-runs-open && (root.duck-paired || root.training-preview-mode == 2): DuckReplayPane {
-            x: parent.work-x + (root.duck-paired ? root.duck-pane-width + root.duck-gap : 0px);
+        if !root.duck-steering && !root.duck-insights && !root.duck-runs-open && (root.duck-two-panes || root.training-preview-mode == 2): DuckReplayPane {
+            x: parent.work-x + (root.duck-two-panes ? root.duck-pane-width + root.duck-gap : 0px);
             y: parent.top; width: root.duck-pane-width; height: parent.deck-height;
             heading: root.duck-right-heading; accent: #f4c676; frame: root.duck-best-frame;
-            outputs: root.duck-best-outputs; inspecting: root.duck-inspect == 1; brain-focus: root.training-focus == 11 && root.duck-inspect < 0;
+            outputs: root.duck-best-outputs; is-crow: root.duck-right-is-crow; is-tank: root.duck-right-is-tank; is-spaceling: root.duck-right-is-spaceling; is-ship: root.duck-right-is-ship; inspecting: root.duck-inspect == 1; brain-focus: root.training-focus == 11 && root.duck-inspect < 0;
             brain-enabled: root.duck-compare-mode != 2;
-            compare-label: !root.duck-compare && root.duck-inspect < 0 && root.training-points.length > 0 ? "Vs Script" : "";
-            compare-focus: !root.duck-compare && root.training-focus == 28 && root.duck-inspect < 0;
+            compare-label: !root.duck-compare && root.duck-inspect < 0 && root.training-points.length > 0 && root.duck-best-source-label == "" ? "Vs Script" : "";
+            compare-tip: "Race this champion side by side against the scripted reference bot";
+            compare-focus: !root.duck-compare && root.training-focus == 28 && root.duck-inspect < 0 && root.duck-best-source-label == "";
             compare-clicked => {
                 root.training-command("training.duck.brain.vs_scripted");
             }
+            source-label: !root.duck-compare && root.duck-inspect < 0 ? root.duck-best-source-label : "";
+            source-tip: "Choose which training feeds this Best pane (This run, All active rotation, or a specific run)";
+            source-primary: root.duck-best-source-custom;
+            source-focus: !root.duck-compare && root.training-focus == 115 && root.duck-inspect < 0;
+            source-clicked => { root.training-command("training.duck.best_source"); }
             aux-label: root.duck-compare ? "End cmp"
                 : (root.training-points.length > 0 && root.duck-inspect < 0
                     ? (root.duck-wide && root.duck-best-lens-label == "Best" ? "Lens: Best ›" : root.duck-best-lens-label + " ›")
                     : "");
+            aux-tip: root.duck-compare ? "Exit side-by-side comparison mode" : "Switch evaluation course lens (Best recorded, hardest Challenge, or fresh Random courses)";
             aux-icon: !root.duck-compare && root.duck-best-lens-label == "Random" ? @image-url("icons/shuffle.svg") : duck-view.no-icon;
             aux-primary: root.duck-compare || root.duck-best-lens-label != "Best";
             aux-focus: !root.duck-compare && root.training-focus == 29 && root.duck-inspect < 0;
             aux-clicked => {
                 root.training-command(root.duck-compare ? "training.duck.brain.compare" : "training.duck.lens");
             }
-            show-next: !root.duck-compare && root.training-points.length > 0 && root.duck-inspect < 0 && root.duck-best-lens-label == "Random";
+            show-next: !root.duck-compare && root.training-points.length > 0 && root.duck-inspect < 0 && root.duck-best-can-next;
+            next-tip: "Advance immediately to the next active training champion or random course";
             next-focus: root.training-focus == 69 && root.duck-inspect < 0;
             next-clicked => { root.training-command("training.duck.random_next"); }
             show-play-toggle: root.training-points.length > 0;
@@ -4167,6 +4459,7 @@ export component MainWindow inherits Window {
             play-toggle-clicked => {
                 root.training-command(root.duck-inspect >= 0 ? "training.duck.brain.pause" : "training.duck.replay.toggle");
             }
+            hovered-tip(t) => { root.duck-hover-tip = t; }
             inspect => { root.training-command("training.duck.brain.best"); }
             identity: root.duck-best-id; details: root.duck-best-details;
         }
@@ -4361,7 +4654,11 @@ export component MainWindow inherits Window {
         if !root.duck-steering && !root.duck-insights && !root.duck-runs-open && root.duck-inspect >= 0: DuckBrainPanel {
             x: parent.stats-x; y: parent.stats-y; width: parent.stats-width; height: parent.bottom - self.y;
             identity: root.duck-compare ? (root.duck-inspect == 0 ? root.duck-left-heading : root.duck-right-heading) : root.duck-inspect == 0 ? "Latest" : "Best";
-            action: ["Move","Jump","Run","Dive"][root.duck-action];
+            is-crow: root.duck-is-crow;
+            is-tank: root.duck-is-tank;
+            is-spaceling: root.duck-is-spaceling;
+            is-ship: root.duck-is-ship;
+            action: (root.duck-is-ship ? ["Turn","Thrust","Brake","Wings","Cannon","Laser"] : root.duck-is-tank ? ["Drive","Aim","Power","Fire"] : root.duck-is-crow ? ["Move X","Flap Y","Flap","Peck"] : root.duck-is-spaceling ? ["Move","Jump","Grip","Tool"] : ["Move","Jump","Run","Dive"])[clamp(root.duck-action, 0, root.duck-is-ship ? 5 : 3)];
             status: root.duck-inspect-status; polar: root.duck-polar;
             units: root.duck-units; memory-units: root.duck-memory-units; memory-summary: root.duck-memory-summary;
             unit-scale: root.duck-unit-scale; signal: root.duck-signal; signal-scale: root.duck-signal-scale;
@@ -4405,21 +4702,58 @@ export component MainWindow inherits Window {
             status-text: root.duck-runs-status;
             error-text: root.duck-runs-error;
             compare-a-label: root.duck-runs-compare-a;
-            cards: root.duck-runs-cards;
+            runs-filter-label: root.duck-runs-filter-label;
             race-metric-label: root.duck-runs-race-metric;
             race-y-top: root.duck-runs-race-y-top;
             race-range-label: root.duck-runs-race-range;
             race-empty-text: root.duck-runs-race-empty;
             race-plot: root.duck-runs-race-plot;
             race-legend: root.duck-runs-race-legend;
+            race-chart-open: root.duck-runs-race-chart-open;
+            queue-available: root.duck-queue-available;
+            queue-can-edit: root.duck-queue-can-edit;
+            queue-count: root.duck-queue-count;
+            queue-has-active: root.duck-queue-has-active;
+            queue-yielding: root.duck-queue-yielding;
+            queue-pause-after: root.duck-queue-pause-after;
+            queue-active-slots: root.duck-queue-active-slots;
+            queue-slots-label: root.duck-queue-slots-label;
+            queue-slice-label: root.duck-queue-slice-label;
+            queue-summary: root.duck-queue-summary;
+            queue-items: root.duck-queue-items;
+            queue-draft-recipe: root.duck-queue-draft-recipe;
+            queue-draft-gens: root.duck-queue-draft-gens;
+            queue-draft-budget: root.duck-queue-draft-budget;
+            queue-draft-analyze: root.duck-queue-draft-analyze;
             focus-index: root.training-focus;
             toggle-metric => { root.training-command("training.duck.runs.metric"); }
             clear-race => { root.training-command("training.duck.runs.race_reset"); }
+            cycle-runs-filter => { root.training-command("training.duck.runs.filter"); }
+            toggle-race-chart => { root.training-command("training.duck.runs.race_chart"); }
             open-run(idx) => { root.duck-runs-open-index(idx); }
             toggle-race(idx) => { root.duck-runs-toggle-race(idx); }
             pick-compare(idx) => { root.duck-runs-pick-compare(idx); }
+            pin-best(idx) => { root.duck-runs-pin-best(idx); }
             clear-compare => { root.training-command("training.duck.runs.clear_compare"); }
             race-plot-resized(w, h) => { root.duck-runs-race-plot-resized(w, h); }
+            queue-cycle-recipe => { root.training-command("training.duck.queue.recipe"); }
+            queue-cycle-gens => { root.training-command("training.duck.queue.gens"); }
+            queue-cycle-budget => { root.training-command("training.duck.queue.budget"); }
+            queue-toggle-analyze => { root.training-command("training.duck.queue.analyze"); }
+            queue-add-train => { root.training-command("training.duck.queue.add"); }
+            queue-resume-row(idx) => { root.duck-queue-resume-row(idx); }
+            queue-cancel-yield => { root.training-command("training.duck.queue.cancel_yield"); }
+            queue-switch-now => { root.training-command("training.duck.queue.switch_now"); }
+            queue-toggle-pause-after => { root.training-command("training.duck.queue.pause_after"); }
+            queue-cycle-slots => { root.training-command("training.duck.queue.slots"); }
+            queue-cycle-slice => { root.training-command("training.duck.queue.slice"); }
+            queue-clear => { root.training-command("training.duck.queue.clear"); }
+            queue-move-up(idx) => { root.duck-queue-move-up(idx); }
+            queue-move-down(idx) => { root.duck-queue-move-down(idx); }
+            queue-remove(idx) => { root.duck-queue-remove(idx); }
+            queue-toggle-pause(idx) => { root.duck-queue-toggle-pause(idx); }
+            queue-custom-new => { root.training-command("training.new"); }
+            hovered-tip(t) => { root.duck-hover-tip = t; }
             close => { root.training-command("training.duck.runs"); }
         }
         if root.duck-steering: Rectangle {
@@ -4436,15 +4770,56 @@ export component MainWindow inherits Window {
                 next => { root.training-command("training.duck." + ["population","perturbations","sigma","tournament","mix","workers","generations"][index] + ".next"); }
             }
         }
-        Text {
+        Rectangle {
+            private property <bool> show-tip-badge: root.training-error == ""
+                && (root.duck-hover-tip != ""
+                    || ((root.duck-steering || root.duck-insights || root.duck-runs-open) && root.duck-focus-tip != "")
+                    || (!(root.duck-steering || root.duck-insights || root.duck-runs-open)
+                        && root.duck-compare-banner == ""
+                        && root.duck-inspect < 0
+                        && !root.duck-has-pending-edit
+                        && root.duck-focus-tip != ""));
             x: parent.work-x; y: parent.bottom + 2px; width: root.duck-work-width; height: root.duck-wide ? 24px : 18px;
-            text: root.training-error != "" ? root.training-error
-                : (root.duck-steering || root.duck-insights || root.duck-runs-open) ? ""
-                : root.duck-compare-banner != "" ? root.duck-compare-banner
-                : root.duck-inspect >= 0 ? ""
-                : root.duck-has-pending-edit ? root.duck-edit-status : "";
-            color: root.training-error != "" ? #ffb8a7 : root.duck-has-pending-edit ? #edbd70 : #b2c6ce;
-            font-size: 12px; vertical-alignment: center; overflow: elide;
+            background: root.training-error == "" && root.duck-hover-tip != "" ? #112636 : transparent;
+            border-color: root.training-error == "" && root.duck-hover-tip != "" ? #2e5c78 : transparent;
+            border-width: root.training-error == "" && root.duck-hover-tip != "" ? 1px : 0px;
+            border-radius: 4px;
+            HorizontalLayout {
+                padding-left: root.training-error == "" && root.duck-hover-tip != "" ? 8px : 0px;
+                padding-right: root.training-error == "" && root.duck-hover-tip != "" ? 8px : 0px;
+                spacing: 6px;
+                if parent.show-tip-badge: Rectangle {
+                    horizontal-stretch: 0;
+                    width: 15px;
+                    Rectangle {
+                        y: (parent.height - 15px) / 2; width: 15px; height: 15px; border-radius: 7.5px;
+                        background: root.duck-hover-tip != "" ? #1c4c69 : #142636;
+                        border-color: root.duck-hover-tip != "" ? #5eb8de : #345269;
+                        border-width: 1px;
+                        Text {
+                            width: parent.width; height: parent.height;
+                            text: "i"; color: root.duck-hover-tip != "" ? #e0f6ff : #9db8ca;
+                            font-size: 10px; font-weight: 700;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.training-error != "" ? root.training-error
+                        : root.duck-hover-tip != "" ? root.duck-hover-tip
+                        : (root.duck-steering || root.duck-insights || root.duck-runs-open) ? root.duck-focus-tip
+                        : root.duck-compare-banner != "" ? root.duck-compare-banner
+                        : root.duck-inspect >= 0 ? ""
+                        : root.duck-has-pending-edit ? root.duck-edit-status
+                        : root.duck-focus-tip;
+                    color: root.training-error != "" ? #ffb8a7
+                        : root.duck-hover-tip != "" ? #bfeaff
+                        : root.duck-has-pending-edit ? #edbd70
+                        : #9db8ca;
+                    font-size: 12px; vertical-alignment: center; overflow: elide;
+                }
+            }
         }
     }
 

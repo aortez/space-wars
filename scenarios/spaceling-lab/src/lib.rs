@@ -27,7 +27,7 @@ use engine_rapier::{
 };
 
 mod launch;
-pub mod planet_training;
+mod planet_training;
 mod render;
 mod shelter;
 pub mod training;
@@ -470,13 +470,13 @@ impl SpacelingLabState {
         goal
     }
 
-    /// Emits a `creature_polar_v2` observation for the live lab spaceling,
+    /// Emits a `spaceling_polar_v1` observation for the live lab spaceling,
     /// rotated automatically to the local gravity-aligned upright frame.
     pub fn creature_observation_into(
         &self,
         sensor: &PolarSensor,
         goal: NavigationGoal,
-        previous: engine_common::brain_controls::CreatureControls,
+        previous: engine_common::brain_controls::SpacelingControls,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
         let snap = self
@@ -544,7 +544,41 @@ impl SpacelingLabState {
                 }
             },
             out,
-        )
+        )?;
+        out.self_goal[27] = f32::from(previous.move_milli) / 1000.0;
+        out.self_goal[28] = if previous.jump { 1.0 } else { 0.0 };
+        out.self_goal[29] = if previous.grip { 1.0 } else { 0.0 };
+        out.self_goal[30] = if previous.tool { 1.0 } else { 0.0 };
+        let pack = self.spaceling.jetpack();
+        let grip = self.spaceling.grip(&self.physics);
+        let hand_holding = grip.is_some();
+        let hand_stalled = grip.is_some_and(|g| {
+            matches!(
+                g.motion,
+                engine_rapier::spaceling::grip::GripMotion::Stalled
+            )
+        });
+        out.spaceling_extras = [
+            if pack.is_some() { 1.0 } else { 0.0 },
+            if pack.is_some_and(|p| p.active) {
+                1.0
+            } else {
+                0.0
+            },
+            match snap.balance {
+                SpacelingBalance::Balanced => 0.0,
+                SpacelingBalance::Recovering => 0.5,
+                SpacelingBalance::KnockedDown => 1.0,
+            },
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            if hand_holding { 1.0 } else { 0.0 },
+            if hand_stalled { 1.0 } else { 0.0 },
+            0.0,
+        ];
+        Ok(())
     }
 }
 

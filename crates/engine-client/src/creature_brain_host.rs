@@ -11,6 +11,7 @@ use engine_common::{CreatureTask, brain_controls::BodyProfile};
 use std::path::{Path, PathBuf};
 
 pub(crate) const ENV_CLOCK_DUCK_BRAIN: &str = "SPACEWARS_CLOCK_DUCK_BRAIN";
+pub(crate) const ENV_CLOCK_CROW_BRAIN: &str = "SPACEWARS_CLOCK_CROW_BRAIN";
 pub(crate) const ENV_SPACELING_BRAIN: &str = "SPACEWARS_SPACELING_BRAIN";
 pub(crate) const ENV_SURFACE_PILOT_BRAIN: &str = "SPACEWARS_SURFACE_PILOT_BRAIN";
 pub(crate) const ENV_FALLING_BRAIN: &str = "SPACEWARS_FALLING_BRAIN";

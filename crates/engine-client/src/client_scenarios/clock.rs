@@ -892,6 +892,222 @@ impl ClockDuckBrainHost {
     }
 }
 
+struct ClockCrowBrainHost {
+    roster: Option<LiveBrainRoster>,
+    override_spec: Option<String>,
+    mode: engine_common::ClockCrowBrainMode,
+    pending_mode: Option<engine_common::ClockCrowBrainMode>,
+    library_dir_override: Option<std::path::PathBuf>,
+    seed: u64,
+    visit_index: u64,
+    active_base: Option<usize>,
+    /// Per-flock-member driver clones so multi-bird flocks run distinct island
+    /// brains (or independent clones of one brain) with isolated C3 memory.
+    member_drivers: [Option<LiveCreatureDriver>; engine_common::CLOCK_MAX_CROWS],
+    sensor: Option<Arc<PolarSensor>>,
+    obs: CreatureObservation,
+    last_visit_id: Option<u64>,
+    decisions: u64,
+}
+
+impl ClockCrowBrainHost {
+    #[cfg(test)]
+    fn new(driver: LiveCreatureDriver) -> Self {
+        Self::from_roster(LiveBrainRoster::single(driver), 0)
+    }
+
+    #[cfg(test)]
+    fn from_roster(roster: LiveBrainRoster, seed: u64) -> Self {
+        Self {
+            roster: Some(roster),
+            override_spec: None,
+            mode: engine_common::ClockCrowBrainMode::Mix,
+            pending_mode: None,
+            library_dir_override: None,
+            seed,
+            visit_index: 0,
+            active_base: None,
+            member_drivers: [const { None }; engine_common::CLOCK_MAX_CROWS],
+            sensor: None,
+            obs: CreatureObservation::default(),
+            last_visit_id: None,
+            decisions: 0,
+        }
+    }
+
+    fn configured(
+        override_spec: Option<String>,
+        mode: engine_common::ClockCrowBrainMode,
+        seed: u64,
+        library_dir_override: Option<std::path::PathBuf>,
+    ) -> Self {
+        let roster = Self::resolve(
+            library_dir_override.as_deref(),
+            override_spec.as_deref(),
+            mode,
+        );
+        Self {
+            roster,
+            override_spec,
+            mode,
+            pending_mode: None,
+            library_dir_override,
+            seed,
+            visit_index: 0,
+            active_base: None,
+            member_drivers: [const { None }; engine_common::CLOCK_MAX_CROWS],
+            sensor: None,
+            obs: CreatureObservation::default(),
+            last_visit_id: None,
+            decisions: 0,
+        }
+    }
+
+    fn resolve(
+        library_dir_override: Option<&std::path::Path>,
+        override_spec: Option<&str>,
+        mode: engine_common::ClockCrowBrainMode,
+    ) -> Option<LiveBrainRoster> {
+        let effective = override_spec.or_else(|| mode.roster_spec());
+        if let Some(dir) = library_dir_override {
+            crate::creature_brain_host::resolve_live_roster_with_dir(
+                Some(dir),
+                effective,
+                None,
+                CreatureTask::ClockCrow,
+                BodyProfile::crow(),
+            )
+        } else {
+            crate::creature_brain_host::resolve_live_roster(
+                effective,
+                crate::creature_brain_host::ENV_CLOCK_CROW_BRAIN,
+                CreatureTask::ClockCrow,
+                BodyProfile::crow(),
+            )
+        }
+    }
+
+    fn set_mode(&mut self, mode: engine_common::ClockCrowBrainMode, visit_active: bool) {
+        if mode == self.mode && self.pending_mode.is_none() {
+            return;
+        }
+        if visit_active {
+            self.pending_mode = Some(mode);
+        } else {
+            self.apply_mode(mode);
+        }
+    }
+
+    fn apply_mode(&mut self, mode: engine_common::ClockCrowBrainMode) {
+        self.pending_mode = None;
+        self.mode = mode;
+        self.active_base = None;
+        self.member_drivers = [const { None }; engine_common::CLOCK_MAX_CROWS];
+        self.sensor = None;
+        self.roster = Self::resolve(
+            self.library_dir_override.as_deref(),
+            self.override_spec.as_deref(),
+            mode,
+        );
+    }
+
+    fn active_label(&self) -> String {
+        let Some(roster) = &self.roster else {
+            return "scripted".into();
+        };
+        if self.active_base.is_some() {
+            let slugs: Vec<&str> = self
+                .member_drivers
+                .iter()
+                .flatten()
+                .map(LiveCreatureDriver::slug)
+                .collect();
+            if !slugs.is_empty() {
+                return slugs.join(",");
+            }
+        }
+        if self.last_visit_id.is_some() {
+            return "scripted".into();
+        }
+        roster
+            .drivers()
+            .first()
+            .map_or_else(|| "scripted".into(), |d| d.slug().to_owned())
+    }
+
+    fn update(&mut self, state: &mut ClockState) {
+        if !state.has_crow_visit() {
+            if self.last_visit_id.is_some() {
+                self.active_base = None;
+                self.member_drivers = [const { None }; engine_common::CLOCK_MAX_CROWS];
+                self.last_visit_id = None;
+                self.sensor = None;
+            }
+            if let Some(pending) = self.pending_mode.take() {
+                self.apply_mode(pending);
+            }
+            return;
+        }
+        if state.player_crow_session().is_some() {
+            return;
+        }
+        let Some(roster) = &self.roster else {
+            return;
+        };
+        let visit_id = state.crow_visit_id();
+        let is_new_visit = self.last_visit_id != visit_id;
+        if is_new_visit {
+            self.member_drivers = [const { None }; engine_common::CLOCK_MAX_CROWS];
+            self.sensor = None;
+            self.active_base = roster.select_visit(self.seed, self.visit_index);
+            self.visit_index = self.visit_index.wrapping_add(1);
+            self.last_visit_id = visit_id;
+            if let Some(base) = self.active_base {
+                let drivers = roster.drivers();
+                for (slot_idx, member) in state.crow_visit_members().into_iter().enumerate() {
+                    if member < self.member_drivers.len() {
+                        let mut cloned = drivers[(base + slot_idx) % drivers.len()].clone();
+                        cloned.reset();
+                        self.member_drivers[member] = Some(cloned);
+                    }
+                }
+            }
+        }
+        if self.active_base.is_none() {
+            // Scripted slot in `"mix"` mode: let the native scripted crow run.
+            return;
+        }
+        if !state.crow_brain_controls_active() {
+            state.claim_crow_visit_for_brain();
+        }
+        if !state.crow_brain_controls_active() {
+            return;
+        }
+        if self.sensor.is_none() {
+            self.sensor = state.crow_polar_sensor_shared().ok();
+        }
+        let Some(sensor) = &self.sensor else {
+            return;
+        };
+        let active_members = state.crow_visit_members();
+        for member in active_members {
+            let Some(driver) = self.member_drivers.get_mut(member).and_then(Option::as_mut) else {
+                continue;
+            };
+            let prev = driver.last_crow_controls();
+            if state
+                .crow_polar_observation_into(member, sensor, prev, &mut self.obs)
+                .is_ok()
+            {
+                let controls = driver.decide_crow(&self.obs);
+                if state.set_brain_crow_controls(member, controls) {
+                    self.decisions += 1;
+                }
+            }
+        }
+    }
+}
+
 pub(crate) struct ClockClientScenario {
     pub(crate) state: ClockState,
     /// Whether the host's time may be shown.
@@ -900,6 +1116,7 @@ pub(crate) struct ClockClientScenario {
     benchmark: Option<benchmark::Driver>,
     stations: ClockStationBridge,
     duck_brain: Option<ClockDuckBrainHost>,
+    crow_brain: Option<ClockCrowBrainHost>,
 }
 
 impl Drop for ClockClientScenario {
@@ -970,6 +1187,7 @@ fn create(
             benchmark: Some(driver),
             stations: ClockStationBridge::default(),
             duck_brain: None,
+            crow_brain: None,
         }));
     }
     let time = TimeSource::from_override(std::env::var("SPACEWARS_CLOCK_TIME").ok().as_deref());
@@ -1084,6 +1302,7 @@ fn live(
             rain_amount: settings.clock.rain_amount,
             snow_amount: settings.clock.snow_amount,
             crow_water_tolerance: settings.clock.crow_water_tolerance,
+            crow_brains: settings.clock.crow_brains,
             duck_brains: settings.clock.duck_brains,
             lamps: settings.clock.lamps,
             afterglow: settings.clock.afterglow,
@@ -1109,6 +1328,12 @@ fn live(
         seed,
         None,
     ));
+    let crow_brain = Some(ClockCrowBrainHost::configured(
+        settings.creature_brains.clock_crow_brain.clone(),
+        settings.clock.crow_brains,
+        seed,
+        None,
+    ));
     ClockClientScenario {
         state,
         time,
@@ -1116,6 +1341,7 @@ fn live(
         benchmark: None,
         stations: ClockStationBridge::default(),
         duck_brain,
+        crow_brain,
     }
 }
 
@@ -1156,10 +1382,13 @@ impl ClientScenario for ClockClientScenario {
             return ClockScenario::step(&mut self.state, &scripted, dt);
         }
         let result = ClockScenario::step(&mut self.state, actions, dt);
-        if !dt.is_zero()
-            && let Some(brain) = &mut self.duck_brain
-        {
-            brain.update(&mut self.state);
+        if !dt.is_zero() {
+            if let Some(brain) = &mut self.duck_brain {
+                brain.update(&mut self.state);
+            }
+            if let Some(brain) = &mut self.crow_brain {
+                brain.update(&mut self.state);
+            }
         }
         self.stations.poll(&mut self.state);
         result
@@ -1183,22 +1412,32 @@ impl ClientScenario for ClockClientScenario {
                 brain.decisions,
             ));
         }
+        if let Some(brain) = &self.crow_brain
+            && let Some(roster) = &brain.roster
+        {
+            diag.push_str(&format!(
+                "\nclock_crow_brain={}\nclock_crow_roster={}\nclock_crow_brain_decisions={}",
+                brain.active_label(),
+                roster.drivers().len(),
+                brain.decisions,
+            ));
+        }
         if let Some(state) = self.state.stranded_state() {
             if let Some(launch) = state.spaceling.and_then(|p| p.launch) {
                 diag.push_str(&format!(
-                    "clock_launch_stage={:?}\nclock_launch_fuel_grams={}\nclock_launch_departed={}\n",
+                    "\nclock_launch_stage={:?}\nclock_launch_fuel_grams={}\nclock_launch_departed={}",
                     launch.stage, launch.fuel_grams, launch.departed,
                 ));
             }
             if let Some(crew) = state.spaceling.and_then(|p| p.crew_launch) {
                 diag.push_str(&format!(
-                    "clock_crew_launch_stage={:?}\nclock_crew_launch_fuel_grams={}\nclock_crew_launch_harnessed={}\nclock_crew_launch_separated={}\nclock_crew_launch_escaped={}\n",
+                    "\nclock_crew_launch_stage={:?}\nclock_crew_launch_fuel_grams={}\nclock_crew_launch_harnessed={}\nclock_crew_launch_separated={}\nclock_crew_launch_escaped={}",
                     crew.stage, crew.fuel_grams, crew.harnessed, crew.separated, crew.escaped,
                 ));
             }
             if state.accounting.escaped_by_rocket > 0 {
                 diag.push_str(&format!(
-                    "clock_escaped_by_rocket={}\n",
+                    "\nclock_escaped_by_rocket={}",
                     state.accounting.escaped_by_rocket
                 ));
             }
@@ -1209,6 +1448,7 @@ impl ClientScenario for ClockClientScenario {
     fn map_input(&self, input: &mut ClientInput, _benchmark_active: bool) -> Vec<Action> {
         let next_event = input.take_clock_next_event_requested();
         let player_duck = input.take_clock_player_duck_requested();
+        let player_crow = input.take_clock_player_crow_requested();
         if self.benchmark.is_some() {
             return Vec::new();
         }
@@ -1217,9 +1457,14 @@ impl ClientScenario for ClockClientScenario {
             actions.push(ClockAction::next_event());
         } else if let Some(player) = player_duck {
             actions.push(ClockAction::toggle_player_duck(player));
+        } else if let Some(player) = player_crow {
+            actions.push(ClockAction::toggle_player_crow(player));
         }
         if let Some(controls) = input.clock_duck_input(self.state.player_duck_session()) {
             actions.push(ClockAction::player_duck_input(controls));
+        }
+        if let Some(controls) = input.clock_crow_input(self.state.player_crow_session()) {
+            actions.push(ClockAction::player_crow_input(controls));
         }
         actions
     }
@@ -1228,7 +1473,9 @@ impl ClientScenario for ClockClientScenario {
         Some(super::BenchmarkCounts {
             bodies: self.state.body_count(),
             colliders: self.state.collider_count(),
-            clock_event_active: self.state.event_kind().is_some() || self.state.has_duck_visit(),
+            clock_event_active: self.state.event_kind().is_some()
+                || self.state.has_duck_visit()
+                || self.state.has_player_crow(),
             ..Default::default()
         })
     }
@@ -1407,6 +1654,9 @@ impl ClientScenario for ClockClientScenario {
         ClockScenario::step(&mut self.state, &actions, Duration::ZERO);
         if let Some(brain) = &mut self.duck_brain {
             brain.set_mode(settings.duck_brains, self.state.has_duck_visit());
+        }
+        if let Some(brain) = &mut self.crow_brain {
+            brain.set_mode(settings.crow_brains, self.state.has_crow_visit());
         }
     }
 
@@ -1713,6 +1963,7 @@ mod tests {
                 benchmark: None,
                 stations: ClockStationBridge::default(),
                 duck_brain: None,
+                crow_brain: None,
             };
             let actions = scenario.actions_for(ClockTime::Reading(to));
             scenario.step(&actions, Duration::from_nanos(16_666_667));
@@ -1832,6 +2083,7 @@ mod tests {
                     benchmark: None,
                     stations: ClockStationBridge::default(),
                     duck_brain: None,
+                    crow_brain: None,
                 };
                 let mut renderer = crate::raster::RasterRenderer::new();
                 let mut previous_frame = None;
@@ -1953,6 +2205,7 @@ mod tests {
                     benchmark: None,
                     stations: ClockStationBridge::default(),
                     duck_brain: None,
+                    crow_brain: None,
                 };
                 let mut renderer = crate::raster::RasterRenderer::new();
                 let (mut appeared, mut raised) = (false, false);
@@ -2207,6 +2460,7 @@ mod tests {
                 benchmark: None,
                 stations: ClockStationBridge::default(),
                 duck_brain: None,
+                crow_brain: None,
             };
             let frames = scenario.render_frames(viewport);
             assert_eq!(frames, scenario.render_frames(viewport));
@@ -2351,6 +2605,7 @@ mod tests {
                 benchmark: None,
                 stations: ClockStationBridge::default(),
                 duck_brain: None,
+                crow_brain: None,
             };
             let mut renderer = crate::raster::RasterRenderer::new();
             let mut final_reforming_pixels = None;
@@ -2675,6 +2930,293 @@ mod tests {
                 .contains("clock_duck_brain=duck-live")
         );
         assert!(scenario.duck_brain.as_ref().unwrap().decisions > 0);
+    }
+
+    #[test]
+    fn neural_crow_brain_drives_live_clock_visit_and_yields_to_human_takeover() {
+        let viewport = Viewport::new(800.0, 480.0);
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        let mut scenario = live(
+            19,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
+        let genome = Arc::new(spacewars_ai::c3::C3Genome::random_for_binding(
+            7,
+            0,
+            engine_common::brain_controls::BrainBinding::crow(),
+        ));
+        let driver =
+            LiveCreatureDriver::from_genome("crow-test", "Crow Test", genome, BodyProfile::crow())
+                .unwrap();
+        scenario.crow_brain = Some(ClockCrowBrainHost::new(driver));
+        scenario.trigger_clock_event(engine_common::ClockEventKind::Crow);
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+        for _ in 0..90 {
+            scenario.step(&[], dt);
+        }
+        let diag = scenario.runtime_diagnostics();
+        assert!(diag.contains("clock_crow_brain=crow-test"), "{diag}");
+        assert!(scenario.state.crow_brain_controls_active());
+        assert!(
+            scenario.crow_brain.as_ref().unwrap().decisions > 0,
+            "expected live C3 crow brain to emit decisions during neural crow visit"
+        );
+        assert!(scenario.state.player_crow_session().is_none());
+
+        // Human takeover (`K`) dismisses the ambient neural visit and hands
+        // the arena cleanly to the player crow.
+        let decisions_before = scenario.crow_brain.as_ref().unwrap().decisions;
+        scenario.step(&[ClockAction::toggle_player_crow(1)], dt);
+        assert!(scenario.state.player_crow_session().is_some());
+        assert!(!scenario.state.crow_brain_controls_active());
+        for _ in 0..20 {
+            scenario.step(&[], dt);
+        }
+        assert_eq!(
+            scenario.crow_brain.as_ref().unwrap().decisions,
+            decisions_before,
+            "crow brain must stand aside while human owns the crow"
+        );
+    }
+
+    #[test]
+    fn clock_crow_mix_roster_rotates_between_neural_brains_and_scripted_crows() {
+        let viewport = Viewport::new(800.0, 480.0);
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        let mut scenario = live(
+            23,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
+        let d1 = LiveCreatureDriver::from_genome(
+            "crow-alpha",
+            "Crow Alpha",
+            Arc::new(spacewars_ai::c3::C3Genome::random_for_binding(
+                11,
+                0,
+                engine_common::brain_controls::BrainBinding::crow(),
+            )),
+            BodyProfile::crow(),
+        )
+        .unwrap();
+        let d2 = LiveCreatureDriver::from_genome(
+            "crow-beta",
+            "Crow Beta",
+            Arc::new(spacewars_ai::c3::C3Genome::random_for_binding(
+                12,
+                0,
+                engine_common::brain_controls::BrainBinding::crow(),
+            )),
+            BodyProfile::crow(),
+        )
+        .unwrap();
+        let roster = LiveBrainRoster::from_drivers(vec![d1, d2], true).unwrap();
+        scenario.crow_brain = Some(ClockCrowBrainHost::from_roster(roster, 0));
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+
+        let end_visit = |scenario: &mut ClockClientScenario| {
+            // Toggle player crow on and off to cleanly end the ambient visit.
+            scenario.step(&[ClockAction::toggle_player_crow(1)], dt);
+            scenario.step(&[ClockAction::toggle_player_crow(1)], dt);
+            assert!(!scenario.state.has_crow_visit());
+            assert!(scenario.state.player_crow_session().is_none());
+            scenario.step(&[], dt);
+        };
+
+        // Visit 0 -> crow-alpha
+        assert!(scenario.state.preview_crows(1));
+        for _ in 0..40 {
+            scenario.step(&[], dt);
+        }
+        let diag0 = scenario.runtime_diagnostics();
+        assert!(diag0.contains("clock_crow_brain=crow-alpha"), "{diag0}");
+        assert!(diag0.contains("clock_crow_roster=2"), "{diag0}");
+        assert!(scenario.state.crow_brain_controls_active());
+        let decisions_v0 = scenario.crow_brain.as_ref().unwrap().decisions;
+        assert!(decisions_v0 > 0);
+        end_visit(&mut scenario);
+
+        // Visit 1 -> crow-beta
+        assert!(scenario.state.preview_crows(1));
+        for _ in 0..40 {
+            scenario.step(&[], dt);
+        }
+        let diag1 = scenario.runtime_diagnostics();
+        assert!(diag1.contains("clock_crow_brain=crow-beta"), "{diag1}");
+        assert!(scenario.state.crow_brain_controls_active());
+        let decisions_v1 = scenario.crow_brain.as_ref().unwrap().decisions;
+        assert!(decisions_v1 > decisions_v0);
+        end_visit(&mut scenario);
+
+        // Visit 2 -> scripted slot in Mix mode
+        assert!(scenario.state.preview_crows(1));
+        for _ in 0..40 {
+            scenario.step(&[], dt);
+        }
+        let diag2 = scenario.runtime_diagnostics();
+        assert!(diag2.contains("clock_crow_brain=scripted"), "{diag2}");
+        assert!(!scenario.state.crow_brain_controls_active());
+        assert_eq!(
+            scenario.crow_brain.as_ref().unwrap().decisions,
+            decisions_v1
+        );
+    }
+
+    #[test]
+    fn clock_crow_brain_setting_reloads_live_on_next_visit_without_disrupting_active_crow() {
+        use engine_agent::creature_brains::{
+            CreatureBrainEntry, CreatureBrainOrigin, save_compressed,
+        };
+        use engine_common::ClockCrowBrainMode;
+
+        let dir = tempfile::tempdir().unwrap();
+        let entry = CreatureBrainEntry::new(
+            "crow-live",
+            CreatureBrainOrigin {
+                name: "Crow Live".into(),
+                task: CreatureTask::ClockCrow,
+                source_run_id: None,
+                generation: Some(10),
+                recipe: None,
+                notes: None,
+            },
+            spacewars_ai::c3::C3Genome::random_for_binding(
+                31,
+                0,
+                engine_common::brain_controls::BrainBinding::crow(),
+            ),
+        )
+        .unwrap();
+        save_compressed(dir.path(), &entry, false).unwrap();
+
+        let viewport = Viewport::new(800.0, 480.0);
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        settings.clock.crow_brains = ClockCrowBrainMode::Scripted;
+        let mut scenario = live(
+            0,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
+        scenario.crow_brain = Some(ClockCrowBrainHost::configured(
+            None,
+            ClockCrowBrainMode::Scripted,
+            0,
+            Some(dir.path().to_path_buf()),
+        ));
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+
+        let end_visit = |scenario: &mut ClockClientScenario| {
+            scenario.step(&[ClockAction::toggle_player_crow(1)], dt);
+            scenario.step(&[ClockAction::toggle_player_crow(1)], dt);
+            assert!(!scenario.state.has_crow_visit());
+            scenario.step(&[], dt);
+        };
+
+        // Start in Scripted mode: visit 0 runs scripted.
+        assert!(scenario.state.preview_crows(1));
+        for _ in 0..40 {
+            scenario.step(&[], dt);
+        }
+        assert!(!scenario.state.crow_brain_controls_active());
+
+        // Switching to Neural mid-visit does not yank control from the running crow.
+        let mut next = scenario.state.settings();
+        next.crow_brains = ClockCrowBrainMode::Neural;
+        scenario.configure_clock(next);
+        for _ in 0..20 {
+            scenario.step(&[], dt);
+        }
+        assert!(!scenario.state.crow_brain_controls_active());
+        assert_eq!(scenario.crow_brain.as_ref().unwrap().decisions, 0);
+
+        // Once the visit finishes, the pending Neural mode applies for the next visit.
+        end_visit(&mut scenario);
+        assert!(scenario.state.preview_crows(1));
+        for _ in 0..40 {
+            scenario.step(&[], dt);
+        }
+        assert!(scenario.state.crow_brain_controls_active());
+        assert!(
+            scenario
+                .runtime_diagnostics()
+                .contains("clock_crow_brain=crow-live")
+        );
+        assert!(scenario.crow_brain.as_ref().unwrap().decisions > 0);
+    }
+
+    #[test]
+    fn neural_crow_flock_assigns_distinct_island_brains_per_member() {
+        let viewport = Viewport::new(800.0, 480.0);
+        let mut settings = Settings::default();
+        settings.clock.event_profile = engine_common::ClockEventProfile::Off;
+        let mut scenario = live(
+            29,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            TimeSource::Host,
+        );
+        let d0 = LiveCreatureDriver::from_genome(
+            "crow-i0",
+            "Crow Island 0",
+            Arc::new(spacewars_ai::c3::C3Genome::random_for_binding(
+                41,
+                0,
+                engine_common::brain_controls::BrainBinding::crow(),
+            )),
+            BodyProfile::crow(),
+        )
+        .unwrap();
+        let d1 = LiveCreatureDriver::from_genome(
+            "crow-i1",
+            "Crow Island 1",
+            Arc::new(spacewars_ai::c3::C3Genome::random_for_binding(
+                42,
+                0,
+                engine_common::brain_controls::BrainBinding::crow(),
+            )),
+            BodyProfile::crow(),
+        )
+        .unwrap();
+        let d2 = LiveCreatureDriver::from_genome(
+            "crow-i2",
+            "Crow Island 2",
+            Arc::new(spacewars_ai::c3::C3Genome::random_for_binding(
+                43,
+                0,
+                engine_common::brain_controls::BrainBinding::crow(),
+            )),
+            BodyProfile::crow(),
+        )
+        .unwrap();
+        let roster = LiveBrainRoster::from_drivers(vec![d0, d1, d2], false).unwrap();
+        scenario.crow_brain = Some(ClockCrowBrainHost::from_roster(roster, 0));
+        assert!(scenario.state.preview_crows(3));
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+        for _ in 0..30 {
+            scenario.step(&[], dt);
+        }
+        assert!(scenario.state.crow_brain_controls_active());
+        assert_eq!(scenario.state.crow_visit_members(), vec![0, 1, 2]);
+        let diag = scenario.runtime_diagnostics();
+        assert!(
+            diag.contains("clock_crow_brain=crow-i0,crow-i1,crow-i2"),
+            "{diag}"
+        );
+        assert!(
+            scenario.crow_brain.as_ref().unwrap().decisions >= 60,
+            "expected all 3 flockmates to step their independent C3 drivers"
+        );
     }
 
     #[test]

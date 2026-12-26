@@ -109,6 +109,84 @@ pub(super) fn render(frame: &mut RenderFrame, crow: &Crow, layout: Layout, chris
     );
 }
 
+/// Renders a live crow visit, whether driven by scripted flight or neural
+/// Joust brains (ambient neural crows hide the player energy meter).
+pub(super) fn render_visit(
+    frame: &mut RenderFrame,
+    visit: &crate::crow::CrowVisit,
+    layout: Layout,
+    christmas_lights: f32,
+) {
+    if let Some(neural) = visit.neural_crows() {
+        for crow in neural {
+            render_player(frame, crow, layout, christmas_lights, false);
+        }
+    } else {
+        for crow in visit.crows() {
+            render(frame, crow, layout, christmas_lights);
+        }
+    }
+}
+
+/// A player-controlled (or learned Joust) crow, optionally showing its overhead
+/// energy bar while below full stamina (matching the Duck's meter).
+pub(super) fn render_player(
+    frame: &mut RenderFrame,
+    crow: &crate::crow::PlayerCrow,
+    layout: Layout,
+    christmas_lights: f32,
+    show_energy_meter: bool,
+) {
+    silhouette(
+        frame,
+        &Pose {
+            position: crow.position,
+            pitch: layout.pitch,
+            facing_right: crow.facing_right,
+            pecking: crow.pecking_pose(),
+            wing: crow.wing_pose(),
+            lean: crow.lean(),
+            hop: 0.0,
+            scarf: christmas_scarf(christmas_lights),
+        },
+    );
+    if show_energy_meter && let Some(remaining) = crow.energy_meter() {
+        let pixel = layout.pitch * PIXEL;
+        let width = layout.pitch * 1.2;
+        let min = crow.position + Vec2::new(-width * 0.5, layout.pitch * 1.35);
+        let size = Vec2::new(width, pixel);
+        let pad = Vec2::splat(pixel * 0.3);
+        let push_rect = |frame: &mut RenderFrame, a: Vec2, b: Vec2, color: RenderColor| {
+            frame.push_primitive(
+                LABEL_LAYER,
+                rectangle(
+                    RenderPoint::new(a.x, a.y),
+                    RenderPoint::new(b.x, b.y),
+                    color,
+                    None,
+                ),
+            );
+        };
+        push_rect(
+            frame,
+            min - pad,
+            min + size + pad,
+            RenderColor::rgb(0.05, 0.12, 0.18),
+        );
+        let color = if remaining < 0.20 {
+            RenderColor::rgb(0.96, 0.55, 0.18)
+        } else {
+            RenderColor::rgb(0.95, 0.84, 0.24)
+        };
+        push_rect(
+            frame,
+            min,
+            min + Vec2::new(size.x * remaining, size.y),
+            color,
+        );
+    }
+}
+
 /// Draws a crow as `pose` has it. Code-native pixel silhouette, shared by
 /// raster and vector adapters.
 pub(super) fn silhouette(frame: &mut RenderFrame, pose: &Pose) {

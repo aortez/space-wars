@@ -58,10 +58,14 @@ or persistent solver state. Private re-exports in `src/dynamics/mod.rs` and
 `src/dynamics/ccd/mod.rs` expose the cache only to the pipeline.
 
 The compound regressions also cover first-impact/clamping reuse with multiple
-CCD substeps, reset between steps, in-place shape edits, compound/primitive
-transitions, reused collider arena slots and exact snapshot continuation. Run
-the feature-gated work-count assertion with `--features ccd-diagnostics`; it
-fails against a per-pass cache (five compound evaluations instead of one).
+CCD substeps, persistence across unchanged steps, in-place shape edits,
+compound/primitive transitions, reused collider arena slots and exact snapshot
+continuation. Compound CCD thickness is cached lazily on each `Collider` via
+an atomic bit field (`#[serde(skip)]`) cleared in `set_shape` and `shape_mut`
+(and cloned in `copy_from`), so unchanged `ChunkCompound` terrain colliders
+compute `ccd_thickness()` once instead of scanning hundreds of child polygons
+on every CCD-active step. Run the feature-gated work-count assertions with
+`--features ccd-diagnostics`.
 
 The opt-in `ccd-diagnostics` Cargo feature enables `src/counters/ccd_probe.rs`
 through `src/counters/mod.rs`, with counters around the existing TOI prefilter.

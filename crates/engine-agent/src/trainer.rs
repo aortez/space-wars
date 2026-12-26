@@ -7,8 +7,9 @@ use crate::{
     training_workers::{EpisodePool, WorkerConfig, WorkerControl},
 };
 use engine_common::{
-    ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask, NesFallingCoursePattern,
-    NesSmbCoursePattern, SpacelingCoursePattern, SpacelingPlanetCoursePattern,
+    ClockDuckCoursePattern, ClockDuckOutcome, ClockTankCoursePattern, CoursePattern, CreatureTask,
+    NesFallingCoursePattern, NesSmbCoursePattern, SpacelingCoursePattern,
+    SpacewarsShipCoursePattern,
 };
 use serde::{Deserialize, Serialize};
 use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
@@ -159,27 +160,69 @@ impl TrainerConfig {
         }
     }
 
-    /// Preset starting a Spacewars-scale flat Spaceling curriculum run at Tier 0
-    /// (`FlatGaps`), advancing automatically through Tier 3 (`RoughShove`).
-    pub fn spaceling_flat() -> Self {
+    /// Preset starting a Joust-flight Clock Crow curriculum run at Tier 0
+    /// (`CrowFlight`), advancing automatically through Tier 3 (`CrowForage`)
+    /// with 100 genomes across 4 islands to prevent premature convergence.
+    pub fn clock_crow() -> Self {
         Self {
-            task: CreatureTask::SpacelingFlat,
-            case_mix: vec![CoursePattern::SpacelingFlat(
-                SpacelingCoursePattern::FlatGaps,
+            task: CreatureTask::ClockCrow,
+            population: 100,
+            case_mix: vec![CoursePattern::ClockCrow(
+                engine_common::ClockCrowCoursePattern::CrowFlight,
             )],
+            cases_per_generation: 6,
+            islands: 4,
             auto_curriculum: true,
             ..Self::default()
         }
     }
 
-    /// Preset starting a Stage 1B curved rotating-planet Spaceling curriculum run
-    /// at Tier 0 (`PlanetLoop`), advancing automatically through Tier 3 (`PlanetShove`).
-    pub fn spaceling_planet() -> Self {
+    /// Preset starting a Clock Tanks & Scorched Earth artillery curriculum run
+    /// at Tier 0 (`TankRange`), advancing automatically through Tier 2
+    /// (`TankDuel`) with 100 genomes across 4 islands for style diversity and
+    /// cross-island self-play sparring.
+    pub fn clock_tank() -> Self {
         Self {
-            task: CreatureTask::SpacelingPlanet,
-            case_mix: vec![CoursePattern::SpacelingPlanet(
-                SpacelingPlanetCoursePattern::PlanetLoop,
+            task: CreatureTask::ClockTank,
+            population: 100,
+            case_mix: vec![CoursePattern::ClockTank(ClockTankCoursePattern::TankRange)],
+            cases_per_generation: 4,
+            islands: 4,
+            auto_curriculum: true,
+            ..Self::default()
+        }
+    }
+
+    /// Preset starting a unified flat + rotating-planet Spaceling curriculum run
+    /// at Tier 0 (`SpacelingFooting`), advancing automatically through Tier 4
+    /// (`SpacelingCarry`) with 100 genomes across 4 islands.
+    pub fn spaceling() -> Self {
+        Self {
+            task: CreatureTask::Spaceling,
+            population: 100,
+            case_mix: vec![CoursePattern::Spaceling(
+                SpacelingCoursePattern::SpacelingFooting,
             )],
+            cases_per_generation: 6,
+            islands: 4,
+            auto_curriculum: true,
+            ..Self::default()
+        }
+    }
+
+    /// Preset starting a unified 6-output Spacewars Ship curriculum run at
+    /// Tier 0 (`ShipFlight`), advancing automatically through Tier 4
+    /// (`ShipDogfight`) with 100 genomes across 4 islands and T4 cross-island
+    /// self-play sparring.
+    pub fn spacewars_ship() -> Self {
+        Self {
+            task: CreatureTask::SpacewarsShip,
+            population: 100,
+            case_mix: vec![CoursePattern::SpacewarsShip(
+                SpacewarsShipCoursePattern::ShipFlight,
+            )],
+            cases_per_generation: 4,
+            islands: 4,
             auto_curriculum: true,
             ..Self::default()
         }
@@ -315,6 +358,9 @@ impl Replay {
     }
     pub fn controls_at(&self, tick: u64) -> DuckControls {
         self.visit.control_at(tick)
+    }
+    pub fn action_at(&self, tick: u64) -> creature_task::CreatureAction {
+        self.visit.action_at(tick)
     }
     pub fn ticks(&self) -> u64 {
         self.visit.progress.tick
@@ -694,8 +740,10 @@ impl Trainer {
         }
         let pool = EpisodePool::new(config.worker_config()).map_err(reason)?;
         store::prepare(&dir)?;
+        let binding = creature_task::binding_for_task(config.task);
         seeds.extend(
-            (seeds.len()..config.population).map(|slot| C3Genome::random(config.seed, slot)),
+            (seeds.len()..config.population)
+                .map(|slot| C3Genome::random_for_binding(config.seed, slot, binding.clone())),
         );
         let population: Vec<_> = seeds.into_iter().map(Arc::new).collect();
         let state = store::Checkpoint::new(config, &population)?;
@@ -1160,7 +1208,8 @@ impl Trainer {
     }
 
     pub fn run_generation(&mut self) -> Result<Generation, String> {
-        self.score_generation(false, |_, _, _| {}, None)
+        self.score_generation(false, None, |_, _, _| {}, None)?
+            .ok_or_else(|| "Generation aborted unexpectedly".into())
     }
 
     pub fn run_generation_with(
@@ -1176,7 +1225,13 @@ impl Trainer {
         on_start: impl FnOnce(u32, &TrainerConfig),
         on_sample: impl Fn(&Replay) + Sync,
     ) -> Result<Generation, String> {
-        self.score_generation(false, |n, config, _| on_start(n, config), Some(&on_sample))
+        self.score_generation(
+            false,
+            None,
+            |n, config, _| on_start(n, config),
+            Some(&on_sample),
+        )?
+        .ok_or_else(|| "Generation aborted unexpectedly".into())
     }
 
     /// Opens a fresh, bounded live feed before dispatching this generation's visits.
@@ -1184,15 +1239,28 @@ impl Trainer {
         &mut self,
         on_start: impl FnOnce(u32, &TrainerConfig, LatestVisit),
     ) -> Result<Generation, String> {
-        self.score_generation(true, on_start, None)
+        self.score_generation(true, None, on_start, None)?
+            .ok_or_else(|| "Generation aborted unexpectedly".into())
+    }
+
+    /// Like [`Self::run_generation_live`], but aborts cleanly between worker
+    /// episodes if `cancel` becomes `true`, returning `Ok(None)` without
+    /// modifying checkpoint state on disk.
+    pub fn run_generation_live_cancellable(
+        &mut self,
+        cancel: &AtomicBool,
+        on_start: impl FnOnce(u32, &TrainerConfig, LatestVisit),
+    ) -> Result<Option<Generation>, String> {
+        self.score_generation(true, Some(cancel), on_start, None)
     }
 
     fn score_generation(
         &mut self,
         live: bool,
+        cancel: Option<&AtomicBool>,
         on_start: impl FnOnce(u32, &TrainerConfig, LatestVisit),
         on_sample: Option<&(dyn Fn(&Replay) + Sync)>,
-    ) -> Result<Generation, String> {
+    ) -> Result<Option<Generation>, String> {
         let generation = self.completed() + 1;
         if generation > self.effective_generations() {
             return Err("Run has reached its generation limit".into());
@@ -1284,6 +1352,7 @@ impl Trainer {
         .into_iter()
         .flatten()
         .collect();
+        let tank_league = self.build_tank_league(&config, &cases, &population, &plan.parent_ranges);
         let tasks: Vec<_> = (0..population.len())
             .flat_map(|slot| (0..cases.len()).map(move |case| (slot, case)))
             .collect();
@@ -1296,42 +1365,77 @@ impl Trainer {
         };
         let latest = LatestVisit::default();
         let smb_rom = self.smb_rom.clone();
-        let results = self
-            .pool
-            .map_with_start(
-                &tasks,
-                || on_start(generation, &config, latest.clone()),
-                |&(slot, case)| {
-                    let visit = duck_recipe::run_model_with_rom(
+        let Some(raw_results) = self.pool.map_with_start_cancellable(
+            &tasks,
+            cancel,
+            || on_start(generation, &config, latest.clone()),
+            |&(slot, case)| {
+                let cand_island = if slot < first_child {
+                    selection::island_of(&plan.parent_ranges, slot)
+                } else {
+                    plan.children[slot - first_child].island
+                };
+                let visit = if let Some(opponent) = tank_league
+                    .as_ref()
+                    .and_then(|league| league.opponent_for(cand_island, case, generation))
+                {
+                    match config.task {
+                        CreatureTask::ClockTank => duck_recipe::run_model_against_tank(
+                            cases[case],
+                            &population[slot],
+                            opponent,
+                            true,
+                        ),
+                        CreatureTask::SpacewarsShip => duck_recipe::run_model_against_ship(
+                            cases[case],
+                            &population[slot],
+                            opponent,
+                            true,
+                        ),
+                        _ => duck_recipe::run_model_with_rom(
+                            cases[case],
+                            &population[slot],
+                            true,
+                            smb_rom.clone(),
+                        ),
+                    }
+                    .map_err(reason)?
+                } else {
+                    duck_recipe::run_model_with_rom(
                         cases[case],
                         &population[slot],
                         true,
                         smb_rom.clone(),
                     )
-                    .map_err(reason)?;
-                    let replay = Arc::new(Replay {
-                        generation,
-                        genome_id: population[slot].id().into(),
-                        live_genome: live.then(|| population[slot].clone()),
-                        visit,
-                    });
-                    // Publish and select the archival replay at the same completion point.
-                    *latest.0.lock().unwrap() = Completion {
-                        index: slot * cases.len() + case,
-                        pending: live.then(|| replay.clone()),
-                    };
-                    if slot == sample_slot
-                        && case == 0
-                        && let Some(on_sample) = on_sample
-                    {
-                        store::save_genome(&self.dir, &population[slot])?;
-                        on_sample(&replay);
-                    }
-                    Ok::<_, String>(replay)
-                },
-            )
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()?;
+                    .map_err(reason)?
+                };
+                let replay = Arc::new(Replay {
+                    generation,
+                    genome_id: population[slot].id().into(),
+                    live_genome: live.then(|| population[slot].clone()),
+                    visit,
+                });
+                // Publish and select the archival replay at the same completion point.
+                *latest.0.lock().unwrap() = Completion {
+                    index: slot * cases.len() + case,
+                    pending: live.then(|| replay.clone()),
+                };
+                if slot == sample_slot
+                    && case == 0
+                    && let Some(on_sample) = on_sample
+                {
+                    store::save_genome(&self.dir, &population[slot])?;
+                    on_sample(&replay);
+                }
+                Ok::<_, String>(replay)
+            },
+        ) else {
+            return Ok(None);
+        };
+        let results = raw_results.into_iter().collect::<Result<Vec<_>, _>>()?;
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(None);
+        }
         let fitness: Vec<Fitness> = results
             .chunks(cases.len())
             .map(|visits| merged(visits.iter().map(|replay| &replay.visit)))
@@ -1640,6 +1744,10 @@ impl Trainer {
             }
         }
 
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(None);
+        }
+
         // The kept genomes, and the children that the record replays.
         let replayed = [sample_slot, last_index / cases.len()].map(|i| population[i].clone());
         store::save_population(&self.dir, &[survivors.as_slice(), &replayed].concat())?;
@@ -1688,7 +1796,71 @@ impl Trainer {
         self.latest = Some(record.clone());
         self.pending = self.state.edit(&self.dir)?;
         self.state.prune(&self.dir)?;
-        Ok(record)
+        Ok(Some(record))
+    }
+
+    /// Builds a frozen per-generation sparring league for T2 `TankDuel`
+    /// head-to-head self-play (cross-island leaders + evenly sampled
+    /// Hall-of-Fame archived champions), keeping the last `TankDuel` slot as a
+    /// stationary CPU anchor so fitness never cycles passively.
+    fn build_tank_league(
+        &self,
+        config: &TrainerConfig,
+        cases: &[CreatureCase],
+        population: &[Arc<C3Genome>],
+        parent_ranges: &[std::ops::Range<usize>],
+    ) -> Option<TankLeague> {
+        let duel_pattern = match config.task {
+            CreatureTask::ClockTank => CoursePattern::ClockTank(ClockTankCoursePattern::TankDuel),
+            CreatureTask::SpacewarsShip => {
+                CoursePattern::SpacewarsShip(SpacewarsShipCoursePattern::ShipDogfight)
+            }
+            _ => return None,
+        };
+        let pair_count = cases.len() / 2;
+        let duel_pairs: Vec<usize> = (0..pair_count)
+            .filter(|&pair| cases[pair * 2].pattern() == duel_pattern)
+            .collect();
+        if duel_pairs.len() < 2 {
+            return None;
+        }
+        // Reserve the final TankDuel pair as a stationary CPU anchor.
+        let mut duel_slot_rank = vec![None; pair_count];
+        for (rank, &pair) in duel_pairs[..duel_pairs.len() - 1].iter().enumerate() {
+            duel_slot_rank[pair] = Some(rank);
+        }
+        let island_leaders: Vec<Arc<C3Genome>> = parent_ranges
+            .iter()
+            .filter_map(|range| population.get(range.start).cloned())
+            .collect();
+        let mut hof_ids: Vec<String> = Vec::new();
+        for entry in self.state.archive() {
+            if !hof_ids.contains(&entry.genome) {
+                hof_ids.push(entry.genome.clone());
+            }
+        }
+        // Sample up to 6 evenly spaced archived champions (always keeping newest).
+        const MAX_HOF: usize = 6;
+        let sampled_ids: Vec<&String> = if hof_ids.len() <= MAX_HOF {
+            hof_ids.iter().collect()
+        } else {
+            let last = hof_ids.len() - 1;
+            (0..MAX_HOF)
+                .map(|i| &hof_ids[(i * last) / (MAX_HOF - 1)])
+                .collect()
+        };
+        let hall_of_fame: Vec<Arc<C3Genome>> = sampled_ids
+            .into_iter()
+            .filter_map(|id| store::load_genome(&self.dir, id).ok().map(Arc::new))
+            .collect();
+        if island_leaders.len() < 2 && hall_of_fame.is_empty() {
+            return None;
+        }
+        Some(TankLeague {
+            duel_slot_rank,
+            island_leaders,
+            hall_of_fame,
+        })
     }
 
     /// DirtSim's robust check. When the leader's fitness beats the champion's,
@@ -1907,10 +2079,14 @@ impl Trainer {
                 .take(config.population)
                 .cloned()
                 .collect::<Vec<_>>();
-            result.extend(
-                (result.len()..config.population)
-                    .map(|i| Arc::new(C3Genome::random(config.seed, i))),
-            );
+            let binding = creature_task::binding_for_task(config.task);
+            result.extend((result.len()..config.population).map(|i| {
+                Arc::new(C3Genome::random_for_binding(
+                    config.seed,
+                    i,
+                    binding.clone(),
+                ))
+            }));
             let first_child = result.len();
             let parent_ranges = selection::island_ranges(first_child, config.effective_islands());
             let arm_shares = if config.adaptive_mutation {
@@ -2161,4 +2337,49 @@ struct BreedPlan {
     nes_pairs: Vec<NesPair>,
     effective_mutation: Mutation,
     arm_shares: [f64; MutationArm::COUNT],
+}
+
+/// Frozen per-generation opponent pool for T2 `TankDuel` neural-vs-neural
+/// self-play. Within each island, every candidate fights the exact same frozen
+/// opponents from both mirrored hills, while the final `TankDuel` slot stays a
+/// stationary CPU anchor.
+struct TankLeague {
+    duel_slot_rank: Vec<Option<usize>>,
+    island_leaders: Vec<Arc<C3Genome>>,
+    hall_of_fame: Vec<Arc<C3Genome>>,
+}
+
+impl TankLeague {
+    fn opponent_for(
+        &self,
+        cand_island: usize,
+        case_index: usize,
+        generation: u32,
+    ) -> Option<&Arc<C3Genome>> {
+        let rank = self.duel_slot_rank.get(case_index / 2).copied().flatten()?;
+        let gen_idx = generation as usize;
+        if rank == 0 {
+            if self.island_leaders.len() >= 2 {
+                let n = self.island_leaders.len();
+                let offset = 1 + (gen_idx % (n - 1));
+                return Some(&self.island_leaders[(cand_island + offset) % n]);
+            }
+            if !self.hall_of_fame.is_empty() {
+                return Some(&self.hall_of_fame[gen_idx % self.hall_of_fame.len()]);
+            }
+            return None;
+        }
+        if !self.hall_of_fame.is_empty() {
+            return Some(&self.hall_of_fame[(gen_idx + rank - 1) % self.hall_of_fame.len()]);
+        }
+        if self.island_leaders.len() >= 3 {
+            let n = self.island_leaders.len();
+            let offset = 1 + ((gen_idx + rank) % (n - 1));
+            return Some(&self.island_leaders[(cand_island + offset) % n]);
+        }
+        if self.island_leaders.len() == 2 {
+            return Some(&self.island_leaders[1 - cand_island.min(1)]);
+        }
+        None
+    }
 }

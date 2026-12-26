@@ -539,3 +539,547 @@ fn managed_server_watch_dirs_exposes_external_runs_alongside_managed() {
     client.disconnect();
     server.shutdown();
 }
+
+#[test]
+fn managed_server_fifo_queue_runs_chains_handles_failures_and_persists() {
+    use super::queue::{QueueJobSpec, QueueJobStatus, QueueSnapshot, QueueStopConditions};
+    use crate::trainer::RunSeedMode;
+    use engine_common::{ClockCrowCoursePattern, CoursePattern, CreatureTask};
+
+    let root = tempfile::tempdir().unwrap();
+    let server = ManagedServer::start(ManagedServeOptions {
+        root: root.path().to_path_buf(),
+        watch_dirs: Vec::new(),
+        serve: ServeOptions {
+            bind: "127.0.0.1:0".into(),
+            host_name: Some("queue-box".into()),
+            advertise_mdns: false,
+            read_only: false,
+        },
+        auto_start: false,
+        default_config: fast_config(1),
+    })
+    .unwrap();
+
+    let (client, welcome) = RemoteClient::connect_blocking(
+        server.local_addr().to_string(),
+        false,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(welcome.capabilities.can_queue);
+    let handle = client.handle();
+
+    // Hold queue initially so we can enqueue, reorder, and verify FIFO before launching.
+    let q = handle.queue_set_pause_after_current(true).unwrap();
+    assert!(q.pause_after_current);
+
+    let crow_cfg = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 1,
+        cases_per_generation: 1,
+        workers: 2,
+        ..TrainerConfig::clock_crow()
+    };
+    // Job 1: fresh 1-gen Clock Crow run.
+    let q = handle
+        .queue_enqueue(
+            Some("crow-base".into()),
+            QueueJobSpec::Train {
+                config: crow_cfg.clone(),
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id1 = q.items[0].id;
+
+    // Job 2: intentionally bad resume path (must fail fast and NEVER stall the queue!).
+    let q = handle
+        .queue_enqueue(
+            Some("bad-resume".into()),
+            QueueJobSpec::Resume {
+                run_name: "does-not-exist".into(),
+                target_generations: Some(5),
+                add_generations: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id2 = q.items[1].id;
+
+    // Job 3: resume Job 1 by its queue label (`crow-base`) for +1 generation!
+    let q = handle
+        .queue_enqueue(
+            Some("crow-extend".into()),
+            QueueJobSpec::Resume {
+                run_name: "crow-base".into(),
+                target_generations: None,
+                add_generations: Some(1),
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id3 = q.items[2].id;
+
+    // Job 4: seeded from `crow-base` champion (removed before running).
+    let q = handle
+        .queue_enqueue(
+            Some("crow-removed".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    case_mix: vec![CoursePattern::ClockCrow(
+                        ClockCrowCoursePattern::CrowPerches,
+                    )],
+                    ..crow_cfg
+                },
+                seed: Some(RunSeedSource::Run {
+                    run_name: "crow-base".into(),
+                    mode: RunSeedMode::Champion,
+                }),
+            },
+            QueueStopConditions {
+                max_minutes: Some(60),
+                stagnation_limit: Some(10),
+                target_tier: Some(1),
+            },
+            false,
+        )
+        .unwrap();
+    let id4 = q.items[3].id;
+    let q = handle.queue_remove(id4).unwrap();
+    assert_eq!(q.queued_count(), 3);
+
+    // Move Job 3 ahead of Job 2 and back so FIFO order stays id1 -> id2 -> id3.
+    handle.queue_move(id3, -1).unwrap();
+    let q = handle.queue_move(id3, 1).unwrap();
+    assert_eq!(
+        q.items.iter().map(|i| i.id).collect::<Vec<_>>(),
+        vec![id1, id2, id3]
+    );
+
+    // Release hold: server automatically runs id1 (Done), fails id2, runs id3 (Done)!
+    handle.queue_set_pause_after_current(false).unwrap();
+    let final_q = wait_event(
+        &client,
+        Duration::from_secs(60),
+        |e| matches!(e, RemoteEvent::Queue(q) if q.queued_count() == 0 && q.running_id().is_none() && q.item(id3).is_some_and(|i| i.status.is_terminal())),
+    );
+    let RemoteEvent::Queue(final_q) = final_q else {
+        unreachable!();
+    };
+    let i1 = final_q.item(id1).unwrap();
+    assert_eq!(i1.status, QueueJobStatus::Completed);
+    assert_eq!(i1.task, Some(CreatureTask::ClockCrow));
+    assert_eq!(i1.completed_generations, 1);
+    assert!(i1.run_dir_name.is_some());
+
+    let i2 = final_q.item(id2).unwrap();
+    assert_eq!(i2.status, QueueJobStatus::Failed);
+
+    let i3 = final_q.item(id3).unwrap();
+    assert_eq!(i3.status, QueueJobStatus::Completed);
+    assert_eq!(i3.completed_generations, 2);
+    assert_eq!(i3.target_generations, 2);
+
+    // Verify queue.json persisted cleanly on disk.
+    let persisted = QueueSnapshot::load(root.path());
+    assert_eq!(
+        persisted.item(id1).unwrap().status,
+        QueueJobStatus::Completed
+    );
+    assert_eq!(persisted.item(id2).unwrap().status, QueueJobStatus::Failed);
+    assert_eq!(
+        persisted.item(id3).unwrap().status,
+        QueueJobStatus::Completed
+    );
+
+    client.disconnect();
+    server.shutdown();
+}
+
+#[test]
+fn managed_server_reorder_above_live_parks_and_resumes_original_run() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = TrainerConfig {
+        workers: 4,
+        ..fast_config(2)
+    };
+    let server = ManagedServer::start(ManagedServeOptions {
+        root: root.path().to_path_buf(),
+        watch_dirs: Vec::new(),
+        serve: ServeOptions {
+            bind: "127.0.0.1:0".into(),
+            host_name: Some("yield-test".into()),
+            advertise_mdns: false,
+            read_only: false,
+        },
+        auto_start: false,
+        default_config: cfg.clone(),
+    })
+    .unwrap();
+
+    let client = RemoteClient::connect(server.local_addr().to_string(), false);
+    let handle = client.handle();
+    let _ = wait_event(&client, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Welcome(_))
+    });
+
+    // Enqueue Job A (2 gens) and Job B (1 gen) while paused, then release.
+    handle.queue_set_pause_after_current(true).unwrap();
+    let q = handle
+        .queue_enqueue(
+            Some("job-a".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    generations: 2,
+                    ..cfg.clone()
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_a = q.items[0].id;
+    let q = handle
+        .queue_enqueue(
+            Some("job-b".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    generations: 1,
+                    seed: 2,
+                    ..cfg
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_b = q.items[1].id;
+
+    // Start Job A and wait until it is running.
+    handle.queue_set_pause_after_current(false).unwrap();
+    let running_evt = wait_event(
+        &client,
+        Duration::from_secs(20),
+        |e| matches!(e, RemoteEvent::Queue(q) if q.running_id() == Some(id_a)),
+    );
+    let RemoteEvent::Queue(running_q) = running_evt else {
+        unreachable!();
+    };
+    let orig_dir_a = running_q
+        .item(id_a)
+        .and_then(|i| i.run_dir_name.clone())
+        .expect("Job A should have created a run directory");
+
+    // Promote Job B ahead of LIVE Job A, then trigger SwitchNow to abort any
+    // in-flight generation cleanly and park Job A for later resume.
+    let yielding_q = handle.queue_move(id_b, -1).unwrap();
+    if yielding_q.is_yielding() {
+        let _ = handle.queue_switch_now();
+    }
+
+    // Both jobs must finish Completed, and Job A must have resumed its EXACT
+    // original run directory rather than creating a duplicate run.
+    let final_evt = wait_event(&client, Duration::from_secs(120), |e| {
+        matches!(
+            e,
+            RemoteEvent::Queue(q)
+                if q.queued_count() == 0
+                    && q.running_id().is_none()
+                    && q.item(id_a).is_some_and(|i| i.status.is_terminal())
+                    && q.item(id_b).is_some_and(|i| i.status.is_terminal())
+        )
+    });
+    let RemoteEvent::Queue(final_q) = final_evt else {
+        unreachable!();
+    };
+    let item_a = final_q.item(id_a).unwrap();
+    let item_b = final_q.item(id_b).unwrap();
+    assert_eq!(item_b.status, QueueJobStatus::Completed);
+    assert_eq!(item_b.completed_generations, 1);
+    assert_eq!(item_a.status, QueueJobStatus::Completed);
+    assert_eq!(item_a.completed_generations, 2);
+    assert_eq!(item_a.run_dir_name.as_deref(), Some(orig_dir_a.as_str()));
+
+    // Manual Start via `start_seeded_with_options` must also register as a tracked
+    // QueueItem and inherit `default_config.workers` when `workers == 0`.
+    let zero_workers_cfg = TrainerConfig {
+        workers: 0,
+        generations: 1,
+        ..fast_config(1)
+    };
+    handle
+        .start_seeded_with_options(
+            zero_workers_cfg,
+            None,
+            QueueStopConditions {
+                max_minutes: Some(60),
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+    let started_evt = wait_event(&client, Duration::from_secs(60), |e| {
+        matches!(
+            e,
+            RemoteEvent::Queue(q)
+                if q.items.len() >= 3
+                    && q.items.iter().any(|i| i.id > id_b && i.status == QueueJobStatus::Completed)
+        )
+    });
+    let RemoteEvent::Queue(started_q) = started_evt else {
+        unreachable!();
+    };
+    let manual_item = started_q.items.iter().find(|i| i.id > id_b).unwrap();
+    assert_eq!(manual_item.stop.max_minutes, Some(60));
+    match &manual_item.spec {
+        QueueJobSpec::Train { config, .. } => assert_eq!(config.workers, 4),
+        other => panic!("expected tracked Train spec, got {other:?}"),
+    }
+
+    client.disconnect();
+    server.shutdown();
+}
+
+#[test]
+fn managed_queue_time_slices_top_n_honors_per_job_pause_and_promotes_backlog() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = TrainerConfig {
+        workers: 2,
+        ..fast_config(2)
+    };
+    let server = ManagedServer::start(ManagedServeOptions {
+        root: root.path().to_path_buf(),
+        watch_dirs: Vec::new(),
+        serve: ServeOptions {
+            bind: "127.0.0.1:0".into(),
+            host_name: Some("slice-test".into()),
+            advertise_mdns: false,
+            read_only: false,
+        },
+        auto_start: false,
+        default_config: cfg.clone(),
+    })
+    .unwrap();
+
+    let client = RemoteClient::connect(server.local_addr().to_string(), false);
+    let handle = client.handle();
+    let _ = wait_event(&client, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Welcome(_))
+    });
+
+    // Configure Top-2 active rotation with a 1s slice while held so setup is deterministic.
+    handle.queue_set_pause_after_current(true).unwrap();
+    let sched = handle.queue_set_schedule(Some(2), Some(1)).unwrap();
+    assert_eq!(sched.active_slots, 2);
+    assert_eq!(sched.slice_seconds, 1);
+
+    // Enqueue 3 jobs: A and B in the Top-2 active window, C in backlog.
+    let q = handle
+        .queue_enqueue(
+            Some("slice-a".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    generations: 3,
+                    seed: 1,
+                    ..cfg.clone()
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_a = q.items[0].id;
+    let q = handle
+        .queue_enqueue(
+            Some("slice-b".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    generations: 2,
+                    seed: 2,
+                    ..cfg.clone()
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_b = q.items[1].id;
+    let q = handle
+        .queue_enqueue(
+            Some("slice-c".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    generations: 1,
+                    seed: 3,
+                    ..cfg
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_c = q.items[2].id;
+
+    // Pause B before starting: A must run solo while B stays parked in slot 1
+    // and backlog C does NOT start until A completes.
+    handle.queue_set_job_paused(id_b, true).unwrap();
+    handle.queue_set_pause_after_current(false).unwrap();
+
+    // Wait for A to complete; at that instant B is still paused and C slides
+    // into slot 1 of the Top-2 window and starts!
+    let after_a = wait_event(&client, Duration::from_secs(120), |e| {
+        matches!(
+            e,
+            RemoteEvent::Queue(q)
+                if q.item(id_a).is_some_and(|i| i.status == QueueJobStatus::Completed)
+                    && q.item(id_c).is_some_and(|i| i.status == QueueJobStatus::Completed)
+        )
+    });
+    let RemoteEvent::Queue(mid_q) = after_a else {
+        unreachable!();
+    };
+    assert_eq!(mid_q.item(id_a).unwrap().completed_generations, 3);
+    assert_eq!(mid_q.item(id_c).unwrap().completed_generations, 1);
+    // B stayed paused the entire time and never ran while paused.
+    let mid_b = mid_q.item(id_b).unwrap();
+    assert_eq!(mid_b.status, QueueJobStatus::Queued);
+    assert!(mid_b.paused);
+    assert_eq!(mid_b.completed_generations, 0);
+    assert_eq!(mid_q.running_id(), None);
+
+    // Unpausing B immediately wakes the idle trainer and runs B to completion.
+    handle.queue_set_job_paused(id_b, false).unwrap();
+    let done_evt = wait_event(&client, Duration::from_secs(120), |e| {
+        matches!(
+            e,
+            RemoteEvent::Queue(q)
+                if q.item(id_b).is_some_and(|i| i.status == QueueJobStatus::Completed)
+                    && q.running_id().is_none()
+        )
+    });
+    let RemoteEvent::Queue(done_q) = done_evt else {
+        unreachable!();
+    };
+    assert_eq!(done_q.item(id_b).unwrap().completed_generations, 2);
+
+    // Now test active wall-clock rotation between two unpaused jobs in Top 2:
+    // pause the queue, enqueue D (2 gens) and E (2 gens) with a 1s slice, release,
+    // and verify D parks mid-run at G1/2 while E takes a slice before both complete cleanly
+    // in their exact original run directories.
+    handle.queue_set_pause_after_current(true).unwrap();
+    let cfg_slice = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 2,
+        cases_per_generation: 1,
+        workers: 2,
+        ..TrainerConfig::clock_tank()
+    };
+    let q = handle
+        .queue_enqueue(
+            Some("rot-d".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    seed: 10,
+                    ..cfg_slice.clone()
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_d = q.items.last().unwrap().id;
+    let q = handle
+        .queue_enqueue(
+            Some("rot-e".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    seed: 11,
+                    ..cfg_slice
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_e = q.items.last().unwrap().id;
+
+    handle.queue_set_pause_after_current(false).unwrap();
+    let mut saw_e_while_d_incomplete = false;
+    let mut saw_d_resume_while_e_incomplete = false;
+    let mut orig_dir_d: Option<String> = None;
+    let mut orig_dir_e: Option<String> = None;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut final_rot_q = None;
+    while Instant::now() < deadline {
+        if let Ok(RemoteEvent::Queue(q)) = client.events().recv_timeout(Duration::from_millis(200))
+        {
+            if orig_dir_d.is_none() {
+                orig_dir_d = q.item(id_d).and_then(|d| d.run_dir_name.clone());
+            }
+            if orig_dir_e.is_none() {
+                orig_dir_e = q.item(id_e).and_then(|e| e.run_dir_name.clone());
+            }
+            if q.running_id() == Some(id_e)
+                && q.item(id_d).is_some_and(|d| {
+                    d.status == QueueJobStatus::Queued
+                        && d.completed_generations > 0
+                        && d.completed_generations < 2
+                })
+            {
+                saw_e_while_d_incomplete = true;
+            }
+            if q.running_id() == Some(id_d)
+                && q.item(id_e).is_some_and(|e| {
+                    e.status == QueueJobStatus::Queued
+                        && e.completed_generations > 0
+                        && e.completed_generations < 2
+                })
+            {
+                saw_d_resume_while_e_incomplete = true;
+            }
+            if q.item(id_d)
+                .is_some_and(|i| i.status == QueueJobStatus::Completed)
+                && q.item(id_e)
+                    .is_some_and(|i| i.status == QueueJobStatus::Completed)
+                && q.running_id().is_none()
+            {
+                final_rot_q = Some(q);
+                break;
+            }
+        }
+    }
+    let final_rot_q = final_rot_q.expect("rot-d and rot-e should both complete");
+    let final_d = final_rot_q.item(id_d).unwrap();
+    let final_e = final_rot_q.item(id_e).unwrap();
+    assert_eq!(final_d.completed_generations, 2);
+    assert_eq!(final_e.completed_generations, 2);
+    assert_eq!(final_d.run_dir_name, orig_dir_d);
+    assert_eq!(final_e.run_dir_name, orig_dir_e);
+    assert!(
+        saw_e_while_d_incomplete,
+        "expected Top-2 1s time-slicing to rotate to rot-e while rot-d was parked at G1/2"
+    );
+    assert!(
+        saw_d_resume_while_e_incomplete,
+        "expected Top-2 1s time-slicing to rotate back to rot-d while rot-e was parked at G1/2"
+    );
+
+    client.disconnect();
+    server.shutdown();
+}

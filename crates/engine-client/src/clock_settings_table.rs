@@ -3,9 +3,9 @@
 //! the same values in the same order wherever it is shown.
 
 use engine_common::{
-    ClockAfterglow, ClockCrowWaterTolerance, ClockDuckBrainMode, ClockEventProfile, ClockLampMode,
-    ClockLifePreset, ClockMarqueePreset, ClockRainAmount, ClockSettings, ClockSnowAmount,
-    ClockThemeChoice, ClockTimeFormat, ClockWeekStart,
+    ClockAfterglow, ClockCrowBrainMode, ClockCrowWaterTolerance, ClockDuckBrainMode,
+    ClockEventProfile, ClockLampMode, ClockLifePreset, ClockMarqueePreset, ClockRainAmount,
+    ClockSettings, ClockSnowAmount, ClockThemeChoice, ClockTimeFormat, ClockWeekStart,
 };
 
 use crate::ui_navigation;
@@ -87,7 +87,7 @@ impl Section {
 /// The settings in the order the pages list them: the Look page's, then the
 /// Events page's, how often first and then the events by group, alphabetical
 /// within each.
-pub(crate) static SETTINGS: [&dyn ClockSetting; 33] = [
+pub(crate) static SETTINGS: [&dyn ClockSetting; 34] = [
     &Choice::<ClockTimeFormat> {
         about: about("time-format", "Time", Look, "24-hour or 12-hour digits."),
         value: |settings| &mut settings.time_format,
@@ -291,6 +291,15 @@ pub(crate) static SETTINGS: [&dyn ClockSetting; 33] = [
         ),
         on: |settings| &mut settings.events.crow,
         value: |settings| &mut settings.crow_water_tolerance,
+    },
+    &Choice::<ClockCrowBrainMode> {
+        about: about(
+            "crow-brains",
+            "Crow Brains",
+            Visitors,
+            "Mix blends trained Joust crow brains with scripted crows.",
+        ),
+        value: |settings| &mut settings.crow_brains,
     },
     &OffOr::<ClockDuckBrainMode> {
         about: about(
@@ -531,6 +540,13 @@ impl Choices for ClockCrowWaterTolerance {
     const ALL: &'static [Self] = &ClockCrowWaterTolerance::ALL;
     fn label(self) -> &'static str {
         ClockCrowWaterTolerance::label(self)
+    }
+}
+
+impl Choices for ClockCrowBrainMode {
+    const ALL: &'static [Self] = &ClockCrowBrainMode::ALL;
+    fn label(self) -> &'static str {
+        ClockCrowBrainMode::label(self)
     }
 }
 
@@ -821,6 +837,7 @@ mod tests {
                         "life" => rest.life_preset = start.life_preset,
                         "snow" => rest.snow_amount = start.snow_amount,
                         "crow" => rest.crow_water_tolerance = start.crow_water_tolerance,
+                        "crow-brains" => rest.crow_brains = start.crow_brains,
                         "duck" => rest.duck_brains = start.duck_brains,
                         _ => {}
                     }

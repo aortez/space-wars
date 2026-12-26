@@ -190,6 +190,67 @@ fn install_inner(
         }
     });
     let weak = window.as_weak();
+    let duck_runs_pin_best = duck.client.clone();
+    window.on_duck_runs_pin_best(move |index| {
+        if let Some(window) = weak.upgrade() {
+            duck_runs_pin_best.runs_pin_best(&window, index);
+        }
+    });
+    let weak = window.as_weak();
+    let duck_active_chip = duck.client.clone();
+    window.on_duck_select_active_chip(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_active_chip.select_active_chip(&window, index)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
+    let duck_q_resume = duck.client.clone();
+    window.on_duck_queue_resume_row(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_q_resume.queue_resume_row(&window, index)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
+    let duck_q_up = duck.client.clone();
+    window.on_duck_queue_move_up(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_q_up.queue_move_row(&window, index, -1)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
+    let duck_q_down = duck.client.clone();
+    window.on_duck_queue_move_down(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_q_down.queue_move_row(&window, index, 1)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
+    let duck_q_remove = duck.client.clone();
+    window.on_duck_queue_remove(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_q_remove.queue_remove_row(&window, index)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
+    let duck_q_pause = duck.client.clone();
+    window.on_duck_queue_toggle_pause(move |index| {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = duck_q_pause.queue_toggle_pause_row(&window, index)
+        {
+            window.set_training_error(error.into());
+        }
+    });
+    let weak = window.as_weak();
     let commands = control.clone();
     let duck_commands = duck.client.clone();
     window.on_training_command(move |id| {
@@ -230,6 +291,7 @@ fn install_inner(
                     id.as_str(),
                     "training.preview.current"
                         | "training.preview.best"
+                        | "training.preview.split"
                         | "training.pause"
                         | "training.resume"
                         | "training.stop"
@@ -266,10 +328,14 @@ fn install_inner(
             }
             "training.new" => {
                 duck_commands.disarm_stop(&window);
+                duck_commands.close_runs_dash(&window);
                 if duck_commands.is_remote() {
-                    window.set_training_recipe(crate::duck_training::RECIPE);
+                    if crate::duck_training::task_for_recipe(window.get_training_recipe()).is_none()
+                    {
+                        window.set_training_recipe(crate::duck_training::RECIPE);
+                    }
                     window.set_training_population(DUCK_POPULATION);
-                    window.set_training_generations(25_000);
+                    window.set_training_generations(2_000);
                 }
                 window.set_training_setup(true);
                 window.set_training_focus(0);
@@ -458,29 +524,57 @@ pub(crate) fn publish_setup(window: &MainWindow) {
                     .into(),
                 );
             }
-            engine_common::CreatureTask::SpacelingFlat => {
-                window.set_training_recipe_label("Spaceling · Flat Lab".into());
+            engine_common::CreatureTask::ClockCrow => {
+                window.set_training_recipe_label("Clock crow · Joust Flight".into());
                 window.set_training_setup_detail(
-                    "Spacewars-scale spaceling courses: gaps, boulders, jetpack & shove recovery."
+                    "Joust-flight Clock crow courses: perches, solid digits & forage pecking."
                         .into(),
                 );
                 window.set_training_budget(
                     format!(
-                        "Shared polar senses · Move & jump/jetpack · {}",
+                        "Crow polar senses · Move, flap bias, flap & peck · {}",
                         window.get_training_worker_label()
                     )
                     .into(),
                 );
             }
-            engine_common::CreatureTask::SpacelingPlanet => {
-                window.set_training_recipe_label("Spaceling · Planet Lab".into());
+            engine_common::CreatureTask::ClockTank => {
+                window.set_training_recipe_label("Clock tank · Artillery Duel".into());
                 window.set_training_setup_detail(
-                    "Rotating curved planets at Spacewars scale: loops, ridges, jetpack & knockdowns."
+                    "Clock Tanks & Scorched Earth duels: hill range, destructible digits & dodging CPUs."
                         .into(),
                 );
                 window.set_training_budget(
                     format!(
-                        "Gravity-aligned polar senses · Move & jump/jetpack · {}",
+                        "Tank polar senses · Drive, aim, power & fire · {}",
+                        window.get_training_worker_label()
+                    )
+                    .into(),
+                );
+            }
+            engine_common::CreatureTask::Spaceling => {
+                window.set_training_recipe_label("Spaceling · Parkour".into());
+                window.set_training_setup_detail(
+                    "Unified flat & rotating-planet parkour: footing, dwell, gaps, jetpack, water & grip."
+                        .into(),
+                );
+                window.set_training_budget(
+                    format!(
+                        "Spaceling polar senses · Move, jump/jetpack & grip · {}",
+                        window.get_training_worker_label()
+                    )
+                    .into(),
+                );
+            }
+            engine_common::CreatureTask::SpacewarsShip => {
+                window.set_training_recipe_label("Spacewars ship · Flight & Combat".into());
+                window.set_training_setup_detail(
+                    "Unified 6-action Spacewars ship training: zero-g flight, planet terrain, landing, gunnery & 1v1 dogfight."
+                        .into(),
+                );
+                window.set_training_budget(
+                    format!(
+                        "Ship polar senses · Turn, thrust, brake, wings, cannon & laser · {}",
                         window.get_training_worker_label()
                     )
                     .into(),
@@ -517,6 +611,9 @@ pub(crate) fn publish_setup(window: &MainWindow) {
         }
         window.set_training_seed_label(
             format!("{} random C3 genomes", window.get_training_population()).into(),
+        );
+        window.set_training_time_cap_label(
+            format_time_cap_label(window.get_training_time_cap_minutes()).into(),
         );
         return;
     }
@@ -576,6 +673,16 @@ pub(crate) fn publish_setup(window: &MainWindow) {
     );
 }
 
+fn format_time_cap_label(minutes: i32) -> String {
+    if minutes <= 0 {
+        "No limit".into()
+    } else if minutes >= 60 && minutes % 60 == 0 {
+        format!("{}h cap", minutes / 60)
+    } else {
+        format!("{minutes}m cap")
+    }
+}
+
 fn cycle(value: i32, values: &[i32], direction: i32) -> i32 {
     let index = values.iter().position(|v| *v == value).unwrap_or(0) as i32;
     values[(index + direction).rem_euclid(values.len() as i32) as usize]
@@ -584,9 +691,9 @@ fn cycle(value: i32, values: &[i32], direction: i32) -> i32 {
 fn adjust(window: &MainWindow, id: &str) {
     let direction = if id.ends_with("previous") { -1 } else { 1 };
     if id.starts_with("training.recipe.") {
-        let recipe = (window.get_training_recipe() + direction).rem_euclid(7);
+        let recipe = (window.get_training_recipe() + direction).rem_euclid(9);
         window.set_training_recipe(recipe);
-        window.set_training_generations([48, 32, 8, 8, 8, 8, 8][recipe as usize]);
+        window.set_training_generations([48, 32, 8, 8, 8, 8, 8, 8, 8][recipe as usize]);
         match crate::duck_training::task_for_recipe(recipe) {
             Some(engine_common::CreatureTask::NesSmb) => {
                 window.set_training_population(SMB_POPULATION);
@@ -608,6 +715,14 @@ fn adjust(window: &MainWindow, id: &str) {
                 &[8, 16, 32, DUCK_POPULATION, 64]
             };
         window.set_training_population(cycle(window.get_training_population(), presets, direction));
+    } else if id.starts_with("training.time_cap.") {
+        let next = cycle(
+            window.get_training_time_cap_minutes(),
+            &[0, 60, 120, 240, 480],
+            direction,
+        );
+        window.set_training_time_cap_minutes(next);
+        window.set_training_time_cap_label(format_time_cap_label(next).into());
     } else if id.starts_with("training.generations.") {
         const PRESETS: &[i32] = &[
             1, 4, 8, 16, 32, 48, 64, 100, 250, 500, 1_000, 2_500, 5_000, 7_500, 10_000, 25_000,
@@ -890,9 +1005,26 @@ pub(crate) fn inventory(window: &MainWindow) -> Vec<UiControl> {
             )
             .with_value(window.get_training_seed_label().to_string()),
         );
+        if is_creature && window.get_duck_queue_can_edit() {
+            for direction in ["previous", "next"] {
+                controls.push(
+                    UiControl::new(
+                        format!("training.time_cap.{direction}"),
+                        "Time cap",
+                        window.get_training_can_start(),
+                    )
+                    .with_value(window.get_training_time_cap_label().to_string()),
+                );
+            }
+        }
         controls.push(UiControl::new(
             "training.start",
-            "Start training",
+            if is_creature && window.get_duck_queue_can_edit() && window.get_duck_queue_has_active()
+            {
+                "Add to queue"
+            } else {
+                "Start training"
+            },
             window.get_training_can_start(),
         ));
         controls.push(UiControl::new(
@@ -983,6 +1115,12 @@ pub(crate) fn selected_id(window: &MainWindow) -> &'static str {
             8 => "training.history.open",
             9 => "training.workers.next",
             10 if window.get_training_host_picker_visible() => "training.host.next",
+            11 if window.get_duck_queue_can_edit()
+                && crate::duck_training::task_for_recipe(window.get_training_recipe())
+                    .is_some() =>
+            {
+                "training.time_cap.next"
+            }
             _ => "training.back",
         }
     } else {
@@ -1016,14 +1154,35 @@ pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
     let setup = window.get_training_setup();
     let current = window.get_training_focus();
     let extra_host = i32::from(window.get_training_host_picker_visible());
-    let count = (if setup { 10 } else { 11 }) + extra_host;
+    let has_time_cap = setup
+        && window.get_duck_queue_can_edit()
+        && crate::duck_training::task_for_recipe(window.get_training_recipe()).is_some();
     let host_focus = if setup { 10 } else { 11 };
-    let move_focus = |delta| {
-        let mut next = crate::ui_navigation::moved_selection(current, count, delta);
-        if setup && !window.get_training_has_job() && next == 7 {
-            next = crate::ui_navigation::moved_selection(next, count, delta);
+    let move_focus = |delta: i32| {
+        if setup {
+            let mut order = vec![0, 1, 2, 3, 4];
+            if has_time_cap {
+                order.push(11);
+            }
+            order.push(5);
+            order.push(6);
+            if window.get_training_has_job() {
+                order.push(7);
+            }
+            order.push(8);
+            order.push(9);
+            if window.get_training_host_picker_visible() {
+                order.push(10);
+            }
+            let pos = order.iter().position(|&f| f == current).unwrap_or(0) as i32;
+            let next_pos =
+                crate::ui_navigation::moved_selection(pos, order.len() as i32, delta) as usize;
+            window.set_training_focus(order[next_pos]);
+        } else {
+            let count = 11 + extra_host;
+            let next = crate::ui_navigation::moved_selection(current, count, delta);
+            window.set_training_focus(next);
         }
-        window.set_training_focus(next);
     };
     match action {
         UiAction::Up | UiAction::Down => move_focus(if action == UiAction::Up { -1 } else { 1 }),
@@ -1041,6 +1200,13 @@ pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
                 "training.host.previous".into()
             } else {
                 "training.host.next".into()
+            });
+        }
+        UiAction::Left | UiAction::Right if has_time_cap && current == 11 => {
+            window.invoke_training_command(if action == UiAction::Left {
+                "training.time_cap.previous".into()
+            } else {
+                "training.time_cap.next".into()
             });
         }
         UiAction::Left | UiAction::Right if setup && current < 4 => {

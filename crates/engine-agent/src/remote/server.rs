@@ -8,6 +8,10 @@
 use super::{
     catalog::{CatalogEntry, RunCatalog, classify_probe_state},
     discovery::{MdnsPublisher, default_host_name},
+    queue::{
+        QueueItem, QueueJobSpec, QueueJobStatus, QueueSnapshot, QueueStopConditions,
+        evaluate_stop_reason, safe_slug,
+    },
     wire::{
         ClientMsg, EditPatch, MAX_WIRE_HISTORY, PROTOCOL_VERSION, RemoteEditOutcome,
         RemoteRunState, ResponsePayload, RunCardSummary, RunSeedSource, ServerCapabilities,
@@ -15,7 +19,7 @@ use super::{
     },
 };
 use crate::{
-    duck_analysis::{self, ANALYSIS_CANCELLED, AnalysisConfig, AnalysisReport},
+    duck_analysis::{self, ANALYSIS_CANCELLED, AnalysisConfig, AnalysisReport, AnalysisSuite},
     trainer::{
         EditOutcome, Generation, GenerationSummary, LatestVisit, Replay, Trainer, TrainerConfig,
         TrainerContract,
@@ -123,11 +127,12 @@ struct HubState {
     error: Option<String>,
     catalog_entries: Vec<CatalogEntry>,
     last_cards_signature: Vec<RunCardSummary>,
+    queue: QueueSnapshot,
     clients: Vec<ClientSink>,
 }
 
 impl HubState {
-    fn new(has_managed_owner: bool) -> Self {
+    fn new(has_managed_owner: bool, queue: QueueSnapshot) -> Self {
         Self {
             has_managed_owner,
             run_state: RemoteRunState::Idle,
@@ -148,6 +153,7 @@ impl HubState {
             error: None,
             catalog_entries: Vec::new(),
             last_cards_signature: Vec::new(),
+            queue,
             clients: Vec::new(),
         }
     }
@@ -332,12 +338,30 @@ impl HubState {
             }
         });
     }
+
+    /// Broadcasts a critical host-wide update (such as `ServerMsg::Queue`) to
+    /// every connected client regardless of which run it is viewing.
+    fn broadcast_all(&mut self, message: &ServerMsg) {
+        let Ok(frame) = encode_frame(message) else {
+            return;
+        };
+        let frame = Arc::new(frame);
+        self.clients.retain(|client| {
+            client
+                .tx
+                .try_send(Outbound::Critical(Arc::clone(&frame)))
+                .is_ok()
+        });
+    }
 }
 
 enum OwnerCmd {
     Start {
         config: TrainerConfig,
+        seed_source: Option<RunSeedSource>,
         seeds: Vec<C3Genome>,
+        stop: QueueStopConditions,
+        auto_analyze: bool,
         reply: Sender<Result<(), String>>,
     },
     Pause {
@@ -349,6 +373,9 @@ enum OwnerCmd {
     Stop {
         reply: Sender<Result<(), String>>,
     },
+    QueueWake,
+    QueueSkip,
+    QueueCheckYield,
     Shutdown,
 }
 
@@ -364,7 +391,10 @@ pub(super) struct RemoteHub {
     managed_capabilities: ServerCapabilities,
     server_read_only: bool,
     watch_paths: Vec<PathBuf>,
+    queue_root: Option<PathBuf>,
     pub(super) stop: Arc<AtomicBool>,
+    skip_active_requested: AtomicBool,
+    abort_generation_requested: AtomicBool,
     next_client_id: AtomicU64,
     state: Mutex<HubState>,
     owner_tx: Mutex<Option<Sender<OwnerCmd>>>,
@@ -385,12 +415,16 @@ impl RemoteHub {
                 can_start_run: false,
                 can_control_lifecycle: false,
                 can_edit: true,
+                can_queue: false,
             },
             server_read_only,
             watch_paths,
+            queue_root: None,
             stop: Arc::new(AtomicBool::new(false)),
+            skip_active_requested: AtomicBool::new(false),
+            abort_generation_requested: AtomicBool::new(false),
             next_client_id: AtomicU64::new(1),
-            state: Mutex::new(HubState::new(false)),
+            state: Mutex::new(HubState::new(false, QueueSnapshot::default())),
             owner_tx: Mutex::new(None),
             attached_gate: Mutex::new(AttachedGate::default()),
             attached_cv: Condvar::new(),
@@ -406,21 +440,80 @@ impl RemoteHub {
         capabilities: ServerCapabilities,
         server_read_only: bool,
         watch_paths: Vec<PathBuf>,
+        queue_root: Option<PathBuf>,
         owner_tx: Option<Sender<OwnerCmd>>,
     ) -> Arc<Self> {
+        let queue = queue_root
+            .as_deref()
+            .map(QueueSnapshot::load)
+            .unwrap_or_default();
         Arc::new(Self {
             host_name,
             managed_capabilities: capabilities,
             server_read_only,
             watch_paths,
+            queue_root,
             stop: Arc::new(AtomicBool::new(false)),
+            skip_active_requested: AtomicBool::new(false),
+            abort_generation_requested: AtomicBool::new(false),
             next_client_id: AtomicU64::new(1),
-            state: Mutex::new(HubState::new(true)),
+            state: Mutex::new(HubState::new(true, queue)),
             owner_tx: Mutex::new(owner_tx),
             attached_gate: Mutex::new(AttachedGate::default()),
             attached_cv: Condvar::new(),
             insights_cancels: Mutex::new(HashMap::new()),
         })
+    }
+
+    fn queue_snapshot(&self) -> QueueSnapshot {
+        self.state.lock().unwrap().queue.clone()
+    }
+
+    fn mutate_queue<T>(
+        &self,
+        f: impl FnOnce(&mut QueueSnapshot) -> Result<T, String>,
+    ) -> Result<(T, QueueSnapshot), String> {
+        let Some(root) = &self.queue_root else {
+            return Err("Training queue is only available on a managed server".into());
+        };
+        let mut state = self.state.lock().unwrap();
+        let mut draft = state.queue.clone();
+        let result = f(&mut draft)?;
+        draft.save(root)?;
+        state.queue = draft.clone();
+        state.broadcast_all(&ServerMsg::Queue {
+            snapshot: draft.clone(),
+        });
+        Ok((result, draft))
+    }
+
+    fn notify_owner(&self, cmd: OwnerCmd) {
+        if let Some(tx) = self.owner_tx.lock().unwrap().clone() {
+            let _ = tx.send(cmd);
+        }
+    }
+
+    fn wake_workers(&self) {
+        if let Some(workers) = self.state.lock().unwrap().workers.clone() {
+            workers.wake();
+        }
+    }
+
+    fn clear_abort_if_not_switching(&self, snap: &QueueSnapshot) {
+        if !snap.is_yielding()
+            && !snap.is_slice_due()
+            && !self.skip_active_requested.load(Ordering::Relaxed)
+        {
+            self.abort_generation_requested
+                .store(false, Ordering::Release);
+        }
+    }
+
+    fn on_generation_aborted(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.scoring_generation = None;
+        state.workers = None;
+        state.latest_visit_source = None;
     }
 
     fn capabilities_for_target(
@@ -433,6 +526,7 @@ impl RemoteHub {
                 can_start_run: false,
                 can_control_lifecycle: false,
                 can_edit: false,
+                can_queue: false,
             };
         }
         match target {
@@ -441,11 +535,13 @@ impl RemoteHub {
                 can_start_run: false,
                 can_control_lifecycle: false,
                 can_edit: entry.probe.is_live,
+                can_queue: self.managed_capabilities.can_queue,
             },
             ResolvedTarget::None => ServerCapabilities {
                 can_start_run: self.managed_capabilities.can_start_run,
                 can_control_lifecycle: false,
                 can_edit: false,
+                can_queue: self.managed_capabilities.can_queue,
             },
         }
     }
@@ -1493,7 +1589,7 @@ fn client_reader_loop(
     let contract_match = client_contract == server_contract;
 
     // Resolve initial target (`None` follows managed run, or first catalog run in watch mode).
-    let (initial_target, initial_sub, initial_runs) = {
+    let (initial_target, initial_sub, initial_runs, initial_queue) = {
         let state = hub.state.lock().unwrap();
         let target = state.resolve_target(None);
         let sub = match &target {
@@ -1501,7 +1597,8 @@ fn client_reader_loop(
             _ => None,
         };
         let runs = state.personalized_runs(sub.as_deref());
-        (target, sub, runs)
+        let queue = state.queue.clone();
+        (target, sub, runs, queue)
     };
 
     let welcome = hub.welcome_msg(&initial_target, contract_match, client_read_only);
@@ -1514,6 +1611,16 @@ fn client_reader_loop(
         return;
     }
     if !initial_runs.is_empty() && !send_critical(&tx, &ServerMsg::Runs { runs: initial_runs }) {
+        return;
+    }
+    if hub.managed_capabilities.can_queue
+        && !send_critical(
+            &tx,
+            &ServerMsg::Queue {
+                snapshot: initial_queue,
+            },
+        )
+    {
         return;
     }
     {
@@ -1576,6 +1683,8 @@ fn client_reader_loop(
                 request_id,
                 mut config,
                 seed,
+                stop,
+                auto_analyze,
             } => {
                 let (target, _) = hub.client_target_and_dir(client_id);
                 if !hub
@@ -1591,6 +1700,11 @@ fn client_reader_loop(
                     );
                     continue;
                 }
+                if let Err(message) = stop.validate() {
+                    send_response(&tx, request_id, ResponsePayload::Error { message });
+                    continue;
+                }
+                let seed_source = seed.clone();
                 let seeds = match seed {
                     None => Vec::new(),
                     Some(RunSeedSource::Run { run_name, mode }) => {
@@ -1618,7 +1732,10 @@ fn client_reader_loop(
                 };
                 let payload = dispatch_owner_cmd(hub, |reply| OwnerCmd::Start {
                     config,
+                    seed_source,
                     seeds,
+                    stop,
+                    auto_analyze,
                     reply,
                 });
                 send_response(&tx, request_id, payload);
@@ -1810,6 +1927,326 @@ fn client_reader_loop(
                 let payload = hub.handle_get_run_champion(&run_name);
                 send_response(&tx, request_id, payload);
             }
+            ClientMsg::GetQueue { request_id } => {
+                send_response(
+                    &tx,
+                    request_id,
+                    ResponsePayload::Queue {
+                        snapshot: hub.queue_snapshot(),
+                    },
+                );
+            }
+            ClientMsg::QueueEnqueue {
+                request_id,
+                label,
+                spec,
+                stop,
+                auto_analyze,
+            } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = match hub.mutate_queue(|q| q.enqueue(label, spec, stop, auto_analyze))
+                {
+                    Ok((_, snapshot)) => {
+                        hub.notify_owner(OwnerCmd::QueueWake);
+                        ResponsePayload::Queue { snapshot }
+                    }
+                    Err(message) => ResponsePayload::Error { message },
+                };
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::QueueRemove { request_id, id } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = match hub.mutate_queue(|q| q.remove(id)) {
+                    Ok((_, snapshot)) => {
+                        hub.clear_abort_if_not_switching(&snapshot);
+                        ResponsePayload::Queue { snapshot }
+                    }
+                    Err(message) => ResponsePayload::Error { message },
+                };
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::QueueMove {
+                request_id,
+                id,
+                delta,
+            } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = match hub.mutate_queue(|q| q.move_item(id, delta)) {
+                    Ok((_, snapshot)) => {
+                        hub.clear_abort_if_not_switching(&snapshot);
+                        if snapshot.is_yielding() {
+                            hub.notify_owner(OwnerCmd::QueueCheckYield);
+                        } else if snapshot.running_id().is_none()
+                            && snapshot.has_runnable_queued_in_window()
+                        {
+                            hub.notify_owner(OwnerCmd::QueueWake);
+                        }
+                        ResponsePayload::Queue { snapshot }
+                    }
+                    Err(message) => ResponsePayload::Error { message },
+                };
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::QueueCancelYield { request_id } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = match hub.mutate_queue(|q| q.cancel_yield()) {
+                    Ok((_, snapshot)) => {
+                        hub.clear_abort_if_not_switching(&snapshot);
+                        ResponsePayload::Queue { snapshot }
+                    }
+                    Err(message) => ResponsePayload::Error { message },
+                };
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::QueueSwitchNow { request_id } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let snapshot = hub.queue_snapshot();
+                if !snapshot.is_yielding()
+                    && !snapshot.is_slice_due()
+                    && !hub.skip_active_requested.load(Ordering::Relaxed)
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message:
+                                "No switch pending — reorder, pause, or end the live job first"
+                                    .into(),
+                        },
+                    );
+                    continue;
+                }
+                hub.abort_generation_requested
+                    .store(true, Ordering::Release);
+                hub.wake_workers();
+                hub.notify_owner(OwnerCmd::QueueCheckYield);
+                send_response(&tx, request_id, ResponsePayload::Queue { snapshot });
+            }
+            ClientMsg::QueueSkipActive { request_id } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                hub.skip_active_requested.store(true, Ordering::Relaxed);
+                let is_scoring = hub.state.lock().unwrap().scoring_generation.is_some();
+                if is_scoring {
+                    hub.set_state(RemoteRunState::Stopping, None, false);
+                }
+                hub.notify_owner(OwnerCmd::QueueSkip);
+                send_response(
+                    &tx,
+                    request_id,
+                    ResponsePayload::Queue {
+                        snapshot: hub.queue_snapshot(),
+                    },
+                );
+            }
+            ClientMsg::QueueSetPauseAfterCurrent {
+                request_id,
+                pause_after_current,
+            } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = match hub.mutate_queue(|q| {
+                    q.pause_after_current = pause_after_current;
+                    Ok(())
+                }) {
+                    Ok((_, snapshot)) => {
+                        if !pause_after_current {
+                            hub.notify_owner(OwnerCmd::QueueWake);
+                        }
+                        ResponsePayload::Queue { snapshot }
+                    }
+                    Err(message) => ResponsePayload::Error { message },
+                };
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::QueueSetSchedule {
+                request_id,
+                active_slots,
+                slice_seconds,
+            } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload =
+                    match hub.mutate_queue(|q| q.set_schedule(active_slots, slice_seconds)) {
+                        Ok((_, snapshot)) => {
+                            hub.clear_abort_if_not_switching(&snapshot);
+                            if snapshot.is_yielding() {
+                                hub.notify_owner(OwnerCmd::QueueCheckYield);
+                            } else if snapshot.running_id().is_none()
+                                && snapshot.has_runnable_queued_in_window()
+                            {
+                                hub.notify_owner(OwnerCmd::QueueWake);
+                            }
+                            ResponsePayload::Queue { snapshot }
+                        }
+                        Err(message) => ResponsePayload::Error { message },
+                    };
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::QueueSetJobPaused {
+                request_id,
+                id,
+                paused,
+            } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = match hub.mutate_queue(|q| q.set_job_paused(id, paused)) {
+                    Ok((_, snapshot)) => {
+                        hub.clear_abort_if_not_switching(&snapshot);
+                        if snapshot.is_yielding() {
+                            hub.notify_owner(OwnerCmd::QueueCheckYield);
+                        } else if !paused
+                            && snapshot.running_id().is_none()
+                            && snapshot.has_runnable_queued_in_window()
+                        {
+                            hub.notify_owner(OwnerCmd::QueueWake);
+                        }
+                        ResponsePayload::Queue { snapshot }
+                    }
+                    Err(message) => ResponsePayload::Error { message },
+                };
+                send_response(&tx, request_id, payload);
+            }
+            ClientMsg::QueueClear { request_id } => {
+                let (target, _) = hub.client_target_and_dir(client_id);
+                if !hub
+                    .capabilities_for_target(&target, client_read_only)
+                    .can_queue
+                {
+                    send_response(
+                        &tx,
+                        request_id,
+                        ResponsePayload::Error {
+                            message: "Queue mutations are disabled on this connection".into(),
+                        },
+                    );
+                    continue;
+                }
+                let payload = match hub.mutate_queue(|q| {
+                    q.clear_queued();
+                    Ok(())
+                }) {
+                    Ok((_, snapshot)) => {
+                        hub.clear_abort_if_not_switching(&snapshot);
+                        ResponsePayload::Queue { snapshot }
+                    }
+                    Err(message) => ResponsePayload::Error { message },
+                };
+                send_response(&tx, request_id, payload);
+            }
         }
     }
     let _ = tx.try_send(Outbound::Close);
@@ -1974,9 +2411,16 @@ impl AttachedServer {
             can_start_run: false,
             can_control_lifecycle: true,
             can_edit: true,
+            can_queue: false,
         };
-        let hub =
-            RemoteHub::new_managed(host_name, capabilities, options.read_only, Vec::new(), None);
+        let hub = RemoteHub::new_managed(
+            host_name,
+            capabilities,
+            options.read_only,
+            Vec::new(),
+            None,
+            None,
+        );
         let net = NetworkRuntime::start(&hub, &options)?;
         Ok(Self { hub, net })
     }
@@ -2070,6 +2514,7 @@ impl ManagedServer {
             can_start_run: true,
             can_control_lifecycle: true,
             can_edit: true,
+            can_queue: true,
         };
         let (owner_tx, owner_rx) = mpsc::channel();
         // Scan `root` (for past same-build `run-*` sessions) plus any `--watch-dir` folders.
@@ -2080,6 +2525,7 @@ impl ManagedServer {
             capabilities,
             options.serve.read_only,
             watch_paths,
+            Some(options.root.clone()),
             Some(owner_tx),
         );
         let mut initial_catalog = RunCatalog::new();
@@ -2124,6 +2570,10 @@ impl ManagedServer {
 
     pub fn shutdown(mut self) {
         self.hub.stop.store(true, Ordering::Relaxed);
+        self.hub
+            .abort_generation_requested
+            .store(true, Ordering::Release);
+        self.hub.wake_workers();
         if let Some(tx) = self.hub.owner_tx.lock().unwrap().take() {
             let _ = tx.send(OwnerCmd::Shutdown);
         }
@@ -2137,6 +2587,10 @@ impl ManagedServer {
 impl Drop for ManagedServer {
     fn drop(&mut self) {
         self.hub.stop.store(true, Ordering::Relaxed);
+        self.hub
+            .abort_generation_requested
+            .store(true, Ordering::Release);
+        self.hub.wake_workers();
         if let Some(tx) = self.hub.owner_tx.lock().unwrap().take() {
             let _ = tx.send(OwnerCmd::Shutdown);
         }
@@ -2155,13 +2609,87 @@ fn managed_owner_loop(
     commands: Receiver<OwnerCmd>,
 ) {
     let pointer = root.join("last-run");
+    let default_workers = default_config.workers;
     delete_stale_runs(&root);
 
     let mut active: Option<Trainer> = None;
     let mut directory: Option<PathBuf> = None;
+    let mut active_queue_id: Option<u64> = None;
     let mut running = false;
+    let mut slice_elapsed_f64: f64 = 0.0;
 
-    if let Ok(id) = fs::read_to_string(&pointer) {
+    // 1. Power-outage / restart recovery: if queue.json recorded an active job,
+    // resume that exact run first (failing fast and moving on if its build no
+    // longer matches).
+    if let Some(qid) = hub.queue_snapshot().running_id() {
+        let q = hub.queue_snapshot();
+        if let Some(item) = q.item(qid).cloned() {
+            let resolved = item
+                .run_dir_name
+                .as_deref()
+                .and_then(|name| resolve_queue_run_dir(&hub, &root, &q, name));
+            match resolved
+                .ok_or_else(|| "Queued run directory no longer exists".to_string())
+                .and_then(Trainer::resume)
+            {
+                Ok(trainer) => {
+                    let path = trainer.directory().to_path_buf();
+                    let complete = trainer.completed() >= trainer.effective_generations();
+                    if complete {
+                        drop(trainer);
+                        let report_path = item
+                            .auto_analyze
+                            .then(|| run_auto_analyze(&root, &path, &item))
+                            .flatten();
+                        let _ = hub.mutate_queue(|q| {
+                            q.mark_finished(
+                                qid,
+                                QueueJobStatus::Completed,
+                                Some("Already completed on disk".into()),
+                                report_path,
+                            );
+                            Ok(())
+                        });
+                    } else {
+                        let initial_state = if auto_start {
+                            RemoteRunState::Running
+                        } else {
+                            RemoteRunState::Paused
+                        };
+                        if let Err(err) = hub.set_loaded_trainer(&trainer, initial_state) {
+                            hub.set_state(RemoteRunState::Failed, Some(err.clone()), true);
+                            let _ = hub.mutate_queue(|q| {
+                                q.mark_finished(qid, QueueJobStatus::Failed, Some(err), None);
+                                Ok(())
+                            });
+                        } else {
+                            directory = Some(path);
+                            active = Some(trainer);
+                            active_queue_id = Some(qid);
+                            running = auto_start;
+                            slice_elapsed_f64 = q.current_slice_elapsed_seconds as f64;
+                        }
+                    }
+                }
+                Err(err) => {
+                    let _ = hub.mutate_queue(|q| {
+                        q.mark_finished(
+                            qid,
+                            QueueJobStatus::Failed,
+                            Some(format!("Could not recover active job: {err}")),
+                            None,
+                        );
+                        Ok(())
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Otherwise restore `last-run` as before.
+    if active.is_none()
+        && let Ok(id) = fs::read_to_string(&pointer)
+    {
         let trimmed = id.trim();
         if Path::new(trimmed).components().count() == 1
             && trimmed.starts_with("run-")
@@ -2199,12 +2727,59 @@ fn managed_owner_loop(
         }
     }
 
-    if directory.is_none() && auto_start {
-        match create_managed_run(&root, &pointer, default_config, Vec::new()) {
+    // 3. If idle and queued jobs are waiting in the active window, launch one.
+    if active.is_none()
+        && auto_start
+        && launch_next_queued(
+            &hub,
+            &root,
+            &pointer,
+            default_workers,
+            &mut active,
+            &mut directory,
+            &mut active_queue_id,
+            &mut running,
+            &mut slice_elapsed_f64,
+            0,
+            false,
+        )
+    {
+        // Started directly from queue.
+    } else if directory.is_none()
+        && active.is_none()
+        && auto_start
+        && hub.queue_snapshot().queued_count() == 0
+    {
+        let auto_cfg = default_config;
+        match create_managed_run(&root, &pointer, auto_cfg.clone(), Vec::new()) {
             Ok((trainer, path)) => {
                 if let Err(err) = hub.set_loaded_trainer(&trainer, RemoteRunState::Running) {
                     hub.set_state(RemoteRunState::Failed, Some(err), true);
                 } else {
+                    let dir_name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("run")
+                        .to_string();
+                    let tier = trainer_active_tier(&trainer);
+                    if let Ok((qid, _)) = hub.mutate_queue(|q| {
+                        q.insert_running_front(
+                            None,
+                            QueueJobSpec::Train {
+                                config: auto_cfg,
+                                seed: None,
+                            },
+                            QueueStopConditions::default(),
+                            false,
+                            trainer.config().task,
+                            dir_name,
+                            trainer.completed(),
+                            trainer.effective_generations(),
+                            tier,
+                        )
+                    }) {
+                        active_queue_id = Some(qid);
+                    }
                     directory = Some(path);
                     active = Some(trainer);
                     running = true;
@@ -2235,8 +2810,11 @@ fn managed_owner_loop(
             match cmd {
                 OwnerCmd::Shutdown => return,
                 OwnerCmd::Start {
-                    config,
+                    mut config,
+                    seed_source,
                     seeds,
+                    stop,
+                    auto_analyze,
                     reply,
                 } => {
                     if running {
@@ -2245,6 +2823,21 @@ fn managed_owner_loop(
                         ));
                         continue;
                     }
+                    if config.workers == 0 && default_workers > 0 {
+                        config.workers = default_workers;
+                    }
+                    if let Some(qid) = active_queue_id.take() {
+                        let _ = hub.mutate_queue(|q| {
+                            q.mark_finished(
+                                qid,
+                                QueueJobStatus::Cancelled,
+                                Some("Replaced by manual Start".into()),
+                                None,
+                            );
+                            Ok(())
+                        });
+                    }
+                    let spec_cfg = config.clone();
                     let res = config
                         .validate()
                         .and_then(|()| create_managed_run(&root, &pointer, config, seeds))
@@ -2254,9 +2847,36 @@ fn managed_owner_loop(
                         });
                     match res {
                         Ok((trainer, path)) => {
+                            let dir_name = path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("run")
+                                .to_string();
+                            let tier = trainer_active_tier(&trainer);
+                            if let Ok((qid, _)) = hub.mutate_queue(|q| {
+                                q.insert_running_front(
+                                    None,
+                                    QueueJobSpec::Train {
+                                        config: spec_cfg,
+                                        seed: seed_source,
+                                    },
+                                    stop,
+                                    auto_analyze,
+                                    trainer.config().task,
+                                    dir_name,
+                                    trainer.completed(),
+                                    trainer.effective_generations(),
+                                    tier,
+                                )
+                            }) {
+                                active_queue_id = Some(qid);
+                            }
+                            hub.abort_generation_requested
+                                .store(false, Ordering::Release);
                             active = Some(trainer);
                             directory = Some(path);
                             running = true;
+                            slice_elapsed_f64 = 0.0;
                             let _ = reply.send(Ok(()));
                         }
                         Err(err) => {
@@ -2271,6 +2891,17 @@ fn managed_owner_loop(
                         .is_some_and(|t| t.completed() >= t.effective_generations());
                     if complete {
                         active = None;
+                        if let Some(qid) = active_queue_id.take() {
+                            finish_queue_item(
+                                &hub,
+                                &root,
+                                qid,
+                                directory.as_deref(),
+                                QueueJobStatus::Completed,
+                                "Completed".into(),
+                                true,
+                            );
+                        }
                         hub.set_state(RemoteRunState::Completed, None, true);
                     } else if active.is_some() || directory.is_some() {
                         hub.set_state(RemoteRunState::Paused, None, true);
@@ -2279,10 +2910,37 @@ fn managed_owner_loop(
                 }
                 OwnerCmd::Stop { reply } => {
                     running = false;
+                    hub.skip_active_requested.store(false, Ordering::Relaxed);
+                    hub.abort_generation_requested
+                        .store(false, Ordering::Release);
                     let complete = active
                         .as_ref()
                         .is_some_and(|t| t.completed() >= t.effective_generations());
                     active = None;
+                    if let Some(qid) = active_queue_id.take() {
+                        let (status, reason) = if complete {
+                            (QueueJobStatus::Completed, "Completed".to_string())
+                        } else {
+                            (QueueJobStatus::Cancelled, "Stopped by user".to_string())
+                        };
+                        finish_queue_item(
+                            &hub,
+                            &root,
+                            qid,
+                            directory.as_deref(),
+                            status,
+                            reason,
+                            complete,
+                        );
+                    }
+                    // Halting manually pauses queue draining so the next queued
+                    // job does not start unexpectedly right after Stop.
+                    if hub.queue_snapshot().queued_count() > 0 {
+                        let _ = hub.mutate_queue(|q| {
+                            q.pause_after_current = true;
+                            Ok(())
+                        });
+                    }
                     if complete {
                         hub.set_state(RemoteRunState::Completed, None, true);
                     } else if directory.is_some() {
@@ -2291,9 +2949,38 @@ fn managed_owner_loop(
                     let _ = reply.send(Ok(()));
                 }
                 OwnerCmd::Resume { reply } => {
-                    if active.is_none()
-                        && let Some(path) = &directory
-                    {
+                    if active.is_some() {
+                        running = true;
+                        hub.set_state(RemoteRunState::Running, None, false);
+                        let _ = reply.send(Ok(()));
+                    } else if hub.queue_snapshot().queued_count() > 0 {
+                        let _ = hub.mutate_queue(|q| {
+                            q.pause_after_current = false;
+                            Ok(())
+                        });
+                        if launch_next_queued(
+                            &hub,
+                            &root,
+                            &pointer,
+                            default_workers,
+                            &mut active,
+                            &mut directory,
+                            &mut active_queue_id,
+                            &mut running,
+                            &mut slice_elapsed_f64,
+                            0,
+                            false,
+                        ) {
+                            let _ = reply.send(Ok(()));
+                        } else if !hub.queue_snapshot().has_runnable_queued_in_window() {
+                            let _ = reply.send(Err(
+                                "All jobs in the active window are paused or waiting on dependencies"
+                                    .into(),
+                            ));
+                        } else {
+                            let _ = reply.send(Err("No queued run could be started".into()));
+                        }
+                    } else if let Some(path) = directory.clone() {
                         match Trainer::resume(path.clone()) {
                             Ok(trainer) => {
                                 if let Err(err) =
@@ -2302,25 +2989,161 @@ fn managed_owner_loop(
                                     let _ = reply.send(Err(err));
                                     continue;
                                 }
+                                let dir_name = path
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("run")
+                                    .to_string();
+                                let tier = trainer_active_tier(&trainer);
+                                if let Ok((qid, _)) = hub.mutate_queue(|q| {
+                                    q.insert_running_front(
+                                        None,
+                                        QueueJobSpec::Resume {
+                                            run_name: dir_name.clone(),
+                                            target_generations: None,
+                                            add_generations: None,
+                                        },
+                                        QueueStopConditions::default(),
+                                        false,
+                                        trainer.config().task,
+                                        dir_name,
+                                        trainer.completed(),
+                                        trainer.effective_generations(),
+                                        tier,
+                                    )
+                                }) {
+                                    active_queue_id = Some(qid);
+                                }
+                                hub.abort_generation_requested
+                                    .store(false, Ordering::Release);
                                 active = Some(trainer);
+                                running = true;
+                                let _ = reply.send(Ok(()));
                             }
                             Err(err) => {
                                 hub.set_state(RemoteRunState::Failed, Some(err.clone()), true);
                                 let _ = reply.send(Err(err));
-                                continue;
                             }
                         }
-                    }
-                    if active.is_some() {
-                        running = true;
-                        hub.set_state(RemoteRunState::Running, None, false);
-                        let _ = reply.send(Ok(()));
                     } else {
                         let _ = reply.send(Err("No saved run to resume".into()));
                     }
                 }
+                OwnerCmd::QueueWake => {
+                    if !running && active.is_none() {
+                        launch_next_queued(
+                            &hub,
+                            &root,
+                            &pointer,
+                            default_workers,
+                            &mut active,
+                            &mut directory,
+                            &mut active_queue_id,
+                            &mut running,
+                            &mut slice_elapsed_f64,
+                            0,
+                            false,
+                        );
+                    }
+                }
+                OwnerCmd::QueueCheckYield => {
+                    if !running && active.is_some() && hub.queue_snapshot().is_yielding() {
+                        hub.abort_generation_requested
+                            .store(false, Ordering::Release);
+                        active = None;
+                        directory = None;
+                        slice_elapsed_f64 = 0.0;
+                        if let Some(qid) = active_queue_id.take() {
+                            let _ = hub.mutate_queue(|q| {
+                                q.park_running(qid);
+                                Ok(())
+                            });
+                        }
+                        hub.set_state(RemoteRunState::Paused, None, true);
+                    }
+                }
+                OwnerCmd::QueueSkip => {
+                    // Only skip if the post-generation check has not already
+                    // consumed this skip request (prevents double-skipping).
+                    if !hub.skip_active_requested.swap(false, Ordering::Relaxed) {
+                        continue;
+                    }
+                    hub.abort_generation_requested
+                        .store(false, Ordering::Release);
+                    let had_active = active.take().is_some();
+                    running = false;
+                    slice_elapsed_f64 = 0.0;
+                    let start_slot = active_queue_id.map_or(0, |qid| {
+                        hub.queue_snapshot().rotation_start_slot_after_finish(qid)
+                    });
+                    if let Some(qid) = active_queue_id.take() {
+                        finish_queue_item(
+                            &hub,
+                            &root,
+                            qid,
+                            directory.as_deref(),
+                            QueueJobStatus::Skipped,
+                            "Ended by user".into(),
+                            false,
+                        );
+                    }
+                    if !launch_next_queued(
+                        &hub,
+                        &root,
+                        &pointer,
+                        default_workers,
+                        &mut active,
+                        &mut directory,
+                        &mut active_queue_id,
+                        &mut running,
+                        &mut slice_elapsed_f64,
+                        start_slot,
+                        false,
+                    ) && had_active
+                    {
+                        hub.set_state(RemoteRunState::Stopped, None, true);
+                    }
+                }
             }
             continue;
+        }
+
+        // Honor a pending yield (pause or pushed outside active window) or
+        // expired wall-clock time slice before starting the next generation so
+        // no extra generation is wasted after startup recovery or quick swaps.
+        if running && active.is_some() && active_queue_id.is_some() {
+            let snap = hub.queue_snapshot();
+            if snap.is_yielding() || snap.is_slice_due() {
+                hub.abort_generation_requested
+                    .store(false, Ordering::Release);
+                running = false;
+                active = None;
+                slice_elapsed_f64 = 0.0;
+                let start_slot =
+                    active_queue_id.map_or(0, |qid| snap.rotation_start_slot_after_park(qid));
+                if let Some(qid) = active_queue_id.take() {
+                    let _ = hub.mutate_queue(|q| {
+                        q.park_running(qid);
+                        Ok(())
+                    });
+                }
+                if !launch_next_queued(
+                    &hub,
+                    &root,
+                    &pointer,
+                    default_workers,
+                    &mut active,
+                    &mut directory,
+                    &mut active_queue_id,
+                    &mut running,
+                    &mut slice_elapsed_f64,
+                    start_slot,
+                    true,
+                ) {
+                    hub.set_state(RemoteRunState::Paused, None, true);
+                }
+                continue;
+            }
         }
 
         let Some(trainer) = active.as_mut() else {
@@ -2330,25 +3153,568 @@ fn managed_owner_loop(
         if trainer.completed() >= trainer.effective_generations() {
             running = false;
             active = None;
-            hub.set_state(RemoteRunState::Completed, None, true);
+            slice_elapsed_f64 = 0.0;
+            let start_slot = active_queue_id.map_or(0, |qid| {
+                hub.queue_snapshot().rotation_start_slot_after_finish(qid)
+            });
+            if let Some(qid) = active_queue_id.take() {
+                finish_queue_item(
+                    &hub,
+                    &root,
+                    qid,
+                    directory.as_deref(),
+                    QueueJobStatus::Completed,
+                    "Completed".into(),
+                    true,
+                );
+            }
+            if !launch_next_queued(
+                &hub,
+                &root,
+                &pointer,
+                default_workers,
+                &mut active,
+                &mut directory,
+                &mut active_queue_id,
+                &mut running,
+                &mut slice_elapsed_f64,
+                start_slot,
+                false,
+            ) {
+                hub.set_state(RemoteRunState::Completed, None, true);
+            }
             continue;
         }
 
         let workers = trainer.worker_control();
         let scoring_hub = Arc::clone(&hub);
-        match trainer.run_generation_live(|generation, settings, latest| {
-            scoring_hub.on_scoring(generation, settings.clone(), workers.clone(), latest);
-        }) {
-            Ok(generation) => {
+        match trainer.run_generation_live_cancellable(
+            &hub.abort_generation_requested,
+            |generation, settings, latest| {
+                scoring_hub.on_scoring(generation, settings.clone(), workers.clone(), latest);
+            },
+        ) {
+            Ok(Some(generation)) => {
                 hub.on_finished(&generation);
+                let completed = trainer.completed();
+                let effective_gens = trainer.effective_generations();
+                let since_improvement = generation
+                    .generation
+                    .saturating_sub(generation.champion.generation);
+                let elapsed_add = generation.elapsed_seconds.max(0.0).round() as u64;
+                slice_elapsed_f64 += generation.elapsed_seconds.max(0.0);
+                let slice_elapsed_secs = slice_elapsed_f64.floor() as u64;
+                let tier = generation.curriculum_tier;
+
+                if let Some(qid) = active_queue_id {
+                    let updated = hub.mutate_queue(|q| {
+                        q.update_progress(qid, completed, effective_gens, elapsed_add, tier);
+                        q.set_current_slice_elapsed(slice_elapsed_secs);
+                        Ok(())
+                    });
+                    let skip_now = hub.skip_active_requested.swap(false, Ordering::Relaxed);
+                    let stop_decision = if skip_now {
+                        Some((QueueJobStatus::Skipped, "Ended by user".to_string()))
+                    } else if let Ok((_, snap)) = updated {
+                        snap.item(qid).and_then(|item| {
+                            evaluate_stop_reason(
+                                item,
+                                completed,
+                                effective_gens,
+                                since_improvement,
+                                tier,
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some((status, reason)) = stop_decision {
+                        hub.abort_generation_requested
+                            .store(false, Ordering::Release);
+                        running = false;
+                        active = None;
+                        active_queue_id = None;
+                        slice_elapsed_f64 = 0.0;
+                        let start_slot = hub.queue_snapshot().rotation_start_slot_after_finish(qid);
+                        finish_queue_item(
+                            &hub,
+                            &root,
+                            qid,
+                            directory.as_deref(),
+                            status,
+                            reason,
+                            matches!(
+                                status,
+                                QueueJobStatus::Completed | QueueJobStatus::StoppedEarly
+                            ),
+                        );
+                        if !launch_next_queued(
+                            &hub,
+                            &root,
+                            &pointer,
+                            default_workers,
+                            &mut active,
+                            &mut directory,
+                            &mut active_queue_id,
+                            &mut running,
+                            &mut slice_elapsed_f64,
+                            start_slot,
+                            false,
+                        ) {
+                            let final_state = match status {
+                                QueueJobStatus::Completed | QueueJobStatus::StoppedEarly => {
+                                    RemoteRunState::Completed
+                                }
+                                QueueJobStatus::Failed => RemoteRunState::Failed,
+                                _ => RemoteRunState::Stopped,
+                            };
+                            hub.set_state(final_state, None, true);
+                        }
+                    } else {
+                        let snap = hub.queue_snapshot();
+                        if snap.is_yielding() || snap.is_slice_due() {
+                            hub.abort_generation_requested
+                                .store(false, Ordering::Release);
+                            running = false;
+                            active = None;
+                            active_queue_id = None;
+                            slice_elapsed_f64 = 0.0;
+                            let start_slot = snap.rotation_start_slot_after_park(qid);
+                            let _ = hub.mutate_queue(|q| {
+                                q.park_running(qid);
+                                Ok(())
+                            });
+                            if !launch_next_queued(
+                                &hub,
+                                &root,
+                                &pointer,
+                                default_workers,
+                                &mut active,
+                                &mut directory,
+                                &mut active_queue_id,
+                                &mut running,
+                                &mut slice_elapsed_f64,
+                                start_slot,
+                                true,
+                            ) {
+                                hub.set_state(RemoteRunState::Paused, None, true);
+                            }
+                        }
+                    }
+                } else {
+                    let skip_now = hub.skip_active_requested.swap(false, Ordering::Relaxed);
+                    if skip_now || completed >= effective_gens {
+                        hub.abort_generation_requested
+                            .store(false, Ordering::Release);
+                        running = false;
+                        active = None;
+                        slice_elapsed_f64 = 0.0;
+                        if !launch_next_queued(
+                            &hub,
+                            &root,
+                            &pointer,
+                            default_workers,
+                            &mut active,
+                            &mut directory,
+                            &mut active_queue_id,
+                            &mut running,
+                            &mut slice_elapsed_f64,
+                            0,
+                            false,
+                        ) {
+                            let final_state = if skip_now {
+                                RemoteRunState::Stopped
+                            } else {
+                                RemoteRunState::Completed
+                            };
+                            hub.set_state(final_state, None, true);
+                        }
+                    }
+                }
+            }
+            Ok(None) => {
+                hub.abort_generation_requested
+                    .store(false, Ordering::Release);
+                hub.on_generation_aborted();
+                if hub.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let skip_now = hub.skip_active_requested.swap(false, Ordering::Relaxed);
+                if skip_now {
+                    running = false;
+                    active = None;
+                    slice_elapsed_f64 = 0.0;
+                    let start_slot = active_queue_id.map_or(0, |qid| {
+                        hub.queue_snapshot().rotation_start_slot_after_finish(qid)
+                    });
+                    if let Some(qid) = active_queue_id.take() {
+                        finish_queue_item(
+                            &hub,
+                            &root,
+                            qid,
+                            directory.as_deref(),
+                            QueueJobStatus::Skipped,
+                            "Ended by user".into(),
+                            false,
+                        );
+                    }
+                    if !launch_next_queued(
+                        &hub,
+                        &root,
+                        &pointer,
+                        default_workers,
+                        &mut active,
+                        &mut directory,
+                        &mut active_queue_id,
+                        &mut running,
+                        &mut slice_elapsed_f64,
+                        start_slot,
+                        false,
+                    ) {
+                        hub.set_state(RemoteRunState::Stopped, None, true);
+                    }
+                } else {
+                    let snap = hub.queue_snapshot();
+                    if (snap.is_yielding() || snap.is_slice_due())
+                        && let Some(qid) = active_queue_id.take()
+                    {
+                        running = false;
+                        active = None;
+                        slice_elapsed_f64 = 0.0;
+                        let start_slot = snap.rotation_start_slot_after_park(qid);
+                        let _ = hub.mutate_queue(|q| {
+                            q.park_running(qid);
+                            Ok(())
+                        });
+                        if !launch_next_queued(
+                            &hub,
+                            &root,
+                            &pointer,
+                            default_workers,
+                            &mut active,
+                            &mut directory,
+                            &mut active_queue_id,
+                            &mut running,
+                            &mut slice_elapsed_f64,
+                            start_slot,
+                            true,
+                        ) {
+                            hub.set_state(RemoteRunState::Paused, None, true);
+                        }
+                    }
+                }
             }
             Err(err) => {
+                hub.abort_generation_requested
+                    .store(false, Ordering::Release);
                 running = false;
                 active = None;
-                hub.set_state(RemoteRunState::Failed, Some(err), true);
+                slice_elapsed_f64 = 0.0;
+                if let Some(qid) = active_queue_id.take() {
+                    let start_slot = hub.queue_snapshot().rotation_start_slot_after_finish(qid);
+                    finish_queue_item(
+                        &hub,
+                        &root,
+                        qid,
+                        directory.as_deref(),
+                        QueueJobStatus::Failed,
+                        err.clone(),
+                        false,
+                    );
+                    if !launch_next_queued(
+                        &hub,
+                        &root,
+                        &pointer,
+                        default_workers,
+                        &mut active,
+                        &mut directory,
+                        &mut active_queue_id,
+                        &mut running,
+                        &mut slice_elapsed_f64,
+                        start_slot,
+                        false,
+                    ) {
+                        hub.set_state(RemoteRunState::Failed, Some(err), true);
+                    }
+                } else {
+                    hub.set_state(RemoteRunState::Failed, Some(err), true);
+                }
             }
         }
     }
+}
+
+fn trainer_active_tier(trainer: &Trainer) -> Option<u8> {
+    trainer
+        .latest()
+        .and_then(|g| g.curriculum_tier)
+        .or_else(|| {
+            trainer
+                .config()
+                .case_mix
+                .first()
+                .and_then(|p| p.curriculum_tier())
+        })
+}
+
+fn finish_queue_item(
+    hub: &Arc<RemoteHub>,
+    root: &Path,
+    qid: u64,
+    run_dir: Option<&Path>,
+    status: QueueJobStatus,
+    reason: String,
+    allow_analyze: bool,
+) {
+    let report_path = if allow_analyze
+        && let Some(dir) = run_dir
+        && let Some(item) = hub.queue_snapshot().item(qid).cloned()
+        && item.auto_analyze
+    {
+        run_auto_analyze(root, dir, &item)
+    } else {
+        None
+    };
+    let _ = hub.mutate_queue(|q| {
+        q.mark_finished(qid, status, Some(reason), report_path);
+        Ok(())
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_next_queued(
+    hub: &Arc<RemoteHub>,
+    root: &Path,
+    pointer: &Path,
+    default_workers: usize,
+    active: &mut Option<Trainer>,
+    directory: &mut Option<PathBuf>,
+    active_queue_id: &mut Option<u64>,
+    running: &mut bool,
+    slice_elapsed_f64: &mut f64,
+    start_slot: usize,
+    bypass_pause: bool,
+) -> bool {
+    while !hub.stop.load(Ordering::Relaxed) {
+        let q = hub.queue_snapshot();
+        if q.pause_after_current && !bypass_pause {
+            return false;
+        }
+        let Some(qid) = q.next_runnable_in_window(start_slot) else {
+            return false;
+        };
+        let Some(item) = q.item(qid).cloned() else {
+            return false;
+        };
+        match start_queue_item(hub, root, pointer, default_workers, &q, &item) {
+            Ok((trainer, path, dir_name)) => {
+                let task = trainer.config().task;
+                let completed = trainer.completed();
+                let target = trainer.effective_generations();
+                let tier = trainer_active_tier(&trainer);
+                if let Err(err) = hub.set_loaded_trainer(&trainer, RemoteRunState::Running) {
+                    let _ = hub.mutate_queue(|q| {
+                        q.mark_finished(qid, QueueJobStatus::Failed, Some(err), None);
+                        Ok(())
+                    });
+                    continue;
+                }
+                hub.abort_generation_requested
+                    .store(false, Ordering::Release);
+                let _ = hub.mutate_queue(|q| {
+                    q.mark_running(qid, task, dir_name, completed, target, tier);
+                    Ok(())
+                });
+                *active = Some(trainer);
+                *directory = Some(path);
+                *active_queue_id = Some(qid);
+                *running = true;
+                *slice_elapsed_f64 = 0.0;
+                return true;
+            }
+            Err(err) => {
+                let _ = hub.mutate_queue(|q| {
+                    q.mark_finished(qid, QueueJobStatus::Failed, Some(err), None);
+                    Ok(())
+                });
+            }
+        }
+    }
+    false
+}
+
+fn start_queue_item(
+    hub: &Arc<RemoteHub>,
+    root: &Path,
+    pointer: &Path,
+    default_workers: usize,
+    queue: &QueueSnapshot,
+    item: &QueueItem,
+) -> Result<(Trainer, PathBuf, String), String> {
+    // If this job already started earlier and was parked/preempted by a reorder,
+    // resume its existing managed run directory in place instead of spawning a duplicate run.
+    if let Some(existing_name) = &item.run_dir_name {
+        let dir = resolve_queue_run_dir(hub, root, queue, existing_name)
+            .ok_or_else(|| format!("Parked run '{existing_name}' no longer exists"))?;
+        let trainer = Trainer::resume(dir.clone())?;
+        if trainer.completed() >= trainer.effective_generations() {
+            return Err(format!(
+                "Run '{existing_name}' already reached {} generations",
+                trainer.completed()
+            ));
+        }
+        let dir_name = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(existing_name)
+            .to_string();
+        if dir.parent() == Some(root) && dir_name.starts_with("run-") {
+            let _ = write_pointer(root, pointer, &dir_name);
+        }
+        return Ok((trainer, dir, dir_name));
+    }
+    match &item.spec {
+        QueueJobSpec::Train { config, seed } => {
+            let mut config = config.clone();
+            if config.workers == 0 && default_workers > 0 {
+                config.workers = default_workers;
+            }
+            config.validate()?;
+            let seeds = match seed {
+                None => Vec::new(),
+                Some(RunSeedSource::Run { run_name, mode }) => {
+                    let dir = resolve_queue_run_dir(hub, root, queue, run_name)
+                        .ok_or_else(|| format!("Seed run '{run_name}' not found"))?;
+                    let seed_data = Trainer::load_seed_from_run(&dir, *mode, config.population)?;
+                    Trainer::apply_run_seed_tier(&mut config, &seed_data, *mode);
+                    seed_data.genomes
+                }
+            };
+            let slug = safe_slug(&item.label);
+            let (trainer, path, dir_name) =
+                create_named_managed_run(root, pointer, &slug, config, seeds)?;
+            Ok((trainer, path, dir_name))
+        }
+        QueueJobSpec::Resume {
+            run_name,
+            target_generations,
+            add_generations,
+        } => {
+            let dir = resolve_queue_run_dir(hub, root, queue, run_name)
+                .ok_or_else(|| format!("Resume run '{run_name}' not found"))?;
+            let probe = Trainer::probe_run(&dir)?;
+            let desired = match (target_generations, add_generations) {
+                (Some(target), _) => Some(*target),
+                (None, Some(add)) => Some(
+                    probe
+                        .completed
+                        .saturating_add(*add)
+                        .min(crate::trainer::MAX_GENERATIONS),
+                ),
+                (None, None) => None,
+            };
+            if let Some(target) = desired {
+                let current_cap = probe
+                    .pending
+                    .as_ref()
+                    .map_or(probe.config.generations, |(c, _)| c.generations);
+                if target > current_cap {
+                    Trainer::try_modify_edit(&dir, |cfg| {
+                        cfg.generations = target;
+                        Ok(())
+                    })?;
+                }
+            }
+            let trainer = Trainer::resume(dir.clone())?;
+            if trainer.completed() >= trainer.effective_generations() {
+                return Err(format!(
+                    "Run '{run_name}' already reached {} generations",
+                    trainer.completed()
+                ));
+            }
+            let dir_name = dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(run_name)
+                .to_string();
+            // Update `last-run` pointer when resuming a managed run directly under `root`.
+            if dir.parent() == Some(root) && dir_name.starts_with("run-") {
+                let _ = write_pointer(root, pointer, &dir_name);
+            }
+            Ok((trainer, dir, dir_name))
+        }
+    }
+}
+
+fn resolve_queue_run_dir(
+    hub: &Arc<RemoteHub>,
+    root: &Path,
+    queue: &QueueSnapshot,
+    run_name: &str,
+) -> Option<PathBuf> {
+    let trimmed = run_name.trim();
+    if let Some(prior) = queue.resolve_prior_job_run_name(trimmed)
+        && let Some(dir) = resolve_direct_run_dir(hub, root, &prior)
+    {
+        return Some(dir);
+    }
+    resolve_direct_run_dir(hub, root, trimmed)
+}
+
+fn resolve_direct_run_dir(hub: &Arc<RemoteHub>, root: &Path, name: &str) -> Option<PathBuf> {
+    if let Some((dir, _)) = hub.resolve_named_run_dir(name)
+        && dir.is_dir()
+    {
+        return Some(dir);
+    }
+    let path = Path::new(name);
+    if path.is_absolute() && path.is_dir() {
+        return Some(path.to_path_buf());
+    }
+    if path.components().count() == 1 {
+        let candidate = root.join(name);
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn run_auto_analyze(root: &Path, run_dir: &Path, item: &QueueItem) -> Option<String> {
+    let reports_dir = root.join("reports");
+    if fs::create_dir_all(&reports_dir).is_err() {
+        return None;
+    }
+    let pool = EpisodePool::new(WorkerConfig::default()).ok();
+    let config = AnalysisConfig {
+        suite: AnalysisSuite::Auto,
+        seed: 1,
+        cases_per_pattern: 4,
+        population_sample: 12,
+        archive_points: 4,
+        untrained_count: 3,
+        probe_observations: 64,
+        include_lesions: true,
+    };
+    let report = match duck_analysis::analyze_runs(&[run_dir.to_path_buf()], &config, pool.as_ref())
+    {
+        Ok(report) => report,
+        Err(err) => {
+            eprintln!("Auto-analyze failed for queue job #{}: {err}", item.id);
+            return None;
+        }
+    };
+    let stem = format!("{}-q{}", safe_slug(&item.label), item.id);
+    let md_path = reports_dir.join(format!("{stem}.md"));
+    let json_path = reports_dir.join(format!("{stem}.json"));
+    let md = duck_analysis::format::render_markdown(&report);
+    if fs::write(&md_path, md).is_err() {
+        return None;
+    }
+    if let Ok(json) = serde_json::to_vec_pretty(&report) {
+        let _ = fs::write(&json_path, json);
+    }
+    Some(format!("reports/{stem}.md"))
 }
 
 fn delete_stale_runs(root: &Path) {
@@ -2360,6 +3726,13 @@ fn delete_stale_runs(root: &Path) {
             let _ = Trainer::delete_if_stale(&entry.path());
         }
     }
+}
+
+fn write_pointer(root: &Path, pointer: &Path, id: &str) -> Result<(), String> {
+    let mut latest = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
+    latest.write_all(id.as_bytes()).map_err(|e| e.to_string())?;
+    latest.persist(pointer).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn create_managed_run(
@@ -2380,8 +3753,36 @@ fn create_managed_run(
     } else {
         Trainer::seeded(config, path.clone(), seeds)?
     };
-    let mut latest = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
-    latest.write_all(id.as_bytes()).map_err(|e| e.to_string())?;
-    latest.persist(pointer).map_err(|e| e.to_string())?;
+    write_pointer(root, pointer, &id)?;
     Ok((trainer, path))
+}
+
+fn create_named_managed_run(
+    root: &Path,
+    pointer: &Path,
+    slug: &str,
+    config: TrainerConfig,
+    seeds: Vec<C3Genome>,
+) -> Result<(Trainer, PathBuf, String), String> {
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs();
+    let mut id = format!("run-{slug}-{secs}");
+    if root.join(&id).exists() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        id = format!("run-{slug}-{nanos}");
+    }
+    let path = root.join(&id);
+    let trainer = if seeds.is_empty() {
+        Trainer::new(config, path.clone())?
+    } else {
+        Trainer::seeded(config, path.clone(), seeds)?
+    };
+    write_pointer(root, pointer, &id)?;
+    Ok((trainer, path, id))
 }

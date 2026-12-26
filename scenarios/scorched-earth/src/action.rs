@@ -110,6 +110,17 @@ impl SeatControls {
     }
 }
 
+impl From<engine_common::brain_controls::TankControls> for SeatControls {
+    fn from(controls: engine_common::brain_controls::TankControls) -> Self {
+        Self {
+            drive: (f32::from(controls.drive_milli) / 1000.0).clamp(-1.0, 1.0),
+            aim: (f32::from(controls.aim_milli) / 1000.0).clamp(-1.0, 1.0),
+            power: (f32::from(controls.power_milli) / 1000.0).clamp(-1.0, 1.0),
+            fire: controls.fire,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ScorchedAction {
     Controls(Controls),

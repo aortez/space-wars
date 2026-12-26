@@ -207,6 +207,10 @@ fn masked_objects_do_not_affect_actions_and_inputs_are_checked() {
 fn observation() -> CreatureObservation {
     CreatureObservation {
         self_goal: [0.; CREATURE_SELF_FEATURES.len()],
+        crow_extras: [0.; CROW_EXTRA_FEATURES.len()],
+        tank_extras: [0.; TANK_EXTRA_FEATURES.len()],
+        spaceling_extras: [0.; SPACELING_EXTRA_FEATURES.len()],
+        ship_extras: [0.; SHIP_EXTRA_FEATURES.len()],
         geometry: PolicyGeometry {
             cells: vec![[0., 0.]; 1472],
             rays: vec![[0.; 4]; 128],
@@ -217,6 +221,125 @@ fn observation() -> CreatureObservation {
         objects: [[0.; 18]; OBJECT_CAPACITY],
         object_sources: [None; OBJECT_CAPACITY],
     }
+}
+
+#[test]
+fn crow_binding_genome_roundtrips_infers_and_respects_goal_lesion() {
+    let model = C3Genome::random_for_binding(19, 0, BrainBinding::crow());
+    assert_eq!(model.binding().profile, CROW_PROFILE);
+    assert_eq!(model.binding().senses, CROW_SENSES);
+    let bytes = model.to_json().unwrap();
+    let loaded = C3Genome::from_json(&bytes).unwrap();
+    assert_eq!(loaded.id(), model.id());
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::crow())
+            .is_ok()
+    );
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::duck())
+            .is_err()
+    );
+
+    let mut obs = observation();
+    obs.self_goal[0] = 0.6;
+    obs.crow_extras = [1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.4, -0.2, 0.0];
+    let mut state = C3State::default();
+    let intact = loaded.infer(&obs, &mut state).unwrap();
+    assert!(intact.iter().all(|v| (-1.0..=1.0).contains(v)));
+    let mut lesioned_state = C3State::default();
+    let no_goal = loaded
+        .infer_lesioned(&obs, &mut lesioned_state, C3Lesion::NoGoal)
+        .unwrap();
+    assert_ne!(intact, no_goal, "NoGoal lesion should alter crow output");
+}
+
+#[test]
+fn tank_binding_genome_roundtrips_infers_and_respects_goal_lesion() {
+    let model = C3Genome::random_for_binding(23, 0, BrainBinding::tank());
+    assert_eq!(model.binding().profile, TANK_PROFILE);
+    assert_eq!(model.binding().senses, TANK_SENSES);
+    let bytes = model.to_json().unwrap();
+    let loaded = C3Genome::from_json(&bytes).unwrap();
+    assert_eq!(loaded.id(), model.id());
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::tank())
+            .is_ok()
+    );
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::duck())
+            .is_err()
+    );
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::crow())
+            .is_err()
+    );
+
+    let mut obs = observation();
+    obs.self_goal[0] = 0.55;
+    obs.tank_extras = [
+        0.707, 0.707, 0.6, 1.0, 1.0, 0.8, 0.25, 0.0, 0.5, 0.0, 0.0, 1.0,
+    ];
+    let mut state = C3State::default();
+    let intact = loaded.infer(&obs, &mut state).unwrap();
+    assert!(intact.iter().all(|v| (-1.0..=1.0).contains(v)));
+    let mut lesioned_state = C3State::default();
+    let no_goal = loaded
+        .infer_lesioned(&obs, &mut lesioned_state, C3Lesion::NoGoal)
+        .unwrap();
+    assert_ne!(intact, no_goal, "NoGoal lesion should alter tank output");
+}
+
+#[test]
+fn spaceling_binding_genome_roundtrips_infers_and_respects_goal_lesion() {
+    let model = C3Genome::random_for_binding(29, 0, BrainBinding::spaceling());
+    assert_eq!(model.binding().profile, SPACELING_PROFILE);
+    assert_eq!(model.binding().senses, SPACELING_SENSES);
+    let bytes = model.to_json().unwrap();
+    let loaded = C3Genome::from_json(&bytes).unwrap();
+    assert_eq!(loaded.id(), model.id());
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::spaceling())
+            .is_ok()
+    );
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::duck())
+            .is_err()
+    );
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::tank())
+            .is_err()
+    );
+
+    let mut obs = observation();
+    obs.self_goal[0] = 0.45;
+    obs.spaceling_extras = [1.0, 0.0, 0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0];
+    let mut state = C3State::default();
+    let intact = loaded.infer(&obs, &mut state).unwrap();
+    assert!(intact.iter().all(|v| (-1.0..=1.0).contains(v)));
+    let mut lesioned_state = C3State::default();
+    let no_goal = loaded
+        .infer_lesioned(&obs, &mut lesioned_state, C3Lesion::NoGoal)
+        .unwrap();
+    assert_ne!(
+        intact, no_goal,
+        "NoGoal lesion should alter spaceling output"
+    );
 }
 
 #[test]
@@ -238,9 +361,13 @@ fn contributions_and_bias_reconstruct_every_inferred_action() {
     let mut inspect_state = C3State::default();
     let trace = model.inspect(&obs, &mut inspect_state).unwrap();
     let mut infer_state = C3State::default();
-    assert_eq!(trace.outputs, model.infer(&obs, &mut infer_state).unwrap());
+    assert_eq!(trace.action_count, 4);
+    assert_eq!(
+        trace.outputs4(),
+        model.infer(&obs, &mut infer_state).unwrap()
+    );
     assert_eq!(inspect_state, infer_state);
-    for (action, contributions) in trace.contributions.iter().enumerate() {
+    for (action, contributions) in trace.contributions[..trace.action_count].iter().enumerate() {
         assert!(contributions.iter().any(|v| *v < 0.));
         assert!(contributions.iter().any(|v| *v > 0.));
         assert_ne!(trace.biases[action], 0.);
@@ -1174,4 +1301,92 @@ fn soft_weight_decay_preserves_leak_logits_and_pulls_back_overgrown_actor() {
         rms_after < rms_before * 0.994,
         "expected overgrown actor RMS {rms_before} to shrink, got {rms_after}"
     );
+}
+
+#[test]
+fn ship_six_action_genome_round_trips_infers_inspects_mutates_and_lesions() {
+    use engine_common::brain_controls::{BodyProfile, ShipControls};
+
+    let ship = C3Genome::random_for_binding(77, 0, BrainBinding::ship());
+    assert_eq!(ship.action_count(), 6);
+    assert_eq!(
+        ship.file.weights["actor.weight"].shape,
+        vec![6, RECURRENT_UNITS]
+    );
+    assert_eq!(ship.file.weights["actor.bias"].shape, vec![6]);
+
+    // Round-trip JSON preserves identity and six-action contract.
+    let loaded = C3Genome::from_json(&ship.to_json().unwrap()).unwrap();
+    assert_eq!(loaded.id(), ship.id());
+    assert_eq!(loaded.action_count(), 6);
+
+    // 4-action `infer` rejects a 6-action ship genome, and `infer_ship` rejects a 4-action duck genome.
+    let mut obs = observation();
+    obs.self_goal[0] = 0.4;
+    obs.ship_extras[0] = 0.8; // goal_near_x
+    obs.ship_extras[9] = 1.0; // previous_cannon
+    obs.ship_extras[14] = 1.0; // weapons_free
+    obs.ship_extras[15] = 0.25; // fire_target_x
+    obs.geometry.cells[10] = [0.5, 0.25];
+    obs.objects[0][0] = 1.0;
+    assert!(ship.infer(&obs, &mut C3State::default()).is_err());
+    let duck = C3Genome::random(77, 0);
+    assert!(duck.infer_ship(&obs, &mut C3State::default()).is_err());
+
+    // `infer_ship`, `infer_actions`, and `inspect` agree across all 6 channels.
+    let mut s_infer = C3State::default();
+    let out = ship.infer_ship(&obs, &mut s_infer).unwrap();
+    let mut s_actions = C3State::default();
+    let (padded, count) = ship.infer_actions(&obs, &mut s_actions).unwrap();
+    assert_eq!(count, 6);
+    assert_eq!(padded, out);
+    assert_eq!(s_actions, s_infer);
+
+    let mut s_inspect = C3State::default();
+    let trace = ship.inspect(&obs, &mut s_inspect).unwrap();
+    assert_eq!(trace.action_count, 6);
+    assert_eq!(trace.outputs_slice(), &out[..]);
+    assert_eq!(s_inspect, s_infer);
+    for action in 0..6 {
+        let latent = trace.contributions[action]
+            .iter()
+            .fold(trace.biases[action], |sum, term| sum + term);
+        assert!((libm::tanhf(latent) - trace.outputs[action]).abs() < 1e-6);
+    }
+
+    // Decodes cleanly through ShipControls with zero invalid flag.
+    let decoded = ShipControls::decode(&out, &BodyProfile::ship());
+    assert!(!decoded.invalid);
+
+    // Ship-specific extras genuinely influence forward outputs.
+    let mut obs_alt = obs.clone();
+    obs_alt.ship_extras[15] = -0.9;
+    let out_alt = ship.infer_ship(&obs_alt, &mut C3State::default()).unwrap();
+    assert_ne!(out, out_alt);
+
+    // NoGoal and NoPrevCtrl lesions mask ship_extras channels properly.
+    let mut obs_nogoal = obs.clone();
+    C3Lesion::NoGoal.apply_observation(&mut obs_nogoal);
+    assert_eq!(obs_nogoal.ship_extras[0], 0.0);
+    assert_eq!(obs_nogoal.ship_extras[14], 0.0);
+    assert_eq!(obs_nogoal.ship_extras[15], 0.0);
+    let mut obs_noprev = obs.clone();
+    C3Lesion::NoPrevCtrl.apply_observation(&mut obs_noprev);
+    assert_eq!(obs_noprev.ship_extras[9], 0.0);
+    assert_eq!(obs_noprev.ship_extras[10], 0.0);
+
+    // Mutation arms (actor_row, coupled_unit, antithetic pair) and stats work on 6 rows.
+    let stats = ship.recurrent_unit_stats();
+    assert_eq!(stats.len(), RECURRENT_UNITS);
+    assert!(stats.iter().all(|&(_, rms)| rms.is_finite() && rms > 0.0));
+    let mut draws = EvolutionDraws::new(77, 1, 0, b"ship-mut");
+    let head = ship.mutated_actor_row(&mut draws, 0.1).unwrap();
+    assert_eq!(head.action_count(), 6);
+    assert_ne!(head.id(), ship.id());
+    let coupled = ship.mutated_recurrent_unit(&mut draws, 0.1).unwrap();
+    assert_eq!(coupled.action_count(), 6);
+    let (plus, minus, eps) = ship.mutated_antithetic_pair(&mut draws, 0.05).unwrap();
+    assert_eq!(plus.action_count(), 6);
+    assert_eq!(minus.action_count(), 6);
+    assert_eq!(eps.len(), ship.parameter_count());
 }

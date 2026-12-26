@@ -140,6 +140,10 @@ component SensoryDriversCard inherits Rectangle {
 
 export component DuckBrainPanel inherits Rectangle {
     in property <string> identity;
+    in property <bool> is-crow: false;
+    in property <bool> is-tank: false;
+    in property <bool> is-spaceling: false;
+    in property <bool> is-ship: false;
     in property <string> action;
     in property <string> status;
     in property <image> polar;
@@ -394,7 +398,15 @@ export component DuckBrainPanel inherits Rectangle {
     Text {
         x: 10px; y: parent.height - root.footer-h; width: parent.width - 20px; height: root.footer-h - 1px;
         text: root.wide
-            ? "Teal + / Orange - · Timeline pins: Jump (teal) · Ledge (gold) · Leg (blue) · End (pink) · Click track to scrub"
+            ? (root.is-ship
+                ? "Teal + / Orange - · Timeline pins: Thrust (teal) · Swept (gold) · Goal (blue) · End (pink) · Click track to scrub"
+                : root.is-tank
+                ? "Teal + / Orange - · Timeline pins: Fire (teal) · Ready (gold) · Damage (blue) · End (pink) · Click track to scrub"
+                : root.is-crow
+                ? "Teal + / Orange - · Timeline pins: Flap (teal) · Flight (gold) · Leg (blue) · End (pink) · Click track to scrub"
+                : root.is-spaceling
+                ? "Teal + / Orange - · Timeline pins: Jump (teal) · Knocked (gold) · Leg (blue) · End (pink) · Click track to scrub"
+                : "Teal + / Orange - · Timeline pins: Jump (teal) · Ledge (gold) · Leg (blue) · End (pink) · Click track to scrub")
             : "Teal + / Orange - · Click timeline to scrub";
         color: #9db5c4; font-size: 9.5px; overflow: elide;
     }

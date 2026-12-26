@@ -260,6 +260,12 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
             invalid_decisions: 0,
             decision_ticks: spacewars_ai::c3::DECISION_TICKS,
             controls: vec![DuckControls::default()],
+            crow_controls: Vec::new(),
+            tank_controls: Vec::new(),
+            enemy_tank_controls: Vec::new(),
+            spaceling_controls: Vec::new(),
+            ship_controls: Vec::new(),
+            enemy_ship_controls: Vec::new(),
             behavior: None,
         };
         Replay {
@@ -1268,6 +1274,12 @@ fn pick_best_replay_prefers_active_primary_tier_over_higher_scoring_review_visit
             invalid_decisions: 0,
             decision_ticks: spacewars_ai::c3::DECISION_TICKS,
             controls: vec![DuckControls::default()],
+            crow_controls: Vec::new(),
+            tank_controls: Vec::new(),
+            enemy_tank_controls: Vec::new(),
+            spaceling_controls: Vec::new(),
+            ship_controls: Vec::new(),
+            enemy_ship_controls: Vec::new(),
             behavior: None,
         };
         Replay {
@@ -1376,38 +1388,44 @@ fn rebaseline_refreshes_best_replay_onto_new_tier_and_keeps_valid_record() {
 }
 
 #[test]
-fn spaceling_flat_task_trains_resumes_analyzes_and_supports_cross_body_evaluation() {
+fn spaceling_unified_curriculum_runs_resumes_validates_replays_and_analyzes() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().to_path_buf();
     let config = TrainerConfig {
         population: 4,
         tournament: 2,
+        islands: 2,
         generations: 2,
         cases_per_generation: 1,
         workers: 2,
-        ..TrainerConfig::spaceling_flat()
+        ..TrainerConfig::spaceling()
     };
-    assert_eq!(config.task, CreatureTask::SpacelingFlat);
+    assert_eq!(config.task, CreatureTask::Spaceling);
     let mut job = Trainer::new(config, dir.clone()).unwrap();
     let g1 = job.run_generation().unwrap();
-    assert_eq!(g1.config.task, CreatureTask::SpacelingFlat);
+    assert_eq!(g1.config.task, CreatureTask::Spaceling);
     assert_eq!(g1.curriculum_tier, Some(0));
     assert_eq!(
         g1.best.case.pattern(),
-        CoursePattern::SpacelingFlat(SpacelingCoursePattern::FlatGaps)
+        CoursePattern::Spaceling(SpacelingCoursePattern::SpacelingFooting)
+    );
+    assert!(
+        !g1.best.spaceling_controls.is_empty() && g1.best.controls.is_empty(),
+        "spaceling replay must store spaceling_controls_v1 trace"
     );
     g1.best.validate_replay().unwrap();
     drop(job);
 
-    // Exact resume + generation 2 on SpacelingFlat.
+    // Exact resume + generation 2 on unified Spaceling.
     let mut resumed = Trainer::resume(dir.clone()).unwrap();
     let g2 = resumed.run_generation().unwrap();
     assert_eq!(g2.generation, 2);
-    assert_eq!(g2.config.task, CreatureTask::SpacelingFlat);
+    assert_eq!(g2.config.task, CreatureTask::Spaceling);
+    g2.best.validate_replay().unwrap();
     drop(resumed);
 
-    // Offline analysis (including closed-loop lesions + Leaky-64 dynamics + 4-tier ladder)
-    // works directly on a SpacelingFlat run.
+    // Offline analysis (including closed-loop lesions + Leaky-64 dynamics + 5-tier ladder)
+    // works directly on a unified Spaceling run.
     let report = crate::duck_analysis::analyze_runs(
         std::slice::from_ref(&dir),
         &crate::duck_analysis::AnalysisConfig {
@@ -1423,50 +1441,42 @@ fn spaceling_flat_task_trains_resumes_analyzes_and_supports_cross_body_evaluatio
         None,
     )
     .unwrap();
-    assert_eq!(report.recipe, creature_task::SPACELING_FLAT_RECIPE);
+    assert_eq!(report.recipe, creature_task::SPACELING_RECIPE);
     assert_eq!(report.scripted.exit_rate, 1.0);
     let run = &report.runs[0];
-    assert_eq!(run.tier_ladder.len(), 4);
+    assert_eq!(run.tier_ladder.len(), 5);
     assert_eq!(
         run.lesions.len(),
         spacewars_ai::c3::C3Lesion::KNOCKOUTS.len()
     );
     assert_eq!(run.memory_units.len(), spacewars_ai::c3::RECURRENT_UNITS);
-
-    // Cross-body transfer: the exact same C3Genome evaluates cleanly on ClockDuck too!
-    let champ = Trainer::read_champion(&dir).unwrap();
-    let transfer = duck_recipe::evaluate_held_out_for_task(
-        CreatureTask::ClockDuck,
-        &champ,
-        1,
-        1,
-        Some(CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps)),
-        None,
-    )
-    .unwrap();
-    assert_eq!(transfer.candidate.episodes, 2);
 }
 
 #[test]
-fn spaceling_planet_task_trains_resumes_analyzes_and_transfers_from_flat() {
+fn clock_crow_curriculum_runs_resumes_validates_replays_and_analyzes() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().to_path_buf();
     let config = TrainerConfig {
         population: 4,
         tournament: 2,
+        islands: 2,
         generations: 2,
         cases_per_generation: 1,
         workers: 2,
-        ..TrainerConfig::spaceling_planet()
+        ..TrainerConfig::clock_crow()
     };
-    assert_eq!(config.task, CreatureTask::SpacelingPlanet);
+    assert_eq!(config.task, CreatureTask::ClockCrow);
     let mut job = Trainer::new(config, dir.clone()).unwrap();
     let g1 = job.run_generation().unwrap();
-    assert_eq!(g1.config.task, CreatureTask::SpacelingPlanet);
+    assert_eq!(g1.config.task, CreatureTask::ClockCrow);
     assert_eq!(g1.curriculum_tier, Some(0));
     assert_eq!(
         g1.best.case.pattern(),
-        CoursePattern::SpacelingPlanet(SpacelingPlanetCoursePattern::PlanetLoop)
+        CoursePattern::ClockCrow(engine_common::ClockCrowCoursePattern::CrowFlight)
+    );
+    assert!(
+        !g1.best.crow_controls.is_empty() && g1.best.controls.is_empty(),
+        "crow replay must store crow_controls_v1 trace"
     );
     g1.best.validate_replay().unwrap();
     drop(job);
@@ -1474,7 +1484,8 @@ fn spaceling_planet_task_trains_resumes_analyzes_and_transfers_from_flat() {
     let mut resumed = Trainer::resume(dir.clone()).unwrap();
     let g2 = resumed.run_generation().unwrap();
     assert_eq!(g2.generation, 2);
-    assert_eq!(g2.config.task, CreatureTask::SpacelingPlanet);
+    assert_eq!(g2.config.task, CreatureTask::ClockCrow);
+    g2.best.validate_replay().unwrap();
     drop(resumed);
 
     let report = crate::duck_analysis::analyze_runs(
@@ -1492,24 +1503,119 @@ fn spaceling_planet_task_trains_resumes_analyzes_and_transfers_from_flat() {
         None,
     )
     .unwrap();
-    assert_eq!(report.recipe, creature_task::SPACELING_PLANET_RECIPE);
+    assert_eq!(report.recipe, creature_task::CLOCK_CROW_RECIPE);
     assert_eq!(report.scripted.exit_rate, 1.0);
     assert_eq!(report.runs[0].tier_ladder.len(), 4);
+}
 
-    // Cross-task transfer: a planet champion evaluates cleanly on SpacelingFlat and ClockDuck.
-    let champ = Trainer::read_champion(&dir).unwrap();
-    let transfer = duck_recipe::evaluate_held_out_for_task(
-        CreatureTask::SpacelingFlat,
-        &champ,
-        1,
-        1,
-        Some(CoursePattern::SpacelingFlat(
-            SpacelingCoursePattern::FlatGaps,
-        )),
+#[test]
+fn clock_tank_curriculum_runs_resumes_validates_replays_and_analyzes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 2,
+        cases_per_generation: 1,
+        workers: 2,
+        ..TrainerConfig::clock_tank()
+    };
+    assert_eq!(config.task, CreatureTask::ClockTank);
+    let mut job = Trainer::new(config, dir.clone()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert_eq!(g1.config.task, CreatureTask::ClockTank);
+    assert_eq!(g1.curriculum_tier, Some(0));
+    assert_eq!(
+        g1.best.case.pattern(),
+        CoursePattern::ClockTank(engine_common::ClockTankCoursePattern::TankRange)
+    );
+    assert!(
+        !g1.best.tank_controls.is_empty()
+            && g1.best.controls.is_empty()
+            && g1.best.crow_controls.is_empty(),
+        "tank replay must store tank_controls_v1 trace"
+    );
+    g1.best.validate_replay().unwrap();
+    drop(job);
+
+    let mut resumed = Trainer::resume(dir.clone()).unwrap();
+    let g2 = resumed.run_generation().unwrap();
+    assert_eq!(g2.generation, 2);
+    assert_eq!(g2.config.task, CreatureTask::ClockTank);
+    g2.best.validate_replay().unwrap();
+    drop(resumed);
+
+    let report = crate::duck_analysis::analyze_runs(
+        std::slice::from_ref(&dir),
+        &crate::duck_analysis::AnalysisConfig {
+            suite: crate::duck_analysis::AnalysisSuite::Auto,
+            seed: 9,
+            cases_per_pattern: 1,
+            population_sample: 2,
+            archive_points: 2,
+            untrained_count: 1,
+            probe_observations: 12,
+            include_lesions: true,
+        },
         None,
     )
     .unwrap();
-    assert_eq!(transfer.candidate.episodes, 2);
+    assert_eq!(report.recipe, creature_task::CLOCK_TANK_RECIPE);
+    assert_eq!(report.scripted.exit_rate, 1.0);
+    assert_eq!(report.runs[0].tier_ladder.len(), 3);
+}
+
+#[test]
+fn clock_tank_t2_duel_runs_self_play_league_and_validates_dual_seat_replays() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 2,
+        cases_per_generation: 2,
+        workers: 2,
+        auto_curriculum: false,
+        case_mix: vec![CoursePattern::ClockTank(
+            engine_common::ClockTankCoursePattern::TankDuel,
+        )],
+        ..TrainerConfig::clock_tank()
+    };
+    let mut job = Trainer::new(config, dir.clone()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    // Slot 0 of a 2-slot T2 TankDuel batch runs cross-island neural self-play
+    // while slot 1 stays a stationary CPU anchor; `current` samples case 0.
+    assert!(
+        g1.current.is_tank_dual_seat(),
+        "T2 TankDuel case 0 must record dual-seat enemy_tank_controls"
+    );
+    assert_eq!(
+        g1.current.enemy_tank_controls.len(),
+        g1.current.tank_controls.len()
+    );
+    g1.current.validate_replay().unwrap();
+    g1.best.validate_replay().unwrap();
+
+    let g2 = job.run_generation().unwrap();
+    assert!(g2.current.is_tank_dual_seat());
+    g2.current.validate_replay().unwrap();
+    g2.best.validate_replay().unwrap();
+
+    // Direct run_model_against_tank determinism check.
+    let g_a =
+        C3Genome::random_for_binding(101, 0, engine_common::brain_controls::BrainBinding::tank());
+    let g_b =
+        C3Genome::random_for_binding(202, 0, engine_common::brain_controls::BrainBinding::tank());
+    let case = g1.current.case;
+    let v1 = duck_recipe::run_model_against_tank(case, &g_a, &g_b, true).unwrap();
+    let v2 = duck_recipe::run_model_against_tank(case, &g_a, &g_b, true).unwrap();
+    assert!(v1.is_tank_dual_seat());
+    assert_eq!(v1.progress, v2.progress);
+    assert_eq!(v1.tank_controls, v2.tank_controls);
+    assert_eq!(v1.enemy_tank_controls, v2.enemy_tank_controls);
+    v1.validate_replay().unwrap();
 }
 
 #[test]
@@ -1817,4 +1923,97 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
             .all(|isl| isl.last_grad.len() == dim && isl.path.len() == dim),
         "expected fresh Platforms NES gradients to be retained after eval-change edit"
     );
+}
+
+#[test]
+fn spacewars_ship_curriculum_runs_resumes_and_analyzes_six_action_genomes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 2,
+        cases_per_generation: 1,
+        workers: 2,
+        ..TrainerConfig::spacewars_ship()
+    };
+    assert_eq!(config.task, CreatureTask::SpacewarsShip);
+    let mut job = Trainer::new(config, dir.clone()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert_eq!(g1.config.task, CreatureTask::SpacewarsShip);
+    assert_eq!(g1.curriculum_tier, Some(0));
+    assert_eq!(
+        g1.best.case.pattern(),
+        CoursePattern::SpacewarsShip(engine_common::SpacewarsShipCoursePattern::ShipFlight)
+    );
+    assert!(
+        !g1.best.ship_controls.is_empty()
+            && g1.best.controls.is_empty()
+            && g1.best.tank_controls.is_empty(),
+        "ship replay must store ship_controls_v1 trace"
+    );
+    g1.best.validate_replay().unwrap();
+    drop(job);
+
+    let mut resumed = Trainer::resume(dir.clone()).unwrap();
+    let g2 = resumed.run_generation().unwrap();
+    assert_eq!(g2.generation, 2);
+    assert_eq!(g2.config.task, CreatureTask::SpacewarsShip);
+    g2.best.validate_replay().unwrap();
+    drop(resumed);
+
+    let report = crate::duck_analysis::analyze_runs(
+        std::slice::from_ref(&dir),
+        &crate::duck_analysis::AnalysisConfig {
+            suite: crate::duck_analysis::AnalysisSuite::Auto,
+            seed: 13,
+            cases_per_pattern: 1,
+            population_sample: 2,
+            archive_points: 2,
+            untrained_count: 1,
+            probe_observations: 12,
+            include_lesions: true,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(report.recipe, creature_task::SPACEWARS_SHIP_RECIPE);
+    assert_eq!(report.runs[0].tier_ladder.len(), 5);
+}
+
+#[test]
+fn spacewars_ship_t4_dogfight_runs_self_play_league_and_validates_dual_seat_replays() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 2,
+        cases_per_generation: 2,
+        workers: 2,
+        auto_curriculum: false,
+        case_mix: vec![CoursePattern::SpacewarsShip(
+            engine_common::SpacewarsShipCoursePattern::ShipDogfight,
+        )],
+        ..TrainerConfig::spacewars_ship()
+    };
+    let mut job = Trainer::new(config, dir.clone()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert!(
+        g1.current.is_ship_dual_seat(),
+        "T4 ShipDogfight case 0 must record dual-seat enemy_ship_controls"
+    );
+    assert_eq!(
+        g1.current.enemy_ship_controls.len(),
+        g1.current.ship_controls.len()
+    );
+    g1.current.validate_replay().unwrap();
+    g1.best.validate_replay().unwrap();
+
+    let g2 = job.run_generation().unwrap();
+    assert!(g2.current.is_ship_dual_seat());
+    g2.current.validate_replay().unwrap();
+    g2.best.validate_replay().unwrap();
 }

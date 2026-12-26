@@ -148,15 +148,16 @@ impl ClientScenario for SpacelingLabClientScenario {
                     .creature_observation_into(
                         &brain.sensor,
                         goal,
-                        brain.driver.last_controls(),
+                        brain.driver.last_spaceling_controls(),
                         &mut brain.obs,
                     )
                     .is_ok()
                 {
-                    let controls = brain.driver.decide(&brain.obs);
+                    let controls = brain.driver.decide_spaceling(&brain.obs);
                     brain.decisions += 1;
                     incoming.walk = f32::from(controls.move_milli) / 1000.0;
                     incoming.jump_held = controls.jump;
+                    incoming.grip_held = controls.grip;
                 }
                 let encoded = [incoming.encode()];
                 return SpacelingLabScenario::step(&mut self.state, &encoded, dt);
@@ -750,7 +751,11 @@ mod tests {
 
     fn lab_with_brain() -> SpacelingLabClientScenario {
         let state = SpacelingLabScenario::init(SpacelingLabConfig::default(), 0);
-        let genome = Arc::new(spacewars_ai::c3::C3Genome::random(42, 0));
+        let genome = Arc::new(spacewars_ai::c3::C3Genome::random_for_binding(
+            42,
+            0,
+            engine_common::brain_controls::BrainBinding::spaceling(),
+        ));
         let driver =
             LiveCreatureDriver::from_genome("test-sp", "Test SP", genome, BodyProfile::spaceling())
                 .unwrap();
@@ -798,14 +803,20 @@ mod tests {
                 assert!(lab.state.brain_goal.is_none());
                 let brain = lab.brain.as_ref().unwrap();
                 assert_eq!(brain.decisions, decisions);
-                assert_eq!(brain.driver.last_controls(), fresh.last_controls());
+                assert_eq!(
+                    brain.driver.last_spaceling_controls(),
+                    fresh.last_spaceling_controls()
+                );
             }
             let mut expected = fresh.clone();
             for i in 1..=5 {
                 lab.step(&[], dt);
                 let brain = lab.brain.as_ref().unwrap();
                 assert_eq!(brain.decisions, decisions + i);
-                assert_eq!(brain.driver.last_controls(), expected.decide(&brain.obs));
+                assert_eq!(
+                    brain.driver.last_spaceling_controls(),
+                    expected.decide_spaceling(&brain.obs)
+                );
             }
         }
         assert!(lab.state.is_planet_mode());

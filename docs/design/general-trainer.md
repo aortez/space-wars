@@ -806,6 +806,23 @@ the Training screen's left rail reveals the **Runs Dashboard** (`Runs (N)`):
 - **Run A vs Run B Compare** picks any two runs' champions (`Cmp` → `Vs A`)
   and plays them side by side on the exact same course with full Brain
   inspection and timeline scrubbing.
+- **FIFO Training Queue (`Queue` tab / `engine-agent queue`):** Managed
+  `engine-agent serve` hosts persist an ordered strict-FIFO job queue in
+  `<root>/queue.json`. Jobs can either start a fresh/seeded run (`add-train`)
+  or resume/extend an existing run (`add-resume`, including chaining from an
+  earlier queued job's label), with composable stop triggers (`--generations`,
+  `--max-minutes`, `--stagnation-limit`, `--target-tier`) and optional
+  `--auto-analyze` reports written under `<root>/reports/`. When one job
+  finishes, fails (for example on a build mismatch), or is skipped, the server
+  automatically advances to the next queued job and updates attached heads in
+  place without reconnecting. Reboots recover the active job from its last
+  checkpoint.
+
+```sh
+engine-agent queue --remote framework.local:7878 list
+engine-agent queue --remote framework.local:7878 add-resume /var/lib/spacewars-trainer/clock-crow/crow-v1-4k --add-generations 4000 --auto-analyze
+engine-agent queue --remote framework.local:7878 add-train tank-clock --name tank-v1 --generations 2000 --islands 4 --max-minutes 240 --auto-analyze
+```
 
 Attach from any workstation, laptop, or Pi kiosk either by picking a discovered
 or saved host in the Training screen's host selector (bookmarks persist in

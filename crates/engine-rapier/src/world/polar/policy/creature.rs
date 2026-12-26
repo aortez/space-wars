@@ -38,6 +38,82 @@ pub const CREATURE_SELF_FEATURES: [&str; 31] = [
     "previous_dive",
 ];
 
+/// Extra crow-specific readiness, goal-kind, and near-target approach features
+/// appended after `CREATURE_SELF_FEATURES` under the `crow_polar_v2` schema
+/// (`31 + 10 = 41`).
+pub const CROW_EXTRA_FEATURES: [&str; 10] = [
+    "stroke_ready",
+    "stroke_progress",
+    "wings_open",
+    "peck_ready",
+    "goal_is_perch",
+    "goal_is_peck",
+    "goal_is_exit",
+    "goal_near_x",
+    "goal_near_y",
+    "settle_progress",
+];
+
+/// Extra tank-specific turret, reload, combat-readiness, and optional
+/// move/fire order flags appended after `CREATURE_SELF_FEATURES` under the
+/// `tank_polar_v2` schema (`31 + 12 = 43`).
+pub const TANK_EXTRA_FEATURES: [&str; 12] = [
+    "barrel_world_sin",
+    "barrel_world_cos",
+    "power_fraction",
+    "reload_ready",
+    "reload_progress",
+    "target_health_fraction",
+    "own_shells_fraction",
+    "enemy_shells_fraction",
+    "last_shot_age",
+    "took_hit_recently",
+    "has_move_goal",
+    "has_fire_target",
+];
+
+/// Extra spaceling-specific suit, water, executive-order, and physical-hand
+/// features appended after `CREATURE_SELF_FEATURES` under the
+/// `spaceling_polar_v1` schema (`31 + 10 = 41`).
+pub const SPACELING_EXTRA_FEATURES: [&str; 10] = [
+    "has_jetpack",
+    "jetpack_active",
+    "knockdown_state",
+    "submerged_fraction",
+    "goal_is_dwell",
+    "dwell_progress",
+    "hand_reachable",
+    "hand_holding",
+    "hand_stalled",
+    "goal_is_grip_target",
+];
+
+/// Extra Spacewars ship flight, landing, armament, and independent nav/combat
+/// order features appended after `CREATURE_SELF_FEATURES` under the
+/// `ship_polar_v1` schema (`31 + 20 = 51`).
+pub const SHIP_EXTRA_FEATURES: [&str; 20] = [
+    "goal_near_x",
+    "goal_near_y",
+    "wing_sweep",
+    "supported_feet_fraction",
+    "settle_progress",
+    "solar_exposure",
+    "rounds_loaded_fraction",
+    "reload_progress",
+    "laser_recharging",
+    "previous_cannon",
+    "previous_laser",
+    "took_hit_recently",
+    "has_nav_goal",
+    "want_land",
+    "weapons_free",
+    "fire_target_x",
+    "fire_target_y",
+    "fire_target_rel_vx",
+    "fire_target_rel_vy",
+    "fire_target_health",
+];
+
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 /// Presence, the object-kind vocabulary, then eleven motion/extent features.
 pub const CREATURE_OBJECT_WIDTH: usize = OBJECT_MOTION_START + 11;
@@ -87,6 +163,27 @@ pub struct CreatureLandmark {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CreatureObservation {
     pub self_goal: [f32; CREATURE_SELF_FEATURES.len()],
+    /// Populated for `crow_polar_v2` (`stroke_ready`, `stroke_progress`,
+    /// `wings_open`, `peck_ready`, `goal_is_perch`, `goal_is_peck`,
+    /// `goal_is_exit`, `goal_near_x`, `goal_near_y`, `settle_progress`).
+    /// Ignored by non-crow encoders.
+    pub crow_extras: [f32; CROW_EXTRA_FEATURES.len()],
+    /// Populated for `tank_polar_v2` (`barrel_world_sin`, `barrel_world_cos`,
+    /// `power_fraction`, `reload_ready`, `reload_progress`,
+    /// `target_health_fraction`, `own_shells_fraction`, `enemy_shells_fraction`,
+    /// `last_shot_age`, `took_hit_recently`, `has_move_goal`, `has_fire_target`).
+    /// Ignored by non-tank encoders.
+    pub tank_extras: [f32; TANK_EXTRA_FEATURES.len()],
+    /// Populated for `spaceling_polar_v1` (`has_jetpack`, `jetpack_active`,
+    /// `knockdown_state`, `submerged_fraction`, `goal_is_dwell`,
+    /// `dwell_progress`, `hand_reachable`, `hand_holding`, `hand_stalled`,
+    /// `goal_is_grip_target`). Ignored by non-spaceling encoders.
+    pub spaceling_extras: [f32; SPACELING_EXTRA_FEATURES.len()],
+    /// Populated for `ship_polar_v1` (fine goal vector, wing sweep, landing
+    /// support, settle progress, solar heat, rocket/laser supply, damage
+    /// recency, and independent nav/land/weapons orders). Ignored by
+    /// non-ship encoders.
+    pub ship_extras: [f32; SHIP_EXTRA_FEATURES.len()],
     pub geometry: PolicyGeometry,
     /// Presence, six kind flags in ObjectKind order, then the eleven object
     /// motion/extent values. Empty rows are zero including their presence.

@@ -5,7 +5,10 @@
 use crate::evolution::EvolutionError;
 use serde::{Deserialize, Serialize};
 use std::{
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -214,6 +217,10 @@ impl WorkerControl {
         Ok(())
     }
 
+    pub fn wake(&self) {
+        self.0.wake.notify_all();
+    }
+
     pub fn snapshot(&self) -> WorkerSnapshot {
         let mut s = self.0.state.lock().unwrap();
         // Sampling stays on evaluation workers; UI polling does no /proc I/O
@@ -336,6 +343,19 @@ impl EpisodePool {
         on_start: impl FnOnce(),
         evaluate: impl Fn(&T) -> R + Sync,
     ) -> Vec<R> {
+        self.map_with_start_cancellable(items, None, on_start, evaluate)
+            .expect("uncancellable worker batch always completes")
+    }
+
+    /// Like [`Self::map_with_start`], but stops claiming new items once `cancel`
+    /// becomes `true` and returns `None` after active episodes finish cleanly.
+    pub(crate) fn map_with_start_cancellable<T: Sync, R: Send>(
+        &self,
+        items: &[T],
+        cancel: Option<&AtomicBool>,
+        on_start: impl FnOnce(),
+        evaluate: impl Fn(&T) -> R + Sync,
+    ) -> Option<Vec<R>> {
         let _batch = self.batch.lock().unwrap_or_else(|e| e.into_inner());
         {
             let mut s = self.control.0.state.lock().unwrap();
@@ -362,7 +382,7 @@ impl EpisodePool {
         self.workers.scope(|scope| {
             for _ in 0..self.workers.current_num_threads().min(items.len()) {
                 scope.spawn(|_| {
-                    while let Some((index, mut permit)) = self.claim() {
+                    while let Some((index, mut permit)) = self.claim(cancel) {
                         let result = evaluate(&items[index]);
                         *results[index].lock().unwrap() = Some(result);
                         permit.completed = true;
@@ -370,18 +390,21 @@ impl EpisodePool {
                 });
             }
         });
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return None;
+        }
         results
             .into_iter()
-            .map(|r| r.into_inner().unwrap().unwrap())
+            .map(|r| r.into_inner().unwrap())
             .collect()
     }
 
-    fn claim(&self) -> Option<(usize, Permit<'_>)> {
+    fn claim(&self, cancel: Option<&AtomicBool>) -> Option<(usize, Permit<'_>)> {
         let shared = &self.control.0;
         let mut s = shared.state.lock().unwrap();
         loop {
             s.sample();
-            if s.next == s.total {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) || s.next == s.total {
                 return None;
             }
             if s.active < s.allowed {

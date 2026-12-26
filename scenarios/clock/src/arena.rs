@@ -217,10 +217,14 @@ impl Owner {
                     joints: 1,
                 }
             }
-            // Its crows' bodies and their perches, each with one collider.
+            // Its crows' bodies, their perches, and optional solid digit face
+            // for a player/brain-controlled Joust crow.
             Self::Crow => {
-                let bodies = count(&ids::canonical::CROW) + count(&ids::canonical::CROW_PERCHES);
-                Population::new(bodies, bodies)
+                let base = count(&ids::canonical::CROW) + count(&ids::canonical::CROW_PERCHES);
+                Population::new(
+                    base + count(&ids::canonical::CROW_DIGITS),
+                    base + crate::fonts::MAX_DIGIT_CELLS,
+                )
             }
             // Suit, perch, optional pod jet, and optional elevated launch trestles
             // (Tier-1 probe trestle + Tier-2 heavy crawler sled, gantry, and booster).
@@ -301,7 +305,7 @@ impl Owner {
             Self::Presents => &[PRESENTS],
             Self::Fixture(index) => &FIXTURE_OWNER_BALLS[index as usize],
             Self::Spider => &[SPIDER, SPIDER_FRAME, SPIDER_SURFACES],
-            Self::Crow => &[CROW, CROW_PERCHES],
+            Self::Crow => &[CROW, CROW_PERCHES, CROW_DIGITS],
             Self::Stranded => &[
                 STRANDED,
                 STRANDED_PERCHES,
@@ -612,6 +616,12 @@ pub(crate) const fn crow(member: usize) -> CollisionGroups {
     assert!(member < crate::crow::MAX_CROWS, "a visit's crow");
     CollisionGroups::new(FIRST_CROW << member, !BIRDS | FIRST_CROW)
 }
+
+/// A player- or brain-controlled Joust crow: shares crow 0's bird group and
+/// also includes bit 0 so the room's frame rails and solid digit face bound it
+/// cleanly inside the Clock.
+pub(crate) const JOUST_CROW: CollisionGroups =
+    CollisionGroups::new(FIRST_CROW | 1, !BIRDS | FIRST_CROW);
 
 /// What meets everything but the birds, except the crows whose groups are in
 /// `crows`: a perch that holds only those crows.
@@ -2000,6 +2010,8 @@ pub(crate) mod ids {
         pub(crate) const CROW: Range<u64> = 8501..8501 + crate::crow::MAX_CROWS as u64;
         /// The crow's perches, one on top of each digit column, by column.
         pub(crate) const CROW_PERCHES: Range<u64> = 8510..8510 + crate::crow::PERCH_COLUMNS as u64;
+        /// Solid compound collider of anchored lit digit cells for a controlled Joust crow.
+        pub(crate) const CROW_DIGITS: Range<u64> = 8540..8541;
         /// The magpie's body, which comes for the coins.
         pub(crate) const MAGPIE: Range<u64> = 8601..8602;
         /// A stranded spaceling's body.
@@ -2140,6 +2152,7 @@ pub(crate) mod ids {
             ("SPIDER_SURFACES", SPIDER_SURFACES),
             ("CROW", CROW),
             ("CROW_PERCHES", CROW_PERCHES),
+            ("CROW_DIGITS", CROW_DIGITS),
             ("MAGPIE", MAGPIE),
             ("STRANDED", STRANDED),
             ("STRANDED_THRUSTER", STRANDED_THRUSTER),

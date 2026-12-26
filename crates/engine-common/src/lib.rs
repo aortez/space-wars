@@ -181,6 +181,8 @@ pub struct Settings {
 pub struct CreatureBrainSettings {
     /// C3 brain slug (or JSON path) driving automatic Clock duck visits.
     pub clock_duck_brain: Option<String>,
+    /// C3 brain slug (or JSON path) driving automatic Clock crow visits.
+    pub clock_crow_brain: Option<String>,
     /// C3 brain slug (or JSON path) driving Spaceling Lab in autonomous mode.
     pub spaceling_lab_brain: Option<String>,
     /// C3 brain slug (or JSON path) driving on-foot pilots in Spacewars surface scenarios.
@@ -401,6 +403,8 @@ pub struct ClockSettings {
     pub snow_amount: ClockSnowAmount,
     /// Chosen once at admission; live setting changes affect the next crow.
     pub crow_water_tolerance: ClockCrowWaterTolerance,
+    /// Chosen once per visit; live setting changes affect the next crow.
+    pub crow_brains: ClockCrowBrainMode,
     /// Chosen once per visit; live setting changes affect the next duck.
     pub duck_brains: ClockDuckBrainMode,
     /// Whether the corner lamps act on what they see, whatever the event
@@ -669,6 +673,39 @@ pub enum ClockDuckBrainMode {
 }
 
 impl ClockDuckBrainMode {
+    pub const ALL: [Self; 3] = [Self::Mix, Self::Neural, Self::Scripted];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mix => "Mix",
+            Self::Neural => "Neural",
+            Self::Scripted => "Scripted",
+        }
+    }
+
+    pub const fn roster_spec(self) -> Option<&'static str> {
+        match self {
+            Self::Mix => Some("mix"),
+            Self::Neural => Some("neural"),
+            Self::Scripted => None,
+        }
+    }
+}
+
+/// How Clock crow visits choose between trained neural Joust brains and
+/// scripted crows. `Mix` blends all installed crow brains with scripted visits
+/// and falls back cleanly to scripted when no crow brains exist.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u8)]
+pub enum ClockCrowBrainMode {
+    #[default]
+    Mix = 0,
+    Neural = 1,
+    Scripted = 2,
+}
+
+impl ClockCrowBrainMode {
     pub const ALL: [Self; 3] = [Self::Mix, Self::Neural, Self::Scripted];
 
     pub const fn label(self) -> &'static str {
@@ -2957,17 +2994,21 @@ impl ClockDuckCoursePattern {
 pub enum CreatureTask {
     #[default]
     ClockDuck,
-    SpacelingFlat,
-    SpacelingPlanet,
+    ClockCrow,
+    ClockTank,
+    Spaceling,
+    SpacewarsShip,
     NesFalling,
     NesSmb,
 }
 
 impl CreatureTask {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::ClockDuck,
-        Self::SpacelingFlat,
-        Self::SpacelingPlanet,
+        Self::ClockCrow,
+        Self::ClockTank,
+        Self::Spaceling,
+        Self::SpacewarsShip,
         Self::NesFalling,
         Self::NesSmb,
     ];
@@ -2975,8 +3016,10 @@ impl CreatureTask {
     pub const fn slug(self) -> &'static str {
         match self {
             Self::ClockDuck => "clock-duck",
-            Self::SpacelingFlat => "spaceling-flat",
-            Self::SpacelingPlanet => "spaceling-planet",
+            Self::ClockCrow => "clock-crow",
+            Self::ClockTank => "clock-tank",
+            Self::Spaceling => "spaceling",
+            Self::SpacewarsShip => "spacewars-ship",
             Self::NesFalling => "nes-falling",
             Self::NesSmb => "nes-smb",
         }
@@ -2985,8 +3028,10 @@ impl CreatureTask {
     pub const fn label(self) -> &'static str {
         match self {
             Self::ClockDuck => "Clock Duck",
-            Self::SpacelingFlat => "Spaceling (Flat)",
-            Self::SpacelingPlanet => "Spaceling (Planet)",
+            Self::ClockCrow => "Clock Crow",
+            Self::ClockTank => "Clock Tank",
+            Self::Spaceling => "Spaceling",
+            Self::SpacewarsShip => "Spacewars Ship",
             Self::NesFalling => "NES Falling",
             Self::NesSmb => "NES Super Mario Bros.",
         }
@@ -2995,8 +3040,10 @@ impl CreatureTask {
     pub const fn short_label(self) -> &'static str {
         match self {
             Self::ClockDuck => "Duck",
-            Self::SpacelingFlat => "Spaceling",
-            Self::SpacelingPlanet => "Planet",
+            Self::ClockCrow => "Crow",
+            Self::ClockTank => "Tank",
+            Self::Spaceling => "Spaceling",
+            Self::SpacewarsShip => "Ship",
             Self::NesFalling => "Falling",
             Self::NesSmb => "SMB",
         }
@@ -3004,9 +3051,11 @@ impl CreatureTask {
 
     pub const fn next(self) -> Self {
         match self {
-            Self::ClockDuck => Self::SpacelingFlat,
-            Self::SpacelingFlat => Self::SpacelingPlanet,
-            Self::SpacelingPlanet => Self::NesFalling,
+            Self::ClockDuck => Self::ClockCrow,
+            Self::ClockCrow => Self::ClockTank,
+            Self::ClockTank => Self::Spaceling,
+            Self::Spaceling => Self::SpacewarsShip,
+            Self::SpacewarsShip => Self::NesFalling,
             Self::NesFalling => Self::NesSmb,
             Self::NesSmb => Self::ClockDuck,
         }
@@ -3019,8 +3068,13 @@ impl CreatureTask {
     pub fn parse_slug(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "clock-duck" | "clock_duck" | "duck" | "clock" => Some(Self::ClockDuck),
-            "spaceling-flat" | "spaceling_flat" | "spaceling" => Some(Self::SpacelingFlat),
-            "spaceling-planet" | "spaceling_planet" | "planet" => Some(Self::SpacelingPlanet),
+            "clock-crow" | "clock_crow" | "crow" => Some(Self::ClockCrow),
+            "clock-tank" | "clock_tank" | "tank" | "tanks" => Some(Self::ClockTank),
+            "spaceling" | "spacelings" | "spaceling-flat" | "spaceling_flat"
+            | "spaceling-planet" | "spaceling_planet" | "planet" => Some(Self::Spaceling),
+            "spacewars-ship" | "spacewars_ship" | "ship" | "ships" | "ship-spacewars" => {
+                Some(Self::SpacewarsShip)
+            }
             "nes-falling" | "nes_falling" | "falling" => Some(Self::NesFalling),
             "nes-smb" | "nes_smb" | "smb" | "smb1" | "mario" => Some(Self::NesSmb),
             _ => None,
@@ -3030,7 +3084,10 @@ impl CreatureTask {
     pub const fn body_profile(self) -> brain_controls::BodyProfile<'static> {
         match self {
             Self::ClockDuck => brain_controls::BodyProfile::duck(),
-            Self::SpacelingFlat | Self::SpacelingPlanet => brain_controls::BodyProfile::spaceling(),
+            Self::ClockCrow => brain_controls::BodyProfile::crow(),
+            Self::ClockTank => brain_controls::BodyProfile::tank(),
+            Self::Spaceling => brain_controls::BodyProfile::spaceling(),
+            Self::SpacewarsShip => brain_controls::BodyProfile::ship(),
             Self::NesFalling => brain_controls::BodyProfile::nes_falling(),
             Self::NesSmb => brain_controls::BodyProfile::nes_smb(),
         }
@@ -3039,8 +3096,10 @@ impl CreatureTask {
     pub const fn tier_count(self) -> usize {
         match self {
             Self::ClockDuck => ClockDuckCoursePattern::CURRICULUM_2D.len(),
-            Self::SpacelingFlat => SpacelingCoursePattern::CURRICULUM.len(),
-            Self::SpacelingPlanet => SpacelingPlanetCoursePattern::CURRICULUM.len(),
+            Self::ClockCrow => ClockCrowCoursePattern::CURRICULUM.len(),
+            Self::ClockTank => ClockTankCoursePattern::CURRICULUM.len(),
+            Self::Spaceling => SpacelingCoursePattern::CURRICULUM.len(),
+            Self::SpacewarsShip => SpacewarsShipCoursePattern::CURRICULUM.len(),
             Self::NesFalling => NesFallingCoursePattern::CURRICULUM.len(),
             Self::NesSmb => NesSmbCoursePattern::CURRICULUM.len(),
         }
@@ -3052,13 +3111,21 @@ impl CreatureTask {
                 .into_iter()
                 .map(CoursePattern::ClockDuck)
                 .collect(),
-            Self::SpacelingFlat => SpacelingCoursePattern::CURRICULUM
+            Self::ClockCrow => ClockCrowCoursePattern::CURRICULUM
                 .into_iter()
-                .map(CoursePattern::SpacelingFlat)
+                .map(CoursePattern::ClockCrow)
                 .collect(),
-            Self::SpacelingPlanet => SpacelingPlanetCoursePattern::CURRICULUM
+            Self::ClockTank => ClockTankCoursePattern::CURRICULUM
                 .into_iter()
-                .map(CoursePattern::SpacelingPlanet)
+                .map(CoursePattern::ClockTank)
+                .collect(),
+            Self::Spaceling => SpacelingCoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::Spaceling)
+                .collect(),
+            Self::SpacewarsShip => SpacewarsShipCoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::SpacewarsShip)
                 .collect(),
             Self::NesFalling => NesFallingCoursePattern::CURRICULUM
                 .into_iter()
@@ -3074,9 +3141,11 @@ impl CreatureTask {
     pub fn default_pattern(self) -> CoursePattern {
         match self {
             Self::ClockDuck => CoursePattern::ClockDuck(ClockDuckCoursePattern::Steps),
-            Self::SpacelingFlat => CoursePattern::SpacelingFlat(SpacelingCoursePattern::FlatGaps),
-            Self::SpacelingPlanet => {
-                CoursePattern::SpacelingPlanet(SpacelingPlanetCoursePattern::PlanetLoop)
+            Self::ClockCrow => CoursePattern::ClockCrow(ClockCrowCoursePattern::CrowFlight),
+            Self::ClockTank => CoursePattern::ClockTank(ClockTankCoursePattern::TankRange),
+            Self::Spaceling => CoursePattern::Spaceling(SpacelingCoursePattern::SpacelingFooting),
+            Self::SpacewarsShip => {
+                CoursePattern::SpacewarsShip(SpacewarsShipCoursePattern::ShipFlight)
             }
             Self::NesFalling => CoursePattern::NesFalling(NesFallingCoursePattern::FallingSurvive),
             Self::NesSmb => CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1),
@@ -3084,181 +3153,318 @@ impl CreatureTask {
     }
 }
 
-/// Curriculum course tiers for the Spacewars-scale flat Spaceling trainer.
+/// Curriculum course tiers for the Joust-flight Clock Crow trainer.
+/// Serde slugs stay disjoint from Duck and Spaceling patterns for untagged
+/// [`CoursePattern`] roundtrips.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockCrowCoursePattern {
+    /// Tier 0: jump-to-flap takeoff, horizontal steering, precision perch landing, reverse takeoff, exit.
+    #[default]
+    CrowFlight,
+    /// Tier 1: multi-perch cross-room circuit across both sides of the digit face before exit.
+    CrowPerches,
+    /// Tier 2: all four Clock fonts, solid-digit obstacles, floor dive/climb, mid-visit rollover.
+    CrowDigits,
+    /// Tier 3: mixed perch and ground/midair forage peck visits without peck-spamming on perches.
+    CrowForage,
+}
+
+impl ClockCrowCoursePattern {
+    pub const CURRICULUM: [Self; 4] = [
+        Self::CrowFlight,
+        Self::CrowPerches,
+        Self::CrowDigits,
+        Self::CrowForage,
+    ];
+
+    pub const ALL: [Self; 4] = Self::CURRICULUM;
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::CrowFlight => 0,
+            Self::CrowPerches => 1,
+            Self::CrowDigits => 2,
+            Self::CrowForage => 3,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::CrowFlight),
+            1 => Some(Self::CrowPerches),
+            2 => Some(Self::CrowDigits),
+            3 => Some(Self::CrowForage),
+            _ => None,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::CrowFlight => "crow-flight",
+            Self::CrowPerches => "crow-perches",
+            Self::CrowDigits => "crow-digits",
+            Self::CrowForage => "crow-forage",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CrowFlight => "Flight",
+            Self::CrowPerches => "Perches",
+            Self::CrowDigits => "Digits",
+            Self::CrowForage => "Forage",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "crow-flight" | "crow_flight" | "flight" => Some(Self::CrowFlight),
+            "crow-perches" | "crow_perches" | "perches" => Some(Self::CrowPerches),
+            "crow-digits" | "crow_digits" => Some(Self::CrowDigits),
+            "crow-forage" | "crow_forage" | "forage" => Some(Self::CrowForage),
+            _ => None,
+        }
+    }
+}
+
+/// Curriculum tiers for Clock Tanks / Scorched Earth (`tank_controls_v1` +
+/// `tank_polar_v1`). Serde slugs stay disjoint from Duck, Crow, and Spaceling
+/// patterns for untagged [`CoursePattern`] roundtrips.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClockTankCoursePattern {
+    /// Tier 0: clean seeded hills, stationary target (no return fire); learn aiming, power, bracketing, and slope stability.
+    #[default]
+    TankRange,
+    /// Tier 1: destructible Clock digits overhead + `Sweep`/`Reactive` opponent firing back.
+    TankDigits,
+    /// Tier 2: full Clock Tanks destructible hills + digits vs. `Reactive` (with dodge) and `Plotted` CPUs.
+    TankDuel,
+}
+
+impl ClockTankCoursePattern {
+    pub const CURRICULUM: [Self; 3] = [Self::TankRange, Self::TankDigits, Self::TankDuel];
+
+    pub const ALL: [Self; 3] = Self::CURRICULUM;
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::TankRange => 0,
+            Self::TankDigits => 1,
+            Self::TankDuel => 2,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::TankRange),
+            1 => Some(Self::TankDigits),
+            2 => Some(Self::TankDuel),
+            _ => None,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::TankRange => "tank-range",
+            Self::TankDigits => "tank-digits",
+            Self::TankDuel => "tank-duel",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TankRange => "Range",
+            Self::TankDigits => "Digits",
+            Self::TankDuel => "Duel",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "tank-range" | "tank_range" | "range" => Some(Self::TankRange),
+            "tank-digits" | "tank_digits" => Some(Self::TankDigits),
+            "tank-duel" | "tank_duel" | "duel" => Some(Self::TankDuel),
+            _ => None,
+        }
+    }
+}
+
+/// Curriculum course tiers for the unified Spacewars-scale Spaceling motor
+/// trainer (mixing flat Spacewars/Clock decks and curved rotating planets
+/// under one gravity-aligned `spaceling_polar_v1` brain).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SpacelingCoursePattern {
-    /// Tier 0: flat deck with jumpable gaps; round-trip entrance -> far beacon -> exit.
+    /// Tier 0: flat steps/boulders + rotating planet ridges; Reach & Dwell stops (no pits).
     #[default]
-    FlatGaps,
-    /// Tier 1: stepped platforms, solid boulders, and moderate gaps.
-    StepsBoulders,
-    /// Tier 2: multi-tier ledges and wider chasms requiring jetpack flight & charge management.
-    PlatformsJetpack,
-    /// Tier 3: combined obstacles, jetpack, and periodic shove impulses testing knockdown recovery.
-    RoughShove,
+    SpacelingFooting,
+    /// Tier 1: flat lethal gaps + Clock-style low overhangs + steep rotating planet ridges.
+    SpacelingGaps,
+    /// Tier 2: mixed jetpack/unequipped chasms, tall vertical climbs, recharge pads, elevated dwells.
+    SpacelingJetpack,
+    /// Tier 3: knockdown shoves, real water pools (swimming & bank exit), and Clock-style overhangs.
+    SpacelingRecovery,
+    /// Tier 4 (Option B strawman): approach tagged movable object, grip toggle, pull/carry to drop zone.
+    SpacelingCarry,
 }
 
 impl SpacelingCoursePattern {
-    pub const CURRICULUM: [Self; 4] = [
-        Self::FlatGaps,
-        Self::StepsBoulders,
-        Self::PlatformsJetpack,
-        Self::RoughShove,
+    pub const CURRICULUM: [Self; 5] = [
+        Self::SpacelingFooting,
+        Self::SpacelingGaps,
+        Self::SpacelingJetpack,
+        Self::SpacelingRecovery,
+        Self::SpacelingCarry,
     ];
 
-    pub const ALL: [Self; 4] = Self::CURRICULUM;
+    pub const ALL: [Self; 5] = Self::CURRICULUM;
 
     pub const fn tier(self) -> u8 {
         match self {
-            Self::FlatGaps => 0,
-            Self::StepsBoulders => 1,
-            Self::PlatformsJetpack => 2,
-            Self::RoughShove => 3,
+            Self::SpacelingFooting => 0,
+            Self::SpacelingGaps => 1,
+            Self::SpacelingJetpack => 2,
+            Self::SpacelingRecovery => 3,
+            Self::SpacelingCarry => 4,
         }
     }
 
     pub const fn from_tier(tier: u8) -> Option<Self> {
         match tier {
-            0 => Some(Self::FlatGaps),
-            1 => Some(Self::StepsBoulders),
-            2 => Some(Self::PlatformsJetpack),
-            3 => Some(Self::RoughShove),
+            0 => Some(Self::SpacelingFooting),
+            1 => Some(Self::SpacelingGaps),
+            2 => Some(Self::SpacelingJetpack),
+            3 => Some(Self::SpacelingRecovery),
+            4 => Some(Self::SpacelingCarry),
             _ => None,
         }
     }
 
     pub const fn slug(self) -> &'static str {
         match self {
-            Self::FlatGaps => "flat-gaps",
-            Self::StepsBoulders => "steps-boulders",
-            Self::PlatformsJetpack => "platforms-jetpack",
-            Self::RoughShove => "rough-shove",
+            Self::SpacelingFooting => "spaceling-footing",
+            Self::SpacelingGaps => "spaceling-gaps",
+            Self::SpacelingJetpack => "spaceling-jetpack",
+            Self::SpacelingRecovery => "spaceling-recovery",
+            Self::SpacelingCarry => "spaceling-carry",
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::FlatGaps => "Flat Gaps (T0)",
-            Self::StepsBoulders => "Steps & Boulders (T1)",
-            Self::PlatformsJetpack => "Platforms & Jetpack (T2)",
-            Self::RoughShove => "Rough & Shove (T3)",
+            Self::SpacelingFooting => "Footing & Stops (T0)",
+            Self::SpacelingGaps => "Gaps & Overhangs (T1)",
+            Self::SpacelingJetpack => "Jetpack & Recharge (T2)",
+            Self::SpacelingRecovery => "Hazards & Water (T3)",
+            Self::SpacelingCarry => "Hand & Carry (T4)",
         }
     }
 
     pub const fn short_label(self) -> &'static str {
         match self {
-            Self::FlatGaps => "Flat Gaps",
-            Self::StepsBoulders => "Steps",
-            Self::PlatformsJetpack => "Jetpack",
-            Self::RoughShove => "Rough",
+            Self::SpacelingFooting => "Footing",
+            Self::SpacelingGaps => "Gaps",
+            Self::SpacelingJetpack => "Jetpack",
+            Self::SpacelingRecovery => "Recovery",
+            Self::SpacelingCarry => "Carry",
         }
-    }
-
-    pub const fn jetpack_equipped(self) -> bool {
-        matches!(self, Self::PlatformsJetpack | Self::RoughShove)
-    }
-
-    pub const fn shoves_enabled(self) -> bool {
-        matches!(self, Self::RoughShove)
     }
 
     pub fn parse_slug(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "flat-gaps" | "flat_gaps" | "gaps" => Some(Self::FlatGaps),
-            "steps-boulders" | "steps_boulders" | "boulders" => Some(Self::StepsBoulders),
-            "platforms-jetpack" | "platforms_jetpack" | "jetpack" => Some(Self::PlatformsJetpack),
-            "rough-shove" | "rough_shove" | "shove" => Some(Self::RoughShove),
+            "spaceling-footing" | "spaceling_footing" | "footing" => Some(Self::SpacelingFooting),
+            "spaceling-gaps" | "spaceling_gaps" | "gaps" => Some(Self::SpacelingGaps),
+            "spaceling-jetpack" | "spaceling_jetpack" | "jetpack" => Some(Self::SpacelingJetpack),
+            "spaceling-recovery" | "spaceling_recovery" | "recovery" | "water" => {
+                Some(Self::SpacelingRecovery)
+            }
+            "spaceling-carry" | "spaceling_carry" | "carry" | "grip" => Some(Self::SpacelingCarry),
             _ => None,
         }
     }
 }
 
-/// Curriculum course tiers for Stage 1B curved rotating-planet Spaceling training.
+/// Curriculum tiers for the unified Spacewars Ship C3 brain
+/// (`ship_controls_v1` + `ship_polar_v1`). Serde slugs stay disjoint from
+/// Duck, Crow, Tank, and Spaceling patterns for untagged [`CoursePattern`]
+/// roundtrips.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum SpacelingPlanetCoursePattern {
-    /// Tier 0: gently rolling rotating planet; CW/CCW mirrored arc round-trip.
+pub enum SpacewarsShipCoursePattern {
+    /// Tier 0: open-space waypoint flight, analog thrust/brake dwell, and hold-fire discipline.
     #[default]
-    PlanetLoop,
-    /// Tier 1: tighter curvature with taller ridges and surface boulders.
-    PlanetRidges,
-    /// Tier 2: steep curved ridges requiring jetpack lift & charge management.
-    PlanetJetpack,
-    /// Tier 3: faster spin, steep ridges, jetpack, and periodic knockdowns.
-    PlanetShove,
+    ShipFlight,
+    /// Tier 1: destructible planet terrain, real gravity & spinning frame transfers, hold-fire discipline.
+    ShipTerrain,
+    /// Tier 2: upright low-impact touchdown onto planet surface pads and low-altitude tilted lift-off.
+    ShipLanding,
+    /// Tier 3: armed gunnery & moving-target intercept around a planet plus hold-fire retention checks.
+    ShipGunnery,
+    /// Tier 4: full 1v1 combat around a destructible planet vs. scripted fighters and neural self-play.
+    ShipDogfight,
 }
 
-impl SpacelingPlanetCoursePattern {
-    pub const CURRICULUM: [Self; 4] = [
-        Self::PlanetLoop,
-        Self::PlanetRidges,
-        Self::PlanetJetpack,
-        Self::PlanetShove,
+impl SpacewarsShipCoursePattern {
+    pub const CURRICULUM: [Self; 5] = [
+        Self::ShipFlight,
+        Self::ShipTerrain,
+        Self::ShipLanding,
+        Self::ShipGunnery,
+        Self::ShipDogfight,
     ];
 
-    pub const ALL: [Self; 4] = Self::CURRICULUM;
+    pub const ALL: [Self; 5] = Self::CURRICULUM;
 
     pub const fn tier(self) -> u8 {
         match self {
-            Self::PlanetLoop => 0,
-            Self::PlanetRidges => 1,
-            Self::PlanetJetpack => 2,
-            Self::PlanetShove => 3,
+            Self::ShipFlight => 0,
+            Self::ShipTerrain => 1,
+            Self::ShipLanding => 2,
+            Self::ShipGunnery => 3,
+            Self::ShipDogfight => 4,
         }
     }
 
     pub const fn from_tier(tier: u8) -> Option<Self> {
         match tier {
-            0 => Some(Self::PlanetLoop),
-            1 => Some(Self::PlanetRidges),
-            2 => Some(Self::PlanetJetpack),
-            3 => Some(Self::PlanetShove),
+            0 => Some(Self::ShipFlight),
+            1 => Some(Self::ShipTerrain),
+            2 => Some(Self::ShipLanding),
+            3 => Some(Self::ShipGunnery),
+            4 => Some(Self::ShipDogfight),
             _ => None,
         }
     }
 
     pub const fn slug(self) -> &'static str {
         match self {
-            Self::PlanetLoop => "planet-loop",
-            Self::PlanetRidges => "planet-ridges",
-            Self::PlanetJetpack => "planet-jetpack",
-            Self::PlanetShove => "planet-shove",
+            Self::ShipFlight => "ship-flight",
+            Self::ShipTerrain => "ship-terrain",
+            Self::ShipLanding => "ship-landing",
+            Self::ShipGunnery => "ship-gunnery",
+            Self::ShipDogfight => "ship-dogfight",
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::PlanetLoop => "Planet Loop (T0)",
-            Self::PlanetRidges => "Planet Ridges (T1)",
-            Self::PlanetJetpack => "Planet Jetpack (T2)",
-            Self::PlanetShove => "Planet Shove (T3)",
+            Self::ShipFlight => "Flight",
+            Self::ShipTerrain => "Terrain",
+            Self::ShipLanding => "Landing",
+            Self::ShipGunnery => "Gunnery",
+            Self::ShipDogfight => "Dogfight",
         }
-    }
-
-    pub const fn short_label(self) -> &'static str {
-        match self {
-            Self::PlanetLoop => "Loop",
-            Self::PlanetRidges => "Ridges",
-            Self::PlanetJetpack => "Jetpack",
-            Self::PlanetShove => "Shove",
-        }
-    }
-
-    pub const fn jetpack_equipped(self) -> bool {
-        matches!(self, Self::PlanetJetpack | Self::PlanetShove)
-    }
-
-    pub const fn shoves_enabled(self) -> bool {
-        matches!(self, Self::PlanetShove)
     }
 
     pub fn parse_slug(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "planet-loop" | "planet_loop" | "loop" => Some(Self::PlanetLoop),
-            "planet-ridges" | "planet_ridges" | "ridges" => Some(Self::PlanetRidges),
-            "planet-jetpack" | "planet_jetpack" => Some(Self::PlanetJetpack),
-            "planet-shove" | "planet_shove" => Some(Self::PlanetShove),
+            "ship-flight" | "ship_flight" => Some(Self::ShipFlight),
+            "ship-terrain" | "ship_terrain" => Some(Self::ShipTerrain),
+            "ship-landing" | "ship_landing" | "landing" => Some(Self::ShipLanding),
+            "ship-gunnery" | "ship_gunnery" | "gunnery" => Some(Self::ShipGunnery),
+            "ship-dogfight" | "ship_dogfight" | "dogfight" => Some(Self::ShipDogfight),
             _ => None,
         }
     }
@@ -3608,8 +3814,10 @@ impl NesSmbCoursePattern {
 #[serde(untagged)]
 pub enum CoursePattern {
     ClockDuck(ClockDuckCoursePattern),
-    SpacelingFlat(SpacelingCoursePattern),
-    SpacelingPlanet(SpacelingPlanetCoursePattern),
+    ClockCrow(ClockCrowCoursePattern),
+    ClockTank(ClockTankCoursePattern),
+    Spaceling(SpacelingCoursePattern),
+    SpacewarsShip(SpacewarsShipCoursePattern),
     NesFalling(NesFallingCoursePattern),
     NesSmb(NesSmbCoursePattern),
 }
@@ -3624,8 +3832,10 @@ impl CoursePattern {
     pub const fn task(self) -> CreatureTask {
         match self {
             Self::ClockDuck(_) => CreatureTask::ClockDuck,
-            Self::SpacelingFlat(_) => CreatureTask::SpacelingFlat,
-            Self::SpacelingPlanet(_) => CreatureTask::SpacelingPlanet,
+            Self::ClockCrow(_) => CreatureTask::ClockCrow,
+            Self::ClockTank(_) => CreatureTask::ClockTank,
+            Self::Spaceling(_) => CreatureTask::Spaceling,
+            Self::SpacewarsShip(_) => CreatureTask::SpacewarsShip,
             Self::NesFalling(_) => CreatureTask::NesFalling,
             Self::NesSmb(_) => CreatureTask::NesSmb,
         }
@@ -3634,8 +3844,10 @@ impl CoursePattern {
     pub const fn slug(self) -> &'static str {
         match self {
             Self::ClockDuck(p) => p.slug(),
-            Self::SpacelingFlat(p) => p.slug(),
-            Self::SpacelingPlanet(p) => p.slug(),
+            Self::ClockCrow(p) => p.slug(),
+            Self::ClockTank(p) => p.slug(),
+            Self::Spaceling(p) => p.slug(),
+            Self::SpacewarsShip(p) => p.slug(),
             Self::NesFalling(p) => p.slug(),
             Self::NesSmb(p) => p.slug(),
         }
@@ -3644,8 +3856,10 @@ impl CoursePattern {
     pub const fn label(self) -> &'static str {
         match self {
             Self::ClockDuck(p) => p.label(),
-            Self::SpacelingFlat(p) => p.label(),
-            Self::SpacelingPlanet(p) => p.label(),
+            Self::ClockCrow(p) => p.label(),
+            Self::ClockTank(p) => p.label(),
+            Self::Spaceling(p) => p.label(),
+            Self::SpacewarsShip(p) => p.label(),
             Self::NesFalling(p) => p.label(),
             Self::NesSmb(p) => p.label(),
         }
@@ -3654,8 +3868,10 @@ impl CoursePattern {
     pub const fn curriculum_tier(self) -> Option<u8> {
         match self {
             Self::ClockDuck(p) => p.tier_2d(),
-            Self::SpacelingFlat(p) => Some(p.tier()),
-            Self::SpacelingPlanet(p) => Some(p.tier()),
+            Self::ClockCrow(p) => Some(p.tier()),
+            Self::ClockTank(p) => Some(p.tier()),
+            Self::Spaceling(p) => Some(p.tier()),
+            Self::SpacewarsShip(p) => Some(p.tier()),
             Self::NesFalling(p) => Some(p.tier()),
             Self::NesSmb(p) => Some(p.tier()),
         }
@@ -3671,12 +3887,20 @@ impl CoursePattern {
                 Some(p) => Some(Self::ClockDuck(p)),
                 None => None,
             },
-            CreatureTask::SpacelingFlat => match SpacelingCoursePattern::from_tier(tier) {
-                Some(p) => Some(Self::SpacelingFlat(p)),
+            CreatureTask::ClockCrow => match ClockCrowCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::ClockCrow(p)),
                 None => None,
             },
-            CreatureTask::SpacelingPlanet => match SpacelingPlanetCoursePattern::from_tier(tier) {
-                Some(p) => Some(Self::SpacelingPlanet(p)),
+            CreatureTask::ClockTank => match ClockTankCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::ClockTank(p)),
+                None => None,
+            },
+            CreatureTask::Spaceling => match SpacelingCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::Spaceling(p)),
+                None => None,
+            },
+            CreatureTask::SpacewarsShip => match SpacewarsShipCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::SpacewarsShip(p)),
                 None => None,
             },
             CreatureTask::NesFalling => match NesFallingCoursePattern::from_tier(tier) {
@@ -3691,9 +3915,11 @@ impl CoursePattern {
     }
 
     pub fn parse_slug(value: &str) -> Option<Self> {
-        SpacelingPlanetCoursePattern::parse_slug(value)
-            .map(Self::SpacelingPlanet)
-            .or_else(|| SpacelingCoursePattern::parse_slug(value).map(Self::SpacelingFlat))
+        SpacewarsShipCoursePattern::parse_slug(value)
+            .map(Self::SpacewarsShip)
+            .or_else(|| ClockTankCoursePattern::parse_slug(value).map(Self::ClockTank))
+            .or_else(|| ClockCrowCoursePattern::parse_slug(value).map(Self::ClockCrow))
+            .or_else(|| SpacelingCoursePattern::parse_slug(value).map(Self::Spaceling))
             .or_else(|| NesFallingCoursePattern::parse_slug(value).map(Self::NesFalling))
             .or_else(|| NesSmbCoursePattern::parse_slug(value).map(Self::NesSmb))
             .or_else(|| ClockDuckCoursePattern::parse_slug(value).map(Self::ClockDuck))
@@ -3713,12 +3939,22 @@ impl CoursePattern {
             CreatureTask::ClockDuck => {
                 ClockDuckCoursePattern::parse_slug(&lower).map(Self::ClockDuck)
             }
-            CreatureTask::SpacelingFlat => {
-                SpacelingCoursePattern::parse_slug(&lower).map(Self::SpacelingFlat)
+            CreatureTask::ClockCrow => match lower.as_str() {
+                "digits" => Some(Self::ClockCrow(ClockCrowCoursePattern::CrowDigits)),
+                _ => ClockCrowCoursePattern::parse_slug(&lower).map(Self::ClockCrow),
+            },
+            CreatureTask::ClockTank => match lower.as_str() {
+                "digits" => Some(Self::ClockTank(ClockTankCoursePattern::TankDigits)),
+                _ => ClockTankCoursePattern::parse_slug(&lower).map(Self::ClockTank),
+            },
+            CreatureTask::Spaceling => {
+                SpacelingCoursePattern::parse_slug(&lower).map(Self::Spaceling)
             }
-            CreatureTask::SpacelingPlanet => {
-                SpacelingPlanetCoursePattern::parse_slug(&lower).map(Self::SpacelingPlanet)
-            }
+            CreatureTask::SpacewarsShip => match lower.as_str() {
+                "flight" => Some(Self::SpacewarsShip(SpacewarsShipCoursePattern::ShipFlight)),
+                "terrain" => Some(Self::SpacewarsShip(SpacewarsShipCoursePattern::ShipTerrain)),
+                _ => SpacewarsShipCoursePattern::parse_slug(&lower).map(Self::SpacewarsShip),
+            },
             CreatureTask::NesFalling => {
                 NesFallingCoursePattern::parse_slug(&lower).map(Self::NesFalling)
             }
@@ -4073,6 +4309,34 @@ pub struct ClockPlayerDuckState {
     #[serde(default)]
     pub velocity_milli: Option<[i32; 2]>,
     pub duck: ClockDuckState,
+}
+
+/// A player-controlled Joust crow session in Clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockPlayerCrowState {
+    pub session_id: u64,
+    /// One-based controller seat; keyboard controls belong to player one.
+    pub player: u8,
+    pub phase: ClockCrowPhase,
+    pub phase_tick: u64,
+    pub move_x_milli: i16,
+    pub flap_y_milli: i16,
+    pub flap_held: bool,
+    pub peck_held: bool,
+    pub facing_right: bool,
+    pub grounded: bool,
+    /// Normalized flight energy reserve, 0..=1000.
+    pub energy_milli: u16,
+    pub position_milli: [i32; 2],
+    pub velocity_milli: [i32; 2],
+    #[serde(default)]
+    pub jumps: u32,
+    pub flaps: u32,
+    pub pecks: u32,
+    pub bounces: u32,
+    pub stroke_ticks_left: u8,
+    pub peck_ticks_left: u8,
+    pub midair_peck: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -176,6 +176,9 @@ struct Return {
 struct Wreck {
     /// What the slot read when its first cell came loose.
     glyph: Glyph,
+    /// Last `(font, digit)` confirmed to match `glyph`, avoiding per-tick
+    /// segment allocation while the clock reading has not changed.
+    checked_display: Option<(engine_common::ClockFont, Option<u8>)>,
     /// The surfaces of its cells that still stand.
     standing: SlotIds,
     /// Its cells that lie loose.
@@ -457,6 +460,7 @@ impl Damage {
             }
             self.wrecks[slot] = Some(Wreck {
                 glyph,
+                checked_display: None,
                 standing,
                 loose: CellMask(0),
                 way_home: None,
@@ -587,8 +591,15 @@ impl Damage {
                 way.reassembly
                     .synchronize(&mut way.cells, display, layout, way.tick);
                 way.reassembly.assign(&mut way.pieces, surfaces);
-            } else if glyph(display, slot) != wreck.glyph {
-                self.send_home(slot, world, layout, display, surfaces);
+            } else {
+                let key = (display.font, display.digits[slot]);
+                if wreck.checked_display != Some(key) {
+                    if glyph(display, slot) != wreck.glyph {
+                        self.send_home(slot, world, layout, display, surfaces);
+                    } else {
+                        wreck.checked_display = Some(key);
+                    }
+                }
             }
         }
     }

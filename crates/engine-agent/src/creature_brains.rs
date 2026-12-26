@@ -2,8 +2,8 @@
 //!
 //! Unlike the legacy ship `genome_library` (which holds `DenseGenome` ship
 //! controllers), this store holds promoted [`C3Genome`] creature brains from
-//! any [`CreatureTask`] (`ClockDuck`, `SpacelingFlat`, and future creature
-//! tasks) so trained champions can be named, archived, verified, and bound
+//! any [`CreatureTask`] (`ClockDuck`, `ClockCrow`, `ClockTank`, `Spaceling`)
+//! so trained champions can be named, archived, verified, and bound
 //! directly into live **Clock**, **Spaceling Lab**, and **Spacewars** runs.
 
 use crate::{
@@ -12,7 +12,10 @@ use crate::{
 };
 use engine_common::{
     CreatureTask,
-    brain_controls::{BodyProfile, BrainBinding, CreatureControls},
+    brain_controls::{
+        BodyProfile, BrainBinding, CROW_PROFILE, CreatureControls, CrowControls, SHIP_PROFILE,
+        SPACELING_PROFILE, ShipControls, SpacelingControls, TANK_PROFILE, TankControls,
+    },
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -757,11 +760,22 @@ pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, Evolutio
             .or_else(|| path.file_stem().and_then(|s| s.to_str()))
             .unwrap_or("brain");
         let slug = slug_from_name(stem).unwrap_or_else(|_| "brain".into());
+        let task = if genome.binding().profile == CROW_PROFILE {
+            CreatureTask::ClockCrow
+        } else if genome.binding().profile == TANK_PROFILE {
+            CreatureTask::ClockTank
+        } else if genome.binding().profile == SPACELING_PROFILE {
+            CreatureTask::Spaceling
+        } else if genome.binding().profile == SHIP_PROFILE {
+            CreatureTask::SpacewarsShip
+        } else {
+            CreatureTask::ClockDuck
+        };
         return CreatureBrainEntry::new(
             slug,
             CreatureBrainOrigin {
                 name: stem.to_owned(),
-                task: CreatureTask::ClockDuck,
+                task,
                 source_run_id: None,
                 generation: None,
                 recipe: None,
@@ -829,6 +843,10 @@ pub struct LiveCreatureDriver {
     body: BodyProfile<'static>,
     state: C3State,
     last_controls: CreatureControls,
+    last_crow_controls: CrowControls,
+    last_tank_controls: TankControls,
+    last_spaceling_controls: SpacelingControls,
+    last_ship_controls: ShipControls,
     invalid_decisions: u64,
 }
 
@@ -845,6 +863,10 @@ impl LiveCreatureDriver {
             body,
             state: C3State::default(),
             last_controls: CreatureControls::default(),
+            last_crow_controls: CrowControls::default(),
+            last_tank_controls: TankControls::default(),
+            last_spaceling_controls: SpacelingControls::default(),
+            last_ship_controls: ShipControls::default(),
             invalid_decisions: 0,
         })
     }
@@ -863,6 +885,10 @@ impl LiveCreatureDriver {
             body,
             state: C3State::default(),
             last_controls: CreatureControls::default(),
+            last_crow_controls: CrowControls::default(),
+            last_tank_controls: TankControls::default(),
+            last_spaceling_controls: SpacelingControls::default(),
+            last_ship_controls: ShipControls::default(),
             invalid_decisions: 0,
         })
     }
@@ -883,16 +909,36 @@ impl LiveCreatureDriver {
         self.last_controls
     }
 
+    pub fn last_crow_controls(&self) -> CrowControls {
+        self.last_crow_controls
+    }
+
+    pub fn last_tank_controls(&self) -> TankControls {
+        self.last_tank_controls
+    }
+
+    pub fn last_spaceling_controls(&self) -> SpacelingControls {
+        self.last_spaceling_controls
+    }
+
+    pub fn last_ship_controls(&self) -> ShipControls {
+        self.last_ship_controls
+    }
+
     pub fn invalid_decisions(&self) -> u64 {
         self.invalid_decisions
     }
 
     /// Resets recurrent working memory and held control history (call when a
-    /// new Clock duck visit starts, a scenario resets, or a human hands control
-    /// back to the brain).
+    /// new Clock duck/crow/tank, Spaceling, or Spacewars ship visit starts, a
+    /// scenario resets, or a human hands control back to the brain).
     pub fn reset(&mut self) {
         self.state = C3State::default();
         self.last_controls = CreatureControls::default();
+        self.last_crow_controls = CrowControls::default();
+        self.last_tank_controls = TankControls::default();
+        self.last_spaceling_controls = SpacelingControls::default();
+        self.last_ship_controls = ShipControls::default();
     }
 
     /// Runs one forward step through the C3 network and decodes ordinary
@@ -912,6 +958,86 @@ impl LiveCreatureDriver {
             }
         };
         self.last_controls = controls;
+        controls
+    }
+
+    /// Runs one forward step through the C3 network and decodes ordinary
+    /// [`CrowControls`] for a bound `crow_controls_v1` body profile.
+    pub fn decide_crow(&mut self, observation: &CreatureObservation) -> CrowControls {
+        let controls = match self.genome.infer(observation, &mut self.state) {
+            Ok(raw) => {
+                let decoded = CrowControls::decode(&raw, &self.body);
+                if decoded.invalid {
+                    self.invalid_decisions += 1;
+                }
+                decoded.controls
+            }
+            Err(_) => {
+                self.invalid_decisions += 1;
+                CrowControls::default()
+            }
+        };
+        self.last_crow_controls = controls;
+        controls
+    }
+
+    /// Runs one forward step through the C3 network and decodes ordinary
+    /// [`TankControls`] for a bound `tank_controls_v1` body profile.
+    pub fn decide_tank(&mut self, observation: &CreatureObservation) -> TankControls {
+        let controls = match self.genome.infer(observation, &mut self.state) {
+            Ok(raw) => {
+                let decoded = TankControls::decode(&raw, &self.body);
+                if decoded.invalid {
+                    self.invalid_decisions += 1;
+                }
+                decoded.controls
+            }
+            Err(_) => {
+                self.invalid_decisions += 1;
+                TankControls::default()
+            }
+        };
+        self.last_tank_controls = controls;
+        controls
+    }
+
+    /// Runs one forward step through the C3 network and decodes ordinary
+    /// [`SpacelingControls`] for a bound `spaceling_controls_v1` body profile.
+    pub fn decide_spaceling(&mut self, observation: &CreatureObservation) -> SpacelingControls {
+        let controls = match self.genome.infer(observation, &mut self.state) {
+            Ok(raw) => {
+                let decoded = SpacelingControls::decode(&raw, &self.body);
+                if decoded.invalid {
+                    self.invalid_decisions += 1;
+                }
+                decoded.controls
+            }
+            Err(_) => {
+                self.invalid_decisions += 1;
+                SpacelingControls::default()
+            }
+        };
+        self.last_spaceling_controls = controls;
+        controls
+    }
+
+    /// Runs one forward step through the 6-action C3 network and decodes
+    /// ordinary [`ShipControls`] for a bound `ship_controls_v1` body profile.
+    pub fn decide_ship(&mut self, observation: &CreatureObservation) -> ShipControls {
+        let controls = match self.genome.infer_ship(observation, &mut self.state) {
+            Ok(raw) => {
+                let decoded = ShipControls::decode(&raw, &self.body);
+                if decoded.invalid {
+                    self.invalid_decisions += 1;
+                }
+                decoded.controls
+            }
+            Err(_) => {
+                self.invalid_decisions += 1;
+                ShipControls::default()
+            }
+        };
+        self.last_ship_controls = controls;
         controls
     }
 }
@@ -960,16 +1086,14 @@ mod tests {
             "duck-champ-g42"
         );
 
-        // Cross-body binding: a creature_controls_v1 brain binds to both Duck and Spaceling.
+        // Profile-checked binding: a creature_controls_v1 duck brain binds to Duck
+        // and rejects incompatible control schemas like Spaceling.
         let loaded = load(dir.path(), &slug).unwrap();
         assert_eq!(
             loaded.bind_for(&BodyProfile::duck()).unwrap().id(),
             genome.id()
         );
-        assert_eq!(
-            loaded.bind_for(&BodyProfile::spaceling()).unwrap().id(),
-            genome.id()
-        );
+        assert!(loaded.bind_for(&BodyProfile::spaceling()).is_err());
 
         // Save-unique is idempotent for identical weights and suffixes distinct weights.
         let same = save_unique(dir.path(), origin.clone(), genome.clone()).unwrap();
@@ -988,13 +1112,13 @@ mod tests {
             "tamper-test",
             CreatureBrainOrigin {
                 name: "Tamper Test".into(),
-                task: CreatureTask::SpacelingFlat,
+                task: CreatureTask::Spaceling,
                 source_run_id: None,
                 generation: None,
                 recipe: None,
                 notes: None,
             },
-            sample_genome(11),
+            C3Genome::random_for_binding(11, 0, BrainBinding::spaceling()),
         )
         .unwrap();
         let path = save(dir.path(), &entry, false).unwrap();
@@ -1023,7 +1147,7 @@ mod tests {
     fn promote_from_run_exports_trained_champion_and_metadata() {
         let run_dir = tempfile::tempdir().unwrap();
         let lib_dir = tempfile::tempdir().unwrap();
-        let mut config = TrainerConfig::spaceling_flat();
+        let mut config = TrainerConfig::spaceling();
         config.population = 4;
         config.cases_per_generation = 1;
         config.generations = 1;
@@ -1043,14 +1167,18 @@ mod tests {
         .unwrap();
         assert_eq!(promoted.slug, "spaceling-gen-1");
         assert_eq!(promoted.genome_id, expected_champion.id());
-        assert_eq!(promoted.origin.task, CreatureTask::SpacelingFlat);
+        assert_eq!(promoted.origin.task, CreatureTask::Spaceling);
         assert_eq!(promoted.origin.generation, Some(1));
         assert_eq!(promoted.origin.notes.as_deref(), Some("smoke promotion"));
     }
 
     #[test]
     fn live_creature_driver_is_deterministic_and_resettable() {
-        let genome = Arc::new(sample_genome(3));
+        let genome = Arc::new(C3Genome::random_for_binding(
+            3,
+            0,
+            BrainBinding::spaceling(),
+        ));
         let mut a = LiveCreatureDriver::from_genome(
             "g3",
             "G3",
@@ -1061,24 +1189,27 @@ mod tests {
         let mut b =
             LiveCreatureDriver::from_genome("g3", "G3", genome, BodyProfile::spaceling()).unwrap();
         let mut obs = CreatureObservation::default();
+        obs.geometry.cells = vec![[0.0; 2]; 64 * 23];
+        obs.geometry.rays = vec![[0.0; 4]; 128];
         obs.self_goal[0] = 1.0;
         obs.self_goal[2] = 0.5;
-        let c1 = a.decide(&obs);
-        let c2 = a.decide(&obs);
-        assert_eq!(c1, b.decide(&obs));
-        assert_eq!(c2, b.decide(&obs));
-        // Spaceling body profile suppresses Duck-only run/dive slots.
-        assert!(!c1.run && !c1.dive);
-        assert!(!c2.run && !c2.dive);
+        obs.spaceling_extras[0] = 1.0;
+        let c1 = a.decide_spaceling(&obs);
+        let c2 = a.decide_spaceling(&obs);
+        assert_eq!(c1, b.decide_spaceling(&obs));
+        assert_eq!(c2, b.decide_spaceling(&obs));
+        assert_eq!(a.last_spaceling_controls(), c2);
+        assert_eq!(a.invalid_decisions(), 0);
+        assert!((-1000..=1000).contains(&c1.move_milli));
         a.reset();
-        assert_eq!(a.decide(&obs), c1);
+        assert_eq!(a.decide_spaceling(&obs), c1);
     }
 
     #[test]
     fn compressed_zst_round_trip_and_roster_loading() {
         let dir = tempfile::tempdir().unwrap();
         let g1 = sample_genome(17);
-        let g2 = sample_genome(23);
+        let g2 = C3Genome::random_for_binding(23, 0, BrainBinding::spaceling());
         let duck_entry = CreatureBrainEntry::new(
             "duck-alpha",
             CreatureBrainOrigin {
@@ -1096,10 +1227,10 @@ mod tests {
             "spaceling-beta",
             CreatureBrainOrigin {
                 name: "Spaceling Beta".into(),
-                task: CreatureTask::SpacelingFlat,
+                task: CreatureTask::Spaceling,
                 source_run_id: Some("run-b".into()),
                 generation: Some(80),
-                recipe: Some(crate::creature_task::recipe_id(CreatureTask::SpacelingFlat).into()),
+                recipe: Some(crate::creature_task::recipe_id(CreatureTask::Spaceling).into()),
                 notes: None,
             },
             g2.clone(),
@@ -1129,7 +1260,7 @@ mod tests {
             g1.id()
         );
 
-        // Task-filtered roster loads only ClockDuck brains for Clock, or all when None.
+        // Task- and profile-filtered rosters isolate ClockDuck and Spaceling brains cleanly.
         let duck_roster = load_roster(
             Some(dir.path()),
             Some(CreatureTask::ClockDuck),
@@ -1137,8 +1268,13 @@ mod tests {
         );
         assert_eq!(duck_roster.len(), 1);
         assert_eq!(duck_roster[0].slug(), "duck-alpha");
-        let full_roster = load_roster(Some(dir.path()), None, BodyProfile::duck());
-        assert_eq!(full_roster.len(), 2);
+        let spaceling_roster = load_roster(
+            Some(dir.path()),
+            Some(CreatureTask::Spaceling),
+            BodyProfile::spaceling(),
+        );
+        assert_eq!(spaceling_roster.len(), 1);
+        assert_eq!(spaceling_roster[0].slug(), "spaceling-beta");
 
         // Deleting by slug removes the .json.zst file cleanly.
         delete(dir.path(), "duck-alpha").unwrap();
@@ -1152,5 +1288,139 @@ mod tests {
             assert_eq!(entry.slug, builtin.slug);
             assert_eq!(entry.origin.task, builtin.task);
         }
+    }
+
+    #[test]
+    fn crow_brain_entry_saves_filters_roster_and_decodes_crow_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        let crow_genome = C3Genome::random_for_binding(77, 0, BrainBinding::crow());
+        let duck_genome = sample_genome(78);
+
+        let crow_entry = CreatureBrainEntry::new(
+            "crow-island-0",
+            CreatureBrainOrigin {
+                name: "Crow Island 0".into(),
+                task: CreatureTask::ClockCrow,
+                source_run_id: Some("crow-run".into()),
+                generation: Some(25),
+                recipe: Some(crate::creature_task::recipe_id(CreatureTask::ClockCrow).into()),
+                notes: None,
+            },
+            crow_genome,
+        )
+        .unwrap();
+        let duck_entry = CreatureBrainEntry::new(
+            "duck-island-0",
+            CreatureBrainOrigin {
+                name: "Duck Island 0".into(),
+                task: CreatureTask::ClockDuck,
+                source_run_id: Some("duck-run".into()),
+                generation: Some(25),
+                recipe: Some(crate::creature_task::recipe_id(CreatureTask::ClockDuck).into()),
+                notes: None,
+            },
+            duck_genome,
+        )
+        .unwrap();
+
+        save(dir.path(), &crow_entry, false).unwrap();
+        save(dir.path(), &duck_entry, false).unwrap();
+
+        let crow_roster = load_roster(
+            Some(dir.path()),
+            Some(CreatureTask::ClockCrow),
+            BodyProfile::crow(),
+        );
+        assert_eq!(crow_roster.len(), 1);
+        assert_eq!(crow_roster[0].slug(), "crow-island-0");
+
+        let duck_roster = load_roster(
+            Some(dir.path()),
+            Some(CreatureTask::ClockDuck),
+            BodyProfile::duck(),
+        );
+        assert_eq!(duck_roster.len(), 1);
+        assert_eq!(duck_roster[0].slug(), "duck-island-0");
+
+        // Crow brain binds only to crow body, and decides valid CrowControls.
+        assert!(crow_entry.bind_for(&BodyProfile::duck()).is_err());
+        let mut driver = crow_roster.into_iter().next().unwrap();
+        let mut obs = CreatureObservation::default();
+        obs.geometry.cells = vec![[0.0; 2]; 64 * 23];
+        obs.geometry.rays = vec![[0.0; 4]; 128];
+        obs.self_goal[0] = 0.75;
+        obs.crow_extras[0] = 1.0;
+        obs.crow_extras[4] = 1.0;
+        let controls = driver.decide_crow(&obs);
+        assert_eq!(driver.last_crow_controls(), controls);
+        assert_eq!(driver.invalid_decisions(), 0);
+        assert!((-1000..=1000).contains(&controls.move_x_milli));
+        assert!((-1000..=1000).contains(&controls.flap_y_milli));
+        driver.reset();
+        assert_eq!(driver.last_crow_controls(), CrowControls::default());
+    }
+
+    #[test]
+    fn tank_brain_entry_saves_filters_roster_and_decodes_tank_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        let tank_genome = C3Genome::random_for_binding(83, 0, BrainBinding::tank());
+        let duck_genome = sample_genome(84);
+
+        let tank_entry = CreatureBrainEntry::new(
+            "tank-island-0",
+            CreatureBrainOrigin {
+                name: "Tank Island 0".into(),
+                task: CreatureTask::ClockTank,
+                source_run_id: Some("tank-run".into()),
+                generation: Some(25),
+                recipe: Some(crate::creature_task::recipe_id(CreatureTask::ClockTank).into()),
+                notes: None,
+            },
+            tank_genome,
+        )
+        .unwrap();
+        let duck_entry = CreatureBrainEntry::new(
+            "duck-island-0",
+            CreatureBrainOrigin {
+                name: "Duck Island 0".into(),
+                task: CreatureTask::ClockDuck,
+                source_run_id: Some("duck-run".into()),
+                generation: Some(25),
+                recipe: Some(crate::creature_task::recipe_id(CreatureTask::ClockDuck).into()),
+                notes: None,
+            },
+            duck_genome,
+        )
+        .unwrap();
+
+        save(dir.path(), &tank_entry, false).unwrap();
+        save(dir.path(), &duck_entry, false).unwrap();
+
+        let tank_roster = load_roster(
+            Some(dir.path()),
+            Some(CreatureTask::ClockTank),
+            BodyProfile::tank(),
+        );
+        assert_eq!(tank_roster.len(), 1);
+        assert_eq!(tank_roster[0].slug(), "tank-island-0");
+
+        assert!(tank_entry.bind_for(&BodyProfile::duck()).is_err());
+        assert!(tank_entry.bind_for(&BodyProfile::crow()).is_err());
+        let mut driver = tank_roster.into_iter().next().unwrap();
+        let mut obs = CreatureObservation::default();
+        obs.geometry.cells = vec![[0.0; 2]; 64 * 23];
+        obs.geometry.rays = vec![[0.0; 4]; 128];
+        obs.self_goal[0] = 0.5;
+        obs.tank_extras[0] = 0.7;
+        obs.tank_extras[1] = 0.7;
+        obs.tank_extras[3] = 1.0;
+        let controls = driver.decide_tank(&obs);
+        assert_eq!(driver.last_tank_controls(), controls);
+        assert_eq!(driver.invalid_decisions(), 0);
+        assert!((-1000..=1000).contains(&controls.drive_milli));
+        assert!((-1000..=1000).contains(&controls.aim_milli));
+        assert!((-1000..=1000).contains(&controls.power_milli));
+        driver.reset();
+        assert_eq!(driver.last_tank_controls(), TankControls::default());
     }
 }

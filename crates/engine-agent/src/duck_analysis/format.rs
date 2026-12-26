@@ -52,8 +52,10 @@ pub fn render_markdown(report: &AnalysisReport) -> String {
     write_behavior_header(&mut out);
     let scripted_label = match task {
         CreatureTask::ClockDuck => "Scripted duck",
-        CreatureTask::SpacelingFlat => "Scripted spaceling",
-        CreatureTask::SpacelingPlanet => "Scripted planet spaceling",
+        CreatureTask::ClockCrow => "Scripted crow",
+        CreatureTask::ClockTank => "Scripted tank",
+        CreatureTask::Spaceling => "Scripted spaceling",
+        CreatureTask::SpacewarsShip => "Scripted ship",
         CreatureTask::NesFalling => "Scripted Falling",
         CreatureTask::NesSmb => "Scripted SMB",
     };

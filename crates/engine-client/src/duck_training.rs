@@ -1,5 +1,6 @@
 //! The native Training view observes one headless Clock job (local or remote) and replays its scored controls.
 mod backend;
+mod best_showcase;
 mod decision;
 mod insights;
 mod inspector;
@@ -11,8 +12,11 @@ mod remote_session;
 mod remotes;
 mod runs_dashboard;
 
-use crate::{DuckLegendItem, DuckMixMarker, DuckScoreTerm, MainWindow, TrainingPoint};
+use crate::{
+    DuckActiveChipRow, DuckLegendItem, DuckMixMarker, DuckScoreTerm, MainWindow, TrainingPoint,
+};
 use backend::RunSource;
+use best_showcase::{BestShowcaseCache, BestSource};
 use engine_agent::{
     creature_task::{self, CreatureCase},
     duck_recipe::PATTERNS,
@@ -25,14 +29,16 @@ use engine_agent::{
 };
 use engine_common::{
     ClockDuckCoursePattern as Pattern, CoursePattern, CreatureTask, NesFallingCoursePattern,
-    NesSmbCoursePattern, SpacelingCoursePattern, SpacelingPlanetCoursePattern,
+    NesSmbCoursePattern, SpacelingCoursePattern, SpacewarsShipCoursePattern,
 };
 pub(crate) use navigation::{handle_action, inventory, selected_id};
 use owner::{Command, Event};
 use playback::Playback;
 use remote_session::{RemoteSession, field_to_edit_patch, map_remote_state};
 use remotes::RemoteRegistry;
-use runs_dashboard::{DashboardBackend, LoadedRunPair, RunsDashboardState, short_label};
+use runs_dashboard::{
+    DashboardBackend, LiveQueueTelemetry, LoadedRunPair, RunsDashboardState, short_label,
+};
 use slint::{ModelRc, VecModel};
 use spacewars_ai::c3::{C3Genome, C3Lesion};
 use std::{
@@ -51,15 +57,19 @@ use std::{
 
 pub(super) const RECIPE: i32 = 2;
 pub(super) const RECIPE_SPACELING: i32 = 3;
-pub(super) const RECIPE_SPACELING_PLANET: i32 = 4;
-pub(super) const RECIPE_NES_FALLING: i32 = 5;
-pub(super) const RECIPE_NES_SMB: i32 = 6;
+pub(super) const RECIPE_CLOCK_CROW: i32 = 4;
+pub(super) const RECIPE_CLOCK_TANK: i32 = 5;
+pub(super) const RECIPE_SPACEWARS_SHIP: i32 = 6;
+pub(super) const RECIPE_NES_FALLING: i32 = 7;
+pub(super) const RECIPE_NES_SMB: i32 = 8;
 
 pub(super) const fn task_for_recipe(recipe: i32) -> Option<CreatureTask> {
     match recipe {
         RECIPE => Some(CreatureTask::ClockDuck),
-        RECIPE_SPACELING => Some(CreatureTask::SpacelingFlat),
-        RECIPE_SPACELING_PLANET => Some(CreatureTask::SpacelingPlanet),
+        RECIPE_SPACELING => Some(CreatureTask::Spaceling),
+        RECIPE_CLOCK_CROW => Some(CreatureTask::ClockCrow),
+        RECIPE_CLOCK_TANK => Some(CreatureTask::ClockTank),
+        RECIPE_SPACEWARS_SHIP => Some(CreatureTask::SpacewarsShip),
         RECIPE_NES_FALLING => Some(CreatureTask::NesFalling),
         RECIPE_NES_SMB => Some(CreatureTask::NesSmb),
         _ => None,
@@ -404,6 +414,12 @@ struct View {
     brain_lesion: C3Lesion,
     brain_save_notice: Option<String>,
     best_lens: inspector::BestLens,
+    best_source: BestSource,
+    best_showcase: BestShowcaseCache,
+    best_rotation_idx: usize,
+    split_view: bool,
+    user_set_view_layout: bool,
+    last_active_chips: Vec<DuckActiveChipRow>,
     random_course: Option<CreatureCase>,
     random_seq: u64,
     random_salt: u64,
@@ -485,6 +501,159 @@ impl Client {
         view.runs_dash.publish(w);
     }
 
+    pub(super) fn runs_pin_best(&self, w: &MainWindow, index: i32) {
+        if index < 0 {
+            return;
+        }
+        let mut view = self.view.borrow_mut();
+        let Some(run_name) = view
+            .runs_dash
+            .run_name_at(index as usize)
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        view.pin_run_to_best(w, run_name);
+    }
+
+    pub(super) fn select_active_chip(&self, w: &MainWindow, index: i32) -> Result<(), String> {
+        if index < 0 {
+            return Ok(());
+        }
+        let mut view = self.view.borrow_mut();
+        let Some(chip) = view.last_active_chips.get(index as usize).cloned() else {
+            return Ok(());
+        };
+        if chip.can_select && !chip.run_name.is_empty() {
+            let run_name = chip.run_name.to_string();
+            if let Some(remote) = &view.remote {
+                remote.handle.select_run(run_name)?;
+                view.error.clear();
+                view.close_runs_dash(w);
+                w.set_duck_steering(false);
+                if view.insights.open {
+                    view.insights.open = false;
+                    view.insights.publish(w);
+                }
+            }
+        } else {
+            // Unstarted active-window job: open the Training Manager directly
+            // so the user can inspect, reorder, or switch to it immediately.
+            view.close_inspector(w);
+            w.set_duck_steering(false);
+            if view.insights.open {
+                view.insights.open = false;
+                view.insights.publish(w);
+            }
+            w.set_duck_hover_tip("".into());
+            view.runs_dash.set_open(true);
+            let backend = view.dashboard_backend();
+            let _ = view.runs_dash.poll(w, backend);
+            w.set_training_focus(43);
+            navigation::sync_focus_tip(w);
+        }
+        Ok(())
+    }
+
+    pub(super) fn queue_resume_row(&self, w: &MainWindow, index: i32) -> Result<(), String> {
+        if index < 0 {
+            return Ok(());
+        }
+        let mut view = self.view.borrow_mut();
+        let Some((label, spec, stop, auto_analyze)) =
+            view.runs_dash.build_resume_job_at(index as usize)
+        else {
+            return Ok(());
+        };
+        let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+            return Err("Connect to a managed remote trainer to queue jobs".into());
+        };
+        view.runs_dash.clear_end_live_arm();
+        let snap = handle.queue_enqueue(label, spec, stop, auto_analyze)?;
+        view.runs_dash.set_remote_queue(snap);
+        view.runs_dash.publish(w);
+        Ok(())
+    }
+
+    pub(super) fn queue_move_row(
+        &self,
+        w: &MainWindow,
+        index: i32,
+        delta: i32,
+    ) -> Result<(), String> {
+        if index < 0 {
+            return Ok(());
+        }
+        let mut view = self.view.borrow_mut();
+        let Some(id) = view.runs_dash.queue_item_id_at(index as usize) else {
+            return Ok(());
+        };
+        let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+            return Err("Not connected to remote trainer".into());
+        };
+        view.runs_dash.clear_end_live_arm();
+        let snap = handle.queue_move(id, delta)?;
+        view.runs_dash.set_remote_queue(snap);
+        view.runs_dash.publish(w);
+        Ok(())
+    }
+
+    pub(super) fn queue_remove_row(&self, w: &MainWindow, index: i32) -> Result<(), String> {
+        if index < 0 {
+            return Ok(());
+        }
+        let mut view = self.view.borrow_mut();
+        let Some(id) = view.runs_dash.queue_item_id_at(index as usize) else {
+            return Ok(());
+        };
+        let is_active = view.runs_dash.queue.running_id() == Some(id);
+        let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+            return Err("Not connected to remote trainer".into());
+        };
+        if is_active {
+            if !view.runs_dash.arm_or_confirm_end_live() {
+                view.runs_dash.publish(w);
+                return Ok(());
+            }
+            let snap = handle.queue_skip_active()?;
+            view.runs_dash.set_remote_queue(snap);
+            view.runs_dash.publish(w);
+            return Ok(());
+        }
+        view.runs_dash.clear_end_live_arm();
+        let snap = handle.queue_remove(id)?;
+        view.runs_dash.set_remote_queue(snap);
+        view.runs_dash.publish(w);
+        Ok(())
+    }
+
+    pub(super) fn queue_toggle_pause_row(&self, w: &MainWindow, index: i32) -> Result<(), String> {
+        if index < 0 {
+            return Ok(());
+        }
+        let mut view = self.view.borrow_mut();
+        let Some(id) = view.runs_dash.queue_item_id_at(index as usize) else {
+            return Ok(());
+        };
+        let currently_paused = view
+            .runs_dash
+            .queue
+            .item(id)
+            .is_some_and(|item| item.paused);
+        let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+            return Err("Not connected to remote trainer".into());
+        };
+        view.runs_dash.clear_end_live_arm();
+        let snap = handle.queue_set_job_paused(id, !currently_paused)?;
+        view.runs_dash.set_remote_queue(snap);
+        view.runs_dash.publish(w);
+        Ok(())
+    }
+
+    pub(super) fn close_runs_dash(&self, w: &MainWindow) {
+        self.view.borrow_mut().close_runs_dash(w);
+    }
+
     pub(super) fn scrub(&self, w: &MainWindow, fraction: f32) {
         if let Ok(mut view) = self.view.try_borrow_mut() {
             view.scrub(w, fraction);
@@ -533,6 +702,14 @@ impl Client {
         let handle = session.handle.clone();
         view.reset(w, TrainerConfig::curriculum_2d());
         view.runs_dash.reset_for_host(saved.name.clone());
+        view.best_showcase.clear();
+        view.best_source = BestSource::FollowSelected;
+        view.best_rotation_idx = 0;
+        view.split_view = false;
+        view.user_set_view_layout = false;
+        view.last_active_chips.clear();
+        w.set_duck_split_view(false);
+        w.set_duck_active_chips(ModelRc::default());
         view.runs_dash.publish_counts(w);
         view.source = Some(RunSource::Remote(handle));
         view.remote = Some(session);
@@ -553,6 +730,14 @@ impl Client {
         view.selected = false;
         view.source = None;
         view.runs_dash.reset_for_host("Local".into());
+        view.best_showcase.clear();
+        view.best_source = BestSource::FollowSelected;
+        view.best_rotation_idx = 0;
+        view.split_view = false;
+        view.user_set_view_layout = false;
+        view.last_active_chips.clear();
+        w.set_duck_split_view(false);
+        w.set_duck_active_chips(ModelRc::default());
         view.runs_dash.publish_counts(w);
         view.stop_armed_until = None;
         w.set_duck_stop_armed(false);
@@ -601,7 +786,7 @@ impl Client {
     }
 
     pub(super) fn sync_host_picker(&self, w: &MainWindow) {
-        self.view.borrow().sync_host_ui(w);
+        self.view.borrow_mut().sync_host_ui(w);
     }
 
     pub(super) fn poll(&self, w: &MainWindow) -> bool {
@@ -660,9 +845,16 @@ impl Client {
                     false,
                 );
             }
+            if view.runs_dash.open && view.runs_dash.queue_available {
+                let telemetry = view.live_queue_telemetry();
+                view.runs_dash.set_live_telemetry(telemetry);
+            }
             let dash_backend = view.dashboard_backend();
             if let Some(pair) = view.runs_dash.poll(w, dash_backend) {
                 view.launch_run_pair_compare(w, pair);
+            }
+            if view.best_showcase.poll() {
+                view.sync_compare_properties(w);
             }
             let _ = view.poll_challenge_case();
             view.worker_status(w);
@@ -744,8 +936,10 @@ impl Client {
         let task = task_for_recipe(w.get_training_recipe()).unwrap_or(CreatureTask::ClockDuck);
         let base = match task {
             CreatureTask::ClockDuck => TrainerConfig::default(),
-            CreatureTask::SpacelingFlat => TrainerConfig::spaceling_flat(),
-            CreatureTask::SpacelingPlanet => TrainerConfig::spaceling_planet(),
+            CreatureTask::ClockCrow => TrainerConfig::clock_crow(),
+            CreatureTask::ClockTank => TrainerConfig::clock_tank(),
+            CreatureTask::Spaceling => TrainerConfig::spaceling(),
+            CreatureTask::SpacewarsShip => TrainerConfig::spacewars_ship(),
             CreatureTask::NesFalling => TrainerConfig::nes_falling(),
             CreatureTask::NesSmb => TrainerConfig::nes_smb(None),
         };
@@ -769,21 +963,57 @@ impl Client {
             cases_per_generation,
             ..base
         };
-        let (remote_handle, seed_choice) = {
+        let (remote_handle, seed_choice, queue_can_edit, enqueue_instead) = {
             let view = self.view.borrow();
+            let busy = matches!(
+                view.state,
+                State::Starting | State::Running | State::Pausing | State::Stopping
+            );
             (
                 view.remote.as_ref().map(|r| r.handle.clone()),
                 view.seed_choice.clone(),
+                view.runs_dash.queue_can_edit,
+                view.runs_dash.queue_can_edit
+                    && (busy || view.runs_dash.queue.running_id().is_some()),
             )
         };
         if let Some(handle) = remote_handle {
+            // Let a managed remote host apply its configured `--workers` default
+            // rather than overriding it with this workstation's local worker cap.
+            if queue_can_edit {
+                config.workers = 0;
+            }
             let seed = match seed_choice {
                 SeedChoice::RemoteRun { run_name, mode, .. } => {
                     Some(RunSeedSource::Run { run_name, mode })
                 }
                 _ => None,
             };
-            handle.start_seeded(config.clone(), seed)?;
+            let cap_mins = w.get_training_time_cap_minutes();
+            let stop = engine_agent::remote::QueueStopConditions {
+                max_minutes: (cap_mins > 0).then_some(cap_mins as u32),
+                ..Default::default()
+            };
+            if enqueue_instead {
+                let snap = handle.queue_enqueue(
+                    None,
+                    engine_agent::remote::QueueJobSpec::Train { config, seed },
+                    stop,
+                    true,
+                )?;
+                let mut view = self.view.borrow_mut();
+                view.seed_choice = SeedChoice::Fresh;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.set_open(true);
+                w.set_training_setup(false);
+                w.set_duck_hover_tip("".into());
+                w.set_training_focus(71);
+                navigation::sync_focus_tip(w);
+                view.runs_dash.publish(w);
+                view.publish(w);
+                return Ok(());
+            }
+            handle.start_seeded_with_options(config.clone(), seed, stop, queue_can_edit)?;
             let mut view = self.view.borrow_mut();
             let keep_source = Some(RunSource::Remote(handle));
             view.seed_choice = SeedChoice::Fresh;
@@ -848,6 +1078,11 @@ impl Client {
                 view.insights.publish(w);
             }
             view.close_runs_dash(w);
+            if view.compare.is_none() {
+                view.split_view = false;
+                view.user_set_view_layout = true;
+                w.set_duck_split_view(false);
+            }
             let index = usize::from(id.ends_with(".best"));
             if view.compare.is_none()
                 && w.get_training_preview_mode() != index as i32 + 1
@@ -859,7 +1094,31 @@ impl Client {
             }
             w.set_training_preview_mode(index as i32 + 1);
             w.set_training_focus(4 + index as i32);
+            view.sync_compare_properties(w);
             view.play(w);
+            return Ok(());
+        }
+        if id == "training.preview.split" && w.get_duck_inspect() < 0 {
+            w.set_duck_steering(false);
+            if view.insights.open {
+                view.insights.open = false;
+                view.insights.publish(w);
+            }
+            view.close_runs_dash(w);
+            if view.compare.is_none() && w.get_duck_wide() {
+                view.split_view = !view.split_view;
+                view.user_set_view_layout = true;
+                w.set_duck_split_view(view.split_view);
+                w.set_training_focus(if view.split_view {
+                    114
+                } else if w.get_training_preview_mode() == 2 {
+                    5
+                } else {
+                    4
+                });
+                view.sync_compare_properties(w);
+                view.play(w);
+            }
             return Ok(());
         }
         if id.starts_with("training.duck.brain.")
@@ -907,10 +1166,8 @@ impl Client {
                 match view.best_lens {
                     inspector::BestLens::Challenge => view.refresh_challenge_case(),
                     inspector::BestLens::Random => {
-                        if view
-                            .random_course
-                            .is_none_or(|c| c.pattern() != view.active_pattern())
-                        {
+                        let target_pat = view.best_pane_pattern();
+                        if view.random_course.is_none_or(|c| c.pattern() != target_pat) {
                             view.roll_random_course();
                         }
                     }
@@ -921,6 +1178,9 @@ impl Client {
                 }
                 view.sync_compare_properties(w);
                 view.play(w);
+            }
+            "training.duck.best_source" => {
+                view.cycle_best_source(w);
             }
             "training.duck.random_next" => {
                 view.advance_random_course(w);
@@ -996,7 +1256,11 @@ impl Client {
                     let next = !remote.requested_read_only;
                     remote.requested_read_only = next;
                     remote.effective_read_only = next;
+                    let can_queue = remote.capabilities.can_queue;
                     remote.handle.set_read_only(next)?;
+                    view.runs_dash
+                        .set_queue_capabilities(can_queue, can_queue && !next);
+                    view.runs_dash.publish_counts(w);
                     view.error.clear();
                 }
             }
@@ -1042,6 +1306,7 @@ impl Client {
                         true,
                     );
                 }
+                w.set_duck_hover_tip("".into());
                 view.runs_dash.set_open(next_open);
                 if next_open {
                     let backend = view.dashboard_backend();
@@ -1055,9 +1320,14 @@ impl Client {
                         4
                     });
                 }
+                navigation::sync_focus_tip(w);
             }
             "training.duck.runs.metric" => {
                 view.runs_dash.cycle_metric();
+                view.runs_dash.publish(w);
+            }
+            "training.duck.runs.filter" => {
+                view.runs_dash.cycle_runs_filter();
                 view.runs_dash.publish(w);
             }
             "training.duck.runs.race_reset" => {
@@ -1068,6 +1338,183 @@ impl Client {
             "training.duck.runs.clear_compare" => {
                 view.runs_dash.clear_compare();
                 view.runs_dash.publish(w);
+            }
+            "training.duck.runs.race_chart" | "training.duck.runs.tab" => {
+                view.runs_dash.toggle_race_chart();
+                let backend = view.dashboard_backend();
+                let _ = view.runs_dash.poll(w, backend);
+            }
+            "training.duck.queue.recipe" => {
+                view.runs_dash.cycle_draft_recipe();
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.gens" => {
+                view.runs_dash.cycle_draft_gens();
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.budget" => {
+                view.runs_dash.cycle_draft_budget();
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.analyze" => {
+                view.runs_dash.toggle_draft_analyze();
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.add" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Connect to a managed remote trainer to enqueue jobs".into());
+                };
+                let (spec, stop, auto_analyze) = view.runs_dash.build_draft_train_job();
+                let snap = handle.queue_enqueue(None, spec, stop, auto_analyze)?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.skip" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                view.runs_dash.clear_end_live_arm();
+                let snap = handle.queue_skip_active()?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.cancel_yield" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                view.runs_dash.clear_end_live_arm();
+                let snap = handle.queue_cancel_yield()?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.switch_now" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                view.runs_dash.clear_end_live_arm();
+                let snap = handle.queue_switch_now()?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.pause_after" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                let idle_with_queued = view.runs_dash.queue.running_id().is_none()
+                    && view.runs_dash.queue.queued_count() > 0;
+                let next = if idle_with_queued {
+                    false
+                } else {
+                    !view.runs_dash.queue.pause_after_current
+                };
+                let snap = handle.queue_set_pause_after_current(next)?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.slots" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                let next_slots = view.runs_dash.next_slot_preset();
+                let snap = handle.queue_set_schedule(Some(next_slots), None)?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.slice" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                let next_slice = view.runs_dash.next_slice_preset_secs();
+                let snap = handle.queue_set_schedule(None, Some(next_slice))?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.clear" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                view.runs_dash.clear_end_live_arm();
+                let snap = handle.queue_clear()?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            id if id.starts_with("training.duck.queue.up.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.queue.up.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    drop(view);
+                    self.queue_move_row(w, idx as i32, -1)?;
+                    return Ok(());
+                }
+            }
+            id if id.starts_with("training.duck.queue.down.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.queue.down.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    drop(view);
+                    self.queue_move_row(w, idx as i32, 1)?;
+                    return Ok(());
+                }
+            }
+            id if id.starts_with("training.duck.queue.remove.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.queue.remove.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    drop(view);
+                    self.queue_remove_row(w, idx as i32)?;
+                    return Ok(());
+                }
+            }
+            id if id.starts_with("training.duck.queue.resume.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.queue.resume.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    drop(view);
+                    self.queue_resume_row(w, idx as i32)?;
+                    return Ok(());
+                }
+            }
+            id if id.starts_with("training.duck.queue.open.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.queue.open.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    view.open_run_at(w, idx)?;
+                }
+            }
+            id if id.starts_with("training.duck.queue.pause.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.queue.pause.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    drop(view);
+                    self.queue_toggle_pause_row(w, idx as i32)?;
+                    return Ok(());
+                }
+            }
+            id if id.starts_with("training.duck.active_chip.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.active_chip.")
+                    .and_then(|s| s.parse::<i32>().ok())
+                {
+                    drop(view);
+                    self.select_active_chip(w, idx)?;
+                    return Ok(());
+                }
+            }
+            id if id.starts_with("training.duck.runs.pin_best.") => {
+                if let Some(idx) = id
+                    .strip_prefix("training.duck.runs.pin_best.")
+                    .and_then(|s| s.parse::<i32>().ok())
+                {
+                    drop(view);
+                    self.runs_pin_best(w, idx);
+                    return Ok(());
+                }
             }
             id if id.starts_with("training.duck.runs.open.") => {
                 if let Some(idx) = id
@@ -1277,6 +1724,12 @@ impl View {
             brain_lesion: C3Lesion::None,
             brain_save_notice: None,
             best_lens: inspector::BestLens::Best,
+            best_source: BestSource::FollowSelected,
+            best_showcase: BestShowcaseCache::default(),
+            best_rotation_idx: 0,
+            split_view: false,
+            user_set_view_layout: false,
+            last_active_chips: Vec::new(),
             random_course: None,
             random_seq: 0,
             random_salt: SystemTime::now()
@@ -1393,22 +1846,28 @@ impl View {
         self.rate = 0.0;
         self.best_terms = None;
         self.error.clear();
+        let keep_external_best = self.best_source != BestSource::FollowSelected;
         self.latest = Default::default();
         self.live_visits = None;
-        self.playing = Default::default();
         self.smb_rom_cache = None;
-        self.pinned = Default::default();
-        self.pinned_live_best = None;
+        if keep_external_best {
+            self.playing[0] = None;
+            self.pinned[0] = None;
+        } else {
+            self.playing = Default::default();
+            self.pinned = Default::default();
+            self.pinned_live_best = None;
+            self.best_lens = inspector::BestLens::Best;
+            self.random_course = None;
+            self.pending_challenge_adopt = false;
+            self.challenge.reset();
+        }
         self.compare = None;
         self.paired_nav = None;
         self.inspect_active.store(false, Ordering::Relaxed);
         self.brain_lesion = C3Lesion::None;
         self.brain_save_notice = None;
-        self.best_lens = inspector::BestLens::Best;
-        self.random_course = None;
-        self.pending_challenge_adopt = false;
         self.last_follow = true;
-        self.challenge.reset();
         self.insights.reset();
         self.insights.publish(w);
         self.sync_compare_properties(w);
@@ -1465,18 +1924,22 @@ impl View {
         w.set_duck_inspect(-1);
         w.set_duck_action(1);
         w.set_duck_current_outputs(Default::default());
-        w.set_duck_best_outputs(Default::default());
+        if !keep_external_best {
+            w.set_duck_best_outputs(Default::default());
+        }
         w.set_duck_door_exits("Awaiting a scored generation".into());
         w.set_duck_job(true);
         w.set_duck_steering(false);
         w.set_training_preview_mode(1);
         w.set_training_preview_follow(true);
         w.set_duck_current_frame(Default::default());
-        w.set_duck_best_frame(Default::default());
         w.set_duck_current_id("Awaiting first visit".into());
-        w.set_duck_best_id("Awaiting champion".into());
         w.set_duck_current_details("First scored case pending".into());
-        w.set_duck_best_details("First completed generation pending".into());
+        if !keep_external_best {
+            w.set_duck_best_frame(Default::default());
+            w.set_duck_best_id("Awaiting champion".into());
+            w.set_duck_best_details("First completed generation pending".into());
+        }
     }
 
     fn set_history(&mut self, history: Vec<GenerationSummary>) {
@@ -1758,6 +2221,11 @@ impl View {
                 } else {
                     None
                 };
+                self.runs_dash.set_queue_capabilities(
+                    welcome.capabilities.can_queue,
+                    welcome.capabilities.can_queue && !welcome.effective_read_only,
+                );
+                self.runs_dash.publish_counts(w);
                 if let Some((name, addr)) = addr_to_remember {
                     let _ = self.remotes.remember(&name, &addr);
                 }
@@ -1911,6 +2379,7 @@ impl View {
             }
             RemoteEvent::GenerationFinished(generation) => {
                 self.event(w, Event::Finished(generation));
+                self.sync_compare_properties(w);
             }
             RemoteEvent::PendingChanged(pending) => {
                 self.pending = pending;
@@ -1921,6 +2390,28 @@ impl View {
                     remote.available_runs = runs.clone();
                     self.runs_dash.set_remote_runs(&host, runs);
                     self.runs_dash.publish_counts(w);
+                    self.sync_compare_properties(w);
+                }
+            }
+            RemoteEvent::Queue(queue) => {
+                let multi_active =
+                    queue.effective_active_slots() > 1 && queue.active_window_indices().len() >= 2;
+                self.runs_dash.set_remote_queue(queue);
+                self.runs_dash.publish_counts(w);
+                // When attaching to a multi-training time-slicing host on a wide
+                // display (e.g. garden.local), default to side-by-side Split view
+                // with Best rotating across all active trainings until the user
+                // manually picks a layout.
+                if multi_active && !self.user_set_view_layout && w.get_duck_wide() {
+                    self.split_view = true;
+                    if self.best_source == BestSource::FollowSelected {
+                        self.best_source = BestSource::AllActive;
+                    }
+                    w.set_duck_split_view(true);
+                }
+                self.sync_compare_properties(w);
+                if self.runs_dash.open {
+                    self.runs_dash.publish(w);
                 }
             }
             RemoteEvent::Disconnected(reason) => {
@@ -1933,7 +2424,7 @@ impl View {
         }
     }
 
-    fn sync_host_ui(&self, w: &MainWindow) {
+    fn sync_host_ui(&mut self, w: &MainWindow) {
         let targets = self.remotes.targets();
         let has_remotes = targets.len() > 1;
         let is_remote = self.remote.is_some();
@@ -1968,11 +2459,22 @@ impl View {
             if w.get_duck_remote_has_runs() != has_multi_runs {
                 w.set_duck_remote_has_runs(has_multi_runs);
             }
+            let selected_name = remote.active_run().map(|r| r.name.as_str());
+            let chips = self.runs_dash.active_rotation_chips(selected_name);
+            let chip_matches_selected = chips.iter().any(|c| c.is_selected);
+            let show_run_picker = has_multi_runs && (chips.is_empty() || !chip_matches_selected);
+            if w.get_duck_show_run_picker() != show_run_picker {
+                w.set_duck_show_run_picker(show_run_picker);
+            }
+            if self.last_active_chips != chips {
+                self.last_active_chips = chips.clone();
+                w.set_duck_active_chips(ModelRc::new(VecModel::from(chips)));
+            }
             let run_label = if let Some(active) = remote.active_run() {
                 if active.is_live {
-                    format!("{} · LIVE ›", active.name)
+                    format!("{} · LIVE ▾", active.name)
                 } else {
-                    format!("{} ›", active.name)
+                    format!("{} ▾", active.name)
                 }
             } else {
                 String::new()
@@ -1983,6 +2485,13 @@ impl View {
         } else {
             if w.get_duck_remote_active() {
                 w.set_duck_remote_active(false);
+            }
+            if w.get_duck_show_run_picker() {
+                w.set_duck_show_run_picker(false);
+            }
+            if !self.last_active_chips.is_empty() {
+                self.last_active_chips.clear();
+                w.set_duck_active_chips(ModelRc::default());
             }
             if !w.get_duck_remote_host().is_empty() {
                 w.set_duck_remote_host("".into());
@@ -2024,9 +2533,21 @@ impl View {
                 .as_ref()
                 .is_some_and(|r| r.last_worker_snapshot.is_some());
         w.set_training_active(busy);
-        w.set_training_status(self.state.label().into());
+        let status_label = if self.state == State::Stopped
+            && self.runs_dash.queue.pause_after_current
+            && self.runs_dash.queue.queued_count() > 0
+        {
+            "Stopped · Queue held (Auto-next OFF)"
+        } else {
+            self.state.label()
+        };
+        let remote_can_queue_edit = self
+            .remote
+            .as_ref()
+            .is_some_and(|r| r.connected && !r.effective_read_only && r.capabilities.can_queue);
+        w.set_training_status(status_label.into());
         w.set_training_status_code(self.state.code().into());
-        w.set_training_can_start(!busy && remote_can_start);
+        w.set_training_can_start((!busy && remote_can_start) || remote_can_queue_edit);
         w.set_training_can_pause(self.state == State::Running && remote_can_control);
         let effective_generations = self
             .pending
@@ -2049,11 +2570,17 @@ impl View {
                 && remote_can_edit,
         );
         w.set_training_can_resume(
-            matches!(
-                self.state,
-                State::Paused | State::Stopped | State::Completed
-            ) && self.completed < effective_generations
-                && remote_can_control,
+            remote_can_control
+                && ((matches!(
+                    self.state,
+                    State::Paused | State::Stopped | State::Completed
+                ) && self.completed < effective_generations)
+                    || (self.runs_dash.queue_can_edit
+                        && self.runs_dash.queue.queued_count() > 0
+                        && matches!(
+                            self.state,
+                            State::Paused | State::Stopped | State::Completed | State::RemoteIdle
+                        ))),
         );
         let can_stop = matches!(self.state, State::Running | State::Paused) && remote_can_control;
         w.set_training_can_stop(can_stop);
@@ -2065,6 +2592,7 @@ impl View {
         );
         let score_cfg = self.scored_config.as_ref().unwrap_or(&self.config);
         w.set_duck_is_2d(is_2d_config(score_cfg));
+        self.sync_pane_tasks(w);
         w.set_duck_task_label(self.config.task.label().into());
         w.set_duck_has_pending_edit(self.pending.is_some());
         w.set_training_error(self.error.as_str().into());
@@ -2443,10 +2971,52 @@ impl View {
         }
     }
 
+    fn live_queue_telemetry(&self) -> LiveQueueTelemetry {
+        let Some(remote) = &self.remote else {
+            return LiveQueueTelemetry::default();
+        };
+        let watching_managed = remote
+            .active_run()
+            .is_none_or(|r| r.is_managed || r.is_live);
+        if !watching_managed {
+            return LiveQueueTelemetry::default();
+        }
+        let is_paused = matches!(self.state, State::Paused | State::Pausing);
+        let scoring_generation = matches!(
+            self.state,
+            State::Running | State::Pausing | State::Stopping
+        )
+        .then_some(self.generation)
+        .filter(|&g| g > 0);
+        let Some(ws) = &remote.last_worker_snapshot else {
+            return LiveQueueTelemetry {
+                is_paused,
+                scoring_generation,
+                ..Default::default()
+            };
+        };
+        let batch_percent = (ws.batch_size > 0).then(|| {
+            ((ws.batch_completed.min(ws.batch_size) * 100) / ws.batch_size).min(100) as u8
+        });
+        let remaining = ws.batch_size.saturating_sub(ws.batch_completed);
+        let eta_seconds = (remaining > 0 && ws.episodes_per_second >= 0.25)
+            .then(|| ((remaining as f64 / ws.episodes_per_second).ceil() as u32).max(1));
+        LiveQueueTelemetry {
+            is_paused,
+            scoring_generation,
+            batch_percent,
+            eta_seconds,
+            active_workers: ws.active,
+            allowed_workers: ws.allowed,
+            episodes_per_second_tenths: (ws.episodes_per_second.max(0.0) * 10.0).round() as u32,
+        }
+    }
+
     fn close_runs_dash(&mut self, w: &MainWindow) {
         if self.runs_dash.open {
             self.runs_dash.set_open(false);
             self.runs_dash.publish_counts(w);
+            w.set_duck_hover_tip("".into());
         }
     }
 
@@ -2454,6 +3024,10 @@ impl View {
         let Some(name) = self.runs_dash.run_name_at(index).map(str::to_string) else {
             return Ok(());
         };
+        self.open_run_by_name(w, name)
+    }
+
+    fn open_run_by_name(&mut self, w: &MainWindow, name: String) -> Result<(), String> {
         if let Some(remote) = &self.remote {
             remote.handle.select_run(name)?;
             self.close_runs_dash(w);
@@ -2622,17 +3196,30 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
             3 => "Parkour 2D",
             _ => "Dense 2D",
         },
-        CreatureTask::SpacelingFlat => match tier {
-            0 => "Flat Gaps",
-            1 => "Steps+Boulders",
-            2 => "Jetpack",
-            _ => "Rough+Shove",
+        CreatureTask::ClockCrow => match tier {
+            0 => "Flight",
+            1 => "Perches",
+            2 => "Digits",
+            _ => "Forage",
         },
-        CreatureTask::SpacelingPlanet => match tier {
-            0 => "Planet Loop",
-            1 => "Planet Ridges",
-            2 => "Planet Jetpack",
-            _ => "Planet Shove",
+        CreatureTask::ClockTank => match tier {
+            0 => "Range",
+            1 => "Digits",
+            _ => "Duel",
+        },
+        CreatureTask::Spaceling => match tier {
+            0 => "Footing",
+            1 => "Gaps",
+            2 => "Jetpack",
+            3 => "Recovery",
+            _ => "Carry",
+        },
+        CreatureTask::SpacewarsShip => match tier {
+            0 => "Flight",
+            1 => "Terrain",
+            2 => "Landing",
+            3 => "Gunnery",
+            _ => "Dogfight",
         },
         CreatureTask::NesFalling => match tier {
             0 => "30s",
@@ -2709,11 +3296,36 @@ fn behavior_summary_and_alert(
                 b.fall_fraction * 100.0,
             )
         }
-        CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => format!(
+        CreatureTask::ClockCrow => format!(
+            "Pop · Flap {:.1}/s ({:.0}%g) · Flight {:.0}% · Peck {:.0}% · Goal {:.0}%",
+            b.jump_press_hz,
+            b.grounded_jump_fraction * 100.0,
+            b.ledge_fraction * 100.0,
+            b.dive_fraction * 100.0,
+            b.goal_push_fraction * 100.0,
+        ),
+        CreatureTask::ClockTank => format!(
+            "Pop · Fire {:.1}/s · Aim {:.0}% · Pwr {:.0}% · Ready {:.0}% · KO {:.0}%",
+            b.jump_press_hz,
+            b.run_fraction * 100.0,
+            b.dive_fraction * 100.0,
+            b.ledge_fraction * 100.0,
+            b.fall_fraction * 100.0,
+        ),
+        CreatureTask::Spaceling => format!(
             "Pop · Jmp {:.1}/s ({:.0}%g) · Air {:.0}% · Knock {:.0}% · Goal {:.0}% · Fall {:.0}%",
             b.jump_press_hz,
             b.grounded_jump_fraction * 100.0,
             b.airborne_fraction * 100.0,
+            b.ledge_fraction * 100.0,
+            b.goal_push_fraction * 100.0,
+            b.fall_fraction * 100.0,
+        ),
+        CreatureTask::SpacewarsShip => format!(
+            "Pop · Thr {:.0}% · Brk {:.0}% · Fire {:.0}% · Swp {:.0}% · Goal {:.0}% · Loss {:.0}%",
+            b.jump_fraction * 100.0,
+            b.run_fraction * 100.0,
+            b.dive_fraction * 100.0,
             b.ledge_fraction * 100.0,
             b.goal_push_fraction * 100.0,
             b.fall_fraction * 100.0,
@@ -2736,10 +3348,15 @@ fn behavior_summary_and_alert(
     };
     let (alert, tone) = if task == CreatureTask::ClockDuck && b.dive_fraction >= 0.95 {
         (format!("Dive {:.0}% latched", b.dive_fraction * 100.0), 2)
-    } else if b.jump_fraction >= 0.90 {
+    } else if task != CreatureTask::SpacewarsShip && b.jump_fraction >= 0.90 {
         (format!("Jump {:.0}% held", b.jump_fraction * 100.0), 1)
     } else if b.fall_fraction >= 0.50 {
-        (format!("Falls {:.0}%", b.fall_fraction * 100.0), 1)
+        let label = if task == CreatureTask::SpacewarsShip {
+            "Losses"
+        } else {
+            "Falls"
+        };
+        (format!("{label} {:.0}%", b.fall_fraction * 100.0), 1)
     } else {
         (String::new(), 0)
     };
@@ -2810,8 +3427,10 @@ fn curriculum_badge(
     let task = config.task;
     let prefix = match task {
         CreatureTask::ClockDuck => "2D",
-        CreatureTask::SpacelingFlat => "Spaceling",
-        CreatureTask::SpacelingPlanet => "Planet",
+        CreatureTask::ClockCrow => "Crow",
+        CreatureTask::ClockTank => "Tank",
+        CreatureTask::Spaceling => "Spaceling",
+        CreatureTask::SpacewarsShip => "Ship",
         CreatureTask::NesFalling => "Falling",
         CreatureTask::NesSmb => "SMB",
     };
@@ -2840,8 +3459,10 @@ fn curriculum_badge(
     }
     if matches!(
         task,
-        CreatureTask::SpacelingFlat
-            | CreatureTask::SpacelingPlanet
+        CreatureTask::ClockCrow
+            | CreatureTask::ClockTank
+            | CreatureTask::Spaceling
+            | CreatureTask::SpacewarsShip
             | CreatureTask::NesFalling
             | CreatureTask::NesSmb
     ) || is_2d_config(config)
@@ -2900,8 +3521,10 @@ fn door_caption(record: &GenerationSummary) -> String {
         && worse.gap_reached == 0
         && worse.progress == 0;
     let (cross_word, gap_word) = match record.config.task {
-        CreatureTask::SpacelingFlat => ("legs", "segments"),
-        CreatureTask::SpacelingPlanet => ("legs", "ridges"),
+        CreatureTask::ClockCrow => ("stops", "milestones"),
+        CreatureTask::ClockTank => ("damage", "hits"),
+        CreatureTask::Spaceling => ("legs", "obstacles"),
+        CreatureTask::SpacewarsShip => ("goals", "legs"),
         CreatureTask::NesFalling => ("stages", "coins"),
         CreatureTask::NesSmb => ("zones", "segments"),
         CreatureTask::ClockDuck if is_2d => ("waypoints", "hops"),
@@ -2932,15 +3555,19 @@ fn mix_label(config: &TrainerConfig) -> String {
     if config.auto_curriculum {
         let fallback = match config.task {
             CreatureTask::ClockDuck => "Steps (2D T0)",
-            CreatureTask::SpacelingFlat => "Flat Gaps (T0)",
-            CreatureTask::SpacelingPlanet => "Planet Loop (T0)",
+            CreatureTask::ClockCrow => "Flight (T0)",
+            CreatureTask::ClockTank => "Range (T0)",
+            CreatureTask::Spaceling => "Footing (T0)",
+            CreatureTask::SpacewarsShip => "Flight (T0)",
             CreatureTask::NesFalling => "Falling 30s (T0)",
             CreatureTask::NesSmb => "SMB 1-1 (T0)",
         };
         let prefix = match config.task {
             CreatureTask::ClockDuck => "2D Auto",
-            CreatureTask::SpacelingFlat => "Spaceling Auto",
-            CreatureTask::SpacelingPlanet => "Planet Auto",
+            CreatureTask::ClockCrow => "Crow Auto",
+            CreatureTask::ClockTank => "Tank Auto",
+            CreatureTask::Spaceling => "Spaceling Auto",
+            CreatureTask::SpacewarsShip => "Ship Auto",
             CreatureTask::NesFalling => "Falling Auto",
             CreatureTask::NesSmb => "SMB Auto",
         };
@@ -2948,7 +3575,27 @@ fn mix_label(config: &TrainerConfig) -> String {
         return format!("{prefix} · {tier}");
     }
     let patterns = &config.case_mix;
-    if config.task == CreatureTask::SpacelingFlat {
+    if config.task == CreatureTask::ClockCrow {
+        if patterns.len() == engine_common::ClockCrowCoursePattern::ALL.len() {
+            return "All Crow courses".into();
+        }
+        return patterns
+            .iter()
+            .map(|p| p.label())
+            .collect::<Vec<_>>()
+            .join(" + ");
+    }
+    if config.task == CreatureTask::ClockTank {
+        if patterns.len() == engine_common::ClockTankCoursePattern::ALL.len() {
+            return "All Tank courses".into();
+        }
+        return patterns
+            .iter()
+            .map(|p| p.label())
+            .collect::<Vec<_>>()
+            .join(" + ");
+    }
+    if config.task == CreatureTask::Spaceling {
         if patterns.len() == SpacelingCoursePattern::ALL.len() {
             return "All Spaceling courses".into();
         }
@@ -2958,9 +3605,9 @@ fn mix_label(config: &TrainerConfig) -> String {
             .collect::<Vec<_>>()
             .join(" + ");
     }
-    if config.task == CreatureTask::SpacelingPlanet {
-        if patterns.len() == SpacelingPlanetCoursePattern::ALL.len() {
-            return "All Planet courses".into();
+    if config.task == CreatureTask::SpacewarsShip {
+        if patterns.len() == SpacewarsShipCoursePattern::ALL.len() {
+            return "All Ship courses".into();
         }
         return patterns
             .iter()
@@ -3075,7 +3722,69 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                     };
                 }
             }
-            CreatureTask::SpacelingFlat => {
+            CreatureTask::ClockCrow => {
+                let all = engine_common::ClockCrowCoursePattern::ALL;
+                let auto_index = all.len() as i32 + 1;
+                let total = auto_index + 1;
+                let i = if config.auto_curriculum {
+                    auto_index
+                } else if config.case_mix.len() == 1 {
+                    1 + all
+                        .iter()
+                        .position(|p| {
+                            Some(&CoursePattern::ClockCrow(*p)) == config.case_mix.first()
+                        })
+                        .unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                let new = (i + direction).rem_euclid(total);
+                if new == auto_index {
+                    config.auto_curriculum = true;
+                    config.case_mix = vec![CoursePattern::ClockCrow(
+                        engine_common::ClockCrowCoursePattern::CrowFlight,
+                    )];
+                } else {
+                    config.auto_curriculum = false;
+                    config.case_mix = if new == 0 {
+                        all.iter().copied().map(CoursePattern::ClockCrow).collect()
+                    } else {
+                        vec![CoursePattern::ClockCrow(all[(new - 1) as usize])]
+                    };
+                }
+            }
+            CreatureTask::ClockTank => {
+                let all = engine_common::ClockTankCoursePattern::ALL;
+                let auto_index = all.len() as i32 + 1;
+                let total = auto_index + 1;
+                let i = if config.auto_curriculum {
+                    auto_index
+                } else if config.case_mix.len() == 1 {
+                    1 + all
+                        .iter()
+                        .position(|p| {
+                            Some(&CoursePattern::ClockTank(*p)) == config.case_mix.first()
+                        })
+                        .unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                let new = (i + direction).rem_euclid(total);
+                if new == auto_index {
+                    config.auto_curriculum = true;
+                    config.case_mix = vec![CoursePattern::ClockTank(
+                        engine_common::ClockTankCoursePattern::TankRange,
+                    )];
+                } else {
+                    config.auto_curriculum = false;
+                    config.case_mix = if new == 0 {
+                        all.iter().copied().map(CoursePattern::ClockTank).collect()
+                    } else {
+                        vec![CoursePattern::ClockTank(all[(new - 1) as usize])]
+                    };
+                }
+            }
+            CreatureTask::Spaceling => {
                 // Choices: 0 = All Spaceling, 1..=ALL.len() = single tier, last = Auto Curriculum.
                 let all = SpacelingCoursePattern::ALL;
                 let auto_index = all.len() as i32 + 1;
@@ -3086,7 +3795,7 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                     1 + all
                         .iter()
                         .position(|p| {
-                            Some(&CoursePattern::SpacelingFlat(*p)) == config.case_mix.first()
+                            Some(&CoursePattern::Spaceling(*p)) == config.case_mix.first()
                         })
                         .unwrap_or(0) as i32
                 } else {
@@ -3095,23 +3804,21 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                 let new = (i + direction).rem_euclid(total);
                 if new == auto_index {
                     config.auto_curriculum = true;
-                    config.case_mix = vec![CoursePattern::SpacelingFlat(
-                        SpacelingCoursePattern::FlatGaps,
+                    config.case_mix = vec![CoursePattern::Spaceling(
+                        SpacelingCoursePattern::SpacelingFooting,
                     )];
                 } else {
                     config.auto_curriculum = false;
                     config.case_mix = if new == 0 {
-                        all.iter()
-                            .copied()
-                            .map(CoursePattern::SpacelingFlat)
-                            .collect()
+                        all.iter().copied().map(CoursePattern::Spaceling).collect()
                     } else {
-                        vec![CoursePattern::SpacelingFlat(all[(new - 1) as usize])]
+                        vec![CoursePattern::Spaceling(all[(new - 1) as usize])]
                     };
                 }
             }
-            CreatureTask::SpacelingPlanet => {
-                let all = SpacelingPlanetCoursePattern::ALL;
+            CreatureTask::SpacewarsShip => {
+                // Choices: 0 = All Ship, 1..=ALL.len() = single tier, last = Auto Curriculum.
+                let all = SpacewarsShipCoursePattern::ALL;
                 let auto_index = all.len() as i32 + 1;
                 let total = auto_index + 1;
                 let i = if config.auto_curriculum {
@@ -3120,7 +3827,7 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                     1 + all
                         .iter()
                         .position(|p| {
-                            Some(&CoursePattern::SpacelingPlanet(*p)) == config.case_mix.first()
+                            Some(&CoursePattern::SpacewarsShip(*p)) == config.case_mix.first()
                         })
                         .unwrap_or(0) as i32
                 } else {
@@ -3129,18 +3836,18 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                 let new = (i + direction).rem_euclid(total);
                 if new == auto_index {
                     config.auto_curriculum = true;
-                    config.case_mix = vec![CoursePattern::SpacelingPlanet(
-                        SpacelingPlanetCoursePattern::PlanetLoop,
+                    config.case_mix = vec![CoursePattern::SpacewarsShip(
+                        SpacewarsShipCoursePattern::ShipFlight,
                     )];
                 } else {
                     config.auto_curriculum = false;
                     config.case_mix = if new == 0 {
                         all.iter()
                             .copied()
-                            .map(CoursePattern::SpacelingPlanet)
+                            .map(CoursePattern::SpacewarsShip)
                             .collect()
                     } else {
-                        vec![CoursePattern::SpacelingPlanet(all[(new - 1) as usize])]
+                        vec![CoursePattern::SpacewarsShip(all[(new - 1) as usize])]
                     };
                 }
             }
@@ -4137,24 +4844,25 @@ mod tests {
         w.window().set_size(slint::LogicalSize::new(1024., 768.));
         let restored = slint::ComponentHandle::window(&w).take_snapshot().unwrap();
         let slice = restored.as_slice();
-        // Curriculum pill (#c7ecff sky) and stuck phase pill (#ffd2ca coral)
-        // occupy the middle-right of the 1024px header ahead of "Paused".
+        // Curriculum text (#c7ecff sky) and stuck phase text (#ffd2ca coral)
+        // sit on the subtitle row below the header title so the top-right bar
+        // stays dedicated to active rotation chips and run status.
         let mut sky = 0usize;
         let mut coral = 0usize;
-        for y in 12..50 {
-            for x in 380..900 {
+        for y in 44..76 {
+            for x in 18..980 {
                 let p = slice[(y * 1024 + x) as usize];
-                if p.b > 220 && p.g > 200 && p.r > 160 && p.b > p.r + 25 {
+                if p.b > 220 && p.g > 200 && p.r > 160 && p.b > p.r.saturating_add(25) {
                     sky += 1;
                 }
-                if p.r > 220 && p.g > 170 && p.b > 170 && p.r > p.b + 20 {
+                if p.r > 220 && p.g > 170 && p.b > 170 && p.r > p.b.saturating_add(20) {
                     coral += 1;
                 }
             }
         }
         assert!(
             sky > 120 && coral > 120,
-            "Restored 1024×768 header should show curriculum ({sky} sky px) and phase ({coral} coral px) badges"
+            "Restored 1024×768 subtitle should show curriculum ({sky} sky px) and phase ({coral} coral px) info"
         );
     }
 
@@ -4849,7 +5557,7 @@ mod tests {
     fn brain_inspector_save_exports_champion_to_creature_brain_library() {
         let root = tempfile::tempdir().unwrap();
         let run_dir = root.path().join("duck-clock").join("run-save-test");
-        let mut config = TrainerConfig::spaceling_flat();
+        let mut config = TrainerConfig::spaceling();
         config.population = 4;
         config.cases_per_generation = 1;
         config.generations = 1;
@@ -4877,7 +5585,7 @@ mod tests {
         assert!(catalog.warnings.is_empty());
         assert_eq!(catalog.entries.len(), 1);
         assert_eq!(catalog.entries[0].genome_id, expected_id);
-        assert_eq!(catalog.entries[0].origin.task, CreatureTask::SpacelingFlat);
+        assert_eq!(catalog.entries[0].origin.task, CreatureTask::Spaceling);
         assert_eq!(catalog.entries[0].origin.generation, Some(1));
         assert!(
             view.brain_save_notice
@@ -4976,6 +5684,73 @@ mod tests {
         view.brain_command(&w, "training.preview.best").unwrap();
         assert_eq!(w.get_duck_inspect(), 1);
         view.brain_command(&w, "training.duck.brain.best").unwrap();
+        assert_eq!(w.get_duck_inspect(), -1);
+    }
+
+    #[test]
+    fn ship_brain_inspector_exposes_six_channels_and_saves_ship_brain() {
+        let root = tempfile::tempdir().unwrap();
+        let run_dir = root.path().join("duck-clock").join("run-ship-inspect");
+        let mut config = TrainerConfig::spacewars_ship();
+        config.population = 4;
+        config.islands = 2;
+        config.cases_per_generation = 1;
+        config.generations = 1;
+        config.seed = 23;
+        let mut trainer = Trainer::new(config.clone(), run_dir.clone()).unwrap();
+        let g1 = trainer.run_generation().unwrap();
+
+        let (w, mut view) = make_test_view();
+        view.local_root = root.path().join("duck-clock");
+        view.id = "run-ship-inspect".into();
+        view.source = Some(RunSource::Local(run_dir));
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.set_training_preview_mode(1);
+        w.set_training_preview_speed(0);
+        view.event(&w, Event::Finished(Box::new(g1)));
+        view.state = State::Running;
+        view.publish(&w);
+
+        view.brain_command(&w, "training.duck.brain.current")
+            .unwrap();
+        assert_eq!(w.get_duck_inspect(), 0);
+        assert!(w.get_duck_is_ship());
+        assert!(w.get_duck_left_is_ship());
+
+        view.brain_command(&w, "training.duck.brain.step").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while w.get_duck_current_outputs().row_count() < 6 || w.get_duck_drivers().row_count() < 8 {
+            assert!(Instant::now() < deadline, "timed out inspecting ship brain");
+            view.play(&w);
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(w.get_duck_current_outputs().row_count(), 6);
+        assert_eq!(w.get_duck_drivers().row_count(), 8);
+
+        view.brain_command(&w, "training.duck.brain.cannon")
+            .unwrap();
+        assert_eq!(w.get_duck_action(), 4);
+        assert_eq!(w.get_training_focus(), 127);
+        view.play(&w);
+        assert!(w.get_duck_inspect_status().starts_with("Decision "));
+
+        view.brain_command(&w, "training.duck.brain.laser").unwrap();
+        assert_eq!(w.get_duck_action(), 5);
+        assert_eq!(w.get_training_focus(), 128);
+        view.play(&w);
+        assert!(w.get_duck_inspect_status().starts_with("Decision "));
+
+        view.brain_command(&w, "training.duck.brain.save").unwrap();
+        let lib_dir = engine_agent::creature_brains::library_dir(root.path());
+        let catalog = engine_agent::creature_brains::list(&lib_dir);
+        assert!(catalog.warnings.is_empty());
+        assert_eq!(catalog.entries.len(), 1);
+        assert_eq!(catalog.entries[0].origin.task, CreatureTask::SpacewarsShip);
+        view.brain_command(&w, "training.duck.brain.close").unwrap();
         assert_eq!(w.get_duck_inspect(), -1);
     }
 }

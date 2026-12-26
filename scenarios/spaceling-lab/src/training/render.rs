@@ -1,4 +1,5 @@
-//! Spacewars-scale renderer for flat Spaceling training episodes.
+//! Spacewars-scale renderer for flat Spaceling training episodes
+//! (steps, overhangs, real water basin, dynamic cargo crate, dwell gauge).
 
 use engine_common::{
     Camera2, Fill, RenderCircle, RenderColor, RenderFrame, RenderLine, RenderPoint, RenderPolygon,
@@ -8,7 +9,7 @@ use engine_core::Vec2;
 use engine_rapier::spaceling::SpacelingBalance;
 
 use super::{
-    SpacelingEpisode,
+    FlatEpisode,
     courses::{ARENA_HALF_WIDTH, CEILING_Y, DECK_BOTTOM_Y},
 };
 
@@ -16,8 +17,14 @@ const BG_SKY: RenderColor = RenderColor::rgb(0.05, 0.08, 0.13);
 const WALL_FILL: RenderColor = RenderColor::rgb(0.08, 0.13, 0.20);
 const DECK_FILL: RenderColor = RenderColor::rgb(0.11, 0.20, 0.29);
 const DECK_TOP: RenderColor = RenderColor::rgb(0.32, 0.62, 0.72);
+const OVERHANG_FILL: RenderColor = RenderColor::rgb(0.20, 0.24, 0.34);
+const OVERHANG_EDGE: RenderColor = RenderColor::rgb(0.62, 0.72, 0.88);
 const BOULDER_FILL: RenderColor = RenderColor::rgb(0.24, 0.26, 0.30);
 const BOULDER_EDGE: RenderColor = RenderColor::rgb(0.55, 0.60, 0.66);
+const WATER_FILL: RenderColor = RenderColor::rgba(0.10, 0.56, 0.84, 0.52);
+const WATER_SURFACE: RenderColor = RenderColor::rgba(0.45, 0.88, 1.0, 0.90);
+const CARGO_FILL: RenderColor = RenderColor::rgb(0.76, 0.52, 0.24);
+const CARGO_EDGE: RenderColor = RenderColor::rgb(1.0, 0.82, 0.44);
 const SUIT: RenderColor = RenderColor::rgb(1.0, 0.58, 0.23);
 const LIGHT: RenderColor = RenderColor::rgb(0.88, 0.94, 0.98);
 const CYAN: RenderColor = RenderColor::rgb(0.25, 0.93, 0.80);
@@ -29,7 +36,7 @@ const FLAME_CORE: RenderColor = RenderColor::rgb(1.0, 0.95, 0.65);
 const DARK: RenderColor = RenderColor::rgb(0.07, 0.12, 0.18);
 const SUIT_SCALE: f32 = 0.5;
 
-pub(super) fn render_episode(ep: &SpacelingEpisode) -> RenderFrame {
+pub(super) fn render_episode(ep: &FlatEpisode) -> RenderFrame {
     let aspect = (f32::from(ep.case.width) / f32::from(ep.case.height).max(1.0)).clamp(1.0, 2.5);
     let view_width = 2.0 * ARENA_HALF_WIDTH + 1.6;
     let view_height = (view_width / aspect).max(11.5);
@@ -69,6 +76,28 @@ pub(super) fn render_episode(ep: &SpacelingEpisode) -> RenderFrame {
         Some(Stroke::new(DECK_TOP, 1.2)),
     );
 
+    // Real water pool (T3).
+    if let Some(w) = ep.course.water {
+        rect(
+            &mut frame,
+            -1,
+            w.x0,
+            w.x1,
+            w.bed_y,
+            w.surface_y,
+            WATER_FILL,
+            None,
+        );
+        line(
+            &mut frame,
+            3,
+            Vec2::new(w.x0, w.surface_y),
+            Vec2::new(w.x1, w.surface_y),
+            WATER_SURFACE,
+            2.0,
+        );
+    }
+
     // Terrain segments with crisp top edge highlight.
     for seg in &ep.course.segments {
         rect(
@@ -91,6 +120,20 @@ pub(super) fn render_episode(ep: &SpacelingEpisode) -> RenderFrame {
         );
     }
 
+    // Clock-style overhead beams.
+    for oh in &ep.course.overhangs {
+        rect(
+            &mut frame,
+            0,
+            oh.x0,
+            oh.x1,
+            oh.bottom_y,
+            oh.top_y,
+            OVERHANG_FILL,
+            Some(Stroke::new(OVERHANG_EDGE, 1.6)),
+        );
+    }
+
     // Solid boulders.
     for b in &ep.course.boulders {
         rect(
@@ -105,38 +148,89 @@ pub(super) fn render_episode(ep: &SpacelingEpisode) -> RenderFrame {
         );
     }
 
-    // Entrance / Exit portal arch at start deck.
-    let exit_open = ep.progress.crossings >= 1;
-    let portal_color = if exit_open { GREEN } else { CYAN };
-    draw_beacon(&mut frame, ep.course.entrance, portal_color, exit_open);
-    if exit_open {
+    // T4 dynamic cargo crate & drop zone.
+    if let Some(cargo) = ep.course.cargo {
+        draw_beacon(&mut frame, cargo.drop_zone, GREEN, true);
         label(
             &mut frame,
-            ep.course.exit + Vec2::new(0.0, 1.35),
-            "EXIT",
+            cargo.drop_zone + Vec2::new(0.0, 1.35),
+            "DROP",
             GREEN,
             11.0,
         );
-    }
-
-    // Far waypoint beacon (active on Leg 0, dimmed once collected).
-    let wp_color = if exit_open {
-        RenderColor::rgb(0.26, 0.36, 0.44)
+        if let Some(body) = ep.cargo_body
+            && let Some(motion) = ep.physics.motion(body)
+        {
+            let h = cargo.half_size;
+            let pts = [(-h, -h), (h, -h), (h, h), (-h, h)]
+                .into_iter()
+                .map(|(x, y)| point(motion.position + Vec2::new(x, y).rotate_radians(motion.angle)))
+                .collect();
+            frame.push_primitive(
+                2,
+                RenderPrimitive::Polygon(RenderPolygon {
+                    points: pts,
+                    fill: Some(Fill::new(CARGO_FILL)),
+                    stroke: Some(Stroke::new(CARGO_EDGE, 1.8)),
+                }),
+            );
+        }
     } else {
-        GOLD
-    };
-    draw_beacon(&mut frame, ep.course.waypoint, wp_color, !exit_open);
-    if !exit_open {
-        label(
-            &mut frame,
-            ep.course.waypoint + Vec2::new(0.0, 1.35),
-            "GOAL",
-            GOLD,
-            11.0,
-        );
+        // Entrance / Exit portal arch at start deck.
+        let exit_open = ep.progress.crossings >= 1;
+        let portal_color = if exit_open { GREEN } else { CYAN };
+        draw_beacon(&mut frame, ep.course.entrance, portal_color, exit_open);
+        if exit_open {
+            label(
+                &mut frame,
+                ep.course.exit + Vec2::new(0.0, 1.35),
+                "EXIT",
+                GREEN,
+                11.0,
+            );
+        }
+
+        // Far waypoint beacon (active on Leg 0, dimmed once collected).
+        let wp_color = if exit_open {
+            RenderColor::rgb(0.26, 0.36, 0.44)
+        } else {
+            GOLD
+        };
+        draw_beacon(&mut frame, ep.course.waypoint, wp_color, !exit_open);
+        if !exit_open {
+            let tag = if ep.goal_is_dwell() { "HOLD" } else { "GOAL" };
+            label(
+                &mut frame,
+                ep.course.waypoint + Vec2::new(0.0, 1.35),
+                tag,
+                GOLD,
+                11.0,
+            );
+            if ep.goal_is_dwell() && ep.dwell_ticks > 0 {
+                let bw = 1.6;
+                let by = ep.course.waypoint.y + 0.90;
+                let x0 = ep.course.waypoint.x - 0.5 * bw;
+                line(
+                    &mut frame,
+                    6,
+                    Vec2::new(x0, by),
+                    Vec2::new(x0 + bw, by),
+                    DARK,
+                    3.2,
+                );
+                line(
+                    &mut frame,
+                    7,
+                    Vec2::new(x0, by),
+                    Vec2::new(x0 + bw * ep.dwell_progress(), by),
+                    GREEN,
+                    2.4,
+                );
+            }
+        }
     }
 
-    // Spaceling suit, limbs, jetpack plume, and charge ring.
+    // Spaceling suit, limbs, jetpack plume, grip tether, and charge bar.
     if let Some(snap) = ep.spaceling.snapshot(&ep.physics) {
         let center = snap.motion.position;
         let angle = snap.motion.angle;
@@ -147,7 +241,18 @@ pub(super) fn render_episode(ep: &SpacelingEpisode) -> RenderFrame {
             SpacelingBalance::Recovering => GOLD,
         };
 
-        // Jetpack tank and flame plume when active.
+        if let Some(grip) = ep.spaceling.grip(&ep.physics) {
+            line(
+                &mut frame,
+                4,
+                local(grip.side * 0.24, 0.16),
+                grip.point,
+                GOLD,
+                2.2,
+            );
+            circle(&mut frame, 5, grip.point, 0.10, GOLD);
+        }
+
         if let Some(pack) = ep.spaceling.jetpack() {
             let tank_c = local(-ep.facing * 0.28, 0.14);
             circle(&mut frame, 1, tank_c, 0.11, LIGHT);
@@ -161,7 +266,6 @@ pub(super) fn render_episode(ep: &SpacelingEpisode) -> RenderFrame {
                 limb(&mut frame, nozzle, nozzle.midpoint(tail), FLAME_CORE, 0.08);
             }
         }
-        // Mini organism energy bar above helmet whenever jetpack equipped or energy < 1.0.
         if ep.spaceling.jetpack().is_some() || snap.energy < 0.999 {
             let bar_w = 0.72;
             let bar_y = center.y + 0.78;
@@ -235,7 +339,6 @@ pub(super) fn render_episode(ep: &SpacelingEpisode) -> RenderFrame {
             DARK,
         );
 
-        // Recent shove visual burst.
         if let Some((shove_tick, shove_pos, shove_dir)) = ep.last_shove
             && ep.progress.tick.saturating_sub(shove_tick) < 30
         {

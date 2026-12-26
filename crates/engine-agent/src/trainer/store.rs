@@ -608,6 +608,12 @@ mod tests {
             invalid_decisions: 0,
             decision_ticks: DECISION_TICKS,
             controls: vec![worst_control; control_count],
+            crow_controls: Vec::new(),
+            tank_controls: Vec::new(),
+            enemy_tank_controls: Vec::new(),
+            spaceling_controls: Vec::new(),
+            ship_controls: Vec::new(),
+            enemy_ship_controls: Vec::new(),
             behavior: None,
         };
         let genome_id = "a".repeat(64);

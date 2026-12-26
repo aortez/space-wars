@@ -207,9 +207,22 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     activate("training.recipe.previous");
     assert_eq!(window.get_training_recipe_label(), "NES · Falling");
     activate("training.recipe.previous");
-    assert_eq!(window.get_training_recipe_label(), "Spaceling · Planet Lab");
+    assert_eq!(
+        window.get_training_recipe_label(),
+        "Spacewars ship · Flight & Combat"
+    );
     activate("training.recipe.previous");
-    assert_eq!(window.get_training_recipe_label(), "Spaceling · Flat Lab");
+    assert_eq!(
+        window.get_training_recipe_label(),
+        "Clock tank · Artillery Duel"
+    );
+    activate("training.recipe.previous");
+    assert_eq!(
+        window.get_training_recipe_label(),
+        "Clock crow · Joust Flight"
+    );
+    activate("training.recipe.previous");
+    assert_eq!(window.get_training_recipe_label(), "Spaceling · Parkour");
     activate("training.recipe.previous");
     assert_eq!(window.get_training_recipe_label(), "Clock duck · Parkour");
     window.set_training_population(4);
@@ -1342,7 +1355,7 @@ fn remote_head_attaches_streams_toggles_read_only_steers_and_detaches_without_st
     wait_watch(
         &|| {
             watch_viewer.get_duck_remote_has_runs()
-                && watch_viewer.get_duck_remote_run_label() == "live-bg · LIVE ›"
+                && watch_viewer.get_duck_remote_run_label() == "live-bg · LIVE ▾"
                 && watch_viewer.get_training_status_code() == "running"
         },
         "watch opens live background run",
@@ -1377,7 +1390,7 @@ fn remote_head_attaches_streams_toggles_read_only_steers_and_detaches_without_st
     ));
     wait_watch(
         &|| {
-            watch_viewer.get_duck_remote_run_label() == "old-run ›"
+            watch_viewer.get_duck_remote_run_label() == "old-run ▾"
                 && watch_viewer.get_training_status_code() == "completed"
         },
         "watch switches to old completed run",
@@ -1476,10 +1489,10 @@ fn runs_dashboard_cards_overlay_race_and_ab_champion_compare() {
         while !condition() {
             assert!(
                 std::time::Instant::now() < deadline,
-                "runs dashboard timed out waiting for {label}: count={} open={} cards={} legend={} err={}",
+                "runs dashboard timed out waiting for {label}: count={} open={} items={} legend={} err={}",
                 viewer.get_duck_runs_count(),
                 viewer.get_duck_runs_open(),
-                viewer.get_duck_runs_cards().row_count(),
+                viewer.get_duck_queue_items().row_count(),
                 viewer.get_duck_runs_race_legend().row_count(),
                 viewer.get_training_error()
             );
@@ -1494,24 +1507,33 @@ fn runs_dashboard_cards_overlay_race_and_ab_champion_compare() {
         "3 runs catalog received",
     );
 
-    // Open Runs Dashboard via rail command; Overlay Race auto-fills all 3 runs and fetches histories off-thread.
+    // Open Training Manager via rail command; on a watch host (no queue), the
+    // Overlay Race chart defaults open and auto-fills all 3 runs off-thread.
     assert!(ui_activation::activate(&viewer, "training.duck.runs"));
     wait(
         &|| {
             viewer.get_duck_runs_open()
-                && viewer.get_duck_runs_cards().row_count() == 3
+                && viewer.get_duck_runs_race_chart_open()
+                && viewer.get_duck_queue_items().row_count() == 3
                 && viewer.get_duck_runs_race_legend().row_count() == 3
                 && viewer.get_duck_runs_race_plot().size().width > 0
                 && viewer.get_duck_runs_race_empty().is_empty()
         },
-        "runs dashboard cards and overlay race chart rendered",
+        "runs dashboard items and overlay race chart rendered",
+    );
+    assert!(
+        !viewer.get_duck_focus_tip().is_empty(),
+        "keyboard focus should populate footer tooltip"
     );
 
-    // Every card has a non-empty sparkline image and distinct metadata.
+    // Every item has a non-empty sparkline image and distinct metadata.
     for i in 0..3 {
-        let row = viewer.get_duck_runs_cards().row_data(i).unwrap();
-        assert!(row.sparkline.size().width > 0, "card {i} sparkline missing");
-        assert!(!row.config_tags.is_empty());
+        let row = viewer.get_duck_queue_items().row_data(i).unwrap();
+        assert!(
+            row.has_sparkline && row.sparkline.size().width > 0,
+            "item {i} sparkline missing"
+        );
+        assert!(!row.detail_line.is_empty());
         assert!(!row.progress_label.is_empty());
     }
 
@@ -1565,10 +1587,10 @@ fn runs_dashboard_cards_overlay_race_and_ab_champion_compare() {
     ));
     assert_eq!(viewer.get_duck_runs_race_legend().row_count(), 3);
 
-    // One-click Open on the completed run (`s1-A-pin-only`, last card after the two LIVE runs).
+    // One-click Watch on the completed run (`s1-A-pin-only`, last row after the two LIVE runs).
     let completed_idx = (0..3)
-        .find(|&i| viewer.get_duck_runs_cards().row_data(i).unwrap().name == "s1-A-pin-only")
-        .expect("s1-A-pin-only card");
+        .find(|&i| viewer.get_duck_queue_items().row_data(i).unwrap().run_name == "s1-A-pin-only")
+        .expect("s1-A-pin-only row");
     assert!(ui_activation::activate(
         &viewer,
         &format!("training.duck.runs.open.{completed_idx}")
@@ -1576,19 +1598,19 @@ fn runs_dashboard_cards_overlay_race_and_ab_champion_compare() {
     wait(
         &|| {
             !viewer.get_duck_runs_open()
-                && viewer.get_duck_remote_run_label() == "s1-A-pin-only ›"
+                && viewer.get_duck_remote_run_label() == "s1-A-pin-only ▾"
                 && viewer.get_training_status_code() == "completed"
         },
         "open completed run from dashboard",
     );
 
-    // Re-open Runs Dashboard and launch 2-click Run A vs Run B Champion Compare!
+    // Re-open Training Manager and launch 2-click Run A vs Run B Champion Compare!
     assert!(ui_activation::activate(&viewer, "training.duck.runs"));
     wait(&|| viewer.get_duck_runs_open(), "reopen runs dashboard");
 
     let live_idx = (0..3)
-        .find(|&i| viewer.get_duck_runs_cards().row_data(i).unwrap().name == "s2-A-pin-only")
-        .expect("s2-A-pin-only card");
+        .find(|&i| viewer.get_duck_queue_items().row_data(i).unwrap().run_name == "s2-A-pin-only")
+        .expect("s2-A-pin-only row");
     assert!(ui_activation::activate(
         &viewer,
         &format!("training.duck.runs.compare.{live_idx}")
@@ -1625,4 +1647,658 @@ fn runs_dashboard_cards_overlay_race_and_ab_champion_compare() {
     drop(live_a);
     drop(live_b);
     watch_server.shutdown();
+}
+
+#[test]
+fn remote_fifo_queue_ui_enqueues_reorders_removes_and_syncs_live() {
+    slint::platform::set_platform(Box::new(TestPlatform)).unwrap();
+    let server_root = tempfile::tempdir().unwrap();
+    let server =
+        engine_agent::remote::ManagedServer::start(engine_agent::remote::ManagedServeOptions {
+            root: server_root.path().to_path_buf(),
+            watch_dirs: Vec::new(),
+            serve: engine_agent::remote::ServeOptions {
+                bind: "127.0.0.1:0".into(),
+                host_name: Some("framework-q".into()),
+                advertise_mdns: false,
+                read_only: false,
+            },
+            auto_start: false,
+            default_config: engine_agent::trainer::TrainerConfig::clock_crow(),
+        })
+        .unwrap();
+
+    let viewer = MainWindow::new().unwrap();
+    viewer
+        .window()
+        .set_size(slint::LogicalSize::new(1440., 900.));
+    viewer.set_launcher_visible(true);
+    let client_root = tempfile::tempdir().unwrap();
+    let _job = training_controls::install_with_remote(
+        &viewer,
+        client_root.path().to_owned(),
+        training_controls::RemoteStartup {
+            address: server.local_addr().to_string(),
+            read_only: false,
+        },
+    )
+    .unwrap();
+    viewer.show().unwrap();
+
+    // First trainer startup hashes the unoptimized test executable for `runtime_id()`.
+    let wait = |condition: &dyn Fn() -> bool, label: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(45);
+        while !condition() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "queue UI timed out waiting for {label}: avail={} edit={} count={} active={} pause={} items={} err={}",
+                viewer.get_duck_queue_available(),
+                viewer.get_duck_queue_can_edit(),
+                viewer.get_duck_queue_count(),
+                viewer.get_duck_queue_has_active(),
+                viewer.get_duck_queue_pause_after(),
+                viewer.get_duck_queue_items().row_count(),
+                viewer.get_training_error()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+
+    wait(
+        &|| viewer.get_duck_queue_available() && viewer.get_duck_queue_can_edit(),
+        "queue capability welcome",
+    );
+
+    // Open unified Training Manager; on a managed queue host, queue controls
+    // show immediately and the Overlay Race chart starts collapsed.
+    assert!(ui_activation::activate(&viewer, "training.duck.runs"));
+    wait(&|| viewer.get_duck_runs_open(), "training manager open");
+    assert!(!viewer.get_duck_runs_race_chart_open());
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.runs.race_chart"
+    ));
+    assert!(viewer.get_duck_runs_race_chart_open());
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.runs.race_chart"
+    ));
+    assert!(!viewer.get_duck_runs_race_chart_open());
+
+    // Arm Hold after so queued items stay pending while we test reorder/remove/clear.
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.pause_after"
+    ));
+    assert!(viewer.get_duck_queue_pause_after());
+
+    // Enqueue Clock Tank (default draft) and then cycle to Clock Crow and enqueue a second job.
+    assert_eq!(viewer.get_duck_queue_draft_recipe(), "Clock Tank");
+    assert!(ui_activation::activate(&viewer, "training.duck.queue.add"));
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.recipe"
+    ));
+    assert_eq!(viewer.get_duck_queue_draft_recipe(), "Clock Crow");
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.budget"
+    ));
+    assert_eq!(viewer.get_duck_queue_draft_budget(), "1h cap");
+    assert!(ui_activation::activate(&viewer, "training.duck.queue.add"));
+
+    assert_eq!(viewer.get_duck_queue_count(), 2);
+    assert_eq!(viewer.get_duck_queue_items().row_count(), 2);
+    let first_before = viewer.get_duck_queue_items().row_data(0).unwrap();
+    let second_before = viewer.get_duck_queue_items().row_data(1).unwrap();
+    assert_eq!(first_before.task_label, "Clock Tank");
+    assert_eq!(second_before.task_label, "Clock Crow");
+
+    // Reorder second job ahead of first via Slint callback and verify unified active/queued actions.
+    viewer.invoke_duck_queue_move_up(1);
+    let first_after = viewer.get_duck_queue_items().row_data(0).unwrap();
+    assert_eq!(first_after.task_label, "Clock Crow");
+    assert!(first_after.detail_line.contains("1h"));
+    assert!(first_after.can_move_down);
+    assert!(!first_after.can_move_up);
+
+    // Move first job back down using D-pad / ui_activation command ID, then clear the heavy default drafts.
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.down.0"
+    ));
+    let first_restored = viewer.get_duck_queue_items().row_data(0).unwrap();
+    assert_eq!(first_restored.task_label, "Clock Tank");
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.clear"
+    ));
+    assert_eq!(viewer.get_duck_queue_count(), 0);
+
+    // Enqueue two lightweight 4-genome jobs so debug initialization starts in <1s,
+    // then test Start queue -> LIVE -> promote above LIVE -> NEXT/YIELDING -> Cancel -> two-click End?.
+    let (helper_client, _) = engine_agent::remote::RemoteClient::connect_blocking(
+        server.local_addr().to_string(),
+        false,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let helper = helper_client.handle();
+    let fast_tank = engine_agent::trainer::TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 10,
+        cases_per_generation: 1,
+        workers: 2,
+        ..engine_agent::trainer::TrainerConfig::clock_tank()
+    };
+    let fast_crow = engine_agent::trainer::TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 10,
+        cases_per_generation: 1,
+        workers: 2,
+        ..engine_agent::trainer::TrainerConfig::clock_crow()
+    };
+    helper
+        .queue_enqueue(
+            Some("tank-fast".into()),
+            engine_agent::remote::QueueJobSpec::Train {
+                config: fast_tank,
+                seed: None,
+            },
+            engine_agent::remote::QueueStopConditions {
+                max_minutes: Some(120),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    helper
+        .queue_enqueue(
+            Some("crow-fast".into()),
+            engine_agent::remote::QueueJobSpec::Train {
+                config: fast_crow,
+                seed: None,
+            },
+            engine_agent::remote::QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    helper_client.disconnect();
+    wait(
+        &|| viewer.get_duck_queue_count() == 2,
+        "two fast jobs queued",
+    );
+
+    // Start queue via the idle `Start queue` action (`pause_after` when idle with queued items).
+    assert!(!viewer.get_duck_queue_has_active());
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.pause_after"
+    ));
+    wait(
+        &|| viewer.get_duck_queue_has_active(),
+        "first queued job starts running",
+    );
+
+    // While Job 1 is LIVE, promote Job 2 ahead of LIVE and verify NEXT + YIELDING states,
+    // then cancel yield cleanly via `training.duck.queue.cancel_yield`.
+    let live_items = viewer.get_duck_queue_items();
+    assert_eq!(live_items.row_count(), 2);
+    assert!(live_items.row_data(0).unwrap().is_active);
+    assert!(live_items.row_data(0).unwrap().has_progress);
+    assert!(live_items.row_data(0).unwrap().can_move_down);
+    assert!(live_items.row_data(1).unwrap().can_move_up);
+
+    assert!(ui_activation::activate(&viewer, "training.duck.queue.up.1"));
+    assert!(viewer.get_duck_queue_yielding());
+    let next_row = viewer.get_duck_queue_items().row_data(0).unwrap();
+    let yielding_row = viewer.get_duck_queue_items().row_data(1).unwrap();
+    assert_eq!(next_row.status_label, "NEXT");
+    assert_eq!(yielding_row.status_label, "YIELDING");
+    assert!(yielding_row.is_yielding);
+
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.cancel_yield"
+    ));
+    assert!(!viewer.get_duck_queue_yielding());
+    assert_eq!(
+        viewer
+            .get_duck_queue_items()
+            .row_data(0)
+            .unwrap()
+            .status_label,
+        "LIVE"
+    );
+
+    // Verify two-click `×` -> `End?` guard on the LIVE row: first click arms without ending.
+    assert!(!viewer.get_duck_queue_items().row_data(0).unwrap().end_armed);
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.remove.0"
+    ));
+    assert!(viewer.get_duck_queue_items().row_data(0).unwrap().end_armed);
+    assert!(viewer.get_duck_queue_has_active());
+
+    // Clear the pending job (disarming End? and leaving LIVE running cleanly).
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.clear"
+    ));
+    assert_eq!(viewer.get_duck_queue_count(), 0);
+    assert!(!viewer.get_duck_queue_items().row_data(0).unwrap().end_armed);
+
+    // `New run` stays enabled while a managed run is live and routes through `Add to queue`
+    // with the optional Time cap row, returning straight to Training Manager.
+    assert!(viewer.get_training_can_start());
+    assert!(ui_activation::activate(&viewer, "training.new"));
+    assert!(viewer.get_training_setup());
+    assert!(!viewer.get_duck_runs_open());
+    assert!(ui_activation::activate(&viewer, "training.time_cap.next"));
+    assert_eq!(viewer.get_training_time_cap_minutes(), 60);
+    assert_eq!(viewer.get_training_time_cap_label(), "1h cap");
+    assert!(ui_activation::activate(&viewer, "training.start"));
+    assert!(!viewer.get_training_setup());
+    assert!(viewer.get_duck_runs_open());
+    assert_eq!(viewer.get_duck_queue_count(), 1);
+    let added = viewer.get_duck_queue_items().row_data(1).unwrap();
+    assert!(added.detail_line.contains("1h"));
+
+    // Verify `Resume` is hidden on the LIVE row in the unified list.
+    for i in 0..viewer.get_duck_queue_items().row_count() {
+        let row = viewer.get_duck_queue_items().row_data(i).unwrap();
+        if row.status_label == "LIVE" {
+            assert!(!row.can_resume);
+        }
+    }
+
+    // Exercise Top-N time-slicing + per-job Pause/Resume:
+    // add two more jobs so we have 4 non-terminal items (LIVE + 3 queued).
+    assert!(ui_activation::activate(&viewer, "training.duck.queue.add"));
+    assert!(ui_activation::activate(&viewer, "training.duck.queue.add"));
+    assert_eq!(viewer.get_duck_queue_count(), 3);
+
+    // Cycle active slots: FIFO (1) -> Top 2 -> Top 3, and slice: 15m -> 30m.
+    assert_eq!(viewer.get_duck_queue_active_slots(), 1);
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.slots"
+    ));
+    assert_eq!(viewer.get_duck_queue_active_slots(), 2);
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.slots"
+    ));
+    assert_eq!(viewer.get_duck_queue_active_slots(), 3);
+    assert_eq!(viewer.get_duck_queue_slots_label(), "Top 3");
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.slice"
+    ));
+    assert_eq!(viewer.get_duck_queue_slice_label(), "30m");
+
+    // Verify Top 3 active window vs Waiting Backlog section headers and badges.
+    let items = viewer.get_duck_queue_items();
+    assert_eq!(items.row_count(), 4);
+    assert!(items.row_data(0).unwrap().in_active_window);
+    assert!(
+        items
+            .row_data(0)
+            .unwrap()
+            .section_header
+            .contains("ACTIVE ROTATION")
+    );
+    assert!(items.row_data(1).unwrap().in_active_window);
+    assert_eq!(items.row_data(1).unwrap().status_label, "NEXT");
+    assert!(items.row_data(2).unwrap().in_active_window);
+    assert_eq!(items.row_data(2).unwrap().status_label, "ACTIVE");
+    assert!(!items.row_data(3).unwrap().in_active_window);
+    assert_eq!(items.row_data(3).unwrap().section_header, "WAITING BACKLOG");
+
+    // Pause 2 of the 3 active jobs (#2 and #3): they stay in the active window as
+    // PAUSED, backlog #4 stays outside, and LIVE runs solo.
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.pause.1"
+    ));
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.pause.2"
+    ));
+    let paused_items = viewer.get_duck_queue_items();
+    assert!(paused_items.row_data(1).unwrap().is_paused);
+    assert_eq!(paused_items.row_data(1).unwrap().status_label, "PAUSED");
+    assert!(paused_items.row_data(2).unwrap().is_paused);
+    assert_eq!(paused_items.row_data(2).unwrap().status_label, "PAUSED");
+    assert!(!paused_items.row_data(3).unwrap().in_active_window);
+    assert!(viewer.get_duck_queue_summary().contains("solo in Top 3"));
+
+    // Unpause row 1 -> back to NEXT in rotation.
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.pause.1"
+    ));
+    assert!(!viewer.get_duck_queue_items().row_data(1).unwrap().is_paused);
+    assert_eq!(
+        viewer
+            .get_duck_queue_items()
+            .row_data(1)
+            .unwrap()
+            .status_label,
+        "NEXT"
+    );
+
+    // Pause the LIVE row -> enters YIELDING, and Cancel Yield unpauses it cleanly.
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.pause.0"
+    ));
+    assert!(viewer.get_duck_queue_yielding());
+    assert_eq!(
+        viewer
+            .get_duck_queue_items()
+            .row_data(0)
+            .unwrap()
+            .status_label,
+        "YIELDING"
+    );
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.queue.cancel_yield"
+    ));
+    assert!(!viewer.get_duck_queue_yielding());
+    assert!(!viewer.get_duck_queue_items().row_data(0).unwrap().is_paused);
+
+    drop(_job);
+    server.shutdown();
+}
+
+#[test]
+fn multi_training_header_chips_split_view_and_cross_organism_best_showcase() {
+    use slint::Model;
+    let _ = slint::platform::set_platform(Box::new(TestPlatform));
+
+    let root = tempfile::tempdir().unwrap();
+    let watch_root = tempfile::tempdir().unwrap();
+
+    // Seed a completed 1-gen Clock Tank run in the watch dir so the Top-2 queue
+    // has both a live Clock Crow run AND a ready Clock Tank champion immediately.
+    let tank_cfg = engine_agent::trainer::TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 1,
+        cases_per_generation: 1,
+        workers: 2,
+        ..engine_agent::trainer::TrainerConfig::clock_tank()
+    };
+    let mut tank_trainer =
+        engine_agent::trainer::Trainer::new(tank_cfg.clone(), watch_root.path().join("tank-seed"))
+            .unwrap();
+    tank_trainer.run_generation().unwrap();
+    drop(tank_trainer);
+
+    let crow_cfg = engine_agent::trainer::TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 20,
+        cases_per_generation: 1,
+        workers: 2,
+        ..engine_agent::trainer::TrainerConfig::clock_crow()
+    };
+
+    let server =
+        engine_agent::remote::ManagedServer::start(engine_agent::remote::ManagedServeOptions {
+            root: root.path().to_path_buf(),
+            watch_dirs: vec![watch_root.path().to_path_buf()],
+            serve: engine_agent::remote::ServeOptions {
+                bind: "127.0.0.1:0".into(),
+                host_name: Some("multi-box".into()),
+                advertise_mdns: false,
+                read_only: false,
+            },
+            auto_start: false,
+            default_config: crow_cfg.clone(),
+        })
+        .unwrap();
+    let addr = server.local_addr().to_string();
+
+    // Configure Top-2 time-slicing on the server before attaching the UI head:
+    // #1 crow-live (Clock Crow, Live) and #2 tank-next (Clock Tank, seeded from tank-seed).
+    let (helper_client, _) = engine_agent::remote::RemoteClient::connect_blocking(
+        addr.clone(),
+        false,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let helper = helper_client.handle();
+    helper.queue_set_pause_after_current(true).unwrap();
+    helper.queue_set_schedule(Some(2), Some(900)).unwrap();
+    helper
+        .queue_enqueue(
+            Some("crow-live".into()),
+            engine_agent::remote::QueueJobSpec::Train {
+                config: crow_cfg,
+                seed: None,
+            },
+            engine_agent::remote::QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    helper
+        .queue_enqueue(
+            Some("tank-next".into()),
+            engine_agent::remote::QueueJobSpec::Train {
+                config: engine_agent::trainer::TrainerConfig {
+                    generations: 20,
+                    ..tank_cfg
+                },
+                seed: Some(engine_agent::remote::RunSeedSource::Run {
+                    run_name: "tank-seed".into(),
+                    mode: engine_agent::trainer::RunSeedMode::Population,
+                }),
+            },
+            engine_agent::remote::QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    helper.queue_set_pause_after_current(false).unwrap();
+    helper_client.disconnect();
+
+    let viewer = MainWindow::new().unwrap();
+    viewer
+        .window()
+        .set_size(slint::LogicalSize::new(1440., 900.));
+    viewer.set_launcher_visible(true);
+    let viewer_store = tempfile::tempdir().unwrap();
+    let _job = training_controls::install_with_remote(
+        &viewer,
+        viewer_store.path().to_owned(),
+        training_controls::RemoteStartup {
+            address: addr,
+            read_only: false,
+        },
+    )
+    .unwrap();
+    viewer.show().unwrap();
+    slint::platform::update_timers_and_animations();
+
+    let wait = |condition: &dyn Fn() -> bool, label: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !condition() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {label}: split={} chips={} src={} left={}x{} right={}x{} err={}",
+                viewer.get_duck_split_view(),
+                viewer.get_duck_active_chips().row_count(),
+                viewer.get_duck_best_source_label(),
+                viewer.get_duck_current_frame().size().width,
+                viewer.get_duck_current_frame().size().height,
+                viewer.get_duck_best_frame().size().width,
+                viewer.get_duck_best_frame().size().height,
+                viewer.get_training_error()
+            );
+            std::thread::sleep(Duration::from_millis(15));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+
+    // Attaching to a Top-2 queue on a wide display automatically enables Split view,
+    // shows Active Rotation header chips, and sets Best source to `All active`.
+    // Wait until crow-live finishes G1 so both Top-2 candidates are ready in `All active`.
+    wait(
+        &|| {
+            viewer.get_duck_split_view()
+                && viewer.get_duck_active_chips().row_count() == 2
+                && viewer.get_duck_best_source_label() == "All active"
+                && viewer.get_duck_best_can_next()
+                && viewer.get_duck_current_frame().size().width > 0
+                && viewer.get_duck_best_frame().size().width > 0
+        },
+        "auto-split view with Top-2 header chips and All active showcase",
+    );
+    assert!(viewer.get_duck_active_chips().row_data(0).unwrap().is_live);
+    assert!(
+        viewer
+            .get_duck_active_chips()
+            .row_data(0)
+            .unwrap()
+            .is_selected
+    );
+    assert!(!viewer.get_duck_show_run_picker());
+    assert!(viewer.get_duck_left_is_crow());
+
+    // Ensure the Right pane displays Tank (either already on tank-next or after
+    // clicking Next to rotate All active from crow-live to tank-next) — proving
+    // independent cross-organism Split playback!
+    if !viewer.get_duck_right_is_tank() {
+        assert!(ui_activation::activate(
+            &viewer,
+            "training.duck.random_next"
+        ));
+    }
+    wait(
+        &|| {
+            viewer.get_duck_left_is_crow()
+                && viewer.get_duck_right_is_tank()
+                && viewer.get_duck_right_heading().contains("tank-next")
+                && viewer.get_duck_best_frame().size().width > 0
+        },
+        "cross-organism Split view: Crow on Left, Tank on Right",
+    );
+    // And clicking Next rotates cleanly back to Crow in `All active`!
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.random_next"
+    ));
+    wait(
+        &|| {
+            viewer.get_duck_right_is_crow() && viewer.get_duck_right_heading().contains("crow-live")
+        },
+        "All active Next rotates Right pane back to crow-live",
+    );
+
+    // Clicking the unstarted 2nd active header chip (`tank-next`) opens the
+    // unified Training Manager with the Race Chart initially collapsed.
+    assert!(ui_activation::activate(
+        &viewer,
+        "training.duck.active_chip.1"
+    ));
+    assert!(viewer.get_duck_runs_open());
+    assert!(!viewer.get_duck_runs_race_chart_open());
+
+    // Unified list shows Active Rotation (#1 crow-live, #2 tank-next) AND
+    // Completed & Archive (tank-seed) together without duplicates.
+    let all_items = viewer.get_duck_queue_items();
+    assert_eq!(all_items.row_count(), 3);
+    let seed_all_idx = (0..all_items.row_count())
+        .find(|&i| all_items.row_data(i).unwrap().run_name == "tank-seed")
+        .expect("tank-seed archive row");
+    let seed_row = all_items.row_data(seed_all_idx).unwrap();
+    assert_eq!(seed_row.status_label, "DONE");
+    assert!(seed_row.can_resume);
+    assert_eq!(seed_row.resume_label, "+2k g");
+    assert!(seed_row.can_race);
+    assert!(seed_row.can_pin_best);
+
+    // Clicking `Race` on a row while the Race Chart is collapsed auto-expands it.
+    if seed_row.race_slot >= 0 {
+        assert!(ui_activation::activate(
+            &viewer,
+            &format!("training.duck.runs.race.{seed_all_idx}")
+        ));
+    }
+    assert!(ui_activation::activate(
+        &viewer,
+        &format!("training.duck.runs.race.{seed_all_idx}")
+    ));
+    assert!(viewer.get_duck_runs_race_chart_open());
+
+    // Cycle filter `All -> Active -> Duck -> Crow -> Tank` in the unified list,
+    // verify only Clock Tank rows remain (`tank-next` + `tank-seed`), and pin
+    // `tank-seed` straight to the Right (`Best`) pane!
+    assert_eq!(viewer.get_duck_runs_filter_label(), "All");
+    for expected in ["Active", "Duck", "Crow", "Tank"] {
+        assert!(ui_activation::activate(
+            &viewer,
+            "training.duck.runs.filter"
+        ));
+        assert_eq!(viewer.get_duck_runs_filter_label(), expected);
+    }
+    let tank_items = viewer.get_duck_queue_items();
+    assert_eq!(tank_items.row_count(), 2);
+    let seed_tank_idx = (0..tank_items.row_count())
+        .find(|&i| tank_items.row_data(i).unwrap().run_name == "tank-seed")
+        .expect("tank-seed in Tank filter");
+    assert!(ui_activation::activate(
+        &viewer,
+        &format!("training.duck.runs.pin_best.{seed_tank_idx}")
+    ));
+    assert!(!viewer.get_duck_runs_open());
+    assert!(viewer.get_duck_split_view());
+    assert_eq!(viewer.get_duck_best_source_label(), "tank-seed");
+
+    // Re-open Manager and resume completed `tank-seed` directly from its DONE
+    // row (`+2k g`), confirming it joins the queue and is deduplicated.
+    assert!(ui_activation::activate(&viewer, "training.duck.runs"));
+    wait(&|| viewer.get_duck_runs_open(), "reopen training manager");
+    let queued_before = viewer.get_duck_queue_count();
+    let tank_items_before = viewer.get_duck_queue_items();
+    let resume_idx = (0..tank_items_before.row_count())
+        .find(|&i| tank_items_before.row_data(i).unwrap().run_name == "tank-seed")
+        .expect("tank-seed row before resume");
+    assert!(ui_activation::activate(
+        &viewer,
+        &format!("training.duck.queue.resume.{resume_idx}")
+    ));
+    assert_eq!(viewer.get_duck_queue_count(), queued_before + 1);
+    let tank_items_after = viewer.get_duck_queue_items();
+    let seed_occurrences = (0..tank_items_after.row_count())
+        .filter(|&i| tank_items_after.row_data(i).unwrap().run_name == "tank-seed")
+        .count();
+    assert_eq!(seed_occurrences, 1, "resumed run should be deduplicated");
+    let resumed_row = (0..tank_items_after.row_count())
+        .map(|i| tank_items_after.row_data(i).unwrap())
+        .find(|r| r.run_name == "tank-seed")
+        .unwrap();
+    assert!(resumed_row.is_queued);
+    assert!(!resumed_row.can_resume);
+    assert!(ui_activation::activate(&viewer, "training.duck.runs"));
+    assert!(!viewer.get_duck_runs_open());
+
+    // Clicking `Latest` on the left rail exits Split to single-pane Latest,
+    // and clicking `Split` brings back side-by-side Split view cleanly.
+    assert!(ui_activation::activate(&viewer, "training.preview.current"));
+    assert!(!viewer.get_duck_split_view());
+    assert!(ui_activation::activate(&viewer, "training.preview.split"));
+    assert!(viewer.get_duck_split_view());
+
+    drop(_job);
+    server.shutdown();
 }

@@ -1499,6 +1499,8 @@ fn install_keyboard_navigation(window: &MainWindow, input: input::SharedInput) {
             4 => input::GameKey::ClockRunLeft,
             5 => input::GameKey::ClockRunRight,
             6 => input::GameKey::NesDown,
+            7 => input::GameKey::NesUp,
+            8 => input::GameKey::ClockCrowPeck,
             _ => return,
         };
         if pressed {
@@ -1532,12 +1534,14 @@ fn install_keyboard_navigation(window: &MainWindow, input: input::SharedInput) {
             || window.get_ingame_menu_visible()
             || window.get_game_over_visible()
             || window.get_touch_test_visible();
-        if code == 12 || code == 13 {
+        if code == 12 || code == 13 || code == 14 {
             if !menu && window.get_launcher_scenario() == "clock" {
                 if code == 12 {
                     input.borrow_mut().request_clock_next_event();
-                } else {
+                } else if code == 13 {
                     input.borrow_mut().request_clock_player_duck(1);
+                } else {
+                    input.borrow_mut().request_clock_player_crow(1);
                 }
             }
             return;
@@ -4874,6 +4878,7 @@ mod tests {
                 rain_amount: engine_common::ClockRainAmount::Heavy,
                 snow_amount: engine_common::ClockSnowAmount::Deep,
                 crow_water_tolerance: engine_common::ClockCrowWaterTolerance::Hardy,
+                crow_brains: engine_common::ClockCrowBrainMode::Neural,
                 duck_brains: engine_common::ClockDuckBrainMode::Neural,
                 lamps: engine_common::ClockLampMode::Steady,
                 afterglow: engine_common::ClockAfterglow::Embers,

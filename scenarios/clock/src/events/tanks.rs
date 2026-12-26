@@ -143,6 +143,7 @@ pub fn dodging(seed: u64) -> [bool; 2] {
 mod damage;
 mod digits;
 mod entry;
+pub mod episode;
 pub mod pod;
 pub mod rebuild;
 pub mod survivor;
@@ -216,6 +217,7 @@ pub struct TanksEvent {
     /// Shells the face has stopped.
     face_hits: u32,
     layout: Layout,
+    with_digits: bool,
     digits: digits::Solids,
     damage: damage::Damage,
     /// The CPUs' names, as Scorched Earth's CPU button shows them.
@@ -317,6 +319,7 @@ impl TanksEvent {
             fire_opened: None,
             face_hits: 0,
             layout,
+            with_digits: true,
             digits,
             damage,
             cpu,
@@ -331,6 +334,89 @@ impl TanksEvent {
             entry_failure: None,
             contact_times: ContactTimes::default(),
         })
+    }
+
+    /// Constructs a combat-ready `TanksEvent` directly on Clock's seeded hills,
+    /// skipping the theatrical `Raising` / `BeamDown` / `Settling` intro so
+    /// training episodes spend their full budget on artillery combat.
+    pub(crate) fn new_training(
+        arena: &mut ClockArena,
+        layout: Layout,
+        display: crate::digits::DisplaySnapshot,
+        seed: u64,
+        config: ScorchedConfig,
+        with_digits: bool,
+    ) -> Result<Self, Unavailable> {
+        let mut owners = arena.owners().to_vec();
+        owners.push(OWNER);
+        arena.admit(&owners)?;
+        let place = placement(layout, arena.world(), Some(seed)).ok_or(Unavailable::Placement)?;
+        let shape = config.shape;
+        let world = arena.claim_resident(OWNER, layout);
+        capture_contacts(world);
+        let cpu = [config.cpu_label(0), config.cpu_label(1)];
+        let mut duel = match HostedDuel::attach(world, config, seed, place) {
+            Ok(duel) => duel,
+            Err(_) => {
+                arena.release(OWNER);
+                return Err(Unavailable::Capacity);
+            }
+        };
+        duel.set_firing(false);
+        duel.set_driving(false);
+        duel.set_ground_strikers(canonical::TANKS_CELLS);
+        let scale = duel.placement().scale;
+        let ground = duel.terrain()[0].assembly.body();
+        let spawn = duel.tanks(world).map(|tank| (tank.body, tank.motion));
+        let parts: [Vec<(BodyId, Vec2)>; 2] = std::array::from_fn(|slot| {
+            let hull = spawn[slot].1.position;
+            duel.tank_bodies(slot)
+                .map(|body| {
+                    let motion = world.motion(body).expect("a tank's body");
+                    (body, motion.position - hull)
+                })
+                .collect()
+        });
+        let damage = damage::Damage::new(seed, layout.pitch);
+        let mut digits = digits::Solids::default();
+        if with_digits {
+            digits.synchronize(world, layout, display, damage.standing());
+        }
+        Ok(Self {
+            seed,
+            tick: 0,
+            phase: EventPhase::Fighting,
+            phase_tick: 0,
+            duel,
+            converted: Vec::new(),
+            wreck: wreck::Wreck::new(seed, scale, shape),
+            survivors: survivor::Survivors::new(seed, scale),
+            rebuild: None,
+            strand: None,
+            result: None,
+            combat_ticks: 0,
+            fire_opened: Some(0),
+            face_hits: 0,
+            layout,
+            with_digits,
+            digits,
+            damage,
+            cpu,
+            ground,
+            spawn,
+            parts,
+            departure: Vec::new(),
+            beam_up_rise: 0.0,
+            withdrawal: 0.0,
+            final_health: None,
+            retired_tank_mass: 0.0,
+            entry_failure: None,
+            contact_times: ContactTimes::default(),
+        })
+    }
+
+    pub(crate) fn with_digits(&self) -> bool {
+        self.with_digits
     }
 
     fn enter(&mut self, phase: EventPhase) {
@@ -369,7 +455,12 @@ impl TanksEvent {
         let world = arena.held_mut(OWNER).expect("Tanks holds the arena");
         self.damage
             .synchronize(world, self.layout, display, surfaces);
-        if self.phase != EventPhase::Withdrawing {
+        if self.with_digits
+            && self.phase != EventPhase::Withdrawing
+            && !self
+                .digits
+                .is_current(self.layout, display, self.damage.standing())
+        {
             self.break_overlapping_cells(world, display, segments, surfaces);
             self.digits
                 .synchronize(world, self.layout, display, self.damage.standing());
@@ -377,14 +468,15 @@ impl TanksEvent {
     }
 
     fn allows_face_breakup(&self) -> bool {
-        matches!(
-            self.phase,
-            EventPhase::Settling
-                | EventPhase::Fighting
-                | EventPhase::FinishingShots
-                | EventPhase::BlowingUp
-                | EventPhase::Aftermath
-        )
+        self.with_digits
+            && matches!(
+                self.phase,
+                EventPhase::Settling
+                    | EventPhase::Fighting
+                    | EventPhase::FinishingShots
+                    | EventPhase::BlowingUp
+                    | EventPhase::Aftermath
+            )
     }
 
     /// Detects newly-appearing standing digit cells that overlap a live dynamic

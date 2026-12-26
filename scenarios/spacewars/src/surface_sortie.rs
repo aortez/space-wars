@@ -85,6 +85,8 @@ pub use render::{ATMOSPHERE_BANDS, ATMOSPHERE_LAYER};
 pub mod return_trial;
 #[cfg(feature = "sensor-profile")]
 pub mod sensor_profile;
+pub mod ship_episode;
+pub mod ship_training;
 pub(crate) mod solar;
 pub mod surface_forces;
 mod tank_access;

@@ -5,10 +5,11 @@ use engine_agent::{
     duck_analysis::{self, AnalysisConfig, AnalysisSuite},
     duck_recipe,
     remote::{
-        AttachedServer, DEFAULT_PORT, ManagedServeOptions, ManagedServer, ServeOptions,
-        WatchServeOptions, WatchServer, normalize_remote_addr,
+        AttachedServer, DEFAULT_PORT, ManagedServeOptions, ManagedServer, QueueJobSpec,
+        QueueJobStatus, QueueSnapshot, QueueStopConditions, RemoteClient, RunSeedSource,
+        ServeOptions, WatchServeOptions, WatchServer, format_slice_duration, normalize_remote_addr,
     },
-    trainer::{Trainer, TrainerConfig},
+    trainer::{RunSeedMode, Trainer, TrainerConfig},
     training_workers::{EpisodePool, WorkerConfig},
 };
 use engine_common::{CoursePattern, CreatureTask};
@@ -69,7 +70,7 @@ pub(super) enum Command {
     },
     /// Run a persistent headless trainer daemon that remote UI heads can attach to.
     Serve {
-        /// Default training task when starting a fresh run (`duck-clock`, `spaceling-flat`, `spaceling-planet`, `nes-falling`, or `nes-smb`).
+        /// Default training task when starting a fresh run (`duck-clock`, `crow-clock`, `tank-clock`, `spaceling`, `ship-spacewars`, `nes-falling`, or `nes-smb`).
         #[arg(long, value_enum, default_value_t = Recipe::DuckClock)]
         recipe: Recipe,
         /// Root directory where managed runs (`run-*`) and `last-run` are stored.
@@ -128,8 +129,8 @@ pub(super) enum Command {
     /// doors of qualification courses, which no run trains or checks on.
     Evaluate {
         directory: PathBuf,
-        /// Override evaluation task (enables cross-body transfer tests such as
-        /// evaluating a Clock Duck genome on `spaceling-flat` or `nes-falling`).
+        /// Override evaluation task (enables cross-body transfer tests for compatible
+        /// genome bindings, such as evaluating a Clock Duck genome on `spaceling` or `nes-falling`).
         #[arg(long, value_enum)]
         task: Option<Recipe>,
         /// Optional external `.nes` ROM image path for `nes-smb` evaluation.
@@ -208,6 +209,141 @@ pub(super) enum Command {
         #[command(subcommand)]
         action: BrainCommand,
     },
+    /// Manage the FIFO training job queue on a remote `engine-agent serve` daemon.
+    Queue {
+        /// Remote trainer address (`host` or `host:port`). Defaults to
+        /// `SPACEWARS_TRAINING_REMOTE` or `127.0.0.1:7878`.
+        #[arg(long, global = true)]
+        remote: Option<String>,
+        #[command(subcommand)]
+        action: QueueCommand,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(super) enum QueueDirection {
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(super) enum ToggleArg {
+    On,
+    Off,
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum QueueCommand {
+    /// Print active, queued, and recent completed jobs on the remote trainer.
+    List {
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+    },
+    /// Append a new training run to the end of the FIFO queue.
+    AddTrain {
+        #[arg(value_enum)]
+        recipe: Recipe,
+        /// Friendly label / slug for this queued job (also usable as seed/resume target by later jobs).
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        generations: Option<u32>,
+        #[arg(long)]
+        workers: Option<usize>,
+        /// Seed population from a named catalog run or earlier queued job label.
+        #[arg(
+            long,
+            value_name = "RUN_OR_LABEL",
+            conflicts_with = "start_from_champion"
+        )]
+        start_from_run: Option<String>,
+        /// Seed slot 0 with the champion from a named catalog run or earlier queued job label.
+        #[arg(long, value_name = "RUN_OR_LABEL")]
+        start_from_champion: Option<String>,
+        /// Optional early stop: maximum active wall-clock minutes.
+        #[arg(long)]
+        max_minutes: Option<u32>,
+        /// Optional early stop: generations without a champion promotion.
+        #[arg(long)]
+        stagnation_limit: Option<u32>,
+        /// Optional early stop: stop once curriculum reaches at least this tier index.
+        #[arg(long)]
+        target_tier: Option<u8>,
+        /// Run `engine-agent analyze` automatically when this job finishes and save under `<root>/reports/`.
+        #[arg(long)]
+        auto_analyze: bool,
+        /// Optional external `.nes` ROM image path for `nes-smb` jobs.
+        #[arg(long, value_name = "PATH")]
+        rom: Option<PathBuf>,
+        #[command(flatten)]
+        settings: Settings,
+    },
+    /// Append a resume/extension job for an existing run directory, catalog name, or earlier queue label.
+    AddResume {
+        /// Run name in the server catalog, earlier queue job label, or absolute run path on the server.
+        run: String,
+        #[arg(long)]
+        name: Option<String>,
+        /// New absolute generation cap (mutually exclusive with `--add-generations`).
+        #[arg(long, conflicts_with = "add_generations")]
+        generations: Option<u32>,
+        /// Relative extra generations to add on top of the run's completed generations.
+        #[arg(long)]
+        add_generations: Option<u32>,
+        /// Optional early stop: maximum active wall-clock minutes.
+        #[arg(long)]
+        max_minutes: Option<u32>,
+        /// Optional early stop: generations without a champion promotion.
+        #[arg(long)]
+        stagnation_limit: Option<u32>,
+        /// Optional early stop: stop once curriculum reaches at least this tier index.
+        #[arg(long)]
+        target_tier: Option<u8>,
+        /// Run `engine-agent analyze` automatically when this job finishes and save under `<root>/reports/`.
+        #[arg(long)]
+        auto_analyze: bool,
+    },
+    /// Remove a pending queued job by numeric ID.
+    Remove { id: u64 },
+    /// Move an active or queued job earlier (`up`) or later (`down`) in FIFO order.
+    Move {
+        id: u64,
+        #[arg(value_enum)]
+        direction: QueueDirection,
+        #[arg(long, default_value_t = 1)]
+        steps: u32,
+    },
+    /// Abort the in-progress generation immediately when a reorder yield or end-live is pending.
+    SwitchNow,
+    /// Cancel a pending reorder yield by moving the live job back to the front of the queue.
+    CancelSwitch,
+    /// Gracefully end/skip the active job after its current generation and advance FIFO.
+    Skip,
+    /// Hold queue auto-advancement after the current job finishes (`on` / `off`).
+    PauseAfter {
+        #[arg(value_enum)]
+        state: ToggleArg,
+    },
+    /// Configure top-N active window (`--slots 1` = FIFO, `2..=16` = time-slice) and wall-clock slice length.
+    Schedule {
+        /// Number of top queue slots in the active rotation window (`1` = strict FIFO, `2..=16` = round-robin).
+        #[arg(long)]
+        slots: Option<u8>,
+        /// Wall-clock time slice in minutes per turn (mutually exclusive with `--slice-seconds`).
+        #[arg(long, conflicts_with = "slice_seconds")]
+        slice_minutes: Option<u32>,
+        /// Wall-clock time slice in seconds per turn (mutually exclusive with `--slice-minutes`).
+        #[arg(long)]
+        slice_seconds: Option<u32>,
+    },
+    /// Pause an individual queue job in place (skips it during rotation; yields if currently live).
+    Pause { id: u64 },
+    /// Resume a paused queue job so it participates in rotation again.
+    Resume { id: u64 },
+    /// Clear all pending queued jobs without interrupting the active job.
+    Clear,
 }
 
 #[derive(Debug, Subcommand)]
@@ -273,10 +409,14 @@ pub(super) enum AnalyzeSuiteArg {
     Curriculum2d,
     #[value(name = "1d")]
     Classic1d,
-    #[value(name = "spaceling-flat")]
-    SpacelingFlat,
-    #[value(name = "spaceling-planet")]
-    SpacelingPlanet,
+    #[value(name = "clock-crow")]
+    ClockCrow,
+    #[value(name = "clock-tank")]
+    ClockTank,
+    #[value(name = "spaceling")]
+    Spaceling,
+    #[value(name = "spacewars-ship")]
+    SpacewarsShip,
     #[value(name = "nes-falling")]
     NesFalling,
     #[value(name = "nes-smb")]
@@ -292,8 +432,10 @@ pub(super) enum OutputFormat {
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(super) enum Recipe {
     DuckClock,
-    SpacelingFlat,
-    SpacelingPlanet,
+    CrowClock,
+    TankClock,
+    Spaceling,
+    ShipSpacewars,
     NesFalling,
     NesSmb,
 }
@@ -302,8 +444,10 @@ impl Recipe {
     const fn task(self) -> CreatureTask {
         match self {
             Self::DuckClock => CreatureTask::ClockDuck,
-            Self::SpacelingFlat => CreatureTask::SpacelingFlat,
-            Self::SpacelingPlanet => CreatureTask::SpacelingPlanet,
+            Self::CrowClock => CreatureTask::ClockCrow,
+            Self::TankClock => CreatureTask::ClockTank,
+            Self::Spaceling => CreatureTask::Spaceling,
+            Self::ShipSpacewars => CreatureTask::SpacewarsShip,
             Self::NesFalling => CreatureTask::NesFalling,
             Self::NesSmb => CreatureTask::NesSmb,
         }
@@ -313,7 +457,7 @@ impl Recipe {
 fn pattern(value: &str) -> Result<CoursePattern, String> {
     CoursePattern::parse_slug(value).ok_or_else(|| {
         format!(
-            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, flat-gaps, steps-boulders, platforms-jetpack, rough-shove, planet-loop, planet-ridges, planet-jetpack, planet-shove, falling-survive, falling-arcade, falling-night, falling-turbo, smb-1-1, smb-1-2, smb-1-3, smb-1-4, smb-world-1, smb-water, smb-world-2, smb-mid-game, smb-late-game or smb-full-game."
+            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, crow-flight, crow-perches, crow-digits, crow-forage, tank-range, tank-digits, tank-duel, spaceling-footing, spaceling-gaps, spaceling-jetpack, spaceling-recovery, spaceling-carry, ship-flight, ship-terrain, ship-landing, ship-gunnery, ship-dogfight, falling-survive, falling-arcade, falling-night, falling-turbo, smb-1-1, smb-1-2, smb-1-3, smb-1-4, smb-world-1, smb-water, smb-world-2, smb-mid-game, smb-late-game or smb-full-game."
         )
     })
 }
@@ -537,8 +681,10 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let mut config = match recipe {
                 Recipe::DuckClock => TrainerConfig::default(),
-                Recipe::SpacelingFlat => TrainerConfig::spaceling_flat(),
-                Recipe::SpacelingPlanet => TrainerConfig::spaceling_planet(),
+                Recipe::CrowClock => TrainerConfig::clock_crow(),
+                Recipe::TankClock => TrainerConfig::clock_tank(),
+                Recipe::Spaceling => TrainerConfig::spaceling(),
+                Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
                 Recipe::NesFalling => TrainerConfig::nes_falling(),
                 Recipe::NesSmb => TrainerConfig::nes_smb(rom),
             };
@@ -618,8 +764,10 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let mut default_config = match recipe {
                 Recipe::DuckClock => TrainerConfig::curriculum_2d(),
-                Recipe::SpacelingFlat => TrainerConfig::spaceling_flat(),
-                Recipe::SpacelingPlanet => TrainerConfig::spaceling_planet(),
+                Recipe::CrowClock => TrainerConfig::clock_crow(),
+                Recipe::TankClock => TrainerConfig::clock_tank(),
+                Recipe::Spaceling => TrainerConfig::spaceling(),
+                Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
                 Recipe::NesFalling => TrainerConfig::nes_falling(),
                 Recipe::NesSmb => TrainerConfig::nes_smb(rom),
             };
@@ -822,8 +970,10 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     AnalyzeSuiteArg::Auto => AnalysisSuite::Auto,
                     AnalyzeSuiteArg::Curriculum2d => AnalysisSuite::Curriculum2d,
                     AnalyzeSuiteArg::Classic1d => AnalysisSuite::Classic1d,
-                    AnalyzeSuiteArg::SpacelingFlat => AnalysisSuite::SpacelingFlat,
-                    AnalyzeSuiteArg::SpacelingPlanet => AnalysisSuite::SpacelingPlanet,
+                    AnalyzeSuiteArg::ClockCrow => AnalysisSuite::ClockCrow,
+                    AnalyzeSuiteArg::ClockTank => AnalysisSuite::ClockTank,
+                    AnalyzeSuiteArg::Spaceling => AnalysisSuite::Spaceling,
+                    AnalyzeSuiteArg::SpacewarsShip => AnalysisSuite::SpacewarsShip,
                     AnalyzeSuiteArg::NesFalling => AnalysisSuite::NesFalling,
                     AnalyzeSuiteArg::NesSmb => AnalysisSuite::NesSmb,
                 },
@@ -852,7 +1002,288 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Command::Brain { action } => run_brain_command(action),
+        Command::Queue { remote, action } => run_queue_command(remote, action),
     }
+}
+
+fn resolve_queue_remote(explicit: Option<String>) -> Result<String, Box<dyn std::error::Error>> {
+    let raw = explicit
+        .or_else(|| std::env::var("SPACEWARS_TRAINING_REMOTE").ok())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("127.0.0.1:{DEFAULT_PORT}"));
+    Ok(normalize_remote_addr(&raw)?)
+}
+
+fn run_queue_command(
+    remote: Option<String>,
+    action: QueueCommand,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let addr = resolve_queue_remote(remote)?;
+    let read_only = matches!(action, QueueCommand::List { .. });
+    let (client, welcome) =
+        RemoteClient::connect_blocking(addr, read_only, std::time::Duration::from_secs(6))?;
+    let handle = client.handle();
+    let (snapshot, format) = match action {
+        QueueCommand::List { format } => (handle.get_queue()?, format),
+        QueueCommand::AddTrain {
+            recipe,
+            name,
+            seed,
+            generations,
+            workers,
+            start_from_run,
+            start_from_champion,
+            max_minutes,
+            stagnation_limit,
+            target_tier,
+            auto_analyze,
+            rom,
+            settings,
+        } => {
+            let mut config = match recipe {
+                Recipe::DuckClock => TrainerConfig::curriculum_2d(),
+                Recipe::CrowClock => TrainerConfig::clock_crow(),
+                Recipe::TankClock => TrainerConfig::clock_tank(),
+                Recipe::Spaceling => TrainerConfig::spaceling(),
+                Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
+                Recipe::NesFalling => TrainerConfig::nes_falling(),
+                Recipe::NesSmb => TrainerConfig::nes_smb(rom),
+            };
+            if let Some(seed) = seed {
+                config.seed = seed;
+            }
+            if let Some(g) = generations {
+                config.generations = g;
+            }
+            if let Some(w) = workers {
+                config.workers = w;
+            }
+            settings.apply(&mut config);
+            let seed_source = if let Some(run_name) = start_from_run {
+                Some(RunSeedSource::Run {
+                    run_name,
+                    mode: RunSeedMode::Population,
+                })
+            } else {
+                start_from_champion.map(|run_name| RunSeedSource::Run {
+                    run_name,
+                    mode: RunSeedMode::Champion,
+                })
+            };
+            let snap = handle.queue_enqueue(
+                name,
+                QueueJobSpec::Train {
+                    config,
+                    seed: seed_source,
+                },
+                QueueStopConditions {
+                    max_minutes,
+                    stagnation_limit,
+                    target_tier,
+                },
+                auto_analyze,
+            )?;
+            (snap, OutputFormat::Table)
+        }
+        QueueCommand::AddResume {
+            run,
+            name,
+            generations,
+            add_generations,
+            max_minutes,
+            stagnation_limit,
+            target_tier,
+            auto_analyze,
+        } => {
+            let snap = handle.queue_enqueue(
+                name,
+                QueueJobSpec::Resume {
+                    run_name: run,
+                    target_generations: generations,
+                    add_generations,
+                },
+                QueueStopConditions {
+                    max_minutes,
+                    stagnation_limit,
+                    target_tier,
+                },
+                auto_analyze,
+            )?;
+            (snap, OutputFormat::Table)
+        }
+        QueueCommand::Remove { id } => (handle.queue_remove(id)?, OutputFormat::Table),
+        QueueCommand::Move {
+            id,
+            direction,
+            steps,
+        } => {
+            let mag = steps.max(1).min(i32::MAX as u32) as i32;
+            let delta = match direction {
+                QueueDirection::Up => -mag,
+                QueueDirection::Down => mag,
+            };
+            (handle.queue_move(id, delta)?, OutputFormat::Table)
+        }
+        QueueCommand::SwitchNow => (handle.queue_switch_now()?, OutputFormat::Table),
+        QueueCommand::CancelSwitch => (handle.queue_cancel_yield()?, OutputFormat::Table),
+        QueueCommand::Skip => (handle.queue_skip_active()?, OutputFormat::Table),
+        QueueCommand::PauseAfter { state } => {
+            let pause = matches!(state, ToggleArg::On);
+            (
+                handle.queue_set_pause_after_current(pause)?,
+                OutputFormat::Table,
+            )
+        }
+        QueueCommand::Schedule {
+            slots,
+            slice_minutes,
+            slice_seconds,
+        } => {
+            let slice_secs = match (slice_minutes, slice_seconds) {
+                (Some(mins), _) => Some(
+                    mins.checked_mul(60)
+                        .ok_or("slice_minutes overflowed seconds")?,
+                ),
+                (None, Some(secs)) => Some(secs),
+                (None, None) => None,
+            };
+            let snap = if slots.is_none() && slice_secs.is_none() {
+                handle.get_queue()?
+            } else {
+                handle.queue_set_schedule(slots, slice_secs)?
+            };
+            (snap, OutputFormat::Table)
+        }
+        QueueCommand::Pause { id } => (handle.queue_set_job_paused(id, true)?, OutputFormat::Table),
+        QueueCommand::Resume { id } => {
+            (handle.queue_set_job_paused(id, false)?, OutputFormat::Table)
+        }
+        QueueCommand::Clear => (handle.queue_clear()?, OutputFormat::Table),
+    };
+    client.disconnect();
+    print_queue(&welcome.host_name, &snapshot, format)?;
+    Ok(())
+}
+
+fn print_queue(
+    host_name: &str,
+    snapshot: &QueueSnapshot,
+    format: OutputFormat,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut out = io::stdout().lock();
+    match format {
+        OutputFormat::Json => {
+            serde_json::to_writer_pretty(&mut out, snapshot)?;
+            writeln!(out)?;
+        }
+        OutputFormat::Table => {
+            let slots = snapshot.effective_active_slots();
+            let slice_secs = snapshot.effective_slice_seconds();
+            let mode = if slots > 1 {
+                format!(
+                    "TOP {} · {} SLICE",
+                    slots,
+                    format_slice_duration(slice_secs)
+                )
+            } else {
+                "FIFO".to_string()
+            };
+            let hold = if snapshot.pause_after_current {
+                "AUTO-NEXT HOLD"
+            } else {
+                "AUTO-NEXT ON"
+            };
+            let yield_tag = if snapshot.is_yielding() {
+                ", SWITCH PENDING"
+            } else if snapshot.is_slice_due() {
+                ", SLICE DUE"
+            } else {
+                ""
+            };
+            writeln!(
+                out,
+                "Queue on '{host_name}' ({mode} · {hold}{yield_tag}, {} queued, {} total):",
+                snapshot.queued_count(),
+                snapshot.items.len()
+            )?;
+            if snapshot.items.is_empty() {
+                writeln!(out, "  (empty)")?;
+                return Ok(());
+            }
+            writeln!(
+                out,
+                "  {:>4}  {:<9}  {:<22}  {:<12}  {:<12}  {:<18}  DETAIL",
+                "ID", "STATUS", "LABEL", "TASK", "PROGRESS", "STOPS"
+            )?;
+            let next_target_id = snapshot.next_rotation_target_id();
+            let yielding = snapshot.is_yielding();
+            for item in &snapshot.items {
+                let in_window = snapshot.in_active_window(item.id);
+                let status = if item.status == QueueJobStatus::Running && yielding {
+                    "Yielding"
+                } else if item.status == QueueJobStatus::Queued && item.paused {
+                    "Paused"
+                } else if item.status == QueueJobStatus::Queued
+                    && Some(item.id) == next_target_id
+                    && (yielding || slots > 1)
+                {
+                    "Next"
+                } else if item.status == QueueJobStatus::Queued && slots > 1 && in_window {
+                    "Active"
+                } else {
+                    item.status.label()
+                };
+                let task = item.task.map_or("resume", |t| t.slug());
+                let progress = if item.target_generations > 0 {
+                    format!("{}/{}", item.completed_generations, item.target_generations)
+                } else {
+                    format!("{}", item.completed_generations)
+                };
+                let mut stops = item.stop.summary();
+                if item.auto_analyze {
+                    if !stops.is_empty() {
+                        stops.push_str(" · ");
+                    }
+                    stops.push_str("analyze");
+                }
+                if stops.is_empty() {
+                    stops = "-".into();
+                }
+                let mut detail_parts = Vec::new();
+                if item.status == QueueJobStatus::Running
+                    && slots > 1
+                    && snapshot.has_runnable_queued_in_window()
+                {
+                    detail_parts.push(format!(
+                        "slice {}/{}",
+                        format_slice_duration(snapshot.current_slice_elapsed_seconds),
+                        format_slice_duration(slice_secs),
+                    ));
+                }
+                if item.status == QueueJobStatus::Queued
+                    && let Some(dep) = snapshot.blocking_dependency(item)
+                {
+                    detail_parts.push(format!("waiting on {dep}"));
+                }
+                let base_detail = item
+                    .reason
+                    .clone()
+                    .or_else(|| item.run_dir_name.clone())
+                    .unwrap_or_else(|| match &item.spec {
+                        QueueJobSpec::Train { .. } => "train".into(),
+                        QueueJobSpec::Resume { run_name, .. } => format!("resume {run_name}"),
+                    });
+                detail_parts.push(base_detail);
+                let detail = detail_parts.join(" · ");
+                writeln!(
+                    out,
+                    "  {:>4}  {:<9}  {:<22}  {:<12}  {:<12}  {:<18}  {}",
+                    item.id, status, item.label, task, progress, stops, detail,
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn resolve_brain_library(
@@ -1332,6 +1763,183 @@ mod tests {
                 .command,
             Some(Command::Brain {
                 action: BrainCommand::Delete { .. }
+            })
+        ));
+    }
+
+    #[test]
+    fn queue_cli_parses_add_train_add_resume_and_control_commands() {
+        let add = crate::Args::try_parse_from([
+            "engine-agent",
+            "queue",
+            "--remote",
+            "framework.local:7878",
+            "add-train",
+            "tank-clock",
+            "--name",
+            "tank-v1",
+            "--generations",
+            "2000",
+            "--islands",
+            "4",
+            "--max-minutes",
+            "240",
+            "--stagnation-limit",
+            "1000",
+            "--target-tier",
+            "2",
+            "--auto-analyze",
+        ])
+        .unwrap();
+        let Some(Command::Queue {
+            remote,
+            action:
+                QueueCommand::AddTrain {
+                    recipe: Recipe::TankClock,
+                    name,
+                    generations,
+                    max_minutes,
+                    stagnation_limit,
+                    target_tier,
+                    auto_analyze,
+                    settings,
+                    ..
+                },
+        }) = add.command
+        else {
+            panic!("queue add-train");
+        };
+        assert_eq!(remote.as_deref(), Some("framework.local:7878"));
+        assert_eq!(name.as_deref(), Some("tank-v1"));
+        assert_eq!(generations, Some(2000));
+        assert_eq!(settings.islands, Some(4));
+        assert_eq!(max_minutes, Some(240));
+        assert_eq!(stagnation_limit, Some(1000));
+        assert_eq!(target_tier, Some(2));
+        assert!(auto_analyze);
+
+        let resume = crate::Args::try_parse_from([
+            "engine-agent",
+            "queue",
+            "add-resume",
+            "/var/lib/spacewars-trainer/clock-crow/crow-v1-4k",
+            "--add-generations",
+            "4000",
+            "--max-minutes",
+            "180",
+        ])
+        .unwrap();
+        assert!(matches!(
+            resume.command,
+            Some(Command::Queue {
+                action: QueueCommand::AddResume {
+                    add_generations: Some(4000),
+                    max_minutes: Some(180),
+                    ..
+                },
+                ..
+            })
+        ));
+        assert!(matches!(
+            crate::Args::try_parse_from([
+                "engine-agent",
+                "queue",
+                "move",
+                "3",
+                "up",
+                "--steps",
+                "2"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Queue {
+                action: QueueCommand::Move {
+                    id: 3,
+                    direction: QueueDirection::Up,
+                    steps: 2,
+                },
+                ..
+            })
+        ));
+        assert!(matches!(
+            crate::Args::try_parse_from(["engine-agent", "queue", "pause-after", "on"])
+                .unwrap()
+                .command,
+            Some(Command::Queue {
+                action: QueueCommand::PauseAfter {
+                    state: ToggleArg::On
+                },
+                ..
+            })
+        ));
+        assert!(matches!(
+            crate::Args::try_parse_from([
+                "engine-agent",
+                "queue",
+                "schedule",
+                "--slots",
+                "3",
+                "--slice-minutes",
+                "20"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Queue {
+                action: QueueCommand::Schedule {
+                    slots: Some(3),
+                    slice_minutes: Some(20),
+                    slice_seconds: None,
+                },
+                ..
+            })
+        ));
+        assert!(matches!(
+            crate::Args::try_parse_from([
+                "engine-agent",
+                "queue",
+                "schedule",
+                "--slice-seconds",
+                "45"
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Queue {
+                action: QueueCommand::Schedule {
+                    slots: None,
+                    slice_minutes: None,
+                    slice_seconds: Some(45),
+                },
+                ..
+            })
+        ));
+        assert!(
+            crate::Args::try_parse_from([
+                "engine-agent",
+                "queue",
+                "schedule",
+                "--slice-minutes",
+                "10",
+                "--slice-seconds",
+                "60",
+            ])
+            .is_err()
+        );
+        assert!(matches!(
+            crate::Args::try_parse_from(["engine-agent", "queue", "pause", "4"])
+                .unwrap()
+                .command,
+            Some(Command::Queue {
+                action: QueueCommand::Pause { id: 4 },
+                ..
+            })
+        ));
+        assert!(matches!(
+            crate::Args::try_parse_from(["engine-agent", "queue", "resume", "4"])
+                .unwrap()
+                .command,
+            Some(Command::Queue {
+                action: QueueCommand::Resume { id: 4 },
+                ..
             })
         ));
     }

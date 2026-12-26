@@ -1,17 +1,20 @@
-//! Deterministic Stage 1B curved rotating-planet courses for Spaceling training.
+//! Deterministic curved rotating-planet courses for the unified Spaceling
+//! trainer (T0 Footing & Stops through T4 Hand & Carry).
 //!
 //! All geometry uses Spacewars' canonical world scale (meters, tonnes, seconds,
 //! `engine_rapier::SURFACE_GRAVITY = 18 m/s²`, 0.9 m spaceling).
 
-use engine_common::SpacelingPlanetCoursePattern;
+use engine_common::SpacelingCoursePattern;
 use engine_rapier::rover::{BumpSpec, PlanetSpec};
 use rand::{Rng, SeedableRng, rngs::StdRng};
+
+use crate::training::courses::DWELL_REQUIRED_TICKS;
 
 /// Planet-local starting surface angle (12 o'clock top of planet).
 pub const START_ANGLE: f32 = std::f32::consts::FRAC_PI_2;
 
-/// A deterministic shove trigger on Tier 3 (`PlanetShove`): fires once the
-/// spaceling passes `trigger_arc` (fraction `0..1` along `leg`) while grounded.
+/// A deterministic shove trigger on Tier 3 (`SpacelingRecovery`): fires once
+/// the spaceling passes `trigger_fraction` along `leg` while grounded.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlanetShoveTrigger {
     pub leg: u8,
@@ -19,10 +22,18 @@ pub struct PlanetShoveTrigger {
     pub tangent_sign: f32,
 }
 
+/// Movable dynamic cargo crate + drop zone on a rotating planet (Tier 4).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanetCargoSpec {
+    pub spawn_angle: f32,
+    pub drop_angle: f32,
+    pub half_size: f32,
+    pub density: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct PlanetCourse {
-    pub pattern: SpacelingPlanetCoursePattern,
-    pub entrance_right: bool,
+    pub pattern: SpacelingCoursePattern,
     pub planet: PlanetSpec,
     /// Planet angular velocity in rad/s (signed, negated on mirrored courses).
     pub omega: f32,
@@ -39,72 +50,133 @@ pub struct PlanetCourse {
     pub bumps: Vec<BumpSpec>,
     /// Unsigned angular distance from `start_angle` along the outbound direction for each bump.
     pub bump_offsets: Vec<f32>,
+    /// Required balanced dwell ticks at the far waypoint (`0` = Reach).
+    pub dwell_ticks: u32,
     pub jetpack: bool,
     pub shoves: Vec<PlanetShoveTrigger>,
+    pub cargo: Option<PlanetCargoSpec>,
 }
 
 impl PlanetCourse {
     /// Generates a deterministic rotating-planet course for `(seed, pattern)`.
-    /// When `entrance_right` is true, every bump angle, beacon direction, and
-    /// planet spin is strictly mirrored across `START_ANGLE = FRAC_PI_2`.
-    pub fn generate(
-        seed: u64,
-        pattern: SpacelingPlanetCoursePattern,
-        entrance_right: bool,
-    ) -> Self {
-        let salt = match pattern {
-            SpacelingPlanetCoursePattern::PlanetLoop => 0x51A1_0001_u64,
-            SpacelingPlanetCoursePattern::PlanetRidges => 0x51A1_0002_u64,
-            SpacelingPlanetCoursePattern::PlanetJetpack => 0x51A1_0003_u64,
-            SpacelingPlanetCoursePattern::PlanetShove => 0x51A1_0004_u64,
-        };
+    /// When `entrance_right` is true, every angle, bump, spin, and cargo goal
+    /// is strictly mirrored across `START_ANGLE = FRAC_PI_2`.
+    pub fn generate(seed: u64, pattern: SpacelingCoursePattern, entrance_right: bool) -> Self {
+        let salt = 0x51A1_0001_u64.wrapping_add(u64::from(pattern.tier()) * 0x101);
         let mut rng = StdRng::seed_from_u64(seed ^ salt);
-
-        let (radius, omega_mag, arc_span, bump_count, height_range, width_range) = match pattern {
-            SpacelingPlanetCoursePattern::PlanetLoop => (
-                rng.random_range(18.0_f32..24.0),
-                rng.random_range(0.015_f32..0.030),
-                rng.random_range(1.40_f32..1.70),
-                rng.random_range(2_usize..=3),
-                0.20_f32..0.38,
-                1.4_f32..2.0,
-            ),
-            SpacelingPlanetCoursePattern::PlanetRidges => (
-                rng.random_range(15.0_f32..21.0),
-                rng.random_range(0.022_f32..0.042),
-                rng.random_range(1.50_f32..1.80),
-                rng.random_range(3_usize..=4),
-                0.45_f32..0.78,
-                1.3_f32..1.9,
-            ),
-            SpacelingPlanetCoursePattern::PlanetJetpack => (
-                rng.random_range(16.0_f32..22.0),
-                rng.random_range(0.022_f32..0.042),
-                rng.random_range(1.55_f32..1.85),
-                rng.random_range(3_usize..=4),
-                1.10_f32..1.65,
-                1.5_f32..2.2,
-            ),
-            SpacelingPlanetCoursePattern::PlanetShove => (
-                rng.random_range(15.0_f32..21.0),
-                rng.random_range(0.030_f32..0.055),
-                rng.random_range(1.55_f32..1.85),
-                rng.random_range(3_usize..=4),
-                0.95_f32..1.50,
-                1.5_f32..2.1,
-            ),
-        };
 
         let spin_sign = if rng.random_bool(0.5) { 1.0 } else { -1.0 };
         let mirror_sign = if entrance_right { -1.0 } else { 1.0 };
-        // When !entrance_right, outbound walks right (+1.0), which is CW (decreasing angle).
-        // When entrance_right, outbound walks left (-1.0), which is CCW (increasing angle).
         let outbound_walk = mirror_sign;
         let angle_step_sign = -mirror_sign;
-        let omega = omega_mag * spin_sign * mirror_sign;
 
-        // Place bumps evenly with seeded jitter along [0.18 * arc_span, 0.82 * arc_span]
-        // so both start and far beacons always have clean level landing ground.
+        if pattern == SpacelingCoursePattern::SpacelingCarry {
+            let radius = rng.random_range(19.0_f32..23.0);
+            let omega = rng.random_range(0.012_f32..0.022) * spin_sign * mirror_sign;
+            let pull_back = rng.random_bool(0.5);
+            let crate_arc = rng.random_range(0.22_f32..0.30);
+            let drop_arc = if pull_back {
+                0.02_f32
+            } else {
+                crate_arc + rng.random_range(0.24_f32..0.34)
+            };
+            let spawn_angle =
+                (START_ANGLE + angle_step_sign * crate_arc).rem_euclid(std::f32::consts::TAU);
+            let drop_angle =
+                (START_ANGLE + angle_step_sign * drop_arc).rem_euclid(std::f32::consts::TAU);
+            return Self {
+                pattern,
+                planet: PlanetSpec {
+                    center: engine_core::Vec2::ZERO,
+                    radius,
+                    angle: 0.0,
+                },
+                omega,
+                arc_span: crate_arc.max(drop_arc),
+                outbound_walk,
+                start_angle: START_ANGLE,
+                waypoint_angle: spawn_angle,
+                bumps: Vec::new(),
+                bump_offsets: Vec::new(),
+                dwell_ticks: 0,
+                jetpack: false,
+                shoves: Vec::new(),
+                cargo: Some(PlanetCargoSpec {
+                    spawn_angle,
+                    drop_angle,
+                    half_size: 0.26,
+                    density: 0.16,
+                }),
+            };
+        }
+
+        let jetpack = match pattern {
+            SpacelingCoursePattern::SpacelingFooting | SpacelingCoursePattern::SpacelingGaps => {
+                false
+            }
+            SpacelingCoursePattern::SpacelingJetpack => rng.random_bool(0.70),
+            SpacelingCoursePattern::SpacelingRecovery => true,
+            SpacelingCoursePattern::SpacelingCarry => false,
+        };
+
+        let (radius, omega_mag, arc_span, bump_count, height_range, width_range, dwell_prob) =
+            match pattern {
+                // T0 ridges (0.48 - 0.76 m) genuinely require jumping instead of walking over!
+                SpacelingCoursePattern::SpacelingFooting => (
+                    rng.random_range(16.0_f32..22.0),
+                    rng.random_range(0.018_f32..0.032),
+                    rng.random_range(1.35_f32..1.65),
+                    rng.random_range(2_usize..=3),
+                    0.48_f32..0.76,
+                    1.3_f32..1.8,
+                    0.50,
+                ),
+                SpacelingCoursePattern::SpacelingGaps => (
+                    rng.random_range(14.5_f32..19.5),
+                    rng.random_range(0.025_f32..0.045),
+                    rng.random_range(1.45_f32..1.75),
+                    rng.random_range(3_usize..=4),
+                    0.58_f32..0.88,
+                    1.3_f32..1.8,
+                    0.40,
+                ),
+                SpacelingCoursePattern::SpacelingJetpack if jetpack => (
+                    rng.random_range(16.0_f32..22.0),
+                    rng.random_range(0.022_f32..0.042),
+                    rng.random_range(1.55_f32..1.85),
+                    rng.random_range(3_usize..=4),
+                    1.10_f32..1.60,
+                    1.5_f32..2.2,
+                    0.50,
+                ),
+                SpacelingCoursePattern::SpacelingJetpack => (
+                    rng.random_range(15.5_f32..21.0),
+                    rng.random_range(0.022_f32..0.038),
+                    rng.random_range(1.45_f32..1.75),
+                    rng.random_range(3_usize..=4),
+                    0.55_f32..0.80,
+                    1.3_f32..1.9,
+                    0.50,
+                ),
+                SpacelingCoursePattern::SpacelingRecovery => (
+                    rng.random_range(15.0_f32..21.0),
+                    rng.random_range(0.030_f32..0.055),
+                    rng.random_range(1.55_f32..1.85),
+                    rng.random_range(3_usize..=4),
+                    0.95_f32..1.45,
+                    1.5_f32..2.1,
+                    0.45,
+                ),
+                SpacelingCoursePattern::SpacelingCarry => unreachable!(),
+            };
+
+        let omega = omega_mag * spin_sign * mirror_sign;
+        let dwell_ticks = if rng.random_bool(dwell_prob) {
+            DWELL_REQUIRED_TICKS
+        } else {
+            0
+        };
+
         let mut bumps = Vec::with_capacity(bump_count);
         let mut bump_offsets = Vec::with_capacity(bump_count);
         let usable_start = 0.20 * arc_span;
@@ -126,7 +198,7 @@ impl PlanetCourse {
             bump_offsets.push(offset);
         }
 
-        let shoves = if pattern.shoves_enabled() {
+        let shoves = if pattern == SpacelingCoursePattern::SpacelingRecovery {
             let s0 = if rng.random_bool(0.5) { 1.0 } else { -1.0 };
             let s1 = if rng.random_bool(0.5) { 1.0 } else { -1.0 };
             vec![
@@ -150,7 +222,6 @@ impl PlanetCourse {
 
         Self {
             pattern,
-            entrance_right,
             planet: PlanetSpec {
                 center: engine_core::Vec2::ZERO,
                 radius,
@@ -163,8 +234,10 @@ impl PlanetCourse {
             waypoint_angle,
             bumps,
             bump_offsets,
-            jetpack: pattern.jetpack_equipped(),
+            dwell_ticks,
+            jetpack,
             shoves,
+            cargo: None,
         }
     }
 
@@ -192,7 +265,6 @@ impl PlanetCourse {
         while delta < -std::f32::consts::PI {
             delta += std::f32::consts::TAU;
         }
-        // Outbound moves toward decreasing angle when outbound_walk > 0, increasing when < 0.
         -delta * self.outbound_walk
     }
 }

@@ -8,12 +8,13 @@ use crate::{
     render::{FrameLayout, Viewport},
 };
 use engine_agent::{
-    creature_task::{CreatureCase, CreatureEpisode, EpisodeDriver},
-    duck_recipe::DuckControls,
+    creature_task::{CreatureAction, CreatureCase, CreatureEpisode, EpisodeDriver},
     trainer::Replay,
 };
 use engine_common::{ClockDuckOutcome, CreatureTask};
-use spacewars_ai::c3::{C3Genome, C3Lesion, C3State, DECISION_TICKS};
+use scenario_clock::tank_training::TankOpponentDriver;
+use scenario_spacewars::surface_sortie::ship_training::ShipOpponentDriver;
+use spacewars_ai::c3::{C3Genome, C3Lesion, C3State, DECISION_TICKS, MAX_ACTIONS};
 use std::{
     sync::{
         Arc,
@@ -126,6 +127,83 @@ impl PlaybackTarget {
     }
 }
 
+fn is_dual_seat_replay(src: &Replay) -> bool {
+    src.is_tank_dual_seat() || src.is_ship_dual_seat()
+}
+
+fn enemy_action_at(src: &Replay, tick: u64) -> Option<CreatureAction> {
+    if src.is_tank_dual_seat() {
+        Some(CreatureAction::Tank(src.enemy_tank_control_at(tick)))
+    } else if src.is_ship_dual_seat() {
+        Some(CreatureAction::Ship(src.enemy_ship_control_at(tick)))
+    } else {
+        None
+    }
+}
+
+fn make_playback_episode(
+    case: CreatureCase,
+    driver: EpisodeDriver,
+    recorded: Option<&Replay>,
+    for_display: bool,
+    smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
+) -> Result<CreatureEpisode, String> {
+    if let (CreatureCase::ClockTank(tank_case), Some(src)) = (case, recorded)
+        && src.is_tank_dual_seat()
+        && case == src.case
+    {
+        return CreatureEpisode::new_tank_with_opponent(
+            tank_case,
+            driver,
+            TankOpponentDriver::External,
+        )
+        .map_err(str::to_owned);
+    }
+    if let (CreatureCase::SpacewarsShip(ship_case), Some(src)) = (case, recorded)
+        && src.is_ship_dual_seat()
+        && case == src.case
+    {
+        return CreatureEpisode::new_ship_with_opponent(
+            ship_case,
+            driver,
+            ShipOpponentDriver::External,
+        )
+        .map_err(str::to_owned);
+    }
+    if for_display {
+        CreatureEpisode::new_for_display_with_rom(case, driver, smb_rom)
+    } else {
+        CreatureEpisode::new_with_rom(case, driver, smb_rom)
+    }
+}
+
+fn step_playback_episode(
+    episode: &mut CreatureEpisode,
+    action: CreatureAction,
+    enemy_action: Option<CreatureAction>,
+    headless: bool,
+) -> scenario_clock::duck_training::DuckProgress {
+    if let (CreatureAction::Tank(own), Some(CreatureAction::Tank(enemy))) = (action, enemy_action)
+        && episode.task() == CreatureTask::ClockTank
+    {
+        return episode
+            .step_tank_pair(own, enemy)
+            .expect("tank dual-seat replay step");
+    }
+    if let (CreatureAction::Ship(own), Some(CreatureAction::Ship(enemy))) = (action, enemy_action)
+        && episode.task() == CreatureTask::SpacewarsShip
+    {
+        return episode
+            .step_ship_pair(own, enemy)
+            .expect("ship dual-seat replay step");
+    }
+    if headless {
+        episode.step_headless_action(action)
+    } else {
+        episode.step_action(action)
+    }
+}
+
 /// Each displayed visit reads its own genome and works a few decisions ahead.
 /// Dropping the receiver or setting `cancel` stops the worker immediately.
 #[allow(clippy::too_many_arguments)]
@@ -140,9 +218,13 @@ fn trace_genome(
     cancel: Arc<AtomicBool>,
     tx: &SyncSender<Result<Option<Decision>, String>>,
 ) -> Result<(), String> {
-    let mut episode = CreatureEpisode::new_with_rom(case, EpisodeDriver::External, smb_rom)?;
+    let dual_src = recorded
+        .as_deref()
+        .filter(|src| is_dual_seat_replay(src) && case == src.case);
+    let mut episode =
+        make_playback_episode(case, EpisodeDriver::External, dual_src, false, smb_rom)?;
     let sensor = episode.shared_sensor()?;
-    let mut held = DuckControls::default();
+    let mut held = CreatureAction::neutral_for(case.task());
     let mut prev_jump = false;
     let mut brain_state = C3State::default();
     loop {
@@ -171,13 +253,13 @@ fn trace_genome(
                 })
                 .transpose()?;
             if let Some(d) = &decision {
-                held = d.applied;
-                prev_jump = held.jump;
+                held = d.action;
+                prev_jump = d.applied.jump;
             }
             if lesion == C3Lesion::None
                 && let Some(src) = &recorded
                 && case == src.case
-                && src.controls_at(tick) != held
+                && src.action_at(tick) != held
             {
                 return Err(format!(
                     "Recomputed controls differ from the recorded decision at tick {tick}"
@@ -187,7 +269,15 @@ fn trace_genome(
                 return Ok(());
             }
         }
-        if episode.step(held).outcome.is_some() {
+        if step_playback_episode(
+            &mut episode,
+            held,
+            dual_src.and_then(|src| enemy_action_at(src, tick)),
+            true,
+        )
+        .outcome
+        .is_some()
+        {
             return Ok(());
         }
     }
@@ -214,7 +304,10 @@ fn load_target_genome(target: &PlaybackTarget) -> Result<Option<Arc<C3Genome>>, 
 struct AttributionJob {
     idx: usize,
     cancel: Arc<AtomicBool>,
-    rx: Receiver<(usize, Result<([[f32; 4]; 8], Arc<C3Genome>), String>)>,
+    rx: Receiver<(
+        usize,
+        Result<([[f32; MAX_ACTIONS]; 8], Arc<C3Genome>), String>,
+    )>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -237,8 +330,8 @@ pub(super) struct Playback {
     /// Applied controls at each decision slot in lockstep with `decisions`,
     /// preserving the last active controls across inactive transition ticks
     /// (e.g. SMB pipes / level transitions) to match training and `trace_genome`.
-    applied_controls: Vec<DuckControls>,
-    last_applied_controls: DuckControls,
+    applied_controls: Vec<CreatureAction>,
+    last_applied_controls: CreatureAction,
     events: Vec<TimelineEvent>,
     last_recorded_event_tick: u64,
     prev_ledge: bool,
@@ -290,9 +383,14 @@ impl Playback {
             replay: Arc::clone(&replay),
             source: source.clone(),
         };
-        let episode = CreatureEpisode::new_for_display_with_rom(
+        let dual_src = is_dual_seat_replay(&replay)
+            .then_some(replay.as_ref())
+            .filter(|src| case == src.case);
+        let episode = make_playback_episode(
             case,
             EpisodeDriver::External,
+            dual_src,
+            true,
             smb_rom.clone(),
         )?;
         let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
@@ -546,7 +644,7 @@ impl Playback {
             seek_hint,
             decisions: vec![],
             applied_controls: vec![],
-            last_applied_controls: DuckControls::default(),
+            last_applied_controls: CreatureAction::neutral_for(case.task()),
             events: vec![],
             last_recorded_event_tick: 0,
             prev_ledge: false,
@@ -573,6 +671,10 @@ impl Playback {
 
     pub fn entrance_right(&self) -> bool {
         self.case.entrance_right()
+    }
+
+    pub fn task(&self) -> CreatureTask {
+        self.case.task()
     }
 
     pub fn matches(&self, source: &Replay) -> bool {
@@ -604,6 +706,15 @@ impl Playback {
         (self.lesion == C3Lesion::None)
             .then(|| self.source.as_deref().filter(|src| self.case == src.case))
             .flatten()
+    }
+
+    /// Returns the recorded replay when this playback matches a recorded
+    /// dual-seat tank or ship case (even under lesions, so causal ablations
+    /// test the trained pilot against the exact same opposing neural actions).
+    fn dual_seat_source(&self) -> Option<&Replay> {
+        self.source
+            .as_deref()
+            .filter(|src| is_dual_seat_replay(src) && self.case == src.case)
     }
 
     pub fn current_tick(&self) -> u64 {
@@ -687,9 +798,11 @@ impl Playback {
 
     pub fn reset(&mut self) {
         self.cancel_navigation();
-        match CreatureEpisode::new_for_display_with_rom(
+        match make_playback_episode(
             self.case,
             self.driver,
+            self.dual_seat_source(),
+            true,
             self.smb_rom.clone(),
         ) {
             Ok(episode) => {
@@ -745,7 +858,7 @@ impl Playback {
     fn push_trace_decision(&mut self, decision: Option<Decision>) {
         if let Some(d) = &decision {
             self.record_decision_events(d);
-            self.last_applied_controls = d.applied;
+            self.last_applied_controls = d.action;
         }
         self.applied_controls.push(self.last_applied_controls);
         self.decisions.push(decision);
@@ -833,21 +946,21 @@ impl Playback {
             return;
         }
         let tick = self.episode.progress().tick;
-        let controls = if self.driver == EpisodeDriver::Scripted {
-            DuckControls::default()
+        let task = self.case.task();
+        let action = if self.driver == EpisodeDriver::Scripted {
+            CreatureAction::neutral_for(task)
         } else if let Some(src) = self.recorded_source() {
-            src.controls_at(tick)
+            src.action_at(tick)
         } else {
             self.applied_controls
                 .get((tick / u64::from(DECISION_TICKS)) as usize)
                 .copied()
                 .unwrap_or(self.last_applied_controls)
         };
-        let progress = if headless {
-            self.episode.step_headless(controls)
-        } else {
-            self.episode.step(controls)
-        };
+        let enemy_ctrl = self
+            .dual_seat_source()
+            .and_then(|src| enemy_action_at(src, tick));
+        let progress = step_playback_episode(&mut self.episode, action, enemy_ctrl, headless);
         self.framebuffer_stale = headless && self.episode.task().is_nes();
         if let Some(outcome) = progress.outcome
             && self.terminal_outcome.is_none()
@@ -882,9 +995,11 @@ impl Playback {
         let needs_restart = target < self.episode.progress().tick
             || (self.framebuffer_stale && target == self.episode.progress().tick);
         if needs_restart {
-            match CreatureEpisode::new_for_display_with_rom(
+            match make_playback_episode(
                 self.case,
                 self.driver,
+                self.dual_seat_source(),
+                true,
                 self.smb_rom.clone(),
             ) {
                 Ok(episode) => {
@@ -989,9 +1104,11 @@ impl Playback {
         let needs_restart = target < self.episode.progress().tick
             || (self.framebuffer_stale && target == self.episode.progress().tick);
         if needs_restart {
-            match CreatureEpisode::new_for_display_with_rom(
+            match make_playback_episode(
                 self.case,
                 self.driver,
+                self.dual_seat_source(),
+                true,
                 self.smb_rom.clone(),
             ) {
                 Ok(episode) => {
@@ -1176,6 +1293,7 @@ impl Playback {
             return;
         }
         let target_tick = decision.tick;
+        let action_count = decision.action_count;
         let raw_outputs = decision.outputs;
         let prev_state = decision.prev_state;
         let case = self.case;
@@ -1190,12 +1308,23 @@ impl Playback {
                     .cloned()
             })
             .flatten();
-        let controls_prefix: Vec<DuckControls> = if recorded.is_some() {
+        let dual_source = self
+            .source
+            .as_ref()
+            .filter(|src| is_dual_seat_replay(src) && self.case == src.case)
+            .cloned();
+        let task = self.case.task();
+        let controls_prefix: Vec<CreatureAction> = if recorded.is_some() {
             Vec::new()
         } else {
             let count = (target_tick / u64::from(DECISION_TICKS)) as usize;
             (0..count)
-                .map(|i| self.applied_controls.get(i).copied().unwrap_or_default())
+                .map(|i| {
+                    self.applied_controls
+                        .get(i)
+                        .copied()
+                        .unwrap_or_else(|| CreatureAction::neutral_for(task))
+                })
                 .collect()
         };
         let attr_rom = self.smb_rom.clone();
@@ -1206,7 +1335,7 @@ impl Playback {
         let handle = thread::Builder::new()
             .name("duck-attr".into())
             .spawn(move || {
-                let res = (|| -> Result<([[f32; 4]; 8], Arc<C3Genome>), String> {
+                let res = (|| -> Result<([[f32; MAX_ACTIONS]; 8], Arc<C3Genome>), String> {
                     if worker_cancel.load(Ordering::Relaxed) {
                         return Err("cancelled".into());
                     }
@@ -1215,23 +1344,38 @@ impl Playback {
                         None => load_target_genome(&target)?
                             .ok_or_else(|| "No neural model for attribution".to_string())?,
                     };
-                    let mut ep =
-                        CreatureEpisode::new_with_rom(case, EpisodeDriver::External, attr_rom)?;
+                    let mut ep = make_playback_episode(
+                        case,
+                        EpisodeDriver::External,
+                        dual_source.as_deref(),
+                        false,
+                        attr_rom,
+                    )?;
                     let sensor = ep.shared_sensor()?;
                     while ep.progress().tick < target_tick {
                         let t = ep.progress().tick;
                         if t.is_multiple_of(64) && worker_cancel.load(Ordering::Relaxed) {
                             return Err("cancelled".into());
                         }
-                        let controls = if let Some(src) = &recorded {
-                            src.controls_at(t)
+                        let action = if let Some(src) = &recorded {
+                            src.action_at(t)
                         } else {
                             controls_prefix
                                 .get((t / u64::from(DECISION_TICKS)) as usize)
                                 .copied()
-                                .unwrap_or_default()
+                                .unwrap_or_else(|| CreatureAction::neutral_for(case.task()))
                         };
-                        if ep.step(controls).outcome.is_some() {
+                        if step_playback_episode(
+                            &mut ep,
+                            action,
+                            dual_source
+                                .as_deref()
+                                .and_then(|src| enemy_action_at(src, t)),
+                            true,
+                        )
+                        .outcome
+                        .is_some()
+                        {
                             return Err("Episode ended before target tick".into());
                         }
                     }
@@ -1245,6 +1389,7 @@ impl Playback {
                         &prev_state,
                         lesion,
                         raw_outputs,
+                        action_count,
                     )?;
                     Ok((attr, model))
                 })();
@@ -1369,9 +1514,10 @@ impl Playback {
                 {
                     match case.task() {
                         CreatureTask::ClockDuck => " · Ledge".into(),
-                        CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => {
-                            " · Knocked".into()
-                        }
+                        CreatureTask::ClockCrow => " · Flight".into(),
+                        CreatureTask::ClockTank => " · Ready".into(),
+                        CreatureTask::Spaceling => " · Knocked".into(),
+                        CreatureTask::SpacewarsShip => " · Swept".into(),
                         CreatureTask::NesFalling => " · Invuln".into(),
                         CreatureTask::NesSmb => " · Super".into(),
                     }
@@ -1384,8 +1530,10 @@ impl Playback {
             .map_or(String::new(), |o| format!(" · {o:?}"));
         let pattern_name = match case.pattern() {
             engine_common::CoursePattern::ClockDuck(p) => format!("{p:?}"),
-            engine_common::CoursePattern::SpacelingFlat(p) => p.label().to_owned(),
-            engine_common::CoursePattern::SpacelingPlanet(p) => p.label().to_owned(),
+            engine_common::CoursePattern::ClockCrow(p) => p.label().to_owned(),
+            engine_common::CoursePattern::ClockTank(p) => p.label().to_owned(),
+            engine_common::CoursePattern::Spaceling(p) => p.label().to_owned(),
+            engine_common::CoursePattern::SpacewarsShip(p) => p.label().to_owned(),
             engine_common::CoursePattern::NesFalling(p) => p.label().to_owned(),
             engine_common::CoursePattern::NesSmb(p) => {
                 let (w, l) = p.start_level(case.seed());
@@ -1396,10 +1544,15 @@ impl Playback {
                 }
             }
         };
+        let vs_tag = if self.dual_seat_source().is_some() {
+            " · vs Neural"
+        } else {
+            ""
+        };
         (
             id,
             format!(
-                "{pattern_name} · {side} · Case {} · Tick {clock}{posture}{terminal}",
+                "{pattern_name}{vs_tag} · {side} · Case {} · Tick {clock}{posture}{terminal}",
                 case.seed()
             ),
             image,
@@ -1412,7 +1565,7 @@ mod tests {
     use super::*;
     use engine_agent::{
         creature_task,
-        duck_recipe::{self, DuckCase, Visit},
+        duck_recipe::{self, DuckCase, DuckControls, Visit},
     };
     use engine_common::{
         ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, SpacelingCoursePattern,
@@ -1447,6 +1600,12 @@ mod tests {
                 DuckControls::default();
                 ticks.div_ceil(u64::from(DECISION_TICKS)) as usize
             ],
+            crow_controls: Vec::new(),
+            tank_controls: Vec::new(),
+            enemy_tank_controls: Vec::new(),
+            spaceling_controls: Vec::new(),
+            ship_controls: Vec::new(),
+            enemy_ship_controls: Vec::new(),
             behavior: None,
         };
         let mut value = serde_json::to_value(&visit).unwrap();
@@ -1670,19 +1829,100 @@ mod tests {
     }
 
     #[test]
-    fn spaceling_flat_live_playback_renders_and_supports_memory_lesion() {
-        let case = creature_task::qualification_cases(
-            CreatureTask::SpacelingFlat,
+    fn spaceling_live_playback_renders_flat_and_planet_and_supports_memory_lesion() {
+        let cases = creature_task::qualification_cases(
+            CreatureTask::Spaceling,
             7,
+            6,
+            &[CoursePattern::Spaceling(
+                SpacelingCoursePattern::SpacelingJetpack,
+            )],
+        );
+        let flat_case = cases
+            .iter()
+            .map(|pair| pair[0])
+            .find(|c| {
+                !scenario_spaceling_lab::training::case_uses_planet(
+                    c.seed(),
+                    SpacelingCoursePattern::SpacelingJetpack,
+                )
+            })
+            .expect("flat jetpack case");
+        let planet_case = cases
+            .iter()
+            .map(|pair| pair[0])
+            .find(|c| {
+                scenario_spaceling_lab::training::case_uses_planet(
+                    c.seed(),
+                    SpacelingCoursePattern::SpacelingJetpack,
+                )
+            })
+            .expect("planet jetpack case");
+        let genome = Arc::new(C3Genome::random_for_binding(
+            99,
+            0,
+            engine_common::brain_controls::BrainBinding::spaceling(),
+        ));
+        for (label, case) in [
+            ("Spaceling Flat", flat_case),
+            ("Spaceling Planet", planet_case),
+        ] {
+            let inspect = Arc::new(AtomicBool::new(true));
+            let mut live = Playback::new_live(
+                label.into(),
+                1,
+                Arc::clone(&genome),
+                case,
+                C3Lesion::NoMemory,
+                inspect,
+            )
+            .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while live.current_tick() < 20 {
+                assert!(std::time::Instant::now() < deadline);
+                if live.ready() {
+                    live.step();
+                } else {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            assert_eq!(live.error, None);
+            let (id, details, image) = live.frame(320, 180);
+            assert!(id.contains(label), "id={id}");
+            assert!(details.contains("Jetpack"), "details={details}");
+            let img = image.expect("spaceling playback must render a frame");
+            assert!(img.size().width > 0 && img.size().height > 0);
+            let d = live.decision().expect("spaceling decision present");
+            assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
+            assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
+            assert!(matches!(d.action, CreatureAction::Spaceling(_)));
+
+            let mut scripted = Playback::new_scripted(case).unwrap();
+            for _ in 0..30 {
+                scripted.step();
+            }
+            assert_eq!(scripted.current_tick(), 30);
+        }
+    }
+
+    #[test]
+    fn clock_crow_live_playback_renders_and_supports_memory_lesion() {
+        let case = creature_task::qualification_cases(
+            CreatureTask::ClockCrow,
+            11,
             1,
-            &[CoursePattern::SpacelingFlat(
-                SpacelingCoursePattern::PlatformsJetpack,
+            &[CoursePattern::ClockCrow(
+                engine_common::ClockCrowCoursePattern::CrowForage,
             )],
         )[0][0];
-        let genome = Arc::new(C3Genome::random(99, 0));
+        let genome = Arc::new(C3Genome::random_for_binding(
+            77,
+            0,
+            engine_common::brain_controls::BrainBinding::crow(),
+        ));
         let inspect = Arc::new(AtomicBool::new(true));
         let mut live = Playback::new_live(
-            "Spaceling".into(),
+            "Crow".into(),
             1,
             Arc::clone(&genome),
             case,
@@ -1700,15 +1940,15 @@ mod tests {
             }
         }
         assert_eq!(live.error, None);
-        let (id, details, image) = live.frame(320, 180);
-        assert!(id.contains("Spaceling"));
-        assert!(details.contains("Jetpack"), "details={details}");
-        let img = image.expect("spaceling playback must render a frame");
+        let (id, details, image) = live.frame(320, 240);
+        assert!(id.contains("Crow"));
+        assert!(details.contains("Forage"), "details={details}");
+        let img = image.expect("clock crow playback must render a frame");
         assert!(img.size().width > 0 && img.size().height > 0);
-        let d = live.decision().expect("spaceling decision present");
+        let d = live.decision().expect("clock crow decision present");
         assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
         assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
-        assert!(!d.applied.run && !d.applied.dive);
+        assert_eq!(d.rising_channel(), 2);
 
         let mut scripted = Playback::new_scripted(case).unwrap();
         for _ in 0..30 {
@@ -1718,19 +1958,23 @@ mod tests {
     }
 
     #[test]
-    fn spaceling_planet_live_playback_renders_and_supports_memory_lesion() {
+    fn clock_tank_live_playback_renders_and_supports_memory_lesion() {
         let case = creature_task::qualification_cases(
-            CreatureTask::SpacelingPlanet,
-            11,
+            CreatureTask::ClockTank,
+            13,
             1,
-            &[CoursePattern::SpacelingPlanet(
-                engine_common::SpacelingPlanetCoursePattern::PlanetJetpack,
+            &[CoursePattern::ClockTank(
+                engine_common::ClockTankCoursePattern::TankDigits,
             )],
         )[0][0];
-        let genome = Arc::new(C3Genome::random(77, 0));
+        let genome = Arc::new(C3Genome::random_for_binding(
+            89,
+            0,
+            engine_common::brain_controls::BrainBinding::tank(),
+        ));
         let inspect = Arc::new(AtomicBool::new(true));
         let mut live = Playback::new_live(
-            "Planet".into(),
+            "Tank".into(),
             1,
             Arc::clone(&genome),
             case,
@@ -1748,21 +1992,96 @@ mod tests {
             }
         }
         assert_eq!(live.error, None);
-        let (id, details, image) = live.frame(320, 180);
-        assert!(id.contains("Planet"));
-        assert!(details.contains("Planet Jetpack"), "details={details}");
-        let img = image.expect("spaceling planet playback must render a frame");
+        let (id, details, image) = live.frame(320, 240);
+        assert!(id.contains("Tank"));
+        assert!(details.contains("Digits"), "details={details}");
+        let img = image.expect("clock tank playback must render a frame");
         assert!(img.size().width > 0 && img.size().height > 0);
-        let d = live.decision().expect("spaceling planet decision present");
+        let d = live.decision().expect("clock tank decision present");
         assert_eq!(d.memory_units(), &[0.0; spacewars_ai::c3::RECURRENT_UNITS]);
         assert_eq!(d.attribution_for_action(0).unwrap()[7], 0.0);
-        assert!(!d.applied.run && !d.applied.dive);
+        assert_eq!(d.rising_channel(), 3);
 
         let mut scripted = Playback::new_scripted(case).unwrap();
         for _ in 0..30 {
             scripted.step();
         }
         assert_eq!(scripted.current_tick(), 30);
+    }
+
+    #[test]
+    fn recorded_dual_seat_tank_replay_matches_scored_physics_and_shows_vs_neural() {
+        let case = creature_task::qualification_cases(
+            CreatureTask::ClockTank,
+            29,
+            1,
+            &[CoursePattern::ClockTank(
+                engine_common::ClockTankCoursePattern::TankDuel,
+            )],
+        )[0][0];
+        let own = Arc::new(C3Genome::random_for_binding(
+            301,
+            0,
+            engine_common::brain_controls::BrainBinding::tank(),
+        ));
+        let opp = Arc::new(C3Genome::random_for_binding(
+            302,
+            0,
+            engine_common::brain_controls::BrainBinding::tank(),
+        ));
+        let visit =
+            engine_agent::duck_recipe::run_model_against_tank(case, &own, &opp, true).unwrap();
+        assert!(visit.is_tank_dual_seat());
+        let dir = tempfile::tempdir().unwrap();
+        let genomes_dir = dir.path().join("genomes");
+        std::fs::create_dir_all(&genomes_dir).unwrap();
+        std::fs::write(
+            genomes_dir.join(format!("{}.json", own.id())),
+            own.to_json().unwrap(),
+        )
+        .unwrap();
+        let mut raw = serde_json::to_value(&visit).unwrap();
+        raw.as_object_mut()
+            .unwrap()
+            .insert("generation".into(), 1.into());
+        raw.as_object_mut()
+            .unwrap()
+            .insert("genome_id".into(), own.id().into());
+        let replay: Arc<Replay> = Arc::new(serde_json::from_value(raw).unwrap());
+        let source = RunSource::Local(dir.path().to_path_buf());
+
+        let mut player = Playback::new(
+            Arc::clone(&replay),
+            case.entrance_right(),
+            source,
+            C3Lesion::None,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let target_ticks = visit.progress.tick.min(40);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while player.current_tick() < target_ticks && !player.terminal() {
+            assert!(std::time::Instant::now() < deadline);
+            if player.ready() {
+                player.step();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(player.error, None);
+        let (_, details, image) = player.frame(320, 240);
+        assert!(details.contains("vs Neural"), "details={details}");
+        assert!(image.is_some());
+
+        // Rewind and step forward again cleanly.
+        player.request_seek(10);
+        while player.has_pending_navigation() {
+            assert!(std::time::Instant::now() < deadline);
+            player.advance_navigation_budget(SEEK_TICKS_PER_POLL);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(player.error, None);
+        assert_eq!(player.current_tick(), 10.min(visit.progress.tick));
     }
 
     #[test]
@@ -1902,6 +2221,75 @@ mod tests {
     }
 
     #[test]
+    fn recorded_dual_seat_ship_replay_matches_scored_physics_and_exposes_six_channels() {
+        let case = creature_task::qualification_cases(
+            CreatureTask::SpacewarsShip,
+            37,
+            1,
+            &[CoursePattern::SpacewarsShip(
+                engine_common::SpacewarsShipCoursePattern::ShipDogfight,
+            )],
+        )[0][0];
+        let own = Arc::new(C3Genome::random_for_binding(
+            401,
+            0,
+            engine_common::brain_controls::BrainBinding::ship(),
+        ));
+        let opp = Arc::new(C3Genome::random_for_binding(
+            402,
+            0,
+            engine_common::brain_controls::BrainBinding::ship(),
+        ));
+        let visit =
+            engine_agent::duck_recipe::run_model_against_ship(case, &own, &opp, true).unwrap();
+        assert!(visit.is_ship_dual_seat());
+        let dir = tempfile::tempdir().unwrap();
+        let genomes_dir = dir.path().join("genomes");
+        std::fs::create_dir_all(&genomes_dir).unwrap();
+        std::fs::write(
+            genomes_dir.join(format!("{}.json", own.id())),
+            own.to_json().unwrap(),
+        )
+        .unwrap();
+        let mut raw = serde_json::to_value(&visit).unwrap();
+        raw.as_object_mut()
+            .unwrap()
+            .insert("generation".into(), 1.into());
+        raw.as_object_mut()
+            .unwrap()
+            .insert("genome_id".into(), own.id().into());
+        let replay: Arc<Replay> = Arc::new(serde_json::from_value(raw).unwrap());
+        let source = RunSource::Local(dir.path().to_path_buf());
+
+        let mut player = Playback::new(
+            Arc::clone(&replay),
+            case.entrance_right(),
+            source,
+            C3Lesion::None,
+            Arc::new(AtomicBool::new(true)),
+        )
+        .unwrap();
+        let target_ticks = visit.progress.tick.min(30);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while player.current_tick() < target_ticks && !player.terminal() {
+            assert!(std::time::Instant::now() < deadline);
+            if player.ready() {
+                player.step();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(player.error, None);
+        let decision = player.decision().expect("ship decision");
+        assert_eq!(decision.action_count, 6);
+        assert!(decision.attribution_for_action(5).is_some());
+        assert_eq!(player.signal(4).len(), player.signal(0).len());
+        let (_, details, image) = player.frame(320, 240);
+        assert!(details.contains("vs Neural"), "details={details}");
+        assert!(image.is_some());
+    }
+
+    #[test]
     fn nes_playback_seek_uses_headless_steps_and_renders_exact_destination_frame() {
         let case = creature_task::qualification_cases(
             CreatureTask::NesFalling,
@@ -1996,7 +2384,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let d0_applied = d0.applied;
+        let d0_action = d0.action;
         let mut player = Playback::from_parts(
             None,
             PlaybackTarget::LiveGenome {
@@ -2040,6 +2428,6 @@ mod tests {
         // Verify inactive `None` decision preserves the prior applied controls (B5).
         tx.send(Ok(None)).unwrap();
         assert_eq!(player.available_steps(), DECISION_TICKS as usize);
-        assert_eq!(player.applied_controls[1], d0_applied);
+        assert_eq!(player.applied_controls[1], d0_action);
     }
 }

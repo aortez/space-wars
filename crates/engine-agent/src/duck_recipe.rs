@@ -1,16 +1,20 @@
 //! Arrival on the Clock's duck courses. Every policy uses the same visit and
 //! score.
 use crate::{
-    creature_task::{self, CreatureCase, CreatureEpisode, EpisodeDriver},
+    creature_task::{self, CreatureAction, CreatureCase, CreatureEpisode, EpisodeDriver},
     evolution::EvolutionError,
     training_workers::EpisodePool,
 };
 use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
-    brain_controls::{CreatureControls, CreatureDecision},
+    brain_controls::{CrowControls, ShipControls, SpacelingControls, TankControls},
 };
 pub use scenario_clock::duck_training::{DuckCase, DuckControls};
-use scenario_clock::duck_training::{DuckDriver, DuckProgress, VISIT_TICKS};
+use scenario_clock::{
+    duck_training::{DuckDriver, DuckProgress, VISIT_TICKS},
+    tank_training::TankOpponentDriver,
+};
+use scenario_spacewars::surface_sortie::ship_training::ShipOpponentDriver;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use spacewars_ai::{
@@ -450,17 +454,80 @@ pub struct Visit {
     pub score: Score,
     pub invalid_decisions: u32,
     pub decision_ticks: u32,
-    /// Entry n applies before stepping tick n * decision_ticks.
+    /// Entry n applies before stepping tick n * decision_ticks (for Duck/Spaceling).
     pub controls: Vec<DuckControls>,
+    /// Entry n applies before stepping tick n * decision_ticks (for Clock Crow).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crow_controls: Vec<CrowControls>,
+    /// Entry n applies before stepping tick n * decision_ticks (for Clock Tank).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tank_controls: Vec<TankControls>,
+    /// Entry n applies to the opposing neural tank before stepping tick
+    /// n * decision_ticks during head-to-head self-play duels (empty for CPU /
+    /// scripted / single-seat visits).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enemy_tank_controls: Vec<TankControls>,
+    /// Entry n applies before stepping tick n * decision_ticks (for unified Spaceling).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spaceling_controls: Vec<SpacelingControls>,
+    /// Entry n applies before stepping tick n * decision_ticks (for Spacewars Ship).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ship_controls: Vec<ShipControls>,
+    /// Entry n applies to the opposing neural ship before stepping tick
+    /// n * decision_ticks during head-to-head self-play dogfights (empty for
+    /// scripted / single-seat visits).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enemy_ship_controls: Vec<ShipControls>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behavior: Option<VisitBehavior>,
 }
 impl Visit {
+    pub fn is_tank_dual_seat(&self) -> bool {
+        self.case.task() == CreatureTask::ClockTank && !self.enemy_tank_controls.is_empty()
+    }
+    pub fn is_ship_dual_seat(&self) -> bool {
+        self.case.task() == CreatureTask::SpacewarsShip && !self.enemy_ship_controls.is_empty()
+    }
+    pub fn enemy_tank_control_at(&self, tick: u64) -> TankControls {
+        self.enemy_tank_controls
+            .get((tick / u64::from(self.decision_ticks)) as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+    pub fn enemy_ship_control_at(&self, tick: u64) -> ShipControls {
+        self.enemy_ship_controls
+            .get((tick / u64::from(self.decision_ticks)) as usize)
+            .copied()
+            .unwrap_or_default()
+    }
     pub fn control_at(&self, tick: u64) -> DuckControls {
         self.controls
             .get((tick / u64::from(self.decision_ticks)) as usize)
             .copied()
             .unwrap_or_default()
+    }
+    pub fn action_at(&self, tick: u64) -> CreatureAction {
+        let index = (tick / u64::from(self.decision_ticks)) as usize;
+        match self.case.task() {
+            CreatureTask::ClockCrow => {
+                CreatureAction::Crow(self.crow_controls.get(index).copied().unwrap_or_default())
+            }
+            CreatureTask::ClockTank => {
+                CreatureAction::Tank(self.tank_controls.get(index).copied().unwrap_or_default())
+            }
+            CreatureTask::Spaceling => CreatureAction::Spaceling(
+                self.spaceling_controls
+                    .get(index)
+                    .copied()
+                    .unwrap_or_default(),
+            ),
+            CreatureTask::SpacewarsShip => {
+                CreatureAction::Ship(self.ship_controls.get(index).copied().unwrap_or_default())
+            }
+            CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
+                CreatureAction::Creature(self.controls.get(index).copied().unwrap_or_default())
+            }
+        }
     }
     pub fn validate_replay(&self) -> Result<(), EvolutionError> {
         let terminal = self.progress.outcome.is_some()
@@ -470,14 +537,90 @@ impl Visit {
         } else {
             self.progress.tick.div_ceil(u64::from(DECISION_TICKS)) as usize
         };
+        let controls_ok = match self.case.task() {
+            CreatureTask::ClockCrow => {
+                self.crow_controls.len() == expected
+                    && self.controls.is_empty()
+                    && self.tank_controls.is_empty()
+                    && self.enemy_tank_controls.is_empty()
+                    && self.spaceling_controls.is_empty()
+                    && self.ship_controls.is_empty()
+                    && self.enemy_ship_controls.is_empty()
+                    && self.crow_controls.iter().all(|c| {
+                        (-1000..=1000).contains(&c.move_x_milli)
+                            && (-1000..=1000).contains(&c.flap_y_milli)
+                    })
+            }
+            CreatureTask::ClockTank => {
+                let enemy_ok = self.enemy_tank_controls.is_empty()
+                    || (self.enemy_tank_controls.len() == expected
+                        && self.enemy_tank_controls.iter().all(|c| {
+                            (-1000..=1000).contains(&c.drive_milli)
+                                && (-1000..=1000).contains(&c.aim_milli)
+                                && (-1000..=1000).contains(&c.power_milli)
+                        }));
+                self.tank_controls.len() == expected
+                    && self.controls.is_empty()
+                    && self.crow_controls.is_empty()
+                    && self.spaceling_controls.is_empty()
+                    && self.ship_controls.is_empty()
+                    && self.enemy_ship_controls.is_empty()
+                    && enemy_ok
+                    && self.tank_controls.iter().all(|c| {
+                        (-1000..=1000).contains(&c.drive_milli)
+                            && (-1000..=1000).contains(&c.aim_milli)
+                            && (-1000..=1000).contains(&c.power_milli)
+                    })
+            }
+            CreatureTask::Spaceling => {
+                self.spaceling_controls.len() == expected
+                    && self.controls.is_empty()
+                    && self.crow_controls.is_empty()
+                    && self.tank_controls.is_empty()
+                    && self.enemy_tank_controls.is_empty()
+                    && self.ship_controls.is_empty()
+                    && self.enemy_ship_controls.is_empty()
+                    && self
+                        .spaceling_controls
+                        .iter()
+                        .all(|c| (-1000..=1000).contains(&c.move_milli))
+            }
+            CreatureTask::SpacewarsShip => {
+                let valid_ship = |c: &ShipControls| {
+                    (-1000..=1000).contains(&c.turn_milli)
+                        && c.thrust_milli <= 1000
+                        && c.brake_milli <= 1000
+                };
+                let enemy_ok = self.enemy_ship_controls.is_empty()
+                    || (self.enemy_ship_controls.len() == expected
+                        && self.enemy_ship_controls.iter().all(valid_ship));
+                self.ship_controls.len() == expected
+                    && self.controls.is_empty()
+                    && self.crow_controls.is_empty()
+                    && self.tank_controls.is_empty()
+                    && self.enemy_tank_controls.is_empty()
+                    && self.spaceling_controls.is_empty()
+                    && enemy_ok
+                    && self.ship_controls.iter().all(valid_ship)
+            }
+            CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
+                self.controls.len() == expected
+                    && self.crow_controls.is_empty()
+                    && self.tank_controls.is_empty()
+                    && self.enemy_tank_controls.is_empty()
+                    && self.spaceling_controls.is_empty()
+                    && self.ship_controls.is_empty()
+                    && self.enemy_ship_controls.is_empty()
+                    && self
+                        .controls
+                        .iter()
+                        .all(|c| (-1000..=1000).contains(&c.move_milli))
+            }
+        };
         if !terminal
             || self.decision_ticks != DECISION_TICKS
-            || self.controls.len() != expected
+            || !controls_ok
             || self.score != Score::of_for_case(self.progress, self.case)
-            || self
-                .controls
-                .iter()
-                .any(|c| !(-1000..=1000).contains(&c.move_milli))
         {
             return Err(EvolutionError("Invalid creature replay".into()));
         }
@@ -567,10 +710,10 @@ pub fn run_model_with_rom(
             episode
                 .observation_into(&sensor, &mut observation)
                 .map_err(|e| EvolutionError(e.into()))?;
-            let output = model
-                .infer(&observation, &mut state)
+            let (output, action_count) = model
+                .infer_actions(&observation, &mut state)
                 .map_err(|e| EvolutionError(e.to_string()))?;
-            let decision = CreatureControls::decode(&output, &body);
+            let (action, invalid) = CreatureAction::decode(&output[..action_count], &body);
             record_visit_behavior(
                 &mut behavior,
                 &observation,
@@ -578,10 +721,10 @@ pub fn run_model_with_rom(
                 has_physical_ledge,
                 episode.wall_slide_ticks(),
                 episode.wall_jumps(),
-                decision.controls,
+                action.as_telemetry_controls(),
                 &mut prev_jump,
             );
-            Ok(decision)
+            Ok((action, invalid))
         })?;
     behavior.wall_jumps = behavior.wall_jumps.max(final_wall_jumps);
     behavior.wall_slide_ticks = behavior.wall_slide_ticks.max(final_wall_slide_ticks);
@@ -589,6 +732,222 @@ pub fn run_model_with_rom(
         visit.behavior = Some(behavior);
     }
     Ok(visit)
+}
+
+/// Runs a head-to-head Clock Tank duel where `model` pilots `own_slot` and
+/// `opponent` pilots `enemy_slot` synchronously inside the same `HostedDuel`.
+/// When `capture` is true, both `tank_controls` and `enemy_tank_controls` are
+/// recorded for deterministic dual-seat replay.
+pub fn run_model_against_tank(
+    case: impl Into<CreatureCase>,
+    model: &C3Genome,
+    opponent: &C3Genome,
+    capture: bool,
+) -> Result<Visit, EvolutionError> {
+    let case = case.into();
+    let CreatureCase::ClockTank(tank_case) = case else {
+        return Err(EvolutionError(
+            "Head-to-head tank duel requires a ClockTank case".into(),
+        ));
+    };
+    let body = case.body_profile();
+    model.binding().bind(&body).map_err(EvolutionError)?;
+    opponent.binding().bind(&body).map_err(EvolutionError)?;
+    let mut episode = CreatureEpisode::new_tank_with_opponent(
+        tank_case,
+        EpisodeDriver::External,
+        TankOpponentDriver::External,
+    )
+    .map_err(|e| EvolutionError(e.into()))?;
+    let sensor = episode
+        .shared_sensor()
+        .map_err(|e| EvolutionError(e.into()))?;
+    let mut own_obs = Default::default();
+    let mut enemy_obs = Default::default();
+    let mut own_state = C3State::default();
+    let mut enemy_state = C3State::default();
+    let mut behavior = VisitBehavior::default();
+    let mut prev_jump = false;
+    let mut own_ctrl = TankControls::default();
+    let mut enemy_ctrl = TankControls::default();
+    let mut tank_trace = Vec::new();
+    let mut enemy_tank_trace = Vec::new();
+    let mut invalid_decisions = 0u32;
+
+    let progress = loop {
+        if episode
+            .progress()
+            .tick
+            .is_multiple_of(u64::from(DECISION_TICKS))
+        {
+            if episode.controls_active() {
+                episode
+                    .observation_into(&sensor, &mut own_obs)
+                    .map_err(|e| EvolutionError(e.into()))?;
+                let own_out = model
+                    .infer(&own_obs, &mut own_state)
+                    .map_err(|e| EvolutionError(e.to_string()))?;
+                let own_decision = TankControls::decode(&own_out, &body);
+                own_ctrl = own_decision.controls;
+                invalid_decisions += u32::from(own_decision.invalid);
+                record_visit_behavior(
+                    &mut behavior,
+                    &own_obs,
+                    episode.secondary_posture(),
+                    false,
+                    0,
+                    0,
+                    CreatureAction::Tank(own_ctrl).as_telemetry_controls(),
+                    &mut prev_jump,
+                );
+
+                episode
+                    .enemy_observation_into(&sensor, &mut enemy_obs)
+                    .map_err(|e| EvolutionError(e.into()))?;
+                let enemy_out = opponent
+                    .infer(&enemy_obs, &mut enemy_state)
+                    .map_err(|e| EvolutionError(e.to_string()))?;
+                enemy_ctrl = TankControls::decode(&enemy_out, &body).controls;
+            }
+            if capture {
+                tank_trace.push(own_ctrl);
+                enemy_tank_trace.push(enemy_ctrl);
+            }
+        }
+        let progress = episode
+            .step_tank_pair(own_ctrl, enemy_ctrl)
+            .map_err(|e| EvolutionError(e.into()))?;
+        if progress.outcome.is_some() {
+            break progress;
+        }
+    };
+
+    Ok(Visit {
+        case,
+        reference: None,
+        progress,
+        score: Score::of_for_case(progress, case),
+        invalid_decisions,
+        decision_ticks: DECISION_TICKS,
+        controls: Vec::new(),
+        crow_controls: Vec::new(),
+        tank_controls: tank_trace,
+        enemy_tank_controls: enemy_tank_trace,
+        spaceling_controls: Vec::new(),
+        ship_controls: Vec::new(),
+        enemy_ship_controls: Vec::new(),
+        behavior: (behavior.active_ticks > 0).then_some(behavior),
+    })
+}
+
+/// Runs a head-to-head Spacewars Ship dogfight where `model` pilots seat 0 and
+/// `opponent` pilots seat 1 synchronously inside the same `ShipTrainingEpisode`.
+/// When `capture` is true, both `ship_controls` and `enemy_ship_controls` are
+/// recorded for deterministic dual-seat replay.
+pub fn run_model_against_ship(
+    case: impl Into<CreatureCase>,
+    model: &C3Genome,
+    opponent: &C3Genome,
+    capture: bool,
+) -> Result<Visit, EvolutionError> {
+    let case = case.into();
+    let CreatureCase::SpacewarsShip(ship_case) = case else {
+        return Err(EvolutionError(
+            "Head-to-head ship duel requires a SpacewarsShip case".into(),
+        ));
+    };
+    let body = case.body_profile();
+    model.binding().bind(&body).map_err(EvolutionError)?;
+    opponent.binding().bind(&body).map_err(EvolutionError)?;
+    let mut episode = CreatureEpisode::new_ship_with_opponent(
+        ship_case,
+        EpisodeDriver::External,
+        ShipOpponentDriver::External,
+    )
+    .map_err(|e| EvolutionError(e.into()))?;
+    let sensor = episode
+        .shared_sensor()
+        .map_err(|e| EvolutionError(e.into()))?;
+    let mut own_obs = Default::default();
+    let mut enemy_obs = Default::default();
+    let mut own_state = C3State::default();
+    let mut enemy_state = C3State::default();
+    let mut behavior = VisitBehavior::default();
+    let mut prev_jump = false;
+    let mut own_ctrl = ShipControls::default();
+    let mut enemy_ctrl = ShipControls::default();
+    let mut ship_trace = Vec::new();
+    let mut enemy_ship_trace = Vec::new();
+    let mut invalid_decisions = 0u32;
+
+    let progress = loop {
+        if episode
+            .progress()
+            .tick
+            .is_multiple_of(u64::from(DECISION_TICKS))
+        {
+            if episode.controls_active() {
+                episode
+                    .observation_into(&sensor, &mut own_obs)
+                    .map_err(|e| EvolutionError(e.into()))?;
+                let own_out = model
+                    .infer_ship(&own_obs, &mut own_state)
+                    .map_err(|e| EvolutionError(e.to_string()))?;
+                let own_decision = ShipControls::decode(&own_out, &body);
+                own_ctrl = own_decision.controls;
+                invalid_decisions += u32::from(own_decision.invalid);
+                record_visit_behavior(
+                    &mut behavior,
+                    &own_obs,
+                    episode.secondary_posture(),
+                    false,
+                    0,
+                    0,
+                    CreatureAction::Ship(own_ctrl).as_telemetry_controls(),
+                    &mut prev_jump,
+                );
+
+                if episode
+                    .enemy_observation_into(&sensor, &mut enemy_obs)
+                    .is_ok()
+                {
+                    let enemy_out = opponent
+                        .infer_ship(&enemy_obs, &mut enemy_state)
+                        .map_err(|e| EvolutionError(e.to_string()))?;
+                    enemy_ctrl = ShipControls::decode(&enemy_out, &body).controls;
+                } else {
+                    enemy_ctrl = ShipControls::default();
+                }
+            }
+            if capture {
+                ship_trace.push(own_ctrl);
+                enemy_ship_trace.push(enemy_ctrl);
+            }
+        }
+        let progress = episode
+            .step_ship_pair(own_ctrl, enemy_ctrl)
+            .map_err(|e| EvolutionError(e.into()))?;
+        if progress.outcome.is_some() {
+            break progress;
+        }
+    };
+
+    Ok(Visit {
+        case,
+        reference: None,
+        progress,
+        score: Score::of_for_case(progress, case),
+        invalid_decisions,
+        decision_ticks: DECISION_TICKS,
+        controls: Vec::new(),
+        crow_controls: Vec::new(),
+        tank_controls: Vec::new(),
+        enemy_tank_controls: Vec::new(),
+        spaceling_controls: Vec::new(),
+        ship_controls: ship_trace,
+        enemy_ship_controls: enemy_ship_trace,
+        behavior: (behavior.active_ticks > 0).then_some(behavior),
+    })
 }
 
 pub fn run_reference(
@@ -610,8 +969,12 @@ pub fn run_reference(
         b"clock_duck_random_controls_v1",
     );
     run(episode, case, Some(policy), capture, |_| {
-        let output: [f32; 4] = std::array::from_fn(|_| draws.signed());
-        Ok(CreatureControls::decode(&output, &body))
+        let mut output = [0.0_f32; spacewars_ai::c3::MAX_ACTIONS];
+        let n = body.controls.len();
+        for slot in &mut output[..n] {
+            *slot = draws.signed();
+        }
+        Ok(CreatureAction::decode(&output[..n], &body))
     })
 }
 
@@ -620,7 +983,7 @@ fn run(
     case: CreatureCase,
     reference: Option<Reference>,
     capture: bool,
-    decide: impl FnMut(&CreatureEpisode) -> Result<CreatureDecision, EvolutionError>,
+    decide: impl FnMut(&CreatureEpisode) -> Result<(CreatureAction, bool), EvolutionError>,
 ) -> Result<Visit, EvolutionError> {
     run_with_wall_totals(episode, case, reference, capture, decide).map(|(visit, _, _)| visit)
 }
@@ -630,10 +993,14 @@ fn run_with_wall_totals(
     case: CreatureCase,
     reference: Option<Reference>,
     capture: bool,
-    mut decide: impl FnMut(&CreatureEpisode) -> Result<CreatureDecision, EvolutionError>,
+    mut decide: impl FnMut(&CreatureEpisode) -> Result<(CreatureAction, bool), EvolutionError>,
 ) -> Result<(Visit, u32, u32), EvolutionError> {
-    let mut controls = DuckControls::default();
+    let mut action = CreatureAction::neutral_for(case.task());
     let mut trace = Vec::new();
+    let mut crow_trace = Vec::new();
+    let mut tank_trace = Vec::new();
+    let mut spaceling_trace = Vec::new();
+    let mut ship_trace = Vec::new();
     let mut invalid_decisions = 0;
     let progress = loop {
         if episode
@@ -643,15 +1010,21 @@ fn run_with_wall_totals(
             && reference != Some(Reference::Scripted)
         {
             if episode.controls_active() {
-                let decision = decide(&episode)?;
-                controls = decision.controls;
-                invalid_decisions += u32::from(decision.invalid);
+                let (next, invalid) = decide(&episode)?;
+                action = next;
+                invalid_decisions += u32::from(invalid);
             }
             if capture {
-                trace.push(controls);
+                match action {
+                    CreatureAction::Creature(c) => trace.push(c),
+                    CreatureAction::Crow(c) => crow_trace.push(c),
+                    CreatureAction::Tank(c) => tank_trace.push(c),
+                    CreatureAction::Spaceling(c) => spaceling_trace.push(c),
+                    CreatureAction::Ship(c) => ship_trace.push(c),
+                }
             }
         }
-        let progress = episode.step(controls);
+        let progress = episode.step_headless_action(action);
         if progress.outcome.is_some() {
             break progress;
         }
@@ -667,6 +1040,12 @@ fn run_with_wall_totals(
             invalid_decisions,
             decision_ticks: DECISION_TICKS,
             controls: trace,
+            crow_controls: crow_trace,
+            tank_controls: tank_trace,
+            enemy_tank_controls: Vec::new(),
+            spaceling_controls: spaceling_trace,
+            ship_controls: ship_trace,
+            enemy_ship_controls: Vec::new(),
             behavior: None,
         },
         final_wall_jumps,
@@ -763,8 +1142,10 @@ pub fn evaluate_held_out_for_task(
     let patterns = pattern.map_or_else(
         || match task {
             CreatureTask::ClockDuck => PATTERNS.into_iter().map(CoursePattern::ClockDuck).collect(),
-            CreatureTask::SpacelingFlat
-            | CreatureTask::SpacelingPlanet
+            CreatureTask::ClockCrow
+            | CreatureTask::ClockTank
+            | CreatureTask::Spaceling
+            | CreatureTask::SpacewarsShip
             | CreatureTask::NesFalling
             | CreatureTask::NesSmb => task.curriculum_tiers(),
         },

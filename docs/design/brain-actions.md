@@ -70,6 +70,64 @@ Zero is neutral for every slot. Every creature brain requires move and jump,
 and can declare run or dive required too. Binding checks those requirements
 against the body's controls before its first decision.
 
+### Crow controls v1
+
+A Clock Crow brain records `crow_controls_v1` and four post-activation values
+in [−1, 1] (see [Clock Crow design](clock-crow-brain.md)). The decoder
+releases every slot and records an invalid decision if any value is outside
+that interval, non-finite, or the vector has the wrong length.
+
+| Slot | Meaning |
+| --- | --- |
+| 0 · move_x | Continuous horizontal thrust in flight or waddle/skid on a perch or floor, rounded to thousandths. |
+| 1 · flap_y | Continuous vertical flap bias in [−1, 1] sampled when a flap triggers (+1 full climb, 0 gentle neutral Joust flap, −1 full dive-flap), rounded to thousandths. |
+| 2 · flap | Held above zero; while grounded/perched a fresh press launches a Duck-style variable-height leg jump (wings folded), and releasing then pressing again midair fires discrete Joust wingbeats (no auto-repeat while held). |
+| 3 · peck | Held above zero; a fresh press triggers a ground/perch peck or a midair peck/head-bob attempt. |
+
+Zero is neutral for every slot. Every crow brain requires `move_x`, `flap_y`,
+`flap`, and `peck`.
+
+### Tank controls v1
+
+A Clock Tanks / Scorched Earth brain records `tank_controls_v1` and four
+post-activation values in [−1, 1] (see [Clock Tanks design](clock-tanks-brain.md)),
+matching human `SeatControls` directly. The decoder releases every slot and
+records an invalid decision if any value is outside that interval, non-finite,
+or the vector has the wrong length.
+
+| Slot | Meaning |
+| --- | --- |
+| 0 · drive | Continuous sprung-wheel throttle along local +x (right), rounded to thousandths. |
+| 1 · aim | Continuous turret elevation slew rate (`±40°/s`), rounded to thousandths. |
+| 2 · power | Continuous muzzle speed slew rate (`±12 m/s²`), rounded to thousandths. |
+| 3 · fire | Held above zero; fires a cannon round whenever `cannon::may_fire` permits (standard 75-tick reload, no queued retries). |
+
+Zero is neutral for every slot. Every tank v1 brain requires `drive`, `aim`,
+`power`, and `fire`. Future munitions and utility tools will ship under a new
+versioned profile (`tank_controls_v2`) appending optional slots after `0..4`.
+
+### Ship controls v1
+
+A Spacewars Ship brain records `ship_controls_v1` (`ship_polar_v1` senses) and
+six post-activation values in [−1, 1] (see
+[Spacewars Ship brain design](spacewars-ship-brain.md)). Zero is strictly
+neutral (idle/off) for every slot. The decoder releases every slot and records
+an invalid decision if any value is outside [−1, 1], non-finite, or the vector
+has the wrong length.
+
+| Slot | Meaning |
+| --- | --- |
+| 0 · turn | Continuous rotational steering (`SurfaceSortieAction::horizontal`), rounded to thousandths in `−1000..=1000`. |
+| 1 · thrust | Analog throttle `[0, 1]` decoded via `raw.max(0.0)` (`SurfaceFlightAction::thrust`), rounded to thousandths in `0..=1000`. Non-positive values cleanly coast (`0`). |
+| 2 · brake | Analog braking `[0, 1]` decoded via `raw.max(0.0)` (`SurfaceFlightAction::brake`), rounded to thousandths in `0..=1000`. Non-positive values cleanly release brake (`0`). |
+| 3 · wings | Held above zero; sweeps the wings closed for high-speed cruise (`SurfaceWingAction::closed`). |
+| 4 · cannon | Held above zero; fires side-rail rockets whenever energy and reload permit (`SurfaceWeaponAction::cannon`). |
+| 5 · laser | Held above zero; fires the continuous nose laser beam while energy permits (`SurfaceWeaponAction::laser`). |
+
+Every ship v1 brain requires all six slots (`turn`, `thrust`, `brake`, `wings`,
+`cannon`, `laser`). Training runs under `FlightControlMode::Learned` (real ship
+physics without hidden landing-assist forces or boundary snap-back).
+
 ## Goals and final controls
 
 The complete brain is accountable for the controls applied to its actor. A

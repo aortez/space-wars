@@ -5,6 +5,22 @@ pub const CREATURE_PROFILE: &str = "creature_controls_v1";
 pub const CREATURE_SENSES: &str = "creature_polar_v2";
 pub const CREATURE_SLOTS: [&str; 4] = ["move", "jump", "run", "dive"];
 
+pub const CROW_PROFILE: &str = "crow_controls_v1";
+pub const CROW_SENSES: &str = "crow_polar_v2";
+pub const CROW_SLOTS: [&str; 4] = ["move_x", "flap_y", "flap", "peck"];
+
+pub const TANK_PROFILE: &str = "tank_controls_v1";
+pub const TANK_SENSES: &str = "tank_polar_v2";
+pub const TANK_SLOTS: [&str; 4] = ["drive", "aim", "power", "fire"];
+
+pub const SPACELING_PROFILE: &str = "spaceling_controls_v1";
+pub const SPACELING_SENSES: &str = "spaceling_polar_v1";
+pub const SPACELING_SLOTS: [&str; 4] = ["move", "jump", "grip", "tool"];
+
+pub const SHIP_PROFILE: &str = "ship_controls_v1";
+pub const SHIP_SENSES: &str = "ship_polar_v1";
+pub const SHIP_SLOTS: [&str; 6] = ["turn", "thrust", "brake", "wings", "cannon", "laser"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrainBinding {
@@ -31,9 +47,33 @@ impl BodyProfile<'static> {
 
     pub const fn spaceling() -> Self {
         Self {
-            profile: CREATURE_PROFILE,
-            senses: CREATURE_SENSES,
-            controls: &["move", "jump"],
+            profile: SPACELING_PROFILE,
+            senses: SPACELING_SENSES,
+            controls: &SPACELING_SLOTS,
+        }
+    }
+
+    pub const fn crow() -> Self {
+        Self {
+            profile: CROW_PROFILE,
+            senses: CROW_SENSES,
+            controls: &CROW_SLOTS,
+        }
+    }
+
+    pub const fn tank() -> Self {
+        Self {
+            profile: TANK_PROFILE,
+            senses: TANK_SENSES,
+            controls: &TANK_SLOTS,
+        }
+    }
+
+    pub const fn ship() -> Self {
+        Self {
+            profile: SHIP_PROFILE,
+            senses: SHIP_SENSES,
+            controls: &SHIP_SLOTS,
         }
     }
 
@@ -64,6 +104,38 @@ impl BrainBinding {
             profile: CREATURE_PROFILE.into(),
             senses: CREATURE_SENSES.into(),
             required_controls: vec!["move".into(), "jump".into()],
+        }
+    }
+
+    pub fn crow() -> Self {
+        Self {
+            profile: CROW_PROFILE.into(),
+            senses: CROW_SENSES.into(),
+            required_controls: CROW_SLOTS.iter().map(|slot| (*slot).into()).collect(),
+        }
+    }
+
+    pub fn tank() -> Self {
+        Self {
+            profile: TANK_PROFILE.into(),
+            senses: TANK_SENSES.into(),
+            required_controls: TANK_SLOTS.iter().map(|slot| (*slot).into()).collect(),
+        }
+    }
+
+    pub fn spaceling() -> Self {
+        Self {
+            profile: SPACELING_PROFILE.into(),
+            senses: SPACELING_SENSES.into(),
+            required_controls: SPACELING_SLOTS.iter().map(|slot| (*slot).into()).collect(),
+        }
+    }
+
+    pub fn ship() -> Self {
+        Self {
+            profile: SHIP_PROFILE.into(),
+            senses: SHIP_SENSES.into(),
+            required_controls: SHIP_SLOTS.iter().map(|slot| (*slot).into()).collect(),
         }
     }
 
@@ -118,6 +190,224 @@ impl CreatureControls {
                 jump: output[1] > 0.0,
                 run: output[2] > 0.0 && body.controls.contains(&"run"),
                 dive: output[3] > 0.0 && body.controls.contains(&"dive"),
+            },
+            invalid: false,
+        }
+    }
+}
+
+/// Continuous horizontal steering, continuous vertical flap bias, and two
+/// fresh-press buttons for the modified NES *Joust* Clock Crow profile.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrowControls {
+    /// Continuous horizontal intent in -1000..=1000 (+x is right).
+    pub move_x_milli: i16,
+    /// Continuous vertical flap bias in -1000..=1000 (+1000 full climb,
+    /// 0 neutral gentle flap, -1000 full downward dive-flap).
+    pub flap_y_milli: i16,
+    /// Held above zero; a fresh press triggers one discrete wingbeat stroke.
+    pub flap: bool,
+    /// Held above zero; a fresh press triggers a ground/perch or midair peck.
+    pub peck: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CrowDecision {
+    pub controls: CrowControls,
+    pub invalid: bool,
+}
+
+impl CrowControls {
+    /// The four signed outputs are post-activation in [-1, 1]. Zero is neutral
+    /// for every slot. Reject the entire decision on any malformed slot.
+    pub fn decode(output: &[f32], body: &BodyProfile<'_>) -> CrowDecision {
+        if body.profile != CROW_PROFILE
+            || output.len() != CROW_SLOTS.len()
+            || output.iter().any(|value| !(-1.0..=1.0).contains(value))
+        {
+            return CrowDecision {
+                invalid: true,
+                ..Default::default()
+            };
+        }
+        CrowDecision {
+            controls: Self {
+                move_x_milli: (output[0] * 1000.0).round() as i16,
+                flap_y_milli: (output[1] * 1000.0).round() as i16,
+                flap: output[2] > 0.0 && body.controls.contains(&"flap"),
+                peck: output[3] > 0.0 && body.controls.contains(&"peck"),
+            },
+            invalid: false,
+        }
+    }
+}
+
+/// Continuous hill throttle, continuous turret elevation & muzzle power slew
+/// rates, and fire trigger matching `scenario_scorched_earth::SeatControls`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TankControls {
+    /// Continuous drive throttle in -1000..=1000 (+1000 right, -1000 left).
+    pub drive_milli: i16,
+    /// Continuous turret elevation slew rate in -1000..=1000 (±40°/s).
+    pub aim_milli: i16,
+    /// Continuous muzzle power slew rate in -1000..=1000 (±12 m/s²).
+    pub power_milli: i16,
+    /// Held above zero; fires when `cannon::may_fire` permits.
+    pub fire: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TankDecision {
+    pub controls: TankControls,
+    pub invalid: bool,
+}
+
+impl TankControls {
+    /// The four signed outputs are post-activation in [-1, 1]. Zero is neutral
+    /// for every slot. Reject the entire decision on any malformed slot.
+    pub fn decode(output: &[f32], body: &BodyProfile<'_>) -> TankDecision {
+        if body.profile != TANK_PROFILE
+            || output.len() != TANK_SLOTS.len()
+            || output.iter().any(|value| !(-1.0..=1.0).contains(value))
+        {
+            return TankDecision {
+                invalid: true,
+                ..Default::default()
+            };
+        }
+        TankDecision {
+            controls: Self {
+                drive_milli: (output[0] * 1000.0).round() as i16,
+                aim_milli: (output[1] * 1000.0).round() as i16,
+                power_milli: (output[2] * 1000.0).round() as i16,
+                fire: output[3] > 0.0 && body.controls.contains(&"fire"),
+            },
+            invalid: false,
+        }
+    }
+}
+
+/// Continuous tangential movement, variable jump/jetpack/swim-kick/get-up,
+/// physical hand grip toggle, and reserved tool/interact slot matching
+/// `engine_rapier::spaceling`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpacelingControls {
+    /// Continuous walk / air-steer / swim-paddle intent in -1000..=1000.
+    pub move_milli: i16,
+    /// Held above zero: jump (early release cuts height), airborne jetpack lift,
+    /// fresh-press get-up when knocked down, or swim upward kick.
+    pub jump: bool,
+    /// Held above zero; fresh rising edge toggles the physical hand grip.
+    pub grip: bool,
+    /// Reserved tool / interact slot (saw, peg, clamp, board, valve).
+    pub tool: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpacelingDecision {
+    pub controls: SpacelingControls,
+    pub invalid: bool,
+}
+
+impl SpacelingControls {
+    /// The four signed outputs are post-activation in [-1, 1]. Zero is neutral
+    /// for every slot. Reject the entire decision on any malformed slot.
+    pub fn decode(output: &[f32], body: &BodyProfile<'_>) -> SpacelingDecision {
+        if body.profile != SPACELING_PROFILE
+            || output.len() != SPACELING_SLOTS.len()
+            || output.iter().any(|value| !(-1.0..=1.0).contains(value))
+        {
+            return SpacelingDecision {
+                invalid: true,
+                ..Default::default()
+            };
+        }
+        SpacelingDecision {
+            controls: Self {
+                move_milli: (output[0] * 1000.0).round() as i16,
+                jump: output[1] > 0.0 && body.controls.contains(&"jump"),
+                grip: output[2] > 0.0 && body.controls.contains(&"grip"),
+                tool: output[3] > 0.0 && body.controls.contains(&"tool"),
+            },
+            invalid: false,
+        }
+    }
+}
+
+/// Continuous steering, zero-neutral analog thrust and brake, swept wings, and
+/// nose weapon triggers matching Spacewars' `SurfaceSortieAction` +
+/// `SurfaceFlightAction` + `SurfaceWingAction` + `SurfaceWeaponAction`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShipControls {
+    /// Continuous rotational steering in -1000..=1000.
+    pub turn_milli: i16,
+    /// Analog thrust in 0..=1000 (`0` when raw output <= 0.0).
+    pub thrust_milli: u16,
+    /// Analog brake in 0..=1000 (`0` when raw output <= 0.0).
+    pub brake_milli: u16,
+    /// Held above zero; sweeps wings closed for high-speed cruise.
+    pub wings: bool,
+    /// Held above zero; fires side-rail rockets when energy/reload permit.
+    pub cannon: bool,
+    /// Held above zero; fires the continuous nose laser while energy permits.
+    pub laser: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShipDecision {
+    pub controls: ShipControls,
+    pub invalid: bool,
+}
+
+impl ShipControls {
+    /// Continuous rotational steering in `[-1.0, 1.0]`.
+    #[inline]
+    pub fn turn(self) -> f32 {
+        f32::from(self.turn_milli) * 0.001
+    }
+
+    /// Analog thrust fraction in `[0.0, 1.0]`.
+    #[inline]
+    pub fn thrust(self) -> f32 {
+        f32::from(self.thrust_milli) * 0.001
+    }
+
+    /// Analog brake fraction in `[0.0, 1.0]`.
+    #[inline]
+    pub fn brake(self) -> f32 {
+        f32::from(self.brake_milli) * 0.001
+    }
+
+    /// The six signed outputs are post-activation in `[-1, 1]`. Zero is
+    /// strictly neutral (idle/off) for every slot: analog thrust and brake
+    /// decode via `raw.max(0.0)` so non-positive values cleanly coast/release.
+    /// Rejects the entire decision on any malformed slot.
+    pub fn decode(output: &[f32], body: &BodyProfile<'_>) -> ShipDecision {
+        if body.profile != SHIP_PROFILE
+            || output.len() != SHIP_SLOTS.len()
+            || output.iter().any(|value| !(-1.0..=1.0).contains(value))
+        {
+            return ShipDecision {
+                invalid: true,
+                ..Default::default()
+            };
+        }
+        ShipDecision {
+            controls: Self {
+                turn_milli: (output[0] * 1000.0).round() as i16,
+                thrust_milli: if body.controls.contains(&"thrust") {
+                    (output[1].max(0.0) * 1000.0).round() as u16
+                } else {
+                    0
+                },
+                brake_milli: if body.controls.contains(&"brake") {
+                    (output[2].max(0.0) * 1000.0).round() as u16
+                } else {
+                    0
+                },
+                wings: output[3] > 0.0 && body.controls.contains(&"wings"),
+                cannon: output[4] > 0.0 && body.controls.contains(&"cannon"),
+                laser: output[5] > 0.0 && body.controls.contains(&"laser"),
             },
             invalid: false,
         }
@@ -202,5 +492,164 @@ mod tests {
             "Body lacks required control run"
         );
         assert!(binding.bind(&duck).is_ok());
+    }
+
+    #[test]
+    fn crow_decode_and_binding_validate_all_four_slots() {
+        let crow = BodyProfile::crow();
+        assert_eq!(
+            CrowControls::decode(&[0.0; 4], &crow),
+            CrowDecision::default()
+        );
+        let decoded = CrowControls::decode(&[-0.75, -1.0, 0.25, 1.0], &crow);
+        assert!(!decoded.invalid);
+        assert_eq!(
+            decoded.controls,
+            CrowControls {
+                move_x_milli: -750,
+                flap_y_milli: -1000,
+                flap: true,
+                peck: true,
+            }
+        );
+        for invalid in [
+            &[0.0, 0.0, f32::NAN, 0.0][..],
+            &[0.0, f32::NEG_INFINITY, 0.0, 0.0],
+            &[0.0, 1.01, 0.0, 0.0],
+            &[0.0, 0.0, 1.0],
+        ] {
+            let decision = CrowControls::decode(invalid, &crow);
+            assert!(decision.invalid);
+            assert_eq!(decision.controls, CrowControls::default());
+        }
+        assert!(CrowControls::decode(&[0.0; 4], &BodyProfile::duck()).invalid);
+        let binding = BrainBinding::crow();
+        assert!(binding.bind(&crow).is_ok());
+        assert!(binding.bind(&BodyProfile::duck()).is_err());
+    }
+
+    #[test]
+    fn tank_decode_and_binding_validate_all_four_slots() {
+        let tank = BodyProfile::tank();
+        assert_eq!(
+            TankControls::decode(&[0.0; 4], &tank),
+            TankDecision::default()
+        );
+        let decoded = TankControls::decode(&[-0.5, 0.75, -0.25, 0.4], &tank);
+        assert!(!decoded.invalid);
+        assert_eq!(
+            decoded.controls,
+            TankControls {
+                drive_milli: -500,
+                aim_milli: 750,
+                power_milli: -250,
+                fire: true,
+            }
+        );
+        for invalid in [
+            &[0.0, 0.0, f32::NAN, 0.0][..],
+            &[0.0, f32::INFINITY, 0.0, 0.0],
+            &[-1.01, 0.0, 0.0, 0.0],
+            &[0.0, 0.0, 1.0],
+        ] {
+            let decision = TankControls::decode(invalid, &tank);
+            assert!(decision.invalid);
+            assert_eq!(decision.controls, TankControls::default());
+        }
+        assert!(TankControls::decode(&[0.0; 4], &BodyProfile::duck()).invalid);
+        assert!(TankControls::decode(&[0.0; 4], &BodyProfile::crow()).invalid);
+        let binding = BrainBinding::tank();
+        assert!(binding.bind(&tank).is_ok());
+        assert!(binding.bind(&BodyProfile::duck()).is_err());
+        assert!(binding.bind(&BodyProfile::crow()).is_err());
+    }
+
+    #[test]
+    fn spaceling_decode_and_binding_validate_all_four_slots() {
+        let spaceling = BodyProfile::spaceling();
+        assert_eq!(
+            SpacelingControls::decode(&[0.0; 4], &spaceling),
+            SpacelingDecision::default()
+        );
+        let decoded = SpacelingControls::decode(&[-0.6, 0.2, 0.8, -0.1], &spaceling);
+        assert!(!decoded.invalid);
+        assert_eq!(
+            decoded.controls,
+            SpacelingControls {
+                move_milli: -600,
+                jump: true,
+                grip: true,
+                tool: false,
+            }
+        );
+        for invalid in [
+            &[0.0, 0.0, f32::NAN, 0.0][..],
+            &[0.0, f32::INFINITY, 0.0, 0.0],
+            &[1.05, 0.0, 0.0, 0.0],
+            &[0.0, 0.0, 1.0],
+        ] {
+            let decision = SpacelingControls::decode(invalid, &spaceling);
+            assert!(decision.invalid);
+            assert_eq!(decision.controls, SpacelingControls::default());
+        }
+        assert!(SpacelingControls::decode(&[0.0; 4], &BodyProfile::duck()).invalid);
+        let binding = BrainBinding::spaceling();
+        assert!(binding.bind(&spaceling).is_ok());
+        assert!(binding.bind(&BodyProfile::duck()).is_err());
+        assert!(binding.bind(&BodyProfile::tank()).is_err());
+    }
+
+    #[test]
+    fn ship_decode_and_binding_validate_all_six_slots() {
+        let ship = BodyProfile::ship();
+        assert_eq!(
+            ShipControls::decode(&[0.0; 6], &ship),
+            ShipDecision::default()
+        );
+        // Non-positive analog thrust/brake cleanly decode to 0 (coast/off).
+        let coast = ShipControls::decode(&[-0.5, -0.8, -0.25, -0.1, 0.0, -1.0], &ship);
+        assert!(!coast.invalid);
+        assert_eq!(
+            coast.controls,
+            ShipControls {
+                turn_milli: -500,
+                thrust_milli: 0,
+                brake_milli: 0,
+                wings: false,
+                cannon: false,
+                laser: false,
+            }
+        );
+        let active = ShipControls::decode(&[0.75, 0.42, 0.15, 0.6, 0.2, 0.9], &ship);
+        assert!(!active.invalid);
+        assert_eq!(
+            active.controls,
+            ShipControls {
+                turn_milli: 750,
+                thrust_milli: 420,
+                brake_milli: 150,
+                wings: true,
+                cannon: true,
+                laser: true,
+            }
+        );
+        assert!((active.controls.turn() - 0.75).abs() < 1e-6);
+        assert!((active.controls.thrust() - 0.42).abs() < 1e-6);
+        assert!((active.controls.brake() - 0.15).abs() < 1e-6);
+        for invalid in [
+            &[0.0, 0.0, 0.0, f32::NAN, 0.0, 0.0][..],
+            &[0.0, f32::INFINITY, 0.0, 0.0, 0.0, 0.0],
+            &[0.0, 0.0, 1.01, 0.0, 0.0, 0.0],
+            &[0.0, 0.0, 0.0, 0.0],
+        ] {
+            let decision = ShipControls::decode(invalid, &ship);
+            assert!(decision.invalid);
+            assert_eq!(decision.controls, ShipControls::default());
+        }
+        assert!(ShipControls::decode(&[0.0; 6], &BodyProfile::duck()).invalid);
+        let binding = BrainBinding::ship();
+        assert!(binding.bind(&ship).is_ok());
+        assert!(binding.bind(&BodyProfile::duck()).is_err());
+        assert!(binding.bind(&BodyProfile::tank()).is_err());
     }
 }

@@ -4,7 +4,10 @@
 
 use super::wire::{RemoteRunState, RunCardSummary};
 use crate::trainer::{GenerationSummary, Phase, Trainer, WatchedRunState};
-use engine_common::{ClockDuckCoursePattern, CoursePattern, CreatureTask, SpacelingCoursePattern};
+use engine_common::{
+    ClockDuckCoursePattern, CoursePattern, CreatureTask, SpacelingCoursePattern,
+    SpacewarsShipCoursePattern,
+};
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
@@ -325,7 +328,10 @@ fn expected_legs_per_visit_for_batch(
     auto_curriculum: bool,
 ) -> f64 {
     match task {
-        CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => 2.0,
+        CreatureTask::Spaceling => 2.0,
+        CreatureTask::ClockCrow => 3.0,
+        CreatureTask::ClockTank => 4.0,
+        CreatureTask::SpacewarsShip => 3.0,
         CreatureTask::NesFalling => {
             let pattern = tier
                 .and_then(engine_common::NesFallingCoursePattern::from_tier)
@@ -468,14 +474,18 @@ fn short_mix_label(
                 3 => "Parkour 2D",
                 _ => "Dense 2D",
             },
-            CreatureTask::SpacelingFlat => SpacelingCoursePattern::from_tier(tier)
-                .unwrap_or(SpacelingCoursePattern::RoughShove)
+            CreatureTask::ClockCrow => engine_common::ClockCrowCoursePattern::from_tier(tier)
+                .unwrap_or(engine_common::ClockCrowCoursePattern::CrowForage)
+                .label(),
+            CreatureTask::ClockTank => engine_common::ClockTankCoursePattern::from_tier(tier)
+                .unwrap_or(engine_common::ClockTankCoursePattern::TankDuel)
+                .label(),
+            CreatureTask::Spaceling => SpacelingCoursePattern::from_tier(tier)
+                .unwrap_or(SpacelingCoursePattern::SpacelingCarry)
                 .short_label(),
-            CreatureTask::SpacelingPlanet => {
-                engine_common::SpacelingPlanetCoursePattern::from_tier(tier)
-                    .unwrap_or(engine_common::SpacelingPlanetCoursePattern::PlanetShove)
-                    .short_label()
-            }
+            CreatureTask::SpacewarsShip => SpacewarsShipCoursePattern::from_tier(tier)
+                .unwrap_or(SpacewarsShipCoursePattern::ShipDogfight)
+                .label(),
             CreatureTask::NesFalling => engine_common::NesFallingCoursePattern::from_tier(tier)
                 .unwrap_or(engine_common::NesFallingCoursePattern::FallingTurbo)
                 .short_label(),
@@ -485,8 +495,10 @@ fn short_mix_label(
         };
         return match task {
             CreatureTask::ClockDuck => format!("T{tier} {name}"),
-            CreatureTask::SpacelingFlat => format!("SL T{tier} {name}"),
-            CreatureTask::SpacelingPlanet => format!("PL T{tier} {name}"),
+            CreatureTask::ClockCrow => format!("CR T{tier} {name}"),
+            CreatureTask::ClockTank => format!("TK T{tier} {name}"),
+            CreatureTask::Spaceling => format!("SL T{tier} {name}"),
+            CreatureTask::SpacewarsShip => format!("SH T{tier} {name}"),
             CreatureTask::NesFalling => format!("NES T{tier} {name}"),
             CreatureTask::NesSmb => format!("SMB T{tier} {name}"),
         };
@@ -503,8 +515,10 @@ fn short_mix_label(
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Forks) => "Forks",
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Parkour2d) => "Parkour 2D",
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Dense2d) => "Dense 2D",
-            CoursePattern::SpacelingFlat(p) => p.short_label(),
-            CoursePattern::SpacelingPlanet(p) => p.short_label(),
+            CoursePattern::ClockCrow(p) => p.label(),
+            CoursePattern::ClockTank(p) => p.label(),
+            CoursePattern::Spaceling(p) => p.short_label(),
+            CoursePattern::SpacewarsShip(p) => p.label(),
             CoursePattern::NesFalling(p) => p.short_label(),
             CoursePattern::NesSmb(p) => p.short_label(),
         }

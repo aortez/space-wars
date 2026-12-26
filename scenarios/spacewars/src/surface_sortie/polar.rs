@@ -5,7 +5,7 @@
 //! while keeping scenario code independent of neural network crates.
 
 use super::*;
-use engine_common::brain_controls::CreatureControls;
+use engine_common::brain_controls::SpacelingControls;
 use engine_rapier::navigation::NavigationGoal;
 use engine_rapier::world::polar::{
     PolarSensor,
@@ -79,14 +79,14 @@ impl SurfaceSortieState {
         )
     }
 
-    /// Emits a gravity-aligned `creature_polar_v2` observation for an on-foot
+    /// Emits a gravity-aligned `spaceling_polar_v1` observation for an on-foot
     /// pilot on a rotating Spacewars planet.
     pub fn pilot_creature_observation_into(
         &self,
         player: usize,
         sensor: &PolarSensor,
         goal_override: Option<NavigationGoal>,
-        previous: CreatureControls,
+        previous: SpacelingControls,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
         let pilot = self.pilots.get(player).ok_or("invalid pilot seat")?;
@@ -159,6 +159,40 @@ impl SurfaceSortieState {
                 }
             },
             out,
-        )
+        )?;
+        out.self_goal[27] = f32::from(previous.move_milli) / 1000.0;
+        out.self_goal[28] = if previous.jump { 1.0 } else { 0.0 };
+        out.self_goal[29] = if previous.grip { 1.0 } else { 0.0 };
+        out.self_goal[30] = if previous.tool { 1.0 } else { 0.0 };
+        let pack = body.jetpack();
+        let grip = body.grip(&self.world.physics.world);
+        let hand_holding = grip.is_some();
+        let hand_stalled = grip.is_some_and(|g| {
+            matches!(
+                g.motion,
+                engine_rapier::spaceling::grip::GripMotion::Stalled
+            )
+        });
+        out.spaceling_extras = [
+            if pack.is_some() { 1.0 } else { 0.0 },
+            if pack.is_some_and(|p| p.active) {
+                1.0
+            } else {
+                0.0
+            },
+            match snap.balance {
+                SpacelingBalance::Balanced => 0.0,
+                SpacelingBalance::Recovering => 0.5,
+                SpacelingBalance::KnockedDown => 1.0,
+            },
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            if hand_holding { 1.0 } else { 0.0 },
+            if hand_stalled { 1.0 } else { 0.0 },
+            0.0,
+        ];
+        Ok(())
     }
 }

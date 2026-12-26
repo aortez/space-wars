@@ -712,6 +712,8 @@ mod tests {
         let leave_on_duck = || {
             window.set_launcher_settings_visible(true);
             clock_menu::show(window, menu, Page::Events, Some("duck"));
+            let duck_focus = menu.focus(window);
+            assert!(duck_focus > 0);
             window.invoke_ui_action(UiAction::Controls.code());
             assert!(window.get_launcher_controls_visible());
             assert!(!window.get_launcher_settings_visible());
