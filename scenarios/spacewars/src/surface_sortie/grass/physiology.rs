@@ -74,12 +74,16 @@ impl Bed {
             return;
         }
         let before = self.plants.observe();
+        #[cfg(feature = "plant-qualification")]
+        let start = std::time::Instant::now();
         let light = self.sunlight.insert(Sunlight::measure(
             world,
             &self.poses,
             &before.tissues,
             before.config.max_tissues,
         ));
+        #[cfg(feature = "plant-qualification")]
+        self.profile.record_light(light, start.elapsed());
         // Rejecting a light batch supplies no energy. The cost of staying
         // alive and the cleanup clock still advance through heavy debris.
         let allow_growth = !matches!(

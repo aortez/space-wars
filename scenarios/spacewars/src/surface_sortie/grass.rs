@@ -21,6 +21,8 @@ pub use damage::GrassDamage;
 mod draw;
 mod physiology;
 mod planting;
+#[cfg(feature = "plant-qualification")]
+pub mod qualification;
 use planting::PATCH_LIMIT;
 pub use planting::{InitialPatch, MatchPlanting};
 mod transfer;
@@ -175,6 +177,8 @@ impl SurfaceSortieScenario {
 /// when a patch splits across moving bodies. Each organism keeps its policy.
 #[derive(Clone)]
 pub(super) struct Bed {
+    #[cfg(feature = "plant-qualification")]
+    pub(super) profile: qualification::Profile,
     policies: BTreeMap<plants::OrganismId, Grass>,
     plants: Plants,
     sunlight: Option<Sunlight>,
@@ -298,6 +302,8 @@ impl Bed {
         )
         .unwrap();
         Self {
+            #[cfg(feature = "plant-qualification")]
+            profile: Default::default(),
             policies: BTreeMap::new(),
             plants,
             sunlight: None,

@@ -871,6 +871,18 @@ impl ClientScenario for MaterialMissionClientScenario {
         let mut actions = human_seat_actions(actions, &self.bots);
         actions.extend(sensed.actions);
         let clock = Instant::now();
+        #[cfg(feature = "plant-qualification")]
+        if self.registration.id == MATCH_REGISTRATION.id
+            && self.seed == 42
+            && self.sortie.state.player_count() == 2
+            && self.sortie.state.tick() == 1800
+            && std::env::var("SPACEWARS_PLANT_CUT").as_deref() == Ok("1")
+        {
+            self.sortie
+                .state
+                .queue_qualification_cut()
+                .expect("plant qualification fixture");
+        }
         let result = self.sortie.step(&actions, dt);
         sample.scenario = clock.elapsed();
         sample.total = sensed.elapsed + started.elapsed();
@@ -1058,6 +1070,39 @@ impl ClientScenario for MaterialMissionClientScenario {
                         grass.damage.rejected_contacts,
                         grass.damage.rejected_rays,
                     );
+                    #[cfg(feature = "plant-qualification")]
+                    if let Some(p) = self.sortie.state.grass_profile() {
+                        use scenario_spacewars::surface_sortie::grass::qualification::DRAW;
+                        let (calls, ns) = DRAW.totals();
+                        let _ = write!(
+                            start_line,
+                            concat!(
+                                "\nplant_steps={}\nplant_track_ns={}\nplant_prepare_ns={}\nplant_advance_ns={}\nplant_peak_step_ns={}",
+                                "\nplant_batches={}\nplant_light_ns={}\nplant_peak_light_ns={}\nplant_rejected_batches={}",
+                                "\nplant_peak_samples={}\nplant_peak_colliders={}\nplant_peak_footprints={}",
+                                "\nplant_stale_support={}\nplant_severed={}\nplant_clippings={}\nplant_detached={}",
+                                "\nplant_draw_calls={}\nplant_draw_ns={}",
+                            ),
+                            p.steps,
+                            p.track.as_nanos(),
+                            p.prepare.as_nanos(),
+                            p.advance.as_nanos(),
+                            p.peak_step.as_nanos(),
+                            p.batches,
+                            p.light.as_nanos(),
+                            p.peak_light.as_nanos(),
+                            p.rejected_batches,
+                            p.peak_samples,
+                            p.peak_colliders,
+                            p.peak_footprints,
+                            grass.stale_support,
+                            grass.severed,
+                            grass.clippings,
+                            grass.detached,
+                            calls,
+                            ns
+                        );
+                    }
                 }
             } else {
                 start_line.push_str("\nmatch_plants=off");

@@ -85,6 +85,7 @@ glow = { version = "=0.16.0", default-features = false, optional = true }
 glutin = { version = "=0.32.3", default-features = false, features = ["egl"], optional = true }
 
 [features]
+plant-qualification = ["scenario-spacewars/plant-qualification"]
 default = ["desktop"]
 desktop = [
     "slint/accessibility",

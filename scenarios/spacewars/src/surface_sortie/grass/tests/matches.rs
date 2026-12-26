@@ -216,3 +216,57 @@ fn cut_on_one_planet_keeps_a_rooted_fragment_and_the_other_bed() {
     assert!(o.contacts >= 5);
     assert!(game.terrain_diagnostics().issues.is_empty());
 }
+
+#[cfg(feature = "plant-qualification")]
+#[test]
+fn dense_cut_pairs_use_the_same_ground_and_keep_one_clock() {
+    for mode in [None, Some(DirtMode::Round), Some(DirtMode::Angular)] {
+        let mut off = ordinary(42);
+        if let Some(mode) = mode {
+            off.enable_dirt_mode(mode);
+        }
+        let mut on = off.clone();
+        on.enable_match_plants();
+        let patch = &on.match_planting().unwrap().patches[1];
+        assert_eq!(
+            (patch.planet, patch.origin, patch.up),
+            (0, [36, 2], [0, -1])
+        );
+        let initial = off.terrain_diagnostics().occupied_cells;
+        for state in [&mut off, &mut on] {
+            assert!(state.queue_qualification_cut().is_err());
+            advance(state, 1800);
+            if let Some(o) = state.grass_observation() {
+                assert_eq!((o.tick, o.tissues.len()), (30, 42));
+            }
+            state.queue_qualification_cut().unwrap();
+            let mut replay = state.clone();
+            for player in [0, 1] {
+                let _ = SurfaceSortieScenario::player_frame(state, player);
+            }
+            SurfaceSortieScenario::step(state, &[], Duration::ZERO);
+            assert_eq!(state.terrain_diagnostics().pending_edits, 3);
+            advance(state, 120);
+            advance(&mut replay, 120);
+            assert_eq!(state.grass_observation(), replay.grass_observation());
+            let audit = state.terrain_diagnostics();
+            assert!(audit.issues.is_empty(), "{:?}", audit.issues);
+            assert_eq!(
+                initial,
+                audit.occupied_cells + audit.loose_cells as u64 + audit.removed_cells
+            );
+            assert_eq!(audit.pending_edits, 0);
+            assert!(audit.removed_cells + audit.loose_cells as u64 > 0);
+        }
+        assert_eq!(
+            off.terrain_diagnostics().occupied_cells,
+            on.terrain_diagnostics().occupied_cells
+        );
+        assert!(off.grass_profile().is_none() && off.world.grass_damage.is_none());
+        let p = on.grass_profile().unwrap();
+        assert_eq!((p.steps, p.batches, p.rejected_batches), (1920, 32, 0));
+        let o = on.grass_observation().unwrap();
+        assert_eq!((o.tick, o.stale_support), (32, 0));
+        assert!(o.severed > 0 && o.tissues.len() <= 42);
+    }
+}
