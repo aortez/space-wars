@@ -511,8 +511,7 @@ pub fn encode_tile_grid_observation(
 /// Extends [`encode_tile_grid_observation`] with up to `MAX_DYNAMIC_BOXES`
 /// dynamic moving/static solid AABBs (such as SMB1 moving platforms and
 /// elevators) so polar cells, depth rays, and nearest-surface readouts include
-/// dynamic platforms with their true relative velocities at zero overhead when
-/// `dynamic_solids` is empty.
+/// dynamic platforms with their true relative velocities without allocating.
 pub fn encode_tile_grid_with_boxes_observation(
     self_state: &NesSelfState,
     grid: &TileGrid,
@@ -773,7 +772,21 @@ pub fn encode_tile_grid_with_boxes_observation(
                 let mut t_cur = t_enter;
                 while c >= 0 && (c as usize) < grid.cols && r >= 0 && (r as usize) < grid.rows {
                     if ((grid.solid_rows[r as usize] >> (c as usize)) & 1) != 0 {
-                        best_t_bl = t_cur * tiles_to_bl;
+                        // Compute exact slab distance to the winning static tile using the same
+                        // local-space arithmetic as `encode_observation` so shared edges with
+                        // dynamic lifts resolve ties deterministically in favor of dynamic lifts.
+                        let tile_box = LocalBox {
+                            min_x: (c as f32 - gx0) * tiles_to_bl,
+                            min_y: (r as f32 - gy0) * tiles_to_bl,
+                            max_x: ((c + 1) as f32 - gx0) * tiles_to_bl,
+                            max_y: ((r + 1) as f32 - gy0) * tiles_to_bl,
+                            min_r: 0.0,
+                            max_r: DISTANCE_SCALE,
+                            rel_vx: static_rel_vx,
+                            rel_vy: static_rel_vy,
+                        };
+                        best_t_bl = ray_aabb_distance(inv_x, inv_y, &tile_box, DISTANCE_SCALE)
+                            .unwrap_or(t_cur * tiles_to_bl);
                         hit = true;
                         break;
                     }

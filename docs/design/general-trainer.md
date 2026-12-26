@@ -983,8 +983,9 @@ remote `engine-agent serve` hosting, Brain Inspector, lesion knockouts, and
 cross-body transfer tests. [#758](https://github.com/aortez/space-wars/issues/758)
 
 Each game implements `NesGameAdapter` (`crates/engine-agent/src/nes_training/`),
-stepping `engine-nes` at 60 Hz with ordinary NES controller buttons only (no
-RAM writes or game modifications). Headless training runs with
+stepping `engine-nes` at 60 Hz with ordinary NES controller buttons during
+gameplay (no game modifications; non-1-1 SMB1 starts only write SMB1's three
+level-select bytes during boot). Headless training runs with
 `VideoOutput::Disabled` and caches per-phase post-boot `RollbackSlot` snapshots
 for fast episode resets, while Training UI replay enables `VideoOutput::Enabled`
 and presents cropped native NES frames (`256×224`) alongside the Brain
@@ -1010,11 +1011,13 @@ Inspector polar view.
   (`$0704` / `$046B..$047C`), power-ups, coins, and flagpole/castle-axe goals
   (`$24`/`$25`/`$C5`) into `CreatureObservation`, mapping `move`/`jump`/`run`/`dive`
   onto D-pad Left/Right, A, B, and Down. Its 10-tier curriculum (`smb-1-1` through
-  `smb-full-game`) boots any of SMB1's 32 stages via title-screen world/area
-  selection (`$075F`/`$0760`/`$075C`, keeping `smb-1-1` and `smb-world-1` cold
-  booted) and progresses through 1-1, 1-2, 1-3, 1-4, the continuous World 1
-  gauntlet, underwater swimming (2-2/7-2), World 2, Worlds 3–5, Worlds 6–8, and
-  all 32 levels.
+  `smb-full-game`) boots any of SMB1's 32 stages via three boot-time RAM writes
+  (`$075F`/`$0760` on the title screen one frame before Start, and `$075C` right
+  after Start switches `$0770` to `1`; `smb-1-1` and `smb-world-1` boot
+  completely cold with zero RAM writes), drives all subsequent gameplay strictly
+  through NES controller inputs, disallows warp-pipe skips, and progresses
+  through 1-1, 1-2, 1-3, 1-4, the continuous World 1 gauntlet, underwater
+  swimming (2-2/7-2), World 2, Worlds 3–5, Worlds 6–8, and all 32 levels.
 - **Live scenario playback:** Saved or promoted C3 brains can drive the live
   `falling` and `nes` (SMB1) client scenarios via `SPACEWARS_FALLING_BRAIN` /
   `SPACEWARS_NES_BRAIN` or `Settings.creature_brains.{falling_brain,nes_brain}`,

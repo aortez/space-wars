@@ -447,22 +447,51 @@ fn smb_world1_gauntlet_tracks_all_four_levels_without_double_offset_or_warp_chee
     let p_clear = adapter.update_from_ram(&ram, 900);
     assert_eq!(p_clear.outcome, Some(ClockDuckOutcome::Exited));
 
-    // Warp-zone guard: jumping from 1-2 to World 4-1 via warp pipe counts as only 1 level clear,
-    // not completing the 4-level World 1 gauntlet.
+    // Warp-zone guard: jumping from 1-2 to World 3-1 via warp pipe immediately fails
+    // instead of crediting a clear or allowing 3-1/3-2 clears to complete SmbWorld1.
     let mut warp_ram = [0_u8; 0x800];
     warp_ram[0x000e] = 0x08;
     warp_ram[0x00b5] = 1;
     warp_ram[0x075a] = 2;
+    warp_ram[0x075f] = 0; // World 1-2
+    warp_ram[0x075c] = 1;
     warp_ram[0x0770] = 1;
     warp_ram[0x0772] = 3;
     let mut warp_adapter = SmbAdapter::new(NesSmbCoursePattern::SmbWorld1);
+    warp_adapter.reset_from_ram(&warp_ram);
     assert_eq!(warp_adapter.update_from_ram(&warp_ram, 1).outcome, None);
-    warp_ram[0x075f] = 3; // World 4-1 via warp
+    warp_ram[0x075f] = 2; // World 3-1 via warp pipe
     warp_ram[0x075c] = 0;
     assert_eq!(
         warp_adapter.update_from_ram(&warp_ram, 2).outcome,
-        None,
-        "warp jump must only credit one level, not complete SmbWorld1"
+        Some(ClockDuckOutcome::Fell),
+        "warp jump must disqualify SmbWorld1 immediately"
+    );
+    // Even subsequent flagpoles on 3-1 / 3-2 cannot turn a warped run into Exited.
+    warp_ram[0x000e] = 0x04;
+    assert_eq!(
+        warp_adapter.update_from_ram(&warp_ram, 3).outcome,
+        Some(ClockDuckOutcome::Fell)
+    );
+
+    // Standalone Smb1_2 also disallows warp pipes (must reach 1-2 flagpole instead).
+    let mut warp12_ram = [0_u8; 0x800];
+    warp12_ram[0x000e] = 0x08;
+    warp12_ram[0x00b5] = 1;
+    warp12_ram[0x075a] = 2;
+    warp12_ram[0x075f] = 0; // World 1-2
+    warp12_ram[0x075c] = 1;
+    warp12_ram[0x0770] = 1;
+    warp12_ram[0x0772] = 3;
+    let mut warp12 = SmbAdapter::new(NesSmbCoursePattern::Smb1_2);
+    warp12.reset_from_ram(&warp12_ram);
+    assert_eq!(warp12.update_from_ram(&warp12_ram, 1).outcome, None);
+    warp12_ram[0x075f] = 1; // World 2-1 via warp pipe
+    warp12_ram[0x075c] = 0;
+    assert_eq!(
+        warp12.update_from_ram(&warp12_ram, 2).outcome,
+        Some(ClockDuckOutcome::Fell),
+        "warp pipe in standalone Smb1_2 must fail rather than clear"
     );
 }
 
@@ -1237,12 +1266,96 @@ fn smb_maze_rewind_does_not_reset_stall_and_all_32_levels_map_cleanly() {
     assert_eq!(smb::level_area_slot(9, 1), None);
     assert_eq!(smb::level_area_slot(1, 5), None);
 
-    // Verify `SmbFullGame` covers all 32 distinct `(world, level)` starts across seeds 0..32.
+    // Verify `SmbFullGame` covers all 32 distinct `(world, level)` starts across sampled seeds.
     let mut seen = std::collections::BTreeSet::new();
-    for seed in 0..32_u64 {
+    for seed in 0..512_u64 {
         seen.insert(NesSmbCoursePattern::SmbFullGame.start_level(seed));
     }
     assert_eq!(seen.len(), 32);
+
+    // Verify mixed-pattern training & qualification generators reach all 32 levels
+    // (no parity lock between `seed % mix.len()` and `start_level(seed)`).
+    let all_mix: Vec<CoursePattern> = NesSmbCoursePattern::ALL
+        .iter()
+        .copied()
+        .map(CoursePattern::NesSmb)
+        .collect();
+    let mut train_levels = std::collections::BTreeSet::new();
+    let mut water_levels = std::collections::BTreeSet::new();
+    let mut w2_levels = std::collections::BTreeSet::new();
+    let mut mid_levels = std::collections::BTreeSet::new();
+    let mut late_levels = std::collections::BTreeSet::new();
+    for generation in 0..200_u64 {
+        for pair in
+            crate::creature_task::training_cases(CreatureTask::NesSmb, 7, generation, &all_mix, 10)
+                .unwrap()
+        {
+            let [CreatureCase::NesSmb(a), CreatureCase::NesSmb(b)] = pair else {
+                panic!("expected NesSmb cases");
+            };
+            assert_eq!(
+                a.start_level(),
+                b.start_level(),
+                "paired timing variants must play the exact same level"
+            );
+            let lvl = a.start_level();
+            train_levels.insert(lvl);
+            match a.pattern {
+                NesSmbCoursePattern::SmbWater => {
+                    water_levels.insert(lvl);
+                }
+                NesSmbCoursePattern::SmbWorld2 => {
+                    w2_levels.insert(lvl);
+                }
+                NesSmbCoursePattern::SmbMidGame => {
+                    mid_levels.insert(lvl);
+                }
+                NesSmbCoursePattern::SmbLateGame => {
+                    late_levels.insert(lvl);
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        train_levels.len(),
+        32,
+        "10-pattern training mix must cover all 32 starts"
+    );
+    assert_eq!(
+        water_levels.len(),
+        2,
+        "SmbWater in 10-pattern mix must cover both 2-2 and 7-2"
+    );
+    assert_eq!(
+        w2_levels.len(),
+        4,
+        "SmbWorld2 in 10-pattern mix must cover all 4 World 2 levels"
+    );
+    assert_eq!(
+        mid_levels.len(),
+        12,
+        "SmbMidGame in 10-pattern mix must cover all 12 Worlds 3–5 levels"
+    );
+    assert_eq!(
+        late_levels.len(),
+        12,
+        "SmbLateGame in 10-pattern mix must cover all 12 Worlds 6–8 levels"
+    );
+
+    let mut qual_levels = std::collections::BTreeSet::new();
+    for [a, _] in
+        crate::creature_task::qualification_cases(CreatureTask::NesSmb, 1, 2_000, &all_mix)
+    {
+        if let CreatureCase::NesSmb(c) = a {
+            qual_levels.insert(c.start_level());
+        }
+    }
+    assert_eq!(
+        qual_levels.len(),
+        32,
+        "qualification mix must cover all 32 starts"
+    );
 
     // Verify `TrainerConfig::nes_smb` scales to 100 pop, 4 islands, 6 cases/gen.
     let cfg = TrainerConfig::nes_smb(None);
@@ -1299,5 +1412,419 @@ fn smb_maze_rewind_does_not_reset_stall_and_all_32_levels_map_cleanly() {
     assert!(
         timed_out,
         "in-play castle maze rewind loop must time out via stall cutoff"
+    );
+}
+
+#[test]
+fn smb_4_4_maze_rewind_across_page_zero_keeps_honest_progress_and_vision() {
+    let mut ram = [0_u8; 0x800];
+    ram[0x000e] = 0x08;
+    ram[0x00b5] = 1;
+    ram[0x00ce] = 176;
+    ram[0x075a] = 2;
+    ram[0x075f] = 3; // World 4-4
+    ram[0x075c] = 3;
+    ram[0x0770] = 1;
+    ram[0x0772] = 3;
+
+    // Start at x = 40, advance to x = 1,018 (~1.91 checkpoints).
+    ram[0x006d] = 0;
+    ram[0x0086] = 40;
+    let mut adapter = SmbAdapter::new(NesSmbCoursePattern::SmbFullGame);
+    adapter.reset_from_ram(&ram);
+    let mut x = 40_u16;
+    for t in 1..=326_u64 {
+        x = (x + 3).min(1_018);
+        ram[0x006d] = (x >> 8) as u8;
+        ram[0x0086] = x as u8;
+        let p = adapter.update_from_ram(&ram, t);
+        assert_eq!(p.outcome, None);
+    }
+    let before_rewind = adapter.update_from_ram(&ram, 327);
+    assert_eq!(before_rewind.crossings, 1);
+
+    // `$C08C` subtracts 1,024 px: `1,018 -> 65,532` (page 0xFF, lo 0xFC), then walks across
+    // `65,535 -> 0 -> 194` while camera wraps `65,420 -> 65,424 -> 83`.
+    ram[0x006d] = 0xff;
+    ram[0x0086] = 0xfc;
+    let p_rewound = adapter.update_from_ram(&ram, 328);
+    assert_eq!(
+        p_rewound.crossings, 1,
+        "page-0 maze rewind must never jump to 127 checkpoints"
+    );
+    assert_eq!(p_rewound.outcome, None);
+
+    // At tick 329: Mario wrapped to `x = 0` while camera is still at `65,424` (`0xFF90`).
+    // Populate solid floor along row 12 in both ring pages and loader head at page 1 (`+23 cols`).
+    ram[0x006d] = 0x00;
+    ram[0x0086] = 0x00;
+    ram[0x071a] = 0xff;
+    ram[0x071c] = 0x90;
+    ram[0x0725] = 0x01;
+    ram[0x0726] = 0x00;
+    for page in 0..2 {
+        for col in 0..16 {
+            ram[0x0500 + page * (16 * 13) + 12 * 16 + col] = 0x54;
+        }
+    }
+    let mut obs = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 329, CreatureControls::default(), &mut obs)
+        .unwrap();
+    assert!(
+        obs.geometry.cells.iter().any(|c| c[1] > 0.0),
+        "polar cells must stay populated when Mario and camera straddle page 0"
+    );
+    assert!(
+        obs.geometry.rays.iter().any(|r| r[0] > 0.5),
+        "depth rays must stay populated when Mario and camera straddle page 0"
+    );
+
+    // Continuing forward from `x = 0` to `x = 194` stays below the pre-rewind anchor (`1,018`)
+    // and times out cleanly without inflating checkpoints.
+    let mut final_prog = p_rewound;
+    for step in 0..305_u16 {
+        let wx = step.min(194);
+        ram[0x006d] = (wx >> 8) as u8;
+        ram[0x0086] = wx as u8;
+        final_prog = adapter.update_from_ram(&ram, 330 + u64::from(step));
+        if final_prog.outcome.is_some() {
+            break;
+        }
+    }
+    assert_eq!(final_prog.outcome, Some(ClockDuckOutcome::TimedOut));
+    assert_eq!(final_prog.crossings, 1);
+}
+
+#[test]
+fn smb_small_elevators_emit_both_platforms_and_patrol_lift_tracks_both_directions() {
+    use engine_rapier::world::polar::policy::SPEED_SCALE;
+
+    let speed_norm = SPEED_SCALE * smb::SMB_BODY_LENGTH_PX;
+    let adapter = SmbAdapter::new(NesSmbCoursePattern::SmbWorld2);
+
+    // 1. Small elevator `$2C` at X=144, Y=0 (`y_hi=1`) has a second platform at `Y = 0 + 128 = 128`.
+    // Place Mario right above the second platform (feet at screen Y = 128 => `$00CE = 96`).
+    let mut ram = [0_u8; 0x800];
+    ram[0x000e] = 0x08;
+    ram[0x0086] = 152;
+    ram[0x00b5] = 1;
+    ram[0x00ce] = 96; // Small Mario center Y = 96 + 24 = 120 -> world Y = 120; lift top = 240 - 128 = 112 (8 px below!)
+    ram[0x0770] = 1;
+    ram[0x0772] = 3;
+
+    ram[0x000f] = 1;
+    ram[0x0016] = 0x2c;
+    ram[0x0087] = 144;
+    ram[0x00b6] = 1;
+    ram[0x00cf] = 0; // first platform at top (`y=0`), second at `y=128`!
+    ram[0x00a0] = 1; // moving down +1 px/frame = -60 px/s in world Y-up
+    ram[0x049a] = 5; // 32x13 lift
+
+    let mut obs = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 10, CreatureControls::default(), &mut obs)
+        .unwrap();
+    assert!(
+        obs.geometry.nearest[0] > 0.5,
+        "second `$2C` platform at y=128 must be visible"
+    );
+    let nearest_dist_px = obs.geometry.nearest[1]
+        * engine_rapier::world::polar::policy::DISTANCE_SCALE
+        * smb::SMB_BODY_LENGTH_PX;
+    assert!(
+        (nearest_dist_px - 8.0).abs() < 0.5,
+        "expected Mario 8 px above second `$2C` platform, got {nearest_dist_px} px"
+    );
+    assert!(
+        (obs.geometry.nearest[5] - (-60.0 / speed_norm)).abs() < 1e-4,
+        "expected -60 px/s vertical velocity on `$2C`, got {}",
+        obs.geometry.nearest[5] * speed_norm
+    );
+
+    // 2. Horizontal patrol lift `$28` with `$0058 = 0x08` (`30 px/s`):
+    // `$00A0 = 0x00` (bit 1 clear) moves WEST (`-30 px/s`); `$00A0 = 0x02` (bit 1 set) moves EAST (`+30 px/s`).
+    ram[0x0016] = 0x28;
+    ram[0x00cf] = 128;
+    ram[0x0058] = 0x08;
+    ram[0x00a0] = 0x00;
+    ram[0x049a] = 6; // 48x13 lift
+    adapter
+        .encode_ram_into(&ram, 11, CreatureControls::default(), &mut obs)
+        .unwrap();
+    assert!(
+        (obs.geometry.nearest[4] - (-30.0 / speed_norm)).abs() < 1e-4,
+        "expected -30 px/s westbound `$28` lift, got {}",
+        obs.geometry.nearest[4] * speed_norm
+    );
+    assert!(obs.geometry.nearest[5].abs() < 1e-5);
+
+    ram[0x00a0] = 0x02;
+    adapter
+        .encode_ram_into(&ram, 12, CreatureControls::default(), &mut obs)
+        .unwrap();
+    assert!(
+        (obs.geometry.nearest[4] - (30.0 / speed_norm)).abs() < 1e-4,
+        "expected +30 px/s eastbound `$28` lift, got {}",
+        obs.geometry.nearest[4] * speed_norm
+    );
+}
+
+#[test]
+fn smb_enemy_specific_velocities_held_hammers_and_water_speed_match_rom() {
+    use engine_rapier::world::polar::policy::SPEED_SCALE;
+
+    let speed_norm = SPEED_SCALE * smb::SMB_BODY_LENGTH_PX;
+    let adapter = SmbAdapter::new(NesSmbCoursePattern::SmbFullGame);
+
+    let find_only_hazard_vel = |ram: &[u8]| -> (f32, f32) {
+        let mut obs = CreatureObservation::default();
+        adapter
+            .encode_ram_into(ram, 20, CreatureControls::default(), &mut obs)
+            .unwrap();
+        let rows: Vec<_> = obs
+            .objects
+            .iter()
+            .filter(|r| r[0] > 0.5 && r[ObjectKind::OtherSolid as usize] > 0.5 && r[16] > 0.5)
+            .collect();
+        assert_eq!(rows.len(), 1, "expected exactly 1 hazard row");
+        // Object motion starts at index 7 (`rel_x=7, rel_y=8, rel_vx=9, rel_vy=10`).
+        (rows[0][9] * speed_norm, rows[0][10] * speed_norm)
+    };
+
+    let base_ram = || {
+        let mut ram = [0_u8; 0x800];
+        ram[0x000e] = 0x08;
+        ram[0x0086] = 64;
+        ram[0x00b5] = 1;
+        ram[0x00ce] = 176;
+        ram[0x0770] = 1;
+        ram[0x0772] = 3;
+        ram
+    };
+
+    // 1. Bowser flame `$15`: real `-75 px/s` normal (`-82.5` hard), `0` vy at target height,
+    // ignoring reused `$0058=$70` / `$00A0=$0A`.
+    let mut ram = base_ram();
+    ram[0x000f] = 1;
+    ram[0x0016] = 0x15;
+    ram[0x0087] = 140;
+    ram[0x00b6] = 1;
+    ram[0x00cf] = 0x80; // matches target `[0x90, 0x80, 0x70, 0x90][1]`
+    ram[0x0417] = 1;
+    ram[0x0058] = 0x70;
+    ram[0x00a0] = 0x0a;
+    let (vx, vy) = find_only_hazard_vel(&ram);
+    assert!(
+        (vx - (-75.0)).abs() < 1e-3 && vy.abs() < 1e-3,
+        "flame normal: ({vx}, {vy})"
+    );
+    ram[0x06cc] = 1; // hard mode
+    let (vx_h, _) = find_only_hazard_vel(&ram);
+    assert!((vx_h - (-82.5)).abs() < 1e-3, "flame hard: {vx_h}");
+
+    // 2. Bowser linked rear `$2D` (`active = 0x80 | 0`) copies front slot 0's `vy`,
+    // ignoring stale rear `$00A1 = 0x1A` (which previously decoded to `-1,560 px/s`).
+    let mut ram = base_ram();
+    ram[0x000f] = 1;
+    ram[0x0016] = 0x2d;
+    ram[0x0087] = 160;
+    ram[0x00b6] = 1;
+    ram[0x00cf] = 160;
+    ram[0x00a0] = 0; // front stationary vertically
+    ram[0x0365] = 0xff; // walking west -15 px/s
+    ram[0x0010] = 0x80; // rear linked to front slot 0
+    ram[0x0017] = 0x2d;
+    ram[0x0088] = 176;
+    ram[0x00b7] = 1;
+    ram[0x00d0] = 168;
+    ram[0x00a1] = 0x1a; // stale garbage byte on rear slot!
+    let mut obs = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 21, CreatureControls::default(), &mut obs)
+        .unwrap();
+    let bowser_rows: Vec<_> = obs
+        .objects
+        .iter()
+        .filter(|r| r[0] > 0.5 && r[ObjectKind::OtherSolid as usize] > 0.5 && r[16] > 0.5)
+        .collect();
+    assert_eq!(bowser_rows.len(), 2);
+    for row in bowser_rows {
+        assert!((row[9] * speed_norm - (-15.0)).abs() < 1e-3);
+        assert!(
+            (row[10] * speed_norm).abs() < 1e-3,
+            "rear Bowser must not read stale $00A1"
+        );
+    }
+
+    // 3. Bullet Bill `$33`: pure horizontal (`-90 px/s`), `vy = 0` despite `$00A0 = 1`.
+    let mut ram = base_ram();
+    ram[0x000f] = 1;
+    ram[0x0016] = 0x33;
+    ram[0x0087] = 150;
+    ram[0x00b6] = 1;
+    ram[0x00cf] = 168;
+    ram[0x0058] = 0xe8; // -24/16 px/frame = -90 px/s
+    ram[0x00a0] = 1;
+    let (vx, vy) = find_only_hazard_vel(&ram);
+    assert!(
+        (vx - (-90.0)).abs() < 1e-3 && vy.abs() < 1e-3,
+        "Bullet Bill: ({vx}, {vy})"
+    );
+
+    // 4. Blooper `$07`: lunging west (`motion=1, force=1, facing=2, phase=0` -> `(-60, +60) px/s`),
+    // then floating down (`phase=2` -> `(0, -30) px/s`).
+    let mut ram = base_ram();
+    ram[0x000f] = 1;
+    ram[0x0016] = 0x07;
+    ram[0x0087] = 140;
+    ram[0x00b6] = 1;
+    ram[0x00cf] = 120;
+    ram[0x0046] = 2; // west
+    ram[0x0058] = 1;
+    ram[0x0434] = 1;
+    ram[0x00a0] = 0;
+    let (vx, vy) = find_only_hazard_vel(&ram);
+    assert!(
+        (vx - (-60.0)).abs() < 1e-3 && (vy - 60.0).abs() < 1e-3,
+        "Blooper lunge: ({vx}, {vy})"
+    );
+    ram[0x00a0] = 2; // float down
+    let (vx2, vy2) = find_only_hazard_vel(&ram);
+    assert!(
+        vx2.abs() < 1e-3 && (vy2 - (-30.0)).abs() < 1e-3,
+        "Blooper sink: ({vx2}, {vy2})"
+    );
+
+    // 5. Held hammer (`$002A = 0x8F`) must NOT emit as flying hazard; released (`0x81`) MUST.
+    let mut ram = base_ram();
+    ram[0x002a] = 0x8f; // carried in wind-up
+    ram[0x0093] = 120;
+    ram[0x00c2] = 1;
+    ram[0x00db] = 150;
+    ram[0x0064] = 0x70; // uninitialized garbage speed
+    adapter
+        .encode_ram_into(&ram, 22, CreatureControls::default(), &mut obs)
+        .unwrap();
+    assert!(
+        obs.objects.iter().all(|r| r[0] < 0.5),
+        "carried wind-up hammer ($8F) must not emit as a flying hazard"
+    );
+    ram[0x002a] = 0x81; // released
+    ram[0x0064] = 0xf0; // -16/16 = -60 px/s
+    ram[0x00ac] = 0xfe; // -2 px/frame down = +120 px/s up
+    let (hvx, hvy) = find_only_hazard_vel(&ram);
+    assert!((hvx - (-60.0)).abs() < 1e-3 && (hvy - 120.0).abs() < 1e-3);
+
+    // 6. Underwater top speed (`$0704 = 1`) must match live `90 px/s` (`$0057 = $18`).
+    let mut water_ram = base_ram();
+    water_ram[0x0704] = 1;
+    adapter
+        .encode_ram_into(&water_ram, 23, CreatureControls::default(), &mut obs)
+        .unwrap();
+    assert!(
+        (obs.self_goal[22] - (90.0 / speed_norm)).abs() < 1e-4,
+        "expected underwater top_speed=90 px/s, got {}",
+        obs.self_goal[22] * speed_norm
+    );
+}
+
+#[test]
+fn tile_grid_with_dynamic_boxes_matches_reference_on_shared_top_edge() {
+    use super::polar::{
+        MAX_TILE_GRID_ROWS, NesSelfState, SolidBox, TileGrid, encode_observation,
+        encode_tile_grid_with_boxes_observation,
+    };
+    use engine_core::Vec2;
+
+    // Exact shared-top-edge case: static tile [112,128]x[48,64] + moving lift [104,136]x[51,64].
+    let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
+    solid_rows[3] = 1_u32 << 7; // col 7 -> [112,128], row 3 -> [48,64]
+    let grid = TileGrid {
+        origin_x: 0.0,
+        origin_y: 0.0,
+        tile_size: 16.0,
+        cols: 16,
+        rows: 8,
+        solid_rows,
+    };
+    let lift = SolidBox {
+        min_x: 104.0,
+        min_y: 51.0,
+        max_x: 136.0,
+        max_y: 64.0,
+        vx: 0.0,
+        vy: -60.0,
+    };
+    let all_boxes = [
+        SolidBox {
+            min_x: 112.0,
+            min_y: 48.0,
+            max_x: 128.0,
+            max_y: 64.0,
+            vx: 0.0,
+            vy: 0.0,
+        },
+        lift,
+    ];
+    let state = NesSelfState {
+        origin: Vec2::new(120.0, 86.0),
+        velocity: Vec2::new(90.0, -5.0),
+        goal: Vec2::new(240.0, 86.0),
+        goal_velocity: Vec2::ZERO,
+        gravity: Vec2::new(0.0, -512.0),
+        remaining_seconds: 100.0,
+        health_fraction: 0.5,
+        grounded: false,
+        energy_fraction: 1.0,
+        body_length: 16.0,
+        width: 14.0,
+        height: 16.0,
+        top_speed: 150.0,
+        jump_height: 68.0,
+        can_run: true,
+        can_dive: true,
+        prev_controls: CreatureControls::default(),
+    };
+    let mut obs_ref = CreatureObservation::default();
+    let mut obs_fast = CreatureObservation::default();
+    encode_observation(&state, &all_boxes, &[], &mut obs_ref).unwrap();
+    encode_tile_grid_with_boxes_observation(&state, &grid, &[lift], &[], &mut obs_fast).unwrap();
+    for (i, (r_ref, r_fast)) in obs_ref
+        .geometry
+        .rays
+        .iter()
+        .zip(obs_fast.geometry.rays.iter())
+        .enumerate()
+    {
+        for c in 0..4 {
+            assert!(
+                (r_ref[c] - r_fast[c]).abs() < 1e-4,
+                "shared-edge ray {i} ch {c} mismatch: ref={} fast={}",
+                r_ref[c],
+                r_fast[c]
+            );
+        }
+    }
+}
+
+#[test]
+fn smb_progress_percent_accounts_for_world1_review_slot() {
+    use crate::remote::catalog::continuous_progress_percent_from_terms;
+
+    // Tier 5 (6 cases) always includes 1 SmbWorld1 review slot (25 legs) + 5 single-stage slots (6.25 legs),
+    // averaging 9.375 legs/visit rather than 6.25 so half a World 1 review does not inflate progress to 33.3%.
+    let t5_pct = continuous_progress_percent_from_terms(
+        CreatureTask::NesSmb,
+        6,
+        Some(5),
+        &[CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1)],
+        true,
+        [0.0, 12.5, 0.0, 0.0, 0.0, 1500.0],
+        0.95,
+    );
+    assert!(
+        t5_pct < 23.0,
+        "T5 batch with 12.5 review checkpoints must reflect World 1 review weighting (~22.2%), got {t5_pct:.2}%"
     );
 }
