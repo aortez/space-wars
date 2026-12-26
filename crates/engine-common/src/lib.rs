@@ -3371,81 +3371,223 @@ pub enum NesSmbCoursePattern {
     #[default]
     #[serde(rename = "smb-1-1")]
     Smb1_1,
-    /// Tier 1: World 1-1 speed clear (40s budget, tighter 3s stall cutoff).
-    #[serde(rename = "smb-1-1-speed")]
-    Smb1_1Speed,
-    /// Tier 2: World 1-1 through World 1-2 continuation (80s budget).
+    /// Tier 1: World 1-2 underground, pipes & vertical elevators (60s budget).
     #[serde(rename = "smb-1-2")]
     Smb1_2,
+    /// Tier 2: World 1-3 treetops, wide gaps & moving platforms (60s budget).
+    #[serde(rename = "smb-1-3")]
+    Smb1_3,
+    /// Tier 3: World 1-4 castle, firebars, lava, Bowser & axe (60s budget).
+    #[serde(rename = "smb-1-4")]
+    Smb1_4,
+    /// Tier 4: Continuous cold-boot World 1 gauntlet (1-1 → 1-4, 180s budget).
+    #[serde(rename = "smb-world-1")]
+    SmbWorld1,
+    /// Tier 5: Underwater swimming levels (2-2 & 7-2: Bloopers, Cheep-Cheeps, whirlpools, 80s).
+    #[serde(rename = "smb-water")]
+    SmbWater,
+    /// Tier 6: World 2 mix (2-1..2-4: springs, water, flying Cheep-Cheeps, castle lifts, 75s).
+    #[serde(rename = "smb-world-2")]
+    SmbWorld2,
+    /// Tier 7: Worlds 3–5 mix (3-1..5-4: Hammer Bros, Lakitu, Bullet Bills, 4-4 maze, 80s).
+    #[serde(rename = "smb-mid-game")]
+    SmbMidGame,
+    /// Tier 8: Worlds 6–8 mix (6-1..8-4: fast narrow lifts, 12-ball firebars, 7-4/8-4 mazes, 90s).
+    #[serde(rename = "smb-late-game")]
+    SmbLateGame,
+    /// Tier 9: Full-game mastery across all 32 starts (Worlds 1–8, 120s budget).
+    #[serde(rename = "smb-full-game")]
+    SmbFullGame,
 }
 
 impl NesSmbCoursePattern {
-    pub const CURRICULUM: [Self; 3] = [Self::Smb1_1, Self::Smb1_1Speed, Self::Smb1_2];
+    pub const CURRICULUM: [Self; 10] = [
+        Self::Smb1_1,
+        Self::Smb1_2,
+        Self::Smb1_3,
+        Self::Smb1_4,
+        Self::SmbWorld1,
+        Self::SmbWater,
+        Self::SmbWorld2,
+        Self::SmbMidGame,
+        Self::SmbLateGame,
+        Self::SmbFullGame,
+    ];
 
-    pub const ALL: [Self; 3] = Self::CURRICULUM;
+    pub const ALL: [Self; 10] = Self::CURRICULUM;
 
     pub const fn tier(self) -> u8 {
         match self {
             Self::Smb1_1 => 0,
-            Self::Smb1_1Speed => 1,
-            Self::Smb1_2 => 2,
+            Self::Smb1_2 => 1,
+            Self::Smb1_3 => 2,
+            Self::Smb1_4 => 3,
+            Self::SmbWorld1 => 4,
+            Self::SmbWater => 5,
+            Self::SmbWorld2 => 6,
+            Self::SmbMidGame => 7,
+            Self::SmbLateGame => 8,
+            Self::SmbFullGame => 9,
         }
     }
 
     pub const fn from_tier(tier: u8) -> Option<Self> {
         match tier {
             0 => Some(Self::Smb1_1),
-            1 => Some(Self::Smb1_1Speed),
-            2 => Some(Self::Smb1_2),
+            1 => Some(Self::Smb1_2),
+            2 => Some(Self::Smb1_3),
+            3 => Some(Self::Smb1_4),
+            4 => Some(Self::SmbWorld1),
+            5 => Some(Self::SmbWater),
+            6 => Some(Self::SmbWorld2),
+            7 => Some(Self::SmbMidGame),
+            8 => Some(Self::SmbLateGame),
+            9 => Some(Self::SmbFullGame),
             _ => None,
+        }
+    }
+
+    /// 1-based `(world, level)` (`1..=8`, `1..=4`) booted for this tier and case seed.
+    pub const fn start_level(self, seed: u64) -> (u8, u8) {
+        match self {
+            Self::Smb1_1 | Self::SmbWorld1 => (1, 1),
+            Self::Smb1_2 => (1, 2),
+            Self::Smb1_3 => (1, 3),
+            Self::Smb1_4 => (1, 4),
+            Self::SmbWater => {
+                if (seed & 1) == 0 {
+                    (2, 2)
+                } else {
+                    (7, 2)
+                }
+            }
+            Self::SmbWorld2 => (2, (seed % 4) as u8 + 1),
+            Self::SmbMidGame => {
+                let idx = (seed % 12) as u8;
+                (3 + idx / 4, (idx % 4) + 1)
+            }
+            Self::SmbLateGame => {
+                let idx = (seed % 12) as u8;
+                (6 + idx / 4, (idx % 4) + 1)
+            }
+            Self::SmbFullGame => {
+                let idx = (seed % 32) as u8;
+                (1 + idx / 4, (idx % 4) + 1)
+            }
+        }
+    }
+
+    /// True when this tier samples across multiple starting levels by case seed.
+    pub const fn has_multiple_levels(self) -> bool {
+        matches!(
+            self,
+            Self::SmbWater
+                | Self::SmbWorld2
+                | Self::SmbMidGame
+                | Self::SmbLateGame
+                | Self::SmbFullGame
+        )
+    }
+
+    /// Number of consecutive levels Mario must clear to finish an episode on this tier.
+    pub const fn levels_to_clear(self) -> u8 {
+        match self {
+            Self::SmbWorld1 => 4,
+            Self::Smb1_1
+            | Self::Smb1_2
+            | Self::Smb1_3
+            | Self::Smb1_4
+            | Self::SmbWater
+            | Self::SmbWorld2
+            | Self::SmbMidGame
+            | Self::SmbLateGame
+            | Self::SmbFullGame => 1,
         }
     }
 
     pub const fn visit_ticks(self) -> u64 {
         match self {
-            Self::Smb1_1 => 3_600,
-            Self::Smb1_1Speed => 2_400,
-            Self::Smb1_2 => 4_800,
+            Self::Smb1_1 | Self::Smb1_2 | Self::Smb1_3 | Self::Smb1_4 => 3_600,
+            Self::SmbWorld1 => 10_800,
+            Self::SmbWater | Self::SmbMidGame => 4_800,
+            Self::SmbWorld2 => 4_500,
+            Self::SmbLateGame => 5_400,
+            Self::SmbFullGame => 7_200,
         }
     }
 
     pub const fn stall_ticks(self) -> u64 {
         match self {
             Self::Smb1_1 => 240,
-            Self::Smb1_1Speed => 180,
-            Self::Smb1_2 => 240,
+            Self::Smb1_2
+            | Self::Smb1_3
+            | Self::Smb1_4
+            | Self::SmbWorld1
+            | Self::SmbWater
+            | Self::SmbWorld2
+            | Self::SmbMidGame
+            | Self::SmbLateGame
+            | Self::SmbFullGame => 300,
         }
     }
 
     pub const fn slug(self) -> &'static str {
         match self {
             Self::Smb1_1 => "smb-1-1",
-            Self::Smb1_1Speed => "smb-1-1-speed",
             Self::Smb1_2 => "smb-1-2",
+            Self::Smb1_3 => "smb-1-3",
+            Self::Smb1_4 => "smb-1-4",
+            Self::SmbWorld1 => "smb-world-1",
+            Self::SmbWater => "smb-water",
+            Self::SmbWorld2 => "smb-world-2",
+            Self::SmbMidGame => "smb-mid-game",
+            Self::SmbLateGame => "smb-late-game",
+            Self::SmbFullGame => "smb-full-game",
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Smb1_1 => "SMB 1-1 (T0)",
-            Self::Smb1_1Speed => "SMB 1-1 Speed (T1)",
-            Self::Smb1_2 => "SMB 1-1→1-2 (T2)",
+            Self::Smb1_2 => "SMB 1-2 (T1)",
+            Self::Smb1_3 => "SMB 1-3 (T2)",
+            Self::Smb1_4 => "SMB 1-4 (T3)",
+            Self::SmbWorld1 => "SMB World 1 (T4)",
+            Self::SmbWater => "SMB Water (T5)",
+            Self::SmbWorld2 => "SMB World 2 (T6)",
+            Self::SmbMidGame => "SMB Worlds 3–5 (T7)",
+            Self::SmbLateGame => "SMB Worlds 6–8 (T8)",
+            Self::SmbFullGame => "SMB Full Game (T9)",
         }
     }
 
     pub const fn short_label(self) -> &'static str {
         match self {
             Self::Smb1_1 => "1-1",
-            Self::Smb1_1Speed => "1-1 Fast",
-            Self::Smb1_2 => "1-1→1-2",
+            Self::Smb1_2 => "1-2",
+            Self::Smb1_3 => "1-3",
+            Self::Smb1_4 => "1-4",
+            Self::SmbWorld1 => "W1",
+            Self::SmbWater => "Water",
+            Self::SmbWorld2 => "W2",
+            Self::SmbMidGame => "W3-5",
+            Self::SmbLateGame => "W6-8",
+            Self::SmbFullGame => "Full",
         }
     }
 
     pub fn parse_slug(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "smb-1-1" | "smb_1_1" | "1-1" | "w1-1" => Some(Self::Smb1_1),
-            "smb-1-1-speed" | "smb_1_1_speed" | "1-1-speed" => Some(Self::Smb1_1Speed),
             "smb-1-2" | "smb_1_2" | "1-2" | "w1-2" => Some(Self::Smb1_2),
+            "smb-1-3" | "smb_1_3" | "1-3" | "w1-3" => Some(Self::Smb1_3),
+            "smb-1-4" | "smb_1_4" | "1-4" | "w1-4" => Some(Self::Smb1_4),
+            "smb-world-1" | "smb_world_1" | "world-1" | "w1" => Some(Self::SmbWorld1),
+            "smb-water" | "smb_water" | "water" => Some(Self::SmbWater),
+            "smb-world-2" | "smb_world_2" | "world-2" | "w2" => Some(Self::SmbWorld2),
+            "smb-mid-game" | "smb_mid_game" | "mid-game" | "w3-5" => Some(Self::SmbMidGame),
+            "smb-late-game" | "smb_late_game" | "late-game" | "w6-8" => Some(Self::SmbLateGame),
+            "smb-full-game" | "smb_full_game" | "full-game" | "full" => Some(Self::SmbFullGame),
             _ => None,
         }
     }

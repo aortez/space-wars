@@ -1387,7 +1387,14 @@ impl Playback {
             engine_common::CoursePattern::SpacelingFlat(p) => p.label().to_owned(),
             engine_common::CoursePattern::SpacelingPlanet(p) => p.label().to_owned(),
             engine_common::CoursePattern::NesFalling(p) => p.label().to_owned(),
-            engine_common::CoursePattern::NesSmb(p) => p.label().to_owned(),
+            engine_common::CoursePattern::NesSmb(p) => {
+                let (w, l) = p.start_level(case.seed());
+                if p.has_multiple_levels() {
+                    format!("{} · W{w}-{l}", p.label())
+                } else {
+                    p.label().to_owned()
+                }
+            }
         };
         (
             id,

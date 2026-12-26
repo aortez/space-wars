@@ -272,11 +272,17 @@ fn smb_synthetic_ram_encoder_projects_tiles_enemies_powerup_and_flagpole() {
             .any(|r| r[0] > 0.5 && r[ObjectKind::OtherSolid as usize] > 0.5 && r[16] > 0.5)
     );
 
-    // Verify hidden block classification stays empty.
+    // Verify ROM `$DF96` / `$DEBD` classification.
     assert_eq!(smb::classify_metatile(0x5f), SmbTileKind::Empty);
+    assert_eq!(smb::classify_metatile(0x60), SmbTileKind::Empty);
     assert_eq!(smb::classify_metatile(0x54), SmbTileKind::Solid);
+    assert_eq!(smb::classify_metatile(0x67), SmbTileKind::Solid);
+    assert_eq!(smb::classify_metatile(0x26), SmbTileKind::Empty);
+    assert_eq!(smb::classify_metatile(0x6e), SmbTileKind::Empty);
     assert_eq!(smb::classify_metatile(0xc2), SmbTileKind::Coin);
-    assert_eq!(smb::classify_metatile(0x24), SmbTileKind::Flagpole);
+    assert_eq!(smb::classify_metatile(0xc3), SmbTileKind::Coin);
+    assert_eq!(smb::classify_metatile(0x24), SmbTileKind::Goal);
+    assert_eq!(smb::classify_metatile(0xc5), SmbTileKind::Goal);
 
     // Verify C3Genome runs cleanly on SMB observation.
     let genome = C3Genome::random(21, 0);
@@ -308,13 +314,22 @@ fn smb_progress_tracks_distance_stall_death_and_flagpole_clear() {
     assert_eq!(p1.crossings, 1);
     assert!(p1.crossing_milli > 0);
 
-    // Touch flagpole ($001d = 3) -> Exited!
+    // Climbing a vine sets `$001d = 3` while `$000e` stays `0x08` -> must NOT clear!
     ram[0x001d] = 3;
+    let p_vine = adapter.update_from_ram(&ram, 90);
+    assert_eq!(
+        p_vine.outcome, None,
+        "vine climb ($001d=3, $000e=0x08) must not falsely clear the level"
+    );
+
+    // Touch flagpole (`$000e = 0x04`, `$001d = 3`) -> Exited!
+    ram[0x000e] = 0x04;
     let p_clear = adapter.update_from_ram(&ram, 120);
     assert_eq!(p_clear.outcome, Some(ClockDuckOutcome::Exited));
 
     // Separate run: fall into pit ($00b5 = 2) -> Fell!
     let mut pit_adapter = SmbAdapter::new(NesSmbCoursePattern::Smb1_1);
+    ram[0x000e] = 0x08;
     ram[0x001d] = 0;
     ram[0x00b5] = 2;
     let p_dead = pit_adapter.update_from_ram(&ram, 90);
@@ -336,7 +351,7 @@ fn smb_progress_tracks_distance_stall_death_and_flagpole_clear() {
 }
 
 #[test]
-fn smb_tier2_survives_level_transition_and_tracks_075c_without_double_offset() {
+fn smb_world1_gauntlet_tracks_all_four_levels_without_double_offset_or_warp_cheese() {
     let mut ram = [0_u8; 0x800];
     ram[0x000e] = 0x08;
     ram[0x006d] = 0;
@@ -349,7 +364,7 @@ fn smb_tier2_survives_level_transition_and_tracks_075c_without_double_offset() {
     ram[0x0770] = 1;
     ram[0x0772] = 3;
 
-    let mut adapter = SmbAdapter::new(NesSmbCoursePattern::Smb1_2);
+    let mut adapter = SmbAdapter::new(NesSmbCoursePattern::SmbWorld1);
     let _ = adapter.update_from_ram(&ram, 1);
 
     // Reach end of World 1-1 (`x = 3160`).
@@ -359,14 +374,14 @@ fn smb_tier2_survives_level_transition_and_tracks_075c_without_double_offset() {
     assert_eq!(p_end_1_1.outcome, None);
 
     // Simulate 400 frames of flagpole slide, castle walk, and World 1-2 title card
-    // (exceeding the 240-frame stall threshold while `is_ram_gameplay_active` is false).
+    // (exceeding the 300-frame stall threshold while `is_ram_gameplay_active` is false).
     ram[0x000e] = 0x04;
     ram[0x001d] = 3;
     for t in 101..=350 {
         let p = adapter.update_from_ram(&ram, t);
         assert_eq!(
             p.outcome, None,
-            "Smb1_2 must not clear or stall during 1-1 flagpole/castle"
+            "SmbWorld1 must not clear or stall during 1-1 flagpole/castle"
         );
     }
 
@@ -381,7 +396,7 @@ fn smb_tier2_survives_level_transition_and_tracks_075c_without_double_offset() {
         let p = adapter.update_from_ram(&ram, t);
         assert_eq!(
             p.outcome, None,
-            "Smb1_2 must not stall during 1-2 title card"
+            "SmbWorld1 must not stall during 1-2 title card"
         );
     }
 
@@ -406,14 +421,56 @@ fn smb_tier2_survives_level_transition_and_tracks_075c_without_double_offset() {
     assert_eq!(p_in_1_2.outcome, None);
     assert_eq!(p_in_1_2.crossings, 7);
 
-    // Touch World 1-2 flagpole -> Exited!
-    ram[0x001d] = 3;
-    let p_clear = adapter.update_from_ram(&ram, 700);
+    // Clear 1-2 (level 2/4) -> still ongoing.
+    ram[0x000e] = 0x04;
+    assert_eq!(adapter.update_from_ram(&ram, 700).outcome, None);
+    // Advance to 1-3 and clear (level 3/4) -> still ongoing.
+    ram[0x0772] = 0;
+    ram[0x075c] = 2;
+    ram[0x0760] = 3;
+    assert_eq!(adapter.update_from_ram(&ram, 750).outcome, None);
+    ram[0x0772] = 3;
+    ram[0x000e] = 0x08;
+    assert_eq!(adapter.update_from_ram(&ram, 760).outcome, None);
+    ram[0x000e] = 0x04;
+    assert_eq!(adapter.update_from_ram(&ram, 800).outcome, None);
+
+    // Advance to 1-4 castle and touch castle axe (`$0770 = 2`) -> Exited (4/4)!
+    ram[0x0772] = 0;
+    ram[0x075c] = 3;
+    ram[0x0760] = 4;
+    assert_eq!(adapter.update_from_ram(&ram, 850).outcome, None);
+    ram[0x0772] = 3;
+    ram[0x000e] = 0x08;
+    assert_eq!(adapter.update_from_ram(&ram, 860).outcome, None);
+    ram[0x0770] = 2; // Victory / castle axe
+    let p_clear = adapter.update_from_ram(&ram, 900);
     assert_eq!(p_clear.outcome, Some(ClockDuckOutcome::Exited));
+
+    // Warp-zone guard: jumping from 1-2 to World 4-1 via warp pipe counts as only 1 level clear,
+    // not completing the 4-level World 1 gauntlet.
+    let mut warp_ram = [0_u8; 0x800];
+    warp_ram[0x000e] = 0x08;
+    warp_ram[0x00b5] = 1;
+    warp_ram[0x075a] = 2;
+    warp_ram[0x0770] = 1;
+    warp_ram[0x0772] = 3;
+    let mut warp_adapter = SmbAdapter::new(NesSmbCoursePattern::SmbWorld1);
+    assert_eq!(warp_adapter.update_from_ram(&warp_ram, 1).outcome, None);
+    warp_ram[0x075f] = 3; // World 4-1 via warp
+    warp_ram[0x075c] = 0;
+    assert_eq!(
+        warp_adapter.update_from_ram(&warp_ram, 2).outcome,
+        None,
+        "warp jump must only credit one level, not complete SmbWorld1"
+    );
 }
+
+static ROM_SLOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn smb_controls_and_case_serde_and_rom_detection_work() {
+    let _rom_guard = ROM_SLOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let buttons = SmbAdapter::controls_to_nes_buttons(CreatureControls {
         move_milli: 800,
         jump: true,
@@ -705,10 +762,10 @@ fn smb_encoder_ignores_stale_ring_buffer_columns_and_non_hazard_flags() {
     SmbAdapter::new(NesSmbCoursePattern::Smb1_1)
         .encode_ram_into(&ram, 390, CreatureControls::default(), &mut obs_t0)
         .unwrap();
-    SmbAdapter::new(NesSmbCoursePattern::Smb1_1Speed)
+    SmbAdapter::new(NesSmbCoursePattern::Smb1_4)
         .encode_ram_into(&ram, 390, CreatureControls::default(), &mut obs_t1)
         .unwrap();
-    SmbAdapter::new(NesSmbCoursePattern::Smb1_2)
+    SmbAdapter::new(NesSmbCoursePattern::SmbWorld1)
         .encode_ram_into(&ram, 390, CreatureControls::default(), &mut obs_t2)
         .unwrap();
     assert_eq!(obs_t0, obs_t1);
@@ -762,6 +819,7 @@ fn smb_bonus_room_reload_resets_stall_anchor_without_double_scoring() {
 
 #[test]
 fn smb_catalog_scan_preserves_registered_rom_and_override_replaces_stale_path() {
+    let _rom_guard = ROM_SLOT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
 
     // Build two distinct valid NROM cartridges: synthetic 32K SMB1 vs 16K non-SMB.
@@ -897,18 +955,349 @@ fn nes_progress_percent_avoids_falling_double_count_and_scales_smb1_2() {
         "10s on 30s Falling tier must report ~33.3%, got {falling_partial:.2}%"
     );
 
-    // SMB1-2 (two levels, ~12.5 checkpoints), 1 case reaching start of 1-2 (6.25 checkpoints, 0 exits) -> ~50%.
-    let smb12_pct = continuous_progress_percent_from_terms(
+    // SMB World 1 gauntlet (4 levels, ~25 checkpoints), 1 case clearing 2 levels (12.5 checkpoints, 0 exits) -> ~50%.
+    let smb_w1_pct = continuous_progress_percent_from_terms(
         CreatureTask::NesSmb,
         1,
-        Some(2),
-        &[CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_2)],
+        Some(4),
+        &[CoursePattern::NesSmb(NesSmbCoursePattern::SmbWorld1)],
         true,
-        [0.0, 6.0, 0.0, 0.0, 250.0, 1500.0],
+        [0.0, 12.0, 0.0, 0.0, 500.0, 3000.0],
         1.0,
     );
     assert!(
-        (smb12_pct - 50.0).abs() < 0.5,
-        "SMB1-2 reaching level 1-2 with 0 exits must report ~50%, got {smb12_pct:.2}%"
+        (smb_w1_pct - 50.0).abs() < 0.5,
+        "SmbWorld1 halfway through World 1 with 0 exits must report ~50%, got {smb_w1_pct:.2}%"
+    );
+}
+
+#[test]
+fn tile_grid_with_dynamic_boxes_matches_full_box_encoder() {
+    use super::polar::{
+        MAX_TILE_GRID_ROWS, NesSelfState, SolidBox, TileGrid, encode_observation,
+        encode_tile_grid_with_boxes_observation,
+    };
+    use engine_core::Vec2;
+
+    // Static ground row + a horizontal moving lift + a vertical elevator.
+    let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
+    let mut all_boxes = Vec::new();
+    for c in 0..8 {
+        if c == 3 || c == 4 {
+            continue; // pit under the moving lift
+        }
+        solid_rows[0] |= 1_u32 << c;
+        all_boxes.push(SolidBox {
+            min_x: c as f32 * 16.0,
+            min_y: 0.0,
+            max_x: (c + 1) as f32 * 16.0,
+            max_y: 16.0,
+            vx: 0.0,
+            vy: 0.0,
+        });
+    }
+    let dynamic_lifts = [
+        SolidBox {
+            min_x: 44.0,
+            min_y: 28.0,
+            max_x: 92.0,
+            max_y: 41.0,
+            vx: 45.0,
+            vy: 0.0,
+        },
+        SolidBox {
+            min_x: 100.0,
+            min_y: 52.0,
+            max_x: 132.0,
+            max_y: 65.0,
+            vx: 0.0,
+            vy: -30.0,
+        },
+    ];
+    all_boxes.extend_from_slice(&dynamic_lifts);
+    let grid = TileGrid {
+        origin_x: 0.0,
+        origin_y: 0.0,
+        tile_size: 16.0,
+        cols: 8,
+        rows: 6,
+        solid_rows,
+    };
+    let state = NesSelfState {
+        origin: Vec2::new(62.0, 56.0),
+        velocity: Vec2::new(20.0, -5.0),
+        goal: Vec2::new(200.0, 56.0),
+        goal_velocity: Vec2::ZERO,
+        gravity: Vec2::new(0.0, -512.0),
+        remaining_seconds: 120.0,
+        health_fraction: 0.5,
+        grounded: false,
+        energy_fraction: 1.0,
+        body_length: 16.0,
+        width: 14.0,
+        height: 16.0,
+        top_speed: 150.0,
+        jump_height: 68.0,
+        can_run: true,
+        can_dive: true,
+        prev_controls: CreatureControls::default(),
+    };
+    let mut obs_ref = CreatureObservation::default();
+    let mut obs_fast = CreatureObservation::default();
+    encode_observation(&state, &all_boxes, &[], &mut obs_ref).unwrap();
+    encode_tile_grid_with_boxes_observation(&state, &grid, &dynamic_lifts, &[], &mut obs_fast)
+        .unwrap();
+
+    assert_eq!(obs_ref.geometry.cells, obs_fast.geometry.cells);
+    for (i, (r_ref, r_fast)) in obs_ref
+        .geometry
+        .rays
+        .iter()
+        .zip(obs_fast.geometry.rays.iter())
+        .enumerate()
+    {
+        for c in 0..4 {
+            assert!(
+                (r_ref[c] - r_fast[c]).abs() < 1e-4,
+                "ray {i} channel {c} mismatch: ref={} fast={}",
+                r_ref[c],
+                r_fast[c]
+            );
+        }
+    }
+    for c in 0..6 {
+        assert!(
+            (obs_ref.geometry.nearest[c] - obs_fast.geometry.nearest[c]).abs() < 1e-4,
+            "nearest channel {c} mismatch: ref={} fast={}",
+            obs_ref.geometry.nearest[c],
+            obs_fast.geometry.nearest[c]
+        );
+    }
+    // Nearest surface must be the horizontal moving lift right underneath Mario, carrying its +45 vx.
+    assert!(obs_fast.geometry.nearest[0] > 0.5);
+    assert!(
+        obs_fast.geometry.nearest[4] > 0.0,
+        "expected positive relative vx from moving lift"
+    );
+}
+
+#[test]
+fn smb_full_game_mechanics_lifts_firebars_bullets_bowser_hammers_water_and_axe() {
+    let mut ram = [0_u8; 0x800];
+    ram[0x000e] = 0x08;
+    ram[0x006d] = 0;
+    ram[0x0086] = 64; // Mario world X = 72, Y = 176 -> world center Y = 40
+    ram[0x00b5] = 1;
+    ram[0x00ce] = 176;
+    ram[0x071a] = 0;
+    ram[0x071c] = 0;
+    ram[0x0725] = 1; // loader head at col 16 (full visible screen fresh)
+    ram[0x0726] = 0;
+    ram[0x0770] = 1;
+    ram[0x0772] = 3;
+
+    // Place castle axe ($C5) at col 14, row 9.
+    ram[0x0500 + 9 * 16 + 14] = 0xc5;
+
+    // Slot 0: Horizontal moving platform (`0x28`) right beneath Mario at x=56..104, y=208 (world 19..32),
+    // with `$0058 = +12` (+45 px/s) and `$00A0 = 3` (ramp phase byte — must NOT be read as vertical speed!).
+    ram[0x000f] = 1;
+    ram[0x0016] = 0x28;
+    ram[0x006e] = 0;
+    ram[0x0087] = 56;
+    ram[0x00b6] = 1;
+    ram[0x00cf] = 208;
+    ram[0x0058] = 12;
+    ram[0x00a0] = 3;
+    ram[0x049a] = 6; // 48x13 wide lift
+
+    // Slot 1: 12-ball rotating firebar (`0x1F`) at x=144, y=160, phase=8 (pointing east), speed=40.
+    ram[0x0010] = 1;
+    ram[0x0017] = 0x1f;
+    ram[0x006f] = 0;
+    ram[0x0088] = 144;
+    ram[0x00b7] = 1;
+    ram[0x00d0] = 160;
+    ram[0x00a1] = 8;
+    ram[0x0389] = 40;
+    ram[0x0035] = 0;
+
+    // Slot 2: Duplicate firebar OAM owner (`active = 0x81`) must be skipped.
+    ram[0x0011] = 0x81;
+    ram[0x0018] = 0x1f;
+    ram[0x0089] = 144;
+    ram[0x00b8] = 1;
+    ram[0x00d1] = 160;
+
+    // Slot 3: Bullet Bill (`0x33`) moving left at x=120, y=176.
+    ram[0x0012] = 1;
+    ram[0x0019] = 0x33;
+    ram[0x008a] = 120;
+    ram[0x00b9] = 1;
+    ram[0x00d2] = 176;
+    ram[0x005b] = (-24_i8) as u8;
+    ram[0x049d] = 3;
+
+    // Slot 4: Bowser rear linked body (`0x2D`, `active = 0x80`) must still be surfaced!
+    ram[0x0013] = 0x80;
+    ram[0x001a] = 0x2d;
+    ram[0x008b] = 192;
+    ram[0x00ba] = 1;
+    ram[0x00d3] = 176;
+    ram[0x049e] = 11;
+
+    // Misc slot 0: Flying Hammer Bro / Bowser hammer (`$002A = 0x81`).
+    ram[0x002a] = 0x81;
+    ram[0x007a] = 0;
+    ram[0x0093] = 96;
+    ram[0x00c2] = 1;
+    ram[0x00db] = 160;
+    ram[0x0064] = (-16_i8) as u8;
+    ram[0x00ac] = 2;
+
+    // Dry Cannon record at `$046B` must NOT emit a whirlpool when `$0704 == 0`.
+    ram[0x046b] = 1;
+    ram[0x0471] = 10;
+    ram[0x0477] = 32;
+
+    let adapter = SmbAdapter::new(NesSmbCoursePattern::Smb1_4);
+    let mut obs = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 50, CreatureControls::default(), &mut obs)
+        .unwrap();
+
+    // Moving lift (`0x28`) appears as nearest solid below Mario with vx > 0 and vy == 0!
+    assert!(obs.geometry.nearest[0] > 0.5);
+    assert!(
+        obs.geometry.nearest[4] > 0.0,
+        "expected horizontal lift vx > 0"
+    );
+    assert!(
+        obs.geometry.nearest[5].abs() < 1e-5,
+        "horizontal lift ramp phase byte $00A0 must not produce vertical velocity"
+    );
+    // Castle axe surfaced as ClockExit.
+    assert!(
+        obs.objects
+            .iter()
+            .any(|r| r[0] > 0.5 && r[ObjectKind::ClockExit as usize] > 0.5),
+        "castle axe ($C5) must appear as ClockExit"
+    );
+    // Hazards present: 5 firebar beads (duplicate skipped) + Bullet Bill + Bowser rear + Hammer = 8!
+    let hazard_count = obs
+        .objects
+        .iter()
+        .filter(|r| r[0] > 0.5 && r[ObjectKind::OtherSolid as usize] > 0.5 && r[16] > 0.5)
+        .count();
+    assert_eq!(
+        hazard_count, 8,
+        "expected 5 firebar beads + Bullet Bill + Bowser rear + hammer (8 hazards, no dry whirlpool)"
+    );
+
+    // Enable underwater swimming (`$0704 = 1`) with an in-view whirlpool at x=128..160.
+    ram[0x0704] = 1;
+    ram[0x046b] = 0; // clear cannon at page 1
+    ram[0x046c] = 1; // whirlpool at x = 256 + 0 = 256 (within cam_x + 320)
+    ram[0x0472] = 0;
+    ram[0x0478] = 32;
+    let mut water_obs = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 51, CreatureControls::default(), &mut water_obs)
+        .unwrap();
+    assert!(
+        water_obs.self_goal[12].abs() < obs.self_goal[12].abs(),
+        "underwater gravity magnitude must be gentler than dry gravity"
+    );
+    assert!(
+        water_obs.self_goal[22] < obs.self_goal[22],
+        "underwater top speed must be lower than dry top speed"
+    );
+    let water_hazards = water_obs
+        .objects
+        .iter()
+        .filter(|r| r[0] > 0.5 && r[ObjectKind::OtherSolid as usize] > 0.5 && r[16] > 0.5)
+        .count();
+    assert_eq!(
+        water_hazards, 9,
+        "underwater whirlpool must add 1 hazard marker when $0704 != 0"
+    );
+}
+
+#[test]
+fn smb_maze_rewind_does_not_reset_stall_and_all_32_levels_map_cleanly() {
+    // Verify `level_area_slot` across all 32 starts (pipe worlds 1, 2, 4, 7 vs direct 3, 5, 6, 8).
+    for world in 1..=8_u8 {
+        let pipe = matches!(world, 1 | 2 | 4 | 7);
+        for level in 1..=4_u8 {
+            let expected = if pipe && level > 1 { level } else { level - 1 };
+            assert_eq!(smb::level_area_slot(world, level), Some(expected));
+        }
+    }
+    assert_eq!(smb::level_area_slot(0, 1), None);
+    assert_eq!(smb::level_area_slot(9, 1), None);
+    assert_eq!(smb::level_area_slot(1, 5), None);
+
+    // Verify `SmbFullGame` covers all 32 distinct `(world, level)` starts across seeds 0..32.
+    let mut seen = std::collections::BTreeSet::new();
+    for seed in 0..32_u64 {
+        seen.insert(NesSmbCoursePattern::SmbFullGame.start_level(seed));
+    }
+    assert_eq!(seen.len(), 32);
+
+    // Verify `TrainerConfig::nes_smb` scales to 100 pop, 4 islands, 6 cases/gen.
+    let cfg = TrainerConfig::nes_smb(None);
+    assert_eq!(cfg.population, 100);
+    assert_eq!(cfg.islands, 4);
+    assert_eq!(cfg.cases_per_generation, 6);
+    assert!(cfg.auto_curriculum);
+    assert!(cfg.validate().is_ok());
+
+    // Verify all 10 curriculum tiers round-trip through tier index and slug parsing.
+    assert_eq!(NesSmbCoursePattern::CURRICULUM.len(), 10);
+    for (idx, &pattern) in NesSmbCoursePattern::CURRICULUM.iter().enumerate() {
+        assert_eq!(pattern.tier(), idx as u8);
+        assert_eq!(NesSmbCoursePattern::from_tier(idx as u8), Some(pattern));
+        assert_eq!(
+            NesSmbCoursePattern::parse_slug(pattern.slug()),
+            Some(pattern)
+        );
+    }
+
+    // Castle maze rewind (`-1024 px` during active gameplay) must NOT reset the stall anchor,
+    // so looping a wrong castle path times out cleanly instead of running forever.
+    let mut ram = [0_u8; 0x800];
+    ram[0x000e] = 0x08;
+    ram[0x00b5] = 1;
+    ram[0x075a] = 2;
+    ram[0x075f] = 3; // World 4-4
+    ram[0x075c] = 3;
+    ram[0x0770] = 1;
+    ram[0x0772] = 3;
+
+    let mut adapter = SmbAdapter::new(NesSmbCoursePattern::SmbMidGame);
+    ram[0x006d] = 0;
+    ram[0x0086] = 40;
+    adapter.reset_from_ram(&ram);
+    let x_high = 1600_u32;
+    ram[0x006d] = (x_high / 256) as u8;
+    ram[0x0086] = (x_high % 256) as u8;
+    assert_eq!(adapter.update_from_ram(&ram, 1).outcome, None);
+
+    // Rewind 1024 px in-play (`$C08C`) and keep looping below `x_high` for 305 ticks -> TimedOut!
+    let mut timed_out = false;
+    for step in 0..305_u32 {
+        let x = (x_high - 1024) + (step * 2).min(900);
+        ram[0x006d] = (x / 256) as u8;
+        ram[0x0086] = (x % 256) as u8;
+        if let Some(ClockDuckOutcome::TimedOut) =
+            adapter.update_from_ram(&ram, 2 + u64::from(step)).outcome
+        {
+            timed_out = true;
+            break;
+        }
+    }
+    assert!(
+        timed_out,
+        "in-play castle maze rewind loop must time out via stall cutoff"
     );
 }

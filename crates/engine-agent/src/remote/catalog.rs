@@ -339,11 +339,10 @@ pub fn expected_legs_per_visit(
                 })
                 .unwrap_or(engine_common::NesSmbCoursePattern::Smb1_1);
             match pattern {
-                // World 1-1 (~3,200 px) / 512 px per checkpoint ≈ 6.25;
-                // World 1-1 + 1-2 (~6,400 px) ≈ 12.5.
-                engine_common::NesSmbCoursePattern::Smb1_2 => 12.5,
-                engine_common::NesSmbCoursePattern::Smb1_1
-                | engine_common::NesSmbCoursePattern::Smb1_1Speed => 6.25,
+                // Single stage (~3,200 px) / 512 px per checkpoint ≈ 6.25;
+                // continuous World 1 gauntlet (4 stages) ≈ 25.0.
+                engine_common::NesSmbCoursePattern::SmbWorld1 => 25.0,
+                _ => 6.25,
             }
         }
         CreatureTask::ClockDuck => {
@@ -432,7 +431,7 @@ fn short_mix_label(
                 .unwrap_or(engine_common::NesFallingCoursePattern::FallingTurbo)
                 .short_label(),
             CreatureTask::NesSmb => engine_common::NesSmbCoursePattern::from_tier(tier)
-                .unwrap_or(engine_common::NesSmbCoursePattern::Smb1_2)
+                .unwrap_or(engine_common::NesSmbCoursePattern::SmbFullGame)
                 .short_label(),
         };
         return match task {

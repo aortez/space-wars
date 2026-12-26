@@ -64,7 +64,7 @@ pub enum AnalysisSuite {
     SpacelingPlanet,
     /// Evaluate all four bundled NES Falling curriculum tiers (`falling-survive..falling-turbo`).
     NesFalling,
-    /// Evaluate all three NES Super Mario Bros. curriculum tiers (`smb-1-1..smb-1-2`).
+    /// Evaluate all ten NES Super Mario Bros. curriculum tiers (`smb-1-1..smb-full-game`).
     NesSmb,
     /// Restrict the suite to a single course pattern.
     Pattern(CoursePattern),

@@ -200,13 +200,16 @@ impl TrainerConfig {
     }
 
     /// Preset starting a Super Mario Bros. 1 curriculum run at Tier 0 (`Smb1_1`),
-    /// using an external user-supplied ROM (`rom_path`, `SPACEWARS_NES_SMB_ROM`,
-    /// or auto-discovered from the Space-Wars `roms/` directory).
+    /// advancing automatically across Worlds 1–8 using an external user-supplied
+    /// ROM (`rom_path`, `SPACEWARS_NES_SMB_ROM`, or auto-discovered from the
+    /// Space-Wars `roms/` directory).
     pub fn nes_smb(rom_path: Option<PathBuf>) -> Self {
         Self {
             task: CreatureTask::NesSmb,
+            population: 100,
+            islands: 4,
             case_mix: vec![CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1)],
-            cases_per_generation: 4,
+            cases_per_generation: 6,
             auto_curriculum: true,
             rom_path,
             ..Self::default()

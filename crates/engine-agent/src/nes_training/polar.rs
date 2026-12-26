@@ -21,6 +21,7 @@ const RADIAL_SAMPLES: usize = 2;
 const RAYS: usize = SECTORS * ANGULAR_SAMPLES;
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 const MAX_STACK_BOXES: usize = 128;
+const MAX_DYNAMIC_BOXES: usize = 16;
 const MAX_STACK_OBJECTS: usize = 64;
 pub const MAX_TILE_GRID_ROWS: usize = 16;
 
@@ -504,6 +505,21 @@ pub fn encode_tile_grid_observation(
     objects: &[NesObject],
     out: &mut CreatureObservation,
 ) -> Result<(), &'static str> {
+    encode_tile_grid_with_boxes_observation(self_state, grid, &[], objects, out)
+}
+
+/// Extends [`encode_tile_grid_observation`] with up to `MAX_DYNAMIC_BOXES`
+/// dynamic moving/static solid AABBs (such as SMB1 moving platforms and
+/// elevators) so polar cells, depth rays, and nearest-surface readouts include
+/// dynamic platforms with their true relative velocities at zero overhead when
+/// `dynamic_solids` is empty.
+pub fn encode_tile_grid_with_boxes_observation(
+    self_state: &NesSelfState,
+    grid: &TileGrid,
+    dynamic_solids: &[SolidBox],
+    objects: &[NesObject],
+    out: &mut CreatureObservation,
+) -> Result<(), &'static str> {
     if !grid.tile_size.is_finite()
         || grid.tile_size <= 0.0
         || grid.cols == 0
@@ -513,13 +529,13 @@ pub fn encode_tile_grid_observation(
     {
         return Err("invalid NES tile grid");
     }
-    let (_, _, inv_speed_scale) = encode_self_and_objects(self_state, objects, out)?;
+    let (inv_bl, _, inv_speed_scale) = encode_self_and_objects(self_state, objects, out)?;
 
     let tbl = lookup();
     let tile_size = grid.tile_size;
     let inv_tile = 1.0 / tile_size;
     let bl_in_tiles = self_state.body_length * inv_tile;
-    let tiles_to_bl = tile_size / self_state.body_length;
+    let tiles_to_bl = tile_size * inv_bl;
     let gx0 = (self_state.origin.x - grid.origin_x) * inv_tile;
     let gy0 = (self_state.origin.y - grid.origin_y) * inv_tile;
     let cols_f = grid.cols as f32;
@@ -528,6 +544,53 @@ pub fn encode_tile_grid_observation(
     let max_row = grid.rows - 1;
     let static_rel_vx = -self_state.velocity.x * inv_speed_scale;
     let static_rel_vy = -self_state.velocity.y * inv_speed_scale;
+
+    // Transform and range-cull dynamic solid boxes into local body-length coordinates.
+    let cull_r = DISTANCE_SCALE + 2.0;
+    let mut dyn_buf = [LocalBox {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: 0.0,
+        max_y: 0.0,
+        min_r: 0.0,
+        max_r: 0.0,
+        rel_vx: 0.0,
+        rel_vy: 0.0,
+    }; MAX_DYNAMIC_BOXES];
+    let mut dyn_len = 0_usize;
+    for s in dynamic_solids {
+        if dyn_len >= MAX_DYNAMIC_BOXES {
+            break;
+        }
+        let min_x = (s.min_x - self_state.origin.x) * inv_bl;
+        let max_x = (s.max_x - self_state.origin.x) * inv_bl;
+        let min_y = (s.min_y - self_state.origin.y) * inv_bl;
+        let max_y = (s.max_y - self_state.origin.y) * inv_bl;
+        if max_x < -cull_r || min_x > cull_r || max_y < -cull_r || min_y > cull_r {
+            continue;
+        }
+        let cx = 0.0_f32.clamp(min_x, max_x);
+        let cy = 0.0_f32.clamp(min_y, max_y);
+        let min_r = libm::hypotf(cx, cy);
+        if min_r > cull_r {
+            continue;
+        }
+        let fx = min_x.abs().max(max_x.abs());
+        let fy = min_y.abs().max(max_y.abs());
+        let max_r = libm::hypotf(fx, fy);
+        dyn_buf[dyn_len] = LocalBox {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+            min_r,
+            max_r,
+            rel_vx: (s.vx - self_state.velocity.x) * inv_speed_scale,
+            rel_vy: (s.vy - self_state.velocity.y) * inv_speed_scale,
+        };
+        dyn_len += 1;
+    }
+    let dyn_boxes = &dyn_buf[..dyn_len];
 
     // Grid bounds in local body-length coordinates for rapid band/cell culling.
     let g_min_x_bl = -gx0 * tiles_to_bl;
@@ -538,26 +601,55 @@ pub fn encode_tile_grid_observation(
         g_min_x_bl.abs().max(g_max_x_bl.abs()),
         g_min_y_bl.abs().max(g_max_y_bl.abs()),
     );
+    let mut all_max_r_bl = grid_max_r_bl;
+    for b in dyn_boxes {
+        all_max_r_bl = all_max_r_bl.max(b.max_r);
+    }
 
-    // 1. Polar cells (23 × 64): O(1) bitmask overlap & point lookup per subcell.
+    // 1. Polar cells (23 × 64): O(1) bitmask overlap & point lookup per subcell,
+    //    unioned with any dynamic solid boxes in the band.
     if out.geometry.cells.len() != CELLS {
         out.geometry.cells.resize(CELLS, [0.0; 2]);
     }
+    let mut dyn_band_idx = [0_usize; MAX_DYNAMIC_BOXES];
     for (band_idx, br) in tbl.bands.iter().enumerate() {
         let cell_base = band_idx * SECTORS;
         let row = &mut out.geometry.cells[cell_base..cell_base + SECTORS];
-        if br.min_r > grid_max_r_bl {
+        if br.min_r > all_max_r_bl {
             row.fill([0.0; 2]);
             continue;
         }
+        let mut dyn_band_len = 0_usize;
+        let mut d_min_x = f32::INFINITY;
+        let mut d_min_y = f32::INFINITY;
+        let mut d_max_x = f32::NEG_INFINITY;
+        let mut d_max_y = f32::NEG_INFINITY;
+        for (i, b) in dyn_boxes.iter().enumerate() {
+            if b.max_r >= br.min_r && b.min_r <= br.max_r {
+                dyn_band_idx[dyn_band_len] = i;
+                dyn_band_len += 1;
+                d_min_x = d_min_x.min(b.min_x);
+                d_min_y = d_min_y.min(b.min_y);
+                d_max_x = d_max_x.max(b.max_x);
+                d_max_y = d_max_y.max(b.max_y);
+            }
+        }
+        let dyn_active = &dyn_band_idx[..dyn_band_len];
+        let grid_in_band = br.min_r <= grid_max_r_bl;
         let sub_base = cell_base * 4;
         for (sector, dst) in row.iter_mut().enumerate() {
             let ca = tbl.cell_aabbs[cell_base + sector];
-            if ca.max_x < g_min_x_bl
-                || ca.min_x > g_max_x_bl
-                || ca.max_y < g_min_y_bl
-                || ca.min_y > g_max_y_bl
-            {
+            let cell_hits_grid = grid_in_band
+                && !(ca.max_x < g_min_x_bl
+                    || ca.min_x > g_max_x_bl
+                    || ca.max_y < g_min_y_bl
+                    || ca.min_y > g_max_y_bl);
+            let cell_hits_dyn = !dyn_active.is_empty()
+                && !(ca.max_x < d_min_x
+                    || ca.min_x > d_max_x
+                    || ca.max_y < d_min_y
+                    || ca.min_y > d_max_y);
+            if !cell_hits_grid && !cell_hits_dyn {
                 *dst = [0.0; 2];
                 continue;
             }
@@ -566,41 +658,67 @@ pub fn encode_tile_grid_observation(
             let base = sub_base + sector * 4;
             for sub in 0..4 {
                 let sc = tbl.subcells[base + sub];
-                let px = gx0 + sc.dx * bl_in_tiles;
-                let py = gy0 + sc.dy * bl_in_tiles;
-                let h = sc.half_ext * bl_in_tiles;
-                if px + h < 0.0 || px - h >= cols_f || py + h < 0.0 || py - h >= rows_f {
-                    continue;
-                }
-                let c0 = ((px - h).max(0.0) as usize).min(max_col);
-                let c1 = ((px + h).min(cols_f - 1e-4) as usize).min(max_col);
-                let r0 = ((py - h).max(0.0) as usize).min(max_row);
-                let r1 = ((py + h).min(rows_f - 1e-4) as usize).min(max_row);
-                let span = c1 - c0 + 1;
-                let col_mask: u32 = if span >= 32 {
-                    u32::MAX
-                } else {
-                    ((1_u32 << span) - 1) << c0
-                };
-                let hit_ovl = grid.solid_rows[r0..=r1]
-                    .iter()
-                    .any(|&row_mask| (row_mask & col_mask) != 0);
-                if hit_ovl {
-                    ovl += 1;
-                    if px >= 0.0 && px < cols_f && py >= 0.0 && py < rows_f {
-                        let pc = (px as usize).min(max_col);
-                        let pr = (py as usize).min(max_row);
-                        if ((grid.solid_rows[pr] >> pc) & 1) != 0 {
-                            pts += 1;
+                let mut hit_pt = false;
+                let mut hit_ovl = false;
+                if cell_hits_grid {
+                    let px = gx0 + sc.dx * bl_in_tiles;
+                    let py = gy0 + sc.dy * bl_in_tiles;
+                    let h = sc.half_ext * bl_in_tiles;
+                    if !(px + h < 0.0 || px - h >= cols_f || py + h < 0.0 || py - h >= rows_f) {
+                        let c0 = ((px - h).max(0.0) as usize).min(max_col);
+                        let c1 = ((px + h).min(cols_f - 1e-4) as usize).min(max_col);
+                        let r0 = ((py - h).max(0.0) as usize).min(max_row);
+                        let r1 = ((py + h).min(rows_f - 1e-4) as usize).min(max_row);
+                        let span = c1 - c0 + 1;
+                        let col_mask: u32 = if span >= 32 {
+                            u32::MAX
+                        } else {
+                            ((1_u32 << span) - 1) << c0
+                        };
+                        if grid.solid_rows[r0..=r1]
+                            .iter()
+                            .any(|&row_mask| (row_mask & col_mask) != 0)
+                        {
+                            hit_ovl = true;
+                            if px >= 0.0 && px < cols_f && py >= 0.0 && py < rows_f {
+                                let pc = (px as usize).min(max_col);
+                                let pr = (py as usize).min(max_row);
+                                if ((grid.solid_rows[pr] >> pc) & 1) != 0 {
+                                    hit_pt = true;
+                                }
+                            }
                         }
                     }
                 }
+                if !hit_pt && cell_hits_dyn {
+                    for &bi in dyn_active {
+                        let b = &dyn_boxes[bi];
+                        if sc.dx >= b.min_x - sc.half_ext
+                            && sc.dx <= b.max_x + sc.half_ext
+                            && sc.dy >= b.min_y - sc.half_ext
+                            && sc.dy <= b.max_y + sc.half_ext
+                        {
+                            hit_ovl = true;
+                            if sc.dx >= b.min_x
+                                && sc.dx <= b.max_x
+                                && sc.dy >= b.min_y
+                                && sc.dy <= b.max_y
+                            {
+                                hit_pt = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                pts += u32::from(hit_pt);
+                ovl += u32::from(hit_ovl);
             }
             *dst = [pts as f32 * 0.25, ovl as f32 * 0.25];
         }
     }
 
-    // 2. Depth rays (128): exact 2D DDA over the tile grid up to DISTANCE_SCALE body lengths.
+    // 2. Depth rays (128): exact 2D DDA over the tile grid intersected with any
+    //    dynamic solid boxes up to DISTANCE_SCALE body lengths.
     if out.geometry.rays.len() != RAYS {
         out.geometry.rays.resize(RAYS, [0.0; 4]);
     }
@@ -608,85 +726,94 @@ pub fn encode_tile_grid_observation(
         out.geometry.ray_sources.resize(RAYS, None);
     }
     let max_t_tiles = DISTANCE_SCALE * bl_in_tiles;
-    let inv_range_tiles = 1.0 / max_t_tiles;
+    let inv_range_bl = 1.0 / DISTANCE_SCALE;
     for i in 0..RAYS {
         let (dx, dy) = tbl.ray_dir[i];
         let (inv_x, inv_y) = tbl.ray_inv[i];
+        let mut best_t_bl = DISTANCE_SCALE;
+        let mut best_vel = (static_rel_vx, static_rel_vy);
+        let mut hit = false;
+
         let tx1 = (0.0 - gx0) * inv_x;
         let tx2 = (cols_f - gx0) * inv_x;
         let t_enter = tx1.min(tx2).max(0.0);
         let t_exit = tx1.max(tx2).min(max_t_tiles);
-        if t_exit < t_enter {
-            out.geometry.rays[i] = [0.0; 4];
-            out.geometry.ray_sources[i] = None;
-            continue;
-        }
-        let ty1 = (0.0 - gy0) * inv_y;
-        let ty2 = (rows_f - gy0) * inv_y;
-        let t_enter = t_enter.max(ty1.min(ty2));
-        let t_exit = t_exit.min(ty1.max(ty2));
-        if t_exit < t_enter {
-            out.geometry.rays[i] = [0.0; 4];
-            out.geometry.ray_sources[i] = None;
-            continue;
+        if t_exit >= t_enter {
+            let ty1 = (0.0 - gy0) * inv_y;
+            let ty2 = (rows_f - gy0) * inv_y;
+            let t_enter = t_enter.max(ty1.min(ty2));
+            let t_exit = t_exit.min(ty1.max(ty2));
+            if t_exit >= t_enter {
+                // Start point clipped onto or just inside the grid AABB.
+                let sx = (gx0 + dx * t_enter).clamp(0.0, cols_f - 1e-4);
+                let sy = (gy0 + dy * t_enter).clamp(0.0, rows_f - 1e-4);
+                let mut c = sx as i32;
+                let mut r = sy as i32;
+                let step_c: i32 = if dx > 0.0 { 1 } else { -1 };
+                let step_r: i32 = if dy > 0.0 { 1 } else { -1 };
+                let t_delta_x = inv_x.abs();
+                let t_delta_y = inv_y.abs();
+                let mut t_max_x = if dx > 0.0 {
+                    ((c + 1) as f32 - gx0) * inv_x
+                } else {
+                    (c as f32 - gx0) * inv_x
+                };
+                let mut t_max_y = if dy > 0.0 {
+                    ((r + 1) as f32 - gy0) * inv_y
+                } else {
+                    (r as f32 - gy0) * inv_y
+                };
+                if t_max_x < t_enter {
+                    t_max_x = t_enter;
+                }
+                if t_max_y < t_enter {
+                    t_max_y = t_enter;
+                }
+
+                let mut t_cur = t_enter;
+                while c >= 0 && (c as usize) < grid.cols && r >= 0 && (r as usize) < grid.rows {
+                    if ((grid.solid_rows[r as usize] >> (c as usize)) & 1) != 0 {
+                        best_t_bl = t_cur * tiles_to_bl;
+                        hit = true;
+                        break;
+                    }
+                    if t_max_x < t_max_y {
+                        t_cur = t_max_x;
+                        t_max_x += t_delta_x;
+                        c += step_c;
+                    } else {
+                        t_cur = t_max_y;
+                        t_max_y += t_delta_y;
+                        r += step_r;
+                    }
+                    if t_cur > t_exit {
+                        break;
+                    }
+                }
+            }
         }
 
-        // Start point clipped onto or just inside the grid AABB.
-        let sx = (gx0 + dx * t_enter).clamp(0.0, cols_f - 1e-4);
-        let sy = (gy0 + dy * t_enter).clamp(0.0, rows_f - 1e-4);
-        let mut c = sx as i32;
-        let mut r = sy as i32;
-        let step_c: i32 = if dx > 0.0 { 1 } else { -1 };
-        let step_r: i32 = if dy > 0.0 { 1 } else { -1 };
-        let t_delta_x = inv_x.abs();
-        let t_delta_y = inv_y.abs();
-        let mut t_max_x = if dx > 0.0 {
-            ((c + 1) as f32 - gx0) * inv_x
-        } else {
-            (c as f32 - gx0) * inv_x
-        };
-        let mut t_max_y = if dy > 0.0 {
-            ((r + 1) as f32 - gy0) * inv_y
-        } else {
-            (r as f32 - gy0) * inv_y
-        };
-        if t_max_x < t_enter {
-            t_max_x = t_enter;
-        }
-        if t_max_y < t_enter {
-            t_max_y = t_enter;
+        for b in dyn_boxes {
+            if b.min_r > best_t_bl {
+                continue;
+            }
+            if let Some(t) = ray_aabb_distance(inv_x, inv_y, b, best_t_bl) {
+                best_t_bl = t;
+                best_vel = (b.rel_vx, b.rel_vy);
+                hit = true;
+            }
         }
 
-        let mut t_cur = t_enter;
-        let mut hit_t: Option<f32> = None;
-        while c >= 0 && (c as usize) < grid.cols && r >= 0 && (r as usize) < grid.rows {
-            if ((grid.solid_rows[r as usize] >> (c as usize)) & 1) != 0 {
-                hit_t = Some(t_cur);
-                break;
-            }
-            if t_max_x < t_max_y {
-                t_cur = t_max_x;
-                t_max_x += t_delta_x;
-                c += step_c;
-            } else {
-                t_cur = t_max_y;
-                t_max_y += t_delta_y;
-                r += step_r;
-            }
-            if t_cur > t_exit {
-                break;
-            }
-        }
-        out.geometry.rays[i] = match hit_t {
-            Some(t) => [1.0, t * inv_range_tiles, static_rel_vx, static_rel_vy],
-            None => [0.0; 4],
+        out.geometry.rays[i] = if hit {
+            [1.0, best_t_bl * inv_range_bl, best_vel.0, best_vel.1]
+        } else {
+            [0.0; 4]
         };
         out.geometry.ray_sources[i] = None;
     }
 
-    // 3. Nearest solid point: at most 2 candidate solid columns per row (left & right of gx0).
-    // Uses strict `<` tie-breaking in ascending `(row, col)` order so equidistant floor/wall
-    // contacts match `encode_observation` deterministically.
+    // 3. Nearest solid point: at most 2 candidate solid columns per row (left & right of gx0),
+    //    then checked against dynamic boxes keeping the closer surface and its velocity.
     let max_d2 = max_t_tiles * max_t_tiles;
     let mut best_d2 = f32::INFINITY;
     let mut best_pt: Option<(f32, f32)> = None;
@@ -703,7 +830,6 @@ pub fn encode_tile_grid_observation(
         if dy2 > max_d2 || dy2 >= best_d2 {
             continue;
         }
-        // Check closest solid tile at or to the left of `c_clamped`, and at or to the right.
         let left_mask = if c_clamped == 31 {
             mask
         } else {
@@ -731,22 +857,33 @@ pub fn encode_tile_grid_observation(
             }
         }
     }
-    out.geometry.nearest = match best_pt {
-        Some((dx, dy)) => {
-            let d = libm::hypotf(dx, dy);
-            if d <= max_t_tiles {
-                [
-                    1.0,
-                    d * inv_range_tiles,
-                    dx * inv_range_tiles,
-                    dy * inv_range_tiles,
-                    static_rel_vx,
-                    static_rel_vy,
-                ]
-            } else {
-                [0.0; 6]
-            }
+    let mut best_nearest: Option<(f32, f32, f32, f32, f32)> = best_pt.and_then(|(dx, dy)| {
+        let d_bl = libm::hypotf(dx, dy) * tiles_to_bl;
+        (d_bl <= DISTANCE_SCALE).then_some((
+            d_bl,
+            dx * tiles_to_bl,
+            dy * tiles_to_bl,
+            static_rel_vx,
+            static_rel_vy,
+        ))
+    });
+    for b in dyn_boxes {
+        let cx = 0.0_f32.clamp(b.min_x, b.max_x);
+        let cy = 0.0_f32.clamp(b.min_y, b.max_y);
+        let d = libm::hypotf(cx, cy);
+        if d <= DISTANCE_SCALE && best_nearest.is_none_or(|(prev_d, ..)| d < prev_d) {
+            best_nearest = Some((d, cx, cy, b.rel_vx, b.rel_vy));
         }
+    }
+    out.geometry.nearest = match best_nearest {
+        Some((d, cx, cy, rvx, rvy)) => [
+            1.0,
+            d * inv_range_bl,
+            cx * inv_range_bl,
+            cy * inv_range_bl,
+            rvx,
+            rvy,
+        ],
         None => [0.0; 6],
     };
     out.geometry.nearest_source = None;

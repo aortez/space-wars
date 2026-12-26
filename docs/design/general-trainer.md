@@ -999,13 +999,22 @@ Inspector polar view.
   ticks alive.
 - **`nes-smb`** targets user-supplied NTSC *Super Mario Bros.* `.nes` ROMs—never
   committed to the repository—supplied via `--rom <PATH>`, `SPACEWARS_NES_SMB_ROM`,
-  or auto-discovered in `<config-dir>/roms/`. Its polar sensor projects SMB1's
-  live 2-screen `$0500..$069F` collision tile buffer (excluding unbumped hidden
-  blocks), active enemies, power-ups, coins, and flagpole into `CreatureObservation`
-  and maps `move`/`jump`/`run`/`dive` onto D-pad Left/Right, A, B, and Down.
-  Curriculum tiers cover World 1-1 (`smb-1-1`), a faster speed budget
-  (`smb-1-1-speed`), and multi-stage continuation (`smb-1-2`), with early stall
-  termination so idle gen-1 brains finish quickly.
+  or auto-discovered in `<config-dir>/roms/`. It defaults to population 100 across
+  4 islands with 6 cases per generation. Its polar sensor projects SMB1's live
+  2-screen `$0500..$069F` collision ring buffer (exact `$DF96` solidity minus
+  `$DEBD` veto `0x5F`/`0x60`, bounded by the `$0725:$0726` loader head), dynamic
+  moving platforms and elevators (`0x24..=0x2C`) with exact velocities, rotating
+  firebars (`0x1B..=0x1F` via `$CCC7` positions), enemies (including Bullet Bills
+  `0x33` and Bowser `0x2D`) using ROM `$E1FD` bounding boxes, Hammer Bro and
+  Bowser hammers (`$002A..$0032`), underwater physics and whirlpool currents
+  (`$0704` / `$046B..$047C`), power-ups, coins, and flagpole/castle-axe goals
+  (`$24`/`$25`/`$C5`) into `CreatureObservation`, mapping `move`/`jump`/`run`/`dive`
+  onto D-pad Left/Right, A, B, and Down. Its 10-tier curriculum (`smb-1-1` through
+  `smb-full-game`) boots any of SMB1's 32 stages via title-screen world/area
+  selection (`$075F`/`$0760`/`$075C`, keeping `smb-1-1` and `smb-world-1` cold
+  booted) and progresses through 1-1, 1-2, 1-3, 1-4, the continuous World 1
+  gauntlet, underwater swimming (2-2/7-2), World 2, Worlds 3–5, Worlds 6–8, and
+  all 32 levels.
 - **Live scenario playback:** Saved or promoted C3 brains can drive the live
   `falling` and `nes` (SMB1) client scenarios via `SPACEWARS_FALLING_BRAIN` /
   `SPACEWARS_NES_BRAIN` or `Settings.creature_brains.{falling_brain,nes_brain}`,
