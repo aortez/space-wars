@@ -47,6 +47,9 @@ const FIXTURE_ACTION: u32 = 100;
 
 #[derive(Debug, Clone)]
 pub(super) struct PlanetTerrain {
+    /// A rebuild of an unchanged, live field carries its surface samples.
+    /// The entity number by itself never authorizes a transfer.
+    pub rebuilt_from: Option<engine_core::plants::Support>,
     pub field: Terrain,
     pub geometry: TerrainGeometry,
     pub assembly: TerrainAssembly,
@@ -217,6 +220,15 @@ impl SpacewarsState {
         let radius = planet.radius * BODY_BOUNDS_RADIUS_SCALE;
         let footing =
             [-3.0, 0.0, 3.0].map(|y| field.local_to_cell(Vec2::new(radius - 1.5, y)).unwrap());
+        let rebuilt_from = self.terrain.planets.get(&index).and_then(|old| {
+            let support = old.assembly.plant_support();
+            (old.field == field
+                && engine_rapier::grass::transfer::body_support(
+                    &self.physics.world,
+                    old.assembly.body(),
+                ) == Some(support))
+            .then_some(old.rebuilt_from.unwrap_or(support))
+        });
         self.physics
             .world
             .remove_entity(physics::planet_entity(index));
@@ -249,6 +261,7 @@ impl SpacewarsState {
         self.terrain.planets.insert(
             index,
             PlanetTerrain {
+                rebuilt_from,
                 hash: field.hash(),
                 field,
                 geometry,

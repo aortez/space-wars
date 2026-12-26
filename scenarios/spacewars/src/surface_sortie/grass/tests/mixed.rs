@@ -1,3 +1,5 @@
+mod impacts;
+mod transitions;
 use super::super::{sunlight::GRASS_NAMESPACE, transfer::exposure};
 use super::*;
 
@@ -396,4 +398,52 @@ fn a_dry_surface_never_regenerates_a_patch_for_free() {
     let o = game.grass_observation().unwrap();
     assert!(o.tissues.iter().all(|t| t.role != Role::Moss));
     assert_eq!(o.moss.unwrap().offered, [0; 3]);
+}
+
+fn steady() -> SurfaceSortieState {
+    let mut game = mixed(7);
+    game.motion_preset = SurfaceMotionPreset::Stationary;
+    game.world.planets[0].wrapper_omega = 0.;
+    game
+}
+
+fn surface(o: &GrassObservation, id: u64) -> &MossSurface {
+    o.moss
+        .as_ref()
+        .unwrap()
+        .surfaces
+        .iter()
+        .find(|s| s.tissue == id)
+        .unwrap()
+}
+
+fn remove(game: &mut SurfaceSortieState, [x, y]: [i32; 2]) {
+    game.world
+        .queue_planet_edit(
+            0,
+            TerrainEdit {
+                brush: Brush::Circle {
+                    center: CellCoord::new(x, y),
+                    radius: 0,
+                },
+                mode: EditMode::Remove,
+            },
+        )
+        .unwrap();
+}
+
+pub(in crate::surface_sortie::grass) fn cover(game: &mut SurfaceSortieState, id: u64) {
+    let o = game.grass_observation().unwrap();
+    let [x, y] = tissue(&o, id).cell;
+    let f = &mut game.world.terrain.planets.get_mut(&0).unwrap().field;
+    f.deposit_cells(&[CellDeposit {
+        cell: Cell {
+            material: ROCK,
+            durability: 100,
+        },
+        coordinate: CellCoord::new(x, y),
+        cell_size: f.cell_size(),
+    }])
+    .unwrap();
+    terrain::refresh_planet_terrain(&mut game.world, 0);
 }

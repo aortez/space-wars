@@ -37,7 +37,18 @@ impl Environment for Patch<'_> {
             return false;
         };
         if let Some(r) = field(self.world, target.body, self.availability) {
-            return Habitat(&r, Some(self.light)).space_available(cell, role, size);
+            let habitat = Habitat(&r, Some(self.light));
+            if role == Role::Moss {
+                // Only a traced living parent can select a fragment. A
+                // crop trims empty border cells, not the reachable surface.
+                return size == plants::moss::TISSUE_SIZE
+                    && r.assembly.plant_support() == target
+                    && engine_rapier::moss::contact(r.terrain, r.geometry, cell)
+                        == engine_rapier::root_uptake::ContactReason::Eligible
+                    && moss::surface(&r, cell).is_some()
+                    && habitat.actor_clear(cell);
+            }
+            return habitat.space_available(cell, role, size);
         }
         // A single loose grain owns one soil cell. Only a shoot can grow
         // outside it. Development and placement still require actor clearance.
@@ -65,7 +76,12 @@ impl Bed {
             let sources = terrain::loose::material_sources(world);
             let config = planetary_water::spacewars_gravity_config(world.config.delta_time());
             for clip in &mut self.clips {
-                clip.advance(world, &mut self.poses, dt, |p| {
+                let reach = self
+                    .moss
+                    .as_ref()
+                    .and_then(|m| m.anchors.get(&clip.members[0]))
+                    .map_or(0., |a| a.reach());
+                clip.advance(world, &mut self.poses, dt, reach, |p| {
                     engine_gravity::sample_acceleration(p, &sources, config)
                 });
             }
@@ -141,16 +157,43 @@ impl Bed {
         // reaches admission, so a deferred proposal never spends anything.
         let mut simultaneous = false;
         let mut checks = 0;
-        if allow_growth && let Some(policy) = env.moss.and_then(|m| m.policy.as_ref()) {
+        if allow_growth
+            && let Some(m) = env.moss
+            && let Some(policy) = &m.policy
+            && m.anchors.len() < policy.traits.max_tissues
+            && before
+                .tick
+                .is_multiple_of(u64::from(policy.traits.growth_interval_ticks))
+        {
             let grass_target = env.target;
-            env.target = Some(policy.support);
-            let spread = policy.plan(&before, &env);
-            checks = spread.decisions.len();
-            if spread.intents.is_empty() {
+            // Share the same population and four-neighbor limit even if
+            // every surviving moss cell rides a different body.
+            seen.clear();
+            let carriers: Vec<_> = before
+                .tissues
+                .iter()
+                .filter(|t| t.role == Role::Moss && t.health > 0)
+                .filter_map(|t| t.support)
+                .filter(|s| {
+                    seen.insert(s.body) && world.terrain.field(PhysicsId::new(s.body)).is_some()
+                })
+                .collect();
+            let turn = before.tick / u64::from(policy.traits.growth_interval_ticks);
+            for i in 0..carriers.len() {
+                let mut local = policy.clone();
+                local.support = carriers[(turn as usize + i) % carriers.len()];
+                env.target = Some(local.support);
+                let spread = local.plan_with_light(&before, &env, |id| {
+                    !m.anchors[&id].buried
+                        && env.light.intensity(id) >= before.config.moss_light_threshold
+                });
+                checks += spread.decisions.len();
+                if !spread.intents.is_empty() {
+                    simultaneous = !plan.intents.is_empty();
+                    plan = spread;
+                    break;
+                }
                 env.target = grass_target;
-            } else {
-                simultaneous = !plan.intents.is_empty();
-                plan = spread;
             }
         }
         self.plants

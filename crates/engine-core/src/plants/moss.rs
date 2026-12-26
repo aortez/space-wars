@@ -68,6 +68,17 @@ impl Moss {
     /// cell per growth opportunity, inspecting at most four sites per tissue.
     /// Availability is advisory; runtime admission and post-upkeep costs are final.
     pub fn plan(&self, o: &Observation, env: &impl Environment) -> Plan {
+        self.plan_with_light(o, env, |_| true)
+    }
+
+    /// A host with a fresh light batch can also rule out newly covered
+    /// parents before this tick updates the previous local shade counters.
+    pub fn plan_with_light(
+        &self,
+        o: &Observation,
+        env: &impl Environment,
+        lit: impl Fn(TissueId) -> bool,
+    ) -> Plan {
         let mut plan = Plan::default();
         if !o
             .tick
@@ -93,7 +104,7 @@ impl Moss {
             };
             // Stressed or damaged tissue waits for its own recovery rather than
             // spending shared reserves on further expansion.
-            let wait = if t.shade_ticks > 0 {
+            let wait = if t.shade_ticks > 0 || !lit(t.id) {
                 Some(Limit::Shade)
             } else if t.shortage_ticks > 0 {
                 Some(Limit::Shortage)

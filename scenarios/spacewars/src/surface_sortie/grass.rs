@@ -269,6 +269,12 @@ impl Environment for Habitat<'_> {
         if role == Role::Moss && moss::anchor(self.0, cell).is_none() {
             return false;
         }
+        self.actor_clear(cell)
+    }
+}
+
+impl Habitat<'_> {
+    fn actor_clear(&self, cell: [i32; 2]) -> bool {
         let body = self.0.assembly.body();
         self.0.world.current_cuboid_is_clear(
             position(self.0, cell),
