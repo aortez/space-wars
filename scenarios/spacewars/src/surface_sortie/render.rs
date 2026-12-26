@@ -165,7 +165,7 @@ pub(super) fn frame_with_storage(
                 && observation.launch.is_none()
                 && observation
                     .heavy_launch
-                    .is_none_or(|h| state.combat_enabled() && h.boarded_once)))
+                    .is_none_or(|h| state.combat_enabled() && h.launch_phase_complete())))
         && let Some((start, end)) = mining.beam
     {
         line(
@@ -244,7 +244,7 @@ pub(super) fn frame_with_storage(
     if let Some(pad) = observation.heavy_launch
         && pad.orbital_target
         && !pad.boarded
-        && !pad.boarded_once
+        && !pad.launch_phase_complete()
     {
         draw_orbital_rendezvous_guides(
             &mut frame,

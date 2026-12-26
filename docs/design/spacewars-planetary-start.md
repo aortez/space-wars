@@ -91,6 +91,32 @@ without weakening game rules:
   so controls stay screen-aligned around rotating planets, then smoothly eases
   back to galactic north-up during EVA orbital approach and starship flight
   while the minimap stays north-up with a rotated viewport box.
+- **Competitive surface-to-orbit loop (field repair, base smelting & 2×
+  rebuild):**
+  - *Field repair & re-forging under fire:* In live combat Planetary Start,
+    orbital strikes that crater bedrock beneath a Field Foundry hearth, rail
+    sill, or gantry pier break those structural `HULL` connections honestly
+    (disarming ignition), and both human pilots and `FoundryLauncher` bots can
+    re-anchor over surviving bedrock and re-smelt parts blasted off the pad
+    (`> 18 m` away) from the planet's ore vein rather than halting permanently.
+  - *Persistent base mineral smelting (`FoundryRecipe::MineralIngot`):* Once
+    launch hardware is forged (or after reaching orbit), an anchored Field
+    Foundry on a planet with a live friendly operational Base refines each
+    `75 kg` mined golden `ORE` boulder into `+25` real base mineral units
+    (`50%` of a defending tank's mineral cost) while preserving exact base
+    ledger accounting (`amount + spent == credited`).
+  - *Foundry-assisted `2×` ship rebuild & zero soft-lock on waiting-ship loss:*
+    Rebuilding a lost starship on an owned planet with a surviving anchored
+    Field Foundry runs at twice normal speed (`4 s` vs. `8 s`); cratering the
+    foundry drops rebuild speed back to `8 s` until re-anchored. If an early
+    orbiter destroys a rival's unoccupied waiting starship before launch, the
+    ground seat transitions smoothly out of `FoundryLauncher` to `MissionBot`
+    surface recovery with no soft-lock.
+  - *Race HUD & launch window cues:* Pad prompts show compact `[1/6]`–`[6/6]`
+    stage tags, a live `RIVAL IN ORBIT` warning when an opponent reaches space
+    first, and a live orbital launch-window countdown / `WINDOW OPEN` indicator
+    driven by the same `orbital_launch_window` phase check as
+    `RendezvousLauncher`.
 
 ## Verified end-to-end results
 

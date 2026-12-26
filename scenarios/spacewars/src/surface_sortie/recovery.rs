@@ -11,6 +11,7 @@ mod diagnostics;
 
 const SCUTTLE_TIME: Duration = Duration::from_secs(3);
 const REBUILD_TIME: Duration = Duration::from_secs(8);
+const FOUNDRY_REBUILD_TIME: Duration = Duration::from_secs(4);
 const PLACEMENT_RETRY: Duration = Duration::from_millis(500);
 const REBUILD_MAX_SPEED: f32 = 1.0;
 
@@ -53,6 +54,8 @@ pub struct SurfaceRecoveryObservation {
     pub planet: Option<usize>,
     pub rebuild_progress: f32,
     pub rebuild_required_seconds: f32,
+    #[serde(default)]
+    pub foundry_assisted: bool,
     pub scuttle_progress: f32,
     pub scuttle_required_seconds: f32,
     pub ships_lost: u64,
@@ -69,6 +72,7 @@ pub(super) struct SurfaceRecovery {
     status: SurfaceRecoveryStatus,
     planet: Option<usize>,
     elapsed: Duration,
+    foundry_assisted: bool,
     retry: Duration,
     scuttle: Duration,
     ships_lost: u64,
@@ -82,6 +86,11 @@ pub(super) struct SurfaceRecovery {
 
 impl SurfaceRecovery {
     pub(super) fn observation(&self) -> SurfaceRecoveryObservation {
+        let required = if self.foundry_assisted {
+            FOUNDRY_REBUILD_TIME
+        } else {
+            REBUILD_TIME
+        };
         SurfaceRecoveryObservation {
             status: if self.scuttle.is_zero() {
                 self.status
@@ -89,8 +98,9 @@ impl SurfaceRecovery {
                 SurfaceRecoveryStatus::Scuttling
             },
             planet: self.planet,
-            rebuild_progress: self.elapsed.as_secs_f32() / REBUILD_TIME.as_secs_f32(),
-            rebuild_required_seconds: REBUILD_TIME.as_secs_f32(),
+            rebuild_progress: (self.elapsed.as_secs_f32() / required.as_secs_f32()).clamp(0.0, 1.0),
+            rebuild_required_seconds: required.as_secs_f32(),
+            foundry_assisted: self.foundry_assisted,
             scuttle_progress: self.scuttle.as_secs_f32() / SCUTTLE_TIME.as_secs_f32(),
             scuttle_required_seconds: SCUTTLE_TIME.as_secs_f32(),
             ships_lost: self.ships_lost,
@@ -107,6 +117,7 @@ impl SurfaceRecovery {
         self.rebuild_interruptions += u64::from(!self.elapsed.is_zero());
         self.planet = None;
         self.elapsed = Duration::ZERO;
+        self.foundry_assisted = false;
         self.retry = Duration::ZERO;
         self.placement = None;
     }
@@ -274,6 +285,20 @@ impl SurfaceSortieState {
         true
     }
 
+    /// Deal fatal hull damage to `player`'s live vehicle so the next step runs
+    /// the normal physical breakup, ejection/recovery, and match handoff path.
+    pub fn scuttle_vehicle(&mut self, player: usize) -> bool {
+        let Some(pilot) = self.pilots.get(player) else {
+            return false;
+        };
+        let ship = &mut self.world.ships[pilot.vehicle.0];
+        if ship.dead {
+            return false;
+        }
+        ship.translate_life_with_impulse(-ship.life_max, Vec2::ZERO);
+        true
+    }
+
     pub(super) fn rebuild_candidate(
         &self,
         player: usize,
@@ -332,10 +357,10 @@ impl SurfaceSortieState {
             } else {
                 self.rebuild_candidate(player)
             };
-            let recovery = self.pilots[player].recovery.as_mut().unwrap();
             let (planet, point, normal) = match candidate {
                 Ok(candidate) => candidate,
                 Err(status) => {
+                    let recovery = self.pilots[player].recovery.as_mut().unwrap();
                     recovery.reset_rebuild();
                     recovery.status = status;
                     #[cfg(feature = "sensor-profile")]
@@ -343,17 +368,26 @@ impl SurfaceSortieState {
                     continue;
                 }
             };
+            let foundry_assisted = self.has_anchored_foundry_on(planet, player);
+            let required = if foundry_assisted {
+                FOUNDRY_REBUILD_TIME
+            } else {
+                REBUILD_TIME
+            };
+            let recovery = self.pilots[player].recovery.as_mut().unwrap();
             recovery.status = SurfaceRecoveryStatus::Rebuilding;
+            recovery.foundry_assisted = foundry_assisted;
             if recovery.planet != Some(planet) {
                 recovery.reset_rebuild();
                 recovery.planet = Some(planet);
+                recovery.foundry_assisted = foundry_assisted;
                 #[cfg(feature = "sensor-profile")]
                 self.cancel_rebuild_selection(player, "recovery_planet_changed");
                 // Ownership/support must exist for a fresh full build interval.
                 continue;
             }
-            recovery.elapsed = recovery.elapsed.saturating_add(dt).min(REBUILD_TIME);
-            if recovery.elapsed < REBUILD_TIME {
+            recovery.elapsed = recovery.elapsed.saturating_add(dt).min(required);
+            if recovery.elapsed < required {
                 continue;
             }
             recovery.retry = recovery.retry.saturating_sub(dt);

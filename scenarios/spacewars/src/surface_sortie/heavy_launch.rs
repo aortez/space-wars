@@ -119,6 +119,10 @@ pub(crate) const ORE_CELLS_PER_BOULDER: u32 = 2;
 const MAX_LIVE_ISRU_ORE: usize = 4;
 const MAX_TOTAL_ISRU_ORE: u32 = 6;
 const MAX_TOTAL_FOUNDRY_ORE: u32 = 12;
+const MAX_TOTAL_COMBAT_FOUNDRY_ORE: u32 = 48;
+/// Distance beyond which an unbolted cast hardware piece in live combat is
+/// considered blasted off the pad and eligible to be re-forged at the foundry.
+const PART_LOST_DISTANCE: f32 = 18.0;
 const ISRU_TANK_START_X: f32 = -5.15;
 const ISRU_PILOT_START_X: f32 = -5.95;
 const STEP: Duration = Duration::from_nanos(16_666_667);
@@ -250,6 +254,18 @@ pub struct HeavyLaunchObservation {
     pub orbital_ready: bool,
     pub boarded: bool,
     pub boarded_once: bool,
+    pub launch_window_open: bool,
+    pub launch_window_eta: f32,
+    pub rival_in_orbit: bool,
+}
+
+impl HeavyLaunchObservation {
+    /// Whether the opening surface-to-orbit launch phase is finished in a live
+    /// combat match (either the pilot boarded its orbiting starship or that
+    /// waiting starship was destroyed before launch, activating recovery).
+    pub const fn launch_phase_complete(self) -> bool {
+        self.boarded_once || (self.orbital_target && !self.boarded && self.target_ship.is_none())
+    }
 }
 
 fn solid(wood: LooseWood) -> ColliderId {
@@ -1724,22 +1740,28 @@ impl HeavyLaunch {
     pub(crate) fn active_foundry_recipe(
         &self,
         world: &PhysicsWorld,
+        pad_origin: Option<Vec2>,
+        allow_repair: bool,
+        base_needs_minerals: bool,
     ) -> Option<super::foundry::FoundryRecipe> {
         let foundry = self.foundry.as_ref()?;
         if let Some(selected) = foundry.selected_recipe {
             return Some(selected);
         }
-        if world.motion(self.pier.timber.body).is_none() {
-            Some(super::foundry::FoundryRecipe::FrontPier)
-        } else if self
-            .rear_pier
-            .is_some_and(|rear| world.motion(rear.timber.body).is_none())
-        {
-            Some(super::foundry::FoundryRecipe::RearPier)
-        } else if world.motion(self.pad.gantry_deck.body).is_none() {
-            Some(super::foundry::FoundryRecipe::TrussDeck)
-        } else if self.tank.is_none() {
-            Some(super::foundry::FoundryRecipe::HeavyTank)
+        if !self.boarded_once {
+            for recipe in [
+                super::foundry::FoundryRecipe::FrontPier,
+                super::foundry::FoundryRecipe::RearPier,
+                super::foundry::FoundryRecipe::TrussDeck,
+                super::foundry::FoundryRecipe::HeavyTank,
+            ] {
+                if !self.recipe_part_exists(world, pad_origin, recipe, allow_repair) {
+                    return Some(recipe);
+                }
+            }
+        }
+        if base_needs_minerals {
+            Some(super::foundry::FoundryRecipe::MineralIngot)
         } else {
             None
         }
@@ -1748,19 +1770,34 @@ impl HeavyLaunch {
     pub(crate) fn recipe_part_exists(
         &self,
         world: &PhysicsWorld,
+        pad_origin: Option<Vec2>,
         recipe: super::foundry::FoundryRecipe,
+        allow_repair: bool,
     ) -> bool {
+        let within_pad = |body, secured: bool| -> bool {
+            let Some(pose) = world.motion(body) else {
+                return false;
+            };
+            if !allow_repair || secured {
+                return true;
+            }
+            pad_origin.is_none_or(|o| pose.position.distance_to(o) <= PART_LOST_DISTANCE)
+        };
         match recipe {
             super::foundry::FoundryRecipe::FrontPier => {
-                world.motion(self.pier.timber.body).is_some()
+                within_pad(self.pier.timber.body, self.pier.anchored(world))
             }
             super::foundry::FoundryRecipe::RearPier => self
                 .rear_pier
-                .is_some_and(|rear| world.motion(rear.timber.body).is_some()),
-            super::foundry::FoundryRecipe::TrussDeck => {
-                world.motion(self.pad.gantry_deck.body).is_some()
-            }
-            super::foundry::FoundryRecipe::HeavyTank => self.tank.is_some(),
+                .is_some_and(|rear| within_pad(rear.timber.body, rear.anchored(world))),
+            super::foundry::FoundryRecipe::TrussDeck => within_pad(
+                self.pad.gantry_deck.body,
+                world.connection_pose(self.deck_joint).is_some(),
+            ),
+            super::foundry::FoundryRecipe::HeavyTank => self.tank.as_ref().is_some_and(|t| {
+                within_pad(t.body(), world.connection_pose(self.pad.clamp).is_some())
+            }),
+            super::foundry::FoundryRecipe::MineralIngot => false,
         }
     }
 
@@ -2489,15 +2526,31 @@ impl SurfaceSortieState {
         self.cycle_foundry_recipe_for(0)
     }
 
+    pub fn has_anchored_foundry_on(&self, planet: usize, player: usize) -> bool {
+        self.world.terrain.heavy_launches.iter().any(|heavy| {
+            heavy.planet == planet
+                && self.world.same_side(heavy.owner, player)
+                && heavy
+                    .foundry
+                    .as_ref()
+                    .is_some_and(|f| f.anchored(&self.world.physics.world))
+        })
+    }
+
     /// Manually cycle the Field Foundry's active casting mold recipe for `player`.
     pub fn cycle_foundry_recipe_for(
         &mut self,
         player: usize,
     ) -> Option<super::foundry::FoundryRecipe> {
+        let pad_origin = self.heavy_pad_pose_for(player).map(|(o, _, _)| o);
+        let allow_repair = self.combat_enabled();
+        let owner = self.pilots.get(player)?.owner;
+        let planet = self.world.terrain.heavy_launch(player)?.planet;
+        let base_needs_minerals = self.base_needs_minerals_for(planet, owner);
         let world = &self.world.physics.world;
         let heavy = self.world.terrain.heavy_launch_mut(player)?;
         let fallback = heavy
-            .active_foundry_recipe(world)
+            .active_foundry_recipe(world, pad_origin, allow_repair, base_needs_minerals)
             .unwrap_or(super::foundry::FoundryRecipe::FrontPier);
         let foundry = heavy.foundry.as_mut()?;
         Some(foundry.cycle_recipe(fallback))
@@ -2669,13 +2722,18 @@ impl SurfaceSortieState {
             return;
         }
         let mut to_spawn = Vec::new();
+        let combat_mode = self.combat_enabled();
         for (site_idx, heavy) in self.world.terrain.heavy_launches.iter_mut().enumerate() {
             if !heavy.isru_mode {
                 continue;
             }
             let planet_entity = physics::planet_entity(heavy.planet);
             let max_total = if heavy.foundry.is_some() {
-                MAX_TOTAL_FOUNDRY_ORE
+                if combat_mode {
+                    MAX_TOTAL_COMBAT_FOUNDRY_ORE
+                } else {
+                    MAX_TOTAL_FOUNDRY_ORE
+                }
             } else {
                 MAX_TOTAL_ISRU_ORE
             };
@@ -2970,7 +3028,12 @@ impl SurfaceSortieState {
         let gantry_top = self.heavy_gantry_top();
         let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
         let deck_half = Vec2::new(1.55, deck_h);
-        let active_foundry_recipe = heavy.active_foundry_recipe(world);
+        let active_foundry_recipe = heavy.active_foundry_recipe(
+            world,
+            pad_pose.map(|(o, _, _)| o),
+            self.combat_enabled(),
+            self.base_needs_minerals_for(heavy.planet, self.pilots[player].owner),
+        );
         let foundry_obs = heavy.foundry.as_ref().and_then(|f| {
             f.observe(
                 world,
@@ -3102,6 +3165,32 @@ impl SurfaceSortieState {
         } else {
             heavy.tool.progress()
         };
+        let (launch_window_open, launch_window_eta) = if let Some(ship_pos) = target_ship
+            && !boarded
+            && heavy.flight.is_none()
+        {
+            let planet = &self.world.planets[heavy.planet];
+            let dt = STEP.as_secs_f32();
+            let mu = crate::GRAVITY * planet.mass / dt;
+            rendezvous::orbital_launch_window(
+                booster_pose.position,
+                ship_pos,
+                planet_center,
+                self.planet_frame(heavy.planet).angular_velocity,
+                mu,
+                heavy.orbit_radius,
+                self.combat_enabled(),
+            )
+        } else {
+            (false, 0.0)
+        };
+        let rival_in_orbit = self.combat_enabled()
+            && self.pilots.iter().enumerate().any(|(seat, other_pilot)| {
+                !self.world.same_side(player, seat)
+                    && other_pilot.aboard_ship()
+                    && !self.world.ships[other_pilot.vehicle.0].dead
+                    && self.world.ships[other_pilot.vehicle.0].form == ShipForm::Ship
+            });
         Some(HeavyLaunchObservation {
             sled: sled_pose.position,
             sled_angle: sled_pose.angle,
@@ -3176,6 +3265,9 @@ impl SurfaceSortieState {
             orbital_ready,
             boarded,
             boarded_once: heavy.boarded_once || boarded,
+            launch_window_open,
+            launch_window_eta,
+            rival_in_orbit,
         })
     }
 
@@ -3184,6 +3276,12 @@ impl SurfaceSortieState {
             return;
         };
         let mining = self.mining_observation(player).is_some_and(|m| m.held);
+        let allow_repair = self.combat_enabled();
+        let owner = self.pilots[player].owner;
+        let base_operational = self
+            .base_project(planet_index)
+            .is_some_and(|project| self.base_operational_for(project, owner));
+        let base_needs_minerals = self.base_needs_minerals_for(planet_index, owner);
         let pad_pose = self.heavy_pad_pose_for(player);
         let planet_frame = self.planet_frame(planet_index);
         let planet_body = self
@@ -3323,7 +3421,7 @@ impl SurfaceSortieState {
                 1.25,
                 Some(sill.body.entity),
             );
-            let under_pilot_ok = pilot_pose.is_some_and(|p| {
+            let pilot_rock_hit = pilot_pose.and_then(|p| {
                 let local_x = (p - pad_origin).dot(pad_right);
                 let under = pad_origin + pad_right * local_x + pad_up * 0.05;
                 bedrock_support_ray(
@@ -3336,11 +3434,16 @@ impl SurfaceSortieState {
                     1.6,
                     Some(sill.body.entity),
                 )
-                .is_some()
             });
-            let footing_ok = sill_pose.is_some() && under_pilot_ok && footing_hit.is_some();
+            let anchor_hit = if allow_repair {
+                footing_hit.or(pilot_rock_hit)
+            } else {
+                footing_hit
+            };
+            let footing_ok =
+                sill_pose.is_some() && pilot_rock_hit.is_some() && anchor_hit.is_some();
             if footing_ok {
-                let hit = footing_hit.unwrap();
+                let hit = anchor_hit.unwrap();
                 heavy.tool.interrupt(false);
                 reset_pad_build(heavy);
                 reset_foundry(heavy);
@@ -3352,6 +3455,14 @@ impl SurfaceSortieState {
                 heavy.sill_anchor_hand = pilot_pose.map(|p| p - pad_up * 0.35);
                 if heavy.sill_anchor_elapsed >= SILL_ANCHOR_SECONDS {
                     let foot = heavy.sills[i].foot;
+                    if allow_repair
+                        && physics
+                            .world
+                            .connection(foot)
+                            .is_some_and(|c| c.failure.is_some())
+                    {
+                        let _ = physics.world.remove_connection(foot);
+                    }
                     // On orbiting match planets at large world coordinates
                     // (`~2000–3200 m`), kinematic `f32` quantization at orbit
                     // apex adds ~200 kN·m of solver noise to a rigid weld; size
@@ -3409,52 +3520,53 @@ impl SurfaceSortieState {
             let gantry_top = SILL_TOP + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002;
             let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
 
-            let pier_fit = |peg: TimberPeg,
-                            x_range: std::ops::RangeInclusive<f32>|
-             -> Option<Vec2> {
-                if peg.anchored(&physics.world) || physics.world.connection(peg.foot).is_some() {
-                    return None;
-                }
-                let sp = sill_pose?;
-                let pose = physics.world.motion(peg.timber.body)?;
-                let d = pose.position - pad_origin;
-                let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
-                if !x_range.contains(&loc.x)
-                    || (loc.y - (SILL_TOP + SCRATCH_PIER_HALF.y)).abs() > 0.04
-                {
-                    return None;
-                }
-                // Square 0.57 × 0.57 m crib pier is upright on any of its 4 flat faces.
-                let p_up = Vec2::Y.rotate_radians(pose.angle);
-                let p_right = Vec2::new(p_up.y, -p_up.x);
-                if p_up.dot(pad_up).abs() < 0.985 && p_right.dot(pad_up).abs() < 0.985 {
-                    return None;
-                }
-                let slip = physics
-                    .world
-                    .velocity_at_point(peg.timber.body, pose.position)?
-                    - physics
+            let pier_fit =
+                |peg: TimberPeg, x_range: std::ops::RangeInclusive<f32>| -> Option<Vec2> {
+                    if peg.anchored(&physics.world)
+                        || (!allow_repair && physics.world.connection(peg.foot).is_some())
+                    {
+                        return None;
+                    }
+                    let sp = sill_pose?;
+                    let pose = physics.world.motion(peg.timber.body)?;
+                    let d = pose.position - pad_origin;
+                    let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
+                    if !x_range.contains(&loc.x)
+                        || (loc.y - (SILL_TOP + SCRATCH_PIER_HALF.y)).abs() > 0.04
+                    {
+                        return None;
+                    }
+                    // Square 0.57 × 0.57 m crib pier is upright on any of its 4 flat faces.
+                    let p_up = Vec2::Y.rotate_radians(pose.angle);
+                    let p_right = Vec2::new(p_up.y, -p_up.x);
+                    if p_up.dot(pad_up).abs() < 0.985 && p_right.dot(pad_up).abs() < 0.985 {
+                        return None;
+                    }
+                    let slip = physics
                         .world
-                        .velocity_at_point(left_sill.body, pose.position)?;
-                if slip.length() > 0.20
-                    || (pose.angular_velocity - sp.angular_velocity).abs() > 0.25
-                {
-                    return None;
-                }
-                let touches_sill = physics
-                    .world
-                    .surface_contacts(solid(peg.timber))
-                    .any(|c| c.collider == solid(left_sill));
-                if !touches_sill {
-                    return None;
-                }
-                let on_sill_or_pier = support_entity == Some(left_sill.body.entity)
-                    || support_entity == Some(peg.timber.body.entity);
-                if !on_sill_or_pier || suit.motion.position.distance_to(pose.position) > 1.25 {
-                    return None;
-                }
-                Some(pose.position - pad_up * SCRATCH_PIER_HALF.y)
-            };
+                        .velocity_at_point(peg.timber.body, pose.position)?
+                        - physics
+                            .world
+                            .velocity_at_point(left_sill.body, pose.position)?;
+                    if slip.length() > 0.20
+                        || (pose.angular_velocity - sp.angular_velocity).abs() > 0.25
+                    {
+                        return None;
+                    }
+                    let touches_sill = physics
+                        .world
+                        .surface_contacts(solid(peg.timber))
+                        .any(|c| c.collider == solid(left_sill));
+                    if !touches_sill {
+                        return None;
+                    }
+                    let on_sill_or_pier = support_entity == Some(left_sill.body.entity)
+                        || support_entity == Some(peg.timber.body.entity);
+                    if !on_sill_or_pier || suit.motion.position.distance_to(pose.position) > 1.25 {
+                        return None;
+                    }
+                    Some(pose.position - pad_up * SCRATCH_PIER_HALF.y)
+                };
 
             let candidate: Option<(PadBuildTarget, Vec2)> = if let Some(root) =
                 pier_fit(heavy.pier, -0.992..=-0.950)
@@ -3468,10 +3580,16 @@ impl SurfaceSortieState {
                 && heavy
                     .rear_pier
                     .is_some_and(|rear| rear.anchored(&physics.world))
-                && physics.world.connection(heavy.deck_joint).is_none()
-                && heavy
-                    .rear_deck_joint
-                    .is_none_or(|id| physics.world.connection(id).is_none())
+                && physics
+                    .world
+                    .connection(heavy.deck_joint)
+                    .is_none_or(|c| allow_repair && c.failure.is_some())
+                && heavy.rear_deck_joint.is_none_or(|id| {
+                    physics
+                        .world
+                        .connection(id)
+                        .is_none_or(|c| allow_repair && c.failure.is_some())
+                })
             {
                 let deck = heavy.pad.gantry_deck;
                 let rear = heavy.rear_pier.unwrap();
@@ -3542,6 +3660,14 @@ impl SurfaceSortieState {
                 if heavy.pad_build_elapsed >= SILL_ANCHOR_SECONDS {
                     match target {
                         PadBuildTarget::FrontPier => {
+                            if allow_repair
+                                && physics
+                                    .world
+                                    .connection(heavy.pier.foot)
+                                    .is_some_and(|c| c.failure.is_some())
+                            {
+                                let _ = physics.world.remove_connection(heavy.pier.foot);
+                            }
                             let _ = physics.world.insert_connection(
                                 heavy.pier.foot,
                                 ConnectionSpec {
@@ -3560,6 +3686,14 @@ impl SurfaceSortieState {
                         }
                         PadBuildTarget::RearPier => {
                             if let Some(rear) = heavy.rear_pier {
+                                if allow_repair
+                                    && physics
+                                        .world
+                                        .connection(rear.foot)
+                                        .is_some_and(|c| c.failure.is_some())
+                                {
+                                    let _ = physics.world.remove_connection(rear.foot);
+                                }
                                 let _ = physics.world.insert_connection(
                                     rear.foot,
                                     ConnectionSpec {
@@ -3583,6 +3717,14 @@ impl SurfaceSortieState {
                                 heavy.rear_pier,
                             ) && let Some(rear_pose) = physics.world.motion(rear_peg.timber.body)
                             {
+                                if allow_repair
+                                    && physics
+                                        .world
+                                        .connection(heavy.deck_joint)
+                                        .is_some_and(|c| c.failure.is_some())
+                                {
+                                    let _ = physics.world.remove_connection(heavy.deck_joint);
+                                }
                                 let _ = physics.world.insert_connection(
                                     heavy.deck_joint,
                                     ConnectionSpec {
@@ -3599,6 +3741,14 @@ impl SurfaceSortieState {
                                     },
                                 );
                                 if let Some(rear_joint) = heavy.rear_deck_joint {
+                                    if allow_repair
+                                        && physics
+                                            .world
+                                            .connection(rear_joint)
+                                            .is_some_and(|c| c.failure.is_some())
+                                    {
+                                        let _ = physics.world.remove_connection(rear_joint);
+                                    }
                                     let _ = physics.world.insert_connection(
                                         rear_joint,
                                         ConnectionSpec {
@@ -3636,8 +3786,19 @@ impl SurfaceSortieState {
             let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
             let deck_half = Vec2::new(1.55, deck_h);
             let candidate_recipe = heavy
-                .active_foundry_recipe(&physics.world)
-                .filter(|&r| !heavy.recipe_part_exists(&physics.world, r));
+                .active_foundry_recipe(
+                    &physics.world,
+                    Some(pad_origin),
+                    allow_repair,
+                    base_needs_minerals,
+                )
+                .filter(|&r| {
+                    if r == super::foundry::FoundryRecipe::MineralIngot {
+                        base_operational && base_needs_minerals
+                    } else {
+                        !heavy.recipe_part_exists(&physics.world, Some(pad_origin), r, allow_repair)
+                    }
+                });
             let (handled, cast_req) = {
                 let feedstock = &heavy.feedstock;
                 let ore_boulders = &heavy.ore_boulders;
@@ -3654,12 +3815,14 @@ impl SurfaceSortieState {
                     pad_up,
                     pad_right,
                     deck_half,
+                    allow_repair,
                     dt,
                 )
             };
             if let Some(req) = cast_req {
                 // Strictly mass-conserving pour: consume the 75 kg ore boulder
-                // before inserting the cast hardware rigid body (`<= 72 kg`).
+                // before inserting the cast hardware rigid body (`<= 72 kg`) or
+                // crediting refined minerals into the planet's live base ledger.
                 physics.world.remove_entity(req.boulder_id);
                 if req.boulder_index < heavy.feedstock.len()
                     && heavy.feedstock[req.boulder_index].body.entity == req.boulder_id
@@ -3673,6 +3836,10 @@ impl SurfaceSortieState {
                 let ids = heavy.ids;
                 match req.recipe {
                     super::foundry::FoundryRecipe::FrontPier => {
+                        if allow_repair && physics.world.motion(heavy.pier.timber.body).is_some() {
+                            physics.world.remove_entity(ids.gantry_pier);
+                            terrain_wood.remove(&ids.gantry_pier);
+                        }
                         let _ = insert_gantry_part_into(
                             &mut physics.world,
                             terrain_wood,
@@ -3686,6 +3853,14 @@ impl SurfaceSortieState {
                         );
                     }
                     super::foundry::FoundryRecipe::RearPier => {
+                        if allow_repair
+                            && heavy
+                                .rear_pier
+                                .is_some_and(|r| physics.world.motion(r.timber.body).is_some())
+                        {
+                            physics.world.remove_entity(ids.gantry_pier_rear);
+                            terrain_wood.remove(&ids.gantry_pier_rear);
+                        }
                         let _ = insert_gantry_part_into(
                             &mut physics.world,
                             terrain_wood,
@@ -3699,6 +3874,12 @@ impl SurfaceSortieState {
                         );
                     }
                     super::foundry::FoundryRecipe::TrussDeck => {
+                        if allow_repair
+                            && physics.world.motion(heavy.pad.gantry_deck.body).is_some()
+                        {
+                            physics.world.remove_entity(ids.gantry_deck);
+                            terrain_wood.remove(&ids.gantry_deck);
+                        }
                         let _ = insert_gantry_part_into(
                             &mut physics.world,
                             terrain_wood,
@@ -3712,6 +3893,10 @@ impl SurfaceSortieState {
                         );
                     }
                     super::foundry::FoundryRecipe::HeavyTank => {
+                        if allow_repair && heavy.tank.is_some() {
+                            physics.world.remove_entity(ids.heavy_tank);
+                            heavy.tank = None;
+                        }
                         if let Some(tank) = PropellantTank::insert_with_spec(
                             &mut physics.world,
                             ids.heavy_tank,
@@ -3728,6 +3913,18 @@ impl SurfaceSortieState {
                                 let _ = physics.world.set_ccd_enabled(tank.body(), false);
                             }
                             heavy.tank = Some(tank);
+                        }
+                    }
+                    super::foundry::FoundryRecipe::MineralIngot => {
+                        if base_operational
+                            && let Some(base) = physics.bases.live.get_mut(&planet_index)
+                        {
+                            let credited = base
+                                .stores
+                                .credit_minerals(super::foundry::FOUNDRY_MINERAL_INGOT_UNITS);
+                            if let Some(foundry) = heavy.foundry.as_mut() {
+                                foundry.minerals_smelted += credited;
+                            }
                         }
                     }
                 }

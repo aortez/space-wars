@@ -22,6 +22,42 @@ const LAUNCH_PHASE_MAX: f32 = 0.62;
 /// Duration (ticks at 60 Hz) of triumphant starship flight after boarding.
 const ABOARD_FLIGHT_TICKS: u32 = 180;
 
+/// Returns `(window_open, eta_seconds)` for launching from `booster` to
+/// intercept `ship_pos` in prograde (clockwise) circular orbit around `planet`.
+pub(super) fn orbital_launch_window(
+    booster: Vec2,
+    ship_pos: Vec2,
+    planet_center: Vec2,
+    planet_omega: f32,
+    mu: f32,
+    target_orbit_r: f32,
+    combat_enabled: bool,
+) -> (bool, f32) {
+    let r_pad = (booster - planet_center).normalized();
+    let r_ship = (ship_pos - planet_center).normalized();
+    let lead_ccw = signed_angle(r_pad, r_ship);
+    let ship_r = (ship_pos - planet_center).length().max(target_orbit_r);
+    let omega_orb = libm::sqrtf(mu / (ship_r * ship_r * ship_r).max(1.0));
+    let (phase_min, phase_max) = if combat_enabled {
+        let center = (omega_orb * 3.8).clamp(0.32, 0.72);
+        (center - 0.12, center + 0.12)
+    } else {
+        (LAUNCH_PHASE_MIN, LAUNCH_PHASE_MAX)
+    };
+    if (phase_min..=phase_max).contains(&lead_ccw) {
+        return (true, 0.0);
+    }
+    let closing_rate = (omega_orb + planet_omega).abs().max(0.01);
+    let mut ahead = lead_ccw - phase_max;
+    while ahead < 0.0 {
+        ahead += core::f32::consts::TAU;
+    }
+    while ahead >= core::f32::consts::TAU {
+        ahead -= core::f32::consts::TAU;
+    }
+    (false, ahead / closing_rate)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RendezvousStage {
     Assemble(CrewLaunchStage),
@@ -272,18 +308,16 @@ impl RendezvousLauncher {
                 if !obs.ready {
                     return Some(neutral());
                 }
-                let r_pad = (obs.booster - planet_center).normalized();
-                let r_ship = (ship_pos - planet_center).normalized();
-                let lead_ccw = signed_angle(r_pad, r_ship);
-                let (phase_min, phase_max) = if state.combat_enabled() {
-                    let ship_r = (ship_pos - planet_center).length().max(target_orbit_r);
-                    let omega_orb = libm::sqrtf(mu / (ship_r * ship_r * ship_r).max(1.0));
-                    let center = (omega_orb * 3.8).clamp(0.32, 0.72);
-                    (center - 0.12, center + 0.12)
-                } else {
-                    (LAUNCH_PHASE_MIN, LAUNCH_PHASE_MAX)
-                };
-                if (phase_min..=phase_max).contains(&lead_ccw) {
+                let (window_open, _) = orbital_launch_window(
+                    obs.booster,
+                    ship_pos,
+                    planet_center,
+                    state.planet_frame(planet_index).angular_velocity,
+                    mu,
+                    target_orbit_r,
+                    state.combat_enabled(),
+                );
+                if window_open {
                     self.stage = RendezvousStage::GravityTurn;
                     self.burn_ticks = 0;
                     return Some(SurfaceSortieAction::default().with_launch(owner, false, true));

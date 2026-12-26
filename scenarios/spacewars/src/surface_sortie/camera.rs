@@ -39,7 +39,7 @@ pub(super) fn target(
         let horizon = Camera2::rotation_for_up(snapshot.up.x, snapshot.up.y);
         let ship_center = ship.position + physics::ship_pivot(ship.form);
         if let Some(pad) = state.heavy_launch(player)
-            && !(state.combat_enabled() && pad.boarded_once)
+            && !(state.combat_enabled() && pad.launch_phase_complete())
         {
             if pad.airborne {
                 let focus_pos = if pad.harnessed {
@@ -184,7 +184,7 @@ pub(super) fn target(
     let anchor = if let Some(pad) = state.heavy_launch(player)
         && pad.airborne
         && !pad.boarded
-        && !(state.combat_enabled() && pad.boarded_once)
+        && !(state.combat_enabled() && pad.launch_phase_complete())
     {
         render_point(if pad.harnessed {
             pad.tank.position
