@@ -125,6 +125,16 @@ impl Ledger {
             .credit(dt, MINERALS_PER_SECOND, MINERAL_CAPACITY);
     }
 
+    /// Credit whole mineral units refined by a live planetary Field Foundry,
+    /// clamped to `MINERAL_CAPACITY`. Preserves `amount + spent == credited`.
+    pub(crate) fn credit_minerals(&mut self, units: u32) -> f64 {
+        let room = MINERAL_CAPACITY * SCALE - self.minerals.amount;
+        let added = (u64::from(units) * SCALE).min(room);
+        self.minerals.amount += added;
+        self.minerals.credited += u128::from(added);
+        added as f64 / SCALE as f64
+    }
+
     pub(crate) fn debit(&mut self, resource: Resource, requested: f64) -> Option<f64> {
         let paid = match resource {
             Resource::Energy => self.energy.debit(requested),

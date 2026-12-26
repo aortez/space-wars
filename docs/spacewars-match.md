@@ -34,9 +34,14 @@ homeworld beside a natural golden **`ORE`** outcrop, while their live starship
 orbits overhead above the atmosphere. Anchor the foundry and rail sills,
 quarry and smelt the gantry piers, alloy truss deck, and heavy propellant
 tank, dig the blast trench, press ore propellant, launch into orbit, EVA to
-your waiting starship, and wage the rest of the match from space. Autonomous
-bot seats run `FoundryLauncher` on foot and hand straight off to their
-configured `MissionBot` the tick they board. See the
+your waiting starship, and wage the rest of the match from space. Your
+anchored Field Foundry remains useful all match: it can repair and re-forge
+hardware damaged by orbital raids, refine `75 kg` golden `ORE` boulders into
+`+25` base minerals (`MineralIngot`) for an operational home base, and double
+surface ship rebuild speed (`4 s` vs. `8 s`) while intact. Autonomous bot
+seats run `FoundryLauncher` on foot and hand straight off to their configured
+`MissionBot` on boarding (or immediately on surface recovery if their waiting
+orbiting ship is destroyed). See the
 [Planetary Start design note](design/spacewars-planetary-start.md).
 
 **Recovery bot v1** is the live candidate: Value bot v13's mission decisions

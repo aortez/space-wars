@@ -174,6 +174,32 @@ impl SurfaceSortieState {
                 .is_some_and(|owner| self.world.same_side(owner.index(), player.index()))
     }
 
+    pub(super) fn base_needs_minerals_for(&self, home: usize, player: PlayerId) -> bool {
+        self.base_project(home).is_some_and(|project| {
+            self.base_operational_for(project, player)
+                && project.stores.is_some_and(|stores| {
+                    stores.minerals.amount + 1e-6 < crate::bases::stores::MINERAL_CAPACITY as f64
+                })
+        })
+    }
+
+    /// Credit mineral units smelted at a live Field Foundry into the planet's
+    /// operational friendly base ledger. Returns the units actually stored.
+    pub fn credit_base_minerals(&mut self, home: usize, player: PlayerId, units: u32) -> f64 {
+        let Some(project) = self.base_project(home) else {
+            return 0.0;
+        };
+        if !self.base_operational_for(project, player) {
+            return 0.0;
+        }
+        self.world
+            .physics
+            .bases
+            .live
+            .get_mut(&home)
+            .map_or(0.0, |base| base.stores.credit_minerals(units))
+    }
+
     pub(super) fn operational_ledger(
         &mut self,
         id: BaseId,
