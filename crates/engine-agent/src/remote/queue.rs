@@ -992,6 +992,7 @@ fn normalize_label(raw: Option<&str>, spec: &QueueJobSpec, id: u64) -> Result<St
                 CreatureTask::ClockCrow => "crow",
                 CreatureTask::ClockTank => "tank",
                 CreatureTask::Spaceling => "spaceling",
+                CreatureTask::SpacewarsShip => "ship",
             };
             format!("{short}-g{}-s{}", config.generations, config.seed)
         }

@@ -13,8 +13,8 @@ use crate::{
 use engine_common::{
     CreatureTask,
     brain_controls::{
-        BodyProfile, BrainBinding, CROW_PROFILE, CreatureControls, CrowControls, SPACELING_PROFILE,
-        SpacelingControls, TANK_PROFILE, TankControls,
+        BodyProfile, BrainBinding, CROW_PROFILE, CreatureControls, CrowControls, SHIP_PROFILE,
+        SPACELING_PROFILE, ShipControls, SpacelingControls, TANK_PROFILE, TankControls,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -766,6 +766,8 @@ pub fn load_spec(root: &Path, spec: &str) -> Result<CreatureBrainEntry, Evolutio
             CreatureTask::ClockTank
         } else if genome.binding().profile == SPACELING_PROFILE {
             CreatureTask::Spaceling
+        } else if genome.binding().profile == SHIP_PROFILE {
+            CreatureTask::SpacewarsShip
         } else {
             CreatureTask::ClockDuck
         };
@@ -844,6 +846,7 @@ pub struct LiveCreatureDriver {
     last_crow_controls: CrowControls,
     last_tank_controls: TankControls,
     last_spaceling_controls: SpacelingControls,
+    last_ship_controls: ShipControls,
     invalid_decisions: u64,
 }
 
@@ -863,6 +866,7 @@ impl LiveCreatureDriver {
             last_crow_controls: CrowControls::default(),
             last_tank_controls: TankControls::default(),
             last_spaceling_controls: SpacelingControls::default(),
+            last_ship_controls: ShipControls::default(),
             invalid_decisions: 0,
         })
     }
@@ -884,6 +888,7 @@ impl LiveCreatureDriver {
             last_crow_controls: CrowControls::default(),
             last_tank_controls: TankControls::default(),
             last_spaceling_controls: SpacelingControls::default(),
+            last_ship_controls: ShipControls::default(),
             invalid_decisions: 0,
         })
     }
@@ -916,19 +921,24 @@ impl LiveCreatureDriver {
         self.last_spaceling_controls
     }
 
+    pub fn last_ship_controls(&self) -> ShipControls {
+        self.last_ship_controls
+    }
+
     pub fn invalid_decisions(&self) -> u64 {
         self.invalid_decisions
     }
 
     /// Resets recurrent working memory and held control history (call when a
-    /// new Clock duck/crow/tank or Spaceling visit starts, a scenario resets,
-    /// or a human hands control back to the brain).
+    /// new Clock duck/crow/tank, Spaceling, or Spacewars ship visit starts, a
+    /// scenario resets, or a human hands control back to the brain).
     pub fn reset(&mut self) {
         self.state = C3State::default();
         self.last_controls = CreatureControls::default();
         self.last_crow_controls = CrowControls::default();
         self.last_tank_controls = TankControls::default();
         self.last_spaceling_controls = SpacelingControls::default();
+        self.last_ship_controls = ShipControls::default();
     }
 
     /// Runs one forward step through the C3 network and decodes ordinary
@@ -1008,6 +1018,26 @@ impl LiveCreatureDriver {
             }
         };
         self.last_spaceling_controls = controls;
+        controls
+    }
+
+    /// Runs one forward step through the 6-action C3 network and decodes
+    /// ordinary [`ShipControls`] for a bound `ship_controls_v1` body profile.
+    pub fn decide_ship(&mut self, observation: &CreatureObservation) -> ShipControls {
+        let controls = match self.genome.infer_ship(observation, &mut self.state) {
+            Ok(raw) => {
+                let decoded = ShipControls::decode(&raw, &self.body);
+                if decoded.invalid {
+                    self.invalid_decisions += 1;
+                }
+                decoded.controls
+            }
+            Err(_) => {
+                self.invalid_decisions += 1;
+                ShipControls::default()
+            }
+        };
+        self.last_ship_controls = controls;
         controls
     }
 }

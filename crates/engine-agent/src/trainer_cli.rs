@@ -397,6 +397,8 @@ pub(super) enum AnalyzeSuiteArg {
     ClockTank,
     #[value(name = "spaceling")]
     Spaceling,
+    #[value(name = "spacewars-ship")]
+    SpacewarsShip,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -411,6 +413,7 @@ pub(super) enum Recipe {
     CrowClock,
     TankClock,
     Spaceling,
+    ShipSpacewars,
 }
 
 impl Recipe {
@@ -420,6 +423,7 @@ impl Recipe {
             Self::CrowClock => CreatureTask::ClockCrow,
             Self::TankClock => CreatureTask::ClockTank,
             Self::Spaceling => CreatureTask::Spaceling,
+            Self::ShipSpacewars => CreatureTask::SpacewarsShip,
         }
     }
 }
@@ -653,6 +657,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Recipe::CrowClock => TrainerConfig::clock_crow(),
                 Recipe::TankClock => TrainerConfig::clock_tank(),
                 Recipe::Spaceling => TrainerConfig::spaceling(),
+                Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
             };
             if let Some(seed) = seed {
                 config.seed = seed;
@@ -727,6 +732,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Recipe::CrowClock => TrainerConfig::clock_crow(),
                 Recipe::TankClock => TrainerConfig::clock_tank(),
                 Recipe::Spaceling => TrainerConfig::spaceling(),
+                Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
             };
             default_config.generations = 25_000;
             if let Some(seed) = seed {
@@ -875,6 +881,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     AnalyzeSuiteArg::ClockCrow => AnalysisSuite::ClockCrow,
                     AnalyzeSuiteArg::ClockTank => AnalysisSuite::ClockTank,
                     AnalyzeSuiteArg::Spaceling => AnalysisSuite::Spaceling,
+                    AnalyzeSuiteArg::SpacewarsShip => AnalysisSuite::SpacewarsShip,
                 },
             };
             let config = AnalysisConfig {
@@ -943,6 +950,7 @@ fn run_queue_command(
                 Recipe::CrowClock => TrainerConfig::clock_crow(),
                 Recipe::TankClock => TrainerConfig::clock_tank(),
                 Recipe::Spaceling => TrainerConfig::spaceling(),
+                Recipe::ShipSpacewars => TrainerConfig::spacewars_ship(),
             };
             if let Some(seed) = seed {
                 config.seed = seed;

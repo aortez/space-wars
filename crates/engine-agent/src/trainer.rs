@@ -8,7 +8,7 @@ use crate::{
 };
 use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, ClockTankCoursePattern, CoursePattern, CreatureTask,
-    SpacelingCoursePattern,
+    SpacelingCoursePattern, SpacewarsShipCoursePattern,
 };
 use serde::{Deserialize, Serialize};
 use spacewars_ai::c3::{C3Genome, EvolutionDraws, PARAMETER_LIMIT};
@@ -192,6 +192,24 @@ impl TrainerConfig {
                 SpacelingCoursePattern::SpacelingFooting,
             )],
             cases_per_generation: 6,
+            islands: 4,
+            auto_curriculum: true,
+            ..Self::default()
+        }
+    }
+
+    /// Preset starting a unified 6-output Spacewars Ship curriculum run at
+    /// Tier 0 (`ShipFlight`), advancing automatically through Tier 4
+    /// (`ShipDogfight`) with 100 genomes across 4 islands and T4 cross-island
+    /// self-play sparring.
+    pub fn spacewars_ship() -> Self {
+        Self {
+            task: CreatureTask::SpacewarsShip,
+            population: 100,
+            case_mix: vec![CoursePattern::SpacewarsShip(
+                SpacewarsShipCoursePattern::ShipFlight,
+            )],
+            cases_per_generation: 4,
             islands: 4,
             auto_curriculum: true,
             ..Self::default()
@@ -1283,12 +1301,21 @@ impl Trainer {
                     .as_ref()
                     .and_then(|league| league.opponent_for(cand_island, case, generation))
                 {
-                    duck_recipe::run_model_against_tank(
-                        cases[case],
-                        &population[slot],
-                        opponent,
-                        true,
-                    )
+                    match config.task {
+                        CreatureTask::ClockTank => duck_recipe::run_model_against_tank(
+                            cases[case],
+                            &population[slot],
+                            opponent,
+                            true,
+                        ),
+                        CreatureTask::SpacewarsShip => duck_recipe::run_model_against_ship(
+                            cases[case],
+                            &population[slot],
+                            opponent,
+                            true,
+                        ),
+                        _ => duck_recipe::run_model(cases[case], &population[slot], true),
+                    }
                     .map_err(reason)?
                 } else {
                     duck_recipe::run_model(cases[case], &population[slot], true).map_err(reason)?
@@ -1694,15 +1721,16 @@ impl Trainer {
         population: &[Arc<C3Genome>],
         parent_ranges: &[std::ops::Range<usize>],
     ) -> Option<TankLeague> {
-        if config.task != CreatureTask::ClockTank {
-            return None;
-        }
+        let duel_pattern = match config.task {
+            CreatureTask::ClockTank => CoursePattern::ClockTank(ClockTankCoursePattern::TankDuel),
+            CreatureTask::SpacewarsShip => {
+                CoursePattern::SpacewarsShip(SpacewarsShipCoursePattern::ShipDogfight)
+            }
+            _ => return None,
+        };
         let pair_count = cases.len() / 2;
         let duel_pairs: Vec<usize> = (0..pair_count)
-            .filter(|&pair| {
-                cases[pair * 2].pattern()
-                    == CoursePattern::ClockTank(ClockTankCoursePattern::TankDuel)
-            })
+            .filter(|&pair| cases[pair * 2].pattern() == duel_pattern)
             .collect();
         if duel_pairs.len() < 2 {
             return None;

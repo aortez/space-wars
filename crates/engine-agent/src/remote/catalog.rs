@@ -4,7 +4,10 @@
 
 use super::wire::{RemoteRunState, RunCardSummary};
 use crate::trainer::{GenerationSummary, Phase, Trainer, WatchedRunState};
-use engine_common::{ClockDuckCoursePattern, CoursePattern, CreatureTask, SpacelingCoursePattern};
+use engine_common::{
+    ClockDuckCoursePattern, CoursePattern, CreatureTask, SpacelingCoursePattern,
+    SpacewarsShipCoursePattern,
+};
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
@@ -315,6 +318,7 @@ pub fn continuous_progress_percent(g: &GenerationSummary) -> f32 {
         CreatureTask::Spaceling => 2.0,
         CreatureTask::ClockCrow => 3.0,
         CreatureTask::ClockTank => 4.0,
+        CreatureTask::SpacewarsShip => 3.0,
         CreatureTask::ClockDuck => {
             let is_2d = g.config.auto_curriculum
                 || (!g.config.case_mix.is_empty()
@@ -360,12 +364,16 @@ fn short_mix_label(
             CreatureTask::Spaceling => SpacelingCoursePattern::from_tier(tier)
                 .unwrap_or(SpacelingCoursePattern::SpacelingCarry)
                 .short_label(),
+            CreatureTask::SpacewarsShip => SpacewarsShipCoursePattern::from_tier(tier)
+                .unwrap_or(SpacewarsShipCoursePattern::ShipDogfight)
+                .label(),
         };
         return match task {
             CreatureTask::ClockDuck => format!("T{tier} {name}"),
             CreatureTask::ClockCrow => format!("CR T{tier} {name}"),
             CreatureTask::ClockTank => format!("TK T{tier} {name}"),
             CreatureTask::Spaceling => format!("SL T{tier} {name}"),
+            CreatureTask::SpacewarsShip => format!("SH T{tier} {name}"),
         };
     }
     if mix.len() == 1 {
@@ -383,6 +391,7 @@ fn short_mix_label(
             CoursePattern::ClockCrow(p) => p.label(),
             CoursePattern::ClockTank(p) => p.label(),
             CoursePattern::Spaceling(p) => p.short_label(),
+            CoursePattern::SpacewarsShip(p) => p.label(),
         }
         .to_string();
     }

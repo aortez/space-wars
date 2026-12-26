@@ -176,15 +176,22 @@ cannot cheat by turning or orbiting in one direction only.
    - **`T3/T4 Duel (2× C3)`:** `4,243 ticks/s` (`70.7× RT`; `step 31.6 µs`, `obs 181.2 µs`, `infer 22.6 µs`, ~`9.4 s/gen`; up from `739 ticks/s` / `54.1 s/gen`).
    - **`Full Arena`:** `5,519 ticks/s` (`92.0× RT`; `step 68.1 µs`, `obs 92.4 µs`, `infer 12.5 µs`, ~`7.2 s/gen`; up from `1,155 ticks/s` / `34.6 s/gen`).
 
-### Slice 2 — T0–T4 Curriculum, Scripted Reference, `engine-agent` & UI
-1. Implement mirrored T0–T4 case generators, lexicographic worse-side-first
-   scoring, graduation gates, and T4 self-play pool, validated by a scripted
-   reference baseline driving only `ship_controls_v1`.
-2. Wire `CreatureTask::SpacewarsShip` (`--recipe ship-spacewars`) into
-   `engine-agent` (`Trainer`, `ManagedServer`, replay traces,
+### Slice 2 — T0–T4 Curriculum, Scripted Reference, `engine-agent` & UI (implemented)
+1. Implemented mirrored T0–T4 case generators (`ShipFlight`, `ShipTerrain`,
+   `ShipLanding`, `ShipGunnery`, `ShipDogfight`), lexicographic
+   worse-side-first scoring, hold-fire discipline checks, graduation gates, and
+   T4 self-play dual-seat episodes in
+   `scenarios/spacewars/src/surface_sortie/ship_training.rs`, validated by a
+   scripted `ship_controls_v1` reference baseline passing all five tiers.
+2. Wired `CreatureTask::SpacewarsShip` (`--recipe ship-spacewars`,
+   `spacewars_ship_v1`) into `engine-agent` (`Trainer`, `ManagedServer` /
+   queue, dual-seat T4 self-play league & replay validation,
    `AnalysisSuite::SpacewarsShip`, `LiveCreatureDriver::decide_ship`) and
-   `engine-client` (Training Setup / Queue / Runs / 6-channel Brain Inspector).
-3. Deploy to `framework.local` and `garden.local` and launch `ship-v1`.
+   `engine-client` (Training Setup, Training Manager / Queue / Filter, dual-seat
+   playback, and 6-channel Brain Inspector with `Turn`, `Thrust`, `Brake`,
+   `Wings`, `Cannon`, and `Laser` causal attribution).
+3. Ready to build (`deploy/build-garden.sh`), deploy to `framework.local` and
+   `garden.local`, and queue `ship-v1`.
 
 ### Slice 3 — Live Spacewars Match Integration & Benchmarks
 1. Add a `"c3 ship"` controller seat in Spacewars matches alongside native

@@ -74,6 +74,8 @@ pub(super) enum RunsFilter {
     Duck,
     Crow,
     Tank,
+    Spaceling,
+    Ship,
 }
 
 impl RunsFilter {
@@ -83,7 +85,9 @@ impl RunsFilter {
             Self::Active => Self::Duck,
             Self::Duck => Self::Crow,
             Self::Crow => Self::Tank,
-            Self::Tank => Self::All,
+            Self::Tank => Self::Spaceling,
+            Self::Spaceling => Self::Ship,
+            Self::Ship => Self::All,
         }
     }
 
@@ -94,6 +98,8 @@ impl RunsFilter {
             Self::Duck => "Duck",
             Self::Crow => "Crow",
             Self::Tank => "Tank",
+            Self::Spaceling => "Spaceling",
+            Self::Ship => "Ship",
         }
     }
 }
@@ -149,11 +155,12 @@ pub(super) struct RunsDashboardState {
     dirty_queue: bool,
 }
 
-const QUEUE_DRAFT_TASKS: [CreatureTask; 4] = [
+const QUEUE_DRAFT_TASKS: [CreatureTask; 5] = [
     CreatureTask::ClockTank,
     CreatureTask::ClockCrow,
     CreatureTask::ClockDuck,
     CreatureTask::Spaceling,
+    CreatureTask::SpacewarsShip,
 ];
 const QUEUE_DRAFT_GENS: [u32; 6] = [500, 1_000, 2_000, 4_000, 8_000, 25_000];
 const QUEUE_DRAFT_BUDGETS_MIN: [Option<u32>; 5] = [None, Some(60), Some(120), Some(240), Some(480)];
@@ -370,6 +377,7 @@ impl RunsDashboardState {
             CreatureTask::ClockCrow => TrainerConfig::clock_crow(),
             CreatureTask::ClockTank => TrainerConfig::clock_tank(),
             CreatureTask::Spaceling => TrainerConfig::spaceling(),
+            CreatureTask::SpacewarsShip => TrainerConfig::spacewars_ship(),
         };
         config.generations = self.draft_gens();
         let stop = QueueStopConditions {
@@ -1777,6 +1785,8 @@ fn matches_runs_filter(
         RunsFilter::Duck => task == Some(CreatureTask::ClockDuck),
         RunsFilter::Crow => task == Some(CreatureTask::ClockCrow),
         RunsFilter::Tank => task == Some(CreatureTask::ClockTank),
+        RunsFilter::Spaceling => task == Some(CreatureTask::Spaceling),
+        RunsFilter::Ship => task == Some(CreatureTask::SpacewarsShip),
     }
 }
 

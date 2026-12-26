@@ -264,6 +264,13 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
                 && !runs_open
                 && w.get_duck_compare_mode() == 3
         }
+        "training.duck.brain.cannon" | "training.duck.brain.laser" => {
+            !w.get_duck_steering()
+                && !w.get_duck_insights()
+                && !runs_open
+                && w.get_duck_inspect() >= 0
+                && w.get_duck_is_ship()
+        }
         "training.duck.brain.step_back"
         | "training.duck.brain.next_event"
         | "training.duck.brain.lesion"
@@ -445,6 +452,14 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
     if !w.get_duck_steering() && !w.get_duck_insights() && w.get_duck_inspect() >= 0 {
         for (id, label) in BRAIN_ACTIONS {
             if !controls.iter().any(|c| c.id == id) {
+                controls.push(UiControl::new(id, label, enabled(w, id)));
+            }
+        }
+        if w.get_duck_is_ship() {
+            for (id, label) in [
+                ("training.duck.brain.cannon", "Inspect cannon output"),
+                ("training.duck.brain.laser", "Inspect laser output"),
+            ] {
                 controls.push(UiControl::new(id, label, enabled(w, id)));
             }
         }
@@ -644,6 +659,8 @@ fn focus_id(w: &MainWindow, focus: i32) -> &'static str {
         124 => return "training.duck.runs.pin_best.3",
         125 => return "training.duck.runs.pin_best.4",
         126 => return "training.duck.runs.pin_best.5",
+        127 => return "training.duck.brain.cannon",
+        128 => return "training.duck.brain.laser",
         _ => {}
     }
     let focus = focus as usize;
@@ -827,10 +844,17 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
             } else if w.get_duck_runs_open() {
                 (&replay_rail, &runs_content)
             } else if w.get_duck_inspect() >= 0 {
-                (
-                    &[10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
-                    &[20, 21, 66, 22, 23, 24, 25, 67],
-                )
+                if w.get_duck_is_ship() {
+                    (
+                        &[10, 11, 12, 13, 14, 15, 127, 128, 16, 17, 18, 19],
+                        &[20, 21, 66, 22, 23, 24, 25, 67],
+                    )
+                } else {
+                    (
+                        &[10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+                        &[20, 21, 66, 22, 23, 24, 25, 67],
+                    )
+                }
             } else {
                 (&replay_rail, &score_content)
             };
@@ -868,7 +892,11 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                 } else if w.get_duck_runs_open() {
                     43
                 } else if w.get_duck_inspect() >= 0 {
-                    12 + w.get_duck_action().clamp(0, 3)
+                    match w.get_duck_action() {
+                        4 => 127,
+                        5 => 128,
+                        a => 12 + a.clamp(0, 3),
+                    }
                 } else if focus == 6 || focus == 30 || focus == 39 {
                     8
                 } else if selected_best {

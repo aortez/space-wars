@@ -382,7 +382,7 @@ impl View {
                 4
             });
         } else if matches!(w.get_training_focus(), 18 | 24 | 25 | 27 | 28) {
-            w.set_training_focus(12 + w.get_duck_action().clamp(0, 3));
+            w.set_training_focus(brain_action_focus(w.get_duck_action()));
         }
     }
 
@@ -502,12 +502,18 @@ impl View {
         w.set_duck_is_crow(inspect_task == CreatureTask::ClockCrow);
         w.set_duck_is_tank(inspect_task == CreatureTask::ClockTank);
         w.set_duck_is_spaceling(inspect_task == CreatureTask::Spaceling);
+        w.set_duck_is_ship(inspect_task == CreatureTask::SpacewarsShip);
+        if inspect_task != CreatureTask::SpacewarsShip && w.get_duck_action() >= 4 {
+            w.set_duck_action(1);
+        }
         w.set_duck_left_is_crow(left_task == CreatureTask::ClockCrow);
         w.set_duck_left_is_tank(left_task == CreatureTask::ClockTank);
         w.set_duck_left_is_spaceling(left_task == CreatureTask::Spaceling);
+        w.set_duck_left_is_ship(left_task == CreatureTask::SpacewarsShip);
         w.set_duck_right_is_crow(right_task == CreatureTask::ClockCrow);
         w.set_duck_right_is_tank(right_task == CreatureTask::ClockTank);
         w.set_duck_right_is_spaceling(right_task == CreatureTask::Spaceling);
+        w.set_duck_right_is_ship(right_task == CreatureTask::SpacewarsShip);
     }
 
     pub(super) fn close_inspector(&mut self, w: &MainWindow) {
@@ -1133,7 +1139,8 @@ impl View {
                 self.inspect_active.store(true, Ordering::Relaxed);
                 w.set_duck_inspect(index);
                 w.set_training_preview_mode(index + 1);
-                w.set_training_focus(12 + w.get_duck_action());
+                self.sync_pane_tasks(w);
+                w.set_training_focus(brain_action_focus(w.get_duck_action()));
             }
             "training.duck.brain.close" => {
                 self.brain_save_notice = None;
@@ -1438,12 +1445,15 @@ impl View {
                 self.pending_step = true;
             }
             name => {
-                let index = ["move", "jump", "run", "dive"]
+                let index = ["move", "jump", "run", "dive", "cannon", "laser"]
                     .iter()
                     .position(|&action| name.strip_prefix("training.duck.brain.") == Some(action))
                     .ok_or("Unknown brain control")?;
+                if index >= 4 && !w.get_duck_is_ship() {
+                    return Err("Unknown brain control".into());
+                }
                 w.set_duck_action(index as i32);
-                w.set_training_focus(12 + index as i32);
+                w.set_training_focus(brain_action_focus(index as i32));
             }
         }
         Ok(())
@@ -2078,7 +2088,7 @@ impl View {
                     let applied = d.applied_channels();
                     let rising_slot = d.rising_channel();
                     ModelRc::new(VecModel::from(
-                        (0..4)
+                        (0..d.action_count)
                             .map(|n| DuckOutput {
                                 value: d.outputs[n],
                                 applied: applied[n],
@@ -2111,8 +2121,21 @@ impl View {
     }
 }
 
+fn brain_action_focus(action: i32) -> i32 {
+    match action {
+        4 => 127,
+        5 => 128,
+        a => 12 + a.clamp(0, 3),
+    }
+}
+
 fn publish_decision(w: &MainWindow, player: &mut Playback, save_notice: Option<&str>) {
-    let action = w.get_duck_action().clamp(0, 3) as usize;
+    let max_action = player
+        .decision()
+        .map_or(if w.get_duck_is_ship() { 5 } else { 3 }, |d| {
+            d.action_count.saturating_sub(1) as i32
+        });
+    let action = w.get_duck_action().clamp(0, max_action) as usize;
     player.request_current_attribution();
     let total = player.total_ticks().max(1);
     let now_tick = player.current_tick();

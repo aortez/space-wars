@@ -264,6 +264,8 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
             tank_controls: Vec::new(),
             enemy_tank_controls: Vec::new(),
             spaceling_controls: Vec::new(),
+            ship_controls: Vec::new(),
+            enemy_ship_controls: Vec::new(),
             behavior: None,
         };
         Replay {
@@ -1276,6 +1278,8 @@ fn pick_best_replay_prefers_active_primary_tier_over_higher_scoring_review_visit
             tank_controls: Vec::new(),
             enemy_tank_controls: Vec::new(),
             spaceling_controls: Vec::new(),
+            ship_controls: Vec::new(),
+            enemy_ship_controls: Vec::new(),
             behavior: None,
         };
         Replay {
@@ -1919,4 +1923,97 @@ fn live_edits_reset_nes_before_breeding_and_zero_mutation_preserves_parents() {
             .all(|isl| isl.last_grad.len() == dim && isl.path.len() == dim),
         "expected fresh Platforms NES gradients to be retained after eval-change edit"
     );
+}
+
+#[test]
+fn spacewars_ship_curriculum_runs_resumes_and_analyzes_six_action_genomes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 2,
+        cases_per_generation: 1,
+        workers: 2,
+        ..TrainerConfig::spacewars_ship()
+    };
+    assert_eq!(config.task, CreatureTask::SpacewarsShip);
+    let mut job = Trainer::new(config, dir.clone()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert_eq!(g1.config.task, CreatureTask::SpacewarsShip);
+    assert_eq!(g1.curriculum_tier, Some(0));
+    assert_eq!(
+        g1.best.case.pattern(),
+        CoursePattern::SpacewarsShip(engine_common::SpacewarsShipCoursePattern::ShipFlight)
+    );
+    assert!(
+        !g1.best.ship_controls.is_empty()
+            && g1.best.controls.is_empty()
+            && g1.best.tank_controls.is_empty(),
+        "ship replay must store ship_controls_v1 trace"
+    );
+    g1.best.validate_replay().unwrap();
+    drop(job);
+
+    let mut resumed = Trainer::resume(dir.clone()).unwrap();
+    let g2 = resumed.run_generation().unwrap();
+    assert_eq!(g2.generation, 2);
+    assert_eq!(g2.config.task, CreatureTask::SpacewarsShip);
+    g2.best.validate_replay().unwrap();
+    drop(resumed);
+
+    let report = crate::duck_analysis::analyze_runs(
+        std::slice::from_ref(&dir),
+        &crate::duck_analysis::AnalysisConfig {
+            suite: crate::duck_analysis::AnalysisSuite::Auto,
+            seed: 13,
+            cases_per_pattern: 1,
+            population_sample: 2,
+            archive_points: 2,
+            untrained_count: 1,
+            probe_observations: 12,
+            include_lesions: true,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(report.recipe, creature_task::SPACEWARS_SHIP_RECIPE);
+    assert_eq!(report.runs[0].tier_ladder.len(), 5);
+}
+
+#[test]
+fn spacewars_ship_t4_dogfight_runs_self_play_league_and_validates_dual_seat_replays() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let config = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 2,
+        cases_per_generation: 2,
+        workers: 2,
+        auto_curriculum: false,
+        case_mix: vec![CoursePattern::SpacewarsShip(
+            engine_common::SpacewarsShipCoursePattern::ShipDogfight,
+        )],
+        ..TrainerConfig::spacewars_ship()
+    };
+    let mut job = Trainer::new(config, dir.clone()).unwrap();
+    let g1 = job.run_generation().unwrap();
+    assert!(
+        g1.current.is_ship_dual_seat(),
+        "T4 ShipDogfight case 0 must record dual-seat enemy_ship_controls"
+    );
+    assert_eq!(
+        g1.current.enemy_ship_controls.len(),
+        g1.current.ship_controls.len()
+    );
+    g1.current.validate_replay().unwrap();
+    g1.best.validate_replay().unwrap();
+
+    let g2 = job.run_generation().unwrap();
+    assert!(g2.current.is_ship_dual_seat());
+    g2.current.validate_replay().unwrap();
+    g2.best.validate_replay().unwrap();
 }

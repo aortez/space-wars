@@ -613,6 +613,8 @@ mod tests {
             tank_controls: Vec::new(),
             enemy_tank_controls: Vec::new(),
             spaceling_controls: Vec::new(),
+            ship_controls: Vec::new(),
+            enemy_ship_controls: Vec::new(),
             behavior: None,
         };
         let genome_id = "a".repeat(64);

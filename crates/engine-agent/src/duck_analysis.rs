@@ -63,6 +63,8 @@ pub enum AnalysisSuite {
     ClockTank,
     /// Evaluate all five unified Spaceling curriculum tiers (`spaceling-footing..spaceling-carry`).
     Spaceling,
+    /// Evaluate all five Spacewars Ship curriculum tiers (`ship-flight..ship-dogfight`).
+    SpacewarsShip,
     /// Restrict the suite to a single course pattern.
     Pattern(CoursePattern),
 }
@@ -736,7 +738,7 @@ fn run_profiled_model_with_options(
             }
             captured_ticks += 1;
         }
-        let output = if let Some(accum) = mem_accum.as_mut() {
+        let (output, action_count) = if let Some(accum) = mem_accum.as_mut() {
             let trace = model
                 .inspect_lesioned(&observation, &mut state, lesion)
                 .map_err(|e| EvolutionError(e.to_string()))?;
@@ -764,13 +766,13 @@ fn run_profiled_model_with_options(
                     *prev = sign;
                 }
             }
-            trace.outputs4()
+            (trace.outputs, trace.action_count)
         } else {
             model
-                .infer_lesioned(&observation, &mut state, lesion)
+                .infer_actions_lesioned(&observation, &mut state, lesion)
                 .map_err(|e| EvolutionError(e.to_string()))?
         };
-        let (action, invalid) = CreatureAction::decode(&output, &body);
+        let (action, invalid) = CreatureAction::decode(&output[..action_count], &body);
         duck_recipe::record_visit_behavior(
             &mut behavior,
             &observation,
@@ -888,6 +890,8 @@ pub fn run_profiled_reference(
             tank_controls: Vec::new(),
             enemy_tank_controls: Vec::new(),
             spaceling_controls: Vec::new(),
+            ship_controls: Vec::new(),
+            enemy_ship_controls: Vec::new(),
             behavior: None,
         },
         telemetry: state.finish(),
@@ -947,6 +951,8 @@ fn run_profiled(
             tank_controls: Vec::new(),
             enemy_tank_controls: Vec::new(),
             spaceling_controls: Vec::new(),
+            ship_controls: Vec::new(),
+            enemy_ship_controls: Vec::new(),
             behavior: None,
         },
         state.finish(),
@@ -1417,7 +1423,8 @@ pub fn analyze_sensory_sensitivity_with_states(
         .enumerate()
         .map(|(i, obs)| {
             genome
-                .infer_with_state(obs, state_at(i))
+                .infer_actions_with_state(obs, state_at(i))
+                .map(|(out, _)| out[..4].try_into().expect("four leading actions"))
                 .map_err(|e| e.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -1429,14 +1436,14 @@ pub fn analyze_sensory_sensitivity_with_states(
     for pathway in SensoryPathway::ALL {
         let mut head_sum = [0.0_f64; 4];
         for (i, obs) in probes.iter().enumerate() {
-            let alt = if pathway == SensoryPathway::Memory {
+            let (alt, _) = if pathway == SensoryPathway::Memory {
                 let alt_state = if m >= 2 {
                     state_at((i + shift) % m)
                 } else {
                     &neutral_state
                 };
                 genome
-                    .infer_with_state(obs, alt_state)
+                    .infer_actions_with_state(obs, alt_state)
                     .map_err(|e| e.to_string())?
             } else {
                 scratch.clone_from(obs);
@@ -1446,7 +1453,7 @@ pub fn analyze_sensory_sensitivity_with_states(
                     pathway.zero(&mut scratch);
                 }
                 genome
-                    .infer_with_state(&scratch, state_at(i))
+                    .infer_actions_with_state(&scratch, state_at(i))
                     .map_err(|e| e.to_string())?
             };
             for a in 0..4 {
@@ -2171,6 +2178,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
         AnalysisSuite::ClockCrow => CreatureTask::ClockCrow.curriculum_tiers(),
         AnalysisSuite::ClockTank => CreatureTask::ClockTank.curriculum_tiers(),
         AnalysisSuite::Spaceling => CreatureTask::Spaceling.curriculum_tiers(),
+        AnalysisSuite::SpacewarsShip => CreatureTask::SpacewarsShip.curriculum_tiers(),
         AnalysisSuite::Auto => {
             let task = snapshots
                 .first()
@@ -2180,9 +2188,10 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
                     .into_iter()
                     .map(CoursePattern::ClockDuck)
                     .collect(),
-                CreatureTask::ClockCrow | CreatureTask::ClockTank | CreatureTask::Spaceling => {
-                    task.curriculum_tiers()
-                }
+                CreatureTask::ClockCrow
+                | CreatureTask::ClockTank
+                | CreatureTask::Spaceling
+                | CreatureTask::SpacewarsShip => task.curriculum_tiers(),
             };
             let mut present = Vec::new();
             for pattern in candidates {

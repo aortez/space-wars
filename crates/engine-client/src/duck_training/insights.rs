@@ -178,6 +178,7 @@ impl InsightsState {
                 CreatureTask::ClockCrow => AnalysisSuite::ClockCrow,
                 CreatureTask::ClockTank => AnalysisSuite::ClockTank,
                 CreatureTask::Spaceling => AnalysisSuite::Spaceling,
+                CreatureTask::SpacewarsShip => AnalysisSuite::SpacewarsShip,
             }
         } else {
             AnalysisSuite::Auto

@@ -29,6 +29,7 @@ use engine_agent::{
 };
 use engine_common::{
     ClockDuckCoursePattern as Pattern, CoursePattern, CreatureTask, SpacelingCoursePattern,
+    SpacewarsShipCoursePattern,
 };
 pub(crate) use navigation::{handle_action, inventory, selected_id};
 use owner::{Command, Event};
@@ -58,6 +59,7 @@ pub(super) const RECIPE: i32 = 2;
 pub(super) const RECIPE_SPACELING: i32 = 3;
 pub(super) const RECIPE_CLOCK_CROW: i32 = 4;
 pub(super) const RECIPE_CLOCK_TANK: i32 = 5;
+pub(super) const RECIPE_SPACEWARS_SHIP: i32 = 6;
 
 pub(super) const fn task_for_recipe(recipe: i32) -> Option<CreatureTask> {
     match recipe {
@@ -65,6 +67,7 @@ pub(super) const fn task_for_recipe(recipe: i32) -> Option<CreatureTask> {
         RECIPE_SPACELING => Some(CreatureTask::Spaceling),
         RECIPE_CLOCK_CROW => Some(CreatureTask::ClockCrow),
         RECIPE_CLOCK_TANK => Some(CreatureTask::ClockTank),
+        RECIPE_SPACEWARS_SHIP => Some(CreatureTask::SpacewarsShip),
         _ => None,
     }
 }
@@ -906,6 +909,7 @@ impl Client {
             CreatureTask::ClockCrow => TrainerConfig::clock_crow(),
             CreatureTask::ClockTank => TrainerConfig::clock_tank(),
             CreatureTask::Spaceling => TrainerConfig::spaceling(),
+            CreatureTask::SpacewarsShip => TrainerConfig::spacewars_ship(),
         };
         #[cfg(test)]
         let cases_per_generation = self
@@ -3174,6 +3178,13 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
             3 => "Recovery",
             _ => "Carry",
         },
+        CreatureTask::SpacewarsShip => match tier {
+            0 => "Flight",
+            1 => "Terrain",
+            2 => "Landing",
+            3 => "Gunnery",
+            _ => "Dogfight",
+        },
     }
 }
 
@@ -3265,13 +3276,27 @@ fn behavior_summary_and_alert(
             b.goal_push_fraction * 100.0,
             b.fall_fraction * 100.0,
         ),
+        CreatureTask::SpacewarsShip => format!(
+            "Pop · Thr {:.0}% · Brk {:.0}% · Fire {:.0}% · Swp {:.0}% · Goal {:.0}% · Loss {:.0}%",
+            b.jump_fraction * 100.0,
+            b.run_fraction * 100.0,
+            b.dive_fraction * 100.0,
+            b.ledge_fraction * 100.0,
+            b.goal_push_fraction * 100.0,
+            b.fall_fraction * 100.0,
+        ),
     };
     let (alert, tone) = if task == CreatureTask::ClockDuck && b.dive_fraction >= 0.95 {
         (format!("Dive {:.0}% latched", b.dive_fraction * 100.0), 2)
-    } else if b.jump_fraction >= 0.90 {
+    } else if task != CreatureTask::SpacewarsShip && b.jump_fraction >= 0.90 {
         (format!("Jump {:.0}% held", b.jump_fraction * 100.0), 1)
     } else if b.fall_fraction >= 0.50 {
-        (format!("Falls {:.0}%", b.fall_fraction * 100.0), 1)
+        let label = if task == CreatureTask::SpacewarsShip {
+            "Losses"
+        } else {
+            "Falls"
+        };
+        (format!("{label} {:.0}%", b.fall_fraction * 100.0), 1)
     } else {
         (String::new(), 0)
     };
@@ -3345,6 +3370,7 @@ fn curriculum_badge(
         CreatureTask::ClockCrow => "Crow",
         CreatureTask::ClockTank => "Tank",
         CreatureTask::Spaceling => "Spaceling",
+        CreatureTask::SpacewarsShip => "Ship",
     };
     let max_tier = (task.tier_count() - 1) as u8;
     if config.auto_curriculum {
@@ -3371,7 +3397,10 @@ fn curriculum_badge(
     }
     if matches!(
         task,
-        CreatureTask::ClockCrow | CreatureTask::ClockTank | CreatureTask::Spaceling
+        CreatureTask::ClockCrow
+            | CreatureTask::ClockTank
+            | CreatureTask::Spaceling
+            | CreatureTask::SpacewarsShip
     ) || is_2d_config(config)
     {
         if config.case_mix.len() == 1
@@ -3431,6 +3460,7 @@ fn door_caption(record: &GenerationSummary) -> String {
         CreatureTask::ClockCrow => ("stops", "milestones"),
         CreatureTask::ClockTank => ("damage", "hits"),
         CreatureTask::Spaceling => ("legs", "obstacles"),
+        CreatureTask::SpacewarsShip => ("goals", "legs"),
         CreatureTask::ClockDuck if is_2d => ("waypoints", "hops"),
         CreatureTask::ClockDuck => ("crossings", "gaps"),
     };
@@ -3462,12 +3492,14 @@ fn mix_label(config: &TrainerConfig) -> String {
             CreatureTask::ClockCrow => "Flight (T0)",
             CreatureTask::ClockTank => "Range (T0)",
             CreatureTask::Spaceling => "Footing (T0)",
+            CreatureTask::SpacewarsShip => "Flight (T0)",
         };
         let prefix = match config.task {
             CreatureTask::ClockDuck => "2D Auto",
             CreatureTask::ClockCrow => "Crow Auto",
             CreatureTask::ClockTank => "Tank Auto",
             CreatureTask::Spaceling => "Spaceling Auto",
+            CreatureTask::SpacewarsShip => "Ship Auto",
         };
         let tier = config.case_mix.first().map_or(fallback, |p| p.label());
         return format!("{prefix} · {tier}");
@@ -3496,6 +3528,16 @@ fn mix_label(config: &TrainerConfig) -> String {
     if config.task == CreatureTask::Spaceling {
         if patterns.len() == SpacelingCoursePattern::ALL.len() {
             return "All Spaceling courses".into();
+        }
+        return patterns
+            .iter()
+            .map(|p| p.label())
+            .collect::<Vec<_>>()
+            .join(" + ");
+    }
+    if config.task == CreatureTask::SpacewarsShip {
+        if patterns.len() == SpacewarsShipCoursePattern::ALL.len() {
+            return "All Ship courses".into();
         }
         return patterns
             .iter()
@@ -3675,6 +3717,41 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                         all.iter().copied().map(CoursePattern::Spaceling).collect()
                     } else {
                         vec![CoursePattern::Spaceling(all[(new - 1) as usize])]
+                    };
+                }
+            }
+            CreatureTask::SpacewarsShip => {
+                // Choices: 0 = All Ship, 1..=ALL.len() = single tier, last = Auto Curriculum.
+                let all = SpacewarsShipCoursePattern::ALL;
+                let auto_index = all.len() as i32 + 1;
+                let total = auto_index + 1;
+                let i = if config.auto_curriculum {
+                    auto_index
+                } else if config.case_mix.len() == 1 {
+                    1 + all
+                        .iter()
+                        .position(|p| {
+                            Some(&CoursePattern::SpacewarsShip(*p)) == config.case_mix.first()
+                        })
+                        .unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                let new = (i + direction).rem_euclid(total);
+                if new == auto_index {
+                    config.auto_curriculum = true;
+                    config.case_mix = vec![CoursePattern::SpacewarsShip(
+                        SpacewarsShipCoursePattern::ShipFlight,
+                    )];
+                } else {
+                    config.auto_curriculum = false;
+                    config.case_mix = if new == 0 {
+                        all.iter()
+                            .copied()
+                            .map(CoursePattern::SpacewarsShip)
+                            .collect()
+                    } else {
+                        vec![CoursePattern::SpacewarsShip(all[(new - 1) as usize])]
                     };
                 }
             }
@@ -5451,6 +5528,73 @@ mod tests {
         view.brain_command(&w, "training.preview.best").unwrap();
         assert_eq!(w.get_duck_inspect(), 1);
         view.brain_command(&w, "training.duck.brain.best").unwrap();
+        assert_eq!(w.get_duck_inspect(), -1);
+    }
+
+    #[test]
+    fn ship_brain_inspector_exposes_six_channels_and_saves_ship_brain() {
+        let root = tempfile::tempdir().unwrap();
+        let run_dir = root.path().join("duck-clock").join("run-ship-inspect");
+        let mut config = TrainerConfig::spacewars_ship();
+        config.population = 4;
+        config.islands = 2;
+        config.cases_per_generation = 1;
+        config.generations = 1;
+        config.seed = 23;
+        let mut trainer = Trainer::new(config.clone(), run_dir.clone()).unwrap();
+        let g1 = trainer.run_generation().unwrap();
+
+        let (w, mut view) = make_test_view();
+        view.local_root = root.path().join("duck-clock");
+        view.id = "run-ship-inspect".into();
+        view.source = Some(RunSource::Local(run_dir));
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_training_history(false);
+        w.set_duck_job(true);
+        w.set_training_preview_mode(1);
+        w.set_training_preview_speed(0);
+        view.event(&w, Event::Finished(Box::new(g1)));
+        view.state = State::Running;
+        view.publish(&w);
+
+        view.brain_command(&w, "training.duck.brain.current")
+            .unwrap();
+        assert_eq!(w.get_duck_inspect(), 0);
+        assert!(w.get_duck_is_ship());
+        assert!(w.get_duck_left_is_ship());
+
+        view.brain_command(&w, "training.duck.brain.step").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while w.get_duck_current_outputs().row_count() < 6 || w.get_duck_drivers().row_count() < 8 {
+            assert!(Instant::now() < deadline, "timed out inspecting ship brain");
+            view.play(&w);
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(w.get_duck_current_outputs().row_count(), 6);
+        assert_eq!(w.get_duck_drivers().row_count(), 8);
+
+        view.brain_command(&w, "training.duck.brain.cannon")
+            .unwrap();
+        assert_eq!(w.get_duck_action(), 4);
+        assert_eq!(w.get_training_focus(), 127);
+        view.play(&w);
+        assert!(w.get_duck_inspect_status().starts_with("Decision "));
+
+        view.brain_command(&w, "training.duck.brain.laser").unwrap();
+        assert_eq!(w.get_duck_action(), 5);
+        assert_eq!(w.get_training_focus(), 128);
+        view.play(&w);
+        assert!(w.get_duck_inspect_status().starts_with("Decision "));
+
+        view.brain_command(&w, "training.duck.brain.save").unwrap();
+        let lib_dir = engine_agent::creature_brains::library_dir(root.path());
+        let catalog = engine_agent::creature_brains::list(&lib_dir);
+        assert!(catalog.warnings.is_empty());
+        assert_eq!(catalog.entries.len(), 1);
+        assert_eq!(catalog.entries[0].origin.task, CreatureTask::SpacewarsShip);
+        view.brain_command(&w, "training.duck.brain.close").unwrap();
         assert_eq!(w.get_duck_inspect(), -1);
     }
 }

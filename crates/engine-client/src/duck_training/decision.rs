@@ -10,7 +10,7 @@ use engine_rapier::world::polar::{
     },
 };
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
-use spacewars_ai::c3::{C3Genome, C3Lesion, C3State, DECISION_TICKS, RECURRENT_UNITS};
+use spacewars_ai::c3::{C3Genome, C3Lesion, C3State, DECISION_TICKS, MAX_ACTIONS, RECURRENT_UNITS};
 use std::{f32::consts::TAU, sync::OnceLock};
 
 /// Canonical labels for the 8 causal sensory & memory attribution bars in the Brain Inspector.
@@ -24,7 +24,8 @@ const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 pub(super) struct Decision {
     pub task: CreatureTask,
     pub tick: u64,
-    pub outputs: [f32; 4],
+    pub action_count: usize,
+    pub outputs: [f32; MAX_ACTIONS],
     pub prev_state: C3State,
     pub hidden: [f32; RECURRENT_UNITS],
     pub gate: [f32; RECURRENT_UNITS],
@@ -35,11 +36,11 @@ pub(super) struct Decision {
     pub ledge_attached: bool,
     pub waypoints: u32,
     pub velocity: Vec2,
-    contributions: [[f32; RECURRENT_UNITS]; 4],
-    biases: [f32; 4],
+    contributions: [[f32; RECURRENT_UNITS]; MAX_ACTIONS],
+    biases: [f32; MAX_ACTIONS],
     /// Signed single-tick causal shift `raw[action] - ablated[action]` per pathway
     /// in [`SENSORY_LABELS`] order (`[Rays, Body, Cells, Goal, Objects, Prev, Nearest, Memory]`).
-    pub attribution: Option<[[f32; 4]; 8]>,
+    pub attribution: Option<[[f32; MAX_ACTIONS]; 8]>,
     /// Each cell has four equal-area samples. Two counts in 0..=4 fit in one byte.
     cells: Box<[u8]>,
     /// Quantized ray hit distance fraction (`0` = no hit, `1..=255` = distance / range).
@@ -72,12 +73,20 @@ impl Decision {
         let trace = genome
             .inspect_lesioned(&observation, state, lesion)
             .map_err(|e| e.to_string())?;
-        let outputs = trace.outputs4();
-        let (action, _) = CreatureAction::decode(&outputs, &episode.body_profile());
+        let action_count = trace.action_count;
+        let outputs = trace.outputs;
+        let (action, _) = CreatureAction::decode(trace.outputs_slice(), &episode.body_profile());
         let applied = action.as_telemetry_controls();
         let attribution = compute_attribution
             .then(|| {
-                compute_single_tick_attribution(genome, &observation, &prev_state, lesion, outputs)
+                compute_single_tick_attribution(
+                    genome,
+                    &observation,
+                    &prev_state,
+                    lesion,
+                    outputs,
+                    action_count,
+                )
             })
             .transpose()?;
         let cells = observation
@@ -128,6 +137,7 @@ impl Decision {
         Ok(Self {
             task: episode.task(),
             tick,
+            action_count,
             outputs,
             prev_state,
             hidden: trace.hidden,
@@ -139,8 +149,8 @@ impl Decision {
             ledge_attached,
             waypoints,
             velocity,
-            contributions: trace.contributions4(),
-            biases: trace.biases4(),
+            contributions: trace.contributions,
+            biases: trace.biases,
             attribution,
             cells,
             ray_hits,
@@ -188,31 +198,47 @@ impl Decision {
         )
     }
 
-    pub fn applied_channels(&self) -> [f32; 4] {
+    pub fn applied_channels(&self) -> [f32; MAX_ACTIONS] {
         match self.action {
             CreatureAction::Creature(c) => [
                 f32::from(c.move_milli) / 1000.0,
                 f32::from(u8::from(c.jump)),
                 f32::from(u8::from(c.run)),
                 f32::from(u8::from(c.dive)),
+                0.0,
+                0.0,
             ],
             CreatureAction::Crow(c) => [
                 f32::from(c.move_x_milli) / 1000.0,
                 f32::from(c.flap_y_milli) / 1000.0,
                 f32::from(u8::from(c.flap)),
                 f32::from(u8::from(c.peck)),
+                0.0,
+                0.0,
             ],
             CreatureAction::Tank(c) => [
                 f32::from(c.drive_milli) / 1000.0,
                 f32::from(c.aim_milli) / 1000.0,
                 f32::from(c.power_milli) / 1000.0,
                 f32::from(u8::from(c.fire)),
+                0.0,
+                0.0,
             ],
             CreatureAction::Spaceling(c) => [
                 f32::from(c.move_milli) / 1000.0,
                 f32::from(u8::from(c.jump)),
                 f32::from(u8::from(c.grip)),
                 f32::from(u8::from(c.tool)),
+                0.0,
+                0.0,
+            ],
+            CreatureAction::Ship(c) => [
+                f32::from(c.turn_milli) / 1000.0,
+                f32::from(c.thrust_milli) / 1000.0,
+                f32::from(c.brake_milli) / 1000.0,
+                f32::from(u8::from(c.wings)),
+                f32::from(u8::from(c.cannon)),
+                f32::from(u8::from(c.laser)),
             ],
         }
     }
@@ -223,6 +249,7 @@ impl Decision {
             CreatureAction::Crow(_) => 2,
             CreatureAction::Tank(_) => 3,
             CreatureAction::Spaceling(_) => 1,
+            CreatureAction::Ship(_) => 1,
         }
     }
 
@@ -233,9 +260,16 @@ impl Decision {
                 CreatureTask::ClockCrow => "Flight",
                 CreatureTask::ClockTank => "Ready",
                 CreatureTask::Spaceling => "Knocked",
+                CreatureTask::SpacewarsShip => "Swept",
             }
         } else if self.grounded {
-            "Ground"
+            if self.task == CreatureTask::SpacewarsShip {
+                "Landed"
+            } else {
+                "Ground"
+            }
+        } else if self.task == CreatureTask::SpacewarsShip {
+            "Flight"
         } else {
             "Air"
         };
@@ -324,23 +358,25 @@ pub(super) fn compute_single_tick_attribution(
     observation: &CreatureObservation,
     prev_state: &C3State,
     lesion: C3Lesion,
-    raw: [f32; 4],
-) -> Result<[[f32; 4]; 8], String> {
-    let mut out = [[0.0_f32; 4]; 8];
+    raw: [f32; MAX_ACTIONS],
+    action_count: usize,
+) -> Result<[[f32; MAX_ACTIONS]; 8], String> {
+    let mut out = [[0.0_f32; MAX_ACTIONS]; 8];
     let mut scratch = CreatureObservation::default();
     let zero_state = C3State::default();
+    let count = action_count.min(MAX_ACTIONS);
     for (idx, dst) in out.iter_mut().enumerate() {
-        let ablated = if idx == 7 {
+        let (ablated, _) = if idx == 7 {
             // Memory: isolate carried state `prev_state` entering this tick.
             genome
-                .infer_with_lesioned_state(observation, &zero_state, lesion)
+                .infer_actions_with_lesioned_state(observation, &zero_state, lesion)
                 .map_err(|e| e.to_string())?
         } else {
             scratch.clone_from(observation);
             match idx {
                 // Rays
                 0 => scratch.geometry.rays.fill([0.0; 4]),
-                // Body (dynamic motion, grounded, energy, remaining_time, crow wing/peck timing; preserve static body/gravity constants)
+                // Body (dynamic motion, grounded, energy, remaining_time, organism-specific body/weapon state; preserve static constants)
                 1 => {
                     scratch.self_goal[2..11].fill(0.0);
                     scratch.self_goal[13..17].fill(0.0);
@@ -351,10 +387,12 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.tank_extras[6..10].fill(0.0);
                     scratch.spaceling_extras[..4].fill(0.0);
                     scratch.spaceling_extras[6..9].fill(0.0);
+                    scratch.ship_extras[2..9].fill(0.0);
+                    scratch.ship_extras[11] = 0.0;
                 }
                 // Cells
                 2 => scratch.geometry.cells.fill([0.0; 2]),
-                // Goal (target vector + crow stage-mode flags + tank target/order flags + spaceling dwell/grip flags)
+                // Goal (target vector + organism-specific executive orders & fire targets)
                 3 => {
                     scratch.self_goal[..2].fill(0.0);
                     scratch.crow_extras[4..10].fill(0.0);
@@ -362,19 +400,24 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.tank_extras[10..12].fill(0.0);
                     scratch.spaceling_extras[4..6].fill(0.0);
                     scratch.spaceling_extras[9] = 0.0;
+                    scratch.ship_extras[..2].fill(0.0);
+                    scratch.ship_extras[12..20].fill(0.0);
                 }
                 // Objects
                 4 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
-                // Prev controls
-                5 => scratch.self_goal[27..31].fill(0.0),
+                // Prev controls (4 base channels + ship cannon/laser previous outputs)
+                5 => {
+                    scratch.self_goal[27..31].fill(0.0);
+                    scratch.ship_extras[9..11].fill(0.0);
+                }
                 // Nearest surface
                 _ => scratch.geometry.nearest = [0.0; 6],
             }
             genome
-                .infer_with_lesioned_state(&scratch, prev_state, lesion)
+                .infer_actions_with_lesioned_state(&scratch, prev_state, lesion)
                 .map_err(|e| e.to_string())?
         };
-        for a in 0..4 {
+        for a in 0..count {
             dst[a] = raw[a] - ablated[a];
         }
     }
@@ -560,7 +603,8 @@ mod tests {
                 decision.applied,
                 CreatureControls::decode(&actions, &BodyProfile::duck()).controls
             );
-            assert_eq!(decision.outputs, actions);
+            assert_eq!(decision.action_count, 4);
+            assert_eq!(&decision.outputs[..4], &actions);
             assert!(decision.attribution.is_some());
             assert_eq!(decision.attribution_for_action(0).unwrap().len(), 8);
             assert!(

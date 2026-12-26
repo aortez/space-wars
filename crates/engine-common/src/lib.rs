@@ -2684,14 +2684,16 @@ pub enum CreatureTask {
     ClockCrow,
     ClockTank,
     Spaceling,
+    SpacewarsShip,
 }
 
 impl CreatureTask {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::ClockDuck,
         Self::ClockCrow,
         Self::ClockTank,
         Self::Spaceling,
+        Self::SpacewarsShip,
     ];
 
     pub const fn slug(self) -> &'static str {
@@ -2700,6 +2702,7 @@ impl CreatureTask {
             Self::ClockCrow => "clock-crow",
             Self::ClockTank => "clock-tank",
             Self::Spaceling => "spaceling",
+            Self::SpacewarsShip => "spacewars-ship",
         }
     }
 
@@ -2709,6 +2712,7 @@ impl CreatureTask {
             Self::ClockCrow => "Clock Crow",
             Self::ClockTank => "Clock Tank",
             Self::Spaceling => "Spaceling",
+            Self::SpacewarsShip => "Spacewars Ship",
         }
     }
 
@@ -2718,6 +2722,7 @@ impl CreatureTask {
             Self::ClockCrow => "Crow",
             Self::ClockTank => "Tank",
             Self::Spaceling => "Spaceling",
+            Self::SpacewarsShip => "Ship",
         }
     }
 
@@ -2726,7 +2731,8 @@ impl CreatureTask {
             Self::ClockDuck => Self::ClockCrow,
             Self::ClockCrow => Self::ClockTank,
             Self::ClockTank => Self::Spaceling,
-            Self::Spaceling => Self::ClockDuck,
+            Self::Spaceling => Self::SpacewarsShip,
+            Self::SpacewarsShip => Self::ClockDuck,
         }
     }
 
@@ -2736,6 +2742,9 @@ impl CreatureTask {
             "clock-crow" | "clock_crow" | "crow" => Some(Self::ClockCrow),
             "clock-tank" | "clock_tank" | "tank" | "tanks" => Some(Self::ClockTank),
             "spaceling" | "spacelings" => Some(Self::Spaceling),
+            "spacewars-ship" | "spacewars_ship" | "ship" | "ships" | "ship-spacewars" => {
+                Some(Self::SpacewarsShip)
+            }
             _ => None,
         }
     }
@@ -2746,6 +2755,7 @@ impl CreatureTask {
             Self::ClockCrow => brain_controls::BodyProfile::crow(),
             Self::ClockTank => brain_controls::BodyProfile::tank(),
             Self::Spaceling => brain_controls::BodyProfile::spaceling(),
+            Self::SpacewarsShip => brain_controls::BodyProfile::ship(),
         }
     }
 
@@ -2755,6 +2765,7 @@ impl CreatureTask {
             Self::ClockCrow => ClockCrowCoursePattern::CURRICULUM.len(),
             Self::ClockTank => ClockTankCoursePattern::CURRICULUM.len(),
             Self::Spaceling => SpacelingCoursePattern::CURRICULUM.len(),
+            Self::SpacewarsShip => SpacewarsShipCoursePattern::CURRICULUM.len(),
         }
     }
 
@@ -2776,6 +2787,10 @@ impl CreatureTask {
                 .into_iter()
                 .map(CoursePattern::Spaceling)
                 .collect(),
+            Self::SpacewarsShip => SpacewarsShipCoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::SpacewarsShip)
+                .collect(),
         }
     }
 
@@ -2785,6 +2800,9 @@ impl CreatureTask {
             Self::ClockCrow => CoursePattern::ClockCrow(ClockCrowCoursePattern::CrowFlight),
             Self::ClockTank => CoursePattern::ClockTank(ClockTankCoursePattern::TankRange),
             Self::Spaceling => CoursePattern::Spaceling(SpacelingCoursePattern::SpacelingFooting),
+            Self::SpacewarsShip => {
+                CoursePattern::SpacewarsShip(SpacewarsShipCoursePattern::ShipFlight)
+            }
         }
     }
 }
@@ -3022,6 +3040,90 @@ impl SpacelingCoursePattern {
     }
 }
 
+/// Curriculum tiers for the unified Spacewars Ship C3 brain
+/// (`ship_controls_v1` + `ship_polar_v1`). Serde slugs stay disjoint from
+/// Duck, Crow, Tank, and Spaceling patterns for untagged [`CoursePattern`]
+/// roundtrips.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpacewarsShipCoursePattern {
+    /// Tier 0: open-space waypoint flight, analog thrust/brake dwell, and hold-fire discipline.
+    #[default]
+    ShipFlight,
+    /// Tier 1: destructible planet terrain, real gravity & spinning frame transfers, hold-fire discipline.
+    ShipTerrain,
+    /// Tier 2: upright low-impact touchdown onto planet surface pads and low-altitude tilted lift-off.
+    ShipLanding,
+    /// Tier 3: armed gunnery & moving-target intercept around a planet plus hold-fire retention checks.
+    ShipGunnery,
+    /// Tier 4: full 1v1 combat around a destructible planet vs. scripted fighters and neural self-play.
+    ShipDogfight,
+}
+
+impl SpacewarsShipCoursePattern {
+    pub const CURRICULUM: [Self; 5] = [
+        Self::ShipFlight,
+        Self::ShipTerrain,
+        Self::ShipLanding,
+        Self::ShipGunnery,
+        Self::ShipDogfight,
+    ];
+
+    pub const ALL: [Self; 5] = Self::CURRICULUM;
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::ShipFlight => 0,
+            Self::ShipTerrain => 1,
+            Self::ShipLanding => 2,
+            Self::ShipGunnery => 3,
+            Self::ShipDogfight => 4,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::ShipFlight),
+            1 => Some(Self::ShipTerrain),
+            2 => Some(Self::ShipLanding),
+            3 => Some(Self::ShipGunnery),
+            4 => Some(Self::ShipDogfight),
+            _ => None,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::ShipFlight => "ship-flight",
+            Self::ShipTerrain => "ship-terrain",
+            Self::ShipLanding => "ship-landing",
+            Self::ShipGunnery => "ship-gunnery",
+            Self::ShipDogfight => "ship-dogfight",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ShipFlight => "Flight",
+            Self::ShipTerrain => "Terrain",
+            Self::ShipLanding => "Landing",
+            Self::ShipGunnery => "Gunnery",
+            Self::ShipDogfight => "Dogfight",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "ship-flight" | "ship_flight" => Some(Self::ShipFlight),
+            "ship-terrain" | "ship_terrain" => Some(Self::ShipTerrain),
+            "ship-landing" | "ship_landing" | "landing" => Some(Self::ShipLanding),
+            "ship-gunnery" | "ship_gunnery" | "gunnery" => Some(Self::ShipGunnery),
+            "ship-dogfight" | "ship_dogfight" | "dogfight" => Some(Self::ShipDogfight),
+            _ => None,
+        }
+    }
+}
+
 /// Unified course pattern across all creature training tasks.
 /// Uses `#[serde(untagged)]` because each task's pattern slugs are disjoint,
 /// preserving exact wire/checkpoint compatibility for Clock Duck runs.
@@ -3032,6 +3134,7 @@ pub enum CoursePattern {
     ClockCrow(ClockCrowCoursePattern),
     ClockTank(ClockTankCoursePattern),
     Spaceling(SpacelingCoursePattern),
+    SpacewarsShip(SpacewarsShipCoursePattern),
 }
 
 impl Default for CoursePattern {
@@ -3047,6 +3150,7 @@ impl CoursePattern {
             Self::ClockCrow(_) => CreatureTask::ClockCrow,
             Self::ClockTank(_) => CreatureTask::ClockTank,
             Self::Spaceling(_) => CreatureTask::Spaceling,
+            Self::SpacewarsShip(_) => CreatureTask::SpacewarsShip,
         }
     }
 
@@ -3056,6 +3160,7 @@ impl CoursePattern {
             Self::ClockCrow(p) => p.slug(),
             Self::ClockTank(p) => p.slug(),
             Self::Spaceling(p) => p.slug(),
+            Self::SpacewarsShip(p) => p.slug(),
         }
     }
 
@@ -3065,6 +3170,7 @@ impl CoursePattern {
             Self::ClockCrow(p) => p.label(),
             Self::ClockTank(p) => p.label(),
             Self::Spaceling(p) => p.label(),
+            Self::SpacewarsShip(p) => p.label(),
         }
     }
 
@@ -3074,6 +3180,7 @@ impl CoursePattern {
             Self::ClockCrow(p) => Some(p.tier()),
             Self::ClockTank(p) => Some(p.tier()),
             Self::Spaceling(p) => Some(p.tier()),
+            Self::SpacewarsShip(p) => Some(p.tier()),
         }
     }
 
@@ -3099,12 +3206,17 @@ impl CoursePattern {
                 Some(p) => Some(Self::Spaceling(p)),
                 None => None,
             },
+            CreatureTask::SpacewarsShip => match SpacewarsShipCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::SpacewarsShip(p)),
+                None => None,
+            },
         }
     }
 
     pub fn parse_slug(value: &str) -> Option<Self> {
-        ClockTankCoursePattern::parse_slug(value)
-            .map(Self::ClockTank)
+        SpacewarsShipCoursePattern::parse_slug(value)
+            .map(Self::SpacewarsShip)
+            .or_else(|| ClockTankCoursePattern::parse_slug(value).map(Self::ClockTank))
             .or_else(|| ClockCrowCoursePattern::parse_slug(value).map(Self::ClockCrow))
             .or_else(|| SpacelingCoursePattern::parse_slug(value).map(Self::Spaceling))
             .or_else(|| ClockDuckCoursePattern::parse_slug(value).map(Self::ClockDuck))
@@ -3135,6 +3247,11 @@ impl CoursePattern {
             CreatureTask::Spaceling => {
                 SpacelingCoursePattern::parse_slug(&lower).map(Self::Spaceling)
             }
+            CreatureTask::SpacewarsShip => match lower.as_str() {
+                "flight" => Some(Self::SpacewarsShip(SpacewarsShipCoursePattern::ShipFlight)),
+                "terrain" => Some(Self::SpacewarsShip(SpacewarsShipCoursePattern::ShipTerrain)),
+                _ => SpacewarsShipCoursePattern::parse_slug(&lower).map(Self::SpacewarsShip),
+            },
         }
     }
 }
