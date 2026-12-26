@@ -535,6 +535,8 @@ impl Client {
                     view.insights.open = false;
                     view.insights.publish(w);
                 }
+                view.resume_playback(w);
+                view.play(w);
             }
         } else {
             // Unstarted active-window job: open the Training Manager directly
@@ -1076,6 +1078,7 @@ impl Client {
             }
             w.set_training_preview_mode(index as i32 + 1);
             w.set_training_focus(4 + index as i32);
+            view.resume_playback(w);
             view.sync_compare_properties(w);
             view.play(w);
             return Ok(());
@@ -1098,9 +1101,25 @@ impl Client {
                 } else {
                     4
                 });
+                view.resume_playback(w);
                 view.sync_compare_properties(w);
                 view.play(w);
             }
+            return Ok(());
+        }
+        if id == "training.preview.speed" {
+            let cur = w.get_training_preview_speed();
+            let next = (cur + 1).rem_euclid(4);
+            if next == 3 {
+                view.pause_playback(w);
+            } else {
+                view.resume_speed = next;
+                inspector::set_speed(w, next);
+                if cur == 3 {
+                    view.resume_playback(w);
+                }
+            }
+            view.play(w);
             return Ok(());
         }
         if id.starts_with("training.duck.brain.")
@@ -1158,6 +1177,7 @@ impl Client {
                 if view.compare.is_none() {
                     view.playing[1] = None;
                 }
+                view.resume_playback(w);
                 view.sync_compare_properties(w);
                 view.play(w);
             }
@@ -1263,6 +1283,8 @@ impl Client {
                         .clone();
                     remote.handle.select_run(next_name)?;
                     view.error.clear();
+                    view.resume_playback(w);
+                    view.play(w);
                 }
             }
             "training.duck.runs" => {
@@ -1616,6 +1638,7 @@ impl Client {
                         .map_err(|e| e.to_string())?;
                 }
                 view.state = State::Starting;
+                view.resume_playback(w);
             }
             _ => {
                 let Some(field) = FIELDS
@@ -1934,7 +1957,7 @@ impl View {
         w.set_duck_system_health_label("".into());
         w.set_duck_system_badge("".into());
         w.set_duck_system_sparkline(Default::default());
-        w.set_duck_review_playing(false);
+        self.resume_playback(w);
         w.set_duck_compare(false);
         w.set_duck_inspect(-1);
         w.set_duck_action(1);
@@ -2191,7 +2214,6 @@ impl View {
                 self.live_workers_override = None;
                 self.stop_armed_until = None;
                 self.pending_step = false;
-                w.set_duck_review_playing(false);
             }
             Event::Failed(error) => {
                 self.state = State::Failed;
@@ -2335,7 +2357,6 @@ impl View {
                     self.stop_armed_until = None;
                     if matches!(state, RemoteRunState::Stopped | RemoteRunState::Completed) {
                         self.pending_step = false;
-                        w.set_duck_review_playing(false);
                     }
                 }
             }
@@ -3052,6 +3073,8 @@ impl View {
                 4
             });
             self.error.clear();
+            self.resume_playback(w);
+            self.play(w);
             return Ok(());
         }
         let Some(dir) = self.runs_dash.local_dir_for(&name).map(PathBuf::from) else {
@@ -3073,6 +3096,8 @@ impl View {
             } else {
                 4
             });
+            self.resume_playback(w);
+            self.play(w);
             return Ok(());
         }
         let (record, history) = Trainer::read_replay(&dir, None)?;
@@ -3118,10 +3143,9 @@ impl View {
             original: std::mem::take(&mut self.playing),
         });
         self.paired_nav = None;
-        self.fraction = 0.;
-        self.previous = Instant::now();
         w.set_training_preview_mode(1);
         w.set_training_focus(4);
+        self.resume_playback(w);
         self.sync_compare_properties(w);
         self.play(w);
         self.publish(w);
@@ -5444,9 +5468,9 @@ mod tests {
             w.get_duck_best_details()
         );
 
-        // N7: Play replay on a completed run restarts a terminal Challenge from tick 0.
+        // N7: Play replay on a paused terminal Challenge restarts it from tick 0.
         w.set_training_status_code("completed".into());
-        w.set_duck_review_playing(false);
+        view.pause_playback(&w);
         let terminal_target = view.playing[1].as_ref().unwrap().total_ticks();
         view.playing[1]
             .as_mut()
@@ -5462,7 +5486,7 @@ mod tests {
         view.brain_command(&w, "training.duck.replay.toggle")
             .unwrap();
         assert!(
-            w.get_duck_review_playing(),
+            !w.get_duck_replay_paused(),
             "Play replay must unpause a terminal Challenge"
         );
         assert!(
@@ -5780,5 +5804,125 @@ mod tests {
         assert_eq!(catalog.entries[0].origin.task, CreatureTask::SpacewarsShip);
         view.brain_command(&w, "training.duck.brain.close").unwrap();
         assert_eq!(w.get_duck_inspect(), -1);
+    }
+
+    #[test]
+    fn mode_and_run_switches_auto_play_while_explicit_pause_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut trainer = Trainer::new(
+            TrainerConfig {
+                population: 4,
+                cases_per_generation: 1,
+                generations: 1,
+                seed: 29,
+                case_mix: vec![CoursePattern::ClockDuck(Pattern::Steps)],
+                auto_curriculum: true,
+                ..Default::default()
+            },
+            dir.path().to_path_buf(),
+        )
+        .unwrap();
+        let g1 = trainer.run_generation().unwrap();
+
+        let (w, mut view) = make_test_view();
+        w.set_launcher_visible(true);
+        w.set_training_visible(true);
+        w.set_training_setup(false);
+        w.set_duck_job(true);
+        slint::ComponentHandle::window(&w).set_size(slint::LogicalSize::new(1024., 768.));
+        w.set_training_preview_mode(2);
+        inspector::set_speed(&w, 1); // 2x
+        view.resume_speed = 1;
+        view.source = Some(RunSource::Local(dir.path().to_path_buf()));
+        view.event(&w, Event::Finished(Box::new(g1)));
+
+        // Completing or stopping a run keeps playback unpaused.
+        view.event(&w, Event::Complete);
+        view.publish(&w);
+        assert!(w.get_duck_result());
+        assert!(!w.get_duck_replay_paused());
+        assert_eq!(w.get_training_preview_speed(), 1);
+        view.play(&w);
+
+        // On a completed/stopped run, finishing a visit loops after the 2s dwell on both panes.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !view.playing[1].as_ref().is_some_and(Playback::terminal) {
+            assert!(Instant::now() < deadline, "timed out finishing best replay");
+            let p = view.playing[1].as_mut().unwrap();
+            if p.ready() {
+                p.step();
+            } else {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let end_tick = view.playing[1].as_ref().unwrap().current_tick();
+        view.playing[1].as_mut().unwrap().terminal_time = Duration::from_secs(3);
+        view.play(&w);
+        assert!(!w.get_duck_replay_paused());
+        assert!(
+            view.playing[1].as_ref().unwrap().current_tick() < end_tick,
+            "completed run Best replay should loop smoothly instead of freezing"
+        );
+
+        // Pane 0 (Latest) also loops on a stopped/completed run instead of waiting forever for a visit.
+        w.set_training_preview_mode(1);
+        view.play(&w);
+        while !view.playing[0].as_ref().is_some_and(Playback::terminal) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out finishing latest replay"
+            );
+            let p = view.playing[0].as_mut().unwrap();
+            if p.ready() {
+                p.step();
+            } else {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let latest_end = view.playing[0].as_ref().unwrap().current_tick();
+        view.playing[0].as_mut().unwrap().terminal_time = Duration::from_secs(3);
+        view.play(&w);
+        assert!(
+            view.playing[0].as_ref().unwrap().current_tick() < latest_end,
+            "stopped/completed Latest replay should loop smoothly instead of waiting for live visits"
+        );
+
+        // Explicit pause holds still; opening Brain Inspector while paused preserves the pause.
+        view.pause_playback(&w);
+        assert!(w.get_duck_replay_paused());
+        assert_eq!(w.get_training_preview_speed(), 3);
+        view.brain_command(&w, "training.duck.brain.best").unwrap();
+        assert_eq!(w.get_duck_inspect(), 1);
+        assert!(
+            w.get_duck_replay_paused(),
+            "opening Brain while paused should keep the paused frame for inspection"
+        );
+
+        // Closing Brain Inspector, entering Compare / Vs Scripted / Lesion, or resetting a run all auto-play at resume_speed (2x).
+        view.brain_command(&w, "training.duck.brain.close").unwrap();
+        assert!(!w.get_duck_replay_paused());
+        assert_eq!(w.get_training_preview_speed(), 1);
+
+        for cmd in [
+            "training.duck.brain.compare",
+            "training.duck.brain.vs_scripted",
+            "training.duck.brain.lesion",
+        ] {
+            view.pause_playback(&w);
+            assert!(w.get_duck_replay_paused());
+            view.brain_command(&w, cmd).unwrap();
+            assert!(
+                !w.get_duck_replay_paused(),
+                "{cmd} must auto-play instead of starting paused"
+            );
+            assert_eq!(w.get_training_preview_speed(), 1);
+        }
+
+        // Switching to a new run via reset() also auto-plays instead of staying paused.
+        view.pause_playback(&w);
+        assert!(w.get_duck_replay_paused());
+        view.reset(&w, TrainerConfig::default());
+        assert!(!w.get_duck_replay_paused());
+        assert_eq!(w.get_training_preview_speed(), 1);
     }
 }
