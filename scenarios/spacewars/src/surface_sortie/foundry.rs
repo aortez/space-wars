@@ -34,6 +34,9 @@ pub(crate) const FOUNDRY_INDUCTION_DRAIN_PER_SEC: f32 = 0.45;
 pub(crate) const FOUNDRY_MIN_SUIT_ENERGY: f32 = 0.15;
 pub(crate) const FOUNDRY_HOPPER_RANGE: f32 = 1.15;
 pub(crate) const FOUNDRY_REACH_RANGE: f32 = 2.15;
+/// Base mineral units refined from a single 75 kg golden `ORE` boulder
+/// (`50%` of a defending Spacewars tank's 50-mineral build cost).
+pub(crate) const FOUNDRY_MINERAL_INGOT_UNITS: u32 = 25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,15 +45,17 @@ pub enum FoundryRecipe {
     RearPier,
     TrussDeck,
     HeavyTank,
+    MineralIngot,
 }
 
 impl FoundryRecipe {
-    pub const fn all() -> [Self; 4] {
+    pub const fn all() -> [Self; 5] {
         [
             Self::FrontPier,
             Self::RearPier,
             Self::TrussDeck,
             Self::HeavyTank,
+            Self::MineralIngot,
         ]
     }
 
@@ -59,7 +64,8 @@ impl FoundryRecipe {
             Self::FrontPier => Self::RearPier,
             Self::RearPier => Self::TrussDeck,
             Self::TrussDeck => Self::HeavyTank,
-            Self::HeavyTank => Self::FrontPier,
+            Self::HeavyTank => Self::MineralIngot,
+            Self::MineralIngot => Self::FrontPier,
         }
     }
 
@@ -73,6 +79,7 @@ impl FoundryRecipe {
         match self {
             Self::FrontPier | Self::RearPier | Self::TrussDeck => 0.072,
             Self::HeavyTank => TankSpec::HEAVY.dry_mass,
+            Self::MineralIngot => 0.025,
         }
     }
 
@@ -82,6 +89,7 @@ impl FoundryRecipe {
             Self::RearPier => "Rear crib pier (72 kg)",
             Self::TrussDeck => "3.1 m alloy truss deck (72 kg)",
             Self::HeavyTank => "Heavy propellant tank (45 kg)",
+            Self::MineralIngot => "Base mineral ingot (+25 minerals)",
         }
     }
 }
@@ -98,6 +106,7 @@ pub struct FoundryObservation {
     pub ore_ready: bool,
     pub bed_clear: bool,
     pub casts_completed: u32,
+    pub minerals_smelted: f64,
     pub cast_flash: f32,
     pub hand: Option<Vec2>,
     pub anchor_target: Option<Vec2>,
@@ -123,6 +132,7 @@ pub(crate) struct FieldFoundry {
     pub(crate) smelt_recipe: Option<FoundryRecipe>,
     pub(crate) hand: Option<Vec2>,
     pub(crate) casts_completed: u32,
+    pub(crate) minerals_smelted: f64,
     pub(crate) cast_flash_ticks: u8,
 }
 
@@ -138,6 +148,7 @@ impl FieldFoundry {
             smelt_recipe: None,
             hand: None,
             casts_completed: 0,
+            minerals_smelted: 0.0,
             cast_flash_ticks: 0,
         }
     }
@@ -204,6 +215,11 @@ impl FieldFoundry {
                 upright_angle,
                 TankSpec::HEAVY.half,
             ),
+            FoundryRecipe::MineralIngot => (
+                pad_origin + pad_right * FOUNDRY_X + pad_up * (SILL_TOP + 0.16),
+                pad_angle,
+                Vec2::new(0.20, 0.12),
+            ),
         }
     }
 
@@ -221,6 +237,9 @@ impl FieldFoundry {
         pad_right: Vec2,
         deck_half: Vec2,
     ) -> bool {
+        if recipe == FoundryRecipe::MineralIngot {
+            return true;
+        }
         let (pos, angle, half) =
             Self::casting_geometry(recipe, pad_origin, pad_up, pad_right, deck_half);
         let shrink = Vec2::new((half.x - 0.012).max(0.05), (half.y - 0.012).max(0.05));
@@ -353,6 +372,7 @@ impl FieldFoundry {
             ore_ready,
             bed_clear,
             casts_completed: self.casts_completed,
+            minerals_smelted: self.minerals_smelted,
             cast_flash: f32::from(self.cast_flash_ticks) / 30.0,
             hand: self.hand,
             anchor_target,
@@ -376,6 +396,7 @@ impl FieldFoundry {
         pad_up: Vec2,
         pad_right: Vec2,
         deck_half: Vec2,
+        allow_repair: bool,
         dt: f32,
     ) -> (bool, Option<CastRequest>) {
         let foundry_id = self.hearth.timber.body.entity;
@@ -411,13 +432,72 @@ impl FieldFoundry {
                 return (false, None);
             }
             // Verify solid surviving bedrock directly under BOTH cribbing shoes
-            // before allowing a structural HULL anchor bolt.
-            let shoe_hits: [Option<_>; 2] = self.shoe_xs.map(|sx| {
-                let probe = pad_origin + pad_right * sx + pad_up * 0.05;
+            // before allowing a structural HULL anchor bolt. Under repair mode
+            // (live combat), fall back to the hearth's actual resting footprint
+            // if an orbital strike nudged it off its original mark.
+            let primary_hit = {
+                let shoe_hits: [Option<_>; 2] = self.shoe_xs.map(|sx| {
+                    let probe = pad_origin + pad_right * sx + pad_up * 0.05;
+                    super::heavy_launch::bedrock_support_ray(
+                        physics,
+                        planet_index,
+                        probe,
+                        pad_up,
+                        pad_right,
+                        2.0,
+                        1.25,
+                        Some(foundry_id),
+                    )
+                });
+                let center_probe = pad_origin + pad_right * FOUNDRY_X + pad_up * 0.05;
+                let center_hit = super::heavy_launch::bedrock_support_ray(
+                    physics,
+                    planet_index,
+                    center_probe,
+                    pad_up,
+                    pad_right,
+                    2.0,
+                    1.25,
+                    Some(foundry_id),
+                );
+                if shoe_hits[0].is_some() && shoe_hits[1].is_some() {
+                    center_hit
+                } else {
+                    None
+                }
+            };
+            let hit = primary_hit.or_else(|| {
+                if !allow_repair {
+                    return None;
+                }
+                let center = hearth_pose.position - pad_up * FOUNDRY_HALF.y;
+                let left = super::heavy_launch::bedrock_support_ray(
+                    physics,
+                    planet_index,
+                    center - pad_right * 0.55 + pad_up * 0.05,
+                    pad_up,
+                    pad_right,
+                    2.0,
+                    1.25,
+                    Some(foundry_id),
+                );
+                let right = super::heavy_launch::bedrock_support_ray(
+                    physics,
+                    planet_index,
+                    center + pad_right * 0.55 + pad_up * 0.05,
+                    pad_up,
+                    pad_right,
+                    2.0,
+                    1.25,
+                    Some(foundry_id),
+                );
+                if left.is_none() || right.is_none() {
+                    return None;
+                }
                 super::heavy_launch::bedrock_support_ray(
                     physics,
                     planet_index,
-                    probe,
+                    center + pad_up * 0.05,
                     pad_up,
                     pad_right,
                     2.0,
@@ -425,22 +505,10 @@ impl FieldFoundry {
                     Some(foundry_id),
                 )
             });
-            let center_probe = pad_origin + pad_right * FOUNDRY_X + pad_up * 0.05;
-            let center_hit = super::heavy_launch::bedrock_support_ray(
-                physics,
-                planet_index,
-                center_probe,
-                pad_up,
-                pad_right,
-                2.0,
-                1.25,
-                Some(foundry_id),
-            );
-            if shoe_hits[0].is_none() || shoe_hits[1].is_none() || center_hit.is_none() {
+            let Some(hit) = hit else {
                 self.reset_work();
                 return (false, None);
-            }
-            let hit = center_hit.unwrap();
+            };
             self.smelt_elapsed = 0.0;
             self.smelt_boulder = None;
             self.smelt_recipe = None;
@@ -448,6 +516,14 @@ impl FieldFoundry {
             self.hand = Some(suit.motion.position - pad_up * 0.35);
             if self.anchoring_elapsed >= FOUNDRY_ANCHOR_SECONDS {
                 let foot = self.hearth.foot;
+                if allow_repair
+                    && physics
+                        .world
+                        .connection(foot)
+                        .is_some_and(|c| c.failure.is_some())
+                {
+                    let _ = physics.world.remove_connection(foot);
+                }
                 let orbiting = physics
                     .world
                     .motion(planet_body)

@@ -294,7 +294,7 @@ impl MaterialMissionClientScenario {
                 .sortie
                 .state
                 .heavy_launch(seat)
-                .is_some_and(|obs| !obs.boarded && !obs.boarded_once)
+                .is_some_and(|obs| !obs.boarded && !obs.launch_phase_complete())
         {
             self.planetary_launchers[seat] = self.sortie.state.foundry_controller_for(seat);
         }
@@ -367,15 +367,25 @@ impl MaterialMissionClientScenario {
                     .sortie
                     .state
                     .heavy_launch(seat)
-                    .is_none_or(|obs| obs.boarded || obs.boarded_once)
+                    .is_none_or(|obs| obs.boarded || obs.launch_phase_complete())
                 {
                     self.planetary_launchers[seat] = None;
                 } else {
                     if let Some(seat_actions) = self.sortie.state.foundry_actions(&mut launcher) {
                         actions.extend(seat_actions);
                     }
-                    self.planetary_launchers[seat] = Some(launcher);
-                    continue;
+                    if launcher.stage() == FoundryStage::Stopped
+                        && self
+                            .sortie
+                            .state
+                            .heavy_launch(seat)
+                            .is_some_and(|obs| obs.launch_phase_complete())
+                    {
+                        self.planetary_launchers[seat] = None;
+                    } else {
+                        self.planetary_launchers[seat] = Some(launcher);
+                        continue;
+                    }
                 }
             }
             let site = self.pilots[seat].site_request();
@@ -2690,4 +2700,67 @@ fn planetary_start_setting_and_shortcut_launch_live_match_with_foundry_bot_hando
             .contains("match_start=planetary")
     );
     assert!(state_of(&*shortcut).is_planetary_start());
+}
+
+#[cfg(test)]
+#[test]
+fn planetary_start_waiting_ship_loss_hands_off_to_mission_bot_without_soft_lock() {
+    let viewport = Viewport::new(1024.0, 768.0);
+    let dt = Duration::from_nanos(16_666_667);
+    let mut settings = Settings::default();
+    settings.spacewars_match.start = engine_common::MatchStart::Planetary;
+    settings.spacewars.player_1_controller = engine_common::SpacewarsController::RuleBot;
+    settings.spacewars.player_2_controller = engine_common::SpacewarsController::RuleBot;
+
+    let mut scenario = MATCH_REGISTRATION
+        .create(42, &settings, viewport, ScenarioStartMode::Normal)
+        .expect("planetary start bot match");
+    let host = scenario
+        .as_any_mut()
+        .downcast_mut::<MaterialMissionClientScenario>()
+        .expect("MaterialMissionClientScenario");
+    assert!(host.planetary_launchers[0].is_some());
+    assert!(host.planetary_launchers[1].is_some());
+
+    // Step 100 ticks so seat 1 begins anchoring its foundry, then destroy seat 1's
+    // unoccupied waiting starship in orbit through the real ship-loss pipeline
+    // (simulating an early orbital raid).
+    for _ in 0..100 {
+        host.step(&[], dt);
+    }
+    assert!(host.sortie.state.scuttle_vehicle(1));
+
+    // Step twice: tick 1 runs physical ship breakup & recovery activation;
+    // tick 2 senses the lost waiting ship, exits FoundryLauncher cleanly,
+    // expands the surface camera to 44 m, and hands off to MissionBot.
+    host.step(&[], dt);
+    host.step(&[], dt);
+    assert!(
+        host.planetary_launchers[1].is_none(),
+        "seat 1 must hand off from FoundryLauncher to MissionBot when its waiting ship is destroyed"
+    );
+    assert!(
+        host.sortie
+            .state
+            .heavy_launch(1)
+            .is_some_and(|obs| obs.launch_phase_complete())
+    );
+    assert!(
+        host.planetary_launchers[0].is_some(),
+        "unaffected seat 0 should keep running FoundryLauncher"
+    );
+    let cam = scenario_spacewars::surface_sortie::SurfaceSortieScenario::camera_target(
+        &host.sortie.state,
+        1,
+        false,
+    );
+    assert!(
+        cam.camera.height >= 40.0,
+        "lost waiting ship should switch seat 1 out of tight pad zoom: height={}",
+        cam.camera.height
+    );
+    for _ in 0..60 {
+        host.step(&[], dt);
+    }
+    assert!(host.planetary_launchers[1].is_none());
 }

@@ -76,7 +76,10 @@ pub struct FoundryLauncher {
     cycle_cooldown: u8,
     prev_jump: bool,
     unarmed_air_ticks: u8,
+    repair_resumes: u8,
 }
+
+const MAX_REPAIR_RESUMES: u8 = 8;
 
 impl FoundryLauncher {
     pub fn stage(&self) -> FoundryStage {
@@ -88,6 +91,8 @@ impl FoundryLauncher {
         let foundry = obs.foundry?;
         let heavy = state.world.terrain.heavy_launch(player)?;
         let world = &state.world.physics.world;
+        let pad_origin = state.heavy_pad_pose_for(player).map(|(o, _, _)| o);
+        let allow_repair = state.combat_enabled();
         let mut me = Self {
             player,
             stage: FoundryStage::Stopped,
@@ -101,11 +106,27 @@ impl FoundryLauncher {
             cycle_cooldown: 0,
             prev_jump: false,
             unarmed_air_ticks: 0,
+            repair_resumes: 0,
         };
-        if obs.broken || (!obs.boarded && obs.target_ship.is_none()) {
+        if (!allow_repair && obs.broken) || (!obs.boarded && obs.target_ship.is_none()) {
             return Some(me);
         }
-        if obs.boarded || obs.airborne || (obs.deck_bolted && obs.tank_cast) {
+        if obs.boarded
+            || obs.airborne
+            || (foundry.anchored
+                && obs.sills[0].is_some()
+                && obs.sills[1].is_some()
+                && obs.piers[0].is_some()
+                && obs.piers[1].is_some()
+                && obs.deck_bolted
+                && obs.tank_cast
+                && heavy.recipe_part_exists(
+                    world,
+                    pad_origin,
+                    FoundryRecipe::HeavyTank,
+                    allow_repair,
+                ))
+        {
             let isru = IsruRescueLauncher::resume_for(state, player)?;
             me.stage = FoundryStage::HandOff(isru.stage());
             me.isru = Some(isru);
@@ -118,20 +139,20 @@ impl FoundryLauncher {
         } else if obs.sills[1].is_none() {
             me.enter_erect(ErectGoal::RightSill, ScratchPadStage::AnchorRightSill);
         } else if obs.piers[0].is_none() {
-            if heavy.recipe_part_exists(world, FoundryRecipe::FrontPier) {
+            if heavy.recipe_part_exists(world, pad_origin, FoundryRecipe::FrontPier, allow_repair) {
                 me.enter_erect(ErectGoal::FrontPier, ScratchPadStage::PlaceFrontPier);
             } else {
                 me.stage =
                     Self::foundry_stage_for(state, player, foundry, FoundryRecipe::FrontPier);
             }
         } else if obs.piers[1].is_none() {
-            if heavy.recipe_part_exists(world, FoundryRecipe::RearPier) {
+            if heavy.recipe_part_exists(world, pad_origin, FoundryRecipe::RearPier, allow_repair) {
                 me.enter_erect(ErectGoal::RearPier, ScratchPadStage::PlaceRearPier);
             } else {
                 me.stage = Self::foundry_stage_for(state, player, foundry, FoundryRecipe::RearPier);
             }
         } else if !obs.deck_bolted {
-            if heavy.recipe_part_exists(world, FoundryRecipe::TrussDeck) {
+            if heavy.recipe_part_exists(world, pad_origin, FoundryRecipe::TrussDeck, allow_repair) {
                 me.enter_erect(ErectGoal::TrussDeck, ScratchPadStage::LaunchDeck);
             } else {
                 me.stage =
@@ -141,6 +162,30 @@ impl FoundryLauncher {
             me.stage = Self::foundry_stage_for(state, player, foundry, FoundryRecipe::HeavyTank);
         }
         Some(me)
+    }
+
+    fn try_repair_resume(&mut self, state: &SurfaceSortieState) -> bool {
+        if !state.combat_enabled() || self.repair_resumes >= MAX_REPAIR_RESUMES {
+            return false;
+        }
+        let Some(mut resumed) = Self::resume_for(state, self.player) else {
+            return false;
+        };
+        if resumed.stage == FoundryStage::Stopped {
+            return false;
+        }
+        resumed.repair_resumes = self.repair_resumes.saturating_add(1);
+        *self = resumed;
+        true
+    }
+
+    fn advance_to_next_missing(&mut self, state: &SurfaceSortieState) {
+        if let Some(mut resumed) = Self::resume_for(state, self.player) {
+            resumed.repair_resumes = self.repair_resumes;
+            *self = resumed;
+        } else {
+            self.stage = FoundryStage::Stopped;
+        }
     }
 
     fn foundry_stage_for(
@@ -215,6 +260,9 @@ impl FoundryLauncher {
                     self.stage = FoundryStage::Stopped;
                 }
             }
+            FoundryRecipe::MineralIngot => {
+                self.advance_to_next_missing(state);
+            }
         }
     }
 
@@ -241,55 +289,86 @@ impl FoundryLauncher {
         }
 
         if let FoundryStage::HandOff(_) = self.stage {
-            let isru = self.isru.as_mut()?;
-            let actions = state.isru_rescue_actions(isru)?;
-            self.stage = FoundryStage::HandOff(isru.stage());
+            if state.combat_enabled()
+                && !obs.airborne
+                && !obs.boarded
+                && obs.target_ship.is_some()
+                && (!foundry.anchored
+                    || obs.sills[0].is_none()
+                    || obs.sills[1].is_none()
+                    || obs.piers[0].is_none()
+                    || obs.piers[1].is_none()
+                    || !obs.deck_bolted
+                    || !obs.tank_cast)
+                && self.try_repair_resume(state)
+            {
+                return Some(neutral());
+            }
+            let (actions, next_stage) = {
+                let isru = self.isru.as_mut()?;
+                let actions = state.isru_rescue_actions(isru)?;
+                (actions, isru.stage())
+            };
+            if next_stage == IsruRescueStage::Stopped
+                && state.combat_enabled()
+                && !obs.airborne
+                && !obs.boarded
+                && obs.target_ship.is_some()
+                && self.try_repair_resume(state)
+            {
+                return Some(neutral());
+            }
+            self.stage = FoundryStage::HandOff(next_stage);
             return Some(actions);
         }
         if self.stage == FoundryStage::Stopped {
             return Some(neutral());
         }
-        if obs.broken || (!obs.boarded && obs.target_ship.is_none()) {
+        if !obs.boarded && obs.target_ship.is_none() {
             self.stage = FoundryStage::Stopped;
             return Some(neutral());
+        }
+        if obs.broken && !state.combat_enabled() {
+            self.stage = FoundryStage::Stopped;
+            return Some(neutral());
+        }
+        if state.combat_enabled() && !obs.airborne && !obs.boarded {
+            let missing_earlier = match self.stage {
+                FoundryStage::AnchorFoundry => false,
+                FoundryStage::AnchorLeftSill => !foundry.anchored,
+                FoundryStage::Erect(goal) => {
+                    !foundry.anchored
+                        || obs.sills[0].is_none()
+                        || (goal != ScratchPadStage::AnchorRightSill && obs.sills[1].is_none())
+                }
+                FoundryStage::MineOreFor(_)
+                | FoundryStage::FeedFoundryFor(_)
+                | FoundryStage::Smelt(_) => {
+                    !foundry.anchored || obs.sills[0].is_none() || obs.sills[1].is_none()
+                }
+                FoundryStage::HandOff(_) | FoundryStage::Stopped => false,
+            };
+            if missing_earlier && self.try_repair_resume(state) {
+                return Some(neutral());
+            }
         }
 
         if let FoundryStage::Erect(_) = self.stage {
             match self.erect_goal {
                 Some(ErectGoal::RightSill) if obs.sills[1].is_some() => {
-                    self.enter(Self::foundry_stage_for(
-                        state,
-                        player,
-                        foundry,
-                        FoundryRecipe::FrontPier,
-                    ));
+                    self.advance_to_next_missing(state);
                     return Some(neutral());
                 }
                 Some(ErectGoal::FrontPier) if obs.piers[0].is_some() => {
-                    self.enter(Self::foundry_stage_for(
-                        state,
-                        player,
-                        foundry,
-                        FoundryRecipe::RearPier,
-                    ));
+                    self.advance_to_next_missing(state);
                     return Some(neutral());
                 }
                 Some(ErectGoal::RearPier) if obs.piers[1].is_some() => {
-                    self.enter(Self::foundry_stage_for(
-                        state,
-                        player,
-                        foundry,
-                        FoundryRecipe::TrussDeck,
-                    ));
+                    self.advance_to_next_missing(state);
                     return Some(neutral());
                 }
                 Some(ErectGoal::TrussDeck) if obs.deck_bolted => {
-                    self.enter(Self::foundry_stage_for(
-                        state,
-                        player,
-                        foundry,
-                        FoundryRecipe::HeavyTank,
-                    ));
+                    self.advance_to_next_missing(state);
                     return Some(neutral());
                 }
                 _ => {}
@@ -297,7 +376,9 @@ impl FoundryLauncher {
             let scratch = self.scratch.as_mut()?;
             let actions = state.scratch_pad_actions(scratch)?;
             if scratch.stage() == ScratchPadStage::Stopped {
-                self.stage = FoundryStage::Stopped;
+                if !self.try_repair_resume(state) {
+                    self.stage = FoundryStage::Stopped;
+                }
             } else {
                 self.stage = FoundryStage::Erect(scratch.stage());
             }
@@ -379,7 +460,7 @@ impl FoundryLauncher {
         match self.stage {
             FoundryStage::AnchorFoundry => {
                 if foundry.anchored {
-                    self.enter(FoundryStage::AnchorLeftSill);
+                    self.advance_to_next_missing(state);
                     return Some(neutral());
                 }
                 if self.stage_ticks > STAGE_TICKS_LIMIT {
@@ -389,7 +470,13 @@ impl FoundryLauncher {
                 if holding.is_some() {
                     return Some(release_grip(self));
                 }
-                let err = FOUNDRY_X - here.x;
+                let actual_x = to_local(foundry.position).x;
+                let hearth_x = if (actual_x - FOUNDRY_X).abs() > 0.35 {
+                    actual_x
+                } else {
+                    FOUNDRY_X
+                };
+                let err = hearth_x - here.x;
                 if on_foundry && err.abs() <= 0.28 {
                     if suit.relative_speed.abs() > 0.14 {
                         return Some(neutral());
@@ -401,8 +488,8 @@ impl FoundryLauncher {
                     ));
                 }
                 let gap_hop = !on_foundry
-                    && here.x > -4.85
-                    && here.x < -4.15
+                    && ((here.x > hearth_x + 0.65 && here.x < -4.15)
+                        || (here.x < hearth_x - 0.65 && here.x > hearth_x - 1.55))
                     && here.y < SILL_TOP + half_h + 0.18;
                 Some(pack_action(
                     SurfaceSortieAction {
@@ -417,7 +504,7 @@ impl FoundryLauncher {
 
             FoundryStage::AnchorLeftSill => {
                 if obs.sills[0].is_some() {
-                    self.enter_erect(ErectGoal::RightSill, ScratchPadStage::AnchorRightSill);
+                    self.advance_to_next_missing(state);
                     return Some(neutral());
                 }
                 if self.stage_ticks > STAGE_TICKS_LIMIT {
@@ -470,7 +557,12 @@ impl FoundryLauncher {
             }
 
             FoundryStage::MineOreFor(recipe) => {
-                if heavy.recipe_part_exists(&state.world.physics.world, recipe) {
+                if heavy.recipe_part_exists(
+                    &state.world.physics.world,
+                    Some(pad_origin),
+                    recipe,
+                    state.combat_enabled(),
+                ) {
                     self.after_cast(state, recipe);
                     return Some(neutral());
                 }
@@ -641,7 +733,12 @@ impl FoundryLauncher {
             }
 
             FoundryStage::FeedFoundryFor(recipe) => {
-                if heavy.recipe_part_exists(&state.world.physics.world, recipe) {
+                if heavy.recipe_part_exists(
+                    &state.world.physics.world,
+                    Some(pad_origin),
+                    recipe,
+                    state.combat_enabled(),
+                ) {
                     self.after_cast(state, recipe);
                     return Some(neutral());
                 }
@@ -873,7 +970,12 @@ impl FoundryLauncher {
             }
 
             FoundryStage::Smelt(recipe) => {
-                if heavy.recipe_part_exists(&state.world.physics.world, recipe) {
+                if heavy.recipe_part_exists(
+                    &state.world.physics.world,
+                    Some(pad_origin),
+                    recipe,
+                    state.combat_enabled(),
+                ) {
                     self.after_cast(state, recipe);
                     return Some(neutral());
                 }

@@ -1661,3 +1661,408 @@ fn planetary_start_two_seats_smelt_launch_and_board_orbiting_starships_in_live_m
         assert!(state.match_result_message().is_none());
     }
 }
+
+#[test]
+fn planetary_start_orbital_raid_unbolts_foundry_and_sill_and_engineer_repairs_autonomously() {
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    state.enable_seeded_atmospheres(42);
+    state.enable_seeded_planet_water(42);
+    assert!(state.enable_planetary_start());
+
+    let mut launcher = state
+        .foundry_controller_for(0)
+        .expect("seat 0 foundry launcher");
+    // Let seat 0 anchor its foundry, bolt both sills, and forge & bolt front pier.
+    let mut reached_front_pier = false;
+    for _ in 0..8_000 {
+        let actions = state.foundry_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(0).unwrap();
+        if obs.foundry.unwrap().anchored && obs.sills[0].is_some() && obs.piers[0].is_some() {
+            reached_front_pier = true;
+            break;
+        }
+    }
+    assert!(
+        reached_front_pier,
+        "seat 0 should bolt foundry, sills, and front pier before orbital raid: stage={:?}",
+        launcher.stage()
+    );
+
+    // Simulate an orbital strike cratering the exact bedrock footing beneath
+    // left_sill's original bolt (`x = -2.45 m`) so its structural HULL anchor
+    // releases via real terrain removal while intact bedrock survives along the
+    // sill's tail, and also knocking loose the foundry anchor bolt.
+    let home = state.world.terrain.heavy_launch(0).unwrap().planet;
+    let sill_pin = state.heavy_launch(0).unwrap().sills[0].unwrap();
+    let frame = state.planet_frame(home);
+    let local_under = (sill_pin - frame.position).rotate_radians(-frame.angle);
+    let cell = state
+        .world
+        .terrain
+        .planets
+        .get(&home)
+        .unwrap()
+        .field
+        .local_to_cell(local_under)
+        .unwrap();
+    state
+        .world
+        .queue_planet_edit(
+            home,
+            TerrainEdit {
+                brush: Brush::Circle {
+                    center: cell,
+                    radius: 2,
+                },
+                mode: EditMode::Remove,
+            },
+        )
+        .unwrap();
+    let foundry_foot = state
+        .world
+        .terrain
+        .heavy_launch(0)
+        .unwrap()
+        .foundry
+        .as_ref()
+        .unwrap()
+        .hearth
+        .foot;
+    assert!(state.world.physics.world.remove_connection(foundry_foot));
+    for _ in 0..10 {
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+
+    let damaged = state.heavy_launch(0).unwrap();
+    assert!(!damaged.foundry.unwrap().anchored);
+    assert!(damaged.sills[0].is_none());
+    assert!(!damaged.ready);
+    // HUD offers actionable repair instead of a terminal "Pad failed" dead end.
+    let hud = state.player_hud_for_viewer(0);
+    let title = hud.prompt.as_ref().map(|p| p.title.as_str()).unwrap_or("");
+    assert!(
+        title.contains("Anchor field foundry") || title.contains("Re-anchor"),
+        "expected repair/anchor prompt after orbital raid, got {title:?}"
+    );
+
+    // Autonomous engineer detects the raid damage, re-anchors the foundry AND
+    // left sill onto surviving bedrock, clears the failures, and advances.
+    let mut repaired = false;
+    for _ in 0..2_500 {
+        let actions = state.foundry_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(0).unwrap();
+        assert_ne!(
+            launcher.stage(),
+            FoundryStage::Stopped,
+            "engineer must repair raid damage instead of halting: obs={obs:?}"
+        );
+        if obs.foundry.unwrap().anchored && obs.sills[0].is_some() && !obs.broken {
+            repaired = true;
+            break;
+        }
+    }
+    assert!(
+        repaired,
+        "engineer must re-bolt both foundry and left sill after raid: stage={:?}, obs={:?}",
+        launcher.stage(),
+        state.heavy_launch(0)
+    );
+}
+
+#[test]
+fn planetary_start_foundry_smelts_ore_into_operational_base_minerals() {
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    state.enable_base_construction(Duration::from_secs(1));
+    assert!(state.enable_planetary_start());
+    let home = state.world.terrain.heavy_launch(0).unwrap().planet;
+
+    // Anchor seat 0's Field Foundry first.
+    let mut launcher = state.foundry_controller_for(0).unwrap();
+    for _ in 0..800 {
+        let actions = state.foundry_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        if state.heavy_launch(0).unwrap().foundry.unwrap().anchored {
+            break;
+        }
+    }
+    assert!(state.heavy_launch(0).unwrap().foundry.unwrap().anchored);
+
+    // Stand still on the homeworld long enough to raise seat 0's flag and
+    // complete its planetary base (`3 s` claim + `1 s` base build + settle).
+    let mut operational = false;
+    for _ in 0..1_800 {
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+        if state
+            .base_project(home)
+            .is_some_and(|p| p.phase == crate::surface_sortie::BasePhase::Operational)
+        {
+            operational = true;
+            break;
+        }
+    }
+    assert!(
+        operational,
+        "seat 0 homeworld base should become operational: {:?}",
+        state.base_project(home)
+    );
+
+    // Mark post-launch persistent foundry mode and drain base minerals slightly
+    // so there is clear room for a +25 refined ingot pour.
+    state
+        .world
+        .terrain
+        .heavy_launch_mut(0)
+        .unwrap()
+        .boarded_once = true;
+    let base_id = state.base_project(home).unwrap().id.unwrap();
+    let _ = state.spend_base_resource(
+        base_id,
+        PlayerId::PLAYER_1,
+        crate::bases::stores::Resource::Minerals,
+        100.0,
+    );
+    let minerals_before = state
+        .base_project(home)
+        .unwrap()
+        .stores
+        .unwrap()
+        .minerals
+        .amount;
+    assert!(minerals_before < 1.0);
+
+    // Stage a real 75 kg mined golden ORE boulder on the anchored hearth.
+    let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose_for(0).unwrap();
+    let frame = state.planet_frame(home);
+    let boulder_pos = pad_origin
+        + pad_right * super::super::foundry::FOUNDRY_X
+        + pad_up * (SILL_TOP + ORE_BOULDER_HALF + 0.04);
+    let boulder_id = PhysicsId::new(44_095);
+    let wood = insert_gantry_part(
+        &mut state,
+        boulder_id,
+        Vec2::splat(ORE_BOULDER_HALF),
+        0.075,
+        0.85,
+        boulder_pos,
+        rotation_for_direction(pad_up),
+        frame,
+    )
+    .expect("stage 75 kg ore boulder");
+    let body = wood.body;
+    {
+        let heavy = state.world.terrain.heavy_launch_mut(0).unwrap();
+        heavy.feedstock.push(wood);
+        heavy.ore_boulders.insert(boulder_id);
+    }
+    for _ in 0..25 {
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+
+    let before_smelt = state.heavy_launch(0).unwrap().foundry.unwrap();
+    assert_eq!(
+        before_smelt.active_recipe,
+        Some(FoundryRecipe::MineralIngot)
+    );
+    assert!(before_smelt.ore_ready);
+
+    // Hold RB / J for 1.6 s to smelt the 75 kg ore boulder into base minerals.
+    let energy_before = state.spaceling_snapshot(0).unwrap().energy;
+    for _ in 0..100 {
+        let actions = SurfaceSortieAction::default().with_launch(PlayerId::PLAYER_1, true, false);
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        if state.world.physics.world.motion(body).is_none() {
+            break;
+        }
+    }
+    assert!(
+        state.world.physics.world.motion(body).is_none(),
+        "75 kg ore boulder must be physically consumed"
+    );
+    let energy_after = state.spaceling_snapshot(0).unwrap().energy;
+    assert!(
+        energy_after < energy_before - 0.10,
+        "induction pour must consume real suit energy: {energy_before} -> {energy_after}"
+    );
+    let stores = state.base_project(home).unwrap().stores.unwrap();
+    assert!(
+        stores.minerals.amount >= 25.0,
+        "smelting MineralIngot must credit +25 minerals into base stores: {:?}",
+        stores.minerals
+    );
+    assert!(
+        (stores.minerals.amount + stores.minerals.spent - stores.minerals.credited).abs() < 1e-6,
+        "base ledger accounting must stay exact: {:?}",
+        stores.minerals
+    );
+    let after_smelt = state.heavy_launch(0).unwrap().foundry.unwrap();
+    assert!((after_smelt.minerals_smelted - 25.0).abs() < 1e-4);
+}
+
+#[test]
+fn planetary_start_anchored_foundry_doubles_ship_rebuild_speed_until_unbolted() {
+    let mut base_state = SurfaceSortieScenario::init_material_match(42);
+    assert!(base_state.enable_planetary_start());
+    let home = base_state.world.terrain.heavy_launch(0).unwrap().planet;
+
+    // Anchor seat 0's Field Foundry first, then walk cleanly off the 1.7 m hearth
+    // onto bare planetary bedrock, stop cleanly, and raise seat 0's homeworld flag.
+    let stop = SurfaceSortieAction::default().with_launch(PlayerId::PLAYER_1, false, false);
+    let mut launcher = base_state.foundry_controller_for(0).unwrap();
+    for _ in 0..600 {
+        let actions = base_state.foundry_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut base_state, &actions, STEP);
+        if base_state
+            .heavy_launch(0)
+            .unwrap()
+            .foundry
+            .unwrap()
+            .anchored
+        {
+            break;
+        }
+    }
+    assert!(
+        base_state
+            .heavy_launch(0)
+            .unwrap()
+            .foundry
+            .unwrap()
+            .anchored
+    );
+    for _ in 0..80 {
+        let actions = [SurfaceSortieAction {
+            horizontal: -0.8,
+            ..Default::default()
+        }
+        .encode(PlayerId::PLAYER_1)];
+        SurfaceSortieScenario::step(&mut base_state, &actions, STEP);
+    }
+    for _ in 0..300 {
+        SurfaceSortieScenario::step(&mut base_state, &stop, STEP);
+        if base_state.committed_owner(home) == Some(PlayerId::PLAYER_1) {
+            break;
+        }
+    }
+    assert_eq!(
+        base_state.committed_owner(home),
+        Some(PlayerId::PLAYER_1),
+        "claim={:?}, snap={:?}",
+        base_state.claim_observation(home, 0),
+        base_state.spaceling_snapshot(0),
+    );
+
+    // Branch B: intact anchored foundry -> 2x (4.0 s) foundry-assisted rebuild.
+    let mut anchored = base_state;
+    // Branch A: identical footing with foundry anchor broken -> standard 8.0 s rebuild.
+    let mut unanchored = anchored.clone();
+    let foot = unanchored
+        .world
+        .terrain
+        .heavy_launch(0)
+        .unwrap()
+        .foundry
+        .as_ref()
+        .unwrap()
+        .hearth
+        .foot;
+    assert!(unanchored.world.physics.world.remove_connection(foot));
+
+    for s in [&mut unanchored, &mut anchored] {
+        let vehicle = s.pilots[0].vehicle.0;
+        let tick = s.tick();
+        s.world.ships[vehicle].dead = true;
+        let ship = &mut s.world.ships[vehicle];
+        s.pilots[0].vehicle_destroyed(ship, tick);
+    }
+
+    // Step 4.5 seconds (`270` ticks): the anchored-foundry seat completes its
+    // 4.0 s rebuild (or enters placement), while the unanchored seat is only
+    // ~56% through its 8.0 s rebuild.
+    let mut saw_foundry_hud = false;
+    let mut unbolted_drops_to_8s = false;
+    for tick in 0..270 {
+        SurfaceSortieScenario::step(&mut anchored, &stop, STEP);
+        SurfaceSortieScenario::step(&mut unanchored, &stop, STEP);
+        if tick == 60 {
+            let rec_a = anchored.observation(0).recovery.unwrap();
+            let rec_u = unanchored.observation(0).recovery.unwrap();
+            assert!(rec_a.foundry_assisted);
+            assert!((rec_a.rebuild_required_seconds - 4.0).abs() < 1e-4);
+            assert!(!rec_u.foundry_assisted);
+            assert!((rec_u.rebuild_required_seconds - 8.0).abs() < 1e-4);
+            assert!(rec_a.rebuild_progress > rec_u.rebuild_progress * 1.7);
+            let hud = anchored.player_hud_for_viewer(0);
+            saw_foundry_hud = hud
+                .prompt
+                .as_ref()
+                .is_some_and(|p| p.title.contains("Foundry-assisted rebuild"));
+
+            // Fork at 1 s and unbolt the foundry anchor: rebuild must drop back to 8.0 s.
+            let mut raided = anchored.clone();
+            let foot = raided
+                .world
+                .terrain
+                .heavy_launch(0)
+                .unwrap()
+                .foundry
+                .as_ref()
+                .unwrap()
+                .hearth
+                .foot;
+            assert!(raided.world.physics.world.remove_connection(foot));
+            SurfaceSortieScenario::step(&mut raided, &stop, STEP);
+            let rec_r = raided.observation(0).recovery.unwrap();
+            unbolted_drops_to_8s =
+                !rec_r.foundry_assisted && (rec_r.rebuild_required_seconds - 8.0).abs() < 1e-4;
+        }
+    }
+    assert!(
+        saw_foundry_hud,
+        "HUD must show Foundry-assisted rebuild cue"
+    );
+    assert!(
+        unbolted_drops_to_8s,
+        "unbolting the foundry mid-rebuild must drop rebuild speed back to 8.0 s"
+    );
+    let rec_u_end = unanchored.observation(0).recovery.unwrap();
+    assert_eq!(
+        rec_u_end.rebuilds, 0,
+        "unanchored 8s rebuild must not finish at 4.5 s"
+    );
+    let rec_a_end = anchored.observation(0).recovery.unwrap();
+    assert!(
+        rec_a_end.rebuilds >= 1 || rec_a_end.rebuild_progress >= 0.99,
+        "anchored 4s foundry-assisted rebuild must reach completion by 4.5 s: {rec_a_end:?}"
+    );
+}
+
+#[test]
+fn planetary_start_hud_reports_stage_badge_launch_window_and_rival_in_orbit() {
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    assert!(state.enable_planetary_start());
+
+    let obs0 = state.heavy_launch(0).unwrap();
+    assert!(!obs0.rival_in_orbit);
+    assert!(obs0.launch_window_eta.is_finite() && obs0.launch_window_eta >= 0.0);
+    let hud0 = state.player_hud_for_viewer(0);
+    assert!(
+        hud0.prompt
+            .as_ref()
+            .is_some_and(|p| p.title.starts_with("[1/6] ")),
+        "expected [1/6] stage tag on initial pad prompt: {:?}",
+        hud0.prompt
+    );
+
+    // Put rival seat 1 aboard its orbiting starship and check seat 0's alert.
+    assert!(state.pilots[1].board(Occupancy::Ship).is_some());
+    let obs0_after = state.heavy_launch(0).unwrap();
+    assert!(obs0_after.rival_in_orbit);
+    let hud0_after = state.player_hud_for_viewer(0);
+    assert!(
+        hud0_after.note.contains("RIVAL IN ORBIT"),
+        "expected RIVAL IN ORBIT alert in seat 0 HUD note, got {:?}",
+        hud0_after.note
+    );
+}
