@@ -8,7 +8,8 @@ them: cpu.txt, status-N.txt, trace-N.txt, status-final.txt, final.png and
 simulation.txt. Prints markdown tables of the whole runs, of each part of the
 match and of the match's final state, and compares every run's final picture
 with the first run's. --json writes the full report as well, including
-the atmosphere profile when the client ran with SPACEWARS_AIR_PROFILE=1.
+the atmosphere profile with SPACEWARS_AIR_PROFILE=1 and the optional plant
+measurements from a plant-qualification build.
 
 The frame rate and the refreshes without a new picture come from the frame
 traces' flips. The CPU shares come from /proc: the UI thread is the process's
@@ -254,6 +255,47 @@ def atmosphere_profile(statuses):
     }
 
 
+def plant_profile(statuses):
+    """Lifetime counters from one fresh round. Never sum overlapping polls."""
+    rows = [s for _, s in sorted(statuses.items()) if "match_plants" in s]
+    if not rows:
+        return None
+    first = rows[0]
+    ticks = [number(row, "match_tick") for row in rows]
+    if (None in ticks or ticks != sorted(ticks)
+            or any(row.get(key) != first.get(key) for row in rows
+                   for key in ("match_seed", "match_plants", "plant_hash"))):
+        raise ValueError("plant profile requires a single round")
+    last = rows[-1]
+
+    def mean_us(timer, count):
+        ns = number(last, timer)
+        n = number(last, count)
+        return ns / n / 1000 if n and ns is not None else None
+
+    keys = ("plant_tissues", "plant_clippings", "plant_detached", "plant_severed",
+            "plant_crushed", "plant_retired", "plant_rejected_growth",
+            "plant_rejected_contacts", "plant_rejected_rays", "plant_rejected_batches",
+            "plant_stale_support", "plant_peak_step_ns", "plant_peak_light_ns",
+            "plant_peak_samples", "plant_peak_colliders", "plant_peak_footprints",
+            "air_fragments", "air_loose_cells", "air_removed_cells")
+    return {
+        "seed": first.get("match_seed"),
+        "setting": first["match_plants"],
+        "plant_hash": first.get("plant_hash"),
+        "ticks": ticks[-1],
+        "steps": number(last, "plant_steps"),
+        "batches": number(last, "plant_batches"),
+        "peak": {key: max((v for row in rows if (v := number(row, key)) is not None),
+                          default=None) for key in keys},
+        "us_per_step": {key: mean_us(f"plant_{key}_ns", "plant_steps")
+                        for key in ("track", "prepare", "advance")},
+        # Light is nested in advance. Drawing runs separately on each view.
+        "us_per_light_batch": mean_us("plant_light_ns", "plant_batches"),
+        "us_per_draw": mean_us("plant_draw_ns", "plant_draw_calls"),
+    }
+
+
 def run(path):
     statuses = {}
     for file in path.glob("status-*.txt"):
@@ -371,6 +413,7 @@ def run(path):
             "flips": flip_summary(worst_trace["flips"])},
         "bands": {name: band_summary(name) for _, _, name in BANDS},
         "atmosphere": atmosphere_profile(statuses),
+        "plants": plant_profile(statuses),
         "state": {key: final.get(key) for key in STATE_FIELDS},
         "final_png_sha256": hashlib.sha256(png.read_bytes()).hexdigest() if png.exists() else None,
     }

@@ -376,3 +376,92 @@ fn release_preserves_the_spinning_surface_pose_and_point_velocity_before_the_sol
     }
     assert_eq!(cut.tick, before.tick);
 }
+
+#[test]
+fn sunlight_tracks_the_tumbling_fragment_independently_of_views() {
+    let mut game = fixture(7);
+    advance(&mut game, 1200);
+    game.split_grass_bed().unwrap();
+    advance(&mut game, 1);
+    let piece = game.world.terrain_fragments().next().unwrap().id().value();
+    let start = game.grass_observation().unwrap();
+    let shoot = start
+        .tissues
+        .iter()
+        .find(|t| t.role == Role::Shoot && t.support == Some(piece))
+        .unwrap();
+    let mut unseen = game.clone();
+    for second in 21..=25 {
+        let remaining = second * 60 - game.tick();
+        advance(&mut game, remaining as usize - 1);
+        let old = game.grass_observation().unwrap().sunlight.unwrap();
+        assert_eq!(game.tick() - old.step, 59);
+        let _ = SurfaceSortieScenario::player_frame(&game, 0);
+        advance(&mut game, 1);
+        advance(&mut unseen, remaining as usize);
+        let o = game.grass_observation().unwrap();
+        assert_eq!(Some(&o), unseen.grass_observation().as_ref());
+        let t = index(&o, shoot.id);
+        assert_eq!(t.support, Some(piece));
+        assert_ne!(t.pose.up, shoot.pose.up);
+        let light = o.sunlight.as_ref().unwrap();
+        assert_eq!(
+            (light.status, light.step),
+            (SunStatus::Sampled, second * 60)
+        );
+        let sample = light.samples.iter().find(|s| s.tissue == t.id).unwrap();
+        let to_sun = light.sun.unwrap() - t.pose.position;
+        assert!((sample.direction - to_sun / to_sun.length()).length() < 1e-5);
+        assert!(sample.origin.distance_to(t.pose.position) < 1.);
+        assert!(o.contacts >= 6 && o.stale_support == 0);
+    }
+}
+
+#[test]
+fn complete_excavation_exhausts_every_clipping_without_replanting() {
+    let mut game = fixture(7);
+    advance(&mut game, 1200);
+    let before = game.grass_observation().unwrap();
+    let site = Site {
+        origin: origin(&game),
+        up: game.grass.as_ref().unwrap().primary().up,
+    };
+    let initial = game.terrain_diagnostics().occupied_cells;
+    for row in [-1, 0] {
+        game.world
+            .queue_planet_edit(
+                0,
+                TerrainEdit {
+                    brush: Brush::Capsule {
+                        start: site.cell(-HALF_WIDTH, row),
+                        end: site.cell(HALF_WIDTH, row),
+                        radius: 0,
+                    },
+                    mode: EditMode::Remove,
+                },
+            )
+            .unwrap();
+    }
+    advance(&mut game, 1);
+    let free = game.grass_observation().unwrap();
+    audit_split(&before, &free);
+    assert!(free.tissues.iter().all(|t| t.support.is_none()));
+    let surviving = game.planet_terrain(0).unwrap().hash();
+    for _ in 0..4 {
+        advance(&mut game, 60 * 60);
+        let o = game.grass_observation().unwrap();
+        assert_eq!((o.contacts, o.offered, o.growth), (0, [0; 3], [0; 3]));
+        assert_eq!(o.retired + o.tissues.len(), before.tissues.len());
+        assert!(o.tissues.iter().all(|t| t.support.is_none()));
+        assert_eq!(game.planet_terrain(0).unwrap().hash(), surviving);
+    }
+    let end = game.grass_observation().unwrap();
+    assert_eq!(
+        (end.retired, end.clippings, end.stale_support),
+        (MAX_TISSUES, 0, 0)
+    );
+    assert!(end.connections.is_empty() && end.sunlight.unwrap().samples.is_empty());
+    let audit = game.terrain_diagnostics();
+    assert!(audit.issues.is_empty());
+    assert_eq!(initial, audit.occupied_cells + audit.removed_cells);
+}

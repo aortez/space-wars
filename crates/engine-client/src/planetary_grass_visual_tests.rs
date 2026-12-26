@@ -368,3 +368,63 @@ fn planted_match_shares_shoot_geometry_across_players_and_render_paths() {
         assert_eq!(Some(bed), state.grass_observation());
     }
 }
+
+/// A landed player's camera can miss the cut on the far side of its planet.
+/// Follow an intact adjacent root so the same framing survives the edit.
+#[cfg(feature = "plant-qualification")]
+#[test]
+fn dense_match_cut_is_visible_in_both_camera_paths() {
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    state.enable_seeded_atmospheres(42);
+    state.enable_seeded_planet_water(42);
+    state.enable_dirt_mode(engine_common::DirtMode::Angular);
+    state.enable_match_plants();
+    let output = std::env::var_os("SPACEWARS_GRASS_ARTIFACTS").map(std::path::PathBuf::from);
+    let mut pool = engine_common::RenderPointPool::new(1 << 20);
+    let root = state
+        .grass_observation()
+        .unwrap()
+        .tissues
+        .iter()
+        .find(|t| t.role == engine_core::plants::Role::Root && t.cell == [37, 3])
+        .unwrap()
+        .id;
+    for tick in [1800, 1801, 1830, 1920] {
+        while state.tick() < tick {
+            SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+        }
+        let bed = state.grass_observation().unwrap();
+        let anchor = bed.tissues.iter().find(|t| t.id == root).unwrap().pose;
+        let p = anchor.position + anchor.up * 1.5;
+        let camera = Camera2::with_rotation(
+            RenderPoint::new(p.x, p.y),
+            6.8,
+            Camera2::rotation_for_up(anchor.up.x, anchor.up.y),
+        );
+        for (player, width, height) in [(0, 800., 480.), (1, 1024., 768.)] {
+            let view = Some(RenderPoint::new(width, height));
+            let frame =
+                SurfaceSortieScenario::player_frame_with_camera(&state, player, camera, view);
+            let mut retained = SurfaceSortieScenario::player_frame_deferred(
+                &state, player, camera, view, &mut pool,
+            );
+            retained.materialize_retained_groups();
+            assert!(frame.layers == retained.layers, "tick {tick} seat {player}");
+            let image = raster(&frame, Viewport::new(width, height));
+            assert!(
+                image
+                    .as_slice()
+                    .iter()
+                    .any(|p| p.g > 135 && p.g > p.r && p.b < 100)
+            );
+            if let Some(dir) = &output {
+                std::fs::create_dir_all(dir).unwrap();
+                write_png(&dir.join(format!("cut-{tick}-{player}.png")), &image);
+            }
+        }
+        assert_eq!(Some(bed), state.grass_observation());
+        if tick == 1800 {
+            state.queue_qualification_cut().unwrap();
+        }
+    }
+}

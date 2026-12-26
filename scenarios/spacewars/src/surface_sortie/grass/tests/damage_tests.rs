@@ -202,7 +202,11 @@ fn shell_crosses_several_shoots_without_changing_its_flight_or_hard_hit() {
     shell(&mut game, center + up * 2.25 - right * 5., right * 120.);
     let mut control = bare(&game);
     let mut hits = 0;
+    let mut replay = game.clone();
     for _ in 0..9 {
+        SurfaceSortieScenario::step(&mut replay, &[], Duration::ZERO);
+        let _ = SurfaceSortieScenario::player_frame(&replay, 0);
+        advance(&mut replay, 1);
         advance(&mut game, 1);
         advance(&mut control, 1);
         let trajectory = |s: &SurfaceSortieState| {
@@ -213,6 +217,9 @@ fn shell_crosses_several_shoots_without_changing_its_flight_or_hard_hit() {
                 .map(|d| (d.position, d.velocity, d.owner_id, d.physics_id))
         };
         assert_eq!(trajectory(&game), trajectory(&control));
+        assert_eq!(trajectory(&game), trajectory(&replay));
+        assert_eq!(game.grass_observation(), replay.grass_observation());
+        assert_eq!(game.world.shot_hits, replay.world.shot_hits);
         assert_eq!(game.world.shot_hits, control.world.shot_hits);
         for hit in game.world.shot_hits.values() {
             assert!(matches!(hit.target, MechanicalEntity::Debris(_)) && hit.health > 0.);
