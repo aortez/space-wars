@@ -1178,6 +1178,9 @@ impl Scenario for SurfaceSortieScenario {
         let prepared = SpacewarsScenario::prepare_terrain(&mut state.world, &[]);
         if let (Some(bed), Some(attached)) = (&mut state.grass, attached) {
             bed.reconcile(&mut state.world, attached);
+            bed.prepare_damage(&mut state.world);
+        } else {
+            state.world.grass_damage = None;
         }
         state.reconcile_material_support(footings);
         state.read_mining_actions(actions);
@@ -1371,6 +1374,7 @@ impl Scenario for SurfaceSortieScenario {
         state.update_mining();
         state.update_construction(match_dt);
         if let Some(bed) = &mut state.grass {
+            bed.apply_failures(&mut state.world);
             bed.advance(&state.world, dt);
         }
         state.finish_round(true);

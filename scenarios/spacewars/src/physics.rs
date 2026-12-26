@@ -490,16 +490,18 @@ impl SpacewarsPhysics {
     }
 
     /// Ends the live shots in `ended` by id, with their bodies, and returns
-    /// what they did. A shot marked to burst releases its blast where it is,
-    /// and the rest retire without one.
+    /// what they did. A shot that finished its flight may sweep the last
+    /// segment and release its payload. A missing shell simply retires.
     pub(super) fn end_shots(
         &mut self,
         ended: &[(u64, bool)],
+        final_sweep: Option<&Prepared>,
         recipients: &mut impl Recipients,
     ) -> Vec<WeaponEvent> {
-        for &(id, burst) in ended {
-            let _ = if burst {
-                self.weapons.detonate(&mut self.world, id, recipients)
+        for &(id, finish) in ended {
+            let _ = if finish {
+                self.weapons
+                    .end_flight(&mut self.world, id, final_sweep, recipients)
             } else {
                 self.weapons.retire(&mut self.world, id)
             };

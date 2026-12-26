@@ -149,6 +149,7 @@ pub(super) fn settle(
         ..
     } = state;
     let mut bodies = Bodies::new(ships, debris, tanks, exposed, &physics.bases);
+    bodies.grass = state.grass_damage.as_deref_mut();
     if state.terrain.fracture.is_some() {
         bodies.terrain = Some(&state.terrain);
     }
@@ -159,16 +160,30 @@ pub(super) fn settle(
         bodies.circles = circles(&physics.world, &bodies);
         velocities(&physics.world, debris)
     });
+    // Terrain and lasers retire a shell before the regular shot loop.
+    // Include its last segment once, even for a shell without a payload.
+    let final_sweep = bodies
+        .grass
+        .as_deref()
+        .is_some_and(|g| g.active())
+        .then_some(&prepared);
     let ended: Vec<(u64, bool)> = physics
         .shot_ids()
         .into_iter()
         .filter_map(|id| match bodies.index.get(&id) {
             None => Some((id, false)),
-            Some(&at) => debris[at].dead.then_some((id, debris[at].blast.is_some())),
+            Some(&at) => debris[at]
+                .dead
+                .then_some((id, debris[at].blast.is_some() || final_sweep.is_some())),
         })
         .collect();
-    let mut events = physics.end_shots(&ended, &mut bodies);
+    let mut events = physics.end_shots(&ended, final_sweep, &mut bodies);
     events.extend(physics.settle_shots(prepared, dt, &mut bodies));
+    if let Some(grass) = bodies.grass.as_deref_mut() {
+        for event in &events {
+            grass.record(event);
+        }
+    }
     let strikes = bodies
         .terrain
         .map(|terrain| terrain::fracture::strikes(terrain, &physics.world, &events));
@@ -465,6 +480,7 @@ pub(super) fn charged(state: &SpacewarsState, shell: u64, target: MechanicalEnti
 /// The bodies a shot or a beam can harm, as the step left them, and the work
 /// the weapons have charged each since. A body's key is its entity's value.
 pub(super) struct Bodies<'a> {
+    pub(super) grass: Option<&'a mut surface_sortie::grass::Damage>,
     terrain: Option<&'a terrain::TerrainState>,
     ships: &'a [ShipState],
     debris: &'a [DebrisState],
@@ -501,6 +517,7 @@ impl<'a> Bodies<'a> {
             debris,
             tanks,
             terrain: None,
+            grass: None,
             bases: bases.regions(),
             index,
             exposed,
@@ -581,17 +598,26 @@ impl Recipients for Bodies<'_> {
     fn shot_contact(&self, body: PhysicsBodyId) -> engine_rapier::world::weapon::ShotContact {
         terrain::fracture::contact(self.terrain, body.entity)
     }
-    /// The circles near `center` of the bodies a payload's blast can charge.
-    /// A beam's view lists none, so a beam charges only the body it ends on.
+    // Only payloads supply hard-body circles. Every weapon sees live shoots.
     fn near(&self, center: Vec2, radius: f32) -> Vec<Reachable> {
         self.circles
             .iter()
-            .filter(|circle| circle.center.distance_to(center) - circle.radius <= radius)
             .copied()
+            .chain(self.grass.iter().flat_map(|g| g.circles()))
+            .filter(|circle| circle.center.distance_to(center) - circle.radius <= radius)
             .collect()
     }
 
+    fn tissue_visible(&mut self, world: &PhysicsWorld, from: Vec2, to: Vec2) -> bool {
+        self.grass
+            .as_deref_mut()
+            .is_some_and(|g| g.visible(world, from, to))
+    }
+
     fn region(&self, key: u64) -> Option<(Region, Section)> {
+        if let Some(region) = self.grass.as_ref().and_then(|g| g.region(key)) {
+            return Some(region);
+        }
         if let Some(region) = self.base_region(key) {
             return Some((region, HealthMap::base_frame().section));
         }
@@ -601,6 +627,13 @@ impl Recipients for Bodies<'_> {
     }
 
     fn absorb(&mut self, key: u64, work: f32) {
+        if self
+            .grass
+            .as_deref_mut()
+            .is_some_and(|g| g.absorb(key, work))
+        {
+            return;
+        }
         if !self.spend_base(key, work) {
             *self.spent.entry(key).or_default() += work;
         }

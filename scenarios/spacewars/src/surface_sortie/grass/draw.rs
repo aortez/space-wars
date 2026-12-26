@@ -61,7 +61,7 @@ impl Bed {
             }
             // Show paid development as length and a stable lean per shoot.
             let vigor = f32::from(t.health) * 0.01;
-            let h = (0.34 + 0.18 * f32::from(t.size)) * (0.25 + 0.75 * vigor);
+            let h = damage::shoot_height(t);
             let lean = (t.id % 7) as f32 * 0.025 - 0.075;
             for (offset, length, color) in [
                 (-0.38, 0.61, RenderColor::rgb(0.15, 0.59, 0.30)),

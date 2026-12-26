@@ -117,6 +117,12 @@ pub trait Recipients {
     /// reach geometry refuses is refused whole, but a beam first leaves out
     /// the other recipients' circles it cannot meet.
     fn near(&self, center: Vec2, radius: f32) -> Vec<Reachable>;
+    /// May this tissue receive energy from a nearby point on the path
+    /// or from the final burst center? A host may exclude tissue behind
+    /// terrain that has no material circles. It then intercepts no share.
+    fn tissue_visible(&mut self, _world: &PhysicsWorld, _from: Vec2, _to: Vec2) -> bool {
+        true
+    }
     /// The region the host keeps under `key`, for tissue or a body, with the
     /// capacity it has left, and its section.
     fn region(&self, key: u64) -> Option<(Region, Section)>;
@@ -791,10 +797,36 @@ impl Weapons {
         id: SourceId,
         recipients: &mut impl Recipients,
     ) -> Result<(), WeaponError> {
+        self.end_flight(world, id, None, recipients)
+    }
+
+    /// As in [`Self::detonate`], with an optional final sweep to the current
+    /// center when the host ended the flight during this physics step. The
+    /// host already handled the hard hit. Never price that impact again.
+    pub fn end_flight(
+        &mut self,
+        world: &mut PhysicsWorld,
+        id: SourceId,
+        prepared: Option<&Prepared>,
+        recipients: &mut impl Recipients,
+    ) -> Result<(), WeaponError> {
         let mut shot = self.shots.remove(&id).ok_or(WeaponError::UnknownSource)?;
         if let Some(motion) = world.motion(shot.body)
             && let Some(at) = center(world, shot.body, motion)
         {
+            if let Some(step) = prepared
+                && let Some(before) = step.motions.get(&shot.body).copied().or(shot.launched)
+                && let Some(start) = center(world, shot.body, before)
+            {
+                self.sweep(
+                    world,
+                    &mut shot,
+                    start,
+                    at,
+                    before.linear_velocity.length(),
+                    recipients,
+                );
+            }
             self.burst(world, &mut shot, at, None, recipients);
         }
         self.finish(world, shot.source, Some(shot.body));
@@ -1035,6 +1067,7 @@ impl Weapons {
             resolved_contacts.push((contact, recipient, Some((resolved, load, shot_protected))));
         }
         self.sweep(
+            world,
             shot,
             start,
             travel_end,
@@ -1099,6 +1132,7 @@ impl Weapons {
     /// Passes the tissue a shot crossed from `start` to `end`, in order.
     fn sweep(
         &mut self,
+        world: &PhysicsWorld,
         shot: &mut Shot,
         start: Vec2,
         end: Vec2,
@@ -1106,10 +1140,21 @@ impl Weapons {
         recipients: &mut impl Recipients,
     ) {
         let id = shot.source.id();
-        let (front, invalid) = Front::new(recipients.near(
+        let mut near = recipients.near(
             start.midpoint(end),
             (end - start).length() * 0.5 + shot.radius,
-        ));
+        );
+        // A round sweep can extend beyond the actual projectile shape.
+        // Keep a wall from exposing tissue inside or beyond its face.
+        near.retain(|circle| {
+            if !matches!(circle.recipient, Recipient::Tissue(_)) {
+                return true;
+            }
+            let from = Vec2::closest_point_on_segment(circle.center, start, end);
+            from.distance_to(circle.center) >= circle.radius + shot.radius
+                || recipients.tissue_visible(world, from, circle.center)
+        });
+        let (front, invalid) = Front::new(near);
         self.events.extend(refused(id, Part::Kinetic, invalid));
         // The shot's radius was checked at launch, so only ends that are not
         // finite fail here, and a shot whose body has them sweeps nothing.
@@ -1271,6 +1316,10 @@ impl Weapons {
             start = next;
             (front, invalid) = near(start);
         }
+        front.targets.retain(|target| {
+            !matches!(front.recipients[target.key as usize], Recipient::Tissue(_))
+                || recipients.tissue_visible(world, start, target.center)
+        });
         // The blast's radius and height were checked at launch, so only a
         // center that is not finite fails here, and such a shot cannot burst.
         let Ok(reaches) = blast_reach(start, blast.radius, blast.height, &front.targets) else {

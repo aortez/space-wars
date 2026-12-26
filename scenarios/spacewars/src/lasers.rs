@@ -99,6 +99,7 @@ pub(super) fn fire(
     } = state;
     // One view for every beam, so two beams on one body share what it has.
     let mut bodies = Bodies::new(ships, debris, tanks, exposed, &physics.bases);
+    bodies.grass = state.grass_damage.as_deref_mut();
     let mut fired = Vec::new();
     for (shooter, beam) in beams {
         let length = beam.length();
@@ -108,10 +109,13 @@ pub(super) fn fire(
             range: length,
             energy: pulse_energy(length),
         };
-        // No body has circles, so only the body the beam ends on takes a share.
+        // Shoots share the pulse with the solid at its traced endpoint.
         let mut health = 0.0;
         let mut end = None;
         for event in physics.fire_beam(beam_id(shooter), pulse, &mut bodies) {
+            if let Some(grass) = bodies.grass.as_deref_mut() {
+                grass.record(&event);
+            }
             match event {
                 WeaponEvent::Delivered {
                     part: Part::Beam,
