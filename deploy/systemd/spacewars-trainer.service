@@ -1,5 +1,5 @@
 [Unit]
-Description=Space Wars headless Clock duck trainer
+Description=Space Wars headless remote trainer
 After=network-online.target avahi-daemon.service
 Wants=network-online.target avahi-daemon.service
 StartLimitIntervalSec=300

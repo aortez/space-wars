@@ -137,6 +137,12 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
                 && w.get_duck_queue_can_edit()
                 && w.get_duck_queue_count() > 0
         }
+        "training.duck.queue.prune" => {
+            runs_open
+                && w.get_duck_queue_available()
+                && w.get_duck_queue_can_edit()
+                && w.get_duck_queue_history_count() > 0
+        }
         id if id.starts_with("training.duck.queue.up.") => {
             runs_open
                 && w.get_duck_queue_can_edit()
@@ -273,7 +279,7 @@ fn enabled(w: &MainWindow, id: &str) -> bool {
                 && !w.get_duck_insights()
                 && !runs_open
                 && w.get_duck_inspect() >= 0
-                && w.get_duck_is_ship()
+                && w.get_duck_action_labels().row_count() > 4
         }
         "training.duck.brain.step_back"
         | "training.duck.brain.next_event"
@@ -399,6 +405,7 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
             "Abort current generation and switch now",
         ),
         ("training.duck.queue.clear", "Clear pending queue jobs"),
+        ("training.duck.queue.prune", "Prune finished queue history"),
         ("training.duck.runs.metric", "Overlay race metric"),
         ("training.duck.runs.filter", "Filter runs list"),
         (
@@ -460,7 +467,7 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
                 controls.push(UiControl::new(id, label, enabled(w, id)));
             }
         }
-        if w.get_duck_is_ship() {
+        if w.get_duck_action_labels().row_count() > 4 {
             for (id, label) in [
                 ("training.duck.brain.cannon", "Inspect cannon output"),
                 ("training.duck.brain.laser", "Inspect laser output"),
@@ -691,6 +698,7 @@ fn focus_id_static(w: &MainWindow, focus: i32) -> &'static str {
         127 => return "training.duck.brain.cannon",
         128 => return "training.duck.brain.laser",
         129 => return "training.duck.queue.mode",
+        130 => return "training.duck.queue.prune",
         _ => {}
     }
     let focus = focus as usize;
@@ -779,7 +787,8 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
                     content.extend_from_slice(&[44, 45]);
                 }
                 if w.get_duck_queue_available() {
-                    content.extend_from_slice(&[106, 129, 107, 72, 73, 74, 75, 76, 77, 78, 105]);
+                    content
+                        .extend_from_slice(&[106, 129, 107, 72, 73, 130, 74, 75, 76, 77, 78, 105]);
                 }
                 let q_rows = w.get_duck_queue_items();
                 let count = q_rows.row_count();
@@ -874,7 +883,7 @@ pub(crate) fn handle_action(w: &MainWindow, action: UiAction) {
             } else if w.get_duck_runs_open() {
                 (&replay_rail, &runs_content)
             } else if w.get_duck_inspect() >= 0 {
-                if w.get_duck_is_ship() {
+                if w.get_duck_action_labels().row_count() > 4 {
                     (
                         &[10, 11, 12, 13, 14, 15, 127, 128, 16, 17, 18, 19],
                         &[20, 21, 66, 22, 23, 24, 25, 67],

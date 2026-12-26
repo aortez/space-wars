@@ -275,6 +275,174 @@ impl Decision {
         }
     }
 
+    pub fn ui_outputs(&self) -> Vec<crate::DuckOutput> {
+        let names = channel_names(self.task);
+        let applied = self.applied_channels();
+        let rising_slot = self.rising_channel();
+        let count = self.action_count.min(names.len());
+        (0..count)
+            .map(|n| {
+                let rising = n == rising_slot && self.jump_rising;
+                let unused = self.task == CreatureTask::NesFalling && n >= 2;
+                crate::DuckOutput {
+                    name: names[n].into(),
+                    status: if unused {
+                        "—".into()
+                    } else {
+                        channel_status(self.task, n, applied[n], rising).into()
+                    },
+                    value: self.outputs[n],
+                    applied: if unused { 0.0 } else { applied[n] },
+                    rising: !unused && rising,
+                    lit: !unused && channel_lit(self.task, n, applied[n]),
+                    available: !unused,
+                }
+            })
+            .collect()
+    }
+}
+
+pub(super) fn channel_names(task: CreatureTask) -> &'static [&'static str] {
+    match task {
+        CreatureTask::ClockDuck => &["Move", "Jump", "Run", "Dive"],
+        CreatureTask::ClockCrow => &["Move X", "Flap Y", "Flap", "Peck"],
+        CreatureTask::ClockTank => &["Drive", "Aim", "Power", "Fire"],
+        CreatureTask::Spaceling => &["Move", "Jump", "Grip", "Tool"],
+        CreatureTask::SpacewarsShip => &["Turn", "Thrust", "Brake", "Wings", "Cannon", "Laser"],
+        CreatureTask::NesFalling => &["Move", "Jump", "—", "—"],
+        CreatureTask::NesSmb => &["Move", "Jump", "Run/B", "Duck"],
+    }
+}
+
+pub(super) fn channel_status(
+    task: CreatureTask,
+    index: usize,
+    applied: f32,
+    rising: bool,
+) -> String {
+    match (task, index) {
+        (CreatureTask::SpacewarsShip, 0) => if applied < 0.0 {
+            "Left"
+        } else if applied > 0.0 {
+            "Right"
+        } else {
+            "Hold"
+        }
+        .into(),
+        (CreatureTask::SpacewarsShip, 1 | 2) => {
+            if applied > 0.0 {
+                format!("{}%", (applied * 100.0).round() as i32)
+            } else {
+                "Off".into()
+            }
+        }
+        (CreatureTask::SpacewarsShip, 3) => if applied > 0.0 { "Swp" } else { "Out" }.into(),
+        (CreatureTask::SpacewarsShip, 4) => if applied > 0.0 { "Fire" } else { "Off" }.into(),
+        (CreatureTask::SpacewarsShip, 5) => if applied > 0.0 { "Beam" } else { "Off" }.into(),
+        (_, 0) => if applied < 0.0 {
+            "Left"
+        } else if applied > 0.0 {
+            "Right"
+        } else {
+            "Idle"
+        }
+        .into(),
+        (CreatureTask::ClockTank, 1) => if applied < 0.0 {
+            "Down"
+        } else if applied > 0.0 {
+            "Up"
+        } else {
+            "Hold"
+        }
+        .into(),
+        (CreatureTask::ClockTank, 2) => if applied < 0.0 {
+            "Low"
+        } else if applied > 0.0 {
+            "High"
+        } else {
+            "Hold"
+        }
+        .into(),
+        (CreatureTask::ClockTank, 3) => if rising {
+            "Fire!"
+        } else if applied > 0.0 {
+            "Fire"
+        } else {
+            "Off"
+        }
+        .into(),
+        (CreatureTask::ClockCrow, 1) => if applied < 0.0 {
+            "Down"
+        } else if applied > 0.0 {
+            "Up"
+        } else {
+            "Level"
+        }
+        .into(),
+        (CreatureTask::ClockCrow, 3) => if applied > 0.0 { "Peck" } else { "Off" }.into(),
+        (CreatureTask::Spaceling, 2) => if applied > 0.0 { "Grip" } else { "Off" }.into(),
+        (CreatureTask::Spaceling, 3) => if applied > 0.0 { "Tool" } else { "Off" }.into(),
+        _ => if rising {
+            "Tap!"
+        } else if applied > 0.0 {
+            "Held"
+        } else {
+            "Off"
+        }
+        .into(),
+    }
+}
+
+pub(super) fn channel_lit(task: CreatureTask, index: usize, applied: f32) -> bool {
+    applied > 0.0
+        && match task {
+            CreatureTask::SpacewarsShip => index >= 4,
+            _ => index == 3,
+        }
+}
+
+pub(super) fn placeholder_outputs(task: CreatureTask) -> Vec<crate::DuckOutput> {
+    channel_names(task)
+        .iter()
+        .map(|&name| crate::DuckOutput {
+            name: name.into(),
+            status: "—".into(),
+            value: 0.0,
+            applied: 0.0,
+            rising: false,
+            lit: false,
+            available: false,
+        })
+        .collect()
+}
+
+pub(super) fn brain_footer_legend(task: CreatureTask) -> &'static str {
+    match task {
+        CreatureTask::SpacewarsShip => {
+            "Teal + / Orange - · Timeline pins: Thrust (teal) · Swept (gold) · Goal (blue) · End (pink) · Click track to scrub"
+        }
+        CreatureTask::ClockTank => {
+            "Teal + / Orange - · Timeline pins: Fire (teal) · Ready (gold) · Damage (blue) · End (pink) · Click track to scrub"
+        }
+        CreatureTask::ClockCrow => {
+            "Teal + / Orange - · Timeline pins: Flap (teal) · Flight (gold) · Leg (blue) · End (pink) · Click track to scrub"
+        }
+        CreatureTask::Spaceling => {
+            "Teal + / Orange - · Timeline pins: Jump (teal) · Knocked (gold) · Leg (blue) · End (pink) · Click track to scrub"
+        }
+        CreatureTask::NesFalling => {
+            "Teal + / Orange - · Timeline pins: Jump (teal) · Invuln (gold) · Progress (blue) · End (pink) · Click track to scrub"
+        }
+        CreatureTask::NesSmb => {
+            "Teal + / Orange - · Timeline pins: Jump (teal) · Super (gold) · Progress (blue) · End (pink) · Click track to scrub"
+        }
+        CreatureTask::ClockDuck => {
+            "Teal + / Orange - · Timeline pins: Jump (teal) · Ledge (gold) · Leg (blue) · End (pink) · Click track to scrub"
+        }
+    }
+}
+
+impl Decision {
     pub fn state_badge(&self) -> String {
         let posture = if self.ledge_attached {
             match self.task {

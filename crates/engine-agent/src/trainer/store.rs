@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     creature_task, duck_recipe,
-    evolution::{atomic_write, read_bounded, runtime_id},
+    evolution::{atomic_write, read_bounded},
 };
 use engine_common::{
     CoursePattern, CreatureTask,
@@ -33,6 +33,23 @@ const MANIFEST_LIMIT: usize = 1024 * 1024;
 const RECORD_LIMIT: usize = 4 * 1024 * 1024;
 const MODEL_LIMIT: usize = 2 * 1024 * 1024;
 const NES_STATE_LIMIT: usize = 8 * 1024 * 1024;
+pub(super) const CHECKPOINT_VERSION: u32 = 1;
+/// Compatibility epoch for checkpoint persistence and simulation semantics.
+/// Bump this whenever a physics, sensor, curriculum, or checkpoint change
+/// invalidates saved runs without already altering `Contract` fields.
+pub(super) const COMPAT_EPOCH: &str = "c3_train_v2";
+
+pub(super) fn compatibility_stamp(task: CreatureTask) -> String {
+    let contract = Contract::for_task(task);
+    let payload = serde_json::to_vec(&(COMPAT_EPOCH, CHECKPOINT_VERSION, &contract))
+        .expect("contract compatibility stamp serializes");
+    let digest = format!("{:x}", Sha256::digest(payload));
+    format!(
+        "{COMPAT_EPOCH}/v{CHECKPOINT_VERSION}/{}/{}",
+        task.slug(),
+        &digest[..16]
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Contract {
@@ -200,7 +217,7 @@ impl Checkpoint {
     pub fn new(config: TrainerConfig, genomes: &[Arc<C3Genome>]) -> Result<Self, String> {
         let population: Vec<_> = genomes.iter().map(|g| g.id().to_owned()).collect();
         let contract = Contract::for_task(config.task);
-        let runtime = runtime_id().map_err(reason)?;
+        let runtime = compatibility_stamp(config.task);
         let identity =
             serde_json::to_vec(&(&contract, &config, &population, &runtime)).map_err(reason)?;
         let curriculum_tier = config.auto_curriculum.then(|| {
@@ -211,7 +228,7 @@ impl Checkpoint {
                 .unwrap_or(0)
         });
         Ok(Self {
-            version: 1,
+            version: CHECKPOINT_VERSION,
             run_id: format!("{:x}", Sha256::digest(identity)),
             contract,
             mutation: config.mutation(),
@@ -256,7 +273,7 @@ impl Checkpoint {
         } else {
             s.fitness.len() == s.population.len()
         };
-        if s.version != 1
+        if s.version != CHECKPOINT_VERSION
             || s.contract != Contract::for_task(s.config.task)
             || !valid_id(&s.run_id)
             || s.completed > s.config.generations
@@ -266,7 +283,7 @@ impl Checkpoint {
             || s.history_bytes > u64::from(s.completed) * 16384
             || !retention::valid(&s.archive, s.completed)
         {
-            return Err("Invalid Clock trainer checkpoint".into());
+            return Err("Invalid trainer checkpoint".into());
         }
         Ok(s)
     }
@@ -442,10 +459,13 @@ impl Checkpoint {
         retention::prune(self, dir)
     }
 }
-/// The build that wrote a run's checkpoint, if one can be read.
-pub(super) fn written_by(dir: &Path) -> Option<String> {
-    let manifest: serde_json::Value = read(&dir.join(MANIFEST), MANIFEST_LIMIT).ok()?;
-    manifest["runtime"].as_str().map(str::to_owned)
+/// Returns whether `dir` contains a valid checkpoint matching the current
+/// format version, task contract, and compatibility epoch.
+pub(super) fn is_compatible(dir: &Path) -> bool {
+    let Ok(state) = Checkpoint::load(dir) else {
+        return false;
+    };
+    state.runtime == compatibility_stamp(state.config.task)
 }
 pub(super) fn restore_history(dir: &Path, length: u64) -> Result<File, String> {
     let f = OpenOptions::new()

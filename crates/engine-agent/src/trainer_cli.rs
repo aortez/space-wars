@@ -353,6 +353,8 @@ pub(super) enum QueueCommand {
     Resume { id: u64 },
     /// Clear all pending queued jobs without interrupting the active job.
     Clear,
+    /// Remove finished, stopped, skipped, cancelled, and failed jobs from queue history.
+    Prune,
 }
 
 #[derive(Debug, Subcommand)]
@@ -817,7 +819,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 default_config,
             })?;
             eprintln!(
-                "Remote Clock duck trainer '{}' listening on {} (root: {})",
+                "Remote trainer '{}' listening on {} (root: {})",
                 server.host_name(),
                 server.local_addr(),
                 root.display()
@@ -1173,6 +1175,7 @@ fn run_queue_command(
             (handle.queue_set_job_paused(id, false)?, OutputFormat::Table)
         }
         QueueCommand::Clear => (handle.queue_clear()?, OutputFormat::Table),
+        QueueCommand::Prune => (handle.queue_prune()?, OutputFormat::Table),
     };
     client.disconnect();
     print_queue(&welcome.host_name, &snapshot, format)?;

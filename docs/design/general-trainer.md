@@ -835,13 +835,19 @@ the Training screen's left rail reveals the **Runs Dashboard** (`Runs (N)`):
   - **Recovery & Rollover:** On restart, `queue.json` is authoritative (respecting
     paused and terminal statuses and verifying persisted run paths and `run_id`
     identities); legacy `last-run` recovery applies only when no `queue.json`
-    exists. When a job finishes, fails (for example on a build mismatch), or is
-    skipped, the server advances to the next runnable job and updates attached
-    heads in place without reconnecting.
+    exists. Compatibility is keyed on each task's training contract and
+    checkpoint format version rather than the daemon executable hash, so
+    queue/CLI/UI deploys keep active runs alive while contract or format changes
+    still roll forward cleanly by deleting stale runs. Use `queue prune` (or
+    **Prune** in Training Manager) to clear finished, skipped, and failed
+    entries from queue history. When a job finishes, fails, or is skipped, the
+    server advances to the next runnable job and updates attached heads in place
+    without reconnecting.
 
 ```sh
 engine-agent queue --remote framework.local:7878 list
 engine-agent queue --remote framework.local:7878 schedule --slots 4 --mode priority --slice-minutes 15
+engine-agent queue --remote framework.local:7878 prune
 engine-agent queue --remote framework.local:7878 add-resume /var/lib/spacewars-trainer/clock-crow/crow-v1-4k --add-generations 4000 --auto-analyze
 engine-agent queue --remote framework.local:7878 add-train tank-clock --name tank-v1 --generations 2000 --islands 4 --max-minutes 240 --auto-analyze
 ```

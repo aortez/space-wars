@@ -447,6 +447,11 @@ pub enum ClientMsg {
     QueueClear {
         request_id: u64,
     },
+    /// Remove all terminal (`Completed`, `Stopped`, `Skipped`, `Cancelled`, `Failed`)
+    /// jobs from queue history without affecting active or queued jobs.
+    QueuePrune {
+        request_id: u64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

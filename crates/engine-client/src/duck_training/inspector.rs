@@ -14,7 +14,7 @@ use engine_agent::{
     remote::{QueueJobSpec, RunSeedSource},
 };
 use engine_common::{CoursePattern, CreatureTask};
-use slint::{ModelRc, VecModel};
+use slint::{Model, ModelRc, VecModel};
 use spacewars_ai::c3::{C3Genome, C3Lesion};
 use std::{
     path::PathBuf,
@@ -270,15 +270,16 @@ pub(super) enum PairedNav {
     EventSearch { owner: usize, origin_tick: u64 },
 }
 
-fn clear_empty_pane(w: &MainWindow, index: usize) {
+fn clear_empty_pane(w: &MainWindow, index: usize, task: CreatureTask) {
+    let placeholders = ModelRc::new(VecModel::from(super::decision::placeholder_outputs(task)));
     if index == 0 {
         w.set_duck_current_frame(Default::default());
-        w.set_duck_current_outputs(Default::default());
+        w.set_duck_current_outputs(placeholders);
         w.set_duck_current_id("Awaiting first visit".into());
         w.set_duck_current_details("First scored case pending".into());
     } else {
         w.set_duck_best_frame(Default::default());
-        w.set_duck_best_outputs(Default::default());
+        w.set_duck_best_outputs(placeholders);
         w.set_duck_best_id("Awaiting champion".into());
         w.set_duck_best_details("First completed generation pending".into());
     }
@@ -296,7 +297,7 @@ impl View {
         for (i, slot) in self.playing.iter_mut().enumerate() {
             match slot {
                 Some(player) => player.invalidate_display(),
-                None => clear_empty_pane(w, i),
+                None => clear_empty_pane(w, i, self.config.task),
             }
         }
     }
@@ -499,21 +500,47 @@ impl View {
             1 => right_task,
             _ => self.config.task,
         };
-        w.set_duck_is_crow(inspect_task == CreatureTask::ClockCrow);
-        w.set_duck_is_tank(inspect_task == CreatureTask::ClockTank);
-        w.set_duck_is_spaceling(inspect_task == CreatureTask::Spaceling);
-        w.set_duck_is_ship(inspect_task == CreatureTask::SpacewarsShip);
-        if inspect_task != CreatureTask::SpacewarsShip && w.get_duck_action() >= 4 {
-            w.set_duck_action(1);
+        let names = super::decision::channel_names(inspect_task);
+        let labels_changed = w.get_duck_action_labels().row_count() != names.len()
+            || names.iter().enumerate().any(|(idx, &expected)| {
+                w.get_duck_action_labels()
+                    .row_data(idx)
+                    .is_none_or(|cur| cur.as_str() != expected)
+            });
+        if labels_changed {
+            w.set_duck_action_labels(ModelRc::new(VecModel::from(
+                names
+                    .iter()
+                    .map(|&name| slint::SharedString::from(name))
+                    .collect::<Vec<_>>(),
+            )));
         }
-        w.set_duck_left_is_crow(left_task == CreatureTask::ClockCrow);
-        w.set_duck_left_is_tank(left_task == CreatureTask::ClockTank);
-        w.set_duck_left_is_spaceling(left_task == CreatureTask::Spaceling);
-        w.set_duck_left_is_ship(left_task == CreatureTask::SpacewarsShip);
-        w.set_duck_right_is_crow(right_task == CreatureTask::ClockCrow);
-        w.set_duck_right_is_tank(right_task == CreatureTask::ClockTank);
-        w.set_duck_right_is_spaceling(right_task == CreatureTask::Spaceling);
-        w.set_duck_right_is_ship(right_task == CreatureTask::SpacewarsShip);
+        let legend = super::decision::brain_footer_legend(inspect_task);
+        if w.get_duck_brain_footer_legend().as_str() != legend {
+            w.set_duck_brain_footer_legend(legend.into());
+        }
+        if w.get_duck_action() >= names.len() as i32 {
+            w.set_duck_action(1.min(names.len().saturating_sub(1) as i32));
+        }
+        let sync_placeholder_outputs = |current: ModelRc<DuckOutput>, task: CreatureTask| {
+            let expected = super::decision::channel_names(task);
+            let needs_placeholder = current.row_count() == 0
+                || (current.iter().all(|row| !row.available)
+                    && (current.row_count() != expected.len()
+                        || expected.iter().enumerate().any(|(idx, &name)| {
+                            current
+                                .row_data(idx)
+                                .is_none_or(|row| row.name.as_str() != name)
+                        })));
+            needs_placeholder
+                .then(|| ModelRc::new(VecModel::from(super::decision::placeholder_outputs(task))))
+        };
+        if let Some(left) = sync_placeholder_outputs(w.get_duck_current_outputs(), left_task) {
+            w.set_duck_current_outputs(left);
+        }
+        if let Some(right) = sync_placeholder_outputs(w.get_duck_best_outputs(), right_task) {
+            w.set_duck_best_outputs(right);
+        }
     }
 
     pub(super) fn close_inspector(&mut self, w: &MainWindow) {
@@ -1451,7 +1478,7 @@ impl View {
                     .iter()
                     .position(|&action| name.strip_prefix("training.duck.brain.") == Some(action))
                     .ok_or("Unknown brain control")?;
-                if index >= 4 && !w.get_duck_is_ship() {
+                if index >= w.get_duck_action_labels().row_count() {
                     return Err("Unknown brain control".into());
                 }
                 w.set_duck_action(index as i32);
@@ -2188,26 +2215,15 @@ impl View {
                 continue;
             }
             let Some(player) = slot else {
-                clear_empty_pane(w, i);
+                clear_empty_pane(w, i, self.config.task);
                 continue;
             };
             let (id, details, image) = player.frame(width, height);
             let decision = player.decision();
-            let outputs = decision
-                .map(|d| {
-                    let applied = d.applied_channels();
-                    let rising_slot = d.rising_channel();
-                    ModelRc::new(VecModel::from(
-                        (0..d.action_count)
-                            .map(|n| DuckOutput {
-                                value: d.outputs[n],
-                                applied: applied[n],
-                                rising: n == rising_slot && d.jump_rising,
-                            })
-                            .collect::<Vec<_>>(),
-                    ))
-                })
-                .unwrap_or_default();
+            let outputs = ModelRc::new(VecModel::from(match decision {
+                Some(d) => d.ui_outputs(),
+                None => super::decision::placeholder_outputs(player.task()),
+            }));
             if i == 0 {
                 w.set_duck_current_outputs(outputs);
                 w.set_duck_current_id(id.into());
@@ -2240,11 +2256,10 @@ fn brain_action_focus(action: i32) -> i32 {
 }
 
 fn publish_decision(w: &MainWindow, player: &mut Playback, save_notice: Option<&str>) {
-    let max_action = player
-        .decision()
-        .map_or(if w.get_duck_is_ship() { 5 } else { 3 }, |d| {
-            d.action_count.saturating_sub(1) as i32
-        });
+    let max_action = player.decision().map_or(
+        w.get_duck_action_labels().row_count().saturating_sub(1) as i32,
+        |d| d.action_count.saturating_sub(1) as i32,
+    );
     let action = w.get_duck_action().clamp(0, max_action) as usize;
     player.request_current_attribution();
     let total = player.total_ticks().max(1);

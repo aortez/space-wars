@@ -1451,6 +1451,15 @@ impl Client {
                 view.runs_dash.set_remote_queue(snap);
                 view.runs_dash.publish(w);
             }
+            "training.duck.queue.prune" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                view.runs_dash.clear_end_live_arm();
+                let snap = handle.queue_prune()?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
             id if id.starts_with("training.duck.queue.up.") => {
                 if let Some(idx) = id
                     .strip_prefix("training.duck.queue.up.")
@@ -5572,10 +5581,18 @@ mod tests {
             assert_eq!(w.get_duck_timeline_fraction(), 0.0);
             assert_eq!(w.get_duck_current_id(), "Awaiting first visit");
             assert_eq!(w.get_duck_current_frame().size().width, 0);
-            assert_eq!(w.get_duck_current_outputs().row_count(), 0);
+            assert!(
+                w.get_duck_current_outputs()
+                    .iter()
+                    .all(|row| !row.available),
+                "cleared left pane should contain only unavailable placeholder outputs"
+            );
             assert_eq!(w.get_duck_best_id(), "Awaiting champion");
             assert_eq!(w.get_duck_best_frame().size().width, 0);
-            assert_eq!(w.get_duck_best_outputs().row_count(), 0);
+            assert!(
+                w.get_duck_best_outputs().iter().all(|row| !row.available),
+                "cleared right pane should contain only unavailable placeholder outputs"
+            );
             view.close_inspector(&w);
             assert_eq!(w.get_training_preview_mode(), 2);
         }
@@ -5746,8 +5763,20 @@ mod tests {
         view.brain_command(&w, "training.duck.brain.current")
             .unwrap();
         assert_eq!(w.get_duck_inspect(), 0);
-        assert!(w.get_duck_is_ship());
-        assert!(w.get_duck_left_is_ship());
+        let action_labels: Vec<String> = w
+            .get_duck_action_labels()
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            action_labels,
+            vec!["Turn", "Thrust", "Brake", "Wings", "Cannon", "Laser"]
+        );
+        assert_eq!(w.get_duck_current_outputs().row_count(), 6);
+        assert_eq!(
+            w.get_duck_current_outputs().row_data(0).unwrap().name,
+            "Turn"
+        );
 
         view.brain_command(&w, "training.duck.brain.step").unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
