@@ -17,7 +17,6 @@ pub(super) enum Command {
     Stop,
     Resume,
     Reopen,
-    Deselect,
     Shutdown,
 }
 
@@ -95,17 +94,6 @@ pub(super) fn serve(
         if let Some(command) = command {
             match command {
                 Command::Shutdown => return,
-                Command::Deselect => {
-                    active = None;
-                    let clear_pointer = directory.take().is_some();
-                    running = false;
-                    if clear_pointer && pointer.exists() {
-                        // The run remains available by its directory from the CLI.
-                        if let Err(error) = fs::write(&pointer, "") {
-                            let _ = events.send(Event::Failed(error.to_string()));
-                        }
-                    }
-                }
                 Command::Start(config, seeds) => {
                     let result = create_run(&root, &pointer, &events, |dir| {
                         if seeds.is_empty() {

@@ -151,7 +151,6 @@ fn launcher_navigation_uses_the_public_control_api() {
                 "launcher.start".into(),
                 "launcher.new-match".into(),
                 "launcher.training".into(),
-                "launcher.genomes".into(),
                 "launcher.art-studio".into(),
             ])
         );
@@ -1487,7 +1486,6 @@ fn assert_launcher_main(state: &UiState) {
             "launcher.multiplayer",
             "launcher.sound",
             "launcher.quit",
-            "launcher.genomes",
             "launcher.art-studio",
             "launcher.training",
             "launcher.new-match",

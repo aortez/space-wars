@@ -209,7 +209,6 @@ impl Host {
         !window.get_launcher_busy()
             && !window.get_clock_controls_pending()
             && !window.get_training_active()
-            && !window.get_genomes_busy()
     }
     fn abort(&mut self, window: &MainWindow, aborted: &Aborted) -> Result<(), Failure> {
         self.gate.aborted(aborted).map_err(Failure::from)?;

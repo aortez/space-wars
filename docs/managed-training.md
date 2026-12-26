@@ -1,5 +1,11 @@
 # Local Training setup and progress
 
+> **Retired:** The legacy `DenseGenome` job manager (`training_job`),
+> `training_history`, and `training_preview` screens described below were
+> retired in favor of the unified C3 Training Manager (supporting Clock Duck,
+> Clock Crow, Clock Tank, Spaceling, Spacewars Ship, NES Falling, and NES SMB;
+> see [general-trainer.md](design/general-trainer.md)).
+
 The launcher now has a **Training** destination backed by one local coordinator
 and a shared pool of episode workers.
 It runs the existing ship-guidance experiments, reports progress, and saves

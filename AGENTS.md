@@ -77,11 +77,12 @@ development workstation, which other work keeps busy.
   the workstation.
   [Headless remote training host](docs/design/general-trainer.md#headless-remote-training-host)
   describes the server, worker scaling and watch modes.
-- `garden` acts as the live display head: `spacewars-x11.service` opens
-  `engine-client` attached to `framework.local:7878` via
-  `SPACEWARS_TRAINING_REMOTE`, with local Clock auto-start disabled.
+- Live display heads attach remotely to `framework.local:7878` via
+  `engine-client --training-remote framework.local:7878` (or
+  `SPACEWARS_TRAINING_REMOTE=framework.local:7878`). The former Ubuntu X11
+  display/training box `garden` was retired on December 26, 2026; see
   [Training on a machine with its own display](docs/design/general-trainer.md#training-on-a-machine-with-its-own-display)
-  has the X11 service, session wrapper and local build steps.
+  for the X11 kiosk setup and build wrapper notes.
 - A comparison of several builds or settings runs with `engine-agent` on the
   command line (`--watch-dir` or `engine-agent watch` lets heads inspect and
   overlay-race those runs alongside a live session). On a host also running

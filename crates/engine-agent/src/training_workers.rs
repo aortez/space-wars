@@ -320,15 +320,6 @@ impl EpisodePool {
         self.control.clone()
     }
 
-    pub(crate) fn reset_statistics(&self) {
-        let _batch = self.batch.lock().unwrap_or_else(|e| e.into_inner());
-        let mut s = self.control.0.state.lock().unwrap();
-        s.completed = 0;
-        s.batch_completed = 0;
-        s.batch_size = 0;
-        s.elapsed = Duration::ZERO;
-    }
-
     /// Independent episodes only. Panics propagate after all workers finish;
     /// errors can be collected in input order by the caller. No result is ever
     /// replaced by a score when an evaluator fails.

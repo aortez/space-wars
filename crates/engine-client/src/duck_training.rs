@@ -55,24 +55,24 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub(super) const RECIPE: i32 = 2;
-pub(super) const RECIPE_SPACELING: i32 = 3;
-pub(super) const RECIPE_CLOCK_CROW: i32 = 4;
-pub(super) const RECIPE_CLOCK_TANK: i32 = 5;
-pub(super) const RECIPE_SPACEWARS_SHIP: i32 = 6;
-pub(super) const RECIPE_NES_FALLING: i32 = 7;
-pub(super) const RECIPE_NES_SMB: i32 = 8;
+pub(super) const RECIPE: i32 = 0;
+pub(super) const RECIPE_SPACELING: i32 = 1;
+pub(super) const RECIPE_CLOCK_CROW: i32 = 2;
+pub(super) const RECIPE_CLOCK_TANK: i32 = 3;
+pub(super) const RECIPE_SPACEWARS_SHIP: i32 = 4;
+pub(super) const RECIPE_NES_FALLING: i32 = 5;
+pub(super) const RECIPE_NES_SMB: i32 = 6;
+pub(super) const RECIPE_COUNT: i32 = 7;
 
-pub(super) const fn task_for_recipe(recipe: i32) -> Option<CreatureTask> {
+pub(super) const fn task_for_recipe(recipe: i32) -> CreatureTask {
     match recipe {
-        RECIPE => Some(CreatureTask::ClockDuck),
-        RECIPE_SPACELING => Some(CreatureTask::Spaceling),
-        RECIPE_CLOCK_CROW => Some(CreatureTask::ClockCrow),
-        RECIPE_CLOCK_TANK => Some(CreatureTask::ClockTank),
-        RECIPE_SPACEWARS_SHIP => Some(CreatureTask::SpacewarsShip),
-        RECIPE_NES_FALLING => Some(CreatureTask::NesFalling),
-        RECIPE_NES_SMB => Some(CreatureTask::NesSmb),
-        _ => None,
+        RECIPE_SPACELING => CreatureTask::Spaceling,
+        RECIPE_CLOCK_CROW => CreatureTask::ClockCrow,
+        RECIPE_CLOCK_TANK => CreatureTask::ClockTank,
+        RECIPE_SPACEWARS_SHIP => CreatureTask::SpacewarsShip,
+        RECIPE_NES_FALLING => CreatureTask::NesFalling,
+        RECIPE_NES_SMB => CreatureTask::NesSmb,
+        _ => CreatureTask::ClockDuck,
     }
 }
 
@@ -747,7 +747,7 @@ impl Client {
         w.set_duck_remote_read_only(false);
         w.set_duck_remote_server_locked(false);
         w.set_training_setup(true);
-        w.set_training_has_job(false);
+        crate::training_controls::publish_idle(w, WorkerConfig::default());
         view.sync_host_ui(w);
         let _ = self.sender.send(Command::Reopen);
     }
@@ -872,20 +872,11 @@ impl Client {
             || w.get_training_setup()
             || w.get_duck_steering()
             || view.insights.open
-            || w.get_training_history()
             || w.get_duck_runs_open()
         {
             return;
         }
         view.play(w);
-    }
-
-    pub(super) fn refresh(&self, w: &MainWindow) -> bool {
-        let mut view = self.view.borrow_mut();
-        if view.selected {
-            view.publish(w);
-        }
-        view.selected
     }
 
     #[cfg(test)]
@@ -895,8 +886,7 @@ impl Client {
 
     pub(super) fn cycle_seed(&self, w: &MainWindow, direction: i32) {
         let mut view = self.view.borrow_mut();
-        let target_task =
-            task_for_recipe(w.get_training_recipe()).unwrap_or(CreatureTask::ClockDuck);
+        let target_task = task_for_recipe(w.get_training_recipe());
         let choices = view.seed_choices(target_task);
         let idx = choices
             .iter()
@@ -923,8 +913,7 @@ impl Client {
 
     pub(super) fn sync_seed_label(&self, w: &MainWindow) {
         let mut view = self.view.borrow_mut();
-        let target_task =
-            task_for_recipe(w.get_training_recipe()).unwrap_or(CreatureTask::ClockDuck);
+        let target_task = task_for_recipe(w.get_training_recipe());
         let choices = view.seed_choices(target_task);
         if !choices.contains(&view.seed_choice) {
             view.seed_choice = SeedChoice::Fresh;
@@ -937,7 +926,7 @@ impl Client {
     }
 
     pub(super) fn start(&self, w: &MainWindow, worker_config: WorkerConfig) -> Result<(), String> {
-        let task = task_for_recipe(w.get_training_recipe()).unwrap_or(CreatureTask::ClockDuck);
+        let task = task_for_recipe(w.get_training_recipe());
         let base = match task {
             CreatureTask::ClockDuck => TrainerConfig::default(),
             CreatureTask::ClockCrow => TrainerConfig::clock_crow(),
@@ -1046,17 +1035,6 @@ impl Client {
         w.set_training_focus(4);
         view.publish(w);
         Ok(())
-    }
-
-    pub(super) fn deselect(&self, w: &MainWindow) {
-        if self.view.borrow().selected {
-            let mut view = self.view.borrow_mut();
-            view.selected = false;
-            view.stop_armed_until = None;
-            w.set_duck_stop_armed(false);
-            w.set_duck_job(false);
-            let _ = self.sender.send(Command::Deselect);
-        }
     }
 
     pub(super) fn disarm_stop(&self, w: &MainWindow) {
@@ -4834,7 +4812,6 @@ mod tests {
         w.set_launcher_visible(true);
         w.set_training_visible(true);
         w.set_training_setup(false);
-        w.set_training_history(false);
         w.set_duck_job(true);
         w.set_training_status_code("pause_requested".into());
         w.set_training_status("Pausing after this generation".into());
@@ -4909,7 +4886,6 @@ mod tests {
         w.set_launcher_visible(true);
         w.set_training_visible(true);
         w.set_training_setup(false);
-        w.set_training_history(false);
         w.set_duck_job(true);
         w.set_training_preview_speed(3);
         w.set_duck_inspect(0);
@@ -5062,7 +5038,6 @@ mod tests {
         w.set_launcher_visible(true);
         w.set_training_visible(true);
         w.set_training_setup(false);
-        w.set_training_history(false);
         w.set_duck_job(true);
         w.set_training_preview_speed(3);
         w.set_duck_inspect(1);
@@ -5344,7 +5319,6 @@ mod tests {
         w.set_launcher_visible(true);
         w.set_training_visible(true);
         w.set_training_setup(false);
-        w.set_training_history(false);
         w.set_duck_job(true);
         w.set_training_preview_mode(2);
         w.set_training_preview_speed(3);
@@ -5518,7 +5492,6 @@ mod tests {
         w.set_launcher_visible(true);
         w.set_training_visible(true);
         w.set_training_setup(false);
-        w.set_training_history(false);
         w.set_duck_job(true);
         w.set_training_preview_mode(2);
         view.source = Some(RunSource::Local(dir.path().to_path_buf()));
@@ -5661,7 +5634,6 @@ mod tests {
         w.set_launcher_visible(true);
         w.set_training_visible(true);
         w.set_training_setup(false);
-        w.set_training_history(false);
         w.set_duck_job(true);
         w.set_training_preview_mode(2);
         w.set_training_preview_speed(0);
@@ -5752,7 +5724,6 @@ mod tests {
         w.set_launcher_visible(true);
         w.set_training_visible(true);
         w.set_training_setup(false);
-        w.set_training_history(false);
         w.set_duck_job(true);
         w.set_training_preview_mode(1);
         w.set_training_preview_speed(0);

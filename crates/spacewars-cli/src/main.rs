@@ -179,8 +179,6 @@ enum UiScreenArg {
     LauncherBusy,
     #[value(name = "launcher.main")]
     LauncherMain,
-    #[value(name = "launcher.genomes")]
-    LauncherGenomes,
     #[value(name = "launcher.art-studio")]
     LauncherArtStudio,
     #[value(name = "launcher.training")]
@@ -260,7 +258,6 @@ impl From<UiScreenArg> for UiScreen {
             UiScreenArg::PauseUpdates => Self::PauseUpdates,
             UiScreenArg::LauncherBusy => Self::LauncherBusy,
             UiScreenArg::LauncherMain => Self::LauncherMain,
-            UiScreenArg::LauncherGenomes => Self::LauncherGenomes,
             UiScreenArg::LauncherArtStudio => Self::LauncherArtStudio,
             UiScreenArg::LauncherTraining => Self::LauncherTraining,
             UiScreenArg::LauncherSound => Self::LauncherSound,

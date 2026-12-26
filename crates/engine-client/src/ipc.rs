@@ -1758,7 +1758,6 @@ fn ui_state(
         autostart: window.get_autostart_settings_visible(),
         launcher: window.get_launcher_visible(),
         training: window.get_training_visible(),
-        genomes: window.get_genomes_visible(),
         art_studio: window.get_art_visible(),
         launcher_controls: window.get_launcher_controls_visible(),
         launcher_settings: window.get_launcher_settings_visible(),
@@ -1801,13 +1800,6 @@ fn ui_state(
             } else {
                 Vec::new()
             },
-            genome_controls: if window.get_genomes_visible() {
-                crate::genome_controls::inventory(window)
-            } else {
-                Vec::new()
-            },
-            genome_selected: crate::genome_controls::selected_id(window).into(),
-            genome_error: non_empty(window.get_genomes_error().as_str()),
             training_controls: if window.get_training_visible() {
                 crate::training_controls::inventory(window)
             } else {
@@ -3066,7 +3058,7 @@ mod tests {
 
     #[test]
     fn launcher_revision_tracks_visible_training_state() {
-        use engine_agent::training_job::{JobSnapshot, JobState};
+        use engine_agent::training_workers::WorkerConfig;
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{Platform, PlatformError, WindowAdapter};
         use std::rc::Rc;
@@ -3081,21 +3073,20 @@ mod tests {
         let window = MainWindow::new().unwrap();
         window.set_launcher_visible(true);
         let mut tracker = UiStateTracker::default();
-        let mut snapshot = JobSnapshot::default();
-        crate::training_controls::publish(&window, &snapshot);
-        let loading = ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap();
-        snapshot.state = JobState::Ready;
-        crate::training_controls::publish(&window, &snapshot);
+        crate::training_controls::publish_idle(&window, WorkerConfig::default());
+        let idle = ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap();
         assert_eq!(
-            ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap(),
-            loading
+            idle.controls
+                .iter()
+                .find(|c| c.id == "launcher.training")
+                .unwrap()
+                .label,
+            "Training"
         );
 
-        snapshot.state = JobState::Running;
-        snapshot.run_id = Some("run-1-1".into());
-        crate::training_controls::publish(&window, &snapshot);
+        window.set_training_launcher_label("Training · Active".into());
         let active = ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap();
-        assert_eq!(active.revision, loading.revision + 1);
+        assert_eq!(active.revision, idle.revision + 1);
         assert_eq!(
             active
                 .controls
@@ -3105,17 +3096,8 @@ mod tests {
                 .label,
             "Training · Active"
         );
-        for state in [JobState::Saving, JobState::Validating, JobState::Running] {
-            snapshot.state = state;
-            crate::training_controls::publish(&window, &snapshot);
-            assert_eq!(
-                ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap(),
-                active
-            );
-        }
-        snapshot.state = JobState::Paused;
-        snapshot.can_resume = true;
-        crate::training_controls::publish(&window, &snapshot);
+
+        window.set_training_launcher_label("Training · Saved run".into());
         let paused = ui_state(&window, &host::new_scenario_controls(), &mut tracker).unwrap();
         assert_eq!(paused.revision, active.revision + 1);
         assert_eq!(

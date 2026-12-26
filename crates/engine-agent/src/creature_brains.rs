@@ -1,10 +1,10 @@
 //! Named, SHA-256-verified C3 creature brain library and live neural driver.
 //!
-//! Unlike the legacy ship `genome_library` (which holds `DenseGenome` ship
-//! controllers), this store holds promoted [`C3Genome`] creature brains from
-//! any [`CreatureTask`] (`ClockDuck`, `ClockCrow`, `ClockTank`, `Spaceling`)
-//! so trained champions can be named, archived, verified, and bound
-//! directly into live **Clock**, **Spaceling Lab**, and **Spacewars** runs.
+//! Stores promoted [`C3Genome`] creature brains from any [`CreatureTask`]
+//! (`ClockDuck`, `ClockCrow`, `ClockTank`, `Spaceling`, `SpacewarsShip`,
+//! `NesFalling`, `NesSmb`) so trained champions can be named, archived,
+//! verified, and bound directly into live **Clock**, **Spaceling Lab**,
+//! **Spacewars**, and **NES** runs.
 
 use crate::{
     evolution::{EvolutionError, read_bounded},

@@ -27,7 +27,6 @@ mod device_info;
 mod duck_training;
 mod frame_trace;
 mod gamepad;
-mod genome_controls;
 mod gpu_scene;
 mod gpu_text;
 mod host;
@@ -64,8 +63,6 @@ use engine_client::stations;
 #[cfg(test)]
 mod thruster_visual_tests;
 mod training_controls;
-mod training_history;
-mod training_preview;
 mod ui_activation;
 mod ui_inventory;
 mod ui_navigation;
@@ -715,7 +712,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         archive,
         remote_startup,
     )?;
-    let _genomes = genome_controls::install(&window, config_directory.join("training"))?;
     device_info::install(
         &window,
         settings_path
@@ -1585,8 +1581,6 @@ fn handle_ui_action(window: &MainWindow, action: UiAction) {
     }
     if window.get_art_visible() {
         clock_art::handle_action(window, action);
-    } else if window.get_genomes_visible() && window.get_launcher_visible() {
-        genome_controls::handle_action(window, action);
     } else if window.get_training_visible() && window.get_launcher_visible() {
         training_controls::handle_action(window, action);
     } else if window.get_clock_fonts_visible() {
@@ -1719,7 +1713,6 @@ fn handle_launcher_ui_action(window: &MainWindow, action: UiAction) {
             4 => window.invoke_launcher_quit(),
             5 => window.invoke_sound_open(),
             7 => window.invoke_training_open(),
-            8 => window.invoke_genomes_open(),
             9 => window.invoke_launcher_toggle_show_all(),
             10 => window.invoke_stations_open_from_launcher(),
             11 => window.invoke_art_open(),
