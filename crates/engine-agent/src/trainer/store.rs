@@ -28,10 +28,9 @@ pub(super) const MANIFEST: &str = "checkpoint.json";
 const HISTORY: &str = "generations.jsonl";
 const MAILBOX: &str = "pending-edit.json";
 const MANIFEST_LIMIT: usize = 1024 * 1024;
-/// Worst-case 60 Hz generation (three traces at the 4,080-tick replay ceiling
-/// plus robust check, while live visits finish by tick 4,050) serializes to
-/// ~708 KiB; 2 MiB leaves headroom for metadata or longer visits.
-const RECORD_LIMIT: usize = 2 * 1024 * 1024;
+/// Worst-case 60 Hz generation (three traces up to 4,800 ticks on multi-stage
+/// NES episodes plus robust check) stays comfortably below 4 MiB.
+const RECORD_LIMIT: usize = 4 * 1024 * 1024;
 const MODEL_LIMIT: usize = 2 * 1024 * 1024;
 const NES_STATE_LIMIT: usize = 8 * 1024 * 1024;
 

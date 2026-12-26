@@ -185,6 +185,10 @@ pub struct CreatureBrainSettings {
     pub spaceling_lab_brain: Option<String>,
     /// C3 brain slug (or JSON path) driving on-foot pilots in Spacewars surface scenarios.
     pub surface_pilot_brain: Option<String>,
+    /// C3 brain slug (or JSON path) driving autonomous play in the Falling NES scenario.
+    pub falling_brain: Option<String>,
+    /// C3 brain slug (or JSON path) driving autonomous play in user-supplied NES ROMs (e.g. SMB1).
+    pub nes_brain: Option<String>,
 }
 
 /// Device-wide launcher presentation, independent of launch and simulation settings.
@@ -2955,16 +2959,26 @@ pub enum CreatureTask {
     ClockDuck,
     SpacelingFlat,
     SpacelingPlanet,
+    NesFalling,
+    NesSmb,
 }
 
 impl CreatureTask {
-    pub const ALL: [Self; 3] = [Self::ClockDuck, Self::SpacelingFlat, Self::SpacelingPlanet];
+    pub const ALL: [Self; 5] = [
+        Self::ClockDuck,
+        Self::SpacelingFlat,
+        Self::SpacelingPlanet,
+        Self::NesFalling,
+        Self::NesSmb,
+    ];
 
     pub const fn slug(self) -> &'static str {
         match self {
             Self::ClockDuck => "clock-duck",
             Self::SpacelingFlat => "spaceling-flat",
             Self::SpacelingPlanet => "spaceling-planet",
+            Self::NesFalling => "nes-falling",
+            Self::NesSmb => "nes-smb",
         }
     }
 
@@ -2973,6 +2987,8 @@ impl CreatureTask {
             Self::ClockDuck => "Clock Duck",
             Self::SpacelingFlat => "Spaceling (Flat)",
             Self::SpacelingPlanet => "Spaceling (Planet)",
+            Self::NesFalling => "NES Falling",
+            Self::NesSmb => "NES Super Mario Bros.",
         }
     }
 
@@ -2981,6 +2997,8 @@ impl CreatureTask {
             Self::ClockDuck => "Duck",
             Self::SpacelingFlat => "Spaceling",
             Self::SpacelingPlanet => "Planet",
+            Self::NesFalling => "Falling",
+            Self::NesSmb => "SMB",
         }
     }
 
@@ -2988,8 +3006,14 @@ impl CreatureTask {
         match self {
             Self::ClockDuck => Self::SpacelingFlat,
             Self::SpacelingFlat => Self::SpacelingPlanet,
-            Self::SpacelingPlanet => Self::ClockDuck,
+            Self::SpacelingPlanet => Self::NesFalling,
+            Self::NesFalling => Self::NesSmb,
+            Self::NesSmb => Self::ClockDuck,
         }
+    }
+
+    pub const fn is_nes(self) -> bool {
+        matches!(self, Self::NesFalling | Self::NesSmb)
     }
 
     pub fn parse_slug(value: &str) -> Option<Self> {
@@ -2997,6 +3021,8 @@ impl CreatureTask {
             "clock-duck" | "clock_duck" | "duck" | "clock" => Some(Self::ClockDuck),
             "spaceling-flat" | "spaceling_flat" | "spaceling" => Some(Self::SpacelingFlat),
             "spaceling-planet" | "spaceling_planet" | "planet" => Some(Self::SpacelingPlanet),
+            "nes-falling" | "nes_falling" | "falling" => Some(Self::NesFalling),
+            "nes-smb" | "nes_smb" | "smb" | "smb1" | "mario" => Some(Self::NesSmb),
             _ => None,
         }
     }
@@ -3005,6 +3031,8 @@ impl CreatureTask {
         match self {
             Self::ClockDuck => brain_controls::BodyProfile::duck(),
             Self::SpacelingFlat | Self::SpacelingPlanet => brain_controls::BodyProfile::spaceling(),
+            Self::NesFalling => brain_controls::BodyProfile::nes_falling(),
+            Self::NesSmb => brain_controls::BodyProfile::nes_smb(),
         }
     }
 
@@ -3013,6 +3041,8 @@ impl CreatureTask {
             Self::ClockDuck => ClockDuckCoursePattern::CURRICULUM_2D.len(),
             Self::SpacelingFlat => SpacelingCoursePattern::CURRICULUM.len(),
             Self::SpacelingPlanet => SpacelingPlanetCoursePattern::CURRICULUM.len(),
+            Self::NesFalling => NesFallingCoursePattern::CURRICULUM.len(),
+            Self::NesSmb => NesSmbCoursePattern::CURRICULUM.len(),
         }
     }
 
@@ -3030,6 +3060,14 @@ impl CreatureTask {
                 .into_iter()
                 .map(CoursePattern::SpacelingPlanet)
                 .collect(),
+            Self::NesFalling => NesFallingCoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::NesFalling)
+                .collect(),
+            Self::NesSmb => NesSmbCoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::NesSmb)
+                .collect(),
         }
     }
 
@@ -3040,6 +3078,8 @@ impl CreatureTask {
             Self::SpacelingPlanet => {
                 CoursePattern::SpacelingPlanet(SpacelingPlanetCoursePattern::PlanetLoop)
             }
+            Self::NesFalling => CoursePattern::NesFalling(NesFallingCoursePattern::FallingSurvive),
+            Self::NesSmb => CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1),
         }
     }
 }
@@ -3224,6 +3264,193 @@ impl SpacelingPlanetCoursePattern {
     }
 }
 
+/// Curriculum tiers for bundled NES `falling.nes` training.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NesFallingCoursePattern {
+    /// Tier 0: 30s survival and coin collection in mode 0.
+    #[default]
+    FallingSurvive,
+    /// Tier 1: 45s deeper speed-ramp survival and coin collection in mode 0.
+    FallingArcade,
+    /// Tier 2: 45s survival and coin collection in mode 1.
+    FallingNight,
+    /// Tier 3: 60s endurance survival and coin hunt in mode 2.
+    FallingTurbo,
+}
+
+impl NesFallingCoursePattern {
+    pub const CURRICULUM: [Self; 4] = [
+        Self::FallingSurvive,
+        Self::FallingArcade,
+        Self::FallingNight,
+        Self::FallingTurbo,
+    ];
+
+    pub const ALL: [Self; 4] = Self::CURRICULUM;
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::FallingSurvive => 0,
+            Self::FallingArcade => 1,
+            Self::FallingNight => 2,
+            Self::FallingTurbo => 3,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::FallingSurvive),
+            1 => Some(Self::FallingArcade),
+            2 => Some(Self::FallingNight),
+            3 => Some(Self::FallingTurbo),
+            _ => None,
+        }
+    }
+
+    /// Title screen mode index (`0..=2`) selected via D-pad Down before Start.
+    pub const fn game_mode(self) -> u8 {
+        match self {
+            Self::FallingSurvive | Self::FallingArcade => 0,
+            Self::FallingNight => 1,
+            Self::FallingTurbo => 2,
+        }
+    }
+
+    pub const fn visit_ticks(self) -> u64 {
+        match self {
+            Self::FallingSurvive => 1_800,
+            Self::FallingArcade | Self::FallingNight => 2_700,
+            Self::FallingTurbo => 3_600,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::FallingSurvive => "falling-survive",
+            Self::FallingArcade => "falling-arcade",
+            Self::FallingNight => "falling-night",
+            Self::FallingTurbo => "falling-turbo",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::FallingSurvive => "Falling 30s (T0)",
+            Self::FallingArcade => "Falling 45s (T1)",
+            Self::FallingNight => "Falling Night (T2)",
+            Self::FallingTurbo => "Falling 60s (T3)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::FallingSurvive => "30s",
+            Self::FallingArcade => "45s",
+            Self::FallingNight => "Night",
+            Self::FallingTurbo => "60s",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "falling-survive" | "falling_survive" | "survive" => Some(Self::FallingSurvive),
+            "falling-arcade" | "falling_arcade" | "arcade" => Some(Self::FallingArcade),
+            "falling-night" | "falling_night" | "night" => Some(Self::FallingNight),
+            "falling-turbo" | "falling_turbo" | "turbo" => Some(Self::FallingTurbo),
+            _ => None,
+        }
+    }
+}
+
+/// Curriculum tiers for external user-supplied Super Mario Bros. (NTSC NES) training.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NesSmbCoursePattern {
+    /// Tier 0: World 1-1 full clear (60s budget, 4s stall cutoff).
+    #[default]
+    #[serde(rename = "smb-1-1")]
+    Smb1_1,
+    /// Tier 1: World 1-1 speed clear (40s budget, tighter 3s stall cutoff).
+    #[serde(rename = "smb-1-1-speed")]
+    Smb1_1Speed,
+    /// Tier 2: World 1-1 through World 1-2 continuation (80s budget).
+    #[serde(rename = "smb-1-2")]
+    Smb1_2,
+}
+
+impl NesSmbCoursePattern {
+    pub const CURRICULUM: [Self; 3] = [Self::Smb1_1, Self::Smb1_1Speed, Self::Smb1_2];
+
+    pub const ALL: [Self; 3] = Self::CURRICULUM;
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::Smb1_1 => 0,
+            Self::Smb1_1Speed => 1,
+            Self::Smb1_2 => 2,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::Smb1_1),
+            1 => Some(Self::Smb1_1Speed),
+            2 => Some(Self::Smb1_2),
+            _ => None,
+        }
+    }
+
+    pub const fn visit_ticks(self) -> u64 {
+        match self {
+            Self::Smb1_1 => 3_600,
+            Self::Smb1_1Speed => 2_400,
+            Self::Smb1_2 => 4_800,
+        }
+    }
+
+    pub const fn stall_ticks(self) -> u64 {
+        match self {
+            Self::Smb1_1 => 240,
+            Self::Smb1_1Speed => 180,
+            Self::Smb1_2 => 240,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Smb1_1 => "smb-1-1",
+            Self::Smb1_1Speed => "smb-1-1-speed",
+            Self::Smb1_2 => "smb-1-2",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Smb1_1 => "SMB 1-1 (T0)",
+            Self::Smb1_1Speed => "SMB 1-1 Speed (T1)",
+            Self::Smb1_2 => "SMB 1-1→1-2 (T2)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Smb1_1 => "1-1",
+            Self::Smb1_1Speed => "1-1 Fast",
+            Self::Smb1_2 => "1-1→1-2",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "smb-1-1" | "smb_1_1" | "1-1" | "w1-1" => Some(Self::Smb1_1),
+            "smb-1-1-speed" | "smb_1_1_speed" | "1-1-speed" => Some(Self::Smb1_1Speed),
+            "smb-1-2" | "smb_1_2" | "1-2" | "w1-2" => Some(Self::Smb1_2),
+            _ => None,
+        }
+    }
+}
+
 /// Unified course pattern across all creature training tasks.
 /// Uses `#[serde(untagged)]` because each task's pattern slugs are disjoint,
 /// preserving exact wire/checkpoint compatibility for Clock Duck runs.
@@ -3233,6 +3460,8 @@ pub enum CoursePattern {
     ClockDuck(ClockDuckCoursePattern),
     SpacelingFlat(SpacelingCoursePattern),
     SpacelingPlanet(SpacelingPlanetCoursePattern),
+    NesFalling(NesFallingCoursePattern),
+    NesSmb(NesSmbCoursePattern),
 }
 
 impl Default for CoursePattern {
@@ -3247,6 +3476,8 @@ impl CoursePattern {
             Self::ClockDuck(_) => CreatureTask::ClockDuck,
             Self::SpacelingFlat(_) => CreatureTask::SpacelingFlat,
             Self::SpacelingPlanet(_) => CreatureTask::SpacelingPlanet,
+            Self::NesFalling(_) => CreatureTask::NesFalling,
+            Self::NesSmb(_) => CreatureTask::NesSmb,
         }
     }
 
@@ -3255,6 +3486,8 @@ impl CoursePattern {
             Self::ClockDuck(p) => p.slug(),
             Self::SpacelingFlat(p) => p.slug(),
             Self::SpacelingPlanet(p) => p.slug(),
+            Self::NesFalling(p) => p.slug(),
+            Self::NesSmb(p) => p.slug(),
         }
     }
 
@@ -3263,6 +3496,8 @@ impl CoursePattern {
             Self::ClockDuck(p) => p.label(),
             Self::SpacelingFlat(p) => p.label(),
             Self::SpacelingPlanet(p) => p.label(),
+            Self::NesFalling(p) => p.label(),
+            Self::NesSmb(p) => p.label(),
         }
     }
 
@@ -3271,6 +3506,8 @@ impl CoursePattern {
             Self::ClockDuck(p) => p.tier_2d(),
             Self::SpacelingFlat(p) => Some(p.tier()),
             Self::SpacelingPlanet(p) => Some(p.tier()),
+            Self::NesFalling(p) => Some(p.tier()),
+            Self::NesSmb(p) => Some(p.tier()),
         }
     }
 
@@ -3292,6 +3529,14 @@ impl CoursePattern {
                 Some(p) => Some(Self::SpacelingPlanet(p)),
                 None => None,
             },
+            CreatureTask::NesFalling => match NesFallingCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::NesFalling(p)),
+                None => None,
+            },
+            CreatureTask::NesSmb => match NesSmbCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::NesSmb(p)),
+                None => None,
+            },
         }
     }
 
@@ -3299,6 +3544,8 @@ impl CoursePattern {
         SpacelingPlanetCoursePattern::parse_slug(value)
             .map(Self::SpacelingPlanet)
             .or_else(|| SpacelingCoursePattern::parse_slug(value).map(Self::SpacelingFlat))
+            .or_else(|| NesFallingCoursePattern::parse_slug(value).map(Self::NesFalling))
+            .or_else(|| NesSmbCoursePattern::parse_slug(value).map(Self::NesSmb))
             .or_else(|| ClockDuckCoursePattern::parse_slug(value).map(Self::ClockDuck))
     }
 
@@ -3322,6 +3569,10 @@ impl CoursePattern {
             CreatureTask::SpacelingPlanet => {
                 SpacelingPlanetCoursePattern::parse_slug(&lower).map(Self::SpacelingPlanet)
             }
+            CreatureTask::NesFalling => {
+                NesFallingCoursePattern::parse_slug(&lower).map(Self::NesFalling)
+            }
+            CreatureTask::NesSmb => NesSmbCoursePattern::parse_slug(&lower).map(Self::NesSmb),
         }
     }
 }

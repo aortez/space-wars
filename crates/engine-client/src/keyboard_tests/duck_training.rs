@@ -200,6 +200,13 @@ fn steering_a_clock_run_updates_the_next_scored_generation_and_preserves_the_rep
     wait(&|| window.get_training_can_start());
     activate("launcher.training");
     activate("training.recipe.previous");
+    assert_eq!(
+        window.get_training_recipe_label(),
+        "NES · Super Mario Bros."
+    );
+    activate("training.recipe.previous");
+    assert_eq!(window.get_training_recipe_label(), "NES · Falling");
+    activate("training.recipe.previous");
     assert_eq!(window.get_training_recipe_label(), "Spaceling · Planet Lab");
     activate("training.recipe.previous");
     assert_eq!(window.get_training_recipe_label(), "Spaceling · Flat Lab");

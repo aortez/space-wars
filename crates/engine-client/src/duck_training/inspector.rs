@@ -499,6 +499,7 @@ impl View {
                     right_gen: champ_gen,
                     right_genome: champ_genome,
                     case,
+                    rom_identity: self.config.rom_identity.clone(),
                     return_mode,
                     original: std::mem::take(&mut self.playing),
                 }
@@ -519,6 +520,7 @@ impl View {
                 right_gen: snapshot_gen,
                 right_genome: b_genome,
                 case,
+                rom_identity: self.config.rom_identity.clone(),
                 return_mode,
                 original: std::mem::take(&mut self.playing),
             },
@@ -1094,6 +1096,7 @@ impl View {
             || w.get_duck_steering()
             || self.insights.open
             || w.get_training_history()
+            || w.get_duck_runs_open()
         {
             return;
         }
@@ -1327,6 +1330,16 @@ impl View {
             resolved
         };
 
+        let compare_rom_identity = match &self.compare {
+            Some(CompareMode::ArchetypePair { rom_identity, .. }) => rom_identity.clone(),
+            _ => self.config.rom_identity.clone(),
+        };
+        let local_saved_rom_path = self
+            .remote
+            .is_none()
+            .then(|| self.config.rom_path.clone())
+            .flatten();
+
         for (i, slot) in self.playing.iter_mut().enumerate() {
             if !visible[i] && !paired {
                 continue;
@@ -1355,27 +1368,55 @@ impl View {
                         && (paired || adopt_challenge || pinned_recorded || can_follow))
             });
             if replace {
+                let target_task = target.key(*side).2.task();
+                let smb_rom = if target_task == engine_common::CreatureTask::NesSmb {
+                    let cache_key = (local_saved_rom_path.clone(), compare_rom_identity.clone());
+                    let resolved = if let Some((k, res)) = &self.smb_rom_cache
+                        && *k == cache_key
+                    {
+                        res.clone()
+                    } else {
+                        let res = engine_agent::nes_training::smb::resolve_rom_for_run(
+                            None,
+                            local_saved_rom_path.as_deref(),
+                            compare_rom_identity.as_deref(),
+                        );
+                        self.smb_rom_cache = Some((cache_key, res.clone()));
+                        res
+                    };
+                    match resolved {
+                        Ok(img) => Some(img),
+                        Err(err) => {
+                            w.set_training_error(err.into());
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
                 let is_challenge_live = matches!(target, PlaybackTarget::LiveGenome { label, .. } if label == "Challenge");
                 let created = match target {
-                    PlaybackTarget::Recorded { replay, source } => Playback::new(
+                    PlaybackTarget::Recorded { replay, source } => Playback::new_with_rom(
                         Arc::clone(replay),
                         *side,
                         source.clone(),
                         pane_lesion,
                         Arc::clone(&self.inspect_active),
+                        smb_rom,
                     ),
                     PlaybackTarget::LiveGenome {
                         label,
                         generation,
                         genome,
                         case,
-                    } => Playback::new_live(
+                    } => Playback::new_live_with_rom(
                         label.clone(),
                         *generation,
                         Arc::clone(genome),
                         *case,
                         pane_lesion,
                         Arc::clone(&self.inspect_active),
+                        smb_rom,
                     ),
                     PlaybackTarget::ArchiveGenome {
                         label,
@@ -1383,7 +1424,7 @@ impl View {
                         source,
                         genome_id,
                         case,
-                    } => Playback::new_archive(
+                    } => Playback::new_archive_with_rom(
                         label.clone(),
                         *generation,
                         source.clone(),
@@ -1391,8 +1432,11 @@ impl View {
                         *case,
                         pane_lesion,
                         Arc::clone(&self.inspect_active),
+                        smb_rom,
                     ),
-                    PlaybackTarget::Scripted { case } => Playback::new_scripted(*case),
+                    PlaybackTarget::Scripted { case } => {
+                        Playback::new_scripted_with_rom(*case, smb_rom)
+                    }
                 };
                 match created {
                     Ok(player) => {
@@ -1534,14 +1578,30 @@ impl View {
             }
             if advance_random {
                 let case = self.roll_random_course();
+                let random_rom = if case.task() == engine_common::CreatureTask::NesSmb {
+                    self.smb_rom_cache
+                        .as_ref()
+                        .and_then(|(_, res)| res.as_ref().ok().cloned())
+                        .or_else(|| {
+                            engine_agent::nes_training::smb::resolve_rom_for_run(
+                                None,
+                                local_saved_rom_path.as_deref(),
+                                self.config.rom_identity.as_deref(),
+                            )
+                            .ok()
+                        })
+                } else {
+                    None
+                };
                 if let Ok((champ_gen, champ_genome)) = self.load_current_champion()
-                    && let Ok(next_player) = Playback::new_live(
+                    && let Ok(next_player) = Playback::new_live_with_rom(
                         "Random".into(),
                         champ_gen,
                         champ_genome,
                         case,
                         C3Lesion::None,
                         Arc::clone(&self.inspect_active),
+                        random_rom,
                     )
                 {
                     self.playing[1] = Some(next_player);
@@ -1572,37 +1632,73 @@ impl View {
                 .and_then(Playback::decision)
                 .map(|d| d.tick);
             let manual_limit = if watch_scripted { 1 } else { 60 };
-            for _ in 0..if manual { manual_limit } else { steps } {
-                if paired {
-                    if !self
-                        .playing
-                        .iter_mut()
-                        .all(|p| p.as_mut().is_some_and(Playback::ready))
-                    {
-                        break;
-                    }
+            let step_count = if manual { manual_limit } else { steps };
+            if paired {
+                let executable = self
+                    .playing
+                    .iter_mut()
+                    .flatten()
+                    .filter(|p| !p.terminal())
+                    .map(Playback::available_steps)
+                    .min()
+                    .unwrap_or(0)
+                    .min(step_count);
+                for step_idx in 0..executable {
+                    let can_skip_video = !manual && step_idx + 1 < executable;
                     for p in self.playing.iter_mut().flatten() {
-                        p.step();
-                    }
-                } else {
-                    for (i, p) in self.playing.iter_mut().enumerate() {
-                        if visible[i]
-                            && let Some(p) = p
-                            && p.ready()
-                        {
+                        if can_skip_video && p.known_remaining_ticks() != Some(1) {
+                            p.step_headless();
+                        } else {
                             p.step();
                         }
                     }
-                }
-                if manual && let Some(p) = &self.playing[watch] {
-                    if watch_scripted
-                        || p.terminal()
-                        || p.error.is_some()
-                        || p.decision().map(|d| d.tick) != before
+                    if manual
+                        && let Some(p) = &self.playing[watch]
+                        && (watch_scripted
+                            || p.terminal()
+                            || p.error.is_some()
+                            || p.decision().map(|d| d.tick) != before)
                     {
                         self.pending_step = false;
                         break;
                     }
+                }
+            } else {
+                for (i, p) in self.playing.iter_mut().enumerate() {
+                    if !visible[i] {
+                        continue;
+                    }
+                    let Some(p) = p else {
+                        continue;
+                    };
+                    let executable = p.available_steps().min(step_count);
+                    for step_idx in 0..executable {
+                        let can_skip_video = !manual && step_idx + 1 < executable;
+                        if can_skip_video && p.known_remaining_ticks() != Some(1) {
+                            p.step_headless();
+                        } else {
+                            p.step();
+                        }
+                        if manual
+                            && i == watch
+                            && (watch_scripted
+                                || p.terminal()
+                                || p.error.is_some()
+                                || p.decision().map(|d| d.tick) != before)
+                        {
+                            self.pending_step = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            for (i, p) in self.playing.iter_mut().enumerate() {
+                if (paired || visible[i])
+                    && let Some(p) = p
+                    && p.needs_frame_refresh()
+                {
+                    let tick = p.current_tick();
+                    p.request_seek(tick);
                 }
             }
         }
@@ -1623,39 +1719,37 @@ impl View {
                 continue;
             };
             let (id, details, image) = player.frame(width, height);
-            let decision = player.decision();
-            let outputs = decision
-                .map(|d| {
-                    let c = d.applied;
-                    let applied = [
-                        f32::from(c.move_milli) / 1000.,
-                        f32::from(u8::from(c.jump)),
-                        f32::from(u8::from(c.run)),
-                        f32::from(u8::from(c.dive)),
-                    ];
-                    ModelRc::new(VecModel::from(
-                        (0..4)
-                            .map(|n| DuckOutput {
-                                value: d.outputs[n],
-                                applied: applied[n],
-                                rising: n == 1 && d.jump_rising,
-                            })
-                            .collect::<Vec<_>>(),
-                    ))
-                })
-                .unwrap_or_default();
-            if i == 0 {
-                w.set_duck_current_outputs(outputs);
-                w.set_duck_current_id(id.into());
-                w.set_duck_current_details(details.into());
-                if let Some(img) = image {
+            if let Some(img) = image {
+                let decision = player.decision();
+                let outputs = decision
+                    .map(|d| {
+                        let c = d.applied;
+                        let applied = [
+                            f32::from(c.move_milli) / 1000.,
+                            f32::from(u8::from(c.jump)),
+                            f32::from(u8::from(c.run)),
+                            f32::from(u8::from(c.dive)),
+                        ];
+                        ModelRc::new(VecModel::from(
+                            (0..4)
+                                .map(|n| DuckOutput {
+                                    value: d.outputs[n],
+                                    applied: applied[n],
+                                    rising: n == 1 && d.jump_rising,
+                                })
+                                .collect::<Vec<_>>(),
+                        ))
+                    })
+                    .unwrap_or_default();
+                if i == 0 {
+                    w.set_duck_current_outputs(outputs);
+                    w.set_duck_current_id(id.into());
+                    w.set_duck_current_details(details.into());
                     w.set_duck_current_frame(img);
-                }
-            } else {
-                w.set_duck_best_outputs(outputs);
-                w.set_duck_best_id(id.into());
-                w.set_duck_best_details(details.into());
-                if let Some(img) = image {
+                } else {
+                    w.set_duck_best_outputs(outputs);
+                    w.set_duck_best_id(id.into());
+                    w.set_duck_best_details(details.into());
                     w.set_duck_best_frame(img);
                 }
             }

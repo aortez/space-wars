@@ -974,12 +974,39 @@ gaps when a crossing reaches the opposite wall and counts only the crossing
 under way in `Score::gaps`, so equal-crossing exits (including fully exited
 training batches) compare on ticks alone.
 
-## Falling
+## NES games (`nes-falling` and `nes-smb`)
 
-After the duck beats random play, its replay works in Training, and the same
-command runs on a Pi, add the bundled NES game. Its adapter steps an emulated
-frame and applies ordinary pad input. Give it a game-specific observation,
-pad decoder and scoring recipe. RAM exposes state, position, lives and score.
-Choose RAM, pixels or both and the corresponding network with the Falling
-recipe. Reuse the runner, history, checkpoint and Latest/Best view through
-the same trainee interface. [#758](https://github.com/aortez/space-wars/issues/758)
+NES cartridges train through the shared `C3Genome` (`creature_polar_v2` senses
+and `creature_controls_v1` outputs) and `CreatureTask` runner rather than a
+separate trainer stack, inheriting island evolution, Rank-NES + mutation arms,
+remote `engine-agent serve` hosting, Brain Inspector, lesion knockouts, and
+cross-body transfer tests. [#758](https://github.com/aortez/space-wars/issues/758)
+
+Each game implements `NesGameAdapter` (`crates/engine-agent/src/nes_training/`),
+stepping `engine-nes` at 60 Hz with ordinary NES controller buttons only (no
+RAM writes or game modifications). Headless training runs with
+`VideoOutput::Disabled` and caches per-phase post-boot `RollbackSlot` snapshots
+for fast episode resets, while Training UI replay enables `VideoOutput::Enabled`
+and presents cropped native NES frames (`256×224`) alongside the Brain
+Inspector polar view.
+
+- **`nes-falling`** uses the bundled MIT-licensed `falling.nes` cartridge
+  (`scenarios/falling/assets/falling.nes`). Its polar sensor projects the shaft
+  walls and rising hazard bars with exact velocities, plus coin and heart
+  pickups as ego-centric objects. Curriculum tiers advance from 30s (`falling-survive`)
+  through 45s (`falling-arcade`), mode 1 (`falling-night`), and 60s (`falling-turbo`),
+  ranking full survival first, then 5s stages, coins collected, lives kept, and
+  ticks alive.
+- **`nes-smb`** targets user-supplied NTSC *Super Mario Bros.* `.nes` ROMs—never
+  committed to the repository—supplied via `--rom <PATH>`, `SPACEWARS_NES_SMB_ROM`,
+  or auto-discovered in `<config-dir>/roms/`. Its polar sensor projects SMB1's
+  live 2-screen `$0500..$069F` collision tile buffer (excluding unbumped hidden
+  blocks), active enemies, power-ups, coins, and flagpole into `CreatureObservation`
+  and maps `move`/`jump`/`run`/`dive` onto D-pad Left/Right, A, B, and Down.
+  Curriculum tiers cover World 1-1 (`smb-1-1`), a faster speed budget
+  (`smb-1-1-speed`), and multi-stage continuation (`smb-1-2`), with early stall
+  termination so idle gen-1 brains finish quickly.
+- **Live scenario playback:** Saved or promoted C3 brains can drive the live
+  `falling` and `nes` (SMB1) client scenarios via `SPACEWARS_FALLING_BRAIN` /
+  `SPACEWARS_NES_BRAIN` or `Settings.creature_brains.{falling_brain,nes_brain}`,
+  with immediate human controller takeover whenever any button is pressed.

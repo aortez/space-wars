@@ -14,6 +14,7 @@ const DUCK_POPULATION: i32 = 50;
 pub(crate) struct Training {
     // Stop refreshing before joining the worker at application shutdown.
     _timer: Timer,
+    _replay_timer: Timer,
     _preview: crate::training_preview::Preview,
     _history: crate::training_history::Browser,
     _manager: TrainingManager,
@@ -352,6 +353,14 @@ fn install_inner(
             publish(&window, &control.snapshot());
         }
     });
+    let replay_timer = Timer::default();
+    let replay_weak = window.as_weak();
+    let duck_replay = duck.client.clone();
+    replay_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+        if let Some(window) = replay_weak.upgrade() {
+            duck_replay.tick_replay(&window);
+        }
+    });
     if let Some((directory, record, history)) = archive {
         window.invoke_training_open();
         duck.client.watch(window, directory, record, history);
@@ -365,6 +374,7 @@ fn install_inner(
     }
     Ok(Training {
         _timer: timer,
+        _replay_timer: replay_timer,
         _preview: preview,
         _history: history,
         _manager: manager,
@@ -474,6 +484,34 @@ pub(crate) fn publish_setup(window: &MainWindow) {
                     .into(),
                 );
             }
+            engine_common::CreatureTask::NesFalling => {
+                window.set_training_recipe_label("NES · Falling".into());
+                window.set_training_setup_detail(
+                    "Bundled NES cartridge: dodge rising bars, preserve lives & collect coins."
+                        .into(),
+                );
+                window.set_training_budget(
+                    format!(
+                        "Shared polar senses · NES pad controls · {}",
+                        window.get_training_worker_label()
+                    )
+                    .into(),
+                );
+            }
+            engine_common::CreatureTask::NesSmb => {
+                window.set_training_recipe_label("NES · Super Mario Bros.".into());
+                window.set_training_setup_detail(
+                    "User-supplied NTSC SMB1 ROM (roms/ or SPACEWARS_NES_SMB_ROM): run, jump & clear World 1-1."
+                        .into(),
+                );
+                window.set_training_budget(
+                    format!(
+                        "2-screen tile & enemy polar senses · NES D-pad/A/B · {}",
+                        window.get_training_worker_label()
+                    )
+                    .into(),
+                );
+            }
         }
         window.set_training_seed_label(
             format!("{} random C3 genomes", window.get_training_population()).into(),
@@ -544,9 +582,9 @@ fn cycle(value: i32, values: &[i32], direction: i32) -> i32 {
 fn adjust(window: &MainWindow, id: &str) {
     let direction = if id.ends_with("previous") { -1 } else { 1 };
     if id.starts_with("training.recipe.") {
-        let recipe = (window.get_training_recipe() + direction).rem_euclid(5);
+        let recipe = (window.get_training_recipe() + direction).rem_euclid(7);
         window.set_training_recipe(recipe);
-        window.set_training_generations([48, 32, 8, 8, 8][recipe as usize]);
+        window.set_training_generations([48, 32, 8, 8, 8, 8, 8][recipe as usize]);
         if crate::duck_training::task_for_recipe(recipe).is_some() {
             window.set_training_population(DUCK_POPULATION);
         }

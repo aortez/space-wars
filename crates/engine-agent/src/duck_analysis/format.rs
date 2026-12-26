@@ -54,6 +54,8 @@ pub fn render_markdown(report: &AnalysisReport) -> String {
         CreatureTask::ClockDuck => "Scripted duck",
         CreatureTask::SpacelingFlat => "Scripted spaceling",
         CreatureTask::SpacelingPlanet => "Scripted planet spaceling",
+        CreatureTask::NesFalling => "Scripted Falling",
+        CreatureTask::NesSmb => "Scripted SMB",
     };
     write_behavior_row(&mut out, scripted_label, &report.scripted);
     write_behavior_row(&mut out, "Random controls", &report.random);

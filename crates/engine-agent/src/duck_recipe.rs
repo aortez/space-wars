@@ -109,7 +109,23 @@ impl Score {
     }
 
     pub fn of_for_case(progress: DuckProgress, case: CreatureCase) -> Self {
-        Self::of_with_visit_ticks(progress, case.max_visit_ticks())
+        match case {
+            CreatureCase::NesFalling(_) => {
+                // Falling ranks full-duration survival first, then 5s survival
+                // stages, then coins collected, then lives preserved, then
+                // stage progress and ticks alive—preserving coins & lives on survival.
+                let survived = progress.outcome == Some(ClockDuckOutcome::Exited);
+                Self {
+                    exits: u32::from(survived),
+                    crossings: progress.crossings,
+                    gaps: progress.crossing_cleared,
+                    gap_reached: progress.landings,
+                    progress: progress.crossing_milli,
+                    ticks: progress.tick,
+                }
+            }
+            _ => Self::of_with_visit_ticks(progress, case.max_visit_ticks()),
+        }
     }
 
     pub fn of_with_visit_ticks(progress: DuckProgress, visit_ticks: u64) -> Self {
@@ -483,10 +499,12 @@ impl Visit {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn record_visit_behavior(
     behavior: &mut VisitBehavior,
     observation: &spacewars_ai::c3::CreatureObservation,
-    ledge: bool,
+    secondary_posture: bool,
+    has_physical_ledge: bool,
     wall_slide_ticks: u32,
     wall_jumps: u32,
     controls: DuckControls,
@@ -497,13 +515,14 @@ pub(crate) fn record_visit_behavior(
     behavior.run_ticks += u32::from(controls.run);
     behavior.jump_ticks += u32::from(controls.jump);
     behavior.dive_ticks += u32::from(controls.dive);
-    behavior.ledge_ticks += u32::from(ledge);
+    behavior.ledge_ticks += u32::from(secondary_posture);
     behavior.wall_slide_ticks = behavior.wall_slide_ticks.max(wall_slide_ticks);
     behavior.wall_jumps = behavior.wall_jumps.max(wall_jumps);
     behavior.airborne_ticks += u32::from(!grounded);
     if controls.jump && !*prev_jump {
         behavior.jump_presses += 1;
-        behavior.grounded_jump_presses += u32::from(grounded || ledge);
+        behavior.grounded_jump_presses +=
+            u32::from(grounded || (has_physical_ledge && secondary_posture));
     }
     *prev_jump = controls.jump;
     let goal_x = observation.self_goal[0];
@@ -521,11 +540,21 @@ pub fn run_model(
     model: &C3Genome,
     capture: bool,
 ) -> Result<Visit, EvolutionError> {
+    run_model_with_rom(case, model, capture, None)
+}
+
+pub fn run_model_with_rom(
+    case: impl Into<CreatureCase>,
+    model: &C3Genome,
+    capture: bool,
+    smb_rom: Option<std::sync::Arc<engine_nes::CartridgeImage>>,
+) -> Result<Visit, EvolutionError> {
     let case = case.into();
     let body = case.body_profile();
+    let has_physical_ledge = case.task() == CreatureTask::ClockDuck;
     model.binding().bind(&body).map_err(EvolutionError)?;
-    let episode = CreatureEpisode::new(case, EpisodeDriver::External)
-        .map_err(|e| EvolutionError(e.into()))?;
+    let episode = CreatureEpisode::new_with_rom(case, EpisodeDriver::External, smb_rom)
+        .map_err(EvolutionError)?;
     let sensor = episode
         .shared_sensor()
         .map_err(|e| EvolutionError(e.into()))?;
@@ -546,6 +575,7 @@ pub fn run_model(
                 &mut behavior,
                 &observation,
                 episode.secondary_posture(),
+                has_physical_ledge,
                 episode.wall_slide_ticks(),
                 episode.wall_jumps(),
                 decision.controls,
@@ -572,7 +602,7 @@ pub fn run_reference(
         Reference::Scripted => EpisodeDriver::Scripted,
         Reference::Random => EpisodeDriver::External,
     };
-    let episode = CreatureEpisode::new(case, driver).map_err(|e| EvolutionError(e.into()))?;
+    let episode = CreatureEpisode::new(case, driver).map_err(EvolutionError)?;
     let mut draws = EvolutionDraws::new(
         case.seed(),
         0,
@@ -733,7 +763,10 @@ pub fn evaluate_held_out_for_task(
     let patterns = pattern.map_or_else(
         || match task {
             CreatureTask::ClockDuck => PATTERNS.into_iter().map(CoursePattern::ClockDuck).collect(),
-            CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => task.curriculum_tiers(),
+            CreatureTask::SpacelingFlat
+            | CreatureTask::SpacelingPlanet
+            | CreatureTask::NesFalling
+            | CreatureTask::NesSmb => task.curriculum_tiers(),
         },
         |p| vec![p],
     );

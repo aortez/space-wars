@@ -6,13 +6,17 @@
 //! multi-island evolution, remote heads, live Brain Inspector, and offline
 //! lesion/memory analysis.
 
-use crate::evolution::EvolutionError;
+use crate::{
+    evolution::EvolutionError,
+    nes_training::{NesEpisode, NesFallingCase, NesSmbCase},
+};
 use engine_common::{
-    ClockDuckCoursePattern, CoursePattern, CreatureTask, RenderFrame, SpacelingCoursePattern,
-    SpacelingPlanetCoursePattern,
+    ClockDuckCoursePattern, CoursePattern, CreatureTask, NativeVideoFrame, NesFallingCoursePattern,
+    NesSmbCoursePattern, RenderFrame, SpacelingCoursePattern, SpacelingPlanetCoursePattern,
     brain_controls::{BodyProfile, CreatureControls},
 };
 use engine_core::Vec2;
+use engine_nes::VideoOutput;
 use scenario_clock::duck_training::{DuckCase, DuckDriver, DuckEpisode, DuckProgress};
 use scenario_spaceling_lab::{
     planet_training::{SpacelingPlanetCase, SpacelingPlanetEpisode},
@@ -28,6 +32,8 @@ pub const CLOCK_DUCK_RECIPE: &str = crate::duck_recipe::RECIPE;
 /// at full speed. This changes when a pilot can launch again.
 pub const SPACELING_FLAT_RECIPE: &str = "spaceling_flat_arrival_v3";
 pub const SPACELING_PLANET_RECIPE: &str = "spaceling_planet_arrival_v3";
+pub const NES_FALLING_RECIPE: &str = "nes_falling_survival_v1";
+pub const NES_SMB_RECIPE: &str = "nes_smb_clear_v1";
 pub const SHARED_SCORE_ID: &str = "exits_crossings_gaps_gap_reached_progress_ticks_v5";
 
 /// Unified case descriptor across all creature training tasks.
@@ -40,6 +46,8 @@ pub enum CreatureCase {
     ClockDuck(DuckCase),
     SpacelingFlat(SpacelingCase),
     SpacelingPlanet(SpacelingPlanetCase),
+    NesFalling(NesFallingCase),
+    NesSmb(NesSmbCase),
 }
 
 impl From<DuckCase> for CreatureCase {
@@ -60,12 +68,26 @@ impl From<SpacelingPlanetCase> for CreatureCase {
     }
 }
 
+impl From<NesFallingCase> for CreatureCase {
+    fn from(case: NesFallingCase) -> Self {
+        Self::NesFalling(case)
+    }
+}
+
+impl From<NesSmbCase> for CreatureCase {
+    fn from(case: NesSmbCase) -> Self {
+        Self::NesSmb(case)
+    }
+}
+
 impl CreatureCase {
     pub const fn task(self) -> CreatureTask {
         match self {
             Self::ClockDuck(_) => CreatureTask::ClockDuck,
             Self::SpacelingFlat(_) => CreatureTask::SpacelingFlat,
             Self::SpacelingPlanet(_) => CreatureTask::SpacelingPlanet,
+            Self::NesFalling(_) => CreatureTask::NesFalling,
+            Self::NesSmb(_) => CreatureTask::NesSmb,
         }
     }
 
@@ -74,6 +96,8 @@ impl CreatureCase {
             Self::ClockDuck(c) => CoursePattern::ClockDuck(c.pattern),
             Self::SpacelingFlat(c) => CoursePattern::SpacelingFlat(c.pattern),
             Self::SpacelingPlanet(c) => CoursePattern::SpacelingPlanet(c.pattern),
+            Self::NesFalling(c) => CoursePattern::NesFalling(c.pattern),
+            Self::NesSmb(c) => CoursePattern::NesSmb(c.pattern),
         }
     }
 
@@ -82,6 +106,8 @@ impl CreatureCase {
             Self::ClockDuck(c) => c.seed,
             Self::SpacelingFlat(c) => c.seed,
             Self::SpacelingPlanet(c) => c.seed,
+            Self::NesFalling(c) => c.seed,
+            Self::NesSmb(c) => c.seed,
         }
     }
 
@@ -90,6 +116,8 @@ impl CreatureCase {
             Self::ClockDuck(c) => c.entrance_right,
             Self::SpacelingFlat(c) => c.entrance_right,
             Self::SpacelingPlanet(c) => c.entrance_right,
+            Self::NesFalling(c) => c.entrance_right,
+            Self::NesSmb(c) => c.entrance_right,
         }
     }
 
@@ -107,6 +135,14 @@ impl CreatureCase {
                 entrance_right,
                 ..c
             }),
+            Self::NesFalling(c) => Self::NesFalling(NesFallingCase {
+                entrance_right,
+                ..c
+            }),
+            Self::NesSmb(c) => Self::NesSmb(NesSmbCase {
+                entrance_right,
+                ..c
+            }),
         }
     }
 
@@ -115,6 +151,8 @@ impl CreatureCase {
             Self::ClockDuck(c) => c.width,
             Self::SpacelingFlat(c) => c.width,
             Self::SpacelingPlanet(c) => c.width,
+            Self::NesFalling(c) => c.width,
+            Self::NesSmb(c) => c.width,
         }
     }
 
@@ -123,6 +161,8 @@ impl CreatureCase {
             Self::ClockDuck(c) => c.height,
             Self::SpacelingFlat(c) => c.height,
             Self::SpacelingPlanet(c) => c.height,
+            Self::NesFalling(c) => c.height,
+            Self::NesSmb(c) => c.height,
         }
     }
 
@@ -131,6 +171,8 @@ impl CreatureCase {
             Self::ClockDuck(_) => scenario_clock::duck_training::VISIT_TICKS,
             Self::SpacelingFlat(_) => scenario_spaceling_lab::training::VISIT_TICKS,
             Self::SpacelingPlanet(_) => scenario_spaceling_lab::planet_training::VISIT_TICKS,
+            Self::NesFalling(c) => c.visit_ticks(),
+            Self::NesSmb(c) => c.visit_ticks(),
         }
     }
 
@@ -139,6 +181,8 @@ impl CreatureCase {
             Self::ClockDuck(_) => scenario_clock::DUCK_TICKS,
             Self::SpacelingFlat(_) => scenario_spaceling_lab::training::VISIT_TICKS,
             Self::SpacelingPlanet(_) => scenario_spaceling_lab::planet_training::VISIT_TICKS,
+            Self::NesFalling(c) => c.visit_ticks(),
+            Self::NesSmb(c) => c.visit_ticks(),
         }
     }
 
@@ -153,7 +197,10 @@ impl CreatureCase {
     pub const fn as_duck(self) -> Option<DuckCase> {
         match self {
             Self::ClockDuck(c) => Some(c),
-            Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => None,
+            Self::SpacelingFlat(_)
+            | Self::SpacelingPlanet(_)
+            | Self::NesFalling(_)
+            | Self::NesSmb(_) => None,
         }
     }
 
@@ -173,6 +220,14 @@ impl CreatureCase {
                 SpacelingPlanetCoursePattern::PlanetLoop,
                 false,
             )),
+            CreatureTask::NesFalling => Self::NesFalling(NesFallingCase::seeded(
+                seed,
+                NesFallingCoursePattern::FallingSurvive,
+                false,
+            )),
+            CreatureTask::NesSmb => {
+                Self::NesSmb(NesSmbCase::seeded(seed, NesSmbCoursePattern::Smb1_1, false))
+            }
         }
     }
 }
@@ -200,24 +255,66 @@ pub enum CreatureEpisode {
     ClockDuck(Box<DuckEpisode>),
     SpacelingFlat(Box<SpacelingEpisode>),
     SpacelingPlanet(Box<SpacelingPlanetEpisode>),
+    NesFalling(Box<NesEpisode>),
+    NesSmb(Box<NesEpisode>),
 }
 
 impl CreatureEpisode {
-    pub fn new(case: CreatureCase, driver: EpisodeDriver) -> Result<Self, &'static str> {
+    pub fn new(case: CreatureCase, driver: EpisodeDriver) -> Result<Self, String> {
+        Self::new_with_video_and_rom(case, driver, VideoOutput::Disabled, None)
+    }
+
+    /// Constructs an episode with an explicit immutable SMB cartridge image
+    /// when `case` is [`CreatureCase::NesSmb`], avoiding any process-global
+    /// ROM lookup.
+    pub fn new_with_rom(
+        case: CreatureCase,
+        driver: EpisodeDriver,
+        smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
+    ) -> Result<Self, String> {
+        Self::new_with_video_and_rom(case, driver, VideoOutput::Disabled, smb_rom)
+    }
+
+    /// Constructs an episode with PPU framebuffer output enabled for NES tasks,
+    /// allowing the Training view to present crisp native NES frames directly.
+    pub fn new_for_display(case: CreatureCase, driver: EpisodeDriver) -> Result<Self, String> {
+        Self::new_with_video_and_rom(case, driver, VideoOutput::Enabled, None)
+    }
+
+    /// Constructs a display episode using an explicit immutable SMB cartridge
+    /// image when `case` is [`CreatureCase::NesSmb`].
+    pub fn new_for_display_with_rom(
+        case: CreatureCase,
+        driver: EpisodeDriver,
+        smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
+    ) -> Result<Self, String> {
+        Self::new_with_video_and_rom(case, driver, VideoOutput::Enabled, smb_rom)
+    }
+
+    fn new_with_video_and_rom(
+        case: CreatureCase,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+        smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
+    ) -> Result<Self, String> {
         match case {
             CreatureCase::ClockDuck(c) => {
                 let d = match driver {
                     EpisodeDriver::External => DuckDriver::External,
                     EpisodeDriver::Scripted => DuckDriver::Scripted,
                 };
-                Ok(Self::ClockDuck(Box::new(DuckEpisode::new(c, d)?)))
+                Ok(Self::ClockDuck(Box::new(
+                    DuckEpisode::new(c, d).map_err(str::to_owned)?,
+                )))
             }
             CreatureCase::SpacelingFlat(c) => {
                 let d = match driver {
                     EpisodeDriver::External => SpacelingDriver::External,
                     EpisodeDriver::Scripted => SpacelingDriver::Scripted,
                 };
-                Ok(Self::SpacelingFlat(Box::new(SpacelingEpisode::new(c, d)?)))
+                Ok(Self::SpacelingFlat(Box::new(
+                    SpacelingEpisode::new(c, d).map_err(str::to_owned)?,
+                )))
             }
             CreatureCase::SpacelingPlanet(c) => {
                 let d = match driver {
@@ -225,8 +322,18 @@ impl CreatureEpisode {
                     EpisodeDriver::Scripted => SpacelingDriver::Scripted,
                 };
                 Ok(Self::SpacelingPlanet(Box::new(
-                    SpacelingPlanetEpisode::new(c, d)?,
+                    SpacelingPlanetEpisode::new(c, d).map_err(str::to_owned)?,
                 )))
+            }
+            CreatureCase::NesFalling(c) => Ok(Self::NesFalling(Box::new(NesEpisode::new_falling(
+                c, driver, video,
+            )?))),
+            CreatureCase::NesSmb(c) => {
+                let ep = match smb_rom {
+                    Some(img) => NesEpisode::new_smb_with_rom(c, driver, video, img)?,
+                    None => NesEpisode::new_smb(c, driver, video)?,
+                };
+                Ok(Self::NesSmb(Box::new(ep)))
             }
         }
     }
@@ -236,6 +343,8 @@ impl CreatureEpisode {
             Self::ClockDuck(_) => CreatureTask::ClockDuck,
             Self::SpacelingFlat(_) => CreatureTask::SpacelingFlat,
             Self::SpacelingPlanet(_) => CreatureTask::SpacelingPlanet,
+            Self::NesFalling(_) => CreatureTask::NesFalling,
+            Self::NesSmb(_) => CreatureTask::NesSmb,
         }
     }
 
@@ -248,6 +357,7 @@ impl CreatureEpisode {
             Self::ClockDuck(ep) => ep.progress(),
             Self::SpacelingFlat(ep) => spaceling_progress_to_duck(ep.progress()),
             Self::SpacelingPlanet(ep) => spaceling_progress_to_duck(ep.progress()),
+            Self::NesFalling(ep) | Self::NesSmb(ep) => ep.progress(),
         }
     }
 
@@ -256,37 +366,49 @@ impl CreatureEpisode {
             Self::ClockDuck(ep) => ep.controls_active(),
             Self::SpacelingFlat(ep) => ep.controls_active(),
             Self::SpacelingPlanet(ep) => ep.controls_active(),
+            Self::NesFalling(ep) | Self::NesSmb(ep) => ep.controls_active(),
         }
     }
 
     /// Secondary contact/posture flag for behavior telemetry and timeline pins:
-    /// ledge hang on Clock Duck, knockdown/recovery state on Spaceling.
+    /// ledge hang on Clock Duck, knockdown/recovery state on Spaceling,
+    /// invulnerability on Falling, or powered-up state on SMB.
     pub fn secondary_posture(&self) -> bool {
         match self {
             Self::ClockDuck(ep) => ep.ledge_attached(),
             Self::SpacelingFlat(ep) => ep.tick_sample().is_some_and(|s| s.knocked_down),
             Self::SpacelingPlanet(ep) => ep.tick_sample().is_some_and(|s| s.knocked_down),
+            Self::NesFalling(ep) | Self::NesSmb(ep) => ep.secondary_posture(),
         }
     }
 
     pub fn wall_jumps(&self) -> u32 {
         match self {
             Self::ClockDuck(ep) => ep.wall_jumps(),
-            Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => 0,
+            Self::SpacelingFlat(_)
+            | Self::SpacelingPlanet(_)
+            | Self::NesFalling(_)
+            | Self::NesSmb(_) => 0,
         }
     }
 
     pub fn wall_slide_ticks(&self) -> u32 {
         match self {
             Self::ClockDuck(ep) => ep.wall_slide_ticks(),
-            Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => 0,
+            Self::SpacelingFlat(_)
+            | Self::SpacelingPlanet(_)
+            | Self::NesFalling(_)
+            | Self::NesSmb(_) => 0,
         }
     }
 
     pub fn wall_sliding(&self) -> bool {
         match self {
             Self::ClockDuck(ep) => ep.wall_sliding(),
-            Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => false,
+            Self::SpacelingFlat(_)
+            | Self::SpacelingPlanet(_)
+            | Self::NesFalling(_)
+            | Self::NesSmb(_) => false,
         }
     }
 
@@ -295,6 +417,7 @@ impl CreatureEpisode {
             Self::ClockDuck(ep) => ep.shared_sensor(),
             Self::SpacelingFlat(ep) => ep.polar_sensor_shared(),
             Self::SpacelingPlanet(ep) => ep.polar_sensor_shared(),
+            Self::NesFalling(ep) | Self::NesSmb(ep) => ep.shared_sensor(),
         }
     }
 
@@ -307,6 +430,7 @@ impl CreatureEpisode {
             Self::ClockDuck(ep) => ep.observation_into(sensor, out),
             Self::SpacelingFlat(ep) => ep.polar_observation_into(sensor, out),
             Self::SpacelingPlanet(ep) => ep.polar_observation_into(sensor, out),
+            Self::NesFalling(ep) | Self::NesSmb(ep) => ep.observation_into(out),
         }
     }
 
@@ -321,6 +445,26 @@ impl CreatureEpisode {
             Self::ClockDuck(ep) => ep.step(controls),
             Self::SpacelingFlat(ep) => spaceling_progress_to_duck(ep.step(controls)),
             Self::SpacelingPlanet(ep) => spaceling_progress_to_duck(ep.step(controls)),
+            Self::NesFalling(ep) | Self::NesSmb(ep) => ep.step(controls),
+        }
+    }
+
+    /// Advances one simulation tick while skipping video rendering for NES
+    /// episodes. Non-NES tasks do not render during `step`, so they delegate
+    /// directly to [`Self::step`].
+    pub fn step_headless(&mut self, controls: CreatureControls) -> DuckProgress {
+        match self {
+            Self::NesFalling(ep) | Self::NesSmb(ep) => ep.step_headless(controls),
+            Self::ClockDuck(_) | Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => {
+                self.step(controls)
+            }
+        }
+    }
+
+    pub fn native_video_frame(&self) -> Option<NativeVideoFrame<'_>> {
+        match self {
+            Self::NesFalling(ep) | Self::NesSmb(ep) => ep.native_video_frame(),
+            Self::ClockDuck(_) | Self::SpacelingFlat(_) | Self::SpacelingPlanet(_) => None,
         }
     }
 
@@ -329,6 +473,7 @@ impl CreatureEpisode {
             Self::ClockDuck(ep) => ep.render(),
             Self::SpacelingFlat(ep) => ep.render_frame(),
             Self::SpacelingPlanet(ep) => ep.render_frame(),
+            Self::NesFalling(ep) | Self::NesSmb(ep) => ep.render_frame(),
         }
     }
 
@@ -367,6 +512,7 @@ impl CreatureEpisode {
                 wall_slide_ticks: 0,
                 wall_sliding: false,
             }),
+            Self::NesFalling(ep) | Self::NesSmb(ep) => ep.tick_sample(),
         }
     }
 }
@@ -390,6 +536,8 @@ pub const fn recipe_id(task: CreatureTask) -> &'static str {
         CreatureTask::ClockDuck => CLOCK_DUCK_RECIPE,
         CreatureTask::SpacelingFlat => SPACELING_FLAT_RECIPE,
         CreatureTask::SpacelingPlanet => SPACELING_PLANET_RECIPE,
+        CreatureTask::NesFalling => NES_FALLING_RECIPE,
+        CreatureTask::NesSmb => NES_SMB_RECIPE,
     }
 }
 
@@ -431,6 +579,22 @@ pub const fn term_names(task: CreatureTask, is_2d: bool) -> [&'static str; 6] {
             "Arc",
             "Tick score",
         ],
+        CreatureTask::NesFalling => [
+            "Survived",
+            "Stages",
+            "Coins",
+            "Lives",
+            "Stage progress",
+            "Ticks alive",
+        ],
+        CreatureTask::NesSmb => [
+            "Clears",
+            "Zones",
+            "Segments",
+            "Midpoint",
+            "Distance",
+            "Tick score",
+        ],
     }
 }
 
@@ -447,6 +611,8 @@ fn case_seed(task: CreatureTask, run: u64, generation: u64, index: usize, set: u
         CreatureTask::ClockDuck => hash.update(b"spacewars.clock_duck_cases.v1\0"),
         CreatureTask::SpacelingFlat => hash.update(b"spacewars.spaceling_flat_cases.v1\0"),
         CreatureTask::SpacelingPlanet => hash.update(b"spacewars.spaceling_planet_cases.v1\0"),
+        CreatureTask::NesFalling => hash.update(b"spacewars.nes_falling_cases.v1\0"),
+        CreatureTask::NesSmb => hash.update(b"spacewars.nes_smb_cases.v1\0"),
     }
     for term in [run, generation, index as u64, set] {
         hash.update(term.to_le_bytes());
@@ -479,6 +645,10 @@ fn build_case(seed: u64, pattern: CoursePattern) -> CreatureCase {
         CoursePattern::SpacelingPlanet(p) => {
             CreatureCase::SpacelingPlanet(SpacelingPlanetCase::seeded(seed, p, false))
         }
+        CoursePattern::NesFalling(p) => {
+            CreatureCase::NesFalling(NesFallingCase::seeded(seed, p, false))
+        }
+        CoursePattern::NesSmb(p) => CreatureCase::NesSmb(NesSmbCase::seeded(seed, p, false)),
     }
 }
 
@@ -516,6 +686,8 @@ fn courses(
         CreatureTask::ClockDuck => ClockDuckCoursePattern::ALL.len(),
         CreatureTask::SpacelingFlat => SpacelingCoursePattern::ALL.len(),
         CreatureTask::SpacelingPlanet => SpacelingPlanetCoursePattern::ALL.len(),
+        CreatureTask::NesFalling => NesFallingCoursePattern::ALL.len(),
+        CreatureTask::NesSmb => NesSmbCoursePattern::ALL.len(),
     };
     if count == 0
         || mix.is_empty()
@@ -651,7 +823,10 @@ pub fn qualification_cases(
             .iter()
             .filter_map(|p| match p {
                 CoursePattern::ClockDuck(d) => Some(*d),
-                CoursePattern::SpacelingFlat(_) | CoursePattern::SpacelingPlanet(_) => None,
+                CoursePattern::SpacelingFlat(_)
+                | CoursePattern::SpacelingPlanet(_)
+                | CoursePattern::NesFalling(_)
+                | CoursePattern::NesSmb(_) => None,
             })
             .collect();
         (0..)

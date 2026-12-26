@@ -306,26 +306,97 @@ fn build_progress_sparkline(history: &[GenerationSummary], max_points: usize) ->
     out
 }
 
-pub fn continuous_progress_percent(g: &GenerationSummary) -> f32 {
-    let cases = g.config.cases_per_generation.max(1) as f64;
-    let exits = g.best_terms[0];
-    let crossings = g.best_terms[1];
-    let progress = g.best_terms[4];
-    let legs_per_visit = match g.config.task {
+/// Expected sub-exit legs/checkpoints per visit for continuous progress
+/// charts across all creature tasks and curriculum tiers.
+pub fn expected_legs_per_visit(
+    task: CreatureTask,
+    tier: Option<u8>,
+    case_mix: &[CoursePattern],
+    auto_curriculum: bool,
+) -> f64 {
+    match task {
         CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => 2.0,
+        CreatureTask::NesFalling => {
+            let pattern = tier
+                .and_then(engine_common::NesFallingCoursePattern::from_tier)
+                .or_else(|| {
+                    case_mix.iter().find_map(|p| match p {
+                        CoursePattern::NesFalling(f) => Some(*f),
+                        _ => None,
+                    })
+                })
+                .unwrap_or(engine_common::NesFallingCoursePattern::FallingSurvive);
+            (pattern.visit_ticks() / 300).max(1) as f64
+        }
+        CreatureTask::NesSmb => {
+            let pattern = tier
+                .and_then(engine_common::NesSmbCoursePattern::from_tier)
+                .or_else(|| {
+                    case_mix.iter().find_map(|p| match p {
+                        CoursePattern::NesSmb(s) => Some(*s),
+                        _ => None,
+                    })
+                })
+                .unwrap_or(engine_common::NesSmbCoursePattern::Smb1_1);
+            match pattern {
+                // World 1-1 (~3,200 px) / 512 px per checkpoint ≈ 6.25;
+                // World 1-1 + 1-2 (~6,400 px) ≈ 12.5.
+                engine_common::NesSmbCoursePattern::Smb1_2 => 12.5,
+                engine_common::NesSmbCoursePattern::Smb1_1
+                | engine_common::NesSmbCoursePattern::Smb1_1Speed => 6.25,
+            }
+        }
         CreatureTask::ClockDuck => {
-            let is_2d = g.config.auto_curriculum
-                || (!g.config.case_mix.is_empty()
-                    && g.config
-                        .case_mix
-                        .iter()
-                        .all(|p| p.curriculum_tier().is_some()));
+            let is_2d = auto_curriculum
+                || (!case_mix.is_empty() && case_mix.iter().all(|p| p.curriculum_tier().is_some()));
             if is_2d { 4.0 } else { 3.0 }
         }
+    }
+}
+
+/// Computes normalized `0..=100%` course progress from aggregate visit terms
+/// (`[exits, crossings, gaps, gap_reached, progress_milli, ticks]`).
+///
+/// For `NesFalling`, surviving visits retain their survival stages and
+/// `1000`-milli completion in `crossings` / `progress` for coin/life tie-breaks,
+/// so those completed-visit contributions are subtracted before computing
+/// fractional credit for the remaining non-exiting visits.
+pub fn continuous_progress_percent_from_terms(
+    task: CreatureTask,
+    cases: usize,
+    tier: Option<u8>,
+    case_mix: &[CoursePattern],
+    auto_curriculum: bool,
+    terms: [f64; 6],
+    partial_cap_fraction: f64,
+) -> f64 {
+    let cases = cases.max(1) as f64;
+    let exits = terms[0].clamp(0.0, cases);
+    let non_exit = (cases - exits).max(0.0);
+    let legs_per_visit = expected_legs_per_visit(task, tier, case_mix, auto_curriculum);
+    let (crossings, progress_milli) = if task == CreatureTask::NesFalling {
+        (
+            (terms[1] - exits * legs_per_visit).max(0.0),
+            (terms[4] - exits * 1000.0).max(0.0),
+        )
+    } else {
+        (terms[1].max(0.0), terms[4].max(0.0))
     };
-    let partial = (crossings + (progress / 1000.0).clamp(0.0, 1.0)) / legs_per_visit;
-    let total = (exits + partial.min((cases - exits).max(0.0))) / cases;
-    (total.clamp(0.0, 1.0) * 100.0) as f32
+    let partial_legs = crossings + (progress_milli / 1000.0).clamp(0.0, non_exit);
+    let partial = (partial_legs / legs_per_visit).min(non_exit * partial_cap_fraction);
+    ((exits + partial) / cases * 100.0).clamp(0.0, 100.0)
+}
+
+pub fn continuous_progress_percent(g: &GenerationSummary) -> f32 {
+    continuous_progress_percent_from_terms(
+        g.config.task,
+        g.config.cases_per_generation,
+        g.curriculum_tier,
+        &g.config.case_mix,
+        g.config.auto_curriculum,
+        g.best_terms,
+        1.0,
+    ) as f32
 }
 
 fn short_mix_label(
@@ -357,11 +428,19 @@ fn short_mix_label(
                     .unwrap_or(engine_common::SpacelingPlanetCoursePattern::PlanetShove)
                     .short_label()
             }
+            CreatureTask::NesFalling => engine_common::NesFallingCoursePattern::from_tier(tier)
+                .unwrap_or(engine_common::NesFallingCoursePattern::FallingTurbo)
+                .short_label(),
+            CreatureTask::NesSmb => engine_common::NesSmbCoursePattern::from_tier(tier)
+                .unwrap_or(engine_common::NesSmbCoursePattern::Smb1_2)
+                .short_label(),
         };
         return match task {
             CreatureTask::ClockDuck => format!("T{tier} {name}"),
             CreatureTask::SpacelingFlat => format!("SL T{tier} {name}"),
             CreatureTask::SpacelingPlanet => format!("PL T{tier} {name}"),
+            CreatureTask::NesFalling => format!("NES T{tier} {name}"),
+            CreatureTask::NesSmb => format!("SMB T{tier} {name}"),
         };
     }
     if mix.len() == 1 {
@@ -378,6 +457,8 @@ fn short_mix_label(
             CoursePattern::ClockDuck(ClockDuckCoursePattern::Dense2d) => "Dense 2D",
             CoursePattern::SpacelingFlat(p) => p.short_label(),
             CoursePattern::SpacelingPlanet(p) => p.short_label(),
+            CoursePattern::NesFalling(p) => p.short_label(),
+            CoursePattern::NesSmb(p) => p.short_label(),
         }
         .to_string();
     }

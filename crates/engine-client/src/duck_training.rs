@@ -24,8 +24,8 @@ use engine_agent::{
     training_workers::{SystemMetrics, WorkerConfig, WorkerControl, WorkerSnapshot},
 };
 use engine_common::{
-    ClockDuckCoursePattern as Pattern, CoursePattern, CreatureTask, SpacelingCoursePattern,
-    SpacelingPlanetCoursePattern,
+    ClockDuckCoursePattern as Pattern, CoursePattern, CreatureTask, NesFallingCoursePattern,
+    NesSmbCoursePattern, SpacelingCoursePattern, SpacelingPlanetCoursePattern,
 };
 pub(crate) use navigation::{handle_action, inventory, selected_id};
 use owner::{Command, Event};
@@ -52,12 +52,16 @@ use std::{
 pub(super) const RECIPE: i32 = 2;
 pub(super) const RECIPE_SPACELING: i32 = 3;
 pub(super) const RECIPE_SPACELING_PLANET: i32 = 4;
+pub(super) const RECIPE_NES_FALLING: i32 = 5;
+pub(super) const RECIPE_NES_SMB: i32 = 6;
 
 pub(super) const fn task_for_recipe(recipe: i32) -> Option<CreatureTask> {
     match recipe {
         RECIPE => Some(CreatureTask::ClockDuck),
         RECIPE_SPACELING => Some(CreatureTask::SpacelingFlat),
         RECIPE_SPACELING_PLANET => Some(CreatureTask::SpacelingPlanet),
+        RECIPE_NES_FALLING => Some(CreatureTask::NesFalling),
+        RECIPE_NES_SMB => Some(CreatureTask::NesSmb),
         _ => None,
     }
 }
@@ -198,6 +202,7 @@ impl State {
 }
 
 struct Trend {
+    task: CreatureTask,
     generation: u32,
     best: [f64; 6],
     mean: [f64; 6],
@@ -237,6 +242,7 @@ impl Trend {
             Some(shares)
         });
         Self {
+            task: r.config.task,
             generation: r.generation,
             best: r.best_terms,
             mean: r.mean_terms,
@@ -292,6 +298,7 @@ enum CompareMode {
         right_gen: u32,
         right_genome: Arc<C3Genome>,
         case: CreatureCase,
+        rom_identity: Option<String>,
         return_mode: i32,
         original: [Option<Playback>; 2],
     },
@@ -383,6 +390,12 @@ struct View {
     latest: [Option<Arc<Replay>>; 2],
     live_visits: Option<LatestVisit>,
     playing: [Option<Playback>; 2],
+    /// Cached SMB ROM resolution result keyed by `(local_saved_path, rom_identity)`
+    /// so the 60 Hz replay timer does not repeatedly scan disk on missing/mismatched ROMs.
+    smb_rom_cache: Option<(
+        (Option<PathBuf>, Option<String>),
+        Result<Arc<engine_nes::CartridgeImage>, String>,
+    )>,
     pinned: [Option<Arc<Replay>>; 2],
     pinned_live_best: Option<(playback::PlaybackTarget, bool)>,
     compare: Option<CompareMode>,
@@ -658,6 +671,23 @@ impl Client {
         view.selected
     }
 
+    /// Advances visible training replays at display cadence (~60 Hz) without
+    /// duplicating the 100 ms event, dashboard, and worker polling work.
+    pub(super) fn tick_replay(&self, w: &MainWindow) {
+        let mut view = self.view.borrow_mut();
+        if !view.selected
+            || !w.get_training_visible()
+            || w.get_training_setup()
+            || w.get_duck_steering()
+            || view.insights.open
+            || w.get_training_history()
+            || w.get_duck_runs_open()
+        {
+            return;
+        }
+        view.play(w);
+    }
+
     pub(super) fn refresh(&self, w: &MainWindow) -> bool {
         let mut view = self.view.borrow_mut();
         if view.selected {
@@ -716,6 +746,8 @@ impl Client {
             CreatureTask::ClockDuck => TrainerConfig::default(),
             CreatureTask::SpacelingFlat => TrainerConfig::spaceling_flat(),
             CreatureTask::SpacelingPlanet => TrainerConfig::spaceling_planet(),
+            CreatureTask::NesFalling => TrainerConfig::nes_falling(),
+            CreatureTask::NesSmb => TrainerConfig::nes_smb(None),
         };
         #[cfg(test)]
         let cases_per_generation = self
@@ -1236,6 +1268,7 @@ impl View {
             latest: Default::default(),
             live_visits: None,
             playing: Default::default(),
+            smb_rom_cache: None,
             pinned: Default::default(),
             pinned_live_best: None,
             compare: None,
@@ -1363,6 +1396,7 @@ impl View {
         self.latest = Default::default();
         self.live_visits = None;
         self.playing = Default::default();
+        self.smb_rom_cache = None;
         self.pinned = Default::default();
         self.pinned_live_best = None;
         self.compare = None;
@@ -2479,6 +2513,7 @@ impl View {
         let return_mode = w.get_training_preview_mode();
         let left_short = short_label(&pair.a_name);
         let right_short = short_label(&pair.b_name);
+        self.smb_rom_cache = None;
         self.compare = Some(CompareMode::ArchetypePair {
             left_heading: format!("{left_short} G{}", pair.a_gen),
             left_label: pair.a_name,
@@ -2489,6 +2524,7 @@ impl View {
             right_gen: pair.b_gen,
             right_genome: pair.b_genome,
             case: pair.case,
+            rom_identity: pair.rom_identity,
             return_mode,
             original: std::mem::take(&mut self.playing),
         });
@@ -2598,6 +2634,17 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
             2 => "Planet Jetpack",
             _ => "Planet Shove",
         },
+        CreatureTask::NesFalling => match tier {
+            0 => "30s",
+            1 => "45s",
+            2 => "Night",
+            _ => "60s",
+        },
+        CreatureTask::NesSmb => match tier {
+            0 => "1-1",
+            1 => "1-1 Fast",
+            _ => "1-1→1-2",
+        },
     }
 }
 
@@ -2670,6 +2717,21 @@ fn behavior_summary_and_alert(
             b.grounded_jump_fraction * 100.0,
             b.airborne_fraction * 100.0,
             b.ledge_fraction * 100.0,
+            b.goal_push_fraction * 100.0,
+            b.fall_fraction * 100.0,
+        ),
+        CreatureTask::NesFalling => format!(
+            "Pop · Steer {:.0}% · Invuln {:.0}% · Deaths {:.0}%",
+            b.goal_push_fraction * 100.0,
+            b.ledge_fraction * 100.0,
+            b.fall_fraction * 100.0,
+        ),
+        CreatureTask::NesSmb => format!(
+            "Pop · Run {:.0}% · Jmp {:.1}/s ({:.0}%g) · Air {:.0}% · Goal {:.0}% · Deaths {:.0}%",
+            b.run_fraction * 100.0,
+            b.jump_press_hz,
+            b.grounded_jump_fraction * 100.0,
+            b.airborne_fraction * 100.0,
             b.goal_push_fraction * 100.0,
             b.fall_fraction * 100.0,
         ),
@@ -2752,6 +2814,8 @@ fn curriculum_badge(
         CreatureTask::ClockDuck => "2D",
         CreatureTask::SpacelingFlat => "Spaceling",
         CreatureTask::SpacelingPlanet => "Planet",
+        CreatureTask::NesFalling => "Falling",
+        CreatureTask::NesSmb => "SMB",
     };
     let max_tier = (task.tier_count() - 1) as u8;
     if config.auto_curriculum {
@@ -2778,7 +2842,10 @@ fn curriculum_badge(
     }
     if matches!(
         task,
-        CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet
+        CreatureTask::SpacelingFlat
+            | CreatureTask::SpacelingPlanet
+            | CreatureTask::NesFalling
+            | CreatureTask::NesSmb
     ) || is_2d_config(config)
     {
         if config.case_mix.len() == 1
@@ -2837,6 +2904,8 @@ fn door_caption(record: &GenerationSummary) -> String {
     let (cross_word, gap_word) = match record.config.task {
         CreatureTask::SpacelingFlat => ("legs", "segments"),
         CreatureTask::SpacelingPlanet => ("legs", "ridges"),
+        CreatureTask::NesFalling => ("stages", "coins"),
+        CreatureTask::NesSmb => ("zones", "segments"),
         CreatureTask::ClockDuck if is_2d => ("waypoints", "hops"),
         CreatureTask::ClockDuck => ("crossings", "gaps"),
     };
@@ -2867,11 +2936,15 @@ fn mix_label(config: &TrainerConfig) -> String {
             CreatureTask::ClockDuck => "Steps (2D T0)",
             CreatureTask::SpacelingFlat => "Flat Gaps (T0)",
             CreatureTask::SpacelingPlanet => "Planet Loop (T0)",
+            CreatureTask::NesFalling => "Falling 30s (T0)",
+            CreatureTask::NesSmb => "SMB 1-1 (T0)",
         };
         let prefix = match config.task {
             CreatureTask::ClockDuck => "2D Auto",
             CreatureTask::SpacelingFlat => "Spaceling Auto",
             CreatureTask::SpacelingPlanet => "Planet Auto",
+            CreatureTask::NesFalling => "Falling Auto",
+            CreatureTask::NesSmb => "SMB Auto",
         };
         let tier = config.case_mix.first().map_or(fallback, |p| p.label());
         return format!("{prefix} · {tier}");
@@ -2890,6 +2963,26 @@ fn mix_label(config: &TrainerConfig) -> String {
     if config.task == CreatureTask::SpacelingPlanet {
         if patterns.len() == SpacelingPlanetCoursePattern::ALL.len() {
             return "All Planet courses".into();
+        }
+        return patterns
+            .iter()
+            .map(|p| p.label())
+            .collect::<Vec<_>>()
+            .join(" + ");
+    }
+    if config.task == CreatureTask::NesFalling {
+        if patterns.len() == NesFallingCoursePattern::ALL.len() {
+            return "All Falling modes".into();
+        }
+        return patterns
+            .iter()
+            .map(|p| p.label())
+            .collect::<Vec<_>>()
+            .join(" + ");
+    }
+    if config.task == CreatureTask::NesSmb {
+        if patterns.len() == NesSmbCoursePattern::ALL.len() {
+            return "All SMB stages".into();
         }
         return patterns
             .iter()
@@ -3044,6 +3137,64 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                             .collect()
                     } else {
                         vec![CoursePattern::SpacelingPlanet(all[(new - 1) as usize])]
+                    };
+                }
+            }
+            CreatureTask::NesFalling => {
+                let all = NesFallingCoursePattern::ALL;
+                let auto_index = all.len() as i32 + 1;
+                let total = auto_index + 1;
+                let i = if config.auto_curriculum {
+                    auto_index
+                } else if config.case_mix.len() == 1 {
+                    1 + all
+                        .iter()
+                        .position(|p| {
+                            Some(&CoursePattern::NesFalling(*p)) == config.case_mix.first()
+                        })
+                        .unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                let new = (i + direction).rem_euclid(total);
+                if new == auto_index {
+                    config.auto_curriculum = true;
+                    config.case_mix = vec![CoursePattern::NesFalling(
+                        NesFallingCoursePattern::FallingSurvive,
+                    )];
+                } else {
+                    config.auto_curriculum = false;
+                    config.case_mix = if new == 0 {
+                        all.iter().copied().map(CoursePattern::NesFalling).collect()
+                    } else {
+                        vec![CoursePattern::NesFalling(all[(new - 1) as usize])]
+                    };
+                }
+            }
+            CreatureTask::NesSmb => {
+                let all = NesSmbCoursePattern::ALL;
+                let auto_index = all.len() as i32 + 1;
+                let total = auto_index + 1;
+                let i = if config.auto_curriculum {
+                    auto_index
+                } else if config.case_mix.len() == 1 {
+                    1 + all
+                        .iter()
+                        .position(|p| Some(&CoursePattern::NesSmb(*p)) == config.case_mix.first())
+                        .unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                let new = (i + direction).rem_euclid(total);
+                if new == auto_index {
+                    config.auto_curriculum = true;
+                    config.case_mix = vec![CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1)];
+                } else {
+                    config.auto_curriculum = false;
+                    config.case_mix = if new == 0 {
+                        all.iter().copied().map(CoursePattern::NesSmb).collect()
+                    } else {
+                        vec![CoursePattern::NesSmb(all[(new - 1) as usize])]
                     };
                 }
             }
@@ -4228,6 +4379,7 @@ mod tests {
                     right_gen: 1,
                     right_genome: Arc::clone(right),
                     case,
+                    rom_identity: None,
                     return_mode: 2,
                     original: Default::default(),
                 });
@@ -4395,6 +4547,7 @@ mod tests {
             right_gen: 1,
             right_genome: long_genome,
             case: unequal_case,
+            rom_identity: None,
             return_mode: 2,
             original: Default::default(),
         });

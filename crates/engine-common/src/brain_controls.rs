@@ -36,6 +36,26 @@ impl BodyProfile<'static> {
             controls: &["move", "jump"],
         }
     }
+
+    /// Falling gameplay only reads horizontal movement, but keeps `"jump"` in
+    /// the declared control profile because `BrainBinding::creature()` requires
+    /// `["move", "jump"]` so `C3Genome` checkpoints and cross-body transfers bind
+    /// uniformly across Clock Duck, Spaceling, Falling, and SMB1.
+    pub const fn nes_falling() -> Self {
+        Self {
+            profile: CREATURE_PROFILE,
+            senses: CREATURE_SENSES,
+            controls: &["move", "jump"],
+        }
+    }
+
+    pub const fn nes_smb() -> Self {
+        Self {
+            profile: CREATURE_PROFILE,
+            senses: CREATURE_SENSES,
+            controls: &CREATURE_SLOTS,
+        }
+    }
 }
 
 impl BrainBinding {
