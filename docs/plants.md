@@ -605,7 +605,7 @@ older configurations default to Off. Only the normal material match and its
 Planetary Start variant read it, once at world creation. Automatic rounds,
 restarts and rematches use the same constructor. A clone keeps its clock,
 stores, damage, clippings and effective choice. The Orbit fixture continues
-to show a cross-section. Player views show only the shoots.
+to show a cross-section. Player views show shoots and moss above ground.
 
 The [sparse preset](../scenarios/spacewars/src/surface_sortie/grass/planting.rs)
 visits planets in a seed-dependent order after lakes, ships and structures
@@ -878,8 +878,8 @@ SPACEWARS_MOSS_ARTIFACTS="$out" cargo test --locked --profile ci -p engine-clien
 
 Set `SPACEWARS_MOSS_FRAMES` to another directory for synchronized orbit and
 surface views every 20 physics steps. The explicit fixture leaves ordinary
-matches and the default-off Plants option unchanged. Match admission and
-device qualification follow in #336.
+matches and the default-off Plants option unchanged. The same moss policy
+also runs in [opt-in matches](#moss-in-material-matches-336).
 
 ### Moss after a crater or impact (#335)
 
@@ -930,6 +930,44 @@ from the client, run
 out=$(mktemp -d)
 SPACEWARS_MOSS_DAMAGE_FRAMES="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- planetary_moss_visual_tests::a_tank --nocapture
 ```
+
+### Moss in material matches (#336)
+
+**Plants (next match)** controls both grass and moss. The
+[match constructor](../crates/engine-client/src/client_scenarios/surface_sortie/mission.rs)
+reads that choice once. Turning it off restores the ordinary terrain on
+the next build. A pending change leaves the current simulation and any
+clones of it alone. Automatic matches, rematches and Planetary Start all
+use this path. Garden, Clock and Scorched have their own controls.
+
+After [grass placement](#grass-in-material-matches-303), the host looks
+for **three pairs on up to two planted planets**. It tries the two free
+ends of one soil bed, preferring a bed away from the landing lane. For
+each of the two rock pairs it can try 260 rim positions. Its random
+stream is independent of world generation and grass placement. Moss
+uses the existing ground, so adding it changes no material or durability.
+The checks include water, local gravity, physical clearance, flags,
+ships and the planned garrison. On the same planet the first cells of
+different pairs must be at least 12 m apart. A refused site leaves no
+partial pair. If no grass bed fits, no plants are admitted.
+
+Each successful pair has the same starting stores and age as in the
+[Orbit fixture](#moss-on-a-spacewars-planet-334). Two grass beds and
+three pairs start with 22 tissues and 240 units each of water, nutrients
+and energy. Five organism IDs fit within the existing 42 tissue slots,
+including clippings and dead tissue. Growth stops at 21 combined cells
+per support and at 21 moss cells worldwide. A cut or deposit can move
+cells without spending a growth slot. All supports share one light
+batch and at most one growth action per second. Light, contact and
+damage follow the [same rules as on a broken ledge](#moss-after-a-crater-or-impact-335).
+
+The initial report includes the planet, local origin, facing, material
+and reserves of each pair. Runtime status distinguishes initial
+`plant_moss_patches`, current `plant_moss_cells` including clippings,
+and `plant_moss_attached` including buried cells. The last physiology
+tick reports surface intake and neighbor checks. Off schedules no
+plant update or query. The [qualification notes](design/spacewars-moss-qualification.md)
+cover the controls, measurements and replay commands.
 
 ## Wood (#743)
 
