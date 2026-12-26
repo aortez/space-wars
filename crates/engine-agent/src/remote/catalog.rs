@@ -314,6 +314,16 @@ pub fn expected_legs_per_visit(
     case_mix: &[CoursePattern],
     auto_curriculum: bool,
 ) -> f64 {
+    expected_legs_per_visit_for_batch(task, 1, tier, case_mix, auto_curriculum)
+}
+
+fn expected_legs_per_visit_for_batch(
+    task: CreatureTask,
+    cases: usize,
+    tier: Option<u8>,
+    case_mix: &[CoursePattern],
+    auto_curriculum: bool,
+) -> f64 {
     match task {
         CreatureTask::SpacelingFlat | CreatureTask::SpacelingPlanet => 2.0,
         CreatureTask::NesFalling => {
@@ -329,21 +339,58 @@ pub fn expected_legs_per_visit(
             (pattern.visit_ticks() / 300).max(1) as f64
         }
         CreatureTask::NesSmb => {
-            let pattern = tier
-                .and_then(engine_common::NesSmbCoursePattern::from_tier)
-                .or_else(|| {
-                    case_mix.iter().find_map(|p| match p {
+            const SINGLE_STAGE_LEGS: f64 = 6.25;
+            const WORLD1_EXTRA_LEGS: f64 = 18.75; // 25.0 - 6.25
+            let cases = cases.max(1);
+            if !auto_curriculum {
+                let smb_patterns: Vec<engine_common::NesSmbCoursePattern> = case_mix
+                    .iter()
+                    .filter_map(|p| match p {
                         CoursePattern::NesSmb(s) => Some(*s),
                         _ => None,
                     })
-                })
-                .unwrap_or(engine_common::NesSmbCoursePattern::Smb1_1);
-            match pattern {
-                // Single stage (~3,200 px) / 512 px per checkpoint ≈ 6.25;
-                // continuous World 1 gauntlet (4 stages) ≈ 25.0.
-                engine_common::NesSmbCoursePattern::SmbWorld1 => 25.0,
-                _ => 6.25,
+                    .collect();
+                if !smb_patterns.is_empty() {
+                    let sum: f64 = smb_patterns
+                        .iter()
+                        .map(|p| {
+                            if *p == engine_common::NesSmbCoursePattern::SmbWorld1 {
+                                SINGLE_STAGE_LEGS + WORLD1_EXTRA_LEGS
+                            } else {
+                                SINGLE_STAGE_LEGS
+                            }
+                        })
+                        .sum();
+                    return sum / smb_patterns.len() as f64;
+                }
             }
+            let active_tier = tier.unwrap_or_else(|| {
+                case_mix
+                    .iter()
+                    .filter_map(|p| match p {
+                        CoursePattern::NesSmb(s) => Some(s.tier()),
+                        _ => None,
+                    })
+                    .max()
+                    .unwrap_or(0)
+            });
+            let review_slots = if !auto_curriculum || active_tier == 0 || cases < 2 {
+                0
+            } else if active_tier >= 2 && cases >= 6 {
+                (cases / 3).max(2).min(cases - 2)
+            } else {
+                (cases / 4).max(1).min(cases - 1)
+            };
+            let primary_slots = cases - review_slots;
+            let expected_world1_slots = match active_tier {
+                4 => primary_slots as f64,
+                5 if review_slots >= 2 => 1.0,
+                5 if review_slots == 1 => 1.0 / 5.0,
+                t if t >= 6 && review_slots >= 2 => (review_slots - 1) as f64 / f64::from(t - 1),
+                t if t >= 6 && review_slots == 1 => 1.0 / f64::from(t),
+                _ => 0.0,
+            };
+            SINGLE_STAGE_LEGS + (expected_world1_slots * WORLD1_EXTRA_LEGS) / cases as f64
         }
         CreatureTask::ClockDuck => {
             let is_2d = auto_curriculum
@@ -369,10 +416,12 @@ pub fn continuous_progress_percent_from_terms(
     terms: [f64; 6],
     partial_cap_fraction: f64,
 ) -> f64 {
-    let cases = cases.max(1) as f64;
+    let cases_usize = cases.max(1);
+    let cases = cases_usize as f64;
     let exits = terms[0].clamp(0.0, cases);
     let non_exit = (cases - exits).max(0.0);
-    let legs_per_visit = expected_legs_per_visit(task, tier, case_mix, auto_curriculum);
+    let legs_per_visit =
+        expected_legs_per_visit_for_batch(task, cases_usize, tier, case_mix, auto_curriculum);
     let (crossings, progress_milli) = if task == CreatureTask::NesFalling {
         (
             (terms[1] - exits * legs_per_visit).max(0.0),
@@ -394,7 +443,7 @@ pub fn continuous_progress_percent(g: &GenerationSummary) -> f32 {
         &g.config.case_mix,
         g.config.auto_curriculum,
         g.best_terms,
-        1.0,
+        0.95,
     ) as f32
 }
 

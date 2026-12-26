@@ -3448,30 +3448,38 @@ impl NesSmbCoursePattern {
     }
 
     /// 1-based `(world, level)` (`1..=8`, `1..=4`) booted for this tier and case seed.
+    /// Mixes `seed` with an independent SplitMix64 finalizer so level selection is
+    /// uncorrelated with upstream `seed % mix.len()` pattern selection while keeping
+    /// paired timing variants (identical `seed`, opposite `entrance_right`) on the
+    /// exact same stage.
     pub const fn start_level(self, seed: u64) -> (u8, u8) {
+        let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let mixed = z ^ (z >> 31);
         match self {
             Self::Smb1_1 | Self::SmbWorld1 => (1, 1),
             Self::Smb1_2 => (1, 2),
             Self::Smb1_3 => (1, 3),
             Self::Smb1_4 => (1, 4),
             Self::SmbWater => {
-                if (seed & 1) == 0 {
+                if (mixed & 1) == 0 {
                     (2, 2)
                 } else {
                     (7, 2)
                 }
             }
-            Self::SmbWorld2 => (2, (seed % 4) as u8 + 1),
+            Self::SmbWorld2 => (2, (mixed % 4) as u8 + 1),
             Self::SmbMidGame => {
-                let idx = (seed % 12) as u8;
+                let idx = (mixed % 12) as u8;
                 (3 + idx / 4, (idx % 4) + 1)
             }
             Self::SmbLateGame => {
-                let idx = (seed % 12) as u8;
+                let idx = (mixed % 12) as u8;
                 (6 + idx / 4, (idx % 4) + 1)
             }
             Self::SmbFullGame => {
-                let idx = (seed % 32) as u8;
+                let idx = (mixed % 32) as u8;
                 (1 + idx / 4, (idx % 4) + 1)
             }
         }
