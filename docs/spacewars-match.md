@@ -15,6 +15,14 @@ When the camera pans to include an opponent, the three depths pan together.
 Stars keep their size through zooms and stay off the minimap. A rematch keeps
 the same sky. A new world gets its own pattern.
 
+**Atmospheres** affect coasting and the range of physical rounds. In a
+three-planet match, one planet is airless, one has thin air and one has
+thick air. Drag is strongest near the surface. Folding the wings reduces
+the area facing the air when flying nose-first. Laser and mining beams
+pass through air unchanged. A rematch keeps the same atmospheres. The
+[flight tests](design/spacewars-atmospheres.md) give examples. Atmospheres
+have no visual indicator yet.
+
 **Recovery bot v1** is the live candidate: Value bot v13's mission decisions
 with bounded terrain recovery, precise rebuild approach and supported hatch
 arrival. It uses ordinary physical rebuild offsets. It is separately selectable
@@ -372,10 +380,6 @@ cargo run --locked --release -p engine-client -- --scenario spacewars-classic --
 ```
 
 ## Validation and remaining work
-
-The match assigns [planetary atmosphere profiles](design/spacewars-atmospheres.md)
-from its seed. Flight and visuals are unchanged while the field and drag
-calculation are being tested.
 
 Client contracts cover all four seat combinations, pad ownership/disconnection,
 rejection of direct human actions for bot seats, paused policy updates, bot HUD

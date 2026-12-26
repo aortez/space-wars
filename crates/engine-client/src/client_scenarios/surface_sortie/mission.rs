@@ -824,6 +824,22 @@ impl ClientScenario for MaterialMissionClientScenario {
         let Some(round) = self.sortie.state.match_observation() else {
             return String::new();
         };
+        let drag = self.sortie.state.last_step_metrics().drag;
+        let air_line = if self.sortie.state.atmosphere_profiles().is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\nair_drag_candidates={}\nair_drag_in_air={}\nair_drag_affected={}\nair_drag_rejected={}\nair_drag_peak_density={:.6}\nair_drag_peak_relative_speed={:.4}\nair_drag_total_impulse={:.6}\nair_drag_us={}",
+                drag.candidates,
+                drag.in_air,
+                drag.affected,
+                drag.rejected,
+                drag.peak_density,
+                drag.peak_relative_speed,
+                drag.total_impulse,
+                drag.elapsed.as_micros(),
+            )
+        };
         let water_line =
             self.sortie
                 .state
@@ -835,7 +851,7 @@ impl ClientScenario for MaterialMissionClientScenario {
                     )
                 });
         format!(
-            "match_seed={}\nmatch_tick={}\nmatch_player_1={}\nmatch_player_2={}\nmatch_remaining_seconds={}\nmatch_owned_planets={},{}\nmatch_finish_reason={:?}\nmatch_result={}\n{}\n{}{}",
+            "match_seed={}\nmatch_tick={}\nmatch_player_1={}\nmatch_player_2={}\nmatch_remaining_seconds={}\nmatch_owned_planets={},{}\nmatch_finish_reason={:?}\nmatch_result={}\n{}\n{}{}{}",
             self.seed,
             self.sortie.state.tick(),
             if self.bots[0] {
@@ -904,6 +920,7 @@ impl ClientScenario for MaterialMissionClientScenario {
             ),
             self.sortie.runtime_diagnostics(),
             water_line,
+            air_line,
         )
     }
     #[cfg(test)]
@@ -1087,6 +1104,14 @@ mod tests {
                     &ScenarioAsset::None,
                 )
                 .unwrap();
+                // This historical comparison uses the arena's vacuum too.
+                normal
+                    .as_any_mut()
+                    .downcast_mut::<MaterialMissionClientScenario>()
+                    .unwrap()
+                    .sortie
+                    .state
+                    .disable_atmospheres();
                 let mut arena = create(seed, &settings, true, true);
                 let initial = normal
                     .as_any()
@@ -1839,10 +1864,20 @@ mod tests {
                 .is_empty()
         );
         settings.material_combat.water = true;
-        let wet = start(&MATCH_REGISTRATION, &settings);
+        let mut wet = start(&MATCH_REGISTRATION, &settings);
         assert!(!match_state(&*wet).wet_planet_indices().is_empty());
         assert_eq!(match_state(&*wet).atmosphere_profiles(), profiles);
+        for _ in 0..10 {
+            wet.step(&[], Duration::from_nanos(16_666_667));
+        }
+        let drag = match_state(&*wet).last_step_metrics().drag;
+        // Two ships and the three separate bodies of the garrison tank.
+        assert_eq!(drag.candidates, 5);
+        assert!(drag.in_air > 0);
+        assert_eq!(drag.rejected, 0);
+        assert!(wet.runtime_diagnostics().contains("air_drag_candidates=5"));
         let lab = start(&TANK_CONTROL_REGISTRATION, &settings);
+        assert!(!lab.runtime_diagnostics().contains("air_drag_candidates"));
         assert!(match_state(&*lab).atmosphere_profiles().is_empty());
     }
 
