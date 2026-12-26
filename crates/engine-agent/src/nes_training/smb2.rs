@@ -76,8 +76,8 @@ const SMB2_CHECKPOINT_PX: u32 = 512;
 const SMB2_SUB_MILESTONE_PX: u32 = 128;
 const SMB2_AREA_BONUS_PX: u32 = 512;
 const SMB2_BOSS_HP_BUDGET_PX: u32 = 256;
-const SMB2_BOSS_BEATEN_PX: u32 = 288;
-const SMB2_CRYSTAL_GRABBED_PX: u32 = 384;
+const SMB2_BOSS_BEATEN_PX: u32 = 128;
+const SMB2_CRYSTAL_GRABBED_PX: u32 = 192;
 const SMB2_STAGE_CLEAR_BONUS_PX: u32 = 512;
 const SMB2_KEY_BONUS_PX: u32 = 192;
 const SMB2_UNLOCK_BONUS_PX: u32 = 192;
@@ -146,6 +146,7 @@ const ADDR_QUICKSAND_DEPTH: usize = 0x04df;
 const ADDR_CURRENT_LEVEL_INIT: usize = 0x04e7;
 const ADDR_GAME_MODE: usize = 0x04ec;
 const ADDR_EXTRA_LIVES: usize = 0x04ed;
+const ADDR_IN_JAR_TYPE: usize = 0x04ee;
 const ADDR_FRYGUY_SPLIT_FLAMES: usize = 0x04f8;
 const ADDR_CURRENT_LEVEL: usize = 0x0531;
 const ADDR_CURRENT_LEVEL_AREA: usize = 0x0532;
@@ -157,6 +158,7 @@ const ADDR_MUSIC_PLAYING_1: usize = 0x0609;
 const ADDR_DO_AREA_TRANSITION: usize = 0x0627;
 const ADDR_IN_SUBSPACE_OR_JAR: usize = 0x0628;
 const ADDR_CURRENT_LEVEL_RELATIVE: usize = 0x0629;
+const ADDR_CHAR_LEVELS_COMPLETED: usize = 0x062d;
 const ADDR_CURRENT_WORLD: usize = 0x0635;
 const ADDR_GAME_MILESTONE: usize = 0x06f3;
 const ADDR_SUB_AREA_TILE_LAYOUT: usize = 0x0700;
@@ -166,11 +168,11 @@ const STACK100_GAMEPLAY: u8 = 0xc0;
 const MUSIC1_CHAR_SELECT: u8 = 0x02;
 
 const PLAYER_STATE_CLIMBING: u8 = 0x01;
+const PLAYER_STATE_GOING_DOWN_JAR: u8 = 0x04;
 const PLAYER_STATE_DYING: u8 = 0x07;
 
 const GAME_MODE_IN_GAME: u8 = 0x00;
 const GAME_MODE_GAME_OVER: u8 = 0x02;
-const GAME_MODE_BONUS_CHANCE: u8 = 0x03;
 const GAME_MODE_WARP: u8 = 0x04;
 
 const ENEMY_STATE_ALIVE: u8 = 0x01;
@@ -478,12 +480,12 @@ pub fn is_tile_solid_all(tile: u8) -> bool {
     }
 }
 
-/// Exact match to `ClimbableTiles` (`prg-0-1.asm`).
+/// Exact match to US NTSC SMB2's 10-entry `ClimbableTiles` table (`prg-0-1.asm`).
 #[inline]
 pub fn is_tile_climbable(tile: u8) -> bool {
     matches!(
         tile,
-        0x07 | 0x17 | 0x80 | 0x81 | 0x94 | 0x95 | 0xc1 | 0xc2 | 0xc3 | 0xc4 | 0xd4
+        0x07 | 0x17 | 0x80 | 0x81 | 0x94 | 0x95 | 0xc2 | 0xc3 | 0xc4 | 0xd4
     )
 }
 
@@ -602,6 +604,16 @@ struct AreaExit {
     is_end_door: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BossEncounterProgress {
+    area: u8,
+    boss_type: u8,
+    peak_hp: u32,
+    prev_hp: Option<u32>,
+    hp_progress_px: u32,
+    beaten_bonus_px: u32,
+}
+
 pub struct Smb2Adapter {
     pattern: NesSmb2CoursePattern,
     target_character: u8,
@@ -609,6 +621,9 @@ pub struct Smb2Adapter {
     prev_level: u8,
     prev_area: u8,
     prev_in_subspace: u8,
+    /// Durable baseline of `sum(CharacterLevelsCompleted[0..4])` (`$062D..$0630`) so
+    /// stage clears are never missed when transient `GameMode == 3` clears within 1 frame.
+    last_total_clears: u32,
     /// Bitmask of main areas (`0..=9`, `InSubspaceOrJar == 0`) visited in the current level.
     visited_main_areas_mask: u16,
     /// Scanned exits/doors/vines in the current decompressed area.
@@ -620,11 +635,12 @@ pub struct Smb2Adapter {
     completed_levels_progress_px: u32,
     /// Per-area high-water mark (`0..16`) so revisiting an area can never farm travel progress.
     area_best_progress_px: [u32; 16],
-    /// Monotonic boss/crystal/hawkmouth progress within the current level.
-    boss_progress_px: u32,
-    boss_peak_hp: u32,
-    boss_prev_hp: Option<u32>,
-    boss_hp_progress_px: u32,
+    /// Independent per-encounter boss HP & defeat credit keyed by `(area, base_boss_type)`.
+    boss_encounters: Vec<BossEncounterProgress>,
+    /// Independent crystal / hawkmouth open progress within the current level.
+    crystal_progress_px: u32,
+    /// Stage-clear bonus earned upon genuine `EndOfLevel` completion.
+    stage_clear_bonus_px: u32,
     key_bonus_awarded: bool,
     unlock_bonus_awarded: bool,
     /// Monotonic max progress within the current level.
@@ -635,9 +651,11 @@ pub struct Smb2Adapter {
     stall_anchor_px: u32,
     active_stall_ticks: u64,
     stages_cleared: u8,
-    /// Re-armed only after landing in active gameplay on a new level with cleared end-level flags.
-    level_clear_armed: bool,
+    /// Set after a genuine stage clear on a multi-stage tier while advancing through
+    /// Bonus Chance -> Character Select -> Title Card onto the next stage.
     pending_new_level_start: bool,
+    /// Level index that was just cleared (used to recognize arrival in the next stage).
+    cleared_level_index: Option<u8>,
     cleared: bool,
     warped: bool,
 }
@@ -651,6 +669,7 @@ impl Smb2Adapter {
             prev_level: 0,
             prev_area: 0,
             prev_in_subspace: 0,
+            last_total_clears: 0,
             visited_main_areas_mask: 0,
             area_exits: Vec::new(),
             area_primary_exit: None,
@@ -658,10 +677,9 @@ impl Smb2Adapter {
             area_entry_dist: 0,
             completed_levels_progress_px: 0,
             area_best_progress_px: [0; 16],
-            boss_progress_px: 0,
-            boss_peak_hp: 0,
-            boss_prev_hp: None,
-            boss_hp_progress_px: 0,
+            boss_encounters: Vec::new(),
+            crystal_progress_px: 0,
+            stage_clear_bonus_px: 0,
             key_bonus_awarded: false,
             unlock_bonus_awarded: false,
             stage_max_progress_px: 0,
@@ -669,8 +687,8 @@ impl Smb2Adapter {
             stall_anchor_px: 0,
             active_stall_ticks: 0,
             stages_cleared: 0,
-            level_clear_armed: true,
             pending_new_level_start: false,
+            cleared_level_index: None,
             cleared: false,
             warped: false,
         }
@@ -891,10 +909,26 @@ impl Smb2Adapter {
         });
     }
 
-    fn current_boss_hp_sum(ram: &[u8]) -> (u32, bool) {
-        let mut total_hp = 0_u32;
-        let mut any_boss = false;
-        let mut fryguy_seen = false;
+    #[inline]
+    fn total_character_clears(ram: &[u8]) -> u32 {
+        (0..4)
+            .map(|i| u32::from(ram[ADDR_CHAR_LEVELS_COMPLETED + i]))
+            .sum()
+    }
+
+    /// Returns `(base_boss_type, remaining_hits)` for the active boss encounter in RAM.
+    ///
+    /// Boss HP conventions in US NTSC SMB2:
+    /// - Fryguy split phase (`0x2b`): 4 mini-flames share `$04F8` (`FryguySplitFlames`,
+    ///   initialized to `3`, decremented per extinguished flame, `BossBeaten` on underflow),
+    ///   so remaining hits is `FryguySplitFlames + 1` (counted once, never per sprite).
+    /// - Wart (`0x2c`): `EnemyHP` is initialized to `6` and triggers death when `EnemyHP == 0`.
+    /// - All other bosses (Birdo `0x1c`, Mouser `0x1d`, Tryclyde `0x1f`, Clawgrip `0x21`,
+    ///   Fryguy main `0x2a`, HawkmouthBoss `0x2d`): `EnemyHP` triggers knockout on underflow,
+    ///   so remaining hits is `EnemyHP + 1`.
+    fn active_boss_encounter(ram: &[u8]) -> Option<(u8, u32)> {
+        let mut fryguy_split_alive = false;
+        let mut main_boss: Option<(u8, u32)> = None;
         for slot in 0..OBJECT_SLOTS {
             if ram[ADDR_ENEMY_STATE + slot] != ENEMY_STATE_ALIVE {
                 continue;
@@ -903,17 +937,24 @@ impl Smb2Adapter {
             if !is_boss_enemy(et) {
                 continue;
             }
-            any_boss = true;
-            if matches!(base_enemy_type(et), 0x2a | 0x2b) {
-                fryguy_seen = true;
+            let base = base_enemy_type(et);
+            if base == 0x2b {
+                fryguy_split_alive = true;
+            } else if main_boss.is_none() {
+                let hits = if base == 0x2c {
+                    u32::from(ram[ADDR_ENEMY_HP + slot])
+                } else {
+                    u32::from(ram[ADDR_ENEMY_HP + slot]) + 1
+                };
+                main_boss = Some((base, hits));
             }
-            // SMB2 EnemyHP counts down to 0 and dies on the next hit (`+1` hits left).
-            total_hp = total_hp.saturating_add(u32::from(ram[ADDR_ENEMY_HP + slot]) + 1);
         }
-        if fryguy_seen {
-            total_hp = total_hp.saturating_add(u32::from(ram[ADDR_FRYGUY_SPLIT_FLAMES]));
+        if fryguy_split_alive {
+            let raw = ram[ADDR_FRYGUY_SPLIT_FLAMES];
+            let remaining = if raw < 0x80 { u32::from(raw) + 1 } else { 0 };
+            return Some((0x2b, remaining));
         }
-        (total_hp, any_boss)
+        main_boss
     }
 
     fn reset_level_state(&mut self, ram: &[u8], prg_ram: &[u8]) {
@@ -928,10 +969,9 @@ impl Smb2Adapter {
             0
         };
         self.area_best_progress_px = [0; 16];
-        self.boss_progress_px = 0;
-        self.boss_peak_hp = 0;
-        self.boss_prev_hp = None;
-        self.boss_hp_progress_px = 0;
+        self.boss_encounters.clear();
+        self.crystal_progress_px = 0;
+        self.stage_clear_bonus_px = 0;
         self.key_bonus_awarded = false;
         self.unlock_bonus_awarded = false;
         self.stage_max_progress_px = 0;
@@ -943,15 +983,125 @@ impl Smb2Adapter {
     pub fn reset_from_ram(&mut self, ram: &[u8], prg_ram: &[u8]) {
         self.target_character = ram[ADDR_CURRENT_CHARACTER] & 0x03;
         self.initial_lives = ram[ADDR_EXTRA_LIVES];
+        self.last_total_clears = Self::total_character_clears(ram);
         self.completed_levels_progress_px = 0;
         self.max_progress_px = 0;
         self.stages_cleared = 0;
-        self.level_clear_armed =
-            ram[ADDR_GAME_MODE] == GAME_MODE_IN_GAME && ram[ADDR_HAWKMOUTH_CLOSING] == 0;
         self.pending_new_level_start = false;
+        self.cleared_level_index = None;
         self.cleared = false;
         self.warped = false;
         self.reset_level_state(ram, prg_ram);
+    }
+
+    /// Refreshes the scanned area exits and entry anchor during live scenario play
+    /// whenever SMB2 transitions between rooms, areas, Subspace, or levels.
+    pub fn sync_live_area_from_ram(&mut self, ram: &[u8], prg_ram: &[u8]) {
+        if !Self::is_ram_gameplay_active(ram) {
+            return;
+        }
+        let level = ram[ADDR_CURRENT_LEVEL];
+        let area = ram[ADDR_CURRENT_LEVEL_AREA];
+        let in_sub = ram[ADDR_IN_SUBSPACE_OR_JAR];
+        if level != self.prev_level || area != self.prev_area || in_sub != self.prev_in_subspace {
+            self.prev_level = level;
+            self.prev_area = area;
+            self.prev_in_subspace = in_sub;
+            self.scan_current_area(ram, prg_ram);
+        }
+    }
+
+    /// Computes the dynamic screen-space objective vector shared between polar
+    /// observations (`encode_ram_into`) and analysis telemetry (`tick_sample`).
+    fn compute_dynamic_goal(
+        &self,
+        ram: &[u8],
+        origin: Vec2,
+        player_wx: i32,
+        player_wy: i32,
+        hawkmouth_pos: Option<Vec2>,
+        crystal_pos: Option<Vec2>,
+        boss_pos: Option<Vec2>,
+        key_pos: Option<Vec2>,
+    ) -> Vec2 {
+        let is_horiz = ram[ADDR_IS_HORIZONTAL] != 0;
+        let has_key = Self::is_holding_key(ram);
+        let hawkmouth_open = ram[ADDR_CRYSTAL_HAWKMOUTH_OPEN] > 0;
+        if hawkmouth_open && let Some(p) = hawkmouth_pos {
+            p
+        } else if let Some(p) = crystal_pos {
+            p
+        } else if let Some(p) = boss_pos {
+            p
+        } else if let Some(p) = key_pos {
+            p
+        } else if has_key && let Some(locked) = self.area_exits.iter().find(|e| e.locked) {
+            let dx = (locked.world_x - player_wx).clamp(-180, 180) as f32;
+            let dy = (locked.world_y - player_wy).clamp(-160, 160) as f32;
+            Vec2::new(origin.x + dx, origin.y - dy)
+        } else if let Some((gx, gy)) = self.area_primary_exit {
+            let dx = (gx - player_wx).clamp(-180, 180) as f32;
+            let dy = (gy - player_wy).clamp(-160, 160) as f32;
+            Vec2::new(origin.x + dx, origin.y - dy)
+        } else if is_horiz {
+            Vec2::new(origin.x + 180.0, origin.y)
+        } else {
+            Vec2::new(origin.x, origin.y + 160.0)
+        }
+    }
+
+    fn scan_dynamic_goal_from_ram(&self, ram: &[u8], origin: Vec2) -> Vec2 {
+        let (cam_x, cam_y) = Self::camera_world_xy(ram);
+        let (player_wx, player_wy) = Self::player_world_xy(ram);
+        let has_key = Self::is_holding_key(ram);
+        let key_used = ram[ADDR_KEY_USED] != 0;
+        let carried_idx = usize::from(ram[ADDR_CARRIED_OBJ_INDEX]);
+        let mut hawkmouth_pos: Option<Vec2> = None;
+        let mut crystal_pos: Option<Vec2> = None;
+        let mut boss_pos: Option<Vec2> = None;
+        let mut key_pos: Option<Vec2> = None;
+        for slot in 0..OBJECT_SLOTS {
+            if ram[ADDR_ENEMY_STATE + slot] != ENEMY_STATE_ALIVE {
+                continue;
+            }
+            if ram[ADDR_HOLDING_ITEM] != 0 && slot == carried_idx {
+                continue;
+            }
+            let et = ram[ADDR_OBJECT_TYPE + slot];
+            if is_non_entity_spawner(et) {
+                continue;
+            }
+            let ox = (i32::from(ram[ADDR_OBJECT_X_HI + slot]) << 8)
+                | i32::from(ram[ADDR_OBJECT_X_LO + slot]);
+            let oy = (i32::from(ram[ADDR_OBJECT_Y_HI + slot] as i8) << 8)
+                | i32::from(ram[ADDR_OBJECT_Y_LO + slot]);
+            let osx = (ox - cam_x) as f32 + 8.0;
+            let osy = (oy - cam_y) as f32 + 8.0;
+            if !(-32.0..=288.0).contains(&osx) || !(-32.0..=272.0).contains(&osy) {
+                continue;
+            }
+            let pos = Vec2::new(osx, screen_to_world_y(osy));
+            let base_et = base_enemy_type(et);
+            if is_hawkmouth_enemy(et) {
+                hawkmouth_pos = Some(pos);
+            } else if base_et == 0x44 {
+                crystal_pos = Some(pos);
+            } else if is_boss_enemy(et) {
+                boss_pos = Some(pos);
+            } else if base_et == 0x3d && !has_key && !key_used {
+                key_pos = Some(pos);
+            }
+        }
+        self.compute_dynamic_goal(
+            ram,
+            origin,
+            player_wx,
+            player_wy,
+            hawkmouth_pos,
+            crystal_pos,
+            boss_pos,
+            key_pos,
+        )
     }
 
     /// Encodes a live SMB2 RAM + PRG-RAM snapshot into `CreatureObservation` (`smb2_polar_v1`).
@@ -1258,28 +1408,17 @@ impl Smb2Adapter {
             objects.push(obj);
         }
 
-        // Compute dynamic Polar goal in screen coordinates.
-        let goal = if hawkmouth_open && let Some(p) = hawkmouth_pos {
-            p
-        } else if let Some(p) = crystal_pos {
-            p
-        } else if let Some(p) = boss_pos {
-            p
-        } else if let Some(p) = key_pos {
-            p
-        } else if has_key && let Some(locked) = self.area_exits.iter().find(|e| e.locked) {
-            let dx = (locked.world_x - player_wx).clamp(-180, 180) as f32;
-            let dy = (locked.world_y - player_wy).clamp(-160, 160) as f32;
-            Vec2::new(origin.x + dx, origin.y - dy)
-        } else if let Some((gx, gy)) = self.area_primary_exit {
-            let dx = (gx - player_wx).clamp(-180, 180) as f32;
-            let dy = (gy - player_wy).clamp(-160, 160) as f32;
-            Vec2::new(origin.x + dx, origin.y - dy)
-        } else if is_horiz {
-            Vec2::new(origin.x + 180.0, origin.y)
-        } else {
-            Vec2::new(origin.x, origin.y + 160.0)
-        };
+        // Compute dynamic Polar goal in screen coordinates (shared with `tick_sample`).
+        let goal = self.compute_dynamic_goal(
+            ram,
+            origin,
+            player_wx,
+            player_wy,
+            hawkmouth_pos,
+            crystal_pos,
+            boss_pos,
+            key_pos,
+        );
 
         let grounded = Self::is_ram_grounded(ram);
         let is_climbing = ram[ADDR_PLAYER_STATE] == PLAYER_STATE_CLIMBING;
@@ -1383,10 +1522,17 @@ impl Smb2Adapter {
             .saturating_mul(SMB2_AREA_BONUS_PX);
         let key_bonuses = u32::from(self.key_bonus_awarded) * SMB2_KEY_BONUS_PX
             + u32::from(self.unlock_bonus_awarded) * SMB2_UNLOCK_BONUS_PX;
+        let boss_total: u32 = self
+            .boss_encounters
+            .iter()
+            .map(|e| e.hp_progress_px.saturating_add(e.beaten_bonus_px))
+            .sum();
         area_travel
             .saturating_add(distinct_area_bonuses)
             .saturating_add(key_bonuses)
-            .saturating_add(self.boss_progress_px)
+            .saturating_add(boss_total)
+            .saturating_add(self.crystal_progress_px)
+            .saturating_add(self.stage_clear_bonus_px)
     }
 
     pub fn update_from_ram(&mut self, ram: &[u8], prg_ram: &[u8], tick: u64) -> DuckProgress {
@@ -1397,61 +1543,77 @@ impl Smb2Adapter {
         let milestone = ram[ADDR_GAME_MILESTONE];
         let gameplay_active = Self::is_ram_gameplay_active(ram);
 
-        // Disallow Warp Jars (`GameMode == 4`): terminate cleanly without crediting skipped stages.
-        if game_mode == GAME_MODE_WARP {
+        // Disallow Warp Jars via both the persistent 16-frame jar-descent state
+        // (`PlayerState == 4 && InJarType == 0`) and `GameMode == 4`, plus any
+        // unexpected level jump without verified `CharacterLevelsCompleted` clear evidence.
+        if game_mode == GAME_MODE_WARP
+            || (ram[ADDR_PLAYER_STATE] == PLAYER_STATE_GOING_DOWN_JAR && ram[ADDR_IN_JAR_TYPE] == 0)
+        {
             self.warped = true;
         }
 
-        // Level clear detection:
-        // - Stages 1-1..7-1 enter `GameMode_BonusChance` (`$03`) ONLY upon clearing the stage
-        //   (on X-3 stages, Birdo's Hawkmouth advances into the World Boss area first, then the
-        //   post-boss End-Of-Level Door enters `BonusChance`).
-        // - Stage 7-2 (Wart, `CurrentLevel == 19`) transitions to `GameMilestoneCounter >= 2` (Ending).
-        let level_finished_signal = (milestone == 1 && game_mode == GAME_MODE_BONUS_CHANCE)
-            || (milestone >= 2 && self.prev_level == 19);
+        // Durable stage-clear detection:
+        // `EndOfLevel` (`prg-e-f.asm`) increments `CharacterLevelsCompleted[CurrentCharacter]`
+        // (`$062D..$0630`) BEFORE entering `EndOfRegularLevel` (Bonus Chance) or `EndingSceneRoutine`
+        // (7-2), whereas transient `GameMode == 3` is consumed inside the same emulated frame.
+        // X-3 Birdo Hawkmouths run `DoAreaTransition` into the World Boss room and NEVER
+        // increment `$062D..$0630`.
+        let total_clears = Self::total_character_clears(ram);
+        let clear_counter_advanced = total_clears > self.last_total_clears;
+        let ending_reached_7_2 = milestone >= 2 && self.prev_level == 19;
         if !self.warped
             && !self.pending_new_level_start
-            && self.level_clear_armed
-            && level_finished_signal
+            && (clear_counter_advanced || ending_reached_7_2)
         {
-            self.level_clear_armed = false;
-            self.boss_progress_px = self.boss_progress_px.max(SMB2_STAGE_CLEAR_BONUS_PX);
+            if clear_counter_advanced {
+                self.last_total_clears = total_clears;
+            }
+            self.stage_clear_bonus_px = SMB2_STAGE_CLEAR_BONUS_PX;
             let final_stage = self.current_stage_progress_px();
             if final_stage > self.stage_max_progress_px {
                 self.stage_max_progress_px = final_stage;
             }
-            self.max_progress_px = self.max_progress_px.max(
-                self.completed_levels_progress_px
-                    .saturating_add(self.stage_max_progress_px),
-            );
+            self.completed_levels_progress_px = self
+                .completed_levels_progress_px
+                .saturating_add(self.stage_max_progress_px);
+            self.max_progress_px = self.max_progress_px.max(self.completed_levels_progress_px);
             self.stages_cleared = self.stages_cleared.saturating_add(1);
             if self.stages_cleared >= self.pattern.stages_to_clear() {
                 self.cleared = true;
             } else {
                 self.pending_new_level_start = true;
+                self.cleared_level_index = Some(self.prev_level);
             }
         }
 
-        // Handle transition onto the next level during multi-stage runs (World 1 / Full Game).
-        if level != self.prev_level && milestone == 1 && level < 20 && !self.warped {
-            self.completed_levels_progress_px = self
-                .completed_levels_progress_px
-                .saturating_add(self.stage_max_progress_px);
-            self.max_progress_px = self.max_progress_px.max(self.completed_levels_progress_px);
-            self.reset_level_state(ram, prg_ram);
-            self.pending_new_level_start = true;
-            self.level_clear_armed = false;
+        // Reject unexpected level jumps that were not preceded by a verified stage clear
+        // (e.g. Warp Jar skip to another world whose transient mode cleared mid-frame).
+        if !self.warped && !self.cleared && milestone == 1 && level < 20 && level != self.prev_level
+        {
+            if self.pending_new_level_start {
+                self.prev_level = level;
+            } else {
+                self.warped = true;
+            }
         }
 
-        if self.pending_new_level_start && gameplay_active {
+        // Complete transition onto the next level once active gameplay resumes on the new stage.
+        if self.pending_new_level_start
+            && !self.warped
+            && !self.cleared
+            && gameplay_active
+            && Some(level) != self.cleared_level_index
+        {
             self.reset_level_state(ram, prg_ram);
             self.pending_new_level_start = false;
-            self.level_clear_armed = true;
+            self.cleared_level_index = None;
         }
 
         // Handle area or Subspace/Jar changes within the current level.
         let mut verified_milestone_event = false;
         if !self.pending_new_level_start
+            && !self.warped
+            && !self.cleared
             && gameplay_active
             && (area != self.prev_area || in_sub != self.prev_in_subspace)
         {
@@ -1496,47 +1658,87 @@ impl Smb2Adapter {
                 verified_milestone_event = true;
             }
 
-            // Boss HP damage -> Boss Beaten -> Crystal Grabbed -> Hawkmouth progression.
-            let (boss_hp, any_boss) = Self::current_boss_hp_sum(ram);
-            if any_boss {
-                if boss_hp > self.boss_peak_hp {
-                    self.boss_peak_hp = boss_hp;
+            // Per-encounter boss HP & defeat tracking keyed by `(area, boss_type)` so
+            // X-3 Birdo + Crystal never suppress World Boss damage credit, and Fryguy's
+            // main (`0x2a`) and split (`0x2b`) phases score cleanly without double-counting.
+            let active_boss = if in_sub == 0 {
+                Self::active_boss_encounter(ram)
+            } else {
+                None
+            };
+            if let Some((boss_type, hits_left)) = active_boss {
+                let idx = if let Some(i) = self
+                    .boss_encounters
+                    .iter()
+                    .position(|e| e.area == area && e.boss_type == boss_type)
+                {
+                    i
+                } else {
+                    self.boss_encounters.push(BossEncounterProgress {
+                        area,
+                        boss_type,
+                        peak_hp: hits_left,
+                        prev_hp: Some(hits_left),
+                        hp_progress_px: 0,
+                        beaten_bonus_px: 0,
+                    });
+                    self.boss_encounters.len() - 1
+                };
+                let enc = &mut self.boss_encounters[idx];
+                if hits_left > enc.peak_hp {
+                    enc.peak_hp = hits_left;
                 }
-                if let Some(prev_hp) = self.boss_prev_hp
-                    && boss_hp < prev_hp
+                if let Some(prev) = enc.prev_hp
+                    && hits_left < prev
                 {
                     verified_milestone_event = true;
                 }
-                self.boss_prev_hp = Some(boss_hp);
-                if self.boss_peak_hp > 0 {
-                    let dealt = self.boss_peak_hp.saturating_sub(boss_hp);
-                    let hp_px = (dealt.saturating_mul(SMB2_BOSS_HP_BUDGET_PX)) / self.boss_peak_hp;
-                    if hp_px > self.boss_hp_progress_px {
-                        self.boss_hp_progress_px = hp_px;
+                enc.prev_hp = Some(hits_left);
+                if enc.peak_hp > 0 {
+                    let dealt = enc.peak_hp.saturating_sub(hits_left);
+                    let hp_px = (dealt.saturating_mul(SMB2_BOSS_HP_BUDGET_PX)) / enc.peak_hp;
+                    if hp_px > enc.hp_progress_px {
+                        enc.hp_progress_px = hp_px;
                     }
                 }
-            } else {
-                if self.boss_prev_hp.is_some_and(|prev| prev > 0) && ram[ADDR_BOSS_BEATEN] != 0 {
+                if hits_left == 0 && enc.beaten_bonus_px < SMB2_BOSS_BEATEN_PX {
+                    enc.hp_progress_px = SMB2_BOSS_HP_BUDGET_PX;
+                    enc.beaten_bonus_px = SMB2_BOSS_BEATEN_PX;
                     verified_milestone_event = true;
                 }
-                self.boss_prev_hp = Some(0);
             }
 
-            let mut boss_px = self.boss_hp_progress_px;
-            if ram[ADDR_BOSS_BEATEN] != 0 {
-                if self.boss_progress_px < SMB2_BOSS_BEATEN_PX {
+            // Credit completed prior boss encounters in this area (e.g. boss defeated
+            // and `BossBeaten` set, or Fryguy `0x2a` finished splitting into `0x2b`).
+            let boss_beaten_flag = ram[ADDR_BOSS_BEATEN] != 0;
+            for enc in &mut self.boss_encounters {
+                if enc.area != area {
+                    continue;
+                }
+                let is_currently_active = active_boss.is_some_and(|(bt, _)| bt == enc.boss_type);
+                if is_currently_active {
+                    continue;
+                }
+                if enc.boss_type == 0x2a && active_boss.is_some_and(|(bt, _)| bt == 0x2b) {
+                    if enc.hp_progress_px < SMB2_BOSS_HP_BUDGET_PX {
+                        enc.hp_progress_px = SMB2_BOSS_HP_BUDGET_PX;
+                        verified_milestone_event = true;
+                    }
+                    enc.prev_hp = Some(0);
+                } else if boss_beaten_flag && enc.beaten_bonus_px < SMB2_BOSS_BEATEN_PX {
+                    enc.hp_progress_px = SMB2_BOSS_HP_BUDGET_PX;
+                    enc.beaten_bonus_px = SMB2_BOSS_BEATEN_PX;
+                    enc.prev_hp = Some(0);
                     verified_milestone_event = true;
                 }
-                boss_px = boss_px.max(SMB2_BOSS_BEATEN_PX);
             }
-            if ram[ADDR_CRYSTAL_HAWKMOUTH_OPEN] > 0 {
-                if self.boss_progress_px < SMB2_CRYSTAL_GRABBED_PX {
-                    verified_milestone_event = true;
-                }
-                boss_px = boss_px.max(SMB2_CRYSTAL_GRABBED_PX);
-            }
-            if boss_px > self.boss_progress_px {
-                self.boss_progress_px = boss_px;
+
+            // Separate crystal/hawkmouth objective (never blocks subsequent World Boss HP credit).
+            if ram[ADDR_CRYSTAL_HAWKMOUTH_OPEN] > 0
+                && self.crystal_progress_px < SMB2_CRYSTAL_GRABBED_PX
+            {
+                self.crystal_progress_px = SMB2_CRYSTAL_GRABBED_PX;
+                verified_milestone_event = true;
             }
 
             let current_stage_progress = self.current_stage_progress_px();
@@ -1690,20 +1892,11 @@ impl NesGameAdapter for Smb2Adapter {
         if Self::is_ram_gameplay_active(ram) || self.pattern.stages_to_clear() <= 1 {
             return None;
         }
-        // Auto-advance inter-stage Bonus Chance slot machine.
-        if ram[ADDR_GAME_MILESTONE] == 1 && ram[ADDR_GAME_MODE] == GAME_MODE_BONUS_CHANCE {
-            let press = if (tick & 7) < 2 {
-                ControllerButtons::A
-            } else {
-                ControllerButtons::NONE
-            };
-            return Some(press);
+        if ram[ADDR_GAME_MILESTONE] != 1 {
+            return None;
         }
         // Auto-confirm the episode's deterministic character on inter-stage Character Select.
-        if ram[ADDR_GAME_MILESTONE] == 1
-            && ram[ADDR_STACK100] == STACK100_MENU
-            && ram[ADDR_MUSIC_PLAYING_1] == MUSIC1_CHAR_SELECT
-        {
+        if ram[ADDR_STACK100] == STACK100_MENU && ram[ADDR_MUSIC_PLAYING_1] == MUSIC1_CHAR_SELECT {
             if (tick & 7) < 2 {
                 if (ram[ADDR_CURRENT_CHARACTER] & 0x03) != self.target_character {
                     return Some(ControllerButtons::LEFT);
@@ -1711,6 +1904,16 @@ impl NesGameAdapter for Smb2Adapter {
                 return Some(ControllerButtons::A);
             }
             return Some(ControllerButtons::NONE);
+        }
+        // Auto-advance the post-clear Bonus Chance slot machine (even when coins were
+        // collected) using fresh A-button edges until Character Select / next stage loads.
+        if self.pending_new_level_start {
+            let press = if (tick % 10) < 2 {
+                ControllerButtons::A
+            } else {
+                ControllerButtons::NONE
+            };
+            return Some(press);
         }
         None
     }
@@ -1911,16 +2114,7 @@ impl NesGameAdapter for Smb2Adapter {
     fn tick_sample(&self, machine: &NesMachine) -> Option<CreatureTickSample> {
         let ram = machine.bus().ram();
         let (pos, vel) = Self::player_screen_origin_and_vel(ram);
-        let (player_wx, player_wy) = Self::player_world_xy(ram);
-        let goal = if let Some((gx, gy)) = self.area_primary_exit {
-            let dx = (gx - player_wx).clamp(-180, 180) as f32;
-            let dy = (gy - player_wy).clamp(-160, 160) as f32;
-            Vec2::new(pos.x + dx, pos.y - dy)
-        } else if ram[ADDR_IS_HORIZONTAL] != 0 {
-            Vec2::new(pos.x + 180.0, pos.y)
-        } else {
-            Vec2::new(pos.x, pos.y + 160.0)
-        };
+        let goal = self.scan_dynamic_goal_from_ram(ram, pos);
         Some(CreatureTickSample {
             position: pos,
             velocity: vel,

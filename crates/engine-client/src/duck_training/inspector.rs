@@ -1794,7 +1794,7 @@ impl View {
             .and_then(|ext_name| self.best_showcase.get(&ext_name))
             .map(|cached| (cached.local_rom_path.clone(), cached.rom_identity.clone()));
 
-        for (i, slot) in self.playing.iter_mut().enumerate() {
+        for i in 0..self.playing.len() {
             if !visible[i] && !paired {
                 continue;
             }
@@ -1811,7 +1811,7 @@ impl View {
             } else {
                 C3Lesion::None
             };
-            let replace = slot.as_ref().is_none_or(|p| {
+            let replace = self.playing[i].as_ref().is_none_or(|p| {
                 let can_follow = w.get_training_preview_follow()
                     && (i == 1 || (p.terminal() && !w.get_duck_replay_paused()));
                 let pinned_recorded =
@@ -1823,62 +1823,23 @@ impl View {
             });
             if replace {
                 let target_task = target.key(*side).2.task();
-                let smb_rom = if matches!(
-                    target_task,
-                    engine_common::CreatureTask::NesSmb
-                        | engine_common::CreatureTask::NesContra
-                        | engine_common::CreatureTask::NesSmb2
-                ) {
-                    let (pane_rom_path, pane_rom_identity) = if i == 1
-                        && let Some((ext_path, ext_id)) = &external_best_rom
-                    {
-                        (ext_path.clone(), ext_id.clone())
-                    } else {
-                        (local_saved_rom_path.clone(), compare_rom_identity.clone())
-                    };
-                    let cache_key = (
-                        target_task,
-                        pane_rom_path.clone(),
-                        pane_rom_identity.clone(),
-                    );
-                    let resolved = if let Some((k, res)) = &self.smb_rom_cache
-                        && *k == cache_key
-                    {
-                        res.clone()
-                    } else {
-                        let res = match target_task {
-                            engine_common::CreatureTask::NesContra => {
-                                engine_agent::nes_training::contra::resolve_rom_for_run(
-                                    None,
-                                    pane_rom_path.as_deref(),
-                                    pane_rom_identity.as_deref(),
-                                )
-                            }
-                            engine_common::CreatureTask::NesSmb2 => {
-                                engine_agent::nes_training::smb2::resolve_rom_for_run(
-                                    None,
-                                    pane_rom_path.as_deref(),
-                                    pane_rom_identity.as_deref(),
-                                )
-                            }
-                            _ => engine_agent::nes_training::smb::resolve_rom_for_run(
-                                None,
-                                pane_rom_path.as_deref(),
-                                pane_rom_identity.as_deref(),
-                            ),
-                        };
-                        self.smb_rom_cache = Some((cache_key, res.clone()));
-                        res
-                    };
-                    match resolved {
-                        Ok(img) => Some(img),
-                        Err(err) => {
-                            w.set_training_error(err.into());
-                            continue;
-                        }
-                    }
+                let (pane_rom_path, pane_rom_identity) = if i == 1
+                    && let Some((ext_path, ext_id)) = &external_best_rom
+                {
+                    (ext_path.clone(), ext_id.clone())
                 } else {
-                    None
+                    (local_saved_rom_path.clone(), compare_rom_identity.clone())
+                };
+                let smb_rom = match self.resolve_pane_external_rom(
+                    target_task,
+                    pane_rom_path.as_deref(),
+                    pane_rom_identity.as_deref(),
+                ) {
+                    Ok(img) => img,
+                    Err(err) => {
+                        w.set_training_error(err.into());
+                        continue;
+                    }
                 };
                 let is_challenge_live = matches!(target, PlaybackTarget::LiveGenome { label, .. } if label == "Challenge");
                 let created = match target {
@@ -1926,7 +1887,7 @@ impl View {
                 };
                 match created {
                     Ok(player) => {
-                        *slot = Some(player);
+                        self.playing[i] = Some(player);
                         if i == 1 && is_challenge_live {
                             self.pending_challenge_adopt = false;
                         }
@@ -2088,71 +2049,57 @@ impl View {
                 self.sync_compare_properties(w);
             } else if advance_random {
                 let case = self.roll_random_course();
-                let random_rom = if matches!(
+                let (pane_rom_path, pane_rom_identity) =
+                    if let Some((ext_path, ext_id)) = &external_best_rom {
+                        (ext_path.clone(), ext_id.clone())
+                    } else {
+                        (
+                            local_saved_rom_path.clone(),
+                            self.config.rom_identity.clone(),
+                        )
+                    };
+                match self.resolve_pane_external_rom(
                     case.task(),
-                    engine_common::CreatureTask::NesSmb
-                        | engine_common::CreatureTask::NesContra
-                        | engine_common::CreatureTask::NesSmb2
+                    pane_rom_path.as_deref(),
+                    pane_rom_identity.as_deref(),
                 ) {
-                    self.smb_rom_cache
-                        .as_ref()
-                        .filter(|((cached_task, _, _), _)| *cached_task == case.task())
-                        .and_then(|(_, res)| res.as_ref().ok().cloned())
-                        .or_else(|| match case.task() {
-                            engine_common::CreatureTask::NesContra => {
-                                engine_agent::nes_training::contra::resolve_rom_for_run(
-                                    None,
-                                    local_saved_rom_path.as_deref(),
-                                    self.config.rom_identity.as_deref(),
-                                )
-                                .ok()
+                    Ok(random_rom) => {
+                        if let Some((cached, label)) = self.active_best_cached() {
+                            if let Ok(next_player) = Playback::new_live_with_rom(
+                                format!("Random · {}", short_label(&label)),
+                                cached.champion_gen,
+                                Arc::clone(&cached.genome),
+                                case,
+                                C3Lesion::None,
+                                Arc::clone(&self.inspect_active),
+                                random_rom,
+                            ) {
+                                self.playing[1] = Some(next_player);
+                            } else if let Some(player) = &mut self.playing[1] {
+                                player.reset();
                             }
-                            engine_common::CreatureTask::NesSmb2 => {
-                                engine_agent::nes_training::smb2::resolve_rom_for_run(
-                                    None,
-                                    local_saved_rom_path.as_deref(),
-                                    self.config.rom_identity.as_deref(),
-                                )
-                                .ok()
-                            }
-                            _ => engine_agent::nes_training::smb::resolve_rom_for_run(
-                                None,
-                                local_saved_rom_path.as_deref(),
-                                self.config.rom_identity.as_deref(),
+                        } else if let Ok((champ_gen, champ_genome)) = self.load_current_champion()
+                            && let Ok(next_player) = Playback::new_live_with_rom(
+                                "Random".into(),
+                                champ_gen,
+                                champ_genome,
+                                case,
+                                C3Lesion::None,
+                                Arc::clone(&self.inspect_active),
+                                random_rom,
                             )
-                            .ok(),
-                        })
-                } else {
-                    None
-                };
-                if let Some((cached, label)) = self.active_best_cached() {
-                    if let Ok(next_player) = Playback::new_live_with_rom(
-                        format!("Random · {}", short_label(&label)),
-                        cached.champion_gen,
-                        Arc::clone(&cached.genome),
-                        case,
-                        C3Lesion::None,
-                        Arc::clone(&self.inspect_active),
-                        random_rom,
-                    ) {
-                        self.playing[1] = Some(next_player);
-                    } else if let Some(player) = &mut self.playing[1] {
-                        player.reset();
+                        {
+                            self.playing[1] = Some(next_player);
+                        } else if let Some(player) = &mut self.playing[1] {
+                            player.reset();
+                        }
                     }
-                } else if let Ok((champ_gen, champ_genome)) = self.load_current_champion()
-                    && let Ok(next_player) = Playback::new_live_with_rom(
-                        "Random".into(),
-                        champ_gen,
-                        champ_genome,
-                        case,
-                        C3Lesion::None,
-                        Arc::clone(&self.inspect_active),
-                        random_rom,
-                    )
-                {
-                    self.playing[1] = Some(next_player);
-                } else if let Some(player) = &mut self.playing[1] {
-                    player.reset();
+                    Err(err) => {
+                        w.set_training_error(err.into());
+                        if let Some(player) = &mut self.playing[1] {
+                            player.reset();
+                        }
+                    }
                 }
             }
             self.fraction += elapsed.as_secs_f64() * speed * 60.;
@@ -2290,6 +2237,57 @@ impl View {
             }
         }
         self.sync_pane_tasks(w);
+    }
+
+    fn resolve_pane_external_rom(
+        &mut self,
+        task: engine_common::CreatureTask,
+        rom_path: Option<&std::path::Path>,
+        rom_identity: Option<&str>,
+    ) -> Result<Option<Arc<engine_nes::CartridgeImage>>, String> {
+        if !matches!(
+            task,
+            engine_common::CreatureTask::NesSmb
+                | engine_common::CreatureTask::NesContra
+                | engine_common::CreatureTask::NesSmb2
+        ) {
+            return Ok(None);
+        }
+        let cache_key = (
+            task,
+            rom_path.map(PathBuf::from),
+            rom_identity.map(str::to_owned),
+        );
+        let resolved = if let Some((k, res)) = &self.smb_rom_cache
+            && *k == cache_key
+        {
+            res.clone()
+        } else {
+            let res = match task {
+                engine_common::CreatureTask::NesContra => {
+                    engine_agent::nes_training::contra::resolve_rom_for_run(
+                        None,
+                        rom_path,
+                        rom_identity,
+                    )
+                }
+                engine_common::CreatureTask::NesSmb2 => {
+                    engine_agent::nes_training::smb2::resolve_rom_for_run(
+                        None,
+                        rom_path,
+                        rom_identity,
+                    )
+                }
+                _ => engine_agent::nes_training::smb::resolve_rom_for_run(
+                    None,
+                    rom_path,
+                    rom_identity,
+                ),
+            };
+            self.smb_rom_cache = Some((cache_key, res.clone()));
+            res
+        };
+        resolved.map(Some)
     }
 }
 

@@ -275,8 +275,20 @@ impl Decision {
                 0.0,
             ],
             CreatureAction::Smb2(c) => [
-                f32::from(c.move_x_milli) / 1000.0,
-                f32::from(c.move_y_milli) / 1000.0,
+                if c.move_x_milli > 250 {
+                    1.0
+                } else if c.move_x_milli < -250 {
+                    -1.0
+                } else {
+                    0.0
+                },
+                if c.move_y_milli > 250 {
+                    1.0
+                } else if c.move_y_milli < -250 {
+                    -1.0
+                } else {
+                    0.0
+                },
                 f32::from(u8::from(c.jump)),
                 f32::from(u8::from(c.action)),
                 0.0,
@@ -305,10 +317,8 @@ impl Decision {
         (0..count)
             .map(|n| {
                 let rising = (n == rising_slot && self.jump_rising)
-                    || (matches!(
-                        self.task,
-                        CreatureTask::NesContra | CreatureTask::NesSmb2
-                    ) && n == 3
+                    || (matches!(self.task, CreatureTask::NesContra | CreatureTask::NesSmb2)
+                        && n == 3
                         && self.fire_rising);
                 let unused = self.task == CreatureTask::NesFalling && n >= 2;
                 crate::DuckOutput {

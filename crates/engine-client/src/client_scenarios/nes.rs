@@ -324,6 +324,7 @@ impl LiveSmb2Brain {
             self.prev_lives = lives;
         }
         let prg_ram = machine.bus().cartridge().prg_ram();
+        self.adapter.sync_live_area_from_ram(ram, prg_ram);
         if self
             .adapter
             .encode_ram_into(

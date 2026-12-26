@@ -2858,8 +2858,18 @@ fn smb2_tile_lookup_solidness_and_16_scroll_phases_cover_horiz_vert_and_subspace
     assert!(smb2_is_tile_solid_top(0xca)); // group 3 top-only platform
     assert!(!smb2_is_tile_solid_all(0xca));
     assert!(smb2_is_tile_solid_all(0xd5)); // group 3 solid all sides
-    assert!(smb2_is_tile_climbable(0x80)); // vine/ladder
-    assert!(!smb2_is_tile_climbable(0x00));
+
+    // Exact 10-entry US NTSC ClimbableTiles membership across all 256 tiles (no `$C1`).
+    let expected_climbable = [
+        0x07_u8, 0x17, 0x80, 0x81, 0x94, 0x95, 0xc2, 0xc3, 0xc4, 0xd4,
+    ];
+    let actual_climbable: Vec<u8> = (0..=255_u8)
+        .filter(|&t| smb2_is_tile_climbable(t))
+        .collect();
+    assert_eq!(
+        actual_climbable, expected_climbable,
+        "ClimbableTiles must match the exact 10-entry US NTSC ROM table"
+    );
 
     // 2. Horizontal PRG-RAM tilemap lookup (`page * 240 + row * 16 + col`).
     let mut ram = [0_u8; 2048];
@@ -3116,7 +3126,18 @@ fn smb2_progress_tracks_areas_anti_bounce_boss_x3_non_early_clear_and_warp_disal
         "re-entering and re-walking already-visited areas must not farm area bonuses or travel progress"
     );
 
-    // On 1-3, Birdo's HawkmouthClosing (`$04B4 = 1`) leads to Mouser, NOT stage clear!
+    // On 1-3, Birdo defeat + Crystal pickup (`$04B5 > 0`) + HawkmouthClosing (`$04B4 = 1`)
+    // leads into Mouser's World Boss room, NOT stage clear, and MUST NOT suppress Mouser HP credit!
+    ram[0x0051] = 1;
+    ram[0x0090] = 0x1c; // Enemy_Birdo
+    ram[0x0465] = 2;
+    let _ = adapter.update_from_ram(&ram, &prg_ram, 150);
+    ram[0x0465] = 0;
+    let _ = adapter.update_from_ram(&ram, &prg_ram, 160);
+    ram[0x0051] = 0;
+    ram[0x04b8] = 1; // BossBeaten (Birdo)
+    ram[0x04b5] = 16; // Crystal grabbed / Hawkmouth open
+    let _ = adapter.update_from_ram(&ram, &prg_ram, 180);
     ram[0x04b4] = 1; // HawkmouthClosing
     ram[0x0627] = 1; // DoAreaTransition
     let p_hawk = adapter.update_from_ram(&ram, &prg_ram, 200);
@@ -3125,14 +3146,20 @@ fn smb2_progress_tracks_areas_anti_bounce_boss_x3_non_early_clear_and_warp_disal
         "X-3 Birdo Hawkmouth transition into World Boss room must NOT early-clear"
     );
 
-    // Enter Mouser boss room (Area 2) and deal hits over >stall_ticks: must advance & not stall.
+    // Enter Mouser boss room (Area 2) AFTER grabbing the crystal and deal hits over >stall_ticks:
+    // every single hit must strictly advance progress (crystal must not mask World Boss credit).
     ram[0x04b4] = 0;
+    ram[0x04b5] = 0;
+    ram[0x04b8] = 0;
     ram[0x0627] = 0;
     ram[0x0532] = 2;
     ram[0x0051] = 1; // Alive
     ram[0x0090] = 0x1d; // Enemy_Mouser boss
     ram[0x0465] = 2; // 3 hits remaining (2 -> 1 -> 0 -> dead)
-    let p_boss0 = adapter.update_from_ram(&ram, &prg_ram, 250);
+    let mut prev_prog = {
+        let p = adapter.update_from_ram(&ram, &prg_ram, 250);
+        (p.crossings, p.crossing_milli)
+    };
     let mut tick = 250_u64;
     for hp in [1_u8, 0] {
         for _ in 0..250 {
@@ -3143,33 +3170,202 @@ fn smb2_progress_tracks_areas_anti_bounce_boss_x3_non_early_clear_and_warp_disal
         tick += 1;
         ram[0x0465] = hp;
         let hit = adapter.update_from_ram(&ram, &prg_ram, tick);
+        let cur_prog = (hit.crossings, hit.crossing_milli);
         assert!(
-            (hit.crossings, hit.crossing_milli) > (p_boss0.crossings, p_boss0.crossing_milli),
-            "boss HP drop must advance progress"
+            cur_prog > prev_prog,
+            "Mouser HP drop to {hp} after Crystal pickup must strictly advance progress ({prev_prog:?} -> {cur_prog:?})"
         );
+        prev_prog = cur_prog;
     }
 
-    // True stage clear enters BonusChance (`GameMode == 3`).
+    // Defeating Mouser awards the boss-beaten bonus, and true stage clear increments durable
+    // `CharacterLevelsCompleted` (`$062D..$0630`) even when transient `GameMode` is already 0!
+    ram[0x0051] = 0;
     ram[0x04b8] = 1; // BossBeaten
-    ram[0x04ec] = 3; // GAME_MODE_BONUS_CHANCE
+    let p_mouser_dead = adapter.update_from_ram(&ram, &prg_ram, tick + 10);
+    assert!(
+        (p_mouser_dead.crossings, p_mouser_dead.crossing_milli) > prev_prog,
+        "Mouser defeat must advance progress"
+    );
+    ram[0x04ec] = 0; // GameMode already cleared within the frame!
+    ram[0x062d] = 1; // CharacterLevelsCompleted[Mario] incremented by EndOfLevel
     let cleared = adapter.update_from_ram(&ram, &prg_ram, tick + 20);
-    assert_eq!(cleared.outcome, Some(ClockDuckOutcome::Exited));
+    assert_eq!(
+        cleared.outcome,
+        Some(ClockDuckOutcome::Exited),
+        "durable CharacterLevelsCompleted increment must credit stage clear even with GameMode==0"
+    );
 
-    // Warp Jar (`GameMode == 4`) must be disallowed (`TimedOut`, never `Exited`).
+    // Warp Jar disallow: (a) persistent jar descent (`PlayerState==4 && InJarType==0`) terminates
+    // immediately as TimedOut, and (b) an unexpected level jump without clear evidence also does.
     let mut warp_ram = [0_u8; 2048];
     warp_ram[0x06f3] = 1;
     warp_ram[0x0100] = 0xc0;
     warp_ram[0x04ae] = 1;
     warp_ram[0x04ed] = 2;
-    warp_ram[0x0531] = 2;
+    warp_ram[0x0531] = 1; // 1-2
     let mut warp_adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2World1);
     warp_adapter.reset_from_ram(&warp_ram, &prg_ram);
-    warp_ram[0x04ec] = 4; // GAME_MODE_WARP
-    let warped = warp_adapter.update_from_ram(&warp_ram, &prg_ram, 50);
+    warp_ram[0x0050] = 4; // PlayerState_GoingDownJar
+    warp_ram[0x04ee] = 0; // InJarType == 0 (Warp Jar)
+    let warped_jar = warp_adapter.update_from_ram(&warp_ram, &prg_ram, 50);
     assert_eq!(
-        warped.outcome,
+        warped_jar.outcome,
         Some(ClockDuckOutcome::TimedOut),
-        "entering a Warp Jar must terminate as TimedOut rather than crediting a clear"
+        "entering a Warp Jar (`PlayerState==4 && InJarType==0`) must terminate as TimedOut"
+    );
+
+    let mut jump_ram = [0_u8; 2048];
+    jump_ram[0x06f3] = 1;
+    jump_ram[0x0100] = 0xc0;
+    jump_ram[0x04ae] = 1;
+    jump_ram[0x04ed] = 2;
+    jump_ram[0x0531] = 1; // 1-2
+    let mut jump_adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2World1);
+    jump_adapter.reset_from_ram(&jump_ram, &prg_ram);
+    jump_ram[0x0531] = 9; // warped directly to 4-1 without CharacterLevelsCompleted advancing!
+    let warped_jump = jump_adapter.update_from_ram(&jump_ram, &prg_ram, 60);
+    assert_eq!(
+        warped_jump.outcome,
+        Some(ClockDuckOutcome::TimedOut),
+        "unexpected level change without verified clear evidence must terminate as TimedOut"
+    );
+}
+
+#[test]
+fn smb2_fryguy_split_and_wart_hp_and_live_area_refresh_and_dynamic_goal_work() {
+    let prg_ram = [0_u8; 8192];
+
+    // 1. Fryguy (`0x2A` main -> `0x2B` 4 split flames): every single hit on main Fryguy AND
+    //    every single extinguished split flame (`$04F8`: 3 -> 2 -> 1 -> 0 -> dead) must advance
+    //    progress without double-counting the 4 `0x2B` sprites alongside `$04F8`.
+    let mut ram = [0_u8; 2048];
+    ram[0x06f3] = 1;
+    ram[0x0100] = 0xc0;
+    ram[0x04ae] = 1;
+    ram[0x04ed] = 2;
+    ram[0x0531] = 11; // 4-3
+    ram[0x0532] = 4;
+    ram[0x0051] = 1;
+    ram[0x0090] = 0x2a; // Enemy_Fryguy main
+    ram[0x0465] = 4; // 5 hits remaining (4..=0)
+    let mut fry_adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2Ice);
+    fry_adapter.reset_from_ram(&ram, &prg_ram);
+    let mut prev = {
+        let p = fry_adapter.update_from_ram(&ram, &prg_ram, 10);
+        (p.crossings, p.crossing_milli)
+    };
+    for (step, hp) in [3_u8, 2, 1, 0].into_iter().enumerate() {
+        ram[0x0465] = hp;
+        let p = fry_adapter.update_from_ram(&ram, &prg_ram, 20 + step as u64 * 10);
+        let cur = (p.crossings, p.crossing_milli);
+        assert!(cur > prev, "Fryguy main HP {hp} must advance progress");
+        prev = cur;
+    }
+    // Split into 4 `FryguySplit` (`0x2B`) sprites with EnemyHP=0 and `FryguySplitFlames` (`$04F8`) = 3.
+    for slot in 0..4 {
+        ram[0x0051 + slot] = 1;
+        ram[0x0090 + slot] = 0x2b;
+        ram[0x0465 + slot] = 0;
+    }
+    ram[0x04f8] = 3; // 4 flames remaining (`3 + 1`)
+    let p_split = fry_adapter.update_from_ram(&ram, &prg_ram, 80);
+    let cur = (p_split.crossings, p_split.crossing_milli);
+    assert!(
+        cur > prev,
+        "completing Fryguy main phase into split must advance progress"
+    );
+    prev = cur;
+    for (idx, rem_flames) in [2_u8, 1, 0].into_iter().enumerate() {
+        ram[0x0051 + idx] = 0; // flame extinguished
+        ram[0x04f8] = rem_flames;
+        let p = fry_adapter.update_from_ram(&ram, &prg_ram, 100 + idx as u64 * 20);
+        let cur = (p.crossings, p.crossing_milli);
+        assert!(
+            cur > prev,
+            "extinguishing Fryguy split flame (FryguySplitFlames={rem_flames}) must strictly advance progress ({prev:?} -> {cur:?})"
+        );
+        prev = cur;
+    }
+
+    // 2. Wart (`0x2C`): native initial `EnemyHP = 6`, dies when `EnemyHP == 0`.
+    let mut wart_ram = [0_u8; 2048];
+    wart_ram[0x06f3] = 1;
+    wart_ram[0x0100] = 0xc0;
+    wart_ram[0x04ae] = 1;
+    wart_ram[0x04ed] = 2;
+    wart_ram[0x0531] = 19; // 7-2
+    wart_ram[0x0532] = 5;
+    wart_ram[0x0051] = 1;
+    wart_ram[0x0090] = 0x2c; // Enemy_Wart
+    wart_ram[0x0465] = 6;
+    let mut wart_adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2LateGame);
+    wart_adapter.reset_from_ram(&wart_ram, &prg_ram);
+    let mut w_prev = {
+        let p = wart_adapter.update_from_ram(&wart_ram, &prg_ram, 10);
+        (p.crossings, p.crossing_milli)
+    };
+    for hp in (0..6_u8).rev() {
+        wart_ram[0x0465] = hp;
+        let p = wart_adapter.update_from_ram(&wart_ram, &prg_ram, 20 + u64::from(6 - hp) * 10);
+        let cur = (p.crossings, p.crossing_milli);
+        assert!(
+            cur > w_prev,
+            "Wart HP drop to {hp} must strictly advance progress ({w_prev:?} -> {cur:?})"
+        );
+        w_prev = cur;
+    }
+
+    // 3. `sync_live_area_from_ram` updates area exits cleanly for live play (N1).
+    let mut live_ram = [0_u8; 2048];
+    let mut live_prg = [0_u8; 8192];
+    live_ram[0x06f3] = 1;
+    live_ram[0x0100] = 0xc0;
+    live_ram[0x04ae] = 1;
+    live_ram[0x00ec] = 1;
+    live_ram[0x053f] = 1;
+    live_ram[0x0532] = 0; // Area 0: door on the left (col 1, x=24)
+    live_ram[0x0028] = 160;
+    live_ram[0x0032] = 160;
+    live_ram[0x0428] = 160;
+    live_ram[0x042b] = 160;
+    live_ram[0x04c2] = 0x1f;
+    live_ram[0x054c] = 0xb4_u8;
+    live_ram[0x0557] = 0x18;
+    live_prg[10 * 16 + 1] = 0x51; // door to the left of player
+    let mut live_adapter = Smb2Adapter::new(NesSmb2CoursePattern::Smb2_1_1);
+    live_adapter.reset_from_ram(&live_ram, &live_prg);
+    let mut obs_a0 = CreatureObservation::default();
+    live_adapter
+        .encode_ram_into(
+            &live_ram,
+            &live_prg,
+            1,
+            Smb2Controls::default(),
+            &mut obs_a0,
+        )
+        .unwrap();
+    assert!(obs_a0.self_goal[0] < 0.0, "Area 0 door is to the left");
+
+    // Transition to Area 1 where the door is to the right (page 1 col 12, x=456).
+    live_prg.fill(0);
+    live_prg[240 + 10 * 16 + 12] = 0x51;
+    live_ram[0x0532] = 1;
+    live_adapter.sync_live_area_from_ram(&live_ram, &live_prg);
+    let mut obs_a1 = CreatureObservation::default();
+    live_adapter
+        .encode_ram_into(
+            &live_ram,
+            &live_prg,
+            2,
+            Smb2Controls::default(),
+            &mut obs_a1,
+        )
+        .unwrap();
+    assert!(
+        obs_a1.self_goal[0] > 0.0,
+        "sync_live_area_from_ram must refresh goal to point right in Area 1 (got {})",
+        obs_a1.self_goal[0]
     );
 }
 
@@ -3289,6 +3485,40 @@ fn smb2_progress_percent_is_order_invariant_and_accounts_for_review_slots() {
         (t9_pct - 50.0).abs() < 0.1,
         "T9 Full Game with 287.875/575.75 expected legs should report 50%, got {t9_pct:.2}%"
     );
+
+    // Tier 1 with cases=8 and cases=32 (multiple review slots -> all review Tier 0):
+    // every slot is 1 stage (7 legs), so 50% of 7*cases must report exactly 50% (N4 regression).
+    for cases in [8_usize, 32] {
+        let half_legs = 3.5 * cases as f64;
+        let smb2_t1 = continuous_progress_percent_from_terms(
+            CreatureTask::NesSmb2,
+            cases,
+            Some(1),
+            &[CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2_1_2)],
+            true,
+            [0.0, half_legs, 0.0, 0.0, 0.0, 1200.0],
+            0.95,
+        );
+        assert!(
+            (smb2_t1 - 50.0).abs() < 0.1,
+            "SMB2 Tier 1 with cases={cases} and half legs must report 50%, got {smb2_t1:.2}%"
+        );
+        let contra_t1 = continuous_progress_percent_from_terms(
+            CreatureTask::NesContra,
+            cases,
+            Some(1),
+            &[CoursePattern::NesContra(
+                NesContraCoursePattern::ContraStage2,
+            )],
+            true,
+            [0.0, half_legs, 0.0, 0.0, 0.0, 1200.0],
+            0.95,
+        );
+        assert!(
+            (contra_t1 - 50.0).abs() < 0.1,
+            "Contra Tier 1 with cases={cases} and half legs must report 50%, got {contra_t1:.2}%"
+        );
+    }
 }
 
 #[test]
@@ -3413,6 +3643,136 @@ fn smb2_real_rom_boots_all_20_stages_and_4_characters_and_trains_cleanly() {
             last_prog.crossings,
             last_prog.crossing_milli,
             last_prog.outcome,
+        );
+    }
+
+    // Real-ROM transition regressions (B1/B2/B3/N5):
+    // 1. Single-stage 1-1 native EndOfLevel (transient GameMode==3 cleared mid-frame) -> Exited!
+    {
+        let case = NesSmb2Case::seeded(1, NesSmb2CoursePattern::Smb2_1_1, false);
+        let mut ep = NesEpisode::new_smb2_with_rom(
+            case,
+            EpisodeDriver::External,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        ep.machine_mut().bus_mut().ram_mut()[0x04ec] = 3; // trigger native EndOfLevel
+        let mut outcome = None;
+        for _ in 0..30 {
+            let p = ep.step_headless_action(CreatureAction::Smb2(Smb2Controls::default()));
+            if p.outcome.is_some() {
+                outcome = p.outcome;
+                break;
+            }
+        }
+        assert_eq!(
+            outcome,
+            Some(ClockDuckOutcome::Exited),
+            "B1 regression: single-stage 1-1 native EndOfLevel must return Exited"
+        );
+    }
+
+    // 2. Multi-stage World 1 with 1 Bonus Chance coin (`$062B = 1`): native EndOfLevel must
+    //    auto-spin & stop the Bonus Chance reels via menu_override_buttons, select the hero
+    //    on Character Select, and land cleanly in active 1-2 gameplay!
+    {
+        let case = NesSmb2Case::seeded(1, NesSmb2CoursePattern::Smb2World1, false);
+        let mut ep = NesEpisode::new_smb2_with_rom(
+            case,
+            EpisodeDriver::External,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        {
+            let ram = ep.machine_mut().bus_mut().ram_mut();
+            let page = usize::from(ram[0x0535]);
+            ram[0x051d + page * 2] = 1; // AreaPointersByPage: exit to Level 1-2 (like boss room)
+            ram[0x051e + page * 2] = 0; // Area 0, entry page 0
+            ram[0x062b] = 1; // 1 SlotMachineCoin
+            ram[0x04ec] = 3; // trigger native EndOfLevel -> Bonus Chance
+        }
+        let mut reached_1_2 = false;
+        for _ in 0..900 {
+            let p = ep.step_headless_action(CreatureAction::Smb2(Smb2Controls::default()));
+            assert_eq!(
+                p.outcome, None,
+                "World 1 post-clear Bonus Chance transition must not terminate prematurely"
+            );
+            if ep.controls_active() && ep.machine().bus().ram()[0x0531] == 1 {
+                reached_1_2 = true;
+                break;
+            }
+        }
+        assert!(
+            reached_1_2,
+            "B3 regression: World 1 with 1 Bonus Chance coin must advance through Bonus Chance + Character Select into active 1-2 (got level={} coins={} active={})",
+            ep.machine().bus().ram()[0x0531],
+            ep.machine().bus().ram()[0x062b],
+            ep.controls_active(),
+        );
+    }
+
+    // 3. Real-ROM Warp (`GameMode = 4` -> native DoWorldWarp): must terminate as TimedOut!
+    {
+        let case = NesSmb2Case::seeded(1, NesSmb2CoursePattern::Smb2World1, false);
+        let mut ep = NesEpisode::new_smb2_with_rom(
+            case,
+            EpisodeDriver::External,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        ep.machine_mut().bus_mut().ram_mut()[0x04ec] = 4; // trigger native DoWorldWarp
+        let mut outcome = None;
+        for _ in 0..30 {
+            let p = ep.step_headless_action(CreatureAction::Smb2(Smb2Controls::default()));
+            if p.outcome.is_some() {
+                outcome = p.outcome;
+                break;
+            }
+        }
+        assert_eq!(
+            outcome,
+            Some(ClockDuckOutcome::TimedOut),
+            "B2 regression: native DoWorldWarp must terminate immediately as TimedOut"
+        );
+    }
+
+    // 4. `tick_sample().goal` matches `encode_ram_into`'s dynamic boss goal (N5).
+    {
+        let case = NesSmb2Case::seeded(1, NesSmb2CoursePattern::Smb2_1_1, false);
+        let mut ep = NesEpisode::new_smb2_with_rom(
+            case,
+            EpisodeDriver::External,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        {
+            let ram = ep.machine_mut().bus_mut().ram_mut();
+            let px = ram[0x0428];
+            let py = ram[0x042b];
+            let cx = (i32::from(ram[0x04be]) << 8) | i32::from(ram[0x04c0]);
+            let cy = (i32::from(ram[0x00ca] as i8) << 8) | i32::from(ram[0x00cb]);
+            let bx = cx + i32::from(px.saturating_sub(48));
+            let by = cy + i32::from(py);
+            ram[0x0051] = 1; // slot 0 alive
+            ram[0x0090] = 0x1c; // Birdo to the left of player
+            ram[0x0015] = ((bx >> 8) & 0xff) as u8;
+            ram[0x0029] = (bx & 0xff) as u8;
+            ram[0x001f] = ((by >> 8) & 0xff) as u8;
+            ram[0x0033] = (by & 0xff) as u8;
+        }
+        let mut obs = CreatureObservation::default();
+        ep.observation_into(&mut obs).unwrap();
+        let sample = ep.tick_sample().unwrap();
+        assert!(
+            obs.self_goal[0] < 0.0 && (sample.goal.x - sample.position.x) < 0.0,
+            "N5 regression: tick_sample goal ({:?}) must match dynamic observation goal X ({})",
+            sample.goal - sample.position,
+            obs.self_goal[0]
         );
     }
 

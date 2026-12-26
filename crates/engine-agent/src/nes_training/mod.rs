@@ -425,6 +425,11 @@ impl NesEpisode {
     pub fn machine(&self) -> &NesMachine {
         self.machine.as_ref().expect("machine present until drop")
     }
+
+    #[cfg(test)]
+    pub(crate) fn machine_mut(&mut self) -> &mut NesMachine {
+        self.machine.as_mut().expect("machine present until drop")
+    }
 }
 
 #[cfg(test)]

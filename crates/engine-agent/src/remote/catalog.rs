@@ -446,18 +446,17 @@ fn expected_legs_per_visit_for_batch(
             };
             let primary_slots = cases - review_slots;
             let mut total_legs = primary_slots as f64 * tier_legs(active_tier);
-            if review_slots >= 2 {
+            if active_tier == 1 {
+                total_legs += review_slots as f64 * tier_legs(0);
+            } else if review_slots >= 2 {
                 total_legs += tier_legs(active_tier - 1);
-                let earlier = usize::from(active_tier - 1);
-                if earlier > 0 {
-                    let mean_earlier: f64 =
-                        (0..(active_tier - 1)).map(tier_legs).sum::<f64>() / earlier as f64;
-                    total_legs += (review_slots - 1) as f64 * mean_earlier;
-                }
+                let mean_earlier: f64 =
+                    (0..(active_tier - 1)).map(tier_legs).sum::<f64>() / f64::from(active_tier - 1);
+                total_legs += (review_slots - 1) as f64 * mean_earlier;
             } else {
                 let mean_earlier: f64 =
                     (0..active_tier).map(tier_legs).sum::<f64>() / f64::from(active_tier);
-                total_legs += mean_earlier;
+                total_legs += review_slots as f64 * mean_earlier;
             }
             total_legs / cases as f64
         }
@@ -509,18 +508,17 @@ fn expected_legs_per_visit_for_batch(
             };
             let primary_slots = cases - review_slots;
             let mut total_legs = primary_slots as f64 * tier_legs(active_tier);
-            if review_slots >= 2 {
+            if active_tier == 1 {
+                total_legs += review_slots as f64 * tier_legs(0);
+            } else if review_slots >= 2 {
                 total_legs += tier_legs(active_tier - 1);
-                let earlier = usize::from(active_tier - 1);
-                if earlier > 0 {
-                    let mean_earlier: f64 =
-                        (0..(active_tier - 1)).map(tier_legs).sum::<f64>() / earlier as f64;
-                    total_legs += (review_slots - 1) as f64 * mean_earlier;
-                }
+                let mean_earlier: f64 =
+                    (0..(active_tier - 1)).map(tier_legs).sum::<f64>() / f64::from(active_tier - 1);
+                total_legs += (review_slots - 1) as f64 * mean_earlier;
             } else {
                 let mean_earlier: f64 =
                     (0..active_tier).map(tier_legs).sum::<f64>() / f64::from(active_tier);
-                total_legs += mean_earlier;
+                total_legs += review_slots as f64 * mean_earlier;
             }
             total_legs / cases as f64
         }
