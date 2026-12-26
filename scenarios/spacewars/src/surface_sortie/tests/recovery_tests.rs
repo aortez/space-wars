@@ -703,3 +703,21 @@ fn pod_access_still_checks_vehicle_ownership() {
     state.world.ships[0].owner_id = 0;
     assert_eq!(state.try_transfer(0), TransferResult::Exited);
 }
+
+#[test]
+fn atmosphere_follows_the_rebuilt_hull_while_the_pilot_remains_outside() {
+    let mut state = stranded();
+    state.world.atmospheres =
+        vec![crate::atmosphere::Profile::Thick; state.planets().len()].into_boxed_slice();
+    idle(&mut state, 1);
+    let before = state.last_step_metrics().drag;
+    assert!(before.in_air >= 1 && before.rejected == 0, "{before:?}");
+    state.update_recovery(Duration::from_secs(8));
+    assert!(state.vehicle_available(0));
+    idle(&mut state, 1);
+    let after = state.last_step_metrics().drag;
+    assert_eq!(after.candidates, before.candidates + 1);
+    assert_eq!(after.rejected, 0);
+    assert_eq!(state.location(0), PilotLocation::OnFoot);
+    assert_eq!(state.world.ships[0].life, state.world.ships[0].life_max);
+}

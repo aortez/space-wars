@@ -999,6 +999,7 @@ fn show_launcher(
     window.set_launcher_loose_dirt(settings.material_combat.loose_dirt);
     window.set_launcher_dirt_mode(settings.material_combat.dirt_mode.label().into());
     window.set_launcher_match_water(settings.material_combat.water);
+    window.set_launcher_match_atmospheres(settings.spacewars_match.atmospheres);
     let asteroids = settings.material_combat.asteroids.normalized();
     window.set_launcher_combat_asteroid_interval(SharedString::from(
         if asteroids.interval_seconds == 0 {
@@ -2268,6 +2269,9 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
             )
             .into(),
         ),
+        "launcher.settings.match.atmospheres" => {
+            window.set_launcher_match_atmospheres(!window.get_launcher_match_atmospheres());
+        }
         "launcher.settings.match.water" => {
             window.set_launcher_match_water(!window.get_launcher_match_water());
         }
@@ -2981,6 +2985,7 @@ fn launcher_selections_from_window(
             time_limit_seconds: match_world::parse_length(
                 window.get_launcher_match_length().as_str(),
             )?,
+            atmospheres: window.get_launcher_match_atmospheres(),
             starfield: engine_common::Starfield::CHOICES
                 .into_iter()
                 .find(|choice| choice.label() == window.get_launcher_match_starfield().as_str())

@@ -8,6 +8,10 @@ use engine_core::{
 };
 use engine_rapier::world::drag::Air;
 
+mod live;
+pub use live::DragDiagnostics;
+pub(crate) use live::{DragCache, apply_drag};
+
 const ATMOSPHERE_SEED_SALT: u64 = 0x4149_525f_4241_4701;
 const _: () = assert!(MAX_PLANETS <= u128::BITS as usize);
 
@@ -226,6 +230,12 @@ impl SurfaceSortieState {
     /// The material match opts in after layout and spawn generation.
     pub fn enable_seeded_atmospheres(&mut self, seed: u64) {
         self.world.atmospheres = assignments(seed, self.world.planets.len());
+    }
+
+    /// Return to vacuum without rebuilding the match or changing motion.
+    pub fn disable_atmospheres(&mut self) {
+        self.world.atmospheres = Box::default();
+        self.world.drag_cache = DragCache::default();
     }
 
     pub fn atmosphere_profiles(&self) -> &[Profile] {

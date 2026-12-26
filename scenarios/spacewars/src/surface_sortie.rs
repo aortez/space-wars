@@ -78,6 +78,7 @@ pub mod rebuild_placement;
 mod recovery;
 pub mod recovery_sensors;
 mod render;
+pub use render::{ATMOSPHERE_BANDS, ATMOSPHERE_LAYER};
 pub mod return_trial;
 #[cfg(feature = "sensor-profile")]
 pub mod sensor_profile;

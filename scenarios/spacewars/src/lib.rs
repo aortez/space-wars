@@ -555,6 +555,7 @@ pub struct SpacewarsState {
     pub last_step_metrics: SpacewarsStepMetrics,
     terrain: terrain::TerrainState,
     atmospheres: Box<[atmosphere::Profile]>,
+    drag_cache: atmosphere::DragCache,
     planetary_water: Option<Box<planetary_water::live::SpacewarsWater>>,
     physics: physics::SpacewarsPhysics,
     gravity_solver: GravitySolver,
@@ -600,6 +601,7 @@ pub struct SpacewarsStepMetrics {
     pub added: usize,
     pub removed: usize,
     pub gravity: GravityStepMetrics,
+    pub drag: atmosphere::DragDiagnostics,
     pub rapier: PhysicsStepMetrics,
 }
 
@@ -1426,6 +1428,7 @@ impl Scenario for SpacewarsScenario {
             physics,
             terrain: terrain::TerrainState::default(),
             atmospheres: Box::default(),
+            drag_cache: atmosphere::DragCache::default(),
             planetary_water: None,
             gravity_solver: GravitySolver::new(),
             gravity_participants: Vec::new(),
@@ -1646,6 +1649,9 @@ impl SpacewarsScenario {
             );
         }
 
+        // Include control and recoil in the air-relative velocity. Every
+        // impact observer below must see the same post-drag incoming motion.
+        let drag = atmosphere::apply_drag(state, surface_pilots, dt);
         terrain::loose::capture_impacts(state, dt);
         let shots = shots::prepare(state, dt);
         let bind_started = Instant::now();
@@ -1794,6 +1800,7 @@ impl SpacewarsScenario {
             added: lifecycle.added,
             removed: lifecycle.removed,
             gravity,
+            drag,
             rapier,
         };
         StepResult::default()

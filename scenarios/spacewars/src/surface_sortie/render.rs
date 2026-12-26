@@ -5,6 +5,11 @@ const LIGHT: RenderColor = RenderColor::rgb(0.86, 0.93, 0.97);
 const CYAN: RenderColor = RenderColor::rgb(0.25, 0.93, 0.8);
 const ORANGE: RenderColor = RenderColor::rgb(1.0, 0.58, 0.23);
 const AMBER: RenderColor = RenderColor::rgb(1.0, 0.82, 0.25);
+/// Each shell is a run of concentric disks in descending radius. The
+/// rasterizer can blend their quadratic fade in one pass. Other renderers
+/// (including remote viewers) can draw the individual primitives directly.
+pub const ATMOSPHERE_LAYER: i32 = -23;
+pub const ATMOSPHERE_BANDS: usize = 20;
 
 fn camera(state: &SurfaceSortieState, player: usize) -> Camera2 {
     super::camera::target(state, player, false).camera
@@ -57,6 +62,7 @@ pub(super) fn frame_with_storage(
             bounds
         });
     let mut frame = RenderFrame::new(camera);
+    draw_atmospheres(&mut frame, state, view);
     let mut art =
         cfg!(feature = "render-hints").then(|| state.world.terrain.render_art.borrow_mut());
     if let Some(sun) = state.world.sun {
@@ -281,6 +287,7 @@ pub(super) fn minimap_with_camera(
         render_point(Vec2::splat(radius)),
         radius * 2.08,
     ));
+    draw_atmospheres(&mut map, state, None);
     map.push_primitive(
         -20,
         RenderPrimitive::Circle(RenderCircle {
@@ -825,6 +832,53 @@ fn circle(frame: &mut RenderFrame, layer: i32, center: Vec2, radius: f32, color:
             stroke: None,
         }),
     );
+}
+
+/// The terrain masks the inner disks. Put them behind every planet and
+/// marker on both maps, with no outline that could look like a claim.
+fn draw_atmospheres(
+    frame: &mut RenderFrame,
+    state: &SurfaceSortieState,
+    view: Option<engine_common::RenderRect>,
+) {
+    use crate::atmosphere::Profile;
+    let Ok(field) = state.atmosphere_field() else {
+        return;
+    };
+    for layer in field.layers() {
+        let params = layer.profile.v1();
+        let outer = layer.radius + params.height;
+        let center = layer.center;
+        if view.is_some_and(|v| {
+            center.x + outer < v.min.x
+                || center.y + outer < v.min.y
+                || center.x - outer > v.max.x
+                || center.y - outer > v.max.y
+        }) {
+            continue;
+        }
+        let opacity = match layer.profile {
+            Profile::Airless => continue,
+            Profile::Thin => 0.32,
+            Profile::Thick => 0.48,
+        };
+        // Accumulate a quadratic fade with ordinary source-over blending.
+        // Each disk supplies only the opacity missing after the larger ones.
+        let mut previous = 0.0;
+        for i in 0..ATMOSPHERE_BANDS {
+            let depth = (i + 1) as f32 / ATMOSPHERE_BANDS as f32;
+            let target = opacity * depth * depth;
+            let alpha = (target - previous) / (1.0 - previous);
+            circle(
+                frame,
+                ATMOSPHERE_LAYER,
+                center,
+                outer - params.height * (i as f32 / ATMOSPHERE_BANDS as f32),
+                with_alpha(render_color(params.color), alpha),
+            );
+            previous = target;
+        }
+    }
 }
 
 fn draw_corona(frame: &mut RenderFrame, state: &SurfaceSortieState, sun: SunState, layer: i32) {
