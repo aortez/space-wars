@@ -7,7 +7,8 @@ RUNS_DIR holds one directory per run, as tools/match-live-capture.sh writes
 them: cpu.txt, status-N.txt, trace-N.txt, status-final.txt, final.png and
 simulation.txt. Prints markdown tables of the whole runs, of each part of the
 match and of the match's final state, and compares every run's final picture
-with the first run's. --json writes the full report as well.
+with the first run's. --json writes the full report as well, including
+the atmosphere profile when the client ran with SPACEWARS_AIR_PROFILE=1.
 
 The frame rate and the refreshes without a new picture come from the frame
 traces' flips. The CPU shares come from /proc: the UI thread is the process's
@@ -213,6 +214,46 @@ def flip_summary(flips):
     }
 
 
+def atmosphere_profile(statuses):
+    """Keep rolling-window maxima distinct from the p95 of a whole match."""
+    rows = [s for _, s in sorted(statuses.items())
+            if "air_bodies" in s and s.get("game_over") == "false"
+            and (number(s, "match_tick") or 0) >= 120]
+    if not rows:
+        return None
+
+    def readings(key):
+        return [v for row in rows if (v := number(row, key)) is not None]
+
+    def per_frame(key):
+        # Draw totals span the process. Both endpoints must belong to
+        # the same run and cover the same set of submitted frames.
+        pairs = [(number(s, "frames_total"), number(s, key)) for s in rows]
+        if any(None in pair for pair in pairs):
+            return None
+        frames = pairs[-1][0] - pairs[0][0]
+        elapsed = pairs[-1][1] - pairs[0][1]
+        return elapsed / frames / 1e6 if frames > 0 and elapsed >= 0 else None
+
+    peaks = ("host_interval_p95_ms", "host_callback_p95_ms", "mission_total_p95_ms",
+             "mission_bots_p95_ms", "mission_air_drag_p95_ms", "mission_air_sampling_p95_ms",
+             "mission_air_projection_p95_ms", "mission_air_impulse_p95_ms",
+             "mission_air_rejected", "air_bodies", "air_debris", "air_loose_cells",
+             "air_fragments", "air_removed_cells", "air_deposited_cells",
+             "match_worker_dropped_backlogs")
+    return {
+        "samples": len(rows),
+        "setting": rows[0].get("match_atmospheres"),
+        "profiles": rows[0].get("planet_atmospheres"),
+        "seed": rows[0].get("match_seed"),
+        "renderer": rows[0].get("kms_renderer"),
+        "median": {k: statistics.median(v) if (v := readings(k)) else None for k in ("fps", "ups")},
+        "peak": {k: max(readings(k), default=None) for k in peaks},
+        "bands_ms_per_frame": per_frame("air_bands_ns"),
+        "raster_ms_per_frame": per_frame("air_raster_ns"),
+    }
+
+
 def run(path):
     statuses = {}
     for file in path.glob("status-*.txt"):
@@ -315,6 +356,7 @@ def run(path):
                 for key in ("process_pct", "ui_pct", "worker_pct", "other_threads_pct", "pi_busy_pct")},
         "ui_ge95_intervals": sum(c["ui_pct"] >= 95 for c in cpu),
         "cpu_intervals": len(cpu),
+        "peak_rss_pages": max((s["rss_pages"] for s in samples if "rss_pages" in s), default=None),
         "temperature_c": quantiles([c["temp_c"] for c in cpu]),
         "freq_khz": sorted({c["freq_khz"] for c in cpu if c["freq_khz"]}),
         "freq_readings_khz": [s["freq"] for s in samples if s.get("freq")],
@@ -328,6 +370,7 @@ def run(path):
             "index": worst_trace["index"], "tick": worst_trace["tick"],
             "flips": flip_summary(worst_trace["flips"])},
         "bands": {name: band_summary(name) for _, _, name in BANDS},
+        "atmosphere": atmosphere_profile(statuses),
         "state": {key: final.get(key) for key in STATE_FIELDS},
         "final_png_sha256": hashlib.sha256(png.read_bytes()).hexdigest() if png.exists() else None,
     }

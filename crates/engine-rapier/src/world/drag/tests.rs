@@ -326,3 +326,38 @@ fn invalid_inputs_are_diagnosed_without_applying_an_impulse() {
         assert_eq!(speed(&world), v);
     }
 }
+
+#[test]
+fn phase_timers_preserve_the_report_and_motion_on_cold_and_cached_shapes() {
+    let make_world = || {
+        fixture(
+            BodySpec {
+                linear_velocity: Vec2::new(20., -5.),
+                ..Default::default()
+            },
+            &[ColliderSpec::ball(id(0), 1.)],
+        )
+    };
+    let mut reference = make_world();
+    let mut profiled = make_world();
+    let mut untimed = DragGeometry::default();
+    let mut timed = DragGeometry::default();
+    let mut timings = DragTimings::default();
+    for air in [AIR, AIR, Air::default(), AIR] {
+        let expected = run(&mut reference, &mut untimed, air);
+        let observed = profiled
+            .apply_air_drag_profiled(
+                BODY,
+                &mut timed,
+                DragModel::default(),
+                DT,
+                |_| Some(air),
+                Some(&mut timings),
+            )
+            .unwrap();
+        assert_eq!(observed, expected);
+        assert_eq!(speed(&profiled), speed(&reference));
+        reference.step(DT);
+        profiled.step(DT);
+    }
+}
