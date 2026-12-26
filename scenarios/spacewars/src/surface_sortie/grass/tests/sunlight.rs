@@ -314,7 +314,7 @@ fn missing_sun_and_invalid_source_never_reuse_last_seconds_intake() {
     game.world.sun.as_mut().unwrap().radius = f32::NAN;
     let tissues = game.grass.as_ref().unwrap().plants.observe().tissues;
     let roots = uptake(&game.world, [1000; 2]).unwrap();
-    let bad = Sunlight::measure(&game.world, &roots, &tissues);
+    let bad = Sunlight::measure(&game.world, &game.grass.as_ref().unwrap().poses, &tissues);
     assert_eq!(bad.status, SunStatus::Invalid);
     assert!(bad.samples.is_empty());
     assert!(
@@ -331,8 +331,7 @@ fn excessive_tissue_or_geometry_rejects_the_entire_batch_before_traversal() {
     advance(&mut game, 120);
     let tissues = game.grass.as_ref().unwrap().plants.observe().tissues;
     let check = |world: &SpacewarsState, tissues: &[Tissue]| {
-        let r = uptake(world, [1000; 2]).unwrap();
-        let report = Sunlight::measure(world, &r, tissues);
+        let report = Sunlight::measure(world, &BTreeMap::new(), tissues);
         assert_eq!(report.status, SunStatus::Capacity);
         assert_eq!(report.collider_records + report.footprint_tests, 0);
         assert!(report.samples.is_empty());
@@ -351,4 +350,18 @@ fn excessive_tissue_or_geometry_rejects_the_entire_batch_before_traversal() {
         &colliders
     ));
     check(&game.world, &tissues);
+    // An overloaded visibility query cannot freeze maintenance or spend
+    // the previous direct sunlight twice.
+    let previous = game.grass_observation().unwrap();
+    game.world.tick += 60;
+    game.grass
+        .as_mut()
+        .unwrap()
+        .advance(&game.world, DT.as_secs_f32());
+    let rejected = game.grass_observation().unwrap();
+    assert_eq!(rejected.tick, previous.tick + 1);
+    assert_eq!(rejected.sunlight.unwrap().status, SunStatus::Capacity);
+    assert_eq!(rejected.energy, 0);
+    assert_eq!(rejected.growth, [0; 3]);
+    assert!(rejected.tissues.iter().any(|t| t.shade_seconds == 1));
 }

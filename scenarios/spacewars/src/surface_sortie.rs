@@ -1174,7 +1174,11 @@ impl Scenario for SurfaceSortieScenario {
             .begin_step(&mut state.world, dt.as_secs_f32());
         // Invalidate edited support before either seat can transfer or use it.
         let footings = state.material_footings();
+        let attached = state.grass.as_ref().map(|bed| bed.track(&mut state.world));
         let prepared = SpacewarsScenario::prepare_terrain(&mut state.world, &[]);
+        if let (Some(bed), Some(attached)) = (&mut state.grass, attached) {
+            bed.reconcile(&mut state.world, attached);
+        }
         state.reconcile_material_support(footings);
         state.read_mining_actions(actions);
         state.read_wing_actions(actions);
@@ -1367,7 +1371,7 @@ impl Scenario for SurfaceSortieScenario {
         state.update_mining();
         state.update_construction(match_dt);
         if let Some(bed) = &mut state.grass {
-            bed.advance(&state.world);
+            bed.advance(&state.world, dt);
         }
         state.finish_round(true);
         result

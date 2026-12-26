@@ -1,5 +1,6 @@
 //! Versioned, deterministic grass policy. Physiology remains owned by `Plants`.
 use super::*;
+pub mod transfer;
 
 pub const POLICY: u64 = 0x6772_6173_7300_0002;
 
@@ -154,7 +155,11 @@ impl Grass {
                             > i64::from(self.traits.radius)
                     }) {
                         Limit::Spread
-                    } else if o.tissues.iter().any(|t| t.cell == cell) {
+                    } else if o
+                        .tissues
+                        .iter()
+                        .any(|t| t.cell == cell && t.support == Some(self.support))
+                    {
                         Limit::Occupied
                     } else if !env.support_valid(Some(self.support), cell) {
                         Limit::Support
@@ -268,6 +273,74 @@ mod grass_policy_contract {
             true
         }
     }
+    #[test]
+    fn severed_tissues_keep_exact_shares_without_using_an_organism_slot() {
+        let ground = Support {
+            body: 1,
+            generation: 1,
+        };
+        let piece = Support {
+            body: 2,
+            generation: 1,
+        };
+        let grass = Grass::new(Traits::default(), [0, 0], [0, 1], ground).unwrap();
+        let mut plants = Plants::new(
+            Config {
+                max_organisms: 1,
+                max_tissues: 4,
+                ..physiology()
+            },
+            42,
+        )
+        .unwrap();
+        let root = grass.plant(&mut plants, &Soil).unwrap();
+        for _ in 0..3 {
+            let o = plants.observe();
+            let plan = grass.plan(&o, &Soil);
+            plants.tick(o.tick, false, 1, &plan.intents, &Soil).unwrap();
+        }
+        let old = plants.observe();
+        assert_eq!(old.tissues.len(), 4);
+        let report = plants.transfer_grass(|t| match t.role {
+            Role::Root if t.id == root => transfer::Destination::Attached(ground, t.cell),
+            Role::Root => transfer::Destination::Attached(piece, [0, 0]),
+            Role::Runner => transfer::Destination::Free,
+            _ => transfer::Destination::Crushed,
+        });
+        let after = plants.observe();
+        assert_eq!(report.severed, 3);
+        assert_eq!(report.released.len(), 1);
+        assert_eq!(report.crushed.len(), 1);
+        assert_eq!(after.tissues.len(), 3);
+        assert_eq!(
+            report.lost,
+            old.tissues
+                .iter()
+                .find(|t| t.role == Role::Shoot)
+                .unwrap()
+                .stores
+        );
+        for t in after.tissues {
+            let prev = old.tissues.iter().find(|x| x.id == t.id).unwrap();
+            assert_eq!(
+                (t.stores, t.health, t.organism),
+                (prev.stores, prev.health, prev.organism)
+            );
+        }
+        let again =
+            plants.transfer_grass(|t| transfer::Destination::Attached(t.support.unwrap(), t.cell));
+        assert_eq!(again, transfer::Transfer::default());
+        let wrong = Intent::Grow {
+            parent: root,
+            role: Role::Shoot,
+            size: 1,
+            cell: [0, 1],
+            support: Some(piece),
+        };
+        plants.tick(after.tick, false, 1, &[wrong], &Soil).unwrap();
+        assert_eq!(plants.observe().ledger.results, [Err(Rejection::Support)]);
+    }
+
     fn run() -> Vec<(Observation, Plan)> {
         let grass = Grass::new(
             Traits::default(),

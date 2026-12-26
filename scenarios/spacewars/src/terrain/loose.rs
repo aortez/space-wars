@@ -523,6 +523,9 @@ pub(super) fn register_release(
 ) {
     let terrain = &mut state.terrain;
     let pool = terrain.loose.as_ref().unwrap();
+    if let Some(track) = &mut terrain.plant_transfers {
+        track.release(id, &committed, pool.iter().skip(previous));
+    }
     state.physics.material_queries_dirty |=
         committed.rebuilt_chunks > 0 || committed.new_grains > 0 || !committed.fragments.is_empty();
     state
@@ -723,6 +726,15 @@ pub(super) fn commit_deposits(state: &mut SpacewarsState) {
         .expect("valid Spacewars deposition");
     for commit in commits {
         state.physics.material_queries_dirty = true;
+        if let Some(track) = &mut terrain.plant_transfers {
+            let id = commit.body.entity;
+            let field = if let Some(fragment) = terrain.fragments.get(&id.value()) {
+                &fragment.terrain
+            } else {
+                &terrain.planets[&physics::planet_index(id).unwrap()].field
+            };
+            track.deposit(&commit, field);
+        }
         for id in commit.retired_grains {
             state.physics.terrain_fragments.remove(&id.value());
         }

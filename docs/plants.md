@@ -405,13 +405,13 @@ outside #211; no visible presentation or device performance is established here.
 
 The [orbiting grass fixture](../scenarios/spacewars/src/surface_sortie/grass.rs)
 starts with one root. On seed 1, seven shoots were growing after 30
-simulated seconds. Digging a hole through the original root took out three
-shoots. Four remained connected to soil on the two banks. The gold lines
+simulated seconds. Digging a hole through the original root freed three
+shoots. Four stayed connected to soil on the two banks. The gold lines
 show the plant's actual connections in cross-section.
 
 | After 30 seconds | One physics step after excavation |
 | --- | --- |
-| ![Seven tufts above the soil and their connected roots](screenshots/spacewars/grass-grown.png) | ![Two tufts remain on either side of the hole](screenshots/spacewars/grass-cut.png) |
+| ![Seven tufts above the soil and their connected roots](screenshots/spacewars/grass-grown.png) | ![The three central shoots start falling between the rooted banks](screenshots/spacewars/grass-cut.png) |
 
 Use `SurfaceSortieScenario::init_grass_fixture(seed, dirt)` to start a fresh
 Orbit scene. `None`, `Some(DirtMode::Round)` and `Some(DirtMode::Angular)` all
@@ -434,9 +434,8 @@ original material palette and skip all planting and growth work.
   independently. The planet's motion determines when the bed faces the sun.
 - **Attachment.** Roots sample the current material at their cell centers.
   The local direction of growth comes from the shared gravity field and
-  the support's completed pose. Removing soil discards unsupported tissue
-  and its stores on the next step. A new body with the same ID cannot inherit
-  the old roots. Following detached terrain is separate work in #301.
+  the support's completed pose. A root follows its own soil through a cut.
+  A new body with the same ID cannot inherit the old roots.
   `grass_observation()` reports current contacts alongside the last completed
   second's offers, accepted intake and growth costs.
 
@@ -488,16 +487,56 @@ intensity and blocker ID, plus shade duration and energy intake. A new shoot
 first samples on the next update. Between updates the last reading is at most
 59 physics steps old. Pausing or drawing another view leaves the reading
 and stores unchanged. A missing or invalid sun gives zero intake and a
-diagnostic status. The fixture caps
-the batch at 21 tissues, 2,048 bodies and 2,048 colliders, with the shared
-shape budget. Exceeding a limit or providing invalid geometry rejects the
-whole update and leaves the last completed plant ledger intact.
+diagnostic status. The fixture caps the batch at 21 tissues, 2,048 bodies
+and 2,048 colliders, with the shared shape budget. Exceeding a limit or
+providing invalid geometry rejects the light samples and skips growth.
+Upkeep, shortage and cleanup continue with zero direct light.
 
 To export a solar day, set `SPACEWARS_SUN_FRAMES="$out/day"` on the client
 test above and append `--nocapture`. The test writes 378 pairs of orbit and
 ground views at three samples per simulated second. Each `frame` line gives
 the frame number, lit and sampled shoot counts, energy intake and lowest
 health. Playing at 24 FPS shows the day at eight times simulation speed.
+
+### Grass on broken ground (#301)
+
+`split_grass_bed()` digs through the middle of the patch and undercuts
+one bank. On seed 1, after 30 seconds of growth, three rooted shoots stayed
+on the planet and three fell with the detached bank. The center shoot and
+its root fell separately from a short runner. All 21 tissues kept their
+identities, health and stores through the cut. The six remaining roots
+could still offer a total of 96 nutrients and 96 water each second.
+
+The [material transfer code](../crates/engine-rapier/src/grass/transfer.rs)
+follows root and runner cells through each committed edit before physics
+advances. A crop supplies its offset in the old field. A released soil grain
+carries its source cell, including in Round and Angular modes. The packing
+step pairs each retired grain with its accepted destination. If a solid
+actor blocks that destination, the root stays with the grain. Mining a
+cell ends its old contact even if another grain fills it in the same step.
+With loose dirt off, coherent pieces still carry their soil.
+
+The [plant runtime](../crates/engine-core/src/plants/grass/transfer.rs)
+cuts links across supports. Each surviving tissue keeps its existing
+capacity-weighted share. Crushed tissue loses its share immediately.
+The patch still pays for new growth, with one intent per second shared
+across all pieces. The 21-tissue limit also bounds the number of possible
+clippings. Severing a link needs no new organism slot.
+
+Each uprooted piece inherits the release point's velocity and spin. One
+point per connected piece follows the same gravity field and sweeps for
+solid terrain. After landing it rides the surface until that surface goes
+away. It can still receive sunlight. It cannot take up water or nutrients,
+grow or establish new roots. After 60 seconds of unmet upkeep, health
+falls by one per second. The blades shrink and turn brown. Dead tissue
+remains visible for five seconds, then only the plant records are removed.
+
+`grass_observation()` reports each tissue's pose, support and shortage
+duration, surviving connections, clipping and landing counts, cumulative
+crushing losses and the last plant tick's resource losses. To capture the
+split, set `SPACEWARS_CLIPPING_FRAMES="$out/split"` on the client test above
+and append `--nocapture`. The capture includes every step for two seconds
+and then samples every half second through 190 seconds after the cut.
 
 ## Paid shoot development runtime (issue #472 checkpoint)
 

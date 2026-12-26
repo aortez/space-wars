@@ -332,16 +332,27 @@ fn disk(
     namespace: u64,
 ) -> (engine_core::Vec2, Option<OpaqueFootprint>) {
     let center = center(roots, motion, tissue.cell);
+    (
+        center,
+        footprint_at(center, roots.terrain.cell_size(), tissue, namespace),
+    )
+}
+
+/// Use the same tissue optics for a moving assembly or a loose clipping.
+pub fn footprint_at(
+    center: engine_core::Vec2,
+    cell_size: f32,
+    tissue: &Tissue,
+    namespace: u64,
+) -> Option<OpaqueFootprint> {
     // A declared opaque disk, not a collider or a physiological size rule.
     // Roots are underground and thin moss is flat against its surface. Wood
     // shades as a blade does but samples no light of its own.
-    let footprint =
-        matches!(tissue.role, Role::Runner | Role::Shoot | Role::Wood).then(|| OpaqueFootprint {
-            id: LightId(namespace, tissue.id),
-            center,
-            radius: roots.terrain.cell_size() * 0.25 * f32::from(tissue.size).sqrt(),
-        });
-    (center, footprint)
+    matches!(tissue.role, Role::Runner | Role::Shoot | Role::Wood).then(|| OpaqueFootprint {
+        id: LightId(namespace, tissue.id),
+        center,
+        radius: cell_size * 0.25 * f32::from(tissue.size).sqrt(),
+    })
 }
 
 /// The world-space disks a publication declares for this support's tissues,
