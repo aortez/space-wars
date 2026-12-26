@@ -224,6 +224,18 @@ class BuildReuseTests(unittest.TestCase):
         self.assert_build(False, "archive-build", env=env)
         self.assert_build(True, "archive-build", env=env)
 
+    def test_windows_icon_res_builder_packs_all_duck_sizes(self):
+        ico = BUILD_SCRIPT.parent / "ui/icons/space-wars.ico"
+        test_bin = self.root / "build-icon-tests"
+        self.run_command(
+            "rustc", "--edition=2024", "--test",
+            str(self.client / "build.rs"), "-o", str(test_bin),
+        )
+        self.run_command(
+            str(test_bin),
+            env=self.env | {"SPACEWARS_TEST_ICO": str(ico)},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
