@@ -54,7 +54,8 @@ struct LiveSmbBrain {
     observation: CreatureObservation,
     prev_controls: CreatureControls,
     play_tick: u64,
-    was_playing: bool,
+    in_episode: bool,
+    prev_lives: u8,
     active: bool,
 }
 
@@ -66,14 +67,22 @@ impl LiveSmbBrain {
             observation: CreatureObservation::default(),
             prev_controls: CreatureControls::default(),
             play_tick: 0,
-            was_playing: false,
+            in_episode: false,
+            prev_lives: 0,
             active: true,
         }
     }
 
     fn yield_to_human(&mut self) {
         self.active = false;
-        self.was_playing = false;
+        self.in_episode = false;
+    }
+
+    fn reset_episode(&mut self) {
+        self.driver.reset();
+        self.prev_controls = CreatureControls::default();
+        self.play_tick = 0;
+        self.in_episode = false;
     }
 
     fn next_buttons(&mut self, state: &NesScenarioState) -> ControllerButtons {
@@ -81,21 +90,42 @@ impl LiveSmbBrain {
             return ControllerButtons::NONE;
         }
         let machine = state.machine();
-        if !self.adapter.is_gameplay_active(machine) {
-            self.was_playing = false;
+        let ram = machine.bus().ram();
+        if !SmbAdapter::is_ram_in_game_session(ram) {
+            // Genuine episode boundary (title/demo, victory, or game-over screen).
+            self.reset_episode();
             return ControllerButtons::NONE;
         }
-        if !self.was_playing {
+        let lives = SmbAdapter::ram_lives(ram);
+        if self.in_episode && (SmbAdapter::is_ram_dying(ram) || lives < self.prev_lives) {
+            // Mario lost a life; start the next life with clean recurrent state.
+            self.reset_episode();
+            return ControllerButtons::NONE;
+        }
+        if !self.adapter.is_gameplay_active(machine) {
+            if self.in_episode {
+                // In-episode transition (pipe, power-up growth, damage freeze,
+                // flagpole -> next level): preserve recurrent state and held
+                // controls to match training and replay transitions.
+                self.play_tick = self.play_tick.saturating_add(1);
+                return SmbAdapter::controls_to_nes_buttons(self.prev_controls);
+            }
+            return ControllerButtons::NONE;
+        }
+        if !self.in_episode {
             self.driver.reset();
             self.adapter.reset_episode_tracker(machine);
             self.prev_controls = CreatureControls::default();
             self.play_tick = 0;
-            self.was_playing = true;
+            self.in_episode = true;
+            self.prev_lives = lives;
+        } else {
+            self.prev_lives = lives;
         }
         if self
             .adapter
             .encode_ram_into(
-                machine.bus().ram(),
+                ram,
                 self.play_tick,
                 self.prev_controls,
                 &mut self.observation,

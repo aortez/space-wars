@@ -253,16 +253,6 @@ impl TrainerConfig {
         if self.auto_curriculum && self.case_mix.iter().any(|p| p.curriculum_tier().is_none()) {
             return Err("Auto curriculum requires tiered curriculum course patterns".into());
         }
-        if self.task == CreatureTask::NesSmb {
-            let image = if let Some(path) = &self.rom_path {
-                crate::nes_training::smb::register_rom_path(path)?
-            } else {
-                crate::nes_training::smb::resolve_rom()?
-            };
-            if let Some(expected) = &self.rom_identity {
-                crate::nes_training::smb::verify_rom_identity(&image, expected)?;
-            }
-        }
         creature_task::training_cases(self.task, self.seed, 0, &self.case_mix, 1)
             .map_err(reason)?;
         Ok(())
@@ -657,6 +647,9 @@ pub struct Trainer {
     nes: selection::NesState,
     pending: Option<store::Edit>,
     pool: EpisodePool,
+    /// Immutable verified SMB cartridge pinned for this run so background
+    /// catalog scans or other runs can never swap the ROM out from under it.
+    smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
     /// The kept genomes in their checkpoint order, or a new run's starting ones.
     population: Vec<Arc<C3Genome>>,
     latest: Option<Generation>,
@@ -674,12 +667,21 @@ impl Trainer {
         mut seeds: Vec<C3Genome>,
     ) -> Result<Self, String> {
         config.validate()?;
-        if config.task == CreatureTask::NesSmb && config.rom_identity.is_none() {
-            let image = crate::nes_training::smb::resolve_rom()?;
-            config.rom_identity = Some(crate::nes_training::smb::format_rom_identity(
-                image.identity(),
-            ));
-        }
+        let smb_rom = if config.task == CreatureTask::NesSmb {
+            let image = crate::nes_training::smb::resolve_rom_for_run(
+                config.rom_path.as_deref(),
+                None,
+                config.rom_identity.as_deref(),
+            )?;
+            if config.rom_identity.is_none() {
+                config.rom_identity = Some(crate::nes_training::smb::format_rom_identity(
+                    image.identity(),
+                ));
+            }
+            Some(image)
+        } else {
+            None
+        };
         if seeds.len() > config.population {
             return Err("More starting genomes than population slots".into());
         }
@@ -702,6 +704,7 @@ impl Trainer {
             nes: selection::NesState::default(),
             pending: None,
             pool,
+            smb_rom,
             population,
             latest: None,
             _owner: owner,
@@ -709,21 +712,25 @@ impl Trainer {
     }
 
     pub fn resume(dir: PathBuf) -> Result<Self, String> {
+        Self::resume_with_rom(dir, None)
+    }
+
+    pub fn resume_with_rom(dir: PathBuf, rom_override: Option<PathBuf>) -> Result<Self, String> {
         let owner = store::lock_run(&dir)?;
         let state = store::Checkpoint::load(&dir)?;
         if state.runtime != runtime_id().map_err(reason)? {
             return Err("Exact resume requires the original executable and platform".into());
         }
-        if state.config.task == CreatureTask::NesSmb {
-            let image = if let Some(path) = &state.config.rom_path {
-                crate::nes_training::smb::register_rom_path(path)?
-            } else {
-                crate::nes_training::smb::resolve_rom()?
-            };
-            if let Some(expected) = &state.config.rom_identity {
-                crate::nes_training::smb::verify_rom_identity(&image, expected)?;
-            }
-        }
+        let smb_rom = if state.config.task == CreatureTask::NesSmb {
+            let image = crate::nes_training::smb::resolve_rom_for_run(
+                rom_override.as_deref(),
+                state.config.rom_path.as_deref(),
+                state.config.rom_identity.as_deref(),
+            )?;
+            Some(image)
+        } else {
+            None
+        };
         let population = state
             .population
             .iter()
@@ -747,6 +754,7 @@ impl Trainer {
             nes,
             pending,
             pool,
+            smb_rom,
             population,
             latest,
             _owner: owner,
@@ -1284,14 +1292,20 @@ impl Trainer {
             first_child + (generation as usize - 2) % children
         };
         let latest = LatestVisit::default();
+        let smb_rom = self.smb_rom.clone();
         let results = self
             .pool
             .map_with_start(
                 &tasks,
                 || on_start(generation, &config, latest.clone()),
                 |&(slot, case)| {
-                    let visit = duck_recipe::run_model(cases[case], &population[slot], true)
-                        .map_err(reason)?;
+                    let visit = duck_recipe::run_model_with_rom(
+                        cases[case],
+                        &population[slot],
+                        true,
+                        smb_rom.clone(),
+                    )
+                    .map_err(reason)?;
                     let replay = Arc::new(Replay {
                         generation,
                         genome_id: population[slot].id().into(),
@@ -1738,10 +1752,12 @@ impl Trainer {
             .flatten()
             .flatten()
             .collect();
+        let smb_rom = self.smb_rom.clone();
         let visits = self
             .pool
             .map(&cases, |&case| {
-                duck_recipe::run_model(case, leader, false).map_err(reason)
+                duck_recipe::run_model_with_rom(case, leader, false, smb_rom.clone())
+                    .map_err(reason)
             })
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
@@ -1804,10 +1820,12 @@ impl Trainer {
             .flatten()
             .flatten()
             .collect();
+        let smb_rom = self.smb_rom.clone();
         let visits = self
             .pool
             .map(&cases, |&case| {
-                duck_recipe::run_model(case, champion, false).map_err(reason)
+                duck_recipe::run_model_with_rom(case, champion, false, smb_rom.clone())
+                    .map_err(reason)
             })
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
@@ -1826,7 +1844,8 @@ impl Trainer {
             })
             .expect("at least one rebaseline visit")
             .case;
-        let recorded = duck_recipe::run_model(best_case, champion, true).map_err(reason)?;
+        let recorded =
+            duck_recipe::run_model_with_rom(best_case, champion, true, smb_rom).map_err(reason)?;
         let replay = Replay {
             generation: champion_generation,
             genome_id: champion.id().into(),
@@ -1856,10 +1875,12 @@ impl Trainer {
         .into_iter()
         .flatten()
         .collect();
+        let smb_rom = self.smb_rom.clone();
         let visits = self
             .pool
             .map(&cases, |&case| {
-                duck_recipe::run_model(case, champion, false).map_err(reason)
+                duck_recipe::run_model_with_rom(case, champion, false, smb_rom.clone())
+                    .map_err(reason)
             })
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;

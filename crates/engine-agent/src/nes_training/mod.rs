@@ -59,14 +59,19 @@ pub trait NesGameAdapter: Send + Sync {
         prev_controls: CreatureControls,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str>;
+    /// Game-specific secondary status badge (e.g. SMB Super/Fire state or
+    /// Falling invulnerability), kept separate from physical ledge contact.
+    fn secondary_posture(&self, _machine: &NesMachine) -> bool {
+        false
+    }
     fn tick_sample(&self, machine: &NesMachine) -> Option<CreatureTickSample>;
     fn scripted_controls(&self, machine: &NesMachine) -> CreatureControls;
 }
 
 type BootCacheKey = (u64, u64, &'static str, u64);
 
-fn boot_cache() -> &'static Mutex<HashMap<BootCacheKey, RollbackSlot>> {
-    static CACHE: OnceLock<Mutex<HashMap<BootCacheKey, RollbackSlot>>> = OnceLock::new();
+fn boot_cache() -> &'static Mutex<HashMap<BootCacheKey, Arc<RollbackSlot>>> {
+    static CACHE: OnceLock<Mutex<HashMap<BootCacheKey, Arc<RollbackSlot>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -75,7 +80,7 @@ fn cached_boot_slot(
     adapter: &dyn NesGameAdapter,
     seed: u64,
     variant: u8,
-) -> Result<RollbackSlot, String> {
+) -> Result<Arc<RollbackSlot>, String> {
     let id = image.identity();
     let key = (
         id.byte_len as u64,
@@ -84,7 +89,7 @@ fn cached_boot_slot(
         adapter.boot_cache_key(seed, variant),
     );
     if let Some(slot) = boot_cache().lock().unwrap().get(&key) {
-        return Ok(slot.clone());
+        return Ok(Arc::clone(slot));
     }
     let mut machine = NesMachine::power_on(
         image.clone(),
@@ -95,12 +100,12 @@ fn cached_boot_slot(
         },
     );
     adapter.boot_to_gameplay(&mut machine, seed, variant)?;
-    let slot = machine.rollback_slot();
+    let slot = Arc::new(machine.rollback_slot());
     let mut guard = boot_cache().lock().unwrap();
     if guard.len() >= MAX_BOOT_CACHE_ENTRIES {
         guard.clear();
     }
-    guard.insert(key, slot.clone());
+    guard.insert(key, Arc::clone(&slot));
     Ok(slot)
 }
 
@@ -223,6 +228,15 @@ impl NesEpisode {
         video: VideoOutput,
     ) -> Result<Self, String> {
         let image = smb::resolve_rom()?;
+        Self::new_smb_with_rom(case, driver, video, image)
+    }
+
+    pub fn new_smb_with_rom(
+        case: NesSmbCase,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+        image: Arc<CartridgeImage>,
+    ) -> Result<Self, String> {
         Self::new(
             image,
             Box::new(SmbAdapter::new(case.pattern)),
@@ -242,9 +256,7 @@ impl NesEpisode {
     }
 
     pub fn secondary_posture(&self) -> bool {
-        self.adapter
-            .tick_sample(self.machine())
-            .is_some_and(|s| s.ledge_attached)
+        self.adapter.secondary_posture(self.machine())
     }
 
     pub fn shared_sensor(&self) -> Result<Arc<PolarSensor>, &'static str> {

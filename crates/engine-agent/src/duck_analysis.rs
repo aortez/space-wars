@@ -749,6 +749,7 @@ fn run_profiled_model_with_options(
             &mut behavior,
             &observation,
             episode.secondary_posture(),
+            case.task() == CreatureTask::ClockDuck,
             episode.wall_slide_ticks(),
             episode.wall_jumps(),
             decision.controls,

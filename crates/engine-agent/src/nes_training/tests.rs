@@ -14,6 +14,7 @@ use engine_common::{
 use engine_nes::{ControllerButtons, VideoOutput, test_rom::NromBuilder};
 use engine_rapier::world::polar::policy::{CreatureObservation, ObjectKind};
 use spacewars_ai::c3::{C3Genome, C3State};
+use std::sync::Arc;
 
 #[test]
 fn falling_episode_boots_deterministically_and_matches_headless_and_video_hashes() {
@@ -191,9 +192,9 @@ fn smb_synthetic_ram_encoder_projects_tiles_enemies_powerup_and_flagpole() {
     ram[0x00cf] = 176;
     ram[0x0058] = (-8_i8) as u8;
 
-    // Active powerup mushroom at x = 96, y = 144 (y_hi = 1).
+    // Active powerup mushroom at x = 96, y = 144 (y_hi = 1), object ID 0x2e.
     ram[0x0014] = 1;
-    ram[0x001b] = 0;
+    ram[0x001b] = 0x2e;
     ram[0x0073] = 0;
     ram[0x008c] = 96;
     ram[0x00bb] = 1;
@@ -635,5 +636,279 @@ fn step_headless_followed_by_step_matches_full_video_state_and_pixels() {
     assert_eq!(
         full_frame.pixels, fast_frame.pixels,
         "final visual step after headless steps must produce identical pixels"
+    );
+}
+
+#[test]
+fn smb_encoder_ignores_stale_ring_buffer_columns_and_non_hazard_flags() {
+    let mut ram = [0_u8; 0x800];
+    // Mario standing at camera col 37 (cam_x = 37 * 16 = 592), world X = 640 (col 40).
+    ram[0x000e] = 0x08;
+    ram[0x001d] = 0x00;
+    ram[0x006d] = (640 / 256) as u8;
+    ram[0x0086] = (640 % 256) as u8;
+    ram[0x00b5] = 1;
+    ram[0x00ce] = 176;
+    ram[0x071a] = (592 / 256) as u8;
+    ram[0x071c] = (592 % 256) as u8;
+    ram[0x075a] = 2;
+    ram[0x0770] = 1;
+    ram[0x0772] = 3;
+
+    // Put a stale pipe at world col 28 (which aliases world col 60 = 37 + 23 in the 32-col ring).
+    // Visible columns are 37..53, so col 60 is off-screen/stale and must NOT produce any solid hit.
+    for row in 6..=10 {
+        let page = (28 / 16) & 1;
+        let col = 28 % 16;
+        ram[0x0500 + page * (16 * 13) + row * 16 + col] = 0x12;
+    }
+
+    // Put end-of-level flagpole/castle flag management objects (0x31 in enemy slot 0, 0x30 in slot 5).
+    ram[0x000f] = 1;
+    ram[0x0016] = 0x31;
+    ram[0x006e] = (720 / 256) as u8;
+    ram[0x0087] = (720 % 256) as u8;
+    ram[0x00b6] = 1;
+    ram[0x00cf] = 176;
+
+    ram[0x0014] = 1;
+    ram[0x001b] = 0x30;
+    ram[0x0073] = (720 / 256) as u8;
+    ram[0x008c] = (720 % 256) as u8;
+    ram[0x00bb] = 1;
+    ram[0x00d4] = 144;
+
+    let adapter = SmbAdapter::new(NesSmbCoursePattern::Smb1_1);
+    let mut obs = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 390, CreatureControls::default(), &mut obs)
+        .unwrap();
+
+    assert!(
+        obs.geometry.rays.iter().all(|r| r[0] < 0.5),
+        "stale ring-buffer pipe at aliased col 60 must not leak into future terrain"
+    );
+    assert!(
+        obs.objects.iter().all(|r| r[0] < 0.5),
+        "flagpole/castle management objects (0x30/0x31) must not emit hazards or power-ups"
+    );
+
+    // Observations must depend only on SMB1's real HUD clock (`$07F8..$07FA`),
+    // never the trainer's per-tier visit timeout, so Tier 0 / Tier 1 / Tier 2 / live
+    // produce bit-identical observations for the same game state.
+    ram[0x07f8] = 3;
+    ram[0x07f9] = 9;
+    ram[0x07fa] = 5;
+    let mut obs_t0 = CreatureObservation::default();
+    let mut obs_t1 = CreatureObservation::default();
+    let mut obs_t2 = CreatureObservation::default();
+    SmbAdapter::new(NesSmbCoursePattern::Smb1_1)
+        .encode_ram_into(&ram, 390, CreatureControls::default(), &mut obs_t0)
+        .unwrap();
+    SmbAdapter::new(NesSmbCoursePattern::Smb1_1Speed)
+        .encode_ram_into(&ram, 390, CreatureControls::default(), &mut obs_t1)
+        .unwrap();
+    SmbAdapter::new(NesSmbCoursePattern::Smb1_2)
+        .encode_ram_into(&ram, 390, CreatureControls::default(), &mut obs_t2)
+        .unwrap();
+    assert_eq!(obs_t0, obs_t1);
+    assert_eq!(obs_t0, obs_t2);
+}
+
+#[test]
+fn smb_bonus_room_reload_resets_stall_anchor_without_double_scoring() {
+    let mut ram = [0_u8; 0x800];
+    ram[0x000e] = 0x08;
+    ram[0x00b5] = 1;
+    ram[0x075a] = 2;
+    ram[0x0770] = 1;
+    ram[0x0772] = 3;
+
+    let mut adapter = SmbAdapter::new(NesSmbCoursePattern::Smb1_1);
+    // Walk Mario from X=40 to X=922 in World 1-1 overworld.
+    for tick in 1..=200 {
+        let x = 40 + tick * 4;
+        ram[0x006d] = (x / 256) as u8;
+        ram[0x0086] = (x % 256) as u8;
+        let p = adapter.update_from_ram(&ram, tick as u64);
+        assert_eq!(p.outcome, None);
+    }
+    let pre_pipe = adapter.update_from_ram(&ram, 201);
+
+    // Pipe entry + room load transition: gameplay inactive, `$0760` stays unchanged!
+    ram[0x000e] = 0x03;
+    for tick in 202..=290 {
+        assert_eq!(adapter.update_from_ram(&ram, tick).outcome, None);
+    }
+
+    // Bonus room gameplay resumes at X = 24 with `$0760` unchanged, and Mario walks right
+    // steadily for >240 ticks (longer than stall_ticks).
+    ram[0x000e] = 0x08;
+    for step in 0..300_u64 {
+        let x = 24 + (step / 2) as u32;
+        ram[0x006d] = (x / 256) as u8;
+        ram[0x0086] = (x % 256) as u8;
+        let p = adapter.update_from_ram(&ram, 291 + step);
+        assert_eq!(
+            p.outcome, None,
+            "forward movement inside bonus room must not falsely time out (step={step}, x={x})"
+        );
+        assert_eq!(
+            p.crossings, pre_pipe.crossings,
+            "bonus room movement must not double-score stage progress"
+        );
+    }
+}
+
+#[test]
+fn smb_catalog_scan_preserves_registered_rom_and_override_replaces_stale_path() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // Build two distinct valid NROM cartridges: synthetic 32K SMB1 vs 16K non-SMB.
+    let mut smb_builder = NromBuilder::new_32k();
+    smb_builder.write(0x8100, &[0x17, 0x12, 0x17, 0x1d, 0x0e, 0x17, 0x0d, 0x18]);
+    let smb_path = dir.path().join("smb.nes");
+    std::fs::write(&smb_path, smb_builder.build()).unwrap();
+    let smb_img = smb::load_rom_path(&smb_path).unwrap();
+    let smb_id = smb::format_rom_identity(smb_img.identity());
+
+    let other_path = dir.path().join("other.nes");
+    std::fs::write(&other_path, NromBuilder::new_16k().build()).unwrap();
+
+    // Register synthetic SMB globally, then verify `TrainerConfig::validate()` on an
+    // unrelated mismatched config does NOT clobber the global ROM slot.
+    smb::register_rom_image(Arc::clone(&smb_img));
+    let mut mismatched = TrainerConfig::nes_smb(Some(other_path.clone()));
+    mismatched.rom_identity = Some(smb_id.clone());
+    assert!(
+        mismatched.validate().is_ok(),
+        "structural validation must not mutate global ROM state or require disk ROMs"
+    );
+    let active = smb::resolve_rom().unwrap();
+    assert_eq!(smb::format_rom_identity(active.identity()), smb_id);
+
+    // Explicit override replaces a removed/broken saved_rom_path and verifies identity.
+    let missing_saved = dir.path().join("deleted-symlink.nes");
+    let resolved =
+        smb::resolve_rom_for_run(Some(&smb_path), Some(&missing_saved), Some(&smb_id)).unwrap();
+    assert_eq!(smb::format_rom_identity(resolved.identity()), smb_id);
+    smb::clear_registered_rom();
+}
+
+#[test]
+fn tile_grid_nearest_surface_matches_box_encoder_on_equidistant_floor_and_wall() {
+    use super::polar::{
+        MAX_TILE_GRID_ROWS, NesSelfState, SolidBox, TileGrid, encode_observation,
+        encode_tile_grid_observation,
+    };
+    use engine_core::Vec2;
+
+    // Floor along row 0 (Y 0..16), vertical wall at col 4 (X 64..80, rows 0..4).
+    // Actor at (56, 24) is equidistant (8 px) from floor (56, 16) and wall (64, 24).
+    let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
+    let mut boxes = Vec::new();
+    for (r, row_bits) in solid_rows.iter_mut().take(4).enumerate() {
+        for c in 0..8 {
+            if r == 0 || c == 4 {
+                *row_bits |= 1_u32 << c;
+                boxes.push(SolidBox {
+                    min_x: c as f32 * 16.0,
+                    min_y: r as f32 * 16.0,
+                    max_x: (c + 1) as f32 * 16.0,
+                    max_y: (r + 1) as f32 * 16.0,
+                    vx: 0.0,
+                    vy: 0.0,
+                });
+            }
+        }
+    }
+    let grid = TileGrid {
+        origin_x: 0.0,
+        origin_y: 0.0,
+        tile_size: 16.0,
+        cols: 8,
+        rows: 4,
+        solid_rows,
+    };
+    let state = NesSelfState {
+        origin: Vec2::new(56.0, 24.0),
+        velocity: Vec2::ZERO,
+        goal: Vec2::new(120.0, 24.0),
+        goal_velocity: Vec2::ZERO,
+        gravity: Vec2::new(0.0, -512.0),
+        remaining_seconds: 50.0,
+        health_fraction: 0.5,
+        grounded: true,
+        energy_fraction: 1.0,
+        body_length: 16.0,
+        width: 14.0,
+        height: 16.0,
+        top_speed: 150.0,
+        jump_height: 68.0,
+        can_run: true,
+        can_dive: true,
+        prev_controls: CreatureControls::default(),
+    };
+    let mut obs_box = CreatureObservation::default();
+    let mut obs_grid = CreatureObservation::default();
+    encode_observation(&state, &boxes, &[], &mut obs_box).unwrap();
+    encode_tile_grid_observation(&state, &grid, &[], &mut obs_grid).unwrap();
+    assert_eq!(
+        obs_box.geometry.nearest, obs_grid.geometry.nearest,
+        "equidistant floor and wall must select the exact same nearest surface"
+    );
+}
+
+#[test]
+fn nes_progress_percent_avoids_falling_double_count_and_scales_smb1_2() {
+    use crate::remote::catalog::continuous_progress_percent_from_terms;
+
+    // Falling 30s (6 stages/visit), 4 cases: 2 survive (2 exits, 12 stages, 2000 milli), 2 die at tick 0 -> 50%.
+    let falling_pct = continuous_progress_percent_from_terms(
+        CreatureTask::NesFalling,
+        4,
+        Some(0),
+        &[CoursePattern::NesFalling(
+            NesFallingCoursePattern::FallingSurvive,
+        )],
+        true,
+        [2.0, 12.0, 0.0, 6.0, 2000.0, 3600.0],
+        1.0,
+    );
+    assert!(
+        (falling_pct - 50.0).abs() < 0.01,
+        "2/4 surviving Falling visits must report 50%, got {falling_pct:.2}%"
+    );
+
+    // Falling 30s, 1 case, survived 10s (2 stages, 0 exits) -> 33.3% (not 92%).
+    let falling_partial = continuous_progress_percent_from_terms(
+        CreatureTask::NesFalling,
+        1,
+        Some(0),
+        &[CoursePattern::NesFalling(
+            NesFallingCoursePattern::FallingSurvive,
+        )],
+        true,
+        [0.0, 2.0, 0.0, 3.0, 0.0, 600.0],
+        0.92,
+    );
+    assert!(
+        (falling_partial - 33.33).abs() < 0.2,
+        "10s on 30s Falling tier must report ~33.3%, got {falling_partial:.2}%"
+    );
+
+    // SMB1-2 (two levels, ~12.5 checkpoints), 1 case reaching start of 1-2 (6.25 checkpoints, 0 exits) -> ~50%.
+    let smb12_pct = continuous_progress_percent_from_terms(
+        CreatureTask::NesSmb,
+        1,
+        Some(2),
+        &[CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_2)],
+        true,
+        [0.0, 6.0, 0.0, 0.0, 250.0, 1500.0],
+        1.0,
+    );
+    assert!(
+        (smb12_pct - 50.0).abs() < 0.5,
+        "SMB1-2 reaching level 1-2 with 0 exits must report ~50%, got {smb12_pct:.2}%"
     );
 }

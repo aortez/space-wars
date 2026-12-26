@@ -202,6 +202,7 @@ impl State {
 }
 
 struct Trend {
+    task: CreatureTask,
     generation: u32,
     best: [f64; 6],
     mean: [f64; 6],
@@ -241,6 +242,7 @@ impl Trend {
             Some(shares)
         });
         Self {
+            task: r.config.task,
             generation: r.generation,
             best: r.best_terms,
             mean: r.mean_terms,
@@ -296,6 +298,7 @@ enum CompareMode {
         right_gen: u32,
         right_genome: Arc<C3Genome>,
         case: CreatureCase,
+        rom_identity: Option<String>,
         return_mode: i32,
         original: [Option<Playback>; 2],
     },
@@ -387,6 +390,12 @@ struct View {
     latest: [Option<Arc<Replay>>; 2],
     live_visits: Option<LatestVisit>,
     playing: [Option<Playback>; 2],
+    /// Cached SMB ROM resolution result keyed by `(local_saved_path, rom_identity)`
+    /// so the 60 Hz replay timer does not repeatedly scan disk on missing/mismatched ROMs.
+    smb_rom_cache: Option<(
+        (Option<PathBuf>, Option<String>),
+        Result<Arc<engine_nes::CartridgeImage>, String>,
+    )>,
     pinned: [Option<Arc<Replay>>; 2],
     pinned_live_best: Option<(playback::PlaybackTarget, bool)>,
     compare: Option<CompareMode>,
@@ -672,6 +681,7 @@ impl Client {
             || w.get_duck_steering()
             || view.insights.open
             || w.get_training_history()
+            || w.get_duck_runs_open()
         {
             return;
         }
@@ -1258,6 +1268,7 @@ impl View {
             latest: Default::default(),
             live_visits: None,
             playing: Default::default(),
+            smb_rom_cache: None,
             pinned: Default::default(),
             pinned_live_best: None,
             compare: None,
@@ -1385,6 +1396,7 @@ impl View {
         self.latest = Default::default();
         self.live_visits = None;
         self.playing = Default::default();
+        self.smb_rom_cache = None;
         self.pinned = Default::default();
         self.pinned_live_best = None;
         self.compare = None;
@@ -2501,6 +2513,7 @@ impl View {
         let return_mode = w.get_training_preview_mode();
         let left_short = short_label(&pair.a_name);
         let right_short = short_label(&pair.b_name);
+        self.smb_rom_cache = None;
         self.compare = Some(CompareMode::ArchetypePair {
             left_heading: format!("{left_short} G{}", pair.a_gen),
             left_label: pair.a_name,
@@ -2511,6 +2524,7 @@ impl View {
             right_gen: pair.b_gen,
             right_genome: pair.b_genome,
             case: pair.case,
+            rom_identity: pair.rom_identity,
             return_mode,
             original: std::mem::take(&mut self.playing),
         });
@@ -4365,6 +4379,7 @@ mod tests {
                     right_gen: 1,
                     right_genome: Arc::clone(right),
                     case,
+                    rom_identity: None,
                     return_mode: 2,
                     original: Default::default(),
                 });
@@ -4532,6 +4547,7 @@ mod tests {
             right_gen: 1,
             right_genome: long_genome,
             case: unequal_case,
+            rom_identity: None,
             return_mode: 2,
             original: Default::default(),
         });

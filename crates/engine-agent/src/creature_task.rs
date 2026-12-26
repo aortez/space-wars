@@ -261,19 +261,41 @@ pub enum CreatureEpisode {
 
 impl CreatureEpisode {
     pub fn new(case: CreatureCase, driver: EpisodeDriver) -> Result<Self, String> {
-        Self::new_with_video(case, driver, VideoOutput::Disabled)
+        Self::new_with_video_and_rom(case, driver, VideoOutput::Disabled, None)
+    }
+
+    /// Constructs an episode with an explicit immutable SMB cartridge image
+    /// when `case` is [`CreatureCase::NesSmb`], avoiding any process-global
+    /// ROM lookup.
+    pub fn new_with_rom(
+        case: CreatureCase,
+        driver: EpisodeDriver,
+        smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
+    ) -> Result<Self, String> {
+        Self::new_with_video_and_rom(case, driver, VideoOutput::Disabled, smb_rom)
     }
 
     /// Constructs an episode with PPU framebuffer output enabled for NES tasks,
     /// allowing the Training view to present crisp native NES frames directly.
     pub fn new_for_display(case: CreatureCase, driver: EpisodeDriver) -> Result<Self, String> {
-        Self::new_with_video(case, driver, VideoOutput::Enabled)
+        Self::new_with_video_and_rom(case, driver, VideoOutput::Enabled, None)
     }
 
-    fn new_with_video(
+    /// Constructs a display episode using an explicit immutable SMB cartridge
+    /// image when `case` is [`CreatureCase::NesSmb`].
+    pub fn new_for_display_with_rom(
+        case: CreatureCase,
+        driver: EpisodeDriver,
+        smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
+    ) -> Result<Self, String> {
+        Self::new_with_video_and_rom(case, driver, VideoOutput::Enabled, smb_rom)
+    }
+
+    fn new_with_video_and_rom(
         case: CreatureCase,
         driver: EpisodeDriver,
         video: VideoOutput,
+        smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
     ) -> Result<Self, String> {
         match case {
             CreatureCase::ClockDuck(c) => {
@@ -306,9 +328,13 @@ impl CreatureEpisode {
             CreatureCase::NesFalling(c) => Ok(Self::NesFalling(Box::new(NesEpisode::new_falling(
                 c, driver, video,
             )?))),
-            CreatureCase::NesSmb(c) => Ok(Self::NesSmb(Box::new(NesEpisode::new_smb(
-                c, driver, video,
-            )?))),
+            CreatureCase::NesSmb(c) => {
+                let ep = match smb_rom {
+                    Some(img) => NesEpisode::new_smb_with_rom(c, driver, video, img)?,
+                    None => NesEpisode::new_smb(c, driver, video)?,
+                };
+                Ok(Self::NesSmb(Box::new(ep)))
+            }
         }
     }
 

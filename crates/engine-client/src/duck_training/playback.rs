@@ -133,13 +133,14 @@ fn trace_genome(
     model: Arc<C3Genome>,
     recorded: Option<Arc<Replay>>,
     case: CreatureCase,
+    smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
     lesion: C3Lesion,
     inspect: Arc<AtomicBool>,
     seek_hint: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
     tx: &SyncSender<Result<Option<Decision>, String>>,
 ) -> Result<(), String> {
-    let mut episode = CreatureEpisode::new(case, EpisodeDriver::External)?;
+    let mut episode = CreatureEpisode::new_with_rom(case, EpisodeDriver::External, smb_rom)?;
     let sensor = episode.shared_sensor()?;
     let mut held = DuckControls::default();
     let mut prev_jump = false;
@@ -221,6 +222,7 @@ pub(super) struct Playback {
     pub source: Option<Arc<Replay>>,
     target: PlaybackTarget,
     case: CreatureCase,
+    smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
     lesion: C3Lesion,
     driver: EpisodeDriver,
     episode: CreatureEpisode,
@@ -232,6 +234,11 @@ pub(super) struct Playback {
     trace_cancel: Arc<AtomicBool>,
     seek_hint: Arc<AtomicU64>,
     decisions: Vec<Option<Decision>>,
+    /// Applied controls at each decision slot in lockstep with `decisions`,
+    /// preserving the last active controls across inactive transition ticks
+    /// (e.g. SMB pipes / level transitions) to match training and `trace_genome`.
+    applied_controls: Vec<DuckControls>,
+    last_applied_controls: DuckControls,
     events: Vec<TimelineEvent>,
     last_recorded_event_tick: u64,
     prev_ledge: bool,
@@ -259,6 +266,7 @@ impl Drop for Playback {
 }
 
 impl Playback {
+    #[cfg(test)]
     pub fn new(
         replay: Arc<Replay>,
         entrance_right: bool,
@@ -266,18 +274,34 @@ impl Playback {
         lesion: C3Lesion,
         inspect: Arc<AtomicBool>,
     ) -> Result<Self, String> {
+        Self::new_with_rom(replay, entrance_right, source, lesion, inspect, None)
+    }
+
+    pub fn new_with_rom(
+        replay: Arc<Replay>,
+        entrance_right: bool,
+        source: RunSource,
+        lesion: C3Lesion,
+        inspect: Arc<AtomicBool>,
+        smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
+    ) -> Result<Self, String> {
         let case = replay.case.with_entrance_right(entrance_right);
         let target = PlaybackTarget::Recorded {
             replay: Arc::clone(&replay),
             source: source.clone(),
         };
-        let episode = CreatureEpisode::new_for_display(case, EpisodeDriver::External)?;
+        let episode = CreatureEpisode::new_for_display_with_rom(
+            case,
+            EpisodeDriver::External,
+            smb_rom.clone(),
+        )?;
         let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
         let replay_bg = Arc::clone(&replay);
         let trace_cancel = Arc::new(AtomicBool::new(false));
         let seek_hint = Arc::new(AtomicU64::new(0));
         let cancel = Arc::clone(&trace_cancel);
         let hint = Arc::clone(&seek_hint);
+        let trace_rom = smb_rom.clone();
         thread::Builder::new()
             .name("duck-replay-brain".into())
             .spawn(move || {
@@ -286,6 +310,7 @@ impl Playback {
                         model,
                         Some(replay_bg),
                         case,
+                        trace_rom,
                         lesion,
                         inspect,
                         hint,
@@ -302,6 +327,7 @@ impl Playback {
             Some(replay),
             target,
             case,
+            smb_rom,
             lesion,
             EpisodeDriver::External,
             episode,
@@ -312,6 +338,7 @@ impl Playback {
         ))
     }
 
+    #[cfg(test)]
     pub fn new_live(
         label: String,
         generation: u32,
@@ -320,24 +347,42 @@ impl Playback {
         lesion: C3Lesion,
         inspect: Arc<AtomicBool>,
     ) -> Result<Self, String> {
+        Self::new_live_with_rom(label, generation, genome, case, lesion, inspect, None)
+    }
+
+    pub fn new_live_with_rom(
+        label: String,
+        generation: u32,
+        genome: Arc<C3Genome>,
+        case: CreatureCase,
+        lesion: C3Lesion,
+        inspect: Arc<AtomicBool>,
+        smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
+    ) -> Result<Self, String> {
         let target = PlaybackTarget::LiveGenome {
             label,
             generation,
             genome: Arc::clone(&genome),
             case,
         };
-        let episode = CreatureEpisode::new_for_display(case, EpisodeDriver::External)?;
+        let episode = CreatureEpisode::new_for_display_with_rom(
+            case,
+            EpisodeDriver::External,
+            smb_rom.clone(),
+        )?;
         let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
         let model = Arc::clone(&genome);
         let trace_cancel = Arc::new(AtomicBool::new(false));
         let seek_hint = Arc::new(AtomicU64::new(0));
         let cancel = Arc::clone(&trace_cancel);
         let hint = Arc::clone(&seek_hint);
+        let trace_rom = smb_rom.clone();
         thread::Builder::new()
             .name("duck-live-replay".into())
             .spawn(move || {
-                if let Err(e) = trace_genome(model, None, case, lesion, inspect, hint, cancel, &tx)
-                {
+                if let Err(e) = trace_genome(
+                    model, None, case, trace_rom, lesion, inspect, hint, cancel, &tx,
+                ) {
                     let _ = tx.send(Err(e));
                 }
             })
@@ -346,6 +391,7 @@ impl Playback {
             None,
             target,
             case,
+            smb_rom,
             lesion,
             EpisodeDriver::External,
             episode,
@@ -356,7 +402,8 @@ impl Playback {
         ))
     }
 
-    pub fn new_archive(
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_archive_with_rom(
         label: String,
         generation: u32,
         source: RunSource,
@@ -364,6 +411,7 @@ impl Playback {
         case: CreatureCase,
         lesion: C3Lesion,
         inspect: Arc<AtomicBool>,
+        smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
     ) -> Result<Self, String> {
         let target = PlaybackTarget::ArchiveGenome {
             label,
@@ -372,17 +420,24 @@ impl Playback {
             genome_id: genome_id.clone(),
             case,
         };
-        let episode = CreatureEpisode::new_for_display(case, EpisodeDriver::External)?;
+        let episode = CreatureEpisode::new_for_display_with_rom(
+            case,
+            EpisodeDriver::External,
+            smb_rom.clone(),
+        )?;
         let (tx, receiver) = mpsc::sync_channel(DECISION_BUFFER);
         let trace_cancel = Arc::new(AtomicBool::new(false));
         let seek_hint = Arc::new(AtomicU64::new(0));
         let cancel = Arc::clone(&trace_cancel);
         let hint = Arc::clone(&seek_hint);
+        let trace_rom = smb_rom.clone();
         thread::Builder::new()
             .name("duck-archive-replay".into())
             .spawn(move || {
                 let res = source.read_genome(&genome_id).and_then(|model| {
-                    trace_genome(model, None, case, lesion, inspect, hint, cancel, &tx)
+                    trace_genome(
+                        model, None, case, trace_rom, lesion, inspect, hint, cancel, &tx,
+                    )
                 });
                 if let Err(e) = res {
                     let _ = tx.send(Err(e));
@@ -393,6 +448,7 @@ impl Playback {
             None,
             target,
             case,
+            smb_rom,
             lesion,
             EpisodeDriver::External,
             episode,
@@ -403,13 +459,26 @@ impl Playback {
         ))
     }
 
+    #[cfg(test)]
     pub fn new_scripted(case: CreatureCase) -> Result<Self, String> {
+        Self::new_scripted_with_rom(case, None)
+    }
+
+    pub fn new_scripted_with_rom(
+        case: CreatureCase,
+        smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
+    ) -> Result<Self, String> {
         let target = PlaybackTarget::Scripted { case };
-        let episode = CreatureEpisode::new_for_display(case, EpisodeDriver::Scripted)?;
+        let episode = CreatureEpisode::new_for_display_with_rom(
+            case,
+            EpisodeDriver::Scripted,
+            smb_rom.clone(),
+        )?;
         Ok(Self::from_parts(
             None,
             target,
             case,
+            smb_rom,
             C3Lesion::None,
             EpisodeDriver::Scripted,
             episode,
@@ -435,6 +504,7 @@ impl Playback {
             Some(source),
             target,
             case,
+            None,
             C3Lesion::None,
             EpisodeDriver::External,
             episode,
@@ -450,6 +520,7 @@ impl Playback {
         source: Option<Arc<Replay>>,
         target: PlaybackTarget,
         case: CreatureCase,
+        smb_rom: Option<Arc<engine_nes::CartridgeImage>>,
         lesion: C3Lesion,
         driver: EpisodeDriver,
         episode: CreatureEpisode,
@@ -462,6 +533,7 @@ impl Playback {
             source,
             target,
             case,
+            smb_rom,
             lesion,
             driver,
             episode,
@@ -473,6 +545,8 @@ impl Playback {
             trace_cancel,
             seek_hint,
             decisions: vec![],
+            applied_controls: vec![],
+            last_applied_controls: DuckControls::default(),
             events: vec![],
             last_recorded_event_tick: 0,
             prev_ledge: false,
@@ -548,10 +622,11 @@ impl Playback {
         }
     }
 
-    /// True when an unrecorded NES episode unexpectedly terminated on a
-    /// headless intermediate step and needs a re-seek to render its final frame.
-    pub fn needs_terminal_frame_refresh(&self) -> bool {
-        self.framebuffer_stale && self.terminal() && self.episode.progress().tick > 0
+    /// True when the NES framebuffer is stale after a headless step (e.g. an
+    /// unrecorded episode terminated unexpectedly or a seek was interrupted)
+    /// and needs a visual re-seek to present the exact current tick.
+    pub fn needs_frame_refresh(&self) -> bool {
+        self.framebuffer_stale && self.episode.progress().tick > 0
     }
 
     pub fn total_ticks(&self) -> u64 {
@@ -612,7 +687,11 @@ impl Playback {
 
     pub fn reset(&mut self) {
         self.cancel_navigation();
-        match CreatureEpisode::new_for_display(self.case, self.driver) {
+        match CreatureEpisode::new_for_display_with_rom(
+            self.case,
+            self.driver,
+            self.smb_rom.clone(),
+        ) {
             Ok(episode) => {
                 self.episode = episode;
                 self.framebuffer_stale = false;
@@ -638,6 +717,61 @@ impl Playback {
         self.drain_to_index(index)
     }
 
+    /// Drains all currently queued decisions from the background trace worker
+    /// and returns the exact number of ticks immediately executable without
+    /// starving `ready()`, so multi-step callers always render the last tick.
+    pub fn available_steps(&mut self) -> usize {
+        if self.terminal() || self.error.is_some() {
+            return 0;
+        }
+        if self.driver == EpisodeDriver::Scripted || self.receiver.is_none() {
+            return self
+                .known_remaining_ticks()
+                .map_or(usize::MAX, |r| r.min(usize::MAX as u64) as usize);
+        }
+        self.drain_available();
+        if self.terminal() || self.error.is_some() {
+            return 0;
+        }
+        let buffered_ticks =
+            (self.decisions.len() as u64).saturating_mul(u64::from(DECISION_TICKS));
+        let mut avail = buffered_ticks.saturating_sub(self.episode.progress().tick);
+        if let Some(rem) = self.known_remaining_ticks() {
+            avail = avail.min(rem);
+        }
+        avail.min(usize::MAX as u64) as usize
+    }
+
+    fn push_trace_decision(&mut self, decision: Option<Decision>) {
+        if let Some(d) = &decision {
+            self.record_decision_events(d);
+            self.last_applied_controls = d.applied;
+        }
+        self.applied_controls.push(self.last_applied_controls);
+        self.decisions.push(decision);
+    }
+
+    fn drain_available(&mut self) {
+        while self.error.is_none() {
+            let next = match &self.receiver {
+                Some(rx) => rx.try_recv(),
+                None => return,
+            };
+            match next {
+                Ok(Ok(decision)) => self.push_trace_decision(decision),
+                Ok(Err(e)) => self.error = Some(e),
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    let index = (self.episode.progress().tick / u64::from(DECISION_TICKS)) as usize;
+                    if self.decisions.len() <= index && !self.terminal() {
+                        self.error = Some("Decision trace ended before the replay".into());
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
     fn drain_to_index(&mut self, index: usize) -> bool {
         while self.decisions.len() <= index && self.error.is_none() {
             let next = match &self.receiver {
@@ -645,12 +779,7 @@ impl Playback {
                 None => return true,
             };
             match next {
-                Ok(Ok(decision)) => {
-                    if let Some(d) = &decision {
-                        self.record_decision_events(d);
-                    }
-                    self.decisions.push(decision);
-                }
+                Ok(Ok(decision)) => self.push_trace_decision(decision),
                 Ok(Err(e)) => self.error = Some(e),
                 Err(TryRecvError::Empty) => return false,
                 Err(TryRecvError::Disconnected) => {
@@ -709,10 +838,10 @@ impl Playback {
         } else if let Some(src) = self.recorded_source() {
             src.controls_at(tick)
         } else {
-            self.decisions
+            self.applied_controls
                 .get((tick / u64::from(DECISION_TICKS)) as usize)
-                .and_then(|d| d.as_ref())
-                .map_or_else(DuckControls::default, |d| d.applied)
+                .copied()
+                .unwrap_or(self.last_applied_controls)
         };
         let progress = if headless {
             self.episode.step_headless(controls)
@@ -753,7 +882,11 @@ impl Playback {
         let needs_restart = target < self.episode.progress().tick
             || (self.framebuffer_stale && target == self.episode.progress().tick);
         if needs_restart {
-            match CreatureEpisode::new_for_display(self.case, self.driver) {
+            match CreatureEpisode::new_for_display_with_rom(
+                self.case,
+                self.driver,
+                self.smb_rom.clone(),
+            ) {
                 Ok(episode) => {
                     self.episode = episode;
                     self.framebuffer_stale = false;
@@ -856,7 +989,11 @@ impl Playback {
         let needs_restart = target < self.episode.progress().tick
             || (self.framebuffer_stale && target == self.episode.progress().tick);
         if needs_restart {
-            match CreatureEpisode::new_for_display(self.case, self.driver) {
+            match CreatureEpisode::new_for_display_with_rom(
+                self.case,
+                self.driver,
+                self.smb_rom.clone(),
+            ) {
                 Ok(episode) => {
                     self.episode = episode;
                     self.framebuffer_stale = false;
@@ -871,25 +1008,23 @@ impl Playback {
                 }
             }
         }
-        let mut stepped = 0;
-        while self.episode.progress().tick < target && !self.terminal() && stepped < max_ticks {
-            if !self.ready() {
+        let remaining = target.saturating_sub(self.episode.progress().tick) as usize;
+        let budget = max_ticks.min(remaining).min(self.available_steps());
+        for stepped in 0..budget {
+            if self.terminal() {
                 break;
             }
-            let render_this_tick = self.episode.progress().tick + 1 >= target
-                || stepped + 1 >= max_ticks
-                || self.known_remaining_ticks() == Some(1);
+            let render_this_tick = stepped + 1 >= budget || self.known_remaining_ticks() == Some(1);
             if render_this_tick {
                 self.step();
             } else {
                 self.step_headless();
             }
-            stepped += 1;
             progressed = true;
         }
-        if self.needs_terminal_frame_refresh() {
-            let term_tick = self.episode.progress().tick;
-            self.request_seek(term_tick);
+        if self.needs_frame_refresh() {
+            let tick = self.episode.progress().tick;
+            self.request_seek(tick);
             return;
         }
         if self.episode.progress().tick >= target || self.terminal() || self.error.is_some() {
@@ -913,20 +1048,18 @@ impl Playback {
             self.request_seek(dest);
             return Some(dest);
         }
-        let mut stepped = 0;
+        let budget = max_ticks.min(self.available_steps());
         let mut progressed = false;
-        while !self.terminal() && stepped < max_ticks {
-            if !self.ready() {
+        for stepped in 0..budget {
+            if self.terminal() {
                 break;
             }
-            let render_this_tick =
-                stepped + 1 >= max_ticks || self.known_remaining_ticks() == Some(1);
+            let render_this_tick = stepped + 1 >= budget || self.known_remaining_ticks() == Some(1);
             if render_this_tick {
                 self.step();
             } else {
                 self.step_headless();
             }
-            stepped += 1;
             progressed = true;
             if let Some(dest) = self.next_buffered_event_after(after) {
                 self.request_seek(dest);
@@ -944,7 +1077,7 @@ impl Playback {
                 self.request_seek(dest);
                 return Some(dest);
             }
-            if self.needs_terminal_frame_refresh() {
+            if self.needs_frame_refresh() {
                 let term_tick = self.episode.progress().tick;
                 self.request_seek(term_tick);
                 return None;
@@ -1062,14 +1195,10 @@ impl Playback {
         } else {
             let count = (target_tick / u64::from(DECISION_TICKS)) as usize;
             (0..count)
-                .map(|i| {
-                    self.decisions
-                        .get(i)
-                        .and_then(|d| d.as_ref())
-                        .map_or_else(DuckControls::default, |d| d.applied)
-                })
+                .map(|i| self.applied_controls.get(i).copied().unwrap_or_default())
                 .collect()
         };
+        let attr_rom = self.smb_rom.clone();
         self.cancel_attribution_job();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -1086,7 +1215,8 @@ impl Playback {
                         None => load_target_genome(&target)?
                             .ok_or_else(|| "No neural model for attribution".to_string())?,
                     };
-                    let mut ep = CreatureEpisode::new(case, EpisodeDriver::External)?;
+                    let mut ep =
+                        CreatureEpisode::new_with_rom(case, EpisodeDriver::External, attr_rom)?;
                     let sensor = ep.shared_sensor()?;
                     while ep.progress().tick < target_tick {
                         let t = ep.progress().tick;
@@ -1832,5 +1962,77 @@ mod tests {
         );
         let (_, _, term_img) = live.frame(320, 240);
         assert!(term_img.is_some());
+    }
+
+    #[test]
+    fn nes_playback_renders_last_executable_tick_when_trace_starves_mid_batch() {
+        let case = creature_task::qualification_cases(
+            CreatureTask::NesFalling,
+            3,
+            1,
+            &[CoursePattern::NesFalling(
+                engine_common::NesFallingCoursePattern::FallingSurvive,
+            )],
+        )[0][0];
+        let ep = CreatureEpisode::new_for_display(case, EpisodeDriver::External).unwrap();
+        let sensor = ep.shared_sensor().unwrap();
+        let genome = Arc::new(C3Genome::random(3, 0));
+        let (tx, rx) = mpsc::sync_channel(DECISION_BUFFER);
+        let d0 = Decision::read(
+            &ep,
+            &sensor,
+            &genome,
+            &mut C3State::default(),
+            C3Lesion::None,
+            0,
+            false,
+            false,
+        )
+        .unwrap();
+        let d0_applied = d0.applied;
+        let mut player = Playback::from_parts(
+            None,
+            PlaybackTarget::LiveGenome {
+                label: "Falling".into(),
+                generation: 1,
+                genome,
+                case,
+            },
+            case,
+            None,
+            C3Lesion::None,
+            EpisodeDriver::External,
+            ep,
+            Some(rx),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU64::new(0)),
+            None,
+        );
+        // Queue only 1 decision (tick 0 -> DECISION_TICKS executable ticks) plus one inactive None.
+        tx.send(Ok(Some(d0))).unwrap();
+        assert!(player.frame(256, 224).2.is_some());
+
+        // Plan a 4-tick fast-forward batch; available_steps caps it cleanly so the
+        // final executable tick renders with video instead of stalling stale.
+        let planned = 4_usize;
+        let executable = player.available_steps().min(planned);
+        assert_eq!(executable, DECISION_TICKS as usize);
+        for step_idx in 0..executable {
+            if step_idx + 1 < executable && player.known_remaining_ticks() != Some(1) {
+                player.step_headless();
+            } else {
+                player.step();
+            }
+        }
+        assert!(!player.framebuffer_stale);
+        assert!(
+            player.frame(256, 224).2.is_some(),
+            "starved fast-forward batch must still render the last executable tick"
+        );
+
+        // Verify inactive `None` decision preserves the prior applied controls (B5).
+        tx.send(Ok(None)).unwrap();
+        assert_eq!(player.available_steps(), DECISION_TICKS as usize);
+        assert_eq!(player.applied_controls[1], d0_applied);
     }
 }

@@ -685,7 +685,10 @@ pub fn encode_tile_grid_observation(
     }
 
     // 3. Nearest solid point: at most 2 candidate solid columns per row (left & right of gx0).
-    let mut best_d2 = max_t_tiles * max_t_tiles;
+    // Uses strict `<` tie-breaking in ascending `(row, col)` order so equidistant floor/wall
+    // contacts match `encode_observation` deterministically.
+    let max_d2 = max_t_tiles * max_t_tiles;
+    let mut best_d2 = f32::INFINITY;
     let mut best_pt: Option<(f32, f32)> = None;
     let c_clamped = (gx0.floor() as i32).clamp(0, max_col as i32) as usize;
     for (r, &mask) in grid.solid_rows.iter().take(grid.rows).enumerate() {
@@ -697,7 +700,7 @@ pub fn encode_tile_grid_observation(
         let cy = gy0.clamp(ry_min, ry_max);
         let dy = cy - gy0;
         let dy2 = dy * dy;
-        if dy2 > best_d2 {
+        if dy2 > max_d2 || dy2 >= best_d2 {
             continue;
         }
         // Check closest solid tile at or to the left of `c_clamped`, and at or to the right.
@@ -711,7 +714,7 @@ pub fn encode_tile_grid_observation(
             let cx = gx0.clamp(lc as f32, (lc + 1) as f32);
             let dx = cx - gx0;
             let d2 = dx * dx + dy2;
-            if d2 <= best_d2 {
+            if d2 <= max_d2 && d2 < best_d2 {
                 best_d2 = d2;
                 best_pt = Some((dx, dy));
             }
@@ -722,7 +725,7 @@ pub fn encode_tile_grid_observation(
             let cx = gx0.clamp(rc as f32, (rc + 1) as f32);
             let dx = cx - gx0;
             let d2 = dx * dx + dy2;
-            if d2 <= best_d2 {
+            if d2 <= max_d2 && d2 < best_d2 {
                 best_d2 = d2;
                 best_pt = Some((dx, dy));
             }

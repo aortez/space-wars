@@ -448,6 +448,10 @@ impl NesGameAdapter for FallingAdapter {
         self.observe_machine_into(machine, tick, prev_controls, out)
     }
 
+    fn secondary_posture(&self, machine: &NesMachine) -> bool {
+        machine.bus().ram()[ADDR_INVULN_TIMER] > 0
+    }
+
     fn tick_sample(&self, machine: &NesMachine) -> Option<CreatureTickSample> {
         let ram = machine.bus().ram();
         let pos = Self::player_pos(ram);
@@ -458,7 +462,7 @@ impl NesGameAdapter for FallingAdapter {
             goal,
             radius: FALLING_BODY_LENGTH_PX * 0.5,
             grounded: false,
-            ledge_attached: ram[ADDR_INVULN_TIMER] > 0,
+            ledge_attached: false,
             wall_jumps: 0,
             wall_slide_ticks: 0,
             wall_sliding: false,

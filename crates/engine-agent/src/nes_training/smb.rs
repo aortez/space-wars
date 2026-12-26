@@ -88,6 +88,7 @@ const ADDR_POWERUP_Y: usize = 0x00d4;
 const ADDR_BLOCK_BUFFER: usize = 0x0500;
 const ADDR_CAM_PAGE: usize = 0x071a;
 const ADDR_CAM_X: usize = 0x071c;
+const ADDR_AREA_POINTER: usize = 0x0750;
 const ADDR_PLAYER_STATUS: usize = 0x0756;
 const ADDR_LIVES: usize = 0x075a;
 const ADDR_LEVEL: usize = 0x075c;
@@ -182,8 +183,8 @@ pub fn is_smb1_cartridge(image: &CartridgeImage, filename_hint: Option<&str>) ->
     })
 }
 
-/// Loads an external `.nes` file and registers it as the active SMB1 training ROM.
-pub fn register_rom_path(path: &Path) -> Result<Arc<CartridgeImage>, String> {
+/// Loads and parses an external `.nes` file without modifying any process-global ROM state.
+pub fn load_rom_path(path: &Path) -> Result<Arc<CartridgeImage>, String> {
     let meta = fs::metadata(path)
         .map_err(|e| format!("Could not read SMB ROM {}: {e}", path.display()))?;
     if meta.len() > MAX_ROM_BYTES {
@@ -193,7 +194,12 @@ pub fn register_rom_path(path: &Path) -> Result<Arc<CartridgeImage>, String> {
         fs::read(path).map_err(|e| format!("Could not read SMB ROM {}: {e}", path.display()))?;
     let image = CartridgeImage::parse(&bytes)
         .map_err(|e| format!("Invalid NES ROM {}: {e}", path.display()))?;
-    let arc = Arc::new(image);
+    Ok(Arc::new(image))
+}
+
+/// Loads an external `.nes` file and registers it as the process-level SMB1 training ROM.
+pub fn register_rom_path(path: &Path) -> Result<Arc<CartridgeImage>, String> {
+    let arc = load_rom_path(path)?;
     register_rom_image(Arc::clone(&arc));
     Ok(arc)
 }
@@ -232,7 +238,10 @@ fn default_roms_dir() -> Option<PathBuf> {
     config_root.map(|root| root.join("roms"))
 }
 
-fn discover_smb_rom_in_dir(dir: &Path) -> Option<Arc<CartridgeImage>> {
+fn discover_smb_rom_in_dir_matching(
+    dir: &Path,
+    expected_identity: Option<&str>,
+) -> Option<Arc<CartridgeImage>> {
     let entries = fs::read_dir(dir).ok()?;
     let mut paths: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -245,64 +254,137 @@ fn discover_smb_rom_in_dir(dir: &Path) -> Option<Arc<CartridgeImage>> {
         .collect();
     paths.sort();
 
+    let mut sig_match: Option<Arc<CartridgeImage>> = None;
     let mut fallback: Option<Arc<CartridgeImage>> = None;
     for path in paths {
-        let Ok(meta) = fs::metadata(&path) else {
+        let Ok(arc) = load_rom_path(&path) else {
             continue;
         };
-        if meta.len() > MAX_ROM_BYTES {
-            continue;
+        if let Some(expected) = expected_identity
+            && verify_rom_identity(&arc, expected).is_ok()
+        {
+            return Some(arc);
         }
-        let Ok(bytes) = fs::read(&path) else {
-            continue;
-        };
-        let Ok(image) = CartridgeImage::parse(&bytes) else {
-            continue;
-        };
         let hint = path.file_name().and_then(|s| s.to_str());
-        if is_smb1_cartridge(&image, hint) {
+        if is_smb1_cartridge(&arc, hint) {
             // Prefer an exact PRG signature match over a filename-only match.
-            if image
+            if arc
                 .prg_rom()
                 .windows(SMB1_TITLE_SIGNATURE.len())
                 .any(|w| w == SMB1_TITLE_SIGNATURE)
             {
-                return Some(Arc::new(image));
-            }
-            if fallback.is_none() {
-                fallback = Some(Arc::new(image));
+                if expected_identity.is_none() {
+                    return Some(arc);
+                }
+                if sig_match.is_none() {
+                    sig_match = Some(arc);
+                }
+            } else if fallback.is_none() {
+                fallback = Some(arc);
             }
         }
     }
-    fallback
+    sig_match.or(fallback)
 }
 
-/// Resolves the SMB1 ROM from (1) explicit registration, (2) `SPACEWARS_NES_SMB_ROM`,
-/// or (3) auto-discovery in `<config-dir>/roms/`.
-pub fn resolve_rom() -> Result<Arc<CartridgeImage>, String> {
-    if let Some(img) = rom_slot().read().unwrap().as_ref() {
-        return Ok(Arc::clone(img));
+/// Resolves an immutable SMB1 cartridge for a specific run without mutating
+/// any process-global ROM state.
+///
+/// Precedence:
+/// 1. `explicit_override` (e.g. CLI `--rom <PATH>`) — authoritative; fails if unreadable or mismatched.
+/// 2. Process-registered ROM (`register_rom_path` / `register_rom_image`).
+/// 3. `SPACEWARS_NES_SMB_ROM` environment variable.
+/// 4. `saved_rom_path` recorded in a local run's checkpoint (skipped cleanly if moved/deleted).
+/// 5. Auto-discovery in `<config-dir>/roms/` (preferring an exact `expected_identity` match).
+pub fn resolve_rom_for_run(
+    explicit_override: Option<&Path>,
+    saved_rom_path: Option<&Path>,
+    expected_identity: Option<&str>,
+) -> Result<Arc<CartridgeImage>, String> {
+    resolve_rom_for_run_in_dir(
+        explicit_override,
+        saved_rom_path,
+        expected_identity,
+        default_roms_dir().as_deref(),
+    )
+}
+
+pub(crate) fn resolve_rom_for_run_in_dir(
+    explicit_override: Option<&Path>,
+    saved_rom_path: Option<&Path>,
+    expected_identity: Option<&str>,
+    roms_dir: Option<&Path>,
+) -> Result<Arc<CartridgeImage>, String> {
+    if let Some(path) = explicit_override {
+        let image = load_rom_path(path)?;
+        if let Some(expected) = expected_identity {
+            verify_rom_identity(&image, expected)?;
+        }
+        return Ok(image);
+    }
+
+    let mut mismatch_err: Option<String> = None;
+    let mut try_candidate = |image: Arc<CartridgeImage>| -> Option<Arc<CartridgeImage>> {
+        if let Some(expected) = expected_identity {
+            match verify_rom_identity(&image, expected) {
+                Ok(()) => Some(image),
+                Err(err) => {
+                    if mismatch_err.is_none() {
+                        mismatch_err = Some(err);
+                    }
+                    None
+                }
+            }
+        } else {
+            Some(image)
+        }
+    };
+
+    if let Some(img) = rom_slot().read().unwrap().as_ref().cloned()
+        && let Some(matched) = try_candidate(img)
+    {
+        return Ok(matched);
     }
     if let Some(env_path) = env::var_os(ENV_SMB_ROM)
         && !env_path.is_empty()
+        && let Ok(img) = load_rom_path(Path::new(&env_path))
+        && let Some(matched) = try_candidate(img)
     {
-        return register_rom_path(Path::new(&env_path));
+        return Ok(matched);
     }
-    resolve_rom_in_dir(default_roms_dir().as_deref())
-}
-
-pub(crate) fn resolve_rom_in_dir(roms_dir: Option<&Path>) -> Result<Arc<CartridgeImage>, String> {
-    if let Some(dir) = roms_dir
-        && let Some(found) = discover_smb_rom_in_dir(dir)
+    if let Some(saved) = saved_rom_path
+        && saved.is_file()
+        && let Ok(img) = load_rom_path(saved)
+        && let Some(matched) = try_candidate(img)
     {
-        register_rom_image(Arc::clone(&found));
-        return Ok(found);
+        return Ok(matched);
+    }
+    if let Some(dir) = roms_dir
+        && let Some(found) = discover_smb_rom_in_dir_matching(dir, expected_identity)
+        && let Some(matched) = try_candidate(found)
+    {
+        return Ok(matched);
+    }
+
+    if let Some(err) = mismatch_err {
+        return Err(err);
     }
     Err(
         "Super Mario Bros. ROM not found. Pass --rom <PATH>, set SPACEWARS_NES_SMB_ROM, \
          or place an NTSC Super Mario Bros. (.nes) ROM in your Space-Wars roms/ directory."
             .into(),
     )
+}
+
+/// Resolves the SMB1 ROM from (1) explicit registration, (2) `SPACEWARS_NES_SMB_ROM`,
+/// or (3) auto-discovery in `<config-dir>/roms/`, without mutating global state.
+pub fn resolve_rom() -> Result<Arc<CartridgeImage>, String> {
+    resolve_rom_for_run(None, None, None)
+}
+
+#[cfg(test)]
+pub(crate) fn resolve_rom_in_dir(roms_dir: Option<&Path>) -> Result<Arc<CartridgeImage>, String> {
+    resolve_rom_for_run_in_dir(None, None, None, roms_dir)
 }
 
 /// Classifies a tile ID read from SMB1's live collision buffer (`$0500..$069F`).
@@ -328,6 +410,23 @@ pub fn classify_metatile(tile: u8) -> SmbTileKind {
     }
 }
 
+/// Returns true when an SMB1 object ID (`$0016..$001A`) is an actual enemy or
+/// lethal projectile/firebar, excluding non-hazard platforms (`0x24..=0x2c`),
+/// power-ups (`0x2e`), vines (`0x2f`), flagpole/castle flags (`0x30`/`0x31`),
+/// fireworks (`0x16`), warp/Toad, and spawner objects (`0x37+`).
+#[inline]
+pub fn is_smb_hazard_id(enemy_id: u8) -> bool {
+    matches!(enemy_id, 0x00..=0x15 | 0x1b..=0x22 | 0x2d)
+}
+
+/// Returns true when slot 5 (`$001B`) holds an actual power-up object
+/// (Super Mushroom, Fire Flower, Starman, or 1-Up Mushroom) rather than
+/// level-management objects such as the flagpole flag (`0x30`) or vine (`0x2f`).
+#[inline]
+pub fn is_smb_powerup_id(object_id: u8) -> bool {
+    object_id == 0x2e
+}
+
 #[inline]
 fn screen_to_world_y(screen_y: f32) -> f32 {
     SMB_SCREEN_H - screen_y
@@ -340,6 +439,9 @@ pub struct SmbAdapter {
     initial_lives: u8,
     prev_world_level: (u8, u8),
     prev_area: u8,
+    prev_area_pointer: u8,
+    was_gameplay_active: bool,
+    last_active_x: u32,
     pending_new_level_start: bool,
     stage_offset_px: u32,
     max_progress_px: u32,
@@ -360,6 +462,9 @@ impl SmbAdapter {
             initial_lives: 2,
             prev_world_level: (0, 0),
             prev_area: 0,
+            prev_area_pointer: 0,
+            was_gameplay_active: false,
+            last_active_x: 0,
             pending_new_level_start: false,
             stage_offset_px: 0,
             max_progress_px: 0,
@@ -392,6 +497,24 @@ impl SmbAdapter {
     #[inline]
     pub fn is_ram_gameplay_active(ram: &[u8]) -> bool {
         ram[ADDR_OPER_MODE] == 1 && ram[ADDR_OPER_TASK] == 3 && ram[ADDR_ENGINE_SUB] == 0x08
+    }
+
+    /// True while SMB1 is inside an active game session (including pipes,
+    /// power-up animations, and inter-level transitions), false on title/demo,
+    /// victory, or game-over screens.
+    #[inline]
+    pub fn is_ram_in_game_session(ram: &[u8]) -> bool {
+        ram[ADDR_OPER_MODE] == 1
+    }
+
+    #[inline]
+    pub fn is_ram_dying(ram: &[u8]) -> bool {
+        matches!(ram[ADDR_ENGINE_SUB], 0x06 | 0x0b) || ram[ADDR_PLAYER_Y_HI] >= 2
+    }
+
+    #[inline]
+    pub fn ram_lives(ram: &[u8]) -> u8 {
+        ram[ADDR_LIVES]
     }
 
     #[inline]
@@ -430,13 +553,22 @@ impl SmbAdapter {
     pub fn encode_ram_into(
         &self,
         ram: &[u8],
-        tick: u64,
+        _tick: u64,
         prev_controls: CreatureControls,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
         let (player_pos, player_vel) = Self::mario_pos_and_vel(ram);
         let cam_x = usize::from(ram[ADDR_CAM_PAGE]) * 256 + usize::from(ram[ADDR_CAM_X]);
         let left_col = cam_x / 16;
+        // Restrict extraction to the visible 256-px screen (`16` columns on
+        // tile alignment, `17` while mid-scroll). Reading further into the
+        // 32-column ring buffer pulls stale terrain from behind the camera
+        // before SMB1's AreaParserCore overwrites those columns.
+        let visible_cols = if (cam_x & 15) == 0 {
+            SMB_GRID_COLS
+        } else {
+            SMB_GRID_COLS + 1
+        };
 
         let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
         let mut obj_buf = [NesObject {
@@ -457,14 +589,15 @@ impl SmbAdapter {
         };
         let mut flagpole_pos: Option<Vec2> = None;
 
-        // Pack SMB1's 2-screen (32×13) collision ring buffer into a 52-byte bitmask
-        // grid (r = 0 is bottom row 12 at world Y 0..16; r = 12 is top row 0 at 192..208).
+        // Pack the visible on-screen slice of SMB1's collision buffer into a
+        // 52-byte bitmask grid (r = 0 is bottom row 12 at world Y 0..16;
+        // r = 12 is top row 0 at 192..208).
         for row in 0..SMB_GRID_ROWS {
             let grid_row = SMB_GRID_ROWS - 1 - row;
             let screen_top = SMB_GRID_TOP_Y + row as f32 * SMB_TILE_PX;
             let mid_y = screen_to_world_y(screen_top + SMB_TILE_PX * 0.5);
             let mut row_bits = 0_u32;
-            for dc in 0..(SMB_GRID_COLS * 2) {
+            for dc in 0..visible_cols {
                 let col = left_col + dc;
                 let tile = Self::block_buffer_tile(ram, col, row);
                 match classify_metatile(tile) {
@@ -497,7 +630,7 @@ impl SmbAdapter {
             origin_x: left_col as f32 * SMB_TILE_PX,
             origin_y: 0.0,
             tile_size: SMB_TILE_PX,
-            cols: SMB_GRID_COLS * 2,
+            cols: visible_cols,
             rows: SMB_GRID_ROWS,
             solid_rows,
         };
@@ -514,7 +647,7 @@ impl SmbAdapter {
             });
         }
 
-        // Active enemies (5 slots).
+        // Active enemies (5 slots), filtered by actual hazard object IDs.
         for slot in 0..5 {
             if ram[ADDR_ENEMY_FLAG + slot] == 0 {
                 continue;
@@ -522,6 +655,10 @@ impl SmbAdapter {
             let state = ram[ADDR_ENEMY_STATE + slot];
             // Skip defeated / falling-off enemies (high state bits).
             if (state & 0x20) != 0 {
+                continue;
+            }
+            let enemy_id = ram[ADDR_ENEMY_ID + slot];
+            if !is_smb_hazard_id(enemy_id) {
                 continue;
             }
             let ex = (usize::from(ram[ADDR_ENEMY_PAGE + slot]) * 256
@@ -532,7 +669,6 @@ impl SmbAdapter {
             );
             let evx = f32::from(ram[ADDR_ENEMY_VX + slot] as i8) * (60.0 / 16.0);
             let evy = -f32::from(ram[ADDR_ENEMY_VY + slot] as i8) * 60.0;
-            let enemy_id = ram[ADDR_ENEMY_ID + slot];
             let is_tall = matches!(enemy_id, 0x00 | 0x01 | 0x05 | 0x0d);
             push_obj(NesObject {
                 kind: ObjectKind::OtherSolid,
@@ -545,15 +681,14 @@ impl SmbAdapter {
             });
         }
 
-        // Active power-up (slot 5: mushroom / fire flower / star / 1-up).
-        if ram[ADDR_POWERUP_FLAG] != 0 {
+        // Active power-up (slot 5 with object ID `0x2e`: mushroom / fire flower / star / 1-up).
+        if ram[ADDR_POWERUP_FLAG] != 0 && is_smb_powerup_id(ram[ADDR_POWERUP_TYPE]) {
             let px = (usize::from(ram[ADDR_POWERUP_PAGE]) * 256 + usize::from(ram[ADDR_POWERUP_X]))
                 as f32
                 + 8.0;
             let py = screen_to_world_y(
                 Self::signed_screen_y(ram[ADDR_POWERUP_Y_HI], ram[ADDR_POWERUP_Y]) + 8.0,
             );
-            let _ = ram[ADDR_POWERUP_TYPE];
             push_obj(NesObject {
                 kind: ObjectKind::Planet,
                 position: Vec2::new(px, py),
@@ -570,15 +705,14 @@ impl SmbAdapter {
             .unwrap_or_else(|| Vec2::new(player_pos.x + 12.0 * SMB_TILE_PX, player_pos.y));
         let is_big = ram[ADDR_PLAYER_STATUS] > 0;
         let grounded = ram[ADDR_FLOAT_STATE] == 0;
+        // Feed SMB1's real HUD countdown clock (each NES timer tick is 24 frames = 0.4 s)
+        // rather than the trainer's per-tier visit cap, so observations stay identical
+        // across curriculum tiers (1-1, 1-1 speed, 1-2) and live play without offering
+        // a smooth 60 Hz frame-counter shortcut.
         let game_timer = u32::from(ram[ADDR_TIMER_HUNDREDS]) * 100
             + u32::from(ram[ADDR_TIMER_TENS]) * 10
             + u32::from(ram[ADDR_TIMER_ONES]);
-        let visit_rem = self.pattern.visit_ticks().saturating_sub(tick) as f32 / 60.0;
-        let remaining_seconds = visit_rem.min(if game_timer > 0 {
-            game_timer as f32
-        } else {
-            visit_rem
-        });
+        let remaining_seconds = game_timer as f32 * 0.4;
 
         let state = NesSelfState {
             origin: player_pos,
@@ -610,6 +744,7 @@ impl SmbAdapter {
         let gameplay_active = Self::is_ram_gameplay_active(ram);
         let world_level = (ram[ADDR_WORLD], ram[ADDR_LEVEL]);
         let area = ram[ADDR_AREA];
+        let area_pointer = ram[ADDR_AREA_POINTER];
         let current_x = Self::mario_world_x(ram);
 
         if world_level > self.prev_world_level {
@@ -618,6 +753,7 @@ impl SmbAdapter {
             self.stage_offset_px = self.max_progress_px.max(self.stage_offset_px + 3_200);
             self.prev_world_level = world_level;
             self.prev_area = area;
+            self.prev_area_pointer = area_pointer;
             self.pending_new_level_start = true;
             self.stage_stall_anchor_px = self.stage_offset_px;
             self.area_stall_anchor_x = 0;
@@ -625,11 +761,12 @@ impl SmbAdapter {
             if self.pattern != NesSmbCoursePattern::Smb1_2 {
                 self.cleared = true;
             }
-        } else if area != self.prev_area {
+        } else if area != self.prev_area || area_pointer != self.prev_area_pointer {
             // Sub-area transition within the same level (e.g. 1-1 bonus pipe or
             // 1-2 overworld intro -> underground). Reset local area stall tracking
-            // and re-latch `start_x` if we were still entering a new level.
+            // while keeping stage-wide `max_progress_px` intact.
             self.prev_area = area;
+            self.prev_area_pointer = area_pointer;
             self.area_stall_anchor_x = current_x;
             self.active_stall_ticks = 0;
             if self.pending_new_level_start {
@@ -643,6 +780,15 @@ impl SmbAdapter {
                 self.stage_stall_anchor_px = self.max_progress_px;
                 self.area_stall_anchor_x = current_x;
                 self.pending_new_level_start = false;
+                self.active_stall_ticks = 0;
+            } else if !self.was_gameplay_active
+                && (current_x.saturating_add(32) < self.area_stall_anchor_x
+                    || current_x.saturating_add(32) < self.last_active_x)
+            {
+                // Confirmed same-level room reload (e.g. entering a bonus pipe
+                // where `$0760` stayed unchanged and Mario warped back to X≈24):
+                // re-latch the local stall anchor without re-scoring stage distance.
+                self.area_stall_anchor_x = current_x;
                 self.active_stall_ticks = 0;
             }
             let stage_delta = current_x.saturating_sub(self.start_x);
@@ -664,7 +810,9 @@ impl SmbAdapter {
             } else {
                 self.active_stall_ticks = self.active_stall_ticks.saturating_add(1);
             }
+            self.last_active_x = current_x;
         }
+        self.was_gameplay_active = gameplay_active;
 
         let engine_sub = ram[ADDR_ENGINE_SUB];
         let float_state = ram[ADDR_FLOAT_STATE];
@@ -804,6 +952,9 @@ impl NesGameAdapter for SmbAdapter {
         self.initial_lives = ram[ADDR_LIVES];
         self.prev_world_level = (ram[ADDR_WORLD], ram[ADDR_LEVEL]);
         self.prev_area = ram[ADDR_AREA];
+        self.prev_area_pointer = ram[ADDR_AREA_POINTER];
+        self.was_gameplay_active = Self::is_ram_gameplay_active(ram);
+        self.last_active_x = self.start_x;
         self.pending_new_level_start = false;
         self.stage_offset_px = 0;
         self.max_progress_px = 0;
@@ -811,6 +962,10 @@ impl NesGameAdapter for SmbAdapter {
         self.area_stall_anchor_x = self.start_x;
         self.active_stall_ticks = 0;
         self.cleared = false;
+    }
+
+    fn secondary_posture(&self, machine: &NesMachine) -> bool {
+        machine.bus().ram()[ADDR_PLAYER_STATUS] > 0
     }
 
     fn update_after_step(
@@ -841,7 +996,7 @@ impl NesGameAdapter for SmbAdapter {
             goal: Vec2::new(pos.x + 12.0 * SMB_TILE_PX, pos.y),
             radius: SMB_BODY_LENGTH_PX * 0.5,
             grounded: ram[ADDR_FLOAT_STATE] == 0,
-            ledge_attached: ram[ADDR_PLAYER_STATUS] > 0,
+            ledge_attached: false,
             wall_jumps: 0,
             wall_slide_ticks: 0,
             wall_sliding: false,
@@ -872,7 +1027,10 @@ impl NesGameAdapter for SmbAdapter {
 
         let mut enemy_ahead = false;
         for slot in 0..5 {
-            if ram[ADDR_ENEMY_FLAG + slot] == 0 || (ram[ADDR_ENEMY_STATE + slot] & 0x20) != 0 {
+            if ram[ADDR_ENEMY_FLAG + slot] == 0
+                || (ram[ADDR_ENEMY_STATE + slot] & 0x20) != 0
+                || !is_smb_hazard_id(ram[ADDR_ENEMY_ID + slot])
+            {
                 continue;
             }
             let ex =

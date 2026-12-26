@@ -594,11 +594,12 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             stop_after,
             serve_args,
         } => {
-            if let Some(rom_path) = rom {
-                engine_agent::nes_training::smb::register_rom_path(&rom_path)?;
-            }
             let serve_options = serve_args.into_options()?;
-            advance(Trainer::resume(directory)?, stop_after, serve_options)
+            advance(
+                Trainer::resume_with_rom(directory, rom)?,
+                stop_after,
+                serve_options,
+            )
         }
         Command::Serve {
             recipe,
@@ -634,6 +635,13 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             }
             settings.apply(&mut default_config);
             default_config.validate()?;
+            if default_config.task == CreatureTask::NesSmb {
+                let _ = engine_agent::nes_training::smb::resolve_rom_for_run(
+                    default_config.rom_path.as_deref(),
+                    None,
+                    default_config.rom_identity.as_deref(),
+                )?;
+            }
             let bind_addr = if bind.contains(':') {
                 bind
             } else {
@@ -700,20 +708,27 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             cases,
             workers,
         } => {
-            if let Some(rom_path) = rom {
-                engine_agent::nes_training::smb::register_rom_path(&rom_path)?;
-            } else if let Ok(cfg) = Trainer::read_config(&directory)
-                && let Some(rom_path) = cfg.rom_path
-            {
-                engine_agent::nes_training::smb::register_rom_path(&rom_path)?;
-            }
-            if let Ok(cfg) = Trainer::read_config(&directory)
-                && cfg.task == CreatureTask::NesSmb
-                && task.is_none_or(|r| r.task() == CreatureTask::NesSmb)
-                && let Some(expected) = cfg.rom_identity
-            {
-                let image = engine_agent::nes_training::smb::resolve_rom()?;
-                engine_agent::nes_training::smb::verify_rom_identity(&image, &expected)?;
+            let saved_cfg = Trainer::read_config(&directory).ok();
+            let resolved_task = task
+                .map(Recipe::task)
+                .or_else(|| pattern.map(CoursePattern::task))
+                .or_else(|| saved_cfg.as_ref().map(|cfg| cfg.task))
+                .unwrap_or(CreatureTask::ClockDuck);
+            if resolved_task == CreatureTask::NesSmb {
+                let saved_rom = saved_cfg
+                    .as_ref()
+                    .filter(|c| c.task == CreatureTask::NesSmb)
+                    .and_then(|c| c.rom_path.as_deref());
+                let expected_id = saved_cfg
+                    .as_ref()
+                    .filter(|c| c.task == CreatureTask::NesSmb)
+                    .and_then(|c| c.rom_identity.as_deref());
+                let image = engine_agent::nes_training::smb::resolve_rom_for_run(
+                    rom.as_deref(),
+                    saved_rom,
+                    expected_id,
+                )?;
+                engine_agent::nes_training::smb::register_rom_image(image);
             }
             let pool = EpisodePool::new(workers.map_or_else(WorkerConfig::default, |workers| {
                 WorkerConfig::Fixed { workers }
@@ -722,11 +737,6 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Some(value) => warm_genome(&value, &directory.join("genomes"))?,
                 None => Trainer::read_champion(&directory)?,
             };
-            let resolved_task = task
-                .map(Recipe::task)
-                .or_else(|| pattern.map(CoursePattern::task))
-                .or_else(|| Trainer::read_config(&directory).ok().map(|cfg| cfg.task))
-                .unwrap_or(CreatureTask::ClockDuck);
             let report = duck_recipe::evaluate_held_out_for_task(
                 resolved_task,
                 &champion,
@@ -774,26 +784,34 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             workers,
             no_lesions,
         } => {
-            if let Some(rom_path) = rom {
-                engine_agent::nes_training::smb::register_rom_path(&rom_path)?;
-            } else {
-                for dir in &directories {
-                    if let Ok(cfg) = Trainer::read_config(dir)
-                        && let Some(rom_path) = cfg.rom_path
-                    {
-                        engine_agent::nes_training::smb::register_rom_path(&rom_path)?;
-                        break;
-                    }
-                }
-            }
+            let mut smb_saved_path: Option<PathBuf> = None;
+            let mut smb_expected_ids: Vec<String> = Vec::new();
+            let mut needs_smb = pattern.is_some_and(|p| p.task() == CreatureTask::NesSmb)
+                || matches!(suite, AnalyzeSuiteArg::NesSmb);
             for dir in &directories {
                 if let Ok(cfg) = Trainer::read_config(dir)
                     && cfg.task == CreatureTask::NesSmb
-                    && let Some(expected) = cfg.rom_identity
                 {
-                    let image = engine_agent::nes_training::smb::resolve_rom()?;
-                    engine_agent::nes_training::smb::verify_rom_identity(&image, &expected)?;
+                    needs_smb = true;
+                    if smb_saved_path.is_none() {
+                        smb_saved_path = cfg.rom_path;
+                    }
+                    if let Some(id) = cfg.rom_identity {
+                        smb_expected_ids.push(id);
+                    }
                 }
+            }
+            if needs_smb {
+                let first_expected = smb_expected_ids.first().map(String::as_str);
+                let image = engine_agent::nes_training::smb::resolve_rom_for_run(
+                    rom.as_deref(),
+                    smb_saved_path.as_deref(),
+                    first_expected,
+                )?;
+                for expected in &smb_expected_ids {
+                    engine_agent::nes_training::smb::verify_rom_identity(&image, expected)?;
+                }
+                engine_agent::nes_training::smb::register_rom_image(image);
             }
             let pool = EpisodePool::new(workers.map_or_else(WorkerConfig::default, |workers| {
                 WorkerConfig::Fixed { workers }

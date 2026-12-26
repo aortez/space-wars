@@ -41,6 +41,7 @@ pub(super) struct LoadedRunPair {
     pub b_gen: u32,
     pub b_genome: Arc<C3Genome>,
     pub case: CreatureCase,
+    pub rom_identity: Option<String>,
 }
 
 #[derive(Clone)]
@@ -697,25 +698,48 @@ fn load_champion_pair(
     b_name: &str,
     local_b: Option<PathBuf>,
 ) -> Result<LoadedRunPair, String> {
-    let (a_gen, a_genome, a_case) = match backend {
-        DashboardBackend::Remote(handle) => handle.get_run_champion(a_name)?,
+    let (a_gen, a_genome, a_case, a_rom_id) = match backend {
+        DashboardBackend::Remote(handle) => handle.get_run_champion_with_rom(a_name)?,
         DashboardBackend::Local => {
             let dir = local_a.ok_or_else(|| format!("Local run '{a_name}' directory not found"))?;
             let (gen_num, genome, case) = Trainer::read_champion_with_case(&dir)?;
-            (gen_num, Arc::new(genome), case)
+            let rom_id = Trainer::read_config(&dir)
+                .ok()
+                .and_then(|cfg| cfg.rom_identity);
+            (gen_num, Arc::new(genome), case, rom_id)
         }
     };
-    let (b_gen, b_genome, b_case) = match backend {
-        DashboardBackend::Remote(handle) => handle.get_run_champion(b_name)?,
+    let (b_gen, b_genome, b_case, b_rom_id) = match backend {
+        DashboardBackend::Remote(handle) => handle.get_run_champion_with_rom(b_name)?,
         DashboardBackend::Local => {
             let dir = local_b.ok_or_else(|| format!("Local run '{b_name}' directory not found"))?;
             let (gen_num, genome, case) = Trainer::read_champion_with_case(&dir)?;
-            (gen_num, Arc::new(genome), case)
+            let rom_id = Trainer::read_config(&dir)
+                .ok()
+                .and_then(|cfg| cfg.rom_identity);
+            (gen_num, Arc::new(genome), case, rom_id)
         }
     };
+    if let (Some(ac), Some(bc)) = (a_case, b_case)
+        && ac.task() != bc.task()
+    {
+        return Err(format!(
+            "Cannot compare runs from different tasks ({} vs {})",
+            ac.task().slug(),
+            bc.task().slug()
+        ));
+    }
     let case = a_case
         .or(b_case)
         .unwrap_or_else(|| CreatureCase::default_for_task(CreatureTask::ClockDuck, 1));
+    if case.task() == CreatureTask::NesSmb
+        && let (Some(id_a), Some(id_b)) = (a_rom_id.as_deref(), b_rom_id.as_deref())
+        && id_a != id_b
+    {
+        return Err(format!(
+            "Cannot compare SMB runs trained on different ROM revisions ({id_a} vs {id_b})"
+        ));
+    }
     Ok(LoadedRunPair {
         a_name: a_name.to_string(),
         a_gen,
@@ -724,6 +748,7 @@ fn load_champion_pair(
         b_gen,
         b_genome,
         case,
+        rom_identity: a_rom_id.or(b_rom_id),
     })
 }
 
