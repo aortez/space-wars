@@ -10,6 +10,8 @@ use crate::{MainWindow, TrainingPoint};
 
 /// Genomes a new Clock duck run keeps, whether Auto-start or a person starts it.
 const DUCK_POPULATION: i32 = 50;
+/// Genomes a new Super Mario Bros. full-game curriculum run keeps by default.
+const SMB_POPULATION: i32 = 100;
 
 pub(crate) struct Training {
     // Stop refreshing before joining the worker at application shutdown.
@@ -501,12 +503,12 @@ pub(crate) fn publish_setup(window: &MainWindow) {
             engine_common::CreatureTask::NesSmb => {
                 window.set_training_recipe_label("NES · Super Mario Bros.".into());
                 window.set_training_setup_detail(
-                    "User-supplied NTSC SMB1 ROM (roms/ or SPACEWARS_NES_SMB_ROM): run, jump & clear World 1-1."
+                    "User-supplied NTSC SMB1 ROM (roms/ or SPACEWARS_NES_SMB_ROM): Worlds 1–8 curriculum."
                         .into(),
                 );
                 window.set_training_budget(
                     format!(
-                        "2-screen tile & enemy polar senses · NES D-pad/A/B · {}",
+                        "Full SMB1 polar senses (terrain, lifts, enemies, firebars, water) · 4 islands · {}",
                         window.get_training_worker_label()
                     )
                     .into(),
@@ -585,15 +587,27 @@ fn adjust(window: &MainWindow, id: &str) {
         let recipe = (window.get_training_recipe() + direction).rem_euclid(7);
         window.set_training_recipe(recipe);
         window.set_training_generations([48, 32, 8, 8, 8, 8, 8][recipe as usize]);
-        if crate::duck_training::task_for_recipe(recipe).is_some() {
-            window.set_training_population(DUCK_POPULATION);
+        match crate::duck_training::task_for_recipe(recipe) {
+            Some(engine_common::CreatureTask::NesSmb) => {
+                window.set_training_population(SMB_POPULATION);
+            }
+            Some(_) => {
+                window.set_training_population(DUCK_POPULATION);
+            }
+            None => {
+                if window.get_training_population() > 64 {
+                    window.set_training_population(64);
+                }
+            }
         }
     } else if id.starts_with("training.population.") {
-        window.set_training_population(cycle(
-            window.get_training_population(),
-            &[8, 16, 32, DUCK_POPULATION, 64],
-            direction,
-        ));
+        let presets: &[i32] =
+            if crate::duck_training::task_for_recipe(window.get_training_recipe()).is_some() {
+                &[8, 16, 32, DUCK_POPULATION, 64, SMB_POPULATION, 128]
+            } else {
+                &[8, 16, 32, DUCK_POPULATION, 64]
+            };
+        window.set_training_population(cycle(window.get_training_population(), presets, direction));
     } else if id.starts_with("training.generations.") {
         const PRESETS: &[i32] = &[
             1, 4, 8, 16, 32, 48, 64, 100, 250, 500, 1_000, 2_500, 5_000, 7_500, 10_000, 25_000,

@@ -4,26 +4,35 @@
 //! own NTSC SMB1 `.nes` file via `--rom <PATH>`, `SPACEWARS_NES_SMB_ROM`, or
 //! the Space-Wars `<config-dir>/roms/` library.
 //!
-//! Standard NTSC SMB1 RAM map used (read-only; never written):
-//! - `$000E`: game engine subroutine (`0x08` normal play, `0x04`/`0x05` flagpole/castle, `0x06`/`0x0B` dying)
-//! - `$001D`: player float state (`0` grounded, `1` rising, `2` falling, `3` sliding flagpole)
+//! Standard NTSC SMB1 RAM map used (read-only during play; level-select bytes
+//! `$075F`/`$0760`/`$075C` written only on the title screen for non-1-1 starts):
+//! - `$000E`: game engine subroutine (`0x08` normal play, `0x04`/`0x05` flagpole/end, `0x06`/`0x0B` dying)
+//! - `$001D`: player float state (`0` grounded, `1` rising, `2` falling, `3` flagpole/vine)
 //! - `$006D` / `$0086`: Mario horizontal page (`×256`) and screen X
 //! - `$00B5` / `$00CE`: Mario vertical viewport (`1` on screen, `>=2` pit) and screen Y
 //! - `$0057` / `$009F`: Mario signed X speed (1/16 px/frame) and Y speed (px/frame, down +)
+//! - `$0704`: swimming flag (`1` in underwater areas 2-2/7-2/water bonus rooms, `0` dry)
 //! - `$071A` / `$071C`: camera left page and fine X scroll
+//! - `$0725` / `$0726`: terrain loader head page and column-in-page
 //! - `$0756`: power-up state (`0` small, `1` big, `2` fire), `$075A`: lives (0-based)
 //! - `$075C`: displayed level number (`0` = X-1, `1` = X-2, ...), `$075F`: world index (0-based), `$0760`: area/sub-area index
-//! - `$0770` / `$0772`: operation mode (`1` game, `2` victory, `3` game over) and task (`3` running)
-//! - `$0500..$069F`: live 2-screen 16×13 metatile collision ring buffer (`$00` empty,
-//!   `$C2`/`$C3` coins, `$24`/`$25` flagpole, `$5F`/`$60` invisible hidden blocks, other non-zero solid)
+//! - `$0770` / `$0772`: operation mode (`1` game, `2` victory/axe, `3` game over) and task (`3` running)
+//! - `$0500..$069F`: live 2-screen 16×13 metatile collision ring buffer (ROM `$DF96` solidity table
+//!   `[0x24, 0x6D, 0x8A, 0xC6]` minus `$DEBD` veto `0x5F`/`0x60`; `$C2`/`$C3` coins, `$24`/`$25` flagpole, `$C5` axe)
 //! - `$000F..$0013`: enemy active flags (5 slots), `$0016..$001A` enemy IDs, `$001E..$0022` states,
-//!   `$006E..$0072` page X, `$0087..$008B` X, `$00B6..$00BA` Y high viewport, `$00CF..$00D3` Y,
-//!   `$0058..$005C` X vel, `$00A0..$00A4` Y vel
-//! - `$0014` / `$001B` / `$0073` / `$008C` / `$00D4`: power-up slot active flag, type, page X, X, Y
+//!   `$0034..$0038` firebar spin direction, `$0388..$038C` firebar spin speed, `$0434..$0438` vertical velocity fraction,
+//!   `$049A..$049E` ROM `$E1FD` object box row indices, `$0365` Bowser walk speed
+//! - `$0014` / `$001B` / `$0073` / `$008C` / `$00D4` / `$049F`: power-up slot 5
+//! - `$002A..$0032` / `$0064..$006C` / `$007A..$0082` / `$0093..$009B` / `$00AC..$00B4` / `$00C2..$00CA` / `$00DB..$00E3`:
+//!   9 misc projectile slots (Hammer Bro & Bowser hammers when `state & 0x80 != 0`)
+//! - `$046B..$047C`: 5 whirlpool current records when `$0704 != 0`
 
 use super::{
     NesGameAdapter,
-    polar::{MAX_TILE_GRID_ROWS, NesObject, NesSelfState, TileGrid, encode_tile_grid_observation},
+    polar::{
+        MAX_TILE_GRID_ROWS, NesObject, NesSelfState, SolidBox, TileGrid,
+        encode_tile_grid_with_boxes_observation,
+    },
 };
 use crate::creature_task::CreatureTickSample;
 use engine_common::{
@@ -38,7 +47,9 @@ use engine_rapier::world::polar::policy::{CreatureObservation, ObjectKind};
 use scenario_clock::duck_training::DuckProgress;
 use serde::{Deserialize, Serialize};
 use std::{
-    env, fs,
+    env,
+    f32::consts::TAU,
+    fs,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock, RwLock},
 };
@@ -53,6 +64,42 @@ const SMB_SCREEN_H: f32 = FRAME_HEIGHT as f32;
 const SMB_CHECKPOINT_PX: u32 = 512;
 const SMB_SUB_MILESTONE_PX: u32 = 128;
 const MAX_ROM_BYTES: u64 = 16 * 1024 * 1024;
+const LEVEL_LOAD_FRAMES: usize = 720;
+const HANDOVER_FRAMES: usize = 8;
+
+/// SMB1 ROM `$DF96` feet-solidity upper bounds indexed by `metatile >> 6`.
+const FEET_SOLID_BOUNDS: [u8; 4] = [0x24, 0x6d, 0x8a, 0xc6];
+
+/// SMB1 ROM `$E1FD` object bounding-box table: `(west, north, east, south)` in screen pixels.
+const OBJECT_BOX_TABLE: [(f32, f32, f32, f32); 12] = [
+    (2.0, 8.0, 14.0, 32.0),  // 0: tall enemy (Koopa, Piranha, Hammer Bro)
+    (3.0, 20.0, 13.0, 32.0), // 1: Small Mario
+    (2.0, 20.0, 14.0, 32.0), // 2: short enemy (Goomba, Spiny, Buzzy Beetle, shell)
+    (2.0, 9.0, 14.0, 21.0),  // 3: Bullet Bill / flying enemies / flames
+    (0.0, 0.0, 24.0, 6.0),   // 4: small lift (24 px)
+    (0.0, 0.0, 32.0, 13.0),  // 5: standard lift (32 px — 1-2, 6-3)
+    (0.0, 0.0, 48.0, 13.0),  // 6: wide lift (48 px — 1-3, 3-3, 7-4)
+    (0.0, 0.0, 8.0, 8.0),    // 7: hammer / small projectile
+    (6.0, 4.0, 10.0, 8.0),   // 8
+    (3.0, 14.0, 13.0, 20.0), // 9: Podoboo / power-up
+    (0.0, 2.0, 16.0, 21.0),  // 10
+    (4.0, 4.0, 12.0, 28.0),  // 11: Bowser front/rear half
+];
+
+/// SMB1 ROM `$CCC7` firebar bead displacement table: 11 radii over an 8-step quarter turn.
+const FIREBAR_POSITIONS: [[u8; 9]; 11] = [
+    [0, 1, 3, 4, 5, 6, 7, 7, 8],
+    [0, 3, 6, 9, 11, 13, 14, 15, 16],
+    [0, 4, 9, 13, 16, 19, 22, 23, 24],
+    [0, 6, 12, 18, 22, 26, 29, 31, 32],
+    [0, 7, 15, 22, 28, 33, 37, 39, 40],
+    [0, 9, 18, 27, 33, 39, 44, 47, 48],
+    [0, 11, 21, 31, 39, 46, 51, 55, 56],
+    [0, 12, 24, 36, 45, 53, 59, 62, 64],
+    [0, 14, 27, 40, 50, 59, 66, 70, 72],
+    [0, 15, 31, 45, 56, 66, 74, 78, 80],
+    [0, 17, 34, 49, 62, 73, 81, 86, 88],
+];
 
 pub const SMB_VISIBLE_CROP: NativeVideoCrop = NativeVideoCrop {
     x: 0,
@@ -69,25 +116,46 @@ const ADDR_ENEMY_ID: usize = 0x0016;
 const ADDR_POWERUP_TYPE: usize = 0x001b;
 const ADDR_FLOAT_STATE: usize = 0x001d;
 const ADDR_ENEMY_STATE: usize = 0x001e;
+const ADDR_MISC_STATE: usize = 0x002a;
+const ADDR_FIREBAR_DIR: usize = 0x0034;
 const ADDR_PLAYER_VX: usize = 0x0057;
 const ADDR_ENEMY_VX: usize = 0x0058;
+const ADDR_POWERUP_VX: usize = 0x005d;
+const ADDR_MISC_VX: usize = 0x0064;
 const ADDR_PLAYER_PAGE: usize = 0x006d;
 const ADDR_ENEMY_PAGE: usize = 0x006e;
 const ADDR_POWERUP_PAGE: usize = 0x0073;
+const ADDR_MISC_PAGE: usize = 0x007a;
 const ADDR_PLAYER_X: usize = 0x0086;
 const ADDR_ENEMY_X: usize = 0x0087;
 const ADDR_POWERUP_X: usize = 0x008c;
+const ADDR_MISC_X: usize = 0x0093;
 const ADDR_PLAYER_VY: usize = 0x009f;
 const ADDR_ENEMY_VY: usize = 0x00a0;
+const ADDR_POWERUP_VY: usize = 0x00a5;
+const ADDR_MISC_VY: usize = 0x00ac;
 const ADDR_PLAYER_Y_HI: usize = 0x00b5;
 const ADDR_ENEMY_Y_HI: usize = 0x00b6;
 const ADDR_POWERUP_Y_HI: usize = 0x00bb;
+const ADDR_MISC_Y_HI: usize = 0x00c2;
 const ADDR_PLAYER_Y: usize = 0x00ce;
 const ADDR_ENEMY_Y: usize = 0x00cf;
 const ADDR_POWERUP_Y: usize = 0x00d4;
+const ADDR_MISC_Y: usize = 0x00db;
+const ADDR_BOWSER_SPEED: usize = 0x0365;
+const ADDR_FIREBAR_SPEED: usize = 0x0388;
+const ADDR_ENEMY_VY_FRAC: usize = 0x0434;
+const ADDR_CURRENT_X_HI: usize = 0x046b;
+const ADDR_CURRENT_X_LO: usize = 0x0471;
+const ADDR_CURRENT_WIDTH: usize = 0x0477;
+const ADDR_ENEMY_BOX_INDEX: usize = 0x049a;
+const ADDR_POWERUP_BOX_INDEX: usize = 0x049f;
 const ADDR_BLOCK_BUFFER: usize = 0x0500;
+const ADDR_SWIMMING_FLAG: usize = 0x0704;
 const ADDR_CAM_PAGE: usize = 0x071a;
 const ADDR_CAM_X: usize = 0x071c;
+const ADDR_LOADER_PAGE: usize = 0x0725;
+const ADDR_LOADER_COL: usize = 0x0726;
 const ADDR_AREA_POINTER: usize = 0x0750;
 const ADDR_PLAYER_STATUS: usize = 0x0756;
 const ADDR_LIVES: usize = 0x075a;
@@ -135,6 +203,26 @@ impl NesSmbCase {
     pub const fn visit_ticks(self) -> u64 {
         self.pattern.visit_ticks()
     }
+
+    pub const fn start_level(self) -> (u8, u8) {
+        self.pattern.start_level(self.seed)
+    }
+}
+
+/// Maps 1-based `(world, level)` (`1..=8`, `1..=4`) to SMB1's `$0760` area slot.
+/// Worlds 1, 2, 4, and 7 spend slot `$01` on the pipe transition into level 2,
+/// so levels 2..=4 occupy slots `2..=4` in those worlds and `1..=3` elsewhere.
+pub const fn level_area_slot(world: u8, level: u8) -> Option<u8> {
+    if world == 0 || world > 8 || level == 0 || level > 4 {
+        return None;
+    }
+    let w0 = world - 1;
+    let pipe_world = w0 == 0 || w0 == 1 || w0 == 3 || w0 == 6;
+    Some(if pipe_world && level > 1 {
+        level
+    } else {
+        level - 1
+    })
 }
 
 /// Canonical identity fingerprint (`<byte_len>:<fnv1a64_hex>`) persisted in
@@ -393,30 +481,50 @@ pub enum SmbTileKind {
     Empty,
     Solid,
     Coin,
-    Flagpole,
+    Goal,
 }
 
+/// Classifies a collision ring metatile using SMB1's exact `$DF96` feet-solidity
+/// table and `$DEBD` veto (`0x5F`/`0x60`), plus coins (`0xC2`/`0xC3`) and exit
+/// objectives (flagpole `0x24`/`0x25` and castle axe `0xC5`).
 #[inline]
 pub fn classify_metatile(tile: u8) -> SmbTileKind {
     match tile {
-        // Empty air and unbumped invisible blocks (do not leak hidden blocks to the brain).
+        // Empty air and `$DEBD`-vetoed cells (unbumped invisible blocks & water filler).
         0x00 | 0x5f | 0x60 => SmbTileKind::Empty,
-        // Floating coins.
+        // Floating coins (overworld/underground `$C2` and underwater `$C3`).
         0xc2 | 0xc3 => SmbTileKind::Coin,
-        // Flagpole shaft / orb.
-        0x24 | 0x25 => SmbTileKind::Flagpole,
-        // Ground, bricks, question blocks, pipes, bridges, stairs, solid walls.
-        _ => SmbTileKind::Solid,
+        // Level exit objectives: flagpole shaft/orb (`$24`/`$25`) and castle axe (`$C5`).
+        0x24 | 0x25 | 0xc5 => SmbTileKind::Goal,
+        // ROM `$DF96` feet-solidity rule: non-zero and strictly below band threshold.
+        id if id < FEET_SOLID_BOUNDS[(id >> 6) as usize] => SmbTileKind::Solid,
+        // Non-solid background/decorative metatiles.
+        _ => SmbTileKind::Empty,
     }
 }
 
-/// Returns true when an SMB1 object ID (`$0016..$001A`) is an actual enemy or
-/// lethal projectile/firebar, excluding non-hazard platforms (`0x24..=0x2c`),
-/// power-ups (`0x2e`), vines (`0x2f`), flagpole/castle flags (`0x30`/`0x31`),
-/// fireworks (`0x16`), warp/Toad, and spawner objects (`0x37+`).
+/// Returns true when an SMB1 enemy slot ID (`$0016..$001A`) is a moving platform
+/// or elevator (`0x24..=0x2C`) that provides dynamic solid support.
+#[inline]
+pub fn is_smb_lift_id(enemy_id: u8) -> bool {
+    (0x24..=0x2c).contains(&enemy_id)
+}
+
+/// Returns true when an SMB1 enemy slot ID (`$0016..$001A`) is a rotating
+/// castle firebar (`0x1B..=0x1F`).
+#[inline]
+pub fn is_smb_firebar_id(enemy_id: u8) -> bool {
+    (0x1b..=0x1f).contains(&enemy_id)
+}
+
+/// Returns true when an SMB1 object ID (`$0016..$001A`) is an enemy or lethal
+/// projectile (including Bullet Bill `0x33` and Bowser `0x2D`), excluding
+/// moving platforms (`0x24..=0x2C`), firebars (`0x1B..=0x1F`, emitted via
+/// [`FIREBAR_POSITIONS`]), power-ups (`0x2E`), vines (`0x2F`), flags
+/// (`0x30`/`0x31`), jumpsprings (`0x32`), fireworks (`0x16`), and spawners.
 #[inline]
 pub fn is_smb_hazard_id(enemy_id: u8) -> bool {
-    matches!(enemy_id, 0x00..=0x15 | 0x1b..=0x22 | 0x2d)
+    matches!(enemy_id, 0x00..=0x15 | 0x20..=0x22 | 0x2d | 0x33)
 }
 
 /// Returns true when slot 5 (`$001B`) holds an actual power-up object
@@ -428,6 +536,38 @@ pub fn is_smb_powerup_id(object_id: u8) -> bool {
 }
 
 #[inline]
+fn enemy_box_for_slot(enemy_id: u8, box_idx: u8) -> (f32, f32, f32, f32) {
+    let idx = usize::from(box_idx);
+    if idx != 0 && idx < OBJECT_BOX_TABLE.len() {
+        return OBJECT_BOX_TABLE[idx];
+    }
+    let fallback = match enemy_id {
+        0x00..=0x05 | 0x07 | 0x09 | 0x0d..=0x11 => 0,
+        0x0c => 9,
+        0x2d => 11,
+        0x08 | 0x14 | 0x15 | 0x33 => 3,
+        _ => 2,
+    };
+    OBJECT_BOX_TABLE[fallback]
+}
+
+#[inline]
+fn lift_box_for_slot(enemy_id: u8, box_idx: u8) -> (f32, f32, f32, f32) {
+    let idx = usize::from(box_idx);
+    if (4..=6).contains(&idx) {
+        return OBJECT_BOX_TABLE[idx];
+    }
+    let fallback = if enemy_id == 0x28 { 6 } else { 5 };
+    OBJECT_BOX_TABLE[fallback]
+}
+
+#[inline]
+fn firebar_fold(phase: u8) -> usize {
+    let p = phase & 15;
+    usize::from(if p <= 8 { p } else { 16 - p })
+}
+
+#[inline]
 fn screen_to_world_y(screen_y: f32) -> f32 {
     SMB_SCREEN_H - screen_y
 }
@@ -435,6 +575,8 @@ fn screen_to_world_y(screen_y: f32) -> f32 {
 #[derive(Debug, Clone)]
 pub struct SmbAdapter {
     pattern: NesSmbCoursePattern,
+    levels_cleared: u8,
+    current_level_finished: bool,
     start_x: u32,
     initial_lives: u8,
     prev_world_level: (u8, u8),
@@ -458,6 +600,8 @@ impl SmbAdapter {
     pub fn new(pattern: NesSmbCoursePattern) -> Self {
         Self {
             pattern,
+            levels_cleared: 0,
+            current_level_finished: false,
             start_x: 0,
             initial_lives: 2,
             prev_world_level: (0, 0),
@@ -473,6 +617,25 @@ impl SmbAdapter {
             active_stall_ticks: 0,
             cleared: false,
         }
+    }
+
+    pub fn reset_from_ram(&mut self, ram: &[u8]) {
+        self.levels_cleared = 0;
+        self.current_level_finished = false;
+        self.start_x = Self::mario_world_x(ram);
+        self.initial_lives = ram[ADDR_LIVES];
+        self.prev_world_level = (ram[ADDR_WORLD], ram[ADDR_LEVEL]);
+        self.prev_area = ram[ADDR_AREA];
+        self.prev_area_pointer = ram[ADDR_AREA_POINTER];
+        self.was_gameplay_active = Self::is_ram_gameplay_active(ram);
+        self.last_active_x = self.start_x;
+        self.pending_new_level_start = false;
+        self.stage_offset_px = 0;
+        self.max_progress_px = 0;
+        self.stage_stall_anchor_px = 0;
+        self.area_stall_anchor_x = self.start_x;
+        self.active_stall_ticks = 0;
+        self.cleared = false;
     }
 
     pub fn controls_to_nes_buttons(controls: CreatureControls) -> ControllerButtons {
@@ -548,8 +711,10 @@ impl SmbAdapter {
         ram[ADDR_BLOCK_BUFFER + page * (SMB_GRID_COLS * SMB_GRID_ROWS) + row * SMB_GRID_COLS + col]
     }
 
-    /// Extracts merged solid-tile boxes, collectible coins, flagpole, enemies,
-    /// and power-ups directly from SMB1's 2 KiB CPU RAM.
+    /// Extracts static solid tiles, dynamic moving platforms/elevators, rotating
+    /// firebar arms, enemies (including Bullet Bills and Bowser), flying hammers,
+    /// underwater whirlpools, collectible coins, flagpole/axe goals, and
+    /// power-ups directly from SMB1's 2 KiB CPU RAM.
     pub fn encode_ram_into(
         &self,
         ram: &[u8],
@@ -561,16 +726,31 @@ impl SmbAdapter {
         let cam_x = usize::from(ram[ADDR_CAM_PAGE]) * 256 + usize::from(ram[ADDR_CAM_X]);
         let left_col = cam_x / 16;
         // Restrict extraction to the visible 256-px screen (`16` columns on
-        // tile alignment, `17` while mid-scroll). Reading further into the
-        // 32-column ring buffer pulls stale terrain from behind the camera
-        // before SMB1's AreaParserCore overwrites those columns.
-        let visible_cols = if (cam_x & 15) == 0 {
+        // tile alignment, `17` while mid-scroll), further bounded by SMB1's
+        // terrain loader head (`$0725:$0726`) when active so stale ring columns
+        // beyond the painted horizon are never read as live geometry.
+        let mut visible_cols = if (cam_x & 15) == 0 {
             SMB_GRID_COLS
         } else {
             SMB_GRID_COLS + 1
         };
+        let loader_head_col = usize::from(ram[ADDR_LOADER_PAGE]) * SMB_GRID_COLS
+            + usize::from(ram[ADDR_LOADER_COL] & 0x0f);
+        if loader_head_col > left_col {
+            visible_cols = visible_cols.min(loader_head_col - left_col).max(1);
+        }
 
         let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
+        let mut dyn_solids = [SolidBox {
+            min_x: 0.0,
+            min_y: 0.0,
+            max_x: 0.0,
+            max_y: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+        }; 8];
+        let mut dyn_len = 0_usize;
+
         let mut obj_buf = [NesObject {
             kind: ObjectKind::OtherSolid,
             position: Vec2::ZERO,
@@ -579,7 +759,7 @@ impl SmbAdapter {
             hazard_radius: 0.0,
             hazard_enabled: false,
             active_frame: false,
-        }; 40];
+        }; 64];
         let mut obj_len = 0_usize;
         let mut push_obj = |obj: NesObject| {
             if obj_len < obj_buf.len() {
@@ -587,7 +767,9 @@ impl SmbAdapter {
                 obj_len += 1;
             }
         };
-        let mut flagpole_pos: Option<Vec2> = None;
+        let mut coin_buf = [Vec2::ZERO; 32];
+        let mut coin_len = 0_usize;
+        let mut goal_pos: Option<Vec2> = None;
 
         // Pack the visible on-screen slice of SMB1's collision buffer into a
         // 52-byte bitmask grid (r = 0 is bottom row 12 at world Y 0..16;
@@ -606,20 +788,15 @@ impl SmbAdapter {
                     }
                     SmbTileKind::Empty => {}
                     SmbTileKind::Coin => {
-                        push_obj(NesObject {
-                            kind: ObjectKind::ClockEntrance,
-                            position: Vec2::new((col as f32 + 0.5) * SMB_TILE_PX, mid_y),
-                            velocity: Vec2::ZERO,
-                            radius: 8.0,
-                            hazard_radius: 0.0,
-                            hazard_enabled: false,
-                            active_frame: false,
-                        });
+                        if coin_len < coin_buf.len() {
+                            coin_buf[coin_len] = Vec2::new((col as f32 + 0.5) * SMB_TILE_PX, mid_y);
+                            coin_len += 1;
+                        }
                     }
-                    SmbTileKind::Flagpole => {
+                    SmbTileKind::Goal => {
                         let pos = Vec2::new((col as f32 + 0.5) * SMB_TILE_PX, mid_y);
-                        if flagpole_pos.is_none_or(|p| pos.y > p.y) {
-                            flagpole_pos = Some(pos);
+                        if goal_pos.is_none_or(|p| pos.y > p.y) {
+                            goal_pos = Some(pos);
                         }
                     }
                 }
@@ -635,10 +812,12 @@ impl SmbAdapter {
             solid_rows,
         };
 
-        if let Some(fp) = flagpole_pos {
+        // Prioritize level goal, hazards, and power-ups ahead of coins so coin-rich
+        // rooms never evict lethal threats from the 64-entry object buffer.
+        if let Some(gp) = goal_pos {
             push_obj(NesObject {
                 kind: ObjectKind::ClockExit,
-                position: fp,
+                position: gp,
                 velocity: Vec2::ZERO,
                 radius: 8.0,
                 hazard_radius: 0.0,
@@ -647,51 +826,245 @@ impl SmbAdapter {
             });
         }
 
-        // Active enemies (5 slots), filtered by actual hazard object IDs.
+        // Active enemy / platform / firebar slots (0..5).
+        let cam_x_f = cam_x as f32;
         for slot in 0..5 {
-            if ram[ADDR_ENEMY_FLAG + slot] == 0 {
-                continue;
-            }
-            let state = ram[ADDR_ENEMY_STATE + slot];
-            // Skip defeated / falling-off enemies (high state bits).
-            if (state & 0x20) != 0 {
+            let active = ram[ADDR_ENEMY_FLAG + slot];
+            if active == 0 {
                 continue;
             }
             let enemy_id = ram[ADDR_ENEMY_ID + slot];
+            let x_base = (usize::from(ram[ADDR_ENEMY_PAGE + slot]) * 256
+                + usize::from(ram[ADDR_ENEMY_X + slot])) as f32;
+            let y_base_screen =
+                Self::signed_screen_y(ram[ADDR_ENEMY_Y_HI + slot], ram[ADDR_ENEMY_Y + slot]);
+
+            // 1. Dynamic moving platforms & elevators (`0x24..=0x2C`).
+            if is_smb_lift_id(enemy_id) {
+                if (active & 0x80) != 0 || dyn_len >= dyn_solids.len() {
+                    continue;
+                }
+                let (west, north, east, south) =
+                    lift_box_for_slot(enemy_id, ram[ADDR_ENEMY_BOX_INDEX + slot]);
+                // `$0058` is horizontal speed on `0x28`/`0x2A` (and target Y on `0x25`);
+                // `$00A0` is ramp phase on `0x28`/`0x2A` (and vertical speed on vertical lifts).
+                let (lvx, lvy) = if matches!(enemy_id, 0x28 | 0x2a) {
+                    (
+                        f32::from(ram[ADDR_ENEMY_VX + slot] as i8) * (60.0 / 16.0),
+                        0.0,
+                    )
+                } else {
+                    let vy_px_per_frame = f32::from(ram[ADDR_ENEMY_VY + slot] as i8)
+                        + f32::from(ram[ADDR_ENEMY_VY_FRAC + slot]) / 256.0;
+                    (0.0, -vy_px_per_frame * 60.0)
+                };
+                dyn_solids[dyn_len] = SolidBox {
+                    min_x: x_base + west,
+                    max_x: x_base + east,
+                    min_y: screen_to_world_y(y_base_screen + south),
+                    max_y: screen_to_world_y(y_base_screen + north),
+                    vx: lvx,
+                    vy: lvy,
+                };
+                dyn_len += 1;
+                continue;
+            }
+
+            // 2. Rotating castle firebars (`0x1B..=0x1F`) via exact `$CCC7` positions.
+            if is_smb_firebar_id(enemy_id) {
+                // Skip long firebar's duplicate OAM owner slot (`active & 0x80 != 0`).
+                if (active & 0x80) != 0
+                    || ram[ADDR_ENEMY_Y_HI + slot] != 1
+                    || x_base < cam_x_f - 96.0
+                    || x_base > cam_x_f + 352.0
+                {
+                    continue;
+                }
+                let phase = ram[ADDR_ENEMY_VY + slot];
+                let speed = ram[ADDR_FIREBAR_SPEED + slot];
+                let direction = ram[ADDR_FIREBAR_DIR + slot];
+                let hx = firebar_fold(phase);
+                let vy = firebar_fold(phase.wrapping_add(8));
+                let mirror = [1_u8, 3, 2, 0][usize::from((phase & 31) >> 3)];
+                let omega = (f32::from(speed) / 256.0) * (TAU / 32.0) * 60.0;
+                let samples: &[usize] = if enemy_id == 0x1f {
+                    &[0, 3, 6, 9, 11]
+                } else {
+                    &[0, 2, 4, 5]
+                };
+                let bead_hazard_r = if enemy_id == 0x1f { 12.0 } else { 10.0 };
+                for &part in samples {
+                    let (dx, dy_screen) = if part == 0 {
+                        (0.0, 0.0)
+                    } else {
+                        let row = FIREBAR_POSITIONS[part - 1];
+                        let dx = if (mirror & 1) != 0 {
+                            f32::from(row[hx])
+                        } else {
+                            -f32::from(row[hx])
+                        };
+                        let dy = if (mirror & 2) != 0 {
+                            f32::from(row[vy])
+                        } else {
+                            -f32::from(row[vy])
+                        };
+                        (dx, dy)
+                    };
+                    let rx = dx;
+                    let ry = -dy_screen;
+                    // Increasing `phase` (`direction == 0`) rotates clockwise in world Y-up.
+                    let (bvx, bvy) = if direction == 0 {
+                        (omega * ry, -omega * rx)
+                    } else {
+                        (-omega * ry, omega * rx)
+                    };
+                    push_obj(NesObject {
+                        kind: ObjectKind::OtherSolid,
+                        position: Vec2::new(
+                            x_base + dx + 4.0,
+                            screen_to_world_y(y_base_screen + dy_screen + 4.0),
+                        ),
+                        velocity: Vec2::new(bvx, bvy),
+                        radius: 6.0,
+                        hazard_radius: bead_hazard_r,
+                        hazard_enabled: true,
+                        active_frame: false,
+                    });
+                }
+                continue;
+            }
+
+            // 3. Regular enemies, Bullet Bills (`0x33`), flames (`0x15`), and Bowser (`0x2D`).
+            // Bowser's linked rear body carries `active = 0x80 | front`; keep it visible.
+            if (active & 0x80) != 0 && enemy_id != 0x2d {
+                continue;
+            }
+            let state = ram[ADDR_ENEMY_STATE + slot];
+            // Skip defeated / falling-off enemies and squashed Goombas.
+            if (state & 0x20) != 0 || (enemy_id == 0x06 && (state & 0x07) == 4) {
+                continue;
+            }
             if !is_smb_hazard_id(enemy_id) {
                 continue;
             }
-            let ex = (usize::from(ram[ADDR_ENEMY_PAGE + slot]) * 256
-                + usize::from(ram[ADDR_ENEMY_X + slot])) as f32
-                + 8.0;
-            let ey = screen_to_world_y(
-                Self::signed_screen_y(ram[ADDR_ENEMY_Y_HI + slot], ram[ADDR_ENEMY_Y + slot]) + 8.0,
-            );
-            let evx = f32::from(ram[ADDR_ENEMY_VX + slot] as i8) * (60.0 / 16.0);
-            let evy = -f32::from(ram[ADDR_ENEMY_VY + slot] as i8) * 60.0;
-            let is_tall = matches!(enemy_id, 0x00 | 0x01 | 0x05 | 0x0d);
+            let (west, north, east, south) =
+                enemy_box_for_slot(enemy_id, ram[ADDR_ENEMY_BOX_INDEX + slot]);
+            let ex = x_base + 0.5 * (west + east);
+            let ey = screen_to_world_y(y_base_screen + 0.5 * (north + south));
+            let (evx, evy) = if enemy_id == 0x2d {
+                (
+                    f32::from(ram[ADDR_BOWSER_SPEED] as i8) * 15.0,
+                    -f32::from(ram[ADDR_ENEMY_VY + slot] as i8) * 60.0,
+                )
+            } else {
+                (
+                    f32::from(ram[ADDR_ENEMY_VX + slot] as i8) * (60.0 / 16.0),
+                    -f32::from(ram[ADDR_ENEMY_VY + slot] as i8) * 60.0,
+                )
+            };
+            let half_w = 0.5 * (east - west);
+            let half_h = 0.5 * (south - north);
+            let radius = half_w.max(half_h).max(6.0);
             push_obj(NesObject {
                 kind: ObjectKind::OtherSolid,
                 position: Vec2::new(ex, ey),
                 velocity: Vec2::new(evx, evy),
-                radius: if is_tall { 12.0 } else { 8.0 },
-                hazard_radius: if is_tall { 14.0 } else { 10.0 },
+                radius,
+                hazard_radius: radius + 2.0,
                 hazard_enabled: true,
                 active_frame: false,
             });
         }
 
+        // Active Hammer Bro / Bowser hammers in the 9 misc projectile slots (`$002A..$0032`).
+        for n in 0..9 {
+            if (ram[ADDR_MISC_STATE + n] & 0x80) == 0 || ram[ADDR_MISC_Y_HI + n] != 1 {
+                continue;
+            }
+            let mx = (usize::from(ram[ADDR_MISC_PAGE + n]) * 256
+                + usize::from(ram[ADDR_MISC_X + n])) as f32
+                + 4.0;
+            if (mx - player_pos.x).abs() > 256.0 {
+                continue;
+            }
+            let my = screen_to_world_y(
+                Self::signed_screen_y(ram[ADDR_MISC_Y_HI + n], ram[ADDR_MISC_Y + n]) + 4.0,
+            );
+            let mvx = f32::from(ram[ADDR_MISC_VX + n] as i8) * (60.0 / 16.0);
+            let mvy = -f32::from(ram[ADDR_MISC_VY + n] as i8) * 60.0;
+            push_obj(NesObject {
+                kind: ObjectKind::OtherSolid,
+                position: Vec2::new(mx, my),
+                velocity: Vec2::new(mvx, mvy),
+                radius: 4.0,
+                hazard_radius: 7.0,
+                hazard_enabled: true,
+                active_frame: false,
+            });
+        }
+
+        // Underwater whirlpool currents (`$046B..$047C`, active only when `$0704 != 0`).
+        let underwater = ram[ADDR_SWIMMING_FLAG] != 0;
+        if underwater {
+            for n in 0..5 {
+                let x_hi = ram[ADDR_CURRENT_X_HI + n];
+                let width = ram[ADDR_CURRENT_WIDTH + n];
+                if x_hi == 0 || width == 0 {
+                    continue;
+                }
+                let start_x =
+                    (usize::from(x_hi) * 256 + usize::from(ram[ADDR_CURRENT_X_LO + n])) as f32;
+                let half_w = f32::from(width) * 0.5;
+                let cx = start_x + half_w;
+                if cx < cam_x_f - 64.0 || cx > cam_x_f + 320.0 {
+                    continue;
+                }
+                push_obj(NesObject {
+                    kind: ObjectKind::OtherSolid,
+                    position: Vec2::new(cx, 16.0),
+                    velocity: Vec2::new(0.0, -60.0),
+                    radius: half_w.max(8.0),
+                    hazard_radius: half_w.max(12.0),
+                    hazard_enabled: true,
+                    active_frame: false,
+                });
+            }
+        }
+
         // Active power-up (slot 5 with object ID `0x2e`: mushroom / fire flower / star / 1-up).
         if ram[ADDR_POWERUP_FLAG] != 0 && is_smb_powerup_id(ram[ADDR_POWERUP_TYPE]) {
+            let p_box_idx = usize::from(ram[ADDR_POWERUP_BOX_INDEX]);
+            let (west, north, east, south) = if p_box_idx != 0 && p_box_idx < OBJECT_BOX_TABLE.len()
+            {
+                OBJECT_BOX_TABLE[p_box_idx]
+            } else {
+                OBJECT_BOX_TABLE[9]
+            };
             let px = (usize::from(ram[ADDR_POWERUP_PAGE]) * 256 + usize::from(ram[ADDR_POWERUP_X]))
                 as f32
-                + 8.0;
+                + 0.5 * (west + east);
             let py = screen_to_world_y(
-                Self::signed_screen_y(ram[ADDR_POWERUP_Y_HI], ram[ADDR_POWERUP_Y]) + 8.0,
+                Self::signed_screen_y(ram[ADDR_POWERUP_Y_HI], ram[ADDR_POWERUP_Y])
+                    + 0.5 * (north + south),
             );
+            let pvx = f32::from(ram[ADDR_POWERUP_VX] as i8) * (60.0 / 16.0);
+            let pvy = -f32::from(ram[ADDR_POWERUP_VY] as i8) * 60.0;
             push_obj(NesObject {
                 kind: ObjectKind::Planet,
                 position: Vec2::new(px, py),
+                velocity: Vec2::new(pvx, pvy),
+                radius: 8.0,
+                hazard_radius: 0.0,
+                hazard_enabled: false,
+                active_frame: false,
+            });
+        }
+
+        // Append floating coins after priority objects (goal, hazards, power-ups).
+        for &coin_pos in &coin_buf[..coin_len] {
+            push_obj(NesObject {
+                kind: ObjectKind::ClockEntrance,
+                position: coin_pos,
                 velocity: Vec2::ZERO,
                 radius: 8.0,
                 hazard_radius: 0.0,
@@ -700,15 +1073,15 @@ impl SmbAdapter {
             });
         }
 
-        // Honest objective direction: flagpole when in view, otherwise straight ahead to the right.
-        let goal = flagpole_pos
-            .unwrap_or_else(|| Vec2::new(player_pos.x + 12.0 * SMB_TILE_PX, player_pos.y));
+        // Honest objective direction: flagpole or castle axe when in view,
+        // otherwise straight ahead to the right.
+        let goal =
+            goal_pos.unwrap_or_else(|| Vec2::new(player_pos.x + 12.0 * SMB_TILE_PX, player_pos.y));
         let is_big = ram[ADDR_PLAYER_STATUS] > 0;
         let grounded = ram[ADDR_FLOAT_STATE] == 0;
         // Feed SMB1's real HUD countdown clock (each NES timer tick is 24 frames = 0.4 s)
         // rather than the trainer's per-tier visit cap, so observations stay identical
-        // across curriculum tiers (1-1, 1-1 speed, 1-2) and live play without offering
-        // a smooth 60 Hz frame-counter shortcut.
+        // across curriculum tiers and live play without offering a frame-counter shortcut.
         let game_timer = u32::from(ram[ADDR_TIMER_HUNDREDS]) * 100
             + u32::from(ram[ADDR_TIMER_TENS]) * 10
             + u32::from(ram[ADDR_TIMER_ONES]);
@@ -719,7 +1092,14 @@ impl SmbAdapter {
             velocity: player_vel,
             goal,
             goal_velocity: Vec2::ZERO,
-            gravity: Vec2::new(0.0, -32.0 * SMB_BODY_LENGTH_PX),
+            gravity: Vec2::new(
+                0.0,
+                if underwater {
+                    -8.0 * SMB_BODY_LENGTH_PX
+                } else {
+                    -32.0 * SMB_BODY_LENGTH_PX
+                },
+            ),
             remaining_seconds,
             health_fraction: match ram[ADDR_PLAYER_STATUS] {
                 0 => 0.5,
@@ -731,13 +1111,19 @@ impl SmbAdapter {
             body_length: SMB_BODY_LENGTH_PX,
             width: 14.0,
             height: if is_big { 30.0 } else { 16.0 },
-            top_speed: 150.0,
-            jump_height: 68.0,
+            top_speed: if underwater { 60.0 } else { 150.0 },
+            jump_height: if underwater { 24.0 } else { 68.0 },
             can_run: true,
             can_dive: true,
             prev_controls,
         };
-        encode_tile_grid_observation(&state, &grid, &obj_buf[..obj_len], out)
+        encode_tile_grid_with_boxes_observation(
+            &state,
+            &grid,
+            &dyn_solids[..dyn_len],
+            &obj_buf[..obj_len],
+            out,
+        )
     }
 
     pub fn update_from_ram(&mut self, ram: &[u8], tick: u64) -> DuckProgress {
@@ -748,8 +1134,16 @@ impl SmbAdapter {
         let current_x = Self::mario_world_x(ram);
 
         if world_level > self.prev_world_level {
-            // Mario advanced to the next numbered level (e.g. 1-1 -> 1-2).
-            // Defer latching `start_x` until normal play resumes after title card / intro pipe.
+            // Mario advanced to the next numbered level (e.g. 1-1 -> 1-2 or warp pipe).
+            // Count a level clear if it was not already credited on flagpole/axe contact,
+            // incrementing by exactly 1 so warp pipes cannot skip multi-level goals.
+            if !self.current_level_finished {
+                self.levels_cleared = self.levels_cleared.saturating_add(1);
+                if self.levels_cleared >= self.pattern.levels_to_clear() {
+                    self.cleared = true;
+                }
+            }
+            self.current_level_finished = false;
             self.stage_offset_px = self.max_progress_px.max(self.stage_offset_px + 3_200);
             self.prev_world_level = world_level;
             self.prev_area = area;
@@ -758,13 +1152,9 @@ impl SmbAdapter {
             self.stage_stall_anchor_px = self.stage_offset_px;
             self.area_stall_anchor_x = 0;
             self.active_stall_ticks = 0;
-            if self.pattern != NesSmbCoursePattern::Smb1_2 {
-                self.cleared = true;
-            }
         } else if area != self.prev_area || area_pointer != self.prev_area_pointer {
-            // Sub-area transition within the same level (e.g. 1-1 bonus pipe or
-            // 1-2 overworld intro -> underground). Reset local area stall tracking
-            // while keeping stage-wide `max_progress_px` intact.
+            // Sub-area transition within the same level (e.g. 1-1 bonus pipe,
+            // 1-2/2-2 exit pipe -> flagpole room, or 8-4 pipe sections).
             self.prev_area = area;
             self.prev_area_pointer = area_pointer;
             self.area_stall_anchor_x = current_x;
@@ -785,9 +1175,11 @@ impl SmbAdapter {
                 && (current_x.saturating_add(32) < self.area_stall_anchor_x
                     || current_x.saturating_add(32) < self.last_active_x)
             {
-                // Confirmed same-level room reload (e.g. entering a bonus pipe
-                // where `$0760` stayed unchanged and Mario warped back to X≈24):
-                // re-latch the local stall anchor without re-scoring stage distance.
+                // Confirmed same-level room reload across an inactive transition
+                // (e.g. bonus pipe where `$0760` stayed unchanged and Mario warped
+                // to X≈24). In-play castle maze rewinds (`4-4`/`7-4`/`8-4` `-1024 px`)
+                // occur while `was_gameplay_active` stays true and deliberately do
+                // NOT reset the stall anchor so looping fails cleanly.
                 self.area_stall_anchor_x = current_x;
                 self.active_stall_ticks = 0;
             }
@@ -815,19 +1207,21 @@ impl SmbAdapter {
         self.was_gameplay_active = gameplay_active;
 
         let engine_sub = ram[ADDR_ENGINE_SUB];
-        let float_state = ram[ADDR_FLOAT_STATE];
         let oper_mode = ram[ADDR_OPER_MODE];
         let y_hi = ram[ADDR_PLAYER_Y_HI];
         let lives = ram[ADDR_LIVES];
 
         let in_running_level = oper_mode == 1 && ram[ADDR_OPER_TASK] == 3;
-        let flagpole_or_castle = oper_mode == 2
-            || (in_running_level && (float_state == 3 || matches!(engine_sub, 0x04 | 0x05)));
-        if flagpole_or_castle
-            && !self.pending_new_level_start
-            && (self.pattern != NesSmbCoursePattern::Smb1_2 || world_level >= (0, 1))
-        {
-            self.cleared = true;
+        // Flagpole slide (`engine_sub == 0x04`/`0x05`) or castle axe victory (`oper_mode == 2`).
+        // Deliberately excludes bare `float_state == 3`, which SMB1 also sets while climbing vines.
+        let flagpole_or_castle =
+            oper_mode == 2 || (in_running_level && matches!(engine_sub, 0x04 | 0x05));
+        if flagpole_or_castle && !self.pending_new_level_start && !self.current_level_finished {
+            self.current_level_finished = true;
+            self.levels_cleared = self.levels_cleared.saturating_add(1);
+            if self.levels_cleared >= self.pattern.levels_to_clear() {
+                self.cleared = true;
+            }
         }
 
         let died = !self.cleared
@@ -891,7 +1285,10 @@ impl NesGameAdapter for SmbAdapter {
     }
 
     fn boot_cache_key(&self, seed: u64, variant: u8) -> u64 {
-        smb_title_wait_frames(seed, variant) as u64
+        let (world, level) = self.pattern.start_level(seed);
+        (u64::from(world) << 16)
+            | (u64::from(level) << 8)
+            | (smb_title_wait_frames(seed, variant) as u64)
     }
 
     fn controls_to_buttons(&self, controls: CreatureControls) -> ControllerButtons {
@@ -904,6 +1301,7 @@ impl NesGameAdapter for SmbAdapter {
         seed: u64,
         variant: u8,
     ) -> Result<(), String> {
+        let (world, level) = self.pattern.start_level(seed);
         let mut seq = machine.last_applied_input().sequence_id.wrapping_add(1);
         fn step_frames(
             machine: &mut NesMachine,
@@ -927,19 +1325,66 @@ impl NesGameAdapter for SmbAdapter {
             ControllerButtons::NONE,
             45 + smb_title_wait_frames(seed, variant),
         )?;
-        step_frames(machine, &mut seq, ControllerButtons::START, 3)?;
-        step_frames(machine, &mut seq, ControllerButtons::NONE, 10)?;
 
-        // Wait through the World 1-1 intro card until normal gameplay takes control.
-        for _ in 0..240 {
+        // For non-1-1 levels, write world & area slot one frame before pressing Start
+        // so SMB1's own level loader builds the requested stage cleanly.
+        if (world, level) != (1, 1) {
+            let slot = level_area_slot(world, level)
+                .ok_or_else(|| format!("invalid SMB target level W{world}-{level}"))?;
+            let ram = machine.bus_mut().ram_mut();
+            ram[ADDR_WORLD] = world - 1;
+            ram[ADDR_AREA] = slot;
+            step_frames(machine, &mut seq, ControllerButtons::NONE, 1)?;
+        }
+
+        // Press Start until SMB1 leaves the title screen (`OperMode == 1`).
+        let mut entered_game = false;
+        for _ in 0..10 {
+            step_frames(machine, &mut seq, ControllerButtons::START, 1)?;
+            if machine.bus().ram()[ADDR_OPER_MODE] == 1 {
+                entered_game = true;
+                break;
+            }
+        }
+        if !entered_game {
+            return Err(format!(
+                "SMB ROM did not leave title screen for W{world}-{level} after pressing Start"
+            ));
+        }
+
+        // Initialize displayed level counter (`$075C`) before area loading finishes so
+        // the HUD, World 5 difficulty selection, and respawn agree with `(world, level)`.
+        if (world, level) != (1, 1) {
+            machine.bus_mut().ram_mut()[ADDR_LEVEL] = level - 1;
+        }
+
+        // Wait for consecutive active-control handover frames (grounded on dry stages,
+        // or active swimming in underwater stages where Mario spawns suspended).
+        let mut in_control_for = 0_usize;
+        for _ in 0..LEVEL_LOAD_FRAMES {
             let ram = machine.bus().ram();
-            if ram[ADDR_OPER_MODE] == 1 && ram[ADDR_OPER_TASK] == 3 && ram[ADDR_ENGINE_SUB] == 0x08
-            {
-                return Ok(());
+            let active = Self::is_ram_gameplay_active(ram);
+            let ready = active && (ram[ADDR_FLOAT_STATE] == 0 || ram[ADDR_SWIMMING_FLAG] != 0);
+            if ready {
+                in_control_for += 1;
+                if in_control_for >= HANDOVER_FRAMES {
+                    if (ram[ADDR_WORLD], ram[ADDR_LEVEL]) != (world - 1, level - 1) {
+                        return Err(format!(
+                            "SMB ROM landed on W{}-{} instead of requested W{world}-{level}",
+                            ram[ADDR_WORLD] + 1,
+                            ram[ADDR_LEVEL] + 1,
+                        ));
+                    }
+                    return Ok(());
+                }
+            } else {
+                in_control_for = 0;
             }
             step_frames(machine, &mut seq, ControllerButtons::NONE, 1)?;
         }
-        Err("SMB ROM did not enter World 1-1 gameplay after pressing Start".into())
+        Err(format!(
+            "SMB ROM did not hand over W{world}-{level} gameplay after pressing Start"
+        ))
     }
 
     fn is_gameplay_active(&self, machine: &NesMachine) -> bool {
@@ -947,21 +1392,7 @@ impl NesGameAdapter for SmbAdapter {
     }
 
     fn reset_episode_tracker(&mut self, machine: &NesMachine) {
-        let ram = machine.bus().ram();
-        self.start_x = Self::mario_world_x(ram);
-        self.initial_lives = ram[ADDR_LIVES];
-        self.prev_world_level = (ram[ADDR_WORLD], ram[ADDR_LEVEL]);
-        self.prev_area = ram[ADDR_AREA];
-        self.prev_area_pointer = ram[ADDR_AREA_POINTER];
-        self.was_gameplay_active = Self::is_ram_gameplay_active(ram);
-        self.last_active_x = self.start_x;
-        self.pending_new_level_start = false;
-        self.stage_offset_px = 0;
-        self.max_progress_px = 0;
-        self.stage_stall_anchor_px = 0;
-        self.area_stall_anchor_x = self.start_x;
-        self.active_stall_ticks = 0;
-        self.cleared = false;
+        self.reset_from_ram(machine.bus().ram());
     }
 
     fn secondary_posture(&self, machine: &NesMachine) -> bool {
@@ -1061,5 +1492,5 @@ fn smb_title_wait_frames(seed: u64, variant: u8) -> usize {
     let mixed = seed
         .wrapping_mul(6_364_136_223_846_793_005)
         .wrapping_add(u64::from(variant).wrapping_mul(1_442_695_040_888_963_407));
-    ((mixed >> 32) % 32) as usize
+    ((mixed >> 32) % 16) as usize
 }

@@ -2640,11 +2640,9 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
             2 => "Night",
             _ => "60s",
         },
-        CreatureTask::NesSmb => match tier {
-            0 => "1-1",
-            1 => "1-1 Fast",
-            _ => "1-1→1-2",
-        },
+        CreatureTask::NesSmb => NesSmbCoursePattern::from_tier(tier)
+            .unwrap_or(NesSmbCoursePattern::SmbFullGame)
+            .short_label(),
     }
 }
 
@@ -3021,7 +3019,13 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
         }
     }
     match field {
-        0 => config.population = next(config.population, &[4, 8, 16, 24, 32, 50, 64], direction),
+        0 => {
+            config.population = next(
+                config.population,
+                &[4, 8, 16, 24, 32, 50, 64, 100, 128],
+                direction,
+            )
+        }
         1 => {
             config.perturbations = next(
                 config.perturbations,

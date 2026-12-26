@@ -25,7 +25,7 @@ use std::{
 pub use falling::{FallingAdapter, NesFallingCase};
 pub use smb::{NesSmbCase, SmbAdapter};
 
-const MAX_BOOT_CACHE_ENTRIES: usize = 128;
+const MAX_BOOT_CACHE_ENTRIES: usize = 1024;
 
 /// Game-specific bridge projecting an NES cartridge into the shared
 /// `C3Genome` (`creature_polar_v2` + `creature_controls_v1`) training loop.

@@ -313,7 +313,7 @@ impl Recipe {
 fn pattern(value: &str) -> Result<CoursePattern, String> {
     CoursePattern::parse_slug(value).ok_or_else(|| {
         format!(
-            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, flat-gaps, steps-boulders, platforms-jetpack, rough-shove, planet-loop, planet-ridges, planet-jetpack, planet-shove, falling-survive, falling-arcade, falling-night, falling-turbo, smb-1-1, smb-1-1-speed or smb-1-2."
+            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, flat-gaps, steps-boulders, platforms-jetpack, rough-shove, planet-loop, planet-ridges, planet-jetpack, planet-shove, falling-survive, falling-arcade, falling-night, falling-turbo, smb-1-1, smb-1-2, smb-1-3, smb-1-4, smb-world-1, smb-water, smb-world-2, smb-mid-game, smb-late-game or smb-full-game."
         )
     })
 }
