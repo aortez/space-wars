@@ -1544,6 +1544,7 @@ impl SurfaceSortieScenario {
             production: None,
             surface_forces: Default::default(),
             mining: None,
+            grass: None,
             damage: impact::SurfaceDamageState::default(),
             asteroids: asteroids::AsteroidPressure::default(),
             round: None,
