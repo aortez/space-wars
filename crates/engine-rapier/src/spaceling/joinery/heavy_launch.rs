@@ -617,7 +617,7 @@ impl CrewedFlight {
             || tank.body() != self.tank
             || !clamp_ok
             || !harness_ok
-            || !booster.exhaust_clear(world)
+            || !booster.nozzle_clear(world)
         {
             return 0.0;
         }

@@ -72,7 +72,7 @@ pub(super) struct TerrainState {
     pub wood: BTreeMap<PhysicsId, engine_rapier::tree::LooseWood>,
     pub workshop: Option<Box<surface_sortie::workshop::Workshop>>,
     pub launch: Option<Box<surface_sortie::launch::Launch>>,
-    pub heavy_launch: Option<Box<surface_sortie::heavy_launch::HeavyLaunch>>,
+    pub heavy_launches: Vec<surface_sortie::heavy_launch::HeavyLaunch>,
     pending: Vec<PendingEdit>,
     pending_blasts: Vec<(PhysicsId, RadialImpulse)>,
     pub loose: Option<LooseTerrain>,
@@ -99,6 +99,22 @@ pub(super) struct TerrainState {
     motion_trace: Option<motion_trace::MotionTrace>,
 }
 
+impl TerrainState {
+    pub(crate) fn heavy_launch(
+        &self,
+        player: usize,
+    ) -> Option<&surface_sortie::heavy_launch::HeavyLaunch> {
+        self.heavy_launches.iter().find(|h| h.owner == player)
+    }
+
+    pub(crate) fn heavy_launch_mut(
+        &mut self,
+        player: usize,
+    ) -> Option<&mut surface_sortie::heavy_launch::HeavyLaunch> {
+        self.heavy_launches.iter_mut().find(|h| h.owner == player)
+    }
+}
+
 impl Default for TerrainState {
     fn default() -> Self {
         Self {
@@ -110,7 +126,7 @@ impl Default for TerrainState {
             wood: BTreeMap::new(),
             workshop: None,
             launch: None,
-            heavy_launch: None,
+            heavy_launches: Vec::new(),
             pending: Vec::new(),
             pending_blasts: Vec::new(),
             loose: None,

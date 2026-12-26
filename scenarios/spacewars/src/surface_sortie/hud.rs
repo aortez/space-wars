@@ -496,13 +496,14 @@ impl SurfaceSortieState {
             )),
             LandingPhase::Flying => o
                 .heavy_launch
-                .filter(|pad| pad.orbital_target && pad.boarded)
+                .filter(|pad| !self.combat_enabled() && pad.orbital_target && pad.boarded)
                 .map(heavy_launch_prompt),
         }
     }
 
     fn hand_prompt(&self, player: usize, o: &SurfaceSortieObservation) -> Option<HudPrompt> {
         if let Some(pad) = o.heavy_launch
+            && !(self.combat_enabled() && pad.boarded_once)
             && (pad.airborne
                 || pad.burning
                 || pad.harnessed

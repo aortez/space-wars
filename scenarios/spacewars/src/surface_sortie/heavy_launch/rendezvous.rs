@@ -15,12 +15,10 @@ use super::*;
 use engine_rapier::spaceling::shelter::crew_launch::CrewLaunchStage;
 
 /// Target prograde orbital phase window (`lead_ccw` = angle CCW from pad to
-/// orbiting starship, radians) at ignition so the prograde gravity turn and
-/// transfer ellipse crest at `r = 148 m` right alongside the starship.
+/// orbiting starship, radians) at ignition on the canonical 60 m trial so the
+/// prograde gravity turn and transfer ellipse crest right alongside the ship.
 const LAUNCH_PHASE_MIN: f32 = 0.42;
 const LAUNCH_PHASE_MAX: f32 = 0.62;
-/// Target transfer apogee radius (m) for main engine cut-off (`MECO`).
-const MECO_TARGET_APOGEE: f32 = RENDEZVOUS_ORBIT_RADIUS;
 /// Duration (ticks at 60 Hz) of triumphant starship flight after boarding.
 const ABOARD_FLIGHT_TICKS: u32 = 180;
 
@@ -40,6 +38,7 @@ pub enum RendezvousStage {
 
 #[derive(Debug, Clone, Copy)]
 pub struct RendezvousLauncher {
+    player: usize,
     crew: Option<CrewLauncher>,
     stage: RendezvousStage,
     separate_pulse: bool,
@@ -54,17 +53,21 @@ impl RendezvousLauncher {
         self.stage
     }
 
-    /// Resume autonomous orbital rendezvous from the live `SurfaceSortieState`
-    /// without mutating physics.
-    pub(crate) fn resume(state: &SurfaceSortieState) -> Option<Self> {
-        let obs = state.heavy_launch(0)?;
+    /// Resume autonomous orbital rendezvous for `player` without mutating physics.
+    pub(crate) fn resume_for(state: &SurfaceSortieState, player: usize) -> Option<Self> {
+        let obs = state.heavy_launch(player)?;
         if !obs.orbital_target {
             return None;
         }
         if obs.boarded {
             return Some(Self {
+                player,
                 crew: None,
-                stage: RendezvousStage::AboardFlight,
+                stage: if state.combat_enabled() {
+                    RendezvousStage::Complete
+                } else {
+                    RendezvousStage::AboardFlight
+                },
                 separate_pulse: false,
                 board_pulse: false,
                 burn_ticks: 0,
@@ -74,6 +77,7 @@ impl RendezvousLauncher {
         }
         if obs.broken || obs.target_ship.is_none() {
             return Some(Self {
+                player,
                 crew: None,
                 stage: RendezvousStage::Stopped,
                 separate_pulse: false,
@@ -86,6 +90,7 @@ impl RendezvousLauncher {
         if !obs.airborne {
             if obs.ready {
                 return Some(Self {
+                    player,
                     crew: None,
                     stage: RendezvousStage::WaitWindow,
                     separate_pulse: false,
@@ -95,13 +100,14 @@ impl RendezvousLauncher {
                     aboard_ticks: 0,
                 });
             }
-            let crew = state.crew_launch_controller()?;
+            let crew = state.crew_launch_controller_for(player)?;
             let stage = if crew.stage() == CrewLaunchStage::Stopped {
                 RendezvousStage::Stopped
             } else {
                 RendezvousStage::Assemble(crew.stage())
             };
             return Some(Self {
+                player,
                 crew: Some(crew),
                 stage,
                 separate_pulse: false,
@@ -123,6 +129,7 @@ impl RendezvousLauncher {
             RendezvousStage::EvaApproach
         };
         Some(Self {
+            player,
             crew: None,
             stage,
             separate_pulse: false,
@@ -136,10 +143,11 @@ impl RendezvousLauncher {
     /// Compute one 60 Hz action packet using only ordinary surface, hand,
     /// tool, valve, transfer, and ship flight controls.
     pub(crate) fn actions(&mut self, state: &SurfaceSortieState) -> Option<[Action; 3]> {
-        let pilot = state.pilots.first()?;
+        let player = self.player;
+        let pilot = state.pilots.get(player)?;
         let owner = pilot.owner;
         let neutral = || SurfaceSortieAction::default().with_launch(owner, false, false);
-        let obs = state.heavy_launch(0)?;
+        let obs = state.heavy_launch(player)?;
         if !obs.orbital_target {
             self.stage = RendezvousStage::Stopped;
             return Some(neutral());
@@ -158,7 +166,7 @@ impl RendezvousLauncher {
                 return Some(neutral());
             } else {
                 let crew = self.crew.as_mut()?;
-                let actions = state.crew_launcher_actions(crew)?;
+                let actions = state.crew_launcher_actions_for(player, crew)?;
                 match crew.stage() {
                     CrewLaunchStage::Stopped => {
                         self.stage = RendezvousStage::Stopped;
@@ -186,14 +194,22 @@ impl RendezvousLauncher {
             return Some(neutral());
         }
 
-        let planet = &state.world.planets[0];
+        let heavy = state.world.terrain.heavy_launch(player)?;
+        let planet_index = heavy.planet;
+        let target_orbit_r = heavy.orbit_radius;
+        let planet = &state.world.planets[planet_index];
         let planet_center = planet.position;
-        let planet_vel = state.planet_motion(0).linear_velocity;
+        let planet_vel = state.planet_frame(planet_index).linear_velocity;
         let dt = STEP.as_secs_f32();
         let mu = crate::GRAVITY * planet.mass / dt;
 
-        // Post-boarding starship flight.
+        // Post-boarding starship flight (in live combat matches, hand straight
+        // back to the player or MissionBot on the boarding tick).
         if obs.boarded {
+            if state.combat_enabled() {
+                self.stage = RendezvousStage::Complete;
+                return Some(neutral());
+            }
             if !matches!(self.stage, RendezvousStage::AboardFlight) {
                 self.stage = RendezvousStage::AboardFlight;
                 self.aboard_ticks = 0;
@@ -259,7 +275,15 @@ impl RendezvousLauncher {
                 let r_pad = (obs.booster - planet_center).normalized();
                 let r_ship = (ship_pos - planet_center).normalized();
                 let lead_ccw = signed_angle(r_pad, r_ship);
-                if (LAUNCH_PHASE_MIN..=LAUNCH_PHASE_MAX).contains(&lead_ccw) {
+                let (phase_min, phase_max) = if state.combat_enabled() {
+                    let ship_r = (ship_pos - planet_center).length().max(target_orbit_r);
+                    let omega_orb = libm::sqrtf(mu / (ship_r * ship_r * ship_r).max(1.0));
+                    let center = (omega_orb * 3.8).clamp(0.32, 0.72);
+                    (center - 0.12, center + 0.12)
+                } else {
+                    (LAUNCH_PHASE_MIN, LAUNCH_PHASE_MAX)
+                };
+                if (phase_min..=phase_max).contains(&lead_ccw) {
                     self.stage = RendezvousStage::GravityTurn;
                     self.burn_ticks = 0;
                     return Some(SurfaceSortieAction::default().with_launch(owner, false, true));
@@ -274,29 +298,31 @@ impl RendezvousLauncher {
                 if obs.airborne {
                     self.burn_ticks += 1;
                 }
-                let booster_motion = state
-                    .world
-                    .physics
-                    .world
-                    .motion(state.world.terrain.heavy_launch.as_ref()?.booster.body())?;
+                let booster_motion = state.world.physics.world.motion(heavy.booster.body())?;
                 let rel_pos = booster_motion.position - planet_center;
                 let rel_vel = booster_motion.linear_velocity - planet_vel;
                 let apogee = kepler_apogee_radius(rel_pos, rel_vel, mu);
-                let ship_r = (ship_pos - planet_center).length().max(MECO_TARGET_APOGEE);
+                let ship_r = (ship_pos - planet_center).length().max(target_orbit_r);
                 let fuel_spent = obs.airborne && self.burn_ticks > 2 && !obs.burning;
                 if fuel_spent || (obs.airborne && apogee >= ship_r) {
                     self.stage = RendezvousStage::Coast;
                     return Some(neutral());
                 }
-                // Clear the cantilevered gantry deck vertically for 1.6 m so
-                // the 2.0 m exhaust plume never clips the deck, then pitch
-                // clockwise at full mechanical gimbal authority (~23°/s) to
-                // build prograde velocity during the ascent burn.
-                let steer = if !obs.airborne || obs.height < 1.6 {
+                // Clear the cantilevered gantry deck vertically with zero
+                // lateral gimbal kick so the 2.0 m exhaust plume never clips
+                // the deck (`y = 0.94 m`), then pitch clockwise at full
+                // mechanical gimbal authority (~23°/s) to build prograde
+                // velocity during the ascent burn.
+                let clear_h = if state.combat_enabled() { 2.8 } else { 1.6 };
+                let steer = if !obs.airborne || obs.height < clear_h {
                     0.0
                 } else {
                     let upright = libm::atan2f(rel_pos.y, rel_pos.x);
-                    let target_pitch = 1.15;
+                    let target_pitch = if heavy.surface_radius <= 65.0 {
+                        1.15
+                    } else {
+                        (1.15 - (heavy.surface_radius - 65.0) * 0.0045).clamp(0.74, 1.15)
+                    };
                     let desired = upright - target_pitch;
                     let err = wrap_angle(desired - booster_motion.angle);
                     (-(err * 4.0)).clamp(-1.0, 1.0)
@@ -314,24 +340,26 @@ impl RendezvousLauncher {
                     self.stage = RendezvousStage::EvaApproach;
                     return Some(neutral());
                 }
-                let snapshot = state.spaceling_snapshot(0)?;
+                let snapshot = state.spaceling_snapshot(player)?;
                 let rel_pos = snapshot.motion.position - planet_center;
                 let radius = rel_pos.length();
                 let up = rel_pos / radius.max(1e-4);
                 let radial_vel = (snapshot.motion.linear_velocity - planet_vel).dot(up);
-                let ship_r = (ship_pos - planet_center).length().max(MECO_TARGET_APOGEE);
+                let ship_r = (ship_pos - planet_center).length().max(target_orbit_r);
                 let dist_to_ship = snapshot.motion.position.distance_to(ship_pos);
+                let early_sep_r = (target_orbit_r - 28.0).max(heavy.surface_radius + 24.0);
+                let min_apogee_r = (target_orbit_r - 38.0).max(heavy.surface_radius + 20.0);
                 // Separate once in orbital microgravity near the live starship
                 // altitude so relative radial speed is small and EVA RCS
                 // matches the starship cleanly.
                 let _ = dist_to_ship;
                 if radius >= ship_r - 10.0
                     || (obs.foundry.is_some()
-                        && radius >= 120.0
+                        && radius >= early_sep_r
                         && dist_to_ship <= 34.0
                         && radial_vel <= 8.0)
                     || (radius >= ship_r - 26.0 && radial_vel <= 4.0)
-                    || (radius >= 110.0 && radial_vel <= 1.0)
+                    || (radius >= min_apogee_r && radial_vel <= 1.0)
                 {
                     self.stage = RendezvousStage::Separate;
                     self.separate_pulse = false;
@@ -415,8 +443,8 @@ impl RendezvousLauncher {
         planet_center: Vec2,
         ship_vel: Vec2,
     ) -> Option<[Action; 3]> {
-        let snapshot = state.spaceling_snapshot(0)?;
-        let (hatch, _dist, _rel_vel, _rel_speed) = state.orbital_hatch_approach(0)?;
+        let snapshot = state.spaceling_snapshot(self.player)?;
+        let (hatch, _dist, _rel_vel, _rel_speed) = state.orbital_hatch_approach(self.player)?;
         let pilot_pos = snapshot.motion.position;
         let pilot_vel = snapshot.motion.linear_velocity;
         let rel_pos = pilot_pos - planet_center;
@@ -443,7 +471,21 @@ impl RendezvousLauncher {
         // starship or rising fast enough to overshoot it, never burn prograde
         // (which adds centrifugal lift and raises apogee); brake retrograde so
         // orbital gravity arrests the climb and pulls us back down to altitude.
-        let overshoot = -(err_r - rel_vr.max(0.0) * 1.8);
+        let predicted_climb = if state.combat_enabled() && rel_vr > 0.0 {
+            if let Some(heavy) = state.world.terrain.heavy_launch(self.player) {
+                let planet = &state.world.planets[heavy.planet];
+                let planet_vel = state.planet_frame(heavy.planet).linear_velocity;
+                let mu = crate::GRAVITY * planet.mass / STEP.as_secs_f32();
+                let pilot_vt = (pilot_vel - planet_vel).dot(tangent);
+                let net_g = (mu / (radius * radius) - pilot_vt * pilot_vt / radius).max(0.5);
+                ((rel_vr * rel_vr) / (2.0 * net_g)).min(rel_vr * 2.5)
+            } else {
+                rel_vr * 1.8
+            }
+        } else {
+            rel_vr.max(0.0) * 1.8
+        };
+        let overshoot = -(err_r - predicted_climb);
         let chase_vt = (err_t * 0.70).clamp(-max_close, max_close);
         let des_vt = if overshoot > 1.5 && rel_vr > -1.8 {
             let drop_vt = -((overshoot - 1.5) * 0.75).clamp(1.5, 9.5);

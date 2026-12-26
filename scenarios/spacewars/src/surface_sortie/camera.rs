@@ -37,7 +37,9 @@ pub(super) fn target(
     let (center, height) = if let Some(snapshot) = snapshot {
         let pilot = snapshot.motion.position;
         let ship_center = ship.position + physics::ship_pivot(ship.form);
-        if let Some(pad) = state.heavy_launch(player) {
+        if let Some(pad) = state.heavy_launch(player)
+            && !(state.combat_enabled() && pad.boarded_once)
+        {
             if pad.airborne {
                 let focus_pos = if pad.harnessed {
                     pad.tank.position
@@ -175,6 +177,7 @@ pub(super) fn target(
     let anchor = if let Some(pad) = state.heavy_launch(player)
         && pad.airborne
         && !pad.boarded
+        && !(state.combat_enabled() && pad.boarded_once)
     {
         render_point(if pad.harnessed {
             pad.tank.position

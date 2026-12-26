@@ -314,17 +314,31 @@ impl SurfaceSortieState {
         self.pilots[player].damage
     }
     pub(super) fn read_impact_actions(&mut self, actions: &[Action]) {
-        if !self.has_material_ground() || self.combat_enabled() {
+        if !self.has_material_ground() {
             return;
         }
+        let combat = self.combat_enabled();
         for (owner, action) in actions.iter().filter_map(SurfaceImpactAction::decode) {
             let seat = owner.index();
             if seat >= self.player_count() {
                 continue;
             }
+            if combat {
+                // In live combat matches never allow synthetic test impacts,
+                // but forward the launch-valve trigger for Planetary Start
+                // autonomous controllers (`FoundryLauncher` / `RendezvousLauncher`).
+                if self.has_heavy_launch_for(seat) {
+                    self.damage.held[seat] = action.held;
+                }
+                continue;
+            }
             let rising = action.held && !self.damage.held[seat];
             self.damage.held[seat] = action.held;
-            if self.is_workshop_trial() || self.is_launch_trial() || self.is_crewed_escape_trial() {
+            if self.is_workshop_trial()
+                || self.is_launch_trial()
+                || self.is_crewed_escape_trial()
+                || self.has_heavy_launch_for(seat)
+            {
                 // The bench/launch valve reads the held button on every pulse.
                 continue;
             }

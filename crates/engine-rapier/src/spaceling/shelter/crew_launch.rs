@@ -335,6 +335,7 @@ impl CrewLauncher {
         facing: f32,
         dt: f32,
     ) -> HandAction {
+        let was_tool = self.tool;
         self.tool = false;
         self.fire = false;
         if !dt.is_finite() || dt <= 0.0 {
@@ -347,7 +348,7 @@ impl CrewLauncher {
             let has_fuel = view.tank.fuel() > 0.0 || view.booster.remaining() > 0.0;
             if has_fuel
                 && view.pad.harnessed(pilot, world, view.tank)
-                && view.booster.exhaust_clear(world)
+                && view.booster.nozzle_clear(world)
             {
                 self.stage = Ignite;
                 self.fire = true;
@@ -520,7 +521,8 @@ impl CrewLauncher {
                     return HandAction::default();
                 }
                 let target_x = frame.sled_x + SLED_OUTER_HALF + 0.22;
-                if (here.x - target_x).abs() > 0.08 {
+                let lock_tol = if was_tool { 0.16 } else { 0.08 };
+                if (here.x - target_x).abs() > lock_tol {
                     return HandAction {
                         walk: frame.walk_to(here.x, target_x, 0.45),
                         ..Default::default()
@@ -606,18 +608,6 @@ impl CrewLauncher {
                     && !on_gantry
                     && here.y >= frame.deck_top_y + half_h + 0.25
                     && here.x <= frame.deck_right_x + 0.15;
-                let walk = if standing_on_obstacle && (here.x - target_x).abs() <= 0.22 {
-                    // Never park atop a block or the dry tank if it sits right
-                    // under target_x: walk cleanly off its side onto the deck.
-                    let dir = if here.x <= frame.tank_x - view.tank.spec().half.y {
-                        1.0
-                    } else {
-                        -1.0
-                    };
-                    dir * 0.45 * frame.side
-                } else {
-                    frame.walk_to(here.x, target_x, if suit.grounded() { 0.70 } else { 0.85 })
-                };
                 let want_jump =
                     if on_gantry && (here.x - target_x).abs() > 0.25 && here.x > target_x {
                         // Hop cleanly over the dry tank sitting between us and target_x.
@@ -630,6 +620,18 @@ impl CrewLauncher {
                     } else {
                         need_lift || (suit.grounded() && here.y < frame.deck_top_y + half_h - 0.04)
                     };
+                let walk = if standing_on_obstacle && (here.x - target_x).abs() <= 0.22 {
+                    // Never park atop a block or the dry tank if it sits right
+                    // under target_x: walk cleanly off its side onto the deck.
+                    let dir = if here.x <= frame.tank_x - view.tank.spec().half.y {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    dir * 0.45 * frame.side
+                } else {
+                    frame.walk_to(here.x, target_x, if suit.grounded() { 0.70 } else { 0.85 })
+                };
                 HandAction {
                     walk,
                     jump_held: self.jump_if(want_jump, suit.grounded()),
@@ -722,7 +724,8 @@ impl CrewLauncher {
                 // against the right alignment stop (+0.284), then let the hand
                 // spring relax before releasing so it doesn't rebound left.
                 let tank_err = frame.tank_x - frame.booster_x;
-                if (-0.002..=0.012).contains(&tank_err) {
+                let min_err = if self.elapsed > 1.5 { -0.012 } else { -0.004 };
+                if (min_err..=0.014).contains(&tank_err) {
                     self.settle += dt;
                     if self.settle >= 0.15 && self.cooldown <= 0.0 {
                         self.enter(ClampTank);
@@ -734,6 +737,21 @@ impl CrewLauncher {
                     return HandAction::default();
                 }
                 self.settle = 0.0;
+                // If the dry tank snagged at an angle on the booster's left
+                // nose corner and stalled against the grip limit, release
+                // briefly so gravity seats it flat before re-gripping.
+                if self.elapsed > 2.5
+                    && tank_err < -0.04
+                    && suit.relative_speed.abs() < 0.08
+                    && self.cooldown <= 0.0
+                {
+                    self.cooldown = 0.65;
+                    self.enter(GripTank);
+                    return HandAction {
+                        toggle: true,
+                        ..Default::default()
+                    };
+                }
                 let err = (frame.booster_x + 0.004) - frame.tank_x;
                 let speed = if err.abs() > 0.12 { 0.55 } else { 0.35 };
                 HandAction {
@@ -762,7 +780,8 @@ impl CrewLauncher {
                     return HandAction::default();
                 }
                 let target_x = frame.deck_right_x - 0.20;
-                if (here.x - target_x).abs() > 0.08 {
+                let clamp_tol = if was_tool { 0.18 } else { 0.08 };
+                if (here.x - target_x).abs() > clamp_tol {
                     return HandAction {
                         walk: frame.walk_to(here.x, target_x, 0.40),
                         ..Default::default()
@@ -918,7 +937,8 @@ impl CrewLauncher {
                     };
                 }
                 let stand_x = frame.deck_right_x - 0.20;
-                if (here.x - stand_x).abs() > 0.08 {
+                let press_tol = if was_tool { 0.18 } else { 0.08 };
+                if (here.x - stand_x).abs() > press_tol {
                     return HandAction {
                         walk: frame.walk_to(here.x, stand_x, 0.45),
                         ..Default::default()
@@ -1005,7 +1025,8 @@ impl CrewLauncher {
                     return HandAction::default();
                 }
                 let dx = frame.tank_x - here.x;
-                if dx.abs() > 0.06 {
+                let harness_tol = if was_tool { 0.08 } else { 0.06 };
+                if dx.abs() > harness_tol {
                     return HandAction {
                         walk: (dx * 2.5).clamp(-0.22, 0.22) * frame.side,
                         ..Default::default()

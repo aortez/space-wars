@@ -1558,6 +1558,11 @@ impl SpacewarsPhysics {
         self.debris_keys.insert(item.physics_id, key);
     }
 
+    pub(super) fn resize_world_boundary(&mut self, radius: f32) {
+        let _ = self.world.remove_entity(world_entity());
+        let _ = self.insert_world_boundary(radius);
+    }
+
     fn insert_world_boundary(&mut self, radius: f32) -> bool {
         let entity = world_entity();
         let center = Vec2::new(radius, radius);
@@ -2129,7 +2134,7 @@ pub(super) fn sun_collider() -> ColliderId {
     collider_id(sun_entity(), BODY_SURFACE_ROLE, 0)
 }
 
-fn sun_entity() -> PhysicsId {
+pub(super) fn sun_entity() -> PhysicsId {
     PhysicsId::new(SUN_ENTITY_VALUE)
 }
 

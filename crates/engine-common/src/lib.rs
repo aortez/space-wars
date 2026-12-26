@@ -22,7 +22,7 @@ mod controller;
 mod dirt_settings;
 pub use activity_settings::{
     AutostartSettings, ChessSettings, ChessStrengthRange, ChessStrengthStop, MatchSettings,
-    Starfield,
+    MatchStart, Starfield,
 };
 pub use clock_arena::{
     ClockArenaAccounting, ClockArenaClaim, ClockArenaLimits, ClockArenaOwner, ClockArenaPopulation,

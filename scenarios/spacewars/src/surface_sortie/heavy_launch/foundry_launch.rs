@@ -22,7 +22,7 @@
 //!    planet quarried in total), press `150 kg` of propellant, launch into
 //!    orbit, perform microgravity EVA, and board the orbiting Spacewars starship.
 
-use super::super::foundry::{FOUNDRY, FOUNDRY_X, FoundryRecipe};
+use super::super::foundry::{FOUNDRY_X, FoundryRecipe};
 use super::*;
 use crate::surface_sortie::material::SurfaceMiningAction;
 use engine_rapier::{navigation::NavigationGoal, spaceling::jetpack::Carry};
@@ -64,6 +64,7 @@ struct CarryHop {
 
 #[derive(Debug, Clone, Copy)]
 pub struct FoundryLauncher {
+    player: usize,
     stage: FoundryStage,
     erect_goal: Option<ErectGoal>,
     scratch: Option<ScratchPadLauncher>,
@@ -74,6 +75,7 @@ pub struct FoundryLauncher {
     grip_cooldown: u8,
     cycle_cooldown: u8,
     prev_jump: bool,
+    unarmed_air_ticks: u8,
 }
 
 impl FoundryLauncher {
@@ -81,12 +83,13 @@ impl FoundryLauncher {
         self.stage
     }
 
-    pub(crate) fn resume(state: &SurfaceSortieState) -> Option<Self> {
-        let obs = state.heavy_launch(0)?;
+    pub(crate) fn resume_for(state: &SurfaceSortieState, player: usize) -> Option<Self> {
+        let obs = state.heavy_launch(player)?;
         let foundry = obs.foundry?;
-        let heavy = state.world.terrain.heavy_launch.as_ref()?;
+        let heavy = state.world.terrain.heavy_launch(player)?;
         let world = &state.world.physics.world;
         let mut me = Self {
+            player,
             stage: FoundryStage::Stopped,
             erect_goal: None,
             scratch: None,
@@ -97,12 +100,13 @@ impl FoundryLauncher {
             grip_cooldown: 0,
             cycle_cooldown: 0,
             prev_jump: false,
+            unarmed_air_ticks: 0,
         };
         if obs.broken || (!obs.boarded && obs.target_ship.is_none()) {
             return Some(me);
         }
         if obs.boarded || obs.airborne || (obs.deck_bolted && obs.tank_cast) {
-            let isru = IsruRescueLauncher::resume(state)?;
+            let isru = IsruRescueLauncher::resume_for(state, player)?;
             me.stage = FoundryStage::HandOff(isru.stage());
             me.isru = Some(isru);
             return Some(me);
@@ -117,34 +121,37 @@ impl FoundryLauncher {
             if heavy.recipe_part_exists(world, FoundryRecipe::FrontPier) {
                 me.enter_erect(ErectGoal::FrontPier, ScratchPadStage::PlaceFrontPier);
             } else {
-                me.stage = Self::foundry_stage_for(state, foundry, FoundryRecipe::FrontPier);
+                me.stage =
+                    Self::foundry_stage_for(state, player, foundry, FoundryRecipe::FrontPier);
             }
         } else if obs.piers[1].is_none() {
             if heavy.recipe_part_exists(world, FoundryRecipe::RearPier) {
                 me.enter_erect(ErectGoal::RearPier, ScratchPadStage::PlaceRearPier);
             } else {
-                me.stage = Self::foundry_stage_for(state, foundry, FoundryRecipe::RearPier);
+                me.stage = Self::foundry_stage_for(state, player, foundry, FoundryRecipe::RearPier);
             }
         } else if !obs.deck_bolted {
             if heavy.recipe_part_exists(world, FoundryRecipe::TrussDeck) {
                 me.enter_erect(ErectGoal::TrussDeck, ScratchPadStage::LaunchDeck);
             } else {
-                me.stage = Self::foundry_stage_for(state, foundry, FoundryRecipe::TrussDeck);
+                me.stage =
+                    Self::foundry_stage_for(state, player, foundry, FoundryRecipe::TrussDeck);
             }
         } else {
-            me.stage = Self::foundry_stage_for(state, foundry, FoundryRecipe::HeavyTank);
+            me.stage = Self::foundry_stage_for(state, player, foundry, FoundryRecipe::HeavyTank);
         }
         Some(me)
     }
 
     fn foundry_stage_for(
         state: &SurfaceSortieState,
+        player: usize,
         foundry: FoundryObservation,
         recipe: FoundryRecipe,
     ) -> FoundryStage {
-        if foundry.ore_ready || ore_on_foundry_hearth(state) {
+        if foundry.ore_ready || ore_on_foundry_hearth(state, player) {
             FoundryStage::Smelt(recipe)
-        } else if quarry_ore_boulder(state).is_some() {
+        } else if quarry_ore_boulder(state, player).is_some() {
             FoundryStage::FeedFoundryFor(recipe)
         } else {
             FoundryStage::MineOreFor(recipe)
@@ -159,11 +166,12 @@ impl FoundryLauncher {
         self.stage_ticks = 0;
         self.settle_ticks = 0;
         self.prev_jump = false;
+        self.unarmed_air_ticks = 0;
         self.cycle_cooldown = 0;
     }
 
     fn enter_erect(&mut self, goal: ErectGoal, start: ScratchPadStage) {
-        let scratch = ScratchPadLauncher::start_at(start);
+        let scratch = ScratchPadLauncher::start_at_for(self.player, start);
         self.stage = FoundryStage::Erect(scratch.stage());
         self.erect_goal = Some(goal);
         self.scratch = Some(scratch);
@@ -171,11 +179,16 @@ impl FoundryLauncher {
         self.stage_ticks = 0;
         self.settle_ticks = 0;
         self.prev_jump = false;
+        self.unarmed_air_ticks = 0;
         self.cycle_cooldown = 0;
     }
 
     fn jump_if(&mut self, want: bool, grounded: bool) -> bool {
-        let out = want && !(grounded && self.prev_jump);
+        let rearm = self.unarmed_air_ticks >= 3;
+        let out = want && !((grounded || rearm) && self.prev_jump);
+        if rearm {
+            self.unarmed_air_ticks = 0;
+        }
         self.prev_jump = out;
         out
     }
@@ -192,7 +205,7 @@ impl FoundryLauncher {
                 self.enter_erect(ErectGoal::TrussDeck, ScratchPadStage::LaunchDeck);
             }
             FoundryRecipe::HeavyTank => {
-                if let Some(isru) = IsruRescueLauncher::resume(state) {
+                if let Some(isru) = IsruRescueLauncher::resume_for(state, self.player) {
                     self.stage = FoundryStage::HandOff(isru.stage());
                     self.isru = Some(isru);
                     self.erect_goal = None;
@@ -206,7 +219,8 @@ impl FoundryLauncher {
     }
 
     pub(crate) fn actions(&mut self, state: &SurfaceSortieState) -> Option<Vec<Action>> {
-        let pilot = state.pilots.first()?;
+        let player = self.player;
+        let pilot = state.pilots.get(player)?;
         let owner = pilot.owner;
         let pack_action = |action: SurfaceSortieAction, tool: bool, mine: SurfaceMiningAction| {
             let mut out = action.with_launch(owner, tool, false).to_vec();
@@ -220,8 +234,11 @@ impl FoundryLauncher {
                 SurfaceMiningAction::default(),
             )
         };
-        let obs = state.heavy_launch(0)?;
+        let obs = state.heavy_launch(player)?;
         let foundry = obs.foundry?;
+        if !pilot.controls_armed {
+            return Some(neutral());
+        }
 
         if let FoundryStage::HandOff(_) = self.stage {
             let isru = self.isru.as_mut()?;
@@ -242,6 +259,7 @@ impl FoundryLauncher {
                 Some(ErectGoal::RightSill) if obs.sills[1].is_some() => {
                     self.enter(Self::foundry_stage_for(
                         state,
+                        player,
                         foundry,
                         FoundryRecipe::FrontPier,
                     ));
@@ -250,6 +268,7 @@ impl FoundryLauncher {
                 Some(ErectGoal::FrontPier) if obs.piers[0].is_some() => {
                     self.enter(Self::foundry_stage_for(
                         state,
+                        player,
                         foundry,
                         FoundryRecipe::RearPier,
                     ));
@@ -258,6 +277,7 @@ impl FoundryLauncher {
                 Some(ErectGoal::RearPier) if obs.piers[1].is_some() => {
                     self.enter(Self::foundry_stage_for(
                         state,
+                        player,
                         foundry,
                         FoundryRecipe::TrussDeck,
                     ));
@@ -266,6 +286,7 @@ impl FoundryLauncher {
                 Some(ErectGoal::TrussDeck) if obs.deck_bolted => {
                     self.enter(Self::foundry_stage_for(
                         state,
+                        player,
                         foundry,
                         FoundryRecipe::HeavyTank,
                     ));
@@ -287,10 +308,14 @@ impl FoundryLauncher {
         self.grip_cooldown = self.grip_cooldown.saturating_sub(1);
         self.cycle_cooldown = self.cycle_cooldown.saturating_sub(1);
 
-        let suit = state.spaceling_snapshot(0)?;
+        let heavy = state.world.terrain.heavy_launch(player)?;
+        let planet = heavy.planet;
+        let ids = heavy.ids;
+        let surface_radius = heavy.surface_radius;
+        let suit = state.spaceling_snapshot(player)?;
         let body = pilot.body()?;
-        let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose()?;
-        let frame = state.planet_motion(0);
+        let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose_for(player)?;
+        let frame = state.planet_frame(planet);
         let to_local = |p: Vec2| {
             let d = p - pad_origin;
             Vec2::new(d.dot(pad_right), d.dot(pad_up))
@@ -302,18 +327,30 @@ impl FoundryLauncher {
         let half_h = body.spec().half_height();
         let energy = suit.energy;
         let holding = body.grip(&state.world.physics.world);
-        let heavy = state.world.terrain.heavy_launch.as_ref()?;
-        let on_foundry = suit.support.is_some_and(|s| s.collider.entity == FOUNDRY);
-        let on_left_sill = suit.support.is_some_and(|s| s.collider.entity == LEFT_SILL);
+        let on_foundry = suit
+            .support
+            .is_some_and(|s| s.collider.entity == ids.foundry);
+        let on_left_sill = suit
+            .support
+            .is_some_and(|s| s.collider.entity == ids.left_sill);
         let on_deck = suit
             .support
-            .is_some_and(|s| s.collider.entity == GANTRY_DECK);
+            .is_some_and(|s| s.collider.entity == ids.gantry_deck);
         let gantry_top = state.heavy_gantry_top();
 
+        let pack_active = body.jetpack().is_some_and(|p| p.active);
+        if self.prev_jump && !suit.grounded() && !pack_active && energy > 0.15 {
+            self.unarmed_air_ticks = self.unarmed_air_ticks.saturating_add(1);
+        } else {
+            self.unarmed_air_ticks = 0;
+        }
         if suit.needs_get_up() {
+            let p = self.stage_ticks % 18 < 6;
+            self.prev_jump = p;
+            self.unarmed_air_ticks = 0;
             return Some(pack_action(
                 SurfaceSortieAction {
-                    primary_held: self.stage_ticks % 18 < 6,
+                    primary_held: p,
                     brake_held: holding.is_some() && self.grip_cooldown == 0,
                     ..Default::default()
                 },
@@ -440,11 +477,11 @@ impl FoundryLauncher {
                 if holding.is_some() {
                     return Some(release_grip(self));
                 }
-                if foundry.ore_ready || ore_on_foundry_hearth(state) {
+                if foundry.ore_ready || ore_on_foundry_hearth(state, player) {
                     self.enter(FoundryStage::Smelt(recipe));
                     return Some(neutral());
                 }
-                if quarry_ore_boulder(state).is_some() {
+                if quarry_ore_boulder(state, player).is_some() {
                     self.enter(FoundryStage::FeedFoundryFor(recipe));
                     return Some(neutral());
                 }
@@ -452,7 +489,7 @@ impl FoundryLauncher {
                     self.stage = FoundryStage::Stopped;
                     return Some(neutral());
                 }
-                let Some((ore_world, ore_loc)) = state.nearest_surface_ore_cell() else {
+                let Some((ore_world, ore_loc)) = state.nearest_surface_ore_cell_for(player) else {
                     self.stage = FoundryStage::Stopped;
                     return Some(neutral());
                 };
@@ -504,11 +541,11 @@ impl FoundryLauncher {
                         && here.y < SILL_TOP + half_h + 0.28;
                     let over_front_pier = obs.piers[0].is_some()
                         && here.x > -1.45
-                        && here.x < -0.45
+                        && here.x < if state.combat_enabled() { -0.35 } else { -0.45 }
                         && here.y < 1.08 + half_h;
                     let over_rear_pier = obs.piers[1].is_some()
                         && here.x > -3.35
-                        && here.x < -2.35
+                        && here.x < if state.combat_enabled() { -2.18 } else { -2.35 }
                         && here.y < 1.08 + half_h;
                     let need_lift = in_vent || over_front_pier || over_rear_pier;
                     return Some(pack_action(
@@ -524,7 +561,7 @@ impl FoundryLauncher {
                 let err = stand_x - here.x;
                 let stand_tol = if self.stage_ticks > 350 { 0.85 } else { 0.36 };
                 if !suit.grounded() || err.abs() > stand_tol {
-                    let sy = -(here.x * here.x) / (2.0 * SURFACE_RADIUS);
+                    let sy = -(here.x * here.x) / (2.0 * surface_radius);
                     if here.y < sy - 0.15 && err.abs() > 0.85 {
                         if suit.grounded() && energy < 0.65 {
                             return Some(neutral());
@@ -548,12 +585,20 @@ impl FoundryLauncher {
                     let gap_hop = !on_foundry
                         && here.x > -4.85
                         && here.x < -4.15
-                        && here.y < SILL_TOP + half_h + 0.18;
+                        && here.y < SILL_TOP + half_h + 0.28;
+                    let in_notch = !on_foundry
+                        && here.x > -4.68
+                        && here.x < -4.28
+                        && here.y < SILL_TOP + half_h + 0.14;
                     let hop_out = suit.grounded() && err.abs() > 0.32 && here.y < -0.45;
                     let brake_landing = !suit.grounded() && vy < -2.2;
                     return Some(pack_action(
                         SurfaceSortieAction {
-                            horizontal: (err * 2.0).clamp(-0.55, 0.55),
+                            horizontal: if in_notch {
+                                0.0
+                            } else {
+                                (err * 2.0).clamp(-0.55, 0.55)
+                            },
                             primary_held: self
                                 .jump_if(gap_hop || hop_out || brake_landing, suit.grounded()),
                             ..Default::default()
@@ -562,7 +607,7 @@ impl FoundryLauncher {
                         SurfaceMiningAction::default(),
                     ));
                 }
-                let mining = state.mining_observation(0)?;
+                let mining = state.mining_observation(player)?;
                 if !mining.armed {
                     return Some(neutral());
                 }
@@ -635,7 +680,7 @@ impl FoundryLauncher {
                 }
 
                 self.carry = None;
-                let Some((boulder, boulder_loc)) = quarry_ore_boulder(state) else {
+                let Some((boulder, boulder_loc)) = quarry_ore_boulder(state, player) else {
                     self.enter(FoundryStage::MineOreFor(recipe));
                     return Some(neutral());
                 };
@@ -649,7 +694,7 @@ impl FoundryLauncher {
                     state
                         .world
                         .physics
-                        .material_ground_ray(0, probe, -pad_up, 3.0)
+                        .material_ground_ray(planet, probe, -pad_up, 3.0)
                         .map_or(3.0, |h| (h.distance - 0.66).abs())
                 };
                 let against_foundry_wall = boulder_loc.y < SILL_TOP + 0.08
@@ -712,13 +757,13 @@ impl FoundryLauncher {
                 // vs boulder half_h 0.22), so `boulder.y > here.y + 0.15` within
                 // 1.25 m means the pilot's feet are >= 37 cm below the boulder's
                 // base (ignoring planetary curvature when > 1.25 m away).
-                let sy_here = -(here.x * here.x) / (2.0 * SURFACE_RADIUS);
+                let sy_here = -(here.x * here.x) / (2.0 * surface_radius);
                 let in_pit_far = !near_boulder && here.y < sy_here + half_h - 0.25;
                 let deep_below = near_boulder && boulder_loc.y > here.y + 0.25;
                 let need_climb = (near_boulder && boulder_loc.y > here.y + 0.15) || in_pit_far;
                 if boulder_vel <= 0.35
                     && self.stage_ticks > 450
-                    && state.heavy_grip_ready(boulder_collider)
+                    && state.heavy_grip_ready_for(player, boulder_collider)
                     && self.grip_cooldown == 0
                 {
                     self.grip_cooldown = 14;
@@ -799,7 +844,7 @@ impl FoundryLauncher {
                     ));
                 }
                 if boulder_vel <= 0.35
-                    && state.heavy_grip_ready(boulder_collider)
+                    && state.heavy_grip_ready_for(player, boulder_collider)
                     && self.grip_cooldown == 0
                 {
                     self.grip_cooldown = 14;
@@ -835,25 +880,32 @@ impl FoundryLauncher {
                 if holding.is_some() {
                     return Some(release_grip(self));
                 }
-                if !foundry.ore_ready && !ore_on_foundry_hearth(state) {
-                    self.enter(Self::foundry_stage_for(state, foundry, recipe));
+                if !foundry.ore_ready && !ore_on_foundry_hearth(state, player) {
+                    self.enter(Self::foundry_stage_for(state, player, foundry, recipe));
                     return Some(neutral());
                 }
                 if self.stage_ticks > STAGE_TICKS_LIMIT {
                     self.stage = FoundryStage::Stopped;
                     return Some(neutral());
                 }
-                // Stand cleanly on LEFT_SILL at `-4.05 m` (`1.45 m` from the
-                // foundry console, unobstructed for all four molds including
-                // the `3.10 m` truss deck spanning `[-7.60, -4.50]`).
+                // Stand cleanly on LEFT_SILL (`-4.05 m` entry target, wide
+                // `-4.24..=-3.55` hold hysteresis so slight downhill creep on
+                // small R = 33 m planets cannot cross the right boundary
+                // mid-smelt while staying inside FOUNDRY_REACH_RANGE and clear
+                // of all casting molds and RearPier).
                 let err = SMELT_STAND_X - here.x;
-                if on_left_sill && err.abs() <= 0.16 {
+                let in_smelt_zone = if foundry.smelting {
+                    (-4.24..=-3.55).contains(&here.x)
+                } else {
+                    (-4.18..=-3.82).contains(&here.x)
+                };
+                if on_left_sill && in_smelt_zone {
                     if suit.relative_speed.abs() > 0.14 {
                         return Some(neutral());
                     }
-                    // Recharge briefly if suit induction pool is below 45% before
-                    // starting a fresh 1.5 s smelt (`-30%` net draw).
-                    if !foundry.smelting && energy < 0.45 {
+                    // Recharge briefly if suit induction pool is below 52% before
+                    // starting a fresh 1.5 s smelt (`-30%` net draw, `15%` floor).
+                    if !foundry.smelting && energy < 0.52 {
                         return Some(neutral());
                     }
                     return Some(pack_action(
@@ -873,12 +925,16 @@ impl FoundryLauncher {
                 let gap_hop = !on_left_sill
                     && here.x > -4.85
                     && here.x < -4.15
-                    && here.y < SILL_TOP + half_h + 0.18;
+                    && here.y < SILL_TOP + half_h + 0.28;
+                let in_notch = !on_left_sill
+                    && here.x > -4.68
+                    && here.x < -4.28
+                    && here.y < SILL_TOP + half_h + 0.14;
                 let need_lift =
                     climb_out || (over_boulder && here.y < SILL_TOP + 0.65 + half_h) || gap_hop;
                 Some(pack_action(
                     SurfaceSortieAction {
-                        horizontal: if climbing_pit {
+                        horizontal: if climbing_pit || in_notch {
                             0.0
                         } else {
                             (err * 2.0).clamp(-0.52, 0.52)
@@ -913,6 +969,13 @@ impl FoundryLauncher {
             out.push(SurfaceMiningAction::default().encode(owner));
             out
         };
+        let player = self.player;
+        let heavy = state
+            .world
+            .terrain
+            .heavy_launch(player)
+            .expect("heavy launch");
+        let surface_radius = heavy.surface_radius;
         // Can't lift a boulder while standing directly on top of it BEFORE
         // takeoff (Newton's 3rd law): release briefly so `on_boulder` steps
         // off to solid ground. Never trigger mid-flight (`launched == true`),
@@ -920,7 +983,7 @@ impl FoundryLauncher {
         if self.carry.as_ref().is_none_or(|h| !h.carry.launched())
             && let Some(g) = state
                 .pilots
-                .first()
+                .get(player)
                 .and_then(|p| p.body())
                 .and_then(|b| b.grip(&state.world.physics.world))
             && suit.support.is_some_and(|s| s.collider == g.collider)
@@ -965,10 +1028,19 @@ impl FoundryLauncher {
             return pack_action(SurfaceSortieAction::default());
         }
 
-        let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose().expect("pad pose");
-        let frame = state.planet_motion(0);
+        let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose_for(player).expect("pad pose");
+        let frame = state.planet_frame(heavy.planet);
         let load_offset = (boulder_loc.x - here.x).clamp(-0.48, 0.48);
-        let surface_y = |x: f32| -(x * x) / (2.0 * SURFACE_RADIUS);
+        let surface_y = |x: f32| -(x * x) / (2.0 * surface_radius);
+        let ground_y = |x: f32| -> f32 {
+            let sy = surface_y(x);
+            let probe = pad_origin + pad_right * x + pad_up * (sy + 2.5);
+            state
+                .world
+                .physics
+                .material_ground_ray(heavy.planet, probe, -pad_up, 6.0)
+                .map_or(sy, |h| (h.point - pad_origin).dot(pad_up))
+        };
         // Plan the hop ONCE while grounded so climbing out of a pit never
         // switches destination mid-flight and pulls the boulder into the rim.
         let hop = self.carry.get_or_insert_with(|| {
@@ -976,36 +1048,72 @@ impl FoundryLauncher {
                 // Stage 1: climb vertically until the hanging boulder itself
                 // clears the intact rim height, then arc onto a nearby upper
                 // bench well clear of FOUNDRY's `-6.35 m` left steel wall.
-                let tx = (here.x + 1.15).clamp(-8.20, -7.25);
+                let tx = if state.combat_enabled() {
+                    (here.x + 1.15).min(-7.25)
+                } else {
+                    (here.x + 1.15).clamp(-8.20, -7.25)
+                };
+                let gy = if state.combat_enabled() {
+                    ground_y(tx)
+                } else {
+                    surface_y(tx)
+                };
+                let base_y = gy + half_h;
+                let lip_boost = if state.combat_enabled() && base_y - here.y > 1.2 {
+                    0.45
+                } else {
+                    0.88
+                };
                 let side = (here.x - tx).min(-0.85);
                 CarryHop {
                     carry: Carry::over_ledge(side),
                     target_x: tx,
-                    base_y: surface_y(tx) + half_h,
+                    base_y,
                     lip_x: tx - 0.45,
-                    lip_boost: 0.88,
+                    lip_boost,
                     to_foundry: false,
+                    cleared: false,
+                }
+            } else if here.x > -4.65 {
+                // Boulder overshot onto LEFT_SILL: hop cleanly back leftward
+                // across the 34 cm gap onto FOUNDRY's level hearth deck.
+                let tx = (FOUNDRY_X - load_offset).clamp(-6.15, -4.85);
+                CarryHop {
+                    carry: Carry::default(),
+                    target_x: tx,
+                    base_y: SILL_TOP + half_h,
+                    lip_x: -4.75,
+                    lip_boost: 0.35,
+                    to_foundry: true,
                     cleared: false,
                 }
             } else {
                 // Direct vertical-first hop onto FOUNDRY: hold vertical ascent
                 // until clear of FOUNDRY's `y = 0.20 m` steel hearth edge.
                 let tx = (FOUNDRY_X - load_offset).clamp(-6.15, -4.85);
+                let base_y = SILL_TOP + half_h;
+                let lip_boost = 0.85;
                 let launch_x = here.x.min(-6.85);
+                let side = (launch_x - tx).min(-0.85);
                 CarryHop {
-                    carry: Carry::over_ledge((launch_x - tx).min(-0.85)),
+                    carry: Carry::over_ledge(side),
                     target_x: tx,
-                    base_y: SILL_TOP + half_h,
+                    base_y,
                     lip_x: -6.25,
-                    lip_boost: 0.85,
+                    lip_boost,
                     to_foundry: true,
                     cleared: false,
                 }
             }
         });
-        if here.x >= hop.lip_x
+        let crossed_lip = if hop.lip_x > FOUNDRY_X {
+            here.x <= hop.lip_x
+        } else {
+            here.x >= hop.lip_x
+        };
+        if crossed_lip
             || (!hop.to_foundry
-                && boulder_loc.y >= surface_y(hop.target_x) + 0.30
+                && boulder_loc.y >= hop.base_y - half_h + 0.25
                 && here.y >= hop.base_y + 0.12)
         {
             hop.cleared = true;
@@ -1028,7 +1136,10 @@ impl FoundryLauncher {
         }
         let goal_pos = pad_origin + pad_right * hop.target_x + pad_up * target_y;
         let goal_vel = motion::point_velocity(frame, goal_pos);
-        let Some(pack) = state.pilots[0].body().and_then(SpacelingAssembly::jetpack) else {
+        let Some(pack) = state.pilots[player]
+            .body()
+            .and_then(SpacelingAssembly::jetpack)
+        else {
             return pack_action(SurfaceSortieAction::default());
         };
         let ctrl = hop.carry.control(
@@ -1050,14 +1161,18 @@ impl FoundryLauncher {
         // While airborne carrying a 75 kg boulder IN FRONT of a right-facing
         // hand (`facing > 0`), cap rightward air speed so inertial lag never
         // stretches the boulder behind the pilot past `grip::SLIP` (0.76 m).
-        let facing = state.pilots.first().map_or(1.0, |p| p.facing);
+        let facing = state.pilots.get(player).map_or(1.0, |p| p.facing);
         let walk = if !launched
             && !on_foundry
             && suit.grounded()
-            && self.stage_ticks > 200
+            && self.stage_ticks > if state.combat_enabled() { 60 } else { 200 }
             && suit.relative_speed.abs() > 0.24
         {
-            (-suit.relative_speed * 0.9).clamp(-0.30, 0.30)
+            if state.combat_enabled() {
+                (-suit.relative_speed * 1.2).clamp(-0.60, 0.60)
+            } else {
+                (-suit.relative_speed * 0.9).clamp(-0.30, 0.30)
+            }
         } else if launched && !suit.grounded() && facing > 0.0 && ctrl.walk > 0.0 {
             let cap = if boulder_loc.x < here.x + 0.15 {
                 0.15
@@ -1087,9 +1202,20 @@ impl FoundryLauncher {
         if suit.grounded() && !on_foundry && launched && self.stage_ticks % 25 == 0 {
             self.carry = None;
         }
+        // Feather upward jetpack thrust if a heavy 75 kg boulder lags close to
+        // `grip::SLIP` (0.76 m) during a steep pit climb (`+22 m/s²` suit climb
+        // vs `+11.3 m/s²` max boulder lift under `grip::MAX_FORCE = 2.2 kN`).
+        let rel_vy = (suit.motion.linear_velocity
+            - motion::point_velocity(frame, suit.motion.position))
+        .dot(pad_up);
+        let load_stretched = state.combat_enabled()
+            && launched
+            && !suit.grounded()
+            && rel_vy > 2.0
+            && (here.distance_to(boulder_loc) > 0.60 || here.y - boulder_loc.y > 0.46);
         pack_action(SurfaceSortieAction {
             horizontal: walk,
-            primary_held: ctrl.jump_held,
+            primary_held: ctrl.jump_held && !load_stretched,
             ..Default::default()
         })
     }
@@ -1097,11 +1223,11 @@ impl FoundryLauncher {
 
 /// Return true if a mined golden ore boulder is already atop the foundry hearth
 /// (even while settling over the first few ticks after touchdown).
-fn ore_on_foundry_hearth(state: &SurfaceSortieState) -> bool {
-    let Some(heavy) = state.world.terrain.heavy_launch.as_ref() else {
+fn ore_on_foundry_hearth(state: &SurfaceSortieState, player: usize) -> bool {
+    let Some(heavy) = state.world.terrain.heavy_launch(player) else {
         return false;
     };
-    let Some((pad_origin, pad_up, pad_right)) = state.heavy_pad_pose() else {
+    let Some((pad_origin, pad_up, pad_right)) = state.heavy_pad_pose_for(player) else {
         return false;
     };
     let world = &state.world.physics.world;
@@ -1117,9 +1243,9 @@ fn ore_on_foundry_hearth(state: &SurfaceSortieState) -> bool {
 
 /// Return the nearest live mined golden ore boulder resting off the foundry
 /// hearth (and off the gantry deck), ready to be fed into the crucible.
-fn quarry_ore_boulder(state: &SurfaceSortieState) -> Option<(LooseWood, Vec2)> {
-    let heavy = state.world.terrain.heavy_launch.as_ref()?;
-    let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose()?;
+fn quarry_ore_boulder(state: &SurfaceSortieState, player: usize) -> Option<(LooseWood, Vec2)> {
+    let heavy = state.world.terrain.heavy_launch(player)?;
+    let (pad_origin, pad_up, pad_right) = state.heavy_pad_pose_for(player)?;
     let world = &state.world.physics.world;
     heavy
         .feedstock

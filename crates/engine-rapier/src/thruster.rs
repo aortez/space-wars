@@ -195,10 +195,23 @@ impl Thruster {
     /// Test the whole jet behind the actual bell, including solids inserted
     /// since the last step. Only the casing itself is exempt.
     pub fn exhaust_clear(&self, world: &PhysicsWorld) -> bool {
+        self.plume_clear(world, self.spec.exhaust_length)
+    }
+
+    /// Test immediate clearance directly behind the nozzle bell (`<= 0.12 m`)
+    /// during active flight so a choked or grounded bell (including resting on
+    /// solid rock `0.10 m` below an unexcavated sled) cuts thrust immediately,
+    /// without letting the open-throat sled runners or launchpad hardware
+    /// below an airborne rocket flame out the climb as a planet rotates.
+    pub fn nozzle_clear(&self, world: &PhysicsWorld) -> bool {
+        self.plume_clear(world, self.spec.exhaust_length.min(0.12))
+    }
+
+    fn plume_clear(&self, world: &PhysicsWorld, length: f32) -> bool {
         let Some(pose) = world.motion(self.body) else {
             return false;
         };
-        let half = self.spec.exhaust_length * 0.5;
+        let half = length * 0.5;
         world.current_cuboid_is_clear(
             pose.position - Vec2::from_radians(pose.angle) * (self.spec.half.x + half),
             pose.angle,

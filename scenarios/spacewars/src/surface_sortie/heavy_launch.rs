@@ -50,6 +50,46 @@ pub(crate) const FEEDSTOCK: [PhysicsId; 2] = [PhysicsId::new(44_007), PhysicsId:
 pub(crate) const GANTRY_PIER_REAR: PhysicsId = PhysicsId::new(44_009);
 const ORE_BOULDER_BASE: u64 = 44_020;
 
+/// Non-colliding per-seat physics entity ID block for multi-site heavy launch
+/// complexes in live multi-planet Spacewars matches. Seat 0 preserves the
+/// exact legacy `44_000..44_099` IDs for standalone trials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LaunchSiteIds {
+    pub(crate) left_sill: PhysicsId,
+    pub(crate) right_sill: PhysicsId,
+    pub(crate) gantry_pier: PhysicsId,
+    pub(crate) gantry_deck: PhysicsId,
+    pub(crate) sled: PhysicsId,
+    pub(crate) booster: PhysicsId,
+    pub(crate) heavy_tank: PhysicsId,
+    pub(crate) feedstock: [PhysicsId; 2],
+    pub(crate) gantry_pier_rear: PhysicsId,
+    pub(crate) foundry: PhysicsId,
+    pub(crate) ore_boulder_base: u64,
+}
+
+impl LaunchSiteIds {
+    pub(crate) const fn for_seat(seat: usize) -> Self {
+        let offset = (seat as u64) * 100;
+        Self {
+            left_sill: PhysicsId::new(LEFT_SILL.value() + offset),
+            right_sill: PhysicsId::new(RIGHT_SILL.value() + offset),
+            gantry_pier: PhysicsId::new(GANTRY_PIER.value() + offset),
+            gantry_deck: PhysicsId::new(GANTRY_DECK.value() + offset),
+            sled: PhysicsId::new(SLED.value() + offset),
+            booster: PhysicsId::new(BOOSTER.value() + offset),
+            heavy_tank: PhysicsId::new(HEAVY_TANK.value() + offset),
+            feedstock: [
+                PhysicsId::new(FEEDSTOCK[0].value() + offset),
+                PhysicsId::new(FEEDSTOCK[1].value() + offset),
+            ],
+            gantry_pier_rear: PhysicsId::new(GANTRY_PIER_REAR.value() + offset),
+            foundry: PhysicsId::new(super::foundry::FOUNDRY.value() + offset),
+            ore_boulder_base: ORE_BOULDER_BASE + offset,
+        }
+    }
+}
+
 const SILL_HALF_Y: f32 = 0.10;
 pub(crate) const SILL_TOP: f32 = 2.0 * SILL_HALF_Y;
 const VENT_HALF: f32 = 0.21;
@@ -102,12 +142,19 @@ pub(crate) enum PadBuildTarget {
 
 #[derive(Debug, Clone)]
 pub(crate) struct HeavyLaunch {
+    pub(crate) owner: usize,
+    pub(crate) planet: usize,
+    pub(crate) ids: LaunchSiteIds,
+    pub(crate) surface_radius: f32,
+    pub(crate) orbit_radius: f32,
+    pub(crate) boarded_once: bool,
     pub(crate) sills: [TimberPeg; 2],
     pub(crate) pier: TimberPeg,
     pub(crate) rear_pier: Option<TimberPeg>,
     pub(crate) deck_joint: JointId,
     pub(crate) rear_deck_joint: Option<JointId>,
     pub(crate) pad: HeavyLaunchPad,
+    pub(crate) sled_chock: Option<JointId>,
     pub(crate) booster: Thruster,
     pub(crate) tank: Option<PropellantTank>,
     pub(crate) foundry: Option<super::foundry::FieldFoundry>,
@@ -202,6 +249,7 @@ pub struct HeavyLaunchObservation {
     pub target_rel_speed: f32,
     pub orbital_ready: bool,
     pub boarded: bool,
+    pub boarded_once: bool,
 }
 
 fn solid(wood: LooseWood) -> ColliderId {
@@ -258,14 +306,16 @@ fn insert_ore_boulder(
     collider.density = 0.075 / (4.0 * half.x * half.y);
     collider.friction = 0.9;
     collider.restitution = 0.0;
+    let orbiting = state.combat_enabled();
     let spec = BodySpec {
         position,
         angle,
         linear_velocity: velocity,
         angular_velocity,
-        linear_damping: DRAG,
+        linear_damping: if orbiting { 0.0 } else { DRAG },
         angular_damping: DRAG,
-        ccd_enabled: true,
+        can_sleep: !orbiting,
+        ccd_enabled: !orbiting,
         ..Default::default()
     };
     if !state
@@ -306,14 +356,16 @@ fn insert_gantry_part_into(
     collider.density = mass / (4.0 * half.x * half.y);
     collider.friction = friction;
     collider.restitution = 0.0;
+    let orbiting = frame.linear_velocity.length_squared() > 1e-4;
     let spec = BodySpec {
         position,
         angle,
         linear_velocity: motion::point_velocity(frame, position),
         angular_velocity: frame.angular_velocity,
-        linear_damping: DRAG,
+        linear_damping: if orbiting { 0.0 } else { DRAG },
         angular_damping: DRAG,
-        ccd_enabled: true,
+        can_sleep: !orbiting,
+        ccd_enabled: !orbiting,
         additional_solver_iterations: 12,
         ..Default::default()
     };
@@ -354,17 +406,28 @@ fn insert_gantry_part(
     )
 }
 
-/// Scout planet 0's real generated terrain for a solid launch shelf adjacent to
+/// Scout a planet's real generated terrain for a solid launch shelf adjacent to
 /// a natural exposed golden `ORE` (`MaterialId(2)`) deposit on the left quarry
-/// bank (`x in [-9.0, -5.2]`). Tries `(0.8, 0.6)` first so seed 42 keeps the
-/// canonical pad orientation.
+/// bank. Tries `(0.8, 0.6)` first on planet 0 so seed 42 keeps the canonical
+/// pad orientation.
 fn find_isru_site(
     s: &SurfaceSortieState,
     extended_bank: bool,
     foundry_mode: bool,
 ) -> Option<(Vec2, f32)> {
-    let terrain = s.world.terrain.planets.get(&0)?;
-    let frame = s.planet_motion(0);
+    find_isru_site_on_planet(s, 0, extended_bank, foundry_mode, false)
+}
+
+fn find_isru_site_on_planet(
+    s: &SurfaceSortieState,
+    planet_index: usize,
+    extended_bank: bool,
+    foundry_mode: bool,
+    avoid_water: bool,
+) -> Option<(Vec2, f32)> {
+    let terrain = s.world.terrain.planets.get(&planet_index)?;
+    let surface_radius = s.world.planets.get(planet_index)?.radius * BODY_BOUNDS_RADIUS_SCALE;
+    let frame = s.planet_frame(planet_index);
     let default_up = Vec2::new(0.8, 0.6).normalized();
     let mut best_fallback: Option<(Vec2, f32, usize)> = None;
 
@@ -376,26 +439,42 @@ fn find_isru_site(
             Vec2::new(libm::cosf(theta), libm::sinf(theta))
         };
         let right = Vec2::new(pad_up.y, -pad_up.x);
+        if avoid_water && site_overlaps_water(s, planet_index, frame, pad_up, right, surface_radius)
+        {
+            continue;
+        }
         let ray_at = |x: f32| {
             s.world.physics.material_ground_ray(
-                0,
-                frame.position + pad_up * (SURFACE_RADIUS + 3.0) + right * x,
+                planet_index,
+                frame.position + pad_up * (surface_radius + 3.0) + right * x,
                 -pad_up,
-                6.0,
+                14.0,
             )
         };
         let check_xs = [-7.5_f32, -5.95, -5.15, -3.95, -0.55, 0.0, 0.55, 2.85];
         if check_xs.iter().any(|&x| ray_at(x).is_none()) {
             continue;
         }
-        if (extended_bank || foundry_mode)
-            && [-9.5_f32, -10.6, -11.5]
-                .iter()
-                .any(|&x| ray_at(x).is_none())
+        if foundry_mode
+            && [
+                -6.27_f32, -5.83, -5.17, -4.73, -4.20, -3.73, -2.75, -1.85, -0.77, -0.33, 0.33,
+                0.77, 1.45, 2.63, 3.10,
+            ]
+            .iter()
+            .any(|&x| ray_at(x).is_none())
         {
             continue;
         }
-        if foundry_mode && ray_at(-12.0).is_none() {
+        let quarry_check_min = if foundry_mode && surface_radius < 45.0 {
+            -(surface_radius * 0.30).clamp(9.2, 12.0)
+        } else {
+            -12.0
+        };
+        if (extended_bank || foundry_mode)
+            && [-9.2_f32, (quarry_check_min - 7.5) * 0.5, quarry_check_min]
+                .iter()
+                .any(|&x| ray_at(x).is_none())
+        {
             continue;
         }
         let Some(center_hit) = ray_at(0.0) else {
@@ -411,7 +490,13 @@ fn find_isru_site(
         // the foundry hearth (`[-7.50, -6.35]`) and quarry in `[-12.0, -7.50]`
         // with enough shallow ore for 4 hardware casts + 2 propellant loads.
         let (x_start, x_steps, min_surface, min_total, clamp_min, clamp_max) = if foundry_mode {
-            (-12.0_f32, 18usize, 5usize, 16usize, -11.0_f32, -8.2_f32)
+            if surface_radius < 45.0 {
+                let left = -(surface_radius * 0.30).clamp(9.2, 12.0);
+                let steps = (((-7.2 - left) / 0.25).round() as usize).max(8);
+                (left, steps, 4usize, 12usize, left + 0.6, -7.6_f32)
+            } else {
+                (-12.0_f32, 18usize, 5usize, 16usize, -11.0_f32, -8.2_f32)
+            }
         } else {
             (-8.5_f32, 11usize, 4usize, 8usize, -8.0_f32, -6.0_f32)
         };
@@ -429,8 +514,13 @@ fn find_isru_site(
             };
             let hit_r = (hit.point - frame.position).dot(pad_up);
             if foundry_mode {
-                let expected_r = base_r - (x * x) / (2.0 * SURFACE_RADIUS);
-                if (hit_r - expected_r).abs() > 0.55 {
+                let drop = if surface_radius >= 55.0 {
+                    (x * x) / (2.0 * surface_radius)
+                } else {
+                    surface_radius - libm::sqrtf((surface_radius * surface_radius - x * x).max(0.0))
+                };
+                let expected_r = base_r - drop;
+                if (hit_r - expected_r).abs() > 0.65 {
                     quarry_flat = false;
                 }
             }
@@ -489,39 +579,102 @@ fn find_isru_site(
     best_fallback.map(|(up, x, _)| (up, x))
 }
 
+fn site_overlaps_water(
+    s: &SurfaceSortieState,
+    planet_index: usize,
+    frame: motion::SurfaceFrame,
+    pad_up: Vec2,
+    right: Vec2,
+    surface_radius: f32,
+) -> bool {
+    if s.world.planetary_water().is_none() {
+        return false;
+    }
+    for xi in -13..=4 {
+        let x = xi as f32;
+        let pt = frame.position + pad_up * (surface_radius - 0.5) + right * x;
+        if s.world.is_world_point_wet(planet_index, pt, 1.5) {
+            return true;
+        }
+    }
+    false
+}
+
 fn place_ship_in_prograde_orbit(
     s: &mut SurfaceSortieState,
+    player: usize,
+    planet_index: usize,
     pad_up: Vec2,
     phase_ccw: f32,
     radius: f32,
 ) {
     let dt = STEP.as_secs_f32();
-    let planet = &s.world.planets[0];
+    let planet = s.world.planets[planet_index];
+    let planet_frame = s.planet_frame(planet_index);
     let mu = crate::GRAVITY * planet.mass / dt;
     let radial = pad_up.rotate_radians(phase_ccw).normalized();
-    let center = planet.position + radial * radius;
-    let grav_pos = center - crate::SHIP_PIVOT;
-    let grav_r = (grav_pos - planet.position).length().max(1.0);
-    let grav_up = (grav_pos - planet.position) / grav_r;
-    // Clockwise prograde tangent matching exact orbital gravity radius.
+    let (ship_pos, grav_up, grav_r) = if s.combat_enabled() {
+        // Spacewars gravity samples `ship.position` (shifted by `SHIP_PIVOT`
+        // from the visual center), so placing `ship.position` directly on the
+        // circle of radius `radius` yields an exact zero-eccentricity orbit
+        // that never dips into a planet's atmosphere.
+        let pos = planet_frame.position + radial * radius;
+        (pos, radial, radius.max(1.0))
+    } else {
+        let center = planet_frame.position + radial * radius;
+        let grav_pos = center - crate::SHIP_PIVOT;
+        let r = (grav_pos - planet_frame.position).length().max(1.0);
+        (grav_pos, (grav_pos - planet_frame.position) / r, r)
+    };
+    // Clockwise prograde tangent matching exact orbital gravity radius,
+    // inheriting the planet's live orbital velocity around the sun.
     let prograde = Vec2::new(grav_up.y, -grav_up.x);
     let speed = libm::sqrtf(mu / grav_r);
-    let ship = &mut s.world.ships[0];
+    let vehicle = s.pilots[player].vehicle.0;
+    let ship = &mut s.world.ships[vehicle];
     ship.dead = false;
     ship.life = ship.life_max;
     ship.form = ShipForm::Ship;
-    ship.position = center - crate::SHIP_PIVOT;
-    ship.velocity = prograde * speed;
+    ship.position = ship_pos;
+    ship.velocity = planet_frame.linear_velocity + prograde * speed;
     ship.rotation_radians = rotation_for_direction(prograde);
     ship.direction = prograde;
     ship.omega = 0.0;
     ship.set_thrust(0.0);
     ship.set_turn(0.0);
     ship.set_brake(0.0);
-    s.pilots[0].landing.phase = LandingPhase::Flying;
+    s.pilots[player].landing.phase = LandingPhase::Flying;
     s.world
         .physics
-        .reconcile_surface_vehicle(0, &s.world.ships[0]);
+        .reconcile_surface_vehicle(vehicle, &s.world.ships[vehicle]);
+}
+
+/// Sample surviving solid bedrock across a narrow `±4 cm` band inside the
+/// `45 cm` structural anchor footprint so a zero-width ray landing on a
+/// marching-squares chunk seam or shared vertex cannot reject flat rock with a
+/// spurious interior edge normal while cratered or over-mined rock still fails.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn bedrock_support_ray(
+    physics: &physics::SpacewarsPhysics,
+    planet_index: usize,
+    probe: Vec2,
+    pad_up: Vec2,
+    pad_right: Vec2,
+    max_distance: f32,
+    max_depth: f32,
+    exclude_entity: Option<PhysicsId>,
+) -> Option<engine_rapier::world::RayHit> {
+    [0.0_f32, -0.04, 0.04].into_iter().find_map(|dx| {
+        physics
+            .material_ground_ray_excluding(
+                planet_index,
+                probe + pad_right * dx,
+                -pad_up,
+                max_distance,
+                exclude_entity,
+            )
+            .filter(|h| h.distance <= max_depth && h.normal.dot(pad_up) >= 0.65)
+    })
 }
 
 fn insert_cribbed_sill(
@@ -546,7 +699,7 @@ fn insert_cribbed_sill(
     top.restitution = 0.0;
     colliders.push(top);
     for (i, &(shoe_x, drop)) in shoes.iter().enumerate() {
-        let drop = drop.clamp(0.01, 1.20);
+        let drop = drop.clamp(0.01, 2.20);
         let mut shoe = ColliderSpec::cuboid(
             ColliderId::new(id, ColliderRole::PRIMARY, (i + 1) as u16),
             0.22,
@@ -558,14 +711,16 @@ fn insert_cribbed_sill(
         shoe.restitution = 0.0;
         colliders.push(shoe);
     }
+    let orbiting = frame.linear_velocity.length_squared() > 1e-4;
     let spec = BodySpec {
         position,
         angle,
         linear_velocity: motion::point_velocity(frame, position),
         angular_velocity: frame.angular_velocity,
-        linear_damping: DRAG,
+        linear_damping: if orbiting { 0.0 } else { DRAG },
         angular_damping: DRAG,
-        ccd_enabled: true,
+        can_sleep: !orbiting,
+        ccd_enabled: !orbiting,
         additional_solver_iterations: 12,
         ..Default::default()
     };
@@ -669,6 +824,8 @@ impl SurfaceSortieScenario {
         s.pilots[0].recovery = None;
         place_ship_in_prograde_orbit(
             &mut s,
+            0,
+            0,
             Vec2::new(0.8, 0.6),
             INITIAL_ORBIT_PHASE,
             RENDEZVOUS_ORBIT_RADIUS,
@@ -1115,13 +1272,20 @@ impl SurfaceSortieScenario {
             harness: JointId::new(pilot_id, JointRole::new(31)),
         };
         let origin_radius = booster_pos.distance_to(frame.position);
-        s.world.terrain.heavy_launch = Some(Box::new(HeavyLaunch {
+        s.world.terrain.heavy_launches.push(HeavyLaunch {
+            owner: 0,
+            planet: 0,
+            ids: LaunchSiteIds::for_seat(0),
+            surface_radius: SURFACE_RADIUS,
+            orbit_radius: RENDEZVOUS_ORBIT_RADIUS,
+            boarded_once: false,
             sills: [left_peg, right_peg],
             pier: pier_peg,
             rear_pier,
             deck_joint,
             rear_deck_joint,
             pad,
+            sled_chock: None,
             booster,
             tank,
             foundry,
@@ -1159,7 +1323,7 @@ impl SurfaceSortieScenario {
             escape_speed: 0.0,
             specific_energy: 0.0,
             escaped: false,
-        }));
+        });
 
         s.world.physics.material_queries_dirty = true;
         for _ in 0..45 {
@@ -1169,6 +1333,8 @@ impl SurfaceSortieScenario {
         let settled_pad_up = pad_local_up.rotate_radians(settled_frame.angle);
         place_ship_in_prograde_orbit(
             &mut s,
+            0,
+            0,
             settled_pad_up,
             INITIAL_ORBIT_PHASE,
             RENDEZVOUS_ORBIT_RADIUS,
@@ -1186,6 +1352,8 @@ impl SurfaceSortieScenario {
         if orbital_target {
             place_ship_in_prograde_orbit(
                 &mut s,
+                0,
+                0,
                 Vec2::new(0.8, 0.6),
                 INITIAL_ORBIT_PHASE,
                 RENDEZVOUS_ORBIT_RADIUS,
@@ -1477,13 +1645,20 @@ impl SurfaceSortieScenario {
         let pad_local_origin = (pad_origin - frame.position).rotate_radians(-frame.angle);
         let pad_local_up = pad_up.rotate_radians(-frame.angle);
         let origin_radius = booster_pos.distance_to(frame.position);
-        s.world.terrain.heavy_launch = Some(Box::new(HeavyLaunch {
+        s.world.terrain.heavy_launches.push(HeavyLaunch {
+            owner: 0,
+            planet: 0,
+            ids: LaunchSiteIds::for_seat(0),
+            surface_radius: SURFACE_RADIUS,
+            orbit_radius: RENDEZVOUS_ORBIT_RADIUS,
+            boarded_once: false,
             sills: [left_peg, right_peg],
             pier: pier_peg,
             rear_pier: None,
             deck_joint,
             rear_deck_joint: None,
             pad,
+            sled_chock: None,
             booster,
             tank: Some(tank),
             foundry: None,
@@ -1517,7 +1692,7 @@ impl SurfaceSortieScenario {
             escape_speed: 0.0,
             specific_energy: 0.0,
             escaped: false,
-        }));
+        });
 
         s.world.physics.material_queries_dirty = true;
         for _ in 0..45 {
@@ -1528,6 +1703,8 @@ impl SurfaceSortieScenario {
             let settled_pad_up = local_up.rotate_radians(settled_frame.angle);
             place_ship_in_prograde_orbit(
                 &mut s,
+                0,
+                0,
                 settled_pad_up,
                 INITIAL_ORBIT_PHASE,
                 RENDEZVOUS_ORBIT_RADIUS,
@@ -1657,54 +1834,668 @@ impl HeavyLaunch {
 }
 
 impl SurfaceSortieState {
+    /// Convert a freshly initialized multi-planet Spacewars match (at tick 0,
+    /// after seeded atmospheres and planet water have been configured) into
+    /// **Planetary Start**: every seat starts on foot atop an unbolted Field
+    /// Foundry + rail sills + stranded crawler sled & heavy booster on its own
+    /// orbiting homeworld beside a real exposed golden `ORE` outcrop, while its
+    /// live Spacewars starship orbits cleanly overhead above the atmosphere.
+    pub fn enable_planetary_start(&mut self) -> bool {
+        assert_eq!(self.world.tick, 0, "enable planetary start before stepping");
+        // Use the 1 m world-scale solver tolerance so 20 cm sills, 57 cm piers,
+        // 3.10 m truss deck, and heavy booster contacts settle cleanly, and cap
+        // rigid-weld Baumgarte softness so sub-millimeter `f32` quantization at
+        // 1000–3500 m orbital coordinates never explodes during CCD substeps.
+        self.world.physics.world.set_length_unit(1.0);
+        self.world.physics.world.set_weld_softness(2000.0, 100.0);
+        self.world.terrain.heavy_launches.clear();
+        // Ensure every Planetary Start world has a clean orbital launch and
+        // rendezvous Hill corridor clear of the Sun's corona and adjacent
+        // planets (normal Ships-start Spacewars allows 10 m surface-to-surface
+        // conjunctions where a passing R = 145 m giant pulls ~15.5 m/s² straight
+        // off a smaller planet). Preserves every planet's radius, terrain,
+        // lakes, atmospheres, spin, and orbital phase while keeping exact
+        // Keplerian `orbit_omega`.
+        if let Some(sun) = self.world.sun.as_mut() {
+            const MIN_SUN_SURFACE_GAP: f32 = 180.0;
+            const MIN_PLANET_SURFACE_GAP: f32 = 220.0;
+            let mut min_inner_edge = sun.radius + super::solar::CORONA_WIDTH + MIN_SUN_SURFACE_GAP;
+            let mut widened = false;
+            for planet in &mut self.world.planets {
+                let min_orbit = min_inner_edge + planet.radius;
+                if planet.orbit_radius < min_orbit {
+                    planet.orbit_radius = min_orbit;
+                    widened = true;
+                }
+                min_inner_edge = planet.orbit_radius + planet.radius + MIN_PLANET_SURFACE_GAP;
+            }
+            if widened {
+                let outer = self
+                    .world
+                    .planets
+                    .iter()
+                    .map(|p| p.orbit_radius + p.radius)
+                    .fold(0.0_f32, f32::max)
+                    .ceil() as u32;
+                let new_universe = outer + super::profiles::FLIGHT_MARGIN;
+                self.world.config.universe_radius = new_universe;
+                self.world
+                    .physics
+                    .resize_world_boundary(new_universe as f32);
+                let center = Vec2::splat(new_universe as f32);
+                sun.position = center;
+                let sun_mass = sun.mass;
+                let _ = self.world.physics.world.set_pose(
+                    physics::primary_body(physics::sun_entity()),
+                    sun.position,
+                    0.0,
+                    false,
+                );
+                for (index, planet) in self.world.planets.iter_mut().enumerate() {
+                    let dir = if planet.orbit_omega < 0.0 { -1.0 } else { 1.0 };
+                    planet.orbit_omega = dir
+                        * libm::sqrtf(
+                            60.0 * crate::GRAVITY * sun_mass / planet.orbit_radius.powi(3),
+                        );
+                    planet.position =
+                        center + Vec2::from_radians(planet.orbit_angle) * planet.orbit_radius;
+                    let body = self.world.physics.planet_body(index);
+                    let _ = self.world.physics.world.set_pose(
+                        body,
+                        planet.position,
+                        planet.wrapper_angle,
+                        true,
+                    );
+                }
+                self.world.physics.material_queries_dirty = true;
+            }
+        }
+        // Refresh Rapier's broad-phase query pipeline at tick 0 so
+        // `material_ground_ray` sees the final terrain colliders (including
+        // any lake basins carved right before this call) without advancing tick.
+        if self.world.physics.material_queries_dirty {
+            let _ = self.world.physics.world.step(1e-6);
+            self.world.physics.material_queries_dirty = false;
+        }
+
+        let seat_count = self.player_count();
+        for seat in 0..seat_count {
+            let planet_index = self.pilots[seat].planet;
+            if planet_index >= self.world.planets.len() {
+                return false;
+            }
+            let Some((pad_up, ore_quarry_x)) = self.scout_or_seed_planetary_site(planet_index)
+            else {
+                return false;
+            };
+            if !self.install_planetary_foundry_site(seat, planet_index, pad_up, ore_quarry_x) {
+                return false;
+            }
+        }
+        self.world.physics.material_queries_dirty = true;
+        true
+    }
+
+    fn scout_or_seed_planetary_site(&mut self, planet_index: usize) -> Option<(Vec2, f32)> {
+        if let Some(found) = find_isru_site_on_planet(self, planet_index, true, true, true) {
+            return Some(found);
+        }
+        // Fallback when a generated planet lacks a dry 5-cell natural surface
+        // ORE outcrop (e.g. a small or lake-heavy planet): pick the best dry
+        // solid shelf and enrich existing bedrock cells in the quarry bank
+        // (`[-11.5, -7.8]`) to natural golden `ORE` without altering terrain
+        // geometry, water basins, or `removed_cells`.
+        let surface_radius =
+            self.world.planets.get(planet_index)?.radius * BODY_BOUNDS_RADIUS_SCALE;
+        let frame = self.planet_frame(planet_index);
+        let default_up = Vec2::new(0.8, 0.6).normalized();
+        let mut chosen_up = None;
+        let quarry_left = if surface_radius < 45.0 {
+            -(surface_radius * 0.30).clamp(9.2, 11.8)
+        } else {
+            -11.8
+        };
+        for allow_water in [false, true] {
+            for step in 0..73 {
+                let pad_up = if step == 0 {
+                    default_up
+                } else {
+                    let theta = (step - 1) as f32 * std::f32::consts::TAU / 72.0;
+                    Vec2::new(libm::cosf(theta), libm::sinf(theta))
+                };
+                let right = Vec2::new(pad_up.y, -pad_up.x);
+                if !allow_water
+                    && site_overlaps_water(self, planet_index, frame, pad_up, right, surface_radius)
+                {
+                    continue;
+                }
+                let ray_at = |x: f32| {
+                    self.world.physics.material_ground_ray(
+                        planet_index,
+                        frame.position + pad_up * (surface_radius + 3.0) + right * x,
+                        -pad_up,
+                        14.0,
+                    )
+                };
+                let required_xs = [
+                    quarry_left,
+                    (quarry_left - 7.5) * 0.5,
+                    -7.5,
+                    -6.27,
+                    -5.95,
+                    -5.83,
+                    -5.17,
+                    -4.73,
+                    -4.20,
+                    -3.95,
+                    -3.73,
+                    -2.75,
+                    -1.85,
+                    -0.77,
+                    -0.55,
+                    -0.33,
+                    0.0,
+                    0.33,
+                    0.55,
+                    0.77,
+                    1.45,
+                    2.63,
+                    2.85,
+                    3.10,
+                ];
+                if required_xs.iter().all(|&x| ray_at(x).is_some()) {
+                    chosen_up = Some(pad_up);
+                    break;
+                }
+            }
+            if chosen_up.is_some() {
+                break;
+            }
+        }
+        let pad_up = chosen_up?;
+        let right = Vec2::new(pad_up.y, -pad_up.x);
+        let local_up = pad_up.rotate_radians(-frame.angle);
+        let local_right = right.rotate_radians(-frame.angle);
+        let mut vein_coords = Vec::new();
+        {
+            let terrain = self.world.terrain.planets.get(&planet_index)?;
+            for xi in 0..=18 {
+                let x = quarry_left + xi as f32 * ((-7.2 - quarry_left) / 18.0);
+                let Some(hit) = self.world.physics.material_ground_ray(
+                    planet_index,
+                    frame.position + pad_up * (surface_radius + 3.0) + right * x,
+                    -pad_up,
+                    14.0,
+                ) else {
+                    continue;
+                };
+                let hit_r = (hit.point - frame.position).dot(pad_up);
+                for d in 0..=4 {
+                    let sample = local_up * (hit_r - 0.35 - d as f32 * 0.65) + local_right * x;
+                    if let Some(coord) = terrain.field.local_to_cell(sample) {
+                        vein_coords.push(coord);
+                    }
+                }
+            }
+        }
+        if let Some(planet_terrain) = self.world.terrain.planets.get_mut(&planet_index) {
+            let _ = planet_terrain
+                .field
+                .replace_material(&vein_coords, crate::terrain::ORE);
+            crate::terrain::refresh_planet_terrain(&mut self.world, planet_index);
+            if self.world.physics.material_queries_dirty {
+                let _ = self.world.physics.world.step(1e-6);
+                self.world.physics.material_queries_dirty = false;
+            }
+        }
+        Some((pad_up, (quarry_left - 7.2) * 0.5))
+    }
+
+    fn install_planetary_foundry_site(
+        &mut self,
+        seat: usize,
+        planet_index: usize,
+        pad_up: Vec2,
+        ore_quarry_x: f32,
+    ) -> bool {
+        let ids = LaunchSiteIds::for_seat(seat);
+        let planet_radius = self.world.planets[planet_index].radius;
+        let surface_radius = planet_radius * BODY_BOUNDS_RADIUS_SCALE;
+        let atmo_height = self
+            .world
+            .atmospheres
+            .get(planet_index)
+            .map_or(0.0, |p| p.v1().height);
+        // Keep the waiting starship above the atmosphere when orbital corridor
+        // spacing permits, while clamping inside the clear corridor between
+        // the Sun's heat corona and neighboring planets' orbital tracks.
+        let mut max_safe_r = planet_radius + 88.0;
+        let my_orbit_r = self.world.planets[planet_index].orbit_radius;
+        if let Some(sun) = self.world.sun {
+            let sun_clear = my_orbit_r - (sun.radius + super::solar::CORONA_WIDTH + 14.0);
+            if sun_clear > planet_radius + 26.0 {
+                max_safe_r = max_safe_r.min(sun_clear);
+            }
+        }
+        for (other_idx, other) in self.world.planets.iter().enumerate() {
+            if other_idx == planet_index {
+                continue;
+            }
+            let gap = (other.orbit_radius - my_orbit_r).abs() - other.radius - 16.0;
+            if gap > planet_radius + 26.0 {
+                max_safe_r = max_safe_r.min(gap);
+            }
+        }
+        let min_alt = (atmo_height + 28.0).max(52.0);
+        let desired_alt = (surface_radius * 1.45).min(88.0 * 60.0 / surface_radius.max(30.0));
+        let orbit_radius = (planet_radius + desired_alt.clamp(min_alt, 88.0))
+            .min(max_safe_r)
+            .max(planet_radius + 28.0);
+
+        let frame = self.planet_frame(planet_index);
+        let right = Vec2::new(pad_up.y, -pad_up.x);
+        let left_sill_half = Vec2::new(2.05, SILL_HALF_Y);
+        let right_sill_half = Vec2::new(1.50, SILL_HALF_Y);
+        let sill_xs = [-VENT_HALF - left_sill_half.x, VENT_HALF + right_sill_half.x];
+        let ray_at = |s: &SurfaceSortieState, x: f32| {
+            s.world.physics.material_ground_ray(
+                planet_index,
+                frame.position + pad_up * (surface_radius + 3.0) + right * x,
+                -pad_up,
+                14.0,
+            )
+        };
+        let left_shoes_x = [-3.95_f32, -0.55];
+        let right_shoes_x = [0.55_f32, 2.85];
+        let (Some(left_hit0), Some(_left_hit1)) =
+            (ray_at(self, left_shoes_x[0]), ray_at(self, left_shoes_x[1]))
+        else {
+            return false;
+        };
+        let (Some(_right_hit0), Some(right_hit1)) = (
+            ray_at(self, right_shoes_x[0]),
+            ray_at(self, right_shoes_x[1]),
+        ) else {
+            return false;
+        };
+        let crest_xs = [
+            -4.20_f32, -3.75, -2.75, -1.85, -0.75, -0.55, 0.0, 0.55, 0.75, 1.45, 2.75, 3.10,
+        ];
+        let mut base_r = f32::NEG_INFINITY;
+        for x in crest_xs {
+            let Some(hit) = ray_at(self, x) else {
+                return false;
+            };
+            base_r = base_r.max((hit.point - frame.position).dot(pad_up));
+        }
+        base_r += 0.04;
+        let pad_origin = frame.position + pad_up * base_r;
+        let pad_angle = rotation_for_direction(pad_up);
+        let upright_angle = libm::atan2f(pad_up.y, pad_up.x);
+        let pad_local_origin = (pad_origin - frame.position).rotate_radians(-frame.angle);
+        let pad_local_up = pad_up.rotate_radians(-frame.angle);
+
+        let shoe_drop = |s: &SurfaceSortieState, shoe_x: f32, base_r: f32| -> Option<f32> {
+            let mut max_rock_r = f32::NEG_INFINITY;
+            for dx in [-0.22_f32, -0.11, 0.0, 0.11, 0.22] {
+                let hit = ray_at(s, shoe_x + dx)?;
+                max_rock_r = max_rock_r.max((hit.point - frame.position).dot(pad_up));
+            }
+            Some((base_r - max_rock_r).max(0.015))
+        };
+        let (Some(ld0), Some(ld1)) = (
+            shoe_drop(self, left_shoes_x[0], base_r),
+            shoe_drop(self, left_shoes_x[1], base_r),
+        ) else {
+            return false;
+        };
+        let (Some(rd0), Some(rd1)) = (
+            shoe_drop(self, right_shoes_x[0], base_r),
+            shoe_drop(self, right_shoes_x[1], base_r),
+        ) else {
+            return false;
+        };
+        let Some(left_sill) = insert_cribbed_sill(
+            self,
+            ids.left_sill,
+            left_sill_half,
+            pad_origin + right * sill_xs[0] + pad_up * SILL_HALF_Y,
+            pad_angle,
+            frame,
+            &[
+                (left_shoes_x[0] - sill_xs[0], ld0),
+                (left_shoes_x[1] - sill_xs[0], ld1),
+            ],
+        ) else {
+            return false;
+        };
+        let Some(right_sill) = insert_cribbed_sill(
+            self,
+            ids.right_sill,
+            right_sill_half,
+            pad_origin + right * sill_xs[1] + pad_up * SILL_HALF_Y,
+            pad_angle,
+            frame,
+            &[
+                (right_shoes_x[0] - sill_xs[1], rd0),
+                (right_shoes_x[1] - sill_xs[1], rd1),
+            ],
+        ) else {
+            return false;
+        };
+        let left_peg = TimberPeg {
+            timber: left_sill,
+            support: left_hit0.collider,
+            foot: JointId::new(ids.left_sill, JointRole::PRIMARY),
+        };
+        let right_peg = TimberPeg {
+            timber: right_sill,
+            support: right_hit1.collider,
+            foot: JointId::new(ids.right_sill, JointRole::PRIMARY),
+        };
+
+        use super::foundry::{FOUNDRY_HALF, FOUNDRY_X, FieldFoundry};
+        let f_shoes_x = [FOUNDRY_X - 0.55, FOUNDRY_X + 0.55];
+        let (Some(f_hit0), Some(_f_hit1)) =
+            (ray_at(self, f_shoes_x[0]), ray_at(self, f_shoes_x[1]))
+        else {
+            return false;
+        };
+        let (Some(fd0), Some(fd1)) = (
+            shoe_drop(self, f_shoes_x[0], base_r),
+            shoe_drop(self, f_shoes_x[1], base_r),
+        ) else {
+            return false;
+        };
+        let Some(hearth) = insert_cribbed_sill(
+            self,
+            ids.foundry,
+            FOUNDRY_HALF,
+            pad_origin + right * FOUNDRY_X + pad_up * SILL_HALF_Y,
+            pad_angle,
+            frame,
+            &[
+                (f_shoes_x[0] - FOUNDRY_X, fd0),
+                (f_shoes_x[1] - FOUNDRY_X, fd1),
+            ],
+        ) else {
+            return false;
+        };
+        let foundry = FieldFoundry::new(
+            TimberPeg {
+                timber: hearth,
+                support: f_hit0.collider,
+                foot: JointId::new(ids.foundry, JointRole::PRIMARY),
+            },
+            f_shoes_x,
+        );
+
+        let gantry_top = SILL_TOP + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002;
+        let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
+        let deck_half = Vec2::new(1.55, deck_h);
+        let front_placeholder = LooseWood {
+            body: physics::primary_body(ids.gantry_pier),
+            half: SCRATCH_PIER_HALF,
+            rounded: false,
+        };
+        let rear_placeholder = LooseWood {
+            body: physics::primary_body(ids.gantry_pier_rear),
+            half: SCRATCH_PIER_HALF,
+            rounded: false,
+        };
+        let deck_placeholder = LooseWood {
+            body: physics::primary_body(ids.gantry_deck),
+            half: deck_half,
+            rounded: false,
+        };
+        let pier_peg = TimberPeg {
+            timber: front_placeholder,
+            support: solid(left_sill),
+            foot: JointId::new(ids.gantry_pier, JointRole::PRIMARY),
+        };
+        let rear_pier = Some(TimberPeg {
+            timber: rear_placeholder,
+            support: solid(left_sill),
+            foot: JointId::new(ids.gantry_pier_rear, JointRole::PRIMARY),
+        });
+        let deck_joint = JointId::new(ids.gantry_deck, JointRole::PRIMARY);
+        let rear_deck_joint = Some(JointId::new(ids.gantry_deck, JointRole::new(1)));
+
+        let sled_pos =
+            pad_origin + right * FIELD_SLED_START_X + pad_up * (SILL_TOP + SLED_SKID_HALF_Y);
+        let Some(sled) = CrawlerSled::insert(
+            &mut self.world.physics.world,
+            ids.sled,
+            BodyMotion {
+                position: sled_pos,
+                angle: pad_angle,
+                linear_velocity: motion::point_velocity(frame, sled_pos),
+                angular_velocity: frame.angular_velocity,
+            },
+        ) else {
+            return false;
+        };
+        let booster_pos = pad_origin
+            + right * FIELD_SLED_START_X
+            + pad_up * (SILL_TOP + SLED_DECK_HEIGHT + ThrusterSpec::HEAVY.half.x);
+        let Some(booster) = Thruster::insert_with_spec(
+            &mut self.world.physics.world,
+            ids.booster,
+            BodyMotion {
+                position: booster_pos,
+                angle: upright_angle,
+                linear_velocity: motion::point_velocity(frame, booster_pos),
+                angular_velocity: frame.angular_velocity,
+            },
+            ThrusterSpec::HEAVY,
+            0.0,
+        ) else {
+            return false;
+        };
+        // On orbiting match planets, world-space velocity (~10-25 m/s) exceeds
+        // the 3 cm sled skid thickness and triggers false Rapier CCD clamps.
+        let _ = self.world.physics.world.set_ccd_enabled(sled.body(), false);
+        let _ = self
+            .world
+            .physics
+            .world
+            .set_ccd_enabled(booster.body(), false);
+        // Pin the low-friction (0.10) crawler sled to `right_sill` with a real
+        // removable transit chock so rival-planet tidal gravity cannot drift
+        // the unguarded 265 kg sled down the rails during multi-minute foundry
+        // construction; gripping the sled handle releases the chock.
+        let chock_id = JointId::new(ids.sled, JointRole::new(2));
+        let sled_chock = self
+            .world
+            .physics
+            .world
+            .insert_connection(
+                chock_id,
+                ConnectionSpec {
+                    root_body: right_sill.body,
+                    body: sled.body(),
+                    root: sled_pos,
+                    axis: pad_up,
+                    connection: Connection::new(HULL, Beam::new(0.25, 0.25, 0.10))
+                        .expect("valid sled transit chock"),
+                    bends: false,
+                },
+            )
+            .is_ok()
+            .then_some(chock_id);
+
+        let spec = SurfaceSortieState::spec();
+        let owner = self.pilots[seat].owner;
+        let pilot_id = pilot_physics_id(owner);
+        let pilot_pos =
+            pad_origin + right * FOUNDRY_X + pad_up * (SILL_TOP + spec.half_height() + 0.02);
+        let Some(mut body) = SpacelingAssembly::insert(
+            &mut self.world.physics.world,
+            pilot_id,
+            pilot_pos,
+            pad_angle,
+            spec,
+        ) else {
+            return false;
+        };
+        assert!(body.equip_jetpack(1.0));
+        let _ = self.world.physics.world.set_ccd_enabled(body.body(), false);
+        self.world.physics.world.set_velocity(
+            body.body(),
+            motion::point_velocity(frame, pilot_pos),
+            frame.angular_velocity,
+            true,
+        );
+        self.pilots[seat].jetpack_charge = Some(1.0);
+        self.pilots[seat].set_on_foot(body);
+        self.pilots[seat].facing = 1.0;
+        self.pilots[seat].controls_armed = true;
+
+        place_ship_in_prograde_orbit(
+            self,
+            seat,
+            planet_index,
+            pad_up,
+            INITIAL_ORBIT_PHASE,
+            orbit_radius,
+        );
+
+        let pad = HeavyLaunchPad {
+            sled,
+            sled_support: solid(right_sill),
+            sled_lock: JointId::new(ids.sled, JointRole::PRIMARY),
+            gantry_deck: deck_placeholder,
+            clamp: JointId::new(ids.booster, JointRole::PRIMARY),
+            harness: JointId::new(pilot_id, JointRole::new(31)),
+        };
+        let origin_radius = booster_pos.distance_to(frame.position);
+        self.world.terrain.heavy_launches.push(HeavyLaunch {
+            owner: seat,
+            planet: planet_index,
+            ids,
+            surface_radius,
+            orbit_radius,
+            boarded_once: false,
+            sills: [left_peg, right_peg],
+            pier: pier_peg,
+            rear_pier,
+            deck_joint,
+            rear_deck_joint,
+            pad,
+            sled_chock,
+            booster,
+            tank: None,
+            foundry: Some(foundry),
+            feedstock: Vec::new(),
+            flight: None,
+            orbital_target: true,
+            field_prep: true,
+            isru_mode: true,
+            scratch_pad: true,
+            ore_quarry_x,
+            mined_ore_cells: 0,
+            total_ore_cells_mined: 0,
+            ore_spawned_total: 0,
+            ore_boulders: std::collections::BTreeSet::new(),
+            pad_local_origin,
+            pad_local_up,
+            sill_anchor_xs: [-2.45, 2.35],
+            sill_anchor_target: None,
+            sill_anchor_elapsed: 0.0,
+            sill_anchor_hand: None,
+            pad_build_target: None,
+            pad_build_elapsed: 0.0,
+            pad_build_hand: None,
+            tool: Fastening::default(),
+            trigger: false,
+            steer: 0.0,
+            burning: false,
+            origin_radius,
+            apogee: 0.0,
+            speed: 0.0,
+            escape_speed: 0.0,
+            specific_energy: 0.0,
+            escaped: false,
+        });
+        true
+    }
+
+    pub fn has_heavy_launch_for(&self, player: usize) -> bool {
+        self.world.terrain.heavy_launch(player).is_some()
+    }
+
+    pub fn is_planetary_start(&self) -> bool {
+        self.combat_enabled() && !self.world.terrain.heavy_launches.is_empty()
+    }
+
     pub fn is_crewed_escape_trial(&self) -> bool {
-        self.world.terrain.heavy_launch.is_some()
+        !self.combat_enabled() && !self.world.terrain.heavy_launches.is_empty()
     }
 
     pub fn is_crewed_rendezvous_trial(&self) -> bool {
-        self.world
-            .terrain
-            .heavy_launch
-            .as_ref()
-            .is_some_and(|h| h.orbital_target && !h.field_prep)
+        !self.combat_enabled()
+            && self
+                .world
+                .terrain
+                .heavy_launch(0)
+                .is_some_and(|h| h.orbital_target && !h.field_prep)
     }
 
     pub fn is_field_rescue_trial(&self) -> bool {
-        self.world
-            .terrain
-            .heavy_launch
-            .as_ref()
-            .is_some_and(|h| h.field_prep && !h.isru_mode)
+        !self.combat_enabled()
+            && self
+                .world
+                .terrain
+                .heavy_launch(0)
+                .is_some_and(|h| h.field_prep && !h.isru_mode)
     }
 
     pub fn is_isru_rescue_trial(&self) -> bool {
-        self.world
-            .terrain
-            .heavy_launch
-            .as_ref()
-            .is_some_and(|h| h.field_prep && h.isru_mode && !h.scratch_pad)
+        !self.combat_enabled()
+            && self
+                .world
+                .terrain
+                .heavy_launch(0)
+                .is_some_and(|h| h.field_prep && h.isru_mode && !h.scratch_pad)
     }
 
     pub fn is_scratch_pad_trial(&self) -> bool {
-        self.world
-            .terrain
-            .heavy_launch
-            .as_ref()
-            .is_some_and(|h| h.scratch_pad)
+        !self.combat_enabled()
+            && self
+                .world
+                .terrain
+                .heavy_launch(0)
+                .is_some_and(|h| h.scratch_pad)
     }
 
     pub fn is_foundry_trial(&self) -> bool {
+        !self.combat_enabled()
+            && self
+                .world
+                .terrain
+                .heavy_launch(0)
+                .is_some_and(|h| h.foundry.is_some())
+    }
+
+    pub fn has_foundry_for(&self, player: usize) -> bool {
         self.world
             .terrain
-            .heavy_launch
-            .as_ref()
+            .heavy_launch(player)
             .is_some_and(|h| h.foundry.is_some())
     }
 
-    /// Manually cycle the Field Foundry's active casting mold recipe.
+    /// Manually cycle the Field Foundry's active casting mold recipe for seat `0`.
     pub fn cycle_foundry_recipe(&mut self) -> Option<super::foundry::FoundryRecipe> {
+        self.cycle_foundry_recipe_for(0)
+    }
+
+    /// Manually cycle the Field Foundry's active casting mold recipe for `player`.
+    pub fn cycle_foundry_recipe_for(
+        &mut self,
+        player: usize,
+    ) -> Option<super::foundry::FoundryRecipe> {
         let world = &self.world.physics.world;
-        let heavy = self.world.terrain.heavy_launch.as_mut()?;
+        let heavy = self.world.terrain.heavy_launch_mut(player)?;
         let fallback = heavy
             .active_foundry_recipe(world)
             .unwrap_or(super::foundry::FoundryRecipe::FrontPier);
@@ -1713,9 +2504,15 @@ impl SurfaceSortieState {
     }
 
     /// Hand off the Field Foundry in-situ fabrication + orbital rescue mission
-    /// to `FoundryLauncher` without mutating physics.
+    /// to `FoundryLauncher` for seat `0` without mutating physics.
     pub fn foundry_controller(&self) -> Option<FoundryLauncher> {
-        FoundryLauncher::resume(self)
+        FoundryLauncher::resume_for(self, 0)
+    }
+
+    /// Hand off the Field Foundry in-situ fabrication + orbital rescue mission
+    /// to `FoundryLauncher` for `player` without mutating physics.
+    pub fn foundry_controller_for(&self, player: usize) -> Option<FoundryLauncher> {
+        FoundryLauncher::resume_for(self, player)
     }
 
     /// Compute one 60 Hz action packet from `FoundryLauncher` using only
@@ -1742,7 +2539,7 @@ impl SurfaceSortieState {
     /// airlift ore -> assemble & fuel -> orbital EVA starship boarding) to
     /// `IsruRescueLauncher` without mutating physics.
     pub fn isru_rescue_controller(&self) -> Option<IsruRescueLauncher> {
-        IsruRescueLauncher::resume(self)
+        IsruRescueLauncher::resume_for(self, 0)
     }
 
     /// Compute one 60 Hz action packet from `IsruRescueLauncher` using only
@@ -1757,7 +2554,7 @@ impl SurfaceSortieState {
     /// airlift tank -> mine & airlift golden ORE -> assemble, launch, EVA &
     /// board starship) to `ScratchPadLauncher` without mutating physics.
     pub fn scratch_pad_controller(&self) -> Option<ScratchPadLauncher> {
-        ScratchPadLauncher::resume(self)
+        ScratchPadLauncher::resume_for(self, 0)
     }
 
     /// Compute one 60 Hz action packet from `ScratchPadLauncher` using only
@@ -1770,8 +2567,8 @@ impl SurfaceSortieState {
         SILL_TOP + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002
     }
 
-    pub(super) fn heavy_grip_ready(&self, collider: ColliderId) -> bool {
-        let Some(pilot) = self.pilots.first() else {
+    pub(super) fn heavy_grip_ready_for(&self, player: usize, collider: ColliderId) -> bool {
+        let Some(pilot) = self.pilots.get(player) else {
             return false;
         };
         let Some(body) = pilot.body() else {
@@ -1782,18 +2579,24 @@ impl SurfaceSortieState {
     }
 
     /// Return the world position and pad-local `(x, y)` of the shallowest
-    /// intact natural golden `ORE` cell in planet 0's left quarry zone.
-    pub(super) fn nearest_surface_ore_cell(&self) -> Option<(Vec2, Vec2)> {
-        let heavy = self.world.terrain.heavy_launch.as_ref()?;
-        let terrain = self.world.terrain.planets.get(&0)?;
-        let (pad_origin, pad_up, pad_right) = self.heavy_pad_pose()?;
-        let frame = self.planet_motion(0);
+    /// intact natural golden `ORE` cell in `player`'s planet's left quarry zone.
+    pub(super) fn nearest_surface_ore_cell_for(&self, player: usize) -> Option<(Vec2, Vec2)> {
+        let heavy = self.world.terrain.heavy_launch(player)?;
+        let terrain = self.world.terrain.planets.get(&heavy.planet)?;
+        let (pad_origin, pad_up, pad_right) = self.heavy_pad_pose_for(player)?;
+        let frame = self.planet_frame(heavy.planet);
         let local_origin = (pad_origin - frame.position).rotate_radians(-frame.angle);
         let local_up = pad_up.rotate_radians(-frame.angle);
         let local_right = pad_right.rotate_radians(-frame.angle);
 
         let (x_start, x_steps, x_max) = if heavy.foundry.is_some() {
-            (-12.5_f32, 20usize, -7.5_f32)
+            if heavy.surface_radius < 45.0 {
+                let left = -(heavy.surface_radius * 0.30).clamp(9.2, 12.5);
+                let steps = (((-7.2 - left) / 0.25).round() as usize).max(8);
+                (left, steps, -7.2_f32)
+            } else {
+                (-12.5_f32, 20usize, -7.5_f32)
+            }
         } else {
             (-9.5_f32, 20usize, -5.6_f32)
         };
@@ -1833,12 +2636,12 @@ impl SurfaceSortieState {
                 }
                 // Strongly prefer exposed surface ORE (zero rock overburden)
                 // near the quarry center for clean, shallow bench cuts. In
-                // foundry mode score by true radial depth below the 60 m
-                // planetary surface (compensating for planetary curvature over
+                // foundry mode score by true radial depth below the planet's
+                // surface (compensating for planetary curvature over
                 // `[-12.5, -7.5]`) so mining strip-mines shallow surface seams
                 // horizontally instead of drilling one deep vertical shaft.
                 let score = if heavy.foundry.is_some() {
-                    let radial_depth = (SURFACE_RADIUS - cell_local.length()).max(0.0);
+                    let radial_depth = (heavy.surface_radius - cell_local.length()).max(0.0);
                     let deep_penalty = (radial_depth - 1.55).max(0.0) * 18.0;
                     radial_depth * 9.0
                         + deep_penalty
@@ -1858,52 +2661,48 @@ impl SurfaceSortieState {
     }
 
     /// Calve real 75.0 kg mineral ore boulders whenever mining edits excavate
-    /// natural golden `ORE` (`MaterialId(2)`) cells on planet 0 in ISRU mode.
+    /// natural golden `ORE` (`MaterialId(2)`) cells on any planet with an
+    /// active ISRU / Field Foundry site.
     pub(super) fn spawn_mined_isru_ore(&mut self) {
         let sites = std::mem::take(&mut self.world.terrain.mined_ore_sites);
-        if sites.is_empty() {
+        if sites.is_empty() || self.world.terrain.heavy_launches.is_empty() {
             return;
         }
-        let Some(heavy) = self.world.terrain.heavy_launch.as_ref() else {
-            return;
-        };
-        if !heavy.isru_mode {
-            return;
-        }
-        let planet0 = physics::planet_entity(0);
-        let frame = self.planet_motion(0);
         let mut to_spawn = Vec::new();
-        {
-            let heavy = self.world.terrain.heavy_launch.as_mut().unwrap();
+        for (site_idx, heavy) in self.world.terrain.heavy_launches.iter_mut().enumerate() {
+            if !heavy.isru_mode {
+                continue;
+            }
+            let planet_entity = physics::planet_entity(heavy.planet);
             let max_total = if heavy.foundry.is_some() {
                 MAX_TOTAL_FOUNDRY_ORE
             } else {
                 MAX_TOTAL_ISRU_ORE
             };
-            for (body, center, cells) in sites {
-                if body != planet0 {
+            let mut site_spawned = 0usize;
+            for &(body, center, cells) in &sites {
+                if body != planet_entity {
                     continue;
                 }
                 heavy.mined_ore_cells = heavy.mined_ore_cells.saturating_add(cells);
                 heavy.total_ore_cells_mined = heavy.total_ore_cells_mined.saturating_add(cells);
                 while heavy.mined_ore_cells >= ORE_CELLS_PER_BOULDER
-                    && heavy.feedstock.len() + to_spawn.len() < MAX_LIVE_ISRU_ORE
-                    && heavy.ore_spawned_total + to_spawn.len() as u32 <= max_total
+                    && heavy.feedstock.len() + site_spawned < MAX_LIVE_ISRU_ORE
+                    && heavy.ore_spawned_total + site_spawned as u32 <= max_total
                 {
                     heavy.mined_ore_cells -= ORE_CELLS_PER_BOULDER;
-                    to_spawn.push(center);
+                    site_spawned += 1;
+                    to_spawn.push((site_idx, heavy.planet, center));
                 }
             }
         }
-        if to_spawn.is_empty() {
-            return;
-        }
-        for center in to_spawn {
+        for (site_idx, planet_index, center) in to_spawn {
+            let frame = self.planet_frame(planet_index);
             let Some(cell_local) = self
                 .world
                 .terrain
                 .planets
-                .get(&0)
+                .get(&planet_index)
                 .map(|p| p.field.cell_center(center))
             else {
                 continue;
@@ -1926,19 +2725,16 @@ impl SurfaceSortieState {
                     break;
                 }
             }
-            let seq = self
-                .world
-                .terrain
-                .heavy_launch
-                .as_ref()
-                .unwrap()
-                .ore_spawned_total;
-            let id = PhysicsId::new(ORE_BOULDER_BASE + u64::from(seq));
+            let (base, seq) = {
+                let heavy = &self.world.terrain.heavy_launches[site_idx];
+                (heavy.ids.ore_boulder_base, heavy.ore_spawned_total)
+            };
+            let id = PhysicsId::new(base + u64::from(seq));
             let vel = motion::point_velocity(frame, spawn_pos) + local_up * 1.4;
             if let Some(piece) =
                 insert_ore_boulder(self, id, spawn_pos, angle, vel, frame.angular_velocity)
             {
-                let heavy = self.world.terrain.heavy_launch.as_mut().unwrap();
+                let heavy = &mut self.world.terrain.heavy_launches[site_idx];
                 heavy.ore_spawned_total += 1;
                 heavy.feedstock.push(piece);
                 heavy.ore_boulders.insert(id);
@@ -1948,16 +2744,23 @@ impl SurfaceSortieState {
     }
 
     pub(super) fn heavy_pad_pose(&self) -> Option<(Vec2, Vec2, Vec2)> {
-        let heavy = self.world.terrain.heavy_launch.as_ref()?;
-        let frame = self.planet_motion(0);
+        self.heavy_pad_pose_for(0)
+    }
+
+    pub(super) fn heavy_pad_pose_for(&self, player: usize) -> Option<(Vec2, Vec2, Vec2)> {
+        let heavy = self.world.terrain.heavy_launch(player)?;
+        let frame = self.planet_frame(heavy.planet);
         let origin = frame.position + heavy.pad_local_origin.rotate_radians(frame.angle);
         let up = heavy.pad_local_up.rotate_radians(frame.angle).normalized();
         let right = Vec2::new(up.y, -up.x);
         Some((origin, up, right))
     }
 
-    pub(super) fn heavy_trench_status(&self) -> (bool, f32) {
-        let Some((origin, up, _)) = self.heavy_pad_pose() else {
+    pub(super) fn heavy_trench_status_for(&self, player: usize) -> (bool, f32) {
+        let Some(heavy) = self.world.terrain.heavy_launch(player) else {
+            return (false, 0.0);
+        };
+        let Some((origin, up, _)) = self.heavy_pad_pose_for(player) else {
             return (false, 0.0);
         };
         if self.world.physics.material_queries_dirty {
@@ -1966,23 +2769,29 @@ impl SurfaceSortieState {
         let depth = self
             .world
             .physics
-            .material_ground_ray(0, origin + up * SILL_TOP, -up, 6.0)
+            .material_ground_ray(heavy.planet, origin + up * SILL_TOP, -up, 6.0)
             .map_or(6.0, |hit| (hit.distance - SILL_TOP).max(0.0));
         let upright_angle = libm::atan2f(up.y, up.x);
         let half_len = ThrusterSpec::HEAVY.exhaust_length * 0.5;
         let center = origin + up * (SILL_TOP + SLED_DECK_HEIGHT - half_len);
+        let pilot_id = self
+            .pilots
+            .get(player)
+            .map_or(pilot_physics_id(PlayerId::PLAYER_1), |p| {
+                pilot_physics_id(p.owner)
+            });
         let clear = self.world.physics.world.current_cuboid_is_clear(
             center,
             upright_angle,
             Vec2::new(half_len, ThrusterSpec::HEAVY.nozzle_radius),
             engine_rapier::world::CollisionGroups::ALL,
-            &[pilot_physics_id(PlayerId::PLAYER_1), BOOSTER, SLED],
+            &[pilot_id, heavy.ids.booster, heavy.ids.sled],
         );
         (clear, depth)
     }
 
-    fn crew_launch_view(&self) -> Option<CrewLaunchView<'_>> {
-        let heavy = self.world.terrain.heavy_launch.as_ref()?;
+    fn crew_launch_view_for(&self, player: usize) -> Option<CrewLaunchView<'_>> {
+        let heavy = self.world.terrain.heavy_launch(player)?;
         let tank = heavy.tank.as_ref()?;
         Some(CrewLaunchView {
             pad: heavy.pad,
@@ -1996,10 +2805,14 @@ impl SurfaceSortieState {
     /// Hand off the crewed heavy launch complex to the canonical autonomous
     /// `CrewLauncher` controller without altering the pilot or physics world.
     pub fn crew_launch_controller(&self) -> Option<CrewLauncher> {
-        let view = self.crew_launch_view()?;
+        self.crew_launch_controller_for(0)
+    }
+
+    pub fn crew_launch_controller_for(&self, player: usize) -> Option<CrewLauncher> {
+        let view = self.crew_launch_view_for(player)?;
         Some(CrewLauncher::resume(
             view,
-            self.pilots.first()?.body()?,
+            self.pilots.get(player)?.body()?,
             &self.world.physics.world,
         ))
     }
@@ -2007,8 +2820,16 @@ impl SurfaceSortieState {
     /// Compute one 60 Hz action packet from the canonical `CrewLauncher` using
     /// only ordinary on-foot hand, tool, and valve controls.
     pub fn crew_launcher_actions(&self, launcher: &mut CrewLauncher) -> Option<[Action; 3]> {
-        let view = self.crew_launch_view()?;
-        let pilot = self.pilots.first()?;
+        self.crew_launcher_actions_for(0, launcher)
+    }
+
+    pub fn crew_launcher_actions_for(
+        &self,
+        player: usize,
+        launcher: &mut CrewLauncher,
+    ) -> Option<[Action; 3]> {
+        let view = self.crew_launch_view_for(player)?;
+        let pilot = self.pilots.get(player)?;
         let mut input = launcher.decide(
             view,
             pilot.body()?,
@@ -2020,10 +2841,10 @@ impl SurfaceSortieState {
         // onto the booster nose in foundry mode, ease the final approach walk
         // speed once the tank has crossed the deck gap and pause forward push
         // if the tank begins tipping clockwise into the 4.2 cm alignment stop.
-        if self.is_foundry_trial()
+        if self.has_foundry_for(player)
             && launcher.stage()
                 == engine_rapier::spaceling::shelter::crew_launch::CrewLaunchStage::SeatTank
-            && let Some((pad_origin, _pad_up, pad_right)) = self.heavy_pad_pose()
+            && let Some((pad_origin, _pad_up, pad_right)) = self.heavy_pad_pose_for(player)
             && let Some(booster_pose) = self.world.physics.world.motion(view.booster.body())
             && let Some(tank_pose) = self.world.physics.world.motion(view.tank.body())
         {
@@ -2046,7 +2867,7 @@ impl SurfaceSortieState {
     /// Hand off the orbital rendezvous mission to the closed-loop
     /// `RendezvousLauncher` without altering the pilot or physics world.
     pub fn rendezvous_controller(&self) -> Option<RendezvousLauncher> {
-        RendezvousLauncher::resume(self)
+        RendezvousLauncher::resume_for(self, 0)
     }
 
     /// Compute one 60 Hz action packet from `RendezvousLauncher` using only
@@ -2059,7 +2880,7 @@ impl SurfaceSortieState {
     }
 
     pub fn heavy_launch(&self, player: usize) -> Option<HeavyLaunchObservation> {
-        let heavy = self.world.terrain.heavy_launch.as_ref()?;
+        let heavy = self.world.terrain.heavy_launch(player)?;
         let world = &self.world.physics.world;
         let sled_pose = world.motion(heavy.pad.sled.body())?;
         let booster_pose = world.motion(heavy.booster.body())?;
@@ -2070,7 +2891,7 @@ impl SurfaceSortieState {
         if pilot.is_none() && !boarded {
             return None;
         }
-        let planet_center = self.world.planets[0].position;
+        let planet_center = self.world.planets[heavy.planet].position;
         let queries_ok = !self.world.physics.material_queries_dirty;
         let sled_locked = heavy.pad.sled_locked(world);
         let mounted = heavy
@@ -2144,8 +2965,8 @@ impl SurfaceSortieState {
         let orbital_ready = heavy.orbital_target
             && !boarded
             && self.ship_readiness(player) == TransferResult::Ready;
-        let (trench_clear, trench_depth) = self.heavy_trench_status();
-        let pad_pose = self.heavy_pad_pose();
+        let (trench_clear, trench_depth) = self.heavy_trench_status_for(player);
+        let pad_pose = self.heavy_pad_pose_for(player);
         let gantry_top = self.heavy_gantry_top();
         let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
         let deck_half = Vec2::new(1.55, deck_h);
@@ -2170,7 +2991,7 @@ impl SurfaceSortieState {
                         }
                         let d = tp.position - origin;
                         let loc = Vec2::new(d.dot(right), d.dot(up));
-                        let upright = Vec2::from_radians(tp.angle).dot(up) >= 0.85;
+                        let upright = Vec2::from_radians(tp.angle).dot(up).abs() >= 0.85;
                         (-3.36..=-0.28).contains(&loc.x)
                             && (gantry_top + 0.14..=gantry_top + 0.58).contains(&loc.y)
                             && upright
@@ -2209,7 +3030,7 @@ impl SurfaceSortieState {
             && heavy.flight.is_none()
             && (foundry_needs_ore || (deck_bolted && needed_blocks > 0))
         {
-            self.nearest_surface_ore_cell().map(|(w, _)| w)
+            self.nearest_surface_ore_cell_for(player).map(|(w, _)| w)
         } else {
             None
         };
@@ -2354,25 +3175,38 @@ impl SurfaceSortieState {
             target_rel_speed: approach.map_or(0.0, |(_, _, _, v)| v),
             orbital_ready,
             boarded,
+            boarded_once: heavy.boarded_once || boarded,
         })
     }
 
     pub(super) fn control_heavy_launch(&mut self, player: usize, dt: f32) {
+        let Some(planet_index) = self.world.terrain.heavy_launch(player).map(|h| h.planet) else {
+            return;
+        };
         let mining = self.mining_observation(player).is_some_and(|m| m.held);
-        let pad_pose = self.heavy_pad_pose();
-        let planet_frame = self.planet_motion(0);
+        let pad_pose = self.heavy_pad_pose_for(player);
+        let planet_frame = self.planet_frame(planet_index);
         let planet_body = self
             .world
             .terrain
             .planets
-            .get(&0)
+            .get(&planet_index)
             .map(|p| p.assembly.body());
         let pilot = &mut self.pilots[player];
         let physics = &mut self.world.physics;
-        let terrain = &mut self.world.terrain;
-        let Some(heavy) = terrain.heavy_launch.as_mut() else {
+        let terrain_wood = &mut self.world.terrain.wood;
+        let Some(heavy) = self
+            .world
+            .terrain
+            .heavy_launches
+            .iter_mut()
+            .find(|h| h.owner == player)
+        else {
             return;
         };
+        if pilot.aboard_ship() {
+            heavy.boarded_once = true;
+        }
         let reset_sill_anchor = |heavy: &mut HeavyLaunch| {
             heavy.sill_anchor_target = None;
             heavy.sill_anchor_elapsed = 0.0;
@@ -2390,7 +3224,8 @@ impl SurfaceSortieState {
         };
         let input = pilot.input;
         let tool = pilot.wing_input;
-        let fire = self.damage.held[player];
+        let fire =
+            self.damage.held[player] || pilot.combat.as_ref().is_some_and(|c| c.input.cannon);
         let Occupancy::OnFoot(body) = &mut pilot.occupancy else {
             heavy.tool.interrupt(tool);
             reset_sill_anchor(heavy);
@@ -2398,12 +3233,30 @@ impl SurfaceSortieState {
             reset_foundry(heavy);
             return;
         };
-        if !pilot.controls_armed
-            || physics.material_queries_dirty
-            || mining
-            || input.interact_held
-            || tool == fire
+        if heavy.flight.is_some()
+            && fire
+            && pilot.controls_armed
+            && !mining
+            && !input.interact_held
+            && !tool
         {
+            heavy.tool.interrupt(false);
+            reset_sill_anchor(heavy);
+            reset_pad_build(heavy);
+            reset_foundry(heavy);
+            if body.harness(&physics.world).is_some() {
+                heavy.trigger = true;
+                heavy.steer = input.horizontal;
+            }
+            return;
+        }
+        if physics.material_queries_dirty {
+            // Another seat's wing sweep, mining edit, or base spawn refreshed
+            // colliders on this tick: pause for one 1/60s tick without wiping
+            // this player's in-progress bolting or smelting work.
+            return;
+        }
+        if !pilot.controls_armed || mining || input.interact_held || tool == fire {
             heavy.tool.interrupt(tool);
             reset_sill_anchor(heavy);
             reset_pad_build(heavy);
@@ -2460,23 +3313,32 @@ impl SurfaceSortieState {
             // timber above never occludes the planet rock beneath the footing
             // and beneath the pilot's boots.
             let footing_point = pad_origin + pad_right * heavy.sill_anchor_xs[i] + pad_up * 0.05;
-            let footing_hit = physics.material_ground_ray_excluding(
-                0,
+            let footing_hit = bedrock_support_ray(
+                physics,
+                planet_index,
                 footing_point,
-                -pad_up,
+                pad_up,
+                pad_right,
                 2.0,
+                1.25,
                 Some(sill.body.entity),
             );
             let under_pilot_ok = pilot_pose.is_some_and(|p| {
                 let local_x = (p - pad_origin).dot(pad_right);
                 let under = pad_origin + pad_right * local_x + pad_up * 0.05;
-                physics
-                    .material_ground_ray_excluding(0, under, -pad_up, 1.6, Some(sill.body.entity))
-                    .is_some_and(|h| h.normal.dot(pad_up) >= 0.65)
+                bedrock_support_ray(
+                    physics,
+                    planet_index,
+                    under,
+                    pad_up,
+                    pad_right,
+                    1.6,
+                    1.6,
+                    Some(sill.body.entity),
+                )
+                .is_some()
             });
-            let footing_ok = sill_pose.is_some()
-                && under_pilot_ok
-                && footing_hit.is_some_and(|h| h.distance <= 1.25 && h.normal.dot(pad_up) >= 0.65);
+            let footing_ok = sill_pose.is_some() && under_pilot_ok && footing_hit.is_some();
             if footing_ok {
                 let hit = footing_hit.unwrap();
                 heavy.tool.interrupt(false);
@@ -2490,6 +3352,17 @@ impl SurfaceSortieState {
                 heavy.sill_anchor_hand = pilot_pose.map(|p| p - pad_up * 0.35);
                 if heavy.sill_anchor_elapsed >= SILL_ANCHOR_SECONDS {
                     let foot = heavy.sills[i].foot;
+                    // On orbiting match planets at large world coordinates
+                    // (`~2000–3200 m`), kinematic `f32` quantization at orbit
+                    // apex adds ~200 kN·m of solver noise to a rigid weld; size
+                    // the planetary bedrock foundation anchor to match the
+                    // sill's multi-meter footprint (`0.85 m`) while preserving
+                    // the standalone trial's `0.45 m` beam unchanged.
+                    let beam_width = if planet_frame.linear_velocity.length_squared() > 1e-4 {
+                        0.85
+                    } else {
+                        0.45
+                    };
                     if physics
                         .world
                         .insert_connection(
@@ -2499,8 +3372,11 @@ impl SurfaceSortieState {
                                 body: sill.body,
                                 root: hit.point,
                                 axis: pad_up,
-                                connection: Connection::new(HULL, Beam::new(0.45, 0.45, SILL_TOP))
-                                    .expect("valid heavy sill anchor beam"),
+                                connection: Connection::new(
+                                    HULL,
+                                    Beam::new(beam_width, beam_width, SILL_TOP),
+                                )
+                                .expect("valid heavy sill anchor beam"),
                                 bends: false,
                             },
                         )
@@ -2769,6 +3645,7 @@ impl SurfaceSortieState {
                 foundry.step_control(
                     physics,
                     body,
+                    planet_index,
                     ground,
                     feedstock,
                     ore_boulders,
@@ -2792,13 +3669,14 @@ impl SurfaceSortieState {
                     heavy.feedstock.retain(|p| p.body.entity != req.boulder_id);
                 }
                 heavy.ore_boulders.remove(&req.boulder_id);
-                terrain.wood.remove(&req.boulder_id);
+                terrain_wood.remove(&req.boulder_id);
+                let ids = heavy.ids;
                 match req.recipe {
                     super::foundry::FoundryRecipe::FrontPier => {
                         let _ = insert_gantry_part_into(
                             &mut physics.world,
-                            &mut terrain.wood,
-                            GANTRY_PIER,
+                            terrain_wood,
+                            ids.gantry_pier,
                             SCRATCH_PIER_HALF,
                             SCRATCH_GANTRY_PART_MASS,
                             0.45,
@@ -2810,8 +3688,8 @@ impl SurfaceSortieState {
                     super::foundry::FoundryRecipe::RearPier => {
                         let _ = insert_gantry_part_into(
                             &mut physics.world,
-                            &mut terrain.wood,
-                            GANTRY_PIER_REAR,
+                            terrain_wood,
+                            ids.gantry_pier_rear,
                             SCRATCH_PIER_HALF,
                             SCRATCH_GANTRY_PART_MASS,
                             0.45,
@@ -2823,8 +3701,8 @@ impl SurfaceSortieState {
                     super::foundry::FoundryRecipe::TrussDeck => {
                         let _ = insert_gantry_part_into(
                             &mut physics.world,
-                            &mut terrain.wood,
-                            GANTRY_DECK,
+                            terrain_wood,
+                            ids.gantry_deck,
                             deck_half,
                             SCRATCH_GANTRY_PART_MASS,
                             0.65,
@@ -2836,7 +3714,7 @@ impl SurfaceSortieState {
                     super::foundry::FoundryRecipe::HeavyTank => {
                         if let Some(tank) = PropellantTank::insert_with_spec(
                             &mut physics.world,
-                            HEAVY_TANK,
+                            ids.heavy_tank,
                             BodyMotion {
                                 position: req.position,
                                 angle: req.angle,
@@ -2846,6 +3724,9 @@ impl SurfaceSortieState {
                             TankSpec::HEAVY,
                             0.0,
                         ) {
+                            if planet_frame.linear_velocity.length_squared() > 1e-4 {
+                                let _ = physics.world.set_ccd_enabled(tank.body(), false);
+                            }
                             heavy.tank = Some(tank);
                         }
                     }
@@ -2880,8 +3761,101 @@ impl SurfaceSortieState {
         ) {
             heavy.feedstock.retain(|p| p.body.entity != consumed);
             heavy.ore_boulders.remove(&consumed);
-            terrain.wood.remove(&consumed);
+            terrain_wood.remove(&consumed);
         }
+    }
+
+    /// Hold each Planetary Start seat's unoccupied waiting starship in a clean
+    /// circular prograde orbit around its moving homeworld using the ship's own
+    /// real attitude and main thrusters to counter rival-planet N-body gravity
+    /// until the pilot boards.
+    pub(super) fn station_keep_orbital_ship(&mut self, player: usize) {
+        if !self.combat_enabled() {
+            return;
+        }
+        let Some(heavy) = self.world.terrain.heavy_launch(player) else {
+            return;
+        };
+        if heavy.boarded_once || self.pilots[player].aboard_ship() {
+            return;
+        }
+        let vehicle = self.pilots[player].vehicle.0;
+        if self.world.ships[vehicle].dead || self.world.ships[vehicle].form != ShipForm::Ship {
+            return;
+        }
+        let planet_index = heavy.planet;
+        let target_r = heavy.orbit_radius;
+        let planet = self.world.planets[planet_index];
+        let planet_vel = self.planet_frame(planet_index).linear_velocity;
+        let Some(ship_motion) = self
+            .world
+            .physics
+            .world
+            .motion(self.world.physics.ship_body(vehicle))
+        else {
+            return;
+        };
+        let dt = STEP.as_secs_f32();
+        let mu = crate::GRAVITY * planet.mass / dt;
+        let rel_pos = ship_motion.position - planet.position;
+        let r_actual = rel_pos.length().max(1.0);
+        let r_hat = rel_pos / r_actual;
+        let prograde = Vec2::new(r_hat.y, -r_hat.x);
+        let v_circ = libm::sqrtf(mu / target_r.max(1.0));
+        let r_err = target_r - r_actual;
+        let mut v_rel_des = prograde * v_circ + r_hat * (r_err * 0.55).clamp(-14.0, 14.0);
+        // Active solar-corona & neighbor-planet hazard avoidance using real
+        // ship thrusters on tight inner orbits.
+        if let Some(sun) = self.world.sun {
+            let from_sun = ship_motion.position - sun.position;
+            let sun_dist = from_sun.length().max(1.0);
+            let sun_safe = sun.radius + super::solar::CORONA_WIDTH + 16.0;
+            if sun_dist < sun_safe {
+                let away = from_sun / sun_dist;
+                let push = ((sun_safe - sun_dist) * 1.6).clamp(4.0, 28.0);
+                v_rel_des += away * push;
+            }
+        }
+        for (other_idx, other) in self.world.planets.iter().enumerate() {
+            if other_idx == planet_index {
+                continue;
+            }
+            let from_other = ship_motion.position - other.position;
+            let dist = from_other.length().max(1.0);
+            let safe = other.radius + 22.0;
+            if dist < safe {
+                let away = from_other / dist;
+                let push = ((safe - dist) * 1.6).clamp(4.0, 28.0);
+                v_rel_des += away * push;
+            }
+        }
+        let dv = (planet_vel + v_rel_des) - ship_motion.linear_velocity;
+        let dv_mag = dv.length();
+        // Keep attitude calm and prograde once close to circular velocity so
+        // airlock hatches stay steady for EVA rendezvous.
+        let near_eva = self
+            .spaceling_snapshot(player)
+            .is_some_and(|s| s.motion.position.distance_to(ship_motion.position) < 24.0);
+        let deadband = if near_eva { 0.85 } else { 0.35 };
+        let (desired_dir, want_thrust) = if dv_mag > deadband {
+            (dv / dv_mag, true)
+        } else {
+            (prograde, false)
+        };
+        let desired_angle = rotation_for_direction(desired_dir);
+        let err = (desired_angle - ship_motion.angle + core::f32::consts::PI)
+            .rem_euclid(core::f32::consts::TAU)
+            - core::f32::consts::PI;
+        let turn = (-(err * 3.0 - ship_motion.angular_velocity * 0.7)).clamp(-1.0, 1.0);
+        let thrust = if want_thrust && err.abs() < 0.45 {
+            (dv_mag * 0.14).clamp(0.05, 1.0)
+        } else {
+            0.0
+        };
+        let ship = &mut self.world.ships[vehicle];
+        ship.set_turn(turn);
+        ship.set_thrust(thrust);
+        ship.set_brake(0.0);
     }
 }
 

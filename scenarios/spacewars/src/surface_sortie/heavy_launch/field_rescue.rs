@@ -68,7 +68,7 @@ impl FieldRescueLauncher {
             });
         }
         if obs.boarded || obs.airborne {
-            let rendezvous = RendezvousLauncher::resume(state)?;
+            let rendezvous = RendezvousLauncher::resume_for(state, 0)?;
             return Some(Self {
                 stage: FieldRescueStage::Rendezvous(rendezvous.stage()),
                 rendezvous: Some(rendezvous),
@@ -90,7 +90,7 @@ impl FieldRescueLauncher {
                 .zip(state.heavy_pad_pose())
                 .is_some_and(|(s, (o, _, r))| (s.motion.position - o).dot(r) >= 2.0);
             if obs.sled_locked || behind_sled {
-                let rendezvous = RendezvousLauncher::resume(state)?;
+                let rendezvous = RendezvousLauncher::resume_for(state, 0)?;
                 return Some(Self {
                     stage: FieldRescueStage::Rendezvous(rendezvous.stage()),
                     rendezvous: Some(rendezvous),
@@ -452,7 +452,7 @@ impl FieldRescueLauncher {
                     .is_some_and(|s| s.collider.entity == RIGHT_SILL)
                     && here.x >= 2.08;
                 if on_right_tail {
-                    if let Some(rendezvous) = RendezvousLauncher::resume(state) {
+                    if let Some(rendezvous) = RendezvousLauncher::resume_for(state, 0) {
                         self.rendezvous = Some(rendezvous);
                         self.enter(FieldRescueStage::Rendezvous(rendezvous.stage()));
                     } else {

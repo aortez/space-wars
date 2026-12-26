@@ -107,8 +107,7 @@ fn crewed_single_block_flies_suborbital_and_midflight_harness_bailout_cuts_thrus
     let second = state
         .world
         .terrain
-        .heavy_launch
-        .as_mut()
+        .heavy_launch_mut(0)
         .unwrap()
         .feedstock
         .pop()
@@ -463,21 +462,13 @@ fn orbital_boarding_gate_refuses_harnessed_far_or_fast_approaches_and_accepts_ma
     let tank_body = state
         .world
         .terrain
-        .heavy_launch
-        .as_ref()
+        .heavy_launch(0)
         .unwrap()
         .tank
         .as_ref()
         .unwrap()
         .body();
-    let harness_joint = state
-        .world
-        .terrain
-        .heavy_launch
-        .as_ref()
-        .unwrap()
-        .pad
-        .harness;
+    let harness_joint = state.world.terrain.heavy_launch(0).unwrap().pad.harness;
     assert!(state.world.physics.world.set_pose(
         tank_body,
         hatches[0] + Vec2::new(1.0, -0.8),
@@ -857,7 +848,7 @@ fn isru_rescue_rock_mining_yields_zero_ore_while_ore_vein_calves_real_75kg_bould
     // Mining real golden ORE cells (hardness 180 -> 2 laser pulses of 100)
     // physically calves a real dynamic 75.0 kg mineral ore boulder.
     let (ore_world, _) = state
-        .nearest_surface_ore_cell()
+        .nearest_surface_ore_cell_for(0)
         .expect("exposed golden ORE cell");
     let frame = state.planet_motion(0);
     let ore_local = (ore_world - frame.position).rotate_radians(-frame.angle);
@@ -896,7 +887,7 @@ fn isru_rescue_rock_mining_yields_zero_ore_while_ore_vein_calves_real_75kg_bould
         after_ore.ore_spawned >= 1 && after_ore.feedstock_count >= 1,
         "excavated golden ORE cells must calve a real mineral ore boulder"
     );
-    let boulder = state.world.terrain.heavy_launch.as_ref().unwrap().feedstock[0];
+    let boulder = state.world.terrain.heavy_launch(0).unwrap().feedstock[0];
     let mass = state
         .world
         .physics
@@ -994,12 +985,11 @@ fn run_isru_rescue_end_to_end(seed: u64) {
                     Vec2::new(d.dot(r), d.dot(u))
                 });
                 let mining = state.mining_observation(0);
-                let ore_cell = state.nearest_surface_ore_cell();
+                let ore_cell = state.nearest_surface_ore_cell_for(0);
                 let boulders: Vec<Vec2> = state
                     .world
                     .terrain
-                    .heavy_launch
-                    .as_ref()
+                    .heavy_launch(0)
                     .unwrap()
                     .feedstock
                     .iter()
@@ -1076,7 +1066,7 @@ fn scratch_pad_starts_with_zero_gantry_and_refuses_unbolted_or_misaligned_assemb
         assert!(!obs.tank_on_gantry);
         assert!(!obs.ready);
 
-        let heavy = state.world.terrain.heavy_launch.as_ref().unwrap();
+        let heavy = state.world.terrain.heavy_launch(0).unwrap();
         assert!(
             !heavy.pad.pad_intact(&state.world.physics.world),
             "pad_intact must be false while gantry piers and truss deck sit loose on rock"
@@ -1183,7 +1173,7 @@ fn run_scratch_pad_end_to_end(seed: u64) {
             ) => {
                 let suit = state.spaceling_snapshot(0);
                 let pose = state.heavy_pad_pose();
-                let heavy = state.world.terrain.heavy_launch.as_ref().unwrap();
+                let heavy = state.world.terrain.heavy_launch(0).unwrap();
                 let to_loc = |b| {
                     let m = state.world.physics.world.motion(b)?;
                     let (o, u, r) = pose?;
@@ -1258,7 +1248,7 @@ fn foundry_starts_with_zero_gantry_or_tank_and_enforces_honest_smelting() {
         assert!(!obs.deck_bolted);
         assert_eq!(obs.feedstock_count, 0);
 
-        let heavy = state.world.terrain.heavy_launch.as_ref().unwrap();
+        let heavy = state.world.terrain.heavy_launch(0).unwrap();
         let world = &state.world.physics.world;
         assert!(
             !heavy.pad.pad_intact(world),
@@ -1411,7 +1401,7 @@ fn run_foundry_end_to_end(seed: u64) {
             ) => {
                 let suit = state.spaceling_snapshot(0);
                 let pose = state.heavy_pad_pose();
-                let heavy = state.world.terrain.heavy_launch.as_ref().unwrap();
+                let heavy = state.world.terrain.heavy_launch(0).unwrap();
                 let to_loc = |b| {
                     let m = state.world.physics.world.motion(b)?;
                     let (o, u, r) = pose?;
@@ -1496,4 +1486,160 @@ fn run_foundry_end_to_end(seed: u64) {
     assert!(saw_boarded, "must board orbiting Spacewars starship");
     assert!(final_obs.boarded);
     assert_eq!(state.location(0), PilotLocation::Aboard(VehicleId(0)));
+}
+
+#[test]
+fn planetary_start_initializes_per_seat_foundries_on_orbiting_match_planets_avoiding_lakes() {
+    for seed in [0_u64, 1, 7, 42] {
+        let mut state = SurfaceSortieScenario::init_material_match(seed);
+        state.enable_seeded_atmospheres(seed);
+        state.enable_seeded_planet_water(seed);
+        assert!(
+            state.enable_planetary_start(),
+            "planetary start must initialize cleanly on 3-planet match seed {seed}"
+        );
+        assert_eq!(
+            state.tick(),
+            0,
+            "enable_planetary_start must keep tick == 0"
+        );
+        assert!(state.is_planetary_start());
+        assert_eq!(state.world.terrain.heavy_launches.len(), 2);
+
+        let p0 = state.world.terrain.heavy_launch(0).unwrap().planet;
+        let p1 = state.world.terrain.heavy_launch(1).unwrap().planet;
+        assert_ne!(p0, p1, "seats must start on distinct orbiting planets");
+
+        for seat in 0..2 {
+            let obs = state.heavy_launch(seat).expect("seat heavy launch obs");
+            let foundry = obs.foundry.expect("seat foundry obs");
+            assert!(!foundry.anchored);
+            assert_eq!(foundry.casts_completed, 0);
+            assert!(!obs.tank_cast);
+            assert!(!obs.deck_bolted);
+            assert_eq!(obs.sills, [None, None]);
+            assert_eq!(obs.feedstock_count, 0);
+            assert!(!obs.boarded);
+            assert!(!obs.boarded_once);
+            assert!(obs.target_ship.is_some());
+            assert_eq!(state.location(seat), PilotLocation::OnFoot);
+        }
+
+        // Step 600 ticks (10 seconds) with neutral inputs: orbiting planets
+        // revolve around the sun, both ships stay cleanly in orbit around their
+        // moving planets, and both pads remain intact and dry.
+        for _ in 0..600 {
+            SurfaceSortieScenario::step(&mut state, &[], STEP);
+        }
+        assert!(
+            state.match_result_message().is_none(),
+            "no pilot should die during 10s idle on seed {seed}"
+        );
+        for seat in 0..2 {
+            let heavy = state.world.terrain.heavy_launch(seat).unwrap();
+            let planet = state.world.planets[heavy.planet];
+            let obs = state.heavy_launch(seat).unwrap();
+            let ship_pos = obs.target_ship.expect("orbiting starship still alive");
+            let alt = ship_pos.distance_to(planet.position) - planet.radius;
+            assert!(
+                alt > 25.0 && alt < 160.0,
+                "seat {seat} starship on seed {seed} drifted out of orbit: alt={alt:.1} m (R={:.1})",
+                planet.radius
+            );
+            assert!(!obs.broken, "pad must not break while idle on seed {seed}");
+        }
+    }
+
+    // Verify 4-seat 5-planet roster initializes all 4 distinct launch sites.
+    let roster = match_rules::MatchRoster::teams(&[
+        SideId::SIDE_1,
+        SideId::SIDE_2,
+        SideId::SIDE_1,
+        SideId::SIDE_2,
+    ]);
+    let mut four = SurfaceSortieScenario::init_material_match_roster(42, roster);
+    four.enable_seeded_atmospheres(42);
+    four.enable_seeded_planet_water(42);
+    assert!(four.enable_planetary_start());
+    assert_eq!(four.world.terrain.heavy_launches.len(), 4);
+    let mut planets = std::collections::BTreeSet::new();
+    for seat in 0..4 {
+        let heavy = four.world.terrain.heavy_launch(seat).unwrap();
+        assert!(planets.insert(heavy.planet));
+        assert!(four.heavy_launch(seat).unwrap().foundry.is_some());
+    }
+}
+
+#[test]
+fn planetary_start_two_seats_smelt_launch_and_board_orbiting_starships_in_live_match() {
+    for seed in [42_u64, 7] {
+        let mut state = SurfaceSortieScenario::init_material_match(seed);
+        state.enable_seeded_atmospheres(seed);
+        state.enable_seeded_planet_water(seed);
+        assert!(state.enable_planetary_start());
+
+        let mut launchers = [
+            state
+                .foundry_controller_for(0)
+                .expect("seat 0 foundry launcher"),
+            state
+                .foundry_controller_for(1)
+                .expect("seat 1 foundry launcher"),
+        ];
+        let mut boarded = [false; 2];
+
+        for tick in 0..38_000 {
+            let mut actions = Vec::new();
+            for seat in 0..2 {
+                if boarded[seat] {
+                    continue;
+                }
+                if let Some(seat_actions) = state.foundry_actions(&mut launchers[seat]) {
+                    actions.extend(seat_actions);
+                }
+            }
+            SurfaceSortieScenario::step(&mut state, &actions, STEP);
+            for seat in 0..2 {
+                if !boarded[seat] {
+                    let obs = state.heavy_launch(seat).unwrap();
+                    if obs.boarded {
+                        boarded[seat] = true;
+                        assert!(obs.boarded_once);
+                        assert_eq!(state.location(seat), PilotLocation::Aboard(VehicleId(seat)));
+                    } else if matches!(
+                        launchers[seat].stage(),
+                        FoundryStage::Stopped
+                            | FoundryStage::HandOff(
+                                IsruRescueStage::Stopped
+                                    | IsruRescueStage::Rendezvous(RendezvousStage::Stopped)
+                            )
+                    ) {
+                        let heavy = state.world.terrain.heavy_launch(seat).unwrap();
+                        let planet = state.world.planets[heavy.planet];
+                        let atmo = state.atmosphere_profiles().get(heavy.planet).copied();
+                        panic!(
+                            "Planetary Start seat {seat} (seed={seed}, planet={}, R={:.1}, atmo={atmo:?}) halted at tick {tick}: stage={:?}, other_boarded={}, other_stage={:?}, obs={obs:?}",
+                            heavy.planet,
+                            planet.radius,
+                            launchers[seat].stage(),
+                            boarded[1 - seat],
+                            launchers[1 - seat].stage(),
+                        );
+                    }
+                }
+            }
+            if boarded[0] && boarded[1] {
+                break;
+            }
+        }
+        assert!(
+            boarded[0] && boarded[1],
+            "both seats must finish Planetary Start and board their orbiting starships on seed {seed}: boarded={boarded:?}, stages=[{:?}, {:?}]",
+            launchers[0].stage(),
+            launchers[1].stage(),
+        );
+        // Once boarded in a live match, controls remain intact for real flight
+        // and the match continues cleanly without game-over.
+        assert!(state.match_result_message().is_none());
+    }
 }

@@ -1341,8 +1341,9 @@ export component MainWindow inherits Window {
     in-out property <string> launcher-match-starfield: "Normal";
     in-out property <bool> launcher-match-water: true;
     in-out property <bool> launcher-match-atmospheres: true;
+    in-out property <string> launcher-match-start: "Ships";
     private property <int> match-tuning-start: launcher-match-seat-count == 2 ? 3 : (launcher-match-seat-count == 3 ? 7 : 9);
-    private property <int> match-back-index: match-tuning-start + 9;
+    private property <int> match-back-index: match-tuning-start + 10;
     in-out property <bool> autostart-settings-visible: false;
     in-out property <int> autostart-focus-index: 0;
     in property <string> autostart-choice: "Off";
@@ -3070,14 +3071,24 @@ export component MainWindow inherits Window {
                             ChoiceRow {
                                 x: 0px;
                                 y: match-settings-panel.tuning-y + (match-settings-panel.stacked ? 416px : 208px);
-                                width: parent.width;
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) / 2;
                                 height: 48px;
-                                label: "Atmospheres · next match";
-                                label-fraction: match-settings-panel.stacked ? 0.56 : 0.40;
+                                label: "Atmospheres";
                                 value: root.launcher-match-atmospheres ? "On" : "Off";
                                 selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start + 8;
                                 previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 8; root.ui-action(2); }
                                 next => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 8; root.ui-action(3); }
+                            }
+                            ChoiceRow {
+                                x: match-settings-panel.stacked ? 0px : parent.width / 2 + 6px;
+                                y: match-settings-panel.tuning-y + (match-settings-panel.stacked ? 468px : 208px);
+                                width: match-settings-panel.stacked ? parent.width : (parent.width - 12px) / 2;
+                                height: 48px;
+                                label: "Start";
+                                value: root.launcher-match-start;
+                                selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start + 9;
+                                previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 9; root.ui-action(2); }
+                                next => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 9; root.ui-action(3); }
                             }
                         }
                         if match-scroll.scroll-limit > 0px: Rectangle {
