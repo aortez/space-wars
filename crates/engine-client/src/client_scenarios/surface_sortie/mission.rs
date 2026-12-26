@@ -619,11 +619,12 @@ fn create_match(
     _: &ScenarioAsset,
 ) -> Result<Box<dyn ClientScenario>, ScenarioCreateError> {
     let roster = roster_from_settings(&settings.spacewars);
-    let state = if roster.is_standard_two_seat() {
+    let mut state = if roster.is_standard_two_seat() {
         SurfaceSortieScenario::init_material_match(seed)
     } else {
         SurfaceSortieScenario::init_material_match_roster(seed, roster)
     };
+    state.enable_seeded_atmospheres(seed);
     let scenario = with_seats(
         state,
         seed,
@@ -1810,6 +1811,39 @@ mod tests {
         let client = client.as_any();
         let client = client.downcast_ref::<MaterialMissionClientScenario>();
         &client.unwrap().sortie.state
+    }
+
+    #[test]
+    fn only_the_match_opts_into_atmospheres_and_rematches_repeat_them() {
+        let mut settings = Settings::default();
+        settings.spacewars.player_1_controller = RuleBot;
+        let start = |registration: &'static ScenarioRegistration, settings: &Settings| {
+            registration
+                .create(
+                    7,
+                    settings,
+                    Viewport::new(800.0, 480.0),
+                    ScenarioStartMode::Normal,
+                )
+                .unwrap()
+        };
+        settings.material_combat.water = false;
+        let dry = start(&MATCH_REGISTRATION, &settings);
+        let profiles = match_state(&*dry).atmosphere_profiles();
+        assert_eq!(profiles.len(), match_state(&*dry).planets().len());
+        assert!(
+            !match_state(&*dry)
+                .atmosphere_field()
+                .unwrap()
+                .layers()
+                .is_empty()
+        );
+        settings.material_combat.water = true;
+        let wet = start(&MATCH_REGISTRATION, &settings);
+        assert!(!match_state(&*wet).wet_planet_indices().is_empty());
+        assert_eq!(match_state(&*wet).atmosphere_profiles(), profiles);
+        let lab = start(&TANK_CONTROL_REGISTRATION, &settings);
+        assert!(match_state(&*lab).atmosphere_profiles().is_empty());
     }
 
     /// The host doesn't step a paused match, as its own tests check. Here a
