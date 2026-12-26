@@ -98,6 +98,16 @@ pub(super) fn polygons_with_pool<'a>(
     })
 }
 
+pub(super) fn color(material: MaterialId) -> RenderColor {
+    if material == crate::terrain::ORE {
+        RenderColor::rgb(0.53, 0.49, 0.25)
+    } else if material == crate::terrain::SOIL.id {
+        RenderColor::rgb(0.46, 0.26, 0.15)
+    } else {
+        RenderColor::rgb(0.22, 0.36, 0.45)
+    }
+}
+
 fn polygon(
     points: impl Iterator<Item = Vec2>,
     material: MaterialId,
@@ -105,11 +115,7 @@ fn polygon(
     angle: f32,
     pool: Option<&mut engine_common::RenderPointPool>,
 ) -> RenderPolygon {
-    let color = if material == MaterialId(2) {
-        RenderColor::rgb(0.53, 0.49, 0.25)
-    } else {
-        RenderColor::rgb(0.22, 0.36, 0.45)
-    };
+    let color = color(material);
     let points = points.map(|p| {
         let p = position + p.rotate_radians(angle);
         RenderPoint::new(p.x, p.y)

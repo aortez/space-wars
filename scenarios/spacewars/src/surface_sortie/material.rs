@@ -114,6 +114,13 @@ impl SurfaceSortieScenario {
             .world
             .enable_planet_terrain(0)
             .expect("controlled material planet");
+        Self::finish_material_surface(state, players)
+    }
+
+    pub(super) fn finish_material_surface(
+        mut state: SurfaceSortieState,
+        players: usize,
+    ) -> SurfaceSortieState {
         state.enable_planet_claims();
         for player in 0..players {
             if player == 1 {

@@ -47,6 +47,8 @@ mod nes_roms;
 mod network;
 mod network_controls;
 mod pizza_lab;
+#[cfg(test)]
+mod planetary_grass_visual_tests;
 mod presentation_probe;
 mod raster;
 mod render;
