@@ -878,7 +878,7 @@ fn managed_queue_time_slices_top_n_honors_per_job_pause_and_promotes_backlog() {
 
     // Configure Top-2 active rotation with a 1s slice while held so setup is deterministic.
     handle.queue_set_pause_after_current(true).unwrap();
-    let sched = handle.queue_set_schedule(Some(2), Some(1)).unwrap();
+    let sched = handle.queue_set_schedule(Some(2), Some(1), None).unwrap();
     assert_eq!(sched.active_slots, 2);
     assert_eq!(sched.slice_seconds, 1);
 
@@ -1081,5 +1081,544 @@ fn managed_queue_time_slices_top_n_honors_per_job_pause_and_promotes_backlog() {
     );
 
     client.disconnect();
+    server.shutdown();
+}
+
+#[test]
+fn regression_queue_stop_targeting_restart_atomicity_and_absolute_resume() {
+    let cfg = TrainerConfig {
+        workers: 2,
+        ..fast_config(2)
+    };
+
+    // --- B1: Stop sent while A is scoring its final gen must NOT cancel B ---
+    {
+        let root = tempfile::tempdir().unwrap();
+        let server = ManagedServer::start(ManagedServeOptions {
+            root: root.path().to_path_buf(),
+            watch_dirs: Vec::new(),
+            serve: ServeOptions {
+                bind: "127.0.0.1:0".into(),
+                host_name: Some("b1-test".into()),
+                advertise_mdns: false,
+                read_only: false,
+            },
+            auto_start: false,
+            default_config: cfg.clone(),
+        })
+        .unwrap();
+        let client = RemoteClient::connect(server.local_addr().to_string(), false);
+        let handle = client.handle();
+        let _ = wait_event(&client, Duration::from_secs(5), |e| {
+            matches!(e, RemoteEvent::Welcome(_))
+        });
+
+        handle.queue_set_pause_after_current(true).unwrap();
+        let q = handle
+            .queue_enqueue(
+                Some("job-a".into()),
+                QueueJobSpec::Train {
+                    config: TrainerConfig {
+                        generations: 1,
+                        seed: 1,
+                        ..cfg.clone()
+                    },
+                    seed: None,
+                },
+                QueueStopConditions::default(),
+                false,
+            )
+            .unwrap();
+        let id_a = q.items[0].id;
+        let q = handle
+            .queue_enqueue(
+                Some("job-b".into()),
+                QueueJobSpec::Train {
+                    config: TrainerConfig {
+                        generations: 2,
+                        seed: 2,
+                        ..cfg.clone()
+                    },
+                    seed: None,
+                },
+                QueueStopConditions::default(),
+                false,
+            )
+            .unwrap();
+        let id_b = q.items[1].id;
+
+        handle.queue_set_pause_after_current(false).unwrap();
+        let _ = wait_event(&client, Duration::from_secs(15), |e| {
+            matches!(e, RemoteEvent::Scoring { generation: 1, .. })
+        });
+        handle.stop().unwrap();
+
+        let settled = wait_event(&client, Duration::from_secs(30), |e| {
+            matches!(
+                e,
+                RemoteEvent::Queue(q)
+                    if q.item(id_a).is_some_and(|i| i.status.is_terminal())
+                        && q.running_id().is_none()
+            )
+        });
+        let RemoteEvent::Queue(q_after) = settled else {
+            unreachable!();
+        };
+        assert_eq!(
+            q_after.item(id_b).unwrap().status,
+            QueueJobStatus::Queued,
+            "Stop during job A's final generation must leave job B Queued, never Cancelled"
+        );
+        assert_eq!(q_after.item(id_b).unwrap().completed_generations, 0);
+        client.disconnect();
+        server.shutdown();
+    }
+
+    // --- B2 + removing paused FIFO head ---
+    {
+        let root = tempfile::tempdir().unwrap();
+        let server = ManagedServer::start(ManagedServeOptions {
+            root: root.path().to_path_buf(),
+            watch_dirs: Vec::new(),
+            serve: ServeOptions {
+                bind: "127.0.0.1:0".into(),
+                host_name: Some("b2-test".into()),
+                advertise_mdns: false,
+                read_only: false,
+            },
+            auto_start: false,
+            default_config: cfg.clone(),
+        })
+        .unwrap();
+        let client = RemoteClient::connect(server.local_addr().to_string(), false);
+        let handle = client.handle();
+        let _ = wait_event(&client, Duration::from_secs(5), |e| {
+            matches!(e, RemoteEvent::Welcome(_))
+        });
+
+        let q = handle
+            .queue_enqueue(
+                Some("paused-a".into()),
+                QueueJobSpec::Train {
+                    config: TrainerConfig {
+                        generations: 3,
+                        seed: 3,
+                        ..cfg.clone()
+                    },
+                    seed: None,
+                },
+                QueueStopConditions::default(),
+                false,
+            )
+            .unwrap();
+        let id_a = q.items[0].id;
+        // Wait for G1 then pause A in place (parks A while preserving `last-run` on disk).
+        let _ = wait_event(
+            &client,
+            Duration::from_secs(30),
+            |e| matches!(e, RemoteEvent::GenerationFinished(g) if g.generation >= 1),
+        );
+        handle.queue_set_job_paused(id_a, true).unwrap();
+        let parked_q = wait_event(&client, Duration::from_secs(30), |e| {
+            matches!(
+                e,
+                RemoteEvent::Queue(q)
+                    if q.running_id().is_none()
+                        && q.item(id_a)
+                            .is_some_and(|i| i.status == QueueJobStatus::Queued && i.paused)
+            )
+        });
+        let RemoteEvent::Queue(parked_q) = parked_q else {
+            unreachable!();
+        };
+        let gens_before_restart = parked_q.item(id_a).unwrap().completed_generations;
+        client.disconnect();
+        server.shutdown();
+
+        // Restart with auto_start=true: paused job must NOT silently resume via `last-run`.
+        let server2 = ManagedServer::start(ManagedServeOptions {
+            root: root.path().to_path_buf(),
+            watch_dirs: Vec::new(),
+            serve: ServeOptions {
+                bind: "127.0.0.1:0".into(),
+                host_name: Some("b2-test".into()),
+                advertise_mdns: false,
+                read_only: false,
+            },
+            auto_start: true,
+            default_config: cfg.clone(),
+        })
+        .unwrap();
+        let client2 = RemoteClient::connect(server2.local_addr().to_string(), false);
+        let handle2 = client2.handle();
+        let _ = wait_event(&client2, Duration::from_secs(5), |e| {
+            matches!(e, RemoteEvent::Welcome(_))
+        });
+        std::thread::sleep(Duration::from_millis(600));
+        let q2 = handle2.get_queue().unwrap();
+        assert_eq!(q2.running_id(), None);
+        assert!(q2.item(id_a).unwrap().paused);
+        assert_eq!(
+            q2.item(id_a).unwrap().completed_generations,
+            gens_before_restart
+        );
+
+        // Enqueue eligible B behind paused FIFO head A, then remove A -> B must wake and complete.
+        let q_with_b = handle2
+            .queue_enqueue(
+                Some("after-paused-head".into()),
+                QueueJobSpec::Train {
+                    config: TrainerConfig {
+                        generations: 1,
+                        seed: 4,
+                        ..cfg.clone()
+                    },
+                    seed: None,
+                },
+                QueueStopConditions::default(),
+                false,
+            )
+            .unwrap();
+        let id_b = q_with_b.items.last().unwrap().id;
+        handle2.queue_remove(id_a).unwrap();
+        let _ = wait_event(&client2, Duration::from_secs(30), |e| {
+            matches!(
+                e,
+                RemoteEvent::Queue(q)
+                    if q.item(id_b).is_some_and(|i| i.status == QueueJobStatus::Completed)
+            )
+        });
+        client2.disconnect();
+        server2.shutdown();
+    }
+
+    // --- B3: Invalid manual Start preserves paused job; unwritable queue.json rejects Start ---
+    {
+        let root = tempfile::tempdir().unwrap();
+        let server = ManagedServer::start(ManagedServeOptions {
+            root: root.path().to_path_buf(),
+            watch_dirs: Vec::new(),
+            serve: ServeOptions {
+                bind: "127.0.0.1:0".into(),
+                host_name: Some("b3-test".into()),
+                advertise_mdns: false,
+                read_only: false,
+            },
+            auto_start: false,
+            default_config: cfg.clone(),
+        })
+        .unwrap();
+        let client = RemoteClient::connect(server.local_addr().to_string(), false);
+        let handle = client.handle();
+        let _ = wait_event(&client, Duration::from_secs(5), |e| {
+            matches!(e, RemoteEvent::Welcome(_))
+        });
+
+        handle
+            .start(TrainerConfig {
+                generations: 4,
+                seed: 5,
+                ..cfg.clone()
+            })
+            .unwrap();
+        let _ = wait_event(&client, Duration::from_secs(15), |e| {
+            matches!(e, RemoteEvent::Scoring { .. })
+        });
+        handle.pause().unwrap();
+        let _ = wait_event(&client, Duration::from_secs(30), |e| {
+            matches!(
+                e,
+                RemoteEvent::StateChanged {
+                    state: RemoteRunState::Paused,
+                    ..
+                }
+            )
+        });
+        let q_paused = handle.get_queue().unwrap();
+        let paused_id = q_paused
+            .running_id()
+            .expect("paused job remains active in queue");
+
+        let bad_cfg = TrainerConfig {
+            generations: 0,
+            ..cfg.clone()
+        };
+        assert!(handle.start(bad_cfg).is_err());
+        let q_after_bad = handle.get_queue().unwrap();
+        assert_eq!(
+            q_after_bad.item(paused_id).unwrap().status,
+            QueueJobStatus::Running,
+            "invalid Start must not cancel previously paused job"
+        );
+        client.disconnect();
+        server.shutdown();
+
+        // Unwritable queue.json (directory collision) must fail Start without launching a trainer.
+        let bad_root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(bad_root.path().join("queue.json")).unwrap();
+        let server_bad = ManagedServer::start(ManagedServeOptions {
+            root: bad_root.path().to_path_buf(),
+            watch_dirs: Vec::new(),
+            serve: ServeOptions {
+                bind: "127.0.0.1:0".into(),
+                host_name: Some("b3-unwritable".into()),
+                advertise_mdns: false,
+                read_only: false,
+            },
+            auto_start: false,
+            default_config: cfg.clone(),
+        })
+        .unwrap();
+        let client_bad = RemoteClient::connect(server_bad.local_addr().to_string(), false);
+        let handle_bad = client_bad.handle();
+        let _ = wait_event(&client_bad, Duration::from_secs(5), |e| {
+            matches!(e, RemoteEvent::Welcome(_))
+        });
+        assert!(
+            handle_bad
+                .start(TrainerConfig {
+                    generations: 2,
+                    ..cfg.clone()
+                })
+                .is_err(),
+            "unwritable queue.json must fail Start instead of launching an unpersisted trainer"
+        );
+        assert!(handle_bad.get_queue().unwrap().items.is_empty());
+        client_bad.disconnect();
+        server_bad.shutdown();
+    }
+
+    // --- B6 + explicit resume target_generations cap below saved cap ---
+    {
+        let ext_parent = tempfile::tempdir().unwrap();
+        let ext_dir = ext_parent.path().join("external-custom-run");
+        let ext_trainer = Trainer::new(
+            TrainerConfig {
+                generations: 10,
+                seed: 7,
+                ..cfg.clone()
+            },
+            ext_dir.clone(),
+        )
+        .unwrap();
+        let expected_run_id = ext_trainer.run_id().to_string();
+        drop(ext_trainer);
+
+        let root = tempfile::tempdir().unwrap();
+        let server = ManagedServer::start(ManagedServeOptions {
+            root: root.path().to_path_buf(),
+            watch_dirs: Vec::new(),
+            serve: ServeOptions {
+                bind: "127.0.0.1:0".into(),
+                host_name: Some("b6-test".into()),
+                advertise_mdns: false,
+                read_only: false,
+            },
+            auto_start: false,
+            default_config: cfg.clone(),
+        })
+        .unwrap();
+        let client = RemoteClient::connect(server.local_addr().to_string(), false);
+        let handle = client.handle();
+        let _ = wait_event(&client, Duration::from_secs(5), |e| {
+            matches!(e, RemoteEvent::Welcome(_))
+        });
+
+        let q = handle
+            .queue_enqueue(
+                Some("ext-resume".into()),
+                QueueJobSpec::Resume {
+                    run_name: ext_dir.to_string_lossy().into_owned(),
+                    target_generations: Some(2),
+                    add_generations: None,
+                },
+                QueueStopConditions::default(),
+                false,
+            )
+            .unwrap();
+        let id_ext = q.items[0].id;
+        // Wait until G1 finishes so the job is active with persisted absolute path & run_id, then restart.
+        let _ = wait_event(
+            &client,
+            Duration::from_secs(30),
+            |e| matches!(e, RemoteEvent::GenerationFinished(g) if g.generation >= 1),
+        );
+        let q_mid = handle.get_queue().unwrap();
+        let item_mid = q_mid.item(id_ext).unwrap();
+        assert!(item_mid.run_dir_path.is_some());
+        assert_eq!(item_mid.run_id.as_deref(), Some(expected_run_id.as_str()));
+        client.disconnect();
+        server.shutdown();
+
+        let server2 = ManagedServer::start(ManagedServeOptions {
+            root: root.path().to_path_buf(),
+            watch_dirs: Vec::new(),
+            serve: ServeOptions {
+                bind: "127.0.0.1:0".into(),
+                host_name: Some("b6-test".into()),
+                advertise_mdns: false,
+                read_only: false,
+            },
+            auto_start: true,
+            default_config: cfg.clone(),
+        })
+        .unwrap();
+        let client2 = RemoteClient::connect(server2.local_addr().to_string(), false);
+        let _ = wait_event(&client2, Duration::from_secs(5), |e| {
+            matches!(e, RemoteEvent::Welcome(_))
+        });
+        let done = wait_event(&client2, Duration::from_secs(60), |e| {
+            matches!(
+                e,
+                RemoteEvent::Queue(q)
+                    if q.item(id_ext).is_some_and(|i| i.status == QueueJobStatus::Completed)
+            )
+        });
+        let RemoteEvent::Queue(q_done) = done else {
+            unreachable!();
+        };
+        assert_eq!(
+            q_done.item(id_ext).unwrap().completed_generations,
+            2,
+            "explicit --generations 2 must lower the saved cap of 10 and finish cleanly at G2 after restart"
+        );
+        client2.disconnect();
+        server2.shutdown();
+    }
+}
+
+#[test]
+fn regression_b4_pinned_client_never_receives_foreign_run_telemetry_across_rotation() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = TrainerConfig {
+        population: 4,
+        tournament: 2,
+        islands: 2,
+        generations: 2,
+        cases_per_generation: 1,
+        workers: 2,
+        ..TrainerConfig::clock_tank()
+    };
+    let server = ManagedServer::start(ManagedServeOptions {
+        root: root.path().to_path_buf(),
+        watch_dirs: Vec::new(),
+        serve: ServeOptions {
+            bind: "127.0.0.1:0".into(),
+            host_name: Some("b4-test".into()),
+            advertise_mdns: false,
+            read_only: false,
+        },
+        auto_start: false,
+        default_config: cfg.clone(),
+    })
+    .unwrap();
+
+    let driver = RemoteClient::connect(server.local_addr().to_string(), false);
+    let dhandle = driver.handle();
+    let _ = wait_event(&driver, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Welcome(_))
+    });
+
+    dhandle.queue_set_pause_after_current(true).unwrap();
+    dhandle
+        .queue_set_schedule(Some(2), Some(1), Some(QueueScheduleMode::Priority))
+        .unwrap();
+
+    let q = dhandle
+        .queue_enqueue(
+            Some("pin-a".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig {
+                    seed: 21,
+                    ..cfg.clone()
+                },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_a = q.items[0].id;
+    let q = dhandle
+        .queue_enqueue(
+            Some("pin-b".into()),
+            QueueJobSpec::Train {
+                config: TrainerConfig { seed: 22, ..cfg },
+                seed: None,
+            },
+            QueueStopConditions::default(),
+            false,
+        )
+        .unwrap();
+    let id_b = q.items[1].id;
+
+    // Release rotation; wait until A finishes G1 and B is live (so both runs exist on disk and in catalog).
+    dhandle.queue_set_pause_after_current(false).unwrap();
+    let mut run_a_name = None;
+    let mut run_b_id = None;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while Instant::now() < deadline {
+        if let Ok(RemoteEvent::Queue(q)) = driver.events().recv_timeout(Duration::from_millis(100))
+        {
+            if let Some(a) = q.item(id_a)
+                && a.run_dir_name.is_some()
+            {
+                run_a_name = a.run_dir_name.clone();
+            }
+            if let Some(b) = q.item(id_b)
+                && b.run_id.is_some()
+            {
+                run_b_id = b.run_id.clone();
+            }
+            if q.running_id() == Some(id_b) && run_a_name.is_some() && run_b_id.is_some() {
+                break;
+            }
+        }
+    }
+    let run_a_name = run_a_name.expect("run A should have started and parked");
+    let run_b_id = run_b_id.expect("run B should be running");
+
+    // Connect a second head and explicitly pin it to run A while B is currently managed.
+    let watcher = RemoteClient::connect(server.local_addr().to_string(), false);
+    let whandle = watcher.handle();
+    let _ = wait_event(&watcher, Duration::from_secs(5), |e| {
+        matches!(e, RemoteEvent::Welcome(_))
+    });
+    // Wait for catalog to expose run_a_name before pinning.
+    let _ = wait_event(
+        &watcher,
+        Duration::from_secs(10),
+        |e| matches!(e, RemoteEvent::Runs(runs) if runs.iter().any(|r| r.name == run_a_name)),
+    );
+    whandle.select_run(run_a_name.clone()).unwrap();
+
+    // Drain events on `watcher` until both A and B complete, asserting watcher NEVER receives B's run_id!
+    let watch_deadline = Instant::now() + Duration::from_secs(90);
+    let mut both_done = false;
+    while Instant::now() < watch_deadline {
+        match watcher.events().recv_timeout(Duration::from_millis(150)) {
+            Ok(RemoteEvent::Snapshot(snap)) => {
+                assert_ne!(
+                    snap.run_id.as_deref(),
+                    Some(run_b_id.as_str()),
+                    "client pinned to {run_a_name} received foreign run B snapshot!"
+                );
+            }
+            Ok(RemoteEvent::Queue(q)) => {
+                if q.item(id_a)
+                    .is_some_and(|i| i.status == QueueJobStatus::Completed)
+                    && q.item(id_b)
+                        .is_some_and(|i| i.status == QueueJobStatus::Completed)
+                {
+                    both_done = true;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(both_done, "both Priority-rotated jobs should complete");
+    watcher.disconnect();
+    driver.disconnect();
     server.shutdown();
 }

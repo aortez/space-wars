@@ -171,10 +171,11 @@ pub fn render_markdown(report: &AnalysisReport) -> String {
                     .map_or("—".into(), |v| format!("{v:.4}"));
                 let ca = match (
                     cmp.champion_action_disagreement,
-                    cmp.champion_action_disagreement_per_head,
+                    cmp.champion_action_disagreement_per_head.as_deref(),
                 ) {
                     (Some(m), Some(h)) => {
-                        format!("{m:.3} ({:.2}/{:.2}/{:.2}/{:.2})", h[0], h[1], h[2], h[3])
+                        let parts: Vec<String> = h.iter().map(|v| format!("{v:.2}")).collect();
+                        format!("{m:.3} ({})", parts.join("/"))
                     }
                     _ => "—".into(),
                 };
@@ -388,7 +389,20 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
         let corr = div
             .geno_pheno_correlation
             .map_or_else(|| "n/a".into(), |r| format!("{r:+.3}"));
-        let h = div.action_disagreement_per_head;
+        let h = &div.action_disagreement_per_head;
+        let head_labels: &[&str] = if h.len() == 6 {
+            &["Trn", "Thr", "Brk", "Wng", "Can", "Las"]
+        } else {
+            &["M", "J", "R", "D"]
+        };
+        let heads_fmt: Vec<String> = h
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let lbl = head_labels.get(i).copied().unwrap_or("A");
+                format!("{lbl} `{v:.3}`")
+            })
+            .collect();
         let _ = writeln!(
             out,
             "- Genotypic weight RMS: min `{:.4}` | med `{:.4}` | mean `{:.4}` | max `{:.4}`",
@@ -399,15 +413,12 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
         );
         let _ = writeln!(
             out,
-            "- Phenotypic action Δ: min `{:.3}` | med `{:.3}` | mean `{:.3}` | max `{:.3}` (heads M `{:.3}`, J `{:.3}`, R `{:.3}`, D `{:.3}`)",
+            "- Phenotypic action Δ: min `{:.3}` | med `{:.3}` | mean `{:.3}` | max `{:.3}` (heads {})",
             div.action_disagreement.min,
             div.action_disagreement.median,
             div.action_disagreement.mean,
             div.action_disagreement.max,
-            h[0],
-            h[1],
-            h[2],
-            h[3]
+            heads_fmt.join(", ")
         );
         let _ = writeln!(
             out,
@@ -457,11 +468,24 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
             );
         }
         if let Some(pair) = &arch.most_distinct_pair {
-            let h = pair.action_disagreement_per_head;
+            let h = &pair.action_disagreement_per_head;
+            let head_labels: &[&str] = if h.len() == 6 {
+                &["Trn", "Thr", "Brk", "Wng", "Can", "Las"]
+            } else {
+                &["M", "J", "R", "D"]
+            };
+            let heads_fmt: Vec<String> = h
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let lbl = head_labels.get(i).copied().unwrap_or("A");
+                    format!("{lbl} `{v:.2}`")
+                })
+                .collect();
             let _ = writeln!(out);
             let _ = writeln!(
                 out,
-                "Most phenotypically distinct pair in pool: rank `#{} ({})` ({}) vs rank `#{} ({})` ({}) — weight RMS `{:.4}`, action Δ `{:.3}` (M `{:.2}`, J `{:.2}`, R `{:.2}`, D `{:.2}`).",
+                "Most phenotypically distinct pair in pool: rank `#{} ({})` ({}) vs rank `#{} ({})` ({}) — weight RMS `{:.4}`, action Δ `{:.3}` ({}).",
                 pair.a_rank,
                 short_id(&pair.a_genome_id),
                 pct(pair.a_exit_rate),
@@ -470,10 +494,7 @@ fn write_run_section(out: &mut String, report: &AnalysisReport, run: &RunAnalysi
                 pct(pair.b_exit_rate),
                 pair.weight_distance,
                 pair.action_disagreement,
-                h[0],
-                h[1],
-                h[2],
-                h[3]
+                heads_fmt.join(", ")
             );
         }
         let _ = writeln!(out);
@@ -570,11 +591,20 @@ fn write_sensory_table(
         "### Brain Internals: Sensory Pathway Sensitivity (On-Manifold Permutation Mean |Δaction|)"
     );
     let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "| Pathway | Untrained | Champion (vs Init) | Pop Mean | Champ Move | Champ Jump | Champ Run | Champ Dive |"
-    );
-    let _ = writeln!(out, "|---|---:|---|---:|---:|---:|---:|---:|");
+    let width = champion.pathways.first().map_or(4, |p| p.per_action.len());
+    if width == 6 {
+        let _ = writeln!(
+            out,
+            "| Pathway | Untrained | Champion (vs Init) | Pop Mean | Turn | Thrust | Brake | Wings | Cannon | Laser |"
+        );
+        let _ = writeln!(out, "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|");
+    } else {
+        let _ = writeln!(
+            out,
+            "| Pathway | Untrained | Champion (vs Init) | Pop Mean | Champ Move | Champ Jump | Champ Run | Champ Dive |"
+        );
+        let _ = writeln!(out, "|---|---:|---|---:|---:|---:|---:|---:|");
+    }
     let mut order: Vec<SensoryPathway> = SensoryPathway::ALL.to_vec();
     order.sort_by(|a, b| {
         let va = champion.get(*a).map_or(0.0, |p| p.mean_l1);
@@ -594,17 +624,15 @@ fn write_sensory_table(
         let pm = pop_mean
             .and_then(|p| p.get(pathway))
             .map_or_else(|| "—".into(), |p| format!("{:.3}", p.mean_l1));
+        let cols: Vec<String> = c.per_action.iter().map(|v| format!("{v:.3}")).collect();
         let _ = writeln!(
             out,
-            "| `{}` | {:.3} | {} | {} | {:.3} | {:.3} | {:.3} | {:.3} |",
+            "| `{}` | {:.3} | {} | {} | {} |",
             pathway.label(),
             u,
             ratio,
             pm,
-            c.per_action[0],
-            c.per_action[1],
-            c.per_action[2],
-            c.per_action[3],
+            cols.join(" | "),
         );
     }
     let _ = writeln!(out);

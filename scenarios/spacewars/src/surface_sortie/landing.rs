@@ -196,13 +196,22 @@ impl SurfacePilot {
             return thrusters::ThrusterOutput::default();
         }
         self.select_approach_planet(physics, planets);
-        let planet = &planets[self.planet];
         let body = physics.ship_body(self.vehicle.0);
         let Some(motion) = physics.world.motion(body) else {
             return thrusters::ThrusterOutput::default();
         };
-        let surface = motion::SurfaceFrame::read(physics, self.planet);
-        let mut landing = LandingTelemetry::measure(physics, self.vehicle.0, self.planet, planet);
+        let (surface, mut landing, up) = if let Some(planet) = planets.get(self.planet) {
+            let surface = motion::SurfaceFrame::read(physics, self.planet);
+            let landing = LandingTelemetry::measure(physics, self.vehicle.0, self.planet, planet);
+            let up = (motion.position - surface.position).normalized();
+            (surface, landing, up)
+        } else {
+            (
+                motion::SurfaceFrame::default(),
+                LandingTelemetry::default(),
+                Vec2::Y,
+            )
+        };
         let flight_enabled = self.flight_enabled && ship.form == ShipForm::Ship;
         let sweep = if flight_enabled {
             flight::sweep(ship)
@@ -216,7 +225,6 @@ impl SurfacePilot {
             // measured landing telemetry and ordinary rate control/braking.
             landing.assist_strength = 0.0;
         }
-        let up = (motion.position - surface.position).normalized();
         let right = Vec2::new(up.y, -up.x);
         let forward = Vec2::Y.rotate_radians(motion.angle);
         let relative = physics

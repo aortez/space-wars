@@ -229,17 +229,13 @@ impl ShipTrainingEpisode {
                         lateral_speed: mirror * rng.range(-5.5, 5.5),
                         heading_offset: mirror * rng.range(-1.4, 1.4),
                     };
-                    let mut s = SurfaceSortieScenario::init_material_flight(
+                    let mut s = SurfaceSortieScenario::init_open_space_flight(
                         case.seed,
                         1,
                         &[(PlayerId::PLAYER_1, start)],
                     );
                     s.enable_pilot_combat();
-                    s.world.planets[0].mass = 0.0;
-                    s.world.planets[0].wrapper_omega = 0.0;
                     let dist = rng.range(42.0, 115.0);
-                    // Bias offset into the upper hemisphere above the planet so
-                    // straight open-space approaches stay clear of terrain.
                     let local_angle = mirror * rng.range(-1.15, 1.15);
                     let moving = case.seed & 1 == 1;
                     let speed = if moving { rng.range(1.2, 3.6) } else { 0.0 };
@@ -824,11 +820,7 @@ impl ShipTrainingEpisode {
                 };
 
             if self.orders.want_land {
-                let upright = flight.landing.angle_degrees <= 22.0;
-                if (flight.landing.phase == LandingPhase::Landed
-                    || (flight.landing.supported_feet >= 1 && upright && rel_speed <= 1.2))
-                    && dist <= LANDING_PAD_RADIUS
-                {
+                if flight.landing.phase == LandingPhase::Landed && dist <= LANDING_PAD_RADIUS {
                     self.settle_ticks += 1;
                     self.best_settle_ticks = self.best_settle_ticks.max(self.settle_ticks);
                 } else {
@@ -1704,5 +1696,47 @@ mod tests {
         let frame = ep.render_frame();
         assert!(!frame.layers.is_empty());
         assert!(ep.tick_sample().is_some());
+    }
+
+    #[test]
+    fn t0_open_flight_has_no_planets_and_t2_requires_true_two_foot_landing() {
+        // T0 open-flight must be genuine planetless open space (no zero-mass planet hack).
+        let t0_case = ShipCase::seeded(7, SpacewarsShipCoursePattern::ShipFlight, false);
+        let t0_ep = ShipTrainingEpisode::new(t0_case, ShipDriver::External).unwrap();
+        assert!(
+            t0_ep.state.world.planets.is_empty(),
+            "T0 open-flight must use a genuine planetless open-space fixture"
+        );
+        let flight0 = t0_ep.state.free_flight_observation(0).unwrap();
+        assert_eq!(flight0.gravity.length(), 0.0);
+        assert!(
+            !t0_ep.render_frame().layers.is_empty(),
+            "T0 planetless open-flight must render frames without indexing empty planets"
+        );
+
+        // T2 seed 20 (entrance_right=false) previously graduated on a single supporting foot.
+        // Under the strict LandingPhase::Landed contract, Exited may only occur after
+        // 30 consecutive LandingPhase::Landed ticks (which requires 2 feet, open wings, zero thrust).
+        let t2_case = ShipCase::seeded(20, SpacewarsShipCoursePattern::ShipLanding, false);
+        let mut t2_ep = ShipTrainingEpisode::new(t2_case, ShipDriver::Scripted).unwrap();
+        let mut consecutive_landed = 0u32;
+        let mut progress = t2_ep.progress();
+        while progress.outcome.is_none() {
+            progress = t2_ep.step(ShipControls::default());
+            if let Some(f) = t2_ep.state.free_flight_observation(0) {
+                if f.landing.phase == LandingPhase::Landed {
+                    assert_eq!(f.landing.supported_feet, 2);
+                    consecutive_landed += 1;
+                } else {
+                    consecutive_landed = 0;
+                }
+            }
+        }
+        if progress.outcome == Some(ClockDuckOutcome::Exited) {
+            assert!(
+                consecutive_landed >= DEFAULT_LANDING_SETTLE_TICKS,
+                "T2 Exited with only {consecutive_landed} consecutive Landed ticks"
+            );
+        }
     }
 }

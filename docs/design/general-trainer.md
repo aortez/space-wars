@@ -806,20 +806,42 @@ the Training screen's left rail reveals the **Runs Dashboard** (`Runs (N)`):
 - **Run A vs Run B Compare** picks any two runs' champions (`Cmp` → `Vs A`)
   and plays them side by side on the exact same course with full Brain
   inspection and timeline scrubbing.
-- **FIFO Training Queue (`Queue` tab / `engine-agent queue`):** Managed
-  `engine-agent serve` hosts persist an ordered strict-FIFO job queue in
-  `<root>/queue.json`. Jobs can either start a fresh/seeded run (`add-train`)
-  or resume/extend an existing run (`add-resume`, including chaining from an
-  earlier queued job's label), with composable stop triggers (`--generations`,
-  `--max-minutes`, `--stagnation-limit`, `--target-tier`) and optional
-  `--auto-analyze` reports written under `<root>/reports/`. When one job
-  finishes, fails (for example on a build mismatch), or is skipped, the server
-  automatically advances to the next queued job and updates attached heads in
-  place without reconnecting. Reboots recover the active job from its last
-  checkpoint.
+- **Training Manager & Queue (`Runs` / `engine-agent queue`):** Managed
+  `engine-agent serve` hosts persist an ordered job queue in `<root>/queue.json`.
+  Jobs either start a fresh/seeded run (`add-train`) or resume/extend an existing
+  run (`add-resume`, including chaining from an earlier queued job's label or
+  opening an absolute server path), with composable stop triggers
+  (`--generations`, `--max-minutes`, `--stagnation-limit`, `--target-tier`) and
+  optional `--auto-analyze` reports written under `<root>/reports/`.
+  - **Active Rotation (`--slots`, `--slice-minutes` / `--slice-seconds`, `--mode`):**
+    Setting `--slots 1` runs strict FIFO; setting `--slots 2..=16` rotates
+    wall-clock turns across the top `N` queue slots at generation boundaries.
+    - **`--mode equal` (default):** Each runnable job in the top `N` slots gets
+      an equal `slice_seconds` turn.
+    - **`--mode priority`:** Shares are weighted by active-window rank over the
+      same `k × slice_seconds` cycle: `100%` when 1 job is runnable, `75% / 25%`
+      when 2 are runnable, and `50% / 25%` with the remaining `25%` split evenly
+      across ranks `3..k` when 3 or more are runnable.
+  - **Per-job Pause vs. Queue Hold:** `queue pause <id>` / `queue resume <id>`
+    holds a single job in place inside its slot (pausing a live job yields at
+    the generation boundary; paused slots remain occupied and do not pull
+    waiting backlog jobs into the active window, while runnable shares re-normalize
+    over the remaining unpaused jobs). By contrast, `queue pause-after on`
+    ("Auto-next: Hold") stops queue advancement after the current job finishes.
+  - **Dependency Blocking:** A job whose `--start-from-run`,
+    `--start-from-champion`, or `add-resume` target matches an unfinished
+    earlier job's label is automatically skipped during rotation until that
+    upstream job reaches a terminal state.
+  - **Recovery & Rollover:** On restart, `queue.json` is authoritative (respecting
+    paused and terminal statuses and verifying persisted run paths and `run_id`
+    identities); legacy `last-run` recovery applies only when no `queue.json`
+    exists. When a job finishes, fails (for example on a build mismatch), or is
+    skipped, the server advances to the next runnable job and updates attached
+    heads in place without reconnecting.
 
 ```sh
 engine-agent queue --remote framework.local:7878 list
+engine-agent queue --remote framework.local:7878 schedule --slots 4 --mode priority --slice-minutes 15
 engine-agent queue --remote framework.local:7878 add-resume /var/lib/spacewars-trainer/clock-crow/crow-v1-4k --add-generations 4000 --auto-analyze
 engine-agent queue --remote framework.local:7878 add-train tank-clock --name tank-v1 --generations 2000 --islands 4 --max-minutes 240 --auto-analyze
 ```

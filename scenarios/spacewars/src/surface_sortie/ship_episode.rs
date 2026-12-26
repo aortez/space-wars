@@ -329,7 +329,8 @@ fn encode_ship_objects(
 
     let world = &state.world.physics.world;
     let own = state.world.physics.ship_body(flight.vehicle.0).entity;
-    let active = state.world.physics.planet_body(flight.planet);
+    let active =
+        (!state.world.planets.is_empty()).then(|| state.world.physics.planet_body(flight.planet));
     let solar = state.solar_hazard();
     let distance_scale = DISTANCE_SCALE * FLIGHT_BODY_LENGTH;
 
@@ -396,7 +397,7 @@ fn encode_ship_objects(
                 radius: bound,
                 hazard_radius,
                 hazard_enabled,
-                active_frame: record.id == active,
+                active_frame: active.is_some_and(|a| record.id == a),
             },
         )?);
         sources[index] = Some(record.id);
@@ -409,7 +410,7 @@ fn encode_ship_objects(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShipArenaKind {
-    /// Single planet with gravity and spin disabled (T0 open-space flight).
+    /// Genuine planetless open space at Spacewars world scale (T0 flight).
     OpenFlight,
     /// Single destructible material planet with real gravity and spin (T1/T2).
     PlanetTerrain,
@@ -505,14 +506,12 @@ impl ShipEpisode {
         }
         let mut state = match config.arena {
             ShipArenaKind::OpenFlight => {
-                let mut s = SurfaceSortieScenario::init_material_flight(
+                let mut s = SurfaceSortieScenario::init_open_space_flight(
                     config.seed,
                     1,
                     &[(PlayerId::PLAYER_1, config.start)],
                 );
                 s.enable_pilot_combat();
-                s.world.planets[0].mass = 0.0;
-                s.world.planets[0].wrapper_omega = 0.0;
                 s
             }
             ShipArenaKind::PlanetTerrain => {

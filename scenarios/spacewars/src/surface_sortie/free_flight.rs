@@ -120,7 +120,7 @@ impl SurfaceSortieState {
                 angle: frame.angle,
                 spin: frame.angular_velocity,
             },
-            planet_radius: self.world.planets[planet].radius,
+            planet_radius: self.world.planets.get(planet).map_or(0.0, |p| p.radius),
             frame_velocity: motion::point_velocity(frame, motion.position),
             flight: self.flight_observation(player),
             landing: pilot.landing,

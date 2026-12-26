@@ -29,6 +29,44 @@ const MAX_LABEL_LEN: usize = 64;
 const MAX_RUN_NAME_LEN: usize = 256;
 const MAX_WALL_MINUTES: u32 = 30 * 24 * 60;
 
+/// How wall-clock time is divided among runnable jobs inside `0..active_slots`
+/// when `active_slots > 1`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueScheduleMode {
+    /// Equal round-robin turns (`slice_seconds` each).
+    #[default]
+    Equal,
+    /// Priority-weighted turns by active-window rank:
+    /// 1 runnable = 100%; 2 runnable = 75% / 25%;
+    /// 3+ runnable = 50% / 25% / remaining 25% split evenly.
+    /// Total cycle stays `k * slice_seconds` (same average slice as `Equal`).
+    Priority,
+}
+
+impl QueueScheduleMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Equal => "Equal",
+            Self::Priority => "Priority",
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Equal => "equal",
+            Self::Priority => "priority",
+        }
+    }
+
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Equal => Self::Priority,
+            Self::Priority => Self::Equal,
+        }
+    }
+}
+
 fn default_active_slots() -> u8 {
     DEFAULT_ACTIVE_SLOTS
 }
@@ -237,12 +275,22 @@ pub struct QueueItem {
     pub task: Option<CreatureTask>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_dir_name: Option<String>,
+    /// Canonical filesystem path of the opened run directory so absolute-path
+    /// resumes survive restarts and slice rotations without basename ambiguity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_dir_path: Option<String>,
+    /// Saved checkpoint `run_id` verified when reopening a parked or resumed run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at_unix: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at_unix: Option<u64>,
     #[serde(default)]
     pub elapsed_seconds: u64,
+    /// Active generation time in milliseconds (lossless for sub-second gens).
+    #[serde(default)]
+    pub elapsed_ms: u64,
     #[serde(default)]
     pub completed_generations: u32,
     #[serde(default)]
@@ -268,13 +316,19 @@ pub struct QueueSnapshot {
     /// time-slicing (`1` = strict FIFO, `2..=16` = rotate among top N slots).
     #[serde(default = "default_active_slots")]
     pub active_slots: u8,
+    /// How time is divided across runnable jobs in `0..active_slots`.
+    #[serde(default)]
+    pub schedule_mode: QueueScheduleMode,
     /// Wall-clock slice duration in seconds per turn when more than one
-    /// runnable job sits inside `0..active_slots`.
+    /// runnable job sits inside `0..active_slots` (or average slice in `Priority` mode).
     #[serde(default = "default_slice_seconds")]
     pub slice_seconds: u32,
     /// Active generation seconds accumulated in the live job's current slice.
     #[serde(default)]
     pub current_slice_elapsed_seconds: u64,
+    /// Active generation milliseconds accumulated in the live job's current slice.
+    #[serde(default)]
+    pub current_slice_elapsed_ms: u64,
     #[serde(default)]
     pub items: Vec<QueueItem>,
 }
@@ -286,9 +340,23 @@ impl Default for QueueSnapshot {
             next_id: 1,
             pause_after_current: false,
             active_slots: DEFAULT_ACTIVE_SLOTS,
+            schedule_mode: QueueScheduleMode::Equal,
             slice_seconds: DEFAULT_SLICE_SECONDS,
             current_slice_elapsed_seconds: 0,
+            current_slice_elapsed_ms: 0,
             items: Vec::new(),
+        }
+    }
+}
+
+impl QueueItem {
+    /// Accumulated active runtime in milliseconds, falling back to whole seconds
+    /// for snapshots saved before millisecond tracking existed.
+    pub fn effective_elapsed_ms(&self) -> u64 {
+        if self.elapsed_ms > 0 {
+            self.elapsed_ms
+        } else {
+            self.elapsed_seconds.saturating_mul(1000)
         }
     }
 }
@@ -296,6 +364,10 @@ impl Default for QueueSnapshot {
 impl QueueSnapshot {
     pub fn file_path(root: &Path) -> PathBuf {
         root.join(QUEUE_FILENAME)
+    }
+
+    pub fn file_exists(root: &Path) -> bool {
+        Self::file_path(root).is_file()
     }
 
     /// Loads `<root>/queue.json`, returning an empty queue if missing or unreadable.
@@ -312,6 +384,15 @@ impl QueueSnapshot {
                 }
                 q.active_slots = q.active_slots.clamp(1, MAX_ACTIVE_SLOTS);
                 q.slice_seconds = q.slice_seconds.clamp(1, MAX_SLICE_SECONDS);
+                if q.current_slice_elapsed_ms == 0 && q.current_slice_elapsed_seconds > 0 {
+                    q.current_slice_elapsed_ms =
+                        q.current_slice_elapsed_seconds.saturating_mul(1000);
+                }
+                for item in &mut q.items {
+                    if item.elapsed_ms == 0 && item.elapsed_seconds > 0 {
+                        item.elapsed_ms = item.elapsed_seconds.saturating_mul(1000);
+                    }
+                }
                 q
             }
             Ok(other) => {
@@ -358,6 +439,7 @@ impl QueueSnapshot {
         &mut self,
         active_slots: Option<u8>,
         slice_seconds: Option<u32>,
+        schedule_mode: Option<QueueScheduleMode>,
     ) -> Result<(), String> {
         if let Some(slots) = active_slots
             && !(1..=MAX_ACTIVE_SLOTS).contains(&slots)
@@ -378,6 +460,9 @@ impl QueueSnapshot {
         }
         if let Some(secs) = slice_seconds {
             self.slice_seconds = secs;
+        }
+        if let Some(mode) = schedule_mode {
+            self.schedule_mode = mode;
         }
         Ok(())
     }
@@ -478,17 +563,96 @@ impl QueueSnapshot {
             && self.blocking_dependency(item).is_none()
     }
 
+    /// Ordered IDs of runnable jobs inside `0..active_slots` (either live and
+    /// unpaused, or queued, unpaused, and unblocked).
+    pub fn runnable_in_window_ids(&self) -> Vec<u64> {
+        self.active_window_indices()
+            .into_iter()
+            .filter_map(|idx| {
+                let item = &self.items[idx];
+                ((item.status == QueueJobStatus::Running && !item.paused)
+                    || self.is_item_runnable(item))
+                .then_some(item.id)
+            })
+            .collect()
+    }
+
     /// Number of non-terminal jobs inside `0..active_slots` that can currently
     /// run (either live and unpaused, or queued, unpaused, and unblocked).
     pub fn runnable_in_window_count(&self) -> usize {
-        self.active_window_indices()
-            .into_iter()
-            .filter(|&idx| {
-                let item = &self.items[idx];
-                (item.status == QueueJobStatus::Running && !item.paused)
-                    || self.is_item_runnable(item)
-            })
-            .count()
+        self.runnable_in_window_ids().len()
+    }
+
+    /// Exact rational `(numerator, denominator)` wall-clock share for a runnable
+    /// job inside `0..active_slots`. Returns `None` for paused, blocked, terminal,
+    /// or backlog jobs.
+    pub fn share_fraction_for(&self, id: u64) -> Option<(u64, u64)> {
+        let runnable = self.runnable_in_window_ids();
+        let rank = runnable.iter().position(|&rid| rid == id)?;
+        let count = runnable.len() as u64;
+        if count <= 1 {
+            return Some((1, 1));
+        }
+        match self.schedule_mode {
+            QueueScheduleMode::Equal => Some((1, count)),
+            QueueScheduleMode::Priority => match count {
+                2 => Some((if rank == 0 { 3 } else { 1 }, 4)),
+                _ => match rank {
+                    0 => Some((1, 2)),
+                    1 => Some((1, 4)),
+                    _ => Some((1, 4 * (count - 2))),
+                },
+            },
+        }
+    }
+
+    /// Percentage share (`0.0..=100.0`) of active wall-clock time for `id`.
+    pub fn share_percent_for(&self, id: u64) -> Option<f64> {
+        let (num, den) = self.share_fraction_for(id)?;
+        Some((num as f64) * 100.0 / (den as f64))
+    }
+
+    /// Wall-clock slice budget in milliseconds for a single turn of `id`.
+    /// In `Priority` mode, total rotation cycle remains `k * slice_seconds`
+    /// so average turn length matches `Equal` mode.
+    pub fn slice_budget_ms_for(&self, id: u64) -> u64 {
+        let base_ms = self.effective_slice_seconds().saturating_mul(1000);
+        let k = self.runnable_in_window_ids().len() as u64;
+        if k <= 1 {
+            return base_ms;
+        }
+        match self.schedule_mode {
+            QueueScheduleMode::Equal => base_ms,
+            QueueScheduleMode::Priority => {
+                let Some((num, den)) = self.share_fraction_for(id) else {
+                    return base_ms;
+                };
+                let cycle_ms = u128::from(base_ms).saturating_mul(u128::from(k));
+                let budget = (cycle_ms.saturating_mul(u128::from(num)) + u128::from(den) / 2)
+                    / u128::from(den);
+                budget.clamp(1, u128::from(u64::MAX)) as u64
+            }
+        }
+    }
+
+    /// Wall-clock slice budget in whole seconds (rounded, >= 1) for UI/CLI display.
+    pub fn slice_budget_seconds_for(&self, id: u64) -> u64 {
+        ((self.slice_budget_ms_for(id) + 500) / 1000).max(1)
+    }
+
+    pub fn effective_current_slice_elapsed_ms(&self) -> u64 {
+        if self.current_slice_elapsed_ms > 0 {
+            self.current_slice_elapsed_ms
+        } else {
+            self.current_slice_elapsed_seconds.saturating_mul(1000)
+        }
+    }
+
+    pub fn effective_slice_budget_ms_for_running(&self) -> u64 {
+        self.running_id().map_or_else(
+            || self.effective_slice_seconds().saturating_mul(1000),
+            |rid| self.slice_budget_ms_for(rid),
+        )
     }
 
     /// True when at least one `Queued` job inside `0..active_slots` is unpaused
@@ -549,7 +713,8 @@ impl QueueSnapshot {
         self.effective_active_slots() > 1
             && self.running_id().is_some()
             && !self.is_yielding()
-            && self.current_slice_elapsed_seconds >= self.effective_slice_seconds()
+            && self.effective_current_slice_elapsed_ms()
+                >= self.effective_slice_budget_ms_for_running()
             && self.has_runnable_queued_in_window()
     }
 
@@ -636,9 +801,12 @@ impl QueueSnapshot {
                 paused: false,
                 task: Some(task),
                 run_dir_name: Some(run_dir_name),
+                run_dir_path: None,
+                run_id: None,
                 started_at_unix: Some(now_unix()),
                 finished_at_unix: None,
                 elapsed_seconds: 0,
+                elapsed_ms: 0,
                 completed_generations: completed,
                 target_generations: target,
                 curriculum_tier: tier,
@@ -647,6 +815,7 @@ impl QueueSnapshot {
             },
         );
         self.current_slice_elapsed_seconds = 0;
+        self.current_slice_elapsed_ms = 0;
         Ok(id)
     }
 
@@ -679,9 +848,12 @@ impl QueueSnapshot {
             paused: false,
             task,
             run_dir_name: None,
+            run_dir_path: None,
+            run_id: None,
             started_at_unix: None,
             finished_at_unix: None,
             elapsed_seconds: 0,
+            elapsed_ms: 0,
             completed_generations: 0,
             target_generations,
             curriculum_tier: None,
@@ -774,6 +946,7 @@ impl QueueSnapshot {
             item.status = QueueJobStatus::Queued;
             item.reason = None;
             self.current_slice_elapsed_seconds = 0;
+            self.current_slice_elapsed_ms = 0;
         }
     }
 
@@ -781,6 +954,18 @@ impl QueueSnapshot {
         let before = self.items.len();
         self.items.retain(|i| i.status != QueueJobStatus::Queued);
         before - self.items.len()
+    }
+
+    pub fn set_run_identity(
+        &mut self,
+        id: u64,
+        run_dir_path: Option<String>,
+        run_id: Option<String>,
+    ) {
+        if let Some(item) = self.item_mut(id) {
+            item.run_dir_path = run_dir_path;
+            item.run_id = run_id;
+        }
     }
 
     pub fn mark_running(
@@ -805,6 +990,7 @@ impl QueueSnapshot {
             item.curriculum_tier = tier;
             item.reason = None;
             self.current_slice_elapsed_seconds = 0;
+            self.current_slice_elapsed_ms = 0;
         }
     }
 
@@ -816,21 +1002,47 @@ impl QueueSnapshot {
         add_elapsed_secs: u64,
         tier: Option<u8>,
     ) {
+        self.update_progress_ms(
+            id,
+            completed,
+            target,
+            add_elapsed_secs.saturating_mul(1000),
+            tier,
+        );
+    }
+
+    pub fn update_progress_ms(
+        &mut self,
+        id: u64,
+        completed: u32,
+        target: u32,
+        add_elapsed_ms: u64,
+        tier: Option<u8>,
+    ) {
         if let Some(item) = self.item_mut(id) {
             item.completed_generations = completed;
             item.target_generations = target;
-            item.elapsed_seconds = item.elapsed_seconds.saturating_add(add_elapsed_secs);
+            let next_ms = item.effective_elapsed_ms().saturating_add(add_elapsed_ms);
+            item.elapsed_ms = next_ms;
+            item.elapsed_seconds = next_ms / 1000;
             item.curriculum_tier = tier;
         }
         if self.running_id() == Some(id) {
-            self.current_slice_elapsed_seconds = self
-                .current_slice_elapsed_seconds
-                .saturating_add(add_elapsed_secs);
+            let next_slice_ms = self
+                .effective_current_slice_elapsed_ms()
+                .saturating_add(add_elapsed_ms);
+            self.current_slice_elapsed_ms = next_slice_ms;
+            self.current_slice_elapsed_seconds = next_slice_ms / 1000;
         }
     }
 
     pub fn set_current_slice_elapsed(&mut self, elapsed_secs: u64) {
-        self.current_slice_elapsed_seconds = elapsed_secs;
+        self.set_current_slice_elapsed_ms(elapsed_secs.saturating_mul(1000));
+    }
+
+    pub fn set_current_slice_elapsed_ms(&mut self, elapsed_ms: u64) {
+        self.current_slice_elapsed_ms = elapsed_ms;
+        self.current_slice_elapsed_seconds = elapsed_ms / 1000;
     }
 
     pub fn mark_finished(
@@ -852,18 +1064,25 @@ impl QueueSnapshot {
         }
         if was_running {
             self.current_slice_elapsed_seconds = 0;
+            self.current_slice_elapsed_ms = 0;
         }
         self.trim_history();
     }
 
     /// Resolves a seed or resume run name that may reference an earlier queued
-    /// job's `label` (returning that job's created `run_dir_name` if present).
+    /// job's `label` (preferring its persisted `run_dir_path` over basename).
     pub fn resolve_prior_job_run_name(&self, name: &str) -> Option<String> {
         self.items
             .iter()
             .rev()
-            .find(|item| item.label == name && item.run_dir_name.is_some())
-            .and_then(|item| item.run_dir_name.clone())
+            .find(|item| {
+                item.label == name && (item.run_dir_path.is_some() || item.run_dir_name.is_some())
+            })
+            .and_then(|item| {
+                item.run_dir_path
+                    .clone()
+                    .or_else(|| item.run_dir_name.clone())
+            })
     }
 
     fn trim_history(&mut self) {
@@ -907,7 +1126,7 @@ pub fn evaluate_stop_reason(
         ));
     }
     if let Some(max_minutes) = item.stop.max_minutes
-        && item.elapsed_seconds >= u64::from(max_minutes) * 60
+        && item.effective_elapsed_ms() >= u64::from(max_minutes).saturating_mul(60_000)
     {
         return Some((
             QueueJobStatus::StoppedEarly,
@@ -940,6 +1159,16 @@ pub fn format_slice_duration(seconds: u64) -> String {
         }
     } else {
         format!("{}m{}s", seconds / 60, seconds % 60)
+    }
+}
+
+/// Formats a priority/equal time share compactly (`100%`, `75%`, `50%`, `12.5%`, `8.3%`).
+pub fn format_share_percent(percent: f64) -> String {
+    let rounded = (percent * 10.0).round() / 10.0;
+    if (rounded - rounded.round()).abs() < 1e-6 {
+        format!("{}%", rounded.round() as u64)
+    } else {
+        format!("{rounded:.1}%")
     }
 }
 
@@ -1014,12 +1243,22 @@ fn normalize_label(raw: Option<&str>, spec: &QueueJobSpec, id: u64) -> Result<St
             } else {
                 format!("q{id}")
             };
-            let mut combined = format!("resume-{base}-{suffix}");
-            combined.truncate(MAX_LABEL_LEN);
-            combined
+            let combined = format!("resume-{base}-{suffix}");
+            truncate_utf8_bytes(&combined, MAX_LABEL_LEN)
         }
     };
     Ok(auto)
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
 }
 
 fn now_unix() -> u64 {
@@ -1253,12 +1492,15 @@ mod tests {
     #[test]
     fn time_slice_active_window_pause_resume_and_dependency_blocking() {
         let mut q = QueueSnapshot::default();
-        q.set_schedule(Some(3), Some(900)).unwrap();
+        q.set_schedule(Some(3), Some(900), None).unwrap();
         assert_eq!(q.effective_active_slots(), 3);
         assert_eq!(q.effective_slice_seconds(), 900);
-        assert!(q.set_schedule(Some(0), None).is_err());
-        assert!(q.set_schedule(Some(MAX_ACTIVE_SLOTS + 1), None).is_err());
-        assert!(q.set_schedule(None, Some(0)).is_err());
+        assert!(q.set_schedule(Some(0), None, None).is_err());
+        assert!(
+            q.set_schedule(Some(MAX_ACTIVE_SLOTS + 1), None, None)
+                .is_err()
+        );
+        assert!(q.set_schedule(None, Some(0), None).is_err());
 
         let id_a = q
             .enqueue(
@@ -1409,7 +1651,104 @@ mod tests {
         let legacy = r#"{"version":1,"next_id":2,"pause_after_current":false,"items":[]}"#;
         let decoded: QueueSnapshot = serde_json::from_str(legacy).unwrap();
         assert_eq!(decoded.active_slots, DEFAULT_ACTIVE_SLOTS);
+        assert_eq!(decoded.schedule_mode, QueueScheduleMode::Equal);
         assert_eq!(decoded.slice_seconds, DEFAULT_SLICE_SECONDS);
         assert_eq!(decoded.current_slice_elapsed_seconds, 0);
+    }
+
+    #[test]
+    fn priority_schedule_mode_shares_slices_and_utf8_resume_labels() {
+        let mut q = QueueSnapshot::default();
+        q.set_schedule(Some(6), Some(900), Some(QueueScheduleMode::Priority))
+            .unwrap();
+        assert_eq!(q.schedule_mode, QueueScheduleMode::Priority);
+
+        let mk = |q: &mut QueueSnapshot, name: &str| {
+            q.enqueue(
+                Some(name.into()),
+                QueueJobSpec::Train {
+                    config: TrainerConfig::clock_crow(),
+                    seed: None,
+                },
+                QueueStopConditions::default(),
+                false,
+            )
+            .unwrap()
+        };
+
+        // 1 runnable -> 100%
+        let id1 = mk(&mut q, "job-1");
+        assert_eq!(q.share_fraction_for(id1), Some((1, 1)));
+        assert_eq!(q.slice_budget_seconds_for(id1), 900);
+
+        // 2 runnable -> 75% / 25% over 2 * 900s = 1800s -> 1350s / 450s
+        let id2 = mk(&mut q, "job-2");
+        assert_eq!(q.share_fraction_for(id1), Some((3, 4)));
+        assert_eq!(q.share_fraction_for(id2), Some((1, 4)));
+        assert_eq!(q.slice_budget_seconds_for(id1), 1350);
+        assert_eq!(q.slice_budget_seconds_for(id2), 450);
+
+        // 3 runnable -> 50% / 25% / 25% over 2700s -> 1350s / 675s / 675s
+        let id3 = mk(&mut q, "job-3");
+        assert_eq!(q.share_fraction_for(id1), Some((1, 2)));
+        assert_eq!(q.share_fraction_for(id2), Some((1, 4)));
+        assert_eq!(q.share_fraction_for(id3), Some((1, 4)));
+        assert_eq!(q.slice_budget_seconds_for(id1), 1350);
+        assert_eq!(q.slice_budget_seconds_for(id2), 675);
+        assert_eq!(q.slice_budget_seconds_for(id3), 675);
+
+        // 4 runnable -> 50% / 25% / 12.5% / 12.5% over 3600s -> 1800s / 900s / 450s / 450s
+        let id4 = mk(&mut q, "job-4");
+        assert_eq!(q.share_fraction_for(id1), Some((1, 2)));
+        assert_eq!(q.share_fraction_for(id2), Some((1, 4)));
+        assert_eq!(q.share_fraction_for(id3), Some((1, 8)));
+        assert_eq!(q.share_fraction_for(id4), Some((1, 8)));
+        assert_eq!(q.slice_budget_seconds_for(id1), 1800);
+        assert_eq!(q.slice_budget_seconds_for(id2), 900);
+        assert_eq!(q.slice_budget_seconds_for(id3), 450);
+        assert_eq!(q.slice_budget_seconds_for(id4), 450);
+
+        // Pausing #2 drops runnable count to 3 -> #1 50%, #3 25%, #4 25%
+        q.set_job_paused(id2, true).unwrap();
+        assert_eq!(q.share_fraction_for(id2), None);
+        assert_eq!(q.share_fraction_for(id1), Some((1, 2)));
+        assert_eq!(q.share_fraction_for(id3), Some((1, 4)));
+        assert_eq!(q.share_fraction_for(id4), Some((1, 4)));
+
+        // Sub-second millisecond accumulation triggers wall-clock budget and slice due cleanly.
+        q.set_schedule(Some(4), Some(1), Some(QueueScheduleMode::Priority))
+            .unwrap();
+        q.mark_running(
+            id1,
+            CreatureTask::ClockCrow,
+            "run-1".into(),
+            0,
+            100,
+            Some(0),
+        );
+        // 3 runnable at 1s base => 3000ms cycle => #1 gets 1500ms.
+        for _ in 0..4 {
+            q.update_progress_ms(id1, 1, 100, 350, Some(0));
+        }
+        assert_eq!(q.effective_current_slice_elapsed_ms(), 1400);
+        assert!(!q.is_slice_due());
+        q.update_progress_ms(id1, 5, 100, 150, Some(0));
+        assert!(q.is_slice_due());
+
+        // Unicode multi-byte resume basename must truncate at a UTF-8 boundary, not panic.
+        let unicode_base = "é".repeat(30);
+        let id_u = q
+            .enqueue(
+                None,
+                QueueJobSpec::Resume {
+                    run_name: unicode_base,
+                    target_generations: Some(50),
+                    add_generations: None,
+                },
+                QueueStopConditions::default(),
+                false,
+            )
+            .unwrap();
+        assert!(q.item(id_u).unwrap().label.len() <= MAX_LABEL_LEN);
     }
 }

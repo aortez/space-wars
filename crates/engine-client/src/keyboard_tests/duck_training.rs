@@ -676,7 +676,7 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
         let seeking = label.contains('(');
         (now, total, seeking)
     };
-    let reachable_actions = || -> std::collections::BTreeSet<&'static str> {
+    let reachable_actions = || -> std::collections::BTreeSet<String> {
         use std::collections::{BTreeSet, VecDeque};
         let start = viewer.get_training_focus();
         let mut seen_focus = BTreeSet::new();
@@ -686,7 +686,7 @@ fn training_ui_exposes_behavior_sensory_drivers_scrubber_comparisons_and_insight
         queue.push_back(start);
         while let Some(f) = queue.pop_front() {
             viewer.set_training_focus(f);
-            seen_ids.insert(training_controls::selected_id(&viewer));
+            seen_ids.insert(training_controls::selected_id(&viewer).into_owned());
             for action in [
                 UiAction::Up,
                 UiAction::Down,
@@ -1941,8 +1941,11 @@ fn remote_fifo_queue_ui_enqueues_reorders_removes_and_syncs_live() {
         "training.duck.queue.slice"
     ));
     assert_eq!(viewer.get_duck_queue_slice_label(), "30m");
+    assert_eq!(viewer.get_duck_queue_mode_label(), "Equal");
+    assert!(ui_activation::activate(&viewer, "training.duck.queue.mode"));
+    assert_eq!(viewer.get_duck_queue_mode_label(), "Priority");
 
-    // Verify Top 3 active window vs Waiting Backlog section headers and badges.
+    // Verify Top 3 Priority active window (50% / 25% / 25%) vs Waiting Backlog section headers and badges.
     let items = viewer.get_duck_queue_items();
     assert_eq!(items.row_count(), 4);
     assert!(items.row_data(0).unwrap().in_active_window);
@@ -1953,12 +1956,30 @@ fn remote_fifo_queue_ui_enqueues_reorders_removes_and_syncs_live() {
             .section_header
             .contains("ACTIVE ROTATION")
     );
+    assert!(
+        items.row_data(0).unwrap().detail_line.contains("50%"),
+        "rank 1 in Top 3 Priority should show 50% share: {}",
+        items.row_data(0).unwrap().detail_line
+    );
     assert!(items.row_data(1).unwrap().in_active_window);
     assert_eq!(items.row_data(1).unwrap().status_label, "NEXT");
+    assert!(
+        items.row_data(1).unwrap().detail_line.contains("25%"),
+        "rank 2 in Top 3 Priority should show 25% share: {}",
+        items.row_data(1).unwrap().detail_line
+    );
     assert!(items.row_data(2).unwrap().in_active_window);
     assert_eq!(items.row_data(2).unwrap().status_label, "ACTIVE");
+    assert!(
+        items.row_data(2).unwrap().detail_line.contains("25%"),
+        "rank 3 in Top 3 Priority should show 25% share: {}",
+        items.row_data(2).unwrap().detail_line
+    );
     assert!(!items.row_data(3).unwrap().in_active_window);
     assert_eq!(items.row_data(3).unwrap().section_header, "WAITING BACKLOG");
+    // Toggle back to Equal cleanly.
+    assert!(ui_activation::activate(&viewer, "training.duck.queue.mode"));
+    assert_eq!(viewer.get_duck_queue_mode_label(), "Equal");
 
     // Pause 2 of the 3 active jobs (#2 and #3): they stay in the active window as
     // PAUSED, backlog #4 stays outside, and LIVE runs solo.
@@ -2079,7 +2100,7 @@ fn multi_training_header_chips_split_view_and_cross_organism_best_showcase() {
     .unwrap();
     let helper = helper_client.handle();
     helper.queue_set_pause_after_current(true).unwrap();
-    helper.queue_set_schedule(Some(2), Some(900)).unwrap();
+    helper.queue_set_schedule(Some(2), Some(900), None).unwrap();
     helper
         .queue_enqueue(
             Some("crow-live".into()),

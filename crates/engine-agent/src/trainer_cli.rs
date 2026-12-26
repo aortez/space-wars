@@ -232,6 +232,12 @@ pub(super) enum ToggleArg {
     Off,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(super) enum QueueModeArg {
+    Equal,
+    Priority,
+}
+
 #[derive(Debug, Subcommand)]
 pub(super) enum QueueCommand {
     /// Print active, queued, and recent completed jobs on the remote trainer.
@@ -337,6 +343,9 @@ pub(super) enum QueueCommand {
         /// Wall-clock time slice in seconds per turn (mutually exclusive with `--slice-minutes`).
         #[arg(long)]
         slice_seconds: Option<u32>,
+        /// How wall-clock time is divided among active slots (`equal` round-robin or `priority` 75/25 & 50/25/rest).
+        #[arg(long, value_enum)]
+        mode: Option<QueueModeArg>,
     },
     /// Pause an individual queue job in place (skips it during rotation; yields if currently live).
     Pause { id: u64 },
@@ -1138,6 +1147,7 @@ fn run_queue_command(
             slots,
             slice_minutes,
             slice_seconds,
+            mode,
         } => {
             let slice_secs = match (slice_minutes, slice_seconds) {
                 (Some(mins), _) => Some(
@@ -1147,10 +1157,14 @@ fn run_queue_command(
                 (None, Some(secs)) => Some(secs),
                 (None, None) => None,
             };
-            let snap = if slots.is_none() && slice_secs.is_none() {
+            let schedule_mode = mode.map(|m| match m {
+                QueueModeArg::Equal => engine_agent::remote::QueueScheduleMode::Equal,
+                QueueModeArg::Priority => engine_agent::remote::QueueScheduleMode::Priority,
+            });
+            let snap = if slots.is_none() && slice_secs.is_none() && schedule_mode.is_none() {
                 handle.get_queue()?
             } else {
-                handle.queue_set_schedule(slots, slice_secs)?
+                handle.queue_set_schedule(slots, slice_secs, schedule_mode)?
             };
             (snap, OutputFormat::Table)
         }
@@ -1180,9 +1194,14 @@ fn print_queue(
             let slots = snapshot.effective_active_slots();
             let slice_secs = snapshot.effective_slice_seconds();
             let mode = if slots > 1 {
+                let mode_tag = match snapshot.schedule_mode {
+                    engine_agent::remote::QueueScheduleMode::Equal => "EQUAL",
+                    engine_agent::remote::QueueScheduleMode::Priority => "PRIORITY",
+                };
                 format!(
-                    "TOP {} · {} SLICE",
+                    "TOP {} · {} · {} SLICE",
                     slots,
+                    mode_tag,
                     format_slice_duration(slice_secs)
                 )
             } else {
@@ -1250,7 +1269,28 @@ fn print_queue(
                     stops = "-".into();
                 }
                 let mut detail_parts = Vec::new();
-                if item.status == QueueJobStatus::Running
+                if slots > 1
+                    && in_window
+                    && let Some(pct) = snapshot.share_percent_for(item.id)
+                {
+                    let budget_secs = snapshot.slice_budget_seconds_for(item.id);
+                    if item.status == QueueJobStatus::Running
+                        && snapshot.has_runnable_queued_in_window()
+                    {
+                        detail_parts.push(format!(
+                            "slice {}/{} ({})",
+                            format_slice_duration(snapshot.current_slice_elapsed_seconds),
+                            format_slice_duration(budget_secs),
+                            engine_agent::remote::format_share_percent(pct),
+                        ));
+                    } else if snapshot.runnable_in_window_count() > 1 {
+                        detail_parts.push(format!(
+                            "{} · {}",
+                            engine_agent::remote::format_share_percent(pct),
+                            format_slice_duration(budget_secs),
+                        ));
+                    }
+                } else if item.status == QueueJobStatus::Running
                     && slots > 1
                     && snapshot.has_runnable_queued_in_window()
                 {
@@ -1880,7 +1920,9 @@ mod tests {
                 "--slots",
                 "3",
                 "--slice-minutes",
-                "20"
+                "20",
+                "--mode",
+                "priority"
             ])
             .unwrap()
             .command,
@@ -1889,6 +1931,7 @@ mod tests {
                     slots: Some(3),
                     slice_minutes: Some(20),
                     slice_seconds: None,
+                    mode: Some(QueueModeArg::Priority),
                 },
                 ..
             })
@@ -1908,6 +1951,7 @@ mod tests {
                     slots: None,
                     slice_minutes: None,
                     slice_seconds: Some(45),
+                    mode: None,
                 },
                 ..
             })

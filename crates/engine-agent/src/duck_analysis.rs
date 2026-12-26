@@ -349,6 +349,9 @@ impl SensoryPathway {
                 dst.tank_extras[10..12].copy_from_slice(&src.tank_extras[10..12]);
                 dst.spaceling_extras[4..6].copy_from_slice(&src.spaceling_extras[4..6]);
                 dst.spaceling_extras[9] = src.spaceling_extras[9];
+                dst.ship_extras[..2].copy_from_slice(&src.ship_extras[..2]);
+                dst.ship_extras[4] = src.ship_extras[4];
+                dst.ship_extras[12..20].copy_from_slice(&src.ship_extras[12..20]);
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].copy_from_slice(&src.self_goal[2..27]);
@@ -357,8 +360,14 @@ impl SensoryPathway {
                 dst.tank_extras[6..10].copy_from_slice(&src.tank_extras[6..10]);
                 dst.spaceling_extras[..4].copy_from_slice(&src.spaceling_extras[..4]);
                 dst.spaceling_extras[6..9].copy_from_slice(&src.spaceling_extras[6..9]);
+                dst.ship_extras[2..4].copy_from_slice(&src.ship_extras[2..4]);
+                dst.ship_extras[5..9].copy_from_slice(&src.ship_extras[5..9]);
+                dst.ship_extras[11] = src.ship_extras[11];
             }
-            Self::PrevControls => dst.self_goal[27..31].copy_from_slice(&src.self_goal[27..31]),
+            Self::PrevControls => {
+                dst.self_goal[27..31].copy_from_slice(&src.self_goal[27..31]);
+                dst.ship_extras[9..11].copy_from_slice(&src.ship_extras[9..11]);
+            }
             Self::Cells => dst.geometry.cells.clone_from(&src.geometry.cells),
             Self::Rays => dst.geometry.rays.clone_from(&src.geometry.rays),
             Self::Nearest => dst.geometry.nearest = src.geometry.nearest,
@@ -376,6 +385,9 @@ impl SensoryPathway {
                 dst.tank_extras[10..12].fill(0.0);
                 dst.spaceling_extras[4..6].fill(0.0);
                 dst.spaceling_extras[9] = 0.0;
+                dst.ship_extras[..2].fill(0.0);
+                dst.ship_extras[4] = 0.0;
+                dst.ship_extras[12..20].fill(0.0);
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].fill(0.0);
@@ -384,8 +396,14 @@ impl SensoryPathway {
                 dst.tank_extras[6..10].fill(0.0);
                 dst.spaceling_extras[..4].fill(0.0);
                 dst.spaceling_extras[6..9].fill(0.0);
+                dst.ship_extras[2..4].fill(0.0);
+                dst.ship_extras[5..9].fill(0.0);
+                dst.ship_extras[11] = 0.0;
             }
-            Self::PrevControls => dst.self_goal[27..31].fill(0.0),
+            Self::PrevControls => {
+                dst.self_goal[27..31].fill(0.0);
+                dst.ship_extras[9..11].fill(0.0);
+            }
             Self::Cells => dst.geometry.cells.fill([0.0; 2]),
             Self::Rays => dst.geometry.rays.fill([0.0; 4]),
             Self::Nearest => dst.geometry.nearest = [0.0; 6],
@@ -400,10 +418,10 @@ impl SensoryPathway {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PathwaySensitivity {
     pub pathway: SensoryPathway,
-    /// Mean `|Δaction|` averaged across all probe observations and all 4 action heads.
+    /// Mean `|Δaction|` averaged across all probe observations and active action heads.
     pub mean_l1: f64,
-    /// Mean `|Δaction|` per action head: `[move, jump, run, dive]`.
-    pub per_action: [f64; 4],
+    /// Mean `|Δaction|` per action head (4 for ground/air/tank/NES, 6 for Ship).
+    pub per_action: Vec<f64>,
 }
 
 /// Sensory sensitivity profile across all seven pathways.
@@ -477,8 +495,8 @@ pub struct DiversityMetrics {
     pub pairs_compared: usize,
     pub weight_distance: ScalarSpread,
     pub action_disagreement: ScalarSpread,
-    /// Mean pairwise action disagreement per head: `[move, jump, run, dive]`.
-    pub action_disagreement_per_head: [f64; 4],
+    /// Mean pairwise action disagreement per action head.
+    pub action_disagreement_per_head: Vec<f64>,
     /// Pearson correlation between pairwise weight distance and phenotypic disagreement.
     pub geno_pheno_correlation: Option<f64>,
 }
@@ -503,7 +521,7 @@ pub struct DistinctPair {
     pub b_exit_rate: f64,
     pub weight_distance: f64,
     pub action_disagreement: f64,
-    pub action_disagreement_per_head: [f64; 4],
+    pub action_disagreement_per_head: Vec<f64>,
 }
 
 /// Automatically discovered archetypes among successful (or top-quartile) members.
@@ -639,7 +657,7 @@ pub struct PairwiseRunComparison {
     pub b_label: String,
     pub champion_weight_distance: Option<f64>,
     pub champion_action_disagreement: Option<f64>,
-    pub champion_action_disagreement_per_head: Option<[f64; 4]>,
+    pub champion_action_disagreement_per_head: Option<Vec<f64>>,
     pub between_population_weight_distance: Option<f64>,
     pub between_population_action_disagreement: Option<f64>,
 }
@@ -863,8 +881,12 @@ pub fn run_profiled_reference(
         }
 
         if is_decision_tick && policy != Reference::Scripted && active {
-            let output: [f32; 4] = std::array::from_fn(|_| draws.signed());
-            let (next, invalid) = CreatureAction::decode(&output, &body);
+            let mut output = [0.0_f32; spacewars_ai::c3::MAX_ACTIONS];
+            let n = body.action_width();
+            for slot in &mut output[..n] {
+                *slot = draws.signed();
+            }
+            let (next, invalid) = CreatureAction::decode(&output[..n], &body);
             action = next;
             invalid_decisions += u32::from(invalid);
         }
@@ -1408,27 +1430,33 @@ pub fn aggregate_behavior(pairs: &[[ProfiledVisit; 2]]) -> BehaviorProfile {
 pub fn analyze_sensory_sensitivity(
     genome: &C3Genome,
     probes: &[CreatureObservation],
-) -> Result<(Vec<[f32; 4]>, SensoryProfile), String> {
+) -> Result<(Vec<Vec<f32>>, SensoryProfile), String> {
     analyze_sensory_sensitivity_with_states(genome, probes, &[])
 }
 
-/// Computes raw actor outputs `[move, jump, run, dive]` on every probe
+/// Computes raw actor outputs (4 for standard profiles, 6 for Ship) on every probe
 /// `(observation, state)` pair and on-manifold permutation sensitivity across
 /// all eight pathways (including carried leaky-recurrent [`SensoryPathway::Memory`]).
 pub fn analyze_sensory_sensitivity_with_states(
     genome: &C3Genome,
     probes: &[CreatureObservation],
     probe_states: &[C3State],
-) -> Result<(Vec<[f32; 4]>, SensoryProfile), String> {
+) -> Result<(Vec<Vec<f32>>, SensoryProfile), String> {
     let neutral_state = C3State::default();
     let state_at = |i: usize| probe_states.get(i).unwrap_or(&neutral_state);
-    let raw: Vec<[f32; 4]> = probes
+    let mut action_count = genome
+        .action_count()
+        .clamp(1, spacewars_ai::c3::MAX_ACTIONS);
+    let raw: Vec<Vec<f32>> = probes
         .iter()
         .enumerate()
         .map(|(i, obs)| {
             genome
                 .infer_actions_with_state(obs, state_at(i))
-                .map(|(out, _)| out[..4].try_into().expect("four leading actions"))
+                .map(|(out, count)| {
+                    action_count = count.clamp(1, spacewars_ai::c3::MAX_ACTIONS);
+                    out[..action_count].to_vec()
+                })
                 .map_err(|e| e.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -1438,7 +1466,7 @@ pub fn analyze_sensory_sensitivity_with_states(
     let mut scratch = CreatureObservation::default();
 
     for pathway in SensoryPathway::ALL {
-        let mut head_sum = [0.0_f64; 4];
+        let mut head_sum = vec![0.0_f64; action_count];
         for (i, obs) in probes.iter().enumerate() {
             let (alt, _) = if pathway == SensoryPathway::Memory {
                 let alt_state = if m >= 2 {
@@ -1460,13 +1488,13 @@ pub fn analyze_sensory_sensitivity_with_states(
                     .infer_actions_with_state(&scratch, state_at(i))
                     .map_err(|e| e.to_string())?
             };
-            for a in 0..4 {
+            for a in 0..action_count {
                 head_sum[a] += f64::from((raw[i][a] - alt[a]).abs());
             }
         }
         let denom = m.max(1) as f64;
-        let per_action = std::array::from_fn(|a| head_sum[a] / denom);
-        let mean_l1 = per_action.iter().sum::<f64>() / 4.0;
+        let per_action: Vec<f64> = head_sum.into_iter().map(|s| s / denom).collect();
+        let mean_l1 = per_action.iter().sum::<f64>() / action_count as f64;
         pathways.push(PathwaySensitivity {
             pathway,
             mean_l1,
@@ -1479,11 +1507,16 @@ pub fn analyze_sensory_sensitivity_with_states(
 
 fn average_sensory_profiles(profiles: &[SensoryProfile]) -> SensoryProfile {
     let count = profiles.len().max(1) as f64;
+    let width = profiles
+        .first()
+        .and_then(|p| p.pathways.first())
+        .map_or(4, |pw| pw.per_action.len())
+        .max(1);
     let pathways = SensoryPathway::ALL
         .into_iter()
         .enumerate()
         .map(|(idx, pathway)| {
-            let mut per_action = [0.0_f64; 4];
+            let mut per_action = vec![0.0_f64; width];
             for profile in profiles {
                 for (dst, &val) in per_action.iter_mut().zip(&profile.pathways[idx].per_action) {
                     *dst += val;
@@ -1492,7 +1525,7 @@ fn average_sensory_profiles(profiles: &[SensoryProfile]) -> SensoryProfile {
             for slot in &mut per_action {
                 *slot /= count;
             }
-            let mean_l1 = per_action.iter().sum::<f64>() / 4.0;
+            let mean_l1 = per_action.iter().sum::<f64>() / width as f64;
             PathwaySensitivity {
                 pathway,
                 mean_l1,
@@ -1835,7 +1868,7 @@ pub fn analyze_runs_cancellable(
 
     // 5. Sensory sensitivity & raw probe actions for every unique genome needed.
     check_cancelled(cancel)?;
-    type SensoryEval = Result<(Vec<[f32; 4]>, SensoryProfile), String>;
+    type SensoryEval = Result<(Vec<Vec<f32>>, SensoryProfile), String>;
     let sensory_results: Vec<SensoryEval> = match pool {
         Some(pool) => pool.map(&genome_list, |(_, genome)| {
             check_cancelled(cancel)?;
@@ -1850,7 +1883,7 @@ pub fn analyze_runs_cancellable(
             .collect(),
     };
     check_cancelled(cancel)?;
-    let mut raw_actions_by_genome: HashMap<String, Vec<[f32; 4]>> =
+    let mut raw_actions_by_genome: HashMap<String, Vec<Vec<f32>>> =
         HashMap::with_capacity(genome_list.len());
     let mut sensory_by_genome: HashMap<String, SensoryProfile> =
         HashMap::with_capacity(genome_list.len());
@@ -2697,32 +2730,41 @@ fn summarize_population_spread(
     }
 }
 
-fn action_disagreement(a: &[[f32; 4]], b: &[[f32; 4]]) -> (f64, [f64; 4]) {
+fn action_disagreement(a: &[Vec<f32>], b: &[Vec<f32>]) -> (f64, Vec<f64>) {
     let n = a.len().min(b.len());
-    if n == 0 {
-        return (0.0, [0.0; 4]);
+    let width = a
+        .first()
+        .zip(b.first())
+        .map_or(0, |(va, vb)| va.len().min(vb.len()));
+    if n == 0 || width == 0 {
+        return (0.0, vec![0.0; width.max(4)]);
     }
-    let mut head_sum = [0.0_f64; 4];
+    let mut head_sum = vec![0.0_f64; width];
     for (va, vb) in a.iter().zip(b.iter()) {
-        for h in 0..4 {
+        for h in 0..width {
             head_sum[h] += f64::from((va[h] - vb[h]).abs());
         }
     }
-    let heads = std::array::from_fn(|h| head_sum[h] / n as f64);
-    let mean = heads.iter().sum::<f64>() / 4.0;
+    let heads: Vec<f64> = head_sum.into_iter().map(|s| s / n as f64).collect();
+    let mean = heads.iter().sum::<f64>() / width as f64;
     (mean, heads)
 }
 
 fn compute_diversity(
     genomes: &[Arc<C3Genome>],
-    raw_actions: &HashMap<String, Vec<[f32; 4]>>,
+    raw_actions: &HashMap<String, Vec<Vec<f32>>>,
 ) -> Option<DiversityMetrics> {
     if genomes.len() < 2 {
         return None;
     }
     let mut weights = Vec::new();
     let mut actions = Vec::new();
-    let mut head_sums = [0.0_f64; 4];
+    let width = raw_actions
+        .get(genomes[0].id())
+        .and_then(|v| v.first())
+        .map_or(4, Vec::len)
+        .max(1);
+    let mut head_sums = vec![0.0_f64; width];
     for i in 0..genomes.len() {
         for j in (i + 1)..genomes.len() {
             let w = genomes[i].distance(&genomes[j]);
@@ -2730,13 +2772,13 @@ fn compute_diversity(
                 action_disagreement(&raw_actions[genomes[i].id()], &raw_actions[genomes[j].id()]);
             weights.push(w);
             actions.push(a);
-            for h in 0..4 {
-                head_sums[h] += heads[h];
+            for (dst, &val) in head_sums.iter_mut().zip(&heads) {
+                *dst += val;
             }
         }
     }
     let pairs = weights.len();
-    let per_head = std::array::from_fn(|h| head_sums[h] / pairs as f64);
+    let per_head: Vec<f64> = head_sums.into_iter().map(|s| s / pairs as f64).collect();
     Some(DiversityMetrics {
         pairs_compared: pairs,
         weight_distance: scalar_spread(&weights),
@@ -2749,7 +2791,7 @@ fn compute_diversity(
 fn cross_population_distance(
     a: &[PopulationMember],
     b: &[PopulationMember],
-    raw_actions: &HashMap<String, Vec<[f32; 4]>>,
+    raw_actions: &HashMap<String, Vec<Vec<f32>>>,
 ) -> (Option<f64>, Option<f64>) {
     if a.is_empty() || b.is_empty() {
         return (None, None);
@@ -2771,7 +2813,7 @@ fn cross_population_distance(
 fn discover_archetypes(
     members: &[PopulationMember],
     behaviors: &HashMap<String, BehaviorProfile>,
-    raw_actions: &HashMap<String, Vec<[f32; 4]>>,
+    raw_actions: &HashMap<String, Vec<Vec<f32>>>,
 ) -> Option<PopulationArchetypes> {
     if members.is_empty() {
         return None;

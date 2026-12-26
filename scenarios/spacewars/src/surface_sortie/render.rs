@@ -306,15 +306,17 @@ pub(super) fn minimap_with_camera(
             sun.radius,
             RenderColor::rgb(1.0, 0.85, 0.25),
         );
-        map.push_primitive(
-            -18,
-            RenderPrimitive::Circle(RenderCircle {
-                center: render_point(sun.position),
-                radius: state.world.planets[state.pilots[player].planet].orbit_radius,
-                fill: None,
-                stroke: Some(Stroke::new(RenderColor::rgba(0.55, 0.6, 0.7, 0.45), 1.0)),
-            }),
-        );
+        if let Some(planet) = state.world.planets.get(state.pilots[player].planet) {
+            map.push_primitive(
+                -18,
+                RenderPrimitive::Circle(RenderCircle {
+                    center: render_point(sun.position),
+                    radius: planet.orbit_radius,
+                    fill: None,
+                    stroke: Some(Stroke::new(RenderColor::rgba(0.55, 0.6, 0.7, 0.45), 1.0)),
+                }),
+            );
+        }
     }
     let teams = state.world.has_teams();
     for planet in &state.world.planets {

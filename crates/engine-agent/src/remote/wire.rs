@@ -1,7 +1,7 @@
 //! Length-prefixed JSON wire protocol for attaching remote Training heads to a
 //! headless `engine-agent` Clock duck trainer.
 
-use super::queue::{QueueJobSpec, QueueSnapshot, QueueStopConditions};
+use super::queue::{QueueJobSpec, QueueScheduleMode, QueueSnapshot, QueueStopConditions};
 use crate::{
     creature_task::CreatureCase,
     duck_analysis::{AnalysisConfig, AnalysisReport},
@@ -424,14 +424,17 @@ pub enum ClientMsg {
         request_id: u64,
         pause_after_current: bool,
     },
-    /// Configure top-N active window size (`active_slots`, `1` = strict FIFO) and
-    /// wall-clock rotation quantum (`slice_seconds`).
+    /// Configure top-N active window size (`active_slots`, `1` = strict FIFO),
+    /// wall-clock rotation quantum (`slice_seconds`), and time-sharing mode
+    /// (`schedule_mode`: `equal` or `priority`).
     QueueSetSchedule {
         request_id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         active_slots: Option<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slice_seconds: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schedule_mode: Option<QueueScheduleMode>,
     },
     /// Pause or unpause an individual non-terminal job in place (`paused = true`
     /// skips it in rotation; pausing the live job yields at the generation boundary).

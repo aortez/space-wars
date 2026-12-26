@@ -7,9 +7,9 @@ use crate::{DuckActiveChipRow, DuckQueueItemRow, DuckRaceLegendRow, MainWindow};
 use engine_agent::{
     creature_task::CreatureCase,
     remote::{
-        QueueJobSpec, QueueJobStatus, QueueSnapshot, QueueStopConditions, RemoteHandle,
-        RemoteRunState, RunCardSummary, RunCatalog, continuous_progress_percent,
-        format_slice_duration,
+        QueueJobSpec, QueueJobStatus, QueueScheduleMode, QueueSnapshot, QueueStopConditions,
+        RemoteHandle, RemoteRunState, RunCardSummary, RunCatalog, continuous_progress_percent,
+        format_share_percent, format_slice_duration,
     },
     trainer::{GenerationSummary, Trainer, TrainerConfig},
 };
@@ -449,6 +449,10 @@ impl RunsDashboardState {
             .copied()
             .find(|&p| p > current)
             .unwrap_or(PRESETS[0])
+    }
+
+    pub fn next_schedule_mode(&self) -> QueueScheduleMode {
+        self.queue.schedule_mode.toggle()
     }
 
     pub fn next_slice_preset_secs(&self) -> u32 {
@@ -895,6 +899,7 @@ impl RunsDashboardState {
         let slots = self.queue.effective_active_slots();
         let slice_secs = self.queue.effective_slice_seconds();
         let slice_label = format_slice_duration(slice_secs);
+        let mode_label = self.queue.schedule_mode.label();
         let slots_label = if slots <= 1 {
             "FIFO (1)".to_string()
         } else {
@@ -905,6 +910,7 @@ impl RunsDashboardState {
         w.set_duck_queue_pause_after(self.queue.pause_after_current);
         w.set_duck_queue_active_slots(slots as i32);
         w.set_duck_queue_slots_label(slots_label.into());
+        w.set_duck_queue_mode_label(mode_label.into());
         w.set_duck_queue_slice_label(slice_label.clone().into());
         let task = QUEUE_DRAFT_TASKS[self.draft_recipe_idx % QUEUE_DRAFT_TASKS.len()];
         w.set_duck_queue_draft_recipe(task.label().into());
@@ -955,12 +961,21 @@ impl RunsDashboardState {
                 ),
                 Some(name) if has_runnable_peers => {
                     let slice_now = format_slice_duration(self.queue.current_slice_elapsed_seconds);
+                    let active_budget = running_item
+                        .as_ref()
+                        .map_or(slice_secs, |i| self.queue.slice_budget_seconds_for(i.id));
+                    let active_budget_label = format_slice_duration(active_budget);
+                    let share_str = running_item
+                        .as_ref()
+                        .and_then(|i| self.queue.share_percent_for(i.id))
+                        .map(|pct| format!(" · {}", format_share_percent(pct)))
+                        .unwrap_or_default();
                     let next_str = next_label
                         .as_deref()
                         .map(|n| format!(" · next: {n}"))
                         .unwrap_or_default();
                     format!(
-                        "Active: {name} (slice {slice_now}/{slice_label}) · Top {slots} ({runnable_in_window}/{window_len} runnable){next_str}"
+                        "Active: {name} (slice {slice_now}/{active_budget_label}{share_str}) · Top {slots} {mode_label} ({runnable_in_window}/{window_len} runnable){next_str}"
                     )
                 }
                 Some(name) => format!(
@@ -1101,7 +1116,7 @@ impl RunsDashboardState {
                 if in_active_window && !shown_active_header {
                     shown_active_header = true;
                     format!(
-                        "ACTIVE ROTATION · TOP {slots} ({runnable_in_window}/{window_len} runnable · {slice_label} slices)"
+                        "ACTIVE ROTATION · TOP {slots} {mode_label} ({runnable_in_window}/{window_len} runnable · {slice_label} avg slice)"
                     )
                 } else if !in_active_window && !shown_backlog_header {
                     shown_backlog_header = true;
@@ -1196,7 +1211,27 @@ impl RunsDashboardState {
             };
 
             let mut details = Vec::new();
-            if is_active && slots > 1 && has_runnable_peers && !is_yielding_row {
+            if slots > 1
+                && in_active_window
+                && let Some(pct) = self.queue.share_percent_for(item.id)
+            {
+                let job_budget =
+                    format_slice_duration(self.queue.slice_budget_seconds_for(item.id));
+                if is_active && has_runnable_peers && !is_yielding_row {
+                    details.push(format!(
+                        "Slice {}/{} ({})",
+                        format_slice_duration(self.queue.current_slice_elapsed_seconds),
+                        job_budget,
+                        format_share_percent(pct),
+                    ));
+                } else if runnable_in_window > 1 {
+                    details.push(format!(
+                        "{} · {} turn",
+                        format_share_percent(pct),
+                        job_budget
+                    ));
+                }
+            } else if is_active && slots > 1 && has_runnable_peers && !is_yielding_row {
                 details.push(format!(
                     "Slice {}/{}",
                     format_slice_duration(self.queue.current_slice_elapsed_seconds),

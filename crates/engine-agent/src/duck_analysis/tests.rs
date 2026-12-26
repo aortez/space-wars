@@ -661,3 +661,88 @@ fn wall_kicks_do_not_corrupt_ground_jumps_or_pure_apex_and_terminal_wall_totals_
     assert_eq!(terminal_t.wall_jumps, 2);
     assert_eq!(terminal_t.wall_slide_ticks, 5);
 }
+
+#[test]
+fn random_baselines_six_action_ship_analysis_and_seed_binding_validation() {
+    use crate::creature_task::CreatureCase;
+    use engine_common::{
+        CreatureTask, NesFallingCoursePattern, SpacewarsShipCoursePattern,
+        brain_controls::BrainBinding,
+    };
+
+    // 1. Random baselines must emit zero invalid decisions for Falling (4-slot profile with 2 active controls)
+    // and SpacewarsShip (6-slot profile).
+    let falling_case = CreatureCase::default_for_task(CreatureTask::NesFalling, 3);
+    assert_eq!(
+        falling_case.pattern(),
+        CoursePattern::NesFalling(NesFallingCoursePattern::FallingSurvive)
+    );
+    let falling_visit = duck_recipe::run_reference(falling_case, Reference::Random, false).unwrap();
+    assert_eq!(falling_visit.invalid_decisions, 0);
+    let falling_prof = run_profiled_reference(falling_case, Reference::Random, None).unwrap();
+    assert_eq!(falling_prof.visit.invalid_decisions, 0);
+
+    let ship_case = CreatureCase::default_for_task(CreatureTask::SpacewarsShip, 5);
+    assert_eq!(
+        ship_case.pattern(),
+        CoursePattern::SpacewarsShip(SpacewarsShipCoursePattern::ShipFlight)
+    );
+    let ship_visit = duck_recipe::run_reference(ship_case, Reference::Random, false).unwrap();
+    assert_eq!(ship_visit.invalid_decisions, 0);
+    let ship_prof = run_profiled_reference(ship_case, Reference::Random, Some(10)).unwrap();
+    assert_eq!(ship_prof.visit.invalid_decisions, 0);
+    assert!(!ship_prof.observations.is_empty());
+
+    // 2. Ship sensitivity & disagreement must carry all 6 action heads (including Cannon & Laser)
+    // and reflect perturbations to ship_extras (Goal weapon-target & PrevControls cannon/laser).
+    let ship_a = C3Genome::random_for_binding(7, 0, BrainBinding::ship());
+    let ship_b = C3Genome::random_for_binding(7, 1, BrainBinding::ship());
+    let mut obs_a = ship_prof.observations[0].clone();
+    let mut obs_b = ship_prof.observations[0].clone();
+    obs_a.ship_extras[14] = 1.0; // weapons_free
+    obs_a.ship_extras[15] = 0.7; // fire_pos.x
+    obs_a.ship_extras[9] = 1.0; // prev cannon
+    obs_b.ship_extras[14] = 0.0;
+    obs_b.ship_extras[15] = -0.6;
+    obs_b.ship_extras[10] = 1.0; // prev laser
+    let probes = vec![obs_a, obs_b];
+
+    let (raw_a, prof_a) = analyze_sensory_sensitivity(&ship_a, &probes).unwrap();
+    let (raw_b, _) = analyze_sensory_sensitivity(&ship_b, &probes).unwrap();
+    assert_eq!(raw_a[0].len(), 6);
+    assert_eq!(raw_b[0].len(), 6);
+    for entry in &prof_a.pathways {
+        assert_eq!(entry.per_action.len(), 6);
+    }
+    let goal_sens = prof_a.get(SensoryPathway::Goal).unwrap();
+    assert!(
+        goal_sens.per_action[4] > 0.0 && goal_sens.per_action[5] > 0.0,
+        "Goal sensitivity must include Ship cannon/laser heads: {:?}",
+        goal_sens.per_action
+    );
+    let prev_sens = prof_a.get(SensoryPathway::PrevControls).unwrap();
+    assert!(
+        prev_sens.mean_l1 > 0.0,
+        "PrevControls sensitivity must perturb Ship previous cannon/laser slots"
+    );
+    let (mean_d, heads_d) = action_disagreement(&raw_a, &raw_b);
+    assert_eq!(heads_d.len(), 6);
+    assert!(mean_d > 0.0);
+
+    // 3. Trainer::seeded must reject incompatible cross-species seed genomes before touching disk.
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("bad-seed-ship");
+    let crow_seed = C3Genome::random_for_binding(1, 0, BrainBinding::crow());
+    let err = Trainer::seeded(
+        TrainerConfig::spacewars_ship(),
+        run_dir.clone(),
+        vec![crow_seed],
+    )
+    .err()
+    .expect("incompatible Crow seed must be rejected for SpacewarsShip");
+    assert!(err.contains("incompatible"), "unexpected error: {err}");
+    assert!(
+        !run_dir.join("checkpoint.json").exists(),
+        "rejected seed must not create a checkpoint on disk"
+    );
+}

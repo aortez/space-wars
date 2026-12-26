@@ -228,14 +228,14 @@ component ManagerItemCard inherits Rectangle {
                     primary: root.item.is-selected;
                     enabled: root.item.can-open;
                     tip: root.item.is-selected ? "Currently displayed on the main screen" : "Open this run on the main screen to view its live replay and charts";
-                    selected: root.row-index < 6 && root.focus-index == 99 + root.row-index;
+                    selected: root.focus-index == 1000 + root.row-index * 10 + 0;
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.open-clicked(); }
                 }
                 if root.item.can-pin-best: RunsActionButton {
                     width: 42px; height: 24px; text: "Best";
                     tip: "Pin this run's champion to the Right (Best) replay pane";
-                    selected: root.row-index < 6 && root.focus-index == 121 + root.row-index;
+                    selected: root.focus-index == 1000 + root.row-index * 10 + 1;
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.pin-best-clicked(); }
                 }
@@ -245,7 +245,7 @@ component ManagerItemCard inherits Rectangle {
                     show-dot: root.item.race-slot >= 0;
                     accent-dot: root.item.race-color;
                     tip: "Add or remove this run from the Overlay Race comparison chart";
-                    selected: root.row-index < 6 && root.focus-index == 54 + root.row-index;
+                    selected: root.focus-index == 1000 + root.row-index * 10 + 2;
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.race-clicked(); }
                 }
@@ -254,7 +254,7 @@ component ManagerItemCard inherits Rectangle {
                     text: root.item.compare-role == 1 ? "A ✓" : root.item.compare-role == 2 ? "Vs A" : "Cmp";
                     primary: root.item.compare-role > 0;
                     tip: root.item.compare-role == 1 ? "Selected as Champion A — pick another run to compare side by side" : root.item.compare-role == 2 ? "Race this champion side by side against Champion A on the same course" : "Pick as Champion A to compare against another run on the same course";
-                    selected: root.row-index < 6 && root.focus-index == 60 + root.row-index;
+                    selected: root.focus-index == 1000 + root.row-index * 10 + 3;
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.compare-clicked(); }
                 }
@@ -263,7 +263,7 @@ component ManagerItemCard inherits Rectangle {
                     text: root.item.resume-label != "" ? root.item.resume-label : "Resume";
                     primary: true;
                     tip: "Re-queue this run from its saved checkpoint to continue or extend training";
-                    selected: root.row-index < 6 && root.focus-index == 48 + root.row-index;
+                    selected: root.focus-index == 1000 + root.row-index * 10 + 4;
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.resume-clicked(); }
                 }
@@ -289,7 +289,7 @@ component ManagerItemCard inherits Rectangle {
                     text: root.item.is-paused ? (root.compact ? "▶" : "Resume") : (root.compact ? "‖" : "Pause");
                     primary: root.item.is-paused;
                     tip: root.item.is-paused ? "Resume this job in its rotation slot" : "Pause this job in place (skips it in rotation without pulling backlog in)";
-                    selected: root.row-index < 6 && root.focus-index == 108 + root.row-index;
+                    selected: root.focus-index == 1000 + root.row-index * 10 + 5;
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.toggle-pause(); }
                 }
@@ -297,7 +297,7 @@ component ManagerItemCard inherits Rectangle {
                     width: 26px; height: 24px; text: "↑";
                     enabled: root.item.can-move-up;
                     tip: "Move this job one slot earlier (above divider enters Active Rotation)";
-                    selected: root.row-index < 6 && root.focus-index == 79 + root.row-index;
+                    selected: root.focus-index == 1000 + root.row-index * 10 + 6;
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.move-up(); }
                 }
@@ -305,7 +305,7 @@ component ManagerItemCard inherits Rectangle {
                     width: 26px; height: 24px; text: "↓";
                     enabled: root.item.can-move-down;
                     tip: "Move this job one slot later (below divider moves to Waiting Backlog)";
-                    selected: root.row-index < 6 && root.focus-index == 85 + root.row-index;
+                    selected: root.focus-index == 1000 + root.row-index * 10 + 7;
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.move-down(); }
                 }
@@ -315,7 +315,7 @@ component ManagerItemCard inherits Rectangle {
                     warn: root.item.end-armed;
                     enabled: root.item.can-remove;
                     tip: root.item.is-active ? "End this active job after its current generation (click twice to confirm)" : "Remove this job from the queue";
-                    selected: root.row-index < 6 && root.focus-index == 91 + root.row-index;
+                    selected: root.focus-index == 1000 + root.row-index * 10 + 8;
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.remove-clicked(); }
                 }
@@ -362,6 +362,7 @@ export component DuckRunsPanel inherits Rectangle {
     in property <bool> queue-pause-after: false;
     in property <int> queue-active-slots: 1;
     in property <string> queue-slots-label: "FIFO (1)";
+    in property <string> queue-mode-label: "Equal";
     in property <string> queue-slice-label: "15m";
     in property <string> queue-summary;
     in property <[DuckQueueItemRow]> queue-items;
@@ -391,6 +392,7 @@ export component DuckRunsPanel inherits Rectangle {
     callback queue-switch-now();
     callback queue-toggle-pause-after();
     callback queue-cycle-slots();
+    callback queue-cycle-mode();
     callback queue-cycle-slice();
     callback queue-clear();
     callback queue-move-up(int);
@@ -414,27 +416,8 @@ export component DuckRunsPanel inherits Rectangle {
     private property <length> scroll-w: self.width - 8px;
 
     changed focus-index => {
-        if ((root.focus-index >= 48 && root.focus-index <= 65)
-            || (root.focus-index >= 79 && root.focus-index <= 126
-                && root.focus-index != 97
-                && root.focus-index != 98
-                && root.focus-index != 105
-                && root.focus-index != 106
-                && root.focus-index != 107
-                && root.focus-index != 114
-                && root.focus-index != 115
-                && root.focus-index != 116
-                && !(root.focus-index >= 117 && root.focus-index <= 120)))
-        {
-            let idx = root.focus-index >= 121 ? root.focus-index - 121
-                : root.focus-index >= 108 ? root.focus-index - 108
-                : root.focus-index >= 99 ? root.focus-index - 99
-                : root.focus-index >= 91 ? root.focus-index - 91
-                : root.focus-index >= 85 ? root.focus-index - 85
-                : root.focus-index >= 79 ? root.focus-index - 79
-                : root.focus-index >= 60 ? root.focus-index - 60
-                : root.focus-index >= 54 ? root.focus-index - 54
-                : root.focus-index - 48;
+        if (root.focus-index >= 1000) {
+            let idx = Math.floor((root.focus-index - 1000) / 10);
             let approx-row-h = 84px;
             let top = idx * approx-row-h;
             let bot = top + approx-row-h;
@@ -620,7 +603,7 @@ export component DuckRunsPanel inherits Rectangle {
                     text: root.queue-yielding
                         ? "Queue · Switching after current gen"
                         : root.queue-active-slots > 1
-                            ? ("Time-Slice · Top " + root.queue-active-slots + " · " + root.queue-slice-label)
+                            ? ("Time-Slice · Top " + root.queue-active-slots + " · " + root.queue-mode-label + " · " + root.queue-slice-label)
                             : !root.queue-has-active && root.queue-count > 0
                                 ? "FIFO Queue · Ready to start"
                                 : root.queue-pause-after
@@ -640,10 +623,20 @@ export component DuckRunsPanel inherits Rectangle {
                     activated => { root.queue-cycle-slots(); }
                 }
                 if root.queue-active-slots > 1: RunsActionButton {
+                    width: root.wide ? 82px : 66px; height: 24px;
+                    text: root.queue-mode-label + " ›";
+                    primary: root.queue-mode-label == "Priority";
+                    enabled: root.queue-can-edit;
+                    tip: "Toggle time-slice weighting: Equal (even turns) vs Priority (100% alone; 75/25 for 2; 50/25/rest split for 3+)";
+                    selected: root.focus-index == 129;
+                    hovered-tip(t) => { root.hovered-tip(t); }
+                    activated => { root.queue-cycle-mode(); }
+                }
+                if root.queue-active-slots > 1: RunsActionButton {
                     width: root.wide ? 86px : 64px; height: 24px;
                     text: (root.wide ? "Slice " : "") + root.queue-slice-label + " ›";
                     enabled: root.queue-can-edit;
-                    tip: "Cycle wall-clock time slice per turn across active jobs (5m, 10m, 15m, 30m, 60m)";
+                    tip: "Cycle average wall-clock slice per turn (5m, 10m, 15m, 30m, 60m)";
                     selected: root.focus-index == 107;
                     hovered-tip(t) => { root.hovered-tip(t); }
                     activated => { root.queue-cycle-slice(); }

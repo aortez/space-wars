@@ -895,7 +895,9 @@ impl Client {
 
     pub(super) fn cycle_seed(&self, w: &MainWindow, direction: i32) {
         let mut view = self.view.borrow_mut();
-        let choices = view.seed_choices();
+        let target_task =
+            task_for_recipe(w.get_training_recipe()).unwrap_or(CreatureTask::ClockDuck);
+        let choices = view.seed_choices(target_task);
         let idx = choices
             .iter()
             .position(|c| c == &view.seed_choice)
@@ -921,7 +923,9 @@ impl Client {
 
     pub(super) fn sync_seed_label(&self, w: &MainWindow) {
         let mut view = self.view.borrow_mut();
-        let choices = view.seed_choices();
+        let target_task =
+            task_for_recipe(w.get_training_recipe()).unwrap_or(CreatureTask::ClockDuck);
+        let choices = view.seed_choices(target_task);
         if !choices.contains(&view.seed_choice) {
             view.seed_choice = SeedChoice::Fresh;
         }
@@ -1416,7 +1420,16 @@ impl Client {
                     return Err("Not connected to remote trainer".into());
                 };
                 let next_slots = view.runs_dash.next_slot_preset();
-                let snap = handle.queue_set_schedule(Some(next_slots), None)?;
+                let snap = handle.queue_set_schedule(Some(next_slots), None, None)?;
+                view.runs_dash.set_remote_queue(snap);
+                view.runs_dash.publish(w);
+            }
+            "training.duck.queue.mode" => {
+                let Some(handle) = view.remote.as_ref().map(|r| r.handle.clone()) else {
+                    return Err("Not connected to remote trainer".into());
+                };
+                let next_mode = view.runs_dash.next_schedule_mode();
+                let snap = handle.queue_set_schedule(None, None, Some(next_mode))?;
                 view.runs_dash.set_remote_queue(snap);
                 view.runs_dash.publish(w);
             }
@@ -1425,7 +1438,7 @@ impl Client {
                     return Err("Not connected to remote trainer".into());
                 };
                 let next_slice = view.runs_dash.next_slice_preset_secs();
-                let snap = handle.queue_set_schedule(None, Some(next_slice))?;
+                let snap = handle.queue_set_schedule(None, Some(next_slice), None)?;
                 view.runs_dash.set_remote_queue(snap);
                 view.runs_dash.publish(w);
             }
@@ -1765,10 +1778,21 @@ impl View {
             error: String::new(),
         }
     }
-    fn seed_choices(&self) -> Vec<SeedChoice> {
+    fn seed_choices(&self, target_task: CreatureTask) -> Vec<SeedChoice> {
+        let target_body = target_task.body_profile();
+        let compatible = |task: CreatureTask| {
+            engine_agent::creature_task::binding_for_task(task)
+                .bind(&target_body)
+                .is_ok()
+        };
         let mut choices = vec![SeedChoice::Fresh];
         if let Some(remote) = &self.remote {
-            for run in remote.available_runs.iter().take(6) {
+            for run in remote
+                .available_runs
+                .iter()
+                .filter(|run| compatible(run.task))
+                .take(6)
+            {
                 let label = short_label(&run.name);
                 choices.push(SeedChoice::RemoteRun {
                     run_name: run.name.clone(),
@@ -1789,6 +1813,7 @@ impl View {
         let mut dirs: Vec<(PathBuf, u32)> = Vec::new();
         if let Some(active_dir) = self.source.as_ref().and_then(RunSource::local_dir)
             && let Ok(probe) = Trainer::probe_run(active_dir)
+            && compatible(probe.config.task)
         {
             dirs.push((active_dir.to_path_buf(), probe.completed));
         }
@@ -1801,6 +1826,9 @@ impl View {
                         return None;
                     }
                     let probe = Trainer::probe_run(&path).ok()?;
+                    if !compatible(probe.config.task) {
+                        return None;
+                    }
                     let mtime = std::fs::metadata(path.join("checkpoint.json"))
                         .and_then(|m| m.modified())
                         .unwrap_or(std::time::UNIX_EPOCH);

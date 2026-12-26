@@ -734,6 +734,16 @@ impl Trainer {
         if seeds.len() > config.population {
             return Err("More starting genomes than population slots".into());
         }
+        let body = config.task.body_profile();
+        for (slot, seed) in seeds.iter().enumerate() {
+            seed.binding().bind(&body).map_err(|err| {
+                format!(
+                    "Seed genome #{slot} ('{}') is incompatible with task '{}': {err}",
+                    seed.id(),
+                    config.task.slug(),
+                )
+            })?;
+        }
         let owner = store::lock_run(&dir)?;
         if dir.join(store::MANIFEST).exists() {
             return Err("Run already exists; resume it or choose a new directory".into());

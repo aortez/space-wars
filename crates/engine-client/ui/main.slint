@@ -1135,6 +1135,7 @@ export component MainWindow inherits Window {
     in property <bool> duck-queue-pause-after: false;
     in property <int> duck-queue-active-slots: 1;
     in property <string> duck-queue-slots-label: "FIFO (1)";
+    in property <string> duck-queue-mode-label: "Equal";
     in property <string> duck-queue-slice-label: "15m";
     in property <string> duck-queue-summary;
     in property <[DuckQueueItemRow]> duck-queue-items;
@@ -4718,6 +4719,7 @@ export component MainWindow inherits Window {
             queue-pause-after: root.duck-queue-pause-after;
             queue-active-slots: root.duck-queue-active-slots;
             queue-slots-label: root.duck-queue-slots-label;
+            queue-mode-label: root.duck-queue-mode-label;
             queue-slice-label: root.duck-queue-slice-label;
             queue-summary: root.duck-queue-summary;
             queue-items: root.duck-queue-items;
@@ -4746,6 +4748,7 @@ export component MainWindow inherits Window {
             queue-switch-now => { root.training-command("training.duck.queue.switch_now"); }
             queue-toggle-pause-after => { root.training-command("training.duck.queue.pause_after"); }
             queue-cycle-slots => { root.training-command("training.duck.queue.slots"); }
+            queue-cycle-mode => { root.training-command("training.duck.queue.mode"); }
             queue-cycle-slice => { root.training-command("training.duck.queue.slice"); }
             queue-clear => { root.training-command("training.duck.queue.clear"); }
             queue-move-up(idx) => { root.duck-queue-move-up(idx); }

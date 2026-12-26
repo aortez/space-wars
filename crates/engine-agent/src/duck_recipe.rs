@@ -970,7 +970,7 @@ pub fn run_reference(
     );
     run(episode, case, Some(policy), capture, |_| {
         let mut output = [0.0_f32; spacewars_ai::c3::MAX_ACTIONS];
-        let n = body.controls.len();
+        let n = body.action_width();
         for slot in &mut output[..n] {
             *slot = draws.signed();
         }

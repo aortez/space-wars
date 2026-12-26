@@ -1090,14 +1090,14 @@ pub(crate) fn inventory(window: &MainWindow) -> Vec<UiControl> {
     controls
 }
 
-pub(crate) fn selected_id(window: &MainWindow) -> &'static str {
+pub(crate) fn selected_id(window: &MainWindow) -> std::borrow::Cow<'static, str> {
     if window.get_training_history() {
-        return crate::training_history::selected_id(window);
+        return std::borrow::Cow::Borrowed(crate::training_history::selected_id(window));
     }
     if window.get_duck_job() && !window.get_training_setup() {
         return crate::duck_training::selected_id(window);
     }
-    if window.get_training_setup() {
+    let id = if window.get_training_setup() {
         match window.get_training_focus() {
             0 => "training.recipe.next",
             1 => "training.population.next",
@@ -1139,7 +1139,8 @@ pub(crate) fn selected_id(window: &MainWindow) -> &'static str {
             11 if window.get_training_host_picker_visible() => "training.host.next",
             _ => "training.back",
         }
-    }
+    };
+    std::borrow::Cow::Borrowed(id)
 }
 
 pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
@@ -1233,7 +1234,7 @@ pub(crate) fn handle_action(window: &MainWindow, action: UiAction) {
         UiAction::Left | UiAction::Right => {
             move_focus(if action == UiAction::Left { -1 } else { 1 })
         }
-        UiAction::Confirm => window.invoke_training_command(selected_id(window).into()),
+        UiAction::Confirm => window.invoke_training_command(selected_id(window).as_ref().into()),
         UiAction::Back | UiAction::Controls => {
             window.invoke_training_command("training.back".into())
         }
