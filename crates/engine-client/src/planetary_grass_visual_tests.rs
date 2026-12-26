@@ -36,7 +36,7 @@ fn close_up(state: &SurfaceSortieState) -> RenderFrame {
 }
 
 #[test]
-fn planetary_grass_tracks_the_rotating_bed_and_loses_excavated_shoots() {
+fn planetary_grass_tracks_the_rotating_bed_and_releases_excavated_shoots() {
     let output = std::env::var_os("SPACEWARS_GRASS_ARTIFACTS").map(std::path::PathBuf::from);
     if let Some(dir) = &output {
         std::fs::create_dir_all(dir).unwrap();
@@ -96,7 +96,15 @@ fn planetary_grass_tracks_the_rotating_bed_and_loses_excavated_shoots() {
     }
     assert_eq!(green[0], 0);
     assert!(green[..4].windows(2).all(|p| p[0] < p[1]), "{green:?}");
-    assert!(green[4] > 0 && green[4] < green[3], "{green:?}");
+    assert!(green[4].abs_diff(green[3]) < 200, "{green:?}");
+    let cut = state.grass_observation().unwrap();
+    assert_eq!(
+        cut.tissues
+            .iter()
+            .filter(|t| t.support.is_none() && t.role == engine_core::plants::Role::Shoot)
+            .count(),
+        3
+    );
 }
 
 #[test]
@@ -173,4 +181,63 @@ fn grass_color_tracks_the_same_sunlight_as_growth() {
         }
     }
     assert_eq!(seen, [true, false, true]);
+}
+
+#[test]
+fn split_bed_keeps_the_rooted_banks_and_withers_the_free_shoot() {
+    let frames = std::env::var_os("SPACEWARS_CLIPPING_FRAMES").map(std::path::PathBuf::from);
+    if let Some(dir) = &frames {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut game = SurfaceSortieScenario::init_grass_fixture(1, None).unwrap();
+    let step = |s: &mut SurfaceSortieState| {
+        SurfaceSortieScenario::step(s, &[], Duration::from_nanos(16_666_667));
+    };
+    for _ in 0..1800 {
+        step(&mut game);
+    }
+    let mut views = Vec::new();
+    let mut index = 0;
+    for tick in 0..=190 * 60 {
+        if tick == 1 {
+            game.split_grass_bed().unwrap();
+        }
+        if tick != 0 {
+            step(&mut game);
+        }
+        let snapshot = matches!(tick, 0 | 60 | 7200 | 11400);
+        if !snapshot && (frames.is_none() || (tick > 120 && tick % 30 != 0)) {
+            continue;
+        }
+        let o = game.grass_observation().unwrap();
+        let p = o.position - o.up * 0.55;
+        let camera = Camera2::new(RenderPoint::new(p.x, p.y), 5.4);
+        let mut frame = SurfaceSortieScenario::player_frame_with_camera(&game, 0, camera, None);
+        orient(&mut frame, o.up);
+        let image = raster(&frame, Viewport::new(960., 540.));
+        if snapshot {
+            views.push((o.contacts, o.clippings, o.retired));
+            assert_eq!(o, game.grass_observation().unwrap());
+        }
+        if let Some(dir) = &frames {
+            let health = o
+                .tissues
+                .iter()
+                .filter(|t| t.support.is_none())
+                .map(|t| t.health)
+                .min()
+                .unwrap_or(0);
+            write_png(&dir.join(format!("split-{index:03}.png")), &image);
+            println!(
+                "split {index} {tick} {} {} {} {} {health}",
+                o.contacts, o.clippings, o.landed, o.retired
+            );
+            index += 1;
+        }
+    }
+    assert_eq!(views[0], (7, 0, 0));
+    assert_eq!(views[1].0, 6);
+    assert!(views[1].1 > 0 && views[2].1 > 0);
+    assert_eq!(views[3].1, 0);
+    assert!(views[3].2 > 0 && views[3].0 >= 6);
 }

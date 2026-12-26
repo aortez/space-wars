@@ -76,6 +76,8 @@ pub(super) struct TerrainState {
     pending: Vec<PendingEdit>,
     pending_blasts: Vec<(PhysicsId, RadialImpulse)>,
     pub loose: Option<LooseTerrain>,
+    /// Only present across the material commit of a planted scene.
+    pub plant_transfers: Option<engine_rapier::grass::transfer::Transfers>,
     pub rejected_releases: u64,
     /// Diagnostic snapshot only; it cannot affect future simulation decisions.
     pub last_capacity_rejection: Option<engine_rapier::terrain::ReleaseCapacity>,
@@ -114,6 +116,7 @@ impl Default for TerrainState {
             pending: Vec::new(),
             pending_blasts: Vec::new(),
             loose: None,
+            plant_transfers: None,
             rejected_releases: 0,
             last_capacity_rejection: None,
             next_fragment: FRAGMENT_ID_BASE,
@@ -532,7 +535,12 @@ pub(super) fn commit(state: &mut SpacewarsState) {
             });
         }
         for piece in detached {
+            let offset = piece.parent_offset;
+            let body = state.terrain.next_fragment;
             insert_fragment(state, piece, motion, center);
+            if let Some(track) = &mut state.terrain.plant_transfers {
+                track.fragment(id, offset, &state.terrain.fragments[&body]);
+            }
         }
     }
     #[cfg(feature = "ccd-diagnostics")]
@@ -554,6 +562,19 @@ pub(super) fn commit(state: &mut SpacewarsState) {
     drop(impacts_span);
     #[cfg(feature = "ccd-diagnostics")]
     let deposits_span = step_diagnostics::Scope::new("terrain.deposits");
+    // A deposit can fill a just-mined hole in this same step. That new
+    // cell cannot inherit the old material's roots.
+    if let Some(mut trace) = state.terrain.plant_transfers.take() {
+        trace.0.retain(|sample| {
+            sample.loose
+                || state
+                    .terrain
+                    .field(sample.body)
+                    .and_then(|f| f.local_to_cell(sample.local).and_then(|c| f.cell(c)))
+                    .is_some_and(|c| c.material == sample.material)
+        });
+        state.terrain.plant_transfers = Some(trace);
+    }
     loose::commit_deposits(state);
     fracture::settle(state);
     #[cfg(feature = "ccd-diagnostics")]

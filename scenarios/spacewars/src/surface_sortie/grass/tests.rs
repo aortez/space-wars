@@ -163,7 +163,11 @@ fn pause_clone_and_excavation_reconcile_before_further_intake() {
         assert_eq!(cut.tick, 20);
         assert_eq!(cut.contacts, 6);
         assert!(cut.detached > 0);
-        assert!(cut.tissues.iter().all(|t| t.cell != cut.origin));
+        assert!(
+            cut.tissues
+                .iter()
+                .all(|t| t.cell != cut.origin || t.support.is_none())
+        );
         assert_eq!(
             copy.planet_terrain(0).unwrap().cell(origin(copy)),
             Some(Cell::VOID)
@@ -286,7 +290,7 @@ fn damaged_soil_keeps_identity_and_quantity_through_release_and_deposit() {
             sample.cell
         );
         assert!(game.world.terrain.mined_ore_sites.is_empty());
-        assert_eq!(game.grass_observation().unwrap().contacts, 0);
+        assert_eq!(game.grass_observation().unwrap().contacts, 1);
     }
 }
 
@@ -373,9 +377,12 @@ fn changing_soil_to_rock_or_replacing_the_body_cannot_revive_the_patch() {
     let after = state.grass_observation().unwrap();
     assert_eq!(after.detached, 2);
     assert_eq!(after.stale_support, 0);
-    assert!(after.tissues.is_empty());
+    assert_eq!(after.crushed, 1);
+    assert_eq!(after.tissues.len(), 1);
+    assert!(after.tissues[0].support.is_none());
     advance(&mut state, 119);
     assert_eq!(state.grass_observation().unwrap().offered, [0; 3]);
 }
 
 mod sunlight;
+mod transfer;

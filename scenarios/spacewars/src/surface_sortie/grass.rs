@@ -14,7 +14,13 @@ use engine_rapier::{
 use engine_terrain::{CellCoord, MaterialId, Terrain, TerrainError};
 use terrain::{ORE, ROCK, SOIL};
 
+mod clipping;
 mod draw;
+mod physiology;
+mod transfer;
+use clipping::Clipping;
+pub use clipping::Pose;
+use transfer::field;
 mod sunlight;
 pub use sunlight::{ShootLight, SunStatus, Sunlight};
 #[cfg(test)]
@@ -153,7 +159,13 @@ pub(super) struct Bed {
     plants: Plants,
     sunlight: Option<Sunlight>,
     availability: [u16; 2],
-    revision: u64,
+    poses: BTreeMap<u64, Pose>,
+    clips: Vec<Clipping>,
+    cleanup: plants::grass::transfer::Cleanup,
+    crushed: usize,
+    crush_loss: plants::Resources,
+    severed: usize,
+    retired: usize,
     rejected_sites: usize,
     rejected_growth: usize,
     detached: usize,
@@ -161,17 +173,7 @@ pub(super) struct Bed {
 }
 
 fn uptake(world: &SpacewarsState, availability: [u16; 2]) -> Option<RootUptake<'_>> {
-    let planet = world.terrain.planets.get(&0)?;
-    Some(RootUptake {
-        world: &world.physics.world,
-        assembly: &planet.assembly,
-        terrain: &planet.field,
-        geometry: &planet.geometry,
-        dirt: SOIL.id,
-        rates: [1000; 2],
-        availability,
-        tick_ms: 1000,
-    })
+    field(world, physics::planet_entity(0).value(), availability)
 }
 
 fn position(roots: &RootUptake<'_>, cell: [i32; 2]) -> Vec2 {
@@ -216,7 +218,13 @@ impl Environment for Habitat<'_> {
             roots: self.0,
             physiology: self.0,
         };
-        if !ground.space_available(cell, role, size) {
+        let above_crop = role == Role::Shoot
+            && self
+                .0
+                .terrain
+                .cell(CellCoord::new(cell[0], cell[1]))
+                .is_none();
+        if !above_crop && !ground.space_available(cell, role, size) {
             return false;
         }
         let body = self.0.assembly.body();
@@ -266,108 +274,25 @@ impl Bed {
         grass
             .plant(&mut plants, &Habitat(&roots, None))
             .map_err(|_| TerrainError("grass seed rejected by the habitat"))?;
-        Ok(Self {
+        let mut bed = Self {
             grass,
             plants,
             sunlight: None,
             availability,
-            revision: roots.terrain.revision(),
+            poses: BTreeMap::new(),
+            clips: Vec::with_capacity(MAX_TISSUES),
+            cleanup: Default::default(),
+            crush_loss: [0; 3],
+            crushed: 0,
+            severed: 0,
+            retired: 0,
             rejected_sites,
             rejected_growth: 0,
             detached: 0,
             stale_support: 0,
-        })
-    }
-
-    pub(super) fn advance(&mut self, world: &SpacewarsState) {
-        let Some(roots) = uptake(world, self.availability)
-            .filter(|r| r.support_valid(Some(self.grass.support), self.grass.origin))
-        else {
-            self.sunlight = None;
-            self.stale_support += 1;
-            self.detach(None);
-            return;
         };
-        if roots.terrain.revision() != self.revision {
-            self.revision = roots.terrain.revision();
-            self.detach(Some(&roots));
-        }
-        if !world.tick.is_multiple_of(TICKS_PER_SECOND) {
-            return;
-        }
-        let before = self.plants.observe();
-        let light = self
-            .sunlight
-            .insert(Sunlight::measure(world, &roots, &before.tissues));
-        // Admission errors cannot earn energy or masquerade as a real night.
-        if matches!(
-            light.status,
-            SunStatus::Capacity | SunStatus::InvalidGeometry
-        ) {
-            return;
-        }
-        let env = Habitat(&roots, Some(light));
-        let plan = if let Some(up) = biological_up(world, &roots, self.grass.origin) {
-            self.grass.up = up;
-            self.grass.plan(&before, &env)
-        } else {
-            plants::Plan::default()
-        };
-        self.rejected_growth += plan
-            .decisions
-            .iter()
-            .filter(|d| d.limit == plants::Limit::Space)
-            .count();
-        self.plants
-            .tick(before.tick, false, 1, &plan.intents, &env)
-            .expect("one bounded grass update");
-    }
-
-    // Only connected tissue with a live attachment stays on this body.
-    // A fragment gets no duplicate reserves. Moving a plant to it is #301.
-    fn detach(&mut self, roots: Option<&RootUptake<'_>>) {
-        let o = self.plants.observe();
-        let mut valid = BTreeSet::new();
-        let mut attached = BTreeSet::new();
-        if let Some(roots) = roots {
-            let env = GrassEnvironment {
-                roots,
-                physiology: roots,
-            };
-            for t in &o.tissues {
-                if env.space_available(t.cell, t.role, t.size) {
-                    valid.insert(t.id);
-                    if t.role == Role::Root {
-                        attached.insert(t.id);
-                    }
-                }
-            }
-            // Connections are bounded by the tissue ceiling.
-            loop {
-                let n = attached.len();
-                for &(a, b) in &o.connections {
-                    if valid.contains(&a)
-                        && valid.contains(&b)
-                        && (attached.contains(&a) || attached.contains(&b))
-                    {
-                        attached.extend([a, b]);
-                    }
-                }
-                if attached.len() == n {
-                    break;
-                }
-            }
-        }
-        let lost: Vec<_> = o
-            .tissues
-            .iter()
-            .map(|t| t.id)
-            .filter(|id| !attached.contains(id))
-            .collect();
-        if !lost.is_empty() {
-            self.plants.remove_many(&lost).unwrap();
-            self.detached += lost.len();
-        }
+        bed.refresh_poses(world);
+        Ok(bed)
     }
 }
 
@@ -381,6 +306,14 @@ pub struct GrassObservation {
     pub sunlight: Option<Sunlight>,
     pub energy: u64,
     pub contacts: usize,
+    pub connections: Vec<(u64, u64)>,
+    pub clippings: usize,
+    pub landed: usize,
+    pub retired: usize,
+    pub severed: usize,
+    pub crushed: usize,
+    pub crush_loss: plants::Resources,
+    pub loss: plants::Resources,
     pub offered: plants::Resources,
     pub accepted: plants::Resources,
     pub growth: plants::Resources,
@@ -397,6 +330,9 @@ pub struct GrassTissue {
     pub role: Role,
     pub size: u16,
     pub health: u16,
+    pub pose: Pose,
+    pub support: Option<u64>,
+    pub shortage_seconds: u32,
     pub shade_seconds: u32,
     pub stores: plants::Resources,
 }
@@ -431,16 +367,27 @@ impl SurfaceSortieState {
                     role: t.role,
                     size: t.size,
                     health: t.health,
+                    pose: bed.poses[&t.id],
+                    support: t.support.map(|s| s.body),
+                    shortage_seconds: t.shortage_ticks,
                     shade_seconds: t.shade_ticks,
                     stores: t.stores,
                 })
                 .collect(),
             sunlight: bed.sunlight.clone(),
             energy: o.ledger.intake[2],
+            connections: o.connections.clone(),
+            clippings: bed.clips.len(),
+            landed: bed.clips.iter().filter(|c| c.landed()).count(),
+            retired: bed.retired,
+            severed: bed.severed,
+            crushed: bed.crushed,
+            crush_loss: bed.crush_loss,
+            loss: o.ledger.loss,
             contacts: o
                 .tissues
                 .iter()
-                .filter(|t| roots.contact(t) == engine_rapier::root_uptake::ContactReason::Eligible)
+                .filter(|t| transfer::exposure(&self.world, t, bed.availability).dirt_contact)
                 .count(),
             offered: totals(true),
             accepted: totals(false),
@@ -451,9 +398,7 @@ impl SurfaceSortieState {
             stale_support: bed.stale_support,
         })
     }
-}
 
-impl SurfaceSortieState {
     /// Excavate the original root and its neighbors at the next terrain
     /// boundary. Only the controlled fixture accepts this diagnostic action.
     pub fn cut_grass_bed(&mut self) -> Result<(), TerrainError> {
@@ -469,5 +414,30 @@ impl SurfaceSortieState {
                 mode: engine_terrain::EditMode::Remove,
             },
         )
+    }
+
+    /// Isolate three columns of the fixture on a free chunk. The center
+    /// column is excavated and the opposite bank stays on the planet.
+    pub fn split_grass_bed(&mut self) -> Result<(), TerrainError> {
+        let bed = self.grass.as_ref().ok_or(TerrainError("no grass bed"))?;
+        let [x, y] = bed.grass.origin;
+        let site = Site {
+            origin: CellCoord::new(x, y),
+            up: bed.grass.up,
+        };
+        for ((a, b), (c, d)) in [((0, 0), (0, -2)), ((0, -2), (4, -2)), ((4, -2), (4, 1))] {
+            self.world.queue_planet_edit(
+                0,
+                engine_terrain::TerrainEdit {
+                    brush: engine_terrain::Brush::Capsule {
+                        start: site.cell(a, b),
+                        end: site.cell(c, d),
+                        radius: 0,
+                    },
+                    mode: engine_terrain::EditMode::Remove,
+                },
+            )?;
+        }
+        Ok(())
     }
 }

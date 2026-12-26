@@ -3,15 +3,7 @@ use super::*;
 use engine_common::RenderLine;
 
 impl Bed {
-    pub(in crate::surface_sortie) fn draw(&self, world: &SpacewarsState, frame: &mut RenderFrame) {
-        let Some(roots) = uptake(world, self.availability)
-            .filter(|r| r.support_valid(Some(self.grass.support), self.grass.origin))
-        else {
-            return;
-        };
-        let motion = roots.world.motion(roots.assembly.body()).unwrap();
-        let up = vector(self.grass.up).rotate_radians(motion.angle);
-        let right = Vec2::new(up.y, -up.x);
+    pub(in crate::surface_sortie) fn draw(&self, frame: &mut RenderFrame) {
         let o = self.plants.observe();
         let layer = PLANET_LAYER + 1;
         let fiber = RenderColor::rgb(0.94, 0.73, 0.39);
@@ -27,7 +19,9 @@ impl Bed {
         };
         // Draw the paid links up to the surface, never up the blade itself.
         let joint = |t: &Tissue| {
-            let p = position(&roots, t.cell);
+            let Pose {
+                position: p, up, ..
+            } = self.poses[&t.id];
             if t.role == Role::Shoot {
                 p - up * 0.5
             } else {
@@ -39,6 +33,8 @@ impl Bed {
             strand(joint(by_id[&a]), joint(by_id[&b]), 2.0);
         }
         for t in &o.tissues {
+            let up = self.poses[&t.id].up;
+            let right = Vec2::new(up.y, -up.x);
             if t.role == Role::Root {
                 let p = joint(t);
                 for side in [-1., 1.] {
@@ -49,6 +45,8 @@ impl Bed {
             }
         }
         for t in &o.tissues {
+            let up = self.poses[&t.id].up;
+            let right = Vec2::new(up.y, -up.x);
             let p = joint(t);
             if t.role != Role::Shoot {
                 frame.push_primitive(
@@ -62,7 +60,8 @@ impl Bed {
                 continue;
             }
             // Show paid development as length and a stable lean per shoot.
-            let h = 0.34 + 0.18 * f32::from(t.size);
+            let vigor = f32::from(t.health) * 0.01;
+            let h = (0.34 + 0.18 * f32::from(t.size)) * (0.25 + 0.75 * vigor);
             let lean = (t.id % 7) as f32 * 0.025 - 0.075;
             for (offset, length, color) in [
                 (-0.38, 0.61, RenderColor::rgb(0.15, 0.59, 0.30)),
@@ -75,13 +74,16 @@ impl Bed {
                 let y = length * h;
                 // Show the last physiological sample, independent of camera
                 // and renderer. A shaded blade is still alive.
-                let fill = if t.health < 50 {
-                    fiber
-                } else if t.shade_ticks > 0 {
+                let color = if t.shade_ticks > 0 {
                     RenderColor::rgb(0.25 * color.r, 0.55 * color.g, 0.75 * color.b + 0.18)
                 } else {
                     color
                 };
+                let fill = RenderColor::rgb(
+                    color.r * vigor + 0.69 * (1. - vigor),
+                    color.g * vigor + 0.41 * (1. - vigor),
+                    color.b * vigor + 0.12 * (1. - vigor),
+                );
                 frame.push_primitive(
                     layer,
                     RenderPrimitive::Polygon(RenderPolygon::filled(

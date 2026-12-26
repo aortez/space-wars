@@ -641,7 +641,12 @@ impl Plants {
         if size == 0 || size > self.config.max_size {
             return Err(Rejection::Invalid);
         }
-        if self.tissues.values().any(|t| t.cell == cell) || !env.space_available(cell, role, size) {
+        if self
+            .tissues
+            .values()
+            .any(|t| t.cell == cell && t.support == support)
+            || !env.space_available(cell, role, size)
+        {
             return Err(Rejection::Space);
         }
         if !env.support_valid(support, cell) {
@@ -803,6 +808,9 @@ impl Plants {
                 let p = self.tissues.get(&parent).ok_or(Rejection::Invalid)?.clone();
                 if p.health == 0 {
                     return Err(Rejection::Dead);
+                }
+                if p.policy == grass::POLICY && p.support != support {
+                    return Err(Rejection::Support);
                 }
                 let distance = (i64::from(p.cell[0]) - i64::from(cell[0])).abs()
                     + (i64::from(p.cell[1]) - i64::from(cell[1])).abs();

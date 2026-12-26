@@ -75,6 +75,8 @@ pub(super) struct SettlingState {
 pub struct DepositCommit {
     pub body: BodyId,
     pub retired_grains: Vec<PhysicsId>,
+    /// Packed destination for each retired grain, in the same order.
+    pub cells: Vec<engine_terrain::CellCoord>,
     pub dirty_chunks: Vec<ChunkId>,
     pub rebuilt_chunks: usize,
 }
@@ -362,11 +364,12 @@ impl LooseTerrain {
                 self.settling.remove(id);
             }
             self.deposited_cells += retired_grains.len() as u64;
-            self.disturb(body, field.terrain, plan.changed);
+            self.disturb(body, field.terrain, plan.changed.iter().copied());
             retired.extend(accepted);
             commits.push(DepositCommit {
                 body,
                 retired_grains,
+                cells: plan.changed,
                 dirty_chunks,
                 rebuilt_chunks,
             });

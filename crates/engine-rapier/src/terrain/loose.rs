@@ -216,6 +216,9 @@ pub struct TerrainBodyMut<'a> {
 
 #[derive(Debug)]
 pub struct ReleaseCommit {
+    /// Parent-local centers in insertion order, fragments first, then grains.
+    /// Empty unless the host tracks material samples.
+    pub parent_offsets: Vec<Vec2>,
     /// The caller registers these as ordinary terrain fields, so subsequent
     /// mining/impacts and scenario support rules use its existing field registry.
     pub fragments: Vec<TerrainFragment>,
@@ -263,6 +266,7 @@ pub struct MaterialQuantity {
 
 #[derive(Debug, Clone)]
 pub struct LooseTerrain {
+    track_origins: bool,
     grain_rotation: GrainRotation,
     config: LooseTerrainConfig,
     grains: Vec<TerrainGrain>,
@@ -294,6 +298,7 @@ impl LooseTerrain {
             return Err(TerrainError("invalid loose material configuration"));
         }
         Ok(Self {
+            track_origins: false,
             grain_rotation: GrainRotation::default(),
             config,
             grains: Vec::new(),
@@ -308,6 +313,10 @@ impl LooseTerrain {
             impact: impact::ImpactState::default(),
         })
     }
+    pub fn track_release_origins(&mut self, enabled: bool) {
+        self.track_origins = enabled;
+    }
+
     pub fn set_grain_rotation(&mut self, rotation: GrainRotation) {
         self.grain_rotation = rotation;
     }
@@ -476,6 +485,15 @@ impl LooseTerrain {
         } else {
             Vec::new()
         };
+        let parent_offsets = if self.track_origins {
+            plan.detached
+                .iter()
+                .map(|p| p.parent_offset)
+                .chain(plan.grains.iter().map(|g| g.parent_offset))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut fragments = Vec::new();
         let mut grains = Vec::new();
         let mut id = *next_id;
@@ -534,6 +552,7 @@ impl LooseTerrain {
         *next_id = end;
         self.disturb(source.assembly.body(), source.terrain, disturbed);
         Ok(ReleaseCommit {
+            parent_offsets,
             fragments,
             dirty_chunks,
             rebuilt_chunks,

@@ -4,7 +4,7 @@ use super::*;
 use engine_core::lighting::{FULL_SUN, LightingError, Visibility};
 use engine_rapier::{plant_light, world::MAX_LIGHT_COLLIDERS};
 
-// Reserved for lightweight tissue on this fixture's single support. Physical
+// Reserved for lightweight tissue on this fixture across all supports. Physical
 // colliders retain their own entity, role and part identities.
 pub(super) const GRASS_NAMESPACE: u64 = 0x4752_4153_5300_0001;
 
@@ -51,7 +51,7 @@ impl Sunlight {
 
     pub(super) fn measure(
         world: &SpacewarsState,
-        roots: &RootUptake<'_>,
+        poses: &BTreeMap<u64, Pose>,
         tissues: &[Tissue],
     ) -> Self {
         let mut light = Self {
@@ -74,7 +74,7 @@ impl Sunlight {
             return light;
         }
         light.sun = Some(sun.position);
-        light.status = match light.sample(sun, roots, tissues) {
+        light.status = match light.sample(sun, world, poses, tissues) {
             Ok(()) => SunStatus::Sampled,
             Err(LightingError::Capacity) => SunStatus::Capacity,
             Err(_) => SunStatus::InvalidGeometry,
@@ -85,17 +85,23 @@ impl Sunlight {
     fn sample(
         &mut self,
         sun: SunState,
-        roots: &RootUptake<'_>,
+        world: &SpacewarsState,
+        poses: &BTreeMap<u64, Pose>,
         tissues: &[Tissue],
     ) -> Result<(), LightingError> {
         if tissues.len() > MAX_TISSUES
-            || roots.world.collider_count() > MAX_LIGHT_COLLIDERS
-            || roots.world.body_count() > MAX_LIGHT_COLLIDERS
+            || world.physics.world.collider_count() > MAX_LIGHT_COLLIDERS
+            || world.physics.world.body_count() > MAX_LIGHT_COLLIDERS
         {
             return Err(LightingError::Capacity);
         }
-        let disks = plant_light::footprints(roots, tissues, GRASS_NAMESPACE)?;
-        let geometry = roots.world.query_snapshot();
+        let disks: Vec<_> = tissues
+            .iter()
+            .filter_map(|t| {
+                plant_light::footprint_at(poses[&t.id].position, 1.0, t, GRASS_NAMESPACE)
+            })
+            .collect();
+        let geometry = world.physics.world.query_snapshot();
         let visibility = geometry.lighting_visibility(&disks, &[])?;
         let mut samples = Vec::new();
         for shoot in tissues
