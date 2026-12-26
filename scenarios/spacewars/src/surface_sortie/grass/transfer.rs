@@ -191,7 +191,7 @@ impl Bed {
             self.detached += group.len();
             self.clips.push(Clipping::new(group));
         }
-        debug_assert!(self.clips.len() <= MAX_TISSUES);
+        debug_assert!(self.clips.len() <= before.config.max_tissues);
     }
 
     pub(super) fn refresh_poses(&mut self, world: &SpacewarsState) {
@@ -202,7 +202,6 @@ impl Bed {
             let body = physics::primary_body(PhysicsId::new(s.body));
             let local = local_position(world, s, t.cell);
             let motion = physics.motion(body).expect("reconciled grass support");
-            let position = motion.position + local.rotate_radians(motion.angle);
             // A new shoot can grow on a different face after a fragment
             // rolls. Its own parent link records that local direction.
             let up = if t.role == Role::Shoot {
@@ -211,10 +210,25 @@ impl Bed {
                     .find(|(_, b)| *b == t.id)
                     .and_then(|(a, _)| o.tissues.iter().find(|p| p.id == *a))
                     .map(|p| [t.cell[0] - p.cell[0], t.cell[1] - p.cell[1]])
-                    .unwrap_or(self.grass.up)
+                    .unwrap_or(self.policies[&t.organism].up)
             } else {
-                self.grass.up
+                self.policies[&t.organism].up
             };
+            // An interpolated planet's actual rim can pass through either
+            // half of a cell. Light, hits and drawing share this same foot.
+            let local = if t.role == Role::Shoot
+                && let Some(r) = field(world, s.body, self.availability)
+                && let Some((foot, _)) = r.geometry.project_source_surface(
+                    r.terrain,
+                    CellCoord::new(t.cell[0] - up[0], t.cell[1] - up[1]),
+                    local - vector(up) * 0.5,
+                    vector(up),
+                ) {
+                foot + vector(up) * 0.5
+            } else {
+                local
+            };
+            let position = motion.position + local.rotate_radians(motion.angle);
             self.poses.insert(
                 t.id,
                 Pose {

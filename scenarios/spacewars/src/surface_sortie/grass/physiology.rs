@@ -74,9 +74,12 @@ impl Bed {
             return;
         }
         let before = self.plants.observe();
-        let light = self
-            .sunlight
-            .insert(Sunlight::measure(world, &self.poses, &before.tissues));
+        let light = self.sunlight.insert(Sunlight::measure(
+            world,
+            &self.poses,
+            &before.tissues,
+            before.config.max_tissues,
+        ));
         // Rejecting a light batch supplies no energy. The cost of staying
         // alive and the cleanup clock still advance through heavy debris.
         let allow_growth = !matches!(
@@ -95,18 +98,18 @@ impl Bed {
             .tissues
             .iter()
             .filter(|t| t.health > 0 && t.role == Role::Root)
-            .filter_map(|t| Some((t.support?, t.cell)))
-            .filter(|(s, _)| seen.insert(s.body))
+            .filter_map(|t| Some((t.support?, t.cell, t.organism)))
+            .filter(|(s, _, _)| seen.insert(s.body))
             .collect();
-        // Rotate first choice while retaining the patch-wide one-intent cap.
+        // Rotate first choice while retaining the world-wide one-intent cap.
         for i in 0..roots.len() {
             if !allow_growth {
                 break;
             }
-            let (support, cell) = roots[(before.tick as usize + i) % roots.len()];
-            let mut policy = self.grass.clone();
-            policy.support = support;
-            if support != self.grass.support {
+            let (support, cell, organism) = roots[(before.tick as usize + i) % roots.len()];
+            let mut policy = self.policies[&organism].clone();
+            if support != policy.support {
+                policy.support = support;
                 policy.origin = cell;
             }
             if let Some(r) = field(world, support.body, self.availability) {
@@ -120,7 +123,12 @@ impl Bed {
             self.rejected_growth += plan
                 .decisions
                 .iter()
-                .filter(|d| d.limit == plants::Limit::Space)
+                .filter(|d| {
+                    matches!(
+                        d.limit,
+                        plants::Limit::Space | plants::Limit::Population | plants::Limit::Work
+                    )
+                })
                 .count();
             if !plan.intents.is_empty() {
                 break;
@@ -129,6 +137,14 @@ impl Bed {
         self.plants
             .tick(before.tick, false, 1, &plan.intents, &env)
             .expect("one bounded grass update");
+        self.rejected_growth += self
+            .plants
+            .observe()
+            .ledger
+            .results
+            .iter()
+            .filter(|result| result.is_err())
+            .count();
         let expired = self.cleanup.advance(&mut self.plants);
         self.retired += expired.len();
         for id in expired {

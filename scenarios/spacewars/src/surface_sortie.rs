@@ -276,6 +276,7 @@ pub struct SurfaceSortieState {
     surface_forces: surface_forces::SurfaceForces,
     mining: Option<material::SurfaceMining>,
     grass: Option<Box<grass::Bed>>,
+    planting: Option<Box<grass::MatchPlanting>>,
     damage: impact::SurfaceDamageState,
     asteroids: asteroids::AsteroidPressure,
     round: Option<match_rules::MatchRound>,
@@ -525,6 +526,8 @@ pub struct SurfaceSessionObservation {
     pub terrain: Vec<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grass: Option<grass::GrassObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planting: Option<grass::MatchPlanting>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round: Option<match_rules::MatchObservation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1390,6 +1393,7 @@ impl Scenario for SurfaceSortieScenario {
                     .collect(),
                 terrain: terrain::observation(&state.world).payload,
                 grass: state.grass_observation(),
+                planting: state.match_planting().cloned(),
                 round: state.match_observation(),
                 surface_forces: state.surface_force_observations(),
                 base_events: state.base_events().to_vec(),
@@ -1478,6 +1482,7 @@ impl SurfaceSortieScenario {
             surface_forces: Default::default(),
             mining: None,
             grass: None,
+            planting: None,
             damage: impact::SurfaceDamageState::default(),
             asteroids: asteroids::AsteroidPressure::default(),
             round: None,
@@ -1550,6 +1555,7 @@ impl SurfaceSortieScenario {
             surface_forces: Default::default(),
             mining: None,
             grass: None,
+            planting: None,
             damage: impact::SurfaceDamageState::default(),
             asteroids: asteroids::AsteroidPressure::default(),
             round: None,

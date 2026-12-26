@@ -146,6 +146,17 @@ fn edge(line: Segment, a: Point, b: Point, low: f64, high: f64) -> Option<f64> {
 }
 fn clip(shape: &dyn Shape, line: Segment, mut low: f64, mut high: f64) -> Option<f64> {
     if let Some(shape) = shape.as_compound() {
+        // Skip entire terrain chunks before dispatching their children.
+        // Expand the f32 bounds before testing the untrimmed f64 segment.
+        let bounds = shape.local_aabb();
+        let pad = Vector::splat(ENDPOINT_TOLERANCE);
+        rectangle(
+            line,
+            (bounds.mins - pad).into(),
+            (bounds.maxs + pad).into(),
+            0.,
+            1.,
+        )?;
         return shape
             .shapes()
             .iter()

@@ -12,6 +12,8 @@ pub struct MatchSettings {
     pub starfield: Starfield,
     /// Seed air profiles when a normal Spacewars match starts.
     pub atmospheres: bool,
+    /// Establish sparse grass beds when a new material match is built.
+    pub plants: bool,
     /// How players begin a Spacewars match (in ships or stranded on foot with a Field Foundry).
     pub start: MatchStart,
 }
@@ -22,6 +24,7 @@ impl Default for MatchSettings {
             time_limit_seconds: 600,
             starfield: Starfield::default(),
             atmospheres: true,
+            plants: false,
             start: MatchStart::default(),
         }
     }
@@ -92,8 +95,15 @@ fn match_sky_defaults_for_older_settings_and_round_trips() {
     let old: MatchSettings = toml::from_str("time_limit_seconds = 60").unwrap();
     assert_eq!(old.starfield, Starfield::Normal);
     assert!(old.atmospheres);
+    assert!(!old.plants);
+    assert!(!MatchSettings::default().plants);
+    assert_eq!(
+        old,
+        toml::from_str("time_limit_seconds = 60\nplants = false").unwrap()
+    );
     assert_eq!(old.start, MatchStart::Ships);
-    let planetary: MatchSettings = toml::from_str("start = 'planetary'").unwrap();
+    let planetary: MatchSettings = toml::from_str("start = 'planetary'\nplants = true").unwrap();
+    assert!(planetary.plants);
     assert_eq!(planetary.start, MatchStart::Planetary);
     assert_eq!(
         toml::from_str::<MatchSettings>(&toml::to_string(&planetary).unwrap())

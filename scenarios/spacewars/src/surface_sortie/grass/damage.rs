@@ -72,7 +72,7 @@ impl Bed {
             Box::new(Damage {
                 stats: GrassDamage::default(),
                 material: TissueIntegrity::new(TABLE, &self.plants).unwrap(),
-                blades: Vec::with_capacity(MAX_TISSUES),
+                blades: Vec::with_capacity(self.policies.len() * MAX_TISSUES),
             })
         });
         damage.material.sync(&self.plants).unwrap();

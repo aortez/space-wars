@@ -25,7 +25,7 @@ fn noon() -> SurfaceSortieState {
 }
 
 fn origin(state: &SurfaceSortieState) -> CellCoord {
-    let [x, y] = state.grass.as_ref().unwrap().grass.origin;
+    let [x, y] = state.grass.as_ref().unwrap().primary().origin;
     CellCoord::new(x, y)
 }
 
@@ -327,7 +327,7 @@ fn obstruction_rejects_the_whole_site_and_also_blocks_new_shoots() {
         center + edge.rotate_radians(angle),
         0.2,
     );
-    assert!(!site.fits(&raw.world, &field));
+    assert!(!site.fits(&raw.world, 0, &field));
     block(&mut raw.world, 90002, center, 80.);
     assert!(choose_site(&raw.world, &field).is_err());
     assert_eq!(initial, field.hash());
@@ -385,5 +385,6 @@ fn changing_soil_to_rock_or_replacing_the_body_cannot_revive_the_patch() {
 }
 
 mod damage_tests;
+mod matches;
 mod sunlight;
 mod transfer;

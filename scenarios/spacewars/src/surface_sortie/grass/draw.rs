@@ -1,9 +1,9 @@
-//! Cross-section of the fixture. Render only tissue that actually grew.
+//! Show surface shoots in play and the full cross-section in the fixture.
 use super::*;
 use engine_common::RenderLine;
 
 impl Bed {
-    pub(in crate::surface_sortie) fn draw(&self, frame: &mut RenderFrame) {
+    pub(in crate::surface_sortie) fn draw(&self, frame: &mut RenderFrame, cross_section: bool) {
         let o = self.plants.observe();
         let layer = PLANET_LAYER + 1;
         let fiber = RenderColor::rgb(0.94, 0.73, 0.39);
@@ -28,23 +28,28 @@ impl Bed {
                 p
             }
         };
-        let by_id: BTreeMap<_, _> = o.tissues.iter().map(|t| (t.id, t)).collect();
-        for (a, b) in o.connections {
-            strand(joint(by_id[&a]), joint(by_id[&b]), 2.0);
-        }
-        for t in &o.tissues {
-            let up = self.poses[&t.id].up;
-            let right = Vec2::new(up.y, -up.x);
-            if t.role == Role::Root {
-                let p = joint(t);
-                for side in [-1., 1.] {
-                    let fork = p + right * (side * 0.21) - up * 0.18;
-                    strand(p, fork, 1.5);
-                    strand(fork, fork + right * (side * 0.09) - up * 0.2, 1.);
+        if cross_section {
+            let by_id: BTreeMap<_, _> = o.tissues.iter().map(|t| (t.id, t)).collect();
+            for (a, b) in o.connections {
+                strand(joint(by_id[&a]), joint(by_id[&b]), 2.0);
+            }
+            for t in &o.tissues {
+                let up = self.poses[&t.id].up;
+                let right = Vec2::new(up.y, -up.x);
+                if t.role == Role::Root {
+                    let p = joint(t);
+                    for side in [-1., 1.] {
+                        let fork = p + right * (side * 0.21) - up * 0.18;
+                        strand(p, fork, 1.5);
+                        strand(fork, fork + right * (side * 0.09) - up * 0.2, 1.);
+                    }
                 }
             }
         }
         for t in &o.tissues {
+            if !cross_section && t.role != Role::Shoot {
+                continue;
+            }
             let up = self.poses[&t.id].up;
             let right = Vec2::new(up.y, -up.x);
             let p = joint(t);

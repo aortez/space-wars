@@ -27,6 +27,17 @@ unchanged. See the [flight tests](design/spacewars-atmospheres.md) for examples.
 Choose **Off** to remove both drag and glow from the next match. You can
 replay the same world with the same terrain and lakes either way.
 
+**Options → Plants (next match)** defaults to **Off**. Choose **On** and
+start a match to find small patches of grass on up to two planets. Look near
+the ground for three green tufts growing together. Grass spreads in sunlight,
+turns blue-green in shade and browns as it dies. You can crush it with a
+tank, shoot it or dig out the soil beneath it. Claiming a planet leaves the
+[grass and its roots](plants.md#grass-in-material-matches-303) in place.
+
+A restart or rematch applies the saved choice and starts the same world
+afresh. New Match picks a new seed. You can leave **Dirt physics** off
+and still grow grass.
+
 **Settings → Start** defaults to **Ships** (the normal match). Choose
 **Planetary** (or launch `--scenario spacewars-planetary`) to begin every
 player on foot atop an unbolted **Field Foundry** on their own orbiting

@@ -482,3 +482,49 @@ fn cached_chunk_bounds_follow_surface_geometry_and_edits() {
         assert!(geometry.chunks().iter().all(|c| c.local_bounds().is_none()));
     }
 }
+
+#[test]
+fn registering_material_preserves_the_field_and_rejects_redefinition() {
+    let rock = Material {
+        id: MaterialId(2),
+        hardness: 100,
+    };
+    let soil = Material {
+        id: MaterialId(1),
+        hardness: 60,
+    };
+    let mut field = Terrain::generate(3, 3, 1., vec![rock], |_| rock.id).unwrap();
+    let before = field.cells().to_vec();
+    field.register_material(soil).unwrap();
+    let hash = field.hash();
+    field.register_material(soil).unwrap();
+    assert!(
+        field
+            .register_material(Material {
+                id: rock.id,
+                ..soil
+            })
+            .is_err()
+    );
+    assert!(
+        field
+            .register_material(Material {
+                id: MaterialId::VOID,
+                ..soil
+            })
+            .is_err()
+    );
+    assert_eq!(field.hash(), hash);
+    assert_eq!(field.cells(), before);
+    assert_eq!(field.revision(), 0);
+    assert_eq!(
+        field
+            .replace_material(&[CellCoord::new(1, 1)], soil.id)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        field.cell(CellCoord::new(1, 1)).unwrap().durability,
+        soil.hardness
+    );
+}

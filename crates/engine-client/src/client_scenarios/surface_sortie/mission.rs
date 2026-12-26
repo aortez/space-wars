@@ -767,7 +767,7 @@ fn create_match_for(
     if settings.spacewars_match.atmospheres {
         state.enable_seeded_atmospheres(seed);
     }
-    let scenario = with_seats(
+    let mut scenario = with_seats(
         state,
         seed,
         settings,
@@ -775,6 +775,9 @@ fn create_match_for(
         true,
         registration,
     );
+    if settings.spacewars_match.plants {
+        scenario.sortie.state.enable_match_plants();
+    }
     if mode == ScenarioStartMode::Live && worker::requested() {
         let worker =
             worker::MatchWorkerClientScenario::spawn(scenario, viewport).map_err(|error| {
@@ -1031,6 +1034,35 @@ impl ClientScenario for MaterialMissionClientScenario {
         } else {
             String::new()
         };
+        if is_material_match_registration(self.registration.id) {
+            use std::fmt::Write;
+            if let Some(setup) = self.sortie.state.match_planting() {
+                let _ = write!(
+                    start_line,
+                    "\nmatch_plants=on\nplant_hash={:016x}\nplant_policy={:016x}\nplant_patches={}\nplant_skipped={:?}\nplant_rejected_sites={}",
+                    setup.hash,
+                    setup.policy,
+                    setup.patches.len(),
+                    setup.skipped_planets,
+                    setup.rejected_sites,
+                );
+                if let Some(grass) = self.sortie.state.grass_observation() {
+                    let _ = write!(
+                        start_line,
+                        "\nplant_tick={}\nplant_tissues={}\nplant_rejected_growth={}\nplant_retired={}\nplant_crushed={}\nplant_rejected_contacts={}\nplant_rejected_rays={}",
+                        grass.tick,
+                        grass.tissues.len(),
+                        grass.rejected_growth,
+                        grass.retired,
+                        grass.crushed,
+                        grass.damage.rejected_contacts,
+                        grass.damage.rejected_rays,
+                    );
+                }
+            } else {
+                start_line.push_str("\nmatch_plants=off");
+            }
+        }
         for seat in 0..self.pilots.len() {
             if let Some(launcher) = self.planetary_launchers[seat] {
                 start_line.push_str(&format!(
@@ -2020,6 +2052,64 @@ mod tests {
         let client = client.as_any();
         let client = client.downcast_ref::<MaterialMissionClientScenario>();
         &client.unwrap().sortie.state
+    }
+
+    #[test]
+    fn plants_apply_only_when_a_material_match_is_created() {
+        let mut settings = Settings::default();
+        let start = |registration: &'static ScenarioRegistration, seed, settings: &Settings| {
+            registration
+                .create(
+                    seed,
+                    settings,
+                    Viewport::new(800.0, 480.0),
+                    ScenarioStartMode::Normal,
+                )
+                .unwrap()
+        };
+        let plain = start(&MATCH_REGISTRATION, 7, &settings);
+        assert!(plain.runtime_diagnostics().contains("match_plants=off"));
+        assert!(match_state(&*plain).grass_observation().is_none());
+        settings.spacewars_match.plants = true;
+        let mut planted = start(&MATCH_REGISTRATION, 7, &settings);
+        let initial = match_state(&*planted).grass_observation().unwrap();
+        let sites = match_state(&*planted).match_planting().unwrap().clone();
+        assert_eq!(sites.patches.len(), 2);
+        assert_eq!(
+            match_state(&*plain).planets(),
+            match_state(&*planted).planets()
+        );
+        assert_eq!(
+            match_state(&*plain).wet_planet_indices(),
+            match_state(&*planted).wet_planet_indices()
+        );
+        for _ in 0..60 {
+            planted.step(&[], Duration::from_nanos(16_666_667));
+        }
+        let rematch = start(&MATCH_REGISTRATION, 7, &settings);
+        assert_eq!(match_state(&*rematch).match_planting(), Some(&sites));
+        assert_eq!(match_state(&*rematch).grass_observation(), Some(initial));
+        let other = start(&MATCH_REGISTRATION, 42, &settings);
+        assert_ne!(
+            match_state(&*other).match_planting().unwrap().patches,
+            sites.patches
+        );
+        let planetary = start(&PLANETARY_REGISTRATION, 7, &settings);
+        assert!(match_state(&*planetary).grass_observation().is_some());
+        let mut lab_settings = settings.clone();
+        lab_settings.spacewars.player_1_controller = RuleBot;
+        let lab = start(&TANK_CONTROL_REGISTRATION, 7, &lab_settings);
+        assert!(!lab.runtime_diagnostics().contains("match_plants"));
+        assert!(match_state(&*lab).match_planting().is_none());
+
+        settings.spacewars_match.plants = false;
+        assert!(planted.runtime_diagnostics().contains("match_plants=on"));
+        assert!(planted.runtime_diagnostics().contains("plant_tick=1"));
+        let reset = start(&MATCH_REGISTRATION, 7, &settings);
+        let viewport = Viewport::new(800., 480.);
+        assert_eq!(reset.render_frames(viewport), plain.render_frames(viewport));
+        assert!(match_state(&*reset).match_planting().is_none());
+        assert!(match_state(&*reset).grass_observation().is_none());
     }
 
     #[test]

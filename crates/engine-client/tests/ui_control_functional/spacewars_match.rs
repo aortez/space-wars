@@ -505,6 +505,14 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
         state = harness.press_guarded(UiAction::Left, &state);
         assert_eq!(control_value(&state, air), Some("Off"));
         harness.capture_screenshot("atmospheres-next-match.png");
+        let plants = "launcher.settings.match.plants.next";
+        assert_eq!(control_value(&state, plants), Some("Off"));
+        state = harness.press_guarded(UiAction::Down, &state);
+        state = harness.press_guarded(UiAction::Down, &state);
+        assert_eq!(selected_control(&state), "launcher.settings.match.plants");
+        state = harness.press_guarded(UiAction::Right, &state);
+        assert_eq!(control_value(&state, plants), Some("On"));
+        harness.capture_screenshot("plants-next-match.png");
         let choices: Vec<_> = state
             .controls
             .iter()
@@ -523,6 +531,7 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
         let check_off = |harness: &mut FunctionalHarness| {
             let status = performance::wait_status(harness, |s| s.contains_key("match_atmospheres"));
             assert_eq!(status["match_atmospheres"], "off");
+            assert_eq!(status["match_plants"], "on");
             assert!(!status.contains_key("planet_atmospheres"));
         };
         check_off(harness);

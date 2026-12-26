@@ -143,7 +143,7 @@ pub(super) fn frame_with_storage(
         }
     }
     if let Some(bed) = &state.grass {
-        bed.draw(&mut frame);
+        bed.draw(&mut frame, state.planting.is_none());
     }
     terrain::render_loose(&mut frame, &state.world, view);
     // `viewport` is an optional culling rect only (`None` renders the unculled

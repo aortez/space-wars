@@ -1,0 +1,262 @@
+//! Sparse grass v1. This pass runs once, after starting actors, water and
+//! structures are in place. It has its own random stream and never moves them.
+use super::*;
+
+pub(super) const PATCH_LIMIT: usize = 2;
+const SPARSE_V1: u64 = 0x5350_4152_5345_0001;
+const FACES: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const OFFSETS: usize = 25;
+const DEPTH: i32 = 2;
+
+/// The initial endowment, independent of subsequent intake, spending or loss.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct InitialPatch {
+    pub planet: usize,
+    pub origin: [i32; 2],
+    pub up: [i32; 2],
+    pub reserves: plants::Resources,
+    pub sizes: [u64; 6],
+    pub terrain_hash: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MatchPlanting {
+    pub patches: Vec<InitialPatch>,
+    pub skipped_planets: Vec<usize>,
+    pub rejected_sites: usize,
+    pub policy: u64,
+    pub hash: u64,
+}
+
+impl MatchPlanting {
+    fn fingerprint(&self, seed: u64) -> u64 {
+        // The absent option keeps the old observation byte-for-byte.
+        let mut hash = 0xcbf29ce484222325_u64;
+        let mut add = |value: u64| {
+            for b in value.to_le_bytes() {
+                hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
+            }
+        };
+        for value in [
+            SPARSE_V1,
+            seed,
+            self.policy,
+            plants::grass::physiology().identity,
+            PATCH_LIMIT as u64,
+            MAX_TISSUES as u64,
+            HALF_WIDTH as u64,
+            DEPTH as u64,
+            u64::from(SOIL.id.0),
+            u64::from(SOIL.hardness),
+            self.patches.len() as u64,
+        ] {
+            add(value);
+        }
+        for patch in &self.patches {
+            add(patch.planet as u64);
+            add(patch.terrain_hash);
+            for v in patch.origin.into_iter().chain(patch.up) {
+                add(v as u64);
+            }
+            for v in patch.reserves.into_iter().chain(patch.sizes) {
+                add(v);
+            }
+        }
+        hash
+    }
+}
+
+// Three root/shoot pairs joined by two runners. Health is 100 and each
+// unit of size brings six units of each reserve, once, at world creation.
+fn established(up: [i32; 2]) -> plants::Established {
+    let [x, y] = up;
+    let tissue = |role, size: u16, across: i32, height: i32| plants::EstablishedTissue {
+        role,
+        size,
+        cell: [across * y + height * x, -across * x + height * y],
+        health: 100,
+        stores: [6 * u64::from(size); 3],
+        development: [0; 3],
+        invested: [0; 3],
+        shade_ticks: 0,
+        shortage_ticks: 0,
+        bare_ticks: 0,
+        allocation: 0,
+    };
+    plants::Established {
+        policy: plants::grass::POLICY,
+        age: 0,
+        tissues: vec![
+            tissue(Role::Root, 2, 0, 0),
+            tissue(Role::Shoot, 2, 0, 1),
+            tissue(Role::Runner, 1, 1, 0),
+            tissue(Role::Root, 2, 1, -1),
+            tissue(Role::Shoot, 2, 1, 1),
+            tissue(Role::Runner, 1, -1, 0),
+            tissue(Role::Root, 2, -1, -1),
+            tissue(Role::Shoot, 2, -1, 1),
+        ],
+        connections: vec![[1, 0], [2, 0], [3, 2], [4, 2], [5, 0], [6, 5], [7, 5]],
+    }
+}
+
+impl Site {
+    fn clear_start(
+        self,
+        world: &SpacewarsState,
+        planet: usize,
+        roots: &RootUptake<'_>,
+        garrison: Option<Vec2>,
+    ) -> bool {
+        if !self.fits(world, planet, roots.terrain) {
+            return false;
+        }
+        let origin = [self.origin.x, self.origin.y];
+        let center = position(roots, origin);
+        // Allow for the bed half-width and the approaching vehicle.
+        if garrison.is_some_and(|p| p.distance_to(center) < 7.)
+            || world
+                .ships
+                .iter()
+                .any(|s| (s.position + SHIP_PIVOT).distance_to(center) < 9.)
+            || biological_up(world, roots, origin) != Some(self.up)
+        {
+            return false;
+        }
+        (-HALF_WIDTH..=HALF_WIDTH).all(|a| {
+            let c = self.cell(a, 0);
+            !world.is_world_point_wet(planet, position(roots, [c.x, c.y]), 0.5)
+        })
+    }
+
+    fn install_soil(self, world: &mut SpacewarsState, planet: usize) -> u64 {
+        let cells: Vec<_> = (-HALF_WIDTH..=HALF_WIDTH)
+            .flat_map(|a| (0..DEPTH).map(move |d| self.cell(a, -d)))
+            .collect();
+        let ground = world.terrain.planets.get_mut(&planet).unwrap();
+        ground
+            .field
+            .register_material(SOIL)
+            .expect("reserved soil material");
+        let changed = ground
+            .field
+            .replace_material(&cells, SOIL.id)
+            .expect("new bed");
+        assert_eq!(changed, cells.len());
+        terrain::refresh_planet_terrain(world, planet);
+        world.terrain.planets[&planet].hash
+    }
+}
+
+impl Bed {
+    fn establish(
+        &mut self,
+        world: &mut SpacewarsState,
+        planet: usize,
+        garrison: Option<Vec2>,
+    ) -> Option<InitialPatch> {
+        let body = physics::planet_entity(planet).value();
+        let mut roots = field(world, body, self.availability)?;
+        // Preflight the full organism on the rock cells that would become
+        // soil. No refused patch leaves a dirt bed. Intake starts next tick
+        // against the installed soil, with the ordinary field adapter.
+        roots.dirt = ROCK;
+        let support = roots.assembly.plant_support();
+        let radius = world.planets[planet].radius * BODY_BOUNDS_RADIUS_SCALE;
+        let mut rng = seeded_rng(world.seed ^ SPARSE_V1 ^ (planet as u64 + 1));
+        let first = random_range_f32(&mut rng, 0., FACES.len() as f32) as usize;
+        let start = random_range_f32(&mut rng, 0., OFFSETS as f32) as usize;
+        // Each face's outermost strip may be a single cell. Search the
+        // adjacent shelf as well, without cutting a platform to make it fit.
+        for i in 0..FACES.len() {
+            let up = FACES[(first + i) % FACES.len()];
+            let face = Site {
+                origin: roots.terrain.local_to_cell(vector(up) * radius.floor())?,
+                up,
+            };
+            for j in 0..OFFSETS {
+                let offset = ((start + j) % OFFSETS) as i32 - OFFSETS as i32 / 2;
+                for height in [0, -1] {
+                    let site = Site {
+                        origin: face.cell(offset, height),
+                        up,
+                    };
+                    // Keep the three standard +X service footings clear.
+                    if (up == [1, 0] && offset.abs() <= HALF_WIDTH + 3)
+                        || !site.clear_start(world, planet, &roots, garrison)
+                    {
+                        self.rejected_sites += 1;
+                        continue;
+                    }
+                    let policy = site.policy(support);
+                    let Ok(admitted) = self.plants.admit(
+                        &established(up),
+                        policy.origin,
+                        Some(support),
+                        &Habitat(&roots, None),
+                    ) else {
+                        self.rejected_sites += 1;
+                        continue;
+                    };
+                    let origin = policy.origin;
+                    self.policies.insert(admitted.organism, policy);
+                    return Some(InitialPatch {
+                        planet,
+                        origin,
+                        up,
+                        reserves: admitted.reserves,
+                        sizes: admitted.sizes,
+                        terrain_hash: site.install_soil(world, planet),
+                    });
+                }
+            }
+        }
+        None
+    }
+}
+
+impl SurfaceSortieState {
+    /// Opt in only on a fresh material match, after its other setup choices.
+    pub fn enable_match_plants(&mut self) {
+        assert_eq!(self.world.tick, 0, "plant before stepping a match");
+        assert!(self.round.is_some() && self.has_material_ground());
+        if self.planting.is_some() {
+            return;
+        }
+        let mut bed = Bed::empty(self.world.seed, PATCH_LIMIT);
+        let mut planting = MatchPlanting {
+            patches: Vec::new(),
+            skipped_planets: Vec::new(),
+            rejected_sites: 0,
+            policy: plants::grass::POLICY,
+            hash: 0,
+        };
+        let count = self.world.planets.len();
+        let mut rng = seeded_rng(self.world.seed ^ SPARSE_V1);
+        let first = random_range_f32(&mut rng, 0., count as f32) as usize;
+        for i in 0..count {
+            let planet = (first + i) % count;
+            let garrison = self.planned_garrison_ground(planet);
+            if let Some(patch) = bed.establish(&mut self.world, planet, garrison) {
+                planting.patches.push(patch);
+                if planting.patches.len() == PATCH_LIMIT {
+                    break;
+                }
+            } else {
+                planting.skipped_planets.push(planet);
+            }
+        }
+        planting.rejected_sites = bed.rejected_sites;
+        planting.hash = planting.fingerprint(self.world.seed);
+        if !planting.patches.is_empty() {
+            bed.refresh_poses(&self.world);
+            self.grass = Some(Box::new(bed));
+        }
+        self.planting = Some(Box::new(planting));
+    }
+
+    /// Present even if all candidate planets were rejected.
+    pub fn match_planting(&self) -> Option<&MatchPlanting> {
+        self.planting.as_deref()
+    }
+}

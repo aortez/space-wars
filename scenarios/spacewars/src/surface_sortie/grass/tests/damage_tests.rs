@@ -363,3 +363,33 @@ fn a_terrain_stop_keeps_the_last_sweep_and_queues_only_one_cut() {
         o.damage.failures
     );
 }
+
+#[test]
+fn match_laser_hits_one_patch_without_drawing_from_the_other() {
+    let mut game = SurfaceSortieScenario::init_material_match(42);
+    game.enable_match_plants();
+    advance(&mut game, 1);
+    let before = game.grass_observation().unwrap();
+    let shoot = before
+        .tissues
+        .iter()
+        .find(|t| t.role == Role::Shoot)
+        .unwrap();
+    let up = shoot.pose.up;
+    let right = Vec2::new(up.y, -up.x);
+    pulse(
+        &mut game,
+        shoot.pose.position - up * 0.15 - right * 2.,
+        right,
+    );
+    let cut = game.grass_observation().unwrap();
+    assert!(cut.damage.failures > 0 && cut.damage.laser_work > 0.);
+    assert_eq!(cut.contacts, 6);
+    for t in before.tissues.iter().filter(|t| t.support != shoot.support) {
+        assert!(cut.tissues.contains(t));
+    }
+    let mut reset = SurfaceSortieScenario::init_material_match(42);
+    reset.enable_match_plants();
+    advance(&mut reset, 1);
+    assert_eq!(reset.grass_observation().unwrap(), before);
+}

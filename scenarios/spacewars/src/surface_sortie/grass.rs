@@ -1,4 +1,4 @@
-//! One opt-in, support-local grass bed on the Orbit material fixture (#299).
+//! Support-local grass for the Orbit fixture and opt-in material matches.
 //! The terrain owns the soil. Only the shared plant runtime owns growth and stores.
 use super::*;
 use engine_common::DirtMode;
@@ -20,6 +20,9 @@ pub(crate) use damage::Damage;
 pub use damage::GrassDamage;
 mod draw;
 mod physiology;
+mod planting;
+use planting::PATCH_LIMIT;
+pub use planting::{InitialPatch, MatchPlanting};
 mod transfer;
 use clipping::Clipping;
 pub use clipping::Pose;
@@ -58,7 +61,21 @@ impl Site {
         )
     }
 
-    fn fits(self, world: &SpacewarsState, field: &Terrain) -> bool {
+    fn policy(self, support: Support) -> Grass {
+        Grass::new(
+            Traits {
+                radius: HALF_WIDTH as u16,
+                max_tissues: MAX_TISSUES,
+                ..Traits::default()
+            },
+            [self.origin.x, self.origin.y],
+            self.up,
+            support,
+        )
+        .expect("cardinal bed")
+    }
+
+    fn fits(self, world: &SpacewarsState, planet: usize, field: &Terrain) -> bool {
         for across in -HALF_WIDTH..=HALF_WIDTH {
             for (height, material) in [(-1, ROCK), (0, ROCK), (1, MaterialId::VOID)] {
                 if field.cell(self.cell(across, height)).map(|c| c.material) != Some(material) {
@@ -66,7 +83,7 @@ impl Site {
                 }
             }
         }
-        let body = world.physics.planet_body(0);
+        let body = world.physics.planet_body(planet);
         let pose = world.physics.world.motion(body).unwrap();
         let center = pose.position + field.cell_center(self.origin).rotate_radians(pose.angle);
         let half = if self.up[0] == 0 {
@@ -100,7 +117,7 @@ fn choose_site(world: &SpacewarsState, field: &Terrain) -> Result<(Site, usize),
                 origin: face.cell(offset, 0),
                 up,
             };
-            if site.fits(world, field) {
+            if site.fits(world, 0, field) {
                 return Ok((site, rejected));
             }
             rejected += 1;
@@ -154,11 +171,11 @@ impl SurfaceSortieScenario {
     }
 }
 
-/// One bed per fixture. Local coordinates and support identity survive orbit
-/// and rotation. The pose is always read from the current terrain assembly.
+/// A single plant clock and tissue namespace for the whole world, even
+/// when a patch splits across moving bodies. Each organism keeps its policy.
 #[derive(Clone)]
 pub(super) struct Bed {
-    grass: Grass,
+    policies: BTreeMap<plants::OrganismId, Grass>,
     plants: Plants,
     sunlight: Option<Sunlight>,
     availability: [u16; 2],
@@ -253,49 +270,50 @@ impl Bed {
         if biological_up(world, &roots, origin) != Some(site.up) {
             return Err(TerrainError("grass site faces away from local up"));
         }
-        let grass = Grass::new(
-            Traits {
-                radius: HALF_WIDTH as u16,
-                max_tissues: MAX_TISSUES,
-                ..Traits::default()
-            },
-            origin,
-            site.up,
-            roots.assembly.plant_support(),
-        )
-        .unwrap();
-        let mut plants = Plants::new(
+        let grass = site.policy(roots.assembly.plant_support());
+        let mut bed = Self::empty(world.seed, 1);
+        grass
+            .plant(&mut bed.plants, &Habitat(&roots, None))
+            .map_err(|_| TerrainError("grass seed rejected by the habitat"))?;
+        bed.policies
+            .insert(bed.plants.observe().tissues[0].organism, grass);
+        bed.rejected_sites = rejected_sites;
+        bed.refresh_poses(world);
+        Ok(bed)
+    }
+
+    fn primary(&self) -> &Grass {
+        self.policies.values().next().expect("an admitted patch")
+    }
+
+    fn empty(seed: u64, capacity: usize) -> Self {
+        let plants = Plants::new(
             plants::Config {
-                max_tissues: MAX_TISSUES,
-                max_organisms: 1,
+                max_tissues: capacity * MAX_TISSUES,
+                max_organisms: capacity,
                 max_intents: 1,
                 ..plants::grass::physiology()
             },
-            world.seed ^ BED_SEED,
+            seed ^ BED_SEED,
         )
         .unwrap();
-        grass
-            .plant(&mut plants, &Habitat(&roots, None))
-            .map_err(|_| TerrainError("grass seed rejected by the habitat"))?;
-        let mut bed = Self {
-            grass,
+        Self {
+            policies: BTreeMap::new(),
             plants,
             sunlight: None,
-            availability,
+            availability: [1000; 2],
             poses: BTreeMap::new(),
-            clips: Vec::with_capacity(MAX_TISSUES),
+            clips: Vec::with_capacity(capacity * MAX_TISSUES),
             cleanup: Default::default(),
             crush_loss: [0; 3],
             crushed: 0,
             severed: 0,
             retired: 0,
-            rejected_sites,
+            rejected_sites: 0,
             rejected_growth: 0,
             detached: 0,
             stale_support: 0,
-        };
-        bed.refresh_poses(world);
-        Ok(bed)
+        }
     }
 }
 
@@ -345,7 +363,7 @@ impl SurfaceSortieState {
     /// Last completed physiology ledger, alongside the current attachment.
     pub fn grass_observation(&self) -> Option<GrassObservation> {
         let bed = self.grass.as_ref()?;
-        let roots = uptake(&self.world, bed.availability)?;
+        let roots = field(&self.world, bed.primary().support.body, bed.availability)?;
         let motion = roots.world.motion(roots.assembly.body())?;
         let o = bed.plants.observe();
         let totals = |offered: bool| {
@@ -359,9 +377,9 @@ impl SurfaceSortieState {
         };
         Some(GrassObservation {
             tick: o.tick,
-            origin: bed.grass.origin,
-            position: position(&roots, bed.grass.origin),
-            up: vector(bed.grass.up).rotate_radians(motion.angle),
+            origin: bed.primary().origin,
+            position: position(&roots, bed.primary().origin),
+            up: vector(bed.primary().up).rotate_radians(motion.angle),
             tissues: o
                 .tissues
                 .iter()
@@ -408,11 +426,17 @@ impl SurfaceSortieState {
         })
     }
 
+    fn fixture_bed(&self) -> Option<&Bed> {
+        self.grass.as_deref().filter(|_| self.planting.is_none())
+    }
+
     /// Excavate the original root and its neighbors at the next terrain
     /// boundary. Only the controlled fixture accepts this diagnostic action.
     pub fn cut_grass_bed(&mut self) -> Result<(), TerrainError> {
-        let bed = self.grass.as_ref().ok_or(TerrainError("no grass bed"))?;
-        let [x, y] = bed.grass.origin;
+        let bed = self
+            .fixture_bed()
+            .ok_or(TerrainError("not the grass fixture"))?;
+        let [x, y] = bed.primary().origin;
         self.world.queue_planet_edit(
             0,
             engine_terrain::TerrainEdit {
@@ -428,11 +452,13 @@ impl SurfaceSortieState {
     /// Isolate three columns of the fixture on a free chunk. The center
     /// column is excavated and the opposite bank stays on the planet.
     pub fn split_grass_bed(&mut self) -> Result<(), TerrainError> {
-        let bed = self.grass.as_ref().ok_or(TerrainError("no grass bed"))?;
-        let [x, y] = bed.grass.origin;
+        let bed = self
+            .fixture_bed()
+            .ok_or(TerrainError("not the grass fixture"))?;
+        let [x, y] = bed.primary().origin;
         let site = Site {
             origin: CellCoord::new(x, y),
-            up: bed.grass.up,
+            up: bed.primary().up,
         };
         for ((a, b), (c, d)) in [((0, 0), (0, -2)), ((0, -2), (4, -2)), ((4, -2), (4, 1))] {
             self.world.queue_planet_edit(
@@ -455,6 +481,7 @@ impl SurfaceSortieState {
     /// Place a normal physical, manually commanded tank on the fixture's
     /// ground. The offset is metres clockwise of the bed's center.
     pub fn place_grass_tank(&mut self, across: f32) -> Option<TankId> {
+        self.fixture_bed()?;
         let o = self.grass_observation()?;
         let right = Vec2::new(o.up.y, -o.up.x);
         self.world.place_tank(
@@ -466,6 +493,6 @@ impl SurfaceSortieState {
 
     /// Supply one frame of ordinary tank controls in the grass fixture.
     pub fn command_grass_tank(&mut self, tank: TankId, input: tanks::TankCommand) -> bool {
-        self.grass.is_some() && self.world.command_tank(tank, input)
+        self.fixture_bed().is_some() && self.world.command_tank(tank, input)
     }
 }

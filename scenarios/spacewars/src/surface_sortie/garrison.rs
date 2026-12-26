@@ -126,6 +126,24 @@ impl SurfaceSortieState {
         })
     }
 
+    /// Reserve the first dry approach while the garrison is waiting for
+    /// the initial physics step to make placement queries available.
+    pub(super) fn planned_garrison_ground(&self, planet: usize) -> Option<Vec2> {
+        let garrison = self
+            .garrison
+            .as_ref()
+            .filter(|g| g.planet == Some(planet))?;
+        let p = self.world.planets[planet];
+        garrison
+            .sites
+            .iter()
+            .map(|out| {
+                p.position
+                    + out.rotate_radians(p.wrapper_angle) * (p.radius * BODY_BOUNDS_RADIUS_SCALE)
+            })
+            .find(|&point| !self.world.is_world_point_wet(planet, point, 0.5))
+    }
+
     /// The sites round planet `index`, each as its way out in the planet's
     /// frame, ranked by how far the ground there lies from the nearer seat's
     /// ship, the farthest first. Sites as far keep their order round the

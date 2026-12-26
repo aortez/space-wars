@@ -2250,6 +2250,7 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
     slint::platform::set_platform(Box::new(TestPlatform(windows.clone()))).unwrap();
     let ui = MainWindow::new().unwrap();
     crate::install_ui_navigation(&ui);
+    crate::install_keyboard_navigation(&ui, crate::input::new_shared_input().0);
     ui.show().unwrap();
 
     let clicked = Rc::new(Cell::new(None));
@@ -2291,7 +2292,8 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
             ("settings-1v1", 2, "1v1", 0),
             ("settings-3p-ffa", 3, "3P FFA", 6),
             ("settings-2v2-top", 4, "2v2 Teams", 0),
-            ("settings-2v2-bottom", 4, "2v2 Teams", 18),
+            ("settings-2v2-start", 4, "2v2 Teams", 18),
+            ("settings-2v2-bottom", 4, "2v2 Teams", 19),
         ] {
             reset_panels(&ui);
             ui.set_launcher_visible(true);
@@ -2329,6 +2331,19 @@ fn four_seat_spacewars_settings_and_scoreboard_render_and_click_on_all_layouts()
 
             if tag == "settings-2v2-bottom" {
                 // The last row must scroll into view above the fixed buttons.
+                let next_x = (width as f32 + page_w) / 2.0 - 62.0;
+                assert!(!ui.get_launcher_match_plants());
+                click_at(next_x, bar_y - 56.0);
+                assert!(ui.get_launcher_match_plants(), "{width}x{height}");
+                ui.window().dispatch_event(WindowEvent::KeyPressed {
+                    text: slint::platform::Key::LeftArrow.into(),
+                });
+                ui.window().dispatch_event(WindowEvent::KeyReleased {
+                    text: slint::platform::Key::LeftArrow.into(),
+                });
+                assert!(!ui.get_launcher_match_plants());
+            }
+            if tag == "settings-2v2-start" {
                 let next_x = (width as f32 + page_w) / 2.0 - 62.0;
                 assert_eq!(ui.get_launcher_match_start().as_str(), "Ships");
                 click_at(next_x, bar_y - 56.0);
