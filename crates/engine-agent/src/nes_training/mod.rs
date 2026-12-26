@@ -1,6 +1,7 @@
 //! Extensible NES training harness (`NesGameAdapter`, cached rollback boot,
 //! headless evaluation, and native-video replay episodes).
 
+pub mod bubble_bobble;
 pub mod contra;
 pub mod falling;
 pub mod polar;
@@ -24,6 +25,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+pub use bubble_bobble::{BubbleBobbleAdapter, NesBubbleBobbleCase};
 pub use contra::{ContraAdapter, NesContraCase};
 pub use falling::{FallingAdapter, NesFallingCase};
 pub use smb::{NesSmbCase, SmbAdapter};
@@ -41,6 +43,10 @@ pub trait NesGameAdapter: Send + Sync {
     /// Neutral default action for this adapter's control profile.
     fn default_action(&self) -> CreatureAction {
         CreatureAction::Creature(CreatureControls::default())
+    }
+    /// Whether this episode actively runs a second neural seat (e.g. 2P co-op Bob).
+    fn supports_second_seat(&self) -> bool {
+        false
     }
     /// Deterministic key identifying equivalent post-boot hardware states for
     /// rollback snapshot caching across training episodes.
@@ -77,6 +83,21 @@ pub trait NesGameAdapter: Send + Sync {
         prev_action: CreatureAction,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str>;
+    /// Observes a specific player seat (`0` = P1, `1` = P2 for 2P co-op games).
+    fn observe_seat_into(
+        &self,
+        machine: &NesMachine,
+        seat: usize,
+        tick: u64,
+        prev_action: CreatureAction,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
+        if seat == 0 {
+            self.observe_into(machine, tick, prev_action, out)
+        } else {
+            Err("NES adapter does not support a second seat")
+        }
+    }
     /// Game-specific secondary status badge (e.g. SMB Super/Fire state,
     /// Contra upgraded weapon, or Falling invulnerability), kept separate from
     /// physical ledge contact.
@@ -85,6 +106,13 @@ pub trait NesGameAdapter: Send + Sync {
     }
     fn tick_sample(&self, machine: &NesMachine) -> Option<CreatureTickSample>;
     fn scripted_controls(&self, machine: &NesMachine) -> CreatureAction;
+    fn scripted_controls_for_seat(&self, machine: &NesMachine, seat: usize) -> CreatureAction {
+        if seat == 0 {
+            self.scripted_controls(machine)
+        } else {
+            self.default_action()
+        }
+    }
 }
 
 type BootCacheKey = (u64, u64, &'static str, u64);
@@ -138,6 +166,7 @@ pub struct NesEpisode {
     driver: EpisodeDriver,
     progress: DuckProgress,
     prev_action: CreatureAction,
+    prev_p2_action: CreatureAction,
     next_input_seq: u64,
 }
 
@@ -222,6 +251,7 @@ impl NesEpisode {
             driver,
             progress: DuckProgress::default(),
             prev_action,
+            prev_p2_action: prev_action,
             next_input_seq,
         })
     }
@@ -317,6 +347,35 @@ impl NesEpisode {
         )
     }
 
+    pub fn new_bubble_bobble(
+        case: NesBubbleBobbleCase,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+    ) -> Result<Self, String> {
+        let image = bubble_bobble::resolve_rom()?;
+        Self::new_bubble_bobble_with_rom(case, driver, video, image)
+    }
+
+    pub fn new_bubble_bobble_with_rom(
+        case: NesBubbleBobbleCase,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+        image: Arc<CartridgeImage>,
+    ) -> Result<Self, String> {
+        Self::new(
+            image,
+            Box::new(BubbleBobbleAdapter::new(case.pattern, case.seed)),
+            case.seed,
+            u8::from(case.entrance_right),
+            driver,
+            video,
+        )
+    }
+
+    pub fn supports_second_seat(&self) -> bool {
+        self.adapter.supports_second_seat()
+    }
+
     pub fn progress(&self) -> DuckProgress {
         self.progress
     }
@@ -338,12 +397,33 @@ impl NesEpisode {
             .observe_into(self.machine(), self.progress.tick, self.prev_action, out)
     }
 
+    pub fn partner_observation_into(
+        &self,
+        out: &mut CreatureObservation,
+    ) -> Result<(), &'static str> {
+        self.adapter.observe_seat_into(
+            self.machine(),
+            1,
+            self.progress.tick,
+            self.prev_p2_action,
+            out,
+        )
+    }
+
     pub fn step(&mut self, external_controls: CreatureControls) -> DuckProgress {
         self.step_action(CreatureAction::Creature(external_controls))
     }
 
     pub fn step_action(&mut self, external_action: CreatureAction) -> DuckProgress {
-        self.step_inner(external_action, false)
+        self.step_inner(external_action, None, false)
+    }
+
+    pub fn step_action_pair(
+        &mut self,
+        p1_action: CreatureAction,
+        p2_action: CreatureAction,
+    ) -> DuckProgress {
+        self.step_inner(p1_action, Some(p2_action), false)
     }
 
     /// Advances one emulated NES frame while skipping PPU pixel rendering and
@@ -355,26 +435,56 @@ impl NesEpisode {
     }
 
     pub fn step_headless_action(&mut self, external_action: CreatureAction) -> DuckProgress {
-        self.step_inner(external_action, true)
+        self.step_inner(external_action, None, true)
     }
 
-    fn step_inner(&mut self, external_action: CreatureAction, headless: bool) -> DuckProgress {
+    pub fn step_headless_action_pair(
+        &mut self,
+        p1_action: CreatureAction,
+        p2_action: CreatureAction,
+    ) -> DuckProgress {
+        self.step_inner(p1_action, Some(p2_action), true)
+    }
+
+    fn step_inner(
+        &mut self,
+        external_action: CreatureAction,
+        external_p2_action: Option<CreatureAction>,
+        headless: bool,
+    ) -> DuckProgress {
         if self.progress.outcome.is_some() {
             return self.progress;
         }
         let action = match self.driver {
             EpisodeDriver::External => external_action,
-            EpisodeDriver::Scripted => self.adapter.scripted_controls(self.machine()),
+            EpisodeDriver::Scripted => self.adapter.scripted_controls_for_seat(self.machine(), 0),
         };
-        let buttons = if let Some(menu_btns) = self
+        let p2_action = if self.adapter.supports_second_seat() {
+            Some(match self.driver {
+                EpisodeDriver::External => {
+                    external_p2_action.unwrap_or_else(|| self.adapter.default_action())
+                }
+                EpisodeDriver::Scripted => {
+                    self.adapter.scripted_controls_for_seat(self.machine(), 1)
+                }
+            })
+        } else {
+            None
+        };
+        let (buttons_p1, buttons_p2) = if let Some(menu_btns) = self
             .adapter
             .menu_override_buttons(self.machine(), self.progress.tick)
         {
-            menu_btns
+            (menu_btns, ControllerButtons::NONE)
         } else {
-            self.adapter.controls_to_buttons(action)
+            (
+                self.adapter.controls_to_buttons(action),
+                p2_action
+                    .map(|p2| self.adapter.controls_to_buttons(p2))
+                    .unwrap_or(ControllerButtons::NONE),
+            )
         };
-        let input = FrameInput::new(self.next_input_seq, [buttons, ControllerButtons::NONE]);
+        let input = FrameInput::new(self.next_input_seq, [buttons_p1, buttons_p2]);
         self.next_input_seq = self.next_input_seq.wrapping_add(1);
         let machine = self.machine.as_mut().expect("machine present until drop");
         let step_result = if headless {
@@ -388,6 +498,9 @@ impl NesEpisode {
             return self.progress;
         }
         self.prev_action = action;
+        if let Some(p2) = p2_action {
+            self.prev_p2_action = p2;
+        }
         let next_tick = self.progress.tick.saturating_add(1);
         let machine_ref = self.machine.as_ref().expect("machine present until drop");
         self.progress = self

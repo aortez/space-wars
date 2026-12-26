@@ -1010,3 +1010,136 @@ fn resolve_external_rom_for_smb2_snapshots_verifies_identity() {
         "mismatched saved SMB2 rom_identity must error"
     );
 }
+
+#[test]
+fn bubble_bobble_sensory_sensitivity_tracks_bb_extras_and_uses_three_head_labels() {
+    use crate::nes_training::BubbleBobbleAdapter;
+    use engine_common::{
+        NesBubbleBobbleCoursePattern,
+        brain_controls::{BrainBinding, BubbleBobbleControls},
+    };
+    use engine_rapier::world::polar::policy::CreatureObservation;
+
+    let genome = C3Genome::random_for_binding(91, 0, BrainBinding::bubble_bobble());
+    let mut ram = [0_u8; 2048];
+    ram[0x0012] = 1; // players active
+    ram[0x002e] = 3; // P1 lives
+    ram[0x0200] = 192; // P1 OAM Y
+    ram[0x0203] = 48; // P1 OAM X
+    let adapter = BubbleBobbleAdapter::new(NesBubbleBobbleCoursePattern::BbRound1, 1);
+    let mut base = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 0, 10, BubbleBobbleControls::default(), &mut base)
+        .unwrap();
+
+    // Isolated body/partner-feature change (`bb_extras[0]` cooldown & `bb_extras[14]` partner_alive).
+    let mut body_alt = base.clone();
+    body_alt.bb_extras[0] = 1.0;
+    body_alt.bb_extras[14] = 1.0;
+    let (_, body_profile) =
+        analyze_sensory_sensitivity(&genome, &[base.clone(), body_alt]).unwrap();
+    let body_l1 = body_profile
+        .get(SensoryPathway::BodyMotion)
+        .expect("BodyMotion pathway")
+        .mean_l1;
+    let goal_l1_on_body = body_profile
+        .get(SensoryPathway::Goal)
+        .expect("Goal pathway")
+        .mean_l1;
+    assert!(
+        body_l1 > 1e-4,
+        "BodyMotion sensitivity must detect bb_extras[0/14], got {body_l1}"
+    );
+    assert!(
+        goal_l1_on_body < 1e-6,
+        "Goal sensitivity must stay zero for body-only bb_extras changes, got {goal_l1_on_body}"
+    );
+
+    // Isolated goal-feature change (`bb_extras[12]` boss_active).
+    let mut goal_alt = base.clone();
+    goal_alt.bb_extras[12] = 1.0;
+    let (_, goal_profile) = analyze_sensory_sensitivity(&genome, &[base, goal_alt]).unwrap();
+    let goal_l1 = goal_profile
+        .get(SensoryPathway::Goal)
+        .expect("Goal pathway")
+        .mean_l1;
+    let body_l1_on_goal = goal_profile
+        .get(SensoryPathway::BodyMotion)
+        .expect("BodyMotion pathway")
+        .mean_l1;
+    assert!(
+        goal_l1 > 1e-4,
+        "Goal sensitivity must detect bb_extras[12], got {goal_l1}"
+    );
+    assert!(
+        body_l1_on_goal < 1e-6,
+        "BodyMotion sensitivity must stay zero for goal-only bb_extras change, got {body_l1_on_goal}"
+    );
+    assert_eq!(
+        goal_profile
+            .get(SensoryPathway::Goal)
+            .unwrap()
+            .per_action
+            .len(),
+        3
+    );
+
+    // Markdown sensory table header uses Bubble Bobble's three control heads.
+    let mut md = String::new();
+    format::write_sensory_table(
+        &mut md,
+        CreatureTask::NesBubbleBobble,
+        &goal_profile,
+        &goal_profile,
+        None,
+    );
+    assert!(md.contains("Champ Move | Champ Jump | Champ Bubble |"));
+}
+
+#[test]
+fn resolve_external_rom_for_bubble_bobble_snapshots_verifies_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = vec![0_u8; 16 + 131_072 + 32_768];
+    bytes[0..4].copy_from_slice(b"NES\x1a");
+    bytes[4] = 8; // 128 KiB PRG
+    bytes[5] = 4; // 32 KiB CHR
+    bytes[6] = 0x10; // Mapper 1 (MMC1)
+    bytes[16 + 0x1fffa..16 + 0x20000].copy_from_slice(&[0x07, 0xce, 0x82, 0xe8, 0x61, 0xce]);
+    let rom_path = dir.path().join("explicit_bb.nes");
+    std::fs::write(&rom_path, &bytes).unwrap();
+    let img = engine_nes::CartridgeImage::parse(&bytes).unwrap();
+    let rom_id = crate::nes_training::bubble_bobble::format_rom_identity(img.identity());
+
+    let mut cfg = TrainerConfig::nes_bubble_bobble(Some(rom_path));
+    cfg.rom_identity = Some(rom_id.clone());
+    let snap = RunSnapshot {
+        directory: dir.path().to_path_buf(),
+        run_id: "bb-snap".into(),
+        completed: 1,
+        curriculum_tier: Some(0),
+        mutation: cfg.mutation(),
+        phase: crate::trainer::Phase::Normal,
+        config: cfg.clone(),
+        effective_config: cfg,
+        history: Vec::new(),
+        champion: None,
+        archive: Vec::new(),
+        population: Vec::new(),
+    };
+
+    let resolved =
+        resolve_external_rom_for_snapshots(CreatureTask::NesBubbleBobble, &[snap.clone()])
+            .expect("resolves saved Bubble Bobble ROM path with matching identity")
+            .expect("Some(rom)");
+    assert_eq!(
+        crate::nes_training::bubble_bobble::format_rom_identity(resolved.identity()),
+        rom_id
+    );
+
+    let mut bad_snap = snap;
+    bad_snap.config.rom_identity = Some("163856:0000000000000000".into());
+    assert!(
+        resolve_external_rom_for_snapshots(CreatureTask::NesBubbleBobble, &[bad_snap]).is_err(),
+        "mismatched saved Bubble Bobble rom_identity must error"
+    );
+}

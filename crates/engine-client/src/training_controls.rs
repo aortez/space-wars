@@ -578,6 +578,20 @@ pub(crate) fn publish_setup(window: &MainWindow) {
                 .into(),
             );
         }
+        engine_common::CreatureTask::NesBubbleBobble => {
+            window.set_training_recipe_label("NES · Bubble Bobble".into());
+            window.set_training_setup_detail(
+                "User-supplied NTSC Bubble Bobble ROM (roms/ or SPACEWARS_NES_BUBBLE_BOBBLE_ROM): 1P/2P Co-Op, 112 rounds + Super Drunk."
+                    .into(),
+            );
+            window.set_training_budget(
+                format!(
+                    "Bubble Bobble polar senses (24×32 tiles, airflow, bubbles, enemies, 2P partner) · 4 islands · {}",
+                    window.get_training_worker_label()
+                )
+                .into(),
+            );
+        }
     }
     window.set_training_seed_label(
         format!("{} random C3 genomes", window.get_training_population()).into(),
@@ -612,7 +626,8 @@ fn adjust(window: &MainWindow, id: &str) {
         match crate::duck_training::task_for_recipe(recipe) {
             engine_common::CreatureTask::NesSmb
             | engine_common::CreatureTask::NesContra
-            | engine_common::CreatureTask::NesSmb2 => {
+            | engine_common::CreatureTask::NesSmb2
+            | engine_common::CreatureTask::NesBubbleBobble => {
                 window.set_training_population(SMB_POPULATION);
             }
             _ => {

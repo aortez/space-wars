@@ -1025,11 +1025,12 @@ gaps when a crossing reaches the opposite wall and counts only the crossing
 under way in `Score::gaps`, so equal-crossing exits (including fully exited
 training batches) compare on ticks alone.
 
-## NES games (`nes-falling`, `nes-smb`, `nes-contra`, and `nes-smb2`)
+## NES games (`nes-falling`, `nes-smb`, `nes-contra`, `nes-smb2`, and `nes-bubble-bobble`)
 
 NES cartridges train through the shared `C3Genome` (`creature_polar_v2` /
-`contra_polar_v1` / `smb2_polar_v1` senses and `creature_controls_v1` /
-`contra_controls_v1` / `smb2_controls_v1` outputs) and `CreatureTask` runner
+`contra_polar_v1` / `smb2_polar_v1` / `bubble_bobble_polar_v1` senses and
+`creature_controls_v1` / `contra_controls_v1` / `smb2_controls_v1` /
+`bubble_bobble_controls_v1` outputs) and `CreatureTask` runner
 rather than a separate trainer stack, inheriting island evolution, Rank-NES +
 mutation arms, remote `engine-agent serve` hosting, Brain Inspector, lesion
 knockouts, and cross-body transfer tests. [#758](https://github.com/aortez/space-wars/issues/758)
@@ -1038,9 +1039,11 @@ Each game implements `NesGameAdapter` (`crates/engine-agent/src/nes_training/`),
 stepping `engine-nes` at 60 Hz with ordinary NES controller buttons during
 gameplay (no game modifications; non-1-1 SMB1 starts only write SMB1's three
 level-select bytes during boot, non-Stage-1 Contra starts only write `$0030`
-once before `level_routine_00` reads the stage header, and non-1-1 SMB2 starts
+once before `level_routine_00` reads the stage header, non-1-1 SMB2 starts
 only write `$0635/$0531/$04E7/$0629` once on the Character Select screen before
-SMB2 natively initializes the stage). Headless training runs with `VideoOutput::Disabled` and caches per-phase post-boot
+SMB2 natively initializes the stage, and non-Round-1 Bubble Bobble starts only
+use the ROM's Continue Round / Super Drunk `$0401/$0402/$049A` boot latch during
+the 3-frame post-menu window before `$C698` loads the round). Headless training runs with `VideoOutput::Disabled` and caches per-phase post-boot
 `RollbackSlot` snapshots for fast episode resets, while Training UI replay
 enables `VideoOutput::Enabled` and presents cropped native NES frames
 (`256×224`) alongside the Brain Inspector polar view.
@@ -1120,8 +1123,37 @@ enables `VideoOutput::Enabled` and presents cropped native NES frames
   1-3, World 1 continuous (1-1 → 1-3), World 2 desert, World 3, World 4 ice,
   World 5 midgame, Worlds 6–7 lategame, and a full 20-stage (`1-1` → `7-2`)
   clear.
+- **`nes-bubble-bobble`** targets user-supplied US NTSC *Bubble Bobble* (Mapper
+  1 / MMC1, 128 KiB PRG, 32 KiB CHR-ROM, Bank 7 vectors `$CE07/$E882/$CE61`)
+  `.nes` ROMs—never committed to the repository—supplied via `--rom <PATH>`,
+  `SPACEWARS_NES_BUBBLE_BOBBLE_ROM`, or auto-discovered in `<config-dir>/roms/`.
+  It defaults to population 100 across 4 islands with 8 cases per generation,
+  deterministically mixing 1-player solo Bub and 2-player Co-Op Bub+Bob (two
+  instances of the same genome running with independent recurrent `C3State`s
+  from each player's own seat perspective) on normal tiers while requiring 2P
+  Co-Op on Super Drunk and Full Run (dual Lightning Potions and the true Happy
+  Ending). It uses the 3-slot lossless `bubble_bobble_controls_v1` profile
+  (`move_x`, `jump`, `bubble` mapping onto Left/Right, NES `A` jump/bubble-bounce,
+  and NES `B` rising-edge bubble blow; Up/Down are masked out by the ROM)
+  paired with `bubble_bobble_polar_v1` (`31 + 17` self features encoding facing,
+  bubble cooldown, bubble-ride contact, invulnerability, speed/rapid/fire-or-lightning
+  power-ups, local stage airflow `(x, y)`, trapped/remaining ratios, Hurry/Baron
+  von Blubba pressure, pop/pickup goal type, boss mode, and 2P partner alive +
+  relative `(dx, dy)`). Its polar sensor projects the live 24×32 tilemap
+  (`$0500..$07FF`, where only `tile == 0` is solid and `tile == 7` is a
+  pass-through brick) alongside free/trapped enemies, floating bubbles, Baron
+  von Blubba, projectiles, fruits/pickups, Super Drunk + bottles + Lightning
+  Potions, and the 2P co-op partner. Non-farmable progress tracks unique
+  trapped enemies (bitmask), kills, stage clears, and Super Drunk potion/HP/giant-bubble/victory
+  under a strict 1-life rule on either player while terminating Warp Umbrella
+  (`$044D`) and Potion Bonus Room (`$045F`) skips as `TimedOut`. Its 10-tier
+  curriculum (`bb-r1` through `bb-full-run`) spans Round 1, Rounds 1–9, 10–24,
+  25–48, 49–74, 75–99, Secret Rounds A0–B2 (`100..=112`), Super Drunk Boss
+  (`round 113`), a 10-round gauntlet, and a Full Run (`R1` → Super Drunk).
 - **Live scenario playback:** Saved or promoted C3 brains can drive the live
-  `falling` and `nes` (SMB1, Contra, and SMB2) client scenarios via
-  `SPACEWARS_FALLING_BRAIN` / `SPACEWARS_NES_BRAIN` or
+  `falling` and `nes` (SMB1, Contra, SMB2, and Bubble Bobble) client scenarios
+  via `SPACEWARS_FALLING_BRAIN` / `SPACEWARS_NES_BRAIN` or
   `Settings.creature_brains.{falling_brain,nes_brain}`, with immediate human
-  controller takeover whenever any button is pressed.
+  controller takeover whenever any button is pressed (per-seat in Bubble Bobble
+  2P, so a human can watch Bot+Bot co-op or take over P1 Bub alongside Bot P2
+  Bob).

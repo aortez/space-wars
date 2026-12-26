@@ -213,6 +213,7 @@ fn observation() -> CreatureObservation {
         ship_extras: [0.; SHIP_EXTRA_FEATURES.len()],
         contra_extras: [0.; CONTRA_EXTRA_FEATURES.len()],
         smb2_extras: [0.; SMB2_EXTRA_FEATURES.len()],
+        bb_extras: [0.; BUBBLE_BOBBLE_EXTRA_FEATURES.len()],
         geometry: PolicyGeometry {
             cells: vec![[0., 0.]; 1472],
             rays: vec![[0.; 4]; 128],
@@ -1481,4 +1482,58 @@ fn smb2_binding_genome_roundtrips_infers_and_masks_boss_and_hawkmouth_on_no_goal
     assert_eq!(obs_nogoal.smb2_extras[11], 0.0);
     assert_eq!(obs_nogoal.smb2_extras[0], 1.0);
     assert_eq!(obs_nogoal.smb2_extras[12], 1.0);
+}
+
+#[test]
+fn bubble_bobble_three_action_genome_roundtrips_infers_inspects_and_lesions() {
+    let model = C3Genome::random_for_binding(77, 0, BrainBinding::bubble_bobble());
+    assert_eq!(model.binding().profile, BUBBLE_BOBBLE_PROFILE);
+    assert_eq!(model.binding().senses, BUBBLE_BOBBLE_SENSES);
+    assert_eq!(model.action_count(), 3);
+    let bytes = model.to_json().unwrap();
+    let loaded = C3Genome::from_json(&bytes).unwrap();
+    assert_eq!(loaded.id(), model.id());
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::nes_bubble_bobble())
+            .is_ok()
+    );
+    assert!(
+        loaded
+            .binding()
+            .bind(&engine_common::brain_controls::BodyProfile::nes_smb2())
+            .is_err()
+    );
+
+    let mut obs = observation();
+    obs.bb_extras = [
+        1.0, 0.4, 1.0, 0.25, 1.0, 0.0, 1.0, 0.0, 1.0, 0.5, 0.75, 0.2, 1.0, 0.0, 1.0, -0.3, 0.2,
+    ];
+    let mut state = C3State::default();
+    let out = loaded.infer_bubble_bobble(&obs, &mut state).unwrap();
+    let decoded = engine_common::brain_controls::BubbleBobbleControls::decode(
+        &out,
+        &engine_common::brain_controls::BodyProfile::nes_bubble_bobble(),
+    );
+    assert!(!decoded.invalid);
+
+    let trace = loaded
+        .inspect(&obs, &mut C3State::default())
+        .expect("3-action inspect");
+    assert_eq!(trace.action_count, 3);
+    assert_eq!(trace.outputs_slice(), &out);
+
+    let mut obs_alt = obs.clone();
+    obs_alt.bb_extras[15] = 0.6;
+    let out_alt = loaded
+        .infer_bubble_bobble(&obs_alt, &mut C3State::default())
+        .unwrap();
+    assert_ne!(out, out_alt);
+
+    let mut obs_nogoal = obs.clone();
+    C3Lesion::NoGoal.apply_observation(&mut obs_nogoal);
+    assert_eq!(obs_nogoal.bb_extras[12], 0.0);
+    assert_eq!(obs_nogoal.bb_extras[0], 1.0);
+    assert_eq!(obs_nogoal.bb_extras[14], 1.0);
 }

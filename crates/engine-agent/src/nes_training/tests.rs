@@ -1,6 +1,6 @@
 use super::{
-    ContraAdapter, FallingAdapter, NesContraCase, NesEpisode, NesFallingCase, NesSmb2Case,
-    NesSmbCase, Smb2Adapter, SmbAdapter,
+    BubbleBobbleAdapter, ContraAdapter, FallingAdapter, NesBubbleBobbleCase, NesContraCase,
+    NesEpisode, NesFallingCase, NesSmb2Case, NesSmbCase, Smb2Adapter, SmbAdapter, bubble_bobble,
     contra::{
         self, bg_collision_code as contra_bg_collision_code, discover_contra_rom_in_dir_matching,
         format_rom_identity as format_contra_rom_identity, is_contra_cartridge,
@@ -3802,4 +3802,1146 @@ fn smb2_real_rom_boots_all_20_stages_and_4_characters_and_trains_cleanly() {
         g2.summary().best_terms,
         g2.summary().config.rom_identity
     );
+}
+
+#[test]
+fn bubble_bobble_controls_case_serde_and_curriculum_sampling_cover_all_113_rounds_and_coop_mix() {
+    use engine_common::{
+        NesBubbleBobbleCoursePattern,
+        brain_controls::{BodyProfile, BubbleBobbleControls},
+    };
+    use engine_nes::ControllerButtons;
+    use std::collections::BTreeSet;
+
+    // 1. Lossless 3-channel button mapping: deadzone ±250, never sets Up/Down/Select/Start.
+    let neutral = bubble_bobble::controls_to_nes_buttons(BubbleBobbleControls::default());
+    assert_eq!(neutral, ControllerButtons::NONE);
+    let deadzone = bubble_bobble::controls_to_nes_buttons(BubbleBobbleControls {
+        move_x_milli: 250,
+        jump: false,
+        bubble: false,
+    });
+    assert_eq!(deadzone, ControllerButtons::NONE);
+    let right_jump_blow = bubble_bobble::controls_to_nes_buttons(BubbleBobbleControls {
+        move_x_milli: 251,
+        jump: true,
+        bubble: true,
+    });
+    assert!(right_jump_blow.contains(ControllerButtons::RIGHT));
+    assert!(right_jump_blow.contains(ControllerButtons::A));
+    assert!(right_jump_blow.contains(ControllerButtons::B));
+    assert!(!right_jump_blow.contains(ControllerButtons::LEFT));
+    assert!(!right_jump_blow.contains(ControllerButtons::UP));
+    assert!(!right_jump_blow.contains(ControllerButtons::DOWN));
+    let left_only = bubble_bobble::controls_to_nes_buttons(BubbleBobbleControls {
+        move_x_milli: -251,
+        jump: false,
+        bubble: false,
+    });
+    assert_eq!(left_only, ControllerButtons::LEFT);
+
+    // 2. Body profile decode round-trip.
+    let body = BodyProfile::nes_bubble_bobble();
+    assert_eq!(body.action_width(), 3);
+    let dec = BubbleBobbleControls::decode(&[-0.8, 0.4, 0.9], &body);
+    assert!(!dec.invalid);
+    assert_eq!(dec.controls.move_x_milli, -800);
+    assert!(dec.controls.jump);
+    assert!(dec.controls.bubble);
+
+    // 3. All 10 tiers cover rounds 1..=112 plus Super Drunk (113).
+    assert_eq!(NesBubbleBobbleCoursePattern::CURRICULUM.len(), 10);
+    let mut covered_rounds = BTreeSet::new();
+    for (idx, &pat) in NesBubbleBobbleCoursePattern::CURRICULUM.iter().enumerate() {
+        assert_eq!(pat.tier(), idx as u8);
+        assert_eq!(
+            NesBubbleBobbleCoursePattern::parse_slug(pat.slug()),
+            Some(pat)
+        );
+        let mut seen_1p = 0_usize;
+        let mut seen_2p = 0_usize;
+        for seed in 1..=400_u64 {
+            let r = pat.start_round(seed);
+            assert!((1..=113).contains(&r), "round {r} out of range for {pat:?}");
+            covered_rounds.insert(r);
+            if pat.start_two_player(seed) {
+                seen_2p += 1;
+            } else {
+                seen_1p += 1;
+            }
+        }
+        if matches!(
+            pat,
+            NesBubbleBobbleCoursePattern::BbSuperDrunk | NesBubbleBobbleCoursePattern::BbFullRun
+        ) {
+            assert_eq!(seen_1p, 0, "{pat:?} must always run 2P co-op");
+            assert_eq!(seen_2p, 400);
+        } else {
+            assert!(
+                seen_1p > 120 && seen_2p > 120,
+                "{pat:?} should mix 1P and 2P ~50/50 (got 1P={seen_1p}, 2P={seen_2p})"
+            );
+        }
+    }
+    // Note: BbRounds75To99 samples 75..=98 (2-round chain covers 99 as second stage);
+    // verify all starting rounds 1..=98, 100..=111, and 113 are directly sampled.
+    for r in 1..=98_u8 {
+        assert!(covered_rounds.contains(&r), "missing starting round {r}");
+    }
+    for r in 100..=111_u8 {
+        assert!(
+            covered_rounds.contains(&r),
+            "missing secret starting round {r}"
+        );
+    }
+    assert!(covered_rounds.contains(&113), "missing Super Drunk (113)");
+
+    // 4. Case serde round-trip.
+    let case = NesBubbleBobbleCase::seeded(99, NesBubbleBobbleCoursePattern::BbSecretRounds, true);
+    let json = serde_json::to_string(&case).unwrap();
+    let back: NesBubbleBobbleCase = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, case);
+}
+
+#[test]
+fn bubble_bobble_tile_solidness_airflow_and_24x32_polar_grid() {
+    use engine_common::{NesBubbleBobbleCoursePattern, brain_controls::BubbleBobbleControls};
+
+    // Only tile == 0 is solid; tile == 7 is visual-only pass-through!
+    assert!(bubble_bobble::is_tile_solid(0));
+    for t in [1_u8, 2, 3, 4, 7, 9, 10, 11, 12] {
+        assert!(
+            !bubble_bobble::is_tile_solid(t),
+            "tile {t} must be pass-through"
+        );
+    }
+
+    // Airflow encoding matches $DBC0..$DC30.
+    assert_eq!(bubble_bobble::tile_airflow_dir(3), (1.0, 0.0));
+    assert_eq!(bubble_bobble::tile_airflow_dir(11), (1.0, 0.0)); // 3 | 8
+    assert_eq!(bubble_bobble::tile_airflow_dir(4), (-1.0, 0.0));
+    assert_eq!(bubble_bobble::tile_airflow_dir(12), (-1.0, 0.0)); // 4 | 8
+    assert_eq!(bubble_bobble::tile_airflow_dir(2), (0.0, -1.0));
+    assert_eq!(bubble_bobble::tile_airflow_dir(7), (0.0, -1.0));
+    assert_eq!(bubble_bobble::tile_airflow_dir(1), (0.0, 1.0));
+
+    // Build a 24x32 room in RAM ($0500..$07FF): open interior (tile=3 airflow right),
+    // solid walls/floor (tile=0), plus a tile=7 decorative brick right next to Bub.
+    let mut ram = [0_u8; 2048];
+    ram[0x0500..0x0800].fill(3); // open with rightward airflow
+    for c in 0..32 {
+        ram[0x0500 + c] = 0; // ceiling row 0
+        ram[0x0500 + 23 * 32 + c] = 0; // floor row 23
+    }
+    for r in 0..24 {
+        ram[0x0500 + r * 32] = 0;
+        ram[0x0500 + r * 32 + 1] = 0;
+        ram[0x0500 + r * 32 + 30] = 0;
+        ram[0x0500 + r * 32 + 31] = 0;
+    }
+    // Decorative pass-through brick at row 20, col 10 (should NOT block rays!).
+    ram[0x0500 + 20 * 32 + 10] = 7;
+
+    ram[0x0012] = 1; // players active
+    ram[0x002e] = 3; // P1 lives
+    ram[0x0200] = 192; // P1 OAM Y (standing on row 23 floor)
+    ram[0x0203] = 64; // P1 OAM X (col 8)
+
+    let adapter = BubbleBobbleAdapter::new(NesBubbleBobbleCoursePattern::BbRound1, 1);
+    let mut obs = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 0, 5, BubbleBobbleControls::default(), &mut obs)
+        .unwrap();
+
+    let solid_cells = obs.geometry.cells.iter().filter(|c| c[0] > 0.0).count();
+    let ray_hits = obs.geometry.rays.iter().filter(|r| r[0] > 0.5).count();
+    assert!(solid_cells > 0, "polar cells should see walls/floor");
+    assert!(
+        ray_hits > 64,
+        "closed room should hit rays all around (got {ray_hits})"
+    );
+    // Airflow at Bub's tile is tile=3 -> (+1.0, 0.0).
+    assert!(
+        (obs.bb_extras[7] - 1.0).abs() < 1e-4,
+        "expected airflow_x=+1"
+    );
+    assert!(obs.bb_extras[8].abs() < 1e-4, "expected airflow_y=0");
+}
+
+#[test]
+fn bubble_bobble_ram_encoding_handles_p1_p2_partner_enemies_bubbles_baron_and_super_drunk() {
+    use engine_common::{NesBubbleBobbleCoursePattern, brain_controls::BubbleBobbleControls};
+
+    let mut ram = [0_u8; 2048];
+    ram[0x0500..0x0800].fill(1); // open interior (airflow up)
+    ram[0x0012] = 1;
+    ram[0x0013] = 1;
+    ram[0x0014] = 1;
+
+    // P1 Bub at (48, 180) and P2 Bob at (192, 140), both alive.
+    ram[0x002e] = 3;
+    ram[0x0030] = 0x81 | 0x04; // speed + rapid
+    ram[0x0036] = 10; // bubble cooldown
+    ram[0x0200] = 180;
+    ram[0x0203] = 48;
+
+    ram[0x0042] = 3;
+    ram[0x0044] = 0x08; // fire bubbles
+    ram[0x0208] = 140;
+    ram[0x020b] = 192;
+
+    // Enemy 0: free Zen-Chan (species 1) at (120, 180).
+    ram[0x0068] = 1;
+    ram[0x006a] = 0x00;
+    ram[0x0210] = 180;
+    ram[0x0213] = 120;
+
+    // Enemy 1: trapped Mighta (species 5) at (160, 120).
+    ram[0x006c] = 5;
+    ram[0x006e] = 0x10; // ENEMY_FLAG_TRAPPED
+    ram[0x0218] = 120;
+    ram[0x021b] = 160;
+
+    // Floating bubble in slot 0 at (80, 160), fruit in slot 1 at (96, 180).
+    ram[0x0088] = 1;
+    ram[0x0288] = 160;
+    ram[0x028b] = 80;
+    ram[0x008c] = 0xff; // fruit
+    ram[0x0290] = 180;
+    ram[0x0293] = 96;
+
+    // Baron von Blubba active ($C4 == 4) at (200, 64).
+    ram[0x00c4] = 4;
+    ram[0x0258] = 64;
+    ram[0x025b] = 200;
+
+    let adapter = BubbleBobbleAdapter::new(NesBubbleBobbleCoursePattern::BbFullRun, 1);
+    let mut p1_obs = CreatureObservation::default();
+    let mut p2_obs = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 0, 10, BubbleBobbleControls::default(), &mut p1_obs)
+        .unwrap();
+    adapter
+        .encode_ram_into(&ram, 1, 10, BubbleBobbleControls::default(), &mut p2_obs)
+        .unwrap();
+
+    // P1 sees speed+rapid (`[4]`, `[5]`); P2 sees fire breath (`[6]`).
+    assert_eq!(p1_obs.bb_extras[4], 1.0);
+    assert_eq!(p1_obs.bb_extras[5], 1.0);
+    assert_eq!(p1_obs.bb_extras[6], 0.0);
+    assert_eq!(p2_obs.bb_extras[6], 1.0);
+
+    // Partner relative coordinates are opposite signs for P1 vs P2!
+    assert_eq!(p1_obs.bb_extras[14], 1.0);
+    assert_eq!(p2_obs.bb_extras[14], 1.0);
+    assert!(p1_obs.bb_extras[15] > 0.2, "Bob is to the right of Bub");
+    assert!(p2_obs.bb_extras[15] < -0.2, "Bub is to the left of Bob");
+    assert!(
+        p1_obs.bb_extras[16] > 0.0,
+        "Bob is higher (world Y+) than Bub"
+    );
+    assert!(
+        p2_obs.bb_extras[16] < 0.0,
+        "Bub is lower (world Y-) than Bob"
+    );
+
+    // Hurry pressure maxed when Baron von Blubba is active.
+    assert_eq!(p1_obs.bb_extras[11], 1.0);
+    assert_eq!(p1_obs.bb_extras[13], 0.0); // normal stage, not Super Drunk
+
+    // Verify objects populated (free enemy, trapped enemy, bubble, fruit, Baron, partner).
+    let active_objects = p1_obs.objects.iter().filter(|o| o[0] > 0.5).count();
+    assert!(
+        active_objects >= 5,
+        "expected >=5 polar objects, got {active_objects}"
+    );
+
+    // Now test Super Drunk arena encoding ($0462 != 0).
+    ram[0x0462] = 1;
+    ram[0x006f] = 30; // 50% HP
+    ram[0x006d] = 0; // active boss phase
+    ram[0x006b] = 0x03; // 2 flying bottles
+    ram[0x0230] = 100; // boss center Y
+    ram[0x0233] = 128; // boss center X
+    ram[0x0258] = 120; // bottle 0
+    ram[0x025b] = 90;
+    ram[0x0260] = 130; // bottle 1
+    ram[0x0263] = 150;
+    ram[0x0465] = 1; // left Lightning Potion available
+    ram[0x0466] = 1; // right Lightning Potion available
+    let mut boss_obs = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 0, 10, BubbleBobbleControls::default(), &mut boss_obs)
+        .unwrap();
+    assert_eq!(boss_obs.bb_extras[13], 1.0, "boss_active must be 1.0");
+    assert!(
+        (boss_obs.bb_extras[10] - 0.5).abs() < 0.05,
+        "boss HP fraction should be ~0.5, got {}",
+        boss_obs.bb_extras[10]
+    );
+    assert_eq!(
+        boss_obs.bb_extras[12], 1.0,
+        "goal_is_pop_or_pickup should be 1.0 when Lightning Potion is target"
+    );
+}
+
+#[test]
+fn bubble_bobble_progress_prevents_trap_farming_enforces_one_life_and_disallows_warps() {
+    use engine_common::NesBubbleBobbleCoursePattern;
+
+    // 1. Anti-trap-farming + kill progress + 1-life P2 death.
+    let mut ram = [0_u8; 2048];
+    ram[0x0500..0x0800].fill(1);
+    ram[0x0012] = 1;
+    ram[0x0013] = 1;
+    ram[0x0014] = 1;
+    ram[0x0401] = 0; // Round 1 (0-based)
+    ram[0x002e] = 3; // P1 lives
+    ram[0x0042] = 3; // P2 lives
+    ram[0x0200] = 180;
+    ram[0x0203] = 48;
+    ram[0x0208] = 180;
+    ram[0x020b] = 200;
+    // 2 enemies in slots 0 and 1.
+    ram[0x0068] = 1;
+    ram[0x0210] = 180;
+    ram[0x0213] = 120;
+    ram[0x006c] = 1;
+    ram[0x0218] = 180;
+    ram[0x021b] = 150;
+
+    let mut adapter = BubbleBobbleAdapter::new(NesBubbleBobbleCoursePattern::BbFullRun, 1);
+    adapter.reset_from_ram_for_test(&ram);
+
+    let p0 = adapter.update_from_ram_for_test(&ram, 1);
+    assert_eq!(p0.outcome, None);
+
+    // Trap enemy 0 -> points increase.
+    ram[0x006a] = 0x10;
+    let p_trap1 = adapter.update_from_ram_for_test(&ram, 2);
+    assert!(
+        p_trap1.cleared > p0.cleared,
+        "first trap must award progress"
+    );
+
+    // Enemy 0 breaks free and gets re-trapped -> MUST NOT farm additional points!
+    ram[0x006a] = 0x00;
+    let _ = adapter.update_from_ram_for_test(&ram, 3);
+    ram[0x006a] = 0x10;
+    let p_retrap = adapter.update_from_ram_for_test(&ram, 4);
+    assert_eq!(
+        p_retrap.crossings, p_trap1.crossings,
+        "re-trapping same enemy must not farm crossings"
+    );
+    assert_eq!(
+        p_retrap.crossing_milli, p_trap1.crossing_milli,
+        "re-trapping same enemy must not farm points"
+    );
+
+    // Kill enemy 0 -> points jump further.
+    ram[0x006a] = 0x08;
+    let p_kill = adapter.update_from_ram_for_test(&ram, 5);
+    assert!(
+        p_kill.crossings > p_trap1.crossings || p_kill.crossing_milli > p_trap1.crossing_milli,
+        "killing enemy must advance progress"
+    );
+
+    // P2 dies (lives drop 3 -> 2) -> immediate Fell (one-life rule on either seat!).
+    ram[0x0042] = 2;
+    let p_p2_dead = adapter.update_from_ram_for_test(&ram, 6);
+    assert_eq!(
+        p_p2_dead.outcome,
+        Some(ClockDuckOutcome::Fell),
+        "P2 death must end 2P co-op episode immediately as Fell"
+    );
+
+    // 2. Warp Umbrella ($044D != 0) -> immediate TimedOut.
+    let mut warp_ram = ram;
+    warp_ram[0x0042] = 3;
+    let mut warp_adapter = BubbleBobbleAdapter::new(NesBubbleBobbleCoursePattern::BbFullRun, 1);
+    warp_adapter.reset_from_ram_for_test(&warp_ram);
+    warp_ram[0x044d] = 3; // Orange/Red/Purple Warp Umbrella active
+    let p_warp = warp_adapter.update_from_ram_for_test(&warp_ram, 2);
+    assert_eq!(
+        p_warp.outcome,
+        Some(ClockDuckOutcome::TimedOut),
+        "Warp Umbrella skip must terminate immediately as TimedOut"
+    );
+
+    // 3. Potion Bonus Room ($045F != 0) -> immediate TimedOut.
+    let mut bonus_ram = ram;
+    bonus_ram[0x0042] = 3;
+    let mut bonus_adapter = BubbleBobbleAdapter::new(NesBubbleBobbleCoursePattern::BbFullRun, 1);
+    bonus_adapter.reset_from_ram_for_test(&bonus_ram);
+    bonus_ram[0x045f] = 1;
+    let p_bonus = bonus_adapter.update_from_ram_for_test(&bonus_ram, 2);
+    assert_eq!(
+        p_bonus.outcome,
+        Some(ClockDuckOutcome::TimedOut),
+        "Potion enemy-skip bonus room must terminate immediately as TimedOut"
+    );
+
+    // 4. Super Drunk boss progress: Lightning Potion -> damage -> giant bubble -> victory (Exited!).
+    let mut boss_ram = [0_u8; 2048];
+    boss_ram[0x0500..0x0800].fill(1);
+    boss_ram[0x0012] = 1;
+    boss_ram[0x0013] = 1;
+    boss_ram[0x0014] = 1;
+    boss_ram[0x0401] = 0x70;
+    boss_ram[0x0462] = 1;
+    boss_ram[0x002e] = 3;
+    boss_ram[0x0042] = 3;
+    boss_ram[0x006f] = 60;
+    boss_ram[0x006d] = 0;
+    boss_ram[0x0072] = 0;
+    boss_ram[0x0200] = 180;
+    boss_ram[0x0203] = 48;
+    boss_ram[0x0208] = 180;
+    boss_ram[0x020b] = 200;
+    boss_ram[0x0230] = 100;
+    boss_ram[0x0233] = 128;
+
+    let mut boss_adapter = BubbleBobbleAdapter::new(NesBubbleBobbleCoursePattern::BbSuperDrunk, 1);
+    boss_adapter.reset_from_ram_for_test(&boss_ram);
+    let b0 = boss_adapter.update_from_ram_for_test(&boss_ram, 1);
+    assert_eq!(b0.outcome, None);
+
+    // Pick up Lightning Potion (0x40 power-up bit on P1).
+    boss_ram[0x0030] = 0x40;
+    let b_pot = boss_adapter.update_from_ram_for_test(&boss_ram, 2);
+    assert!(
+        b_pot.cleared > b0.cleared,
+        "Lightning Potion must award progress"
+    );
+
+    // Deal half HP damage.
+    boss_ram[0x006f] = 30;
+    let b_dmg = boss_adapter.update_from_ram_for_test(&boss_ram, 3);
+    assert!(b_dmg.crossings >= 1, "50% boss damage must cross milestone");
+
+    // Giant bubble phase ($6D == 2).
+    boss_ram[0x006f] = 0;
+    boss_ram[0x006d] = 2;
+    let b_giant = boss_adapter.update_from_ram_for_test(&boss_ram, 4);
+    assert!(
+        b_giant.crossings >= 3,
+        "giant bubble phase must advance near clear"
+    );
+
+    // Pop Super Drunk ($72 != 0) -> Exited!
+    boss_ram[0x0072] = 1;
+    let b_win = boss_adapter.update_from_ram_for_test(&boss_ram, 5);
+    assert_eq!(b_win.outcome, Some(ClockDuckOutcome::Exited));
+    assert_eq!(b_win.crossings, 4);
+}
+
+#[test]
+fn bubble_bobble_rom_detection_and_identity_verification_work() {
+    let mut valid = vec![0_u8; 16 + 131_072 + 32_768];
+    valid[0..4].copy_from_slice(b"NES\x1a");
+    valid[4] = 8; // 128 KiB PRG
+    valid[5] = 4; // 32 KiB CHR
+    valid[6] = 0x10; // Mapper 1 (MMC1)
+    valid[16 + 0x1fffa..16 + 0x20000].copy_from_slice(&[0x07, 0xce, 0x82, 0xe8, 0x61, 0xce]);
+    let img = engine_nes::CartridgeImage::parse(&valid).unwrap();
+    assert!(bubble_bobble::is_bubble_bobble_cartridge(&img, None));
+
+    let id = bubble_bobble::format_rom_identity(img.identity());
+    assert!(bubble_bobble::verify_rom_identity(&img, &id).is_ok());
+    assert!(bubble_bobble::verify_rom_identity(&img, "163856:0000000000000000").is_err());
+
+    // Wrong vectors rejected.
+    let mut bad_vec = valid.clone();
+    bad_vec[16 + 0x1fffa] = 0x00;
+    let bad_img = engine_nes::CartridgeImage::parse(&bad_vec).unwrap();
+    assert!(!bubble_bobble::is_bubble_bobble_cartridge(&bad_img, None));
+
+    // Wrong mapper rejected.
+    let mut bad_mapper = valid;
+    bad_mapper[6] = 0x40;
+    let bad_mapper_img = engine_nes::CartridgeImage::parse(&bad_mapper).unwrap();
+    assert!(!bubble_bobble::is_bubble_bobble_cartridge(
+        &bad_mapper_img,
+        None
+    ));
+}
+
+#[test]
+fn bubble_bobble_progress_percent_accounts_for_10_tiers_and_review_slots() {
+    use crate::remote::catalog::{continuous_progress_percent_from_terms, expected_legs_per_visit};
+    use engine_common::{CoursePattern, CreatureTask, NesBubbleBobbleCoursePattern};
+
+    // Single-stage T0 = 4 legs; 2-stage T2 = 8 legs; 10-stage T8 = 40 legs; 100-stage T9 = 400 legs.
+    assert_eq!(
+        expected_legs_per_visit(
+            CreatureTask::NesBubbleBobble,
+            Some(0),
+            &[CoursePattern::NesBubbleBobble(
+                NesBubbleBobbleCoursePattern::BbRound1
+            )],
+            false,
+        ),
+        4.0
+    );
+    assert_eq!(
+        expected_legs_per_visit(
+            CreatureTask::NesBubbleBobble,
+            Some(8),
+            &[CoursePattern::NesBubbleBobble(
+                NesBubbleBobbleCoursePattern::BbGauntlet10
+            )],
+            false,
+        ),
+        40.0
+    );
+    assert_eq!(
+        expected_legs_per_visit(
+            CreatureTask::NesBubbleBobble,
+            Some(9),
+            &[CoursePattern::NesBubbleBobble(
+                NesBubbleBobbleCoursePattern::BbFullRun
+            )],
+            false,
+        ),
+        400.0
+    );
+
+    // 4 exits + 4 non-exits at half progress on T0 (8 cases) -> ~75%.
+    let pct = continuous_progress_percent_from_terms(
+        CreatureTask::NesBubbleBobble,
+        8,
+        Some(0),
+        &[CoursePattern::NesBubbleBobble(
+            NesBubbleBobbleCoursePattern::BbRound1,
+        )],
+        true,
+        [4.0, 8.0, 0.0, 0.0, 0.0, 0.0],
+        0.95,
+    );
+    assert!((pct - 75.0).abs() < 0.1, "expected 75%, got {pct}");
+}
+
+#[test]
+#[ignore = "Requires external local US NTSC Bubble Bobble.nes ROM"]
+fn bubble_bobble_real_rom_boots_all_113_rounds_1p_and_2p_and_trains_cleanly() {
+    use engine_common::{NesBubbleBobbleCoursePattern, brain_controls::BubbleBobbleControls};
+
+    let rom = bubble_bobble::resolve_rom().expect("local Bubble Bobble.nes ROM available");
+
+    // 1. Boot every single one of Bubble Bobble's 113 rounds (1..=112 + Super Drunk 113),
+    //    alternating 1P and 2P on rounds 1..=112 and testing 2P on Super Drunk (113)!
+    for round in 1..=113_u8 {
+        let two_player = round == 113 || (round % 2 == 0);
+        let pattern = if round == 1 {
+            NesBubbleBobbleCoursePattern::BbRound1
+        } else if round <= 9 {
+            NesBubbleBobbleCoursePattern::BbEarly
+        } else if round <= 24 {
+            NesBubbleBobbleCoursePattern::BbRounds10To24
+        } else if round <= 48 {
+            NesBubbleBobbleCoursePattern::BbRounds25To48
+        } else if round <= 74 {
+            NesBubbleBobbleCoursePattern::BbRounds49To74
+        } else if round <= 99 {
+            NesBubbleBobbleCoursePattern::BbRounds75To99
+        } else if round <= 112 {
+            NesBubbleBobbleCoursePattern::BbSecretRounds
+        } else {
+            NesBubbleBobbleCoursePattern::BbSuperDrunk
+        };
+        let mut machine = engine_nes::NesMachine::power_on(
+            (*rom).clone(),
+            engine_nes::MachineConfig {
+                video: if round == 1 || round == 113 {
+                    VideoOutput::Enabled
+                } else {
+                    VideoOutput::Disabled
+                },
+                audio: engine_nes::AudioOutput::Disabled,
+                ..engine_nes::MachineConfig::default()
+            },
+        );
+        let adapter = BubbleBobbleAdapter::new_for_round_test(pattern, round, two_player);
+        adapter
+            .boot_round_for_test(&mut machine, round, two_player)
+            .unwrap_or_else(|e| {
+                panic!(
+                    "Bubble Bobble round {round} ({}) failed to boot: {e}",
+                    if two_player { "2P" } else { "1P" }
+                )
+            });
+
+        let ram = machine.bus().ram();
+        assert_eq!(ram[0x0012], 1, "round {round}: player task must be active");
+        assert!(ram[0x002e] >= 3, "round {round}: P1 lives must be >= 3");
+        if two_player {
+            assert!(ram[0x0042] >= 3, "round {round}: P2 lives must be >= 3");
+        } else {
+            assert_eq!(ram[0x0042], 0, "round {round}: P2 must be inactive in 1P");
+        }
+        if round == 113 {
+            assert_ne!(ram[0x0462], 0, "round 113 must set Super Drunk boss flag");
+            assert!(ram[0x006f] > 0, "Super Drunk must start with HP > 0");
+        } else {
+            assert_eq!(
+                ram[0x0462], 0,
+                "normal round {round} must not set boss flag"
+            );
+            assert_eq!(ram[0x0401], round, "round {round} loaded wrong $0401 index");
+        }
+
+        let mut obs = CreatureObservation::default();
+        adapter
+            .encode_ram_into(ram, 0, 0, BubbleBobbleControls::default(), &mut obs)
+            .unwrap();
+        let solid_cells = obs.geometry.cells.iter().filter(|c| c[0] > 0.0).count();
+        let ray_hits = obs.geometry.rays.iter().filter(|r| r[0] > 0.5).count();
+        assert!(
+            solid_cells > 0 && ray_hits > 0,
+            "round {round}: polar sensor should see arena terrain (cells={solid_cells}, rays={ray_hits})"
+        );
+        if round <= 3 || round == 50 || round == 99 || round == 100 || round == 112 || round == 113
+        {
+            eprintln!(
+                "Bubble Bobble R{round:3} ({}) OK: $0401={:#04x} $0462={} cells={solid_cells:4} rays={ray_hits:3}/128 p1=({},{}) p2=({},{})",
+                if two_player { "2P" } else { "1P" },
+                ram[0x0401],
+                ram[0x0462],
+                ram[0x0203],
+                ram[0x0200],
+                ram[0x020b],
+                ram[0x0208],
+            );
+        }
+    }
+
+    // 2. Verify simultaneous 2P co-op movement + bubble blowing + Phase A/B distinct timing + live parity!
+    {
+        let seed_2p = (1..10_000_u64)
+            .find(|&s| NesBubbleBobbleCoursePattern::BbRound1.start_two_player(s))
+            .expect("2P seed");
+        let case_a =
+            NesBubbleBobbleCase::seeded(seed_2p, NesBubbleBobbleCoursePattern::BbRound1, false);
+        let case_b =
+            NesBubbleBobbleCase::seeded(seed_2p, NesBubbleBobbleCoursePattern::BbRound1, true);
+        let mut ep = NesEpisode::new_bubble_bobble_with_rom(
+            case_a,
+            EpisodeDriver::External,
+            VideoOutput::Enabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        let ep_b = NesEpisode::new_bubble_bobble_with_rom(
+            case_b,
+            EpisodeDriver::External,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        assert_ne!(
+            ep.machine().bus().ram()[0x001f],
+            ep_b.machine().bus().ram()[0x001f],
+            "Phase A and Phase B must boot on distinct frame-counter/PRNG phases"
+        );
+        assert!(ep.supports_second_seat());
+        assert!(ep.native_video_frame().is_some());
+
+        // Verify live adapter synced via sync_live_stage_from_ram matches training observation!
+        let mut live_adapter = BubbleBobbleAdapter::new_live(true);
+        live_adapter.update_live_velocities(ep.machine().bus().ram());
+        live_adapter.sync_live_stage_from_ram(ep.machine().bus().ram());
+        let mut train_obs = CreatureObservation::default();
+        let mut live_obs = CreatureObservation::default();
+        ep.observation_into(&mut train_obs).unwrap();
+        live_adapter
+            .encode_ram_into(
+                ep.machine().bus().ram(),
+                0,
+                0,
+                BubbleBobbleControls::default(),
+                &mut live_obs,
+            )
+            .unwrap();
+        assert_eq!(
+            train_obs.bb_extras, live_obs.bb_extras,
+            "B4 regression: live adapter extras must match training extras on real ROM"
+        );
+
+        let start_p1_x = ep.machine().bus().ram()[0x0203];
+        let start_p2_x = ep.machine().bus().ram()[0x020b];
+        for tick in 0..45_u64 {
+            let p1 = BubbleBobbleControls {
+                move_x_milli: 1000,
+                jump: false,
+                bubble: tick == 10,
+            };
+            let p2 = BubbleBobbleControls {
+                move_x_milli: -1000,
+                jump: false,
+                bubble: tick == 10,
+            };
+            let p = ep.step_action_pair(
+                CreatureAction::BubbleBobble(p1),
+                CreatureAction::BubbleBobble(p2),
+            );
+            assert_eq!(p.outcome, None);
+        }
+        let end_p1_x = ep.machine().bus().ram()[0x0203];
+        let end_p2_x = ep.machine().bus().ram()[0x020b];
+        assert!(
+            end_p1_x > start_p1_x + 10,
+            "P1 Bub should move right (start={start_p1_x}, end={end_p1_x})"
+        );
+        assert!(
+            end_p2_x + 10 < start_p2_x,
+            "P2 Bob should move left (start={start_p2_x}, end={end_p2_x})"
+        );
+        let mut obs1 = CreatureObservation::default();
+        let mut obs2 = CreatureObservation::default();
+        ep.observation_into(&mut obs1).unwrap();
+        ep.partner_observation_into(&mut obs2).unwrap();
+        assert_eq!(obs1.bb_extras[14], 1.0);
+        assert_eq!(obs2.bb_extras[14], 1.0);
+        assert!(obs1.bb_extras[15] * obs2.bb_extras[15] <= 0.0);
+        eprintln!(
+            "Bubble Bobble 2P co-op simultaneous control + Phase A/B + live parity OK: P1 {start_p1_x}->{end_p1_x}, P2 {start_p2_x}->{end_p2_x}"
+        );
+    }
+
+    // 2b. B1 regression: measure actual Round 1 -> Round 2 transition cost on real ROM and confirm
+    //     BbFullRun's 180,000-tick budget gives >2.5x headroom over 99 mandatory transitions.
+    {
+        let case = NesBubbleBobbleCase::seeded(1, NesBubbleBobbleCoursePattern::BbFullRun, false);
+        let mut ep = NesEpisode::new_bubble_bobble_with_rom(
+            case,
+            EpisodeDriver::External,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        // Mark all Round 1 enemies popped on tick 0 to measure pure ROM clear+scroll transition cost.
+        {
+            let ram = ep.machine_mut().bus_mut().ram_mut();
+            for i in 0..7 {
+                let zp = 0x0068 + i * 4;
+                if (ram[zp] & 0x0f) != 0 {
+                    ram[zp + 2] |= 0x08;
+                }
+            }
+        }
+        let mut r2_tick = None;
+        for _ in 0..1_200 {
+            let p = ep.step_headless_action_pair(
+                CreatureAction::BubbleBobble(BubbleBobbleControls::default()),
+                CreatureAction::BubbleBobble(BubbleBobbleControls::default()),
+            );
+            assert_eq!(p.outcome, None);
+            let ram = ep.machine().bus().ram();
+            if bubble_bobble::is_ram_gameplay_active(ram) && ram[0x0401] == 2 {
+                r2_tick = Some(p.tick);
+                break;
+            }
+        }
+        let transition_ticks = r2_tick.expect("Round 1 instant clear must reach Round 2");
+        let min_full_run_transitions = transition_ticks * 99;
+        assert!(
+            min_full_run_transitions * 2 < NesBubbleBobbleCoursePattern::BbFullRun.visit_ticks(),
+            "B1 regression: 99 transitions ({min_full_run_transitions} ticks) must fit well inside Full Run budget ({})",
+            NesBubbleBobbleCoursePattern::BbFullRun.visit_ticks()
+        );
+        eprintln!(
+            "Bubble Bobble B1 transition budget OK: 1 transition={transition_ticks} ticks, 99x={min_full_run_transitions} vs budget {}",
+            NesBubbleBobbleCoursePattern::BbFullRun.visit_ticks()
+        );
+    }
+
+    // 2c. B3 real-ROM regression: Super Drunk intro ($006D == 0x0F) must NOT award giant-bubble milestone.
+    {
+        let case =
+            NesBubbleBobbleCase::seeded(1, NesBubbleBobbleCoursePattern::BbSuperDrunk, false);
+        let mut ep = NesEpisode::new_bubble_bobble_with_rom(
+            case,
+            EpisodeDriver::External,
+            VideoOutput::Disabled,
+            Arc::clone(&rom),
+        )
+        .unwrap();
+        let mut obs = CreatureObservation::default();
+        ep.observation_into(&mut obs).unwrap();
+        assert_eq!(
+            obs.bb_extras[9], 0.0,
+            "Super Drunk must not appear bubbled at start"
+        );
+        let p = ep.step_headless_action_pair(
+            CreatureAction::BubbleBobble(BubbleBobbleControls::default()),
+            CreatureAction::BubbleBobble(BubbleBobbleControls::default()),
+        );
+        assert!(
+            p.crossings == 0 && p.crossing_milli < 250,
+            "B3 regression: idle Super Drunk tick 1 must not receive giant-bubble credit (got xng={} milli={})",
+            p.crossings,
+            p.crossing_milli
+        );
+    }
+
+    // 3. End-to-end 2-generation Trainer + checkpoint resume smoke check (mixes 1P & 2P cases!).
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = TrainerConfig::nes_bubble_bobble(None);
+    cfg.population = 4;
+    cfg.islands = 2;
+    cfg.cases_per_generation = 2;
+    cfg.generations = 2;
+    cfg.workers = 2;
+    let mut trainer = Trainer::new(cfg, dir.path().to_path_buf()).unwrap();
+    let g1 = trainer.run_generation().unwrap();
+    assert_eq!(g1.summary().generation, 1);
+    assert!(g1.summary().config.rom_identity.is_some());
+    assert_eq!(g1.best.case.task(), CreatureTask::NesBubbleBobble);
+    g1.best.validate_replay().unwrap();
+    drop(trainer);
+
+    let mut resumed = Trainer::resume(dir.path().to_path_buf()).unwrap();
+    let g2 = resumed.run_generation().unwrap();
+    assert_eq!(g2.summary().generation, 2);
+    g2.best.validate_replay().unwrap();
+    eprintln!(
+        "Bubble Bobble Trainer smoke OK: gen1={:?} gen2={:?} rom_id={:?}",
+        g1.summary().best_terms,
+        g2.summary().best_terms,
+        g2.summary().config.rom_identity
+    );
+}
+
+#[test]
+fn bubble_bobble_review_regressions_b2_b3_b4_n2_n4_and_short_ram() {
+    use crate::duck_recipe::{Score, Visit};
+    use engine_common::{NesBubbleBobbleCoursePattern, brain_controls::BubbleBobbleControls};
+    use scenario_clock::duck_training::DuckProgress;
+
+    // 1. B3 regression: Super Drunk intro ($006D == 0x0F, HP=60) awards 0 giant-bubble points;
+    //    fight (0x00) -> giant bubble (0x02, HP=0) -> breakout (0x00, HP=20) -> victory ($72 != 0).
+    {
+        let mut ram = [0_u8; 2048];
+        ram[0x0500..0x0800].fill(1);
+        ram[0x0012] = 1;
+        ram[0x0013] = 1;
+        ram[0x0014] = 1;
+        ram[0x0401] = 0x70;
+        ram[0x0462] = 1;
+        ram[0x002e] = 3;
+        ram[0x0042] = 3;
+        ram[0x006f] = 60;
+        ram[0x006d] = 0x0f; // Intro phase!
+        ram[0x0200] = 200;
+        ram[0x0203] = 24;
+        ram[0x0208] = 200;
+        ram[0x020b] = 216;
+        ram[0x0230] = 96;
+        ram[0x0233] = 128;
+
+        let mut adapter = BubbleBobbleAdapter::new(NesBubbleBobbleCoursePattern::BbSuperDrunk, 1);
+        adapter.reset_from_ram_for_test(&ram);
+        let p_intro = adapter.update_from_ram_for_test(&ram, 1);
+        assert_eq!(p_intro.outcome, None);
+        assert!(
+            p_intro.cleared <= 1,
+            "B3: intro phase $006D=0x0F must not award giant-bubble credit (cleared={})",
+            p_intro.cleared
+        );
+        let mut obs = CreatureObservation::default();
+        adapter
+            .encode_ram_into(&ram, 0, 1, BubbleBobbleControls::default(), &mut obs)
+            .unwrap();
+        assert_eq!(obs.bb_extras[9], 0.0);
+
+        // Normal fight -> full HP damage -> giant bubble (0x02, HP=0).
+        ram[0x006d] = 0x00;
+        ram[0x0030] = 0x40; // Lightning Potion
+        let _ = adapter.update_from_ram_for_test(&ram, 2);
+        ram[0x006f] = 0;
+        ram[0x006d] = 0x02;
+        let p_giant = adapter.update_from_ram_for_test(&ram, 3);
+        adapter
+            .encode_ram_into(&ram, 0, 3, BubbleBobbleControls::default(), &mut obs)
+            .unwrap();
+        assert_eq!(
+            obs.bb_extras[9], 1.0,
+            "giant bubble must set trapped_ratio=1"
+        );
+        assert_eq!(p_giant.cleared, 19); // 950 / 50
+
+        // Breakout restores HP=20 and phase=0: trapped_ratio clears back to 0 while progress stays monotonic.
+        ram[0x006f] = 20;
+        ram[0x006d] = 0x00;
+        let p_breakout = adapter.update_from_ram_for_test(&ram, 4);
+        adapter
+            .encode_ram_into(&ram, 0, 4, BubbleBobbleControls::default(), &mut obs)
+            .unwrap();
+        assert_eq!(obs.bb_extras[9], 0.0, "breakout must clear trapped_ratio");
+        assert_eq!(
+            p_breakout.cleared, 19,
+            "high-water boss progress stays monotonic"
+        );
+
+        // Confirmed victory ($72 != 0) -> Exited!
+        ram[0x006f] = 0;
+        ram[0x006d] = 0x04;
+        ram[0x0072] = 1;
+        let p_win = adapter.update_from_ram_for_test(&ram, 5);
+        assert_eq!(p_win.outcome, Some(ClockDuckOutcome::Exited));
+        assert_eq!(p_win.crossings, 4);
+    }
+
+    // 2. B2 regression: Round 99 Crystal Ball door -> Round 100 (A0) in BbFullRun must refresh
+    //    metadata, never double-count A0, and NEVER return Exited without Super Drunk victory!
+    {
+        let mut ram = [0_u8; 2048];
+        ram[0x0500..0x0800].fill(1);
+        ram[0x0012] = 1;
+        ram[0x0013] = 1;
+        ram[0x0014] = 1;
+        ram[0x0401] = 99;
+        ram[0x002e] = 3;
+        ram[0x0042] = 3;
+        ram[0x0200] = 192;
+        ram[0x0203] = 32;
+        ram[0x0208] = 192;
+        ram[0x020b] = 200;
+        ram[0x0068] = 1;
+        ram[0x0210] = 120;
+        ram[0x0213] = 128;
+
+        let mut adapter = BubbleBobbleAdapter::new_for_round_test(
+            NesBubbleBobbleCoursePattern::BbFullRun,
+            99,
+            true,
+        );
+        adapter.reset_from_ram_for_test(&ram);
+
+        // Simulate Crystal Ball door cutscene: $0012=0, $049A=1, enemy slots cleared while inactive.
+        ram[0x0012] = 0;
+        ram[0x049a] = 1;
+        ram[0x0068] = 0;
+        let p_cut = adapter.update_from_ram_for_test(&ram, 10);
+        assert_eq!(p_cut.outcome, None);
+
+        // Enter Round 100 (A0) with 2 enemies.
+        ram[0x0012] = 1;
+        ram[0x0401] = 100;
+        ram[0x0068] = 2;
+        ram[0x006a] = 0;
+        ram[0x0210] = 120;
+        ram[0x0213] = 96;
+        ram[0x006c] = 2;
+        ram[0x006e] = 0;
+        ram[0x0218] = 120;
+        ram[0x021b] = 160;
+        let p_a0 = adapter.update_from_ram_for_test(&ram, 20);
+        assert_eq!(p_a0.outcome, None);
+
+        // Clear all enemies on A0 -> must NOT falsely exit Full Run!
+        ram[0x006a] = 0x08;
+        ram[0x006e] = 0x08;
+        let p_a0_clear = adapter.update_from_ram_for_test(&ram, 30);
+        assert_eq!(
+            p_a0_clear.outcome, None,
+            "B2: clearing A0 on Full Run must not return false victory without Super Drunk"
+        );
+        // Next frame on A0 still must not double-count or falsely exit.
+        let p_a0_next = adapter.update_from_ram_for_test(&ram, 31);
+        assert_eq!(p_a0_next.outcome, None);
+
+        // Enter Super Drunk -> still active until $0072 != 0!
+        ram[0x0462] = 1;
+        ram[0x006f] = 60;
+        ram[0x006d] = 0;
+        ram[0x0230] = 96;
+        ram[0x0233] = 128;
+        let p_boss = adapter.update_from_ram_for_test(&ram, 40);
+        assert_eq!(p_boss.outcome, None);
+
+        // Confirmed Super Drunk victory -> Exited at 100% (400 crossings)!
+        ram[0x0072] = 1;
+        let p_victory = adapter.update_from_ram_for_test(&ram, 50);
+        assert_eq!(p_victory.outcome, Some(ClockDuckOutcome::Exited));
+        assert_eq!(p_victory.crossings, 400);
+    }
+
+    // 3. N2 regression: living player at OAM Y == 0xF4 (vertical floor-hole wrap) remains present,
+    //    and rom_tile_at($D0BE..$D11D) maps y < 32 and y >= 224 to bottom row 23 ($07E0 + col).
+    {
+        let mut ram = [0_u8; 2048];
+        ram[0x0500..0x0800].fill(3); // rows 0..22 = rightward airflow (3)
+        for c in 0..32 {
+            ram[0x0500 + 23 * 32 + c] = 4; // bottom row 23 = leftward airflow (4)
+        }
+        assert_eq!(
+            bubble_bobble::rom_tile_at(&ram, 80, 10),
+            4,
+            "y < 32 -> row 23"
+        );
+        assert_eq!(
+            bubble_bobble::rom_tile_at(&ram, 80, 244),
+            4,
+            "y >= 224 -> row 23"
+        );
+        assert_eq!(
+            bubble_bobble::rom_tile_at(&ram, 80, 40),
+            3,
+            "32..224 -> direct row"
+        );
+
+        ram[0x0012] = 1;
+        ram[0x0013] = 1;
+        ram[0x0014] = 1;
+        ram[0x002e] = 3; // P1 alive, wrapping through OAM Y == 0xF4 at X == 80!
+        ram[0x0200] = 0xf4;
+        ram[0x0203] = 80;
+        ram[0x0042] = 3; // P2 alive at (160, 120)
+        ram[0x0208] = 120;
+        ram[0x020b] = 160;
+        assert!(bubble_bobble::is_player_present(&ram, 0));
+        assert!(bubble_bobble::is_player_present(&ram, 1));
+
+        let adapter = BubbleBobbleAdapter::new(NesBubbleBobbleCoursePattern::BbFullRun, 1);
+        let mut obs_p1 = CreatureObservation::default();
+        let mut obs_p2 = CreatureObservation::default();
+        adapter
+            .encode_ram_into(&ram, 0, 10, BubbleBobbleControls::default(), &mut obs_p1)
+            .unwrap();
+        adapter
+            .encode_ram_into(&ram, 1, 10, BubbleBobbleControls::default(), &mut obs_p2)
+            .unwrap();
+        assert_eq!(
+            obs_p2.bb_extras[14], 1.0,
+            "N2: P1 crossing OAM Y=0xF4 must NOT clear P2's partner_alive"
+        );
+        assert!(
+            obs_p2.bb_extras[15] < -0.1,
+            "N2: P2 must still see wrapping P1 to the left (dx={})",
+            obs_p2.bb_extras[15]
+        );
+        // P1 at Y=0xF4 -> center Y = 0xF4.wrapping_add(8) = 252 (>= 224) -> row 23 -> airflow (-1, 0).
+        assert_eq!(obs_p1.bb_extras[7], -1.0);
+        // P1 at Y=4 (top of screen after wrap) -> center Y = 12 (< 32) -> row 23 -> airflow (-1, 0).
+        ram[0x0200] = 4;
+        adapter
+            .encode_ram_into(&ram, 0, 11, BubbleBobbleControls::default(), &mut obs_p1)
+            .unwrap();
+        assert_eq!(obs_p1.bb_extras[7], -1.0);
+    }
+
+    // 4. B4 + short-RAM guard regression: live adapter sync_live_stage_from_ram tracks denominators
+    //    across kills and round transitions, and observe_seat_for_live(&[], ...) errors without panic.
+    {
+        let mut ram = [0_u8; 2048];
+        ram[0x0500..0x0800].fill(1);
+        ram[0x0012] = 1;
+        ram[0x0013] = 1;
+        ram[0x0014] = 1;
+        ram[0x0401] = 1;
+        ram[0x040e] = 20; // hurry timer started at 20
+        ram[0x002e] = 3;
+        ram[0x0200] = 192;
+        ram[0x0203] = 48;
+        // 3 enemies initially
+        for i in 0..3 {
+            ram[0x0068 + i * 4] = 1;
+            ram[0x0210 + i * 8] = 160;
+            ram[0x0213 + i * 8] = 80 + (i as u8) * 32;
+        }
+        let mut train = BubbleBobbleAdapter::new(NesBubbleBobbleCoursePattern::BbRound1, 1);
+        let mut live = BubbleBobbleAdapter::new_live(true);
+        train.reset_from_ram_for_test(&ram);
+        live.sync_live_stage_from_ram(&ram);
+
+        // Kill 1 enemy and decay hurry timer 20 -> 18.
+        ram[0x006a] = 0x08;
+        ram[0x040e] = 18;
+        let _ = train.update_from_ram_for_test(&ram, 10);
+        live.update_live_velocities(&ram);
+        live.sync_live_stage_from_ram(&ram);
+
+        let mut t_obs = CreatureObservation::default();
+        let mut l_obs = CreatureObservation::default();
+        train
+            .encode_ram_into(&ram, 0, 10, BubbleBobbleControls::default(), &mut t_obs)
+            .unwrap();
+        live.encode_ram_into(&ram, 0, 10, BubbleBobbleControls::default(), &mut l_obs)
+            .unwrap();
+        assert_eq!(
+            t_obs.bb_extras, l_obs.bb_extras,
+            "B4: live must match training"
+        );
+        assert!(
+            live.observe_seat_for_live(&[], 0, BubbleBobbleControls::default(), &mut l_obs)
+                .is_err(),
+            "short RAM buffer must return Err without panicking"
+        );
+    }
+
+    // 5. N4 regression: Visit::validate_replay must reject missing P2 controls on 2P visits and
+    //    reject extraneous P2 controls on 1P or scripted visits.
+    {
+        let seed_1p = (1..10_000_u64)
+            .find(|&s| !NesBubbleBobbleCoursePattern::BbRound1.start_two_player(s))
+            .expect("1P seed");
+        let seed_2p = (1..10_000_u64)
+            .find(|&s| NesBubbleBobbleCoursePattern::BbRound1.start_two_player(s))
+            .expect("2P seed");
+        let expected = 6_u64.div_ceil(u64::from(spacewars_ai::c3::DECISION_TICKS)) as usize;
+        let make_visit = |case: CreatureCase, p2: Vec<BubbleBobbleControls>| {
+            let progress = DuckProgress {
+                tick: 6,
+                outcome: Some(ClockDuckOutcome::Fell),
+                ..Default::default()
+            };
+            Visit {
+                case,
+                reference: None,
+                progress,
+                score: Score::of_for_case(progress, case),
+                invalid_decisions: 0,
+                decision_ticks: spacewars_ai::c3::DECISION_TICKS,
+                controls: Vec::new(),
+                crow_controls: Vec::new(),
+                tank_controls: Vec::new(),
+                enemy_tank_controls: Vec::new(),
+                spaceling_controls: Vec::new(),
+                ship_controls: Vec::new(),
+                enemy_ship_controls: Vec::new(),
+                contra_controls: Vec::new(),
+                smb2_controls: Vec::new(),
+                bb_controls: vec![BubbleBobbleControls::default(); expected],
+                bb_p2_controls: p2,
+                behavior: None,
+            }
+        };
+        let case_1p = CreatureCase::NesBubbleBobble(NesBubbleBobbleCase::seeded(
+            seed_1p,
+            NesBubbleBobbleCoursePattern::BbRound1,
+            false,
+        ));
+        let case_2p = CreatureCase::NesBubbleBobble(NesBubbleBobbleCase::seeded(
+            seed_2p,
+            NesBubbleBobbleCoursePattern::BbRound1,
+            false,
+        ));
+        assert!(make_visit(case_1p, Vec::new()).validate_replay().is_ok());
+        assert!(
+            make_visit(case_1p, vec![BubbleBobbleControls::default(); expected])
+                .validate_replay()
+                .is_err(),
+            "N4: 1P visit with extraneous bb_p2_controls must fail validation"
+        );
+        assert!(
+            make_visit(case_2p, vec![BubbleBobbleControls::default(); expected])
+                .validate_replay()
+                .is_ok()
+        );
+        assert!(
+            make_visit(case_2p, Vec::new()).validate_replay().is_err(),
+            "N4: 2P visit missing bb_p2_controls must fail validation"
+        );
+    }
 }

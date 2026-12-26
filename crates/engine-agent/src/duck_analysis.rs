@@ -13,7 +13,10 @@ use crate::{
     trainer::{Champion, Phase, PopulationMember, RunSnapshot, Trainer},
     training_workers::EpisodePool,
 };
-use engine_common::{ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask};
+use engine_common::{
+    ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
+    brain_controls::BubbleBobbleControls,
+};
 use serde::{Deserialize, Serialize};
 use spacewars_ai::{
     c3::{
@@ -73,6 +76,8 @@ pub enum AnalysisSuite {
     NesContra,
     /// Evaluate all ten NES Super Mario Bros. 2 curriculum tiers (`smb2-1-1..smb2-full-game`).
     NesSmb2,
+    /// Evaluate all ten NES Bubble Bobble curriculum tiers (`bb-r1..bb-full-run`).
+    NesBubbleBobble,
     /// Restrict the suite to a single course pattern.
     Pattern(CoursePattern),
 }
@@ -358,6 +363,7 @@ impl SensoryPathway {
                 dst.ship_extras[12..20].copy_from_slice(&src.ship_extras[12..20]);
                 dst.contra_extras[10] = src.contra_extras[10];
                 dst.smb2_extras[10..12].copy_from_slice(&src.smb2_extras[10..12]);
+                dst.bb_extras[12] = src.bb_extras[12];
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].copy_from_slice(&src.self_goal[2..27]);
@@ -373,6 +379,8 @@ impl SensoryPathway {
                 dst.contra_extras[11] = src.contra_extras[11];
                 dst.smb2_extras[..10].copy_from_slice(&src.smb2_extras[..10]);
                 dst.smb2_extras[12..14].copy_from_slice(&src.smb2_extras[12..14]);
+                dst.bb_extras[..12].copy_from_slice(&src.bb_extras[..12]);
+                dst.bb_extras[13..17].copy_from_slice(&src.bb_extras[13..17]);
             }
             Self::PrevControls => {
                 dst.self_goal[27..31].copy_from_slice(&src.self_goal[27..31]);
@@ -400,6 +408,7 @@ impl SensoryPathway {
                 dst.ship_extras[12..20].fill(0.0);
                 dst.contra_extras[10] = 0.0;
                 dst.smb2_extras[10..12].fill(0.0);
+                dst.bb_extras[12] = 0.0;
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].fill(0.0);
@@ -415,6 +424,8 @@ impl SensoryPathway {
                 dst.contra_extras[11] = 0.0;
                 dst.smb2_extras[..10].fill(0.0);
                 dst.smb2_extras[12..14].fill(0.0);
+                dst.bb_extras[..12].fill(0.0);
+                dst.bb_extras[13..17].fill(0.0);
             }
             Self::PrevControls => {
                 dst.self_goal[27..31].fill(0.0);
@@ -767,64 +778,188 @@ fn run_profiled_model_with_options(
     let mut prev_jump = false;
     let mut mem_accum = track_memory.then(MemoryDynamicsAccum::default);
     let mut prev_sign = [0_i8; RECURRENT_UNITS];
-    let (mut visit, telemetry) = run_profiled(episode, case, None, |episode| {
-        episode
-            .observation_into(&sensor, &mut observation)
-            .map_err(|e| EvolutionError(e.into()))?;
-        if let Some(stride) = capture_obs_stride {
-            if captured_ticks.is_multiple_of(stride.max(1)) {
-                observations.push(observation.clone());
-                probe_states.push(state);
-            }
-            captured_ticks += 1;
-        }
-        let (output, action_count) = if let Some(accum) = mem_accum.as_mut() {
-            let trace = model
-                .inspect_lesioned(&observation, &mut state, lesion)
-                .map_err(|e| EvolutionError(e.to_string()))?;
-            accum.ticks = accum.ticks.saturating_add(1);
-            for (u, prev) in prev_sign.iter_mut().enumerate() {
-                let h = trace.hidden[u];
-                let z = f64::from(trace.gate[u]);
-                accum.gate_sum[u] += z;
-                accum.gate_min[u] = accum.gate_min[u].min(z);
-                accum.gate_max[u] = accum.gate_max[u].max(z);
-                accum.log_keep_sum[u] += libm::log1p((-z).clamp(-0.999_999, 0.0));
-                accum.act_sum[u] += f64::from(h);
-                accum.act_sq_sum[u] += f64::from(h) * f64::from(h);
-                let sign = if h > 0.05 {
-                    1
-                } else if h < -0.05 {
-                    -1
-                } else {
-                    0
-                };
-                if sign != 0 {
-                    if *prev != 0 && *prev != sign {
-                        accum.sign_flips[u] += 1;
+    let (mut visit, telemetry) = if episode.supports_second_seat() {
+        let mut episode = episode;
+        let mut p2_observation = CreatureObservation::default();
+        let mut p2_state = C3State::default();
+        let mut p1_ctrl = BubbleBobbleControls::default();
+        let mut p2_ctrl = BubbleBobbleControls::default();
+        let mut invalid_decisions = 0_u32;
+        let mut roll_state = RolloutAccumulator::new(true, episode.is_spaceling_planet());
+        let progress = loop {
+            let active = episode.controls_active();
+            let sample = if active { episode.tick_sample() } else { None };
+            let is_decision_tick = episode
+                .progress()
+                .tick
+                .is_multiple_of(u64::from(DECISION_TICKS));
+            if is_decision_tick && active {
+                episode
+                    .observation_into(&sensor, &mut observation)
+                    .map_err(|e| EvolutionError(e.into()))?;
+                if let Some(stride) = capture_obs_stride {
+                    if captured_ticks.is_multiple_of(stride.max(1)) {
+                        observations.push(observation.clone());
+                        probe_states.push(state);
                     }
-                    *prev = sign;
+                    captured_ticks += 1;
                 }
+                let (output, action_count) = if let Some(accum) = mem_accum.as_mut() {
+                    let trace = model
+                        .inspect_lesioned(&observation, &mut state, lesion)
+                        .map_err(|e| EvolutionError(e.to_string()))?;
+                    accum.ticks = accum.ticks.saturating_add(1);
+                    for (u, prev) in prev_sign.iter_mut().enumerate() {
+                        let h = trace.hidden[u];
+                        let z = f64::from(trace.gate[u]);
+                        accum.gate_sum[u] += z;
+                        accum.gate_min[u] = accum.gate_min[u].min(z);
+                        accum.gate_max[u] = accum.gate_max[u].max(z);
+                        accum.log_keep_sum[u] += libm::log1p((-z).clamp(-0.999_999, 0.0));
+                        accum.act_sum[u] += f64::from(h);
+                        accum.act_sq_sum[u] += f64::from(h) * f64::from(h);
+                        let sign = if h > 0.05 {
+                            1
+                        } else if h < -0.05 {
+                            -1
+                        } else {
+                            0
+                        };
+                        if sign != 0 {
+                            if *prev != 0 && *prev != sign {
+                                accum.sign_flips[u] += 1;
+                            }
+                            *prev = sign;
+                        }
+                    }
+                    (trace.outputs, trace.action_count)
+                } else {
+                    model
+                        .infer_actions_lesioned(&observation, &mut state, lesion)
+                        .map_err(|e| EvolutionError(e.to_string()))?
+                };
+                let p1_dec = BubbleBobbleControls::decode(&output[..action_count], &body);
+                p1_ctrl = p1_dec.controls;
+                invalid_decisions += u32::from(p1_dec.invalid);
+                duck_recipe::record_visit_behavior(
+                    &mut behavior,
+                    &observation,
+                    episode.secondary_posture(),
+                    false,
+                    episode.wall_slide_ticks(),
+                    episode.wall_jumps(),
+                    CreatureAction::BubbleBobble(p1_ctrl).as_telemetry_controls(),
+                    &mut prev_jump,
+                );
+
+                episode
+                    .enemy_observation_into(&sensor, &mut p2_observation)
+                    .map_err(|e| EvolutionError(e.into()))?;
+                let p2_raw = model
+                    .infer_bubble_bobble_lesioned(&p2_observation, &mut p2_state, lesion)
+                    .map_err(|e| EvolutionError(e.to_string()))?;
+                let p2_dec = BubbleBobbleControls::decode(&p2_raw, &body);
+                p2_ctrl = p2_dec.controls;
+                invalid_decisions += u32::from(p2_dec.invalid);
             }
-            (trace.outputs, trace.action_count)
-        } else {
-            model
-                .infer_actions_lesioned(&observation, &mut state, lesion)
-                .map_err(|e| EvolutionError(e.to_string()))?
+            if let Some(sample) = sample {
+                roll_state.record(
+                    sample,
+                    is_decision_tick
+                        .then_some(CreatureAction::BubbleBobble(p1_ctrl).as_telemetry_controls()),
+                );
+            }
+            let progress = episode
+                .step_headless_bubble_bobble_pair(p1_ctrl, p2_ctrl)
+                .map_err(|e| EvolutionError(e.into()))?;
+            if progress.outcome.is_some() {
+                roll_state.finalize_wall_totals(episode.wall_jumps(), episode.wall_slide_ticks());
+                break progress;
+            }
         };
-        let (action, invalid) = CreatureAction::decode(&output[..action_count], &body);
-        duck_recipe::record_visit_behavior(
-            &mut behavior,
-            &observation,
-            episode.secondary_posture(),
-            case.task() == CreatureTask::ClockDuck,
-            episode.wall_slide_ticks(),
-            episode.wall_jumps(),
-            action.as_telemetry_controls(),
-            &mut prev_jump,
-        );
-        Ok((action, invalid))
-    })?;
+        (
+            Visit {
+                case,
+                reference: None,
+                progress,
+                score: Score::of_for_case(progress, case),
+                invalid_decisions,
+                decision_ticks: DECISION_TICKS,
+                controls: Vec::new(),
+                crow_controls: Vec::new(),
+                tank_controls: Vec::new(),
+                enemy_tank_controls: Vec::new(),
+                spaceling_controls: Vec::new(),
+                ship_controls: Vec::new(),
+                enemy_ship_controls: Vec::new(),
+                contra_controls: Vec::new(),
+                smb2_controls: Vec::new(),
+                bb_controls: Vec::new(),
+                bb_p2_controls: Vec::new(),
+                behavior: None,
+            },
+            roll_state.finish(),
+        )
+    } else {
+        run_profiled(episode, case, None, |episode| {
+            episode
+                .observation_into(&sensor, &mut observation)
+                .map_err(|e| EvolutionError(e.into()))?;
+            if let Some(stride) = capture_obs_stride {
+                if captured_ticks.is_multiple_of(stride.max(1)) {
+                    observations.push(observation.clone());
+                    probe_states.push(state);
+                }
+                captured_ticks += 1;
+            }
+            let (output, action_count) = if let Some(accum) = mem_accum.as_mut() {
+                let trace = model
+                    .inspect_lesioned(&observation, &mut state, lesion)
+                    .map_err(|e| EvolutionError(e.to_string()))?;
+                accum.ticks = accum.ticks.saturating_add(1);
+                for (u, prev) in prev_sign.iter_mut().enumerate() {
+                    let h = trace.hidden[u];
+                    let z = f64::from(trace.gate[u]);
+                    accum.gate_sum[u] += z;
+                    accum.gate_min[u] = accum.gate_min[u].min(z);
+                    accum.gate_max[u] = accum.gate_max[u].max(z);
+                    accum.log_keep_sum[u] += libm::log1p((-z).clamp(-0.999_999, 0.0));
+                    accum.act_sum[u] += f64::from(h);
+                    accum.act_sq_sum[u] += f64::from(h) * f64::from(h);
+                    let sign = if h > 0.05 {
+                        1
+                    } else if h < -0.05 {
+                        -1
+                    } else {
+                        0
+                    };
+                    if sign != 0 {
+                        if *prev != 0 && *prev != sign {
+                            accum.sign_flips[u] += 1;
+                        }
+                        *prev = sign;
+                    }
+                }
+                (trace.outputs, trace.action_count)
+            } else {
+                model
+                    .infer_actions_lesioned(&observation, &mut state, lesion)
+                    .map_err(|e| EvolutionError(e.to_string()))?
+            };
+            let (action, invalid) = CreatureAction::decode(&output[..action_count], &body);
+            duck_recipe::record_visit_behavior(
+                &mut behavior,
+                &observation,
+                episode.secondary_posture(),
+                case.task() == CreatureTask::ClockDuck,
+                episode.wall_slide_ticks(),
+                episode.wall_jumps(),
+                action.as_telemetry_controls(),
+                &mut prev_jump,
+            );
+            Ok((action, invalid))
+        })?
+    };
     behavior.wall_jumps = behavior
         .wall_jumps
         .max(telemetry.wall_jumps.min(u64::from(u32::MAX)) as u32);
@@ -886,6 +1021,8 @@ fn run_profiled_reference_with_rom(
     let body = case.body_profile();
 
     let mut action = CreatureAction::neutral_for(case.task());
+    let mut p2_bb_ctrl = BubbleBobbleControls::default();
+    let dual_random_bb = episode.supports_second_seat() && policy == Reference::Random;
     let mut invalid_decisions = 0_u32;
     let mut state =
         RolloutAccumulator::new(policy != Reference::Scripted, episode.is_spaceling_planet());
@@ -917,6 +1054,12 @@ fn run_profiled_reference_with_rom(
             let (next, invalid) = CreatureAction::decode(&output[..n], &body);
             action = next;
             invalid_decisions += u32::from(invalid);
+            if dual_random_bb {
+                let p2_raw = [draws.signed(), draws.signed(), draws.signed()];
+                let p2_dec = BubbleBobbleControls::decode(&p2_raw, &body);
+                p2_bb_ctrl = p2_dec.controls;
+                invalid_decisions += u32::from(p2_dec.invalid);
+            }
         }
         if let Some(sample) = sample {
             state.record(
@@ -925,7 +1068,17 @@ fn run_profiled_reference_with_rom(
                     .then_some(action.as_telemetry_controls()),
             );
         }
-        let progress = episode.step_action(action);
+        let progress = if dual_random_bb {
+            let p1_ctrl = match action {
+                CreatureAction::BubbleBobble(c) => c,
+                _ => BubbleBobbleControls::default(),
+            };
+            episode
+                .step_headless_bubble_bobble_pair(p1_ctrl, p2_bb_ctrl)
+                .map_err(|e| EvolutionError(e.into()))?
+        } else {
+            episode.step_action(action)
+        };
         if progress.outcome.is_some() {
             state.finalize_wall_totals(episode.wall_jumps(), episode.wall_slide_ticks());
             break progress;
@@ -948,6 +1101,8 @@ fn run_profiled_reference_with_rom(
             enemy_ship_controls: Vec::new(),
             contra_controls: Vec::new(),
             smb2_controls: Vec::new(),
+            bb_controls: Vec::new(),
+            bb_p2_controls: Vec::new(),
             behavior: None,
         },
         telemetry: state.finish(),
@@ -1011,6 +1166,8 @@ fn run_profiled(
             enemy_ship_controls: Vec::new(),
             contra_controls: Vec::new(),
             smb2_controls: Vec::new(),
+            bb_controls: Vec::new(),
+            bb_p2_controls: Vec::new(),
             behavior: None,
         },
         state.finish(),
@@ -2278,6 +2435,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
         AnalysisSuite::NesSmb => CreatureTask::NesSmb.curriculum_tiers(),
         AnalysisSuite::NesContra => CreatureTask::NesContra.curriculum_tiers(),
         AnalysisSuite::NesSmb2 => CreatureTask::NesSmb2.curriculum_tiers(),
+        AnalysisSuite::NesBubbleBobble => CreatureTask::NesBubbleBobble.curriculum_tiers(),
         AnalysisSuite::Auto => {
             let task = snapshots
                 .first()
@@ -2294,7 +2452,8 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
                 | CreatureTask::NesFalling
                 | CreatureTask::NesSmb
                 | CreatureTask::NesContra
-                | CreatureTask::NesSmb2 => task.curriculum_tiers(),
+                | CreatureTask::NesSmb2
+                | CreatureTask::NesBubbleBobble => task.curriculum_tiers(),
             };
             let mut present = Vec::new();
             for pattern in candidates {
@@ -2370,17 +2529,20 @@ fn sample_indices(len: usize, sample: usize) -> Vec<usize> {
 }
 
 /// Resolves and verifies the external NES cartridge image for `NesSmb` /
-/// `NesContra` / `NesSmb2` analysis runs directly from the snapshots' recorded
-/// `rom_path` and `rom_identity` so library callers (remote Insights,
-/// auto-analyze, local UI) never bypass ROM identity verification or fall back
-/// to an incompatible revision.
+/// `NesContra` / `NesSmb2` / `NesBubbleBobble` analysis runs directly from the
+/// snapshots' recorded `rom_path` and `rom_identity` so library callers (remote
+/// Insights, auto-analyze, local UI) never bypass ROM identity verification or
+/// fall back to an incompatible revision.
 fn resolve_external_rom_for_snapshots(
     suite_task: CreatureTask,
     snapshots: &[RunSnapshot],
 ) -> Result<Option<Arc<engine_nes::CartridgeImage>>, String> {
     if !matches!(
         suite_task,
-        CreatureTask::NesSmb | CreatureTask::NesContra | CreatureTask::NesSmb2
+        CreatureTask::NesSmb
+            | CreatureTask::NesContra
+            | CreatureTask::NesSmb2
+            | CreatureTask::NesBubbleBobble
     ) {
         return Ok(None);
     }
@@ -2419,6 +2581,11 @@ fn resolve_external_rom_for_snapshots(
         CreatureTask::NesSmb2 => {
             crate::nes_training::smb2::resolve_rom_for_run(None, saved_rom_path, expected_identity)?
         }
+        CreatureTask::NesBubbleBobble => crate::nes_training::bubble_bobble::resolve_rom_for_run(
+            None,
+            saved_rom_path,
+            expected_identity,
+        )?,
         _ => unreachable!(),
     };
     Ok(Some(rom))

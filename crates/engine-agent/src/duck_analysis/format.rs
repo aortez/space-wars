@@ -60,6 +60,7 @@ pub fn render_markdown(report: &AnalysisReport) -> String {
         CreatureTask::NesSmb => "Scripted SMB",
         CreatureTask::NesContra => "Scripted Contra",
         CreatureTask::NesSmb2 => "Scripted SMB2",
+        CreatureTask::NesBubbleBobble => "Scripted Bubble Bobble",
     };
     write_behavior_row(&mut out, scripted_label, &report.scripted);
     write_behavior_row(&mut out, "Random controls", &report.random);
@@ -595,6 +596,7 @@ fn sensory_head_labels(task: CreatureTask) -> [&'static str; 4] {
         CreatureTask::SpacewarsShip => ["Turn", "Thrust", "Brake", "Wings"],
         CreatureTask::NesContra => ["Move X", "Aim Y", "Jump", "Fire"],
         CreatureTask::NesSmb2 => ["Move X", "Move Y", "Jump", "Grab/B"],
+        CreatureTask::NesBubbleBobble => ["Move", "Jump", "Bubble", ""],
         CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
             ["Move", "Jump", "Run", "Dive"]
         }
@@ -621,6 +623,13 @@ pub(super) fn write_sensory_table(
             "| Pathway | Untrained | Champion (vs Init) | Pop Mean | Turn | Thrust | Brake | Wings | Cannon | Laser |"
         );
         let _ = writeln!(out, "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|");
+    } else if width == 3 {
+        let _ = writeln!(
+            out,
+            "| Pathway | Untrained | Champion (vs Init) | Pop Mean | Champ {} | Champ {} | Champ {} |",
+            heads[0], heads[1], heads[2]
+        );
+        let _ = writeln!(out, "|---|---:|---|---:|---:|---:|---:|");
     } else {
         let _ = writeln!(
             out,

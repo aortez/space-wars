@@ -3041,10 +3041,11 @@ pub enum CreatureTask {
     NesSmb,
     NesContra,
     NesSmb2,
+    NesBubbleBobble,
 }
 
 impl CreatureTask {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::ClockDuck,
         Self::ClockCrow,
         Self::ClockTank,
@@ -3054,6 +3055,7 @@ impl CreatureTask {
         Self::NesSmb,
         Self::NesContra,
         Self::NesSmb2,
+        Self::NesBubbleBobble,
     ];
 
     pub const fn slug(self) -> &'static str {
@@ -3067,6 +3069,7 @@ impl CreatureTask {
             Self::NesSmb => "nes-smb",
             Self::NesContra => "nes-contra",
             Self::NesSmb2 => "nes-smb2",
+            Self::NesBubbleBobble => "nes-bubble-bobble",
         }
     }
 
@@ -3081,6 +3084,7 @@ impl CreatureTask {
             Self::NesSmb => "NES Super Mario Bros.",
             Self::NesContra => "NES Contra",
             Self::NesSmb2 => "NES Super Mario Bros. 2",
+            Self::NesBubbleBobble => "NES Bubble Bobble",
         }
     }
 
@@ -3095,6 +3099,7 @@ impl CreatureTask {
             Self::NesSmb => "SMB",
             Self::NesContra => "Contra",
             Self::NesSmb2 => "SMB2",
+            Self::NesBubbleBobble => "BubBob",
         }
     }
 
@@ -3108,14 +3113,19 @@ impl CreatureTask {
             Self::NesFalling => Self::NesSmb,
             Self::NesSmb => Self::NesContra,
             Self::NesContra => Self::NesSmb2,
-            Self::NesSmb2 => Self::ClockDuck,
+            Self::NesSmb2 => Self::NesBubbleBobble,
+            Self::NesBubbleBobble => Self::ClockDuck,
         }
     }
 
     pub const fn is_nes(self) -> bool {
         matches!(
             self,
-            Self::NesFalling | Self::NesSmb | Self::NesContra | Self::NesSmb2
+            Self::NesFalling
+                | Self::NesSmb
+                | Self::NesContra
+                | Self::NesSmb2
+                | Self::NesBubbleBobble
         )
     }
 
@@ -3133,6 +3143,8 @@ impl CreatureTask {
             "nes-smb" | "nes_smb" | "smb" | "smb1" | "mario" => Some(Self::NesSmb),
             "nes-contra" | "nes_contra" | "contra" => Some(Self::NesContra),
             "nes-smb2" | "nes_smb2" | "smb2" | "mario2" => Some(Self::NesSmb2),
+            "nes-bubble-bobble" | "nes_bubble_bobble" | "bubble-bobble" | "bubble_bobble"
+            | "bubbob" | "bb" => Some(Self::NesBubbleBobble),
             _ => None,
         }
     }
@@ -3148,6 +3160,7 @@ impl CreatureTask {
             Self::NesSmb => brain_controls::BodyProfile::nes_smb(),
             Self::NesContra => brain_controls::BodyProfile::nes_contra(),
             Self::NesSmb2 => brain_controls::BodyProfile::nes_smb2(),
+            Self::NesBubbleBobble => brain_controls::BodyProfile::nes_bubble_bobble(),
         }
     }
 
@@ -3162,6 +3175,7 @@ impl CreatureTask {
             Self::NesSmb => NesSmbCoursePattern::CURRICULUM.len(),
             Self::NesContra => NesContraCoursePattern::CURRICULUM.len(),
             Self::NesSmb2 => NesSmb2CoursePattern::CURRICULUM.len(),
+            Self::NesBubbleBobble => NesBubbleBobbleCoursePattern::CURRICULUM.len(),
         }
     }
 
@@ -3203,6 +3217,10 @@ impl CreatureTask {
                 .into_iter()
                 .map(CoursePattern::NesSmb2)
                 .collect(),
+            Self::NesBubbleBobble => NesBubbleBobbleCoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::NesBubbleBobble)
+                .collect(),
         }
     }
 
@@ -3219,6 +3237,9 @@ impl CreatureTask {
             Self::NesSmb => CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1),
             Self::NesContra => CoursePattern::NesContra(NesContraCoursePattern::ContraStage1),
             Self::NesSmb2 => CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2_1_1),
+            Self::NesBubbleBobble => {
+                CoursePattern::NesBubbleBobble(NesBubbleBobbleCoursePattern::BbRound1)
+            }
         }
     }
 }
@@ -4339,6 +4360,272 @@ impl NesSmb2CoursePattern {
     }
 }
 
+/// 10-tier curriculum for US NTSC Bubble Bobble (NES) spanning all 112 normal
+/// & secret rounds plus the Super Drunk final boss (`round = 113`), mixing
+/// solo 1P Bub and 2P Co-Op Bub+Bob across normal tiers and using 2P Co-Op on
+/// Super Drunk and Full Run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NesBubbleBobbleCoursePattern {
+    /// Tier 0: Round 1 (3 Zen-Chans — learn trapping, popping, and bubble-bouncing).
+    #[default]
+    #[serde(rename = "bb-round1")]
+    BbRound1,
+    /// Tier 1: Rounds 1–9 (Zen-Chans + Mighta projectile enemies, single rounds).
+    #[serde(rename = "bb-early")]
+    BbEarly,
+    /// Tier 2: Rounds 10–24 (Hidegons, Monstas, wrap holes & climbs; 2-round chains).
+    #[serde(rename = "bb-r10-24")]
+    BbRounds10To24,
+    /// Tier 3: Rounds 25–48 (Banebou hoppers + Drunk boomerang throwers; 2-round chains).
+    #[serde(rename = "bb-r25-48")]
+    BbRounds25To48,
+    /// Tier 4: Rounds 49–74 (full 8-species roster incl. Invaders & Pulpuls; 2-round chains).
+    #[serde(rename = "bb-r49-74")]
+    BbRounds49To74,
+    /// Tier 5: Rounds 75–99 (late-game high-speed arenas & strong currents; 2-round chains).
+    #[serde(rename = "bb-r75-99")]
+    BbRounds75To99,
+    /// Tier 6: Rounds 100–112 (`A0–B2`, the 13 NES-exclusive extended rounds; 2-round chains).
+    #[serde(rename = "bb-secret")]
+    BbSecretRounds,
+    /// Tier 7: Round 113 (Super Drunk final boss in 2P Co-Op — grab Lightning Potion & defeat).
+    #[serde(rename = "bb-super-drunk")]
+    BbSuperDrunk,
+    /// Tier 8: 10-round consecutive endurance gauntlet sampled from Rounds 1–112 (1P/2P mix).
+    #[serde(rename = "bb-gauntlet10")]
+    BbGauntlet10,
+    /// Tier 9: Full consecutive run from Round 1 through Round 99 + Super Drunk (2P Co-Op).
+    #[serde(rename = "bb-full-run")]
+    BbFullRun,
+}
+
+impl NesBubbleBobbleCoursePattern {
+    pub const CURRICULUM: [Self; 10] = [
+        Self::BbRound1,
+        Self::BbEarly,
+        Self::BbRounds10To24,
+        Self::BbRounds25To48,
+        Self::BbRounds49To74,
+        Self::BbRounds75To99,
+        Self::BbSecretRounds,
+        Self::BbSuperDrunk,
+        Self::BbGauntlet10,
+        Self::BbFullRun,
+    ];
+
+    pub const ALL: [Self; 10] = Self::CURRICULUM;
+
+    /// Total normal + extended rounds before Super Drunk (`1..=112`), plus `113` = Super Drunk.
+    pub const NORMAL_ROUND_COUNT: u8 = 112;
+    pub const SUPER_DRUNK_ROUND: u8 = 113;
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::BbRound1 => 0,
+            Self::BbEarly => 1,
+            Self::BbRounds10To24 => 2,
+            Self::BbRounds25To48 => 3,
+            Self::BbRounds49To74 => 4,
+            Self::BbRounds75To99 => 5,
+            Self::BbSecretRounds => 6,
+            Self::BbSuperDrunk => 7,
+            Self::BbGauntlet10 => 8,
+            Self::BbFullRun => 9,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::BbRound1),
+            1 => Some(Self::BbEarly),
+            2 => Some(Self::BbRounds10To24),
+            3 => Some(Self::BbRounds25To48),
+            4 => Some(Self::BbRounds49To74),
+            5 => Some(Self::BbRounds75To99),
+            6 => Some(Self::BbSecretRounds),
+            7 => Some(Self::BbSuperDrunk),
+            8 => Some(Self::BbGauntlet10),
+            9 => Some(Self::BbFullRun),
+            _ => None,
+        }
+    }
+
+    /// 1-based starting round (`1..=112`, or `113` for Super Drunk) for this tier and seed.
+    pub const fn start_round(self, seed: u64) -> u8 {
+        let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let mixed = z ^ (z >> 31);
+        match self {
+            Self::BbRound1 | Self::BbFullRun => 1,
+            Self::BbEarly => 1 + (mixed % 9) as u8,
+            Self::BbRounds10To24 => 10 + (mixed % 15) as u8,
+            Self::BbRounds25To48 => 25 + (mixed % 24) as u8,
+            Self::BbRounds49To74 => 49 + (mixed % 26) as u8,
+            Self::BbRounds75To99 => 75 + (mixed % 24) as u8, // 75..=98 so 2-round chains stay <= 99
+            Self::BbSecretRounds => 100 + (mixed % 12) as u8, // 100..=111 so 2-round chains stay <= 112
+            Self::BbSuperDrunk => Self::SUPER_DRUNK_ROUND,
+            // 10-round endurance chains stay within 1..=99 (1..=90) or 100..=112 (100..=103).
+            Self::BbGauntlet10 => {
+                let slot = (mixed % 94) as u8;
+                if slot < 90 {
+                    1 + slot
+                } else {
+                    100 + (slot - 90)
+                }
+            }
+        }
+    }
+
+    /// Whether this case runs 2-player co-op (Bub + Bob, two instances of the
+    /// same genome with independent recurrent states) or 1-player solo Bub.
+    /// Uses an independent SplitMix64 salt so 1P/2P selection is uncorrelated
+    /// with starting round selection.
+    pub const fn start_two_player(self, seed: u64) -> bool {
+        match self {
+            Self::BbSuperDrunk | Self::BbFullRun => true,
+            Self::BbRound1
+            | Self::BbEarly
+            | Self::BbRounds10To24
+            | Self::BbRounds25To48
+            | Self::BbRounds49To74
+            | Self::BbRounds75To99
+            | Self::BbSecretRounds
+            | Self::BbGauntlet10 => {
+                let mut z = seed.wrapping_add(0xd1b5_4a32_d192_ed03);
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                ((z ^ (z >> 31)) & 1) != 0
+            }
+        }
+    }
+
+    pub const fn has_multiple_rounds(self) -> bool {
+        matches!(
+            self,
+            Self::BbEarly
+                | Self::BbRounds10To24
+                | Self::BbRounds25To48
+                | Self::BbRounds49To74
+                | Self::BbRounds75To99
+                | Self::BbSecretRounds
+                | Self::BbGauntlet10
+        )
+    }
+
+    /// Consecutive stages to clear to finish an episode on this tier.
+    /// `BbFullRun` clears Rounds 1..99 plus Super Drunk (100 stages total).
+    pub const fn stages_to_clear(self) -> u8 {
+        match self {
+            Self::BbRound1 | Self::BbEarly | Self::BbSuperDrunk => 1,
+            Self::BbRounds10To24
+            | Self::BbRounds25To48
+            | Self::BbRounds49To74
+            | Self::BbRounds75To99
+            | Self::BbSecretRounds => 2,
+            Self::BbGauntlet10 => 10,
+            Self::BbFullRun => 100,
+        }
+    }
+
+    /// Total visit tick budget at 60 Hz.
+    pub const fn visit_ticks(self) -> u64 {
+        match self {
+            Self::BbRound1 | Self::BbEarly => 4_500, // 75 s
+            Self::BbRounds10To24
+            | Self::BbRounds25To48
+            | Self::BbRounds49To74
+            | Self::BbRounds75To99
+            | Self::BbSecretRounds => 9_000, // 150 s
+            Self::BbSuperDrunk => 9_000,             // 150 s
+            Self::BbGauntlet10 => 36_000,            // 10 min
+            Self::BbFullRun => 180_000, // 50 min: ~62.5k mandatory stage transitions + combat & boss
+        }
+    }
+
+    /// Active-play ticks without a progress milestone (trap/kill/boss-hit/clear) before timeout.
+    pub const fn stall_ticks(self) -> u64 {
+        match self {
+            Self::BbSuperDrunk => 1_500, // 25 s
+            _ => 1_080,                  // 18 s
+        }
+    }
+
+    pub fn format_round(round: u8) -> String {
+        if round >= Self::SUPER_DRUNK_ROUND {
+            "Boss".into()
+        } else if round >= 100 {
+            let ext = round - 100;
+            let letter = (b'A' + (ext / 10)) as char;
+            format!("{letter}{}", ext % 10)
+        } else {
+            format!("R{round}")
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::BbRound1 => "bb-round1",
+            Self::BbEarly => "bb-early",
+            Self::BbRounds10To24 => "bb-r10-24",
+            Self::BbRounds25To48 => "bb-r25-48",
+            Self::BbRounds49To74 => "bb-r49-74",
+            Self::BbRounds75To99 => "bb-r75-99",
+            Self::BbSecretRounds => "bb-secret",
+            Self::BbSuperDrunk => "bb-super-drunk",
+            Self::BbGauntlet10 => "bb-gauntlet10",
+            Self::BbFullRun => "bb-full-run",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::BbRound1 => "Round 1 (T0)",
+            Self::BbEarly => "Rounds 1–9 (T1)",
+            Self::BbRounds10To24 => "Rounds 10–24 (T2)",
+            Self::BbRounds25To48 => "Rounds 25–48 (T3)",
+            Self::BbRounds49To74 => "Rounds 49–74 (T4)",
+            Self::BbRounds75To99 => "Rounds 75–99 (T5)",
+            Self::BbSecretRounds => "Rounds A0–B2 Secret (T6)",
+            Self::BbSuperDrunk => "Super Drunk Boss (T7)",
+            Self::BbGauntlet10 => "10-Round Gauntlet (T8)",
+            Self::BbFullRun => "Full Run R1–Boss (T9)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::BbRound1 => "R1",
+            Self::BbEarly => "R1-9",
+            Self::BbRounds10To24 => "R10-24",
+            Self::BbRounds25To48 => "R25-48",
+            Self::BbRounds49To74 => "R49-74",
+            Self::BbRounds75To99 => "R75-99",
+            Self::BbSecretRounds => "A0-B2",
+            Self::BbSuperDrunk => "Boss",
+            Self::BbGauntlet10 => "G10",
+            Self::BbFullRun => "Full",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "bb-round1" | "bb_round1" | "bb-r1" | "bb-1" => Some(Self::BbRound1),
+            "bb-early" | "bb_early" | "bb-r1-9" => Some(Self::BbEarly),
+            "bb-r10-24" | "bb_r10_24" => Some(Self::BbRounds10To24),
+            "bb-r25-48" | "bb_r25_48" => Some(Self::BbRounds25To48),
+            "bb-r49-74" | "bb_r49_74" => Some(Self::BbRounds49To74),
+            "bb-r75-99" | "bb_r75_99" => Some(Self::BbRounds75To99),
+            "bb-secret" | "bb_secret" | "bb-a0-b2" => Some(Self::BbSecretRounds),
+            "bb-super-drunk" | "bb_super_drunk" | "bb-boss" => Some(Self::BbSuperDrunk),
+            "bb-gauntlet10" | "bb_gauntlet10" | "bb-g10" => Some(Self::BbGauntlet10),
+            "bb-full-run" | "bb_full_run" | "bb-full" => Some(Self::BbFullRun),
+            _ => None,
+        }
+    }
+}
+
 /// Unified course pattern across all creature training tasks.
 /// Uses `#[serde(untagged)]` because each task's pattern slugs are disjoint,
 /// preserving exact wire/checkpoint compatibility for Clock Duck runs.
@@ -4354,6 +4641,7 @@ pub enum CoursePattern {
     NesSmb(NesSmbCoursePattern),
     NesContra(NesContraCoursePattern),
     NesSmb2(NesSmb2CoursePattern),
+    NesBubbleBobble(NesBubbleBobbleCoursePattern),
 }
 
 impl Default for CoursePattern {
@@ -4374,6 +4662,7 @@ impl CoursePattern {
             Self::NesSmb(_) => CreatureTask::NesSmb,
             Self::NesContra(_) => CreatureTask::NesContra,
             Self::NesSmb2(_) => CreatureTask::NesSmb2,
+            Self::NesBubbleBobble(_) => CreatureTask::NesBubbleBobble,
         }
     }
 
@@ -4388,6 +4677,7 @@ impl CoursePattern {
             Self::NesSmb(p) => p.slug(),
             Self::NesContra(p) => p.slug(),
             Self::NesSmb2(p) => p.slug(),
+            Self::NesBubbleBobble(p) => p.slug(),
         }
     }
 
@@ -4402,6 +4692,7 @@ impl CoursePattern {
             Self::NesSmb(p) => p.label(),
             Self::NesContra(p) => p.label(),
             Self::NesSmb2(p) => p.label(),
+            Self::NesBubbleBobble(p) => p.label(),
         }
     }
 
@@ -4416,6 +4707,7 @@ impl CoursePattern {
             Self::NesSmb(p) => Some(p.tier()),
             Self::NesContra(p) => Some(p.tier()),
             Self::NesSmb2(p) => Some(p.tier()),
+            Self::NesBubbleBobble(p) => Some(p.tier()),
         }
     }
 
@@ -4461,6 +4753,10 @@ impl CoursePattern {
                 Some(p) => Some(Self::NesSmb2(p)),
                 None => None,
             },
+            CreatureTask::NesBubbleBobble => match NesBubbleBobbleCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::NesBubbleBobble(p)),
+                None => None,
+            },
         }
     }
 
@@ -4474,6 +4770,7 @@ impl CoursePattern {
             .or_else(|| NesSmb2CoursePattern::parse_slug(value).map(Self::NesSmb2))
             .or_else(|| NesSmbCoursePattern::parse_slug(value).map(Self::NesSmb))
             .or_else(|| NesContraCoursePattern::parse_slug(value).map(Self::NesContra))
+            .or_else(|| NesBubbleBobbleCoursePattern::parse_slug(value).map(Self::NesBubbleBobble))
             .or_else(|| ClockDuckCoursePattern::parse_slug(value).map(Self::ClockDuck))
     }
 
@@ -4515,6 +4812,9 @@ impl CoursePattern {
                 NesContraCoursePattern::parse_slug(&lower).map(Self::NesContra)
             }
             CreatureTask::NesSmb2 => NesSmb2CoursePattern::parse_slug(&lower).map(Self::NesSmb2),
+            CreatureTask::NesBubbleBobble => {
+                NesBubbleBobbleCoursePattern::parse_slug(&lower).map(Self::NesBubbleBobble)
+            }
         }
     }
 }
