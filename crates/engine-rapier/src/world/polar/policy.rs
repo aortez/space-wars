@@ -4,8 +4,8 @@ use super::*;
 mod creature;
 pub use creature::{
     CREATURE_OBJECT_WIDTH, CREATURE_SELF_FEATURES, CROW_EXTRA_FEATURES, CreatureBody,
-    CreatureContext, CreatureLandmark, CreatureObservation, SPACELING_EXTRA_FEATURES,
-    TANK_EXTRA_FEATURES,
+    CreatureContext, CreatureLandmark, CreatureObservation, SHIP_EXTRA_FEATURES,
+    SPACELING_EXTRA_FEATURES, TANK_EXTRA_FEATURES,
 };
 
 pub const BAND_EDGES_BODY_LENGTHS: [f32; 24] = [

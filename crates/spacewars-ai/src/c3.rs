@@ -2,11 +2,12 @@
 use crate::model::{MAX_MODEL_BYTES, ModelError};
 use engine_common::brain_controls::{
     BrainBinding, CREATURE_PROFILE, CREATURE_SENSES, CREATURE_SLOTS, CROW_PROFILE, CROW_SENSES,
-    CROW_SLOTS, SPACELING_PROFILE, SPACELING_SENSES, SPACELING_SLOTS, TANK_PROFILE, TANK_SENSES,
-    TANK_SLOTS,
+    CROW_SLOTS, SHIP_PROFILE, SHIP_SENSES, SHIP_SLOTS, SPACELING_PROFILE, SPACELING_SENSES,
+    SPACELING_SLOTS, TANK_PROFILE, TANK_SENSES, TANK_SLOTS,
 };
 use engine_rapier::world::polar::policy::{
-    CREATURE_SELF_FEATURES, CROW_EXTRA_FEATURES, SPACELING_EXTRA_FEATURES, TANK_EXTRA_FEATURES,
+    CREATURE_SELF_FEATURES, CROW_EXTRA_FEATURES, SHIP_EXTRA_FEATURES, SPACELING_EXTRA_FEATURES,
+    TANK_EXTRA_FEATURES,
 };
 pub use engine_rapier::world::polar::{
     PolarSensor,
@@ -29,6 +30,9 @@ use std::sync::Arc;
 pub const ARCHITECTURE: &str = "polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-v5";
 pub const DECISION_TICKS: u32 = 1;
 pub const PARAMETER_LIMIT: f32 = 8.0;
+/// Maximum actor output slots supported by [`C3Genome`] (4 for creature/crow/
+/// tank/spaceling profiles, 6 for Spacewars ships).
+pub const MAX_ACTIONS: usize = SHIP_SLOTS.len();
 pub const TRUNK_UNITS: usize = 48;
 /// Fast fixed-leak units in `h2[0..16]` dedicated to reactive motor timing.
 pub const FAST_RECURRENT_UNITS: usize = 16;
@@ -194,7 +198,10 @@ impl C3Lesion {
             Self::NoCells => observation.geometry.cells.fill([0.0; 2]),
             Self::NoRays => observation.geometry.rays.fill([0.0; 4]),
             Self::NoObjects => observation.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
-            Self::NoPrevCtrl => observation.self_goal[27..31].fill(0.0),
+            Self::NoPrevCtrl => {
+                observation.self_goal[27..31].fill(0.0);
+                observation.ship_extras[9..11].fill(0.0);
+            }
             Self::NoGoal => {
                 observation.self_goal[..2].fill(0.0);
                 observation.crow_extras[4..10].fill(0.0);
@@ -202,6 +209,9 @@ impl C3Lesion {
                 observation.tank_extras[10..12].fill(0.0);
                 observation.spaceling_extras[4..6].fill(0.0);
                 observation.spaceling_extras[9] = 0.0;
+                observation.ship_extras[0..2].fill(0.0);
+                observation.ship_extras[4] = 0.0;
+                observation.ship_extras[12..20].fill(0.0);
             }
             Self::None | Self::NoMemory | Self::NoSlowMem | Self::NoFastMem => {}
         }
@@ -232,11 +242,13 @@ enum SensesSchema {
     Crow,
     Tank,
     Spaceling,
+    Ship,
 }
 
 #[derive(Debug)]
 struct CompiledGenome {
     schema: SensesSchema,
+    action_count: usize,
     encoder: CompiledCreatureEncoder,
     fusion1: PackedLinear,
     rec1_diag: [f32; TRUNK_UNITS],
@@ -250,15 +262,44 @@ struct CompiledGenome {
 
 /// Signed contributions to each actor preactivation, before its output tanh,
 /// plus the recurrent working memory and update-gate activations for this tick.
-/// Row order is the creature control profile. Column j is the final hidden
-/// activation j times that action's learned output weight j.
+/// Row order is the active control profile (`0..action_count`). Column j is the
+/// final hidden activation j times that action's learned output weight j.
 pub struct ActionTrace {
-    pub outputs: [f32; 4],
-    pub biases: [f32; 4],
-    pub contributions: [[f32; RECURRENT_UNITS]; 4],
+    pub action_count: usize,
+    pub outputs: [f32; MAX_ACTIONS],
+    pub biases: [f32; MAX_ACTIONS],
+    pub contributions: [[f32; RECURRENT_UNITS]; MAX_ACTIONS],
     pub prev_hidden: [f32; RECURRENT_UNITS],
     pub hidden: [f32; RECURRENT_UNITS],
     pub gate: [f32; RECURRENT_UNITS],
+}
+
+impl ActionTrace {
+    #[inline]
+    pub fn outputs_slice(&self) -> &[f32] {
+        &self.outputs[..self.action_count]
+    }
+
+    #[inline]
+    pub fn outputs4(&self) -> [f32; 4] {
+        self.outputs[..4]
+            .try_into()
+            .expect("four leading action slots")
+    }
+
+    #[inline]
+    pub fn biases4(&self) -> [f32; 4] {
+        self.biases[..4]
+            .try_into()
+            .expect("four leading action biases")
+    }
+
+    #[inline]
+    pub fn contributions4(&self) -> [[f32; RECURRENT_UNITS]; 4] {
+        self.contributions[..4]
+            .try_into()
+            .expect("four leading action contribution rows")
+    }
 }
 
 /// Dense-perturbation scale factor applied on top of `tensor_sigma_scale` when
@@ -417,6 +458,8 @@ fn self_width_for_binding(binding: &BrainBinding) -> Option<usize> {
         Some(CREATURE_SELF_FEATURES.len() + TANK_EXTRA_FEATURES.len())
     } else if binding.profile == SPACELING_PROFILE && binding.senses == SPACELING_SENSES {
         Some(CREATURE_SELF_FEATURES.len() + SPACELING_EXTRA_FEATURES.len())
+    } else if binding.profile == SHIP_PROFILE && binding.senses == SHIP_SENSES {
+        Some(CREATURE_SELF_FEATURES.len() + SHIP_EXTRA_FEATURES.len())
     } else {
         None
     }
@@ -430,6 +473,8 @@ fn shapes_for_binding(binding: &BrainBinding) -> Option<BTreeMap<String, Vec<usi
         TANK_SLOTS.len()
     } else if binding.profile == SPACELING_PROFILE {
         SPACELING_SLOTS.len()
+    } else if binding.profile == SHIP_PROFILE {
+        SHIP_SLOTS.len()
     } else {
         CREATURE_SLOTS.len()
     };
@@ -556,12 +601,15 @@ impl C3Genome {
         let actor =
             DenseLinear::from_tensors(&file.weights["actor.weight"], &file.weights["actor.bias"])
                 .expect("validated C3 actor weights");
+        let action_count = actor.bias().len();
         let schema = if file.binding.senses == CROW_SENSES {
             SensesSchema::Crow
         } else if file.binding.senses == TANK_SENSES {
             SensesSchema::Tank
         } else if file.binding.senses == SPACELING_SENSES {
             SensesSchema::Spaceling
+        } else if file.binding.senses == SHIP_SENSES {
+            SensesSchema::Ship
         } else {
             SensesSchema::Creature
         };
@@ -570,6 +618,7 @@ impl C3Genome {
             id: format!("{:x}", hash.finalize()),
             compiled: Arc::new(CompiledGenome {
                 schema,
+                action_count,
                 encoder,
                 fusion1,
                 rec1_diag,
@@ -1076,6 +1125,8 @@ impl C3Genome {
             &TANK_SLOTS
         } else if file.binding.profile == SPACELING_PROFILE {
             &SPACELING_SLOTS
+        } else if file.binding.profile == SHIP_PROFILE {
+            &SHIP_SLOTS
         } else {
             &["move", "jump"]
         };
@@ -1110,6 +1161,12 @@ impl C3Genome {
         Ok(Self::from_file(file))
     }
 
+    /// Number of actor output slots produced by this genome (`4` for creature,
+    /// crow, tank, and spaceling profiles; `6` for Spacewars ships).
+    pub fn action_count(&self) -> usize {
+        self.compiled.action_count
+    }
+
     /// Returns `(gate_bias_or_leak_logit, outgoing_actor_rms)` for each of the
     /// `h2` decision-layer recurrent units (`rec2.leak[0..16]` for fast leaky
     /// units and `latch_gate.bias[0..16]` for MGU latches).
@@ -1117,7 +1174,7 @@ impl C3Genome {
         let leak_logits = &self.file.weights["rec2.leak"].values;
         let latch_biases = &self.file.weights["latch_gate.bias"].values;
         let actor_w = &self.file.weights["actor.weight"].values;
-        let rows = CREATURE_SLOTS.len();
+        let rows = self.action_count();
         std::array::from_fn(|unit| {
             let sum_sq: f64 = (0..rows)
                 .map(|row| f64::from(actor_w[row * RECURRENT_UNITS + unit]).powi(2))
@@ -1131,6 +1188,104 @@ impl C3Genome {
         })
     }
 
+    /// Evaluates one decision for any supported action count (`4` or `6`),
+    /// advancing `state` and returning `(outputs_padded, action_count)`.
+    pub fn infer_actions(
+        &self,
+        observation: &CreatureObservation,
+        state: &mut C3State,
+    ) -> Result<([f32; MAX_ACTIONS], usize), ModelError> {
+        let (_, actions, next_state, _) = self.forward(observation, state)?;
+        *state = next_state;
+        Ok((actions, self.action_count()))
+    }
+
+    /// Evaluates one decision with a causal [`C3Lesion`] for any supported
+    /// action count (`4` or `6`), advancing `state`.
+    pub fn infer_actions_lesioned(
+        &self,
+        observation: &CreatureObservation,
+        state: &mut C3State,
+        lesion: C3Lesion,
+    ) -> Result<([f32; MAX_ACTIONS], usize), ModelError> {
+        if lesion == C3Lesion::None {
+            return self.infer_actions(observation, state);
+        }
+        let (_, actions, next_state, _) = self.forward_lesioned(observation, state, lesion)?;
+        *state = next_state;
+        Ok((actions, self.action_count()))
+    }
+
+    /// Evaluates one decision against `state` without mutating it for any
+    /// supported action count (`4` or `6`).
+    pub fn infer_actions_with_state(
+        &self,
+        observation: &CreatureObservation,
+        state: &C3State,
+    ) -> Result<([f32; MAX_ACTIONS], usize), ModelError> {
+        Ok((self.forward(observation, state)?.1, self.action_count()))
+    }
+
+    /// Evaluates one decision against `state` under `lesion` without mutating
+    /// `state` for any supported action count (`4` or `6`).
+    pub fn infer_actions_with_lesioned_state(
+        &self,
+        observation: &CreatureObservation,
+        state: &C3State,
+        lesion: C3Lesion,
+    ) -> Result<([f32; MAX_ACTIONS], usize), ModelError> {
+        if lesion == C3Lesion::None {
+            return self.infer_actions_with_state(observation, state);
+        }
+        Ok((
+            self.forward_lesioned(observation, state, lesion)?.1,
+            self.action_count(),
+        ))
+    }
+
+    fn require_action_count<const N: usize>(&self) -> Result<(), ModelError> {
+        if self.action_count() != N {
+            return Err(ModelError(format!(
+                "C3 genome has {} action outputs, expected {N}",
+                self.action_count()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Evaluates a fixed-width `N`-output decision, advancing `state`.
+    pub fn infer_n<const N: usize>(
+        &self,
+        observation: &CreatureObservation,
+        state: &mut C3State,
+    ) -> Result<[f32; N], ModelError> {
+        self.require_action_count::<N>()?;
+        let (actions, _) = self.infer_actions(observation, state)?;
+        Ok(actions[..N].try_into().expect("validated action width"))
+    }
+
+    /// Evaluates a six-output Spacewars ship decision, advancing `state`.
+    pub fn infer_ship(
+        &self,
+        observation: &CreatureObservation,
+        state: &mut C3State,
+    ) -> Result<[f32; 6], ModelError> {
+        self.infer_n::<6>(observation, state)
+    }
+
+    /// Evaluates a six-output Spacewars ship decision under `lesion`, advancing
+    /// `state`.
+    pub fn infer_ship_lesioned(
+        &self,
+        observation: &CreatureObservation,
+        state: &mut C3State,
+        lesion: C3Lesion,
+    ) -> Result<[f32; 6], ModelError> {
+        self.require_action_count::<6>()?;
+        let (actions, _) = self.infer_actions_lesioned(observation, state, lesion)?;
+        Ok(actions[..6].try_into().expect("validated ship width"))
+    }
+
     /// The body decoder validates the four post-activation outputs together
     /// and records a neutral decision if any slot is invalid. Advances `state`
     /// in place with the new recurrent hidden vector.
@@ -1139,9 +1294,7 @@ impl C3Genome {
         observation: &CreatureObservation,
         state: &mut C3State,
     ) -> Result<[f32; 4], ModelError> {
-        let (_, actions, next_state, _) = self.forward(observation, state)?;
-        *state = next_state;
-        Ok(actions)
+        self.infer_n::<4>(observation, state)
     }
 
     /// Evaluates one decision with a causal [`C3Lesion`] applied, advancing
@@ -1152,12 +1305,9 @@ impl C3Genome {
         state: &mut C3State,
         lesion: C3Lesion,
     ) -> Result<[f32; 4], ModelError> {
-        if lesion == C3Lesion::None {
-            return self.infer(observation, state);
-        }
-        let (_, actions, next_state, _) = self.forward_lesioned(observation, state, lesion)?;
-        *state = next_state;
-        Ok(actions)
+        self.require_action_count::<4>()?;
+        let (actions, _) = self.infer_actions_lesioned(observation, state, lesion)?;
+        Ok(actions[..4].try_into().expect("validated 4-action width"))
     }
 
     /// Evaluates one decision against `state` without mutating it (for single-tick
@@ -1167,7 +1317,9 @@ impl C3Genome {
         observation: &CreatureObservation,
         state: &C3State,
     ) -> Result<[f32; 4], ModelError> {
-        Ok(self.forward(observation, state)?.1)
+        self.require_action_count::<4>()?;
+        let (actions, _) = self.infer_actions_with_state(observation, state)?;
+        Ok(actions[..4].try_into().expect("validated 4-action width"))
     }
 
     /// Evaluates one decision against `state` under `lesion` without mutating
@@ -1178,10 +1330,9 @@ impl C3Genome {
         state: &C3State,
         lesion: C3Lesion,
     ) -> Result<[f32; 4], ModelError> {
-        if lesion == C3Lesion::None {
-            return self.infer_with_state(observation, state);
-        }
-        Ok(self.forward_lesioned(observation, state, lesion)?.1)
+        self.require_action_count::<4>()?;
+        let (actions, _) = self.infer_actions_with_lesioned_state(observation, state, lesion)?;
+        Ok(actions[..4].try_into().expect("validated 4-action width"))
     }
 
     /// Inspect the same forward pass as inference, advancing `state` and retaining
@@ -1195,7 +1346,7 @@ impl C3Genome {
     }
 
     /// Inspects one forward pass under `lesion`, advancing `state` identically
-    /// to [`Self::infer_lesioned`].
+    /// to [`Self::infer_actions_lesioned`].
     pub fn inspect_lesioned(
         &self,
         observation: &CreatureObservation,
@@ -1209,19 +1360,21 @@ impl C3Genome {
             self.forward_lesioned(observation, state, lesion)?
         };
         *state = next_state;
+        let action_count = self.action_count();
         let weights = self.compiled.actor.weights();
-        let contributions = std::array::from_fn(|action| {
+        let mut contributions = [[0.0_f32; RECURRENT_UNITS]; MAX_ACTIONS];
+        for (action, contrib_row) in contributions.iter_mut().take(action_count).enumerate() {
             let row = &weights[action * encoded.len()..][..encoded.len()];
-            std::array::from_fn(|unit| encoded[unit] * row[unit])
-        });
+            for (dst, (&h, &w)) in contrib_row.iter_mut().zip(encoded.iter().zip(row)) {
+                *dst = h * w;
+            }
+        }
+        let mut biases = [0.0_f32; MAX_ACTIONS];
+        biases[..action_count].copy_from_slice(self.compiled.actor.bias());
         Ok(ActionTrace {
+            action_count,
             outputs,
-            biases: self
-                .compiled
-                .actor
-                .bias()
-                .try_into()
-                .expect("validated actor bias shape"),
+            biases,
             contributions,
             prev_hidden,
             hidden: next_state.hidden,
@@ -1232,7 +1385,7 @@ impl C3Genome {
     fn pack_self_goal<'a>(
         &self,
         observation: &CreatureObservation,
-        buf: &'a mut [f32; CREATURE_SELF_FEATURES.len() + TANK_EXTRA_FEATURES.len()],
+        buf: &'a mut [f32; CREATURE_SELF_FEATURES.len() + SHIP_EXTRA_FEATURES.len()],
     ) -> &'a [f32] {
         let base = CREATURE_SELF_FEATURES.len();
         buf[..base].copy_from_slice(&observation.self_goal);
@@ -1253,6 +1406,11 @@ impl C3Genome {
                 buf[base..end].copy_from_slice(&observation.spaceling_extras);
                 &buf[..end]
             }
+            SensesSchema::Ship => {
+                let end = base + SHIP_EXTRA_FEATURES.len();
+                buf[base..end].copy_from_slice(&observation.ship_extras);
+                &buf[..end]
+            }
         }
     }
 
@@ -1264,7 +1422,7 @@ impl C3Genome {
         if !all_finite(&state.h1) || !all_finite(&state.hidden) {
             return Err(ModelError("invalid C3 recurrent state".into()));
         }
-        const MAX_SELF: usize = CREATURE_SELF_FEATURES.len() + TANK_EXTRA_FEATURES.len();
+        const MAX_SELF: usize = CREATURE_SELF_FEATURES.len() + SHIP_EXTRA_FEATURES.len();
         const FEAT_WIDTH: usize = MAX_SELF + CREATURE_FEATURE_EXTRAS;
         let mut self_buf = [0.0_f32; MAX_SELF];
         let self_slice = self.pack_self_goal(observation, &mut self_buf);
@@ -1339,8 +1497,11 @@ impl C3Genome {
             next_h2[u] = (prev + z * (cand_latch[m] - prev)).clamp(-1.0, 1.0);
         }
 
-        let mut actions = [0.0_f32; 4];
-        self.compiled.actor.run_into(&next_h2, &mut actions, true);
+        let mut actions = [0.0_f32; MAX_ACTIONS];
+        let n = self.compiled.action_count;
+        self.compiled
+            .actor
+            .run_into(&next_h2, &mut actions[..n], true);
         Ok((
             next_h2,
             actions,
@@ -1390,7 +1551,7 @@ impl C3Genome {
             }
         }
 
-        const MAX_SELF: usize = CREATURE_SELF_FEATURES.len() + TANK_EXTRA_FEATURES.len();
+        const MAX_SELF: usize = CREATURE_SELF_FEATURES.len() + SHIP_EXTRA_FEATURES.len();
         const FEAT_WIDTH: usize = MAX_SELF + CREATURE_FEATURE_EXTRAS;
         let mut self_buf = [0.0_f32; MAX_SELF];
         let self_slice = self.pack_self_goal(obs_ref, &mut self_buf);
@@ -1492,8 +1653,11 @@ impl C3Genome {
             }
         }
 
-        let mut actions = [0.0_f32; 4];
-        self.compiled.actor.run_into(&active_h2, &mut actions, true);
+        let mut actions = [0.0_f32; MAX_ACTIONS];
+        let n = self.compiled.action_count;
+        self.compiled
+            .actor
+            .run_into(&active_h2, &mut actions[..n], true);
         Ok((
             active_h2,
             actions,
@@ -1509,7 +1673,7 @@ impl C3Genome {
 /// `(active_h2, action_outputs, next_recurrent_state, effective_leak_alphas)`
 type ForwardOutput = (
     [f32; RECURRENT_UNITS],
-    [f32; 4],
+    [f32; MAX_ACTIONS],
     C3State,
     [f32; RECURRENT_UNITS],
 );

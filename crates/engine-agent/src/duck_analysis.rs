@@ -764,7 +764,7 @@ fn run_profiled_model_with_options(
                     *prev = sign;
                 }
             }
-            trace.outputs
+            trace.outputs4()
         } else {
             model
                 .infer_lesioned(&observation, &mut state, lesion)

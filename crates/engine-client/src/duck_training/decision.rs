@@ -72,17 +72,12 @@ impl Decision {
         let trace = genome
             .inspect_lesioned(&observation, state, lesion)
             .map_err(|e| e.to_string())?;
-        let (action, _) = CreatureAction::decode(&trace.outputs, &episode.body_profile());
+        let outputs = trace.outputs4();
+        let (action, _) = CreatureAction::decode(&outputs, &episode.body_profile());
         let applied = action.as_telemetry_controls();
         let attribution = compute_attribution
             .then(|| {
-                compute_single_tick_attribution(
-                    genome,
-                    &observation,
-                    &prev_state,
-                    lesion,
-                    trace.outputs,
-                )
+                compute_single_tick_attribution(genome, &observation, &prev_state, lesion, outputs)
             })
             .transpose()?;
         let cells = observation
@@ -133,7 +128,7 @@ impl Decision {
         Ok(Self {
             task: episode.task(),
             tick,
-            outputs: trace.outputs,
+            outputs,
             prev_state,
             hidden: trace.hidden,
             gate: trace.gate,
@@ -144,8 +139,8 @@ impl Decision {
             ledge_attached,
             waypoints,
             velocity,
-            contributions: trace.contributions,
-            biases: trace.biases,
+            contributions: trace.contributions4(),
+            biases: trace.biases4(),
             attribution,
             cells,
             ray_hits,

@@ -88,6 +88,32 @@ pub const SPACELING_EXTRA_FEATURES: [&str; 10] = [
     "goal_is_grip_target",
 ];
 
+/// Extra Spacewars ship flight, landing, armament, and independent nav/combat
+/// order features appended after `CREATURE_SELF_FEATURES` under the
+/// `ship_polar_v1` schema (`31 + 20 = 51`).
+pub const SHIP_EXTRA_FEATURES: [&str; 20] = [
+    "goal_near_x",
+    "goal_near_y",
+    "wing_sweep",
+    "supported_feet_fraction",
+    "settle_progress",
+    "solar_exposure",
+    "rounds_loaded_fraction",
+    "reload_progress",
+    "laser_recharging",
+    "previous_cannon",
+    "previous_laser",
+    "took_hit_recently",
+    "has_nav_goal",
+    "want_land",
+    "weapons_free",
+    "fire_target_x",
+    "fire_target_y",
+    "fire_target_rel_vx",
+    "fire_target_rel_vy",
+    "fire_target_health",
+];
+
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 /// Presence, the object-kind vocabulary, then eleven motion/extent features.
 pub const CREATURE_OBJECT_WIDTH: usize = OBJECT_MOTION_START + 11;
@@ -153,6 +179,11 @@ pub struct CreatureObservation {
     /// `dwell_progress`, `hand_reachable`, `hand_holding`, `hand_stalled`,
     /// `goal_is_grip_target`). Ignored by non-spaceling encoders.
     pub spaceling_extras: [f32; SPACELING_EXTRA_FEATURES.len()],
+    /// Populated for `ship_polar_v1` (fine goal vector, wing sweep, landing
+    /// support, settle progress, solar heat, rocket/laser supply, damage
+    /// recency, and independent nav/land/weapons orders). Ignored by
+    /// non-ship encoders.
+    pub ship_extras: [f32; SHIP_EXTRA_FEATURES.len()],
     pub geometry: PolicyGeometry,
     /// Presence, six kind flags in ObjectKind order, then the eleven object
     /// motion/extent values. Empty rows are zero including their presence.

@@ -2011,7 +2011,11 @@ impl PhysicsWorld {
     /// shapes in body-local coordinates. Independent of the body's world angle.
     /// None means missing body or no solid shapes; sensors do not enlarge it.
     pub fn body_solid_radius(&self, id: BodyId) -> Option<f32> {
-        self.body_solid_radius_about(id, Vec2::ZERO)
+        let index = *self.body_indices.get(&id)?;
+        match self.bodies[index].solid_radius {
+            Some(cached) => cached,
+            None => self.body_solid_radius_about(id, Vec2::ZERO),
+        }
     }
 
     /// Conservative current solid bound about an explicit body-local point.

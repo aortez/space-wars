@@ -1297,3 +1297,124 @@ fn fast_aabb_angular_span_conservatively_covers_all_corners() {
         }
     }
 }
+
+#[test]
+fn rotated_compound_cuboid_and_enclosing_polyline_match_bruteforce() {
+    let mut world = PhysicsWorld::new(Default::default());
+
+    // Enclosing circular polyline ring (radius 40 m centered at (40, 40)),
+    // matching Spacewars' world boundary topology.
+    let ring_center = Vec2::new(40.0, 40.0);
+    let ring_radius = 40.0;
+    let ring_verts: Vec<Vec2> = (0..=48)
+        .map(|i| {
+            let a = (i % 48) as f32 * TAU / 48.0;
+            Vec2::new(libm::cosf(a), libm::sinf(a)) * ring_radius
+        })
+        .collect();
+    let ring_entity = PhysicsId::new(901);
+    assert!(world.insert_body(
+        BodyId::new(ring_entity, BodyRole::PRIMARY),
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: ring_center,
+            ..Default::default()
+        },
+        &[ColliderSpec::polyline(
+            ColliderId::new(ring_entity, ColliderRole::PRIMARY, 0),
+            ring_verts,
+        )],
+    ));
+
+    // Spinning/rotated compound terrain chunk with axis-aligned cuboids + convex slopes.
+    let chunk_entity = PhysicsId::new(902);
+    let slope_a = vec![
+        Vec2::new(-1.0, -0.5),
+        Vec2::new(1.5, -0.5),
+        Vec2::new(0.8, 1.1),
+        Vec2::new(-0.9, 0.7),
+    ];
+    let slope_b = vec![
+        Vec2::new(-0.7, -0.8),
+        Vec2::new(1.2, -0.4),
+        Vec2::new(0.4, 0.9),
+    ];
+    let chunk_collider = ColliderSpec {
+        shape: ColliderShape::Compound {
+            children: vec![
+                CompoundChild {
+                    position: Vec2::new(-2.0, -1.5),
+                    angle: 0.0,
+                    shape: ColliderShape::Cuboid {
+                        half_width: 1.5,
+                        half_height: 1.0,
+                    },
+                },
+                CompoundChild {
+                    position: Vec2::new(1.2, 0.6),
+                    angle: 0.0,
+                    shape: ColliderShape::Cuboid {
+                        half_width: 0.9,
+                        half_height: 1.4,
+                    },
+                },
+                CompoundChild {
+                    position: Vec2::new(0.0, 2.2),
+                    angle: 0.0,
+                    shape: ColliderShape::ConvexPolygon { vertices: slope_a },
+                },
+                CompoundChild {
+                    position: Vec2::new(-3.2, 1.1),
+                    angle: 0.35,
+                    shape: ColliderShape::ConvexPolygon { vertices: slope_b },
+                },
+            ],
+        },
+        ..ColliderSpec::ball(ColliderId::new(chunk_entity, ColliderRole::PRIMARY, 0), 1.0)
+    };
+    assert!(world.insert_body(
+        BodyId::new(chunk_entity, BodyRole::PRIMARY),
+        BodySpec {
+            kind: BodyKind::KinematicPosition,
+            position: ring_center + Vec2::new(2.0, -1.5),
+            angle: 0.63,
+            ..Default::default()
+        },
+        &[chunk_collider],
+    ));
+
+    // Rotated standalone cuboid.
+    let box_entity = PhysicsId::new(903);
+    assert!(world.insert_body(
+        BodyId::new(box_entity, BodyRole::PRIMARY),
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: ring_center + Vec2::new(-5.0, 3.0),
+            angle: -0.91,
+            ..Default::default()
+        },
+        &[ColliderSpec {
+            shape: ColliderShape::Cuboid {
+                half_width: 1.8,
+                half_height: 0.75,
+            },
+            ..ColliderSpec::ball(ColliderId::new(box_entity, ColliderRole::PRIMARY, 0), 1.0)
+        }],
+    ));
+
+    let sensor = PolarSensor::for_body_length(0.5).unwrap(); // 18.75 m range
+    // Test both interior positions (polyline completely outside range -> BVH empty cull)
+    // and near-boundary positions (polyline intersects sensor -> segment fast path),
+    // across multiple rotated sensor angles including axis-straddling orientations.
+    for (origin, angle) in [
+        (ring_center + Vec2::new(-1.0, 0.5), 0.0_f32),
+        (ring_center + Vec2::new(-1.0, 0.5), 0.37_f32),
+        (ring_center + Vec2::new(3.5, -2.5), -1.23_f32),
+        (ring_center + Vec2::new(-4.0, 2.0), 2.71_f32),
+        (ring_center + Vec2::new(0.5, 4.0), std::f32::consts::PI),
+        (ring_center + Vec2::new(33.0, 2.0), 0.51_f32),
+        (ring_center + Vec2::new(-28.0, -22.0), -2.05_f32),
+    ] {
+        assert_matches_bruteforce(&sensor, &world, origin, angle);
+    }
+}

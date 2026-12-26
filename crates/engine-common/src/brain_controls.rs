@@ -17,6 +17,10 @@ pub const SPACELING_PROFILE: &str = "spaceling_controls_v1";
 pub const SPACELING_SENSES: &str = "spaceling_polar_v1";
 pub const SPACELING_SLOTS: [&str; 4] = ["move", "jump", "grip", "tool"];
 
+pub const SHIP_PROFILE: &str = "ship_controls_v1";
+pub const SHIP_SENSES: &str = "ship_polar_v1";
+pub const SHIP_SLOTS: [&str; 6] = ["turn", "thrust", "brake", "wings", "cannon", "laser"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrainBinding {
@@ -64,6 +68,14 @@ impl BodyProfile<'static> {
             controls: &TANK_SLOTS,
         }
     }
+
+    pub const fn ship() -> Self {
+        Self {
+            profile: SHIP_PROFILE,
+            senses: SHIP_SENSES,
+            controls: &SHIP_SLOTS,
+        }
+    }
 }
 
 impl BrainBinding {
@@ -96,6 +108,14 @@ impl BrainBinding {
             profile: SPACELING_PROFILE.into(),
             senses: SPACELING_SENSES.into(),
             required_controls: SPACELING_SLOTS.iter().map(|slot| (*slot).into()).collect(),
+        }
+    }
+
+    pub fn ship() -> Self {
+        Self {
+            profile: SHIP_PROFILE.into(),
+            senses: SHIP_SENSES.into(),
+            required_controls: SHIP_SLOTS.iter().map(|slot| (*slot).into()).collect(),
         }
     }
 
@@ -294,6 +314,86 @@ impl SpacelingControls {
     }
 }
 
+/// Continuous steering, zero-neutral analog thrust and brake, swept wings, and
+/// nose weapon triggers matching Spacewars' `SurfaceSortieAction` +
+/// `SurfaceFlightAction` + `SurfaceWingAction` + `SurfaceWeaponAction`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShipControls {
+    /// Continuous rotational steering in -1000..=1000.
+    pub turn_milli: i16,
+    /// Analog thrust in 0..=1000 (`0` when raw output <= 0.0).
+    pub thrust_milli: u16,
+    /// Analog brake in 0..=1000 (`0` when raw output <= 0.0).
+    pub brake_milli: u16,
+    /// Held above zero; sweeps wings closed for high-speed cruise.
+    pub wings: bool,
+    /// Held above zero; fires side-rail rockets when energy/reload permit.
+    pub cannon: bool,
+    /// Held above zero; fires the continuous nose laser while energy permits.
+    pub laser: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShipDecision {
+    pub controls: ShipControls,
+    pub invalid: bool,
+}
+
+impl ShipControls {
+    /// Continuous rotational steering in `[-1.0, 1.0]`.
+    #[inline]
+    pub fn turn(self) -> f32 {
+        f32::from(self.turn_milli) * 0.001
+    }
+
+    /// Analog thrust fraction in `[0.0, 1.0]`.
+    #[inline]
+    pub fn thrust(self) -> f32 {
+        f32::from(self.thrust_milli) * 0.001
+    }
+
+    /// Analog brake fraction in `[0.0, 1.0]`.
+    #[inline]
+    pub fn brake(self) -> f32 {
+        f32::from(self.brake_milli) * 0.001
+    }
+
+    /// The six signed outputs are post-activation in `[-1, 1]`. Zero is
+    /// strictly neutral (idle/off) for every slot: analog thrust and brake
+    /// decode via `raw.max(0.0)` so non-positive values cleanly coast/release.
+    /// Rejects the entire decision on any malformed slot.
+    pub fn decode(output: &[f32], body: &BodyProfile<'_>) -> ShipDecision {
+        if body.profile != SHIP_PROFILE
+            || output.len() != SHIP_SLOTS.len()
+            || output.iter().any(|value| !(-1.0..=1.0).contains(value))
+        {
+            return ShipDecision {
+                invalid: true,
+                ..Default::default()
+            };
+        }
+        ShipDecision {
+            controls: Self {
+                turn_milli: (output[0] * 1000.0).round() as i16,
+                thrust_milli: if body.controls.contains(&"thrust") {
+                    (output[1].max(0.0) * 1000.0).round() as u16
+                } else {
+                    0
+                },
+                brake_milli: if body.controls.contains(&"brake") {
+                    (output[2].max(0.0) * 1000.0).round() as u16
+                } else {
+                    0
+                },
+                wings: output[3] > 0.0 && body.controls.contains(&"wings"),
+                cannon: output[4] > 0.0 && body.controls.contains(&"cannon"),
+                laser: output[5] > 0.0 && body.controls.contains(&"laser"),
+            },
+            invalid: false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,6 +575,60 @@ mod tests {
         assert!(SpacelingControls::decode(&[0.0; 4], &BodyProfile::duck()).invalid);
         let binding = BrainBinding::spaceling();
         assert!(binding.bind(&spaceling).is_ok());
+        assert!(binding.bind(&BodyProfile::duck()).is_err());
+        assert!(binding.bind(&BodyProfile::tank()).is_err());
+    }
+
+    #[test]
+    fn ship_decode_and_binding_validate_all_six_slots() {
+        let ship = BodyProfile::ship();
+        assert_eq!(
+            ShipControls::decode(&[0.0; 6], &ship),
+            ShipDecision::default()
+        );
+        // Non-positive analog thrust/brake cleanly decode to 0 (coast/off).
+        let coast = ShipControls::decode(&[-0.5, -0.8, -0.25, -0.1, 0.0, -1.0], &ship);
+        assert!(!coast.invalid);
+        assert_eq!(
+            coast.controls,
+            ShipControls {
+                turn_milli: -500,
+                thrust_milli: 0,
+                brake_milli: 0,
+                wings: false,
+                cannon: false,
+                laser: false,
+            }
+        );
+        let active = ShipControls::decode(&[0.75, 0.42, 0.15, 0.6, 0.2, 0.9], &ship);
+        assert!(!active.invalid);
+        assert_eq!(
+            active.controls,
+            ShipControls {
+                turn_milli: 750,
+                thrust_milli: 420,
+                brake_milli: 150,
+                wings: true,
+                cannon: true,
+                laser: true,
+            }
+        );
+        assert!((active.controls.turn() - 0.75).abs() < 1e-6);
+        assert!((active.controls.thrust() - 0.42).abs() < 1e-6);
+        assert!((active.controls.brake() - 0.15).abs() < 1e-6);
+        for invalid in [
+            &[0.0, 0.0, 0.0, f32::NAN, 0.0, 0.0][..],
+            &[0.0, f32::INFINITY, 0.0, 0.0, 0.0, 0.0],
+            &[0.0, 0.0, 1.01, 0.0, 0.0, 0.0],
+            &[0.0, 0.0, 0.0, 0.0],
+        ] {
+            let decision = ShipControls::decode(invalid, &ship);
+            assert!(decision.invalid);
+            assert_eq!(decision.controls, ShipControls::default());
+        }
+        assert!(ShipControls::decode(&[0.0; 6], &BodyProfile::duck()).invalid);
+        let binding = BrainBinding::ship();
+        assert!(binding.bind(&ship).is_ok());
         assert!(binding.bind(&BodyProfile::duck()).is_err());
         assert!(binding.bind(&BodyProfile::tank()).is_err());
     }
