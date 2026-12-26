@@ -1149,6 +1149,62 @@ fn draw_heavy_launch(frame: &mut RenderFrame, pad: HeavyLaunchObservation) {
         spaceling::joinery::heavy_launch::SLED_COLLIDER_BOXES,
         thruster::{TankSpec, ThrusterSpec},
     };
+    // Field Foundry furnace hood, twin flue stacks, and glowing molten crucible
+    // rendered behind the pilot & cast parts on layer 4.
+    if let Some(f) = pad.foundry {
+        let mut back = Layer(frame, 4);
+        let f_right = Vec2::from_radians(f.angle);
+        let f_up = Vec2::new(-f_right.y, f_right.x);
+        let f_pt = |x: f32, y: f32| f.position + f_right * x + f_up * y;
+        let f_rect = |x0: f32, x1: f32, y0: f32, y1: f32| {
+            [f_pt(x0, y0), f_pt(x1, y0), f_pt(x1, y1), f_pt(x0, y1)]
+        };
+        // Twin industrial exhaust stacks flanking the crucible hood.
+        back.polygon(
+            &f_rect(-0.70, -0.54, 0.10, 0.78),
+            RenderColor::rgb(0.18, 0.22, 0.27),
+        );
+        back.polygon(
+            &f_rect(0.54, 0.70, 0.10, 0.78),
+            RenderColor::rgb(0.18, 0.22, 0.27),
+        );
+        // Main steel furnace arch & crucible housing.
+        back.polygon(
+            &f_rect(-0.62, 0.62, 0.10, 0.56),
+            RenderColor::rgb(0.22, 0.27, 0.33),
+        );
+        back.polygon(
+            &f_rect(-0.50, 0.50, 0.12, 0.48),
+            RenderColor::rgb(0.11, 0.13, 0.16),
+        );
+        // Glowing molten induction hearth interior.
+        let glow_color = if f.cast_flash > 0.05 || f.smelting {
+            RenderColor::rgb(1.0, 0.78, 0.22)
+        } else if f.anchored {
+            RenderColor::rgb(0.86, 0.36, 0.08)
+        } else {
+            RenderColor::rgb(0.26, 0.30, 0.35)
+        };
+        back.polygon(&f_rect(-0.38, 0.38, 0.13, 0.34), glow_color);
+        if f.smelting || f.cast_flash > 0.05 {
+            let core_r =
+                0.22 + f.cast_flash * 0.28 + if f.smelting { f.progress * 0.14 } else { 0.0 };
+            back.disc(
+                f_pt(0.0, 0.28),
+                core_r,
+                RenderColor::rgba(1.0, 0.65, 0.14, 0.42),
+            );
+            back.disc(f_pt(0.0, 0.28), 0.11, LIGHT);
+        }
+        if f.anchored {
+            let pin = f_pt(0.0, -0.10);
+            back.disc(pin, 0.07, LIGHT);
+            back.disc(pin, 0.05, ORANGE);
+        } else if let Some(target) = f.anchor_target {
+            back.disc(target, 0.11, RenderColor::rgba(1.0, 0.78, 0.20, 0.35));
+            back.disc(target, 0.05, ORANGE);
+        }
+    }
     let mut layer = Layer(frame, 6);
     let band = |layer: &mut Layer<'_>, a: Vec2, b: Vec2, width: f32, color: RenderColor| {
         let dir = (b - a).normalized();
@@ -1246,52 +1302,55 @@ fn draw_heavy_launch(frame: &mut RenderFrame, pad: HeavyLaunchObservation) {
         workshop::EDGE,
     );
 
-    // Heavy propellant tank + crew saddle + live cyan propellant sight glass.
-    let t_spec = TankSpec::HEAVY;
-    let vessel = pad.tank;
-    let up = Vec2::from_radians(vessel.angle);
-    let side = Vec2::new(-up.y, up.x);
-    let rect = |x0: f32, x1: f32, y: f32| {
-        [
-            vessel.position + up * x0 - side * y,
-            vessel.position + up * x1 - side * y,
-            vessel.position + up * x1 + side * y,
-            vessel.position + up * x0 + side * y,
-        ]
-    };
-    layer.polygon(
-        &rect(-t_spec.half.x, t_spec.half.x, t_spec.half.y),
-        RenderColor::rgb(0.28, 0.35, 0.42),
-    );
-    layer.polygon(
-        &rect(
-            -t_spec.half.x + 0.025,
-            t_spec.half.x - 0.025,
-            t_spec.half.y - 0.028,
-        ),
-        RenderColor::rgb(0.48, 0.56, 0.65),
-    );
-    let gx0 = -t_spec.half.x + 0.05;
-    let gx1 = t_spec.half.x - 0.05;
-    let gy = t_spec.half.y - 0.08;
-    layer.polygon(&rect(gx0, gx1, gy), RenderColor::rgb(0.08, 0.12, 0.17));
-    let frac = if vessel.capacity > 0. {
-        (vessel.fuel / vessel.capacity).clamp(0., 1.)
-    } else {
-        0.
-    };
-    if frac > 0.005 {
-        let fill = gx0 + (gx1 - gx0) * frac;
-        layer.polygon(&rect(gx0, fill, gy - 0.015), CYAN);
+    // Heavy propellant tank + crew saddle + live cyan propellant sight glass
+    // (hidden until smelted & cast in `spacewars-foundry`).
+    if pad.tank_cast {
+        let t_spec = TankSpec::HEAVY;
+        let vessel = pad.tank;
+        let up = Vec2::from_radians(vessel.angle);
+        let side = Vec2::new(-up.y, up.x);
+        let rect = |x0: f32, x1: f32, y: f32| {
+            [
+                vessel.position + up * x0 - side * y,
+                vessel.position + up * x1 - side * y,
+                vessel.position + up * x1 + side * y,
+                vessel.position + up * x0 + side * y,
+            ]
+        };
+        layer.polygon(
+            &rect(-t_spec.half.x, t_spec.half.x, t_spec.half.y),
+            RenderColor::rgb(0.28, 0.35, 0.42),
+        );
+        layer.polygon(
+            &rect(
+                -t_spec.half.x + 0.025,
+                t_spec.half.x - 0.025,
+                t_spec.half.y - 0.028,
+            ),
+            RenderColor::rgb(0.48, 0.56, 0.65),
+        );
+        let gx0 = -t_spec.half.x + 0.05;
+        let gx1 = t_spec.half.x - 0.05;
+        let gy = t_spec.half.y - 0.08;
+        layer.polygon(&rect(gx0, gx1, gy), RenderColor::rgb(0.08, 0.12, 0.17));
+        let frac = if vessel.capacity > 0. {
+            (vessel.fuel / vessel.capacity).clamp(0., 1.)
+        } else {
+            0.
+        };
+        if frac > 0.005 {
+            let fill = gx0 + (gx1 - gx0) * frac;
+            layer.polygon(&rect(gx0, fill, gy - 0.015), CYAN);
+        }
+        // Crew saddle bulkhead rail along top of the heavy tank.
+        band(
+            &mut layer,
+            vessel.position + up * (t_spec.half.x + 0.015) - side * (t_spec.half.y - 0.02),
+            vessel.position + up * (t_spec.half.x + 0.015) + side * (t_spec.half.y - 0.02),
+            0.04,
+            if pad.harnessed { CYAN } else { workshop::BRASS },
+        );
     }
-    // Crew saddle bulkhead rail along top of the heavy tank.
-    band(
-        &mut layer,
-        vessel.position + up * (t_spec.half.x + 0.015) - side * (t_spec.half.y - 0.02),
-        vessel.position + up * (t_spec.half.x + 0.015) + side * (t_spec.half.y - 0.02),
-        0.04,
-        if pad.harnessed { CYAN } else { workshop::BRASS },
-    );
 
     if let Some((root, angle)) = pad.clamp {
         workshop::clamp(&mut layer, root, angle, pad.booster_angle, spec.half);

@@ -29,10 +29,12 @@ use engine_rapier::{
 use engine_terrain::{Brush, EditMode, TerrainEdit};
 
 mod field_rescue;
+mod foundry_launch;
 mod isru_rescue;
 mod rendezvous;
 mod scratch_pad;
 pub use field_rescue::{FieldRescueLauncher, FieldRescueStage};
+pub use foundry_launch::{FoundryLauncher, FoundryStage};
 pub use isru_rescue::{IsruRescueLauncher, IsruRescueStage};
 pub use rendezvous::{RendezvousLauncher, RendezvousStage};
 pub use scratch_pad::{ScratchPadLauncher, ScratchPadStage};
@@ -49,7 +51,7 @@ pub(crate) const GANTRY_PIER_REAR: PhysicsId = PhysicsId::new(44_009);
 const ORE_BOULDER_BASE: u64 = 44_020;
 
 const SILL_HALF_Y: f32 = 0.10;
-const SILL_TOP: f32 = 2.0 * SILL_HALF_Y;
+pub(crate) const SILL_TOP: f32 = 2.0 * SILL_HALF_Y;
 const VENT_HALF: f32 = 0.21;
 const GANTRY_PIER_HEIGHT: f32 = 0.56;
 /// Modular square gantry crib pier half-extents (`0.57 m × 0.57 m`, 72.0 kg).
@@ -76,6 +78,7 @@ pub(crate) const ORE_BOULDER_HALF: f32 = 0.21;
 pub(crate) const ORE_CELLS_PER_BOULDER: u32 = 2;
 const MAX_LIVE_ISRU_ORE: usize = 4;
 const MAX_TOTAL_ISRU_ORE: u32 = 6;
+const MAX_TOTAL_FOUNDRY_ORE: u32 = 12;
 const ISRU_TANK_START_X: f32 = -5.15;
 const ISRU_PILOT_START_X: f32 = -5.95;
 const STEP: Duration = Duration::from_nanos(16_666_667);
@@ -106,7 +109,8 @@ pub(crate) struct HeavyLaunch {
     pub(crate) rear_deck_joint: Option<JointId>,
     pub(crate) pad: HeavyLaunchPad,
     pub(crate) booster: Thruster,
-    pub(crate) tank: PropellantTank,
+    pub(crate) tank: Option<PropellantTank>,
+    pub(crate) foundry: Option<super::foundry::FieldFoundry>,
     pub(crate) feedstock: Vec<LooseWood>,
     pub(crate) flight: Option<CrewedFlight>,
     pub(crate) orbital_target: bool,
@@ -147,6 +151,8 @@ pub struct HeavyLaunchObservation {
     pub booster_angle: f32,
     pub gimbal: f32,
     pub tank: TankObservation,
+    pub tank_cast: bool,
+    pub foundry: Option<super::foundry::FoundryObservation>,
     pub remaining: f32,
     pub burning: bool,
     pub airborne: bool,
@@ -279,10 +285,9 @@ fn insert_ore_boulder(
     Some(piece)
 }
 
-/// Insert a prefabricated modular gantry part (square crib pier or hollow
-/// alloy truss loading deck) with exact carriable mass and specified friction.
-fn insert_gantry_part(
-    state: &mut SurfaceSortieState,
+fn insert_gantry_part_into(
+    world: &mut PhysicsWorld,
+    wood_map: &mut std::collections::BTreeMap<PhysicsId, LooseWood>,
     id: PhysicsId,
     half: Vec2,
     mass: f32,
@@ -312,12 +317,7 @@ fn insert_gantry_part(
         additional_solver_iterations: 12,
         ..Default::default()
     };
-    if !state
-        .world
-        .physics
-        .world
-        .insert_body(body, spec, &[collider])
-    {
+    if !world.insert_body(body, spec, &[collider]) {
         return None;
     }
     let piece = LooseWood {
@@ -325,15 +325,44 @@ fn insert_gantry_part(
         half,
         rounded: false,
     };
-    state.world.terrain.wood.insert(id, piece);
+    wood_map.insert(id, piece);
     Some(piece)
+}
+
+/// Insert a prefabricated modular gantry part (square crib pier or hollow
+/// alloy truss loading deck) with exact carriable mass and specified friction.
+fn insert_gantry_part(
+    state: &mut SurfaceSortieState,
+    id: PhysicsId,
+    half: Vec2,
+    mass: f32,
+    friction: f32,
+    position: Vec2,
+    angle: f32,
+    frame: motion::SurfaceFrame,
+) -> Option<LooseWood> {
+    insert_gantry_part_into(
+        &mut state.world.physics.world,
+        &mut state.world.terrain.wood,
+        id,
+        half,
+        mass,
+        friction,
+        position,
+        angle,
+        frame,
+    )
 }
 
 /// Scout planet 0's real generated terrain for a solid launch shelf adjacent to
 /// a natural exposed golden `ORE` (`MaterialId(2)`) deposit on the left quarry
 /// bank (`x in [-9.0, -5.2]`). Tries `(0.8, 0.6)` first so seed 42 keeps the
 /// canonical pad orientation.
-fn find_isru_site(s: &SurfaceSortieState, extended_bank: bool) -> Option<(Vec2, f32)> {
+fn find_isru_site(
+    s: &SurfaceSortieState,
+    extended_bank: bool,
+    foundry_mode: bool,
+) -> Option<(Vec2, f32)> {
     let terrain = s.world.terrain.planets.get(&0)?;
     let frame = s.planet_motion(0);
     let default_up = Vec2::new(0.8, 0.6).normalized();
@@ -359,11 +388,14 @@ fn find_isru_site(s: &SurfaceSortieState, extended_bank: bool) -> Option<(Vec2, 
         if check_xs.iter().any(|&x| ray_at(x).is_none()) {
             continue;
         }
-        if extended_bank
+        if (extended_bank || foundry_mode)
             && [-9.5_f32, -10.6, -11.5]
                 .iter()
                 .any(|&x| ray_at(x).is_none())
         {
+            continue;
+        }
+        if foundry_mode && ray_at(-12.0).is_none() {
             continue;
         }
         let Some(center_hit) = ray_at(0.0) else {
@@ -373,21 +405,38 @@ fn find_isru_site(s: &SurfaceSortieState, extended_bank: bool) -> Option<(Vec2, 
         let local_up = pad_up.rotate_radians(-frame.angle);
         let local_right = right.rotate_radians(-frame.angle);
 
-        // Require a genuine exposed surface golden ORE outcrop (`>= 4` surface
-        // samples with zero ROCK overburden) in the left quarry zone so mining
-        // harvests shallow surface ore cleanly on every seed.
+        // Require a genuine wide exposed surface golden ORE outcrop in the
+        // quarry bank so mining strip-mines shallow surface ore cleanly on
+        // every seed. In foundry mode leave a 1.15 m solid rock apron left of
+        // the foundry hearth (`[-7.50, -6.35]`) and quarry in `[-12.0, -7.50]`
+        // with enough shallow ore for 4 hardware casts + 2 propellant loads.
+        let (x_start, x_steps, min_surface, min_total, clamp_min, clamp_max) = if foundry_mode {
+            (-12.0_f32, 18usize, 5usize, 16usize, -11.0_f32, -8.2_f32)
+        } else {
+            (-8.5_f32, 11usize, 4usize, 8usize, -8.0_f32, -6.0_f32)
+        };
         let mut ore_count = 0usize;
         let mut surface_ore_count = 0usize;
+        let mut seen_ore = std::collections::BTreeSet::new();
         let mut ore_x_sum = 0.0f32;
         let mut ore_weight_sum = 0.0f32;
-        for xi in 0..=11 {
-            let x = -8.5 + xi as f32 * 0.25;
+        let mut quarry_flat = true;
+        for xi in 0..=x_steps {
+            let x = x_start + xi as f32 * 0.25;
             let Some(hit) = ray_at(x) else {
+                quarry_flat = false;
                 continue;
             };
             let hit_r = (hit.point - frame.position).dot(pad_up);
+            if foundry_mode {
+                let expected_r = base_r - (x * x) / (2.0 * SURFACE_RADIUS);
+                if (hit_r - expected_r).abs() > 0.55 {
+                    quarry_flat = false;
+                }
+            }
             let mut saw_surface_rock = false;
-            for d in 0..=3 {
+            let d_max = if foundry_mode { 4 } else { 3 };
+            for d in 0..=d_max {
                 let sample = local_up * (hit_r - 0.35 - d as f32 * 0.65) + local_right * x;
                 let Some(coord) = terrain.field.local_to_cell(sample) else {
                     continue;
@@ -396,8 +445,11 @@ fn find_isru_site(s: &SurfaceSortieState, extended_bank: bool) -> Option<(Vec2, 
                     continue;
                 };
                 if cell.material == crate::terrain::ORE {
-                    ore_count += 1;
-                    if d == 0 && !saw_surface_rock {
+                    let is_new = !foundry_mode || seen_ore.insert((coord.x, coord.y));
+                    if is_new {
+                        ore_count += 1;
+                    }
+                    if d == 0 && !saw_surface_rock && is_new {
                         surface_ore_count += 1;
                     }
                     let w = 1.0 / (1.0 + d as f32);
@@ -408,10 +460,14 @@ fn find_isru_site(s: &SurfaceSortieState, extended_bank: bool) -> Option<(Vec2, 
                 }
             }
         }
-        if surface_ore_count < 4 || ore_count < 8 || ore_weight_sum <= 0.0 {
+        if (foundry_mode && !quarry_flat)
+            || surface_ore_count < min_surface
+            || ore_count < min_total
+            || ore_weight_sum <= 0.0
+        {
             continue;
         }
-        let quarry_x = (ore_x_sum / ore_weight_sum).clamp(-8.0, -6.0);
+        let quarry_x = (ore_x_sum / ore_weight_sum).clamp(clamp_min, clamp_max);
 
         // Prefer sites whose blast trench directly below x = 0 is plain ROCK so
         // trench excavation stays cleanly distinct from golden ORE quarrying.
@@ -558,7 +614,7 @@ impl SurfaceSortieScenario {
     /// Tier-2 heavy booster, launch into a gravity turn, stage separate, EVA
     /// to its live orbiting Spacewars starship, board, and fly away.
     pub fn init_field_rescue_trial(seed: u64) -> Option<SurfaceSortieState> {
-        Self::init_field_rescue_inner(seed, false, false)
+        Self::init_field_rescue_inner(seed, false, false, false)
     }
 
     /// Start the opt-in In-Situ Resource Utilization (ISRU) planetary rescue
@@ -571,7 +627,7 @@ impl SurfaceSortieScenario {
     /// both ore boulders onto the gantry, assemble and press 150 kg of ore
     /// propellant, launch into orbit, EVA, and board the orbiting starship.
     pub fn init_isru_rescue_trial(seed: u64) -> Option<SurfaceSortieState> {
-        Self::init_field_rescue_inner(seed, true, false)
+        Self::init_field_rescue_inner(seed, true, false, false)
     }
 
     /// Start the opt-in from-scratch launch pad construction trial on an
@@ -581,13 +637,29 @@ impl SurfaceSortieScenario {
     /// 3.10 m hollow alloy truss deck, and the dry 45 kg heavy propellant tank
     /// sit loose on bare rock beside a natural golden `ORE` outcrop.
     pub fn init_scratch_pad_trial(seed: u64) -> Option<SurfaceSortieState> {
-        Self::init_field_rescue_inner(seed, true, true)
+        Self::init_field_rescue_inner(seed, true, true, false)
+    }
+
+    /// Start the opt-in Field Foundry / In-Situ Hardware Fabrication trial on
+    /// an intact rotating 60 m planet (`removed_cells == 0`) with **zero**
+    /// pre-built gantry parts, **zero** dry propellant tank, and **zero**
+    /// pre-staged propellant blocks: only the unbolted rail sills, the stranded
+    /// unliftable 265 kg crawler sled + heavy booster, and an unbolted Field
+    /// Foundry hearth sit beside a natural golden `ORE` vein. The pilot must
+    /// anchor the foundry and rail sills into bedrock, quarry 6 real 75 kg
+    /// golden `ORE` boulders (`450 kg` of planet), smelt 4 into the front crib
+    /// pier, rear crib pier, 3.10 m alloy truss deck, and dry 45 kg heavy tank,
+    /// erect and bolt the gantry, mine the 2.2 m blast trench, press 150 kg of
+    /// ore propellant, launch into orbit, EVA, and board the orbiting starship.
+    pub fn init_foundry_trial(seed: u64) -> Option<SurfaceSortieState> {
+        Self::init_field_rescue_inner(seed, true, true, true)
     }
 
     fn init_field_rescue_inner(
         seed: u64,
         isru_mode: bool,
         scratch_pad: bool,
+        foundry_mode: bool,
     ) -> Option<SurfaceSortieState> {
         let mut s =
             Self::init_material_surface(seed, 1, engine_terrain::TerrainSurface::Interpolated);
@@ -607,7 +679,7 @@ impl SurfaceSortieScenario {
         // both unbolted rail sills dead-level on the curved 60 m planet.
         let frame = s.planet_motion(0);
         let (pad_up, ore_quarry_x) = if isru_mode {
-            find_isru_site(&s, scratch_pad)?
+            find_isru_site(&s, scratch_pad, foundry_mode)?
         } else {
             (Vec2::new(0.8, 0.6).normalized(), -6.5)
         };
@@ -696,13 +768,78 @@ impl SurfaceSortieScenario {
             foot: JointId::new(RIGHT_SILL, JointRole::PRIMARY),
         };
 
+        let foundry = if foundry_mode {
+            use super::foundry::{FOUNDRY, FOUNDRY_HALF, FOUNDRY_X, FieldFoundry};
+            let shoes_x = [FOUNDRY_X - 0.55, FOUNDRY_X + 0.55];
+            let f_hits = [ray_at(&s, shoes_x[0])?, ray_at(&s, shoes_x[1])?];
+            let f_drops = [
+                shoe_drop(&s, shoes_x[0], base_r)?,
+                shoe_drop(&s, shoes_x[1], base_r)?,
+            ];
+            let hearth = insert_cribbed_sill(
+                &mut s,
+                FOUNDRY,
+                FOUNDRY_HALF,
+                pad_origin + right * FOUNDRY_X + pad_up * SILL_HALF_Y,
+                pad_angle,
+                frame,
+                &[
+                    (shoes_x[0] - FOUNDRY_X, f_drops[0]),
+                    (shoes_x[1] - FOUNDRY_X, f_drops[1]),
+                ],
+            )?;
+            Some(FieldFoundry::new(
+                TimberPeg {
+                    timber: hearth,
+                    support: f_hits[0].collider,
+                    foot: JointId::new(FOUNDRY, JointRole::PRIMARY),
+                },
+                shoes_x,
+            ))
+        } else {
+            None
+        };
+
         let gantry_top = SILL_TOP + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002;
         let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
         let deck_half = Vec2::new(1.55, deck_h);
         let pier_foot = JointId::new(GANTRY_PIER, JointRole::PRIMARY);
         let deck_joint = JointId::new(GANTRY_DECK, JointRole::PRIMARY);
 
-        let (pier_peg, rear_pier, rear_deck_joint, gantry_deck) = if scratch_pad {
+        let (pier_peg, rear_pier, rear_deck_joint, gantry_deck) = if foundry_mode {
+            // Zero pre-existing gantry parts in Rapier: front pier, rear pier,
+            // and 3.10 m truss deck will each be smelted & cast from real mined
+            // 75 kg golden ORE boulders inside the Field Foundry.
+            let front_placeholder = LooseWood {
+                body: physics::primary_body(GANTRY_PIER),
+                half: SCRATCH_PIER_HALF,
+                rounded: false,
+            };
+            let rear_placeholder = LooseWood {
+                body: physics::primary_body(GANTRY_PIER_REAR),
+                half: SCRATCH_PIER_HALF,
+                rounded: false,
+            };
+            let deck_placeholder = LooseWood {
+                body: physics::primary_body(GANTRY_DECK),
+                half: deck_half,
+                rounded: false,
+            };
+            (
+                TimberPeg {
+                    timber: front_placeholder,
+                    support: solid(left_sill),
+                    foot: pier_foot,
+                },
+                Some(TimberPeg {
+                    timber: rear_placeholder,
+                    support: solid(left_sill),
+                    foot: JointId::new(GANTRY_PIER_REAR, JointRole::PRIMARY),
+                }),
+                Some(JointId::new(GANTRY_DECK, JointRole::new(1))),
+                deck_placeholder,
+            )
+        } else if scratch_pad {
             // Zero pre-built gantry: place both 72 kg modular square crib
             // piers and the 72 kg 3.10 m hollow alloy truss deck loose on bare
             // planetary rock to the left of the unbolted rail sill.
@@ -869,7 +1006,19 @@ impl SurfaceSortieScenario {
             ThrusterSpec::HEAVY,
             0.0,
         )?;
-        let (tank_pos, tank_angle, feedstock, pilot_pos) = if isru_mode {
+        let (tank, feedstock, pilot_pos, pilot_angle) = if foundry_mode {
+            // Zero pre-existing propellant tank and zero pre-staged fuel:
+            // the pilot spawns directly on the unbolted Field Foundry hearth.
+            let spec = SurfaceSortieState::spec();
+            (
+                None,
+                Vec::new(),
+                pad_origin
+                    + right * super::foundry::FOUNDRY_X
+                    + pad_up * (SILL_TOP + spec.half_height() + 0.02),
+                pad_angle,
+            )
+        } else if isru_mode {
             let tank_x = if scratch_pad {
                 SCRATCH_TANK_START_X
             } else {
@@ -885,12 +1034,23 @@ impl SurfaceSortieScenario {
             let pilot_hit = ray_at(&s, pilot_x)?;
             let pilot_up = (pilot_hit.point - frame.position).normalized();
             let spec = SurfaceSortieState::spec();
-            (
-                tank_hit.point + tank_up * (TankSpec::HEAVY.half.x + 0.015),
-                libm::atan2f(tank_up.y, tank_up.x),
-                Vec::new(),
-                pilot_hit.point + pilot_up * (spec.half_height() + 0.03),
-            )
+            let tank_pos = tank_hit.point + tank_up * (TankSpec::HEAVY.half.x + 0.015);
+            let tank_angle = libm::atan2f(tank_up.y, tank_up.x);
+            let tank = PropellantTank::insert_with_spec(
+                &mut s.world.physics.world,
+                HEAVY_TANK,
+                BodyMotion {
+                    position: tank_pos,
+                    angle: tank_angle,
+                    linear_velocity: motion::point_velocity(frame, tank_pos),
+                    angular_velocity: frame.angular_velocity,
+                },
+                TankSpec::HEAVY,
+                0.0,
+            )?;
+            let p_pos = pilot_hit.point + pilot_up * (spec.half_height() + 0.03);
+            let p_angle = rotation_for_direction((p_pos - frame.position).normalized());
+            (Some(tank), Vec::new(), p_pos, p_angle)
         } else {
             let mut blocks = Vec::with_capacity(FEEDSTOCK.len());
             for (id, x) in FEEDSTOCK.into_iter().zip([-2.05_f32, -2.75]) {
@@ -905,33 +1065,30 @@ impl SurfaceSortieScenario {
                 blocks.push(block);
             }
             let spec = SurfaceSortieState::spec();
+            let tank_pos =
+                pad_origin + right * -0.86 + pad_up * (gantry_top + TankSpec::HEAVY.half.x);
+            let tank = PropellantTank::insert_with_spec(
+                &mut s.world.physics.world,
+                HEAVY_TANK,
+                BodyMotion {
+                    position: tank_pos,
+                    angle: upright_angle,
+                    linear_velocity: motion::point_velocity(frame, tank_pos),
+                    angular_velocity: frame.angular_velocity,
+                },
+                TankSpec::HEAVY,
+                0.0,
+            )?;
             (
-                pad_origin + right * -0.86 + pad_up * (gantry_top + TankSpec::HEAVY.half.x),
-                upright_angle,
+                Some(tank),
                 blocks,
                 pad_origin + right * -3.68 + pad_up * (SILL_TOP + spec.half_height() + 0.02),
+                pad_angle,
             )
         };
-        let tank = PropellantTank::insert_with_spec(
-            &mut s.world.physics.world,
-            HEAVY_TANK,
-            BodyMotion {
-                position: tank_pos,
-                angle: tank_angle,
-                linear_velocity: motion::point_velocity(frame, tank_pos),
-                angular_velocity: frame.angular_velocity,
-            },
-            TankSpec::HEAVY,
-            0.0,
-        )?;
 
         let spec = SurfaceSortieState::spec();
         let pilot_id = pilot_physics_id(PlayerId::PLAYER_1);
-        let pilot_angle = if isru_mode {
-            rotation_for_direction((pilot_pos - frame.position).normalized())
-        } else {
-            pad_angle
-        };
         let body = SpacelingAssembly::insert(
             &mut s.world.physics.world,
             pilot_id,
@@ -967,6 +1124,7 @@ impl SurfaceSortieScenario {
             pad,
             booster,
             tank,
+            foundry,
             feedstock,
             flight: None,
             orbital_target: true,
@@ -980,7 +1138,11 @@ impl SurfaceSortieScenario {
             ore_boulders: std::collections::BTreeSet::new(),
             pad_local_origin,
             pad_local_up,
-            sill_anchor_xs: [-1.85, 1.35],
+            sill_anchor_xs: if foundry_mode {
+                [-2.45, 1.35]
+            } else {
+                [-1.85, 1.35]
+            },
             sill_anchor_target: None,
             sill_anchor_elapsed: 0.0,
             sill_anchor_hand: None,
@@ -1323,7 +1485,8 @@ impl SurfaceSortieScenario {
             rear_deck_joint: None,
             pad,
             booster,
-            tank,
+            tank: Some(tank),
+            foundry: None,
             feedstock,
             flight: None,
             orbital_target,
@@ -1381,6 +1544,49 @@ impl HeavyLaunch {
         })
     }
 
+    pub(crate) fn active_foundry_recipe(
+        &self,
+        world: &PhysicsWorld,
+    ) -> Option<super::foundry::FoundryRecipe> {
+        let foundry = self.foundry.as_ref()?;
+        if let Some(selected) = foundry.selected_recipe {
+            return Some(selected);
+        }
+        if world.motion(self.pier.timber.body).is_none() {
+            Some(super::foundry::FoundryRecipe::FrontPier)
+        } else if self
+            .rear_pier
+            .is_some_and(|rear| world.motion(rear.timber.body).is_none())
+        {
+            Some(super::foundry::FoundryRecipe::RearPier)
+        } else if world.motion(self.pad.gantry_deck.body).is_none() {
+            Some(super::foundry::FoundryRecipe::TrussDeck)
+        } else if self.tank.is_none() {
+            Some(super::foundry::FoundryRecipe::HeavyTank)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn recipe_part_exists(
+        &self,
+        world: &PhysicsWorld,
+        recipe: super::foundry::FoundryRecipe,
+    ) -> bool {
+        match recipe {
+            super::foundry::FoundryRecipe::FrontPier => {
+                world.motion(self.pier.timber.body).is_some()
+            }
+            super::foundry::FoundryRecipe::RearPier => self
+                .rear_pier
+                .is_some_and(|rear| world.motion(rear.timber.body).is_some()),
+            super::foundry::FoundryRecipe::TrussDeck => {
+                world.motion(self.pad.gantry_deck.body).is_some()
+            }
+            super::foundry::FoundryRecipe::HeavyTank => self.tank.is_some(),
+        }
+    }
+
     pub(crate) fn burn(
         &mut self,
         pilot: Option<&SurfacePilot>,
@@ -1388,18 +1594,25 @@ impl HeavyLaunch {
         planet_center: Vec2,
         dt: f32,
     ) {
+        if let Some(foundry) = &mut self.foundry {
+            foundry.tick_flash();
+        }
         let held = std::mem::take(&mut self.trigger);
         let steer = std::mem::take(&mut self.steer);
+        let Some(tank) = self.tank.as_mut() else {
+            self.burning = false;
+            return;
+        };
         self.burning = if !held {
             false
         } else if let Some(flight) = &self.flight {
             // Releasing the valve or unlatching the harness in flight closes
             // the engine valve immediately without spending remaining fuel.
-            self.burning && flight.fire(world, &mut self.booster, &mut self.tank, steer, dt) > 0.0
+            self.burning && flight.fire(world, &mut self.booster, tank, steer, dt) > 0.0
         } else if let Some(body) = pilot.and_then(SurfacePilot::body) {
-            self.flight =
-                self.pad
-                    .ignite(body, world, &mut self.booster, &mut self.tank, steer, dt);
+            self.flight = self
+                .pad
+                .ignite(body, world, &mut self.booster, tank, steer, dt);
             if self.flight.is_some()
                 && let Some(pose) = world.motion(self.booster.body())
             {
@@ -1480,6 +1693,37 @@ impl SurfaceSortieState {
             .is_some_and(|h| h.scratch_pad)
     }
 
+    pub fn is_foundry_trial(&self) -> bool {
+        self.world
+            .terrain
+            .heavy_launch
+            .as_ref()
+            .is_some_and(|h| h.foundry.is_some())
+    }
+
+    /// Manually cycle the Field Foundry's active casting mold recipe.
+    pub fn cycle_foundry_recipe(&mut self) -> Option<super::foundry::FoundryRecipe> {
+        let world = &self.world.physics.world;
+        let heavy = self.world.terrain.heavy_launch.as_mut()?;
+        let fallback = heavy
+            .active_foundry_recipe(world)
+            .unwrap_or(super::foundry::FoundryRecipe::FrontPier);
+        let foundry = heavy.foundry.as_mut()?;
+        Some(foundry.cycle_recipe(fallback))
+    }
+
+    /// Hand off the Field Foundry in-situ fabrication + orbital rescue mission
+    /// to `FoundryLauncher` without mutating physics.
+    pub fn foundry_controller(&self) -> Option<FoundryLauncher> {
+        FoundryLauncher::resume(self)
+    }
+
+    /// Compute one 60 Hz action packet from `FoundryLauncher` using only
+    /// ordinary surface, mining, grip, tool, valve, transfer, and ship controls.
+    pub fn foundry_actions(&self, launcher: &mut FoundryLauncher) -> Option<Vec<Action>> {
+        launcher.actions(self)
+    }
+
     /// Hand off the field-engineered orbital rescue mission (anchor both rail
     /// sills -> excavate trench -> assemble & launch -> orbital EVA boarding)
     /// to `FieldRescueLauncher` without mutating physics.
@@ -1548,14 +1792,20 @@ impl SurfaceSortieState {
         let local_up = pad_up.rotate_radians(-frame.angle);
         let local_right = pad_right.rotate_radians(-frame.angle);
 
+        let (x_start, x_steps, x_max) = if heavy.foundry.is_some() {
+            (-12.5_f32, 20usize, -7.5_f32)
+        } else {
+            (-9.5_f32, 20usize, -5.6_f32)
+        };
         let mut best: Option<(f32, Vec2, Vec2)> = None;
-        for xi in 0..=20 {
-            let x = -9.5 + xi as f32 * 0.25;
-            if x > -5.6 {
+        for xi in 0..=x_steps {
+            let x = x_start + xi as f32 * 0.25;
+            if x > x_max {
                 continue;
             }
             let mut rock_overburden = 0u32;
-            for yi in 0..=20 {
+            let mut last_rock_coord = None;
+            for yi in 0..=24 {
                 let y = 0.2 - yi as f32 * 0.25;
                 let sample = local_origin + local_right * x + local_up * y;
                 let Some(coord) = terrain.field.local_to_cell(sample) else {
@@ -1568,20 +1818,36 @@ impl SurfaceSortieState {
                     continue;
                 }
                 if cell.material != crate::terrain::ORE {
-                    rock_overburden += 1;
+                    if !heavy.foundry.is_some() || last_rock_coord != Some(coord) {
+                        rock_overburden += 1;
+                        last_rock_coord = Some(coord);
+                    }
                     continue;
                 }
                 let cell_local = terrain.field.cell_center(coord);
                 let cell_world = frame.position + cell_local.rotate_radians(frame.angle);
                 let rel = cell_world - pad_origin;
                 let pad_loc = Vec2::new(rel.dot(pad_right), rel.dot(pad_up));
-                if pad_loc.x > -5.6 {
+                if pad_loc.x > x_max {
                     continue;
                 }
                 // Strongly prefer exposed surface ORE (zero rock overburden)
-                // near the quarry center for clean, shallow bench cuts.
-                let score = (pad_loc.x - heavy.ore_quarry_x).abs() * 0.35 - pad_loc.y * 1.4
-                    + rock_overburden as f32 * 2.5;
+                // near the quarry center for clean, shallow bench cuts. In
+                // foundry mode score by true radial depth below the 60 m
+                // planetary surface (compensating for planetary curvature over
+                // `[-12.5, -7.5]`) so mining strip-mines shallow surface seams
+                // horizontally instead of drilling one deep vertical shaft.
+                let score = if heavy.foundry.is_some() {
+                    let radial_depth = (SURFACE_RADIUS - cell_local.length()).max(0.0);
+                    let deep_penalty = (radial_depth - 1.55).max(0.0) * 18.0;
+                    radial_depth * 9.0
+                        + deep_penalty
+                        + (pad_loc.x - heavy.ore_quarry_x).abs() * 0.12
+                        + rock_overburden as f32 * 10.0
+                } else {
+                    (pad_loc.x - heavy.ore_quarry_x).abs() * 0.35 - pad_loc.y * 1.4
+                        + rock_overburden as f32 * 2.5
+                };
                 if best.is_none_or(|(b, _, _)| score < b) {
                     best = Some((score, cell_world, pad_loc));
                 }
@@ -1609,6 +1875,11 @@ impl SurfaceSortieState {
         let mut to_spawn = Vec::new();
         {
             let heavy = self.world.terrain.heavy_launch.as_mut().unwrap();
+            let max_total = if heavy.foundry.is_some() {
+                MAX_TOTAL_FOUNDRY_ORE
+            } else {
+                MAX_TOTAL_ISRU_ORE
+            };
             for (body, center, cells) in sites {
                 if body != planet0 {
                     continue;
@@ -1617,7 +1888,7 @@ impl SurfaceSortieState {
                 heavy.total_ore_cells_mined = heavy.total_ore_cells_mined.saturating_add(cells);
                 while heavy.mined_ore_cells >= ORE_CELLS_PER_BOULDER
                     && heavy.feedstock.len() + to_spawn.len() < MAX_LIVE_ISRU_ORE
-                    && heavy.ore_spawned_total + to_spawn.len() as u32 <= MAX_TOTAL_ISRU_ORE
+                    && heavy.ore_spawned_total + to_spawn.len() as u32 <= max_total
                 {
                     heavy.mined_ore_cells -= ORE_CELLS_PER_BOULDER;
                     to_spawn.push(center);
@@ -1712,10 +1983,11 @@ impl SurfaceSortieState {
 
     fn crew_launch_view(&self) -> Option<CrewLaunchView<'_>> {
         let heavy = self.world.terrain.heavy_launch.as_ref()?;
+        let tank = heavy.tank.as_ref()?;
         Some(CrewLaunchView {
             pad: heavy.pad,
             booster: &heavy.booster,
-            tank: &heavy.tank,
+            tank,
             feedstock: &heavy.feedstock,
             airborne: heavy.flight.is_some(),
         })
@@ -1737,13 +2009,33 @@ impl SurfaceSortieState {
     pub fn crew_launcher_actions(&self, launcher: &mut CrewLauncher) -> Option<[Action; 3]> {
         let view = self.crew_launch_view()?;
         let pilot = self.pilots.first()?;
-        let input = launcher.decide(
+        let mut input = launcher.decide(
             view,
             pilot.body()?,
             &self.world.physics.world,
             pilot.facing,
             STEP.as_secs_f32(),
         );
+        // When sliding a forged heavy tank across the hand-bolted truss deck
+        // onto the booster nose in foundry mode, ease the final approach walk
+        // speed once the tank has crossed the deck gap and pause forward push
+        // if the tank begins tipping clockwise into the 4.2 cm alignment stop.
+        if self.is_foundry_trial()
+            && launcher.stage()
+                == engine_rapier::spaceling::shelter::crew_launch::CrewLaunchStage::SeatTank
+            && let Some((pad_origin, _pad_up, pad_right)) = self.heavy_pad_pose()
+            && let Some(booster_pose) = self.world.physics.world.motion(view.booster.body())
+            && let Some(tank_pose) = self.world.physics.world.motion(view.tank.body())
+        {
+            let bx = (booster_pose.position - pad_origin).dot(pad_right);
+            let tx = (tank_pose.position - pad_origin).dot(pad_right);
+            let forward_tilt = Vec2::from_radians(tank_pose.angle).dot(pad_right);
+            if (bx - tx).abs() < 0.14 && input.walk > 0.0 && forward_tilt > 0.18 {
+                input.walk = 0.0;
+            } else if input.walk > 0.0 && (bx - tx).abs() < 0.32 {
+                input.walk = input.walk.min(0.26);
+            }
+        }
         Some(SurfaceSortieAction::from_hand(input).with_launch(
             pilot.owner,
             launcher.tool_held(),
@@ -1771,7 +2063,7 @@ impl SurfaceSortieState {
         let world = &self.world.physics.world;
         let sled_pose = world.motion(heavy.pad.sled.body())?;
         let booster_pose = world.motion(heavy.booster.body())?;
-        let tank_pose = world.motion(heavy.tank.body())?;
+        let tank_pose = heavy.tank.as_ref().and_then(|t| world.motion(t.body()));
         let pilot_seat = self.pilots.get(player)?;
         let pilot = pilot_seat.body();
         let boarded = pilot_seat.aboard_ship();
@@ -1781,8 +2073,15 @@ impl SurfaceSortieState {
         let planet_center = self.world.planets[0].position;
         let queries_ok = !self.world.physics.material_queries_dirty;
         let sled_locked = heavy.pad.sled_locked(world);
-        let mounted = heavy.pad.mounted(world, &heavy.booster, &heavy.tank);
-        let harnessed = pilot.is_some_and(|body| heavy.pad.harnessed(body, world, &heavy.tank));
+        let mounted = heavy
+            .tank
+            .as_ref()
+            .is_some_and(|t| heavy.pad.mounted(world, &heavy.booster, t));
+        let harnessed = heavy
+            .tank
+            .as_ref()
+            .zip(pilot)
+            .is_some_and(|(t, body)| heavy.pad.harnessed(body, world, t));
         let all_joints = [
             Some(heavy.sills[0].foot),
             Some(heavy.sills[1].foot),
@@ -1804,15 +2103,31 @@ impl SurfaceSortieState {
             && heavy
                 .rear_deck_joint
                 .is_none_or(|id| world.connection(id).is_some_and(|c| c.failure.is_none()));
-        let tank = TankObservation {
-            position: tank_pose.position,
-            angle: tank_pose.angle,
-            fuel: heavy.tank.fuel(),
-            capacity: heavy.tank.capacity(),
-            mass: heavy.tank.mass(),
-            burn_seconds: heavy.tank.burn_seconds(),
+        let tank_cast = heavy.tank.is_some() && tank_pose.is_some();
+        let tank = if let (Some(t), Some(pose)) = (heavy.tank.as_ref(), tank_pose) {
+            TankObservation {
+                position: pose.position,
+                angle: pose.angle,
+                fuel: t.fuel(),
+                capacity: t.capacity(),
+                mass: t.mass(),
+                burn_seconds: t.burn_seconds(),
+            }
+        } else {
+            TankObservation {
+                position: booster_pose.position,
+                angle: booster_pose.angle,
+                fuel: 0.0,
+                capacity: TankSpec::HEAVY.capacity,
+                mass: 0.0,
+                burn_seconds: 0.0,
+            }
         };
-        let remaining = heavy.booster.remaining() + heavy.tank.burn_seconds();
+        let remaining = heavy.booster.remaining()
+            + heavy
+                .tank
+                .as_ref()
+                .map_or(0.0, PropellantTank::burn_seconds);
         let ship = &self.world.ships[pilot_seat.vehicle.0];
         let target_ship = (heavy.orbital_target && !ship.dead).then(|| {
             world
@@ -1832,19 +2147,34 @@ impl SurfaceSortieState {
         let (trench_clear, trench_depth) = self.heavy_trench_status();
         let pad_pose = self.heavy_pad_pose();
         let gantry_top = self.heavy_gantry_top();
+        let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
+        let deck_half = Vec2::new(1.55, deck_h);
+        let active_foundry_recipe = heavy.active_foundry_recipe(world);
+        let foundry_obs = heavy.foundry.as_ref().and_then(|f| {
+            f.observe(
+                world,
+                &heavy.feedstock,
+                &heavy.ore_boulders,
+                active_foundry_recipe,
+                pad_pose,
+                deck_half,
+            )
+        });
         let held_collider = pilot.and_then(|body| body.grip(world).map(|g| g.collider));
         let tank_on_gantry = mounted
             || (deck_bolted
-                && pad_pose.is_some_and(|(origin, up, right)| {
-                    if held_collider == Some(heavy.tank.collider()) {
-                        return false;
-                    }
-                    let d = tank_pose.position - origin;
-                    let loc = Vec2::new(d.dot(right), d.dot(up));
-                    let upright = Vec2::from_radians(tank_pose.angle).dot(up) >= 0.85;
-                    (-3.36..=-0.28).contains(&loc.x)
-                        && (gantry_top + 0.14..=gantry_top + 0.58).contains(&loc.y)
-                        && upright
+                && heavy.tank.as_ref().zip(tank_pose).is_some_and(|(t, tp)| {
+                    pad_pose.is_some_and(|(origin, up, right)| {
+                        if held_collider == Some(t.collider()) {
+                            return false;
+                        }
+                        let d = tp.position - origin;
+                        let loc = Vec2::new(d.dot(right), d.dot(up));
+                        let upright = Vec2::from_radians(tp.angle).dot(up) >= 0.85;
+                        (-3.36..=-0.28).contains(&loc.x)
+                            && (gantry_top + 0.14..=gantry_top + 0.58).contains(&loc.y)
+                            && upright
+                    })
                 }));
         let ore_on_gantry = if deck_bolted {
             pad_pose.map_or(0, |(origin, up, right)| {
@@ -1867,14 +2197,22 @@ impl SurfaceSortieState {
         } else {
             0
         };
-        let needed_blocks = ((heavy.tank.remaining_capacity() / 0.075).round() as usize)
-            .saturating_sub(ore_on_gantry);
-        let ore_target =
-            if heavy.isru_mode && deck_bolted && heavy.flight.is_none() && needed_blocks > 0 {
-                self.nearest_surface_ore_cell().map(|(w, _)| w)
-            } else {
-                None
-            };
+        let remaining_cap = heavy
+            .tank
+            .as_ref()
+            .map_or(TankSpec::HEAVY.capacity, PropellantTank::remaining_capacity);
+        let needed_blocks =
+            ((remaining_cap / 0.075).round() as usize).saturating_sub(ore_on_gantry);
+        let foundry_needs_ore =
+            foundry_obs.is_some_and(|f| f.anchored && f.active_recipe.is_some() && !f.ore_ready);
+        let ore_target = if heavy.isru_mode
+            && heavy.flight.is_none()
+            && (foundry_needs_ore || (deck_bolted && needed_blocks > 0))
+        {
+            self.nearest_surface_ore_cell().map(|(w, _)| w)
+        } else {
+            None
+        };
         let sill_targets = [0, 1].map(|i| {
             if world.connection_pose(heavy.sills[i].foot).is_some() {
                 None
@@ -1911,7 +2249,6 @@ impl SurfaceSortieState {
         } else {
             [None, None]
         };
-        let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
         let deck_target = if heavy.scratch_pad
             && !deck_bolted
             && front_pier_pin.is_some()
@@ -1922,21 +2259,25 @@ impl SurfaceSortieState {
                 let front_x = world
                     .motion(heavy.pier.timber.body)
                     .map_or(SCRATCH_FRONT_PIER_X, |m| (m.position - origin).dot(right));
-                Some(origin + right * (front_x - 0.866) + up * (gantry_top - deck_h + 0.005))
+                Some(origin + right * (front_x - 0.852) + up * (gantry_top - deck_h + 0.005))
             })
         } else {
             None
         };
         let anchoring_sill = heavy.sill_anchor_target.is_some();
         let bolting_gantry = heavy.pad_build_target.is_some();
+        let foundry_busy = foundry_obs.is_some_and(|f| f.anchoring || f.smelting);
         let hand = heavy
             .sill_anchor_hand
             .or(heavy.pad_build_hand)
+            .or(foundry_obs.and_then(|f| f.hand))
             .or_else(|| heavy.tool.hand());
         let progress = if anchoring_sill {
             (heavy.sill_anchor_elapsed / SILL_ANCHOR_SECONDS).clamp(0.0, 1.0)
         } else if bolting_gantry {
             (heavy.pad_build_elapsed / SILL_ANCHOR_SECONDS).clamp(0.0, 1.0)
+        } else if foundry_busy {
+            foundry_obs.map_or(0.0, |f| f.progress)
         } else {
             heavy.tool.progress()
         };
@@ -1951,6 +2292,8 @@ impl SurfaceSortieState {
                 0.0
             },
             tank,
+            tank_cast,
+            foundry: foundry_obs,
             remaining,
             burning: heavy.burning,
             airborne: heavy.flight.is_some(),
@@ -1959,8 +2302,11 @@ impl SurfaceSortieState {
             harnessed,
             ready: queries_ok
                 && heavy.flight.is_none()
-                && pilot
-                    .is_some_and(|body| heavy.pad.ready(body, world, &heavy.booster, &heavy.tank)),
+                && heavy
+                    .tank
+                    .as_ref()
+                    .zip(pilot)
+                    .is_some_and(|(t, body)| heavy.pad.ready(body, world, &heavy.booster, t)),
             exhaust_clear: queries_ok && heavy.booster.exhaust_clear(world),
             broken: all_joints
                 .into_iter()
@@ -2014,6 +2360,7 @@ impl SurfaceSortieState {
     pub(super) fn control_heavy_launch(&mut self, player: usize, dt: f32) {
         let mining = self.mining_observation(player).is_some_and(|m| m.held);
         let pad_pose = self.heavy_pad_pose();
+        let planet_frame = self.planet_motion(0);
         let planet_body = self
             .world
             .terrain
@@ -2036,6 +2383,11 @@ impl SurfaceSortieState {
             heavy.pad_build_elapsed = 0.0;
             heavy.pad_build_hand = None;
         };
+        let reset_foundry = |heavy: &mut HeavyLaunch| {
+            if let Some(f) = heavy.foundry.as_mut() {
+                f.reset_work();
+            }
+        };
         let input = pilot.input;
         let tool = pilot.wing_input;
         let fire = self.damage.held[player];
@@ -2043,6 +2395,7 @@ impl SurfaceSortieState {
             heavy.tool.interrupt(tool);
             reset_sill_anchor(heavy);
             reset_pad_build(heavy);
+            reset_foundry(heavy);
             return;
         };
         if !pilot.controls_armed
@@ -2054,12 +2407,14 @@ impl SurfaceSortieState {
             heavy.tool.interrupt(tool);
             reset_sill_anchor(heavy);
             reset_pad_build(heavy);
+            reset_foundry(heavy);
             return;
         }
         if fire {
             heavy.tool.interrupt(false);
             reset_sill_anchor(heavy);
             reset_pad_build(heavy);
+            reset_foundry(heavy);
             if body.harness(&physics.world).is_some() {
                 heavy.trigger = true;
                 heavy.steer = input.horizontal;
@@ -2070,6 +2425,7 @@ impl SurfaceSortieState {
             heavy.tool.interrupt(tool);
             reset_sill_anchor(heavy);
             reset_pad_build(heavy);
+            reset_foundry(heavy);
             return;
         }
 
@@ -2125,6 +2481,7 @@ impl SurfaceSortieState {
                 let hit = footing_hit.unwrap();
                 heavy.tool.interrupt(false);
                 reset_pad_build(heavy);
+                reset_foundry(heavy);
                 if heavy.sill_anchor_target != Some(i) {
                     heavy.sill_anchor_target = Some(i);
                     heavy.sill_anchor_elapsed = 0.0;
@@ -2254,7 +2611,7 @@ impl SurfaceSortieState {
                             // Index the cantilevered deck overhang to the actual
                             // bolted front pier so the sled stop aligns cleanly
                             // with the booster nose under CrewLauncher.
-                            let min_x = front_x - 0.865;
+                            let min_x = front_x - 0.880;
                             let max_x = front_x - 0.838;
                             let expected_y = SILL_TOP + 2.0 * SCRATCH_PIER_HALF.y + deck_h;
                             if !(min_x..=max_x).contains(&loc.x)
@@ -2299,6 +2656,7 @@ impl SurfaceSortieState {
 
             if let Some((target, hand_pos)) = candidate {
                 heavy.tool.interrupt(false);
+                reset_foundry(heavy);
                 if heavy.pad_build_target != Some(target) {
                     heavy.pad_build_target = Some(target);
                     heavy.pad_build_elapsed = 0.0;
@@ -2391,11 +2749,128 @@ impl SurfaceSortieState {
         }
         reset_pad_build(heavy);
 
+        // Reusable Field Foundry: bedrock anchoring (`1.0 s`) and mass-conserving
+        // induction smelting (`1.5 s`, consuming a real 75 kg ore boulder to cast
+        // a real physical structural part or dry heavy propellant tank).
+        if heavy.foundry.is_some()
+            && let Some((pad_origin, pad_up, pad_right)) = pad_pose
+            && let Some(ground) = planet_body
+        {
+            let gantry_top = SILL_TOP + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002;
+            let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
+            let deck_half = Vec2::new(1.55, deck_h);
+            let candidate_recipe = heavy
+                .active_foundry_recipe(&physics.world)
+                .filter(|&r| !heavy.recipe_part_exists(&physics.world, r));
+            let (handled, cast_req) = {
+                let feedstock = &heavy.feedstock;
+                let ore_boulders = &heavy.ore_boulders;
+                let foundry = heavy.foundry.as_mut().unwrap();
+                foundry.step_control(
+                    physics,
+                    body,
+                    ground,
+                    feedstock,
+                    ore_boulders,
+                    candidate_recipe,
+                    pad_origin,
+                    pad_up,
+                    pad_right,
+                    deck_half,
+                    dt,
+                )
+            };
+            if let Some(req) = cast_req {
+                // Strictly mass-conserving pour: consume the 75 kg ore boulder
+                // before inserting the cast hardware rigid body (`<= 72 kg`).
+                physics.world.remove_entity(req.boulder_id);
+                if req.boulder_index < heavy.feedstock.len()
+                    && heavy.feedstock[req.boulder_index].body.entity == req.boulder_id
+                {
+                    heavy.feedstock.remove(req.boulder_index);
+                } else {
+                    heavy.feedstock.retain(|p| p.body.entity != req.boulder_id);
+                }
+                heavy.ore_boulders.remove(&req.boulder_id);
+                terrain.wood.remove(&req.boulder_id);
+                match req.recipe {
+                    super::foundry::FoundryRecipe::FrontPier => {
+                        let _ = insert_gantry_part_into(
+                            &mut physics.world,
+                            &mut terrain.wood,
+                            GANTRY_PIER,
+                            SCRATCH_PIER_HALF,
+                            SCRATCH_GANTRY_PART_MASS,
+                            0.45,
+                            req.position,
+                            req.angle,
+                            planet_frame,
+                        );
+                    }
+                    super::foundry::FoundryRecipe::RearPier => {
+                        let _ = insert_gantry_part_into(
+                            &mut physics.world,
+                            &mut terrain.wood,
+                            GANTRY_PIER_REAR,
+                            SCRATCH_PIER_HALF,
+                            SCRATCH_GANTRY_PART_MASS,
+                            0.45,
+                            req.position,
+                            req.angle,
+                            planet_frame,
+                        );
+                    }
+                    super::foundry::FoundryRecipe::TrussDeck => {
+                        let _ = insert_gantry_part_into(
+                            &mut physics.world,
+                            &mut terrain.wood,
+                            GANTRY_DECK,
+                            deck_half,
+                            SCRATCH_GANTRY_PART_MASS,
+                            0.65,
+                            req.position,
+                            req.angle,
+                            planet_frame,
+                        );
+                    }
+                    super::foundry::FoundryRecipe::HeavyTank => {
+                        if let Some(tank) = PropellantTank::insert_with_spec(
+                            &mut physics.world,
+                            HEAVY_TANK,
+                            BodyMotion {
+                                position: req.position,
+                                angle: req.angle,
+                                linear_velocity: motion::point_velocity(planet_frame, req.position),
+                                angular_velocity: planet_frame.angular_velocity,
+                            },
+                            TankSpec::HEAVY,
+                            0.0,
+                        ) {
+                            heavy.tank = Some(tank);
+                        }
+                    }
+                }
+                if let Some(foundry) = heavy.foundry.as_mut() {
+                    foundry.selected_recipe = None;
+                }
+                physics.material_queries_dirty = true;
+            }
+            if handled {
+                heavy.tool.interrupt(false);
+                return;
+            }
+        }
+        reset_foundry(heavy);
+
+        let Some(tank) = heavy.tank.as_mut() else {
+            heavy.tool.interrupt(tool);
+            return;
+        };
         let world = &mut physics.world;
         if let Some(consumed) = heavy.tool.work_heavy_launch(
             heavy.pad,
             &heavy.booster,
-            &mut heavy.tank,
+            tank,
             &heavy.feedstock,
             body,
             world,

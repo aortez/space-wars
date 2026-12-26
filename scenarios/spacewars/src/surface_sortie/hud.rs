@@ -963,26 +963,42 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation) -> HudPrompt {
         );
     }
     if pad.hand.is_some() {
-        let title = if pad.anchoring_sill {
-            "Anchoring rail sill to rock"
+        let title = if pad.foundry.is_some_and(|f| f.anchoring) {
+            "Anchoring field foundry to rock".to_string()
+        } else if let Some(recipe) = pad
+            .foundry
+            .filter(|f| f.smelting)
+            .and_then(|f| f.active_recipe)
+        {
+            format!("Smelting {}", recipe.label())
+        } else if pad.anchoring_sill {
+            "Anchoring rail sill to rock".to_string()
         } else if pad.bolting_gantry {
-            "Bolting gantry structure"
+            "Bolting gantry structure".to_string()
         } else if pad.locking_sled {
-            "Locking crawler sled"
+            "Locking crawler sled".to_string()
         } else if pad.pressing_fuel {
             if pad.isru_mode {
-                "Pressing 75 kg ore propellant"
+                "Pressing 75 kg ore propellant".to_string()
             } else {
-                "Pressing 75 kg propellant"
+                "Pressing 75 kg propellant".to_string()
             }
         } else if pad.harnessing {
-            "Latching pilot harness"
+            "Latching pilot harness".to_string()
         } else {
-            "Clamping heavy tank"
+            "Clamping heavy tank".to_string()
         };
         return HudPrompt::new(title, "Keep holding RB / J").progress(pad.progress);
     }
     if pad.field_prep && !pad.broken {
+        if let Some(f) = pad.foundry {
+            if !f.anchored {
+                return HudPrompt::new(
+                    "Anchor field foundry",
+                    "Stand on foundry hearth over solid rock · hold RB / J for 1 s",
+                );
+            }
+        }
         if pad.sills[0].is_none() {
             return HudPrompt::new(
                 "Anchor left rail sill",
@@ -993,6 +1009,47 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation) -> HudPrompt {
             return HudPrompt::new(
                 "Anchor right rail sill",
                 "Hop to right sill behind crawler sled · hold RB / J for 1 s",
+            );
+        }
+        if let Some(f) = pad.foundry
+            && let Some(recipe) = f.active_recipe
+            && f.ore_ready
+        {
+            if !f.bed_clear {
+                return HudPrompt::new(
+                    format!("Clear hearth to cast {}", recipe.label()),
+                    "Step onto left rail sill beside foundry · hold RB / J for 1.5 s",
+                );
+            }
+            return HudPrompt::new(
+                format!("Smelt & cast {}", recipe.label()),
+                "Stand beside foundry hearth · hold RB / J for 1.5 s (75 kg ORE -> steel)",
+            );
+        }
+        if let Some(f) = pad.foundry
+            && let Some(recipe) = f.active_recipe
+            && (match recipe {
+                FoundryRecipe::FrontPier => pad.piers[0].is_none(),
+                FoundryRecipe::RearPier => pad.piers[0].is_some() && pad.piers[1].is_none(),
+                FoundryRecipe::TrussDeck => {
+                    pad.piers[0].is_some() && pad.piers[1].is_some() && !pad.deck_bolted
+                }
+                FoundryRecipe::HeavyTank => pad.deck_bolted && !pad.tank_cast,
+            })
+        {
+            let have_loose_ore = pad.feedstock_count > pad.ore_on_gantry;
+            if have_loose_ore {
+                return HudPrompt::new(
+                    format!("Feed foundry for {}", recipe.label()),
+                    "Grip 75 kg ore boulder (Down / S) · stage on foundry hearth",
+                );
+            }
+            return HudPrompt::new(
+                format!("Quarry golden ORE for {}", recipe.label()),
+                format!(
+                    "Mine golden ORE vein left of foundry with RT / E (2 cells = 75 kg · {} cast)",
+                    f.casts_completed
+                ),
             );
         }
         if pad.scratch_pad {
