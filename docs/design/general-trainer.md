@@ -654,9 +654,11 @@ exact controls that earned the score.
 [DirtSim evaluation worker](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/evolution/EvaluationExecutor.cpp#L318-L361) ·
 [DirtSim best playback](https://github.com/aortez/dirtsim/blob/0db5f847e7c059b807eb982702ba26fe9f004bf9/apps/src/server/states/Evolution.cpp#L2172-L2190)
 
-When training completes or is saved and stopped, the selected replay holds
-still. **Play replay** plays it once and holds its terminal frame. Opening a
-saved generation directly starts with **Best** playing.
+When training completes or is saved and stopped, replays keep playing and loop
+after a brief pause on the final frame, and switching views or modes auto-plays
+from any paused state. Use **Pause replay** / **Play replay**, **Speed →
+Still**, or the Brain Inspector scrubber and step controls whenever you want to
+hold a frame. Opening a saved generation directly starts with **Best** playing.
 [Completed run](../images/training/clock-duck-completed-1024x768.png)
 
 The main view shows one replay with the generation progress, the fitness plot
