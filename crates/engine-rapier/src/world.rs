@@ -93,6 +93,7 @@ pub use connection::{
 mod connectivity;
 #[cfg(feature = "query-diagnostics")]
 pub use connectivity::{CapsuleConnectivity, ConnectivityGrid};
+pub mod drag;
 mod forecast_body;
 pub mod loading;
 use loading::response::gravity::Invalidation as GravityInvalidation;
