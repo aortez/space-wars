@@ -401,6 +401,59 @@ query ceilings and support-loss accounting. These are deterministic headless
 claims. Garden Lab visuals, device captures, reproduction and evolution remain
 outside #211; no visible presentation or device performance is established here.
 
+## Grass on a Spacewars planet (#299)
+
+The [orbiting grass fixture](../scenarios/spacewars/src/surface_sortie/grass.rs)
+starts with one root. In full sun on seed 1, it grew seven shoots in 20
+simulated seconds. Digging a hole through the original root took out three
+shoots. Four remained connected to soil on the two banks. The gold lines
+show the plant's actual connections in cross-section.
+
+| After 20 seconds | One physics step after excavation |
+| --- | --- |
+| ![Seven tufts above the soil and their connected roots](screenshots/spacewars/grass-grown.png) | ![Two tufts remain on either side of the hole](screenshots/spacewars/grass-cut.png) |
+
+Use `SurfaceSortieScenario::init_grass_fixture(seed, dirt)` to start a fresh
+Orbit scene. `None`, `Some(DirtMode::Round)` and `Some(DirtMode::Angular)` all
+support grass. The mode controls loose grains. Ordinary matches still use the
+original material palette and skip all planting and growth work.
+
+- **Ground.** The 60 m radius fixture tries seven offsets on each of three
+  faces in a seed-dependent order. The landing face stays clear. One bed
+  replaces 14 ordinary rock cells in a 7 m wide, 2 m deep strip. An empty row
+  above it and clearance from other bodies are required. Ore, the planet's
+  shape and the ship spawn stay unchanged. If all sites fail, the constructor
+  returns an error. Soil is material 4 with hardness 60. It can move as a
+  damaged grain and return to the ground without earning ore credit.
+- **Growth.** Each second of simulation (60 physics steps) permits one
+  intent, with at most 21 tissues and three cells of spread from the seed.
+  The shared grass policy starts with 30 units of each resource. A size-two
+  root in soil can offer 16 nutrients and 16 water per second, limited by
+  available storage. A new root costs six units of each resource, a runner
+  two and a shoot four. These are tuning values. The fixture supplies
+  constant light and independently adjustable nutrient and water fractions
+  for tests. Sunlight and shade follow in #300.
+- **Attachment.** Roots sample the current material at their cell centers.
+  The local direction of growth comes from the shared gravity field and
+  the support's completed pose. Removing soil discards unsupported tissue
+  and its stores on the next step. A new body with the same ID cannot inherit
+  the old roots. Following detached terrain is separate work in #301.
+  `grass_observation()` reports current contacts alongside the last completed
+  second's offers, accepted intake and growth costs.
+
+Run the simulation tests and export the five close-ups outside Git with
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib -- surface_sortie::grass
+out=$(mktemp -d)
+SPACEWARS_GRASS_ARTIFACTS="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- planetary_grass_visual_tests
+```
+
+The visual test turns the camera view by 180 degrees after simulation and
+compares visible blade coverage in both views. Set `SPACEWARS_GRASS_FRAMES`
+to a separate output directory for a frame every six steps up to the cut.
+At 30 FPS this shows growth at three times simulation speed.
+
 ## Paid shoot development runtime (issue #472 checkpoint)
 
 `Intent::Develop { tissue }` purchases at most one unit of each still-needed

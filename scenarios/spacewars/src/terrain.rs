@@ -35,6 +35,11 @@ const SURFACE_ROCK: Material = Material {
     hardness: 100,
 };
 pub(crate) const ORE: MaterialId = MaterialId(2);
+// 3 is the orbital siege bed. Soil is only present in planted fields.
+pub(crate) const SOIL: Material = Material {
+    id: MaterialId(4),
+    hardness: 60,
+};
 const CANNON_WORK: u8 = 160;
 const CANNON_RADIUS: u32 = 6;
 const MAX_CANNON_HITS: usize = 4;
@@ -331,7 +336,7 @@ impl SpacewarsState {
     }
 }
 
-fn generate_field(radius: f32, seed: u64) -> Result<Terrain, TerrainError> {
+pub(super) fn generate_field(radius: f32, seed: u64) -> Result<Terrain, TerrainError> {
     if !radius.is_finite() || !(5.0..=150.0).contains(&radius) {
         return Err(TerrainError("terrain planet radius must be 5..150"));
     }

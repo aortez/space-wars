@@ -1,0 +1,453 @@
+//! One opt-in, support-local grass bed on the Orbit material fixture (#299).
+//! The terrain owns the soil. Only the shared plant runtime owns growth and stores.
+use super::*;
+use engine_common::DirtMode;
+use engine_core::plants::{
+    self, Environment, Exposure, Plants, Role, Support, Tissue,
+    grass::{Grass, Traits},
+};
+use engine_rapier::{
+    grass::{GrassEnvironment, local_up},
+    root_uptake::RootUptake,
+    world::CollisionGroups,
+};
+use engine_terrain::{CellCoord, MaterialId, Terrain, TerrainError};
+use terrain::{ORE, ROCK, SOIL};
+
+mod draw;
+#[cfg(test)]
+mod tests;
+
+const BED_SEED: u64 = 0x4752_4153_535f_0001;
+const HALF_WIDTH: i32 = 3;
+const MAX_TISSUES: usize = 3 * (2 * HALF_WIDTH as usize + 1);
+const TICKS_PER_SECOND: u64 = 60;
+
+// Local +X is the ship's landing site and contains the three service footings.
+// The other three faces of this 60 m fixture have a flat strip at the rim.
+const FACES: [[i32; 2]; 3] = [[-1, 0], [0, 1], [0, -1]];
+const OFFSETS: [i32; 7] = [0, 1, -1, 2, -2, 3, -3];
+
+#[derive(Clone, Copy, Debug)]
+struct Site {
+    origin: CellCoord,
+    up: [i32; 2],
+}
+
+fn vector([x, y]: [i32; 2]) -> Vec2 {
+    Vec2::new(x as f32, y as f32)
+}
+
+impl Site {
+    fn cell(self, across: i32, height: i32) -> CellCoord {
+        let [x, y] = self.up;
+        CellCoord::new(
+            self.origin.x + across * y + height * x,
+            self.origin.y - across * x + height * y,
+        )
+    }
+
+    fn fits(self, world: &SpacewarsState, field: &Terrain) -> bool {
+        for across in -HALF_WIDTH..=HALF_WIDTH {
+            for (height, material) in [(-1, ROCK), (0, ROCK), (1, MaterialId::VOID)] {
+                if field.cell(self.cell(across, height)).map(|c| c.material) != Some(material) {
+                    return false;
+                }
+            }
+        }
+        let body = world.physics.planet_body(0);
+        let pose = world.physics.world.motion(body).unwrap();
+        let center = pose.position + field.cell_center(self.origin).rotate_radians(pose.angle);
+        let half = if self.up[0] == 0 {
+            Vec2::new(HALF_WIDTH as f32 + 0.5, 1.5)
+        } else {
+            Vec2::new(1.5, HALF_WIDTH as f32 + 0.5)
+        };
+        world.physics.world.current_cuboid_is_clear(
+            center,
+            pose.angle,
+            half,
+            CollisionGroups::ALL,
+            &[body.entity],
+        )
+    }
+}
+
+fn choose_site(world: &SpacewarsState, field: &Terrain) -> Result<(Site, usize), TerrainError> {
+    let mut rng = seeded_rng(world.seed ^ BED_SEED);
+    let first = random_range_f32(&mut rng, 0., FACES.len() as f32) as usize;
+    let rim = (world.planets[0].radius * BODY_BOUNDS_RADIUS_SCALE).floor();
+    let mut rejected = 0;
+    for i in 0..FACES.len() {
+        let up = FACES[(first + i) % FACES.len()];
+        let face = Site {
+            origin: field.local_to_cell(vector(up) * rim).unwrap(),
+            up,
+        };
+        for offset in OFFSETS {
+            let site = Site {
+                origin: face.cell(offset, 0),
+                up,
+            };
+            if site.fits(world, field) {
+                return Ok((site, rejected));
+            }
+            rejected += 1;
+        }
+    }
+    Err(TerrainError(
+        "no clear grass bed with two layers of ordinary rock",
+    ))
+}
+
+impl SurfaceSortieScenario {
+    /// Create the complete fixture or return nothing. No planting API mutates an
+    /// in-progress match. Ground admission precedes claims and loose material.
+    pub fn init_grass_fixture(
+        seed: u64,
+        dirt: Option<DirtMode>,
+    ) -> Result<SurfaceSortieState, TerrainError> {
+        let mut state = Self::init(SurfaceMotionPreset::Orbit, seed);
+        state.outposts.clear();
+        state.world.terrain.legacy_services = false;
+        let base = terrain::generate_field(state.world.planets[0].radius, seed)?;
+        let (site, rejected) = choose_site(&state.world, &base)?;
+        let from = site.cell(-HALF_WIDTH, -1);
+        let to = site.cell(HALF_WIDTH, 0);
+        let field = Terrain::generate(
+            base.width(),
+            base.height(),
+            base.cell_size(),
+            vec![
+                base.material(ROCK).unwrap(),
+                base.material(ORE).unwrap(),
+                SOIL,
+            ],
+            |c| {
+                if (from.x.min(to.x)..=from.x.max(to.x)).contains(&c.x)
+                    && (from.y.min(to.y)..=from.y.max(to.y)).contains(&c.y)
+                {
+                    SOIL.id
+                } else {
+                    base.cell(c).unwrap().material
+                }
+            },
+        )?;
+        state.world.install_planet_field(0, field)?;
+        let mut state = Self::finish_material_surface(state, 1);
+        state.grass = Some(Box::new(Bed::plant(&state.world, site, rejected)?));
+        if let Some(mode) = dirt {
+            state.enable_dirt_mode(mode);
+        }
+        Ok(state)
+    }
+}
+
+/// One bed per fixture. Local coordinates and support identity survive orbit
+/// and rotation. The pose is always read from the current terrain assembly.
+#[derive(Clone)]
+pub(super) struct Bed {
+    grass: Grass,
+    plants: Plants,
+    availability: [u16; 2],
+    revision: u64,
+    rejected_sites: usize,
+    rejected_growth: usize,
+    detached: usize,
+    stale_support: u64,
+}
+
+fn uptake(world: &SpacewarsState, availability: [u16; 2]) -> Option<RootUptake<'_>> {
+    let planet = world.terrain.planets.get(&0)?;
+    Some(RootUptake {
+        world: &world.physics.world,
+        assembly: &planet.assembly,
+        terrain: &planet.field,
+        geometry: &planet.geometry,
+        dirt: SOIL.id,
+        rates: [1000; 2],
+        availability,
+        tick_ms: 1000,
+    })
+}
+
+fn position(roots: &RootUptake<'_>, cell: [i32; 2]) -> Vec2 {
+    let local = roots.terrain.cell_center(CellCoord::new(cell[0], cell[1]));
+    roots
+        .world
+        .body_point_to_world(roots.assembly.body(), local)
+        .unwrap()
+}
+
+fn biological_up(
+    world: &SpacewarsState,
+    roots: &RootUptake<'_>,
+    origin: [i32; 2],
+) -> Option<[i32; 2]> {
+    let gravity = engine_gravity::sample_acceleration(
+        position(roots, origin),
+        &terrain::loose::material_sources(world),
+        planetary_water::spacewars_gravity_config(world.config.delta_time()),
+    );
+    local_up(roots, gravity).ok()
+}
+
+/// The shared habitat tests terrain. The host checks additional bodies only
+/// for new placements, so walking through a tuft cannot uproot it.
+struct Habitat<'a>(&'a RootUptake<'a>);
+
+impl Environment for Habitat<'_> {
+    fn exposure(&self, t: &Tissue) -> Exposure {
+        // Controlled full sun until the planetary lighting work in #300.
+        Exposure {
+            light: 1000,
+            ..self.0.exposure(t)
+        }
+    }
+
+    fn support_valid(&self, support: Option<Support>, cell: [i32; 2]) -> bool {
+        self.0.support_valid(support, cell)
+    }
+
+    fn space_available(&self, cell: [i32; 2], role: Role, size: u16) -> bool {
+        let ground = GrassEnvironment {
+            roots: self.0,
+            physiology: self.0,
+        };
+        if !ground.space_available(cell, role, size) {
+            return false;
+        }
+        let body = self.0.assembly.body();
+        self.0.world.current_cuboid_is_clear(
+            position(self.0, cell),
+            self.0.world.motion(body).unwrap().angle,
+            Vec2::splat(self.0.terrain.cell_size() * 0.5),
+            CollisionGroups::ALL,
+            &[body.entity],
+        )
+    }
+}
+
+impl Bed {
+    fn plant(
+        world: &SpacewarsState,
+        site: Site,
+        rejected_sites: usize,
+    ) -> Result<Self, TerrainError> {
+        let availability = [1000; 2];
+        let roots = uptake(world, availability).unwrap();
+        let origin = [site.origin.x, site.origin.y];
+        if biological_up(world, &roots, origin) != Some(site.up) {
+            return Err(TerrainError("grass site faces away from local up"));
+        }
+        let grass = Grass::new(
+            Traits {
+                radius: HALF_WIDTH as u16,
+                max_tissues: MAX_TISSUES,
+                ..Traits::default()
+            },
+            origin,
+            site.up,
+            roots.assembly.plant_support(),
+        )
+        .unwrap();
+        let mut plants = Plants::new(
+            plants::Config {
+                max_tissues: MAX_TISSUES,
+                max_organisms: 1,
+                max_intents: 1,
+                ..plants::grass::physiology()
+            },
+            world.seed ^ BED_SEED,
+        )
+        .unwrap();
+        grass
+            .plant(&mut plants, &Habitat(&roots))
+            .map_err(|_| TerrainError("grass seed rejected by the habitat"))?;
+        Ok(Self {
+            grass,
+            plants,
+            availability,
+            revision: roots.terrain.revision(),
+            rejected_sites,
+            rejected_growth: 0,
+            detached: 0,
+            stale_support: 0,
+        })
+    }
+
+    pub(super) fn advance(&mut self, world: &SpacewarsState) {
+        let Some(roots) = uptake(world, self.availability)
+            .filter(|r| r.support_valid(Some(self.grass.support), self.grass.origin))
+        else {
+            self.stale_support += 1;
+            self.detach(None);
+            return;
+        };
+        if roots.terrain.revision() != self.revision {
+            self.revision = roots.terrain.revision();
+            self.detach(Some(&roots));
+        }
+        if !world.tick.is_multiple_of(TICKS_PER_SECOND) {
+            return;
+        }
+        let env = Habitat(&roots);
+        let before = self.plants.observe();
+        let plan = if let Some(up) = biological_up(world, &roots, self.grass.origin) {
+            self.grass.up = up;
+            self.grass.plan(&before, &env)
+        } else {
+            plants::Plan::default()
+        };
+        self.rejected_growth += plan
+            .decisions
+            .iter()
+            .filter(|d| d.limit == plants::Limit::Space)
+            .count();
+        self.plants
+            .tick(before.tick, false, 1, &plan.intents, &env)
+            .expect("one bounded grass update");
+    }
+
+    // Only connected tissue with a live attachment stays on this body.
+    // A fragment gets no duplicate reserves. Moving a plant to it is #301.
+    fn detach(&mut self, roots: Option<&RootUptake<'_>>) {
+        let o = self.plants.observe();
+        let mut valid = BTreeSet::new();
+        let mut attached = BTreeSet::new();
+        if let Some(roots) = roots {
+            let env = GrassEnvironment {
+                roots,
+                physiology: roots,
+            };
+            for t in &o.tissues {
+                if env.space_available(t.cell, t.role, t.size) {
+                    valid.insert(t.id);
+                    if t.role == Role::Root {
+                        attached.insert(t.id);
+                    }
+                }
+            }
+            // Connections are bounded by the tissue ceiling.
+            loop {
+                let n = attached.len();
+                for &(a, b) in &o.connections {
+                    if valid.contains(&a)
+                        && valid.contains(&b)
+                        && (attached.contains(&a) || attached.contains(&b))
+                    {
+                        attached.extend([a, b]);
+                    }
+                }
+                if attached.len() == n {
+                    break;
+                }
+            }
+        }
+        let lost: Vec<_> = o
+            .tissues
+            .iter()
+            .map(|t| t.id)
+            .filter(|id| !attached.contains(id))
+            .collect();
+        if !lost.is_empty() {
+            self.plants.remove_many(&lost).unwrap();
+            self.detached += lost.len();
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GrassObservation {
+    pub tick: u64,
+    pub origin: [i32; 2],
+    pub position: Vec2,
+    pub up: Vec2,
+    pub tissues: Vec<GrassTissue>,
+    pub contacts: usize,
+    pub offered: plants::Resources,
+    pub accepted: plants::Resources,
+    pub growth: plants::Resources,
+    pub rejected_sites: usize,
+    pub rejected_growth: usize,
+    pub detached: usize,
+    pub stale_support: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GrassTissue {
+    pub id: u64,
+    pub cell: [i32; 2],
+    pub role: Role,
+    pub size: u16,
+    pub health: u16,
+    pub stores: plants::Resources,
+}
+
+impl SurfaceSortieState {
+    /// Last completed physiology ledger, alongside the current attachment.
+    pub fn grass_observation(&self) -> Option<GrassObservation> {
+        let bed = self.grass.as_ref()?;
+        let roots = uptake(&self.world, bed.availability)?;
+        let motion = roots.world.motion(roots.assembly.body())?;
+        let o = bed.plants.observe();
+        let totals = |offered: bool| {
+            std::array::from_fn(|i| {
+                o.ledger
+                    .roots
+                    .values()
+                    .map(|r| if offered { r.offered[i] } else { r.accepted[i] })
+                    .sum()
+            })
+        };
+        Some(GrassObservation {
+            tick: o.tick,
+            origin: bed.grass.origin,
+            position: position(&roots, bed.grass.origin),
+            up: vector(bed.grass.up).rotate_radians(motion.angle),
+            tissues: o
+                .tissues
+                .iter()
+                .map(|t| GrassTissue {
+                    id: t.id,
+                    cell: t.cell,
+                    role: t.role,
+                    size: t.size,
+                    health: t.health,
+                    stores: t.stores,
+                })
+                .collect(),
+            contacts: o
+                .tissues
+                .iter()
+                .filter(|t| roots.contact(t) == engine_rapier::root_uptake::ContactReason::Eligible)
+                .count(),
+            offered: totals(true),
+            accepted: totals(false),
+            growth: o.ledger.growth,
+            rejected_sites: bed.rejected_sites,
+            rejected_growth: bed.rejected_growth,
+            detached: bed.detached,
+            stale_support: bed.stale_support,
+        })
+    }
+}
+
+impl SurfaceSortieState {
+    /// Excavate the original root and its neighbors at the next terrain
+    /// boundary. Only the controlled fixture accepts this diagnostic action.
+    pub fn cut_grass_bed(&mut self) -> Result<(), TerrainError> {
+        let bed = self.grass.as_ref().ok_or(TerrainError("no grass bed"))?;
+        let [x, y] = bed.grass.origin;
+        self.world.queue_planet_edit(
+            0,
+            engine_terrain::TerrainEdit {
+                brush: engine_terrain::Brush::Circle {
+                    center: CellCoord::new(x, y),
+                    radius: 1,
+                },
+                mode: engine_terrain::EditMode::Remove,
+            },
+        )
+    }
+}

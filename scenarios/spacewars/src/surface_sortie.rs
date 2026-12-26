@@ -47,6 +47,7 @@ pub mod flight_policy_observation;
 pub mod flight_sensing;
 pub mod free_flight;
 pub mod garrison;
+pub mod grass;
 mod grip_trial;
 pub use grip_trial::HatchTrial;
 mod ground_diagnostics;
@@ -274,6 +275,7 @@ pub struct SurfaceSortieState {
     production: Option<tank_production::Production>,
     surface_forces: surface_forces::SurfaceForces,
     mining: Option<material::SurfaceMining>,
+    grass: Option<Box<grass::Bed>>,
     damage: impact::SurfaceDamageState,
     asteroids: asteroids::AsteroidPressure,
     round: Option<match_rules::MatchRound>,
@@ -521,6 +523,8 @@ pub struct SurfaceSessionObservation {
     pub players: Vec<SurfaceSortieObservation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub terrain: Vec<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grass: Option<grass::GrassObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round: Option<match_rules::MatchObservation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1350,6 +1354,9 @@ impl Scenario for SurfaceSortieScenario {
         state.spawn_mined_isru_ore();
         state.update_mining();
         state.update_construction(match_dt);
+        if let Some(bed) = &mut state.grass {
+            bed.advance(&state.world);
+        }
         state.finish_round(true);
         result
     }
@@ -1362,6 +1369,7 @@ impl Scenario for SurfaceSortieScenario {
                     .map(|player| state.observation(player))
                     .collect(),
                 terrain: terrain::observation(&state.world).payload,
+                grass: state.grass_observation(),
                 round: state.match_observation(),
                 surface_forces: state.surface_force_observations(),
                 base_events: state.base_events().to_vec(),
@@ -1449,6 +1457,7 @@ impl SurfaceSortieScenario {
             production: None,
             surface_forces: Default::default(),
             mining: None,
+            grass: None,
             damage: impact::SurfaceDamageState::default(),
             asteroids: asteroids::AsteroidPressure::default(),
             round: None,

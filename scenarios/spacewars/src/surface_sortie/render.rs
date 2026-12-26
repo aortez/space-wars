@@ -142,6 +142,9 @@ pub(super) fn frame_with_storage(
             );
         }
     }
+    if let Some(bed) = &state.grass {
+        bed.draw(&state.world, &mut frame);
+    }
     terrain::render_loose(&mut frame, &state.world, view);
     // `viewport` is an optional culling rect only (`None` renders the unculled
     // reference frame), so water LOD and rim stroke width must depend only on

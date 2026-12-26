@@ -239,11 +239,7 @@ pub(crate) fn render_loose(
         }) {
             continue;
         }
-        let color = if grain.cell().material == ORE {
-            RenderColor::rgb(0.53, 0.49, 0.25)
-        } else {
-            RenderColor::rgb(0.22, 0.36, 0.45)
-        };
+        let color = crate::terrain_art::color(grain.cell().material);
         let primitive = if let Some(vertices) = grain.shape().vertices(radius) {
             RenderPrimitive::Polygon(RenderPolygon {
                 points: vertices
@@ -558,11 +554,8 @@ pub(super) fn register_release(
     }
 }
 
-fn material_gravity(
-    state: &SpacewarsState,
-) -> impl FnMut(engine_rapier::world::BodyId, Vec2) -> Vec2 + use<> {
-    // Sample the same point/spherical law as loose-grain gravity, at completed
-    // body poses. The solver retains its own scratch; no force is applied here.
+/// Read the celestial sources at completed body poses for support-local samples.
+pub(crate) fn material_sources(state: &SpacewarsState) -> Vec<GravityParticipant> {
     let mut sources = Vec::new();
     if let Some(sun) = state.sun {
         sources.push(GravityParticipant::direct_source(
@@ -584,6 +577,15 @@ fn material_gravity(
             GravityParticipant::direct_source(id, position, planet.mass)
         });
     }
+    sources
+}
+
+fn material_gravity(
+    state: &SpacewarsState,
+) -> impl FnMut(engine_rapier::world::BodyId, Vec2) -> Vec2 + use<> {
+    // Sample the same point/spherical law as loose-grain gravity, at completed
+    // body poses. The solver retains its own scratch; no force is applied here.
+    let mut sources = material_sources(state);
     sources.push(GravityParticipant::target(
         GravityId::new(u64::MAX),
         Vec2::ZERO,
