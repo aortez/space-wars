@@ -253,6 +253,137 @@ pub(crate) fn resolve_live_roster_with_dir(
         .map(LiveBrainRoster::single)
 }
 
+pub(crate) fn is_scripted_spec(spec: &str) -> bool {
+    let trimmed = spec.trim();
+    trimmed.eq_ignore_ascii_case("scripted")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("off")
+}
+
+/// Strictly resolves a single live C3 driver for explicit operator hot-swap
+/// (`scene brain`). Returns `Ok(None)` only for `"scripted"`/`"none"`/`"off"`,
+/// and returns an actionable error for missing or incompatible specs.
+pub(crate) fn resolve_explicit_driver(
+    spec: &str,
+    task: Option<CreatureTask>,
+    body: BodyProfile<'static>,
+) -> Result<Option<LiveCreatureDriver>, String> {
+    let lib_dir = library_dir();
+    resolve_explicit_driver_with_dir(lib_dir.as_deref(), spec, task, body)
+}
+
+pub(crate) fn resolve_explicit_driver_with_dir(
+    lib_dir: Option<&Path>,
+    spec: &str,
+    task: Option<CreatureTask>,
+    body: BodyProfile<'static>,
+) -> Result<Option<LiveCreatureDriver>, String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err("brain specifier must not be empty".into());
+    }
+    if is_scripted_spec(trimmed) {
+        return Ok(None);
+    }
+    if trimmed.eq_ignore_ascii_case("builtin") {
+        let drivers = creature_brains::load_builtin_roster(task, body);
+        return drivers.into_iter().next().map(Some).ok_or_else(|| {
+            format!(
+                "no built-in C3 brain is bundled for profile {:?}",
+                body.profile
+            )
+        });
+    }
+    if trimmed.eq_ignore_ascii_case("roster")
+        || trimmed.eq_ignore_ascii_case("neural")
+        || trimmed.eq_ignore_ascii_case("all")
+        || trimmed.eq_ignore_ascii_case("mix")
+    {
+        let drivers = creature_brains::load_roster(lib_dir, task, body);
+        return drivers.into_iter().next().map(Some).ok_or_else(|| {
+            format!(
+                "no compatible C3 brain found in library for profile {:?}",
+                body.profile
+            )
+        });
+    }
+    if trimmed.starts_with(creature_brains::BUILTIN_PREFIX) {
+        let entry = creature_brains::load_builtin(trimmed).map_err(|e| e.to_string())?;
+        return LiveCreatureDriver::from_entry(&entry, body)
+            .map(Some)
+            .map_err(|e| e.to_string());
+    }
+    let dir = lib_dir.unwrap_or_else(|| Path::new("."));
+    load_driver_from_dir(dir, trimmed, body).map(Some)
+}
+
+/// Strictly resolves a live C3 roster for explicit operator hot-swap
+/// (`scene brain`). Returns `Ok(None)` only for `"scripted"`/`"none"`/`"off"`,
+/// and returns an actionable error for missing or incompatible specs.
+pub(crate) fn resolve_explicit_roster(
+    spec: &str,
+    task: CreatureTask,
+    body: BodyProfile<'static>,
+) -> Result<Option<LiveBrainRoster>, String> {
+    let lib_dir = library_dir();
+    resolve_explicit_roster_with_dir(lib_dir.as_deref(), spec, task, body)
+}
+
+pub(crate) fn resolve_explicit_roster_with_dir(
+    lib_dir: Option<&Path>,
+    spec: &str,
+    task: CreatureTask,
+    body: BodyProfile<'static>,
+) -> Result<Option<LiveBrainRoster>, String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err("brain specifier must not be empty".into());
+    }
+    if is_scripted_spec(trimmed) {
+        return Ok(None);
+    }
+    if trimmed.eq_ignore_ascii_case("mix") {
+        let drivers = creature_brains::load_roster(lib_dir, Some(task), body);
+        return LiveBrainRoster::from_drivers(drivers, true)
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "no compatible C3 brains found for {} mix roster",
+                    task.slug()
+                )
+            });
+    }
+    if trimmed.eq_ignore_ascii_case("roster")
+        || trimmed.eq_ignore_ascii_case("neural")
+        || trimmed.eq_ignore_ascii_case("all")
+    {
+        let drivers = creature_brains::load_roster(lib_dir, Some(task), body);
+        return LiveBrainRoster::from_drivers(drivers, false)
+            .map(Some)
+            .ok_or_else(|| format!("no compatible C3 brains found for {} roster", task.slug()));
+    }
+    if trimmed.eq_ignore_ascii_case("builtin") {
+        let drivers = creature_brains::load_builtin_roster(Some(task), body);
+        return LiveBrainRoster::from_drivers(drivers, false)
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "no built-in C3 brains are bundled for {} ({})",
+                    task.slug(),
+                    body.profile
+                )
+            });
+    }
+    if trimmed.starts_with(creature_brains::BUILTIN_PREFIX) {
+        let entry = creature_brains::load_builtin(trimmed).map_err(|e| e.to_string())?;
+        let driver = LiveCreatureDriver::from_entry(&entry, body).map_err(|e| e.to_string())?;
+        return Ok(Some(LiveBrainRoster::single(driver)));
+    }
+    let dir = lib_dir.unwrap_or_else(|| Path::new("."));
+    let driver = load_driver_from_dir(dir, trimmed, body)?;
+    Ok(Some(LiveBrainRoster::single(driver)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -231,6 +231,113 @@ impl ClientScenario for SpacelingLabClientScenario {
         FrameLayout::EqualHorizontal
     }
 
+    fn scene_state(&self) -> Option<spacewars_control::SceneState> {
+        let snap = self.state.spaceling_snapshot();
+        let posture = match snap.balance {
+            engine_rapier::spaceling::SpacelingBalance::KnockedDown => "knocked_down",
+            engine_rapier::spaceling::SpacelingBalance::Recovering => "recovering",
+            engine_rapier::spaceling::SpacelingBalance::Balanced if snap.grounded() => "grounded",
+            engine_rapier::spaceling::SpacelingBalance::Balanced => "airborne",
+        };
+        let (controller, brain) = match &self.brain {
+            Some(host) if host.active => (
+                spacewars_control::SceneActorController::C3,
+                Some(host.driver.slug().to_owned()),
+            ),
+            Some(host) => (
+                spacewars_control::SceneActorController::Human,
+                Some(host.driver.slug().to_owned()),
+            ),
+            None => (spacewars_control::SceneActorController::Human, None),
+        };
+        let current_goal = self
+            .state
+            .brain_goal
+            .map(|p| spacewars_control::SceneGoalSummary {
+                kind: "beacon".into(),
+                pos: Some([p.x, p.y]),
+                label: None,
+            })
+            .or_else(|| {
+                self.state
+                    .builder_goal()
+                    .map(|g| spacewars_control::SceneGoalSummary {
+                        kind: "builder".into(),
+                        pos: Some([g.position.x, g.position.y]),
+                        label: None,
+                    })
+            });
+        Some(spacewars_control::SceneState {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            scenario: self.registration().id.into(),
+            scenario_revision: 0,
+            tick: self.state.tick,
+            paused: false,
+            game_over: false,
+            clock: None,
+            spacewars: None,
+            actors: vec![spacewars_control::SceneActor {
+                id: "spaceling_lab.spaceling".into(),
+                kind: spacewars_control::SceneActorKind::Spaceling,
+                seat: Some(0),
+                pos: [snap.motion.position.x, snap.motion.position.y],
+                vel: [snap.motion.linear_velocity.x, snap.motion.linear_velocity.y],
+                posture: posture.into(),
+                health: None,
+                energy: None,
+                controller,
+                brain,
+                current_goal,
+                lease: None,
+            }],
+        })
+    }
+
+    fn swap_scene_brain(
+        &mut self,
+        request: &spacewars_control::SceneBrainRequest,
+    ) -> Result<spacewars_control::SceneBrainResult, String> {
+        let actor = request.actor.trim();
+        if actor != "spaceling_lab.spaceling" {
+            return Err(format!(
+                "unknown actor {actor:?} in {}; expected \"spaceling_lab.spaceling\"",
+                self.registration().id
+            ));
+        }
+        let spec = request.brain.trim();
+        if spec.eq_ignore_ascii_case("human") || crate::creature_brain_host::is_scripted_spec(spec)
+        {
+            self.brain = None;
+            self.state.brain_goal = None;
+            return Ok(spacewars_control::SceneBrainResult {
+                schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+                actor: "spaceling_lab.spaceling".into(),
+                controller: spacewars_control::SceneActorController::Human,
+                brain: None,
+                note: Some("cleared C3 brain; spaceling is under human control".into()),
+                state: self.scene_state().expect("spaceling-lab scene state"),
+            });
+        }
+        let driver = crate::creature_brain_host::resolve_explicit_driver(
+            spec,
+            Some(engine_common::CreatureTask::Spaceling),
+            BodyProfile::spaceling(),
+        )?
+        .ok_or_else(|| "brain specifier resolved to none".to_owned())?;
+        let slug = driver.slug().to_owned();
+        let host = SpacelingBrainHost::new(driver, &self.state)
+            .ok_or_else(|| "failed to build spaceling polar sensor".to_owned())?;
+        self.brain = Some(host);
+        Ok(spacewars_control::SceneBrainResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            actor: "spaceling_lab.spaceling".into(),
+            controller: spacewars_control::SceneActorController::C3,
+            brain: Some(slug),
+            note: Some("applied live to spaceling_lab.spaceling".into()),
+            state: self.scene_state().expect("spaceling-lab scene state"),
+        })
+    }
+
     #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -907,5 +1014,59 @@ mod tests {
             lab.runtime_diagnostics()
                 .contains("spaceling_brain_active=true")
         );
+    }
+
+    #[test]
+    fn scene_state_and_brain_hot_swap_work_on_spaceling_lab() {
+        use engine_agent::creature_brains::{self, CreatureBrainEntry, CreatureBrainOrigin};
+        use engine_common::CreatureTask;
+        use engine_common::brain_controls::BrainBinding;
+        use spacewars_control::{SceneActorController, SceneBrainRequest};
+
+        let dir = tempfile::tempdir().unwrap();
+        let entry = CreatureBrainEntry::new(
+            "spaceling-swap",
+            CreatureBrainOrigin {
+                name: "Spaceling Swap".into(),
+                task: CreatureTask::Spaceling,
+                source_run_id: None,
+                generation: Some(3),
+                recipe: None,
+                notes: None,
+            },
+            spacewars_ai::c3::C3Genome::random_for_binding(55, 0, BrainBinding::spaceling()),
+        )
+        .unwrap();
+        let path = creature_brains::save_compressed(dir.path(), &entry, false).unwrap();
+
+        let mut lab = SpacelingLabClientScenario {
+            state: SpacelingLabScenario::init(Default::default(), 0),
+            brain: None,
+        };
+        let initial = lab.scene_state().expect("spaceling-lab scene state");
+        assert_eq!(initial.actors.len(), 1);
+        assert_eq!(initial.actors[0].id, "spaceling_lab.spaceling");
+        assert_eq!(initial.actors[0].controller, SceneActorController::Human);
+
+        let swapped = lab
+            .swap_scene_brain(&SceneBrainRequest::new(
+                "spaceling_lab.spaceling",
+                path.to_str().unwrap(),
+            ))
+            .unwrap();
+        assert_eq!(swapped.controller, SceneActorController::C3);
+        assert_eq!(swapped.brain.as_deref(), Some("spaceling-swap"));
+        let dt = Duration::from_secs_f64(1.0 / 60.0);
+        for _ in 0..5 {
+            lab.step(&[], dt);
+        }
+        assert!(lab.scene_state().unwrap().actors[0].controller == SceneActorController::C3);
+        assert!(lab.brain.as_ref().unwrap().decisions >= 5);
+
+        let cleared = lab
+            .swap_scene_brain(&SceneBrainRequest::new("spaceling_lab.spaceling", "human"))
+            .unwrap();
+        assert_eq!(cleared.controller, SceneActorController::Human);
+        assert!(lab.brain.is_none());
     }
 }

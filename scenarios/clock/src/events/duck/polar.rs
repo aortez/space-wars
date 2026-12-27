@@ -154,6 +154,31 @@ impl crate::ClockState {
         duck.enable_brain_control(world)
     }
 
+    /// Releases a brain-controlled duck visit back to the native scripted duck
+    /// controller without touching a human player session.
+    pub fn release_duck_from_brain(&mut self) -> bool {
+        let Some(duck) = self.duck_visit.as_mut() else {
+            return false;
+        };
+        let world = self.arena.held_mut(Owner::Visit);
+        duck.disable_brain_control(world)
+    }
+
+    /// Lightweight canonical-meter motion snapshot for the active live duck
+    /// visit: `(pos, vel, energy_fraction, submerged)`.
+    pub fn duck_scene_motion(&self) -> Option<([f32; 2], [f32; 2], f32, bool)> {
+        let duck = self.duck_visit.as_ref()?;
+        let world = self.arena.held(Owner::Visit);
+        let pos = duck.position(world?)?;
+        let vel = duck.velocity(world).unwrap_or(Vec2::ZERO);
+        Some((
+            [pos.x, pos.y],
+            [vel.x, vel.y],
+            duck.energy_fraction(),
+            duck.is_submerged(),
+        ))
+    }
+
     /// True when an active live duck visit is driven by an external brain and
     /// accepting movement controls (not opening, resetting, or human-owned).
     pub fn duck_brain_controls_active(&self) -> bool {

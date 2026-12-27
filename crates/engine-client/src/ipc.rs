@@ -21,8 +21,9 @@ use spacewars_control::{
     CLOCK_MESSAGE_COMMAND, CLOCK_PRESENTS_COMMAND, CLOCK_STATE_COMMAND, CLOCK_TRIGGER_COMMAND,
     ClockMessageRequest, ClockPresentsRequest, ClockState, ClockTriggerRequest, ControlFailure,
     ControlFailureCode, HOST_PAUSE_COMMAND, HostPauseRequest, ProtocolError, RuntimeStatus,
-    UI_ACTIVATE_COMMAND, UI_PRESS_COMMAND, UI_STATE_COMMAND, UI_STATE_SCHEMA_VERSION, UiAction,
-    UiActivateRequest, UiControl, UiPressRequest, UiScreen, UiState, parse_runtime_status,
+    SCENE_BRAIN_COMMAND, SCENE_STATE_COMMAND, SceneBrainRequest, UI_ACTIVATE_COMMAND,
+    UI_PRESS_COMMAND, UI_STATE_COMMAND, UI_STATE_SCHEMA_VERSION, UiAction, UiActivateRequest,
+    UiControl, UiPressRequest, UiScreen, UiState, parse_runtime_status,
 };
 
 #[cfg(unix)]
@@ -36,11 +37,15 @@ mod chess;
 #[cfg(unix)]
 mod input;
 #[cfg(unix)]
+mod scene;
+#[cfg(unix)]
 mod screenshot;
 #[cfg(unix)]
 use chess::ChessActivation;
 #[cfg(unix)]
 use input::InputAutomation;
+#[cfg(unix)]
+use scene::SceneBrainPending;
 #[cfg(unix)]
 use spacewars_control::{INPUT_PRESS_COMMAND, InputPressRequest};
 
@@ -66,6 +71,8 @@ enum ControlCommand {
     ClockTrigger(ClockTriggerRequest),
     ClockMessage(ClockMessageRequest),
     ClockPresents(ClockPresentsRequest),
+    SceneState,
+    SceneBrain(SceneBrainRequest),
     HostBenchmark,
     RasterUpload(crate::raster::publication::UploadFormat),
     RasterTextures(crate::raster::texture_upload::Mode),
@@ -219,6 +226,7 @@ pub fn start_control_server(
     let mut ui_state_tracker = UiStateTracker::default();
     let mut input_automation = InputAutomation::new(input, gamepads);
     let mut chess_activation = ChessActivation::default();
+    let mut scene_brain_pending = SceneBrainPending::default();
     timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
         let Some(window) = weak_window.upgrade() else {
             return;
@@ -226,6 +234,7 @@ pub fn start_control_server(
 
         input_automation.tick(&window, &scenario_controls, &mut ui_state_tracker);
         chess_activation.tick(&window, &scenario_controls, &mut ui_state_tracker);
+        scene_brain_pending.tick(&window, &scenario_controls, &mut ui_state_tracker);
         while let Ok(request) = rx.try_recv() {
             handle_request(
                 &window,
@@ -234,6 +243,7 @@ pub fn start_control_server(
                 &scenario_controls,
                 &mut input_automation,
                 &mut chess_activation,
+                &mut scene_brain_pending,
             );
         }
     });
@@ -464,6 +474,25 @@ fn parse_command(body: &str) -> Result<ControlCommand, CommandParseError> {
             }
             ClockPresentsRequest::from_json(payload)
                 .map(ControlCommand::ClockPresents)
+                .map_err(|error| invalid_mutation_request(error.to_string()))
+        }
+        Some(SCENE_STATE_COMMAND) => {
+            if lines.next().is_some() {
+                return Err(invalid_mutation_request("scene state takes no arguments"));
+            }
+            Ok(ControlCommand::SceneState)
+        }
+        Some(SCENE_BRAIN_COMMAND) => {
+            let payload = lines.next().ok_or_else(|| {
+                invalid_mutation_request("scene brain requires a JSON request on the second line")
+            })?;
+            if lines.next().is_some() {
+                return Err(invalid_mutation_request(
+                    "scene brain accepts exactly one JSON request line",
+                ));
+            }
+            SceneBrainRequest::from_json(payload)
+                .map(ControlCommand::SceneBrain)
                 .map_err(|error| invalid_mutation_request(error.to_string()))
         }
         Some("host benchmark") => {
@@ -724,12 +753,14 @@ fn handle_request(
     scenario_controls: &host::SharedScenarioControls,
     input_automation: &mut InputAutomation,
     chess_activation: &mut ChessActivation,
+    scene_brain_pending: &mut SceneBrainPending,
 ) {
     if (window.get_install_fenced() || window.get_updates_visible())
         && !matches!(
             &request.command,
             ControlCommand::Health(_)
                 | ControlCommand::UiState
+                | ControlCommand::SceneState
                 | ControlCommand::Status
                 | ControlCommand::Screenshot { .. }
                 | ControlCommand::UiPress(_)
@@ -776,6 +807,19 @@ fn handle_request(
             request.response,
             ui_state_tracker,
             scenario_controls,
+        ),
+        ControlCommand::SceneState => scene::handle_scene_state(
+            window,
+            request.response,
+            ui_state_tracker,
+            scenario_controls,
+        ),
+        ControlCommand::SceneBrain(swap) => scene_brain_pending.ask(
+            swap,
+            request.response,
+            window,
+            scenario_controls,
+            ui_state_tracker,
         ),
         ControlCommand::Screenshot { output } => {
             screenshot::request(window, output, request.response);
@@ -2288,6 +2332,7 @@ mod tests {
         let (input, gamepads) = crate::input::new_shared_input();
         let mut input_automation = InputAutomation::new(input, gamepads);
         let mut chess_activation = ChessActivation::default();
+        let mut scene_brain_pending = SceneBrainPending::default();
         let mut tracker = UiStateTracker::default();
         let mut request = |command| {
             let (mut reader, stream) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -2304,6 +2349,7 @@ mod tests {
                 &controls,
                 &mut input_automation,
                 &mut chess_activation,
+                &mut scene_brain_pending,
             );
             let mut reply = String::new();
             reader.read_to_string(&mut reply).unwrap();
@@ -2584,6 +2630,8 @@ mod tests {
             | ControlCommand::ClockTrigger(_)
             | ControlCommand::ClockMessage(_)
             | ControlCommand::ClockPresents(_)
+            | ControlCommand::SceneState
+            | ControlCommand::SceneBrain(_)
             | ControlCommand::HostBenchmark
             | ControlCommand::ClockBenchmark(_)
             | ControlCommand::RasterTextures(_)

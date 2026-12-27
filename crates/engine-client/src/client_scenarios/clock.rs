@@ -811,6 +811,104 @@ impl ClockDuckBrainHost {
             .map_or("scripted", LiveCreatureDriver::slug)
     }
 
+    fn configured_label(&self) -> String {
+        if let Some(spec) = &self.override_spec {
+            return spec.clone();
+        }
+        if self.roster.is_none() {
+            return "scripted".into();
+        }
+        self.active_label().to_owned()
+    }
+
+    fn swap_brain(
+        &mut self,
+        state: &mut ClockState,
+        spec: &str,
+    ) -> Result<
+        (
+            spacewars_control::SceneActorController,
+            Option<String>,
+            Option<String>,
+        ),
+        String,
+    > {
+        let trimmed = spec.trim();
+        let roster = if let Some(dir) = &self.library_dir_override {
+            crate::creature_brain_host::resolve_explicit_roster_with_dir(
+                Some(dir),
+                trimmed,
+                CreatureTask::ClockDuck,
+                BodyProfile::duck(),
+            )?
+        } else {
+            crate::creature_brain_host::resolve_explicit_roster(
+                trimmed,
+                CreatureTask::ClockDuck,
+                BodyProfile::duck(),
+            )?
+        };
+        self.override_spec = Some(trimmed.to_owned());
+        self.pending_mode = None;
+        self.sensor = None;
+        self.roster = roster;
+
+        if state.has_duck_visit() {
+            if state.player_duck_session().is_some() {
+                let next_label = self
+                    .roster
+                    .as_ref()
+                    .and_then(|r| r.drivers().first().map(|d| d.slug().to_owned()))
+                    .or_else(|| Some("scripted".into()));
+                return Ok((
+                    spacewars_control::SceneActorController::Human,
+                    next_label,
+                    Some(
+                        "human currently controls clock.duck; brain takes effect once human yields or on next visit"
+                            .into(),
+                    ),
+                ));
+            }
+            if let Some(roster) = &mut self.roster {
+                roster.drivers_mut()[0].reset();
+                let slug = roster.drivers()[0].slug().to_owned();
+                self.active = Some(0);
+                self.last_visit_tick = state.duck_visit_tick();
+                state.claim_duck_for_brain();
+                return Ok((
+                    spacewars_control::SceneActorController::C3,
+                    Some(slug),
+                    Some("applied live to active duck visit".into()),
+                ));
+            }
+            self.active = None;
+            self.last_visit_tick = state.duck_visit_tick();
+            state.release_duck_from_brain();
+            return Ok((
+                spacewars_control::SceneActorController::Scripted,
+                Some("scripted".into()),
+                Some("released active duck visit to scripted controller".into()),
+            ));
+        }
+
+        self.active = None;
+        self.last_visit_tick = None;
+        if let Some(roster) = &self.roster {
+            let slug = roster.drivers()[0].slug().to_owned();
+            Ok((
+                spacewars_control::SceneActorController::C3,
+                Some(slug),
+                Some("configured for next duck visit".into()),
+            ))
+        } else {
+            Ok((
+                spacewars_control::SceneActorController::Scripted,
+                Some("scripted".into()),
+                Some("configured scripted mode for next duck visit".into()),
+            ))
+        }
+    }
+
     fn update(&mut self, state: &mut ClockState) {
         if !state.has_duck_visit() {
             if self.last_visit_tick.is_some() {
@@ -1035,6 +1133,198 @@ impl ClockCrowBrainHost {
             .map_or_else(|| "scripted".into(), |d| d.slug().to_owned())
     }
 
+    fn configured_label(&self) -> String {
+        if let Some(spec) = &self.override_spec {
+            return spec.clone();
+        }
+        if self.roster.is_none() {
+            return "scripted".into();
+        }
+        self.active_label()
+    }
+
+    fn swap_brain(
+        &mut self,
+        state: &mut ClockState,
+        member: Option<usize>,
+        spec: &str,
+    ) -> Result<
+        (
+            spacewars_control::SceneActorController,
+            Option<String>,
+            Option<String>,
+        ),
+        String,
+    > {
+        let trimmed = spec.trim();
+        if let Some(member_idx) = member {
+            if member_idx >= engine_common::CLOCK_MAX_CROWS {
+                return Err(format!(
+                    "crow member {member_idx} out of range (max {})",
+                    engine_common::CLOCK_MAX_CROWS - 1
+                ));
+            }
+            let driver = if let Some(dir) = &self.library_dir_override {
+                crate::creature_brain_host::resolve_explicit_driver_with_dir(
+                    Some(dir),
+                    trimmed,
+                    Some(CreatureTask::ClockCrow),
+                    BodyProfile::crow(),
+                )?
+            } else {
+                crate::creature_brain_host::resolve_explicit_driver(
+                    trimmed,
+                    Some(CreatureTask::ClockCrow),
+                    BodyProfile::crow(),
+                )?
+            };
+            self.pending_mode = None;
+            if state.has_crow_visit() && state.player_crow_session().is_none() {
+                if let Some(mut driver) = driver {
+                    driver.reset();
+                    let slug = driver.slug().to_owned();
+                    let active_members = state.crow_visit_members();
+                    if !active_members.contains(&member_idx) {
+                        return Err(format!(
+                            "clock.crow:{member_idx} is not currently active in this visit"
+                        ));
+                    }
+                    if !state.crow_brain_controls_active() {
+                        state.claim_crow_visit_for_brain();
+                    }
+                    for other in active_members {
+                        if other != member_idx && self.member_drivers[other].is_none() {
+                            let mut cloned = self
+                                .roster
+                                .as_ref()
+                                .and_then(|r| r.drivers().first())
+                                .cloned()
+                                .unwrap_or_else(|| driver.clone());
+                            cloned.reset();
+                            self.member_drivers[other] = Some(cloned);
+                        }
+                    }
+                    self.active_base = Some(0);
+                    self.last_visit_id = state.crow_visit_id();
+                    self.member_drivers[member_idx] = Some(driver);
+                    return Ok((
+                        spacewars_control::SceneActorController::C3,
+                        Some(slug),
+                        Some(format!("applied live to clock.crow:{member_idx}")),
+                    ));
+                }
+                self.override_spec = Some(trimmed.to_owned());
+                self.roster = None;
+                if state.crow_brain_controls_active() {
+                    return Ok((
+                        spacewars_control::SceneActorController::Scripted,
+                        Some("scripted".into()),
+                        Some(
+                            "scheduled scripted mode for next crow visit; active neural flock finishes current visit"
+                                .into(),
+                        ),
+                    ));
+                }
+                return Ok((
+                    spacewars_control::SceneActorController::Scripted,
+                    Some("scripted".into()),
+                    Some("configured scripted mode".into()),
+                ));
+            }
+            self.override_spec = Some(trimmed.to_owned());
+            self.roster = driver.map(LiveBrainRoster::single);
+            if let Some(roster) = &self.roster {
+                let slug = roster.drivers()[0].slug().to_owned();
+                return Ok((
+                    spacewars_control::SceneActorController::C3,
+                    Some(slug),
+                    Some("configured for next crow visit".into()),
+                ));
+            }
+            return Ok((
+                spacewars_control::SceneActorController::Scripted,
+                Some("scripted".into()),
+                Some("configured scripted mode for next crow visit".into()),
+            ));
+        }
+
+        let roster = if let Some(dir) = &self.library_dir_override {
+            crate::creature_brain_host::resolve_explicit_roster_with_dir(
+                Some(dir),
+                trimmed,
+                CreatureTask::ClockCrow,
+                BodyProfile::crow(),
+            )?
+        } else {
+            crate::creature_brain_host::resolve_explicit_roster(
+                trimmed,
+                CreatureTask::ClockCrow,
+                BodyProfile::crow(),
+            )?
+        };
+        self.override_spec = Some(trimmed.to_owned());
+        self.pending_mode = None;
+        self.sensor = None;
+        self.roster = roster;
+
+        if state.has_crow_visit() && state.player_crow_session().is_none() {
+            if let Some(roster) = &self.roster {
+                state.claim_crow_visit_for_brain();
+                let drivers = roster.drivers();
+                self.member_drivers = [const { None }; engine_common::CLOCK_MAX_CROWS];
+                for (slot_idx, m) in state.crow_visit_members().into_iter().enumerate() {
+                    if m < self.member_drivers.len() {
+                        let mut cloned = drivers[slot_idx % drivers.len()].clone();
+                        cloned.reset();
+                        self.member_drivers[m] = Some(cloned);
+                    }
+                }
+                self.active_base = Some(0);
+                self.last_visit_id = state.crow_visit_id();
+                return Ok((
+                    spacewars_control::SceneActorController::C3,
+                    Some(self.active_label()),
+                    Some("applied live to active crow visit".into()),
+                ));
+            }
+            if state.crow_brain_controls_active() {
+                return Ok((
+                    spacewars_control::SceneActorController::Scripted,
+                    Some("scripted".into()),
+                    Some(
+                        "scheduled scripted mode for next crow visit; active neural flock finishes current visit"
+                            .into(),
+                    ),
+                ));
+            }
+            self.active_base = None;
+            self.member_drivers = [const { None }; engine_common::CLOCK_MAX_CROWS];
+            return Ok((
+                spacewars_control::SceneActorController::Scripted,
+                Some("scripted".into()),
+                Some("configured scripted mode".into()),
+            ));
+        }
+
+        self.active_base = None;
+        self.member_drivers = [const { None }; engine_common::CLOCK_MAX_CROWS];
+        self.last_visit_id = None;
+        if let Some(roster) = &self.roster {
+            let slug = roster.drivers()[0].slug().to_owned();
+            Ok((
+                spacewars_control::SceneActorController::C3,
+                Some(slug),
+                Some("configured for next crow visit".into()),
+            ))
+        } else {
+            Ok((
+                spacewars_control::SceneActorController::Scripted,
+                Some("scripted".into()),
+                Some("configured scripted mode for next crow visit".into()),
+            ))
+        }
+    }
+
     fn update(&mut self, state: &mut ClockState) {
         if !state.has_crow_visit() {
             if self.last_visit_id.is_some() {
@@ -1051,17 +1341,18 @@ impl ClockCrowBrainHost {
         if state.player_crow_session().is_some() {
             return;
         }
-        let Some(roster) = &self.roster else {
-            return;
-        };
         let visit_id = state.crow_visit_id();
         let is_new_visit = self.last_visit_id != visit_id;
         if is_new_visit {
             self.member_drivers = [const { None }; engine_common::CLOCK_MAX_CROWS];
             self.sensor = None;
+            self.last_visit_id = visit_id;
+            let Some(roster) = &self.roster else {
+                self.active_base = None;
+                return;
+            };
             self.active_base = roster.select_visit(self.seed, self.visit_index);
             self.visit_index = self.visit_index.wrapping_add(1);
-            self.last_visit_id = visit_id;
             if let Some(base) = self.active_base {
                 let drivers = roster.drivers();
                 for (slot_idx, member) in state.crow_visit_members().into_iter().enumerate() {
@@ -1073,7 +1364,7 @@ impl ClockCrowBrainHost {
                 }
             }
         }
-        if self.active_base.is_none() {
+        if self.active_base.is_none() && self.member_drivers.iter().all(Option::is_none) {
             // Scripted slot in `"mix"` mode: let the native scripted crow run.
             return;
         }
@@ -1259,6 +1550,159 @@ impl ClockTankBrainHost {
             .map_or_else(|| "scripted".into(), |d| d.slug().to_owned())
     }
 
+    fn configured_label(&self) -> String {
+        if let Some(spec) = &self.override_spec {
+            return spec.clone();
+        }
+        if self.roster.is_none() {
+            return "scripted".into();
+        }
+        self.active_label()
+    }
+
+    fn swap_brain(
+        &mut self,
+        state: &mut ClockState,
+        slot: Option<usize>,
+        spec: &str,
+    ) -> Result<
+        (
+            spacewars_control::SceneActorController,
+            Option<String>,
+            Option<String>,
+        ),
+        String,
+    > {
+        let trimmed = spec.trim();
+        if let Some(slot_idx) = slot {
+            if slot_idx >= 2 {
+                return Err(format!(
+                    "tank slot {slot_idx} out of range (expected 0 or 1)"
+                ));
+            }
+            let driver = if let Some(dir) = &self.library_dir_override {
+                crate::creature_brain_host::resolve_explicit_driver_with_dir(
+                    Some(dir),
+                    trimmed,
+                    Some(CreatureTask::ClockTank),
+                    BodyProfile::tank(),
+                )?
+            } else {
+                crate::creature_brain_host::resolve_explicit_driver(
+                    trimmed,
+                    Some(CreatureTask::ClockTank),
+                    BodyProfile::tank(),
+                )?
+            };
+            self.pending_mode = None;
+            if state.has_tanks_event() {
+                self.last_event_seed = state.tanks_event_seed();
+                if let Some(mut driver) = driver {
+                    driver.reset();
+                    let slug = driver.slug().to_owned();
+                    self.seat_drivers[slot_idx] = Some(driver);
+                    state.set_brain_tank_controls(
+                        slot_idx,
+                        Some(engine_common::brain_controls::TankControls::default()),
+                    );
+                    return Ok((
+                        spacewars_control::SceneActorController::C3,
+                        Some(slug),
+                        Some(format!("applied live to clock.tank:{slot_idx}")),
+                    ));
+                }
+                self.seat_drivers[slot_idx] = None;
+                state.set_brain_tank_controls(slot_idx, None);
+                return Ok((
+                    spacewars_control::SceneActorController::Scripted,
+                    Some("scripted".into()),
+                    Some(format!("released clock.tank:{slot_idx} to scripted AI")),
+                ));
+            }
+            self.override_spec = Some(trimmed.to_owned());
+            self.roster = driver.map(LiveBrainRoster::single);
+            if let Some(roster) = &self.roster {
+                let slug = roster.drivers()[0].slug().to_owned();
+                return Ok((
+                    spacewars_control::SceneActorController::C3,
+                    Some(slug),
+                    Some("configured for next tanks event".into()),
+                ));
+            }
+            return Ok((
+                spacewars_control::SceneActorController::Scripted,
+                Some("scripted".into()),
+                Some("configured scripted mode for next tanks event".into()),
+            ));
+        }
+
+        let roster = if let Some(dir) = &self.library_dir_override {
+            crate::creature_brain_host::resolve_explicit_roster_with_dir(
+                Some(dir),
+                trimmed,
+                CreatureTask::ClockTank,
+                BodyProfile::tank(),
+            )?
+        } else {
+            crate::creature_brain_host::resolve_explicit_roster(
+                trimmed,
+                CreatureTask::ClockTank,
+                BodyProfile::tank(),
+            )?
+        };
+        self.override_spec = Some(trimmed.to_owned());
+        self.pending_mode = None;
+        self.sensor = None;
+        self.roster = roster;
+
+        if state.has_tanks_event() {
+            self.last_event_seed = state.tanks_event_seed();
+            if let Some(roster) = &self.roster {
+                let drivers = roster.drivers();
+                for s in 0..2 {
+                    let mut cloned = drivers[s % drivers.len()].clone();
+                    cloned.reset();
+                    self.seat_drivers[s] = Some(cloned);
+                    state.set_brain_tank_controls(
+                        s,
+                        Some(engine_common::brain_controls::TankControls::default()),
+                    );
+                }
+                return Ok((
+                    spacewars_control::SceneActorController::C3,
+                    Some(self.active_label()),
+                    Some("applied live to active tanks event".into()),
+                ));
+            }
+            self.seat_drivers = [None, None];
+            for s in 0..2 {
+                state.set_brain_tank_controls(s, None);
+            }
+            return Ok((
+                spacewars_control::SceneActorController::Scripted,
+                Some("scripted".into()),
+                Some("released active tanks to scripted AI".into()),
+            ));
+        }
+
+        self.seat_drivers = [None, None];
+        self.last_event_seed = None;
+        if let Some(roster) = &self.roster {
+            let slug = roster.drivers()[0].slug().to_owned();
+            Ok((
+                spacewars_control::SceneActorController::C3,
+                Some(slug),
+                Some("configured for next tanks event".into()),
+            ))
+        } else {
+            Ok((
+                spacewars_control::SceneActorController::Scripted,
+                Some("scripted".into()),
+                Some("configured scripted mode for next tanks event".into()),
+            ))
+        }
+    }
+
     fn update(&mut self, state: &mut ClockState) {
         if !state.has_tanks_event() {
             if self.last_event_seed.is_some() {
@@ -1276,9 +1720,6 @@ impl ClockTankBrainHost {
             }
             return;
         }
-        let Some(roster) = &self.roster else {
-            return;
-        };
         let event_seed = state.tanks_event_seed();
         if self.last_event_seed != event_seed {
             self.seat_drivers = [None, None];
@@ -1289,20 +1730,22 @@ impl ClockTankBrainHost {
             self.event_tick = 0;
             self.sensor = None;
             self.last_event_seed = event_seed;
-            let drivers = roster.drivers();
-            for slot in 0..2 {
-                let pick = roster.select_visit(self.seed, self.visit_index);
-                self.visit_index = self.visit_index.wrapping_add(1);
-                if let Some(idx) = pick {
-                    let mut cloned = drivers[idx % drivers.len()].clone();
-                    cloned.reset();
-                    self.seat_drivers[slot] = Some(cloned);
-                    state.set_brain_tank_controls(
-                        slot,
-                        Some(engine_common::brain_controls::TankControls::default()),
-                    );
-                } else {
-                    state.set_brain_tank_controls(slot, None);
+            if let Some(roster) = &self.roster {
+                let drivers = roster.drivers();
+                for slot in 0..2 {
+                    let pick = roster.select_visit(self.seed, self.visit_index);
+                    self.visit_index = self.visit_index.wrapping_add(1);
+                    if let Some(idx) = pick {
+                        let mut cloned = drivers[idx % drivers.len()].clone();
+                        cloned.reset();
+                        self.seat_drivers[slot] = Some(cloned);
+                        state.set_brain_tank_controls(
+                            slot,
+                            Some(engine_common::brain_controls::TankControls::default()),
+                        );
+                    } else {
+                        state.set_brain_tank_controls(slot, None);
+                    }
                 }
             }
         }
@@ -1910,6 +2353,393 @@ impl ClientScenario for ClockClientScenario {
             presents_pending: false,
             settings_pending: false,
             settings_error: None,
+        })
+    }
+
+    fn scene_state(&self) -> Option<spacewars_control::SceneState> {
+        let reading = self.state.reading();
+        let time_label = reading.map(|r| r.time_label(self.state.time_format()));
+        let display_digits = self
+            .state
+            .display()
+            .digits
+            .map(|digit| digit.filter(|digit| *digit != scenario_clock::DASH));
+        let digit_bounds = self.state.scene_digit_bounds();
+        let digits = (0..digit_bounds.len())
+            .map(|slot| spacewars_control::SceneClockDigit {
+                slot,
+                value: display_digits[slot],
+                bounds: digit_bounds[slot],
+            })
+            .collect();
+        let configured_brains = spacewars_control::SceneClockBrainConfig {
+            duck: self
+                .duck_brain
+                .as_ref()
+                .map_or_else(|| "scripted".into(), ClockDuckBrainHost::configured_label),
+            crow: self
+                .crow_brain
+                .as_ref()
+                .map_or_else(|| "scripted".into(), ClockCrowBrainHost::configured_label),
+            tank: self
+                .tank_brain
+                .as_ref()
+                .map_or_else(|| "scripted".into(), ClockTankBrainHost::configured_label),
+        };
+        let theme = match self.state.theme() {
+            engine_common::ClockTheme::Normal => "normal",
+            engine_common::ClockTheme::Christmas => "christmas",
+        };
+        let mut actors = Vec::new();
+
+        // Duck (player or automatic visit)
+        if let Some(player_duck) = self.state.player_duck_state() {
+            if let Some(pos_milli) = player_duck.duck.position_milli {
+                let pos = [pos_milli[0] as f32 / 1000.0, pos_milli[1] as f32 / 1000.0];
+                let vel = player_duck
+                    .velocity_milli
+                    .map_or([0.0, 0.0], |v| [v[0] as f32 / 1000.0, v[1] as f32 / 1000.0]);
+                let energy = self.state.duck_scene_motion().map(|(_, _, e, _)| e);
+                let posture = if player_duck.submerged_milli > 150 {
+                    "swimming"
+                } else if player_duck.duck.grounded {
+                    "grounded"
+                } else {
+                    "airborne"
+                };
+                actors.push(spacewars_control::SceneActor {
+                    id: "clock.duck".into(),
+                    kind: spacewars_control::SceneActorKind::Duck,
+                    seat: Some(usize::from(player_duck.player.saturating_sub(1))),
+                    pos,
+                    vel,
+                    posture: posture.into(),
+                    health: None,
+                    energy,
+                    controller: spacewars_control::SceneActorController::Human,
+                    brain: None,
+                    current_goal: self.state.duck_live_goal().map(|g| {
+                        spacewars_control::SceneGoalSummary {
+                            kind: "navigate".into(),
+                            pos: Some([g.position.x, g.position.y]),
+                            label: None,
+                        }
+                    }),
+                    lease: None,
+                });
+            }
+        } else if let Some(duck) = self.state.duck_state()
+            && let Some(pos_milli) = duck.position_milli
+        {
+            let motion = self.state.duck_scene_motion();
+            let pos = motion.map_or(
+                [pos_milli[0] as f32 / 1000.0, pos_milli[1] as f32 / 1000.0],
+                |(p, _, _, _)| p,
+            );
+            let vel = motion.map_or([0.0, 0.0], |(_, v, _, _)| v);
+            let energy = motion.map(|(_, _, e, _)| e);
+            let submerged = motion.is_some_and(|(_, _, _, s)| s);
+            let posture = if submerged {
+                "swimming"
+            } else if duck.grounded {
+                "grounded"
+            } else {
+                "airborne"
+            };
+            let is_c3 = self.state.duck_brain_controls_active();
+            let (controller, brain) = if is_c3 {
+                (
+                    spacewars_control::SceneActorController::C3,
+                    self.duck_brain
+                        .as_ref()
+                        .map(|b| b.active_label().to_owned()),
+                )
+            } else {
+                (
+                    spacewars_control::SceneActorController::Scripted,
+                    Some("scripted".into()),
+                )
+            };
+            actors.push(spacewars_control::SceneActor {
+                id: "clock.duck".into(),
+                kind: spacewars_control::SceneActorKind::Duck,
+                seat: None,
+                pos,
+                vel,
+                posture: posture.into(),
+                health: None,
+                energy,
+                controller,
+                brain,
+                current_goal: self.state.duck_live_goal().map(|g| {
+                    spacewars_control::SceneGoalSummary {
+                        kind: "navigate".into(),
+                        pos: Some([g.position.x, g.position.y]),
+                        label: None,
+                    }
+                }),
+                lease: None,
+            });
+        }
+
+        // Crows (player crow or automatic/neural flock)
+        if let Some(player_crow) = self.state.player_crow_state() {
+            actors.push(spacewars_control::SceneActor {
+                id: "clock.crow:0".into(),
+                kind: spacewars_control::SceneActorKind::Crow,
+                seat: Some(usize::from(player_crow.player.saturating_sub(1))),
+                pos: [
+                    player_crow.position_milli[0] as f32 / 1000.0,
+                    player_crow.position_milli[1] as f32 / 1000.0,
+                ],
+                vel: [
+                    player_crow.velocity_milli[0] as f32 / 1000.0,
+                    player_crow.velocity_milli[1] as f32 / 1000.0,
+                ],
+                posture: player_crow.phase.as_str().into(),
+                health: None,
+                energy: Some((f32::from(player_crow.energy_milli) / 1000.0).clamp(0.0, 1.0)),
+                controller: spacewars_control::SceneActorController::Human,
+                brain: None,
+                current_goal: None,
+                lease: None,
+            });
+        } else {
+            let is_c3_flock = self.state.crow_brain_controls_active();
+            for crow in self.state.crow_states() {
+                let member = usize::from(crow.member);
+                let kin = self.state.crow_scene_kinematics(member);
+                let pos = kin.map_or(
+                    [
+                        crow.position_milli[0] as f32 / 1000.0,
+                        crow.position_milli[1] as f32 / 1000.0,
+                    ],
+                    |(p, _, _, _)| p,
+                );
+                let vel = kin.map_or([0.0, 0.0], |(_, v, _, _)| v);
+                let energy = kin.and_then(|(_, _, e, _)| e);
+                let current_goal = kin.and_then(|(_, _, _, g)| {
+                    g.map(|(kind, p)| spacewars_control::SceneGoalSummary {
+                        kind: kind.into(),
+                        pos: Some(p),
+                        label: None,
+                    })
+                });
+                let (controller, brain) = if is_c3_flock
+                    && let Some(slug) = self
+                        .crow_brain
+                        .as_ref()
+                        .and_then(|b| b.member_drivers.get(member))
+                        .and_then(Option::as_ref)
+                        .map(|d| d.slug().to_owned())
+                {
+                    (spacewars_control::SceneActorController::C3, Some(slug))
+                } else {
+                    (
+                        spacewars_control::SceneActorController::Scripted,
+                        Some("scripted".into()),
+                    )
+                };
+                actors.push(spacewars_control::SceneActor {
+                    id: format!("clock.crow:{member}"),
+                    kind: spacewars_control::SceneActorKind::Crow,
+                    seat: None,
+                    pos,
+                    vel,
+                    posture: crow.phase.as_str().into(),
+                    health: None,
+                    energy,
+                    controller,
+                    brain,
+                    current_goal,
+                    lease: None,
+                });
+            }
+        }
+
+        // Tanks
+        if let Some(tanks) = self.state.tanks_state() {
+            let velocities = self.state.tank_scene_velocities();
+            for slot in 0..2 {
+                if !tanks.present[slot] {
+                    continue;
+                }
+                let pos = [
+                    tanks.positions_milli[slot][0] as f32 / 1000.0,
+                    tanks.positions_milli[slot][1] as f32 / 1000.0,
+                ];
+                let health = (tanks.health_milli[slot] as f32 / 1000.0).clamp(0.0, 1.0);
+                let posture = if health <= 0.0 {
+                    "destroyed"
+                } else if tanks.dodging[slot] {
+                    "dodging"
+                } else if tanks.supported[slot] {
+                    "grounded"
+                } else {
+                    "airborne"
+                };
+                let (controller, brain) = if let Some(driver) = self
+                    .tank_brain
+                    .as_ref()
+                    .and_then(|b| b.seat_drivers[slot].as_ref())
+                {
+                    (
+                        spacewars_control::SceneActorController::C3,
+                        Some(driver.slug().to_owned()),
+                    )
+                } else {
+                    let label = if tanks.cpu[slot].is_empty() {
+                        "scripted".into()
+                    } else {
+                        tanks.cpu[slot].clone()
+                    };
+                    (
+                        spacewars_control::SceneActorController::Scripted,
+                        Some(label),
+                    )
+                };
+                actors.push(spacewars_control::SceneActor {
+                    id: format!("clock.tank:{slot}"),
+                    kind: spacewars_control::SceneActorKind::Tank,
+                    seat: Some(slot),
+                    pos,
+                    vel: velocities[slot],
+                    posture: posture.into(),
+                    health: Some(health),
+                    energy: None,
+                    controller,
+                    brain,
+                    current_goal: None,
+                    lease: None,
+                });
+            }
+        }
+
+        // Stranded spaceling
+        if let Some(stranded) = self.state.stranded_state().and_then(|s| s.spaceling) {
+            actors.push(spacewars_control::SceneActor {
+                id: "clock.spaceling".into(),
+                kind: spacewars_control::SceneActorKind::Spaceling,
+                seat: Some(usize::from(stranded.slot)),
+                pos: [
+                    stranded.position_milli[0] as f32 / 1000.0,
+                    stranded.position_milli[1] as f32 / 1000.0,
+                ],
+                vel: [0.0, 0.0],
+                posture: stranded.phase.as_str().into(),
+                health: None,
+                energy: Some((f32::from(stranded.energy_milli) / 1000.0).clamp(0.0, 1.0)),
+                controller: spacewars_control::SceneActorController::Scripted,
+                brain: Some("stranded".into()),
+                current_goal: None,
+                lease: None,
+            });
+        }
+
+        Some(spacewars_control::SceneState {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            scenario: self.registration().id.into(),
+            scenario_revision: 0,
+            tick: self.state.simulation_tick(),
+            paused: false,
+            game_over: false,
+            clock: Some(spacewars_control::SceneClockSummary {
+                time_label,
+                theme: theme.into(),
+                lifecycle: self.state.lifecycle().as_str().into(),
+                event_kind: self.state.event_kind().map(|k| k.as_str().into()),
+                phase: self.state.event_phase().map(|p| p.as_str().into()),
+                arena_bounds: self.state.scene_arena_bounds(),
+                digits,
+                configured_brains,
+            }),
+            spacewars: None,
+            actors,
+        })
+    }
+
+    fn swap_scene_brain(
+        &mut self,
+        request: &spacewars_control::SceneBrainRequest,
+    ) -> Result<spacewars_control::SceneBrainResult, String> {
+        let actor = request.actor.trim();
+        let (canonical_actor, controller, brain, note) = if actor == "clock.duck" {
+            let host = self.duck_brain.get_or_insert_with(|| {
+                ClockDuckBrainHost::configured(
+                    None,
+                    engine_common::ClockDuckBrainMode::Scripted,
+                    0,
+                    None,
+                )
+            });
+            let (controller, brain, note) = host.swap_brain(&mut self.state, &request.brain)?;
+            ("clock.duck".to_owned(), controller, brain, note)
+        } else if actor == "clock.crow" {
+            let host = self.crow_brain.get_or_insert_with(|| {
+                ClockCrowBrainHost::configured(
+                    None,
+                    engine_common::ClockCrowBrainMode::Scripted,
+                    0,
+                    None,
+                )
+            });
+            let (controller, brain, note) =
+                host.swap_brain(&mut self.state, None, &request.brain)?;
+            ("clock.crow".to_owned(), controller, brain, note)
+        } else if let Some(rest) = actor.strip_prefix("clock.crow:") {
+            let member: usize = rest
+                .parse()
+                .map_err(|_| format!("invalid crow member index in {actor:?}"))?;
+            let host = self.crow_brain.get_or_insert_with(|| {
+                ClockCrowBrainHost::configured(
+                    None,
+                    engine_common::ClockCrowBrainMode::Scripted,
+                    0,
+                    None,
+                )
+            });
+            let (controller, brain, note) =
+                host.swap_brain(&mut self.state, Some(member), &request.brain)?;
+            (format!("clock.crow:{member}"), controller, brain, note)
+        } else if actor == "clock.tank" {
+            let host = self.tank_brain.get_or_insert_with(|| {
+                ClockTankBrainHost::configured(
+                    None,
+                    engine_common::ClockTankBrainMode::Scripted,
+                    0,
+                    None,
+                )
+            });
+            let (controller, brain, note) =
+                host.swap_brain(&mut self.state, None, &request.brain)?;
+            ("clock.tank".to_owned(), controller, brain, note)
+        } else if let Some(rest) = actor.strip_prefix("clock.tank:") {
+            let slot: usize = rest
+                .parse()
+                .map_err(|_| format!("invalid tank slot index in {actor:?}"))?;
+            let host = self.tank_brain.get_or_insert_with(|| {
+                ClockTankBrainHost::configured(
+                    None,
+                    engine_common::ClockTankBrainMode::Scripted,
+                    0,
+                    None,
+                )
+            });
+            let (controller, brain, note) =
+                host.swap_brain(&mut self.state, Some(slot), &request.brain)?;
+            (format!("clock.tank:{slot}"), controller, brain, note)
+        } else {
+            return Err(format!(
+                "unknown Clock actor {actor:?}; expected clock.duck, clock.crow[:<member>], or clock.tank[:<slot>]"
+            ));
+        };
+        Ok(spacewars_control::SceneBrainResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            actor: canonical_actor,
+            controller,
+            brain,
+            note,
+            state: self.scene_state().expect("clock scene state"),
         })
     }
 
@@ -3670,5 +4500,148 @@ mod tests {
         assert!(!diag.contains("clock_crew_launch_stage=Stopped"));
         let later = scenario.render_frames(viewport);
         assert!(!later.is_empty());
+    }
+
+    #[test]
+    fn scene_state_and_live_brain_hot_swap_work_across_clock_visitors() {
+        use engine_agent::creature_brains::{self, CreatureBrainEntry, CreatureBrainOrigin};
+        use engine_common::brain_controls::BrainBinding;
+        use spacewars_control::{SceneActorController, SceneBrainRequest};
+
+        let dir = tempfile::tempdir().unwrap();
+        let write_brain = |slug: &str, task: CreatureTask, binding: BrainBinding, seed: u64| {
+            let entry = CreatureBrainEntry::new(
+                slug,
+                CreatureBrainOrigin {
+                    name: slug.into(),
+                    task,
+                    source_run_id: None,
+                    generation: Some(5),
+                    recipe: None,
+                    notes: None,
+                },
+                spacewars_ai::c3::C3Genome::random_for_binding(seed, 0, binding),
+            )
+            .unwrap();
+            creature_brains::save_compressed(dir.path(), &entry, false).unwrap()
+        };
+        let duck_path = write_brain(
+            "duck-swap",
+            CreatureTask::ClockDuck,
+            BrainBinding::creature(),
+            11,
+        );
+        let crow_path = write_brain(
+            "crow-swap",
+            CreatureTask::ClockCrow,
+            BrainBinding::crow(),
+            12,
+        );
+        let tank_path = write_brain(
+            "tank-swap",
+            CreatureTask::ClockTank,
+            BrainBinding::tank(),
+            13,
+        );
+
+        let mut settings = Settings::default();
+        settings.clock.duck_brains = engine_common::ClockDuckBrainMode::Scripted;
+        settings.clock.crow_brains = engine_common::ClockCrowBrainMode::Scripted;
+        settings.clock.tank_brains = engine_common::ClockTankBrainMode::Scripted;
+        let viewport = Viewport::new(1024.0, 768.0);
+        let mut scenario = create(
+            7,
+            &settings,
+            viewport,
+            ScenarioStartMode::Normal,
+            &ScenarioAsset::None,
+        )
+        .unwrap();
+        let dt = Duration::from_nanos(16_666_667);
+
+        // Initial scene state exposes Clock metadata and arena/digit bounds in meters.
+        let initial = scenario.scene_state().expect("clock scene state");
+        assert_eq!(initial.scenario, "clock");
+        let clock_summary = initial.clock.as_ref().expect("clock summary");
+        assert_eq!(clock_summary.digits.len(), 4);
+        assert!(clock_summary.arena_bounds[2] > clock_summary.arena_bounds[0]);
+        assert!(clock_summary.arena_bounds[3] > clock_summary.arena_bounds[1]);
+
+        // Reject invalid actor or missing brain spec loudly.
+        assert!(
+            scenario
+                .swap_scene_brain(&SceneBrainRequest::new("clock.unknown", "scripted"))
+                .is_err()
+        );
+        assert!(
+            scenario
+                .swap_scene_brain(&SceneBrainRequest::new("clock.duck", "does-not-exist-xyz"))
+                .is_err()
+        );
+
+        // Trigger a live Duck visit and hot-swap it to C3 mid-visit, then back to scripted.
+        scenario.trigger_clock_event(engine_common::ClockEventKind::Duck);
+        for _ in 0..90 {
+            scenario.step(&[], dt);
+        }
+        let before_swap = scenario.scene_state().unwrap();
+        let duck_before = before_swap
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.duck")
+            .expect("active clock.duck actor");
+        assert_eq!(duck_before.controller, SceneActorController::Scripted);
+
+        let swap = scenario
+            .swap_scene_brain(&SceneBrainRequest::new(
+                "clock.duck",
+                duck_path.to_str().unwrap(),
+            ))
+            .unwrap();
+        assert_eq!(swap.controller, SceneActorController::C3);
+        assert_eq!(swap.brain.as_deref(), Some("duck-swap"));
+        for _ in 0..10 {
+            scenario.step(&[], dt);
+        }
+        let during_c3 = scenario.scene_state().unwrap();
+        let duck_c3 = during_c3
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.duck")
+            .unwrap();
+        assert_eq!(duck_c3.controller, SceneActorController::C3);
+        assert_eq!(duck_c3.brain.as_deref(), Some("duck-swap"));
+
+        let release = scenario
+            .swap_scene_brain(&SceneBrainRequest::new("clock.duck", "scripted"))
+            .unwrap();
+        assert_eq!(release.controller, SceneActorController::Scripted);
+        scenario.step(&[], dt);
+        let after_release = scenario.scene_state().unwrap();
+        let duck_scripted = after_release
+            .actors
+            .iter()
+            .find(|a| a.id == "clock.duck")
+            .unwrap();
+        assert_eq!(duck_scripted.controller, SceneActorController::Scripted);
+
+        // Configure Crow & Tank brains ahead of visits and verify `configured_brains`.
+        let crow_swap = scenario
+            .swap_scene_brain(&SceneBrainRequest::new(
+                "clock.crow",
+                crow_path.to_str().unwrap(),
+            ))
+            .unwrap();
+        assert_eq!(crow_swap.controller, SceneActorController::C3);
+        assert_eq!(crow_swap.brain.as_deref(), Some("crow-swap"));
+
+        let tank_swap = scenario
+            .swap_scene_brain(&SceneBrainRequest::new(
+                "clock.tank:0",
+                tank_path.to_str().unwrap(),
+            ))
+            .unwrap();
+        assert_eq!(tank_swap.controller, SceneActorController::C3);
+        assert_eq!(tank_swap.brain.as_deref(), Some("tank-swap"));
     }
 }

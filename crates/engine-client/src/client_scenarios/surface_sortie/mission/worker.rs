@@ -233,6 +233,27 @@ impl ClientScenario for MatchWorkerClientScenario {
         bots[seat]
     }
 
+    fn scene_state(&self) -> Option<spacewars_control::SceneState> {
+        self.worker.published().scene_state.clone()
+    }
+
+    fn swap_scene_brain(
+        &mut self,
+        request: &spacewars_control::SceneBrainRequest,
+    ) -> Result<spacewars_control::SceneBrainResult, String> {
+        self.worker
+            .submit(Command::SwapSceneBrain(request.clone()), true);
+        let mut published = self.worker.published();
+        let bots = published.bots;
+        let reply = published
+            .scene_brain_reply
+            .take()
+            .unwrap_or_else(|| Err("match worker did not answer scene brain request".into()));
+        drop(published);
+        self.bots.set(bots);
+        reply
+    }
+
     fn render_guest_views(
         &mut self,
         targets: &[GuestViewTarget],
@@ -318,6 +339,8 @@ struct MatchSimulation {
     guest_targets: Vec<GuestViewTarget>,
     /// Guest targets changed; render guest views even while paused.
     guest_views_dirty: bool,
+    /// Pending reply for the most recent `Command::SwapSceneBrain`.
+    scene_brain_reply: Option<Result<spacewars_control::SceneBrainResult, String>>,
 }
 
 impl MatchSimulation {
@@ -336,6 +359,7 @@ impl MatchSimulation {
             points: RenderPointPool::new(LIMIT_BYTES),
             guest_targets: Vec::new(),
             guest_views_dirty: false,
+            scene_brain_reply: None,
         }
     }
 
@@ -398,6 +422,8 @@ impl Simulation for MatchSimulation {
             surface_keys: self.scenario.sortie.surface_keys(),
             bots: self.scenario.bots,
             guest_frames: None,
+            scene_state: self.scenario.scene_state(),
+            scene_brain_reply: None,
         }
     }
 
@@ -445,6 +471,14 @@ impl Simulation for MatchSimulation {
             Command::GuestViews(targets) => {
                 self.guest_targets = targets;
                 self.guest_views_dirty = !self.guest_targets.is_empty();
+            }
+            Command::SwapSceneBrain(request) => {
+                let reply = self.scenario.swap_scene_brain(&request);
+                if reply.is_ok() {
+                    self.reconfigured = true;
+                    self.describe = true;
+                }
+                self.scene_brain_reply = Some(reply);
             }
             #[cfg(test)]
             Command::Panic => panic!("requested by test"),
@@ -505,6 +539,10 @@ impl Simulation for MatchSimulation {
             published.description = description;
         }
         published.surface_keys = self.scenario.sortie.surface_keys();
+        published.scene_state = self.scenario.scene_state();
+        if let Some(reply) = self.scene_brain_reply.take() {
+            published.scene_brain_reply = Some(reply);
+        }
     }
 
     /// Like the host, the worker stops updating once the round ends.
@@ -527,6 +565,7 @@ enum Command {
     },
     HandSeatToBot(usize),
     GuestViews(Vec<GuestViewTarget>),
+    SwapSceneBrain(spacewars_control::SceneBrainRequest),
     #[cfg(test)]
     Panic,
 }
@@ -553,6 +592,10 @@ struct Published {
     surface_keys: [SurfaceKeys; scenario_spacewars::MAX_SPACEWARS_SEATS],
     /// Current bot flags (updated if a lost remote seat hands over to a bot).
     bots: [bool; scenario_spacewars::MAX_SPACEWARS_SEATS],
+    /// Compact canonical-meter scene snapshot kept in sync by the worker.
+    scene_state: Option<spacewars_control::SceneState>,
+    /// Reply from the most recent synchronous `SwapSceneBrain` command.
+    scene_brain_reply: Option<Result<spacewars_control::SceneBrainResult, String>>,
 }
 
 #[cfg(test)]
@@ -1132,6 +1175,113 @@ mod tests {
             spectator_frames >= 8,
             "expected continuous spectator frames after rejoin, got {spectator_frames}"
         );
+        scenario.shutdown_realtime();
+    }
+
+    #[test]
+    fn scene_state_and_brain_swap_cross_match_worker_boundary() {
+        use engine_agent::creature_brains::{self, CreatureBrainEntry, CreatureBrainOrigin};
+        use engine_common::CreatureTask;
+        use engine_common::brain_controls::BrainBinding;
+        use spacewars_control::{SceneActorController, SceneBrainRequest};
+
+        let dir = tempfile::tempdir().unwrap();
+        let entry = CreatureBrainEntry::new(
+            "ship-worker-test",
+            CreatureBrainOrigin {
+                name: "Ship Worker Test".into(),
+                task: CreatureTask::SpacewarsShip,
+                source_run_id: None,
+                generation: Some(4),
+                recipe: None,
+                notes: None,
+            },
+            spacewars_ai::c3::C3Genome::random_for_binding(29, 0, BrainBinding::ship()),
+        )
+        .unwrap();
+        let ship_path = creature_brains::save_compressed(dir.path(), &entry, false).unwrap();
+
+        let settings = bot_settings();
+        let mut scenario =
+            MatchWorkerClientScenario::spawn(new_match(&settings), VIEWPORT).unwrap();
+        scenario.worker().use_manual_pacing();
+        scenario.set_realtime_paused(false);
+        scenario.worker().advance(2);
+
+        let state = scenario.scene_state().expect("worker scene state");
+        assert_eq!(state.scenario, "spacewars");
+        let sw = state.spacewars.as_ref().expect("spacewars summary");
+        assert!(!sw.planets.is_empty());
+        assert_eq!(sw.scores.len(), 2);
+        let ship1 = state
+            .actors
+            .iter()
+            .find(|a| a.id == "spacewars.ship:1")
+            .expect("spacewars.ship:1");
+        assert_eq!(ship1.controller, SceneActorController::Scripted);
+
+        // Hot-swap ship 1 to the temporary C3 ship brain over the worker channel.
+        let swapped = scenario
+            .swap_scene_brain(&SceneBrainRequest::new(
+                "spacewars.ship:1",
+                ship_path.to_str().unwrap(),
+            ))
+            .unwrap();
+        assert_eq!(swapped.controller, SceneActorController::C3);
+        assert_eq!(swapped.brain.as_deref(), Some("ship-worker-test"));
+        scenario.worker().advance(5);
+        // Trigger diagnostics refresh and advance once so worker publishes it.
+        let _ = scenario.runtime_diagnostics();
+        scenario.worker().advance(2);
+        let diag = scenario.runtime_diagnostics();
+        assert!(
+            diag.contains("ship_p2_brain=ship-worker-test"),
+            "expected C3 ship brain diagnostics after swap: {diag}"
+        );
+        let decisions: u64 = diag
+            .lines()
+            .find_map(|line| line.strip_prefix("ship_p2_brain_decisions="))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        assert!(
+            decisions >= 5,
+            "expected C3 ship brain to drive ship 1 on worker, got {decisions} decisions: {diag}"
+        );
+        let after = scenario.scene_state().unwrap();
+        let ship1_c3 = after
+            .actors
+            .iter()
+            .find(|a| a.id == "spacewars.ship:1")
+            .unwrap();
+        assert_eq!(ship1_c3.controller, SceneActorController::C3);
+        assert_eq!(ship1_c3.brain.as_deref(), Some("ship-worker-test"));
+
+        // Hand ship 1 back to scripted MissionBot, then to human.
+        let back_scripted = scenario
+            .swap_scene_brain(&SceneBrainRequest::new("spacewars.ship:1", "scripted"))
+            .unwrap();
+        assert_eq!(back_scripted.controller, SceneActorController::Scripted);
+
+        let to_human = scenario
+            .swap_scene_brain(&SceneBrainRequest::new("spacewars.ship:1", "human"))
+            .unwrap();
+        assert_eq!(to_human.controller, SceneActorController::Human);
+
+        // Out-of-range seat and missing brain fail cleanly.
+        assert!(
+            scenario
+                .swap_scene_brain(&SceneBrainRequest::new("spacewars.ship:9", "human"))
+                .is_err()
+        );
+        assert!(
+            scenario
+                .swap_scene_brain(&SceneBrainRequest::new(
+                    "spacewars.ship:0",
+                    "nonexistent-brain-slug-xyz"
+                ))
+                .is_err()
+        );
+
         scenario.shutdown_realtime();
     }
 }

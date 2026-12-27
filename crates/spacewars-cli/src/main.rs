@@ -4,6 +4,7 @@ mod clock;
 mod functional;
 mod input;
 mod logs;
+mod scene;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -47,6 +48,11 @@ enum Command {
     Clock {
         #[command(subcommand)]
         command: clock::ClockCommand,
+    },
+    /// Inspect live actors, hot-swap brains, or wait on scene conditions.
+    Scene {
+        #[command(subcommand)]
+        command: scene::SceneCommand,
     },
     /// Print diagnostics from the running UI.
     Status,
@@ -478,6 +484,7 @@ fn run() -> Result<(), CliError> {
         Command::Input { command } => input::run(&client, command),
         Command::Logs(options) => logs::run(&options).map_err(human_error),
         Command::Clock { command } => clock::run(&client, command),
+        Command::Scene { command } => scene::run(&client, command),
         Command::Status => request_status(&client).map_err(human_error),
         Command::Screenshot { output } => request_screenshot(&client, output).map_err(human_error),
         Command::Ui {

@@ -1440,6 +1440,28 @@ impl ClockState {
         self.config.aspect_ratio
     }
 
+    /// Walkable room bounds `[min_x, floor_y, max_x, canopy_y]` in canonical meters.
+    pub fn scene_arena_bounds(&self) -> [f32; 4] {
+        let layout = Layout::new(self.config.aspect_ratio);
+        [
+            layout.bounds_min.x,
+            layout.floor_y,
+            layout.bounds_max.x,
+            layout.canopy_y,
+        ]
+    }
+
+    /// Digit slot rectangles `[min_x, min_y, max_x, max_y]` in canonical meters.
+    pub fn scene_digit_bounds(&self) -> [[f32; 4]; digits::DIGIT_SLOT_COUNT] {
+        let layout = Layout::new(self.config.aspect_ratio);
+        let width = 6.0 * layout.pitch;
+        let height = layout::FACE_HEIGHT_UNITS * layout.pitch;
+        std::array::from_fn(|slot| {
+            let origin = layout.digit_origin(slot);
+            [origin.x, origin.y, origin.x + width, origin.y + height]
+        })
+    }
+
     pub fn floor_mode(&self) -> engine_common::ClockFloorMode {
         self.floor.mode()
     }

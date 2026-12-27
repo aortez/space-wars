@@ -87,6 +87,24 @@ fn is_material_match_registration(id: &str) -> bool {
     id == MATCH_REGISTRATION.id || id == PLANETARY_REGISTRATION.id
 }
 
+/// Removes any pre-sensed bot actions belonging to `seat` while leaving the
+/// rest of the already-sensed tick intact (live planners reject double-advance).
+fn strip_seat_actions(actions: &mut Vec<Action>, seat: usize) {
+    actions.retain(|action| {
+        if SurfaceSortieAction::decode(action).is_some_and(|(owner, _)| owner.index() == seat)
+            || SurfaceFlightAction::decode(action).is_some_and(|(owner, _)| owner.index() == seat)
+            || SurfaceWingAction::decode(action).is_some_and(|(owner, _)| owner.index() == seat)
+            || SurfaceWeaponAction::decode(action).is_some_and(|(owner, _)| owner.index() == seat)
+            || SurfaceTankAction::decode(action).is_some_and(|(owner, _)| owner.index() == seat)
+            || SurfaceMiningAction::decode(action).is_some_and(|(owner, _)| owner == seat)
+            || SurfaceImpactAction::decode(action).is_some_and(|(owner, _)| owner.index() == seat)
+        {
+            return false;
+        }
+        true
+    });
+}
+
 fn foundry_stage_summary(stage: FoundryStage) -> &'static str {
     match stage {
         FoundryStage::AnchorFoundry => "Anchor Foundry",
@@ -418,7 +436,10 @@ impl MaterialMissionClientScenario {
         let tick = self.sortie.state.tick();
         let mut sample = profiling::Sample::default();
         let mut actions = Vec::new();
-        for seat in (0..self.pilots.len()).filter(|&seat| self.bots[seat]) {
+        for seat in 0..self.pilots.len() {
+            if !self.bots[seat] || self.sortie.has_active_c3_brain(seat) {
+                continue;
+            }
             if let Some(mut launcher) = self.planetary_launchers[seat] {
                 if self
                     .sortie
@@ -1065,6 +1086,79 @@ impl ClientScenario for MaterialMissionClientScenario {
     }
     fn hand_seat_to_bot(&mut self, seat: usize) -> bool {
         self.hand_seat_to_bot_inner(seat)
+    }
+    fn scene_state(&self) -> Option<spacewars_control::SceneState> {
+        let labels: Vec<String> = (0..self.pilots.len())
+            .map(|seat| {
+                if self.bots[seat] {
+                    self.controller_name(seat).to_owned()
+                } else {
+                    String::new()
+                }
+            })
+            .collect();
+        Some(
+            self.sortie
+                .build_scene_state(self.registration.id, Some(&self.bots), Some(&labels)),
+        )
+    }
+    fn swap_scene_brain(
+        &mut self,
+        request: &spacewars_control::SceneBrainRequest,
+    ) -> Result<spacewars_control::SceneBrainResult, String> {
+        let (is_ship, seat) = self.sortie.parse_surface_actor_id(&request.actor)?;
+        let actor_id = if is_ship {
+            format!("spacewars.ship:{seat}")
+        } else {
+            format!("spacewars.pilot:{seat}")
+        };
+        let spec = request.brain.trim();
+        let (controller, brain, note) = if spec.eq_ignore_ascii_case("human") {
+            if is_ship {
+                self.sortie.ship_brains[seat] = None;
+            } else {
+                self.sortie.on_foot_brains[seat] = None;
+            }
+            self.bots[seat] = false;
+            self.planetary_launchers[seat] = None;
+            self.outpost_builders[seat] = None;
+            if let Some(sensed) = &mut self.sensed {
+                strip_seat_actions(&mut sensed.actions, seat);
+            }
+            (
+                spacewars_control::SceneActorController::Human,
+                None,
+                Some(format!("handed seat {seat} to human control")),
+            )
+        } else if crate::creature_brain_host::is_scripted_spec(spec) {
+            if is_ship {
+                self.sortie.ship_brains[seat] = None;
+            } else {
+                self.sortie.on_foot_brains[seat] = None;
+            }
+            self.bots[seat] = true;
+            // Leave any already-sensed tick intact: live planners reject being
+            // advanced twice at the same tick, so the bot resumes on the next tick.
+            (
+                spacewars_control::SceneActorController::Scripted,
+                Some(self.controller_name(seat).to_owned()),
+                Some(format!("handed {actor_id} to scripted MissionBot")),
+            )
+        } else {
+            let (_, controller, brain, note) = self.sortie.swap_surface_brain(request)?;
+            if let Some(sensed) = &mut self.sensed {
+                strip_seat_actions(&mut sensed.actions, seat);
+            }
+            (controller, brain, note)
+        };
+        Ok(spacewars_control::SceneBrainResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            actor: actor_id,
+            controller,
+            brain,
+            note,
+            state: self.scene_state().expect("mission scene state"),
+        })
     }
     fn render_guest_views(
         &mut self,

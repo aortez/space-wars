@@ -205,6 +205,96 @@ impl ClientScenario for SpacewarsClientScenario {
         false
     }
 
+    fn scene_state(&self) -> Option<spacewars_control::SceneState> {
+        let planets = self
+            .state
+            .planets
+            .iter()
+            .enumerate()
+            .map(|(id, planet)| spacewars_control::ScenePlanetSummary {
+                id,
+                pos: [planet.position.x, planet.position.y],
+                vel: [0.0, 0.0],
+                radius: planet.radius,
+                owner: planet.owner_id,
+                flag_pos: None,
+            })
+            .collect();
+        let scores = self
+            .state
+            .players
+            .iter()
+            .enumerate()
+            .map(|(seat, player)| spacewars_control::SceneSeatScore {
+                seat,
+                side: self.state.sides.get(seat).map_or(seat, |side| side.index()),
+                owned_planets: player.planet_count,
+                alive: !player.eliminated,
+            })
+            .collect();
+        let actors = self
+            .state
+            .ships
+            .iter()
+            .enumerate()
+            .map(|(seat, ship)| {
+                let posture = if ship.dead {
+                    "destroyed"
+                } else if ship.form == ShipForm::EscapePod {
+                    "pod_flying"
+                } else {
+                    "flying"
+                };
+                let (controller, brain) = if seat == 1 && self.player_2_rule_bot {
+                    (
+                        spacewars_control::SceneActorController::Scripted,
+                        Some("rule-bot".into()),
+                    )
+                } else {
+                    (spacewars_control::SceneActorController::Human, None)
+                };
+                let health = if ship.life_max > 0.0 {
+                    (ship.life / ship.life_max).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                spacewars_control::SceneActor {
+                    id: format!("spacewars.ship:{seat}"),
+                    kind: spacewars_control::SceneActorKind::Ship,
+                    seat: Some(seat),
+                    pos: [ship.position.x, ship.position.y],
+                    vel: [ship.velocity.x, ship.velocity.y],
+                    posture: posture.into(),
+                    health: Some(health),
+                    energy: None,
+                    controller,
+                    brain,
+                    current_goal: None,
+                    lease: None,
+                }
+            })
+            .collect();
+        Some(spacewars_control::SceneState {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            scenario: self.registration().id.into(),
+            scenario_revision: 0,
+            tick: self.state.tick,
+            paused: false,
+            game_over: self.state.winner.is_some(),
+            clock: None,
+            spacewars: Some(spacewars_control::SceneSpacewarsSummary {
+                planets,
+                scores,
+                match_over: self.state.winner.is_some(),
+                winner: self
+                    .state
+                    .winner
+                    .map(|idx| format!("Player {} wins", idx + 1)),
+            }),
+            actors,
+        })
+    }
+
     fn benchmark_counts(&self) -> Option<BenchmarkCounts> {
         let SpacewarsBenchmarkCounts {
             asteroids,

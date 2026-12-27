@@ -1604,6 +1604,23 @@ impl ClockState {
         Some((tank.shots, tank.health))
     }
 
+    /// Lightweight linear velocities (m/s) for the two live Clock tanks.
+    pub fn tank_scene_velocities(&self) -> [[f32; 2]; 2] {
+        let Some(world) = self.arena.held(OWNER) else {
+            return [[0.0; 2]; 2];
+        };
+        let Some(event) = tanks_event(self) else {
+            return [[0.0; 2]; 2];
+        };
+        let tanks = event.duel.tanks(world);
+        std::array::from_fn(|slot| {
+            let body = tanks[slot].body;
+            world
+                .motion(body)
+                .map_or([0.0, 0.0], |m| [m.linear_velocity.x, m.linear_velocity.y])
+        })
+    }
+
     /// Populates a `tank_polar_v1` observation for live Clock tank `slot` (0 or 1),
     /// targeting the opposing alive tank while obeying live Clock physics.
     pub fn tank_polar_observation_into(

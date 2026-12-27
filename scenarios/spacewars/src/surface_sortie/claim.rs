@@ -144,6 +144,10 @@ impl SurfacePlanetClaim {
         }
     }
 
+    pub(super) fn flag_world_position(&self, frame: motion::SurfaceFrame) -> Option<Vec2> {
+        self.flag.map(|flag| flag.anchor.world_position(frame))
+    }
+
     pub(super) fn observation(
         &self,
         owner: Option<usize>,

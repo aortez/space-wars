@@ -519,6 +519,22 @@ pub trait ClientScenario {
         None
     }
 
+    /// Compact canonical-meter snapshot of active actors and scenario context.
+    fn scene_state(&self) -> Option<spacewars_control::SceneState> {
+        None
+    }
+
+    /// Hot-swaps an actor's live brain without restarting the scenario.
+    fn swap_scene_brain(
+        &mut self,
+        _request: &spacewars_control::SceneBrainRequest,
+    ) -> Result<spacewars_control::SceneBrainResult, String> {
+        Err(format!(
+            "scenario {:?} does not host hot-swappable brains",
+            self.registration().id
+        ))
+    }
+
     #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any;
     #[cfg(test)]

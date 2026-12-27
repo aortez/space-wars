@@ -87,6 +87,8 @@ pub mod recovery_sensors;
 mod render;
 pub use render::{ATMOSPHERE_BANDS, ATMOSPHERE_LAYER};
 pub mod return_trial;
+mod scene;
+pub use scene::{SurfaceScenePlanet, SurfaceSceneSeat, SurfaceSceneSnapshot};
 #[cfg(feature = "sensor-profile")]
 pub mod sensor_profile;
 pub mod ship_episode;

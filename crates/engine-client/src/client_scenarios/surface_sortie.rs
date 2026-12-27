@@ -1596,6 +1596,25 @@ impl ClientScenario for SurfaceSortieClientScenario {
     fn frame_layout(&self) -> FrameLayout {
         FrameLayout::PlayerViewsWithMinimaps
     }
+
+    fn scene_state(&self) -> Option<spacewars_control::SceneState> {
+        Some(self.build_scene_state(self.registration().id, None, None))
+    }
+
+    fn swap_scene_brain(
+        &mut self,
+        request: &spacewars_control::SceneBrainRequest,
+    ) -> Result<spacewars_control::SceneBrainResult, String> {
+        let (actor, controller, brain, note) = self.swap_surface_brain(request)?;
+        Ok(spacewars_control::SceneBrainResult {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            actor,
+            controller,
+            brain,
+            note,
+            state: self.build_scene_state(self.registration().id, None, None),
+        })
+    }
     #[cfg(test)]
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -1728,6 +1747,249 @@ impl SurfaceSortieClientScenario {
                 .collect();
         }
         self
+    }
+
+    fn has_active_c3_brain(&self, seat: usize) -> bool {
+        match self.state.location(seat) {
+            PilotLocation::Aboard(_) => self.ship_brains.get(seat).is_some_and(Option::is_some),
+            PilotLocation::OnFoot => self.on_foot_brains.get(seat).is_some_and(Option::is_some),
+            PilotLocation::InTank(_) => false,
+        }
+    }
+
+    fn parse_surface_actor_id(&self, raw: &str) -> Result<(bool, usize), String> {
+        let trimmed = raw.trim();
+        let (is_ship, seat_str) = if let Some(rest) = trimmed.strip_prefix("spacewars.ship:") {
+            (true, rest)
+        } else if let Some(rest) = trimmed.strip_prefix("spacewars.pilot:") {
+            (false, rest)
+        } else {
+            return Err(format!(
+                "unknown Spacewars actor {trimmed:?}; expected \"spacewars.ship:<seat>\" or \"spacewars.pilot:<seat>\""
+            ));
+        };
+        let seat: usize = seat_str
+            .parse()
+            .map_err(|_| format!("invalid seat index in actor {trimmed:?}"))?;
+        if seat >= self.state.player_count() {
+            return Err(format!(
+                "seat {seat} out of range (scenario has {} seats)",
+                self.state.player_count()
+            ));
+        }
+        Ok((is_ship, seat))
+    }
+
+    fn swap_surface_brain(
+        &mut self,
+        request: &spacewars_control::SceneBrainRequest,
+    ) -> Result<
+        (
+            String,
+            spacewars_control::SceneActorController,
+            Option<String>,
+            Option<String>,
+        ),
+        String,
+    > {
+        let (is_ship, seat) = self.parse_surface_actor_id(&request.actor)?;
+        let actor_id = if is_ship {
+            format!("spacewars.ship:{seat}")
+        } else {
+            format!("spacewars.pilot:{seat}")
+        };
+        let spec = request.brain.trim();
+        if spec.eq_ignore_ascii_case("human") || crate::creature_brain_host::is_scripted_spec(spec)
+        {
+            if is_ship {
+                self.ship_brains[seat] = None;
+            } else {
+                self.on_foot_brains[seat] = None;
+            }
+            return Ok((
+                actor_id,
+                spacewars_control::SceneActorController::Human,
+                None,
+                Some("cleared C3 brain".into()),
+            ));
+        }
+        let (task, body) = if is_ship {
+            (
+                Some(engine_common::CreatureTask::SpacewarsShip),
+                BodyProfile::ship(),
+            )
+        } else {
+            (
+                Some(engine_common::CreatureTask::Spaceling),
+                BodyProfile::spaceling(),
+            )
+        };
+        let driver = crate::creature_brain_host::resolve_explicit_driver(spec, task, body)?
+            .ok_or_else(|| "brain specifier resolved to none".to_owned())?;
+        let slug = driver.slug().to_owned();
+        if is_ship {
+            let host = SurfaceShipBrain::new(driver, &self.state)
+                .ok_or_else(|| "failed to build ship polar sensor".to_owned())?;
+            self.ship_brains[seat] = Some(host);
+        } else {
+            let host = SurfaceOnFootBrain::new(driver, &self.state)
+                .ok_or_else(|| "failed to build pilot polar sensor".to_owned())?;
+            self.on_foot_brains[seat] = Some(host);
+        }
+        Ok((
+            actor_id,
+            spacewars_control::SceneActorController::C3,
+            Some(slug),
+            Some("applied live C3 brain".into()),
+        ))
+    }
+
+    fn build_scene_state(
+        &self,
+        scenario_id: &str,
+        bots: Option<&[bool; scenario_spacewars::MAX_SPACEWARS_SEATS]>,
+        bot_labels: Option<&[String]>,
+    ) -> spacewars_control::SceneState {
+        let snap = self.state.scene_snapshot();
+        let planets = snap
+            .planets
+            .into_iter()
+            .map(|p| spacewars_control::ScenePlanetSummary {
+                id: p.id,
+                pos: p.pos,
+                vel: p.vel,
+                radius: p.radius,
+                owner: p.owner,
+                flag_pos: p.flag_pos,
+            })
+            .collect();
+        let mut scores = Vec::with_capacity(snap.seats.len());
+        let mut actors = Vec::with_capacity(snap.seats.len() * 2);
+        for seat_info in snap.seats {
+            let seat = seat_info.seat;
+            scores.push(spacewars_control::SceneSeatScore {
+                seat,
+                side: seat_info.side,
+                owned_planets: seat_info.owned_planets,
+                alive: seat_info.pilot_alive,
+            });
+            let is_bot = bots.is_some_and(|b| b.get(seat).copied().unwrap_or(false));
+            let bot_label = bot_labels
+                .and_then(|labels| labels.get(seat))
+                .filter(|label| !label.is_empty())
+                .cloned();
+
+            let ship_posture = if !seat_info.ship_available {
+                "destroyed"
+            } else {
+                let aboard = matches!(seat_info.location, PilotLocation::Aboard(_));
+                let landed = seat_info.ship_landing_phase
+                    == scenario_spacewars::surface_sortie::LandingPhase::Landed;
+                match (seat_info.ship_form, aboard, landed) {
+                    (scenario_spacewars::ShipForm::EscapePod, _, true) => "pod_landed",
+                    (scenario_spacewars::ShipForm::EscapePod, _, false) => "pod_flying",
+                    (scenario_spacewars::ShipForm::Ship, true, true) => "landed",
+                    (scenario_spacewars::ShipForm::Ship, true, false) => "flying",
+                    (scenario_spacewars::ShipForm::Ship, false, true) => "unmanned_landed",
+                    (scenario_spacewars::ShipForm::Ship, false, false) => "unmanned_flying",
+                }
+            };
+            let (ship_controller, ship_brain) =
+                if let Some(Some(brain)) = self.ship_brains.get(seat) {
+                    (
+                        spacewars_control::SceneActorController::C3,
+                        Some(brain.driver.slug().to_owned()),
+                    )
+                } else if is_bot {
+                    (
+                        spacewars_control::SceneActorController::Scripted,
+                        bot_label.clone(),
+                    )
+                } else {
+                    (spacewars_control::SceneActorController::Human, None)
+                };
+            let ship_goal = seat_info.ship_orders.and_then(|orders| {
+                if let Some(target) = orders.fire_target {
+                    Some(spacewars_control::SceneGoalSummary {
+                        kind: "engage".into(),
+                        pos: Some([target.position.x, target.position.y]),
+                        label: None,
+                    })
+                } else if orders.has_nav_goal {
+                    Some(spacewars_control::SceneGoalSummary {
+                        kind: if orders.want_land { "land" } else { "navigate" }.into(),
+                        pos: Some([orders.nav_goal.x, orders.nav_goal.y]),
+                        label: None,
+                    })
+                } else {
+                    None
+                }
+            });
+            actors.push(spacewars_control::SceneActor {
+                id: format!("spacewars.ship:{seat}"),
+                kind: spacewars_control::SceneActorKind::Ship,
+                seat: Some(seat),
+                pos: seat_info.ship_pos,
+                vel: seat_info.ship_vel,
+                posture: ship_posture.into(),
+                health: Some(seat_info.ship_health),
+                energy: None,
+                controller: ship_controller,
+                brain: ship_brain,
+                current_goal: ship_goal,
+                lease: None,
+            });
+
+            let (pilot_controller, pilot_brain) =
+                if let Some(Some(brain)) = self.on_foot_brains.get(seat) {
+                    (
+                        spacewars_control::SceneActorController::C3,
+                        Some(brain.driver.slug().to_owned()),
+                    )
+                } else if is_bot {
+                    (spacewars_control::SceneActorController::Scripted, bot_label)
+                } else {
+                    (spacewars_control::SceneActorController::Human, None)
+                };
+            let pilot_goal = seat_info
+                .pilot_goal
+                .map(|pos| spacewars_control::SceneGoalSummary {
+                    kind: "surface_waypoint".into(),
+                    pos: Some(pos),
+                    label: None,
+                });
+            actors.push(spacewars_control::SceneActor {
+                id: format!("spacewars.pilot:{seat}"),
+                kind: spacewars_control::SceneActorKind::Spaceling,
+                seat: Some(seat),
+                pos: seat_info.pilot_pos,
+                vel: seat_info.pilot_vel,
+                posture: seat_info.pilot_posture.into(),
+                health: seat_info.pilot_health,
+                energy: None,
+                controller: pilot_controller,
+                brain: pilot_brain,
+                current_goal: pilot_goal,
+                lease: None,
+            });
+        }
+
+        spacewars_control::SceneState {
+            schema_version: spacewars_control::SCENE_STATE_SCHEMA_VERSION,
+            scenario: scenario_id.into(),
+            scenario_revision: 0,
+            tick: snap.tick,
+            paused: false,
+            game_over: snap.match_over,
+            clock: None,
+            spacewars: Some(spacewars_control::SceneSpacewarsSummary {
+                planets,
+                scores,
+                match_over: snap.match_over,
+                winner: snap.winner,
+            }),
+            actors,
+        }
     }
 
     fn merge_creature_brain_actions(&mut self, incoming: &[Action]) -> Vec<Action> {
