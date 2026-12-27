@@ -239,7 +239,7 @@ pub(super) fn frame_with_storage(
     for seat in 0..state.player_count() {
         if let Some(pad) = state.heavy_launch(seat) {
             let color = render_color(state.world.players[state.pilots[seat].owner.index()].color);
-            draw_heavy_launch(&mut frame, pad, color);
+            draw_heavy_launch(&mut frame, pad, color, seat == player);
         }
     }
     if let Some(pad) = observation.heavy_launch
@@ -472,6 +472,94 @@ pub(super) fn minimap_with_camera(
         let turret = marker + tank.up * half * 0.4;
         let muzzle = turret + tank.muzzle_direction * half * 1.2;
         line(&mut map, 2, turret, muzzle, color, 2.0);
+    }
+    // Planetary Start launch complexes, blast canopies, and armed anti-air
+    // `DefenseTurret` 130 m flak envelopes (absent outside Planetary Start so
+    // standard `Start: Ships` minimaps stay unchanged).
+    for seat in 0..state.player_count() {
+        let Some(pad) = state.heavy_launch(seat) else {
+            continue;
+        };
+        let Some(f) = pad.foundry else {
+            continue;
+        };
+        let up = pad.pad_up.unwrap_or(Vec2::Y).normalized();
+        let across = Vec2::new(up.y, -up.x);
+        let site_color = render_color(state.world.players[state.pilots[seat].owner.index()].color);
+        let pre_launch = !pad.launch_phase_complete();
+        let marker = f.position + up * (lift * 1.15);
+        line(&mut map, 1, f.position, marker, site_color, 1.0);
+        // Launchpad gantry diamond: gold rim while pre-launch, light rim once in orbit.
+        let outline = if pre_launch { AMBER } else { LIGHT };
+        map.push_primitive(
+            2,
+            RenderPrimitive::Polygon(RenderPolygon {
+                points: [
+                    Vec2::new(0.0, -half * 0.70),
+                    Vec2::new(half * 0.85, 0.0),
+                    Vec2::new(0.0, half * 0.85),
+                    Vec2::new(-half * 0.85, 0.0),
+                ]
+                .map(|point| render_point(marker + across * point.x + up * point.y))
+                .to_vec(),
+                fill: Some(Fill::new(site_color)),
+                stroke: Some(Stroke::new(outline, if pre_launch { 1.4 } else { 1.0 })),
+            }),
+        );
+        if pre_launch {
+            // Subtle vertical rocket spire above pre-launch complexes so orbital
+            // pilots immediately distinguish active launch sites from built bases.
+            line(
+                &mut map,
+                2,
+                marker + up * (half * 0.85),
+                marker + up * (half * 1.55),
+                AMBER,
+                1.6,
+            );
+        }
+        if pad.canopy.is_some_and(|c| c.anchored) {
+            // Protective overhead blast-canopy cap bar above the launch marker.
+            let roof_c = marker + up * (half * 1.15);
+            line(
+                &mut map,
+                2,
+                roof_c - across * (half * 0.95),
+                roof_c + across * (half * 0.95),
+                CYAN,
+                1.8,
+            );
+        }
+        if let Some(t) = pad.turret.filter(|t| t.anchored) {
+            let flak_color = if t.target_locked {
+                RenderColor::rgba(1.0, 0.30, 0.16, 0.88)
+            } else {
+                RenderColor::rgba(site_color.r, site_color.g, site_color.b, 0.42)
+            };
+            map.push_primitive(
+                -8,
+                RenderPrimitive::Circle(RenderCircle {
+                    center: render_point(t.position),
+                    radius: super::heavy_launch::defense::TURRET_RANGE,
+                    fill: None,
+                    stroke: Some(Stroke::new(
+                        flak_color,
+                        if t.target_locked { 1.8 } else { 1.0 },
+                    )),
+                }),
+            );
+            circle(
+                &mut map,
+                2,
+                t.position + up * (half * 0.45),
+                (half * 0.38).max(4.5),
+                if t.target_locked {
+                    RenderColor::rgb(1.0, 0.30, 0.16)
+                } else {
+                    site_color
+                },
+            );
+        }
     }
     // Use exactly the displayed camera, including smoothing and resizes.
     let aspect = if viewport_aspect.is_finite() && viewport_aspect > 0.0 {
@@ -1211,6 +1299,7 @@ fn draw_heavy_launch(
     frame: &mut RenderFrame,
     pad: HeavyLaunchObservation,
     seat_color: RenderColor,
+    is_own_site: bool,
 ) {
     use engine_core::{
         canvas::{Canvas, Layer},
@@ -1691,12 +1780,49 @@ fn draw_heavy_launch(
             CYAN
         };
         layer.disc(barrel_pivot, 0.075, optic_col);
+        if t.anchored && t.target_locked {
+            // Crisp crimson targeting halo and segmented sight sweep along barrel
+            // toward the locked hostile ship so both defender and raider read AA lock.
+            layer.disc(barrel_pivot, 0.18, RenderColor::rgba(1.0, 0.28, 0.16, 0.34));
+            let max_sweep = t
+                .target_position
+                .map_or(12.0, |pos| pos.distance_to(barrel_tip).clamp(2.0, 14.0));
+            for seg in 0..3 {
+                let d0 = 0.6 + seg as f32 * 4.2;
+                let d1 = (d0 + 2.4).min(max_sweep);
+                if d0 < max_sweep {
+                    band(
+                        &mut layer,
+                        barrel_tip + aim_dir * d0,
+                        barrel_tip + aim_dir * d1,
+                        0.038,
+                        RenderColor::rgba(1.0, 0.30, 0.18, 0.65),
+                    );
+                }
+            }
+        }
         if let Some(pin) = t.pin {
             layer.disc(pin, 0.07, LIGHT);
             layer.disc(pin, 0.05, ORANGE);
-        } else if let Some(target) = t.anchor_target {
-            layer.disc(target, 0.12, RenderColor::rgba(1.0, 0.78, 0.20, 0.32));
-            layer.disc(target, 0.05, ORANGE);
+        } else if is_own_site {
+            if t.bedrock_ready {
+                let ready_col = RenderColor::rgb(0.35, 1.0, 0.55);
+                layer.disc(
+                    t.position - t_up * t_half.y,
+                    0.16,
+                    RenderColor::rgba(0.35, 1.0, 0.55, 0.36),
+                );
+                band(
+                    &mut layer,
+                    tp(-t_half.x * 1.25, -t_half.y - 0.04),
+                    tp(t_half.x * 1.25, -t_half.y - 0.04),
+                    0.055,
+                    ready_col,
+                );
+            } else if let Some(target) = t.anchor_target {
+                layer.disc(target, 0.12, RenderColor::rgba(1.0, 0.78, 0.20, 0.32));
+                layer.disc(target, 0.05, ORANGE);
+            }
         }
         if t.health < t.max_health - 0.5 {
             let frac = (t.health / t.max_health.max(1.0)).clamp(0.0, 1.0);
@@ -1767,7 +1893,8 @@ fn draw_heavy_launch(
         layer.disc(pin, 0.07, LIGHT);
         layer.disc(pin, 0.05, ORANGE);
     }
-    if pad.field_prep && !pad.airborne {
+    if is_own_site && pad.field_prep && !pad.airborne {
+        let ready_green = RenderColor::rgb(0.35, 1.0, 0.55);
         for target in pad.sill_targets.into_iter().flatten() {
             layer.disc(target, 0.11, RenderColor::rgba(1.0, 0.78, 0.20, 0.35));
             layer.disc(target, 0.05, ORANGE);
@@ -1776,38 +1903,323 @@ fn draw_heavy_launch(
             layer.disc(ore, 0.22, RenderColor::rgba(0.95, 0.82, 0.24, 0.30));
             layer.disc(ore, 0.08, RenderColor::rgb(1.0, 0.88, 0.30));
         }
-        if pad.scratch_pad {
-            let up = Vec2::Y.rotate_radians(pad.sled_angle);
+        let draw_ghost_box = |frame: &mut RenderFrame,
+                              center: Vec2,
+                              up: Vec2,
+                              half: Vec2,
+                              color: RenderColor,
+                              width: f32| {
             let side = Vec2::new(up.y, -up.x);
-            let ghost_box =
-                |frame: &mut RenderFrame, center: Vec2, half: Vec2, color: RenderColor| {
-                    let corners = [
-                        center - side * half.x - up * half.y,
-                        center + side * half.x - up * half.y,
-                        center + side * half.x + up * half.y,
-                        center - side * half.x + up * half.y,
-                    ];
-                    for i in 0..4 {
-                        line(frame, 8, corners[i], corners[(i + 1) % 4], color, 1.4);
-                    }
-                };
-            for target in pad.pier_targets.into_iter().flatten() {
-                ghost_box(
-                    frame,
-                    target,
-                    super::heavy_launch::SCRATCH_PIER_HALF,
-                    RenderColor::rgba(0.95, 0.78, 0.25, 0.50),
-                );
+            let corners = [
+                center - side * half.x - up * half.y,
+                center + side * half.x - up * half.y,
+                center + side * half.x + up * half.y,
+                center - side * half.x + up * half.y,
+            ];
+            for i in 0..4 {
+                line(frame, 8, corners[i], corners[(i + 1) % 4], color, width);
+            }
+        };
+        // Diegetic Field Foundry mold blueprint preview directly above the
+        // anchored crucible hearth, color-coded by live ore & bed readiness.
+        if let Some(f) = pad.foundry
+            && f.anchored
+            && let Some(recipe) = f.active_recipe
+            && (!pad.launch_phase_complete()
+                || recipe == super::foundry::FoundryRecipe::MineralIngot)
+        {
+            draw_foundry_mold_blueprint(frame, f, recipe, pad.feedstock_count > pad.ore_on_gantry);
+        }
+        if pad.scratch_pad {
+            let up = pad
+                .pad_up
+                .unwrap_or_else(|| Vec2::Y.rotate_radians(pad.sled_angle));
+            for (index, target) in pad.pier_targets.into_iter().enumerate() {
+                if let Some(target) = target {
+                    let aligned = pad.pier_aligned[index];
+                    draw_ghost_box(
+                        frame,
+                        target,
+                        up,
+                        super::heavy_launch::SCRATCH_PIER_HALF,
+                        if aligned {
+                            ready_green
+                        } else {
+                            RenderColor::rgba(0.95, 0.78, 0.25, 0.50)
+                        },
+                        if aligned { 2.2 } else { 1.4 },
+                    );
+                }
             }
             if let Some(target) = pad.deck_target {
-                ghost_box(
+                draw_ghost_box(
                     frame,
                     target,
+                    up,
                     Vec2::new(1.55, 0.089),
-                    RenderColor::rgba(0.35, 0.88, 0.92, 0.55),
+                    if pad.deck_aligned {
+                        ready_green
+                    } else {
+                        RenderColor::rgba(0.35, 0.88, 0.92, 0.55)
+                    },
+                    if pad.deck_aligned { 2.2 } else { 1.4 },
                 );
             }
         }
+        // Diegetic 2.20 m exhaust blast-trench guide bracket inside the planet rock
+        // once both sills and the gantry deck are bolted.
+        if pad.sills[0].is_some()
+            && pad.sills[1].is_some()
+            && pad.deck_bolted
+            && (!pad.trench_clear || pad.trench_depth < 2.15)
+            && let (Some(origin), Some(up)) = (pad.pad_origin, pad.pad_up)
+        {
+            let side = Vec2::new(up.y, -up.x);
+            let shaft_half = 0.21;
+            let target_depth = 2.20;
+            let rail_col = if pad.trench_clear && pad.trench_depth >= 2.15 {
+                ready_green
+            } else {
+                RenderColor::rgba(1.0, 0.78, 0.25, 0.62)
+            };
+            for s in [-1.0_f32, 1.0] {
+                line(
+                    frame,
+                    8,
+                    origin + side * (s * shaft_half),
+                    origin + side * (s * shaft_half) - up * target_depth,
+                    rail_col,
+                    1.4,
+                );
+            }
+            // Target 2.20 m bottom floor bar.
+            line(
+                frame,
+                8,
+                origin - side * (shaft_half + 0.08) - up * target_depth,
+                origin + side * (shaft_half + 0.08) - up * target_depth,
+                rail_col,
+                1.8,
+            );
+            // Live current depth progress tick inside the shaft.
+            let cur = pad.trench_depth.clamp(0.0, target_depth);
+            line(
+                frame,
+                8,
+                origin - side * shaft_half - up * cur,
+                origin + side * shaft_half - up * cur,
+                CYAN,
+                2.0,
+            );
+        }
+        // Upright HeavyTank nose-seat blueprint atop the locked HeavyBooster.
+        if pad.sled_locked && pad.tank_cast && !pad.mounted {
+            let b_up = Vec2::from_radians(pad.booster_angle);
+            let tank_center = pad.booster + b_up * (spec.half.x + TankSpec::HEAVY.half.x);
+            draw_ghost_box(
+                frame,
+                tank_center,
+                b_up,
+                Vec2::new(TankSpec::HEAVY.half.y, TankSpec::HEAVY.half.x),
+                if pad.tank_aligned {
+                    ready_green
+                } else {
+                    RenderColor::rgba(0.35, 0.88, 0.92, 0.55)
+                },
+                if pad.tank_aligned { 2.2 } else { 1.4 },
+            );
+        }
+        // StarshipCore stage-clamp blueprint atop the fueled HeavyTank.
+        if pad.scratch_ship && pad.mounted && pad.core_cast && !pad.core_mounted {
+            let t_up = Vec2::from_radians(pad.tank.angle);
+            let core_center = pad.tank.position
+                + t_up * (TankSpec::HEAVY.half.x + super::foundry::STARSHIP_CORE_HALF.y);
+            draw_ghost_box(
+                frame,
+                core_center,
+                t_up,
+                super::foundry::STARSHIP_CORE_HALF,
+                if pad.core_aligned {
+                    ready_green
+                } else {
+                    RenderColor::rgba(0.35, 0.88, 0.92, 0.55)
+                },
+                if pad.core_aligned { 2.2 } else { 1.4 },
+            );
+        }
+    }
+}
+
+fn draw_foundry_mold_blueprint(
+    frame: &mut RenderFrame,
+    f: super::foundry::FoundryObservation,
+    recipe: super::foundry::FoundryRecipe,
+    loose_ore_available: bool,
+) {
+    use super::foundry::{FOUNDRY_HALF, FoundryRecipe, STARSHIP_CORE_HALF};
+    use super::heavy_launch::{
+        SCRATCH_PIER_HALF,
+        defense::{CANOPY_ELEVATION, CANOPY_HALF, TURRET_HALF},
+    };
+    use engine_rapier::thruster::TankSpec;
+
+    let f_right = Vec2::from_radians(f.angle);
+    let f_up = Vec2::new(-f_right.y, f_right.x);
+    let f_pt = |x: f32, y: f32| f.position + f_right * x + f_up * y;
+    let hearth_top = FOUNDRY_HALF.y;
+    let (color, width) = if f.ore_ready && f.bed_clear {
+        (RenderColor::rgb(0.35, 1.0, 0.55), 1.8)
+    } else if f.ore_ready && !f.bed_clear {
+        (RenderColor::rgb(1.0, 0.36, 0.20), 1.8)
+    } else {
+        (RenderColor::rgba(0.98, 0.82, 0.30, 0.62), 1.3)
+    };
+    let draw_rect = |frame: &mut RenderFrame, cx: f32, cy: f32, hx: f32, hy: f32, w: f32| {
+        let c = [
+            f_pt(cx - hx, cy - hy),
+            f_pt(cx + hx, cy - hy),
+            f_pt(cx + hx, cy + hy),
+            f_pt(cx - hx, cy + hy),
+        ];
+        for i in 0..4 {
+            line(frame, 8, c[i], c[(i + 1) % 4], color, w);
+        }
+    };
+    match recipe {
+        FoundryRecipe::FrontPier | FoundryRecipe::RearPier => {
+            let cy = hearth_top + SCRATCH_PIER_HALF.y + 0.02;
+            draw_rect(
+                frame,
+                0.0,
+                cy,
+                SCRATCH_PIER_HALF.x,
+                SCRATCH_PIER_HALF.y,
+                width,
+            );
+            line(
+                frame,
+                8,
+                f_pt(-SCRATCH_PIER_HALF.x, cy - SCRATCH_PIER_HALF.y),
+                f_pt(SCRATCH_PIER_HALF.x, cy + SCRATCH_PIER_HALF.y),
+                color,
+                width * 0.8,
+            );
+            line(
+                frame,
+                8,
+                f_pt(-SCRATCH_PIER_HALF.x, cy + SCRATCH_PIER_HALF.y),
+                f_pt(SCRATCH_PIER_HALF.x, cy - SCRATCH_PIER_HALF.y),
+                color,
+                width * 0.8,
+            );
+        }
+        FoundryRecipe::TrussDeck => {
+            let cy = hearth_top + 0.12;
+            draw_rect(frame, 0.0, cy, 1.55, 0.089, width);
+            for i in -3..=3 {
+                let x = i as f32 * 0.42;
+                line(
+                    frame,
+                    8,
+                    f_pt(x - 0.18, cy - 0.089),
+                    f_pt(x + 0.18, cy + 0.089),
+                    color,
+                    width * 0.75,
+                );
+            }
+        }
+        FoundryRecipe::HeavyTank => {
+            let cy = hearth_top + TankSpec::HEAVY.half.x + 0.02;
+            draw_rect(
+                frame,
+                0.0,
+                cy,
+                TankSpec::HEAVY.half.y,
+                TankSpec::HEAVY.half.x,
+                width,
+            );
+            line(
+                frame,
+                8,
+                f_pt(0.0, cy - TankSpec::HEAVY.half.x * 0.65),
+                f_pt(0.0, cy + TankSpec::HEAVY.half.x * 0.65),
+                CYAN,
+                width,
+            );
+        }
+        FoundryRecipe::StarshipCore => {
+            let cy = hearth_top + STARSHIP_CORE_HALF.y + 0.02;
+            draw_rect(
+                frame,
+                0.0,
+                cy,
+                STARSHIP_CORE_HALF.x,
+                STARSHIP_CORE_HALF.y,
+                width,
+            );
+            // Delta-nose chevron inside the starship core blueprint.
+            line(
+                frame,
+                8,
+                f_pt(-STARSHIP_CORE_HALF.x * 0.7, cy - STARSHIP_CORE_HALF.y * 0.4),
+                f_pt(0.0, cy + STARSHIP_CORE_HALF.y * 0.85),
+                color,
+                width,
+            );
+            line(
+                frame,
+                8,
+                f_pt(STARSHIP_CORE_HALF.x * 0.7, cy - STARSHIP_CORE_HALF.y * 0.4),
+                f_pt(0.0, cy + STARSHIP_CORE_HALF.y * 0.85),
+                color,
+                width,
+            );
+        }
+        FoundryRecipe::FoundryCanopy => {
+            // Overhead blast canopy roof & twin stanchion blueprint 3.90 m above hearth.
+            let roof_cy = hearth_top + CANOPY_ELEVATION;
+            draw_rect(frame, 0.0, roof_cy, CANOPY_HALF.x, CANOPY_HALF.y, width);
+            for s in [-1.0_f32, 1.0] {
+                line(
+                    frame,
+                    8,
+                    f_pt(s * 0.76, hearth_top),
+                    f_pt(s * 0.84, roof_cy - CANOPY_HALF.y),
+                    color,
+                    width * 0.75,
+                );
+            }
+        }
+        FoundryRecipe::DefenseTurret => {
+            let cy = hearth_top + TURRET_HALF.y + 0.02;
+            draw_rect(frame, 0.0, cy, TURRET_HALF.x, TURRET_HALF.y, width);
+            line(
+                frame,
+                8,
+                f_pt(0.0, cy + TURRET_HALF.y * 0.2),
+                f_pt(0.28, cy + TURRET_HALF.y + 0.55),
+                color,
+                width * 1.1,
+            );
+        }
+        FoundryRecipe::MineralIngot => {
+            let cy = hearth_top + 0.16;
+            let pts = [
+                f_pt(-0.30, cy - 0.10),
+                f_pt(0.30, cy - 0.10),
+                f_pt(0.20, cy + 0.10),
+                f_pt(-0.20, cy + 0.10),
+            ];
+            for i in 0..4 {
+                line(frame, 8, pts[i], pts[(i + 1) % 4], color, width);
+            }
+        }
+    }
+    // Downward crucible hopper chevron guiding where to drop a loose 75 kg ore boulder.
+    if !f.ore_ready && loose_ore_available {
+        let tip = f_pt(0.0, hearth_top + 0.14);
+        line(frame, 8, f_pt(-0.20, hearth_top + 0.36), tip, AMBER, 1.6);
+        line(frame, 8, f_pt(0.20, hearth_top + 0.36), tip, AMBER, 1.6);
     }
 }
 

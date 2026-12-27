@@ -2845,3 +2845,305 @@ fn planetary_start_engineer_reactively_fortifies_when_rival_reaches_orbit() {
         state.heavy_launch(0)
     );
 }
+
+#[test]
+fn planetary_start_diegetic_guides_minimap_and_alignment_prompts_respond_honestly() {
+    use engine_common::RenderPrimitive;
+
+    let count_flak_rings = |frame: &engine_common::RenderFrame| -> usize {
+        frame
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.primitives)
+            .filter(|prim| {
+                matches!(
+                    prim,
+                    RenderPrimitive::Circle(c)
+                        if (c.radius - defense::TURRET_RANGE).abs() < 0.5
+                )
+            })
+            .count()
+    };
+
+    // Standard `Start: Ships` minimap must have zero Planetary Start flak rings.
+    let standard = SurfaceSortieScenario::init_material_match(42);
+    let std_map = SurfaceSortieScenario::minimap_frame(&standard, 0, 16.0 / 9.0);
+    assert_eq!(count_flak_rings(&std_map), 0);
+
+    // Planetary Start match with rival Seat 1 in orbit on Planet 2 so Seat 0
+    // runs the full foundry + gantry + trench + canopy + turret progression.
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    state.enable_seeded_atmospheres(42);
+    state.enable_seeded_planet_water(42);
+    assert!(state.enable_planetary_start());
+
+    let p2 = state.world.planets[2];
+    let p2_vel = state.planet_frame(2).linear_velocity;
+    let _ = state.pilots[1].board(Occupancy::Ship);
+    state
+        .world
+        .physics
+        .world
+        .remove_entity(pilot_physics_id(PlayerId::PLAYER_2));
+    {
+        let ship = &mut state.world.ships[1];
+        ship.dead = false;
+        ship.fragmented = false;
+        ship.life = ship.life_max;
+        ship.form = ShipForm::Ship;
+        ship.position = p2.position + Vec2::Y * (p2.radius + 70.0) - SHIP_PIVOT;
+        ship.velocity = p2_vel;
+    }
+    state
+        .world
+        .physics
+        .reconcile_surface_vehicle(1, &state.world.ships[1]);
+
+    // Orbital Seat 1 immediately sees rival surface launch tactical note.
+    let orbital_hud0 = state.player_hud(1);
+    assert!(
+        orbital_hud0.note.contains("Rival on surface"),
+        "orbital pilot should see rival-on-surface cue, got {:?}",
+        orbital_hud0.note
+    );
+
+    let mut launcher = state
+        .foundry_controller_for(0)
+        .expect("seat 0 foundry launcher");
+    let mut saw_front_aligned_prompt = false;
+    let mut saw_rear_aligned_prompt = false;
+    let mut saw_deck_aligned_prompt = false;
+    let mut saw_bedrock_ready_prompt = false;
+    let mut saw_blueprint_lines = false;
+    let mut turret_anchored = false;
+
+    for tick in 0..38_000 {
+        let p2_now = state.world.planets[2];
+        let f2 = state.planet_frame(2);
+        state.world.ships[1].position =
+            p2_now.position + Vec2::Y * (p2_now.radius + 70.0) - SHIP_PIVOT;
+        state.world.ships[1].velocity = f2.linear_velocity;
+        state
+            .world
+            .physics
+            .reconcile_surface_vehicle(1, &state.world.ships[1]);
+
+        let actions = state.foundry_actions(&mut launcher).unwrap();
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        let obs = state.heavy_launch(0).unwrap();
+        let hud = state.player_hud(0);
+        if obs.pier_aligned[0]
+            && hud
+                .prompt
+                .as_ref()
+                .is_some_and(|p| p.title.contains("FRONT PIER ALIGNED"))
+        {
+            saw_front_aligned_prompt = true;
+        }
+        if obs.pier_aligned[1]
+            && hud
+                .prompt
+                .as_ref()
+                .is_some_and(|p| p.title.contains("REAR PIER ALIGNED"))
+        {
+            saw_rear_aligned_prompt = true;
+        }
+        if obs.deck_aligned
+            && hud
+                .prompt
+                .as_ref()
+                .is_some_and(|p| p.title.contains("TRUSS DECK ALIGNED"))
+        {
+            saw_deck_aligned_prompt = true;
+        }
+        if obs.turret.is_some_and(|t| !t.anchored && t.bedrock_ready)
+            && hud
+                .prompt
+                .as_ref()
+                .is_some_and(|p| p.title.contains("BEDROCK READY"))
+        {
+            saw_bedrock_ready_prompt = true;
+        }
+        if !saw_blueprint_lines
+            && obs
+                .foundry
+                .is_some_and(|f| f.anchored && f.active_recipe.is_some())
+            && tick % 60 == 0
+        {
+            let world_frame = super::super::render::frame(&state, 0);
+            let layer8_count = world_frame
+                .layers
+                .iter()
+                .find(|l| l.z == 8)
+                .map_or(0, |l| l.primitives.len());
+            if layer8_count >= 4 {
+                saw_blueprint_lines = true;
+            }
+        }
+        if obs.canopy.is_some_and(|c| c.anchored)
+            && obs.turret.is_some_and(|t| t.anchored)
+            && obs.deck_bolted
+        {
+            turret_anchored = true;
+            break;
+        }
+    }
+
+    assert!(
+        saw_blueprint_lines,
+        "anchored foundry should render diegetic mold blueprint lines on layer 8"
+    );
+    assert!(
+        saw_front_aligned_prompt,
+        "front pier alignment should surface FRONT PIER ALIGNED prompt"
+    );
+    assert!(
+        saw_rear_aligned_prompt,
+        "rear pier alignment should surface REAR PIER ALIGNED prompt"
+    );
+    assert!(
+        saw_deck_aligned_prompt,
+        "truss deck alignment should surface TRUSS DECK ALIGNED prompt"
+    );
+    assert!(
+        saw_bedrock_ready_prompt,
+        "unanchored defense turret on solid rock should surface BEDROCK READY prompt"
+    );
+    assert!(turret_anchored, "seat 0 should anchor canopy and turret");
+
+    // Once DefenseTurret is anchored, minimap draws its 130 m anti-air flak ring.
+    let armed_map = SurfaceSortieScenario::minimap_frame(&state, 1, 16.0 / 9.0);
+    assert_eq!(
+        count_flak_rings(&armed_map),
+        1,
+        "minimap must display 130 m anti-air flak ring for armed DefenseTurret"
+    );
+
+    // Move hostile Seat 1's orbital ship inside the 130 m flak envelope above
+    // Seat 0's anchored DefenseTurret and verify live target-lock HUD + visuals.
+    let mut saw_lock_cues = false;
+    for _ in 0..90 {
+        let obs0 = state.heavy_launch(0).unwrap();
+        let t_pos = obs0.turret.unwrap().position;
+        let p0 = state.world.planets[0];
+        let up = (t_pos - p0.position).normalized();
+        let f0 = state.planet_frame(0);
+        state.world.ships[1].position = t_pos + up * 88.0 - SHIP_PIVOT;
+        state.world.ships[1].velocity = f0.linear_velocity;
+        state
+            .world
+            .physics
+            .reconcile_surface_vehicle(1, &state.world.ships[1]);
+
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+        let obs0 = state.heavy_launch(0).unwrap();
+        if obs0.turret.is_some_and(|t| {
+            t.target_locked && t.locked_seat == Some(1) && t.target_position.is_some()
+        }) {
+            let hud0 = state.player_hud(0);
+            let hud1 = state.player_hud(1);
+            assert!(
+                hud0.note.contains("UNDER ORBITAL RAID"),
+                "defender HUD should warn UNDER ORBITAL RAID when turret locks raider, got {:?}",
+                hud0.note
+            );
+            assert!(
+                hud1.note.contains("AA TURRET LOCK"),
+                "raiding orbital HUD note should warn AA TURRET LOCK, got {:?}",
+                hud1.note
+            );
+            let p1 = hud1.prompt.expect("raider AA TURRET LOCK warning prompt");
+            assert!(p1.warning && p1.title == "AA TURRET LOCK", "got {p1:?}");
+            // Render both defender and raider frames cleanly while locked.
+            let f_def = super::super::render::frame(&state, 0);
+            let f_atk = super::super::render::frame(&state, 1);
+            let map_locked = SurfaceSortieScenario::minimap_frame(&state, 1, 16.0 / 9.0);
+            assert!(!f_def.layers.is_empty() && !f_atk.layers.is_empty());
+            assert_eq!(count_flak_rings(&map_locked), 1);
+            saw_lock_cues = true;
+            break;
+        }
+    }
+    assert!(
+        saw_lock_cues,
+        "expected anchored DefenseTurret to lock onto overhead hostile ship and emit HUD/minimap alerts"
+    );
+}
+
+#[test]
+fn planetary_start_four_seat_mixed_human_and_bot_renders_hud_and_minimap_cleanly() {
+    let roster = match_rules::MatchRoster::teams(&[
+        SideId::SIDE_1,
+        SideId::SIDE_2,
+        SideId::SIDE_1,
+        SideId::SIDE_2,
+    ]);
+    let mut state = SurfaceSortieScenario::init_material_match_roster(42, roster);
+    state.enable_seeded_atmospheres(42);
+    state.enable_seeded_planet_water(42);
+    assert!(state.enable_planetary_start());
+
+    // Seat 0 stays human (idle on homeworld); Seats 1, 2, 3 run autonomous FoundryLaunchers.
+    let mut bots: Vec<FoundryLauncher> = (1..4)
+        .map(|seat| {
+            state
+                .foundry_controller_for(seat)
+                .expect("bot seat foundry launcher")
+        })
+        .collect();
+
+    for tick in 0..3_600 {
+        let mut actions = Vec::new();
+        for bot in &mut bots {
+            if let Some(a) = state.foundry_actions(bot) {
+                actions.extend(a);
+            }
+        }
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        for (idx, bot) in bots.iter().enumerate() {
+            assert_ne!(
+                bot.stage(),
+                FoundryStage::Stopped,
+                "4-seat bot {} halted at tick {tick}",
+                idx + 1
+            );
+        }
+    }
+
+    // All 3 autonomous bots should have bolted their Field Foundry and begun quarrying.
+    for seat in 1..4 {
+        let obs = state.heavy_launch(seat).expect("bot launch site");
+        assert!(
+            obs.foundry.is_some_and(|f| f.anchored),
+            "4-seat bot {seat} should have anchored its Field Foundry within 60 s"
+        );
+        assert!(
+            obs.sills[0].is_some() && obs.sills[1].is_some(),
+            "4-seat bot {seat} should have bolted both rail sills within 60 s"
+        );
+    }
+
+    // Verify all 4 split-screen panes (world, minimap, HUD) render cleanly with zero panics.
+    for seat in 0..4 {
+        let hud = state.player_hud_for_viewer(seat);
+        assert!(
+            hud.prompt.is_some(),
+            "seat {seat} should display an active Planetary Start stage prompt"
+        );
+        let world = super::super::render::frame(&state, seat);
+        let map = SurfaceSortieScenario::minimap_frame(&state, seat, 16.0 / 9.0);
+        assert!(
+            world
+                .layers
+                .iter()
+                .map(|l| l.primitives.len())
+                .sum::<usize>()
+                > 20,
+            "seat {seat} world frame should render cleanly"
+        );
+        assert!(
+            map.layers.iter().map(|l| l.primitives.len()).sum::<usize>() > 15,
+            "seat {seat} minimap should render all 5 planets and 4 launch complexes"
+        );
+    }
+}

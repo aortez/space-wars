@@ -96,6 +96,9 @@ pub struct TurretObservation {
     pub max_health: f32,
     pub shots_fired: u32,
     pub target_locked: bool,
+    pub locked_seat: Option<usize>,
+    pub target_position: Option<Vec2>,
+    pub bedrock_ready: bool,
     pub muzzle_flash: f32,
     pub hit_flash: f32,
     pub pin: Option<Vec2>,
@@ -175,6 +178,8 @@ pub(crate) struct DefenseTurret {
     pub(crate) reloaded_tick: u64,
     pub(crate) shots_fired: u32,
     pub(crate) target_locked: bool,
+    pub(crate) locked_seat: Option<usize>,
+    pub(crate) locked_position: Option<Vec2>,
     pub(crate) muzzle_flash_ticks: u8,
     pub(crate) hit_flash_ticks: u8,
     pub(crate) anchoring_elapsed: f32,
@@ -193,6 +198,8 @@ impl DefenseTurret {
             reloaded_tick: 0,
             shots_fired: 0,
             target_locked: false,
+            locked_seat: None,
+            locked_position: None,
             muzzle_flash_ticks: 0,
             hit_flash_ticks: 0,
             anchoring_elapsed: 0.0,
@@ -237,12 +244,17 @@ impl DefenseTurret {
         best.map(|(_, offset)| offset)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn observe(
         &self,
-        world: &PhysicsWorld,
+        physics: &physics::SpacewarsPhysics,
+        planet_index: usize,
+        planet_frame: motion::SurfaceFrame,
+        foundry_id: PhysicsId,
         pad_pose: Option<(Vec2, Vec2, Vec2)>,
         surface_radius: f32,
     ) -> Option<TurretObservation> {
+        let world = &physics.world;
         let pose = world.motion(self.body.body)?;
         let anchored = self.anchored(world);
         let anchoring = !anchored && self.anchoring_elapsed > 0.0;
@@ -257,6 +269,34 @@ impl DefenseTurret {
                 })
             })
             .flatten();
+        let bedrock_ready = if anchored {
+            false
+        } else {
+            let turret_id = self.body.body.entity;
+            let on_foundry = world
+                .surface_contacts(solid(self.body))
+                .any(|c| c.collider.entity == foundry_id);
+            let local_up = (pose.position - planet_frame.position).normalized();
+            let local_right = Vec2::new(local_up.y, -local_up.x);
+            let flat = Self::flat_mount_offset(pose.angle, local_up).is_some();
+            let p_vel = motion::point_velocity(planet_frame, pose.position);
+            let steady = (pose.linear_velocity - p_vel).length() <= 0.30;
+            !on_foundry
+                && flat
+                && steady
+                && bedrock_support_ray(
+                    physics,
+                    planet_index,
+                    pose.position,
+                    local_up,
+                    local_right,
+                    1.40,
+                    0.95,
+                    Some(turret_id),
+                )
+                .is_some()
+        };
+        let target_locked = anchored && self.target_locked;
         Some(TurretObservation {
             position: pose.position,
             angle: pose.angle + self.mount_offset,
@@ -271,7 +311,10 @@ impl DefenseTurret {
             health: self.health.max(0.0),
             max_health: self.max_health,
             shots_fired: self.shots_fired,
-            target_locked: anchored && self.target_locked,
+            target_locked,
+            locked_seat: target_locked.then_some(self.locked_seat).flatten(),
+            target_position: target_locked.then_some(self.locked_position).flatten(),
+            bedrock_ready,
             muzzle_flash: f32::from(self.muzzle_flash_ticks) / 10.0,
             hit_flash: f32::from(self.hit_flash_ticks) / 14.0,
             pin,
@@ -425,6 +468,8 @@ pub(crate) fn step_surface_defenses(state: &mut SpacewarsState) {
             let anchored = turret.anchored(&state.physics.world);
             if !anchored {
                 turret.target_locked = false;
+                turret.locked_seat = None;
+                turret.locked_position = None;
                 continue;
             }
             (
@@ -491,14 +536,16 @@ pub(crate) fn step_surface_defenses(state: &mut SpacewarsState) {
                 continue;
             }
             if best_target.is_none_or(|(_, best_d, _, _)| dist < best_d) {
-                best_target = Some((seat, dist, aim_dir, desired_local));
+                best_target = Some((seat, dist, ship_motion.position, desired_local));
             }
         }
 
-        let Some((target_seat, target_dist, _aim_dir, desired_local)) = best_target else {
+        let Some((target_seat, target_dist, target_ship_pos, desired_local)) = best_target else {
             // Smoothly return barrel toward vertical standby when skies are clear.
             if let Some(turret) = state.terrain.heavy_launches[idx].turret.as_mut() {
                 turret.target_locked = false;
+                turret.locked_seat = None;
+                turret.locked_position = None;
                 let max_step = TURRET_SLEW_RATE * dt * 0.45;
                 if turret.local_aim.abs() <= max_step {
                     turret.local_aim = 0.0;
@@ -531,6 +578,8 @@ pub(crate) fn step_surface_defenses(state: &mut SpacewarsState) {
         if fire_dir.dot(local_up) < TURRET_MIN_HORIZON_DOT {
             if let Some(turret) = state.terrain.heavy_launches[idx].turret.as_mut() {
                 turret.target_locked = false;
+                turret.locked_seat = None;
+                turret.locked_position = None;
             }
             continue;
         }
@@ -568,6 +617,13 @@ pub(crate) fn step_surface_defenses(state: &mut SpacewarsState) {
 
         if let Some(turret) = state.terrain.heavy_launches[idx].turret.as_mut() {
             turret.target_locked = muzzle_clear;
+            if muzzle_clear {
+                turret.locked_seat = Some(target_seat);
+                turret.locked_position = Some(target_ship_pos);
+            } else {
+                turret.locked_seat = None;
+                turret.locked_position = None;
+            }
         }
         if !aligned || !ready_to_fire || !muzzle_clear {
             continue;
