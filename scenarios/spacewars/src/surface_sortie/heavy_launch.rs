@@ -28,11 +28,13 @@ use engine_rapier::{
 };
 use engine_terrain::{Brush, EditMode, TerrainEdit};
 
+pub(crate) mod defense;
 mod field_rescue;
 mod foundry_launch;
 mod isru_rescue;
 mod rendezvous;
 mod scratch_pad;
+pub use defense::{CanopyObservation, TurretObservation};
 pub use field_rescue::{FieldRescueLauncher, FieldRescueStage};
 pub use foundry_launch::{FoundryLauncher, FoundryStage};
 pub use isru_rescue::{IsruRescueLauncher, IsruRescueStage};
@@ -67,6 +69,8 @@ pub(crate) struct LaunchSiteIds {
     pub(crate) gantry_pier_rear: PhysicsId,
     pub(crate) foundry: PhysicsId,
     pub(crate) starship_core: PhysicsId,
+    pub(crate) foundry_canopy: PhysicsId,
+    pub(crate) defense_turret: PhysicsId,
     pub(crate) ore_boulder_base: u64,
 }
 
@@ -88,6 +92,8 @@ impl LaunchSiteIds {
             gantry_pier_rear: PhysicsId::new(GANTRY_PIER_REAR.value() + offset),
             foundry: PhysicsId::new(super::foundry::FOUNDRY.value() + offset),
             starship_core: PhysicsId::new(STARSHIP_CORE.value() + offset),
+            foundry_canopy: PhysicsId::new(defense::FOUNDRY_CANOPY.value() + offset),
+            defense_turret: PhysicsId::new(defense::DEFENSE_TURRET.value() + offset),
             ore_boulder_base: ORE_BOULDER_BASE + offset,
         }
     }
@@ -170,6 +176,10 @@ pub(crate) struct HeavyLaunch {
     pub(crate) tank: Option<PropellantTank>,
     pub(crate) starship_core: Option<LooseWood>,
     pub(crate) foundry: Option<super::foundry::FieldFoundry>,
+    pub(crate) canopy: Option<defense::FoundryCanopy>,
+    pub(crate) turret: Option<defense::DefenseTurret>,
+    pub(crate) canopy_casts: u8,
+    pub(crate) turret_casts: u8,
     pub(crate) feedstock: Vec<LooseWood>,
     pub(crate) flight: Option<CrewedFlight>,
     pub(crate) orbital_target: bool,
@@ -222,6 +232,8 @@ pub struct HeavyLaunchObservation {
     pub scratch_deploy_ready: bool,
     pub crash_recovered: bool,
     pub foundry: Option<super::foundry::FoundryObservation>,
+    pub canopy: Option<CanopyObservation>,
+    pub turret: Option<TurretObservation>,
     pub remaining: f32,
     pub burning: bool,
     pub airborne: bool,
@@ -1332,6 +1344,10 @@ impl SurfaceSortieScenario {
             tank,
             starship_core: None,
             foundry,
+            canopy: None,
+            turret: None,
+            canopy_casts: 0,
+            turret_casts: 0,
             feedstock,
             flight: None,
             orbital_target: true,
@@ -1711,6 +1727,10 @@ impl SurfaceSortieScenario {
             tank: Some(tank),
             starship_core: None,
             foundry: None,
+            canopy: None,
+            turret: None,
+            canopy_casts: 0,
+            turret_casts: 0,
             feedstock,
             flight: None,
             orbital_target,
@@ -1776,12 +1796,24 @@ impl HeavyLaunch {
         pad_origin: Option<Vec2>,
         allow_repair: bool,
         base_needs_minerals: bool,
+        rival_in_orbit: bool,
     ) -> Option<super::foundry::FoundryRecipe> {
         let foundry = self.foundry.as_ref()?;
         if let Some(selected) = foundry.selected_recipe {
             return Some(selected);
         }
         if !self.boarded_once {
+            // Under orbital raid threat in Planetary Start, automatically queue
+            // surface fortification (overhead blast canopy + anti-air turret)
+            // up to MAX_AUTO_DEFENSE_CASTS so the slower builder isn't defenseless.
+            if allow_repair && rival_in_orbit && foundry.anchored(world) {
+                if self.canopy.is_none() && self.canopy_casts < defense::MAX_AUTO_DEFENSE_CASTS {
+                    return Some(super::foundry::FoundryRecipe::FoundryCanopy);
+                }
+                if self.turret.is_none() && self.turret_casts < defense::MAX_AUTO_DEFENSE_CASTS {
+                    return Some(super::foundry::FoundryRecipe::DefenseTurret);
+                }
+            }
             for recipe in [
                 super::foundry::FoundryRecipe::FrontPier,
                 super::foundry::FoundryRecipe::RearPier,
@@ -1852,6 +1884,14 @@ impl HeavyLaunch {
                     .is_some_and(|t| self.pad.payload_mounted(world, t));
                 within_pad(core.body, secured)
             }),
+            super::foundry::FoundryRecipe::FoundryCanopy => self
+                .canopy
+                .as_ref()
+                .is_some_and(|c| world.motion(c.body.body).is_some()),
+            super::foundry::FoundryRecipe::DefenseTurret => self
+                .turret
+                .as_ref()
+                .is_some_and(|t| within_pad(t.body.body, t.anchored(world))),
             super::foundry::FoundryRecipe::MineralIngot => false,
         }
     }
@@ -1865,6 +1905,12 @@ impl HeavyLaunch {
     ) {
         if let Some(foundry) = &mut self.foundry {
             foundry.tick_flash();
+        }
+        if let Some(canopy) = &mut self.canopy {
+            canopy.tick_flash();
+        }
+        if let Some(turret) = &mut self.turret {
+            turret.tick_flash();
         }
         let held = std::mem::take(&mut self.trigger);
         let steer = std::mem::take(&mut self.steer);
@@ -2139,7 +2185,8 @@ impl SurfaceSortieState {
                     continue;
                 };
                 let hit_r = (hit.point - frame.position).dot(pad_up);
-                for d in 0..=4 {
+                let max_d = if x < -7.55 { 7 } else { 4 };
+                for d in 0..=max_d {
                     let sample = local_up * (hit_r - 0.35 - d as f32 * 0.65) + local_right * x;
                     if let Some(coord) = terrain.field.local_to_cell(sample) {
                         vein_coords.push(coord);
@@ -2527,6 +2574,10 @@ impl SurfaceSortieState {
             tank: None,
             starship_core: None,
             foundry: Some(foundry),
+            canopy: None,
+            turret: None,
+            canopy_casts: 0,
+            turret_casts: 0,
             feedstock: Vec::new(),
             flight: None,
             orbital_target: false,
@@ -2816,6 +2867,16 @@ impl SurfaceSortieState {
         })
     }
 
+    pub(super) fn rival_in_orbit_for(&self, player: usize) -> bool {
+        self.combat_enabled()
+            && self.pilots.iter().enumerate().any(|(seat, other_pilot)| {
+                !self.world.same_side(player, seat)
+                    && other_pilot.aboard_ship()
+                    && !self.world.ships[other_pilot.vehicle.0].dead
+                    && self.world.ships[other_pilot.vehicle.0].form == ShipForm::Ship
+            })
+    }
+
     /// Manually cycle the Field Foundry's active casting mold recipe for `player`.
     pub fn cycle_foundry_recipe_for(
         &mut self,
@@ -2826,13 +2887,20 @@ impl SurfaceSortieState {
         let owner = self.pilots.get(player)?.owner;
         let planet = self.world.terrain.heavy_launch(player)?.planet;
         let base_needs_minerals = self.base_needs_minerals_for(planet, owner);
+        let rival_in_orbit = self.rival_in_orbit_for(player);
         let world = &self.world.physics.world;
         let heavy = self.world.terrain.heavy_launch_mut(player)?;
         let fallback = heavy
-            .active_foundry_recipe(world, pad_origin, allow_repair, base_needs_minerals)
+            .active_foundry_recipe(
+                world,
+                pad_origin,
+                allow_repair,
+                base_needs_minerals,
+                rival_in_orbit,
+            )
             .unwrap_or(super::foundry::FoundryRecipe::FrontPier);
         let foundry = heavy.foundry.as_mut()?;
-        Some(foundry.cycle_recipe(fallback))
+        Some(foundry.cycle_recipe_for(fallback, allow_repair))
     }
 
     /// Hand off the Field Foundry in-situ fabrication + orbital rescue mission
@@ -2921,26 +2989,60 @@ impl SurfaceSortieState {
         let local_up = pad_up.rotate_radians(-frame.angle);
         let local_right = pad_right.rotate_radians(-frame.angle);
 
+        let turret_keepout_x = heavy.turret.as_ref().and_then(|t| {
+            t.anchored(&self.world.physics.world).then(|| {
+                let pos = self.world.physics.world.motion(t.body.body)?.position;
+                Some((pos - pad_origin).dot(pad_right))
+            })?
+        });
+        let preserve_turret_apron = heavy.scratch_ship
+            && (heavy.turret.is_some()
+                || (self.rival_in_orbit_for(player) && heavy.tank.is_none()));
         let (x_start, x_steps, x_max) = if heavy.foundry.is_some() {
             if heavy.surface_radius < 45.0 {
-                let left = -(heavy.surface_radius * 0.30).clamp(9.2, 12.5);
-                let steps = (((-7.2 - left) / 0.25).round() as usize).max(8);
-                (left, steps, -7.2_f32)
+                let left = if preserve_turret_apron {
+                    -(heavy.surface_radius * 0.48).clamp(13.5, 15.5)
+                } else {
+                    -(heavy.surface_radius * 0.30).clamp(9.2, 12.5)
+                };
+                let right_lim = if preserve_turret_apron {
+                    -8.15_f32
+                } else {
+                    -7.2_f32
+                };
+                let steps = (((right_lim - left) / 0.25).round() as usize).max(8);
+                (left, steps, right_lim)
             } else {
-                (-12.5_f32, 20usize, -7.5_f32)
+                let left = if preserve_turret_apron {
+                    -16.0_f32
+                } else {
+                    -12.5_f32
+                };
+                let right_lim = if preserve_turret_apron {
+                    -8.15_f32
+                } else {
+                    -7.5_f32
+                };
+                let steps = if preserve_turret_apron {
+                    32usize
+                } else {
+                    20usize
+                };
+                (left, steps, right_lim)
             }
         } else {
             (-9.5_f32, 20usize, -5.6_f32)
         };
         let mut best: Option<(f32, Vec2, Vec2)> = None;
+        let max_yi = if preserve_turret_apron { 38 } else { 24 };
         for xi in 0..=x_steps {
             let x = x_start + xi as f32 * 0.25;
-            if x > x_max {
+            if x > x_max || turret_keepout_x.is_some_and(|tx| (x - tx).abs() < 0.58) {
                 continue;
             }
             let mut rock_overburden = 0u32;
             let mut last_rock_coord = None;
-            for yi in 0..=24 {
+            for yi in 0..=max_yi {
                 let y = 0.2 - yi as f32 * 0.25;
                 let sample = local_origin + local_right * x + local_up * y;
                 let Some(coord) = terrain.field.local_to_cell(sample) else {
@@ -3308,11 +3410,13 @@ impl SurfaceSortieState {
         let gantry_top = self.heavy_gantry_top();
         let deck_h = (gantry_top - (SILL_TOP + GANTRY_PIER_HEIGHT)) * 0.5;
         let deck_half = Vec2::new(1.55, deck_h);
+        let rival_in_orbit = self.rival_in_orbit_for(player);
         let active_foundry_recipe = heavy.active_foundry_recipe(
             world,
             pad_pose.map(|(o, _, _)| o),
             self.combat_enabled(),
             self.base_needs_minerals_for(heavy.planet, self.pilots[player].owner),
+            rival_in_orbit,
         );
         let foundry_obs = heavy.foundry.as_ref().and_then(|f| {
             f.observe(
@@ -3324,6 +3428,15 @@ impl SurfaceSortieState {
                 deck_half,
             )
         });
+        let foundry_anchored = foundry_obs.is_some_and(|f| f.anchored);
+        let canopy_obs = heavy
+            .canopy
+            .as_ref()
+            .and_then(|c| c.observe(world, foundry_anchored));
+        let turret_obs = heavy
+            .turret
+            .as_ref()
+            .and_then(|t| t.observe(world, pad_pose, heavy.surface_radius));
         let held_collider = pilot.and_then(|body| body.grip(world).map(|g| g.collider));
         let tank_on_gantry = mounted
             || (deck_bolted
@@ -3455,15 +3568,19 @@ impl SurfaceSortieState {
         let anchoring_sill = heavy.sill_anchor_target.is_some();
         let bolting_gantry = heavy.pad_build_target.is_some();
         let foundry_busy = foundry_obs.is_some_and(|f| f.anchoring || f.smelting);
+        let anchoring_turret = turret_obs.is_some_and(|t| t.anchoring);
         let hand = heavy
             .sill_anchor_hand
             .or(heavy.pad_build_hand)
+            .or(turret_obs.and_then(|t| t.hand))
             .or(foundry_obs.and_then(|f| f.hand))
             .or_else(|| heavy.tool.hand());
         let progress = if anchoring_sill {
             (heavy.sill_anchor_elapsed / SILL_ANCHOR_SECONDS).clamp(0.0, 1.0)
         } else if bolting_gantry {
             (heavy.pad_build_elapsed / SILL_ANCHOR_SECONDS).clamp(0.0, 1.0)
+        } else if anchoring_turret {
+            turret_obs.map_or(0.0, |t| t.progress)
         } else if foundry_busy {
             foundry_obs.map_or(0.0, |f| f.progress)
         } else {
@@ -3488,13 +3605,6 @@ impl SurfaceSortieState {
         } else {
             (false, 0.0)
         };
-        let rival_in_orbit = self.combat_enabled()
-            && self.pilots.iter().enumerate().any(|(seat, other_pilot)| {
-                !self.world.same_side(player, seat)
-                    && other_pilot.aboard_ship()
-                    && !self.world.ships[other_pilot.vehicle.0].dead
-                    && self.world.ships[other_pilot.vehicle.0].form == ShipForm::Ship
-            });
         Some(HeavyLaunchObservation {
             sled: sled_pose.position,
             sled_angle: sled_pose.angle,
@@ -3513,11 +3623,16 @@ impl SurfaceSortieState {
             core_on_gantry,
             core_position: core_pose.map(|p| (p.position, p.angle)),
             core_clamp,
-            clamping_core: !anchoring_sill && !bolting_gantry && heavy.tool.clamping_payload(),
+            clamping_core: !anchoring_sill
+                && !bolting_gantry
+                && !anchoring_turret
+                && heavy.tool.clamping_payload(),
             deploy_altitude: heavy.deploy_altitude,
             scratch_deploy_ready,
             crash_recovered: heavy.crash_recovered,
             foundry: foundry_obs,
+            canopy: canopy_obs,
+            turret: turret_obs,
             remaining,
             burning: heavy.burning,
             airborne: heavy.flight.is_some(),
@@ -3596,6 +3711,7 @@ impl SurfaceSortieState {
             .base_project(planet_index)
             .is_some_and(|project| self.base_operational_for(project, owner));
         let base_needs_minerals = self.base_needs_minerals_for(planet_index, owner);
+        let rival_in_orbit = self.rival_in_orbit_for(player);
         let pad_pose = self.heavy_pad_pose_for(player);
         let planet_frame = self.planet_frame(planet_index);
         let planet_body = self
@@ -3632,6 +3748,9 @@ impl SurfaceSortieState {
         let reset_foundry = |heavy: &mut HeavyLaunch| {
             if let Some(f) = heavy.foundry.as_mut() {
                 f.reset_work();
+            }
+            if let Some(t) = heavy.turret.as_mut() {
+                t.reset_work();
             }
         };
         let input = pilot.input;
@@ -4089,9 +4208,35 @@ impl SurfaceSortieState {
         }
         reset_pad_build(heavy);
 
+        // Ground-anchored anti-air defense turret bolting (`1.0 s`, `J / RB`
+        // grounded beside an upright unanchored turret resting on solid bedrock).
+        if let Some(ground) = planet_body
+            && let Some(turret) = heavy.turret.as_mut()
+            && !turret.anchored(&physics.world)
+            && turret.step_anchor(
+                physics,
+                body,
+                planet_index,
+                ground,
+                planet_frame,
+                heavy.ids.foundry,
+                allow_repair,
+                dt,
+            )
+        {
+            if let Some(f) = heavy.foundry.as_mut() {
+                f.reset_work();
+            }
+            heavy.tool.interrupt(false);
+            return;
+        }
+        if let Some(t) = heavy.turret.as_mut() {
+            t.reset_work();
+        }
+
         // Reusable Field Foundry: bedrock anchoring (`1.0 s`) and mass-conserving
         // induction smelting (`1.5 s`, consuming a real 75 kg ore boulder to cast
-        // a real physical structural part or dry heavy propellant tank).
+        // a real physical structural part, surface defense, or dry heavy tank).
         if heavy.foundry.is_some()
             && let Some((pad_origin, pad_up, pad_right)) = pad_pose
             && let Some(ground) = planet_body
@@ -4105,10 +4250,23 @@ impl SurfaceSortieState {
                     Some(pad_origin),
                     allow_repair,
                     base_needs_minerals,
+                    rival_in_orbit,
                 )
                 .filter(|&r| {
                     if r == super::foundry::FoundryRecipe::MineralIngot {
                         base_operational && base_needs_minerals
+                    } else if matches!(
+                        r,
+                        super::foundry::FoundryRecipe::FoundryCanopy
+                            | super::foundry::FoundryRecipe::DefenseTurret
+                    ) {
+                        allow_repair
+                            && !heavy.recipe_part_exists(
+                                &physics.world,
+                                Some(pad_origin),
+                                r,
+                                allow_repair,
+                            )
                     } else {
                         !heavy.recipe_part_exists(&physics.world, Some(pad_origin), r, allow_repair)
                     }
@@ -4247,6 +4405,70 @@ impl SurfaceSortieState {
                             planet_frame,
                         ) {
                             heavy.starship_core = Some(core);
+                        }
+                    }
+                    super::foundry::FoundryRecipe::FoundryCanopy => {
+                        let canopy_joint = JointId::new(ids.foundry_canopy, JointRole::PRIMARY);
+                        if heavy.canopy.is_some() {
+                            let _ = physics.world.remove_connection(canopy_joint);
+                            physics.world.remove_entity(ids.foundry_canopy);
+                            terrain_wood.remove(&ids.foundry_canopy);
+                            heavy.canopy = None;
+                        }
+                        if let Some(canopy_body) = insert_gantry_part_into(
+                            &mut physics.world,
+                            terrain_wood,
+                            ids.foundry_canopy,
+                            defense::CANOPY_HALF,
+                            SCRATCH_GANTRY_PART_MASS,
+                            0.65,
+                            req.position,
+                            req.angle,
+                            planet_frame,
+                        ) && let Some(foundry) = heavy.foundry.as_ref()
+                            && let Some(hearth_pose) =
+                                physics.world.motion(foundry.hearth.timber.body)
+                        {
+                            let _ = physics.world.insert_connection(
+                                canopy_joint,
+                                ConnectionSpec {
+                                    root_body: foundry.hearth.timber.body,
+                                    body: canopy_body.body,
+                                    root: hearth_pose.position
+                                        + pad_up * super::foundry::FOUNDRY_HALF.y,
+                                    axis: pad_up,
+                                    connection: Connection::new(HULL, Beam::new(1.20, 1.20, 0.45))
+                                        .expect("valid foundry canopy stanchion beam"),
+                                    bends: false,
+                                },
+                            );
+                            heavy.canopy =
+                                Some(defense::FoundryCanopy::new(canopy_body, canopy_joint));
+                            heavy.canopy_casts = heavy.canopy_casts.saturating_add(1);
+                        }
+                    }
+                    super::foundry::FoundryRecipe::DefenseTurret => {
+                        let turret_pin = JointId::new(ids.defense_turret, JointRole::PRIMARY);
+                        if heavy.turret.is_some() {
+                            let _ = physics.world.remove_connection(turret_pin);
+                            physics.world.remove_entity(ids.defense_turret);
+                            terrain_wood.remove(&ids.defense_turret);
+                            heavy.turret = None;
+                        }
+                        if let Some(turret_body) = insert_gantry_part_into(
+                            &mut physics.world,
+                            terrain_wood,
+                            ids.defense_turret,
+                            defense::TURRET_HALF,
+                            SCRATCH_GANTRY_PART_MASS,
+                            0.85,
+                            req.position,
+                            req.angle,
+                            planet_frame,
+                        ) {
+                            heavy.turret =
+                                Some(defense::DefenseTurret::new(turret_body, turret_pin));
+                            heavy.turret_casts = heavy.turret_casts.saturating_add(1);
                         }
                     }
                     super::foundry::FoundryRecipe::MineralIngot => {

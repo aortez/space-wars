@@ -96,6 +96,14 @@ pub(crate) fn render_loose(
             );
             continue;
         }
+        // Skip bodies drawn with dedicated armored geometry in `draw_heavy_launch`.
+        if state.terrain.heavy_launches.iter().any(|h| {
+            wood.body.entity == h.ids.foundry_canopy
+                || wood.body.entity == h.ids.defense_turret
+                || wood.body.entity == h.ids.starship_core
+        }) {
+            continue;
+        }
         // Render any Field Foundry steel hearth slab distinctly from timber.
         if let Some(foundry) = state.terrain.heavy_launches.iter().find_map(|h| {
             h.foundry

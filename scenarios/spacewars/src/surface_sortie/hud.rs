@@ -215,10 +215,23 @@ impl SurfaceSortieState {
             && let Some(pad) = observation.heavy_launch
             && self.awaiting_scratch_launch(player)
         {
-            if pad.rival_in_orbit {
-                "RIVAL IN ORBIT".into()
-            } else {
-                "Launch pad active".into()
+            let defense_tag = match (pad.canopy, pad.turret.filter(|t| t.anchored)) {
+                (Some(c), Some(_)) => {
+                    let pct = (c.health / c.max_health.max(1.0) * 100.0).round() as u32;
+                    Some(format!("Canopy {pct}% · Turret armed"))
+                }
+                (Some(c), None) => {
+                    let pct = (c.health / c.max_health.max(1.0) * 100.0).round() as u32;
+                    Some(format!("Canopy {pct}%"))
+                }
+                (None, Some(_)) => Some("Turret armed".into()),
+                (None, None) => None,
+            };
+            match (pad.rival_in_orbit, defense_tag) {
+                (true, Some(tag)) => format!("RIVAL IN ORBIT · {tag}"),
+                (true, None) => "RIVAL IN ORBIT".into(),
+                (false, Some(tag)) => tag,
+                (false, None) => "Launch pad active".into(),
             }
         } else if ship.dead || ship.form == ShipForm::EscapePod {
             "Ship lost".into()
@@ -1066,6 +1079,8 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
     if pad.hand.is_some() {
         let title = if pad.foundry.is_some_and(|f| f.anchoring) {
             "Anchoring field foundry".to_string()
+        } else if pad.turret.is_some_and(|t| t.anchoring) {
+            "Anchoring defense turret".to_string()
         } else if let Some(recipe) = pad
             .foundry
             .filter(|f| f.smelting)
@@ -1135,6 +1150,12 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
                 "Hop to right sill behind crawler sled · hold RB / J for 1 s",
             );
         }
+        if combat && pad.turret.is_some_and(|t| !t.anchored) {
+            return HudPrompt::new(
+                format!("{tag}Deploy defense turret"),
+                "Carry 72 kg turret onto bedrock left of foundry · hold RB / J for 1 s",
+            );
+        }
         if let Some(f) = pad.foundry
             && let Some(recipe) = f.active_recipe
             && f.ore_ready
@@ -1148,10 +1169,15 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
                     ),
                 );
             }
+            let suffix = if combat {
+                " · Y / T cycles recipe"
+            } else {
+                ""
+            };
             return HudPrompt::new(
                 format!("{tag}Smelt {}", recipe.short_label()),
                 format!(
-                    "Stand beside hearth for {} · hold RB / J for 1.5 s (75 kg ORE)",
+                    "Stand beside hearth for {} · hold RB / J for 1.5 s (75 kg ORE){suffix}",
                     recipe.label()
                 ),
             );
@@ -1171,6 +1197,8 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
                         && pad.tank.fuel >= pad.tank.capacity - 1e-4
                         && !pad.core_cast
                 }
+                FoundryRecipe::FoundryCanopy => combat && pad.canopy.is_none(),
+                FoundryRecipe::DefenseTurret => combat && pad.turret.is_none(),
                 FoundryRecipe::MineralIngot => false,
             })
         {

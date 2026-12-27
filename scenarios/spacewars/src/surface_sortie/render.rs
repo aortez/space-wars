@@ -1275,6 +1275,34 @@ fn draw_heavy_launch(
             back.disc(target, 0.11, RenderColor::rgba(1.0, 0.78, 0.20, 0.35));
             back.disc(target, 0.05, ORANGE);
         }
+        // Background twin steel A-frame stanchions supporting the overhead
+        // FoundryCanopy blast roof (drawn behind the pilot and cast hardware).
+        if let Some(c) = pad.canopy
+            && c.anchored
+        {
+            let c_right = Vec2::from_radians(c.angle);
+            let c_up = Vec2::new(-c_right.y, c_right.x);
+            let c_half = super::heavy_launch::defense::CANOPY_HALF;
+            let stanchion_col = RenderColor::rgb(0.20, 0.25, 0.31);
+            let brace_col = RenderColor::rgb(0.32, 0.39, 0.46);
+            let strut =
+                |layer: &mut Layer<'_>, a: Vec2, b: Vec2, width: f32, color: RenderColor| {
+                    let d = b - a;
+                    let len = d.length();
+                    if len > 1e-4 {
+                        let n = Vec2::new(-d.y, d.x) * (width * 0.5 / len);
+                        layer.polygon(&[a - n, b - n, b + n, a + n], color);
+                    }
+                };
+            for s in [-1.0_f32, 1.0] {
+                let foot = f_pt(s * 0.76, 0.10);
+                let top = c.position + c_right * (s * 0.84) - c_up * c_half.y;
+                let inner_brace = c.position + c_right * (s * 0.42) - c_up * c_half.y;
+                let knee = foot + (top - foot) * 0.68;
+                strut(&mut back, foot, top, 0.11, stanchion_col);
+                strut(&mut back, knee, inner_brace, 0.07, brace_col);
+            }
+        }
     }
     let mut layer = Layer(frame, 6);
     let band = |layer: &mut Layer<'_>, a: Vec2, b: Vec2, width: f32, color: RenderColor| {
@@ -1501,6 +1529,201 @@ fn draw_heavy_launch(
             0.035,
             if pad.harnessed { CYAN } else { seat_color },
         );
+    }
+
+    // Armored FoundryCanopy overhead blast roof (2.20 m × 0.22 m solid steel
+    // shield with sloped upper bevels, seat-colored trim, impact flash, and
+    // armor health bar when damaged).
+    if let Some(c) = pad.canopy {
+        let c_half = super::heavy_launch::defense::CANOPY_HALF;
+        let c_right = Vec2::from_radians(c.angle);
+        let c_up = Vec2::new(-c_right.y, c_right.x);
+        let cp = |x: f32, y: f32| c.position + c_right * x + c_up * y;
+        let body_col = if c.hit_flash > 0.05 {
+            RenderColor::rgb(0.95, 0.80, 0.55)
+        } else {
+            RenderColor::rgb(0.24, 0.30, 0.36)
+        };
+        // Sloped overhead blast shield polygon.
+        layer.polygon(
+            &[
+                cp(-c_half.x, -c_half.y),
+                cp(c_half.x, -c_half.y),
+                cp(c_half.x * 0.90, c_half.y),
+                cp(-c_half.x * 0.90, c_half.y),
+            ],
+            body_col,
+        );
+        // Reinforced upper blast plate & seat-accented trim strip.
+        layer.polygon(
+            &[
+                cp(-c_half.x * 0.86, 0.0),
+                cp(c_half.x * 0.86, 0.0),
+                cp(c_half.x * 0.78, c_half.y + 0.04),
+                cp(-c_half.x * 0.78, c_half.y + 0.04),
+            ],
+            RenderColor::rgb(0.36, 0.43, 0.50),
+        );
+        band(
+            &mut layer,
+            cp(-c_half.x + 0.04, -c_half.y + 0.03),
+            cp(c_half.x - 0.04, -c_half.y + 0.03),
+            0.045,
+            seat_color,
+        );
+        for rx in [-0.72_f32, -0.24, 0.24, 0.72] {
+            layer.disc(cp(rx, -0.02), 0.035, workshop::BRASS);
+        }
+        if c.health < c.max_health - 0.5 {
+            let frac = (c.health / c.max_health.max(1.0)).clamp(0.0, 1.0);
+            let bar_w = 1.40;
+            let bar_y = c_half.y + 0.24;
+            band(
+                &mut layer,
+                cp(-bar_w * 0.5, bar_y),
+                cp(bar_w * 0.5, bar_y),
+                0.08,
+                RenderColor::rgb(0.09, 0.12, 0.16),
+            );
+            let bar_col = if frac > 0.55 {
+                RenderColor::rgb(0.30, 0.90, 0.48)
+            } else if frac > 0.25 {
+                ORANGE
+            } else {
+                RenderColor::rgb(0.95, 0.25, 0.20)
+            };
+            band(
+                &mut layer,
+                cp(-bar_w * 0.5, bar_y),
+                cp(-bar_w * 0.5 + bar_w * frac, bar_y),
+                0.06,
+                bar_col,
+            );
+        }
+    }
+
+    // Ground-anchored anti-air DefenseTurret (armored pedestal, dome housing,
+    // rotating 0.90 m steel cannon barrel, live target-lock indicator, muzzle
+    // flash cone, bedrock HULL anchor bolt, and armor bar when damaged).
+    if let Some(t) = pad.turret {
+        let t_half = super::heavy_launch::defense::TURRET_HALF;
+        let t_right = Vec2::from_radians(t.angle);
+        let t_up = Vec2::new(-t_right.y, t_right.x);
+        let tp = |x: f32, y: f32| t.position + t_right * x + t_up * y;
+        let aim_dir = Vec2::from_radians(t.aim_angle).normalized();
+        let barrel_pivot = tp(0.0, 0.04);
+        let barrel_tip =
+            barrel_pivot + aim_dir * super::heavy_launch::defense::TURRET_BARREL_LENGTH;
+        // Heavy steel cannon barrel & muzzle brake.
+        band(
+            &mut layer,
+            barrel_pivot,
+            barrel_tip,
+            0.10,
+            RenderColor::rgb(0.32, 0.38, 0.45),
+        );
+        band(
+            &mut layer,
+            barrel_pivot + aim_dir * 0.25,
+            barrel_tip - aim_dir * 0.08,
+            0.055,
+            RenderColor::rgb(0.56, 0.64, 0.72),
+        );
+        band(
+            &mut layer,
+            barrel_tip - aim_dir * 0.10,
+            barrel_tip + aim_dir * 0.04,
+            0.14,
+            workshop::STEEL,
+        );
+        // Muzzle flash plume when firing a live ground cannon round.
+        if t.muzzle_flash > 0.05 {
+            let perp = Vec2::new(-aim_dir.y, aim_dir.x);
+            let flash_len = 0.55 + 0.50 * t.muzzle_flash;
+            let flash_w = 0.22 * t.muzzle_flash;
+            layer.polygon(
+                &[
+                    barrel_tip - perp * flash_w,
+                    barrel_tip + perp * flash_w,
+                    barrel_tip + aim_dir * flash_len,
+                ],
+                ORANGE,
+            );
+            layer.disc(barrel_tip + aim_dir * 0.14, 0.14 * t.muzzle_flash, LIGHT);
+        }
+        // Armored pedestal base & beveled dome turret housing.
+        let hull_col = if t.hit_flash > 0.05 {
+            RenderColor::rgb(0.95, 0.80, 0.55)
+        } else {
+            RenderColor::rgb(0.22, 0.28, 0.34)
+        };
+        layer.polygon(
+            &[
+                tp(-t_half.x, -t_half.y),
+                tp(t_half.x, -t_half.y),
+                tp(t_half.x * 0.82, 0.0),
+                tp(-t_half.x * 0.82, 0.0),
+            ],
+            hull_col,
+        );
+        layer.polygon(
+            &[
+                tp(-t_half.x * 0.78, -0.02),
+                tp(t_half.x * 0.78, -0.02),
+                tp(t_half.x * 0.52, t_half.y),
+                tp(-t_half.x * 0.52, t_half.y),
+            ],
+            RenderColor::rgb(0.32, 0.39, 0.46),
+        );
+        band(
+            &mut layer,
+            tp(-t_half.x + 0.03, -t_half.y + 0.05),
+            tp(t_half.x - 0.03, -t_half.y + 0.05),
+            0.05,
+            seat_color,
+        );
+        // Status & target-lock optic diode on dome center.
+        let optic_col = if !t.anchored {
+            RenderColor::rgb(0.42, 0.46, 0.52)
+        } else if t.target_locked {
+            RenderColor::rgb(1.0, 0.32, 0.18)
+        } else {
+            CYAN
+        };
+        layer.disc(barrel_pivot, 0.075, optic_col);
+        if let Some(pin) = t.pin {
+            layer.disc(pin, 0.07, LIGHT);
+            layer.disc(pin, 0.05, ORANGE);
+        } else if let Some(target) = t.anchor_target {
+            layer.disc(target, 0.12, RenderColor::rgba(1.0, 0.78, 0.20, 0.32));
+            layer.disc(target, 0.05, ORANGE);
+        }
+        if t.health < t.max_health - 0.5 {
+            let frac = (t.health / t.max_health.max(1.0)).clamp(0.0, 1.0);
+            let bar_w = 0.76;
+            let bar_y = t_half.y + 0.28;
+            band(
+                &mut layer,
+                tp(-bar_w * 0.5, bar_y),
+                tp(bar_w * 0.5, bar_y),
+                0.07,
+                RenderColor::rgb(0.09, 0.12, 0.16),
+            );
+            let bar_col = if frac > 0.55 {
+                RenderColor::rgb(0.30, 0.90, 0.48)
+            } else if frac > 0.25 {
+                ORANGE
+            } else {
+                RenderColor::rgb(0.95, 0.25, 0.20)
+            };
+            band(
+                &mut layer,
+                tp(-bar_w * 0.5, bar_y),
+                tp(-bar_w * 0.5 + bar_w * frac, bar_y),
+                0.05,
+                bar_col,
+            );
+        }
     }
 
     if let Some((root, angle)) = pad.clamp {

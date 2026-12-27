@@ -226,6 +226,20 @@ impl IsruRescueLauncher {
             return Some(out);
         }
 
+        if suit
+            .support
+            .is_some_and(|s| s.collider.entity == ids.foundry_canopy)
+        {
+            let mut out = SurfaceSortieAction {
+                horizontal: 0.62,
+                ..Default::default()
+            }
+            .with_launch(owner, false, false)
+            .to_vec();
+            out.push(SurfaceMiningAction::default().encode(owner));
+            return Some(out);
+        }
+
         let pack_action = |action: SurfaceSortieAction, tool: bool, mine: SurfaceMiningAction| {
             let mut out = action.with_launch(owner, tool, false).to_vec();
             out.push(mine.encode(owner));
@@ -650,13 +664,17 @@ impl IsruRescueLauncher {
                 }
 
                 let err = approach_x - here.x;
-                if err.abs() > 0.14 {
-                    let step_up = obs.foundry.is_some()
-                        && (here.y < tank_loc.y - 0.20 + half_h
-                            || (here.x < -6.25 && err > 0.0 && here.y < SILL_TOP + half_h + 0.18)
-                            || (here.x > -4.85
-                                && here.x < -4.15
-                                && here.y < SILL_TOP + half_h + 0.18));
+                if err.abs() > 0.14 || (obs.canopy.is_some() && !suit.grounded() && vy < -2.2) {
+                    let brake_landing = obs.canopy.is_some() && !suit.grounded() && vy < -2.2;
+                    let step_up = brake_landing
+                        || (obs.foundry.is_some()
+                            && (here.y < tank_loc.y - 0.20 + half_h
+                                || (here.x < -6.25
+                                    && err > 0.0
+                                    && here.y < SILL_TOP + half_h + 0.18)
+                                || (here.x > -4.85
+                                    && here.x < -4.15
+                                    && here.y < SILL_TOP + half_h + 0.18)));
                     return Some(pack_action(
                         SurfaceSortieAction {
                             horizontal: (err * 2.2).clamp(-0.48, 0.48),
@@ -727,11 +745,19 @@ impl IsruRescueLauncher {
                 // Stand ~0.78 m right of the target exposed golden ORE cell so
                 // the surgical radius = 0 beam shoots steeply (~50 deg) straight
                 // into the ORE top face without grazing intermediate ROCK.
-                let stand_x = if obs.foundry.is_some() {
-                    (ore_loc.x + 0.78).clamp(-10.8, -6.55)
+                let min_stand = if obs.turret.is_some() { -15.5 } else { -10.8 };
+                let mut stand_x = if obs.foundry.is_some() {
+                    (ore_loc.x + 0.78).clamp(min_stand, -6.55)
                 } else {
                     (ore_loc.x + 0.78).clamp(-8.2, -4.65)
                 };
+                if let Some(t) = obs.turret {
+                    let td = t.position - pad_origin;
+                    let t_x = td.dot(pad_right);
+                    if (stand_x - t_x).abs() < 0.72 {
+                        stand_x = (t_x - 0.82).clamp(-10.8, -7.45);
+                    }
+                }
                 if on_gantry || (here.x > -3.55 && here.y > gantry_top) {
                     if suit.grounded() && energy < 0.70 {
                         return Some(neutral());
@@ -791,12 +817,25 @@ impl IsruRescueLauncher {
                         && here.x > -4.85
                         && here.x < -4.15
                         && here.y < SILL_TOP + half_h + 0.18;
+                    let over_turret = !suit
+                        .support
+                        .is_some_and(|s| s.collider.entity == ids.defense_turret)
+                        && err.abs() > 0.55
+                        && obs.turret.is_some_and(|t| {
+                            let td = t.position - pad_origin;
+                            let t_loc = Vec2::new(td.dot(pad_right), td.dot(pad_up));
+                            (t_loc.x - here.x) * err > -0.20
+                                && (here.x - t_loc.x).abs() < 0.68
+                                && here.y < t_loc.y + 0.45 + half_h
+                        });
                     let brake_landing = !suit.grounded() && vy < -2.2;
                     return Some(pack_action(
                         SurfaceSortieAction {
                             horizontal: (err * 2.0).clamp(-0.55, 0.55),
-                            primary_held: self
-                                .jump_if(hop_out || foundry_gap || brake_landing, suit.grounded()),
+                            primary_held: self.jump_if(
+                                hop_out || foundry_gap || over_turret || brake_landing,
+                                suit.grounded(),
+                            ),
                             ..Default::default()
                         },
                         false,
@@ -1087,6 +1126,18 @@ impl IsruRescueLauncher {
                 }
                 if !suit.grounded() || signed_dx > 0.62 || need_climb {
                     let brake_landing = !suit.grounded() && vy < -2.2;
+                    let err = (boulder_loc.x + 0.44 * approach_dir) - here.x;
+                    let over_turret = !suit
+                        .support
+                        .is_some_and(|s| s.collider.entity == ids.defense_turret)
+                        && err.abs() > 0.55
+                        && obs.turret.is_some_and(|t| {
+                            let td = t.position - pad_origin;
+                            let t_loc = Vec2::new(td.dot(pad_right), td.dot(pad_up));
+                            (t_loc.x - here.x) * err > -0.20
+                                && (here.x - t_loc.x).abs() < 0.68
+                                && here.y < t_loc.y + 0.45 + half_h
+                        });
                     let climbing_out = if obs.foundry.is_some() {
                         deep_below && here.y < boulder_loc.y + half_h - 0.20
                     } else {
@@ -1097,7 +1148,6 @@ impl IsruRescueLauncher {
                     } else {
                         need_climb
                     };
-                    let err = (boulder_loc.x + 0.44 * approach_dir) - here.x;
                     return Some(pack_action(
                         SurfaceSortieAction {
                             horizontal: if climbing_out {
@@ -1105,8 +1155,10 @@ impl IsruRescueLauncher {
                             } else {
                                 (err * 2.2).clamp(-0.50, 0.50)
                             },
-                            primary_held: self
-                                .jump_if(lift_target || brake_landing, suit.grounded()),
+                            primary_held: self.jump_if(
+                                lift_target || over_turret || brake_landing,
+                                suit.grounded(),
+                            ),
                             ..Default::default()
                         },
                         false,
@@ -1547,16 +1599,17 @@ impl IsruRescueLauncher {
         } else {
             // Plan the multi-hop Carry destination ONCE while grounded so crossing
             // a staging threshold in mid-air never teleports the goal mid-flight.
+            let has_canopy = heavy.canopy.is_some();
             let hop = self.carry.get_or_insert_with(|| {
-                let foundry_tank_to_deck = !is_ore_load && here.x < -4.35;
+                let foundry_tank_to_deck = !is_ore_load && !has_canopy && here.x < -4.35;
                 let deep_quarry_pit = is_ore_load
                     && (here.x < -8.60
                         || (state.combat_enabled()
                             && here.x < -7.50
                             && here.y < surface_y(here.x) - 1.5));
                 let distant_ore = is_ore_load && !deep_quarry_pit && here.x < -6.65;
-                let foundry_ore_to_sill =
-                    is_ore_load && !deep_quarry_pit && !distant_ore && here.x < -4.35;
+                let foundry_to_sill = (!is_ore_load && has_canopy && here.x < -4.35)
+                    || (is_ore_load && !deep_quarry_pit && !distant_ore && here.x < -4.35);
                 if foundry_tank_to_deck {
                     // Direct 1-hop Carry from FOUNDRY onto the left bay of
                     // GANTRY_DECK (`-2.65 m`): stays well left of the `-3.38 m`
@@ -1630,10 +1683,11 @@ impl IsruRescueLauncher {
                         clear_at_height: false,
                         cleared: false,
                     }
-                } else if foundry_ore_to_sill {
+                } else if foundry_to_sill {
                     // Stage 2 arc across the 34 cm foundry-to-sill gap onto
                     // `LEFT_SILL` (`-3.75 m`) so the final lift onto `GANTRY_DECK`
-                    // runs effortlessly within one jetpack tank.
+                    // runs effortlessly within one jetpack tank and completely
+                    // outside any overhead `FoundryCanopy` eaves (`x = -4.15 m`).
                     let in_gap = here.y < SILL_TOP + half_h - 0.10;
                     CarryHop {
                         carry: if in_gap {
@@ -1648,6 +1702,22 @@ impl IsruRescueLauncher {
                         to_deck: false,
                         clear_at_height: in_gap,
                         cleared: !in_gap,
+                    }
+                } else if !is_ore_load && has_canopy {
+                    // Lift from `LEFT_SILL` onto the safe left bay of
+                    // `GANTRY_DECK` (`-2.45 m`) well short of the `-0.28 m`
+                    // right cliff, then walk smoothly rightward to `-0.70 m`.
+                    let tx: f32 = -2.45;
+                    let launch_x: f32 = -4.05;
+                    CarryHop {
+                        carry: Carry::over_ledge((launch_x - tx).min(-1.0)),
+                        target_x: tx,
+                        base_y: gantry_top + half_h,
+                        lip_x: GANTRY_LEFT_EDGE_X + 0.15,
+                        lip_boost: 0.72,
+                        to_deck: true,
+                        clear_at_height: true,
+                        cleared: false,
                     }
                 } else {
                     let tx =
@@ -1817,7 +1887,8 @@ fn ground_ore_boulder(state: &SurfaceSortieState, player: usize) -> Option<(Loos
             let loc = Vec2::new(d.dot(pad_right), d.dot(pad_up));
             let on_deck = (-3.42..=-0.30).contains(&loc.x)
                 && (gantry_top + 0.10..=gantry_top + 0.72).contains(&loc.y);
-            (!on_deck && loc.x >= -12.5).then_some((piece, loc))
+            let min_x = if heavy.turret.is_some() { -17.0 } else { -12.5 };
+            (!on_deck && loc.x >= min_x).then_some((piece, loc))
         })
         // Pick the rightmost ground boulder so the pilot always approaches from
         // the open right quarry bench without stepping over another boulder.

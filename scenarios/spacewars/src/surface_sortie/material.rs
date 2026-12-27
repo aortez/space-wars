@@ -477,6 +477,28 @@ impl SurfaceSortieState {
     pub(super) fn update_mining(&mut self) {
         for player in 0..self.player_count() {
             let snapshot = self.spaceling_snapshot(player);
+            let at_foundry = self.combat_enabled()
+                && snapshot.is_some_and(|suit| {
+                    suit.grounded()
+                        && self.world.terrain.heavy_launch(player).is_some_and(|h| {
+                            let support_id = suit.support.map(|s| s.collider.entity);
+                            let on_hearth_or_sill = support_id == Some(h.ids.foundry)
+                                || support_id == Some(h.ids.left_sill);
+                            on_hearth_or_sill
+                                && h.foundry.as_ref().is_some_and(|f| {
+                                    f.anchored(&self.world.physics.world)
+                                        && self
+                                            .world
+                                            .physics
+                                            .world
+                                            .motion(f.hearth.timber.body)
+                                            .is_some_and(|m| {
+                                                suit.motion.position.distance_to(m.position)
+                                                    <= super::foundry::FOUNDRY_REACH_RANGE
+                                            })
+                                })
+                        })
+                });
             let pilot = &self.pilots[player];
             let Some(mining) = &mut self.mining else {
                 return;
@@ -484,14 +506,23 @@ impl SurfaceSortieState {
             let seat = &mut mining.seats[player];
             seat.beam = None;
             seat.cooldown = seat.cooldown.saturating_sub(1);
+            let mut cycled_foundry = false;
             if snapshot.is_none() || !pilot.controls_armed {
                 seat.armed = false;
             } else if !seat.armed {
                 seat.armed = !seat.input.held && !seat.input.cycle;
             } else if seat.input.cycle && !seat.previous_cycle {
-                seat.tool = (seat.tool + 1) % CUT_RADII.len();
+                if at_foundry && !seat.input.held {
+                    cycled_foundry = true;
+                } else {
+                    seat.tool = (seat.tool + 1) % CUT_RADII.len();
+                }
             }
             seat.previous_cycle = seat.input.cycle;
+            if cycled_foundry {
+                let _ = self.cycle_foundry_recipe_for(player);
+                continue;
+            }
             let Some(snapshot) = snapshot.filter(|_| seat.armed) else {
                 continue;
             };

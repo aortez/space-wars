@@ -342,10 +342,19 @@ impl RendezvousLauncher {
                     let rel_pos = booster_motion.position - planet_center;
                     let rel_vel = booster_motion.linear_velocity - planet_vel;
                     let apogee = kepler_apogee_radius(rel_pos, rel_vel, mu);
-                    let target_apogee_r = planet.radius + obs.deploy_altitude + 24.0;
+                    let thick_atmo = obs.deploy_altitude > 45.0;
+                    let target_apogee_r =
+                        planet.radius + obs.deploy_altitude + if thick_atmo { 30.0 } else { 24.0 };
+                    let min_cutoff_height = if thick_atmo {
+                        obs.deploy_altitude * 0.70
+                    } else {
+                        14.0
+                    };
                     let fuel_spent = obs.airborne && self.burn_ticks > 2 && !obs.burning;
                     if fuel_spent
-                        || (obs.airborne && obs.height >= 14.0 && apogee >= target_apogee_r)
+                        || (obs.airborne
+                            && obs.height >= min_cutoff_height
+                            && apogee >= target_apogee_r)
                     {
                         self.stage = RendezvousStage::Coast;
                         return Some(neutral());

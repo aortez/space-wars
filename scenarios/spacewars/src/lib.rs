@@ -693,6 +693,9 @@ pub struct DebrisState {
     blast: Option<Blast>,
     /// The tank that fired this shell, if it is a tank's round.
     tank_round: Option<tanks::TankRound>,
+    /// True when fired by a Field-Foundry-forged anti-air `DefenseTurret`
+    /// (shares Spacewars ground-cannon caliber, mass, gravity, and HE blast).
+    pub(crate) turret_round: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1609,6 +1612,7 @@ impl SpacewarsScenario {
         let guard_time = guards_started.elapsed();
         let fired_from = state.debris.len();
         let fired = state.fire_tanks();
+        surface_sortie::heavy_launch::defense::step_surface_defenses(state);
         let rounds = &mut state.debris[fired_from..];
         state
             .physics
@@ -1736,6 +1740,7 @@ impl SpacewarsScenario {
 
         terrain::queue_cannon_hits(state);
         shots::settle(state, surface_pilots, shots, dt);
+        surface_sortie::heavy_launch::defense::apply_surface_defense_damage(state);
         surface_sortie::match_rules::apply_blasts(state, surface_pilots);
         let contacts = state
             .physics
@@ -3114,8 +3119,8 @@ fn apply_world_gravity_with_pilots(
     }
     let debris_responds = tick.is_multiple_of(ASTEROID_GRAVITY_FRAME_MODULUS);
     gravity_participants.extend(debris.iter().filter(|debris| !debris.dead).map(|debris| {
-        // A tank's round falls as the tank that fired it does, every tick.
-        let scale = if debris.tank_round.is_some() {
+        // A tank's or turret's round falls under full planetary gravity every tick.
+        let scale = if debris.is_ground_round() {
             1.0
         } else if debris_responds {
             ASTEROID_GRAVITY_SCALE
@@ -4119,11 +4124,11 @@ fn spawn_debris_breakup_fragments(state: &mut SpacewarsState) {
     let mut fragments = Vec::new();
 
     for (debris_index, debris) in state.debris.iter_mut().enumerate() {
-        // A tank's round leaves no wreck, however it ends.
+        // A tank's or turret's round leaves no wreck, however it ends.
         if !debris.dead
             || debris.fragmented
             || debris.kind == DebrisKind::Fragment
-            || debris.tank_round.is_some()
+            || debris.is_ground_round()
         {
             continue;
         }
@@ -5474,6 +5479,7 @@ impl DebrisState {
             shot: false,
             blast: None,
             tank_round: None,
+            turret_round: false,
         }
     }
 
@@ -5530,6 +5536,39 @@ impl DebrisState {
         shell.blast = Some(cannon::BLAST);
         shell.tank_round = Some(round);
         shell
+    }
+
+    /// A ground-cannon anti-air round fired by a Field-Foundry-forged
+    /// [`DefenseTurret`](surface_sortie::heavy_launch::defense::DefenseTurret):
+    /// uses the exact Spacewars ground-cannon caliber, mass, and HE blast while
+    /// attributing hits and kills directly to `owner_id`.
+    pub(crate) fn new_turret_round(
+        owner_id: usize,
+        spawn_tick: u64,
+        position: Vec2,
+        velocity: Vec2,
+    ) -> Self {
+        let mut shell = Self::new(
+            DebrisKind::Shell,
+            position,
+            velocity,
+            cannon::ROUND_RADIUS,
+            0.0,
+            Color::rgb(0.95, 0.72, 0.25),
+        );
+        shell.omega = CANNON_SHELL_OMEGA;
+        shell.life = 1.0;
+        shell.life_max = 1.0;
+        shell.owner_id = Some(owner_id);
+        shell.spawn_tick = spawn_tick;
+        shell.inertial_mass = Some(cannon::ROUND_MASS);
+        shell.blast = Some(cannon::BLAST);
+        shell.turret_round = true;
+        shell
+    }
+
+    pub(crate) fn is_ground_round(&self) -> bool {
+        self.tank_round.is_some() || self.turret_round
     }
 
     /// This piece's identity, which no other piece in its world takes. None
@@ -6872,8 +6911,8 @@ fn draw_debris(frame: &mut RenderFrame, debris: &DebrisState) {
     }
 
     if debris.kind == DebrisKind::Shell {
-        if debris.tank_round.is_some() {
-            // A tank's round looks like a shell of its own size.
+        if debris.is_ground_round() {
+            // A ground cannon round looks like a shell of its own caliber.
             let scale = cannon::ROUND_RADIUS / CANNON_SHELL_RADIUS;
             let transform = Transform2 {
                 translation: debris.position,
@@ -6949,7 +6988,7 @@ fn render_debris_mark(frame: &mut RenderFrame, debris: &DebrisState) {
     let radius = match debris.kind {
         DebrisKind::Asteroid => debris.radius.max(2.0),
         DebrisKind::Fragment => debris.radius.max(1.25),
-        DebrisKind::Shell if debris.tank_round.is_some() => cannon::ROUND_RADIUS,
+        DebrisKind::Shell if debris.is_ground_round() => cannon::ROUND_RADIUS,
         DebrisKind::Shell => 1.5,
     };
     frame.push_primitive(
