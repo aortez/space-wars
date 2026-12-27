@@ -6,6 +6,7 @@
 
 pub mod atmosphere;
 pub mod bases;
+mod climate;
 mod contact_charges;
 pub mod guard_fixture;
 pub mod integrity;

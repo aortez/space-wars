@@ -2710,10 +2710,54 @@ into Spacewars by `scenarios/spacewars/src/planetary_water/`.
   spawns, bot landing-site discovery, and ship rebuild search skip wet arcs and
   hatches.
 - **Explicit boundaries:** Single-valued polar `r(θ)` covers open-sky oceans,
-  lakes, and craters (not pressurized underground caves/tunnels). Water remains
-  pure liquid in `#1044`; atmosphere/evaporation/ice coupling defers to
-  `#430`–`#435`. All planets obey Spacewars' `SURFACE_GRAVITY` (`18 m/s²`)
-  meter/tonne/second world scale.
+  lakes, and craters. Pressurized caves and solid ice are outside this model.
+  All planets obey Spacewars' `SURFACE_GRAVITY` (`18 m/s²`) meter/tonne/second
+  world scale.
+
+### Lake evaporation (#1147)
+
+A material match enables evaporation after seeding the lakes and air.
+[Climate](../../scenarios/spacewars/src/climate.rs) assigns each planet
+the same temperature and background moisture model used by plants.
+The choice applies even when vegetation is off. Airless planets, matches
+with atmospheres off and the standalone water fixture keep their liquid.
+
+Four times per simulated second, [the host](../../scenarios/spacewars/src/planetary_water/evaporation.rs)
+checks each wet column at its current position. The outward direction
+and the direction to the sun give the angle of illumination. This is a
+day/night estimate. It ignores shadows from terrain and passing objects.
+The host samples the lake's own atmospheric shell, even if two shells
+overlap. Warm water evaporates slowly overnight. Transfer stops at or
+below 0 °C. The water still behaves as liquid for swimming and collisions.
+
+The rate is tuned for a ten-minute match. It starts at 0.05 m/s at 40 °C
+and scales with warmth, sunlight, dryness, air density and the fraction of
+unused vapor capacity. Each planet can hold the liquid equivalent of 7.5%
+of its atmospheric cross section scaled by its surface density relative
+to thick air. Vapor stays on the source planet. It has no effect on drag
+and does not yet return as rain.
+
+The solver transfers the annular area of each slice, capped by available
+liquid and room in the air. The ledger counts surface water, droplets
+and vapor in liquid-equivalent m². The transfer leaves external additions
+and removals unchanged. Runtime status reports `planetary_water_surface`,
+`planetary_water_droplets`, `planetary_water_vapor` and their combined
+`planetary_water_volume`.
+
+In seed 18, a single lake starts with 462.7 m² of liquid under thin air.
+After four simulated minutes, the Arid copy holds 305.0 m² in the lake
+and 157.7 m² as vapor. The Humid copy holds 428.1 m² in the lake and
+34.6 m² as vapor. Both runs use the same beach, orbit and sun. At every
+one-second sample the combined amount stays within 0.000001 m² of the
+starting value.
+
+To repeat the paired lake trial or save the two player views locally, run
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib planetary_water::evaporation
+out=$(mktemp -d)
+SPACEWARS_EVAPORATION_FRAMES="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- --ignored evaporation_comparison --nocapture
+```
 
 ### Hardware performance (`sw-picade`, Raspberry Pi 4)
 

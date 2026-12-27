@@ -5,6 +5,7 @@
 //! `UniformSphere` multi-body gravity, radial buoyancy hulls, and `RenderFrame`
 //! drawing at Spacewars' meter/tonne/second world scale (`SURFACE_GRAVITY = 18 m/s²`).
 
+mod evaporation;
 pub mod lakes;
 pub(crate) mod live;
 pub use lakes::LakeBasinSpec;

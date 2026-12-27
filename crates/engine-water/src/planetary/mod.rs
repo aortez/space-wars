@@ -121,11 +121,12 @@ impl PlanetaryWaterConfig {
 }
 
 /// Global volume conservation and transfer counters across all planets and
-/// flying ballistic droplets.
+/// flying ballistic droplets, including vapor held by each planet.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct PlanetaryWaterLedger {
     pub planet_volume: f64,
     pub droplet_volume: f64,
+    pub vapor_volume: f64,
     pub total_volume: f64,
     pub added: f64,
     pub removed: f64,
@@ -306,6 +307,53 @@ impl PlanetaryWaterWorld {
         }
         self.refresh_ledger();
         Ok(())
+    }
+
+    /// Transfer surface liquid into this planet's vapor reserve. The host
+    /// supplies a radial drop (m) per wet column and a total capacity (m²).
+    /// Nonpositive or nonfinite drops leave the column alone. Neither hull
+    /// displacement nor water in flight can be transferred.
+    pub fn evaporate(
+        &mut self,
+        planet: usize,
+        capacity: f64,
+        mut drop_m: impl FnMut(&PolarPlanet, usize) -> f64,
+    ) -> Result<f64, PlanetaryWaterError> {
+        if !capacity.is_finite() || !(0.0..=MAX_AMOUNT).contains(&capacity) {
+            return Err(PlanetaryWaterError::InvalidAmount);
+        }
+        let pool = self
+            .planets
+            .get_mut(planet)
+            .ok_or(PlanetaryWaterError::InvalidIndex)?;
+        let room = capacity - pool.vapor;
+        let mut moved = 0.;
+        for col in 0..pool.columns() {
+            if room <= moved {
+                break;
+            }
+            let liquid = pool.volume[col];
+            if liquid <= 0. {
+                continue;
+            }
+            let drop = drop_m(pool, col);
+            if !drop.is_finite() || drop <= 0. {
+                continue;
+            }
+            let surface = pool.surface_radius_at(col);
+            let amount = if drop >= surface - pool.bed_radius[col] {
+                liquid
+            } else {
+                annular_volume(surface - drop, surface, pool.dtheta()).min(liquid)
+            };
+            pool.volume[col] -= amount.min(room - moved);
+            moved += liquid - pool.volume[col];
+        }
+        if moved > 0. {
+            pool.vapor += moved;
+            self.refresh_ledger();
+        }
+        Ok(moved)
     }
 
     /// Adds unit-depth liquid volume (m²) directly to one angular column.
@@ -803,7 +851,8 @@ impl PlanetaryWaterWorld {
         let droplet_volume: f64 = self.droplets.iter().map(|d| d.volume).sum();
         self.ledger.planet_volume = planet_volume;
         self.ledger.droplet_volume = droplet_volume;
-        self.ledger.total_volume = planet_volume + droplet_volume;
+        self.ledger.vapor_volume = self.planets.iter().map(PolarPlanet::vapor_volume).sum();
+        self.ledger.total_volume = planet_volume + droplet_volume + self.ledger.vapor_volume;
     }
 }
 

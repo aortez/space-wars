@@ -990,8 +990,9 @@ living shoot within 3 m on the same support to estimate warmth.
 The climate sets a local limit on water intake. Heat reduces that limit,
 and freezing temperatures or a vacuum cut off the supply. Stored water
 can carry a plant through a cold night. The existing plant rules still
-control contact, growth, spending and death. This approximation leaves
-lake volumes and the physics of the air and water unchanged.
+control contact, growth, spending and death. Plant intake does not
+drain a lake. In a match, [evaporation](design/water.md#lake-evaporation-1147)
+can move the shoreline between samples, changing which roots are near water.
 
 `grass_observation().habitat` records the last sample by tissue ID, with
 temperature in °C, sunlight, air density relative to thick surface air,

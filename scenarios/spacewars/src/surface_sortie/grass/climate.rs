@@ -2,28 +2,8 @@
 //! The host limits available water. Contact, storage, maintenance and death
 //! remain the responsibility of the shared plant runtime.
 use super::*;
-use crate::atmosphere::Profile;
 
-const CLIMATE_STREAM: u64 = 0x434c_494d_4154_4501;
 const SHORE_REACH: f64 = 16.0;
-
-pub(super) fn assignments(seed: u64, count: usize, choice: MatchClimate) -> Vec<MatchClimate> {
-    use MatchClimate::*;
-    if choice != Varied {
-        return vec![choice; count];
-    }
-    let mut rng = seeded_rng(seed ^ CLIMATE_STREAM);
-    let mut climates = Vec::with_capacity(count);
-    while climates.len() < count {
-        let mut bag = [Mild, Humid, Arid, Frost];
-        for i in (1..bag.len()).rev() {
-            let j = random_range_f32(&mut rng, 0., (i + 1) as f32) as usize;
-            bag.swap(i, j.min(i));
-        }
-        climates.extend(bag.into_iter().take(count - climates.len()));
-    }
-    climates
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct HabitatSample {
@@ -79,15 +59,9 @@ fn conditions(
     soil: bool,
     sunlit: bool,
 ) -> (i16, u16) {
-    let (night, moisture) = match climate {
-        MatchClimate::Mild => (12, 780),
-        MatchClimate::Humid => (18, 1400),
-        MatchClimate::Arid => (26, 150),
-        MatchClimate::Frost => (-7, 900),
-        MatchClimate::Varied => unreachable!("resolved at match creation"),
-    };
-    let thin = 1000 - air.unwrap_or(1000) as i16;
-    let temperature = night + if sunlit { 12 + thin / 100 } else { -thin / 80 };
+    let density = air.unwrap_or(1000);
+    let (temperature, moisture) = crate::climate::conditions(climate, density, sunlit);
+    let thin = 1000 - density as i16;
     let retained = moisture + shore as i16 - thin / 4 - if soil { 0 } else { 120 };
     let evaporation = (temperature - 25).max(0) * 6;
     let water = if air == Some(0) || temperature <= 0 {
@@ -159,9 +133,7 @@ impl<'a> Sites<'a> {
                 .as_ref()
                 .and_then(|f| f.sample(point).ok())
                 .map_or(0., |s| s.air.density);
-            (1000. * actual / Profile::Thick.v1().surface_density)
-                .round()
-                .clamp(0., 1000.) as u16
+            crate::climate::relative_density(actual)
         });
         (planet, density, shore(world, planet, point))
     }

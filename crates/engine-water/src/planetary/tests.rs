@@ -1145,3 +1145,56 @@ fn add_planet_preserves_existing_oceans_and_droplets() {
     assert_eq!(world.droplets().len(), 1);
     assert!((world.total_volume() - (v0 + v1 + 2.0)).abs() < 1e-9);
 }
+
+#[test]
+fn evaporation_transfers_an_annular_slice_to_only_the_source_planet() {
+    let mut w = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig::default(),
+        vec![
+            spacewars_planet(Vec2::ZERO, 60., 64),
+            spacewars_planet(Vec2::new(200., 0.), 40., 32),
+        ],
+    )
+    .unwrap();
+    w.fill_to_surface_radius(0, 63.).unwrap();
+    w.fill_to_surface_radius(1, 42.).unwrap();
+    w.spawn_droplet(Vec2::new(75., 0.), Vec2::ZERO, 2., Some(0))
+        .unwrap();
+    let before = w.ledger();
+    let moved = w
+        .evaporate(0, 1000., |_, col| match col {
+            0 => 0.25,
+            1 => 30.,
+            2 => -1.,
+            _ => f64::NAN,
+        })
+        .unwrap();
+    let p = &w.planets()[0];
+    let expected = annular_volume(62.75, 63., p.dtheta()) + annular_volume(60., 63., p.dtheta());
+    assert!((moved - expected).abs() < 1e-10);
+    assert_eq!(p.volumes()[1], 0.);
+    assert_eq!(p.vapor_volume(), moved);
+    assert_eq!(w.planets()[1].vapor_volume(), 0.);
+    assert_eq!(w.ledger().vapor_volume, moved);
+    assert_eq!(w.ledger().droplet_volume, before.droplet_volume);
+    assert_eq!(w.ledger().added, before.added);
+    assert_eq!(w.ledger().removed, before.removed);
+    assert!((w.total_volume() - before.total_volume).abs() < 1e-9);
+
+    let limit = moved + 1.;
+    assert!((w.evaporate(0, limit, |_, _| 4.).unwrap() - 1.).abs() < 1e-10);
+    assert_eq!(w.evaporate(0, limit, |_, _| 4.).unwrap(), 0.);
+    let full = w.ledger();
+    assert_eq!(
+        w.evaporate(0, f64::NAN, |_, _| 1.),
+        Err(PlanetaryWaterError::InvalidAmount)
+    );
+    assert_eq!(
+        w.evaporate(2, limit, |_, _| 1.),
+        Err(PlanetaryWaterError::InvalidIndex)
+    );
+    assert_eq!(full, w.ledger());
+    w.step(1. / 60.);
+    assert!((w.total_volume() - before.total_volume).abs() < 1e-9);
+    assert_eq!(w.ledger().vapor_volume, full.vapor_volume);
+}

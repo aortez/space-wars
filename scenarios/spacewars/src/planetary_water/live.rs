@@ -46,7 +46,11 @@ const ENTRY_SPLASH_REARM_SUBMERGED: f64 = 0.05;
 pub struct PlanetaryWaterDiagnostics {
     pub planets: usize,
     pub droplets: usize,
+    /// Liquid on the surface, in flight and held as vapor, in m².
     pub total_volume: f64,
+    pub surface_volume: f64,
+    pub droplet_volume: f64,
+    pub vapor_volume: f64,
     pub inter_body_transfers: u64,
     pub droplets_landed: u64,
     pub entry_splashes: u64,
@@ -67,6 +71,7 @@ pub(crate) struct WaterPlanetSlot {
 pub(crate) struct SpacewarsWater {
     pub world: PlanetaryWaterWorld,
     pub slots: Vec<WaterPlanetSlot>,
+    pub evaporation: Option<super::evaporation::Evaporation>,
     /// Live body keys that have already consumed their entry splash and must
     /// emerge below [`ENTRY_SPLASH_REARM_SUBMERGED`] before splashing again.
     pub splash_disarmed: BTreeSet<u64>,
@@ -85,6 +90,9 @@ impl SpacewarsWater {
             planets: self.world.planets().len(),
             droplets: self.world.droplets().len(),
             total_volume: ledger.total_volume,
+            surface_volume: ledger.planet_volume,
+            droplet_volume: ledger.droplet_volume,
+            vapor_volume: ledger.vapor_volume,
             inter_body_transfers: ledger.inter_body_transfers,
             droplets_landed: ledger.droplets_landed,
             entry_splashes: self.entry_splashes,
@@ -297,6 +305,7 @@ impl SpacewarsState {
                     columns,
                     min_core_radius: min_core,
                 }],
+                evaporation: None,
                 splash_disarmed: BTreeSet::new(),
                 water_fixture: false,
                 follow_ship: false,
@@ -1003,6 +1012,9 @@ pub(crate) fn advance_after_physics(state: &mut SpacewarsState, dt: f32) {
         state.config.delta_time(),
     );
 
+    if let Some(evaporation) = &mut water.evaporation {
+        evaporation.advance(state, &mut water.world, &water.slots, f64::from(dt));
+    }
     state.planetary_water = Some(water);
 }
 
