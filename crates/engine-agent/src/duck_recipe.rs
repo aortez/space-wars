@@ -171,11 +171,6 @@ impl Score {
     fn milestones(self) -> [u32; 4] {
         [self.exits, self.crossings, self.gaps, self.gap_reached]
     }
-
-    /// How far the duck got toward its next milestone, and how long it lived.
-    fn measures(self) -> (u32, u64) {
-        (self.progress, self.ticks)
-    }
 }
 impl Add for Score {
     type Output = Self;
@@ -212,10 +207,10 @@ pub struct ScorePair {
 ///
 /// Under auto-curriculum on tier > 0, `worse` and `better` hold only the active
 /// primary tier's paired visits while `review` carries earlier-tier retention
-/// visits. `review` milestones rank strictly after primary-tier progress (so
-/// easy review exits can never veto primary-tier learning) and strictly before
-/// primary speed/survival ticks (so once primary clears tie, retaining earlier
-/// tiers beats faster forgetting).
+/// visits. `review` milestones and progress rank strictly after primary-tier
+/// progress (so easy review exits can never veto primary-tier learning) and
+/// strictly before primary speed/survival ticks (so once primary clears tie,
+/// climbing toward or retaining earlier-tier exits beats faster primary ticks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fitness {
@@ -235,11 +230,17 @@ impl Ord for Fitness {
                 f.better.milestones(),
                 f.worse.progress,
                 f.better.progress,
-                f.review
-                    .map(|r| (r.worse.milestones(), r.better.milestones())),
+                f.review.map(|r| {
+                    (
+                        r.worse.milestones(),
+                        r.better.milestones(),
+                        r.worse.progress,
+                        r.better.progress,
+                    )
+                }),
                 f.worse.ticks,
                 f.better.ticks,
-                f.review.map(|r| (r.worse.measures(), r.better.measures())),
+                f.review.map(|r| (r.worse.ticks, r.better.ticks)),
             )
         };
         key(self).cmp(&key(other))

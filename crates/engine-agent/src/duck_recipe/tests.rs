@@ -519,6 +519,22 @@ fn curriculum_primary_fitness_outranks_review_exits_and_review_breaks_primary_ex
         "review retention must break tied primary clears ahead of primary ticks"
     );
 
+    // Review sub-exit progress must also outrank faster primary ticks so a
+    // policy that mastered the primary tier keeps a clean gradient to finish
+    // earlier-tier review instead of trading review progress for primary speed.
+    let faster_primary_worse_review = merged_with_review(
+        [[score(3, 0, 0, 5000), score(3, 0, 0, 5000)]],
+        [[score(0, 2, 606, 1200), score(0, 2, 606, 1200)]],
+    );
+    let closer_review = merged_with_review(
+        [[score(3, 0, 0, 4880), score(3, 0, 0, 4880)]],
+        [[score(0, 2, 669, 1200), score(0, 2, 669, 1200)]],
+    );
+    assert!(
+        closer_review > faster_primary_worse_review,
+        "review progress must beat primary speed ticks when primary clears tie"
+    );
+
     // Non-curriculum Fitness omits `review` in JSON and deserializes legacy JSON cleanly.
     let plain = merged([[score(1, 0, 0, 1500), score(1, 0, 0, 1500)]]);
     let json = serde_json::to_string(&plain).unwrap();
