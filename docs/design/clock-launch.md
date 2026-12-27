@@ -186,6 +186,44 @@ top of the Clock (`rockets_launched == 2`, `escaped_by_rocket == 1`), and
 leaves its treehouse, workshop, Tier-1 trestle, anchored Field Foundry, and
 Tier-2 heavy gantry standing behind.
 
+### Generational Spaceport Reuse ("What can tomorrow's spaceling do?")
+
+Leaving behind a standing `HeavyMonument` is no longer purely decorative
+scenery. When a later stranded spaceling arrives on a Clock that still holds
+an intact standing spaceport (`trestles_rooted && gantry_intact`, verified
+directly against live Rapier floor `house_pin`s and gantry joints):
+
+- **Safe multi-visit arena persistence:** Re-admitting a new stranded
+  spaceling reuses the existing `Owner::Stranded` arena claim cleanly, and
+  adopting a `Falling` world preserves bolted floor and gantry joints on
+  solid banks (while honestly severing any pin over an open center drain).
+- **Spaceflight commitment holds `TimeUp`:** Active `LaunchPrep`, `PadLaunch`,
+  pending orbital recovery/resupply drops, and `HeavyPadLaunch` builds hold
+  `Departure::TimeUp` so a living Clock engineer is never beamed away
+  mid-countdown (halted `Stopped` builds release the hold cleanly).
+- **Compact orbital resupply & real structural reuse (`SpaceportResupply`):**
+  After `MONUMENT_SURVEY_DELAY` (`15 s`) of calm floor beside an intact
+  monument, a lightweight orbital resupply capsule retro-brakes onto the
+  standing right-trestle apron (`pad_x + 1.65 m`), delivering only expendable
+  flight hardware (a dry `135 kg` `HeavyBooster`, two `75 kg` alloy ingots,
+  and two `75 kg` timber fuel blocks) onto Spaceling #1's **exact physical
+  trestles, `ClockFoundry`, cantilevered gantry, and `CrawlerSled`**:
+  - When Spaceling #1's `foundry_pin` and `sled_lock` survived intact, the
+    next engineer **skips `AnchorFoundry`, `RollSled`, and `LockSled`
+    entirely**, jumping straight to smelting a fresh `HeavyTank` and
+    `StarshipCore` (in its own seat colors), fueling up, and launching as
+    `escaped_by_rocket = 2` (`monument.launches_completed = 2`).
+  - If a storm or impact broke **only** `foundry_pin` while both trestles
+    stayed rooted, the next engineer honestly detects the detached hearth,
+    re-bolts `foundry_pin` (`AnchorFoundry`), and then launches.
+  - If a trestle floor anchor broke, `monument.intact` drops to `false` and
+    the next engineer refuses to dispatch resupply or launch off the
+    compromised structure, leaving it standing as a ruin.
+- **Live diagnostics & CLI inspection:** `ClockStrandedState::monument`
+  (`ClockSpaceportMonument`) publishes `pad_x_milli`, `launches_completed`,
+  `intact`, `foundry_anchored`, and `sled_locked`, surfaced in both
+  `engine-client` diagnostics and `spacewars-cli clock state`.
+
 ## Weather and Clock event honesty
 
 - Triggering a live Clock event mid-build (such as `ColorCycle` or

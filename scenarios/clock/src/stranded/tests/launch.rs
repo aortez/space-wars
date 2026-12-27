@@ -1413,3 +1413,413 @@ fn crewed_clock_launch_renders_assembly_staging_and_persistent_monument() {
             > 50
     );
 }
+
+fn run_first_crewed_escape(aspect: f32, seed: u64) -> ClockState {
+    let mut state = crewed_launch_clock(aspect, seed);
+    for _ in 0..140 * SECOND {
+        advance_clock(&mut state);
+        if state.stranded.accounting.escaped_by_rocket == 1 {
+            break;
+        }
+    }
+    assert_eq!(state.stranded.accounting.escaped_by_rocket, 1);
+    assert!(state.stranded.spaceling.is_none());
+    assert!(state.stranded.monument.is_some());
+    state
+}
+
+#[test]
+fn living_clock_second_spaceling_reuses_standing_spaceport_and_skips_completed_bolting() {
+    let mut state = run_first_crewed_escape(4.0 / 3.0, 42);
+
+    // Inspect standing spaceport diagnostics left by Spaceling #1.
+    let diag1 = state
+        .stranded_state()
+        .expect("stranded state after escape")
+        .monument
+        .expect("standing spaceport monument");
+    assert_eq!(diag1.launches_completed, 1);
+    assert!(diag1.intact);
+    assert!(diag1.foundry_anchored);
+    assert!(diag1.sled_locked);
+
+    let (trestles1, trestle_pins1, foundry1, foundry_pin1, pier1, deck1, sled1, sled_lock1) = {
+        let m = state.stranded.monument.as_ref().unwrap();
+        (
+            m.trestles,
+            m.trestle_pins,
+            m.foundry.body,
+            m.foundry_pin,
+            m.pier.body,
+            m.gantry_deck.body,
+            m.sled.body(),
+            m.sled_lock,
+        )
+    };
+
+    // Run a Clock event while the monument stands alone, confirming it stays intact.
+    state.preview_event(ClockEventKind::ColorCycle);
+    for _ in 0..30 * SECOND {
+        advance_clock(&mut state);
+        if state.event_kind().is_none() {
+            break;
+        }
+    }
+    assert!(state.event_kind().is_none());
+    assert!(state.stranded_state().unwrap().monument.unwrap().intact);
+
+    // Admit Spaceling #2 onto the SAME Clock while Owner::Stranded is already
+    // held by Spaceling #1's monument (must not panic or refuse!).
+    assert_eq!(
+        state.spaceling_outlook(),
+        crate::ActivityOutlook::Ready(crate::ActivityOutcome::Start)
+    );
+    state.start_spaceling_preview();
+    assert_eq!(
+        spaceling(&state).slot,
+        1,
+        "Spaceling #2 should arrive in rival suit colors"
+    );
+
+    let mut saw_resupply = false;
+    let mut saw_recommissioned = false;
+    let mut saw_anchor_foundry = false;
+    let mut saw_roll_or_lock_sled = false;
+    let mut saw_smelt_tank = false;
+    let mut saw_smelt_core = false;
+    let mut saw_booster_burn = false;
+    let mut saw_starship_climb = false;
+
+    let mut last_stage = None;
+    let mut stage_trace = Vec::new();
+    for step in 0..220 * SECOND {
+        advance_clock(&mut state);
+        if let Some(drop) = &state.stranded.recovery_drop {
+            assert_eq!(drop.kind, launch::RecoveryDropKind::SpaceportResupply);
+            saw_resupply = true;
+        }
+        if let Some(pilot) = &state.stranded.spaceling
+            && let Some(heavy) = &pilot.heavy_launch
+        {
+            if !saw_recommissioned {
+                saw_recommissioned = true;
+                // Must reuse the EXACT physical bodies and surviving joints
+                // built by Spaceling #1 — never silently replaced.
+                assert_eq!(heavy.trestles, trestles1);
+                assert_eq!(heavy.trestle_pins, trestle_pins1);
+                assert_eq!(heavy.foundry.hearth.body, foundry1);
+                assert_eq!(heavy.foundry.pin, foundry_pin1);
+                assert_eq!(heavy.pier.body, pier1);
+                assert_eq!(heavy.pad.gantry_deck.body, deck1);
+                assert_eq!(heavy.pad.sled.body(), sled1);
+                assert_eq!(heavy.pad.sled_lock, sled_lock1);
+                assert_eq!(heavy.launches_completed, 1);
+            }
+            let diag = heavy.diagnostics();
+            if last_stage != Some((heavy.paused, diag.stage)) {
+                last_stage = Some((heavy.paused, diag.stage));
+                let tank_ang = heavy
+                    .tank
+                    .as_ref()
+                    .and_then(|t| state.arena.world().unwrap().motion(t.body()))
+                    .map(|m| (m.position.x - heavy.pad_x, m.position.y, m.angle));
+                stage_trace.push((step, heavy.paused, diag.stage, tank_ang));
+            }
+            assert_ne!(
+                diag.stage,
+                ClockCrewLaunchStage::Stopped,
+                "Spaceling #2 halted while reusing spaceport at tick {step}: {diag:?}, trace={stage_trace:?}",
+            );
+            if !heavy.paused {
+                match diag.stage {
+                    ClockCrewLaunchStage::AnchorFoundry => saw_anchor_foundry = true,
+                    ClockCrewLaunchStage::RollSled | ClockCrewLaunchStage::LockSled => {
+                        saw_roll_or_lock_sled = true;
+                    }
+                    ClockCrewLaunchStage::SmeltTank => saw_smelt_tank = true,
+                    ClockCrewLaunchStage::SmeltCore => saw_smelt_core = true,
+                    ClockCrewLaunchStage::BoosterBurn => saw_booster_burn = true,
+                    ClockCrewLaunchStage::StarshipClimb => saw_starship_climb = true,
+                    _ => {}
+                }
+            }
+        }
+        if state.stranded.accounting.escaped_by_rocket == 2 {
+            break;
+        }
+    }
+
+    assert!(saw_resupply, "expected orbital SpaceportResupply capsule");
+    assert!(saw_recommissioned, "expected monument recommissioning");
+    assert!(
+        !saw_anchor_foundry,
+        "Spaceling #2 must skip AnchorFoundry because Spaceling #1's foundry pin is still bolted"
+    );
+    assert!(
+        !saw_roll_or_lock_sled,
+        "Spaceling #2 must skip RollSled/LockSled because Spaceling #1's sled lock is still bolted"
+    );
+    assert!(saw_smelt_tank, "Spaceling #2 must smelt a fresh HeavyTank");
+    assert!(
+        saw_smelt_core,
+        "Spaceling #2 must smelt a fresh StarshipCore"
+    );
+    assert!(saw_booster_burn, "expected 2nd Stage-1 booster burn");
+    assert!(saw_starship_climb, "expected 2nd Stage-2 starship climb");
+    assert_eq!(state.stranded.accounting.escaped_by_rocket, 2);
+    assert_eq!(state.stranded.accounting.rockets_launched, 2);
+    assert!(state.stranded.spaceling.is_none());
+
+    let diag2 = state
+        .stranded_state()
+        .expect("stranded state after 2nd escape")
+        .monument
+        .expect("standing spaceport monument after 2nd escape");
+    assert_eq!(diag2.launches_completed, 2);
+    assert!(diag2.intact);
+    assert!(diag2.foundry_anchored);
+    assert!(diag2.sled_locked);
+}
+
+#[test]
+fn living_clock_spaceport_reanchors_broken_foundry_and_refuses_broken_trestle() {
+    // Part A: If ONLY Spaceling #1's foundry_pin breaks while the trestles stay
+    // bolted, Spaceling #2 honestly re-bolts the foundry before smelting and
+    // still launches off the reused gantry and locked sled.
+    let mut repair = run_first_crewed_escape(4.0 / 3.0, 42);
+    let foundry_pin = repair.stranded.monument.as_ref().unwrap().foundry_pin;
+    assert!(
+        repair
+            .arena
+            .world_mut()
+            .unwrap()
+            .remove_connection(foundry_pin)
+    );
+    let damaged_diag = repair.stranded_state().unwrap().monument.unwrap();
+    assert!(damaged_diag.intact, "trestles + gantry remain intact");
+    assert!(
+        !damaged_diag.foundry_anchored,
+        "detached foundry pin must be reported accurately"
+    );
+    assert!(damaged_diag.sled_locked);
+
+    repair.start_spaceling_preview();
+    let mut saw_reanchor = false;
+    for step in 0..220 * SECOND {
+        advance_clock(&mut repair);
+        if let Some(pilot) = &repair.stranded.spaceling
+            && let Some(heavy) = &pilot.heavy_launch
+        {
+            let diag = heavy.diagnostics();
+            assert_ne!(
+                diag.stage,
+                ClockCrewLaunchStage::Stopped,
+                "Spaceling #2 halted while re-anchoring foundry at tick {step}: {diag:?}"
+            );
+            if !heavy.paused && diag.stage == ClockCrewLaunchStage::AnchorFoundry {
+                saw_reanchor = true;
+            }
+        }
+        if repair.stranded.accounting.escaped_by_rocket == 2 {
+            break;
+        }
+    }
+    assert!(
+        saw_reanchor,
+        "Spaceling #2 must honestly enter AnchorFoundry when Spaceling #1's foundry pin broke"
+    );
+    assert_eq!(repair.stranded.accounting.escaped_by_rocket, 2);
+    let fixed_diag = repair.stranded_state().unwrap().monument.unwrap();
+    assert_eq!(fixed_diag.launches_completed, 2);
+    assert!(fixed_diag.foundry_anchored);
+
+    // Part B: If a trestle floor anchor breaks, the spaceport is no longer
+    // intact — Spaceling #2 must refuse to call resupply or launch off it.
+    let mut broken = run_first_crewed_escape(4.0 / 3.0, 42);
+    let trestle_pin = broken.stranded.monument.as_ref().unwrap().trestle_pins[0];
+    assert!(
+        broken
+            .arena
+            .world_mut()
+            .unwrap()
+            .remove_connection(trestle_pin)
+    );
+    assert!(
+        !broken.stranded_state().unwrap().monument.unwrap().intact,
+        "broken trestle floor pin must mark monument not intact"
+    );
+    broken.start_spaceling_preview();
+    for _ in 0..(launch::MONUMENT_SURVEY_DELAY + 6 * SECOND) {
+        advance_clock(&mut broken);
+    }
+    assert!(
+        broken.stranded.recovery_drop.is_none(),
+        "must not dispatch resupply pod onto a broken trestle"
+    );
+    assert!(
+        broken
+            .stranded
+            .spaceling
+            .as_ref()
+            .is_none_or(|p| p.heavy_launch.is_none()),
+        "must not recommission a broken trestle"
+    );
+    assert!(
+        broken.stranded.monument.is_some(),
+        "compromised monument remains preserved as a ruin"
+    );
+}
+
+#[test]
+fn living_clock_spaceflight_commitment_holds_time_up_beam() {
+    // Active Tier-1 launch pad past STAY_TICKS + GRACE_TICKS must NOT be yanked
+    // out by Departure::TimeUp across a minute change.
+    let mut state = launch_clock(4.0 / 3.0, 42);
+    spaceling_mut(&mut state).age = STAY_TICKS + GRACE_TICKS + 10;
+
+    let mut departed = false;
+    for _ in 0..35 * SECOND {
+        advance_clock(&mut state);
+        if state.stranded.accounting.rockets_launched == 1 {
+            departed = true;
+            break;
+        }
+    }
+    assert!(
+        departed,
+        "committed rocket builder must finish launching instead of beaming out on TimeUp"
+    );
+    assert_eq!(state.stranded.accounting.time_up, 0);
+
+    // Conversely, once a launch build halts honestly (`Stopped`) while the
+    // pilot remains upright on the floor/trestle (e.g., blocked exhaust shaft
+    // before ignition), the TimeUp hold releases so the spaceling is not
+    // trapped forever.
+    let mut halted = launch_clock(4.0 / 3.0, 42);
+    let pad_x = pad(&halted).pad_x;
+    let floor_y = Layout::new(4.0 / 3.0).floor_y;
+    let blocker = PhysicsId::new(canonical::STRANDED_LAUNCH.end - 1);
+    assert!(halted.arena.world_mut().unwrap().insert_body(
+        BodyId::new(blocker, BodyRole::PRIMARY),
+        BodySpec {
+            kind: BodyKind::Fixed,
+            position: Vec2::new(pad_x, floor_y + 0.60),
+            ..Default::default()
+        },
+        &[ColliderSpec::cuboid(
+            ColliderId::new(blocker, ColliderRole::PRIMARY, 0),
+            0.20,
+            0.20,
+        )],
+    ));
+    for _ in 0..25 * SECOND {
+        advance_clock(&mut halted);
+        if spaceling(&halted).diagnostics().launch.unwrap().stage == ClockLaunchStage::Stopped {
+            break;
+        }
+    }
+    assert_eq!(
+        spaceling(&halted).diagnostics().launch.unwrap().stage,
+        ClockLaunchStage::Stopped
+    );
+    assert!(!spaceling(&halted).committed_to_spaceflight());
+    spaceling_mut(&mut halted).age = STAY_TICKS + GRACE_TICKS + 10;
+    for _ in 0..10 * SECOND {
+        advance_clock(&mut halted);
+        if halted.stranded.accounting.time_up == 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        halted.stranded.accounting.time_up,
+        1,
+        "halted launch pad must release TimeUp hold cleanly: accounting={:?}, pilot={:?}",
+        halted.stranded.accounting,
+        halted.stranded.spaceling.as_ref().map(|p| (
+            p.phase,
+            p.age,
+            p.committed_to_spaceflight(),
+            p.diagnostics().launch
+        )),
+    );
+}
+
+#[test]
+fn clock_arena_preserves_monument_across_falling_adoption_and_second_preview() {
+    let mut state = run_first_crewed_escape(4.0 / 3.0, 42);
+    assert!(
+        state.grove.is_empty(),
+        "test specifically exercises Owner::Stranded holding joints without Owner::Evergreen"
+    );
+
+    // Start Falling and have a player duck join mid-event, invoking
+    // `arena.adopt(Owner::Visit, falling_world)` alongside HeavyMonument.
+    state.preview_event(ClockEventKind::Falling);
+    for _ in 0..10 {
+        advance_clock(&mut state);
+    }
+    let frame = Duration::from_nanos(16_666_667);
+    ClockScenario::step(
+        &mut state,
+        &[crate::ClockAction::toggle_player_duck(1)],
+        frame,
+    );
+    assert!(
+        state.duck_visit.is_some(),
+        "player duck should join Falling alongside HeavyMonument"
+    );
+    // Immediately after `arena.adopt(Owner::Visit, falling_world)` — before
+    // heavy falling digit bars reach the floor — every floor pin and gantry
+    // joint must still be cleanly bolted onto Falling's bank slab.
+    let adopted = state
+        .stranded_state()
+        .expect("stranded state right after Falling adoption")
+        .monument
+        .expect("HeavyMonument right after Falling adoption");
+    assert!(
+        adopted.intact && adopted.foundry_anchored && adopted.sled_locked,
+        "arena.adopt must preserve HeavyMonument bank pins and gantry joints: {adopted:?}"
+    );
+    for _ in 0..20 {
+        advance_clock(&mut state);
+    }
+    ClockScenario::step(
+        &mut state,
+        &[crate::ClockAction::toggle_player_duck(1)],
+        frame,
+    );
+    for _ in 0..45 * SECOND {
+        advance_clock(&mut state);
+        if state.duck_visit.is_none() && state.event_kind().is_none() {
+            break;
+        }
+    }
+    assert!(state.duck_visit.is_none());
+    assert!(state.event_kind().is_none());
+
+    let monument = state
+        .stranded_state()
+        .expect("stranded state after Falling adoption")
+        .monument
+        .expect("HeavyMonument survives Falling adoption");
+    let m = state.stranded.monument.as_ref().unwrap();
+    let world = state.arena.world().unwrap();
+    let pin_states = [
+        world.connection(m.trestle_pins[0]).map(|c| c.failure),
+        world.connection(m.trestle_pins[1]).map(|c| c.failure),
+        world.connection(m.foundry_pin).map(|c| c.failure),
+        world.connection(m.sled_lock).map(|c| c.failure),
+    ];
+    assert!(
+        monument.intact || pin_states.iter().any(|s| matches!(s, Some(Some(_)))),
+        "after Falling ends, HeavyMonument must either remain intact or show honest mechanical failure records (never silently dropped by floor swap): {monument:?}, pin_states={pin_states:?}"
+    );
+
+    // And a second spaceling can still be previewed cleanly afterwards.
+    assert_eq!(
+        state.spaceling_outlook(),
+        crate::ActivityOutlook::Ready(crate::ActivityOutcome::Start)
+    );
+    state.start_spaceling_preview();
+    assert!(state.stranded.spaceling.is_some());
+}

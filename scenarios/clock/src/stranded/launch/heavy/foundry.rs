@@ -107,10 +107,18 @@ impl ClockFoundry {
             12,
         )?;
         world.set_damping(hearth.body, DRAG, DRAG);
-        Some(Self {
+        Some(Self::from_existing(
             hearth,
-            pin: JointId::new(CLOCK_FOUNDRY, JointRole::PRIMARY),
-            ever_anchored: false,
+            JointId::new(CLOCK_FOUNDRY, JointRole::PRIMARY),
+            false,
+        ))
+    }
+
+    pub(crate) fn from_existing(hearth: LooseWood, pin: JointId, anchored: bool) -> Self {
+        Self {
+            hearth,
+            pin,
+            ever_anchored: anchored,
             anchoring_elapsed: 0.0,
             smelt_elapsed: 0.0,
             smelt_ingot: None,
@@ -118,7 +126,7 @@ impl ClockFoundry {
             hand: None,
             casts_completed: 0,
             cast_flash_ticks: 0,
-        })
+        }
     }
 
     pub(crate) fn tick_flash(&mut self) {
@@ -322,6 +330,12 @@ impl ClockFoundry {
         self.anchoring_elapsed += dt;
         self.hand = Some(suit.motion.position - Vec2::Y * 0.35);
         if self.anchoring_elapsed >= FOUNDRY_ANCHOR_SECONDS {
+            if world
+                .connection(self.pin)
+                .is_some_and(|c| c.failure.is_some())
+            {
+                world.remove_connection(self.pin);
+            }
             let root = Vec2::new(pad_x + CLOCK_FOUNDRY_X, deck_y);
             if world
                 .insert_connection(
@@ -955,7 +969,16 @@ impl ClockFoundryDriver {
                 // nudging HeavyTank off the gantry lip.
                 if tank_on_gantry && holding.is_none() {
                     if pad.sled_locked(world) {
-                        self.enter(FoundryPhase::HandedOffToCrew);
+                        // When reusing an already-locked CrawlerSled, wait a
+                        // fraction of a second for the freshly set-down 45 kg
+                        // tank to settle dead upright before CrewLauncher
+                        // pushes it across the gantry gap onto HeavyBooster.
+                        let settled_upright = libm::sinf(tank_pose.angle).abs() >= 0.995
+                            && tank_pose.angular_velocity.abs() <= 0.15
+                            && tank_pose.linear_velocity.length() <= 0.15;
+                        if settled_upright {
+                            self.enter(FoundryPhase::HandedOffToCrew);
+                        }
                         return FoundryStep::default();
                     }
                     if suit.grounded() && here.x >= 1.55 && here.y < 0.55 {

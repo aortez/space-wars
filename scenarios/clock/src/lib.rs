@@ -2675,7 +2675,7 @@ impl ClockState {
     /// The spaceling a Tanks fight's hills left behind, the flag one planted
     /// and what became of those the run has had, once it has had one.
     pub fn stranded_state(&self) -> Option<engine_common::ClockStrandedState> {
-        self.stranded.state(self.schedule.tick)
+        self.stranded.state(self.schedule.tick, self.arena.world())
     }
 
     pub fn explosion_state(&self) -> Option<engine_common::ClockExplosionState> {
@@ -3031,7 +3031,7 @@ impl ClockState {
             pools: Self::stranded_pools(self.active_event.as_ref()),
             ..self.stranded_view()
         };
-        let world = self.arena.claim_resident(arena::Owner::Stranded, layout);
+        let world = self.arena.ensure_resident(arena::Owner::Stranded, layout);
         self.stranded
             .admit(world, layout, strand, self.schedule.event_id, around);
     }
