@@ -248,3 +248,52 @@ fn both_match_views_show_moss_next_to_the_grass_on_the_ledge() {
         }
     }
 }
+
+/// Export a synchronized comparison of one ledge across the four presets.
+#[test]
+#[ignore = "renders three minutes per climate for manual comparison"]
+fn climate_comparison_on_the_same_ledge() {
+    use engine_common::MatchClimate;
+    let Some(dir) = std::env::var_os("SPACEWARS_CLIMATE_FRAMES").map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    for climate in MatchClimate::CHOICES.into_iter().skip(1) {
+        let mut state = SurfaceSortieScenario::init_material_match(7);
+        state.enable_seeded_atmospheres(7);
+        state.enable_seeded_planet_water(7);
+        state.enable_match_plants_with_climate(climate);
+        let origin = state.grass_observation().unwrap();
+        let root = &origin.tissues[0];
+        for second in 0..=180 {
+            if second != 0 {
+                for _ in 0..60 {
+                    SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+                }
+            }
+            let bed = state.grass_observation().unwrap();
+            // Follow the soil even after the original plant dies.
+            let center = bed.position + bed.up;
+            let camera = Camera2::with_rotation(
+                RenderPoint::new(center.x, center.y),
+                6.2,
+                Camera2::rotation_for_up(bed.up.x, bed.up.y),
+            );
+            let view = Some(RenderPoint::new(640., 340.));
+            let frame = SurfaceSortieScenario::player_frame_with_camera(&state, 0, camera, view);
+            let image = raster(&frame, Viewport::new(640., 340.));
+            write_png(&dir.join(format!("{climate:?}-{second:03}.png")), &image);
+            let living = bed
+                .tissues
+                .iter()
+                .filter(|t| t.support == root.support && t.health > 0)
+                .count();
+            let site = bed.habitat.iter().find(|s| s.tissue == root.id);
+            let conditions = site.map_or(String::new(), |s| {
+                format!("{} {}", s.temperature_c, s.water)
+            });
+            println!("climate {climate:?} {second} {living} {conditions}");
+        }
+    }
+}

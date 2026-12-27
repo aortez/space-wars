@@ -54,8 +54,8 @@ impl Profile {
 impl SurfaceSortieState {
     /// Same terrain, actors, placement order and budgets as Plants On.
     /// Only available in the qualification build.
-    pub fn enable_grass_control(&mut self) {
-        self.plant_match(false);
+    pub fn enable_grass_control(&mut self, climate: MatchClimate) {
+        self.plant_match(false, climate);
     }
 
     pub fn grass_profile(&self) -> Option<&Profile> {

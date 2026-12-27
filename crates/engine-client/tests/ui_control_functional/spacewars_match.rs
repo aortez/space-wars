@@ -513,6 +513,13 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
         state = harness.press_guarded(UiAction::Right, &state);
         assert_eq!(control_value(&state, plants), Some("On"));
         harness.capture_screenshot("plants-next-match.png");
+        let climate = "launcher.settings.match.climate.next";
+        assert_eq!(control_value(&state, climate), Some("Varied"));
+        state = harness.press_guarded(UiAction::Down, &state);
+        assert_eq!(selected_control(&state), "launcher.settings.match.climate");
+        state = harness.press_guarded(UiAction::Left, &state);
+        assert_eq!(control_value(&state, climate), Some("Frost"));
+        harness.capture_screenshot("climate-next-match.png");
         let choices: Vec<_> = state
             .controls
             .iter()
@@ -532,6 +539,8 @@ fn normal_spacewars_new_worlds_rematches_and_relaunch_preserve_settings() {
             let status = performance::wait_status(harness, |s| s.contains_key("match_atmospheres"));
             assert_eq!(status["match_atmospheres"], "off");
             assert_eq!(status["match_plants"], "on");
+            assert_eq!(status["match_climate"], "Frost");
+            assert_eq!(status["planet_climates"], "Frost,Frost,Frost");
             assert!(status["plant_moss_patches"].parse::<usize>().unwrap() > 0);
             assert!(status["plant_moss_cells"].parse::<usize>().unwrap() > 0);
             assert!(!status.contains_key("planet_atmospheres"));

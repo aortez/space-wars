@@ -21,6 +21,9 @@ pub struct InitialPatch {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct MatchPlanting {
+    pub climate: MatchClimate,
+    /// Resolved by planet index, including planets without a bed.
+    pub planet_climates: Vec<MatchClimate>,
     pub patches: Vec<InitialPatch>,
     pub moss: Vec<MossPatch>,
     pub moss_rejected_sites: usize,
@@ -236,10 +239,14 @@ impl Bed {
 impl SurfaceSortieState {
     /// Opt in only on a fresh material match, after its other setup choices.
     pub fn enable_match_plants(&mut self) {
-        self.plant_match(true);
+        self.enable_match_plants_with_climate(MatchClimate::Varied);
     }
 
-    pub(super) fn plant_match(&mut self, mixed: bool) {
+    pub fn enable_match_plants_with_climate(&mut self, climate: MatchClimate) {
+        self.plant_match(true, climate);
+    }
+
+    pub(super) fn plant_match(&mut self, mixed: bool, climate: MatchClimate) {
         assert_eq!(self.world.tick, 0, "plant before stepping a match");
         assert!(self.round.is_some() && self.has_material_ground());
         if self.planting.is_some() {
@@ -251,6 +258,12 @@ impl SurfaceSortieState {
         let mut bed = Bed::empty(self.world.seed, PATCH_LIMIT, organisms);
         bed.support_limit = MAX_TISSUES;
         let mut planting = MatchPlanting {
+            climate,
+            planet_climates: climate::assignments(
+                self.world.seed,
+                self.world.planets.len(),
+                climate,
+            ),
             patches: Vec::new(),
             moss: Vec::new(),
             moss_rejected_sites: 0,
