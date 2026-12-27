@@ -171,9 +171,9 @@ impl SurfaceSortieState {
             }
             if let Some((_, target)) = best_enemy {
                 return Some(ShipOrders {
-                    has_nav_goal: true,
-                    nav_goal: target.position,
-                    nav_goal_velocity: target.velocity,
+                    has_nav_goal: false,
+                    nav_goal: Vec2::ZERO,
+                    nav_goal_velocity: Vec2::ZERO,
                     want_land: false,
                     weapons_free: true,
                     fire_target: Some(target),
@@ -435,6 +435,7 @@ impl SurfaceSortieState {
 
         encode_ship_objects(
             self,
+            player,
             &flight,
             observer,
             world_radius,
@@ -463,6 +464,7 @@ impl SurfaceSortieState {
 
 fn encode_ship_objects(
     state: &SurfaceSortieState,
+    player: usize,
     flight: &free_flight::FreeFlightObservation,
     observer: Observer,
     world_radius: f32,
@@ -473,6 +475,7 @@ fn encode_ship_objects(
 
     let world = &state.world.physics.world;
     let own = state.world.physics.ship_body(flight.vehicle.0).entity;
+    let own_owner = state.pilots.get(player).map(|p| p.owner.index());
     let active =
         (!state.world.planets.is_empty()).then(|| state.world.physics.planet_body(flight.planet));
     let solar = state.solar_hazard();
@@ -501,6 +504,22 @@ fn encode_ship_objects(
                     }
                     (ObjectKind::EnclosingEdge, world_radius, 0.0, false)
                 }
+                Some(physics::MechanicalEntity::Debris(physics_id)) => {
+                    let Some(radius) = radius else {
+                        continue;
+                    };
+                    let is_enemy_shell = state.world.debris.iter().any(|d| {
+                        !d.dead
+                            && d.physics_id == physics_id
+                            && d.kind == DebrisKind::Shell
+                            && d.owner_id != own_owner
+                    });
+                    if is_enemy_shell {
+                        (ObjectKind::OtherSolid, radius, radius.max(2.0), true)
+                    } else {
+                        (ObjectKind::OtherSolid, radius, 0.0, false)
+                    }
+                }
                 _ => match radius {
                     Some(radius) => (ObjectKind::OtherSolid, radius, 0.0, false),
                     None => continue,
@@ -516,11 +535,13 @@ fn encode_ship_objects(
             record,
         ));
     }
-    // Keep global landmarks (planets, sun, arena boundary) ahead of other solids,
-    // breaking ties by clearance then stable BodyId.
+    // Keep global landmarks (planets, sun, arena boundary) first, then live
+    // enemy shells ahead of passive solids, breaking ties by clearance then
+    // stable BodyId.
     candidates.sort_by(|a, b| {
         (a.0 == ObjectKind::OtherSolid)
             .cmp(&(b.0 == ObjectKind::OtherSolid))
+            .then_with(|| (!a.4).cmp(&(!b.4)))
             .then_with(|| a.1.total_cmp(&b.1))
             .then_with(|| a.5.id.cmp(&b.5.id))
     });
@@ -1134,5 +1155,65 @@ mod tests {
             ep_a.metrics().final_goal_distance
         );
         assert_eq!(ep_a.metrics().shells_fired, 0);
+    }
+
+    #[test]
+    fn ship_live_orders_keeps_combat_orthogonal_and_flags_enemy_shells_as_hazards() {
+        let sensor = PolarSensor::shared_for_body_length(FLIGHT_BODY_LENGTH).unwrap();
+        let config = ShipEpisodeConfig {
+            seed: 17,
+            arena: ShipArenaKind::DuelCombat,
+            start: start_at(-0.35, 85.0),
+            opponent_start: Some(start_at(0.35, 85.0)),
+            orders: ShipOrders {
+                weapons_free: true,
+                ..Default::default()
+            },
+            max_ticks: 120,
+            fail_on_damage: false,
+        };
+        let mut ep = ShipEpisode::new(config).unwrap();
+
+        let live = ep
+            .state
+            .ship_live_orders(0)
+            .expect("combat ship live orders");
+        assert!(
+            !live.has_nav_goal && live.weapons_free && live.fire_target.is_some(),
+            "live pure combat orders must keep nav_goal orthogonal from fire_target"
+        );
+
+        let opp_fire = ShipControls {
+            cannon: true,
+            ..Default::default()
+        };
+        for _ in 0..4 {
+            ep.step(ShipControls::default(), Some(opp_fire));
+        }
+
+        let mut obs0 = CreatureObservation::default();
+        let mut obs1 = CreatureObservation::default();
+        ep.observe_into(0, &sensor, &mut obs0).unwrap();
+        ep.observe_into(1, &sensor, &mut obs1).unwrap();
+
+        const HAZARD_RADIUS_COL: usize = 1 + ObjectKind::ClockExit as usize + 8;
+        const HAZARD_ENABLED_COL: usize = 1 + ObjectKind::ClockExit as usize + 9;
+        let p0_sees_enemy_shell = obs0.objects.iter().any(|r| {
+            r[0] > 0.5
+                && r[ObjectKind::OtherSolid as usize] > 0.5
+                && r[HAZARD_ENABLED_COL] > 0.5
+                && r[HAZARD_RADIUS_COL] > 0.0
+        });
+        let p1_sees_own_shell_as_hazard = obs1.objects.iter().any(|r| {
+            r[0] > 0.5 && r[ObjectKind::OtherSolid as usize] > 0.5 && r[HAZARD_ENABLED_COL] > 0.5
+        });
+        assert!(
+            p0_sees_enemy_shell,
+            "primary ship must observe opponent's live cannon shell with hazard_enabled=1"
+        );
+        assert!(
+            !p1_sees_own_shell_as_hazard,
+            "firing ship must not mark its own shell as an incoming hazard"
+        );
     }
 }

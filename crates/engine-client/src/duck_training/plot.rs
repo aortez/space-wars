@@ -210,8 +210,14 @@ fn continuous_course_progress_pct(g: &Trend) -> f64 {
     )
 }
 
+pub(super) fn scored_cases(g: &Trend) -> usize {
+    engine_agent::creature_task::scored_case_count(g.task, g.cases, g.tier, g.auto_curriculum)
+        .max(1)
+}
+
 fn champ_exit_pct(g: &Trend) -> f64 {
-    (f64::from(g.champion_worse_exits) / g.cases.max(1) as f64 * 100.0).clamp(0.0, 100.0)
+    let denom = scored_cases(g) as f64;
+    (f64::from(g.champion_worse_exits) / denom * 100.0).clamp(0.0, 100.0)
 }
 
 fn chunk_avg_opt(chunk: &[Trend], f: impl Fn(&Trend) -> Option<f64>) -> Option<f64> {
@@ -366,7 +372,7 @@ pub(super) fn build_view(
                 .map(|c| {
                     (!c.is_empty()).then(|| {
                         chunk_avg(c, |g| {
-                            (g.mean[0] / g.cases.max(1) as f64 * 100.0).clamp(0.0, 100.0)
+                            (g.mean[0] / scored_cases(g) as f64 * 100.0).clamp(0.0, 100.0)
                         })
                     })
                 })
@@ -376,7 +382,7 @@ pub(super) fn build_view(
                 .zip(&pop_mean)
                 .map(|(c, m)| {
                     let mean = m.unwrap_or(0.0);
-                    let spread = chunk_avg(c, |g| g.spread[0] / g.cases.max(1) as f64 * 100.0);
+                    let spread = chunk_avg(c, |g| g.spread[0] / scored_cases(g) as f64 * 100.0);
                     [(mean - spread).max(0.0), (mean + spread).min(100.0)]
                 })
                 .collect();
@@ -753,7 +759,7 @@ pub(super) fn build_view(
             let as_percent = term == 0;
             let value_of = |g: &Trend, raw: f64| {
                 if as_percent {
-                    raw / g.cases.max(1) as f64 * 100.0
+                    raw / scored_cases(g) as f64 * 100.0
                 } else {
                     raw
                 }
@@ -2045,5 +2051,65 @@ mod tests {
         assert_eq!(last100.len(), 100);
         assert_eq!(last100.first().unwrap().generation, 24_901);
         assert_eq!(last100.last().unwrap().generation, 25_000);
+    }
+
+    #[test]
+    fn primary_slot_exits_scale_progress_and_terms_by_scored_cases() {
+        // Contra T0 configured with 6 cases caps to 2 primary slots; 2/2 exits must
+        // plot at 100% for champ & leader and 50% for pop mean=1.0 (not 33% / 17%).
+        let history = vec![
+            Trend {
+                task: engine_common::CreatureTask::NesContra,
+                generation: 1,
+                best: [2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                mean: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                spread: [0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+                cases: 6,
+                mix: vec![CoursePattern::NesContra(
+                    engine_common::NesContraCoursePattern::ContraStage1,
+                )],
+                tier: Some(0),
+                graduated_to: None,
+                auto_curriculum: true,
+                champion_worse_exits: 2,
+                promoted: true,
+                behavior: None,
+                mutation_arms: None,
+                migrated: false,
+                champion_pinned: false,
+            },
+            Trend {
+                task: engine_common::CreatureTask::NesContra,
+                generation: 2,
+                best: [2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                mean: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                spread: [0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+                cases: 6,
+                mix: vec![CoursePattern::NesContra(
+                    engine_common::NesContraCoursePattern::ContraStage2,
+                )],
+                tier: Some(1),
+                graduated_to: None,
+                auto_curriculum: true,
+                champion_worse_exits: 2,
+                promoted: false,
+                behavior: None,
+                mutation_arms: None,
+                migrated: false,
+                champion_pinned: false,
+            },
+        ];
+
+        let progress = build_view(
+            &history,
+            ChartView::Progress,
+            0,
+            BehaviorGroup::Skills,
+            400.,
+        );
+        assert_eq!(progress.summary_points, vec![[100.0, 50.0], [100.0, 50.0]]);
+
+        let terms = build_view(&history, ChartView::Terms, 0, BehaviorGroup::Skills, 400.);
+        assert_eq!(terms.summary_points, vec![[100.0, 50.0], [100.0, 50.0]]);
     }
 }

@@ -1822,23 +1822,38 @@ fn tile_grid_with_dynamic_boxes_matches_reference_on_shared_top_edge() {
 }
 
 #[test]
-fn smb_progress_percent_accounts_for_world1_review_slot() {
+fn smb_progress_percent_reflects_primary_slots_without_review_dilution() {
     use crate::remote::catalog::continuous_progress_percent_from_terms;
 
-    // Tier 5 (6 cases) always includes 1 SmbWorld1 review slot (25 legs) + 5 single-stage slots (6.25 legs),
-    // averaging 9.375 legs/visit rather than 6.25 so half a World 1 review does not inflate progress to 33.3%.
+    // Tier 5 (SmbWater, multi-level, cases=6 -> 4 primary single-stage slots = 25 legs total):
+    // Fitness terms score primary visits only, so 12.5 checkpoints = 50%.
     let t5_pct = continuous_progress_percent_from_terms(
         CreatureTask::NesSmb,
         6,
         Some(5),
-        &[CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1)],
+        &[CoursePattern::NesSmb(NesSmbCoursePattern::SmbWater)],
         true,
         [0.0, 12.5, 0.0, 0.0, 0.0, 1500.0],
         0.95,
     );
     assert!(
-        t5_pct < 23.0,
-        "T5 batch with 12.5 review checkpoints must reflect World 1 review weighting (~22.2%), got {t5_pct:.2}%"
+        (t5_pct - 50.0).abs() < 0.1,
+        "T5 primary batch (4 slots * 6.25 legs = 25) with 12.5 checkpoints should report 50%, got {t5_pct:.2}%"
+    );
+
+    // Tier 4 (SmbWorld1, single-stage, cases=6 -> capped 3 effective = 2 primary 4-level visits = 50 legs).
+    let t4_pct = continuous_progress_percent_from_terms(
+        CreatureTask::NesSmb,
+        6,
+        Some(4),
+        &[CoursePattern::NesSmb(NesSmbCoursePattern::SmbWorld1)],
+        true,
+        [0.0, 25.0, 0.0, 0.0, 0.0, 3000.0],
+        0.95,
+    );
+    assert!(
+        (t4_pct - 50.0).abs() < 0.1,
+        "T4 World 1 primary batch (2 slots * 25 legs = 50) with 25 checkpoints should report 50%, got {t4_pct:.2}%"
     );
 }
 
@@ -2617,8 +2632,8 @@ fn contra_progress_percent_is_order_invariant_and_accounts_for_review_slots() {
         "mixed Contra progress must be order-invariant ({pct_a} vs {pct_b})"
     );
 
-    // On auto-curriculum T8 Gauntlet (cases=6: 4 primary 2-stage + 2 review 1-stage -> 70/6 legs/visit),
-    // earning 70 total legs across 6 non-exiting visits approaches the partial cap cleanly.
+    // On auto-curriculum T8 Gauntlet (multi-stage, cases=6 -> 4 primary 2-stage slots = 56 legs),
+    // earning 28 primary legs reports 50%.
     let t8_pct = continuous_progress_percent_from_terms(
         CreatureTask::NesContra,
         6,
@@ -2627,16 +2642,16 @@ fn contra_progress_percent_is_order_invariant_and_accounts_for_review_slots() {
             NesContraCoursePattern::ContraGauntlet,
         )],
         true,
-        [0.0, 35.0, 0.0, 0.0, 0.0, 3000.0],
+        [0.0, 28.0, 0.0, 0.0, 0.0, 3000.0],
         0.95,
     );
     assert!(
         (t8_pct - 50.0).abs() < 0.1,
-        "T8 Gauntlet with 35/70 expected legs should report 50%, got {t8_pct:.2}%"
+        "T8 Gauntlet with 28/56 primary legs should report 50%, got {t8_pct:.2}%"
     );
 
-    // On auto-curriculum T9 Full Game (cases=6: 4*56 + 1*14 + 1*7 = 245 legs total across 6 visits),
-    // earning 122.5 total legs across 6 non-exiting visits should report 50%.
+    // On auto-curriculum T9 Full Game (single-stage, cases=6 -> capped 3 effective = 2 primary 8-stage slots = 112 legs),
+    // earning 56 primary legs reports 50%.
     let t9_pct = continuous_progress_percent_from_terms(
         CreatureTask::NesContra,
         6,
@@ -2645,12 +2660,12 @@ fn contra_progress_percent_is_order_invariant_and_accounts_for_review_slots() {
             NesContraCoursePattern::ContraFullGame,
         )],
         true,
-        [0.0, 122.5, 0.0, 0.0, 0.0, 6000.0],
+        [0.0, 56.0, 0.0, 0.0, 0.0, 6000.0],
         0.95,
     );
     assert!(
         (t9_pct - 50.0).abs() < 0.1,
-        "T9 Full Game with 122.5/245 expected legs should report 50%, got {t9_pct:.2}%"
+        "T9 Full Game with 56/112 primary legs should report 50%, got {t9_pct:.2}%"
     );
 }
 
@@ -3456,52 +3471,51 @@ fn smb2_progress_percent_is_order_invariant_and_accounts_for_review_slots() {
         "mixed SMB2 progress must be order-invariant ({pct_a} vs {pct_b})"
     );
 
-    // T3 World 1 (cases=6: 4 primary 3-stage [84] + 2 review 1-stage [14] = 98 total legs).
+    // T3 World 1 (single-stage SMB2, cases=6 -> capped 4 effective = 3 primary 3-stage slots = 63 legs).
     let t3_pct = continuous_progress_percent_from_terms(
         CreatureTask::NesSmb2,
         6,
         Some(3),
         &[CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2World1)],
         true,
-        [0.0, 49.0, 0.0, 0.0, 0.0, 3000.0],
+        [0.0, 31.5, 0.0, 0.0, 0.0, 3000.0],
         0.95,
     );
     assert!(
         (t3_pct - 50.0).abs() < 0.1,
-        "T3 World 1 with 49/98 expected legs should report 50%, got {t3_pct:.2}%"
+        "T3 World 1 with 31.5/63 primary legs should report 50%, got {t3_pct:.2}%"
     );
 
-    // T9 Full Game (cases=6: 4*140 + 1*7 + mean(7,7,7,21,7,7,7,7)=8.75 -> 575.75 total legs).
+    // T9 Full Game (single-stage SMB2, cases=6 -> capped 4 effective = 3 primary 20-stage slots = 420 legs).
     let t9_pct = continuous_progress_percent_from_terms(
         CreatureTask::NesSmb2,
         6,
         Some(9),
         &[CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2FullGame)],
         true,
-        [0.0, 287.875, 0.0, 0.0, 0.0, 6000.0],
+        [0.0, 210.0, 0.0, 0.0, 0.0, 6000.0],
         0.95,
     );
     assert!(
         (t9_pct - 50.0).abs() < 0.1,
-        "T9 Full Game with 287.875/575.75 expected legs should report 50%, got {t9_pct:.2}%"
+        "T9 Full Game with 210/420 primary legs should report 50%, got {t9_pct:.2}%"
     );
 
-    // Tier 1 with cases=8 and cases=32 (multiple review slots -> all review Tier 0):
-    // every slot is 1 stage (7 legs), so 50% of 7*cases must report exactly 50% (N4 regression).
+    // Tier 1 single-stage NES capping: SMB2 caps to 4 effective (3 primary -> 21 legs -> half 10.5),
+    // Contra caps to 3 effective (2 primary -> 14 legs -> half 7.0), independent of higher configured cases.
     for cases in [8_usize, 32] {
-        let half_legs = 3.5 * cases as f64;
         let smb2_t1 = continuous_progress_percent_from_terms(
             CreatureTask::NesSmb2,
             cases,
             Some(1),
             &[CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2_1_2)],
             true,
-            [0.0, half_legs, 0.0, 0.0, 0.0, 1200.0],
+            [0.0, 10.5, 0.0, 0.0, 0.0, 1200.0],
             0.95,
         );
         assert!(
             (smb2_t1 - 50.0).abs() < 0.1,
-            "SMB2 Tier 1 with cases={cases} and half legs must report 50%, got {smb2_t1:.2}%"
+            "SMB2 Tier 1 with cases={cases} and 10.5/21 primary legs must report 50%, got {smb2_t1:.2}%"
         );
         let contra_t1 = continuous_progress_percent_from_terms(
             CreatureTask::NesContra,
@@ -3511,12 +3525,12 @@ fn smb2_progress_percent_is_order_invariant_and_accounts_for_review_slots() {
                 NesContraCoursePattern::ContraStage2,
             )],
             true,
-            [0.0, half_legs, 0.0, 0.0, 0.0, 1200.0],
+            [0.0, 7.0, 0.0, 0.0, 0.0, 1200.0],
             0.95,
         );
         assert!(
             (contra_t1 - 50.0).abs() < 0.1,
-            "Contra Tier 1 with cases={cases} and half legs must report 50%, got {contra_t1:.2}%"
+            "Contra Tier 1 with cases={cases} and 7/14 primary legs must report 50%, got {contra_t1:.2}%"
         );
     }
 }
@@ -4306,7 +4320,8 @@ fn bubble_bobble_progress_percent_accounts_for_10_tiers_and_review_slots() {
         400.0
     );
 
-    // 4 exits + 4 non-exits at half progress on T0 (8 cases) -> ~75%.
+    // T0 (single-stage R1, configured 8 -> capped 2 primary slots * 4 legs):
+    // 1 exit + 1 non-exit at half progress (2 legs) -> 75%.
     let pct = continuous_progress_percent_from_terms(
         CreatureTask::NesBubbleBobble,
         8,
@@ -4315,10 +4330,25 @@ fn bubble_bobble_progress_percent_accounts_for_10_tiers_and_review_slots() {
             NesBubbleBobbleCoursePattern::BbRound1,
         )],
         true,
-        [4.0, 8.0, 0.0, 0.0, 0.0, 0.0],
+        [1.0, 2.0, 0.0, 0.0, 0.0, 0.0],
         0.95,
     );
     assert!((pct - 75.0).abs() < 0.1, "expected 75%, got {pct}");
+
+    // T2 (multi-room R10-24, configured 6 -> 4 primary 2-round slots * 8 legs):
+    // 2 exits + 2 non-exits at half progress (8 legs total) -> 75%.
+    let t2_pct = continuous_progress_percent_from_terms(
+        CreatureTask::NesBubbleBobble,
+        6,
+        Some(2),
+        &[CoursePattern::NesBubbleBobble(
+            NesBubbleBobbleCoursePattern::BbRounds10To24,
+        )],
+        true,
+        [2.0, 8.0, 0.0, 0.0, 0.0, 0.0],
+        0.95,
+    );
+    assert!((t2_pct - 75.0).abs() < 0.1, "expected 75%, got {t2_pct}");
 }
 
 #[test]

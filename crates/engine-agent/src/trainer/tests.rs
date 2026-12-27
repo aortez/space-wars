@@ -321,6 +321,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
             let f = Fitness {
                 worse: score,
                 better: score,
+                review: None,
             };
             champion = Champion {
                 genome: child.id().to_owned(),
@@ -834,6 +835,7 @@ fn graduation_retry_runs_robust_check_despite_higher_tiebreaker_benchmark() {
             ticks: 18_000,
             ..Default::default()
         },
+        review: None,
     };
     let slower_challenger = Fitness {
         worse: Score {
@@ -846,6 +848,7 @@ fn graduation_retry_runs_robust_check_despite_higher_tiebreaker_benchmark() {
             ticks: 16_000,
             ..Default::default()
         },
+        review: None,
     };
     assert!(slower_challenger < benchmark);
     let (check, visits) = job
@@ -907,6 +910,7 @@ fn sparse_edit_after_graduation_preserves_tier_and_case_count_edit_rebaselines_b
             ticks: 16_000,
             ..Default::default()
         },
+        review: None,
     };
     if let Some(latest) = job.latest.as_mut() {
         latest.report.champion.fitness = two_of_four;
@@ -1245,6 +1249,7 @@ fn incumbent_champion_skips_self_robust_check_and_graduation_exam_scores_pure_ti
             ticks: 10_000,
             ..Default::default()
         },
+        review: None,
     };
     // Incumbent champion winning a noisy draw must NOT re-run robust_check on itself.
     let (self_check, self_visits) = job
@@ -2043,4 +2048,153 @@ fn spacewars_ship_t4_dogfight_runs_self_play_league_and_validates_dual_seat_repl
     assert!(g2.current.is_ship_dual_seat());
     g2.current.validate_replay().unwrap();
     g2.best.validate_replay().unwrap();
+}
+
+#[test]
+fn curriculum_primary_review_split_and_graduation_threshold_require_both_primary_and_review() {
+    use crate::duck_recipe::ScorePair;
+
+    let make = |primary_exits, review_exits| Fitness {
+        worse: Score {
+            exits: primary_exits,
+            ..Default::default()
+        },
+        better: Score {
+            exits: primary_exits,
+            ..Default::default()
+        },
+        review: Some(ScorePair {
+            worse: Score {
+                exits: review_exits,
+                ..Default::default()
+            },
+            better: Score {
+                exits: review_exits,
+                ..Default::default()
+            },
+        }),
+    };
+
+    // Tier 3 Ship with 4 cases: 3 primary + 1 review -> requires 3/3 primary AND 1/1 review.
+    assert!(!meets_curriculum_grad_threshold(
+        make(3, 0),
+        CreatureTask::SpacewarsShip,
+        3,
+        4
+    ));
+    assert!(!meets_curriculum_grad_threshold(
+        make(2, 1),
+        CreatureTask::SpacewarsShip,
+        3,
+        4
+    ));
+    assert!(meets_curriculum_grad_threshold(
+        make(3, 1),
+        CreatureTask::SpacewarsShip,
+        3,
+        4
+    ));
+
+    // Tier 2 Bubble Bobble (multi-room) with 8 cases: 6 primary + 2 review -> 5/6 primary AND >=1/2 review.
+    assert!(!meets_curriculum_grad_threshold(
+        make(5, 0),
+        CreatureTask::NesBubbleBobble,
+        2,
+        8
+    ));
+    assert!(!meets_curriculum_grad_threshold(
+        make(4, 2),
+        CreatureTask::NesBubbleBobble,
+        2,
+        8
+    ));
+    assert!(meets_curriculum_grad_threshold(
+        make(5, 1),
+        CreatureTask::NesBubbleBobble,
+        2,
+        8
+    ));
+
+    // Single-stage NES tiers cap redundant repeats while multi-stage tiers keep full configured count.
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesContra, 0, 6),
+        2
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesContra, 1, 6),
+        3
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesContra, 8, 6),
+        6
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesSmb, 0, 6),
+        2
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesSmb, 1, 6),
+        3
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesSmb, 5, 6),
+        6
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesSmb2, 0, 6),
+        3
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesSmb2, 1, 6),
+        4
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesSmb2, 4, 6),
+        6
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesBubbleBobble, 0, 6),
+        2
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesBubbleBobble, 2, 6),
+        6
+    );
+    // Contra T1 (single-stage, configured 6 -> 3 effective = 2 primary + 1 review): needs 2/2 primary + 1/1 review.
+    assert!(!meets_curriculum_grad_threshold(
+        make(2, 0),
+        CreatureTask::NesContra,
+        1,
+        6
+    ));
+    assert!(meets_curriculum_grad_threshold(
+        make(2, 1),
+        CreatureTask::NesContra,
+        1,
+        6
+    ));
+
+    // Tier 0 Ship has no review slots -> primary exits alone decide.
+    let t0 = Fitness {
+        worse: Score {
+            exits: 3,
+            ..Default::default()
+        },
+        better: Score {
+            exits: 3,
+            ..Default::default()
+        },
+        review: None,
+    };
+    assert!(meets_curriculum_grad_threshold(
+        t0,
+        CreatureTask::SpacewarsShip,
+        0,
+        4
+    ));
+
+    // Wild island index protects the final island whenever >= 2 islands exist.
+    assert_eq!(wild_island(1), None);
+    assert_eq!(wild_island(2), Some(1));
+    assert_eq!(wild_island(4), Some(3));
 }

@@ -317,16 +317,6 @@ pub fn expected_legs_per_visit(
     case_mix: &[CoursePattern],
     auto_curriculum: bool,
 ) -> f64 {
-    expected_legs_per_visit_for_batch(task, 1, tier, case_mix, auto_curriculum)
-}
-
-fn expected_legs_per_visit_for_batch(
-    task: CreatureTask,
-    cases: usize,
-    tier: Option<u8>,
-    case_mix: &[CoursePattern],
-    auto_curriculum: bool,
-) -> f64 {
     match task {
         CreatureTask::Spaceling => 2.0,
         CreatureTask::ClockCrow => 3.0,
@@ -347,7 +337,6 @@ fn expected_legs_per_visit_for_batch(
         CreatureTask::NesSmb => {
             const SINGLE_STAGE_LEGS: f64 = 6.25;
             const WORLD1_EXTRA_LEGS: f64 = 18.75; // 25.0 - 6.25
-            let cases = cases.max(1);
             if !auto_curriculum {
                 let smb_patterns: Vec<engine_common::NesSmbCoursePattern> = case_mix
                     .iter()
@@ -380,23 +369,12 @@ fn expected_legs_per_visit_for_batch(
                     .max()
                     .unwrap_or(0)
             });
-            let review_slots = if !auto_curriculum || active_tier == 0 || cases < 2 {
-                0
-            } else if active_tier >= 2 && cases >= 6 {
-                (cases / 3).max(2).min(cases - 2)
+            // Under auto-curriculum, Fitness terms aggregate primary-tier visits only.
+            if active_tier == 4 {
+                SINGLE_STAGE_LEGS + WORLD1_EXTRA_LEGS
             } else {
-                (cases / 4).max(1).min(cases - 1)
-            };
-            let primary_slots = cases - review_slots;
-            let expected_world1_slots = match active_tier {
-                4 => primary_slots as f64,
-                5 if review_slots >= 2 => 1.0,
-                5 if review_slots == 1 => 1.0 / 5.0,
-                t if t >= 6 && review_slots >= 2 => (review_slots - 1) as f64 / f64::from(t - 1),
-                t if t >= 6 && review_slots == 1 => 1.0 / f64::from(t),
-                _ => 0.0,
-            };
-            SINGLE_STAGE_LEGS + (expected_world1_slots * WORLD1_EXTRA_LEGS) / cases as f64
+                SINGLE_STAGE_LEGS
+            }
         }
         CreatureTask::NesContra => {
             const LEGS_PER_STAGE: f64 = 7.0;
@@ -434,31 +412,7 @@ fn expected_legs_per_visit_for_batch(
                 })
                 .unwrap_or(0)
                 .min((engine_common::NesContraCoursePattern::CURRICULUM.len() - 1) as u8);
-            if active_tier == 0 || cases < 2 {
-                return tier_legs(active_tier);
-            }
-            // Match `creature_task::curriculum_slot_tier` exactly so T8 Gauntlet
-            // and T9 Full Game account for stratified review slots.
-            let review_slots = if active_tier >= 2 && cases >= 6 {
-                (cases / 3).max(2).min(cases - 2)
-            } else {
-                (cases / 4).max(1).min(cases - 1)
-            };
-            let primary_slots = cases - review_slots;
-            let mut total_legs = primary_slots as f64 * tier_legs(active_tier);
-            if active_tier == 1 {
-                total_legs += review_slots as f64 * tier_legs(0);
-            } else if review_slots >= 2 {
-                total_legs += tier_legs(active_tier - 1);
-                let mean_earlier: f64 =
-                    (0..(active_tier - 1)).map(tier_legs).sum::<f64>() / f64::from(active_tier - 1);
-                total_legs += (review_slots - 1) as f64 * mean_earlier;
-            } else {
-                let mean_earlier: f64 =
-                    (0..active_tier).map(tier_legs).sum::<f64>() / f64::from(active_tier);
-                total_legs += review_slots as f64 * mean_earlier;
-            }
-            total_legs / cases as f64
+            tier_legs(active_tier)
         }
         CreatureTask::NesSmb2 => {
             const LEGS_PER_STAGE: f64 = 7.0;
@@ -496,31 +450,7 @@ fn expected_legs_per_visit_for_batch(
                 })
                 .unwrap_or(0)
                 .min((engine_common::NesSmb2CoursePattern::CURRICULUM.len() - 1) as u8);
-            if active_tier == 0 || cases < 2 {
-                return tier_legs(active_tier);
-            }
-            // Match `creature_task::curriculum_slot_tier` exactly so T3 World 1
-            // (3 stages) and T9 Full Game (20 stages) account for review slots.
-            let review_slots = if active_tier >= 2 && cases >= 6 {
-                (cases / 3).max(2).min(cases - 2)
-            } else {
-                (cases / 4).max(1).min(cases - 1)
-            };
-            let primary_slots = cases - review_slots;
-            let mut total_legs = primary_slots as f64 * tier_legs(active_tier);
-            if active_tier == 1 {
-                total_legs += review_slots as f64 * tier_legs(0);
-            } else if review_slots >= 2 {
-                total_legs += tier_legs(active_tier - 1);
-                let mean_earlier: f64 =
-                    (0..(active_tier - 1)).map(tier_legs).sum::<f64>() / f64::from(active_tier - 1);
-                total_legs += (review_slots - 1) as f64 * mean_earlier;
-            } else {
-                let mean_earlier: f64 =
-                    (0..active_tier).map(tier_legs).sum::<f64>() / f64::from(active_tier);
-                total_legs += review_slots as f64 * mean_earlier;
-            }
-            total_legs / cases as f64
+            tier_legs(active_tier)
         }
         CreatureTask::NesBubbleBobble => {
             const LEGS_PER_STAGE: f64 = 4.0;
@@ -558,29 +488,7 @@ fn expected_legs_per_visit_for_batch(
                 })
                 .unwrap_or(0)
                 .min((engine_common::NesBubbleBobbleCoursePattern::CURRICULUM.len() - 1) as u8);
-            if active_tier == 0 || cases < 2 {
-                return tier_legs(active_tier);
-            }
-            let review_slots = if active_tier >= 2 && cases >= 6 {
-                (cases / 3).max(2).min(cases - 2)
-            } else {
-                (cases / 4).max(1).min(cases - 1)
-            };
-            let primary_slots = cases - review_slots;
-            let mut total_legs = primary_slots as f64 * tier_legs(active_tier);
-            if active_tier == 1 {
-                total_legs += review_slots as f64 * tier_legs(0);
-            } else if review_slots >= 2 {
-                total_legs += tier_legs(active_tier - 1);
-                let mean_earlier: f64 =
-                    (0..(active_tier - 1)).map(tier_legs).sum::<f64>() / f64::from(active_tier - 1);
-                total_legs += (review_slots - 1) as f64 * mean_earlier;
-            } else {
-                let mean_earlier: f64 =
-                    (0..active_tier).map(tier_legs).sum::<f64>() / f64::from(active_tier);
-                total_legs += review_slots as f64 * mean_earlier;
-            }
-            total_legs / cases as f64
+            tier_legs(active_tier)
         }
         CreatureTask::NesSmb3 => {
             const LEGS_PER_STAGE: f64 = 6.0;
@@ -618,29 +526,7 @@ fn expected_legs_per_visit_for_batch(
                 })
                 .unwrap_or(0)
                 .min((engine_common::NesSmb3CoursePattern::CURRICULUM.len() - 1) as u8);
-            if active_tier == 0 || cases < 2 {
-                return tier_legs(active_tier);
-            }
-            let review_slots = if active_tier >= 2 && cases >= 6 {
-                (cases / 3).max(2).min(cases - 2)
-            } else {
-                (cases / 4).max(1).min(cases - 1)
-            };
-            let primary_slots = cases - review_slots;
-            let mut total_legs = primary_slots as f64 * tier_legs(active_tier);
-            if active_tier == 1 {
-                total_legs += review_slots as f64 * tier_legs(0);
-            } else if review_slots >= 2 {
-                total_legs += tier_legs(active_tier - 1);
-                let mean_earlier: f64 =
-                    (0..(active_tier - 1)).map(tier_legs).sum::<f64>() / f64::from(active_tier - 1);
-                total_legs += (review_slots - 1) as f64 * mean_earlier;
-            } else {
-                let mean_earlier: f64 =
-                    (0..active_tier).map(tier_legs).sum::<f64>() / f64::from(active_tier);
-                total_legs += review_slots as f64 * mean_earlier;
-            }
-            total_legs / cases as f64
+            tier_legs(active_tier)
         }
         CreatureTask::ClockDuck => {
             let is_2d = auto_curriculum
@@ -666,12 +552,12 @@ pub fn continuous_progress_percent_from_terms(
     terms: [f64; 6],
     partial_cap_fraction: f64,
 ) -> f64 {
-    let cases_usize = cases.max(1);
+    let cases_usize =
+        crate::creature_task::scored_case_count(task, cases, tier, auto_curriculum).max(1);
     let cases = cases_usize as f64;
     let exits = terms[0].clamp(0.0, cases);
     let non_exit = (cases - exits).max(0.0);
-    let legs_per_visit =
-        expected_legs_per_visit_for_batch(task, cases_usize, tier, case_mix, auto_curriculum);
+    let legs_per_visit = expected_legs_per_visit(task, tier, case_mix, auto_curriculum);
     let (crossings, progress_milli) = if task == CreatureTask::NesFalling {
         (
             (terms[1] - exits * legs_per_visit).max(0.0),
