@@ -95,11 +95,12 @@ Asteroid arrivals are off. `match-*` uses Rule and Planner bots on seed 7
 with Round dirt for 600 seconds. `cut-*` uses two idle human seats on
 seed 42 with Angular dirt for 60 seconds. Each run starts a fresh client
 with isolated settings, the normal simulation worker and no in-play
-screenshots. The controls use identical starting actors and terrain
-generation. Use the cut for a matched workload. The bots can make
-different decisions as the fights progress.
+screenshots. The starting actors, ore and planet shapes match across
+all three settings. The two planted variants share the same soil beds.
+Use the cut for a matched workload. The bots can make different decisions
+as the fights progress.
 
-## Measurements
+## How to read the measurements
 
 The [summary tool](../../tools/match-live-summary.py) takes median FPS
 and UPS from step 120 to the last in-play poll. Frame interval, simulation
@@ -107,12 +108,24 @@ and bot times are the highest rolling p95 in milliseconds. The tissue
 column shows the peak population. Plant time sums
 tracking, preparation and advance per step. Advance includes light.
 Draw time measures scene construction per view. The timers exclude GPU
-execution. The desktop uses an 800×600 software raster under Xvfb,
+execution. Raw captures stay outside Git in
+`mixed-qual-esINIGLL/final/results`.
+
+The Pi 4 Picade used a 1024×768 display and the Pi 5 HyperPixel an
+800×480 display. Both ran the same AArch64 binaries with the ondemand
+governor and the retained `linuxkms-femtovg` GPU renderer. Each Pi ran
+one trial at a time. The Pi 4 ran the cuts in Off, grass, mixed order
+and reversed that order for the bot matches. The Pi 5 did the opposite.
+The installed kiosk restarted between trials. The capture script read
+KMS traces throughout play and took a screenshot only after each round.
+
+The desktop uses an 800×600 software raster under Xvfb,
 so FPS counts submissions. The three variants of each trial ran
 concurrently on separate virtual displays. The workstation also ran
 builds, tests and an earlier comparison. Small differences in pacing
-can reflect contention. Raw captures stay outside Git in
-`mixed-qual-esINIGLL/final/results`.
+can reflect contention.
+
+## Match and cut results
 
 | Display | Trial | Plants | FPS | UPS | Frame interval | Simulation | Bots | Tissues |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -122,8 +135,20 @@ can reflect contention. Raw captures stay outside Git in
 | Desktop | Cut | Off | 60.3 | 60.3 | 16.87 | 0.55 | 0.01 | 0 |
 | Desktop | Cut | Grass | 60.1 | 60.3 | 16.86 | 0.75 | 0.01 | 42 |
 | Desktop | Cut | Mixed | 59.5 | 60.4 | 16.81 | 0.78 | 0.01 | 42 |
+| Pi 4 | Match | Off | 59.0 | 60.0 | 31.59 | 31.67 | 28.98 | 0 |
+| Pi 4 | Match | Grass | 56.1 | 60.0 | 28.40 | 33.79 | 29.70 | 42 |
+| Pi 4 | Match | Mixed | 56.0 | 60.0 | 28.98 | 32.22 | 29.21 | 42 |
+| Pi 4 | Cut | Off | 60.0 | 60.0 | 21.65 | 3.66 | 0.02 | 0 |
+| Pi 4 | Cut | Grass | 60.0 | 60.0 | 19.12 | 4.61 | 0.02 | 42 |
+| Pi 4 | Cut | Mixed | 60.0 | 60.0 | 29.20 | 4.83 | 0.02 | 42 |
+| Pi 5 | Match | Off | 60.1 | 60.1 | 18.86 | 14.20 | 12.97 | 0 |
+| Pi 5 | Match | Grass | 60.1 | 60.1 | 17.34 | 14.04 | 12.60 | 42 |
+| Pi 5 | Match | Mixed | 60.1 | 60.1 | 16.90 | 14.86 | 13.61 | 42 |
+| Pi 5 | Cut | Off | 60.1 | 60.2 | 16.74 | 1.39 | 0.00 | 0 |
+| Pi 5 | Cut | Grass | 59.5 | 60.1 | 16.73 | 1.68 | 0.00 | 42 |
+| Pi 5 | Cut | Mixed | 60.1 | 60.1 | 16.71 | 1.81 | 0.01 | 42 |
 
-All six trials reached their time limits without a dropped simulation
+All 18 trials reached their time limits without a dropped simulation
 backlog. Plants Off reported no plant counters. The planted matches
 completed 36,000 steps and 600 light batches each. The cut trials ran
 3,600 steps and 60 batches each with plants. No light batch, contact
@@ -142,24 +167,39 @@ included in advance.
 | Desktop | Match | Mixed | 12.0 | 115.9 | 57.9 | 185.8 | 799.7 | 14.7 | 6231 |
 | Desktop | Cut | Grass | 7.7 | 86.5 | 35.5 | 129.7 | 527.0 | 6.4 | 1252 |
 | Desktop | Cut | Mixed | 9.7 | 105.5 | 52.5 | 167.7 | 715.4 | 12.4 | 1706 |
+| Pi 4 | Match | Grass | 36.7 | 305.6 | 194.5 | 536.8 | 2680.4 | 37.1 | 9238 |
+| Pi 4 | Match | Mixed | 43.1 | 372.1 | 267.4 | 682.5 | 3570.3 | 83.4 | 15065 |
+| Pi 4 | Cut | Grass | 32.4 | 328.4 | 221.4 | 582.2 | 3280.3 | 40.9 | 8640 |
+| Pi 4 | Cut | Mixed | 37.0 | 372.7 | 310.8 | 720.5 | 4445.6 | 89.1 | 9715 |
+| Pi 5 | Match | Grass | 13.3 | 120.1 | 78.4 | 211.8 | 1265.7 | 11.4 | 3848 |
+| Pi 5 | Match | Mixed | 16.8 | 144.6 | 103.6 | 265.1 | 1526.5 | 26.3 | 3837 |
+| Pi 5 | Cut | Grass | 10.5 | 122.9 | 67.1 | 200.5 | 1061.9 | 10.2 | 2434 |
+| Pi 5 | Cut | Mixed | 11.5 | 146.3 | 105.9 | 263.8 | 1624.4 | 26.7 | 3196 |
 
-On the fixed cut, adding moss cost about 38 µs per simulation step and
-6 µs per view on average. The highest rolling simulation p95 in the
-bot matches reached 17.88 ms. Bot work alone reached 17.20 ms. The
-peaks can occur at different times. The timings describe one desktop
-trial per setting.
+On the fixed cut, adding moss to grass cost about 38 µs per step on
+desktop, 138 µs on Pi 4 and 63 µs on Pi 5. Scene construction increased
+by 6, 48 and 17 µs per view respectively. These are averages from one
+trial per setting on each device. The slowest individual plant step
+also includes any time the worker was waiting to run.
 
 ### What survived
 
-Both planted bot matches finished with player one owning all three
-planets and 241 deposited cells. With Plants Off the split was one to
-two and 115 cells were deposited. The mixed match peaked at 83 loose
-cells, grass at 76 and Off at 61. In all three cut trials the same nine
-cells were removed and one fragment broke free. Both planted cuts
-severed three connections and left three tissues in two clippings.
+On all three machines player one finished both planted matches with
+all three planets. The terrain received 241 deposited cells in each
+match. With Plants Off the split was one to two and the terrain
+received 115 cells. The sampled peak
+number of loose cells ranged from 76 to 83 with plants and was 61 with
+Plants Off.
 
-Final stores include the remaining plant tissue. The columns give
-nutrients, water and chemical energy in the plant runtime's units.
+In every cut the same nine cells were removed and one fragment broke
+free. With grass alone or both species, three connections broke and
+three tissues ended up in two clippings. In each mixed cut all 12
+moss cells stayed attached. A separate test shows what happens when
+the opposite bank breaks away, carrying the moss with it.
+
+The final counts and stores below matched across the desktop and both
+Pis. Stores are totals across all remaining tissue. Energy is chemical
+energy in the plant runtime's units.
 
 | Trial | Plants | Tissues | Attached moss | Retired | Nutrients | Water | Energy |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -168,9 +208,35 @@ nutrients, water and chemical energy in the plant runtime's units.
 | Cut | Grass | 42 | 0 | 0 | 953 | 935 | 0 |
 | Cut | Mixed | 42 | 12 | 0 | 974 | 960 | 26 |
 
-### Hardware coverage
+### Display pacing
 
-The Pi 4 Picade and Pi 5 HyperPixel still need these six trials on the
-current ARM build. The [grass measurements](spacewars-plant-qualification.md)
-predate mixed plants. Desktop submissions cannot establish KMS frame
-pacing on either display.
+The KMS traces count completed page flips. Each percentage is the
+share of consecutive flips separated by exactly one display refresh.
+
+| Display | Trial | Off | Grass | Mixed |
+| --- | --- | ---: | ---: | ---: |
+| Pi 4 | Match | 97.17% | 88.90% | 86.91% |
+| Pi 4 | Cut | 99.54% | 99.16% | 98.71% |
+| Pi 5 | Match | 99.82% | 99.85% | 99.84% |
+| Pi 5 | Cut | 99.86% | 99.58% | 99.87% |
+
+On the Pi 4 the mixed cut reached its highest rolling frame interval
+p95 at six seconds, before the edit at 30 seconds. Two of 45 in-play
+polls exceeded 20 ms. Across 2,858 traced intervals, 37 took two
+refreshes and the rest took one.
+
+On the Pi 4 all three bot matches started at a median 58 FPS over the
+first 150 seconds. Over the final 150 seconds the medians were 60.0
+with Plants Off, 49.8 with grass and 48.05 with both species. All three
+held 60 simulation updates per second. The median number of GL draw
+calls per picture rose from 47 to 267 in both planted matches and
+from 47 to 55 with Plants Off. The comparisons include changes in
+camera views, debris and combat. Use the fixed cut to compare the
+cost of adding moss under the same inputs.
+
+The Pi 5 held a median 60.1 FPS over the final 150 seconds in all three
+matches. Neither Pi reported undervoltage. The highest temperatures were
+72.1 °C on the Pi 4 and 51.8 °C on the Pi 5. Throttling flags were
+unavailable. The tests used temporary builds and isolated settings.
+Both kiosks returned to Clock with the installed client and settings
+hashes unchanged.
