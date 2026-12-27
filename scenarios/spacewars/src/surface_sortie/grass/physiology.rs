@@ -88,7 +88,7 @@ impl Environment for Patch<'_> {
                 return self
                     .sites
                     .as_ref()
-                    .is_none_or(|s| s.can_spread(target, point, Some(anchor)));
+                    .is_none_or(|s| s.can_spread(target, cell, point, Some(anchor)));
             }
             if !habitat.space_available(cell, role, size) {
                 return false;
@@ -97,7 +97,7 @@ impl Environment for Patch<'_> {
                 Role::Root | Role::Runner => self
                     .sites
                     .as_ref()
-                    .is_none_or(|s| s.can_spread(target, position(&r, cell), None)),
+                    .is_none_or(|s| s.can_spread(target, cell, position(&r, cell), None)),
                 Role::Shoot => self
                     .grass_up
                     .is_some_and(|up| exposed_point(self.world, &r, cell, up).is_some()),
@@ -134,7 +134,7 @@ impl Environment for Patch<'_> {
 impl Bed {
     pub(in crate::surface_sortie) fn advance(
         &mut self,
-        world: &SpacewarsState,
+        world: &mut SpacewarsState,
         dt: f32,
         planting: Option<&MatchPlanting>,
     ) {
@@ -175,9 +175,9 @@ impl Bed {
         );
         let sites =
             planting.map(|setup| climate::Sites::new(world, setup, &before, &self.poses, light));
-        if let Some(sites) = &sites {
-            sites.sample(self.moss.as_deref(), &mut self.habitat);
-        }
+        let claims = sites
+            .as_ref()
+            .map(|sites| sites.sample(self.moss.as_deref(), &mut self.habitat));
         let mut env = Patch {
             sites,
             grass_up: None,
@@ -294,10 +294,11 @@ impl Bed {
             m.report.neighbor_checks = checks;
             m.report.simultaneous += u64::from(simultaneous);
         }
-        self.rejected_growth += self
-            .plants
-            .observe()
-            .ledger
+        let ledger = self.plants.observe().ledger;
+        if let Some(claims) = claims {
+            claims.settle(world, &ledger);
+        }
+        self.rejected_growth += ledger
             .results
             .iter()
             .filter(|result| result.is_err())

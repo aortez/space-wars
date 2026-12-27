@@ -53,6 +53,11 @@ falling toward the planet and splashing back into the lake. **Arid**
 planets need more vapor to start a cloud. You can see showers with
 **Plants** off.
 
+With **Plants** on, follow a patch of grass through a later shower.
+Clouds drift inland after the first rain. The brown soil darkens as
+water soaks in. Grass roots can use that [stored moisture](design/water.md#soil-moisture-1147)
+even after nearby puddles have gone. The soil lightens as it dries.
+
 On an airless planet, the lake stays liquid and plants live on their
 starting water. Turning **Atmospheres** off stops evaporation and removes
 the effect of air on growth. See [planetary habitats](plants.md#planetary-habitats-1146)

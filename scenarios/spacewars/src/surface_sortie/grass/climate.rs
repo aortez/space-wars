@@ -15,6 +15,8 @@ pub struct HabitatSample {
     pub temperature_c: i16,
     /// Shore influence and available water, in thousandths.
     pub shore: u16,
+    /// Saturation of the local soil column in thousandths.
+    pub soil_moisture: u16,
     pub water: u16,
     pub sunlit: bool,
 }
@@ -34,19 +36,23 @@ fn shore(world: &SpacewarsState, planet: usize, point: Vec2) -> u16 {
     let middle = pool.angle_to_column(theta);
     let width = pool.dtheta();
     let reach = ((SHORE_REACH / (r * width)).ceil() as usize).min(12);
-    let mut nearest = SHORE_REACH;
+    let mut strongest = 0_f64;
     for i in 0..=2 * reach {
         let col = (middle + pool.columns() + i - reach) % pool.columns();
-        if pool.depth_at(col) <= 0.05 {
+        let depth = pool.depth_at(col);
+        if depth <= 0.05 {
             continue;
         }
         let surface = pool.surface_radius_at(col);
         let radial = r - r.clamp(pool.bed_radii()[col], surface);
         let angle = (theta - pool.column_angle(col)).rem_euclid(std::f64::consts::TAU);
         let arc = r * (angle.min(std::f64::consts::TAU - angle) - width * 0.5).max(0.);
-        nearest = nearest.min((arc * arc + radial * radial).sqrt());
+        // A one-metre lake supplies the full 16 m reach. A shallow
+        // rain puddle has proportionally less influence and range.
+        let distance = (arc * arc + radial * radial).sqrt();
+        strongest = strongest.max(depth.min(1.) - distance / SHORE_REACH);
     }
-    (1000. * (1. - nearest / SHORE_REACH)).round() as u16
+    (1000. * strongest).round() as u16
 }
 
 // A local growing-season approximation, not a weather or heat simulation.
@@ -138,7 +144,18 @@ impl<'a> Sites<'a> {
         (planet, density, shore(world, planet, point))
     }
 
-    pub fn sample(&self, moss: Option<&moss::HabitatState>, samples: &mut Vec<HabitatSample>) {
+    fn moisture(&self, support: Support, cell: [i32; 2]) -> Option<moisture::Moisture> {
+        // A detached clipping or fragment has no access to the old planet.
+        let planet = physics::planet_index(PhysicsId::new(support.body))?;
+        moisture::at(self.world, planet, CellCoord::new(cell[0], cell[1]))
+    }
+
+    pub fn sample(
+        &self,
+        moss: Option<&moss::HabitatState>,
+        samples: &mut Vec<HabitatSample>,
+    ) -> moisture::Claims {
+        let mut claims = moisture::Claims::default();
         samples.clear();
         for t in &self.before.tissues {
             let Some(support) = t.support else { continue };
@@ -157,24 +174,42 @@ impl<'a> Sites<'a> {
                     .is_some_and(|a| a.material == SOIL.id);
             let (planet, air, shore) = self.local(support, point);
             let climate = self.setup.planet_climates[planet];
-            let (temperature_c, water) = conditions(climate, air, shore, soil, sunlit);
+            let (temperature_c, mut water) = conditions(climate, air, shore, soil, sunlit);
+            let mut soil_moisture = 0;
+            if t.role == Role::Root
+                && let Some(source) = self.moisture(support, t.cell)
+            {
+                soil_moisture = source.saturation;
+                if temperature_c > 0 && air != Some(0) {
+                    let rate = self.before.config.root_intake_per_size[1] * u64::from(t.size);
+                    water = claims.offer(source, t.id, rate, water);
+                }
+            }
             samples.push(HabitatSample {
                 tissue: t.id,
                 planet,
                 climate,
                 air,
                 shore,
+                soil_moisture,
                 sunlit,
                 temperature_c,
                 water,
             });
         }
+        claims
     }
 
     /// Evaluate the destination before the policy commits to it. A moss bud
     /// starts next to a lit parent. On its next tick it has its own ray.
     /// Runners use the root water threshold in the soil they cross.
-    pub fn can_spread(&self, support: Support, point: Vec2, surface: Option<moss::Anchor>) -> bool {
+    pub fn can_spread(
+        &self,
+        support: Support,
+        cell: [i32; 2],
+        point: Vec2,
+        surface: Option<moss::Anchor>,
+    ) -> bool {
         let config = &self.before.config;
         let (role, rate, soil, sunlit) = match surface {
             Some(a) => (
@@ -191,7 +226,16 @@ impl<'a> Sites<'a> {
             ),
         };
         let (planet, air, shore) = self.local(support, point);
-        let (_, water) = conditions(self.setup.planet_climates[planet], air, shore, soil, sunlit);
+        let (temp, mut water) =
+            conditions(self.setup.planet_climates[planet], air, shore, soil, sunlit);
+        if role == Role::Root
+            && temp > 0
+            && air != Some(0)
+            && let Some(source) = self.moisture(support, cell)
+        {
+            // A prospective root can inspect supply but never spends it.
+            water = source.supply(rate, water, 0);
+        }
         // Both intake and maintenance scale with size. Compare a single
         // unit at the same integer precision as the plant ledger.
         rate * u64::from(water) / 1000 >= config.maintenance(role, 1)[1]

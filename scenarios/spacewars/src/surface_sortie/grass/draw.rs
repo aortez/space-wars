@@ -2,6 +2,81 @@
 use super::*;
 use engine_common::RenderLine;
 
+impl MatchPlanting {
+    // Overlay only the surviving soil cells so changing moisture never
+    // invalidates the retained terrain artwork or its collision geometry.
+    pub(in crate::surface_sortie) fn draw_moisture(
+        &self,
+        world: &SpacewarsState,
+        frame: &mut RenderFrame,
+    ) {
+        if !world
+            .planetary_water
+            .as_ref()
+            .is_some_and(|w| w.world.ledger().soil_volume > 0.)
+        {
+            return;
+        }
+        for patch in &self.patches {
+            let Some(ground) = world.terrain.planets.get(&patch.planet) else {
+                continue;
+            };
+            let Some(pose) = world.physics.world.motion(ground.assembly.body()) else {
+                continue;
+            };
+            let mut tint = |cell, vertices: &[Vec2]| {
+                let Some(wet) = moisture::at(world, patch.planet, cell) else {
+                    return;
+                };
+                let dry = crate::terrain_art::color(SOIL.id);
+                let blend =
+                    |c: f32, damp: f32| c + (damp - c) * (f32::from(wet.saturation) / 1000.);
+                let color =
+                    RenderColor::rgb(blend(dry.r, 0.18), blend(dry.g, 0.11), blend(dry.b, 0.10));
+                let points = vertices
+                    .iter()
+                    .map(|p| render_point(pose.position + p.rotate_radians(pose.angle)))
+                    .collect();
+                let mut poly = RenderPolygon::filled(points, color);
+                poly.stroke = Some(Stroke::new(color, 0.75));
+                frame.push_primitive(PLANET_LAYER + 1, RenderPrimitive::Polygon(poly));
+            };
+            // Interpolated surface triangles can extend outside their source
+            // cell. Use the renderer's exact outline, including those tips.
+            let [x, y] = patch.origin;
+            for chunk in ground.geometry.chunks() {
+                let bounds = ground.field.chunk_bounds(chunk.id).unwrap();
+                if x + HALF_WIDTH < bounds.min.x
+                    || x - HALF_WIDTH > bounds.max.x
+                    || y + HALF_WIDTH < bounds.min.y
+                    || y - HALF_WIDTH > bounds.max.y
+                {
+                    continue;
+                }
+                for p in &chunk.polygons {
+                    if p.material == SOIL.id {
+                        tint(p.source, &p.vertices);
+                    }
+                }
+                for r in &chunk.rectangles {
+                    if r.material != SOIL.id {
+                        continue;
+                    }
+                    for i in 0..r.width {
+                        for j in 0..r.height {
+                            let cell = CellCoord::new(r.min.x + i as i32, r.min.y + j as i32);
+                            let center = ground.field.cell_center(cell);
+                            let corners = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+                                .map(|(x, y)| center + Vec2::new(x, y) * ground.field.cell_size());
+                            tint(cell, &corners);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl Bed {
     pub(in crate::surface_sortie) fn draw(&self, frame: &mut RenderFrame, cross_section: bool) {
         #[cfg(feature = "plant-qualification")]

@@ -269,6 +269,8 @@ pub struct PolarPlanet {
     pub(super) volume: Vec<f64>,
     pub(super) vapor: f64,
     pub(super) cloud: f64,
+    /// Sparse exposed porous columns. The value is bound water in m².
+    pub(super) soil: std::collections::BTreeMap<usize, f64>,
     pub(super) displaced: Vec<f64>,
     /// Tangential velocity (m/s, CCW positive) on periodic face `f` separating
     /// column `(f + n - 1) % n` and column `f`.
@@ -331,6 +333,7 @@ impl PolarPlanet {
             volume: vec![0.0; n],
             vapor: 0.0,
             cloud: 0.0,
+            soil: Default::default(),
             displaced: vec![0.0; n],
             velocity: vec![0.0; n],
             reference_radius: spec.reference_radius,
@@ -378,6 +381,11 @@ impl PolarPlanet {
 
     pub fn volumes(&self) -> &[f64] {
         &self.volume
+    }
+
+    /// Bound water cannot displace a hull or drive waves.
+    pub fn soil_water(&self, column: usize) -> f64 {
+        self.soil.get(&column).copied().unwrap_or_default()
     }
 
     pub fn face_velocities(&self) -> &[f64] {
@@ -503,6 +511,13 @@ impl PolarPlanet {
             } else {
                 raw_bed.max(self.min_bed_radius)
             };
+            // Return the former surface's water before handling a breach.
+            // Newly exposed material starts dry, even in the same column.
+            if next_bed != self.bed_radius[col]
+                && let Some(bound) = self.soil.remove(&col)
+            {
+                self.volume[col] += bound;
+            }
             if next_bed <= 0.0 && self.volume[col] > 0.0 {
                 let vol = self.volume[col];
                 let old_bed = self.bed_radius[col].max(self.min_bed_radius);
