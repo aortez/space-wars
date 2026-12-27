@@ -134,6 +134,7 @@ fn milestones_from_both_doors_come_before_either_doors_measures() {
         Fitness {
             worse: gaps(1) + gaps(1),
             better: gaps(0) + gaps(4),
+            review: None,
         }
     );
 }
@@ -467,4 +468,61 @@ fn curriculum_courses_mix_current_tier_with_earlier_review_tiers() {
             assert!(!robust_seeds.contains(&c.seed));
         }
     }
+}
+
+#[test]
+fn curriculum_primary_fitness_outranks_review_exits_and_review_breaks_primary_exit_ties() {
+    let score = |exits, crossings, progress, ticks| Score {
+        exits,
+        crossings,
+        gaps: 0,
+        gap_reached: 0,
+        progress,
+        ticks,
+    };
+    // Pacifist gets 1 review exit but stalls at progress=58 on primary combat.
+    let pacifist = merged_with_review(
+        [[score(0, 0, 58, 1200), score(0, 0, 58, 1200)]],
+        [[score(1, 0, 0, 1800), score(1, 0, 0, 1800)]],
+    );
+    // Mutant tracks the target (progress=190) while leaking fire on review (0 exits).
+    let aiming_mutant = merged_with_review(
+        [[score(0, 0, 190, 1200), score(0, 0, 190, 1200)]],
+        [[score(0, 0, 0, 1200), score(0, 0, 0, 1200)]],
+    );
+    // Mutant lands primary milestones despite losing review.
+    let hitter = merged_with_review(
+        [[score(0, 1, 250, 1200), score(0, 1, 250, 1200)]],
+        [[score(0, 0, 0, 1200), score(0, 0, 0, 1200)]],
+    );
+    assert!(
+        aiming_mutant > pacifist,
+        "primary progress must beat earlier-tier review exits"
+    );
+    assert!(
+        hitter > aiming_mutant,
+        "primary milestones must beat primary progress alone"
+    );
+
+    // Once primary exits are tied (all primary cases cleared -> progress=0),
+    // retaining earlier-tier review beats a faster trigger-happy policy.
+    let fast_forgetter = merged_with_review(
+        [[score(3, 0, 0, 6500), score(3, 0, 0, 6500)]],
+        [[score(0, 0, 0, 1200), score(0, 0, 0, 1200)]],
+    );
+    let retained_clear = merged_with_review(
+        [[score(3, 0, 0, 6000), score(3, 0, 0, 6000)]],
+        [[score(1, 0, 0, 1800), score(1, 0, 0, 1800)]],
+    );
+    assert!(
+        retained_clear > fast_forgetter,
+        "review retention must break tied primary clears ahead of primary ticks"
+    );
+
+    // Non-curriculum Fitness omits `review` in JSON and deserializes legacy JSON cleanly.
+    let plain = merged([[score(1, 0, 0, 1500), score(1, 0, 0, 1500)]]);
+    let json = serde_json::to_string(&plain).unwrap();
+    assert!(!json.contains("review"));
+    let roundtrip: Fitness = serde_json::from_str(&json).unwrap();
+    assert_eq!(roundtrip, plain);
 }

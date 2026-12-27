@@ -1484,18 +1484,45 @@ pub fn curriculum_graduation_cases(
         .collect())
 }
 
+/// Number of earlier-tier review slots reserved in a `count`-case curriculum
+/// batch at active `tier`.
+pub const fn curriculum_review_slots(tier: u8, count: usize) -> usize {
+    if tier == 0 || count < 2 {
+        0
+    } else if tier >= 2 && count >= 6 {
+        let third = count / 3;
+        let with_floor = if third > 2 { third } else { 2 };
+        let max_review = count - 2;
+        if with_floor < max_review {
+            with_floor
+        } else {
+            max_review
+        }
+    } else {
+        let quarter = count / 4;
+        let with_floor = if quarter > 1 { quarter } else { 1 };
+        let max_review = count - 1;
+        if with_floor < max_review {
+            with_floor
+        } else {
+            max_review
+        }
+    }
+}
+
+/// Number of active primary-tier slots in a `count`-case curriculum batch at
+/// active `tier`. Primary slots occupy `0..primary_slots`; review slots occupy
+/// `primary_slots..count`.
+pub const fn curriculum_primary_slots(tier: u8, count: usize) -> usize {
+    count.saturating_sub(curriculum_review_slots(tier, count))
+}
+
 /// Picks the curriculum tier for `slot` in a `count`-case batch at active `tier`.
 /// For `tier >= 2` and `count >= 6`, reserves two stratified review slots —
 /// always including `tier - 1` plus an earlier tier from `0..tier - 1` — so
 /// harder tiers cannot catastrophically forget preceding skills.
 pub(crate) fn curriculum_slot_tier(tier: u8, count: usize, slot: usize, seed: u64) -> u8 {
-    let review_slots = if tier == 0 || count < 2 {
-        0
-    } else if tier >= 2 && count >= 6 {
-        (count / 3).max(2).min(count - 2)
-    } else {
-        (count / 4).max(1).min(count - 1)
-    };
+    let review_slots = curriculum_review_slots(tier, count);
     let primary_slots = count - review_slots;
     if slot < primary_slots {
         tier

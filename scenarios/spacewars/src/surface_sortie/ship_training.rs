@@ -195,6 +195,9 @@ pub struct ShipTrainingEpisode {
     final_goal_distance: f32,
     unauthorized_shots: u64,
     unauthorized_laser_ticks: u32,
+    combat_ticks: u32,
+    combat_aim_sum: f32,
+    combat_range_sum: f32,
     best_progress_milli: u32,
     outcome: Option<ClockDuckOutcome>,
     /// Cached smoothed camera center so replays never jitter frame-to-frame.
@@ -345,7 +348,6 @@ impl ShipTrainingEpisode {
                     }
                 }
                 SpacewarsShipCoursePattern::ShipGunnery => {
-                    let hold_fire = case.seed.is_multiple_of(4);
                     let start = MaterialFlightStart {
                         bearing: mirror * rng.range(-0.36, -0.14),
                         altitude: rng.range(60.0, 92.0),
@@ -365,33 +367,15 @@ impl ShipTrainingEpisode {
                         &[(PlayerId::PLAYER_1, start), (PlayerId::PLAYER_2, opp)],
                     );
                     s.world.planets[0].wrapper_omega = mirror * rng.range(0.010, 0.022);
-                    if hold_fire {
-                        // Hold-fire retention case: fly cleanly to a waypoint near
-                        // the neutral ship without firing cannon or laser.
-                        let goal_bearing = start.bearing + mirror * rng.range(0.26, 0.50);
-                        let goal_alt = rng.range(52.0, 92.0);
-                        (
-                            s,
-                            true,
-                            false,
-                            false,
-                            TargetBehavior::PatrolUnarmed { weave: false },
-                            GoalSpec::PlanetArc {
-                                bearing: goal_bearing,
-                                altitude: goal_alt,
-                            },
-                        )
-                    } else {
-                        let weave = case.seed & 1 == 1;
-                        (
-                            s,
-                            false,
-                            false,
-                            true,
-                            TargetBehavior::PatrolUnarmed { weave },
-                            GoalSpec::CombatOnly,
-                        )
-                    }
+                    let weave = case.seed & 1 == 1;
+                    (
+                        s,
+                        false,
+                        false,
+                        true,
+                        TargetBehavior::PatrolUnarmed { weave },
+                        GoalSpec::CombatOnly,
+                    )
                 }
                 SpacewarsShipCoursePattern::ShipDogfight => {
                     let half_sep = rng.range(0.36, 0.56);
@@ -557,6 +541,9 @@ impl ShipTrainingEpisode {
             final_goal_distance: initial_dist,
             unauthorized_shots: 0,
             unauthorized_laser_ticks: 0,
+            combat_ticks: 0,
+            combat_aim_sum: 0.0,
+            combat_range_sum: 0.0,
             best_progress_milli: 0,
             outcome: None,
             camera_center: focus,
@@ -869,20 +856,28 @@ impl ShipTrainingEpisode {
                 return;
             }
             if let Some(opp) = enemy {
+                const COMBAT_SHAPING_MIN_TICKS: u32 = 120;
                 let dist = com.distance_to(opp.ship.position);
                 self.final_goal_distance = dist;
                 self.best_goal_distance = self.best_goal_distance.min(dist);
                 let damage_frac = ((self.seats[1].initial_health - self.seats[1].last_health)
                     / self.seats[1].initial_health.max(1.0))
                 .clamp(0.0, 1.0);
-                // Mild approach/aim progress before the first hit, dominated by damage dealt.
+                // Sustained aim-in-cone and range alignment before hits/damage dominate;
+                // averaging over combat ticks prevents blind spinning from farming max aim.
                 let nose = Vec2::Y.rotate_radians(flight.ship.angle);
                 let to_opp = (opp.ship.position - com).normalized();
-                let aim = nose.dot(to_opp).clamp(0.0, 1.0);
+                let aim_cone = ((nose.dot(to_opp) - 0.5) * 2.0).clamp(0.0, 1.0);
                 let range_score = (1.0 - (dist - 55.0).abs() / 160.0).clamp(0.0, 1.0);
-                let milli = ((damage_frac * 0.80 + aim * 0.12 + range_score * 0.08) * 1000.0)
-                    .round() as u32;
-                self.best_progress_milli = self.best_progress_milli.max(milli.min(999));
+                self.combat_ticks = self.combat_ticks.saturating_add(1);
+                self.combat_aim_sum += aim_cone;
+                self.combat_range_sum += range_score;
+                let denom = self.combat_ticks.max(COMBAT_SHAPING_MIN_TICKS) as f32;
+                let mean_aim = self.combat_aim_sum / denom;
+                let mean_range = self.combat_range_sum / denom;
+                let pre_hit = (mean_aim * 0.14 + mean_range * 0.06).clamp(0.0, 0.20);
+                let milli = ((damage_frac * 0.80 + pre_hit) * 1000.0).round() as u32;
+                self.best_progress_milli = milli.min(999);
             }
         }
 
@@ -1738,5 +1733,45 @@ mod tests {
                 "T2 Exited with only {consecutive_landed} consecutive Landed ticks"
             );
         }
+    }
+
+    #[test]
+    fn ship_gunnery_is_pure_combat_and_sustained_aim_beats_blind_spinning() {
+        for seed in 0..8u64 {
+            let case = ShipCase::seeded(seed, SpacewarsShipCoursePattern::ShipGunnery, false);
+            let ep = ShipTrainingEpisode::new(case, ShipDriver::External).unwrap();
+            assert!(
+                ep.orders.weapons_free
+                    && !ep.orders.has_nav_goal
+                    && ep.orders.fire_target.is_some(),
+                "ShipGunnery seed {seed} must be pure armed combat without random hold_fire draws"
+            );
+        }
+
+        let case = ShipCase::seeded(12, SpacewarsShipCoursePattern::ShipGunnery, false);
+        let mut spinner = ShipTrainingEpisode::new(case, ShipDriver::External).unwrap();
+        let mut tracker = ShipTrainingEpisode::new(case, ShipDriver::Scripted).unwrap();
+        let spin_ctrl = ShipControls {
+            turn_milli: -1000,
+            ..Default::default()
+        };
+        for _ in 0..360 {
+            spinner.step(spin_ctrl);
+            tracker.step(ShipControls::default());
+        }
+        let spin_prog = spinner.progress();
+        let track_prog = tracker.progress();
+        assert!(
+            spin_prog.crossing_milli < 120,
+            "blind spinning must not farm max single-tick aim (got {})",
+            spin_prog.crossing_milli
+        );
+        assert!(
+            track_prog.crossing_milli > spin_prog.crossing_milli
+                || track_prog.outcome == Some(ClockDuckOutcome::Exited),
+            "sustained target tracking ({:?}) must outscore blind spinning ({:?})",
+            track_prog,
+            spin_prog
+        );
     }
 }

@@ -654,6 +654,7 @@ mod tests {
         let fitness = Fitness {
             worse: score,
             better: score,
+            review: None,
         };
         let record = Generation {
             report: GenerationSummary {
@@ -769,6 +770,7 @@ mod tests {
         let fitness = Fitness {
             worse: score,
             better: score,
+            review: None,
         };
         let record = Generation {
             report: GenerationSummary {
@@ -888,6 +890,7 @@ mod tests {
         let fitness = Fitness {
             worse: score,
             better: score,
+            review: None,
         };
         let record = Generation {
             report: GenerationSummary {
@@ -1013,6 +1016,7 @@ mod tests {
         let fitness = Fitness {
             worse: score,
             better: score,
+            review: None,
         };
         let record = Generation {
             report: GenerationSummary {

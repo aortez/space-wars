@@ -191,6 +191,16 @@ impl Add for Score {
     }
 }
 
+/// Worse-door and better-door totals on a subset of paired courses
+/// (used to carry earlier-tier review retention alongside primary-tier
+/// curriculum fitness).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScorePair {
+    pub worse: Score,
+    pub better: Score,
+}
+
 /// A genome's fitness on courses that it visits from both doors, from each
 /// door's total. The worse door's milestones decide, as DirtSim keeps the
 /// worse of a duck's two sides. The better door's milestones come next, and
@@ -199,12 +209,22 @@ impl Add for Score {
 /// door's progress came before the better door's milestones, a duck that
 /// clears a gap from one door would lose to one that clears none and walks a
 /// little further from the other, and a jump would survive only by chance.
+///
+/// Under auto-curriculum on tier > 0, `worse` and `better` hold only the active
+/// primary tier's paired visits while `review` carries earlier-tier retention
+/// visits. `review` milestones rank strictly after primary-tier progress (so
+/// easy review exits can never veto primary-tier learning) and strictly before
+/// primary speed/survival ticks (so once primary clears tie, retaining earlier
+/// tiers beats faster forgetting).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fitness {
     /// The door whose total ranks lower, term by term.
     pub worse: Score,
     pub better: Score,
+    /// Optional earlier-tier review retention (auto-curriculum tier > 0 only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ScorePair>,
 }
 
 impl Ord for Fitness {
@@ -213,8 +233,13 @@ impl Ord for Fitness {
             (
                 f.worse.milestones(),
                 f.better.milestones(),
-                f.worse.measures(),
-                f.better.measures(),
+                f.worse.progress,
+                f.better.progress,
+                f.review
+                    .map(|r| (r.worse.milestones(), r.better.milestones())),
+                f.worse.ticks,
+                f.better.ticks,
+                f.review.map(|r| (r.worse.measures(), r.better.measures())),
             )
         };
         key(self).cmp(&key(other))
@@ -237,6 +262,26 @@ pub fn merged(pairs: impl IntoIterator<Item = [Score; 2]>) -> Fitness {
     Fitness {
         worse: left.min(right),
         better: left.max(right),
+        review: None,
+    }
+}
+
+/// Merges primary-tier pairs and earlier-tier review pairs into one [`Fitness`]
+/// whose primary fields reflect only the active tier while `review` preserves
+/// earlier-tier retention as a secondary tiebreaker and graduation check.
+pub fn merged_with_review(
+    primary_pairs: impl IntoIterator<Item = [Score; 2]>,
+    review_pairs: impl IntoIterator<Item = [Score; 2]>,
+) -> Fitness {
+    let primary = merged(primary_pairs);
+    let review = merged(review_pairs);
+    Fitness {
+        worse: primary.worse,
+        better: primary.better,
+        review: Some(ScorePair {
+            worse: review.worse,
+            better: review.better,
+        }),
     }
 }
 

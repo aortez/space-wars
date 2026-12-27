@@ -140,11 +140,14 @@ pub(super) fn keep_subset(
 /// Simultaneous rotating ring migration across islands. Each island sends a
 /// copy of its local leader (slot 0) to `(src + step) % islands`, replacing
 /// the lowest-ranked non-leader, non-pinned-champion slot when distinct.
+/// When `protect_dst` is set (the exploratory wild island during stagnation),
+/// incoming migrants skip that island while it may still export its own leader.
 /// Returns `true` if at least one migrant moved.
 pub(super) fn migrate_ring(
     islands: &mut [Vec<(Arc<C3Genome>, Fitness)>],
     generation: u32,
     pinned_champion: &str,
+    protect_dst: Option<usize>,
 ) -> bool {
     let count = islands.len();
     if count <= 1 || generation == 0 || !generation.is_multiple_of(MIGRATION_INTERVAL) {
@@ -159,6 +162,9 @@ pub(super) fn migrate_ring(
             continue;
         };
         let dst = (src + step) % count;
+        if protect_dst == Some(dst) {
+            continue;
+        }
         let target = &mut islands[dst];
         if target.len() < 2 || target.iter().any(|(g, _)| g.id() == genome.id()) {
             continue;
@@ -962,6 +968,7 @@ mod tests {
         Fitness {
             worse: score,
             better: score,
+            review: None,
         }
     }
 
@@ -1009,17 +1016,45 @@ mod tests {
         assert!(!migrate_ring(
             &mut islands,
             MIGRATION_INTERVAL - 1,
-            g[3].id()
+            g[3].id(),
+            None
         ));
         // On schedule, g[3] is pinned champion in island 1 so island 1 skips replacement,
         // while islands 0 and 2 receive migrants into their slot 1.
-        assert!(migrate_ring(&mut islands, MIGRATION_INTERVAL, g[3].id()));
+        assert!(migrate_ring(
+            &mut islands,
+            MIGRATION_INTERVAL,
+            g[3].id(),
+            None
+        ));
         assert_eq!(islands[0][0].0.id(), g[0].id());
         assert_eq!(islands[0][1].0.id(), g[4].id());
         assert_eq!(islands[1][0].0.id(), g[2].id());
         assert_eq!(islands[1][1].0.id(), g[3].id());
         assert_eq!(islands[2][0].0.id(), g[4].id());
         assert_eq!(islands[2][1].0.id(), g[2].id());
+    }
+
+    #[test]
+    fn ring_migration_protects_wild_island_from_incoming_migrants_while_exporting() {
+        let g: Vec<_> = (0..6).map(|i| Arc::new(C3Genome::random(23, i))).collect();
+        let mut islands = vec![
+            vec![(g[0].clone(), gaps(10)), (g[1].clone(), gaps(1))],
+            vec![(g[2].clone(), gaps(9)), (g[3].clone(), gaps(2))],
+            vec![(g[4].clone(), gaps(8)), (g[5].clone(), gaps(3))],
+        ];
+        // Island 2 is protected as the wild exploratory island: it must NOT receive
+        // g[2] from island 1, while island 0 still receives island 2's exported g[4].
+        assert!(migrate_ring(
+            &mut islands,
+            MIGRATION_INTERVAL,
+            g[0].id(),
+            Some(2)
+        ));
+        assert_eq!(islands[2][0].0.id(), g[4].id());
+        assert_eq!(islands[2][1].0.id(), g[5].id());
+        assert_eq!(islands[0][1].0.id(), g[4].id());
+        assert_eq!(islands[1][1].0.id(), g[0].id());
     }
 
     #[test]
