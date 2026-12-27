@@ -246,6 +246,8 @@ def atmosphere_profile(statuses):
         "samples": len(rows),
         "setting": rows[0].get("match_atmospheres"),
         "profiles": rows[0].get("planet_atmospheres"),
+        "wind": rows[0].get("match_wind"),
+        "planet_wind_m_s": rows[0].get("planet_wind_m_s"),
         "seed": rows[0].get("match_seed"),
         "renderer": rows[0].get("kms_renderer"),
         "median": {k: statistics.median(v) if (v := readings(k)) else None for k in ("fps", "ups")},

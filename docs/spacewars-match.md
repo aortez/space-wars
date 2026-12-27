@@ -15,7 +15,7 @@ When the camera pans to include an opponent, the three depths pan together.
 Stars keep their size through zooms and stay off the minimap. A rematch keeps
 the same sky. A new world gets its own pattern.
 
-**Settings → Atmospheres** defaults to **On**. Look for a narrow blue glow
+**Options → Atmospheres** defaults to **On**. Look for a narrow blue glow
 around a planet with thin air and a deeper amber glow around one with thick
 air. An airless planet has no glow. The colors stay with the planets as
 they orbit and change hands. A rematch repeats the same arrangement.
@@ -26,6 +26,14 @@ the air when flying nose-first. Laser and mining beams pass through air
 unchanged. See the [flight tests](design/spacewars-atmospheres.md) for examples.
 Choose **Off** to remove both drag and glow from the next match. You can
 replay the same world with the same terrain and lakes either way.
+
+**Options → Wind** defaults to **On**. Look for curved white arrows
+above the surface before committing to a landing. Longer, faster arrows
+mean stronger wind. Give yourself some room downwind on descent. Cannon
+rounds travel farther with a tailwind and fall short into a headwind.
+When you rematch, each planet keeps its wind direction and speed. Switch
+**Wind** off to fly in calm air with drag. An airless planet stays calm
+regardless of the setting.
 
 **Options → Plants (next match)** defaults to **Off**. Choose **On** and
 start a match to find grass and moss on up to two planets. Look for low
@@ -48,14 +56,14 @@ farther inland. **Mild** offers moderate moisture. **Frost** pauses
 evaporation and plant water uptake wherever it is freezing.
 
 Try **Humid** and look above a lake. As vapor collects, a cloud grows
-and darkens. Watch for [rain](design/water.md#clouds-and-rain-1147)
-falling toward the planet and splashing back into the lake. **Arid**
-planets need more vapor to start a cloud. You can see showers with
-**Plants** off.
+and darkens. Follow it downwind to see where the
+[rain](design/water.md#clouds-and-rain-1147) lands. Even the first
+shower can reach dry ground. With **Wind** off the first shower stays
+near the lake and later clouds drift inland. **Arid** planets need more
+vapor to start a cloud. You can see showers with **Plants** off.
 
-With **Plants** on, follow a patch of grass through a later shower.
-Clouds drift inland after the first rain. The brown soil darkens as
-water soaks in. Grass roots can use that [stored moisture](design/water.md#soil-moisture-1147)
+With **Plants** on, look for grass bending in the wind. Follow a patch
+through a shower. The brown soil darkens as water soaks in. Grass roots can use that [stored moisture](design/water.md#soil-moisture-1147)
 even after nearby puddles have gone. The soil lightens as it dries.
 
 On an airless planet, the lake stays liquid and plants live on their

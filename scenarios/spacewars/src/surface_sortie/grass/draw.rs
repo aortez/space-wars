@@ -78,7 +78,13 @@ impl MatchPlanting {
 }
 
 impl Bed {
-    pub(in crate::surface_sortie) fn draw(&self, frame: &mut RenderFrame, cross_section: bool) {
+    pub(in crate::surface_sortie) fn draw(
+        &self,
+        frame: &mut RenderFrame,
+        cross_section: bool,
+        air: &atmosphere::AtmosphereField,
+        tick: u64,
+    ) {
         #[cfg(feature = "plant-qualification")]
         let _draw = qualification::DRAW.start();
         let o = self.plants.observe();
@@ -155,6 +161,22 @@ impl Bed {
             let vigor = f32::from(t.health) * 0.01;
             let h = damage::shoot_height(t);
             let lean = (t.id % 7) as f32 * 0.025 - 0.075;
+            // Rooted blades flex only above the foot. Detached clippings
+            // retain their own motion, and sway never shifts damage geometry.
+            let mut sway = 0.;
+            if t.health > 0
+                && let Some(support) = t.support
+                && let Some(planet) = physics::planet_index(PhysicsId::new(support.body))
+                && let Some(layer) = air.layers().iter().find(|l| l.planet.index() == planet)
+                && layer.wind_m_s != 0.
+            {
+                // Light blades reveal the prevailing direction even where
+                // the surface slows the air. Project it onto the local slope.
+                let radial = (p - layer.center).normalized();
+                let flow = -radial.dot(up) * layer.wind_m_s / atmosphere::MAX_WIND_M_S;
+                let phase = tick as f32 * 0.057 + t.id as f32 * 0.17;
+                sway = flow * (0.24 + 0.10 * libm::sinf(phase) + 0.045 * libm::sinf(phase * 2.3));
+            }
             for (offset, length, color) in [
                 (-0.38, 0.61, RenderColor::rgb(0.15, 0.59, 0.30)),
                 (0.38, 0.71, RenderColor::rgb(0.40, 0.78, 0.22)),
@@ -162,7 +184,7 @@ impl Bed {
                 (0.14, 0.81, RenderColor::rgb(0.27, 0.71, 0.29)),
             ] {
                 let point = |x, y| render_point(p + right * x + up * y);
-                let x = offset + lean;
+                let x = offset + lean + sway * length;
                 let y = length * h;
                 // Show the last physiological sample, independent of camera
                 // and renderer. A shaded blade is still alive.

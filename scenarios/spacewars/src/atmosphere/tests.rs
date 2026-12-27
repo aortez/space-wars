@@ -79,10 +79,77 @@ fn shell(index: u32, profile: Profile, velocity: Vec2) -> Layer {
         profile,
         center: Vec2::ZERO,
         radius: 40.0,
+        wind_m_s: 0.,
         center_of_mass: Vec2::ZERO,
         velocity,
         spin: 0.0,
     }
+}
+
+#[test]
+fn seeded_winds_are_repeatable_opposing_and_only_on_planets_with_air() {
+    let mut game = SurfaceSortieScenario::init_material_match(7);
+    let mut speeds = std::collections::BTreeSet::new();
+    game.enable_seeded_wind(7);
+    assert!(game.planet_winds().is_empty());
+    for seed in 0..16 {
+        game.enable_seeded_atmospheres(seed);
+        assert!(game.planet_winds().is_empty());
+        let calm = game.atmosphere_field().unwrap();
+        game.enable_seeded_wind(seed);
+        let windy = game.atmosphere_field().unwrap();
+        assert_eq!(game.planet_winds().len(), game.planets().len());
+        let mut previous = 0;
+        for (&p, &v) in game.atmosphere_profiles().iter().zip(game.planet_winds()) {
+            if p == Profile::Airless {
+                assert_eq!(v, 0);
+            } else {
+                assert!(matches!(v.abs(), 2 | 4 | 6));
+                assert!(previous * v <= 0);
+                previous = v;
+                speeds.insert(v);
+            }
+        }
+        for (a, b) in calm.layers().iter().zip(windy.layers()) {
+            assert_eq!(a.center, b.center);
+            let r = a.radius + FREE_WIND_HEIGHT + 1.;
+            for u in [Vec2::Y, Vec2::X, -Vec2::Y, -Vec2::X] {
+                let p = a.center + u * r;
+                assert_eq!(a.density(p), b.density(p));
+                let delta = b.velocity_at(p) - a.velocity_at(p);
+                assert!(delta.distance_to(Vec2::new(-u.y, u.x) * b.wind_m_s) < 1e-4);
+            }
+        }
+        game.enable_seeded_wind(seed);
+        assert_eq!(windy, game.atmosphere_field().unwrap());
+        game.disable_atmospheres();
+        assert!(game.planet_winds().is_empty());
+    }
+    assert_eq!(speeds.len(), 6);
+}
+
+#[test]
+fn wind_follows_the_geometric_center_and_overlaps_blend_once() {
+    let mut a = shell(0, Profile::Thick, Vec2::new(3., -1.));
+    a.center_of_mass = Vec2::X * 4.;
+    a.spin = 0.5;
+    a.wind_m_s = 6.;
+    assert_eq!(a.velocity_at(a.center), Vec2::new(3., -3.));
+    assert_eq!(a.wind_at(Vec2::X * 20.), Vec2::ZERO);
+    assert_eq!(a.wind_at(Vec2::X * 40.), Vec2::ZERO);
+    assert_eq!(a.wind_at(Vec2::X * 44.), Vec2::Y * 3.);
+    assert_eq!(a.wind_at(Vec2::X * 48.), Vec2::Y * 6.);
+    let mut b = shell(1, Profile::Thick, Vec2::ZERO);
+    b.wind_m_s = -2.;
+    let field = AtmosphereField { layers: vec![a, b] };
+    let p = Vec2::X * 48.;
+    let sample = field.sample(p).unwrap().air;
+    assert_eq!(sample.velocity, Vec2::new(1.5, 12.5));
+    assert_eq!(sample.density, 2. * a.density(p));
+    assert_eq!(field.sample(Vec2::Y * 79.).unwrap().air, Air::default());
+    let moving = AtmosphereField { layers: vec![a] };
+    let shifted = p + a.velocity_at(a.center) * 2.;
+    assert_eq!(moving.sample_after(shifted, 2.), moving.sample(p));
 }
 
 #[test]

@@ -532,3 +532,48 @@ fn a_beam_across_a_match_bed_hits_moss_and_grass_without_spending_twice() {
         assert!(o.tissues.contains(t));
     }
 }
+
+#[test]
+fn wind_flexes_shoot_tips_but_keeps_their_feet_and_plant_state() {
+    let mut game = ordinary(94);
+    game.enable_match_plants_with_climate(MatchClimate::Mild);
+    let draw = |game: &SurfaceSortieState, tick| {
+        let mut frame = RenderFrame::new(SurfaceSortieScenario::player_frame(game, 0).camera);
+        game.grass.as_ref().unwrap().draw(
+            &mut frame,
+            false,
+            &game.atmosphere_field().unwrap(),
+            tick,
+        );
+        frame
+    };
+    let before = game.grass_observation().unwrap();
+    let calm = draw(&game, 0);
+    assert_eq!(calm, draw(&game, 20));
+    game.enable_seeded_wind(94);
+    let windy = draw(&game, 0);
+    let primary = game.match_planting().unwrap().patches[0].planet;
+    assert_ne!(game.planet_winds()[primary], 0);
+    assert_eq!(windy, draw(&game, 0));
+    assert_ne!(windy, draw(&game, 20));
+    assert_eq!(before, game.grass_observation().unwrap());
+    let mut changed = 0;
+    for (a, b) in calm.layers[0]
+        .primitives
+        .iter()
+        .zip(&windy.layers[0].primitives)
+    {
+        if a == b {
+            continue;
+        }
+        let (RenderPrimitive::Polygon(a), RenderPrimitive::Polygon(b)) = (a, b) else {
+            panic!("only blades flex")
+        };
+        assert_eq!(a.points.len(), 5);
+        assert_eq!(a.points[0], b.points[0]);
+        assert_eq!(a.points[4], b.points[4]);
+        assert_ne!(a.points[2], b.points[2]);
+        changed += 1;
+    }
+    assert!(changed > 0);
+}

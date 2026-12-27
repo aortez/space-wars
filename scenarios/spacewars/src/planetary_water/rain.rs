@@ -21,7 +21,7 @@ pub(super) struct Cloud {
     radius: f64,
     anchor: f64,
     age: f64,
-    wind: f64,
+    first_shower: bool,
     raining: bool,
     clearing: f64,
     rng: SpacewarsRng,
@@ -53,7 +53,7 @@ impl SurfaceSortieState {
                 radius: pool.reference_radius() + 0.4 * f64::from(profile.v1().height),
                 anchor: 0.,
                 age: 0.,
-                wind: 0.,
+                first_shower: true,
                 raining: false,
                 clearing: 0.,
                 rng: seeded_rng(self.world.seed ^ RAIN_STREAM ^ slot.planet_index as u64),
@@ -123,7 +123,7 @@ impl Cloud {
             return;
         }
         if pool.cloud_volume() == 0. {
-            if self.wind == 0. {
+            if self.first_shower {
                 self.anchor = source(pool);
             }
             self.age = 0.;
@@ -138,13 +138,26 @@ impl Cloud {
         self.anchor + 6. * libm::sin(self.age * 0.085) / self.radius
     }
 
-    pub(super) fn advance(&mut self, water: &mut PlanetaryWaterWorld, index: usize, dt: f64) {
+    pub(super) fn advance(
+        &mut self,
+        water: &mut PlanetaryWaterWorld,
+        index: usize,
+        wind_m_s: f32,
+        dt: f64,
+    ) {
         let stored = water.planets()[index].cloud_volume();
         if stored == 0. {
             return;
         }
         self.age += dt;
-        self.anchor += self.wind * dt / self.radius;
+        // Wind replaces the calm weather pattern's slow inland progression.
+        // Both the anchor and drop velocity are relative to the moving planet.
+        let drift = if wind_m_s == 0. && !self.first_shower {
+            3.
+        } else {
+            f64::from(wind_m_s)
+        };
+        self.anchor += drift * dt / self.radius;
         if !self.raining {
             return;
         }
@@ -153,14 +166,12 @@ impl Cloud {
         let angle = self.angle() + x / self.radius;
         let amount = self.target * dt / SHOWER_S;
         water
-            .rain(index, angle, self.radius, amount)
+            .rain_with_wind(index, angle, self.radius, amount, wind_m_s)
             .expect("finite cloud parcel");
         self.raining = water.planets()[index].cloud_volume() > 0.;
         if !self.raining {
             self.clearing = CLEAR_S;
-            // The first burst returns to the source. Subsequent banks form
-            // on the same moving front and carry moisture inland.
-            self.wind = 3.;
+            self.first_shower = false;
         }
     }
 }
@@ -225,14 +236,29 @@ mod tests {
     }
 
     #[test]
-    fn replay_during_rain_preserves_flight_and_cloud_state() {
+    fn replay_during_wind_preserves_rain_flight_and_cloud_state() {
         let mut game = lake();
+        game.enable_seeded_wind(18);
+        let wind = f64::from(game.planet_winds()[1]);
+        assert_ne!(wind, 0.);
+        let initial = game.planetary_water_diagnostics().unwrap().total_volume;
         game.enable_water_cycle(MatchClimate::Humid);
         step(&mut game, 110 * 60);
         let d = game.planetary_water_diagnostics().unwrap();
         assert!(d.rainfall > 0. && d.cloud_volume > 0. && d.droplets > 0);
+        let cloud = |game: &SurfaceSortieState| {
+            let c = game.world.planetary_water.as_ref().unwrap().slots[0]
+                .cloud
+                .as_ref()
+                .unwrap();
+            (c.anchor, c.radius)
+        };
+        let (start, radius) = cloud(&game);
+        eprintln!("lake wind={wind} cloud={start} radius={radius}");
         let mut copy = game.clone();
         step(&mut game, 90);
+        assert!(((cloud(&game).0 - start) * radius - wind * 1.5).abs() < 1e-5);
+        assert!((game.planetary_water_diagnostics().unwrap().total_volume - initial).abs() < 1e-6);
         step(&mut copy, 90);
         let a = game.world.planetary_water().unwrap();
         let b = copy.world.planetary_water().unwrap();

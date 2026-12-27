@@ -49,6 +49,7 @@ impl Trajectory {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Source {
     profile: Option<Profile>,
+    wind_m_s: f32,
     spin: f32,
     path: Trajectory,
     scale: f32,
@@ -83,6 +84,7 @@ impl FlightEnvironment {
             let m = motion::SurfaceFrame::read(&state.world.physics, i);
             sources.push(Source {
                 profile: state.atmosphere_profiles().get(i).copied(),
+                wind_m_s: state.world.wind_m_s(i),
                 spin: m.angular_velocity,
                 path: Trajectory {
                     position: local(m.position),
@@ -109,6 +111,7 @@ impl FlightEnvironment {
         if let Some(sun) = state.world.sun {
             sources.push(Source {
                 profile: None,
+                wind_m_s: 0.,
                 spin: 0.0,
                 path: Trajectory {
                     position: local(sun.position),
@@ -191,6 +194,7 @@ impl FlightEnvironment {
                         _ => false,
                     }
                     && a.profile == b.profile
+                    && a.wind_m_s == b.wind_m_s
                     && (a.profile.is_none() || (a.spin - b.spin).abs() <= 0.0001)
                     && a.scale == b.scale
                     && a.radius == b.radius
@@ -254,9 +258,15 @@ mod tests {
         state.enable_seeded_atmospheres(11);
         let mut flying = read(&state);
         assert!(!vacuum.compatible(&flying));
-        let offset = Vec2::Y * 62.;
+        state.enable_seeded_wind(11);
+        let mut windy = read(&state);
+        assert!(!flying.compatible(&windy));
+        let offset = Vec2::Y * 70.;
         let at_rest = flying.surface_velocity(offset);
         assert!(flying.drag(offset, at_rest, Vec2::Y).length() < 1e-5);
+        let wind = -Vec2::X * state.world.wind_m_s(windy.planet);
+        assert!(windy.drag(offset, at_rest, Vec2::Y).dot(wind) > 0.);
+        assert!(windy.drag(offset, at_rest + wind, Vec2::Y).length() < 1e-5);
         let delta = flying.drag(offset, at_rest + Vec2::X * 10., Vec2::Y);
         assert!(delta.x < 0. && delta.y.abs() < 1e-5);
         flying.advance();

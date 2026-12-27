@@ -165,6 +165,7 @@ fn lasers_keep_the_same_trace_and_charge_through_thick_air() {
 fn moving_match_replays_across_pause_with_lakes_and_dirt_then_returns_to_vacuum() {
     let mut live = SurfaceSortieScenario::init_material_match(7);
     live.enable_seeded_atmospheres(7);
+    live.enable_seeded_wind(7);
     live.enable_seeded_planet_water(7);
     live.enable_dirt_mode(engine_common::DirtMode::Angular);
     idle(&mut live, 30);
@@ -176,7 +177,9 @@ fn moving_match_replays_across_pause_with_lakes_and_dirt_then_returns_to_vacuum(
         "{before:?}"
     );
     let mut replay = live.clone();
+    let frame = SurfaceSortieScenario::player_frame(&live, 0);
     SurfaceSortieScenario::step(&mut live, &[], Duration::ZERO);
+    assert_eq!(frame, SurfaceSortieScenario::player_frame(&live, 0));
     assert_eq!(live.last_step_metrics().drag, before);
     for _ in 0..60 {
         idle(&mut live, 1);
@@ -192,6 +195,7 @@ fn moving_match_replays_across_pause_with_lakes_and_dirt_then_returns_to_vacuum(
         SurfaceSortieScenario::observe(&replay).payload
     );
     live.disable_atmospheres();
+    assert!(live.planet_winds().is_empty());
     set_profile(&mut replay, Airless);
     idle(&mut live, 30);
     idle(&mut replay, 30);
@@ -508,4 +512,103 @@ fn atmosphere_cannon_lead_extends_in_thin_air_and_withholds_an_unreachable_shot(
     assert_eq!(leads[0], Some(Vec2::new(30., 1.)));
     assert!(leads[1].unwrap().y > 1.05, "{leads:?}");
     assert!(leads[2].is_none(), "{leads:?}");
+}
+
+#[test]
+fn headwinds_and_tailwinds_change_actual_coasting_and_cannon_range() {
+    // At the top of the planet, positive circulation is a headwind for +X.
+    let base = airborne(Thick, ShipForm::Ship);
+    let trials = [6, 0, -6].map(|speed| {
+        let mut state = base.clone();
+        state.world.winds = vec![speed; state.planets().len()].into();
+        let mut coast = state.clone();
+        let predicted = coast
+            .pilot_observation(0, None)
+            .atmosphere
+            .unwrap()
+            .acceleration;
+        idle(&mut coast, 1);
+        let observed = coast.world.ships[0].velocity;
+        assert!((observed - predicted / 60.).length() < 1e-4);
+        idle(&mut coast, 59);
+        let fire = combat::SurfaceWeaponAction {
+            laser: false,
+            cannon: true,
+        }
+        .encode(PlayerId::PLAYER_1);
+        SurfaceSortieScenario::step(&mut state, &[fire], Duration::from_nanos(16_666_667));
+        idle(&mut state, 6);
+        let shell = state
+            .world
+            .debris
+            .iter()
+            .find(|d| d.kind == DebrisKind::Shell)
+            .unwrap();
+        assert_eq!(shell.life, 1.);
+        (
+            coast.world.ships[0].velocity.x,
+            shell.position.x - base.world.ships[0].position.x,
+        )
+    });
+    eprintln!("headwind, calm, tailwind (coast m/s, shell m) {trials:?}");
+    let [head, calm, tail] = trials;
+    assert!(head.0 < calm.0 && calm.0 < tail.0);
+    assert!(head.1 < calm.1 && calm.1 < tail.1);
+}
+
+#[test]
+fn crosswinds_shift_the_same_orbital_approach_without_preventing_touchdown() {
+    let mut start = approach_in(
+        SurfaceMotionPreset::Orbit,
+        std::f32::consts::FRAC_PI_2,
+        18.,
+        0.,
+        5.,
+        0.,
+    );
+    set_profile(&mut start, Thick);
+    let offsets = [6, 0, -6].map(|speed| {
+        let mut state = start.clone();
+        state.world.winds = vec![speed; state.planets().len()].into();
+        for _ in 0..900 {
+            idle(&mut state, 1);
+            if state.vehicle_settled(0) {
+                break;
+            }
+        }
+        assert!(state.vehicle_settled(0), "wind={speed}");
+        assert_eq!(state.pilots[0].motion_metrics.ship_damage, 0.);
+        let planet = state.world.planets[0];
+        let arm = state.world.ships[0].position + SHIP_PIVOT - planet.position;
+        // The surface normal at the approach bearing starts at local +X.
+        arm.rotate_radians(-planet.wrapper_angle).y
+    });
+    eprintln!("landing y in the rotating frame {offsets:?}");
+    assert!(offsets[0] > offsets[1] && offsets[1] > offsets[2]);
+}
+
+#[test]
+fn wind_trails_move_in_the_player_view_and_stay_off_the_minimap() {
+    let mut state = SurfaceSortieScenario::init_material_match(7);
+    state.enable_seeded_atmospheres(7);
+    let map = SurfaceSortieScenario::minimap_frame(&state, 0, 0.6);
+    let frame = SurfaceSortieScenario::player_frame(&state, 0);
+    state.enable_seeded_wind(7);
+    assert_eq!(map, SurfaceSortieScenario::minimap_frame(&state, 0, 0.6));
+    let mut windy = SurfaceSortieScenario::player_frame(&state, 0);
+    let trails = windy.layers.remove(1);
+    assert_eq!(frame.layers, windy.layers);
+    assert!(!trails.primitives.is_empty());
+    assert!(trails.primitives.len() <= 2 * 24 * 4);
+    assert!(
+        trails
+            .primitives
+            .iter()
+            .all(|p| matches!(p, RenderPrimitive::Line(_)))
+    );
+    idle(&mut state, 1);
+    assert_ne!(
+        trails,
+        SurfaceSortieScenario::player_frame(&state, 0).layers[1]
+    );
 }

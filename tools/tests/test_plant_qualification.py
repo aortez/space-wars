@@ -1,6 +1,9 @@
-"""Paired presets and cumulative diagnostics for the displayed plant runs."""
+"""Paired presets and cumulative diagnostics for plant and wind runs."""
 from pathlib import Path
 import runpy
+import subprocess
+import sys
+import tempfile
 import tomllib
 import unittest
 
@@ -22,6 +25,22 @@ class PlantQualification(unittest.TestCase):
                 self.assertIs(explicit['spacewars_match'].pop('plants'), enabled)
                 self.assertEqual(explicit, base)
         self.assertNotIn('plants', tomllib.loads(settings('storm', False))['spacewars_match'])
+
+    def test_wind_pairs_keep_the_same_air_water_and_grass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            presets = Path(directory) / 'pairs'
+            subprocess.run([sys.executable, TOOLS / 'atmosphere-presets.py', '--wind', presets],
+                           check=True)
+            for name in ('quiet', 'storm', 'shots', 'repeat'):
+                calm = tomllib.loads((presets / f'wind-{name}-off.toml').read_text())
+                windy = tomllib.loads((presets / f'wind-{name}-on.toml').read_text())
+                self.assertTrue(calm['spacewars_match']['atmospheres'])
+                self.assertTrue(calm['spacewars_match']['plants'])
+                self.assertTrue(calm['material_combat']['water'])
+                self.assertFalse(calm['spacewars_match'].pop('wind'))
+                self.assertTrue(windy['spacewars_match'].pop('wind'))
+                self.assertEqual(calm, windy)
+                self.assertFalse(tomllib.loads(settings(name, True))['spacewars_match']['wind'])
 
     def test_peaks_and_means_use_distinct_denominators(self):
         early = dict(match_tick='1800', match_seed='42', match_plants='on',

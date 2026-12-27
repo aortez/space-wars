@@ -1235,7 +1235,15 @@ fn rain_waits_for_a_slot_then_returns_condensed_water_to_the_spinning_pool() {
     for _ in 0..90 {
         w.step(1. / 60.);
     }
-    assert_eq!(w.rain(0, 1., 70., 10.).unwrap(), half);
+    let before = w.ledger();
+    assert!(w.rain_with_wind(0, 1., 70., 10., f32::NAN).is_err());
+    assert_eq!(w.ledger(), before);
+    assert_eq!(w.rain_with_wind(0, 1., 70., 10., -6.).unwrap(), half);
+    let pose = w.planets()[0].pose();
+    assert_eq!(
+        w.droplets()[0].velocity,
+        pose.surface_velocity(70., 1.) - pose.tangent_dir(1.) * 6.
+    );
     for _ in 0..90 {
         w.step(1. / 60.);
     }

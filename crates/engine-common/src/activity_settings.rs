@@ -12,6 +12,8 @@ pub struct MatchSettings {
     pub starfield: Starfield,
     /// Seed air profiles when a normal Spacewars match starts.
     pub atmospheres: bool,
+    /// Set prevailing winds in occupied atmospheric layers at match start.
+    pub wind: bool,
     /// Establish grass and moss when a new material match is built.
     pub plants: bool,
     /// Climate for lake evaporation and plant growth in the next match.
@@ -26,6 +28,7 @@ impl Default for MatchSettings {
             time_limit_seconds: 600,
             starfield: Starfield::default(),
             atmospheres: true,
+            wind: true,
             plants: false,
             climate: MatchClimate::default(),
             start: MatchStart::default(),
@@ -130,6 +133,7 @@ fn match_sky_defaults_for_older_settings_and_round_trips() {
     let old: MatchSettings = toml::from_str("time_limit_seconds = 60").unwrap();
     assert_eq!(old.starfield, Starfield::Normal);
     assert!(old.atmospheres);
+    assert!(old.wind);
     assert!(!old.plants);
     assert_eq!(old.climate, MatchClimate::Varied);
     let unknown: MatchSettings = toml::from_str("climate = 'future-climate'").unwrap();
@@ -161,7 +165,8 @@ fn match_sky_defaults_for_older_settings_and_round_trips() {
     );
     let unknown_start: MatchSettings = toml::from_str("start = 'future-mode'").unwrap();
     assert_eq!(unknown_start.start, MatchStart::Ships);
-    let off: MatchSettings = toml::from_str("atmospheres = false").unwrap();
+    let off: MatchSettings = toml::from_str("atmospheres = false\nwind = false").unwrap();
+    assert!(!off.wind);
     assert!(!off.atmospheres);
     assert_eq!(
         toml::from_str::<MatchSettings>(&toml::to_string(&off).unwrap())

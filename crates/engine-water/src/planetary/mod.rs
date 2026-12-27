@@ -489,7 +489,21 @@ impl PlanetaryWaterWorld {
         radius: f64,
         amount: f64,
     ) -> Result<f64, PlanetaryWaterError> {
-        if !amount.is_finite()
+        self.rain_with_wind(planet, local_angle, radius, amount, 0.)
+    }
+
+    /// Release a drop with the cloud's tangential speed relative to the
+    /// rotating surface. After release the normal ballistic solver takes over.
+    pub fn rain_with_wind(
+        &mut self,
+        planet: usize,
+        local_angle: f64,
+        radius: f64,
+        amount: f64,
+        wind_m_s: f32,
+    ) -> Result<f64, PlanetaryWaterError> {
+        if !wind_m_s.is_finite()
+            || !amount.is_finite()
             || !(0.0..=MAX_AMOUNT).contains(&amount)
             || !local_angle.is_finite()
             || !radius.is_finite()
@@ -510,7 +524,8 @@ impl PlanetaryWaterWorld {
             return Ok(0.);
         }
         let position = pool.pose.world_point(radius, local_angle);
-        let velocity = pool.pose.surface_velocity(radius, local_angle);
+        let velocity = pool.pose.surface_velocity(radius, local_angle)
+            + pool.pose.tangent_dir(local_angle) * wind_m_s;
         if !position.x.is_finite()
             || !position.y.is_finite()
             || !velocity.x.is_finite()

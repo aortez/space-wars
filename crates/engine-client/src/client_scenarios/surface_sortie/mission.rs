@@ -794,6 +794,9 @@ fn create_match_for(
     };
     if settings.spacewars_match.atmospheres {
         state.enable_seeded_atmospheres(seed);
+        if settings.spacewars_match.wind {
+            state.enable_seeded_wind(seed);
+        }
     }
     let mut scenario = with_seats(
         state,
@@ -1047,6 +1050,19 @@ impl ClientScenario for MaterialMissionClientScenario {
                 drag.elapsed.as_micros(),
             )
         };
+        if !air_line.is_empty() {
+            let winds = self.sortie.state.planet_winds();
+            if winds.is_empty() {
+                air_line.push_str("\nmatch_wind=off");
+            } else {
+                let speeds = winds
+                    .iter()
+                    .map(i8::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                air_line.push_str(&format!("\nmatch_wind=on\nplanet_wind_m_s={speeds}"));
+            }
+        }
         if scenario_spacewars::atmosphere::profiling::enabled() {
             use std::fmt::Write;
             let counts = self.sortie.state.air_workload();
@@ -2306,7 +2322,10 @@ mod tests {
                 .unwrap()
         };
         settings.material_combat.water = false;
+        settings.spacewars_match.wind = true;
         let dry = start(&MATCH_REGISTRATION, &settings);
+        let winds = match_state(&*dry).planet_winds();
+        assert!(winds.iter().any(|&speed| speed != 0));
         let profiles = match_state(&*dry).atmosphere_profiles();
         assert_eq!(profiles.len(), match_state(&*dry).planets().len());
         assert!(
@@ -2331,6 +2350,16 @@ mod tests {
         assert!(wet.runtime_diagnostics().contains("air_drag_candidates=5"));
         let active = wet.runtime_diagnostics();
         assert!(active.contains("match_atmospheres=on"));
+        assert!(active.contains("match_wind=on"));
+        assert!(active.contains(&format!(
+                "planet_wind_m_s={}",
+                winds
+                    .iter()
+                    .map(i8::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )));
+        assert_eq!(match_state(&*wet).planet_winds(), winds);
         let names = active
             .lines()
             .find_map(|l| l.strip_prefix("planet_atmospheres="))
@@ -2353,6 +2382,23 @@ mod tests {
         on.spacewars_match.atmospheres = true;
         let fresh = start(&MATCH_REGISTRATION, &on);
         assert_eq!(match_state(&*off).planets(), match_state(&*fresh).planets());
+        assert!(match_state(&*off).planet_winds().is_empty());
+        assert!(off.runtime_diagnostics().contains("match_wind=off"));
+        assert_eq!(match_state(&*fresh).planet_winds(), winds);
+        let mut calm = on.clone();
+        calm.spacewars_match.wind = false;
+        let calm = start(&MATCH_REGISTRATION, &calm);
+        assert!(match_state(&*calm).planet_winds().is_empty());
+        assert!(calm.runtime_diagnostics().contains("match_wind=off"));
+        assert_eq!(match_state(&*calm).atmosphere_profiles(), profiles);
+        assert_eq!(
+            match_state(&*calm).planets(),
+            match_state(&*fresh).planets()
+        );
+        assert_eq!(
+            match_state(&*calm).wet_planet_indices(),
+            match_state(&*fresh).wet_planet_indices()
+        );
         assert_eq!(
             match_state(&*off).wet_planet_indices(),
             match_state(&*fresh).wet_planet_indices()
@@ -2365,6 +2411,7 @@ mod tests {
         assert!(!diagnostics.contains("air_drag_candidates"));
         let lab = start(&TANK_CONTROL_REGISTRATION, &on);
         assert!(!lab.runtime_diagnostics().contains("match_atmospheres"));
+        assert!(!lab.runtime_diagnostics().contains("match_wind"));
         assert!(!lab.runtime_diagnostics().contains("air_drag_candidates"));
         assert!(match_state(&*lab).atmosphere_profiles().is_empty());
     }

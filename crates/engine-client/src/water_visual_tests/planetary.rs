@@ -638,3 +638,114 @@ fn rain_on_inland_grass() {
         }
     }
 }
+
+/// Compare the first shower over the same rotating lake, then inspect a
+/// grass bed in a second match. Cameras are fixed to the terrain during rain.
+#[test]
+#[ignore = "paired prevailing winds and optional frame export"]
+fn prevailing_winds_over_lake_and_grass() {
+    use engine_common::MatchClimate;
+    use scenario_spacewars::surface_sortie::{SurfaceSortieScenario, SurfaceSortieState};
+    let out = std::env::var_os("SPACEWARS_WIND_FRAMES").map(std::path::PathBuf::from);
+    if let Some(dir) = &out {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let viewport = Viewport::new(672., 378.);
+    let mut checks = Vec::new();
+    for (seed, climate) in [(18, MatchClimate::Humid), (94, MatchClimate::Mild)] {
+        let mut base = SurfaceSortieScenario::init_material_match(seed);
+        base.enable_seeded_atmospheres(seed);
+        base.enable_seeded_planet_water(seed);
+        let initial = base.planetary_water_diagnostics().unwrap().total_volume;
+        for name in ["calm", "wind"] {
+            let mut game = base.clone();
+            if name == "wind" {
+                game.enable_seeded_wind(seed);
+            }
+            game.enable_water_cycle(climate);
+            if seed == 94 {
+                game.enable_match_plants_with_climate(climate);
+            }
+            let draw = |game: &SurfaceSortieState, index, center: Vec2, up: Vec2, height| {
+                let camera = Camera2::with_rotation(
+                    RenderPoint::new(center.x, center.y),
+                    height,
+                    Camera2::rotation_for_up(up.x, up.y),
+                );
+                let frame = SurfaceSortieScenario::player_frame_with_camera(
+                    game,
+                    0,
+                    camera,
+                    Some(RenderPoint::new(viewport.width, viewport.height)),
+                );
+                let image = raster(&frame, viewport);
+                if let Some(dir) = &out {
+                    write_png(&dir.join(format!("{name}-{index:04}.png")), &image);
+                }
+                image
+            };
+            let sky = (72 * 60..106 * 60)
+                .step_by(8)
+                .chain((106 * 60..118 * 60).step_by(2));
+            let grass = (12 * 60..18 * 60).step_by(2);
+            let ticks: Vec<_> = if seed == 18 {
+                sky.enumerate().collect()
+            } else {
+                let count = sky.count();
+                grass.enumerate().map(|(i, t)| (i + count, t)).collect()
+            };
+            for (i, tick) in ticks {
+                for _ in game.tick()..tick {
+                    SurfaceSortieScenario::step(&mut game, &[], Duration::from_nanos(16_666_667));
+                }
+                assert_eq!(game.tick(), tick);
+                let d = game.planetary_water_diagnostics().unwrap();
+                assert!((initial - d.total_volume).abs() < 1e-6);
+                let image = if seed == 18 {
+                    let planet = game.planets()[1];
+                    let seconds = tick as f32 / 60.;
+                    let ease = |start: f32, span: u32| {
+                        let t = ((seconds - start) / span as f32).clamp(0., 1.);
+                        t * t * (3. - 2. * t)
+                    };
+                    let zoom = ease(100., 6);
+                    let angle = if name == "wind" {
+                        1. - 2.9 * ease(88., 16)
+                    } else {
+                        1.
+                    };
+                    let up = Vec2::from_radians(planet.wrapper_angle + angle);
+                    draw(
+                        &game,
+                        i,
+                        planet.position + up * (zoom * 49.5),
+                        up,
+                        133. - 105. * zoom,
+                    )
+                } else {
+                    let bed = game.grass_observation().unwrap();
+                    draw(&game, i, bed.position + bed.up * 1.45, bed.up, 7.6)
+                };
+                if tick == 110 * 60 || tick == 15 * 60 {
+                    if seed == 18 {
+                        assert!(d.droplet_volume > 0.);
+                    }
+                    checks.push(image.as_slice().to_vec());
+                }
+                if out.is_some() && tick % 60 == 0 {
+                    println!(
+                        "wind {name} {seed} {i} {tick} {:.6} {:.6} {} {:?}",
+                        d.cloud_volume,
+                        d.rainfall,
+                        d.droplets_landed,
+                        game.planet_winds()
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(checks.len(), 4);
+    for pair in checks.chunks_exact(2) {
+        assert!(pair[0].iter().zip(&pair[1]).filter(|(a, b)| a != b).count() > 500);
+    }
+}
