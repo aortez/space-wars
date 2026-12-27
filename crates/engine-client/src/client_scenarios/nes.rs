@@ -14,9 +14,10 @@ use engine_agent::{
         contra::is_contra_cartridge,
         life_force::{
             controls_to_nes_buttons as lf_controls_to_nes_buttons, is_life_force_cartridge,
-            is_live_gameplay_active as lf_is_live_gameplay_active,
-            is_seat_active as lf_is_seat_active, is_title_or_demo as lf_is_title_or_demo,
-            is_two_player_mode as lf_is_two_player_mode,
+            is_seat_active as lf_is_seat_active, is_seat_dying_or_dead as lf_is_seat_dying_or_dead,
+            is_seat_flying_in as lf_is_seat_flying_in,
+            is_seat_live_playable as lf_is_seat_live_playable,
+            is_title_or_demo as lf_is_title_or_demo, is_two_player_mode as lf_is_two_player_mode,
         },
         smb::is_smb1_cartridge,
         smb2::is_smb2_cartridge,
@@ -321,13 +322,18 @@ impl LiveLifeForceBrain {
             self.reset_both();
             return [ControllerButtons::NONE; 2];
         }
-        // Preserve recurrent C3State across temporary interruptions (pause, stage-clear
-        // fly-outs, and inter-stage loading) just like multi-stage training/playback.
-        if !lf_is_live_gameplay_active(ram) {
+        // Keep velocity tracking advancing on every non-paused in-session frame so
+        // stage transitions stay synchronized with training and replay.
+        if ram.len() >= 0x0800 && ram[0x0024] == 0 {
+            self.adapter.update_live_velocities(ram);
+            self.adapter.sync_live_stage_from_ram(ram);
+        }
+        // Preserve recurrent C3State and previous controls across temporary interruptions
+        // (pause, stage-clear fly-outs, and inter-stage loading) while emitting NONE to match
+        // training/replay's `menu_override_buttons`.
+        if ram.len() < 0x0800 || ram[0x0024] != 0 || ram[0x002c] != 3 || ram[0x004e] != 0 {
             return [ControllerButtons::NONE; 2];
         }
-        self.adapter.update_live_velocities(ram);
-        self.adapter.sync_live_stage_from_ram(ram);
         let seats = if lf_is_two_player_mode(ram) { 2 } else { 1 };
         if seats == 1 && self.in_episode[1] {
             self.reset_seat(1);
@@ -338,11 +344,19 @@ impl LiveLifeForceBrain {
                 continue;
             }
             let lives = ram[0x0034 + seat];
-            if !lf_is_seat_active(ram, seat) {
+            // Only reset a seat on a confirmed death ($70/$71 in 4..=6) or reserve-life drop
+            // during active play — NEVER during legitimate stage fly-in ($70/$71 in 0..=2)
+            // or stage-clear fly-out ($70/$71 == 7), including staggered 2P entry!
+            if lf_is_seat_dying_or_dead(ram, seat) {
                 if self.in_episode[seat] {
                     self.reset_seat(seat);
                 }
                 self.prev_lives[seat] = lives;
+                continue;
+            }
+            if !lf_is_seat_active(ram, seat) {
+                // Legitimate fly-in (`0..=2`) or fly-out (`7`): keep recurrent state intact
+                // and emit NONE instead of inferring on a fabricated fallback position.
                 continue;
             }
             if self.in_episode[seat] && lives < self.prev_lives[seat] {
@@ -354,6 +368,11 @@ impl LiveLifeForceBrain {
                 self.in_episode[seat] = true;
             }
             self.prev_lives[seat] = lives;
+            // In 2P Bot+Bot co-op, hold neutral until both bot-controlled seats finish fly-in
+            // so staggered entry never advances one bot on mismatched transition timing.
+            if seats == 2 && self.active[1 - seat] && lf_is_seat_flying_in(ram, 1 - seat) {
+                continue;
+            }
             if self
                 .adapter
                 .encode_ram_into(
@@ -375,9 +394,8 @@ impl LiveLifeForceBrain {
     }
 
     fn apply_frame_for_ram(&mut self, ram: &[u8], controllers: &mut [ControllerButtons; 2]) {
-        let active_play = lf_is_live_gameplay_active(ram);
         for seat in 0..2 {
-            if controllers[seat] != ControllerButtons::NONE && active_play {
+            if controllers[seat] != ControllerButtons::NONE && lf_is_seat_live_playable(ram, seat) {
                 self.yield_seat_to_human(seat);
             }
         }
@@ -1518,5 +1536,87 @@ mod tests {
         brain.apply_frame_for_ram(&ram, &mut released);
         assert_eq!(released[0], ControllerButtons::NONE);
         assert!(brain.in_episode[1], "P2 bot must continue flying co-op");
+
+        // 5. B3: Stage 1 -> Stage 2 transition with staggered co-op fly-in (human P1 cuts fly-in
+        //    early so $70 == 3 while Bot P2 is still flying in with $71 == 2):
+        //    Bot P2 MUST preserve its recurrent C3State and prev_controls, emit NONE during
+        //    fly-in, and NOT reset seat 1; only a genuine death ($71 == 4) resets seat 1!
+        let mut p2_ref_driver = brain.drivers[1].clone();
+        let p2_saved_prev = brain.prev_controls[1];
+        // Stage clear fly-out ($4E = 1, $70/$71 = 7) -> stage 2 init ($2C = 0, $30 = 1, $40 = 1)
+        ram[0x004e] = 1;
+        ram[0x0070] = 7;
+        ram[0x0071] = 7;
+        for _ in 0..3 {
+            let mut c = [ControllerButtons::NONE; 2];
+            brain.apply_frame_for_ram(&ram, &mut c);
+            assert_eq!(c, [ControllerButtons::NONE; 2]);
+            assert!(brain.in_episode[1], "B3: clear fly-out must not reset P2");
+        }
+        ram[0x004e] = 0;
+        ram[0x002c] = 0;
+        ram[0x0030] = 1; // Stage 2 (vertical)
+        ram[0x0040] = 1;
+        ram[0x0070] = 2;
+        ram[0x0071] = 2;
+        for _ in 0..3 {
+            let mut c = [ControllerButtons::NONE; 2];
+            brain.apply_frame_for_ram(&ram, &mut c);
+            assert_eq!(c, [ControllerButtons::NONE; 2]);
+            assert!(brain.in_episode[1], "B3: stage load must not reset P2");
+        }
+        // Staggered entry: human P1 breaks fly-in early ($70=3), Bot P2 still flying in ($71=2).
+        ram[0x002c] = 3;
+        ram[0x0070] = 3;
+        ram[0x0071] = 2;
+        ram[0x0350] = 104;
+        ram[0x032f] = 180;
+        ram[0x0351] = 152;
+        ram[0x0330] = 200;
+        for _ in 0..5 {
+            let mut c = [ControllerButtons::RIGHT, ControllerButtons::NONE];
+            brain.apply_frame_for_ram(&ram, &mut c);
+            assert_eq!(c[0], ControllerButtons::RIGHT);
+            assert_eq!(
+                c[1],
+                ControllerButtons::NONE,
+                "B3: flying-in P2 must emit NONE"
+            );
+            assert!(
+                brain.in_episode[1],
+                "B3: staggered fly-in ($70=3,$71=2) must NEVER reset surviving Bot P2"
+            );
+            assert_eq!(brain.prev_controls[1], p2_saved_prev);
+        }
+        // P2 finishes fly-in ($71=3): must match the unbroken reference driver!
+        ram[0x0071] = 3;
+        ram[0x0351] = 152;
+        ram[0x0330] = 160;
+        let mut p2_obs = CreatureObservation::default();
+        // Sync a reference adapter to match live velocity update (zero velocity on first active frame).
+        let mut p2_ref_adapter = LifeForceAdapter::live_for_play(true);
+        p2_ref_adapter.update_live_velocities(&ram);
+        p2_ref_adapter.sync_live_stage_from_ram(&ram);
+        p2_ref_adapter
+            .encode_ram_into(&ram, 1, 0, p2_saved_prev, &mut p2_obs)
+            .unwrap();
+        let expected_p2 = p2_ref_driver.decide_life_force(&p2_obs);
+        let mut resume_c = [ControllerButtons::NONE; 2];
+        brain.apply_frame_for_ram(&ram, &mut resume_c);
+        assert_eq!(
+            resume_c[1],
+            lf_controls_to_nes_buttons(expected_p2),
+            "B3: P2 post-staggered-fly-in decision must preserve recurrent state"
+        );
+
+        // Confirmed death ($71=4) DOES reset seat 1 cleanly.
+        ram[0x0071] = 4;
+        let mut death_c = [ControllerButtons::NONE; 2];
+        brain.apply_frame_for_ram(&ram, &mut death_c);
+        assert_eq!(death_c[1], ControllerButtons::NONE);
+        assert!(
+            !brain.in_episode[1],
+            "confirmed death ($71=4) must reset P2"
+        );
     }
 }

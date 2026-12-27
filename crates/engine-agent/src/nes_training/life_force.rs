@@ -84,10 +84,12 @@ use std::{
 pub const ENV_LIFE_FORCE_ROM: &str = "SPACEWARS_NES_LIFE_FORCE_ROM";
 pub const LIFE_FORCE_BODY_LENGTH_PX: f32 = 12.0;
 const LF_TILE_PX: f32 = 8.0;
-const LF_GRID_COLS: usize = 32;
-const LF_GRID_ROWS: usize = 24;
-/// Top screen Y covered by the 24×8=192 px playable viewport above the Gradius HUD (`Y=200..232`).
-const LF_GRID_TOP_Y: f32 = 8.0;
+/// 33×25 covers all partially visible 8 px edge tiles across all 8×8 sub-tile scroll phases.
+const LF_GRID_COLS: usize = 33;
+const LF_GRID_ROWS: usize = 25;
+/// Playable vertical screen span `[8, 200)` above the Gradius HUD (`Y=200..232`).
+const LF_GRID_TOP_Y: i32 = 8;
+const LF_GRID_BOTTOM_Y: i32 = 200;
 const LF_SCREEN_H: f32 = FRAME_HEIGHT as f32;
 const LF_STAGE_POINTS: u32 = 1_000;
 const LF_ZONE_POINTS: u32 = 250;
@@ -178,8 +180,8 @@ const BOSS_TYPE_STAGE6_ZELOS_CORE: u8 = 0x66;
 // - Stage 3 (H): $14 * 256 + $F0 = 5,360 px
 // - Stage 4 (V): $2E * 240 = 11,040 px
 // - Stage 5 (H): $1F * 256 = 7,936 px
-// - Stage 6 (V): $24 * 240 = 8,640 px (Zelos Core at 5,744 px, escape tunnel to 8,640 px)
-const STAGE_SCROLL_TARGET_PX: [u32; 6] = [5_632, 6_048, 5_360, 11_040, 7_936, 8_640];
+// - Stage 6 (V): $2B * 240 + $32 = 10,370 px (Zelos Core at 5,744 px, escape finish at 10,370 px)
+const STAGE_SCROLL_TARGET_PX: [u32; 6] = [5_632, 6_048, 5_360, 11_040, 7_936, 10_370];
 
 // Verified boss total HP across all 6 stages.
 const STAGE_BOSS_MAX_HP: [u32; 6] = [32, 56, 48, 40, 48, 64];
@@ -523,6 +525,26 @@ pub fn is_seat_active(ram: &[u8], seat: usize) -> bool {
 }
 
 #[inline]
+pub fn is_seat_flying_in(ram: &[u8], seat: usize) -> bool {
+    ram.len() >= 0x0800 && seat < 2 && (1..=2).contains(&ram[ADDR_PLAYER_STATE_BASE + seat])
+}
+
+#[inline]
+pub fn is_seat_dying_or_dead(ram: &[u8], seat: usize) -> bool {
+    ram.len() >= 0x0800 && seat < 2 && (4..=6).contains(&ram[ADDR_PLAYER_STATE_BASE + seat])
+}
+
+#[inline]
+pub fn is_seat_live_playable(ram: &[u8], seat: usize) -> bool {
+    ram.len() >= 0x0800
+        && ram[ADDR_GAME_MODE] == 5
+        && ram[ADDR_STAGE_SUBSTATE] == 3
+        && ram[ADDR_PAUSE] == 0
+        && ram[ADDR_STAGE_CLEAR] == 0
+        && is_seat_active(ram, seat)
+}
+
+#[inline]
 pub fn is_two_player_mode(ram: &[u8]) -> bool {
     ram.len() >= 0x0800 && ram[ADDR_TWO_PLAYER] != 0
 }
@@ -544,7 +566,16 @@ pub fn is_ram_gameplay_active(ram: &[u8]) -> bool {
     {
         return false;
     }
-    is_seat_active(ram, 0) || (is_two_player_mode(ram) && is_seat_active(ram, 1))
+    if is_two_player_mode(ram) {
+        // Wait for both ships to complete stage fly-in ($70/$71 in 1..=2) before active
+        // controls resume so neither co-op pilot is inferred on a fabricated position.
+        if is_seat_flying_in(ram, 0) || is_seat_flying_in(ram, 1) {
+            return false;
+        }
+        is_seat_active(ram, 0) || is_seat_active(ram, 1)
+    } else {
+        is_seat_active(ram, 0)
+    }
 }
 
 #[inline]
@@ -588,6 +619,18 @@ pub struct BossState {
     pub vulnerable: bool,
 }
 
+/// Exact replica of Life Force's object shot-collision gate at ROM `$D4C9..$D4E1`:
+/// an object slot can only take player-shot/missile damage when active, its sprite
+/// ID `$0310,X` is non-zero, `$0472,X` bit 7 is clear, and `$0450,X < 0xF0`.
+#[inline]
+fn is_boss_slot_vulnerable(ram: &[u8], slot: usize, defeated: bool) -> bool {
+    !defeated
+        && ram[ADDR_OBJ_ACTIVE + slot] != 0
+        && ram[ADDR_OBJ_SPRITE + slot] != 0
+        && (ram[ADDR_OBJ_FLAGS + slot] & 0x80) == 0
+        && ram[ADDR_OBJ_HP + slot] < 0xf0
+}
+
 /// Reads the active stage boss weakpoint position and exact remaining HP across
 /// all 6 stages directly from verified ROM object tables (`$0384..$04A5`, `$07DF`).
 pub fn read_boss_state(ram: &[u8]) -> Option<BossState> {
@@ -604,8 +647,9 @@ pub fn read_boss_state(ram: &[u8]) -> Option<BossState> {
             let hp_raw = ram[ADDR_OBJ_HP + slot];
             let flags = ram[ADDR_OBJ_FLAGS + slot];
             let max_hp = STAGE_BOSS_MAX_HP[0];
-            let vulnerable = (flags & 0x80) == 0 && hp_raw < 0xf0;
-            let remaining_hp = if hp_raw == 0 && (flags & 0x81) == 0x81 {
+            let defeated = hp_raw == 0 && (flags & 0x81) == 0x81;
+            let vulnerable = is_boss_slot_vulnerable(ram, slot, defeated);
+            let remaining_hp = if defeated {
                 0
             } else if hp_raw >= 0xf0 {
                 max_hp
@@ -627,11 +671,11 @@ pub fn read_boss_state(ram: &[u8]) -> Option<BossState> {
             })?;
             let state = ram[ADDR_OBJ_ACTIVE + slot];
             let hp_raw = ram[ADDR_OBJ_HP + slot];
-            let flags = ram[ADDR_OBJ_FLAGS + slot];
             let layers = ram[ADDR_OBJ_LAYERS + slot].min(3);
             let max_hp = STAGE_BOSS_MAX_HP[1];
-            let vulnerable = (flags & 0x80) == 0 && hp_raw < 0xf0;
-            let remaining_hp = if state >= 6 {
+            let defeated = state >= 6;
+            let vulnerable = is_boss_slot_vulnerable(ram, slot, defeated);
+            let remaining_hp = if defeated {
                 0
             } else if layers > 0 {
                 let layer_hp = if hp_raw >= 0xf0 {
@@ -674,10 +718,10 @@ pub fn read_boss_state(ram: &[u8]) -> Option<BossState> {
             let slot = chosen?;
             let state = ram[ADDR_OBJ_ACTIVE + slot];
             let hp_raw = ram[ADDR_OBJ_HP + slot];
-            let flags = ram[ADDR_OBJ_FLAGS + slot];
             let max_hp = STAGE_BOSS_MAX_HP[2];
-            let vulnerable = (flags & 0x80) == 0 && hp_raw < 0xf0;
-            let remaining_hp = if state >= 5 {
+            let defeated = state >= 5;
+            let vulnerable = is_boss_slot_vulnerable(ram, slot, defeated);
+            let remaining_hp = if defeated {
                 0
             } else if hp_raw >= 0xf0 {
                 max_hp
@@ -699,10 +743,10 @@ pub fn read_boss_state(ram: &[u8]) -> Option<BossState> {
             })?;
             let state = ram[ADDR_OBJ_ACTIVE + slot];
             let hp_raw = ram[ADDR_OBJ_HP + slot];
-            let flags = ram[ADDR_OBJ_FLAGS + slot];
             let max_hp = STAGE_BOSS_MAX_HP[3];
-            let vulnerable = (flags & 0x80) == 0 && hp_raw < 0xf0;
-            let remaining_hp = if state >= 6 {
+            let defeated = state >= 6;
+            let vulnerable = is_boss_slot_vulnerable(ram, slot, defeated);
+            let remaining_hp = if defeated {
                 0
             } else if hp_raw >= 0xf0 {
                 max_hp
@@ -739,10 +783,10 @@ pub fn read_boss_state(ram: &[u8]) -> Option<BossState> {
             let slot = chosen?;
             let state = ram[ADDR_OBJ_ACTIVE + slot];
             let hp_raw = ram[ADDR_OBJ_HP + slot];
-            let flags = ram[ADDR_OBJ_FLAGS + slot];
             let max_hp = STAGE_BOSS_MAX_HP[4];
-            let vulnerable = (flags & 0x80) == 0 && hp_raw < 0xf0;
-            let remaining_hp = if state >= 11 {
+            let defeated = state >= 11;
+            let vulnerable = is_boss_slot_vulnerable(ram, slot, defeated);
+            let remaining_hp = if defeated {
                 0
             } else if hp_raw >= 0xf0 {
                 max_hp
@@ -760,32 +804,47 @@ pub fn read_boss_state(ram: &[u8]) -> Option<BossState> {
         5 => {
             // Stage 6: Zelos Core (Phase 1: type 0x65 with $0494 == 0 [32 HP];
             // Phase 2: type 0x66 [32 HP]; once $07DF >= 3 boss is defeated & escape runs).
+            // Note: the ROM spawns the hidden `0x66` core before the `0x65` front barrier
+            // while `$07DF == 0`, so never report Phase-2-only HP (`32`) while `$07DF == 0`.
             let zelos_phase = ram[ADDR_ZELOS_PHASE];
             if zelos_phase >= 3 {
                 return None;
             }
             let max_hp = STAGE_BOSS_MAX_HP[5];
-            if zelos_phase == 0
-                && let Some(slot) = (0..OBJECT_SLOTS).find(|&i| {
+            if zelos_phase == 0 {
+                if let Some(slot) = (0..OBJECT_SLOTS).find(|&i| {
                     ram[ADDR_OBJ_ACTIVE + i] != 0
                         && ram[ADDR_OBJ_TYPE + i] == BOSS_TYPE_STAGE6_ZELOS_FRONT
                         && ram[ADDR_OBJ_PHASE + i] == 0
-                })
-            {
-                let hp_raw = ram[ADDR_OBJ_HP + slot];
-                let flags = ram[ADDR_OBJ_FLAGS + slot];
-                let vulnerable = (flags & 0x80) == 0 && hp_raw < 0xf0;
-                let phase1_hp = if hp_raw >= 0xf0 {
-                    32
-                } else {
-                    u32::from(hp_raw).min(32)
-                };
+                }) {
+                    let hp_raw = ram[ADDR_OBJ_HP + slot];
+                    let vulnerable = is_boss_slot_vulnerable(ram, slot, false);
+                    let phase1_hp = if hp_raw >= 0xf0 {
+                        32
+                    } else {
+                        u32::from(hp_raw).min(32)
+                    };
+                    return Some(BossState {
+                        slot,
+                        world_pos: screen_to_world(ram[ADDR_OBJ_X + slot], ram[ADDR_OBJ_Y + slot]),
+                        remaining_hp: 32 + phase1_hp,
+                        max_hp,
+                        vulnerable,
+                    });
+                }
+                let core_slot = (0..OBJECT_SLOTS).find(|&i| {
+                    ram[ADDR_OBJ_ACTIVE + i] != 0
+                        && ram[ADDR_OBJ_TYPE + i] == BOSS_TYPE_STAGE6_ZELOS_CORE
+                })?;
                 return Some(BossState {
-                    slot,
-                    world_pos: screen_to_world(ram[ADDR_OBJ_X + slot], ram[ADDR_OBJ_Y + slot]),
-                    remaining_hp: 32 + phase1_hp,
+                    slot: core_slot,
+                    world_pos: screen_to_world(
+                        ram[ADDR_OBJ_X + core_slot],
+                        ram[ADDR_OBJ_Y + core_slot],
+                    ),
+                    remaining_hp: max_hp,
                     max_hp,
-                    vulnerable,
+                    vulnerable: false,
                 });
             }
             let slot = (0..OBJECT_SLOTS).find(|&i| {
@@ -793,8 +852,7 @@ pub fn read_boss_state(ram: &[u8]) -> Option<BossState> {
                     && ram[ADDR_OBJ_TYPE + i] == BOSS_TYPE_STAGE6_ZELOS_CORE
             })?;
             let hp_raw = ram[ADDR_OBJ_HP + slot];
-            let flags = ram[ADDR_OBJ_FLAGS + slot];
-            let vulnerable = (flags & 0x80) == 0 && hp_raw < 0xf0;
+            let vulnerable = zelos_phase >= 2 && is_boss_slot_vulnerable(ram, slot, false);
             let remaining_hp = if zelos_phase >= 2 {
                 if hp_raw >= 0xf0 {
                     32
@@ -889,23 +947,43 @@ impl VelocityTracker {
 }
 
 fn build_terrain_grid(ram: &[u8]) -> TileGrid {
-    let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
+    let mut solid_rows = [0_u64; MAX_TILE_GRID_ROWS];
+    let rem_x = if ram.len() >= 0x0800 {
+        i32::from(ram[ADDR_SCROLL_X] & 7)
+    } else {
+        0
+    };
+    let rem_y = if ram.len() >= 0x0800 {
+        i32::from(ram[ADDR_SCROLL_Y] & 7)
+    } else {
+        0
+    };
     for (r_grid, row_bits) in solid_rows.iter_mut().take(LF_GRID_ROWS).enumerate() {
-        // r_grid = 0 is bottom of playable field (screen_y = 192..200), r_grid = 23 is top (screen_y = 8..16).
-        let r_top = LF_GRID_ROWS - 1 - r_grid;
-        let sample_y = (LF_GRID_TOP_Y as usize + r_top * (LF_TILE_PX as usize) + 4) as u8;
-        let mut mask = 0_u32;
+        let r_top = (LF_GRID_ROWS - 1 - r_grid) as i32;
+        let y0 = LF_GRID_TOP_Y + r_top * 8 - rem_y;
+        // Skip the 25th bottom row when rem_y == 0 (falls into the HUD bar at Y >= 200).
+        if y0 >= LF_GRID_BOTTOM_Y {
+            *row_bits = 0;
+            continue;
+        }
+        let sample_y = y0.max(LF_GRID_TOP_Y) as u8;
+        let mut mask = 0_u64;
         for c in 0..LF_GRID_COLS {
-            let sample_x = (c * (LF_TILE_PX as usize) + 4) as u8;
+            let x0 = (c as i32) * 8 - rem_x;
+            if x0 >= 256 {
+                break;
+            }
+            let sample_x = x0.max(0) as u8;
             if is_screen_pixel_solid(ram, sample_x, sample_y) {
-                mask |= 1_u32 << c;
+                mask |= 1_u64 << c;
             }
         }
         *row_bits = mask;
     }
+    let grid_bottom_y = LF_GRID_TOP_Y + (LF_GRID_ROWS as i32) * 8 - rem_y;
     TileGrid {
-        origin_x: 0.0,
-        origin_y: LF_SCREEN_H - (LF_GRID_TOP_Y + (LF_GRID_ROWS as f32) * LF_TILE_PX),
+        origin_x: -(rem_x as f32),
+        origin_y: LF_SCREEN_H - (grid_bottom_y as f32),
         tile_size: LF_TILE_PX,
         cols: LF_GRID_COLS,
         rows: LF_GRID_ROWS,
@@ -929,6 +1007,7 @@ pub struct LifeForceAdapter {
     stage_wave_best_progress: u8,
     stage_boss_peak_damage: u32,
     stage_boss_max_hp: u32,
+    stage_boss_ever_vulnerable: bool,
     best_points: u32,
     boss_stall_counter: u64,
     seat_entered_play: [bool; 2],
@@ -956,6 +1035,7 @@ impl LifeForceAdapter {
             stage_wave_best_progress: 0,
             stage_boss_peak_damage: 0,
             stage_boss_max_hp: STAGE_BOSS_MAX_HP[stage_idx as usize],
+            stage_boss_ever_vulnerable: false,
             best_points: 0,
             boss_stall_counter: 0,
             seat_entered_play: [false; 2],
@@ -1006,6 +1086,7 @@ impl LifeForceAdapter {
         self.stage_wave_best_progress = 0;
         self.stage_boss_peak_damage = 0;
         self.stage_boss_max_hp = STAGE_BOSS_MAX_HP[idx as usize];
+        self.stage_boss_ever_vulnerable = false;
         self.boss_stall_counter = 0;
         self.seat_entered_play = [false; 2];
         self.seat_peak_lives = [0; 2];
@@ -1103,20 +1184,7 @@ impl LifeForceAdapter {
         let stage = ram[ADDR_STAGE].min(5);
         let stage_clear_flag = ram[ADDR_STAGE_CLEAR] != 0;
 
-        // 1. Detect Stage 6 Ending ($2C == 7/8) or stage clear flag ($4E != 0).
-        let clear_triggered =
-            (mode == 5 && (stage_clear_flag || sub == 7 || sub == 8)) && !self.stage_clear_counted;
-        if clear_triggered {
-            self.stages_cleared = self.stages_cleared.saturating_add(1);
-            self.stage_clear_counted = true;
-            self.boss_stall_counter = 0;
-            self.best_points = self.best_points.max(self.total_progress_points());
-            if self.stages_cleared >= self.pattern.stages_to_clear() {
-                return self.compute_progress(tick, Some(ClockDuckOutcome::Exited));
-            }
-        }
-
-        // 2. Detect arrival in the next stage on multi-stage tiers (power-ups carry naturally).
+        // 1. Detect arrival in the next stage on multi-stage tiers (power-ups carry naturally).
         if self.stage_clear_counted
             && mode == 5
             && sub == 3
@@ -1126,10 +1194,12 @@ impl LifeForceAdapter {
             self.reset_stage_counters(stage);
         }
 
-        // 3. Strict 1-life enforcement across active seats (P1 in 1P; P1 & P2 in 2P co-op).
+        // 2. Strict 1-life enforcement across active seats BEFORE awarding any stage clear
+        //    so a pilot exploding on the exact clear frame (`$4E != 0` with `$70/$71 == 4`)
+        //    always ends with `Fell` rather than a false `Exited`.
         let seats = if self.two_player { 2 } else { 1 };
         let mut died = mode == 5 && (sub == 5 || sub == 6);
-        if mode == 5 && sub == 3 && !stage_clear_flag {
+        if mode == 5 && matches!(sub, 3 | 4 | 7 | 8) {
             for seat in 0..seats {
                 let pstate = ram[ADDR_PLAYER_STATE_BASE + seat];
                 let lives = ram[ADDR_LIVES_BASE + seat];
@@ -1143,8 +1213,12 @@ impl LifeForceAdapter {
                     } else if lives < self.seat_peak_lives[seat] {
                         died = true;
                     }
-                } else if self.seat_entered_play[seat] && (4..=6).contains(&pstate) {
-                    died = true;
+                } else if self.seat_entered_play[seat] {
+                    if (4..=6).contains(&pstate) {
+                        died = true;
+                    } else if pstate == 7 && lives < self.seat_peak_lives[seat] {
+                        died = true;
+                    }
                 }
             }
         }
@@ -1152,6 +1226,19 @@ impl LifeForceAdapter {
         if died {
             self.best_points = self.best_points.max(self.total_progress_points());
             return self.compute_progress(tick, Some(ClockDuckOutcome::Fell));
+        }
+
+        // 3. Detect Stage 6 Ending ($2C == 7/8) or stage clear flag ($4E != 0).
+        let clear_triggered =
+            (mode == 5 && (stage_clear_flag || sub == 7 || sub == 8)) && !self.stage_clear_counted;
+        if clear_triggered {
+            self.stages_cleared = self.stages_cleared.saturating_add(1);
+            self.stage_clear_counted = true;
+            self.boss_stall_counter = 0;
+            self.best_points = self.best_points.max(self.total_progress_points());
+            if self.stages_cleared >= self.pattern.stages_to_clear() {
+                return self.compute_progress(tick, Some(ClockDuckOutcome::Exited));
+            }
         }
 
         // 4. Advance monotonic stage progress (scroll + timed wave lock + boss damage).
@@ -1167,11 +1254,17 @@ impl LifeForceAdapter {
 
             if let Some(b) = boss {
                 self.stage_boss_max_hp = b.max_hp.max(1);
+                if b.vulnerable {
+                    self.stage_boss_ever_vulnerable = true;
+                }
                 let damage = b.max_hp.saturating_sub(b.remaining_hp);
                 if damage > self.stage_boss_peak_damage {
                     self.stage_boss_peak_damage = damage;
                     self.boss_stall_counter = 0;
-                } else if scroll_locked {
+                } else if scroll_locked && self.stage_boss_ever_vulnerable && b.remaining_hp > 0 {
+                    // Only count stall ticks after the boss has become hittable at least once
+                    // so mandatory invulnerable boss intros (e.g. Pharaoh's 2,449-frame intro)
+                    // never trigger premature TimedOut.
                     self.boss_stall_counter = self.boss_stall_counter.saturating_add(1);
                     if self.boss_stall_counter >= self.pattern.boss_stall_ticks() {
                         boss_stalled = true;
@@ -1233,26 +1326,17 @@ impl LifeForceAdapter {
         &self,
         ram: &[u8],
         seat: usize,
-        tick: u64,
+        _tick: u64,
         prev_controls: LifeForceControls,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
-        let remaining_s = (self.max_ticks.saturating_sub(tick) as f32 / 60.0).max(0.0);
-        Self::encode_seat_ram_into(
-            ram,
-            seat,
-            prev_controls,
-            remaining_s,
-            Some(&self.velocities),
-            out,
-        )
+        Self::encode_seat_ram_into(ram, seat, prev_controls, Some(&self.velocities), out)
     }
 
     fn encode_seat_ram_into(
         ram: &[u8],
         seat: usize,
         prev_controls: LifeForceControls,
-        remaining_seconds: f32,
         velocities: Option<&VelocityTracker>,
         out: &mut CreatureObservation,
     ) -> Result<(), &'static str> {
@@ -1397,12 +1481,20 @@ impl LifeForceAdapter {
 
         let speed_lvl = ram[ADDR_SPEED_BASE + seat].min(10);
         let shield_hp = ram[ADDR_SHIELD_BASE + seat].min(5);
-        let top_speed = 60.0 + f32::from(speed_lvl) * 18.0;
-        let prev_telemetry = CreatureControls {
-            move_milli: prev_controls.move_x_milli,
-            jump: prev_controls.fire,
-            run: prev_controls.power_up,
-            dive: prev_controls.move_y_milli < -250,
+        // Exact per-axis speed from ROM table `$C5B2`: 1.25 + 0.25 * speed_lvl px/frame.
+        let top_speed = 75.0 + f32::from(speed_lvl) * 15.0;
+        let stage_target = STAGE_SCROLL_TARGET_PX[stage as usize].max(1) as f32;
+        let stage_progress = (stage_scroll_px(ram) as f32 / stage_target).clamp(0.0, 1.0);
+        // Gameplay-derived remaining time (identical across all 9 tiers and live play so
+        // deploying a single-stage champion into gauntlets/full-game/live play sees the exact
+        // same input distribution): timed scroll-lock waves report their countdown; normal
+        // autoscroll reports remaining stage scroll fraction scaled to 180 s.
+        let wave_timer = ram[ADDR_WAVE_TIMER];
+        let remaining_seconds = if scroll_locked && boss.is_none() && wave_timer > 0 {
+            let frames_per_tick = if stage == 1 { 16.0 } else { 8.0 };
+            f32::from(wave_timer) * frames_per_tick / 60.0
+        } else {
+            (1.0 - stage_progress) * 180.0
         };
         let self_state = NesSelfState {
             origin,
@@ -1421,10 +1513,16 @@ impl LifeForceAdapter {
             jump_height: 0.0,
             can_run: true,
             can_dive: true,
-            prev_controls: prev_telemetry,
+            prev_controls: CreatureControls::default(),
         };
 
         encode_tile_grid_observation(&self_state, &grid, &objects, out)?;
+        // Populate `self_goal[27..31]` explicitly in Life Force's 4-slot action order
+        // (`move_x`, `move_y`, `fire`, `power_up`) so signed vertical input is preserved.
+        out.self_goal[27] = (f32::from(prev_controls.move_x_milli) / 1000.0).clamp(-1.0, 1.0);
+        out.self_goal[28] = (f32::from(prev_controls.move_y_milli) / 1000.0).clamp(-1.0, 1.0);
+        out.self_goal[29] = f32::from(prev_controls.fire);
+        out.self_goal[30] = f32::from(prev_controls.power_up);
 
         // Populate the 18 Life Force extras (matching LIFE_FORCE_EXTRA_FEATURES).
         let scroll_speed_px_per_frame = if scroll_locked {
@@ -1432,8 +1530,6 @@ impl LifeForceAdapter {
         } else {
             f32::from(ram[ADDR_SCROLL_SPEED_HI]) + f32::from(ram[ADDR_SCROLL_SPEED_LO]) / 256.0
         };
-        let stage_target = STAGE_SCROLL_TARGET_PX[stage as usize].max(1) as f32;
-        let stage_progress = (stage_scroll_px(ram) as f32 / stage_target).clamp(0.0, 1.0);
         let power_cursor = ram[ADDR_POWER_CURSOR_BASE + seat].min(6);
         let power_available = is_power_slot_available(ram, seat);
         let missile_lvl = ram[ADDR_MISSILE_BASE + seat].min(2);
@@ -1656,6 +1752,17 @@ impl NesGameAdapter for LifeForceAdapter {
 
     fn is_gameplay_active(&self, machine: &NesMachine) -> bool {
         is_ram_gameplay_active(machine.bus().ram())
+    }
+
+    fn menu_override_buttons(
+        &mut self,
+        machine: &mut NesMachine,
+        _tick: u64,
+    ) -> Option<ControllerButtons> {
+        // Release both controllers during inactive stage-clear, loading, and fly-in frames
+        // so training, replay, and live play share identical transition timing and neither
+        // ship cuts automatic fly-in short with stale held directions.
+        (!is_ram_gameplay_active(machine.bus().ram())).then_some(ControllerButtons::NONE)
     }
 
     fn reset_episode_tracker(&mut self, machine: &NesMachine) {

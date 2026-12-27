@@ -161,7 +161,7 @@ impl Decision {
             || matches!(action, CreatureAction::Smb2(c) if c.action && motion[30] <= 0.5)
             || matches!(action, CreatureAction::BubbleBobble(c) if c.bubble && motion[29] <= 0.5)
             || matches!(action, CreatureAction::Smb3(c) if c.action && motion[29] <= 0.5)
-            || matches!(action, CreatureAction::LifeForce(c) if c.power_up && motion[29] <= 0.5);
+            || matches!(action, CreatureAction::LifeForce(c) if c.power_up && motion[30] <= 0.5);
         Ok(Self {
             task: episode.task(),
             tick,
@@ -887,6 +887,16 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.bb_extras[12] = 0.0;
                     scratch.smb3_extras[14..16].fill(0.0);
                     scratch.lf_extras[13..15].fill(0.0);
+                    if genome.binding().senses == engine_common::brain_controls::LIFE_FORCE_SENSES {
+                        // Mask Life Force's synthetic boss weakpoint (`ClockExit`) object row
+                        // consistently with `C3Lesion::NoGoal` while keeping physical hazards.
+                        let exit_col = ObjectKind::ClockExit as usize;
+                        for row in &mut scratch.objects {
+                            if row[0] > 0.5 && row[exit_col] > 0.5 {
+                                *row = [0.0; CREATURE_OBJECT_WIDTH];
+                            }
+                        }
+                    }
                 }
                 // Objects
                 4 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
@@ -1390,6 +1400,33 @@ mod tests {
         assert!(
             goal_delta > 1e-4,
             "Goal attribution must detect lf_extras boss features (got {goal_delta})"
+        );
+
+        // N5: Goal attribution must also detect Life Force's synthetic `ClockExit` boss weakpoint
+        // row in `objects` while leaving independent physical hazards untouched.
+        let mut marker_obs = CreatureObservation::default();
+        marker_obs.geometry.cells = vec![[0.0; 2]; 1472];
+        marker_obs.geometry.rays = vec![[0.0; 4]; 128];
+        let exit_col = ObjectKind::ClockExit as usize;
+        marker_obs.objects[0][0] = 1.0;
+        marker_obs.objects[0][exit_col] = 1.0;
+        marker_obs.objects[0][exit_col + 1] = 0.3;
+        let (raw_m, count_m) = genome
+            .infer_actions_with_lesioned_state(&marker_obs, &state, C3Lesion::None)
+            .unwrap();
+        let attr_m = compute_single_tick_attribution(
+            &genome,
+            &marker_obs,
+            &state,
+            C3Lesion::None,
+            raw_m,
+            count_m,
+        )
+        .unwrap();
+        let marker_goal_delta: f32 = attr_m[3][..4].iter().map(|v| v.abs()).sum();
+        assert!(
+            marker_goal_delta > 1e-4,
+            "N5: Goal attribution must detect Life Force synthetic ClockExit row (got {marker_goal_delta})"
         );
     }
 }

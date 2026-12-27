@@ -1205,7 +1205,7 @@ mod tests {
     }
 
     #[test]
-    fn worst_case_108000_tick_2p_life_force_generation_fits_record_limit_and_contract_matches_binding()
+    fn worst_case_126000_tick_2p_life_force_generation_fits_record_limit_and_contract_matches_binding()
      {
         use crate::{creature_task::CreatureCase, nes_training::NesLifeForceCase};
         use engine_common::{NesLifeForceCoursePattern, brain_controls::LifeForceControls};
@@ -1220,7 +1220,7 @@ mod tests {
             false,
         ));
         let ticks = NesLifeForceCoursePattern::LfFullCoop.visit_ticks();
-        assert_eq!(ticks, 108_000);
+        assert_eq!(ticks, 126_000);
         let control_count = ticks.div_ceil(u64::from(DECISION_TICKS)) as usize;
         let progress = DuckProgress {
             tick: ticks,
@@ -1317,7 +1317,7 @@ mod tests {
         let bytes = serde_json::to_vec(&record).unwrap();
         assert!(
             bytes.len() <= RECORD_LIMIT,
-            "worst-case 108,000-tick 2P Life Force generation ({} bytes) exceeded RECORD_LIMIT ({RECORD_LIMIT})",
+            "worst-case 126,000-tick 2P Life Force generation ({} bytes) exceeded RECORD_LIMIT ({RECORD_LIMIT})",
             bytes.len()
         );
         assert!(

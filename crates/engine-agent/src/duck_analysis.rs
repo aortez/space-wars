@@ -350,7 +350,12 @@ impl SensoryPathway {
         }
     }
 
-    fn substitute(self, dst: &mut CreatureObservation, src: &CreatureObservation) {
+    fn substitute_for_senses(
+        self,
+        dst: &mut CreatureObservation,
+        src: &CreatureObservation,
+        senses: &str,
+    ) {
         match self {
             Self::Goal => {
                 dst.self_goal[..2].copy_from_slice(&src.self_goal[..2]);
@@ -366,6 +371,26 @@ impl SensoryPathway {
                 dst.smb2_extras[10..12].copy_from_slice(&src.smb2_extras[10..12]);
                 dst.bb_extras[12] = src.bb_extras[12];
                 dst.smb3_extras[14..16].copy_from_slice(&src.smb3_extras[14..16]);
+                dst.lf_extras[13..15].copy_from_slice(&src.lf_extras[13..15]);
+                if senses == engine_common::brain_controls::LIFE_FORCE_SENSES {
+                    // Swap Life Force's synthetic boss weakpoint (`ClockExit`) rows while
+                    // preserving independent physical hazards and pickups in `dst.objects`.
+                    let exit_col =
+                        engine_rapier::world::polar::policy::ObjectKind::ClockExit as usize;
+                    for row in &mut dst.objects {
+                        if row[0] > 0.5 && row[exit_col] > 0.5 {
+                            *row = [0.0; CREATURE_OBJECT_WIDTH];
+                        }
+                    }
+                    for src_row in &src.objects {
+                        if src_row[0] > 0.5
+                            && src_row[exit_col] > 0.5
+                            && let Some(slot) = dst.objects.iter_mut().find(|r| r[0] < 0.5)
+                        {
+                            *slot = *src_row;
+                        }
+                    }
+                }
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].copy_from_slice(&src.self_goal[2..27]);
@@ -385,6 +410,8 @@ impl SensoryPathway {
                 dst.bb_extras[13..17].copy_from_slice(&src.bb_extras[13..17]);
                 dst.smb3_extras[..14].copy_from_slice(&src.smb3_extras[..14]);
                 dst.smb3_extras[16] = src.smb3_extras[16];
+                dst.lf_extras[..13].copy_from_slice(&src.lf_extras[..13]);
+                dst.lf_extras[15..18].copy_from_slice(&src.lf_extras[15..18]);
             }
             Self::PrevControls => {
                 dst.self_goal[27..31].copy_from_slice(&src.self_goal[27..31]);
@@ -398,7 +425,7 @@ impl SensoryPathway {
         }
     }
 
-    fn zero(self, dst: &mut CreatureObservation) {
+    fn zero_for_senses(self, dst: &mut CreatureObservation, senses: &str) {
         match self {
             Self::Goal => {
                 dst.self_goal[..2].fill(0.0);
@@ -414,6 +441,16 @@ impl SensoryPathway {
                 dst.smb2_extras[10..12].fill(0.0);
                 dst.bb_extras[12] = 0.0;
                 dst.smb3_extras[14..16].fill(0.0);
+                dst.lf_extras[13..15].fill(0.0);
+                if senses == engine_common::brain_controls::LIFE_FORCE_SENSES {
+                    let exit_col =
+                        engine_rapier::world::polar::policy::ObjectKind::ClockExit as usize;
+                    for row in &mut dst.objects {
+                        if row[0] > 0.5 && row[exit_col] > 0.5 {
+                            *row = [0.0; CREATURE_OBJECT_WIDTH];
+                        }
+                    }
+                }
             }
             Self::BodyMotion => {
                 dst.self_goal[2..27].fill(0.0);
@@ -433,6 +470,8 @@ impl SensoryPathway {
                 dst.bb_extras[13..17].fill(0.0);
                 dst.smb3_extras[..14].fill(0.0);
                 dst.smb3_extras[16] = 0.0;
+                dst.lf_extras[..13].fill(0.0);
+                dst.lf_extras[15..18].fill(0.0);
             }
             Self::PrevControls => {
                 dst.self_goal[27..31].fill(0.0);
@@ -1668,6 +1707,7 @@ pub fn analyze_sensory_sensitivity_with_states(
     let mut pathways = Vec::with_capacity(SensoryPathway::ALL.len());
     let mut scratch = CreatureObservation::default();
 
+    let senses = genome.binding().senses.as_str();
     for pathway in SensoryPathway::ALL {
         let mut head_sum = vec![0.0_f64; action_count];
         for (i, obs) in probes.iter().enumerate() {
@@ -1683,9 +1723,9 @@ pub fn analyze_sensory_sensitivity_with_states(
             } else {
                 scratch.clone_from(obs);
                 if m >= 2 {
-                    pathway.substitute(&mut scratch, &probes[(i + shift) % m]);
+                    pathway.substitute_for_senses(&mut scratch, &probes[(i + shift) % m], senses);
                 } else {
-                    pathway.zero(&mut scratch);
+                    pathway.zero_for_senses(&mut scratch, senses);
                 }
                 genome
                     .infer_actions_with_state(&scratch, state_at(i))

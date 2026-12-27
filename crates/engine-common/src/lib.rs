@@ -5046,7 +5046,9 @@ impl NesLifeForceCoursePattern {
         }
     }
 
-    /// Total visit tick budget at 60 Hz.
+    /// Total visit tick budget at 60 Hz, calibrated from real US NTSC ROM clear
+    /// timings (Stage 5 Pharaoh intro + fight ~19.5k ticks; Stage 5–6 gauntlet
+    /// ~37.4k ticks) with margin for unassisted play and boss fights.
     pub const fn visit_ticks(self) -> u64 {
         match self {
             Self::LfStage1
@@ -5054,9 +5056,9 @@ impl NesLifeForceCoursePattern {
             | Self::LfStage3
             | Self::LfStage4
             | Self::LfStage5
-            | Self::LfStage6 => 18_000, // 5 min per autoscroll stage + boss
-            Self::LfGauntlet2 => 36_000,                    // 10 min
-            Self::LfFullSolo | Self::LfFullCoop => 108_000, // 30 min full 6-stage clear
+            | Self::LfStage6 => 24_000, // 6m40s per autoscroll stage + boss
+            Self::LfGauntlet2 => 48_000,                    // 13m20s
+            Self::LfFullSolo | Self::LfFullCoop => 126_000, // 35m full 6-stage + escape clear
         }
     }
 

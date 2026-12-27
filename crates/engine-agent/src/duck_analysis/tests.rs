@@ -1143,3 +1143,91 @@ fn resolve_external_rom_for_bubble_bobble_snapshots_verifies_identity() {
         "mismatched saved Bubble Bobble rom_identity must error"
     );
 }
+
+#[test]
+fn life_force_sensory_sensitivity_tracks_lf_extras_and_boss_marker_and_formats_labels() {
+    use crate::nes_training::LifeForceAdapter;
+    use engine_common::{
+        NesLifeForceCoursePattern,
+        brain_controls::{BrainBinding, LifeForceControls},
+    };
+    use engine_rapier::world::polar::policy::{CreatureObservation, ObjectKind};
+
+    let genome = C3Genome::random_for_binding(97, 0, BrainBinding::life_force());
+    let mut ram = [0_u8; 2048];
+    ram[0x0018] = 5;
+    ram[0x002c] = 3;
+    ram[0x0070] = 3;
+    ram[0x0350] = 64;
+    ram[0x032f] = 120;
+    let adapter = LifeForceAdapter::new(NesLifeForceCoursePattern::LfStage1, 1);
+    let mut base = CreatureObservation::default();
+    adapter
+        .encode_ram_into(&ram, 0, 10, LifeForceControls::default(), &mut base)
+        .unwrap();
+
+    // 1. N6: Isolated BodyMotion changes (`lf_extras[5]` power_available & `lf_extras[15]` partner_alive).
+    let mut body_alt = base.clone();
+    body_alt.lf_extras[5] = 1.0;
+    body_alt.lf_extras[15] = 1.0;
+    let (_, body_profile) =
+        analyze_sensory_sensitivity(&genome, &[base.clone(), body_alt]).unwrap();
+    let body_l1 = body_profile
+        .get(SensoryPathway::BodyMotion)
+        .unwrap()
+        .mean_l1;
+    let goal_l1_on_body = body_profile.get(SensoryPathway::Goal).unwrap().mean_l1;
+    assert!(
+        body_l1 > 1e-4,
+        "N6: BodyMotion sensitivity must detect lf_extras[5/15], got {body_l1}"
+    );
+    assert!(
+        goal_l1_on_body < 1e-6,
+        "N6: Goal sensitivity must stay zero for body-only lf_extras changes, got {goal_l1_on_body}"
+    );
+
+    // 2. N6: Isolated Goal changes (`lf_extras[13..15]` boss_active & boss_hp_fraction).
+    let mut goal_alt = base.clone();
+    goal_alt.lf_extras[13] = 1.0;
+    goal_alt.lf_extras[14] = 0.75;
+    let (_, goal_profile) =
+        analyze_sensory_sensitivity(&genome, &[base.clone(), goal_alt]).unwrap();
+    let goal_l1 = goal_profile.get(SensoryPathway::Goal).unwrap().mean_l1;
+    let body_l1_on_goal = goal_profile
+        .get(SensoryPathway::BodyMotion)
+        .unwrap()
+        .mean_l1;
+    assert!(
+        goal_l1 > 1e-4,
+        "N6: Goal sensitivity must detect lf_extras[13..15], got {goal_l1}"
+    );
+    assert!(
+        body_l1_on_goal < 1e-6,
+        "N6: BodyMotion sensitivity must stay zero for goal-only lf_extras changes, got {body_l1_on_goal}"
+    );
+
+    // 3. N5: Isolated synthetic boss weakpoint (`ClockExit`) object row is attributed to Goal.
+    let mut boss_obj_alt = base.clone();
+    let exit_col = ObjectKind::ClockExit as usize;
+    boss_obj_alt.objects[0][0] = 1.0;
+    boss_obj_alt.objects[0][exit_col] = 1.0;
+    boss_obj_alt.objects[0][exit_col + 1] = 0.35;
+    let (_, obj_goal_profile) =
+        analyze_sensory_sensitivity(&genome, &[base, boss_obj_alt]).unwrap();
+    let goal_l1_on_marker = obj_goal_profile.get(SensoryPathway::Goal).unwrap().mean_l1;
+    assert!(
+        goal_l1_on_marker > 1e-4,
+        "N5: Goal sensitivity must detect Life Force synthetic ClockExit boss marker, got {goal_l1_on_marker}"
+    );
+
+    // 4. Q2: Markdown sensory table header uses Life Force's four control heads.
+    let mut md = String::new();
+    format::write_sensory_table(
+        &mut md,
+        CreatureTask::NesLifeForce,
+        &goal_profile,
+        &goal_profile,
+        None,
+    );
+    assert!(md.contains("Champ Move X | Champ Move Y | Champ Fire/B | Champ Power/A |"));
+}

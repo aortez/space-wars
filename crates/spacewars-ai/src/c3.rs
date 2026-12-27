@@ -225,6 +225,25 @@ impl C3Lesion {
             Self::None | Self::NoMemory | Self::NoSlowMem | Self::NoFastMem => {}
         }
     }
+
+    /// Applies any sensory-input knockout to `observation` in place, including
+    /// schema-specific goal markers such as Life Force's synthetic boss weakpoint
+    /// (`ObjectKind::ClockExit`) row while preserving independent physical hazards.
+    fn apply_observation_for_schema(
+        self,
+        observation: &mut CreatureObservation,
+        schema: SensesSchema,
+    ) {
+        self.apply_observation(observation);
+        if self == Self::NoGoal && schema == SensesSchema::LifeForce {
+            let exit_col = engine_rapier::world::polar::policy::ObjectKind::ClockExit as usize;
+            for row in &mut observation.objects {
+                if row[0] > 0.5 && row[exit_col] > 0.5 {
+                    *row = [0.0; CREATURE_OBJECT_WIDTH];
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1635,7 +1654,7 @@ impl C3Genome {
             | C3Lesion::NoPrevCtrl
             | C3Lesion::NoGoal => {
                 masked_obs = observation.clone();
-                lesion.apply_observation(&mut masked_obs);
+                lesion.apply_observation_for_schema(&mut masked_obs, self.compiled.schema);
                 &masked_obs
             }
             _ => observation,
