@@ -204,6 +204,8 @@ fn launcher_navigation_uses_the_public_control_api() {
                 "launcher.settings.match.start.next",
                 "launcher.settings.match.plants.previous",
                 "launcher.settings.match.plants.next",
+                "launcher.settings.match.climate.previous",
+                "launcher.settings.match.climate.next",
                 "launcher.settings.back",
                 "launcher.settings.start",
             ]

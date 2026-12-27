@@ -804,14 +804,15 @@ fn create_match_for(
     );
     if settings.spacewars_match.plants {
         let state = &mut scenario.sortie.state;
+        let climate = settings.spacewars_match.climate;
         #[cfg(feature = "plant-qualification")]
         if std::env::var("SPACEWARS_PLANT_GRASS_ONLY").as_deref() == Ok("1") {
-            state.enable_grass_control();
+            state.enable_grass_control(climate);
         } else {
-            state.enable_match_plants();
+            state.enable_match_plants_with_climate(climate);
         }
         #[cfg(not(feature = "plant-qualification"))]
-        state.enable_match_plants();
+        state.enable_match_plants_with_climate(climate);
     }
     if mode == ScenarioStartMode::Live && worker::requested() {
         let worker =
@@ -1097,6 +1098,17 @@ impl ClientScenario for MaterialMissionClientScenario {
                     setup.rejected_sites,
                     setup.moss.len(),
                     setup.moss_rejected_sites,
+                );
+                let _ = write!(
+                    start_line,
+                    "\nmatch_climate={}\nplanet_climates={}",
+                    setup.climate.label(),
+                    setup
+                        .planet_climates
+                        .iter()
+                        .map(|c| c.label())
+                        .collect::<Vec<_>>()
+                        .join(","),
                 );
                 if let Some(grass) = self.sortie.state.grass_observation() {
                     let _ = write!(
@@ -2208,8 +2220,19 @@ mod tests {
             match_state(&*other).match_planting().unwrap().patches,
             sites.patches
         );
+        settings.spacewars_match.climate = engine_common::MatchClimate::Arid;
         let planetary = start(&PLANETARY_REGISTRATION, 7, &settings);
         assert!(match_state(&*planetary).grass_observation().is_some());
+        assert!(
+            planetary
+                .runtime_diagnostics()
+                .contains("match_climate=Arid")
+        );
+        assert!(
+            planted
+                .runtime_diagnostics()
+                .contains("match_climate=Varied")
+        );
         let mut lab_settings = settings.clone();
         lab_settings.spacewars.player_1_controller = RuleBot;
         let lab = start(&TANK_CONTROL_REGISTRATION, 7, &lab_settings);
@@ -2223,6 +2246,7 @@ mod tests {
         let viewport = Viewport::new(800., 480.);
         assert_eq!(reset.render_frames(viewport), plain.render_frames(viewport));
         assert!(match_state(&*reset).match_planting().is_none());
+        assert!(!reset.runtime_diagnostics().contains("match_climate="));
         assert!(match_state(&*reset).grass_observation().is_none());
     }
 

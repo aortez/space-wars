@@ -14,6 +14,8 @@ pub struct MatchSettings {
     pub atmospheres: bool,
     /// Establish grass and moss when a new material match is built.
     pub plants: bool,
+    /// Local growing conditions for the next planted match.
+    pub climate: MatchClimate,
     /// How players begin a Spacewars match (in ships or stranded on foot with a Field Foundry).
     pub start: MatchStart,
 }
@@ -25,6 +27,7 @@ impl Default for MatchSettings {
             starfield: Starfield::default(),
             atmospheres: true,
             plants: false,
+            climate: MatchClimate::default(),
             start: MatchStart::default(),
         }
     }
@@ -53,6 +56,38 @@ impl MatchStart {
         match self {
             Self::Ships => "ships",
             Self::Planetary => "planetary",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MatchClimate {
+    Mild,
+    Humid,
+    Arid,
+    Frost,
+    #[default]
+    #[serde(other)]
+    Varied,
+}
+
+impl MatchClimate {
+    pub const CHOICES: [Self; 5] = [
+        Self::Varied,
+        Self::Mild,
+        Self::Humid,
+        Self::Arid,
+        Self::Frost,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Varied => "Varied",
+            Self::Mild => "Mild",
+            Self::Humid => "Humid",
+            Self::Arid => "Arid",
+            Self::Frost => "Frost",
         }
     }
 }
@@ -96,6 +131,19 @@ fn match_sky_defaults_for_older_settings_and_round_trips() {
     assert_eq!(old.starfield, Starfield::Normal);
     assert!(old.atmospheres);
     assert!(!old.plants);
+    assert_eq!(old.climate, MatchClimate::Varied);
+    let unknown: MatchSettings = toml::from_str("climate = 'future-climate'").unwrap();
+    assert_eq!(unknown.climate, MatchClimate::Varied);
+    for climate in MatchClimate::CHOICES {
+        let settings = MatchSettings { climate, ..old };
+        let stored = toml::to_string(&settings).unwrap();
+        assert_eq!(
+            toml::from_str::<MatchSettings>(&stored)
+                .unwrap()
+                .normalized(),
+            settings
+        );
+    }
     assert!(!MatchSettings::default().plants);
     assert_eq!(
         old,

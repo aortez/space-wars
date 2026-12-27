@@ -6,15 +6,20 @@ struct Patch<'a> {
     world: &'a SpacewarsState,
     availability: [u16; 2],
     light: &'a Sunlight,
+    habitat: &'a [HabitatSample],
     target: Option<Support>,
     moss: Option<&'a moss::HabitatState>,
 }
 
 impl Environment for Patch<'_> {
     fn exposure(&self, t: &Tissue) -> Exposure {
+        let mut availability = self.availability;
+        if let Some(site) = self.habitat.iter().find(|s| s.tissue == t.id) {
+            availability[1] = availability[1].min(site.water);
+        }
         Exposure {
             light: self.light.intensity(t.id),
-            ..transfer::exposure(self.world, t, self.availability, self.moss)
+            ..transfer::exposure(self.world, t, availability, self.moss)
         }
     }
 
@@ -71,7 +76,12 @@ impl Environment for Patch<'_> {
 }
 
 impl Bed {
-    pub(in crate::surface_sortie) fn advance(&mut self, world: &SpacewarsState, dt: f32) {
+    pub(in crate::surface_sortie) fn advance(
+        &mut self,
+        world: &SpacewarsState,
+        dt: f32,
+        planting: Option<&MatchPlanting>,
+    ) {
         if !self.clips.is_empty() {
             let sources = terrain::loose::material_sources(world);
             let config = planetary_water::spacewars_gravity_config(world.config.delta_time());
@@ -107,7 +117,19 @@ impl Bed {
             light.status,
             SunStatus::Capacity | SunStatus::InvalidGeometry
         );
+        if let Some(setup) = planting {
+            climate::sample(
+                world,
+                setup,
+                &before.tissues,
+                &self.poses,
+                light,
+                self.moss.as_deref(),
+                &mut self.habitat,
+            );
+        }
         let mut env = Patch {
+            habitat: &self.habitat,
             world,
             availability: self.availability,
             light,

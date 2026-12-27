@@ -362,7 +362,7 @@ fn excessive_tissue_or_geometry_rejects_the_entire_batch_before_traversal() {
     game.grass
         .as_mut()
         .unwrap()
-        .advance(&game.world, DT.as_secs_f32());
+        .advance(&game.world, DT.as_secs_f32(), None);
     let rejected = game.grass_observation().unwrap();
     assert_eq!(rejected.tick, previous.tick + 1);
     assert_eq!(rejected.sunlight.unwrap().status, SunStatus::Capacity);

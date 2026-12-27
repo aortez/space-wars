@@ -385,6 +385,7 @@ fn changing_soil_to_rock_or_replacing_the_body_cannot_revive_the_patch() {
 }
 
 mod damage_tests;
+mod habitats;
 mod matches;
 pub(super) mod mixed;
 mod sunlight;
