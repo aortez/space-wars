@@ -2,7 +2,7 @@ use super::*;
 use crate::atmosphere::Profile;
 use MatchClimate::*;
 
-fn planted(seed: u64, choice: MatchClimate) -> SurfaceSortieState {
+pub(super) fn planted(seed: u64, choice: MatchClimate) -> SurfaceSortieState {
     let mut game = SurfaceSortieScenario::init_material_match(seed);
     game.enable_seeded_atmospheres(seed);
     game.enable_seeded_planet_water(seed);

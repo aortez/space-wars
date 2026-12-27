@@ -217,10 +217,48 @@ pub fn render_planetary_water_on_layer(
     base_layer: i32,
     frame: &mut RenderFrame,
 ) {
+    draw_water(
+        world,
+        camera_height,
+        viewport_height,
+        base_layer,
+        false,
+        frame,
+    );
+}
+
+/// In a destructible match, solid terrain masks the lake and its rim.
+/// Droplets still travel in front of terrain and plants.
+fn draw_water(
+    world: &PlanetaryWaterWorld,
+    camera_height: f32,
+    viewport_height: f32,
+    base_layer: i32,
+    material_banks: bool,
+    frame: &mut RenderFrame,
+) {
+    let lake_layer = if material_banks {
+        crate::PLANET_LAYER - 2
+    } else {
+        base_layer
+    };
     let arcs = world.render_arcs(f64::from(camera_height), f64::from(viewport_height));
     let rim_width = (camera_height / viewport_height.max(1.0) * 1.5).clamp(0.18, 1.4);
 
-    for arc in arcs {
+    for mut arc in arcs {
+        if material_banks {
+            // Each vertex sits between two polar columns. Overlap the
+            // terrain by half a column so a steep crater floor cannot
+            // leave daylight under the interpolated bed. Only the return
+            // edge moves. The surface and the solver retain their radii.
+            let planet = &world.planets()[arc.planet];
+            let center = planet.pose().center;
+            let overlap = (0.5 * planet.reference_radius() * planet.dtheta()) as f32;
+            for p in &mut arc.polygon[arc.rim.len()..] {
+                let radial = *p - center;
+                *p -= radial * (overlap / radial.length().max(2. * overlap));
+            }
+        }
         if arc.polygon.len() >= 3 {
             let pts: Vec<RenderPoint> = arc
                 .polygon
@@ -228,13 +266,13 @@ pub fn render_planetary_water_on_layer(
                 .map(|p| RenderPoint::new(p.x, p.y))
                 .collect();
             frame.push_primitive(
-                base_layer,
+                lake_layer,
                 RenderPrimitive::Polygon(RenderPolygon::filled(pts, WATER_FILL)),
             );
         }
         for pair in arc.rim.windows(2) {
             frame.push_primitive(
-                base_layer + 1,
+                lake_layer + 1,
                 RenderPrimitive::Line(RenderLine::new(
                     RenderPoint::new(pair[0].x, pair[0].y),
                     RenderPoint::new(pair[1].x, pair[1].y),

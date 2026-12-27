@@ -1,4 +1,4 @@
-//! One read-only habitat sample per living root or moss cell per plant tick.
+//! Read the same habitat for living tissue and potential growth sites.
 //! The host limits available water. Contact, storage, maintenance and death
 //! remain the responsibility of the shared plant runtime.
 use super::*;
@@ -98,23 +98,49 @@ fn conditions(
     (temperature, water)
 }
 
-pub(super) fn sample(
-    world: &SpacewarsState,
-    setup: &MatchPlanting,
-    tissues: &[Tissue],
-    poses: &BTreeMap<u64, Pose>,
-    light: &Sunlight,
-    moss: Option<&moss::HabitatState>,
-    samples: &mut Vec<HabitatSample>,
-) {
-    samples.clear();
-    let air = world.atmosphere_field(0.).ok();
-    for t in tissues {
-        let Some(support) = t.support else { continue };
-        if t.health == 0 || !matches!(t.role, Role::Root | Role::Moss) {
-            continue;
+/// One snapshot for the established plants and all proposed neighbors.
+/// Candidates never receive stores or consume an extra sunlight ray.
+pub(super) struct Sites<'a> {
+    world: &'a SpacewarsState,
+    setup: &'a MatchPlanting,
+    air: Option<crate::atmosphere::AtmosphereField>,
+    before: &'a plants::Observation,
+    poses: &'a BTreeMap<u64, Pose>,
+    light: &'a Sunlight,
+}
+
+impl<'a> Sites<'a> {
+    pub fn new(
+        world: &'a SpacewarsState,
+        setup: &'a MatchPlanting,
+        before: &'a plants::Observation,
+        poses: &'a BTreeMap<u64, Pose>,
+        light: &'a Sunlight,
+    ) -> Self {
+        Self {
+            world,
+            setup,
+            air: world.atmosphere_field(0.).ok(),
+            before,
+            poses,
+            light,
         }
-        let point = poses[&t.id].position;
+    }
+
+    // Underground roots share the nearest shoot's temperature signal.
+    fn soil_sunlit(&self, support: Support, point: Vec2) -> bool {
+        self.before
+            .tissues
+            .iter()
+            .filter(|s| s.role == Role::Shoot && s.health > 0 && s.support == Some(support))
+            .map(|s| (point.distance_to(self.poses[&s.id].position), s.id))
+            .filter(|(d, _)| *d <= 3.)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .is_some_and(|(_, id)| self.light.intensity(id) > 0)
+    }
+
+    fn local(&self, support: Support, point: Vec2) -> (usize, Option<u16>, u16) {
+        let world = self.world;
         // A separated fragment samples its current surroundings, even if
         // it has crossed to a different planet since the last update.
         let planet = physics::planet_index(PhysicsId::new(support.body)).unwrap_or_else(|| {
@@ -127,9 +153,9 @@ pub(super) fn sample(
                 .unwrap()
                 .0
         });
-        let climate = setup.planet_climates[planet];
         let density = (!world.atmosphere_profiles().is_empty()).then(|| {
-            let actual = air
+            let actual = self
+                .air
                 .as_ref()
                 .and_then(|f| f.sample(point).ok())
                 .map_or(0., |s| s.air.density);
@@ -137,35 +163,66 @@ pub(super) fn sample(
                 .round()
                 .clamp(0., 1000.) as u16
         });
-        let shore = shore(world, planet, point);
-        // Reuse the nearest shoot's actual visibility for the soil underneath
-        // it. Underground roots receive no photosynthetic energy themselves.
-        let sunlit = if t.role == Role::Moss {
-            light.intensity(t.id) > 0
-        } else {
-            tissues
-                .iter()
-                .filter(|s| s.role == Role::Shoot && s.health > 0 && s.support == t.support)
-                .map(|s| (point.distance_to(poses[&s.id].position), s.id))
-                .filter(|(d, _)| *d <= 3.)
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .is_some_and(|(_, id)| light.intensity(id) > 0)
+        (planet, density, shore(world, planet, point))
+    }
+
+    pub fn sample(&self, moss: Option<&moss::HabitatState>, samples: &mut Vec<HabitatSample>) {
+        samples.clear();
+        for t in &self.before.tissues {
+            let Some(support) = t.support else { continue };
+            if t.health == 0 || !matches!(t.role, Role::Root | Role::Moss) {
+                continue;
+            }
+            let point = self.poses[&t.id].position;
+            let sunlit = if t.role == Role::Moss {
+                self.light.intensity(t.id) > 0
+            } else {
+                self.soil_sunlit(support, point)
+            };
+            let soil = t.role == Role::Root
+                || moss
+                    .and_then(|m| m.anchors.get(&t.id))
+                    .is_some_and(|a| a.material == SOIL.id);
+            let (planet, air, shore) = self.local(support, point);
+            let climate = self.setup.planet_climates[planet];
+            let (temperature_c, water) = conditions(climate, air, shore, soil, sunlit);
+            samples.push(HabitatSample {
+                tissue: t.id,
+                planet,
+                climate,
+                air,
+                shore,
+                sunlit,
+                temperature_c,
+                water,
+            });
+        }
+    }
+
+    /// Evaluate the destination before the policy commits to it. A moss bud
+    /// starts next to a lit parent. On its next tick it has its own ray.
+    /// Runners use the root water threshold in the soil they cross.
+    pub fn can_spread(&self, support: Support, point: Vec2, surface: Option<moss::Anchor>) -> bool {
+        let config = &self.before.config;
+        let (role, rate, soil, sunlit) = match surface {
+            Some(a) => (
+                Role::Moss,
+                config.moss_intake_per_size[1],
+                a.material == SOIL.id,
+                true,
+            ),
+            None => (
+                Role::Root,
+                config.root_intake_per_size[1],
+                true,
+                self.soil_sunlit(support, point),
+            ),
         };
-        let soil = t.role == Role::Root
-            || moss
-                .and_then(|m| m.anchors.get(&t.id))
-                .is_some_and(|a| a.material == SOIL.id);
-        let (temperature_c, water) = conditions(climate, density, shore, soil, sunlit);
-        samples.push(HabitatSample {
-            tissue: t.id,
-            planet,
-            climate,
-            air: density,
-            shore,
-            sunlit,
-            temperature_c,
-            water,
-        });
+        let (planet, air, shore) = self.local(support, point);
+        let (_, water) = conditions(self.setup.planet_climates[planet], air, shore, soil, sunlit);
+        // Both intake and maintenance scale with size. Compare a single
+        // unit at the same integer precision as the plant ledger.
+        rate * u64::from(water) / 1000 >= config.maintenance(role, 1)[1]
     }
 }
 

@@ -1010,6 +1010,41 @@ out=$(mktemp -d)
 SPACEWARS_CLIMATE_FRAMES="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- --ignored climate_comparison_on_the_same_ledge --nocapture
 ```
 
+### Growth on a new shoreline (#1149)
+
+An impact can expose a new surface and open a path for lake water to
+reach it. Every second the host checks proposed growth sites against
+the current waterline, after terrain edits and water movement. It checks
+the center and foot of each new cushion or shoot against standing water.
+Moss can creep down a damp rock or ore face. Grass runners and roots
+still need soil. The material and water move with the planet, so a site
+that was suitable before a cut can become too wet or too dry afterward.
+
+A new site must supply at least the water its moss or root would spend
+on upkeep. Runners use the same threshold as roots in the soil they cross.
+The host uses the same climate, air and shore calculation as established
+plants. A moss bud uses its lit parent's daylight for the first estimate
+and gets its own sunlight ray on the next plant tick. Each new cell
+still needs a living neighbor, a free slot and enough stored resources.
+A bare crater without a plant nearby stays bare.
+
+In seed 79 under Mild, a crater with a 3 m radius opens an ore shelf
+beside a lake. The paired test removes the water from a copy after
+planting and queues the same cut in both. Both banks start with two
+moss cells. After 42 seconds the wet bank has nine, including one
+where there was solid ore. The dry bank still has two. Draining the
+lake at 42 seconds lets the established colony spend its reserves
+before it dies back. In seed 609 under Arid, moss spreads first,
+then grass sends roots through the surviving soil and adds a shoot.
+
+To check the paired cuts and export the player views locally, run
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --features plant-qualification --lib grass::tests::shoreline
+out=$(mktemp -d)
+SPACEWARS_SHORE_FRAMES="$out" cargo test --locked --profile ci -p engine-client --features plant-qualification --bin engine-client -- shoreline_comparison --nocapture
+```
+
 ## Wood (#743)
 
 `Role::Wood` is a fifth runtime role, for a tree's trunk and branches, and the

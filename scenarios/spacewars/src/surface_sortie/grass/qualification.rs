@@ -88,3 +88,31 @@ impl SurfaceSortieState {
         Ok(())
     }
 }
+
+/// A real lake beside an ore shelf. Carve the same three-meter crater
+/// in both copies. Removing the water after setup keeps the dry basin,
+/// starting tissues and queued edit identical.
+pub fn shoreline_pair() -> [SurfaceSortieState; 2] {
+    let mut wet = SurfaceSortieScenario::init_material_match(79);
+    wet.enable_seeded_atmospheres(79);
+    wet.enable_seeded_planet_water(79);
+    wet.enable_match_plants_with_climate(MatchClimate::Mild);
+    for _ in 0..30 {
+        SurfaceSortieScenario::step(&mut wet, &[], Duration::from_nanos(16_666_667));
+    }
+    wet.world
+        .queue_planet_edit(
+            0,
+            TerrainEdit {
+                brush: Brush::Circle {
+                    center: CellCoord::new(76, 115),
+                    radius: 3,
+                },
+                mode: EditMode::Remove,
+            },
+        )
+        .unwrap();
+    let mut dry = wet.clone();
+    dry.world.planetary_water = None;
+    [wet, dry]
+}
