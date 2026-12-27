@@ -2125,6 +2125,7 @@ mod tests {
                 leaving: None,
             }),
             flag: None,
+            monument: None,
             accounting: Default::default(),
         });
         let chess = clock

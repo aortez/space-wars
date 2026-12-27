@@ -363,6 +363,31 @@ fn print_stranded(stranded: &engine_common::ClockStrandedState) {
                 );
             }
         }
+        if let Some(launch) = spaceling.launch {
+            println!(
+                "Tier-1 launch {:?}  fuel={} g, remaining={} ms, airborne={} departed={} apogee={} mm",
+                launch.stage,
+                launch.fuel_grams,
+                launch.remaining_ms,
+                launch.airborne,
+                launch.departed,
+                launch.apogee_milli
+            );
+        }
+        if let Some(crew) = spaceling.crew_launch {
+            println!(
+                "Crewed launch {:?}  foundry-anchored={} casts={} core-mounted={} fuel={} g harnessed={} separated={} escaped={} apogee={} mm",
+                crew.stage,
+                crew.foundry_anchored,
+                crew.casts_completed,
+                crew.core_mounted,
+                crew.fuel_grams,
+                crew.harnessed,
+                crew.separated,
+                crew.escaped,
+                crew.apogee_milli
+            );
+        }
     }
     if let Some(flag) = &stranded.flag {
         println!(
@@ -372,10 +397,22 @@ fn print_stranded(stranded: &engine_common::ClockStrandedState) {
             flag.age_ticks
         );
     }
+    if let Some(monument) = &stranded.monument {
+        println!(
+            "Spaceport monument: pad_x={} mm, launches={}, intact={}, foundry-anchored={}, sled-locked={}",
+            monument.pad_x_milli,
+            monument.launches_completed,
+            monument.intact,
+            monument.foundry_anchored,
+            monument.sled_locked
+        );
+    }
     let accounting = &stranded.accounting;
     println!(
-        "Stranded so far: {} left behind; beamed out time-up={} event={} no-place={} out-of-air={}; cleared={} lost={} died={}",
+        "Stranded so far: {} left behind; rockets={} escaped-by-rocket={}; beamed out time-up={} event={} no-place={} out-of-air={}; cleared={} lost={} died={}",
         accounting.stranded,
+        accounting.rockets_launched,
+        accounting.escaped_by_rocket,
         accounting.time_up,
         accounting.event,
         accounting.no_place,

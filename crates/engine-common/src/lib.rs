@@ -2699,14 +2699,37 @@ pub struct ClockStrandedAccounting {
     pub escaped_by_rocket: u32,
 }
 
+/// Persistent Field Foundry & elevated heavy launch complex left standing on
+/// the Clock floor after a stranded spaceling escapes by rocket, ready to be
+/// inspected or recommissioned by a later stranded survivor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockSpaceportMonument {
+    /// Pad centerline x coordinate in millimeters.
+    pub pad_x_milli: i32,
+    /// Total crewed starships launched out of the Clock from this complex.
+    pub launches_completed: u32,
+    /// True while both trestle floor anchors and the cantilevered gantry
+    /// structure remain intact and rooted to the floor.
+    pub intact: bool,
+    /// True while the Field Foundry hearth remains bolted to the left trestle.
+    pub foundry_anchored: bool,
+    /// True while the CrawlerSled remains locked over the exhaust blast shaft.
+    pub sled_locked: bool,
+}
+
 /// The spaceling a Tanks fight's hills left behind, the flag one planted,
-/// and what became of those the run has had.
+/// any persistent spaceport left on the floor, and what became of those the
+/// run has had.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClockStrandedState {
     /// The spaceling, while it stays.
     pub spaceling: Option<ClockStrandedSpaceling>,
     /// The flag, while it stands.
     pub flag: Option<ClockStrandedFlag>,
+    /// Persistent Field Foundry & heavy launch complex left behind on the
+    /// Clock floor after a crewed rocket escape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monument: Option<ClockSpaceportMonument>,
     pub accounting: ClockStrandedAccounting,
 }
 

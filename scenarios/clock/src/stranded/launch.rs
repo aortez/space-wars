@@ -29,11 +29,10 @@ use std::f32::consts::FRAC_PI_2;
 pub(crate) mod heavy;
 mod progression;
 pub(crate) use heavy::{
-    BEACON_RESPONSE_DELAY, HeavyMonument, HeavyPadLaunch, RecoveryDrop, choose_heavy_pad_x,
+    BEACON_RESPONSE_DELAY, HeavyMonument, HeavyPadLaunch, MONUMENT_SURVEY_DELAY, RecoveryDrop,
+    RecoveryDropKind, choose_heavy_pad_x,
 };
-pub(crate) use progression::LaunchPrep;
-#[cfg(test)]
-pub(crate) use progression::PrepStage;
+pub(crate) use progression::{LaunchPrep, PrepStage};
 
 pub(crate) const LEFT_TRESTLE: PhysicsId = PhysicsId::new(canonical::STRANDED_LAUNCH.start);
 pub(crate) const RIGHT_TRESTLE: PhysicsId = PhysicsId::new(canonical::STRANDED_LAUNCH.start + 1);
@@ -774,7 +773,9 @@ impl crate::ClockState {
     pub fn start_spaceling_launch(&mut self) -> bool {
         let layout = Layout::new(self.aspect_ratio());
         let mut owners = self.arena_owners();
-        owners.push(crate::arena::Owner::Stranded);
+        if !owners.contains(&crate::arena::Owner::Stranded) {
+            owners.push(crate::arena::Owner::Stranded);
+        }
         if self.stranded.spaceling.is_some() || self.arena.admit(&owners).is_err() {
             return false;
         }
@@ -783,7 +784,7 @@ impl crate::ClockState {
             ..self.stranded_view()
         };
         self.arena
-            .claim_resident(crate::arena::Owner::Stranded, layout);
+            .ensure_resident(crate::arena::Owner::Stranded, layout);
         let fitted = self.arena.floor_layout(layout);
         self.arena
             .bind_floor(self.active_event.as_ref(), self.floor.geometry(fitted));
@@ -793,7 +794,9 @@ impl crate::ClockState {
             .expect("Stranded claim keeps a world");
         let pad_x = default_pad_x(layout, &self.grove, world);
         let Some(pad) = PadLaunch::insert(world, layout, pad_x, POST_PROOF_CHARGE) else {
-            self.arena.release(crate::arena::Owner::Stranded);
+            if self.stranded.monument.is_none() {
+                self.arena.release(crate::arena::Owner::Stranded);
+            }
             return false;
         };
         let feet = Vec2::new(pad_x + START_OFFSET_X, pad.deck_y);

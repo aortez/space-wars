@@ -107,6 +107,14 @@ pub(crate) const HEAVY_START_OFFSET_X: f32 = CLOCK_FOUNDRY_X;
 /// Quiet calm ticks after a living Clock's Tier-1 beacon rocket departs before
 /// an orbital recovery drop descends to unlock Stage-2 foundry + starship escape.
 pub(crate) const BEACON_RESPONSE_DELAY: u64 = 20 * SECOND;
+/// Quiet calm ticks a newly stranded spaceling spends on a Clock with an
+/// intact standing `HeavyMonument` before calling in a compact orbital
+/// resupply pod to recommission the existing spaceport.
+pub(crate) const MONUMENT_SURVEY_DELAY: u64 = 15 * SECOND;
+/// Open right-trestle apron offset (`+1.65 m` past pad centerline, well clear
+/// of the locked `CrawlerSled` centered at `0.0 m`) where an orbital resupply
+/// capsule touches down on an existing standing spaceport.
+const RESUPPLY_APRON_OFFSET_X: f32 = 1.65;
 /// Half-extents of the retro-braked orbital supply capsule (`0.50 m x 0.36 m`).
 pub(crate) const RECOVERY_POD_HALF: Vec2 = Vec2::new(0.25, 0.18);
 const RECOVERY_POD_MASS: f32 = 0.18;
@@ -280,6 +288,9 @@ pub(crate) struct HeavyPadLaunch {
     pub(crate) height: f32,
     pub(crate) apogee: f32,
     pub(crate) departed_stage: bool,
+    /// Prior crewed launches completed from this physical spaceport complex
+    /// before the current pilot recommissioned it.
+    pub(crate) launches_completed: u32,
 }
 
 /// Persistent Field Foundry & heavy launch monument retained by `Scene` after
@@ -288,12 +299,17 @@ pub(crate) struct HeavyPadLaunch {
 /// gantry, locked crawler sled, and returning/settled spent Stage-1 heavy
 /// booster & empty tank physically live and rendered on the Clock floor.
 pub(crate) struct HeavyMonument {
+    pub(crate) pad_x: f32,
+    pub(crate) deck_y: f32,
     pub(crate) trestles: [BodyId; 2],
+    pub(crate) trestle_pins: [JointId; 2],
     pub(crate) foundry: LooseWood,
     pub(crate) foundry_pin: JointId,
     pub(crate) ore_ingots: Vec<LooseWood>,
     pub(crate) pier: LooseWood,
+    pub(crate) pier_joint: JointId,
     pub(crate) gantry_deck: LooseWood,
+    pub(crate) deck_joint: JointId,
     pub(crate) sled: CrawlerSled,
     pub(crate) sled_lock: JointId,
     pub(crate) clamp: JointId,
@@ -301,9 +317,77 @@ pub(crate) struct HeavyMonument {
     pub(crate) tank: Option<PropellantTank>,
     pub(crate) feedstock: Vec<LooseWood>,
     pub(crate) stage_removed: bool,
+    pub(crate) launches_completed: u32,
 }
 
 impl HeavyMonument {
+    pub(crate) fn trestles_rooted(&self, world: &PhysicsWorld) -> bool {
+        self.trestles
+            .iter()
+            .zip(self.trestle_pins)
+            .all(|(&trestle, pin)| {
+                world.contains_body(trestle)
+                    && ClockFoundry::trestle_rooted(world, trestle)
+                    && world
+                        .connection(pin)
+                        .is_some_and(|c| c.failure.is_none() && c.body == trestle)
+            })
+    }
+
+    pub(crate) fn gantry_intact(&self, world: &PhysicsWorld) -> bool {
+        let joints_ok = world
+            .connection(self.pier_joint)
+            .is_some_and(|c| c.failure.is_none() && c.body == self.pier.body)
+            && world
+                .connection(self.deck_joint)
+                .is_some_and(|c| c.failure.is_none() && c.body == self.gantry_deck.body);
+        let bodies_ok = world.contains_body(self.pier.body)
+            && world.contains_body(self.gantry_deck.body)
+            && world.contains_body(self.foundry.body)
+            && world.contains_body(self.sled.body());
+        let level_ok = world
+            .motion(self.gantry_deck.body)
+            .is_some_and(|m| m.angle.abs() < 0.15)
+            && world
+                .motion(self.foundry.body)
+                .is_some_and(|m| m.angle.abs() < 0.15);
+        joints_ok && bodies_ok && level_ok
+    }
+
+    /// True while both floor-bolted trestles and the cantilevered gantry +
+    /// foundry hearth remain structurally intact and ready to recommission.
+    pub(crate) fn intact(&self, world: &PhysicsWorld) -> bool {
+        self.trestles_rooted(world) && self.gantry_intact(world)
+    }
+
+    pub(crate) fn foundry_anchored(&self, world: &PhysicsWorld) -> bool {
+        self.trestles_rooted(world)
+            && world.connection(self.foundry_pin).is_some_and(|c| {
+                c.failure.is_none()
+                    && c.root_body == self.trestles[0]
+                    && c.body == self.foundry.body
+            })
+    }
+
+    pub(crate) fn sled_locked(&self, world: &PhysicsWorld) -> bool {
+        world
+            .connection(self.sled_lock)
+            .is_some_and(|c| c.failure.is_none() && c.body == self.sled.body())
+    }
+
+    pub(crate) fn diagnostics(
+        &self,
+        world: &PhysicsWorld,
+    ) -> engine_common::ClockSpaceportMonument {
+        engine_common::ClockSpaceportMonument {
+            pad_x_milli: (self.pad_x * 1000.0).round() as i32,
+            launches_completed: self.launches_completed,
+            intact: self.intact(world),
+            foundry_anchored: self.foundry_anchored(world),
+            sled_locked: self.sled_locked(world),
+        }
+    }
+
     pub(crate) fn step(&mut self, world: &mut PhysicsWorld, layout: Layout) {
         if self.stage_removed {
             return;
@@ -329,18 +413,67 @@ impl HeavyMonument {
     }
 }
 
+/// What cargo an orbital retro-braked supply pod is delivering to the Clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecoveryDropKind {
+    /// Initial Act I -> Act II delivery unpacking a full elevated heavy
+    /// trestle, Field Foundry, and dry flight hardware on a clear bank.
+    InitialHeavyKit,
+    /// Lightweight orbital resupply capsule touching down on an existing
+    /// standing `HeavyMonument`'s right trestle apron with only expendable
+    /// flight hardware (fresh dry booster, two ingots, two timber blocks).
+    SpaceportResupply,
+}
+
 /// Retro-braked orbital supply capsule that descends into a living Clock after
-/// a stranded spaceling launches its Tier-1 beacon rocket, delivering the
-/// Field Foundry kit, alloy ingots, and heavy rail hardware onto a clear bank.
+/// a stranded spaceling launches its Tier-1 beacon rocket (or surveys a
+/// standing `HeavyMonument`), delivering hardware onto the target pad.
 pub(crate) struct RecoveryDrop {
     pub(crate) body: BodyId,
+    pub(crate) kind: RecoveryDropKind,
     pub(crate) pad_x: f32,
+    pub(crate) target_x: f32,
+    pub(crate) target_y: f32,
     pub(crate) firing: bool,
     pub(crate) landed_ticks: u64,
 }
 
 impl RecoveryDrop {
     pub(crate) fn insert(world: &mut PhysicsWorld, layout: Layout, pad_x: f32) -> Option<Self> {
+        Self::insert_targeted(
+            world,
+            layout,
+            RecoveryDropKind::InitialHeavyKit,
+            pad_x,
+            pad_x,
+            layout.floor_y,
+        )
+    }
+
+    pub(crate) fn insert_resupply(
+        world: &mut PhysicsWorld,
+        layout: Layout,
+        pad_x: f32,
+        deck_y: f32,
+    ) -> Option<Self> {
+        Self::insert_targeted(
+            world,
+            layout,
+            RecoveryDropKind::SpaceportResupply,
+            pad_x,
+            pad_x + RESUPPLY_APRON_OFFSET_X,
+            deck_y,
+        )
+    }
+
+    fn insert_targeted(
+        world: &mut PhysicsWorld,
+        layout: Layout,
+        kind: RecoveryDropKind,
+        pad_x: f32,
+        target_x: f32,
+        target_y: f32,
+    ) -> Option<Self> {
         let body = body_of(RECOVERY_POD);
         let collider_id = ColliderId::new(RECOVERY_POD, ColliderRole::PRIMARY, 0);
         let mut collider =
@@ -356,7 +489,7 @@ impl RecoveryDrop {
         });
         collider.friction = 0.8;
         collider.restitution = 0.0;
-        let start = Vec2::new(pad_x, layout.bounds_max.y - 1.5);
+        let start = Vec2::new(target_x, layout.bounds_max.y - 1.5);
         let spec = BodySpec {
             position: start,
             angle: 0.0,
@@ -369,18 +502,21 @@ impl RecoveryDrop {
         };
         world.insert_body(body, spec, &[collider]).then_some(Self {
             body,
+            kind,
             pad_x,
+            target_x,
+            target_y,
             firing: true,
             landed_ticks: 0,
         })
     }
 
-    pub(crate) fn drive_retro(&mut self, world: &mut PhysicsWorld, layout: Layout) {
+    pub(crate) fn drive_retro(&mut self, world: &mut PhysicsWorld, _layout: Layout) {
         let Some(pose) = world.motion(self.body) else {
             self.firing = false;
             return;
         };
-        let height = (pose.position.y - (layout.floor_y + RECOVERY_POD_HALF.y)).max(0.0);
+        let height = (pose.position.y - (self.target_y + RECOVERY_POD_HALF.y)).max(0.0);
         if height <= 0.12 && pose.linear_velocity.y.abs() <= 0.8 {
             self.firing = false;
             return;
@@ -388,7 +524,7 @@ impl RecoveryDrop {
         let g = -world.gravity().y;
         let desired_vy = -(0.6 + height * 0.45).min(14.0);
         let ay = (g + (desired_vy - pose.linear_velocity.y) * 5.0).clamp(0.0, g * 2.8);
-        let ax = ((self.pad_x - pose.position.x) * 2.5 - pose.linear_velocity.x * 2.0)
+        let ax = ((self.target_x - pose.position.x) * 2.5 - pose.linear_velocity.x * 2.0)
             .clamp(-10.0, 10.0);
         let force = Vec2::new(ax, ay) * RECOVERY_POD_MASS;
         world.apply_force(self.body, force, true);
@@ -400,7 +536,7 @@ impl RecoveryDrop {
     pub(crate) fn post_step(
         &mut self,
         world: &mut PhysicsWorld,
-        layout: Layout,
+        _layout: Layout,
         puffs: &mut Vec<Puff>,
         age: u64,
     ) -> bool {
@@ -416,7 +552,7 @@ impl RecoveryDrop {
                 tick: age,
             });
         }
-        let height = pose.position.y - (layout.floor_y + RECOVERY_POD_HALF.y);
+        let height = pose.position.y - (self.target_y + RECOVERY_POD_HALF.y);
         if height <= 0.15 && pose.linear_velocity.length() <= 0.8 {
             self.landed_ticks += 1;
         } else {
@@ -652,7 +788,143 @@ impl HeavyPadLaunch {
             height: 0.0,
             apogee: 0.0,
             departed_stage: false,
+            launches_completed: 0,
         })
+    }
+
+    /// Recommission an intact standing `HeavyMonument` left behind by an
+    /// earlier spaceling who escaped by rocket: reuses the exact physical
+    /// trestles, `ClockFoundry` (skipping `AnchorFoundry` when its `HULL`
+    /// pin is still intact, or honestly re-anchoring if a storm broke it),
+    /// cantilevered gantry, and `CrawlerSled` (skipping `RollSled`/`LockSled`
+    /// when its lock is still intact), loading only fresh expendable flight
+    /// consumables (dry `HeavyBooster`, two `75 kg` ingots, two `75 kg`
+    /// timber fuel blocks).
+    pub(crate) fn recommission_monument(
+        monument: HeavyMonument,
+        world: &mut PhysicsWorld,
+        pilot_entity: PhysicsId,
+    ) -> Option<Self> {
+        if !monument.intact(world) {
+            return None;
+        }
+        let was_anchored = monument.foundry_anchored(world);
+        let sled_pose = world.motion(monument.sled.body())?;
+        let pad_x = monument.pad_x;
+        let deck_y = monument.deck_y;
+        let gantry_top_y = deck_y + SLED_DECK_HEIGHT + 2.0 * ThrusterSpec::HEAVY.half.x - 0.002;
+
+        // Clear only spent Stage-1 debris and leftover consumables; every
+        // structural body and surviving joint from the prior engineer stays
+        // untouched in place.
+        world.remove_connection(monument.clamp);
+        world.remove_entity(monument.booster.body().entity);
+        if let Some(old_tank) = monument.tank {
+            world.remove_entity(old_tank.body().entity);
+        }
+        world.remove_entity(CLOCK_STARSHIP_CORE);
+        for old_ingot in &monument.ore_ingots {
+            world.remove_entity(old_ingot.body.entity);
+        }
+        for old_block in &monument.feedstock {
+            world.remove_entity(old_block.body.entity);
+        }
+
+        let booster_y = deck_y + SLED_DECK_HEIGHT + ThrusterSpec::HEAVY.half.x;
+        let booster = Thruster::insert_with_spec(
+            world,
+            HEAVY_BOOSTER,
+            BodyMotion {
+                position: Vec2::new(sled_pose.position.x, booster_y),
+                angle: FRAC_PI_2,
+                linear_velocity: Vec2::ZERO,
+                angular_velocity: 0.0,
+            },
+            ThrusterSpec::HEAVY,
+            0.0,
+        )?;
+
+        let mut ore_ingots = Vec::with_capacity(2);
+        for (id, offset_x) in CLOCK_ORE_INGOTS.into_iter().zip(CLOCK_ORE_XS) {
+            let ingot = insert_timber(
+                world,
+                id,
+                CLOCK_ORE_HALF,
+                Vec2::new(pad_x + offset_x, deck_y + CLOCK_ORE_HALF.y),
+                0.0,
+                8,
+            )?;
+            world.set_damping(ingot.body, DRAG, DRAG);
+            ore_ingots.push(ingot);
+        }
+
+        let mut feedstock = Vec::with_capacity(2);
+        for (id, offset_x) in HEAVY_FEEDSTOCK.into_iter().zip([-2.90_f32, -3.55]) {
+            let block = insert_timber(
+                world,
+                id,
+                Vec2::splat(0.25),
+                Vec2::new(pad_x + offset_x, gantry_top_y + 0.25),
+                0.0,
+                8,
+            )?;
+            world.set_damping(block.body, DRAG, DRAG);
+            feedstock.push(block);
+        }
+
+        let foundry =
+            ClockFoundry::from_existing(monument.foundry, monument.foundry_pin, was_anchored);
+        let pad = HeavyLaunchPad {
+            sled: monument.sled,
+            sled_support: deck_collider(HEAVY_RIGHT_TRESTLE),
+            sled_lock: monument.sled_lock,
+            gantry_deck: monument.gantry_deck,
+            clamp: JointId::new(HEAVY_BOOSTER, JointRole::PRIMARY),
+            harness: JointId::new(pilot_entity, JointRole::new(31)),
+            payload: None,
+        };
+
+        Some(Self {
+            pad_x,
+            deck_y,
+            trestles: monument.trestles,
+            trestle_pins: monument.trestle_pins,
+            foundry,
+            ore_ingots,
+            pier: monument.pier,
+            pier_joint: monument.pier_joint,
+            deck_joint: monument.deck_joint,
+            pad,
+            booster,
+            tank: None,
+            starship_core: None,
+            feedstock,
+            flight: None,
+            foundry_driver: ClockFoundryDriver::default(),
+            launcher: CrewLauncher::default(),
+            tool: Fastening::default(),
+            ascent: HeavyAscent::OnPad,
+            paused: true,
+            firing: false,
+            foundry_anchored: was_anchored,
+            core_mounted: false,
+            harnessed: false,
+            fired: 0,
+            origin_y: booster_y,
+            height: 0.0,
+            apogee: 0.0,
+            departed_stage: false,
+            launches_completed: monument.launches_completed,
+        })
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.ascent == HeavyAscent::OnPad
+            && (self.foundry_driver.phase == FoundryPhase::Stopped
+                || (matches!(
+                    self.foundry_driver.phase,
+                    FoundryPhase::HandedOffToCrew | FoundryPhase::ReadyForBoard
+                ) && self.launcher.stage() == CrewLaunchStage::Stopped))
     }
 
     pub(crate) fn view(&self) -> Option<CrewLaunchView<'_>> {
@@ -998,12 +1270,17 @@ impl HeavyPadLaunch {
 
     pub(crate) fn into_monument(self) -> HeavyMonument {
         HeavyMonument {
+            pad_x: self.pad_x,
+            deck_y: self.deck_y,
             trestles: self.trestles,
+            trestle_pins: self.trestle_pins,
             foundry: self.foundry.hearth,
             foundry_pin: self.foundry.pin,
             ore_ingots: self.ore_ingots,
             pier: self.pier,
+            pier_joint: self.pier_joint,
             gantry_deck: self.pad.gantry_deck,
+            deck_joint: self.deck_joint,
             sled: self.pad.sled,
             sled_lock: self.pad.sled_lock,
             clamp: self.pad.clamp,
@@ -1011,6 +1288,7 @@ impl HeavyPadLaunch {
             tank: self.tank,
             feedstock: self.feedstock,
             stage_removed: self.departed_stage,
+            launches_completed: self.launches_completed.saturating_add(1),
         }
     }
 }
@@ -1215,11 +1493,32 @@ impl Stranded {
                     } else {
                         let mid_x = (self.feet.x + spot.x) * 0.5;
                         let drain = self.layout.drain_half_width() + 1.2;
-                        let safe_x = if mid_x.abs() < drain {
+                        let mut safe_x = if mid_x.abs() < drain {
                             drain * (spot.x - self.feet.x).signum()
                         } else {
                             mid_x
                         };
+                        let pad_min = heavy.pad_x - HEAVY_LEFT_OUTER - 0.8;
+                        let pad_max = heavy.pad_x + HEAVY_RIGHT_OUTER + 0.8;
+                        if safe_x > pad_min && safe_x < pad_max {
+                            let right_clear = pad_max + 0.4;
+                            let left_clear = pad_min - 0.4;
+                            let min_bound =
+                                self.layout.bounds_min.x + self.layout.frame_width + 1.2;
+                            let max_bound =
+                                self.layout.bounds_max.x - self.layout.frame_width - 1.2;
+                            safe_x = if (self.feet.x - right_clear).abs()
+                                <= (self.feet.x - left_clear).abs()
+                                && right_clear <= max_bound
+                                && right_clear.abs() >= drain
+                            {
+                                right_clear
+                            } else if left_clear >= min_bound && left_clear.abs() >= drain {
+                                left_clear
+                            } else {
+                                right_clear.clamp(min_bound, max_bound)
+                            };
+                        }
                         Vec2::new(safe_x, self.layout.floor_y)
                     };
                     self.fly(Place::Floor(destination));
@@ -1518,7 +1817,7 @@ impl crate::ClockState {
             ..self.stranded_view()
         };
         self.arena
-            .claim_resident(crate::arena::Owner::Stranded, layout);
+            .ensure_resident(crate::arena::Owner::Stranded, layout);
         let fitted = self.arena.floor_layout(layout);
         self.arena
             .bind_floor(self.active_event.as_ref(), self.floor.geometry(fitted));
@@ -1527,12 +1826,16 @@ impl crate::ClockState {
             .held_mut(crate::arena::Owner::Stranded)
             .expect("Stranded claim keeps a world");
         let Some(pad_x) = choose_heavy_pad_x(layout, &self.grove, world, &[]) else {
-            self.arena.release(crate::arena::Owner::Stranded);
+            if self.stranded.monument.is_none() {
+                self.arena.release(crate::arena::Owner::Stranded);
+            }
             return false;
         };
         let pilot_entity = PhysicsId::new(canonical::STRANDED.start);
         let Some(heavy) = HeavyPadLaunch::insert(world, layout, pad_x, pilot_entity) else {
-            self.arena.release(crate::arena::Owner::Stranded);
+            if self.stranded.monument.is_none() {
+                self.arena.release(crate::arena::Owner::Stranded);
+            }
             return false;
         };
         let feet = Vec2::new(
