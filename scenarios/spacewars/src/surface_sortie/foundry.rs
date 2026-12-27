@@ -228,6 +228,20 @@ impl FieldFoundry {
         next
     }
 
+    pub(crate) fn cycle_outpost_recipe(&mut self, fallback: FoundryRecipe) -> FoundryRecipe {
+        let cur = self.selected_recipe.unwrap_or(fallback);
+        let next = match cur {
+            FoundryRecipe::DefenseTurret => FoundryRecipe::FoundryCanopy,
+            FoundryRecipe::FoundryCanopy => FoundryRecipe::MineralIngot,
+            _ => FoundryRecipe::DefenseTurret,
+        };
+        self.selected_recipe = Some(next);
+        self.smelt_elapsed = 0.0;
+        self.smelt_boulder = None;
+        self.smelt_recipe = None;
+        next
+    }
+
     /// World position, orientation angle, and half-extents of a freshly cast
     /// part resting directly atop the foundry hearth slab.
     pub(crate) fn casting_geometry(

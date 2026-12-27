@@ -445,210 +445,228 @@ impl DefenseTurret {
     }
 }
 
-/// Aim every anchored [`DefenseTurret`] and fire real Spacewars ground cannon
-/// rounds (`DebrisKind::Shell`, `cannon::ROUND_RADIUS`, `cannon::ROUND_MASS`,
+/// Aim every anchored [`DefenseTurret`] (homeworld launch pads and deployed
+/// forward outposts) and fire real Spacewars ground cannon rounds
+/// (`DebrisKind::Shell`, `cannon::ROUND_RADIUS`, `cannon::ROUND_MASS`,
 /// `cannon::BLAST`) at hostile raiding ships within [`TURRET_RANGE`].
 ///
 /// Called immediately after `fire_tanks()` in the Spacewars step so newly fired
 /// turret shells are admitted to Rapier physics and `Weapons` on the same tick.
 pub(crate) fn step_surface_defenses(state: &mut SpacewarsState) {
-    if state.terrain.heavy_launches.is_empty() {
+    if state.terrain.heavy_launches.is_empty() && state.terrain.forward_outposts.is_empty() {
         return;
     }
+    let heavy_count = state.terrain.heavy_launches.len();
+    for idx in 0..heavy_count {
+        step_turret_site(state, TurretSite::Heavy(idx));
+    }
+    let outpost_count = state.terrain.forward_outposts.len();
+    for idx in 0..outpost_count {
+        step_turret_site(state, TurretSite::Outpost(idx));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TurretSite {
+    Heavy(usize),
+    Outpost(usize),
+}
+
+fn turret_mut(state: &mut SpacewarsState, site: TurretSite) -> Option<&mut DefenseTurret> {
+    match site {
+        TurretSite::Heavy(idx) => state.terrain.heavy_launches[idx].turret.as_mut(),
+        TurretSite::Outpost(idx) => state.terrain.forward_outposts[idx].turret.as_mut(),
+    }
+}
+
+fn step_turret_site(state: &mut SpacewarsState, site: TurretSite) {
     let dt = state.config.delta_time();
     let tick = state.tick;
-    let site_count = state.terrain.heavy_launches.len();
-
-    for idx in 0..site_count {
-        let (owner, planet_idx, turret_body, turret_id, turret_pin, anchored) = {
-            let heavy = &mut state.terrain.heavy_launches[idx];
-            let Some(turret) = heavy.turret.as_mut() else {
-                continue;
-            };
-            let anchored = turret.anchored(&state.physics.world);
-            if !anchored {
-                turret.target_locked = false;
-                turret.locked_seat = None;
-                turret.locked_position = None;
-                continue;
+    let (owner, planet_idx, turret_body, turret_id, turret_pin, mount_offset, anchored) = {
+        let (owner, planet_idx, turret) = match site {
+            TurretSite::Heavy(idx) => {
+                let h = &mut state.terrain.heavy_launches[idx];
+                (h.owner, h.planet, h.turret.as_mut())
             }
-            (
-                heavy.owner,
-                heavy.planet,
-                turret.body.body,
-                turret.body.body.entity,
-                turret.pin,
-                anchored,
-            )
+            TurretSite::Outpost(idx) => {
+                let o = &mut state.terrain.forward_outposts[idx];
+                (o.owner, o.planet, o.turret.as_mut())
+            }
         };
-        if !anchored || state.physics.world.connection_pose(turret_pin).is_none() {
+        let Some(turret) = turret else {
+            return;
+        };
+        let anchored = turret.anchored(&state.physics.world);
+        if !anchored {
+            turret.target_locked = false;
+            turret.locked_seat = None;
+            turret.locked_position = None;
+            return;
+        }
+        (
+            owner,
+            planet_idx,
+            turret.body.body,
+            turret.body.body.entity,
+            turret.pin,
+            turret.mount_offset,
+            anchored,
+        )
+    };
+    if !anchored || state.physics.world.connection_pose(turret_pin).is_none() {
+        return;
+    }
+    let Some(planet) = state.planets.get(planet_idx).copied() else {
+        return;
+    };
+    let Some(turret_pose) = state.physics.world.motion(turret_body) else {
+        return;
+    };
+    let turret_pos = turret_pose.position;
+    let turret_vel = turret_pose.linear_velocity;
+    let local_up = (turret_pos - planet.position).normalized();
+    let body_up = Vec2::Y
+        .rotate_radians(turret_pose.angle + mount_offset)
+        .normalized();
+    let body_right = Vec2::new(body_up.y, -body_up.x);
+    let r_planet = turret_pos.distance_to(planet.position).max(1.0);
+    let local_g = 60.0 * crate::GRAVITY * planet.mass / (r_planet * r_planet);
+    let g_vec = -local_up * local_g;
+
+    // Pick closest eligible live hostile ShipForm::Ship within TURRET_RANGE
+    // and above the local horizon.
+    let mut best_target: Option<(usize, f32, Vec2, f32)> = None;
+    for (seat, ship) in state.ships.iter().enumerate() {
+        if ship.dead || ship.form != ShipForm::Ship || state.same_side(owner, seat) {
             continue;
         }
-        let Some(planet) = state.planets.get(planet_idx).copied() else {
+        let ship_body = state.physics.ship_body(seat);
+        let Some(ship_motion) = state.physics.world.motion(ship_body) else {
             continue;
         };
-        let Some(turret_pose) = state.physics.world.motion(turret_body) else {
+        let rel = ship_motion.position - turret_pos;
+        let dist = rel.length();
+        if dist < 4.0 || dist > TURRET_RANGE {
             continue;
-        };
-        let turret_pos = turret_pose.position;
-        let turret_vel = turret_pose.linear_velocity;
-        let local_up = (turret_pos - planet.position).normalized();
-        let mount_offset = state.terrain.heavy_launches[idx]
-            .turret
-            .as_ref()
-            .map_or(0.0, |t| t.mount_offset);
-        let body_up = Vec2::Y
-            .rotate_radians(turret_pose.angle + mount_offset)
-            .normalized();
-        let body_right = Vec2::new(body_up.y, -body_up.x);
-        let r_planet = turret_pos.distance_to(planet.position).max(1.0);
-        let local_g = 60.0 * crate::GRAVITY * planet.mass / (r_planet * r_planet);
-        let g_vec = -local_up * local_g;
-
-        // Pick closest eligible live hostile ShipForm::Ship within TURRET_RANGE
-        // and above the local horizon.
-        let mut best_target: Option<(usize, f32, Vec2, f32)> = None;
-        for (seat, ship) in state.ships.iter().enumerate() {
-            if ship.dead || ship.form != ShipForm::Ship || state.same_side(owner, seat) {
-                continue;
-            }
-            let ship_body = state.physics.ship_body(seat);
-            let Some(ship_motion) = state.physics.world.motion(ship_body) else {
-                continue;
-            };
-            let rel = ship_motion.position - turret_pos;
-            let dist = rel.length();
-            if dist < 4.0 || dist > TURRET_RANGE {
-                continue;
-            }
-            // First-order lead + planetary gravity drop compensation.
-            let rel_vel = ship_motion.linear_velocity - turret_vel;
-            let t_flight = (dist / TURRET_MUZZLE_SPEED).clamp(0.02, 0.85);
-            let intercept =
-                ship_motion.position + rel_vel * t_flight - g_vec * (0.5 * t_flight * t_flight);
-            let aim_dir = (intercept - turret_pos).normalized();
-            if aim_dir.dot(local_up) < TURRET_MIN_HORIZON_DOT {
-                continue;
-            }
-            // Desired barrel deflection in turret-local coordinates (CCW of body_up).
-            let desired_local = libm::atan2f(-aim_dir.dot(body_right), aim_dir.dot(body_up));
-            if desired_local.abs() > TURRET_MAX_DEFLECTION {
-                continue;
-            }
-            if best_target.is_none_or(|(_, best_d, _, _)| dist < best_d) {
-                best_target = Some((seat, dist, ship_motion.position, desired_local));
-            }
         }
-
-        let Some((target_seat, target_dist, target_ship_pos, desired_local)) = best_target else {
-            // Smoothly return barrel toward vertical standby when skies are clear.
-            if let Some(turret) = state.terrain.heavy_launches[idx].turret.as_mut() {
-                turret.target_locked = false;
-                turret.locked_seat = None;
-                turret.locked_position = None;
-                let max_step = TURRET_SLEW_RATE * dt * 0.45;
-                if turret.local_aim.abs() <= max_step {
-                    turret.local_aim = 0.0;
-                } else {
-                    turret.local_aim -= turret.local_aim.signum() * max_step;
-                }
-            }
+        let rel_vel = ship_motion.linear_velocity - turret_vel;
+        let t_flight = (dist / TURRET_MUZZLE_SPEED).clamp(0.02, 0.85);
+        let intercept =
+            ship_motion.position + rel_vel * t_flight - g_vec * (0.5 * t_flight * t_flight);
+        let aim_dir = (intercept - turret_pos).normalized();
+        if aim_dir.dot(local_up) < TURRET_MIN_HORIZON_DOT {
             continue;
-        };
+        }
+        let desired_local = libm::atan2f(-aim_dir.dot(body_right), aim_dir.dot(body_up));
+        if desired_local.abs() > TURRET_MAX_DEFLECTION {
+            continue;
+        }
+        if best_target.is_none_or(|(_, best_d, _, _)| dist < best_d) {
+            best_target = Some((seat, dist, ship_motion.position, desired_local));
+        }
+    }
 
-        // Slew barrel smoothly toward intercept vector.
-        let (fire_dir, aligned, ready_to_fire) = {
-            let turret = state.terrain.heavy_launches[idx].turret.as_mut().unwrap();
-            let err = desired_local - turret.local_aim;
-            let max_step = TURRET_SLEW_RATE * dt;
-            if err.abs() <= max_step {
-                turret.local_aim = desired_local;
+    let Some((target_seat, target_dist, target_ship_pos, desired_local)) = best_target else {
+        if let Some(turret) = turret_mut(state, site) {
+            turret.target_locked = false;
+            turret.locked_seat = None;
+            turret.locked_position = None;
+            let max_step = TURRET_SLEW_RATE * dt * 0.45;
+            if turret.local_aim.abs() <= max_step {
+                turret.local_aim = 0.0;
             } else {
-                turret.local_aim += err.signum() * max_step;
-            }
-            turret.local_aim = turret
-                .local_aim
-                .clamp(-TURRET_MAX_DEFLECTION, TURRET_MAX_DEFLECTION);
-            let dir = turret.world_aim_dir(turret_pose.angle);
-            let aligned = (desired_local - turret.local_aim).abs() <= 0.14;
-            let ready = tick >= turret.reloaded_tick;
-            (dir, aligned, ready)
-        };
-
-        if fire_dir.dot(local_up) < TURRET_MIN_HORIZON_DOT {
-            if let Some(turret) = state.terrain.heavy_launches[idx].turret.as_mut() {
-                turret.target_locked = false;
-                turret.locked_seat = None;
-                turret.locked_position = None;
-            }
-            continue;
-        }
-
-        // Line-of-sight & friendly-fire corridor check: must hit either nothing
-        // before the target or the hostile target ship itself (never shooting
-        // planet rock, FoundryCanopy, own pilot, own pad, or friendly ships).
-        let target_ship_entity = physics::ship_entity(target_seat);
-        let ray_origin = turret_pos + fire_dir * 0.35;
-        let ray_len = (target_dist - 0.35).max(1.0);
-        let corridor_clear = match state.physics.world.cast_ray(
-            ray_origin,
-            fire_dir,
-            RayCastOptions {
-                max_distance: ray_len,
-                collision_groups: CollisionGroups::ALL,
-                exclude_entity: Some(turret_id),
-                ..Default::default()
-            },
-        ) {
-            None => true,
-            Some(hit) => hit.collider.entity == target_ship_entity,
-        };
-
-        let muzzle_pos =
-            turret_pos + fire_dir * (TURRET_BARREL_LENGTH + cannon::ROUND_RADIUS + 0.14);
-        let muzzle_clear = corridor_clear
-            && state.physics.world.current_cuboid_is_clear(
-                muzzle_pos,
-                0.0,
-                Vec2::splat(cannon::ROUND_RADIUS + 0.04),
-                CollisionGroups::ALL,
-                &[turret_id, target_ship_entity],
-            );
-
-        if let Some(turret) = state.terrain.heavy_launches[idx].turret.as_mut() {
-            turret.target_locked = muzzle_clear;
-            if muzzle_clear {
-                turret.locked_seat = Some(target_seat);
-                turret.locked_position = Some(target_ship_pos);
-            } else {
-                turret.locked_seat = None;
-                turret.locked_position = None;
+                turret.local_aim -= turret.local_aim.signum() * max_step;
             }
         }
-        if !aligned || !ready_to_fire || !muzzle_clear {
-            continue;
-        }
+        return;
+    };
 
-        let launch_vel = turret_vel + fire_dir * TURRET_MUZZLE_SPEED;
-        state.debris.push(DebrisState::new_turret_round(
-            owner, tick, muzzle_pos, launch_vel,
-        ));
-        // Real physical recoil impulse absorbed through the turret's bedrock HULL bolt.
-        let _ = state
-            .physics
-            .world
-            .apply_velocity_delta(turret_body, -fire_dir * 0.75, true);
-
-        if let Some(turret) = state.terrain.heavy_launches[idx].turret.as_mut() {
-            turret.reloaded_tick = tick + TURRET_RELOAD_TICKS;
-            turret.shots_fired = turret.shots_fired.saturating_add(1);
-            turret.muzzle_flash_ticks = 10;
+    let (fire_dir, aligned, ready_to_fire) = {
+        let turret = turret_mut(state, site).unwrap();
+        let err = desired_local - turret.local_aim;
+        let max_step = TURRET_SLEW_RATE * dt;
+        if err.abs() <= max_step {
+            turret.local_aim = desired_local;
+        } else {
+            turret.local_aim += err.signum() * max_step;
         }
+        turret.local_aim = turret
+            .local_aim
+            .clamp(-TURRET_MAX_DEFLECTION, TURRET_MAX_DEFLECTION);
+        let dir = turret.world_aim_dir(turret_pose.angle);
+        let aligned = (desired_local - turret.local_aim).abs() <= 0.14;
+        let ready = tick >= turret.reloaded_tick;
+        (dir, aligned, ready)
+    };
+
+    if fire_dir.dot(local_up) < TURRET_MIN_HORIZON_DOT {
+        if let Some(turret) = turret_mut(state, site) {
+            turret.target_locked = false;
+            turret.locked_seat = None;
+            turret.locked_position = None;
+        }
+        return;
+    }
+
+    let target_ship_entity = physics::ship_entity(target_seat);
+    let ray_origin = turret_pos + fire_dir * 0.35;
+    let ray_len = (target_dist - 0.35).max(1.0);
+    let corridor_clear = match state.physics.world.cast_ray(
+        ray_origin,
+        fire_dir,
+        RayCastOptions {
+            max_distance: ray_len,
+            collision_groups: CollisionGroups::ALL,
+            exclude_entity: Some(turret_id),
+            ..Default::default()
+        },
+    ) {
+        None => true,
+        Some(hit) => hit.collider.entity == target_ship_entity,
+    };
+
+    let muzzle_pos = turret_pos + fire_dir * (TURRET_BARREL_LENGTH + cannon::ROUND_RADIUS + 0.14);
+    let muzzle_clear = corridor_clear
+        && state.physics.world.current_cuboid_is_clear(
+            muzzle_pos,
+            0.0,
+            Vec2::splat(cannon::ROUND_RADIUS + 0.04),
+            CollisionGroups::ALL,
+            &[turret_id, target_ship_entity],
+        );
+
+    if let Some(turret) = turret_mut(state, site) {
+        turret.target_locked = muzzle_clear;
+        if muzzle_clear {
+            turret.locked_seat = Some(target_seat);
+            turret.locked_position = Some(target_ship_pos);
+        } else {
+            turret.locked_seat = None;
+            turret.locked_position = None;
+        }
+    }
+    if !aligned || !ready_to_fire || !muzzle_clear {
+        return;
+    }
+
+    let launch_vel = turret_vel + fire_dir * TURRET_MUZZLE_SPEED;
+    state.debris.push(DebrisState::new_turret_round(
+        owner, tick, muzzle_pos, launch_vel,
+    ));
+    let _ = state
+        .physics
+        .world
+        .apply_velocity_delta(turret_body, -fire_dir * 0.75, true);
+
+    if let Some(turret) = turret_mut(state, site) {
+        turret.reloaded_tick = tick + TURRET_RELOAD_TICKS;
+        turret.shots_fired = turret.shots_fired.saturating_add(1);
+        turret.muzzle_flash_ticks = 10;
     }
 }
 
 /// Record a weapon impact if `entity` belongs to any live `FoundryCanopy` or
-/// `DefenseTurret` in the world.
+/// `DefenseTurret` in the world (homeworld or forward outpost).
 pub(crate) fn record_defense_hit(
     terrain: &mut terrain::TerrainState,
     entity: PhysicsId,
@@ -656,7 +674,10 @@ pub(crate) fn record_defense_hit(
     point: Vec2,
     direction: Vec2,
 ) -> bool {
-    if !damage.is_finite() || damage <= 0.0 || terrain.heavy_launches.is_empty() {
+    if !damage.is_finite()
+        || damage <= 0.0
+        || (terrain.heavy_launches.is_empty() && terrain.forward_outposts.is_empty())
+    {
         return false;
     }
     let is_defense = terrain.heavy_launches.iter().any(|heavy| {
@@ -665,6 +686,15 @@ pub(crate) fn record_defense_hit(
             .as_ref()
             .is_some_and(|c| c.body.body.entity == entity)
             || heavy
+                .turret
+                .as_ref()
+                .is_some_and(|t| t.body.body.entity == entity)
+    }) || terrain.forward_outposts.iter().any(|outpost| {
+        outpost
+            .canopy
+            .as_ref()
+            .is_some_and(|c| c.body.body.entity == entity)
+            || outpost
                 .turret
                 .as_ref()
                 .is_some_and(|t| t.body.body.entity == entity)
@@ -688,47 +718,43 @@ pub(crate) fn record_defense_blast(
     center: Vec2,
     direct_entity: Option<PhysicsId>,
 ) {
-    if terrain.heavy_launches.is_empty() {
+    if terrain.heavy_launches.is_empty() && terrain.forward_outposts.is_empty() {
         return;
     }
     let radius = cannon::BLAST.radius;
     let mut hits = Vec::new();
-    for heavy in &terrain.heavy_launches {
-        if let Some(canopy) = &heavy.canopy {
-            let entity = canopy.body.body.entity;
-            if direct_entity != Some(entity)
-                && let Some(pose) = world.motion(canopy.body.body)
-            {
-                let delta = pose.position - center;
-                let dist = delta.length();
-                if dist < radius {
-                    let frac = (1.0 - dist / radius).clamp(0.0, 1.0);
-                    hits.push(DefenseHit {
-                        entity,
-                        damage: BLAST_ARMOR_DAMAGE * frac,
-                        point: center,
-                        direction: if dist > 1e-4 { delta / dist } else { Vec2::Y },
-                    });
-                }
+    let mut check_body = |body: BodyId| {
+        let entity = body.entity;
+        if direct_entity != Some(entity)
+            && let Some(pose) = world.motion(body)
+        {
+            let delta = pose.position - center;
+            let dist = delta.length();
+            if dist < radius {
+                let frac = (1.0 - dist / radius).clamp(0.0, 1.0);
+                hits.push(DefenseHit {
+                    entity,
+                    damage: BLAST_ARMOR_DAMAGE * frac,
+                    point: center,
+                    direction: if dist > 1e-4 { delta / dist } else { Vec2::Y },
+                });
             }
         }
+    };
+    for heavy in &terrain.heavy_launches {
+        if let Some(canopy) = &heavy.canopy {
+            check_body(canopy.body.body);
+        }
         if let Some(turret) = &heavy.turret {
-            let entity = turret.body.body.entity;
-            if direct_entity != Some(entity)
-                && let Some(pose) = world.motion(turret.body.body)
-            {
-                let delta = pose.position - center;
-                let dist = delta.length();
-                if dist < radius {
-                    let frac = (1.0 - dist / radius).clamp(0.0, 1.0);
-                    hits.push(DefenseHit {
-                        entity,
-                        damage: BLAST_ARMOR_DAMAGE * frac,
-                        point: center,
-                        direction: if dist > 1e-4 { delta / dist } else { Vec2::Y },
-                    });
-                }
-            }
+            check_body(turret.body.body);
+        }
+    }
+    for outpost in &terrain.forward_outposts {
+        if let Some(canopy) = &outpost.canopy {
+            check_body(canopy.body.body);
+        }
+        if let Some(turret) = &outpost.turret {
+            check_body(turret.body.body);
         }
     }
     terrain.defense_hits.extend(hits);
@@ -790,6 +816,54 @@ pub(crate) fn apply_surface_defense_damage(state: &mut SpacewarsState) {
                     }
                 }
                 break;
+            }
+        }
+        if matched.is_none() {
+            for outpost in &mut state.terrain.forward_outposts {
+                let seat_color = state
+                    .players
+                    .get(outpost.owner)
+                    .map_or(Color::WHITE, |p| p.color);
+                if let Some(canopy) = outpost.canopy.as_mut()
+                    && canopy.body.body.entity == hit.entity
+                {
+                    canopy.health = (canopy.health - hit.damage).max(0.0);
+                    canopy.hit_flash_ticks = 14;
+                    if let Some(pose) = state.physics.world.motion(canopy.body.body) {
+                        matched = Some((pose.position, seat_color));
+                        if canopy.health <= 0.0 {
+                            destroyed.push((
+                                hit.entity,
+                                canopy.joint,
+                                pose.position,
+                                pose.linear_velocity,
+                                seat_color,
+                            ));
+                            outpost.canopy = None;
+                        }
+                    }
+                    break;
+                }
+                if let Some(turret) = outpost.turret.as_mut()
+                    && turret.body.body.entity == hit.entity
+                {
+                    turret.health = (turret.health - hit.damage).max(0.0);
+                    turret.hit_flash_ticks = 14;
+                    if let Some(pose) = state.physics.world.motion(turret.body.body) {
+                        matched = Some((pose.position, seat_color));
+                        if turret.health <= 0.0 {
+                            destroyed.push((
+                                hit.entity,
+                                turret.pin,
+                                pose.position,
+                                pose.linear_velocity,
+                                seat_color,
+                            ));
+                            outpost.turret = None;
+                        }
+                    }
+                    break;
+                }
             }
         }
         if let Some((center, color)) = matched {

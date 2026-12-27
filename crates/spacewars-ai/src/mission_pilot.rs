@@ -114,6 +114,9 @@ pub use assault::Assault;
 #[path = "mission_raid.rs"]
 mod raid;
 pub use raid::{OrbitalRaid, RaidTargetKind};
+#[path = "mission_repair.rs"]
+mod repair;
+pub use repair::FieldRepairSortie;
 #[path = "mission_defended_recovery.rs"]
 mod defended_recovery;
 #[path = "mission_disengagement.rs"]
@@ -163,6 +166,7 @@ pub enum MissionGoal {
     Blocked,
     Assault,
     Raid,
+    Repair,
     TankTrip,
 }
 
@@ -182,6 +186,7 @@ impl MissionGoal {
             Self::Blocked => "mission blocked",
             Self::Assault => "attacking a planet's defender",
             Self::Raid => "raiding rival launch site",
+            Self::Repair => "returning to field foundry for repair",
             Self::TankTrip => "visiting a friendly tank",
         }
     }
@@ -255,6 +260,9 @@ pub struct MissionTelemetry {
     /// The orbital raid under way against a rival Planetary Start launch site.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raid: Option<OrbitalRaid>,
+    /// The field-repair retreat under way toward a friendly anchored Field Foundry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair: Option<FieldRepairSortie>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -376,6 +384,9 @@ pub struct MaterialMissionPilot {
     /// The first tick after a raid given up or completed that the pilot may
     /// start another orbital raid.
     next_raid_tick: u64,
+    /// The first tick after a field-repair sortie aborted that the pilot may
+    /// start another repair retreat.
+    next_repair_tick: u64,
     /// The tank whose reach the ship is leaving, if any.
     leaving: Option<keep_out::Leaving>,
     /// The hostile defense turret whose anti-air reach the ship is leaving.
@@ -447,6 +458,7 @@ impl MaterialMissionPilot {
                 learned_entries: None,
                 assault: None,
                 raid: None,
+                repair: None,
             },
             capture: None,
             recovery: None,
@@ -487,6 +499,7 @@ impl MaterialMissionPilot {
             pod_departure_retry_tick: 0,
             next_assault_tick: 0,
             next_raid_tick: 0,
+            next_repair_tick: 0,
             leaving: None,
             leaving_turret: None,
             combat_withheld: None,
@@ -628,6 +641,8 @@ impl MaterialMissionPilot {
             self.telemetry.assault.map(|assault| assault.planet)
         } else if self.telemetry.goal == MissionGoal::Raid {
             self.telemetry.raid.map(|raid| raid.planet)
+        } else if self.telemetry.goal == MissionGoal::Repair {
+            self.telemetry.repair.map(|repair| repair.planet)
         } else {
             self.telemetry.target
         };
@@ -1043,6 +1058,7 @@ impl MaterialMissionPilot {
         );
         self.end_passed_over_assault(o);
         self.end_passed_over_raid(o);
+        self.end_passed_over_repair(o);
         self.finish_escape_travel_frame(o, &mut result);
         crate::multi_seat::suppress_friendly_fire(raw, &mut result);
         self.observe_landing_handoff(o);
@@ -1227,10 +1243,18 @@ impl MaterialMissionPilot {
         if let Some(intent) = self.disengagement_intent(o) {
             return intent;
         }
+        if self.telemetry.repair.is_some()
+            && let Some(intent) = self.repair_intent(o, false)
+        {
+            return intent;
+        }
         if let Some(intent) = self.finishing_assault_intent(o) {
             return intent;
         }
         if let Some(intent) = self.raid_intent(o, self.capture.is_none()) {
+            return intent;
+        }
+        if let Some(intent) = self.repair_intent(o, self.capture.is_none()) {
             return intent;
         }
         self.telemetry.reason = None;

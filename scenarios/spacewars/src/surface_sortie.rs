@@ -31,9 +31,12 @@ pub use foundry::{FoundryObservation, FoundryRecipe};
 pub(crate) mod heavy_launch;
 pub use engine_rapier::spaceling::shelter::crew_launch::{CrewLaunchStage, CrewLauncher};
 pub use heavy_launch::{
-    CanopyObservation, FieldRescueLauncher, FieldRescueStage, FoundryLauncher, FoundryStage,
-    HeavyLaunchObservation, IsruRescueLauncher, IsruRescueStage, RendezvousLauncher,
-    RendezvousStage, ScratchPadLauncher, ScratchPadStage, TurretObservation,
+    BASE_REPAIR_ENERGY_PER_HP, CanopyObservation, FOUNDRY_BASE_REPAIR_RATE, FOUNDRY_REPAIR_RANGE,
+    FOUNDRY_REPAIR_RATE, FieldRepairObservation, FieldRescueLauncher, FieldRescueStage,
+    ForwardOutpostBuilder, ForwardOutpostDeployObservation, ForwardOutpostObservation,
+    ForwardOutpostStage, FoundryLauncher, FoundryStage, HeavyLaunchObservation, IsruRescueLauncher,
+    IsruRescueStage, MAX_FORWARD_OUTPOSTS, OUTPOST_DEPLOY_SECONDS, OUTPOST_SHIP_RANGE,
+    RendezvousLauncher, RendezvousStage, ScratchPadLauncher, ScratchPadStage, TurretObservation,
 };
 pub(crate) mod launch;
 pub use engine_rapier::spaceling::shelter::launch::{LaunchStage, Launcher};
@@ -341,6 +344,9 @@ pub(super) struct SurfacePilot {
     jetpack_charge: Option<f32>,
     gait_phase: f32,
     pub(super) ship_gravity_delta: Vec2,
+    pub(super) outpost_kit_loaded: bool,
+    pub(super) outpost_deploy_elapsed: f32,
+    pub(super) field_repair: Option<heavy_launch::outpost::FieldRepairObservation>,
 }
 
 impl SurfacePilot {
@@ -360,6 +366,9 @@ impl SurfacePilot {
             jetpack_charge: None,
             gait_phase: 0.0,
             ship_gravity_delta: Vec2::ZERO,
+            outpost_kit_loaded: false,
+            outpost_deploy_elapsed: 0.0,
+            field_repair: None,
             motion_metrics: SurfaceMotionMetrics::default(),
             idle_anchor: None,
             input: SurfaceSortieAction::default(),
@@ -1321,6 +1330,7 @@ impl Scenario for SurfaceSortieScenario {
                 state.control_launch(player, dt.as_secs_f32());
             } else if state.has_heavy_launch_for(player) {
                 state.control_heavy_launch(player, dt.as_secs_f32());
+                state.control_forward_outposts(player, dt.as_secs_f32());
                 state.station_keep_orbital_ship(player);
             }
         }
@@ -1387,6 +1397,7 @@ impl Scenario for SurfaceSortieScenario {
         state.spawn_mined_isru_ore();
         state.update_mining();
         state.update_construction(match_dt);
+        state.step_foundry_field_service(match_dt);
         if let Some(bed) = &mut state.grass {
             #[cfg(feature = "plant-qualification")]
             let start = std::time::Instant::now();
