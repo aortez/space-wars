@@ -30,6 +30,8 @@ pub struct PlanetaryDroplet {
     pub age: f64,
     /// Planet index that launched this droplet, if any.
     pub source_planet: Option<usize>,
+    /// A raindrop before its first impact or merge. Splashes have no rain trail.
+    pub from_cloud: bool,
     /// Remaining launch grace time (s) during which outward motion avoids
     /// immediate recapture by `source_planet`.
     pub launch_grace: f64,
@@ -246,6 +248,7 @@ fn merge_into(target: &mut PlanetaryDroplet, incoming: PlanetaryDroplet) {
     target.position = target.position * w_old + incoming.position * w_new;
     target.velocity = target.velocity * w_old + incoming.velocity * w_new;
     target.volume = total;
+    target.from_cloud = false;
     target.launch_grace = target.launch_grace.min(incoming.launch_grace);
     if target.source_planet != incoming.source_planet {
         target.source_planet = None;
@@ -979,6 +982,7 @@ fn apply_capture(
                     volume: half_vol,
                     age: 0.0,
                     source_planet: Some(hit.planet_idx),
+                    from_cloud: false,
                     launch_grace: 0.08,
                 });
             }

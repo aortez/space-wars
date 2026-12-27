@@ -47,6 +47,12 @@ planet turns. Watch the shoreline move as [water evaporates](design/water.md#lak
 farther inland. **Mild** offers moderate moisture. **Frost** pauses
 evaporation and plant water uptake wherever it is freezing.
 
+Try **Humid** and look above a lake. As vapor collects, a cloud grows
+and darkens. Watch for [rain](design/water.md#clouds-and-rain-1147)
+falling toward the planet and splashing back into the lake. **Arid**
+planets need more vapor to start a cloud. You can see showers with
+**Plants** off.
+
 On an airless planet, the lake stays liquid and plants live on their
 starting water. Turning **Atmospheres** off stops evaporation and removes
 the effect of air on growth. See [planetary habitats](plants.md#planetary-habitats-1146)

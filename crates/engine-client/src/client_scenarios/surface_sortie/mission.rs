@@ -633,7 +633,7 @@ fn with_seats(
         state.set_asteroid_pressure(settings.material_combat.asteroids);
         if settings.material_combat.water && is_material_match_registration(registration.id) {
             state.enable_seeded_planet_water(seed);
-            state.enable_lake_evaporation(settings.spacewars_match.climate);
+            state.enable_water_cycle(settings.spacewars_match.climate);
         }
         if settings.material_combat.loose_dirt {
             state.enable_dirt_mode(settings.material_combat.dirt_mode);
@@ -1069,9 +1069,10 @@ impl ClientScenario for MaterialMissionClientScenario {
                     format!(
                         concat!(
                             "\nplanetary_water_planets={}\nplanetary_water_volume={:.1}",
-                            "\nplanetary_water_surface={:.3}\nplanetary_water_droplets={:.3}\nplanetary_water_vapor={:.3}"
+                            "\nplanetary_water_surface={:.3}\nplanetary_water_droplets={:.3}\nplanetary_water_vapor={:.3}",
+                            "\nplanetary_water_cloud={:.3}\nplanetary_water_rainfall={:.3}"
                         ),
-                        d.planets, d.total_volume, d.surface_volume, d.droplet_volume, d.vapor_volume
+                        d.planets, d.total_volume, d.surface_volume, d.droplet_volume, d.vapor_volume, d.cloud_volume, d.rainfall
                     )
                 });
         let mut start_line = if is_material_match_registration(self.registration.id) {
