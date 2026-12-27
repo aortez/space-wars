@@ -81,6 +81,20 @@ fn hostile_near_spot(o: &MissionObservationV1, spot: Vec2, range: f32) -> bool {
         .any(|opp| opp.motion.position.distance_to(spot) < range)
 }
 
+fn colonize_priority(opp: &MissionOutpostOpportunity) -> u8 {
+    if opp.needs_service {
+        // Tier 0: repair cratered hearth or restore missing anti-air flak first.
+        0
+    } else if !opp.needs_upgrade && opp.kit_loaded {
+        // Tier 1: expand onto a fresh claimed planet with onboard kit.
+        1
+    } else {
+        // Tier 2: harden an existing outpost with FoundryCanopy or smelt
+        // +25/+50 MineralIngot batches for a mineral-short operational Base.
+        2
+    }
+}
+
 fn colonize_candidate(o: &MissionObservationV1) -> Option<&MissionOutpostOpportunity> {
     // Press orbital superiority against a vulnerable pre-launch rival
     // (clearing defending tanks via `Assault` and striking their launch
@@ -100,7 +114,7 @@ fn colonize_candidate(o: &MissionObservationV1) -> Option<&MissionOutpostOpportu
     o.outpost_opportunities
         .iter()
         .filter(|opp| {
-            (opp.kit_loaded || opp.needs_service)
+            (opp.kit_loaded || opp.needs_service || opp.needs_upgrade)
                 && !hostile_near_spot(o, opp.landing_spot, COLONIZE_HOSTILE_STANDOFF)
                 && o.planets.iter().any(|planet| {
                     planet.index == opp.planet
@@ -112,13 +126,13 @@ fn colonize_candidate(o: &MissionObservationV1) -> Option<&MissionOutpostOpportu
                 })
         })
         .min_by(|a, b| {
-            // Prioritize repairing/completing an existing forward outpost first,
-            // breaking ties by shortest flight distance from the ship.
-            b.needs_service.cmp(&a.needs_service).then_with(|| {
-                a.landing_spot
-                    .distance_to(ship_pos)
-                    .total_cmp(&b.landing_spot.distance_to(ship_pos))
-            })
+            colonize_priority(a)
+                .cmp(&colonize_priority(b))
+                .then_with(|| {
+                    a.landing_spot
+                        .distance_to(ship_pos)
+                        .total_cmp(&b.landing_spot.distance_to(ship_pos))
+                })
         })
 }
 
@@ -162,7 +176,7 @@ impl MaterialMissionPilot {
                     landed_tick: None,
                     exit_requested_tick: None,
                     disembarked_tick: None,
-                    servicing_existing: opp.needs_service,
+                    servicing_existing: opp.needs_service || opp.needs_upgrade,
                 };
                 self.telemetry.colonize = Some(sortie);
                 self.planet_event(p.tick, Some(opp.planet), "colonize_started", None);

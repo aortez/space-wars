@@ -133,6 +133,9 @@ pub struct ForwardOutpostObservation {
     pub turret: Option<TurretObservation>,
     pub ore_cells_mined: u32,
     pub ore_boulders_live: usize,
+    pub base_operational: bool,
+    pub base_waiting_minerals: bool,
+    pub stronghold: bool,
 }
 
 /// One live player- or bot-deployed Forward Field Foundry complex on a claimed
@@ -211,7 +214,9 @@ impl ForwardOutpost {
         &self,
         physics: &physics::SpacewarsPhysics,
         frame: motion::SurfaceFrame,
+        base_operational: bool,
         base_needs_minerals: bool,
+        base_waiting_minerals: bool,
     ) -> Option<ForwardOutpostObservation> {
         let world = &physics.world;
         let pad_pose = self.pad_pose(frame);
@@ -244,6 +249,9 @@ impl ForwardOutpost {
         {
             t.anchor_target = Some(self.turret_anchor_world(frame));
         }
+        let stronghold = foundry.anchored
+            && turret.is_some_and(|t| t.anchored)
+            && canopy.is_some_and(|c| c.anchored);
         Some(ForwardOutpostObservation {
             owner: self.owner,
             planet: self.planet,
@@ -255,6 +263,9 @@ impl ForwardOutpost {
             turret,
             ore_cells_mined: self.total_ore_cells_mined,
             ore_boulders_live: self.feedstock.len(),
+            base_operational,
+            base_waiting_minerals,
+            stronghold,
         })
     }
 }
@@ -998,9 +1009,10 @@ impl SurfaceSortieState {
                     last_reason = "placement space blocked";
                     continue;
                 }
-                // Pick intact dry rock apron (±1.42 m outside canopy eave) for
-                // anchoring a future cast DefenseTurret.
-                let turret_offset_x = [-1.42_f32, 1.42_f32]
+                // Pick intact dry rock apron (±2.15 m preferred so the turret
+                // sits clear of the 2.20 m overhead FoundryCanopy eave with a
+                // wide unobstructed anti-air sky arc, falling back to ±1.55 m).
+                let turret_offset_x = [-2.15_f32, 2.15_f32, -1.55_f32, 1.55_f32]
                     .into_iter()
                     .find(|&tx| {
                         self.world
@@ -1013,7 +1025,7 @@ impl SurfaceSortieState {
                             )
                             .is_some_and(|h| !self.world.is_world_point_wet(planet, h.point, 0.35))
                     })
-                    .unwrap_or(-1.42);
+                    .unwrap_or(-1.55);
                 let placement = DeployPlacement {
                     planet,
                     hearth_surface,
@@ -1077,9 +1089,20 @@ impl SurfaceSortieState {
                 continue;
             };
             let frame = self.planet_frame(outpost.planet);
-            let base_needs_minerals =
-                self.base_needs_minerals_for(outpost.planet, owner_pilot.owner);
-            if let Some(obs) = outpost.observe(&self.world.physics, frame, base_needs_minerals) {
+            let owner_id = owner_pilot.owner;
+            let base_operational = self
+                .base_project(outpost.planet)
+                .is_some_and(|p| self.base_operational_for(p, owner_id));
+            let base_needs_minerals = self.base_needs_minerals_for(outpost.planet, owner_id);
+            let base_waiting_minerals =
+                self.base_waiting_for_minerals_for(outpost.planet, owner_id);
+            if let Some(obs) = outpost.observe(
+                &self.world.physics,
+                frame,
+                base_operational,
+                base_needs_minerals,
+                base_waiting_minerals,
+            ) {
                 out.push(obs);
             }
         }
@@ -1520,18 +1543,61 @@ impl SurfaceSortieState {
         let surface_radius = planet_state.radius * BODY_BOUNDS_RADIUS_SCALE;
         let frame = self.planet_frame(planet);
         let ref_up = (reference_world - frame.position).normalized();
+        let ref_r = (reference_world - frame.position).length();
         let ref_angle = libm::atan2f(ref_up.y, ref_up.x);
+        let flag_up = self
+            .claim_observation(planet, 0)
+            .and_then(|c| c.flag)
+            .map(|f| (f.position - frame.position).normalized());
+        let base_up = self
+            .base(planet)
+            .map(|b| (b.motion.position - frame.position).normalized());
+        let arc_dist_between =
+            |a: Vec2, b: Vec2| libm::atan2f(a.x * b.y - a.y * b.x, a.dot(b)).abs() * surface_radius;
         let mut best: Option<(f32, Vec2)> = None;
 
         let check_bearing = |theta: f32, arc_dist: f32, best: &mut Option<(f32, Vec2)>| {
             let up = Vec2::new(libm::cosf(theta), libm::sinf(theta));
+            // Protect the full vertical bedrock column beneath any friendly or
+            // hostile ForwardOutpost hearth, anchored DefenseTurret, live
+            // planet claim Flag, or planetary Base so mining never undermines
+            // footings or aims through steel structures at buried ore below.
+            if self.world.terrain.forward_outposts.iter().any(|o| {
+                o.planet == planet
+                    && (self
+                        .world
+                        .physics
+                        .world
+                        .motion(o.foundry.hearth.timber.body)
+                        .is_some_and(|m| {
+                            let f_up = (m.position - frame.position).normalized();
+                            arc_dist_between(f_up, up) < 2.2
+                        })
+                        || o.turret.as_ref().is_some_and(|t| {
+                            t.anchored(&self.world.physics.world)
+                                && self
+                                    .world
+                                    .physics
+                                    .world
+                                    .motion(t.body.body)
+                                    .is_some_and(|m| {
+                                        let t_up = (m.position - frame.position).normalized();
+                                        arc_dist_between(t_up, up) < 1.8
+                                    })
+                        }))
+            }) || flag_up.is_some_and(|f_up| arc_dist_between(f_up, up) < 2.5)
+                || base_up.is_some_and(|b_up| arc_dist_between(b_up, up) < bases::WIDTH * 0.5 + 1.8)
+            {
+                return;
+            }
             let local_up = up.rotate_radians(-frame.angle);
             let Some((hit_r, _)) = terrain_surface_along(terrain, planet_state.radius, local_up)
             else {
                 return;
             };
-            for depth in 0..=5usize {
-                let sample_local = local_up * (hit_r - 0.10 - (depth as f32) * 0.65);
+            let pit_depth = (ref_r - hit_r).max(0.0);
+            for depth in 0..=2usize {
+                let sample_local = local_up * (hit_r - 0.10 - (depth as f32) * 0.55);
                 let Some(coord) = terrain.field.local_to_cell(sample_local) else {
                     continue;
                 };
@@ -1547,23 +1613,9 @@ impl SurfaceSortieState {
                 if self.world.is_world_point_wet(planet, world_pos, 0.30) {
                     continue;
                 }
-                // Never pick an ORE cell directly beneath an active ForwardOutpost
-                // hearth (both occluded by the steel hearth and load-bearing bedrock)
-                // or beneath a live planetary Base structure.
-                if self.world.terrain.forward_outposts.iter().any(|o| {
-                    o.planet == planet
-                        && self
-                            .world
-                            .physics
-                            .world
-                            .motion(o.foundry.hearth.timber.body)
-                            .is_some_and(|m| m.position.distance_to(world_pos) < 2.2)
-                }) || self.base(planet).is_some_and(|base| {
-                    base.motion.position.distance_to(world_pos) < bases::WIDTH * 0.5 + 1.8
-                }) {
-                    continue;
-                }
-                let score = arc_dist + (depth as f32) * 8.0;
+                // Prefer shallow surface bench quarrying across the wide ORE
+                // shelf rather than tunneling straight down into an overhang.
+                let score = arc_dist + (depth as f32) * 16.0 + pit_depth * 18.0;
                 if best.is_none_or(|(b, _)| score < b) {
                     *best = Some((score, world_pos));
                 }
@@ -1639,18 +1691,32 @@ impl SurfaceSortieState {
     }
 }
 
-/// Maximum surface duration (`95 s`) for an autonomous forward outpost build
-/// sortie before returning to the parked starship.
-const MAX_OUTPOST_SURFACE_TICKS: u32 = 95 * 60;
+/// Maximum surface duration (`135 s`) for an autonomous forward outpost build,
+/// stronghold upgrade, and base mineral smelting sortie before returning to the
+/// parked starship.
+const MAX_OUTPOST_SURFACE_TICKS: u32 = 135 * 60;
+/// Latest elapsed surface time (`92 s`) at which a colonization builder will
+/// start mining/smelting the optional overhead `FoundryCanopy` upgrade.
+const CANOPY_TIME_CUTOFF: u32 = 92 * 60;
+/// Latest elapsed surface time (`112 s`) at which a colonization builder will
+/// start mining/smelting a `+25` `MineralIngot` for a mineral-short Base.
+const MINERAL_TIME_CUTOFF: u32 = 112 * 60;
+/// Maximum `+25` mineral ingots (`+50` minerals = one full defending tank) a
+/// single autonomous outpost sortie smelts before returning to orbit.
+const MAX_INGOTS_PER_SORTIE: u32 = 2;
 /// Maximum search duration (`12 s`) to walk near the parked starship looking
 /// for dry clear bedrock before aborting back to the ship.
 const MAX_DEPLOY_SEARCH_TICKS: u16 = 12 * 60;
 /// Close-in hostile starship distance (`130 m`) that triggers an emergency
 /// scramble back to the parked starship while an outpost turret is not yet armed.
 const EMERGENCY_HOSTILE_RANGE: f32 = 130.0;
+/// Tighter hostile distance (`95 m`) that breaks off optional canopy/mineral
+/// upgrades even when an armed `DefenseTurret` is already firing flak.
+const EMERGENCY_UPGRADE_HOSTILE_RANGE: f32 = 95.0;
 
-/// Canonical autonomous stages for establishing and arming a forward Field
-/// Foundry outpost on a claimed planet using ordinary controls.
+/// Canonical autonomous stages for establishing, arming, hardening, and
+/// operating a forward Field Foundry outpost on a claimed planet using
+/// ordinary controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ForwardOutpostStage {
@@ -1659,22 +1725,31 @@ pub enum ForwardOutpostStage {
     HaulOre,
     SmeltTurret,
     DeployTurret,
+    SmeltCanopy,
+    SmeltMinerals,
     BoardShip,
     Done,
 }
 
 /// Physically honest surface controller that drives a spaceling on foot on a
 /// claimed planet beside its landed starship to deploy a Forward Field
-/// Foundry, mine natural golden `ORE`, smelt a `130 m` `DefenseTurret`, carry
-/// it onto solid bedrock, bolt its `HULL` anchor, and (when configured via
-/// [`ForwardOutpostBuilder::for_colonization`]) walk back and re-board its
-/// starship.
+/// Foundry, mine natural golden `ORE`, smelt and bolt a `130 m`
+/// `DefenseTurret`, smelt an overhead `140 HP` `FoundryCanopy` stronghold
+/// roof, refine `+25` `MineralIngot` batches when the planet's operational
+/// friendly `Base` is waiting on minerals for defending tanks, and (when
+/// configured via [`ForwardOutpostBuilder::for_colonization`]) walk back and
+/// re-board its starship.
 #[derive(Debug, Clone)]
 pub struct ForwardOutpostBuilder {
     pub player: usize,
     pub planet: usize,
     pub stage: ForwardOutpostStage,
     reboard_when_done: bool,
+    build_canopy: bool,
+    smelt_minerals: bool,
+    skip_canopy: bool,
+    canopy_blocked_ticks: u16,
+    initial_minerals_smelted: Option<f64>,
     aborting: bool,
     elapsed_ticks: u32,
     ungrounded_ticks: u16,
@@ -1694,13 +1769,19 @@ pub struct ForwardOutpostBuilder {
 
 impl ForwardOutpostBuilder {
     /// Construct a surface outpost builder that finishes on foot once the
-    /// `DefenseTurret` is bedrock-anchored (suitable for on-foot inspection).
+    /// forward stronghold (`DefenseTurret` + `FoundryCanopy`, plus base
+    /// `MineralIngot` supply if needed) is complete.
     pub fn new(player: usize, planet: usize) -> Self {
         Self {
             player,
             planet,
             stage: ForwardOutpostStage::DeployFoundry,
             reboard_when_done: false,
+            build_canopy: true,
+            smelt_minerals: true,
+            skip_canopy: false,
+            canopy_blocked_ticks: 0,
+            initial_minerals_smelted: None,
             aborting: false,
             elapsed_ticks: 0,
             ungrounded_ticks: 0,
@@ -1720,14 +1801,24 @@ impl ForwardOutpostBuilder {
     }
 
     /// Construct a full autonomous colonization builder for orbital bots:
-    /// after fortifying the outpost (or on threat/abort), walks back to the
-    /// parked starship and taps `interact_held` to re-board cleanly.
+    /// after fortifying and upgrading the outpost (or on threat/abort), walks
+    /// back to the parked starship and taps `interact_held` to re-board cleanly.
     pub fn for_colonization(player: usize, planet: usize) -> Self {
         Self::new(player, planet).with_reboard(true)
     }
 
     pub fn with_reboard(mut self, reboard: bool) -> Self {
         self.reboard_when_done = reboard;
+        self
+    }
+
+    pub fn with_canopy(mut self, enabled: bool) -> Self {
+        self.build_canopy = enabled;
+        self
+    }
+
+    pub fn with_mineral_smelting(mut self, enabled: bool) -> Self {
+        self.smelt_minerals = enabled;
         self
     }
 
@@ -2044,17 +2135,21 @@ impl ForwardOutpostBuilder {
                     .as_ref()
                     .is_some_and(|t| t.anchored(&state.world.physics.world))
             });
-            let close_hostile = !turret_armed
-                && state.pilots.iter().enumerate().any(|(seat, other)| {
-                    seat != self.player
-                        && !state.world.same_side(seat, self.player)
-                        && other.aboard_ship()
-                        && state.world.ships.get(other.vehicle.0).is_some_and(|s| {
-                            !s.dead
-                                && (s.position + SHIP_PIVOT).distance_to(suit.motion.position)
-                                    < EMERGENCY_HOSTILE_RANGE
-                        })
-                });
+            let threat_range = if turret_armed {
+                EMERGENCY_UPGRADE_HOSTILE_RANGE
+            } else {
+                EMERGENCY_HOSTILE_RANGE
+            };
+            let close_hostile = state.pilots.iter().enumerate().any(|(seat, other)| {
+                seat != self.player
+                    && !state.world.same_side(seat, self.player)
+                    && other.aboard_ship()
+                    && state.world.ships.get(other.vehicle.0).is_some_and(|s| {
+                        !s.dead
+                            && (s.position + SHIP_PIVOT).distance_to(suit.motion.position)
+                                < threat_range
+                    })
+            });
             if self.aborting
                 || claim_lost
                 || close_hostile
@@ -2231,19 +2326,11 @@ impl ForwardOutpostBuilder {
             return (action, fasten_held, mining);
         }
 
-        // Check turret status.
-        if let Some(turret) = outpost.turret.as_ref() {
-            if turret.anchored(world) {
-                if self.reboard_when_done {
-                    return self.walk_and_board_ship(state, &suit, frame, suit_up, held_entity);
-                }
-                self.stage = ForwardOutpostStage::Done;
-                if held_entity.is_some() && self.toggle_cooldown == 0 {
-                    action.brake_held = true;
-                    self.toggle_cooldown = 8;
-                }
-                return (action, fasten_held, mining);
-            }
+        // First priority: if a freshly cast or unbolted DefenseTurret sits on
+        // the hearth or ground, carry it onto solid bedrock and bolt its anchor.
+        if let Some(turret) = outpost.turret.as_ref()
+            && !turret.anchored(world)
+        {
             self.stage = ForwardOutpostStage::DeployTurret;
             let Some(t_pose) = world.motion(turret.body.body) else {
                 return (action, fasten_held, mining);
@@ -2254,8 +2341,8 @@ impl ForwardOutpostBuilder {
                 .any(|c| c.collider.entity == outpost.ids.foundry);
             if held_entity == Some(outpost.ids.defense_turret) {
                 let to_target = (target - t_pose.position).dot(pad_right);
-                let clear_of_hearth = (t_pose.position - hearth_pos).dot(pad_right).abs() >= 1.20;
-                if (to_target.abs() <= 0.40 || clear_of_hearth) && !on_foundry {
+                let clear_of_hearth = (t_pose.position - hearth_pos).dot(pad_right).abs() >= 1.65;
+                if (to_target.abs() <= 0.45 || clear_of_hearth) && !on_foundry {
                     if self.toggle_cooldown == 0 {
                         action.brake_held = true;
                         self.toggle_cooldown = 12;
@@ -2354,16 +2441,83 @@ impl ForwardOutpostBuilder {
             return (action, fasten_held, mining);
         }
 
-        // Check if an ore boulder is already staged in the hopper.
+        // Choose the next physical build/economy recipe for this outpost:
+        // 1. Anti-air DefenseTurret (essential protection)
+        // 2. Overhead 140 HP FoundryCanopy (hardens outpost into a stronghold)
+        // 3. Base MineralIngot (+25 minerals) while an operational friendly
+        //    Base on this planet is stalled waiting on minerals for a tank
+        //    (capped at `MAX_INGOTS_PER_SORTIE` = +50 minerals per sortie).
+        let initial_minerals = *self
+            .initial_minerals_smelted
+            .get_or_insert(outpost.foundry.minerals_smelted);
+        let ingots_smelted = ((outpost.foundry.minerals_smelted - initial_minerals)
+            / f64::from(FOUNDRY_MINERAL_INGOT_UNITS))
+        .floor()
+        .max(0.0) as u32;
+        let turret_anchored = outpost.turret.as_ref().is_some_and(|t| t.anchored(world));
+        let canopy_anchored = outpost
+            .canopy
+            .as_ref()
+            .is_some_and(|c| c.anchored(world, true));
+        let owner_id = pilot.owner;
+        let base_needs_minerals = state.base_needs_minerals_for(self.planet, owner_id);
+        let base_waiting_minerals = state.base_waiting_for_minerals_for(self.planet, owner_id);
+        let has_ore_or_boulder = !outpost.feedstock.is_empty()
+            || state
+                .nearest_ore_cell_on_planet(self.planet, hearth_pos)
+                .is_some();
+
+        let target_recipe = if !turret_anchored {
+            Some(FoundryRecipe::DefenseTurret)
+        } else if self.build_canopy
+            && !self.skip_canopy
+            && !canopy_anchored
+            && has_ore_or_boulder
+            && (!self.reboard_when_done
+                || self.elapsed_ticks < CANOPY_TIME_CUTOFF
+                || !outpost.feedstock.is_empty())
+        {
+            Some(FoundryRecipe::FoundryCanopy)
+        } else if self.smelt_minerals
+            && base_waiting_minerals
+            && ingots_smelted < MAX_INGOTS_PER_SORTIE
+            && has_ore_or_boulder
+            && (!self.reboard_when_done
+                || self.elapsed_ticks < MINERAL_TIME_CUTOFF
+                || !outpost.feedstock.is_empty())
+        {
+            Some(FoundryRecipe::MineralIngot)
+        } else {
+            None
+        };
+
+        let Some(target_recipe) = target_recipe else {
+            if self.reboard_when_done {
+                return self.walk_and_board_ship(state, &suit, frame, suit_up, held_entity);
+            }
+            self.stage = ForwardOutpostStage::Done;
+            if held_entity.is_some() && self.toggle_cooldown == 0 {
+                action.brake_held = true;
+                self.toggle_cooldown = 8;
+            }
+            return (action, fasten_held, mining);
+        };
+
+        // Check if an ore boulder is already staged in the hopper for `target_recipe`.
         let hopper_boulder = outpost.foundry.hopper_ore_boulder(
             world,
             &outpost.feedstock,
             &outpost.ore_boulders,
-            FoundryRecipe::DefenseTurret.output_mass(),
+            target_recipe.output_mass(),
             pad_up,
         );
         if let Some((_, boulder_id, _)) = hopper_boulder {
-            self.stage = ForwardOutpostStage::SmeltTurret;
+            self.stage = match target_recipe {
+                FoundryRecipe::DefenseTurret => ForwardOutpostStage::SmeltTurret,
+                FoundryRecipe::FoundryCanopy => ForwardOutpostStage::SmeltCanopy,
+                FoundryRecipe::MineralIngot => ForwardOutpostStage::SmeltMinerals,
+                _ => ForwardOutpostStage::SmeltTurret,
+            };
             if held_entity.is_some() {
                 if self.toggle_cooldown == 0 {
                     action.brake_held = true;
@@ -2373,9 +2527,9 @@ impl ForwardOutpostBuilder {
             }
             let dist = suit.motion.position.distance_to(hearth_pos);
             let along = (suit.motion.position - hearth_pos).dot(suit_right);
-            // If someone previously cycled this forward outpost to a different
-            // recipe, cycle it back to DefenseTurret via the ordinary recipe key.
-            if outpost.active_recipe(world, false) != Some(FoundryRecipe::DefenseTurret) {
+            // Cycle the active foundry mold via the ordinary `Y / T` recipe key
+            // whenever the hearth currently points at a different recipe.
+            if outpost.active_recipe(world, base_needs_minerals) != Some(target_recipe) {
                 if dist > 1.75 {
                     let dx = (hearth_pos - suit.motion.position).dot(suit_right);
                     action.horizontal = dx.signum() * 0.85;
@@ -2389,12 +2543,12 @@ impl ForwardOutpostBuilder {
             let bed_clear = FieldFoundry::casting_bed_clear(
                 world,
                 outpost.ids.foundry,
-                FoundryRecipe::DefenseTurret,
+                target_recipe,
                 Some(boulder_id),
                 pad_origin,
                 pad_up,
                 pad_right,
-                Vec2::ZERO,
+                Vec2::new(1.55, 0.12),
             );
             let reach = super::super::foundry::FOUNDRY_REACH_RANGE - 0.05;
             if dist > reach {
@@ -2422,10 +2576,20 @@ impl ForwardOutpostBuilder {
                     -outpost.turret_offset_x.signum()
                 };
                 action.horizontal = away * 0.85;
+                if target_recipe == FoundryRecipe::FoundryCanopy && along.abs() > 1.25 {
+                    self.canopy_blocked_ticks = self.canopy_blocked_ticks.saturating_add(1);
+                    if self.canopy_blocked_ticks > 150 {
+                        // Parked ship wing or overhanging cliff blocks the 3.9 m
+                        // canopy envelope; skip canopy cleanly rather than stall.
+                        self.skip_canopy = true;
+                        self.canopy_blocked_ticks = 0;
+                    }
+                }
             } else if outpost.foundry.smelt_elapsed > 0.0 || jetpack_charge >= 0.65 {
                 // Ensure the suit's unified energy pool has enough charge to
                 // finish the full 1.5 s induction pour without hitting the
                 // low-energy cutoff and resetting in a 1-tick sawtooth loop.
+                self.canopy_blocked_ticks = 0;
                 fasten_held = true;
             }
             return (action, fasten_held, mining);

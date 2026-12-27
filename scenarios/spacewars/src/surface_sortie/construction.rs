@@ -183,6 +183,36 @@ impl SurfaceSortieState {
         })
     }
 
+    /// Whether `home` has an operational friendly `Base` currently stalled on
+    /// minerals to manufacture a defending tank (`TankWait::Resources` with
+    /// `Shortage::Minerals | Shortage::Both`, or — if automatic tank
+    /// production is disabled in a standalone fixture — mineral stores below a
+    /// tank's 50-mineral build cost).
+    pub(super) fn base_waiting_for_minerals_for(&self, home: usize, player: PlayerId) -> bool {
+        let Some(project) = self.base_project(home) else {
+            return false;
+        };
+        if !self.base_operational_for(project, player) {
+            return false;
+        }
+        if let Some(prod) = self.tank_production(home) {
+            matches!(
+                prod,
+                TankProduction::Waiting {
+                    reason: TankWait::Resources(
+                        crate::bases::stores::Shortage::Minerals
+                            | crate::bases::stores::Shortage::Both
+                    ),
+                    ..
+                }
+            )
+        } else {
+            project.stores.is_some_and(|stores| {
+                stores.minerals.amount + 1e-6 < f64::from(TankRecipe::default().cost.minerals)
+            })
+        }
+    }
+
     /// Credit mineral units smelted at a live Field Foundry into the planet's
     /// operational friendly base ledger. Returns the units actually stored.
     pub fn credit_base_minerals(&mut self, home: usize, player: PlayerId, units: u32) -> f64 {

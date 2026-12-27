@@ -241,27 +241,38 @@ without weakening game rules:
       (`forward_outpost: true`), so rival bots respect their `148 m` flak
       keep-out zones and can mount `MissionGoal::Raid` strikes to suppress
       them. Standard `Start: Ships` matches remain completely untouched.
-    - *Autonomous AI forward outpost colonization (`MissionGoal::Colonize`):*
+    - *Autonomous AI forward outpost colonization, strongholds & base economy (`MissionGoal::Colonize`):*
       In Planetary Start, `MissionObservationV1::outpost_opportunities`
       advertises claimed, uncontested non-homeworld planets with live dry
-      golden `ORE` seams (when the ship carries a Forward Foundry Kit) or
+      golden `ORE` seams (when the ship carries a Forward Foundry Kit),
       existing friendly forward outposts whose hearth is unbolted or whose
       `DefenseTurret` is missing/unanchored (`needs_service: true`, no kit
-      required). Healthy post-launch orbital bots (`>= 58%` hull, clear of
-      hostile ships within `200 m`, and with no active pre-launch rival launch
-      complex to press first) enter `MissionGoal::Colonize`—prioritizing
-      service/re-fortification of damaged outposts first—fly to the scouted
-      dry bedrock landing spot, touch down gently, settle
-      (`TransferResult::Ready`), and disembark into
+      required), or fortified friendly forward outposts that can be hardened
+      with a `140 HP` overhead `FoundryCanopy` or refine `+25` `MineralIngot`
+      loads for an operational friendly `Base` stalled on a mineral shortage
+      for tank production (`needs_upgrade: true`, no kit required). Healthy
+      post-launch orbital bots (`>= 58%` hull, clear of hostile ships within
+      `200 m`, and with no active pre-launch rival launch complex to press
+      first) enter `MissionGoal::Colonize`—prioritizing `needs_service`
+      repairs first, then fresh kit expansion, then `needs_upgrade` stronghold
+      and mineral logistics—fly to the scouted dry bedrock landing spot, touch
+      down gently, settle (`TransferResult::Ready`), and disembark into
       `ForwardOutpostBuilder::for_colonization`. Using only ordinary surface,
-      grip, tool, mining, and boarding controls, the bot unpacks and bolts the
-      forward `FieldFoundry`, quarries `75 kg` golden `ORE`, smelts and bolts
-      a `130 m` anti-air `DefenseTurret`, walks back (`BoardShip`), re-boards
-      its starship, and lifts back into orbit (displaying live
-      `Outpost · <Stage>` status in the bot HUD and aborting cleanly back to
-      the cockpit if threatened or if the planet is lost). Standard
-      `Start: Ships` matches emit zero `outpost_opportunities` and never
-      activate `MissionGoal::Colonize`.
+      grip, tool, mining, recipe-cycle, and boarding controls, the bot unpacks
+      and bolts the forward `FieldFoundry`, quarries surface golden `ORE`
+      across the seam bench without undermining anchored footings, smelts and
+      bolts a `130 m` anti-air `DefenseTurret`, hardens the hearth with a
+      `140 HP` overhead `FoundryCanopy` (`SmeltCanopy`), refines up to two
+      `+25` `MineralIngot` batches (`+50` minerals = one defending tank,
+      `SmeltMinerals`) whenever the planet's operational `Base` is waiting on
+      minerals, walks back (`BoardShip`), re-boards its starship, and lifts
+      back into orbit (displaying live `Outpost · <Stage>` status in the bot
+      HUD, concise capability badges like `Stronghold · 2x · Flak · Canopy ·
+      Base 12%/s · Kit` when landed or on foot beside an anchored foundry,
+      stronghold core glints and amber mineral-demand pips on the minimap, and
+      aborting cleanly back to the cockpit if threatened or if the planet is
+      lost). Standard `Start: Ships` matches emit zero `outpost_opportunities`
+      and never activate `MissionGoal::Colonize`.
 
 ## Verified end-to-end results
 

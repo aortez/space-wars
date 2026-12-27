@@ -238,7 +238,8 @@ pub struct MissionLaunchSite {
 }
 
 /// A claimed non-homeworld planet eligible for autonomous forward Field Foundry
-/// colonization or outpost repair/fortification in Planetary Start.
+/// colonization, outpost repair/fortification, or stronghold/economy upgrade
+/// in Planetary Start.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct MissionOutpostOpportunity {
     pub planet: usize,
@@ -249,6 +250,12 @@ pub struct MissionOutpostOpportunity {
     /// its hearth is unbolted/cratered or its `DefenseTurret` is missing or
     /// unanchored (can be repaired/completed without consuming a fresh kit).
     pub needs_service: bool,
+    /// True when a friendly `ForwardOutpost` already has an anchored hearth
+    /// and armed `DefenseTurret`, but can still be hardened with an overhead
+    /// `FoundryCanopy` or smelt `+25` `MineralIngot` loads for an operational
+    /// friendly `Base` currently stalled on a mineral shortage (no kit needed).
+    #[serde(default)]
+    pub needs_upgrade: bool,
     /// World coordinates of a dry, clear bedrock landing spot right next to
     /// the golden `ORE` seam (or beside the existing forward hearth).
     pub landing_spot: Vec2,
@@ -1157,18 +1164,28 @@ impl SurfaceSortieState {
             {
                 let foundry_anchored = outpost.foundry.anchored(world);
                 let turret_anchored = outpost.turret.as_ref().is_some_and(|t| t.anchored(world));
-                if foundry_anchored && turret_anchored {
+                let canopy_anchored = outpost
+                    .canopy
+                    .as_ref()
+                    .is_some_and(|c| c.anchored(world, foundry_anchored));
+                let base_waiting = self.base_waiting_for_minerals_for(planet, pilot.owner);
+                let needs_service = !foundry_anchored || !turret_anchored;
+                let needs_upgrade = !needs_service && (!canopy_anchored || base_waiting);
+                if !needs_service && !needs_upgrade {
                     continue;
                 }
                 let Some(hearth_pose) = world.motion(outpost.foundry.hearth.timber.body) else {
                     continue;
                 };
-                let can_progress = !foundry_anchored
-                    || outpost.turret.is_some()
-                    || !outpost.feedstock.is_empty()
+                let has_ore = !outpost.feedstock.is_empty()
                     || self
                         .nearest_ore_cell_on_planet(planet, hearth_pose.position)
                         .is_some();
+                let can_progress = if needs_service {
+                    !foundry_anchored || outpost.turret.is_some() || has_ore
+                } else {
+                    has_ore
+                };
                 if !can_progress {
                     continue;
                 }
@@ -1176,7 +1193,8 @@ impl SurfaceSortieState {
                     out.push(MissionOutpostOpportunity {
                         planet,
                         kit_loaded,
-                        needs_service: true,
+                        needs_service,
+                        needs_upgrade,
                         landing_spot,
                         pad_up,
                     });
@@ -1189,6 +1207,7 @@ impl SurfaceSortieState {
                     planet,
                     kit_loaded: true,
                     needs_service: false,
+                    needs_upgrade: false,
                     landing_spot,
                     pad_up,
                 });
