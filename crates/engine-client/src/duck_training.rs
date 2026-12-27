@@ -29,8 +29,9 @@ use engine_agent::{
 };
 use engine_common::{
     ClockDuckCoursePattern as Pattern, CoursePattern, CreatureTask, NesBubbleBobbleCoursePattern,
-    NesContraCoursePattern, NesFallingCoursePattern, NesSmb2CoursePattern, NesSmb3CoursePattern,
-    NesSmbCoursePattern, SpacelingCoursePattern, SpacewarsShipCoursePattern,
+    NesContraCoursePattern, NesFallingCoursePattern, NesLifeForceCoursePattern,
+    NesSmb2CoursePattern, NesSmb3CoursePattern, NesSmbCoursePattern, SpacelingCoursePattern,
+    SpacewarsShipCoursePattern,
 };
 pub(crate) use navigation::{handle_action, inventory, selected_id};
 use owner::{Command, Event};
@@ -67,7 +68,8 @@ pub(super) const RECIPE_NES_CONTRA: i32 = 7;
 pub(super) const RECIPE_NES_SMB2: i32 = 8;
 pub(super) const RECIPE_NES_BUBBLE_BOBBLE: i32 = 9;
 pub(super) const RECIPE_NES_SMB3: i32 = 10;
-pub(super) const RECIPE_COUNT: i32 = 11;
+pub(super) const RECIPE_NES_LIFE_FORCE: i32 = 11;
+pub(super) const RECIPE_COUNT: i32 = 12;
 
 pub(super) const fn task_for_recipe(recipe: i32) -> CreatureTask {
     match recipe {
@@ -81,6 +83,7 @@ pub(super) const fn task_for_recipe(recipe: i32) -> CreatureTask {
         RECIPE_NES_SMB2 => CreatureTask::NesSmb2,
         RECIPE_NES_BUBBLE_BOBBLE => CreatureTask::NesBubbleBobble,
         RECIPE_NES_SMB3 => CreatureTask::NesSmb3,
+        RECIPE_NES_LIFE_FORCE => CreatureTask::NesLifeForce,
         _ => CreatureTask::ClockDuck,
     }
 }
@@ -950,6 +953,7 @@ impl Client {
             CreatureTask::NesSmb2 => TrainerConfig::nes_smb2(None),
             CreatureTask::NesBubbleBobble => TrainerConfig::nes_bubble_bobble(None),
             CreatureTask::NesSmb3 => TrainerConfig::nes_smb3(None),
+            CreatureTask::NesLifeForce => TrainerConfig::nes_life_force(None),
         };
         #[cfg(test)]
         let cases_per_generation = self
@@ -3294,6 +3298,9 @@ fn short_tier_name(task: CreatureTask, tier: u8) -> &'static str {
         CreatureTask::NesSmb3 => NesSmb3CoursePattern::from_tier(tier)
             .unwrap_or(NesSmb3CoursePattern::Smb3FullGame)
             .short_label(),
+        CreatureTask::NesLifeForce => NesLifeForceCoursePattern::from_tier(tier)
+            .unwrap_or(NesLifeForceCoursePattern::LfFullCoop)
+            .short_label(),
     }
 }
 
@@ -3445,10 +3452,22 @@ fn behavior_summary_and_alert(
             b.goal_push_fraction * 100.0,
             b.fall_fraction * 100.0,
         ),
+        CreatureTask::NesLifeForce => format!(
+            "Pop · Fire {:.0}% · Pwr {:.0}% · Armed {:.0}% · Goal {:.0}% · Deaths {:.0}%",
+            b.jump_fraction * 100.0,
+            b.run_fraction * 100.0,
+            b.ledge_fraction * 100.0,
+            b.goal_push_fraction * 100.0,
+            b.fall_fraction * 100.0,
+        ),
     };
     let (alert, tone) = if task == CreatureTask::ClockDuck && b.dive_fraction >= 0.95 {
         (format!("Dive {:.0}% latched", b.dive_fraction * 100.0), 2)
-    } else if task != CreatureTask::SpacewarsShip && b.jump_fraction >= 0.90 {
+    } else if !matches!(
+        task,
+        CreatureTask::SpacewarsShip | CreatureTask::NesLifeForce
+    ) && b.jump_fraction >= 0.90
+    {
         (format!("Jump {:.0}% held", b.jump_fraction * 100.0), 1)
     } else if b.fall_fraction >= 0.50 {
         let label = if task == CreatureTask::SpacewarsShip {
@@ -3537,6 +3556,7 @@ fn curriculum_badge(
         CreatureTask::NesSmb2 => "SMB2",
         CreatureTask::NesBubbleBobble => "BubBob",
         CreatureTask::NesSmb3 => "SMB3",
+        CreatureTask::NesLifeForce => "LF",
     };
     let max_tier = (task.tier_count() - 1) as u8;
     if config.auto_curriculum {
@@ -3573,6 +3593,7 @@ fn curriculum_badge(
             | CreatureTask::NesSmb2
             | CreatureTask::NesBubbleBobble
             | CreatureTask::NesSmb3
+            | CreatureTask::NesLifeForce
     ) || is_2d_config(config)
     {
         if config.case_mix.len() == 1
@@ -3639,6 +3660,7 @@ fn door_caption(record: &GenerationSummary) -> String {
         CreatureTask::NesSmb2 => ("zones", "segments"),
         CreatureTask::NesBubbleBobble => ("zones", "clears"),
         CreatureTask::NesSmb3 => ("zones", "segments"),
+        CreatureTask::NesLifeForce => ("zones", "segments"),
         CreatureTask::ClockDuck if is_2d => ("waypoints", "hops"),
         CreatureTask::ClockDuck => ("crossings", "gaps"),
     };
@@ -3677,6 +3699,7 @@ fn mix_label(config: &TrainerConfig) -> String {
             CreatureTask::NesSmb2 => "SMB2 1-1 (T0)",
             CreatureTask::NesBubbleBobble => "Round 1 (T0)",
             CreatureTask::NesSmb3 => "SMB3 1-1 (T0)",
+            CreatureTask::NesLifeForce => "Stage 1 (T0)",
         };
         let prefix = match config.task {
             CreatureTask::ClockDuck => "2D Auto",
@@ -3690,6 +3713,7 @@ fn mix_label(config: &TrainerConfig) -> String {
             CreatureTask::NesSmb2 => "SMB2 Auto",
             CreatureTask::NesBubbleBobble => "BubBob Auto",
             CreatureTask::NesSmb3 => "SMB3 Auto",
+            CreatureTask::NesLifeForce => "LF Auto",
         };
         let tier = config.case_mix.first().map_or(fallback, |p| p.label());
         return format!("{prefix} · {tier}");
@@ -3788,6 +3812,16 @@ fn mix_label(config: &TrainerConfig) -> String {
     if config.task == CreatureTask::NesSmb3 {
         if patterns.len() == NesSmb3CoursePattern::ALL.len() {
             return "All SMB3 worlds".into();
+        }
+        return patterns
+            .iter()
+            .map(|p| p.label())
+            .collect::<Vec<_>>()
+            .join(" + ");
+    }
+    if config.task == CreatureTask::NesLifeForce {
+        if patterns.len() == NesLifeForceCoursePattern::ALL.len() {
+            return "All Life Force stages".into();
         }
         return patterns
             .iter()
@@ -4185,6 +4219,40 @@ fn adjust(config: &mut TrainerConfig, field: usize, direction: i32, min_generati
                         all.iter().copied().map(CoursePattern::NesSmb3).collect()
                     } else {
                         vec![CoursePattern::NesSmb3(all[(new - 1) as usize])]
+                    };
+                }
+            }
+            CreatureTask::NesLifeForce => {
+                let all = NesLifeForceCoursePattern::ALL;
+                let auto_index = all.len() as i32 + 1;
+                let total = auto_index + 1;
+                let i = if config.auto_curriculum {
+                    auto_index
+                } else if config.case_mix.len() == 1 {
+                    1 + all
+                        .iter()
+                        .position(|p| {
+                            Some(&CoursePattern::NesLifeForce(*p)) == config.case_mix.first()
+                        })
+                        .unwrap_or(0) as i32
+                } else {
+                    0
+                };
+                let new = (i + direction).rem_euclid(total);
+                if new == auto_index {
+                    config.auto_curriculum = true;
+                    config.case_mix = vec![CoursePattern::NesLifeForce(
+                        NesLifeForceCoursePattern::LfStage1,
+                    )];
+                } else {
+                    config.auto_curriculum = false;
+                    config.case_mix = if new == 0 {
+                        all.iter()
+                            .copied()
+                            .map(CoursePattern::NesLifeForce)
+                            .collect()
+                    } else {
+                        vec![CoursePattern::NesLifeForce(all[(new - 1) as usize])]
                     };
                 }
             }

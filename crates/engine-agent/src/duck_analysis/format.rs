@@ -62,6 +62,7 @@ pub fn render_markdown(report: &AnalysisReport) -> String {
         CreatureTask::NesSmb2 => "Scripted SMB2",
         CreatureTask::NesBubbleBobble => "Scripted Bubble Bobble",
         CreatureTask::NesSmb3 => "Scripted SMB3",
+        CreatureTask::NesLifeForce => "Scripted Life Force",
     };
     write_behavior_row(&mut out, scripted_label, &report.scripted);
     write_behavior_row(&mut out, "Random controls", &report.random);
@@ -599,6 +600,7 @@ fn sensory_head_labels(task: CreatureTask) -> [&'static str; 4] {
         CreatureTask::NesSmb2 => ["Move X", "Move Y", "Jump", "Grab/B"],
         CreatureTask::NesBubbleBobble => ["Move", "Jump", "Bubble", ""],
         CreatureTask::NesSmb3 => ["Move X", "Move Y", "Jump", "Run/B"],
+        CreatureTask::NesLifeForce => ["Move X", "Move Y", "Fire/B", "Power/A"],
         CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
             ["Move", "Jump", "Run", "Dive"]
         }

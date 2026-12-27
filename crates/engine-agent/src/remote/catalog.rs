@@ -642,6 +642,66 @@ fn expected_legs_per_visit_for_batch(
             }
             total_legs / cases as f64
         }
+        CreatureTask::NesLifeForce => {
+            const LEGS_PER_STAGE: f64 = 4.0;
+            let tier_legs = |t: u8| {
+                let p = engine_common::NesLifeForceCoursePattern::from_tier(t)
+                    .unwrap_or(engine_common::NesLifeForceCoursePattern::LfFullCoop);
+                f64::from(p.stages_to_clear()) * LEGS_PER_STAGE
+            };
+            if !auto_curriculum {
+                let lf_patterns: Vec<engine_common::NesLifeForceCoursePattern> = case_mix
+                    .iter()
+                    .filter_map(|p| match p {
+                        CoursePattern::NesLifeForce(c) => Some(*c),
+                        _ => None,
+                    })
+                    .collect();
+                if !lf_patterns.is_empty() {
+                    let sum: f64 = lf_patterns
+                        .iter()
+                        .map(|p| f64::from(p.stages_to_clear()) * LEGS_PER_STAGE)
+                        .sum();
+                    return sum / lf_patterns.len() as f64;
+                }
+                return tier.map_or(LEGS_PER_STAGE, tier_legs);
+            }
+            let active_tier = tier
+                .or_else(|| {
+                    case_mix
+                        .iter()
+                        .filter_map(|p| match p {
+                            CoursePattern::NesLifeForce(c) => Some(c.tier()),
+                            _ => None,
+                        })
+                        .max()
+                })
+                .unwrap_or(0)
+                .min((engine_common::NesLifeForceCoursePattern::CURRICULUM.len() - 1) as u8);
+            if active_tier == 0 || cases < 2 {
+                return tier_legs(active_tier);
+            }
+            let review_slots = if active_tier >= 2 && cases >= 6 {
+                (cases / 3).max(2).min(cases - 2)
+            } else {
+                (cases / 4).max(1).min(cases - 1)
+            };
+            let primary_slots = cases - review_slots;
+            let mut total_legs = primary_slots as f64 * tier_legs(active_tier);
+            if active_tier == 1 {
+                total_legs += review_slots as f64 * tier_legs(0);
+            } else if review_slots >= 2 {
+                total_legs += tier_legs(active_tier - 1);
+                let mean_earlier: f64 =
+                    (0..(active_tier - 1)).map(tier_legs).sum::<f64>() / f64::from(active_tier - 1);
+                total_legs += (review_slots - 1) as f64 * mean_earlier;
+            } else {
+                let mean_earlier: f64 =
+                    (0..active_tier).map(tier_legs).sum::<f64>() / f64::from(active_tier);
+                total_legs += review_slots as f64 * mean_earlier;
+            }
+            total_legs / cases as f64
+        }
         CreatureTask::ClockDuck => {
             let is_2d = auto_curriculum
                 || (!case_mix.is_empty() && case_mix.iter().all(|p| p.curriculum_tier().is_some()));
@@ -750,6 +810,9 @@ fn short_mix_label(
             CreatureTask::NesSmb3 => engine_common::NesSmb3CoursePattern::from_tier(tier)
                 .unwrap_or(engine_common::NesSmb3CoursePattern::Smb3FullGame)
                 .short_label(),
+            CreatureTask::NesLifeForce => engine_common::NesLifeForceCoursePattern::from_tier(tier)
+                .unwrap_or(engine_common::NesLifeForceCoursePattern::LfFullCoop)
+                .short_label(),
         };
         return match task {
             CreatureTask::ClockDuck => format!("T{tier} {name}"),
@@ -763,6 +826,7 @@ fn short_mix_label(
             CreatureTask::NesSmb2 => format!("SMB2 T{tier} {name}"),
             CreatureTask::NesBubbleBobble => format!("BB T{tier} {name}"),
             CreatureTask::NesSmb3 => format!("SMB3 T{tier} {name}"),
+            CreatureTask::NesLifeForce => format!("LF T{tier} {name}"),
         };
     }
     if mix.len() == 1 {
@@ -787,6 +851,7 @@ fn short_mix_label(
             CoursePattern::NesSmb2(p) => p.short_label(),
             CoursePattern::NesBubbleBobble(p) => p.short_label(),
             CoursePattern::NesSmb3(p) => p.short_label(),
+            CoursePattern::NesLifeForce(p) => p.short_label(),
         }
         .to_string();
     }

@@ -8,8 +8,8 @@ use crate::{
 use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
     brain_controls::{
-        BubbleBobbleControls, ContraControls, CrowControls, ShipControls, Smb2Controls,
-        Smb3Controls, SpacelingControls, TankControls,
+        BubbleBobbleControls, ContraControls, CrowControls, LifeForceControls, ShipControls,
+        Smb2Controls, Smb3Controls, SpacelingControls, TankControls,
     },
 };
 pub use scenario_clock::duck_training::{DuckCase, DuckControls};
@@ -523,6 +523,21 @@ pub struct Visit {
         with = "compact_smb3_controls"
     )]
     pub smb3_controls: Vec<Smb3Controls>,
+    /// Packed 5-byte/tick base64 control trace for NES Life Force P1 (Vic Viper).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "compact_lf_controls"
+    )]
+    pub lf_controls: Vec<LifeForceControls>,
+    /// Packed 5-byte/tick base64 control trace for NES Life Force P2 (Lord British)
+    /// during 2-player co-op visits (empty on 1-player solo visits).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "compact_lf_controls"
+    )]
+    pub lf_p2_controls: Vec<LifeForceControls>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behavior: Option<VisitBehavior>,
 }
@@ -655,7 +670,7 @@ mod compact_contra_controls {
                     ));
                 }
                 let mut out = Vec::with_capacity(bytes.len() / 5);
-                for rec in bytes.chunks_exact(5) {
+                for rec in bytes.as_chunks::<5>().0 {
                     let flags = rec[4];
                     if (flags & !0x03) != 0 {
                         return Err(E::custom("invalid flags byte in packed contra_controls"));
@@ -733,7 +748,7 @@ mod compact_smb2_controls {
                     ));
                 }
                 let mut out = Vec::with_capacity(bytes.len() / 5);
-                for rec in bytes.chunks_exact(5) {
+                for rec in bytes.as_chunks::<5>().0 {
                     let flags = rec[4];
                     if (flags & !0x03) != 0 {
                         return Err(E::custom("invalid flags byte in packed smb2_controls"));
@@ -887,7 +902,7 @@ mod compact_smb3_controls {
                     ));
                 }
                 let mut out = Vec::with_capacity(bytes.len() / 5);
-                for rec in bytes.chunks_exact(5) {
+                for rec in bytes.as_chunks::<5>().0 {
                     let flags = rec[4];
                     if (flags & !0x03) != 0 {
                         return Err(E::custom("invalid flags byte in packed smb3_controls"));
@@ -918,6 +933,84 @@ mod compact_smb3_controls {
     }
 }
 
+mod compact_lf_controls {
+    use super::compact_contra_controls::{decode_b64, encode_b64};
+    use engine_common::brain_controls::LifeForceControls;
+    use serde::{
+        Deserializer, Serializer,
+        de::{self, SeqAccess, Visitor},
+    };
+    use std::fmt;
+
+    pub fn serialize<S>(controls: &[LifeForceControls], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut packed = Vec::with_capacity(controls.len() * 5);
+        for c in controls {
+            packed.extend_from_slice(&c.move_x_milli.to_le_bytes());
+            packed.extend_from_slice(&c.move_y_milli.to_le_bytes());
+            let flags = u8::from(c.fire) | (u8::from(c.power_up) << 1);
+            packed.push(flags);
+        }
+        serializer.serialize_str(&encode_b64(&packed))
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<LifeForceControls>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct LfControlsVisitor;
+
+        impl<'de> Visitor<'de> for LfControlsVisitor {
+            type Value = Vec<LifeForceControls>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a packed base64 string or sequence of LifeForceControls")
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                let bytes = decode_b64(v).map_err(E::custom)?;
+                if !bytes.len().is_multiple_of(5) {
+                    return Err(E::custom(
+                        "packed lf_controls length must be a multiple of 5",
+                    ));
+                }
+                let mut out = Vec::with_capacity(bytes.len() / 5);
+                for rec in bytes.as_chunks::<5>().0 {
+                    let flags = rec[4];
+                    if (flags & !0x03) != 0 {
+                        return Err(E::custom("invalid flags byte in packed lf_controls"));
+                    }
+                    out.push(LifeForceControls {
+                        move_x_milli: i16::from_le_bytes([rec[0], rec[1]]),
+                        move_y_milli: i16::from_le_bytes([rec[2], rec[3]]),
+                        fire: (flags & 0x01) != 0,
+                        power_up: (flags & 0x02) != 0,
+                    });
+                }
+                Ok(out)
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(item) = seq.next_element()? {
+                    out.push(item);
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_any(LfControlsVisitor)
+    }
+}
+
 impl Visit {
     pub fn is_tank_dual_seat(&self) -> bool {
         self.case.task() == CreatureTask::ClockTank && !self.enemy_tank_controls.is_empty()
@@ -927,6 +1020,9 @@ impl Visit {
     }
     pub fn is_bubble_bobble_dual_seat(&self) -> bool {
         self.case.task() == CreatureTask::NesBubbleBobble && !self.bb_p2_controls.is_empty()
+    }
+    pub fn is_life_force_dual_seat(&self) -> bool {
+        self.case.task() == CreatureTask::NesLifeForce && !self.lf_p2_controls.is_empty()
     }
     pub fn enemy_tank_control_at(&self, tick: u64) -> TankControls {
         self.enemy_tank_controls
@@ -942,6 +1038,12 @@ impl Visit {
     }
     pub fn partner_bb_control_at(&self, tick: u64) -> BubbleBobbleControls {
         self.bb_p2_controls
+            .get((tick / u64::from(self.decision_ticks)) as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+    pub fn partner_lf_control_at(&self, tick: u64) -> LifeForceControls {
+        self.lf_p2_controls
             .get((tick / u64::from(self.decision_ticks)) as usize)
             .copied()
             .unwrap_or_default()
@@ -982,6 +1084,9 @@ impl Visit {
             CreatureTask::NesSmb3 => {
                 CreatureAction::Smb3(self.smb3_controls.get(index).copied().unwrap_or_default())
             }
+            CreatureTask::NesLifeForce => {
+                CreatureAction::LifeForce(self.lf_controls.get(index).copied().unwrap_or_default())
+            }
             CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
                 CreatureAction::Creature(self.controls.get(index).copied().unwrap_or_default())
             }
@@ -995,6 +1100,7 @@ impl Visit {
         } else {
             self.progress.tick.div_ceil(u64::from(DECISION_TICKS)) as usize
         };
+        let lf_empty = self.lf_controls.is_empty() && self.lf_p2_controls.is_empty();
         let controls_ok = match self.case.task() {
             CreatureTask::ClockCrow => {
                 self.crow_controls.len() == expected
@@ -1009,6 +1115,7 @@ impl Visit {
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
                     && self.smb3_controls.is_empty()
+                    && lf_empty
                     && self.crow_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.move_x_milli)
                             && (-1000..=1000).contains(&c.flap_y_milli)
@@ -1033,6 +1140,7 @@ impl Visit {
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
                     && self.smb3_controls.is_empty()
+                    && lf_empty
                     && enemy_ok
                     && self.tank_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.drive_milli)
@@ -1053,6 +1161,7 @@ impl Visit {
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
                     && self.smb3_controls.is_empty()
+                    && lf_empty
                     && self
                         .spaceling_controls
                         .iter()
@@ -1078,6 +1187,7 @@ impl Visit {
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
                     && self.smb3_controls.is_empty()
+                    && lf_empty
                     && enemy_ok
                     && self.ship_controls.iter().all(valid_ship)
             }
@@ -1094,6 +1204,7 @@ impl Visit {
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
                     && self.smb3_controls.is_empty()
+                    && lf_empty
                     && self.contra_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.move_x_milli)
                             && (-1000..=1000).contains(&c.aim_y_milli)
@@ -1112,6 +1223,7 @@ impl Visit {
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
                     && self.smb3_controls.is_empty()
+                    && lf_empty
                     && self.smb2_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.move_x_milli)
                             && (-1000..=1000).contains(&c.move_y_milli)
@@ -1140,6 +1252,7 @@ impl Visit {
                     && self.contra_controls.is_empty()
                     && self.smb2_controls.is_empty()
                     && self.smb3_controls.is_empty()
+                    && lf_empty
                     && p2_ok
                     && self.bb_controls.iter().all(valid_bb)
             }
@@ -1156,10 +1269,42 @@ impl Visit {
                     && self.smb2_controls.is_empty()
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
+                    && lf_empty
                     && self.smb3_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.move_x_milli)
                             && (-1000..=1000).contains(&c.move_y_milli)
                     })
+            }
+            CreatureTask::NesLifeForce => {
+                let valid_lf = |c: &LifeForceControls| {
+                    (-1000..=1000).contains(&c.move_x_milli)
+                        && (-1000..=1000).contains(&c.move_y_milli)
+                };
+                let expected_p2 = match self.case {
+                    CreatureCase::NesLifeForce(c)
+                        if c.two_player() && self.reference != Some(Reference::Scripted) =>
+                    {
+                        expected
+                    }
+                    _ => 0,
+                };
+                let p2_ok = self.lf_p2_controls.len() == expected_p2
+                    && self.lf_p2_controls.iter().all(valid_lf);
+                self.lf_controls.len() == expected
+                    && self.controls.is_empty()
+                    && self.crow_controls.is_empty()
+                    && self.tank_controls.is_empty()
+                    && self.enemy_tank_controls.is_empty()
+                    && self.spaceling_controls.is_empty()
+                    && self.ship_controls.is_empty()
+                    && self.enemy_ship_controls.is_empty()
+                    && self.contra_controls.is_empty()
+                    && self.smb2_controls.is_empty()
+                    && self.bb_controls.is_empty()
+                    && self.bb_p2_controls.is_empty()
+                    && self.smb3_controls.is_empty()
+                    && p2_ok
+                    && self.lf_controls.iter().all(valid_lf)
             }
             CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
                 self.controls.len() == expected
@@ -1174,6 +1319,7 @@ impl Visit {
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
                     && self.smb3_controls.is_empty()
+                    && lf_empty
                     && self
                         .controls
                         .iter()
@@ -1265,18 +1411,20 @@ pub fn run_model_with_rom(
         .shared_sensor()
         .map_err(|e| EvolutionError(e.into()))?;
     if episode.supports_second_seat() {
-        // 2-Player Co-Op Bubble Bobble: two instances of the same genome with
-        // independent recurrent states piloting Bub (P1) and Bob (P2).
+        // 2-Player Co-Op NES (Bubble Bobble or Life Force): two instances of
+        // the same genome with independent recurrent states piloting P1 & P2.
         let mut p1_obs = Default::default();
         let mut p2_obs = Default::default();
         let mut p1_state = C3State::default();
         let mut p2_state = C3State::default();
         let mut behavior = VisitBehavior::default();
         let mut prev_jump = false;
-        let mut p1_ctrl = BubbleBobbleControls::default();
-        let mut p2_ctrl = BubbleBobbleControls::default();
-        let mut p1_trace = Vec::new();
-        let mut p2_trace = Vec::new();
+        let mut p1_action = CreatureAction::neutral_for(case.task());
+        let mut p2_action = CreatureAction::neutral_for(case.task());
+        let mut bb_p1_trace = Vec::new();
+        let mut bb_p2_trace = Vec::new();
+        let mut lf_p1_trace = Vec::new();
+        let mut lf_p2_trace = Vec::new();
         let mut invalid_decisions = 0_u32;
         let progress = loop {
             if episode
@@ -1288,12 +1436,12 @@ pub fn run_model_with_rom(
                     episode
                         .observation_into(&sensor, &mut p1_obs)
                         .map_err(|e| EvolutionError(e.into()))?;
-                    let p1_raw = model
-                        .infer_bubble_bobble(&p1_obs, &mut p1_state)
+                    let (p1_raw, p1_len) = model
+                        .infer_actions(&p1_obs, &mut p1_state)
                         .map_err(|e| EvolutionError(e.to_string()))?;
-                    let p1_dec = BubbleBobbleControls::decode(&p1_raw, &body);
-                    p1_ctrl = p1_dec.controls;
-                    invalid_decisions += u32::from(p1_dec.invalid);
+                    let (next_p1, inv_p1) = CreatureAction::decode(&p1_raw[..p1_len], &body);
+                    p1_action = next_p1;
+                    invalid_decisions += u32::from(inv_p1);
                     record_visit_behavior(
                         &mut behavior,
                         &p1_obs,
@@ -1301,27 +1449,36 @@ pub fn run_model_with_rom(
                         false,
                         0,
                         0,
-                        CreatureAction::BubbleBobble(p1_ctrl).as_telemetry_controls(),
+                        p1_action.as_telemetry_controls(),
                         &mut prev_jump,
                     );
 
                     episode
                         .enemy_observation_into(&sensor, &mut p2_obs)
                         .map_err(|e| EvolutionError(e.into()))?;
-                    let p2_raw = model
-                        .infer_bubble_bobble(&p2_obs, &mut p2_state)
+                    let (p2_raw, p2_len) = model
+                        .infer_actions(&p2_obs, &mut p2_state)
                         .map_err(|e| EvolutionError(e.to_string()))?;
-                    let p2_dec = BubbleBobbleControls::decode(&p2_raw, &body);
-                    p2_ctrl = p2_dec.controls;
-                    invalid_decisions += u32::from(p2_dec.invalid);
+                    let (next_p2, inv_p2) = CreatureAction::decode(&p2_raw[..p2_len], &body);
+                    p2_action = next_p2;
+                    invalid_decisions += u32::from(inv_p2);
                 }
                 if capture {
-                    p1_trace.push(p1_ctrl);
-                    p2_trace.push(p2_ctrl);
+                    match (p1_action, p2_action) {
+                        (CreatureAction::BubbleBobble(c1), CreatureAction::BubbleBobble(c2)) => {
+                            bb_p1_trace.push(c1);
+                            bb_p2_trace.push(c2);
+                        }
+                        (CreatureAction::LifeForce(c1), CreatureAction::LifeForce(c2)) => {
+                            lf_p1_trace.push(c1);
+                            lf_p2_trace.push(c2);
+                        }
+                        _ => {}
+                    }
                 }
             }
             let progress = episode
-                .step_headless_bubble_bobble_pair(p1_ctrl, p2_ctrl)
+                .step_headless_action_pair(p1_action, p2_action)
                 .map_err(|e| EvolutionError(e.into()))?;
             if progress.outcome.is_some() {
                 break progress;
@@ -1343,9 +1500,11 @@ pub fn run_model_with_rom(
             enemy_ship_controls: Vec::new(),
             contra_controls: Vec::new(),
             smb2_controls: Vec::new(),
-            bb_controls: p1_trace,
-            bb_p2_controls: p2_trace,
+            bb_controls: bb_p1_trace,
+            bb_p2_controls: bb_p2_trace,
             smb3_controls: Vec::new(),
+            lf_controls: lf_p1_trace,
+            lf_p2_controls: lf_p2_trace,
             behavior: (behavior.active_ticks > 0).then_some(behavior),
         });
     }
@@ -1489,6 +1648,8 @@ pub fn run_model_against_tank(
         bb_controls: Vec::new(),
         bb_p2_controls: Vec::new(),
         smb3_controls: Vec::new(),
+        lf_controls: Vec::new(),
+        lf_p2_controls: Vec::new(),
         behavior: (behavior.active_ticks > 0).then_some(behavior),
     })
 }
@@ -1604,6 +1765,8 @@ pub fn run_model_against_ship(
         bb_controls: Vec::new(),
         bb_p2_controls: Vec::new(),
         smb3_controls: Vec::new(),
+        lf_controls: Vec::new(),
+        lf_p2_controls: Vec::new(),
         behavior: (behavior.active_ticks > 0).then_some(behavior),
     })
 }
@@ -1637,11 +1800,14 @@ pub fn run_reference_with_rom(
         b"clock_duck_random_controls_v1",
     );
     if episode.supports_second_seat() && policy == Reference::Random {
-        let mut p1_ctrl = BubbleBobbleControls::default();
-        let mut p2_ctrl = BubbleBobbleControls::default();
-        let mut p1_trace = Vec::new();
-        let mut p2_trace = Vec::new();
+        let mut p1_action = CreatureAction::neutral_for(case.task());
+        let mut p2_action = CreatureAction::neutral_for(case.task());
+        let mut bb_p1_trace = Vec::new();
+        let mut bb_p2_trace = Vec::new();
+        let mut lf_p1_trace = Vec::new();
+        let mut lf_p2_trace = Vec::new();
         let mut invalid_decisions = 0_u32;
+        let n = body.action_width();
         let progress = loop {
             if episode
                 .progress()
@@ -1649,22 +1815,38 @@ pub fn run_reference_with_rom(
                 .is_multiple_of(u64::from(DECISION_TICKS))
             {
                 if episode.controls_active() {
-                    let p1_raw = [draws.signed(), draws.signed(), draws.signed()];
-                    let p1_dec = BubbleBobbleControls::decode(&p1_raw, &body);
-                    p1_ctrl = p1_dec.controls;
-                    invalid_decisions += u32::from(p1_dec.invalid);
-                    let p2_raw = [draws.signed(), draws.signed(), draws.signed()];
-                    let p2_dec = BubbleBobbleControls::decode(&p2_raw, &body);
-                    p2_ctrl = p2_dec.controls;
-                    invalid_decisions += u32::from(p2_dec.invalid);
+                    let mut p1_raw = [0.0_f32; spacewars_ai::c3::MAX_ACTIONS];
+                    for slot in &mut p1_raw[..n] {
+                        *slot = draws.signed();
+                    }
+                    let (next_p1, inv_p1) = CreatureAction::decode(&p1_raw[..n], &body);
+                    p1_action = next_p1;
+                    invalid_decisions += u32::from(inv_p1);
+
+                    let mut p2_raw = [0.0_f32; spacewars_ai::c3::MAX_ACTIONS];
+                    for slot in &mut p2_raw[..n] {
+                        *slot = draws.signed();
+                    }
+                    let (next_p2, inv_p2) = CreatureAction::decode(&p2_raw[..n], &body);
+                    p2_action = next_p2;
+                    invalid_decisions += u32::from(inv_p2);
                 }
                 if capture {
-                    p1_trace.push(p1_ctrl);
-                    p2_trace.push(p2_ctrl);
+                    match (p1_action, p2_action) {
+                        (CreatureAction::BubbleBobble(c1), CreatureAction::BubbleBobble(c2)) => {
+                            bb_p1_trace.push(c1);
+                            bb_p2_trace.push(c2);
+                        }
+                        (CreatureAction::LifeForce(c1), CreatureAction::LifeForce(c2)) => {
+                            lf_p1_trace.push(c1);
+                            lf_p2_trace.push(c2);
+                        }
+                        _ => {}
+                    }
                 }
             }
             let progress = episode
-                .step_headless_bubble_bobble_pair(p1_ctrl, p2_ctrl)
+                .step_headless_action_pair(p1_action, p2_action)
                 .map_err(|e| EvolutionError(e.into()))?;
             if progress.outcome.is_some() {
                 break progress;
@@ -1686,9 +1868,11 @@ pub fn run_reference_with_rom(
             enemy_ship_controls: Vec::new(),
             contra_controls: Vec::new(),
             smb2_controls: Vec::new(),
-            bb_controls: p1_trace,
-            bb_p2_controls: p2_trace,
+            bb_controls: bb_p1_trace,
+            bb_p2_controls: bb_p2_trace,
             smb3_controls: Vec::new(),
+            lf_controls: lf_p1_trace,
+            lf_p2_controls: lf_p2_trace,
             behavior: None,
         });
     }
@@ -1729,6 +1913,7 @@ fn run_with_wall_totals(
     let mut smb2_trace = Vec::new();
     let mut bb_trace = Vec::new();
     let mut smb3_trace = Vec::new();
+    let mut lf_trace = Vec::new();
     let mut invalid_decisions = 0;
     let progress = loop {
         if episode
@@ -1753,6 +1938,7 @@ fn run_with_wall_totals(
                     CreatureAction::Smb2(c) => smb2_trace.push(c),
                     CreatureAction::BubbleBobble(c) => bb_trace.push(c),
                     CreatureAction::Smb3(c) => smb3_trace.push(c),
+                    CreatureAction::LifeForce(c) => lf_trace.push(c),
                 }
             }
         }
@@ -1783,6 +1969,8 @@ fn run_with_wall_totals(
             bb_controls: bb_trace,
             bb_p2_controls: Vec::new(),
             smb3_controls: smb3_trace,
+            lf_controls: lf_trace,
+            lf_p2_controls: Vec::new(),
             behavior: None,
         },
         final_wall_jumps,
@@ -1902,7 +2090,8 @@ pub fn evaluate_held_out_for_task_with_rom(
             | CreatureTask::NesContra
             | CreatureTask::NesSmb2
             | CreatureTask::NesBubbleBobble
-            | CreatureTask::NesSmb3 => task.curriculum_tiers(),
+            | CreatureTask::NesSmb3
+            | CreatureTask::NesLifeForce => task.curriculum_tiers(),
         },
         |p| vec![p],
     );

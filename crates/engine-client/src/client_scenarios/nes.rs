@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 use engine_agent::{
     creature_brains::LiveCreatureDriver,
     nes_training::{
-        BubbleBobbleAdapter, ContraAdapter, NesGameAdapter, Smb2Adapter, SmbAdapter,
+        BubbleBobbleAdapter, ContraAdapter, LifeForceAdapter, NesGameAdapter, Smb2Adapter,
+        SmbAdapter,
         bubble_bobble::{
             controls_to_nes_buttons as bb_controls_to_nes_buttons, is_bubble_bobble_cartridge,
             is_ram_gameplay_active as bb_is_ram_gameplay_active,
@@ -11,6 +12,12 @@ use engine_agent::{
             is_ram_seat_dying as bb_is_ram_seat_dying, ram_seat_lives as bb_ram_seat_lives,
         },
         contra::is_contra_cartridge,
+        life_force::{
+            controls_to_nes_buttons as lf_controls_to_nes_buttons, is_life_force_cartridge,
+            is_live_gameplay_active as lf_is_live_gameplay_active,
+            is_seat_active as lf_is_seat_active, is_title_or_demo as lf_is_title_or_demo,
+            is_two_player_mode as lf_is_two_player_mode,
+        },
         smb::is_smb1_cartridge,
         smb2::is_smb2_cartridge,
         smb3::{
@@ -23,8 +30,8 @@ use engine_common::{
     Action, NativePixelFormat, NativeVideoFrame, NativeVideoTiming, NesContraCoursePattern,
     NesSmb2CoursePattern, NesSmbCoursePattern, RenderFrame, Settings, StepResult, TickModel,
     brain_controls::{
-        BodyProfile, BubbleBobbleControls, ContraControls, CreatureControls, Smb2Controls,
-        Smb3Controls,
+        BodyProfile, BubbleBobbleControls, ContraControls, CreatureControls, LifeForceControls,
+        Smb2Controls, Smb3Controls,
     },
 };
 use engine_nes::{AudioOutput, ControllerButtons, FrameInput, NES_PALETTE_RGB565, NesMachine};
@@ -261,6 +268,126 @@ enum LiveNesBrain {
     Smb2(LiveSmb2Brain),
     BubbleBobble(LiveBubbleBobbleBrain),
     Smb3(LiveSmb3Brain),
+    LifeForce(LiveLifeForceBrain),
+}
+
+struct LiveLifeForceBrain {
+    drivers: [LiveCreatureDriver; 2],
+    adapter: LifeForceAdapter,
+    observation: CreatureObservation,
+    prev_controls: [LifeForceControls; 2],
+    play_tick: u64,
+    in_episode: [bool; 2],
+    prev_lives: [u8; 2],
+    active: [bool; 2],
+}
+
+impl LiveLifeForceBrain {
+    fn new(driver: LiveCreatureDriver) -> Self {
+        let p2_driver = driver.clone();
+        Self {
+            drivers: [driver, p2_driver],
+            adapter: LifeForceAdapter::live_for_play(true),
+            observation: CreatureObservation::default(),
+            prev_controls: [LifeForceControls::default(); 2],
+            play_tick: 0,
+            in_episode: [false; 2],
+            prev_lives: [0; 2],
+            active: [true; 2],
+        }
+    }
+
+    fn yield_seat_to_human(&mut self, seat: usize) {
+        let seat = seat.min(1);
+        self.active[seat] = false;
+        self.in_episode[seat] = false;
+    }
+
+    fn reset_seat(&mut self, seat: usize) {
+        self.drivers[seat].reset();
+        self.prev_controls[seat] = LifeForceControls::default();
+        self.in_episode[seat] = false;
+    }
+
+    fn reset_both(&mut self) {
+        self.reset_seat(0);
+        self.reset_seat(1);
+        self.adapter.reset_live_stage();
+        self.play_tick = 0;
+    }
+
+    fn next_buttons_pair_from_ram(&mut self, ram: &[u8]) -> [ControllerButtons; 2] {
+        if lf_is_title_or_demo(ram) {
+            self.reset_both();
+            return [ControllerButtons::NONE; 2];
+        }
+        // Preserve recurrent C3State across temporary interruptions (pause, stage-clear
+        // fly-outs, and inter-stage loading) just like multi-stage training/playback.
+        if !lf_is_live_gameplay_active(ram) {
+            return [ControllerButtons::NONE; 2];
+        }
+        self.adapter.update_live_velocities(ram);
+        self.adapter.sync_live_stage_from_ram(ram);
+        let seats = if lf_is_two_player_mode(ram) { 2 } else { 1 };
+        if seats == 1 && self.in_episode[1] {
+            self.reset_seat(1);
+        }
+        let mut out = [ControllerButtons::NONE; 2];
+        for seat in 0..seats {
+            if !self.active[seat] {
+                continue;
+            }
+            let lives = ram[0x0034 + seat];
+            if !lf_is_seat_active(ram, seat) {
+                if self.in_episode[seat] {
+                    self.reset_seat(seat);
+                }
+                self.prev_lives[seat] = lives;
+                continue;
+            }
+            if self.in_episode[seat] && lives < self.prev_lives[seat] {
+                self.reset_seat(seat);
+            }
+            if !self.in_episode[seat] {
+                self.drivers[seat].reset();
+                self.prev_controls[seat] = LifeForceControls::default();
+                self.in_episode[seat] = true;
+            }
+            self.prev_lives[seat] = lives;
+            if self
+                .adapter
+                .encode_ram_into(
+                    ram,
+                    seat,
+                    self.play_tick,
+                    self.prev_controls[seat],
+                    &mut self.observation,
+                )
+                .is_ok()
+            {
+                let controls = self.drivers[seat].decide_life_force(&self.observation);
+                self.prev_controls[seat] = controls;
+                out[seat] = lf_controls_to_nes_buttons(controls);
+            }
+        }
+        self.play_tick = self.play_tick.saturating_add(1);
+        out
+    }
+
+    fn apply_frame_for_ram(&mut self, ram: &[u8], controllers: &mut [ControllerButtons; 2]) {
+        let active_play = lf_is_live_gameplay_active(ram);
+        for seat in 0..2 {
+            if controllers[seat] != ControllerButtons::NONE && active_play {
+                self.yield_seat_to_human(seat);
+            }
+        }
+        let bot_btns = self.next_buttons_pair_from_ram(ram);
+        for seat in 0..2 {
+            if controllers[seat] == ControllerButtons::NONE && self.active[seat] {
+                controllers[seat] = bot_btns[seat];
+            }
+        }
+    }
 }
 
 struct LiveBubbleBobbleBrain {
@@ -590,6 +717,7 @@ impl LiveNesBrain {
             Self::Smb2(b) => b.adapter.is_gameplay_active(state.machine()),
             Self::BubbleBobble(b) => b.adapter.is_gameplay_active(state.machine()),
             Self::Smb3(_) => is_smb3_gameplay_active(state.machine()),
+            Self::LifeForce(b) => b.adapter.is_gameplay_active(state.machine()),
         }
     }
 
@@ -640,6 +768,9 @@ impl LiveNesBrain {
             }
             Self::Smb3(b) => {
                 b.apply_frame_for_machine(state.machine(), controllers);
+            }
+            Self::LifeForce(b) => {
+                b.apply_frame_for_ram(state.machine().bus().ram(), controllers);
             }
         }
     }
@@ -707,6 +838,13 @@ fn create(
             BodyProfile::nes_smb3(),
         )
         .map(|d| LiveNesBrain::Smb3(LiveSmb3Brain::new(d)))
+    } else if is_life_force_cartridge(&asset.image, Some(&asset.display_name)) {
+        resolve_live_driver(
+            settings.creature_brains.nes_brain.as_deref(),
+            ENV_NES_BRAIN,
+            BodyProfile::nes_life_force(),
+        )
+        .map(|d| LiveNesBrain::LifeForce(LiveLifeForceBrain::new(d)))
     } else {
         None
     };
@@ -1266,5 +1404,119 @@ mod tests {
             ControllerButtons::NONE,
             "Q2: brain must stay disabled on released frames after human takeover"
         );
+    }
+
+    #[test]
+    fn life_force_live_brain_preserves_state_across_interruptions_and_supports_per_seat_takeover() {
+        use engine_common::brain_controls::BrainBinding;
+        use spacewars_ai::c3::C3Genome;
+        use std::sync::Arc;
+
+        let genome = Arc::new(C3Genome::random_for_binding(
+            89,
+            0,
+            BrainBinding::life_force(),
+        ));
+        let driver = LiveCreatureDriver::from_genome(
+            "lf-live",
+            "LF Live",
+            Arc::clone(&genome),
+            BodyProfile::nes_life_force(),
+        )
+        .unwrap();
+        let mut ref_driver = LiveCreatureDriver::from_genome(
+            "lf-ref",
+            "LF Ref",
+            Arc::clone(&genome),
+            BodyProfile::nes_life_force(),
+        )
+        .unwrap();
+        let mut ref_adapter = LifeForceAdapter::live_for_play(true);
+        let mut brain = LiveLifeForceBrain::new(driver);
+
+        // 1. On Title Screen ($18 == 1), human presses SELECT/START: brain must keep ownership.
+        let mut ram = [0_u8; 2048];
+        ram[0x0018] = 1;
+        let mut title_ctrls = [ControllerButtons::START, ControllerButtons::NONE];
+        brain.apply_frame_for_ram(&ram, &mut title_ctrls);
+        assert_eq!(brain.active, [true, true]);
+
+        // 2. Active 2P gameplay ($18=5, $2C=3, $1D=1, $70=3, $71=3).
+        ram[0x0018] = 5;
+        ram[0x002c] = 3;
+        ram[0x001d] = 1;
+        ram[0x0070] = 3;
+        ram[0x0071] = 3;
+        ram[0x0034] = 2;
+        ram[0x0035] = 2;
+        ram[0x0350] = 64;
+        ram[0x032f] = 100;
+        ram[0x0351] = 64;
+        ram[0x0330] = 140;
+
+        let mut ref_obs = CreatureObservation::default();
+        let mut ref_prev = LifeForceControls::default();
+        for step in 0..4_u64 {
+            ram[0x0350] = 64 + (step as u8) * 4;
+            ref_adapter.update_live_velocities(&ram);
+            ref_adapter.sync_live_stage_from_ram(&ram);
+            ref_adapter
+                .encode_ram_into(&ram, 0, step, ref_prev, &mut ref_obs)
+                .unwrap();
+            let expected = ref_driver.decide_life_force(&ref_obs);
+            ref_prev = expected;
+
+            let mut ctrls = [ControllerButtons::NONE; 2];
+            brain.apply_frame_for_ram(&ram, &mut ctrls);
+            assert_eq!(
+                ctrls[0],
+                lf_controls_to_nes_buttons(expected),
+                "pre-pause tick {step} must match reference driver"
+            );
+        }
+
+        // 3. Pause ($24 = 1) + Stage Clear fly-out ($4E = 1) must stay silent WITHOUT resetting
+        //    recurrent C3State or prev_controls!
+        ram[0x0024] = 1;
+        for _ in 0..3 {
+            let mut ctrls = [ControllerButtons::NONE; 2];
+            brain.apply_frame_for_ram(&ram, &mut ctrls);
+            assert_eq!(ctrls, [ControllerButtons::NONE; 2]);
+        }
+        ram[0x0024] = 0;
+        ram[0x004e] = 1;
+        for _ in 0..3 {
+            let mut ctrls = [ControllerButtons::NONE; 2];
+            brain.apply_frame_for_ram(&ram, &mut ctrls);
+            assert_eq!(ctrls, [ControllerButtons::NONE; 2]);
+        }
+        ram[0x004e] = 0;
+
+        // Resume play: P1 decision must match reference driver whose state was preserved!
+        ram[0x0350] = 84;
+        ref_adapter.update_live_velocities(&ram);
+        ref_adapter.sync_live_stage_from_ram(&ram);
+        ref_adapter
+            .encode_ram_into(&ram, 0, 4, ref_prev, &mut ref_obs)
+            .unwrap();
+        let expected_post = ref_driver.decide_life_force(&ref_obs);
+        let mut post_ctrls = [ControllerButtons::NONE; 2];
+        brain.apply_frame_for_ram(&ram, &mut post_ctrls);
+        assert_eq!(
+            post_ctrls[0],
+            lf_controls_to_nes_buttons(expected_post),
+            "post-pause decision must match training/playback without recurrent-state reset"
+        );
+
+        // 4. Independent per-seat human takeover: P1 presses RIGHT -> P1 yields permanently
+        //    (stays manual on released frames), while P2 Lord British remains bot-controlled!
+        let mut human_p1 = [ControllerButtons::RIGHT, ControllerButtons::NONE];
+        brain.apply_frame_for_ram(&ram, &mut human_p1);
+        assert_eq!(human_p1[0], ControllerButtons::RIGHT);
+        assert_eq!(brain.active, [false, true]);
+        let mut released = [ControllerButtons::NONE; 2];
+        brain.apply_frame_for_ram(&ram, &mut released);
+        assert_eq!(released[0], ControllerButtons::NONE);
+        assert!(brain.in_episode[1], "P2 bot must continue flying co-op");
     }
 }

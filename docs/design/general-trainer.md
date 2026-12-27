@@ -1025,13 +1025,14 @@ gaps when a crossing reaches the opposite wall and counts only the crossing
 under way in `Score::gaps`, so equal-crossing exits (including fully exited
 training batches) compare on ticks alone.
 
-## NES games (`nes-falling`, `nes-smb`, `nes-contra`, `nes-smb2`, `nes-bubble-bobble`, and `nes-smb3`)
+## NES games (`nes-falling`, `nes-smb`, `nes-contra`, `nes-smb2`, `nes-bubble-bobble`, `nes-smb3`, and `nes-life-force`)
 
 NES cartridges train through the shared `C3Genome` (`creature_polar_v2` /
-`contra_polar_v1` / `smb2_polar_v1` / `bubble_bobble_polar_v1` / `smb3_polar_v1`
-senses and
+`contra_polar_v1` / `smb2_polar_v1` / `bubble_bobble_polar_v1` / `smb3_polar_v1` /
+`life_force_polar_v1` senses and
 `creature_controls_v1` / `contra_controls_v1` / `smb2_controls_v1` /
-`bubble_bobble_controls_v1` outputs) and `CreatureTask` runner
+`bubble_bobble_controls_v1` / `smb3_controls_v1` / `life_force_controls_v1`
+outputs) and `CreatureTask` runner
 rather than a separate trainer stack, inheriting island evolution, Rank-NES +
 mutation arms, remote `engine-agent serve` hosting, Brain Inspector, lesion
 knockouts, and cross-body transfer tests. [#758](https://github.com/aortez/space-wars/issues/758)
@@ -1171,10 +1172,36 @@ enables `VideoOutput::Enabled` and presents cropped native NES frames
   authentic playable stages across Worlds 1–8 (numbered stages, Fortresses,
   Airships, Desert Pyramid/Quicksand, Sky Spiral Tower, Piranha Traps, Tanks,
   Navy, Hand Traps, and Bowser's Castle).
+- **`nes-life-force`** targets user-supplied US NTSC *Life Force* (Mapper 2 /
+  UxROM, 128 KiB PRG, CHR-RAM, Bank 7 `"LIFE\0FORCE"` header and vectors
+  `$E76B/$E70A/$E7D1`) `.nes` ROMs—never committed to the repository—supplied
+  via `--rom <PATH>`, `SPACEWARS_NES_LIFE_FORCE_ROM`, or auto-discovered in
+  `<config-dir>/roms/`. It defaults to population 100 across 4 islands with 6
+  cases per generation, mixing solo 1P Vic Viper and 2P Co-Op (Vic Viper + Lord
+  British sharing one genome with independent recurrent `C3State`s) by episode
+  seed, with dedicated solo and 2P Co-Op full-game final tiers. It uses the
+  4-slot lossless `life_force_controls_v1` profile (`move_x`, `move_y`, `fire`
+  on NES `B`, and `power_up` on NES `A` rising edge for the Gradius upgrade
+  bar) paired with `life_force_polar_v1` (`31 + 18` self features encoding
+  horizontal vs. vertical stage orientation, scroll lock/speed, stage progress,
+  Gradius power cursor/availability, Speed/Missile/Ripple/Laser/Option/Force
+  Field levels, invulnerability, boss active/HP fraction, and 2P partner alive
+  + relative `(dx, dy)`). Its polar sensor projects the ROM's live `$E3B8`
+  terrain collision bitmap (`$0500..$05FF`, covering both horizontal and
+  vertical stages including destructible terrain), all 17 object slots
+  (capsules, shootable enemies, indestructible projectiles/hazards), Options,
+  active boss weakpoints across all 6 bosses (Golem, Tetran, Intruder, Cranium,
+  Pharaoh, and Zelos's 2-phase core), and the co-op partner. Ships always start
+  at base power with the Konami code disabled (`$07EF == 0`) under a strict
+  1-life rule (tracking peak lives per seat so 1-Up pickups never mask a later
+  death), while Gradius upgrades carry naturally across stages on multi-stage
+  tiers. A 9-tier curriculum (`lf-1` through `lf-full-2p`) covers all 6
+  alternating horizontal/vertical stages individually, a 2-stage H↔V transition
+  gauntlet, and full 6-stage + escape-tunnel clears in both 1P and 2P Co-Op.
 - **Live scenario playback:** Saved or promoted C3 brains can drive the live
-  `falling` and `nes` (SMB1, Contra, SMB2, Bubble Bobble, and SMB3) client
-  scenarios via `SPACEWARS_FALLING_BRAIN` / `SPACEWARS_NES_BRAIN` or
+  `falling` and `nes` (SMB1, Contra, SMB2, Bubble Bobble, SMB3, and Life Force)
+  client scenarios via `SPACEWARS_FALLING_BRAIN` / `SPACEWARS_NES_BRAIN` or
   `Settings.creature_brains.{falling_brain,nes_brain}`, with immediate human
   controller takeover whenever any button is pressed (per-seat in Bubble Bobble
-  2P, so a human can watch Bot+Bot co-op or take over P1 Bub alongside Bot P2
-  Bob).
+  and Life Force 2P, so a human can watch Bot+Bot co-op or take over P1
+  alongside Bot P2).

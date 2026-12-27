@@ -3,14 +3,15 @@ use crate::model::{MAX_MODEL_BYTES, ModelError};
 use engine_common::brain_controls::{
     BUBBLE_BOBBLE_PROFILE, BUBBLE_BOBBLE_SENSES, BUBBLE_BOBBLE_SLOTS, BrainBinding, CONTRA_PROFILE,
     CONTRA_SENSES, CONTRA_SLOTS, CREATURE_PROFILE, CREATURE_SENSES, CREATURE_SLOTS, CROW_PROFILE,
-    CROW_SENSES, CROW_SLOTS, SHIP_PROFILE, SHIP_SENSES, SHIP_SLOTS, SMB2_PROFILE, SMB2_SENSES,
-    SMB2_SLOTS, SMB3_PROFILE, SMB3_SENSES, SMB3_SLOTS, SPACELING_PROFILE, SPACELING_SENSES,
-    SPACELING_SLOTS, TANK_PROFILE, TANK_SENSES, TANK_SLOTS,
+    CROW_SENSES, CROW_SLOTS, LIFE_FORCE_PROFILE, LIFE_FORCE_SENSES, LIFE_FORCE_SLOTS, SHIP_PROFILE,
+    SHIP_SENSES, SHIP_SLOTS, SMB2_PROFILE, SMB2_SENSES, SMB2_SLOTS, SMB3_PROFILE, SMB3_SENSES,
+    SMB3_SLOTS, SPACELING_PROFILE, SPACELING_SENSES, SPACELING_SLOTS, TANK_PROFILE, TANK_SENSES,
+    TANK_SLOTS,
 };
 use engine_rapier::world::polar::policy::{
     BUBBLE_BOBBLE_EXTRA_FEATURES, CONTRA_EXTRA_FEATURES, CREATURE_SELF_FEATURES,
-    CROW_EXTRA_FEATURES, SHIP_EXTRA_FEATURES, SMB2_EXTRA_FEATURES, SMB3_EXTRA_FEATURES,
-    SPACELING_EXTRA_FEATURES, TANK_EXTRA_FEATURES,
+    CROW_EXTRA_FEATURES, LIFE_FORCE_EXTRA_FEATURES, SHIP_EXTRA_FEATURES, SMB2_EXTRA_FEATURES,
+    SMB3_EXTRA_FEATURES, SPACELING_EXTRA_FEATURES, TANK_EXTRA_FEATURES,
 };
 pub use engine_rapier::world::polar::{
     PolarSensor,
@@ -219,6 +220,7 @@ impl C3Lesion {
                 observation.smb2_extras[10..12].fill(0.0);
                 observation.bb_extras[12] = 0.0;
                 observation.smb3_extras[14..16].fill(0.0);
+                observation.lf_extras[13..15].fill(0.0);
             }
             Self::None | Self::NoMemory | Self::NoSlowMem | Self::NoFastMem => {}
         }
@@ -254,6 +256,7 @@ enum SensesSchema {
     Smb2,
     BubbleBobble,
     Smb3,
+    LifeForce,
 }
 
 #[derive(Debug)]
@@ -479,6 +482,8 @@ fn self_width_for_binding(binding: &BrainBinding) -> Option<usize> {
         Some(CREATURE_SELF_FEATURES.len() + BUBBLE_BOBBLE_EXTRA_FEATURES.len())
     } else if binding.profile == SMB3_PROFILE && binding.senses == SMB3_SENSES {
         Some(CREATURE_SELF_FEATURES.len() + SMB3_EXTRA_FEATURES.len())
+    } else if binding.profile == LIFE_FORCE_PROFILE && binding.senses == LIFE_FORCE_SENSES {
+        Some(CREATURE_SELF_FEATURES.len() + LIFE_FORCE_EXTRA_FEATURES.len())
     } else {
         None
     }
@@ -502,6 +507,8 @@ fn shapes_for_binding(binding: &BrainBinding) -> Option<BTreeMap<String, Vec<usi
         BUBBLE_BOBBLE_SLOTS.len()
     } else if binding.profile == SMB3_PROFILE {
         SMB3_SLOTS.len()
+    } else if binding.profile == LIFE_FORCE_PROFILE {
+        LIFE_FORCE_SLOTS.len()
     } else {
         CREATURE_SLOTS.len()
     };
@@ -645,6 +652,8 @@ impl C3Genome {
             SensesSchema::BubbleBobble
         } else if file.binding.senses == SMB3_SENSES {
             SensesSchema::Smb3
+        } else if file.binding.senses == LIFE_FORCE_SENSES {
+            SensesSchema::LifeForce
         } else {
             SensesSchema::Creature
         };
@@ -1170,6 +1179,8 @@ impl C3Genome {
             &BUBBLE_BOBBLE_SLOTS
         } else if file.binding.profile == SMB3_PROFILE {
             &SMB3_SLOTS
+        } else if file.binding.profile == LIFE_FORCE_PROFILE {
+            &LIFE_FORCE_SLOTS
         } else {
             &["move", "jump"]
         };
@@ -1497,6 +1508,11 @@ impl C3Genome {
             SensesSchema::Smb3 => {
                 let end = base + SMB3_EXTRA_FEATURES.len();
                 buf[base..end].copy_from_slice(&observation.smb3_extras);
+                &buf[..end]
+            }
+            SensesSchema::LifeForce => {
+                let end = base + LIFE_FORCE_EXTRA_FEATURES.len();
+                buf[base..end].copy_from_slice(&observation.lf_extras);
                 &buf[..end]
             }
         }

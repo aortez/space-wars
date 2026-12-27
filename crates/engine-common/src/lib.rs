@@ -3081,10 +3081,11 @@ pub enum CreatureTask {
     NesSmb2,
     NesBubbleBobble,
     NesSmb3,
+    NesLifeForce,
 }
 
 impl CreatureTask {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::ClockDuck,
         Self::ClockCrow,
         Self::ClockTank,
@@ -3096,6 +3097,7 @@ impl CreatureTask {
         Self::NesSmb2,
         Self::NesBubbleBobble,
         Self::NesSmb3,
+        Self::NesLifeForce,
     ];
 
     pub const fn slug(self) -> &'static str {
@@ -3111,6 +3113,7 @@ impl CreatureTask {
             Self::NesSmb2 => "nes-smb2",
             Self::NesBubbleBobble => "nes-bubble-bobble",
             Self::NesSmb3 => "nes-smb3",
+            Self::NesLifeForce => "nes-life-force",
         }
     }
 
@@ -3127,6 +3130,7 @@ impl CreatureTask {
             Self::NesSmb2 => "NES Super Mario Bros. 2",
             Self::NesBubbleBobble => "NES Bubble Bobble",
             Self::NesSmb3 => "NES Super Mario Bros. 3",
+            Self::NesLifeForce => "NES Life Force",
         }
     }
 
@@ -3143,6 +3147,7 @@ impl CreatureTask {
             Self::NesSmb2 => "SMB2",
             Self::NesBubbleBobble => "BubBob",
             Self::NesSmb3 => "SMB3",
+            Self::NesLifeForce => "LifeForce",
         }
     }
 
@@ -3158,7 +3163,8 @@ impl CreatureTask {
             Self::NesContra => Self::NesSmb2,
             Self::NesSmb2 => Self::NesBubbleBobble,
             Self::NesBubbleBobble => Self::NesSmb3,
-            Self::NesSmb3 => Self::ClockDuck,
+            Self::NesSmb3 => Self::NesLifeForce,
+            Self::NesLifeForce => Self::ClockDuck,
         }
     }
 
@@ -3171,6 +3177,7 @@ impl CreatureTask {
                 | Self::NesSmb2
                 | Self::NesBubbleBobble
                 | Self::NesSmb3
+                | Self::NesLifeForce
         )
     }
 
@@ -3191,6 +3198,8 @@ impl CreatureTask {
             "nes-bubble-bobble" | "nes_bubble_bobble" | "bubble-bobble" | "bubble_bobble"
             | "bubbob" | "bb" => Some(Self::NesBubbleBobble),
             "nes-smb3" | "nes_smb3" | "smb3" | "mario3" => Some(Self::NesSmb3),
+            "nes-life-force" | "nes_life_force" | "life-force" | "life_force" | "lifeforce"
+            | "salamander" | "lf" => Some(Self::NesLifeForce),
             _ => None,
         }
     }
@@ -3208,6 +3217,7 @@ impl CreatureTask {
             Self::NesSmb2 => brain_controls::BodyProfile::nes_smb2(),
             Self::NesBubbleBobble => brain_controls::BodyProfile::nes_bubble_bobble(),
             Self::NesSmb3 => brain_controls::BodyProfile::nes_smb3(),
+            Self::NesLifeForce => brain_controls::BodyProfile::nes_life_force(),
         }
     }
 
@@ -3224,6 +3234,7 @@ impl CreatureTask {
             Self::NesSmb2 => NesSmb2CoursePattern::CURRICULUM.len(),
             Self::NesBubbleBobble => NesBubbleBobbleCoursePattern::CURRICULUM.len(),
             Self::NesSmb3 => NesSmb3CoursePattern::CURRICULUM.len(),
+            Self::NesLifeForce => NesLifeForceCoursePattern::CURRICULUM.len(),
         }
     }
 
@@ -3273,6 +3284,10 @@ impl CreatureTask {
                 .into_iter()
                 .map(CoursePattern::NesSmb3)
                 .collect(),
+            Self::NesLifeForce => NesLifeForceCoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::NesLifeForce)
+                .collect(),
         }
     }
 
@@ -3293,6 +3308,7 @@ impl CreatureTask {
                 CoursePattern::NesBubbleBobble(NesBubbleBobbleCoursePattern::BbRound1)
             }
             Self::NesSmb3 => CoursePattern::NesSmb3(NesSmb3CoursePattern::Smb3_1_1),
+            Self::NesLifeForce => CoursePattern::NesLifeForce(NesLifeForceCoursePattern::LfStage1),
         }
     }
 }
@@ -4897,6 +4913,217 @@ impl NesSmb3CoursePattern {
 /// Unified course pattern across all creature training tasks.
 /// Uses `#[serde(untagged)]` because each task's pattern slugs are disjoint,
 /// preserving exact wire/checkpoint compatibility for Clock Duck runs.
+/// 9-tier curriculum for external user-supplied US NTSC Life Force (Konami,
+/// Mapper 2 UxROM) spanning all 6 alternating horizontal/vertical stages,
+/// Gradius power-up bar economy, every stage boss plus the Stage 6 escape
+/// tunnel, and both solo 1P Vic Viper and 2P Co-Op (Vic Viper + Lord British).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NesLifeForceCoursePattern {
+    /// Tier 0: Stage 1 — Organic (Horizontal, pulsing flesh walls, Golem boss; 1P/2P mix).
+    #[default]
+    #[serde(rename = "lf-1")]
+    LfStage1,
+    /// Tier 1: Stage 2 — Asteroid (Vertical, meteor storm, Tetran 4-arm boss; 1P/2P mix).
+    #[serde(rename = "lf-2")]
+    LfStage2,
+    /// Tier 2: Stage 3 — Prominence (Horizontal, solar flares, Intruder boss; 1P/2P mix).
+    #[serde(rename = "lf-3")]
+    LfStage3,
+    /// Tier 3: Stage 4 — Cell (Vertical, high-speed warp tunnel & cells, Cranium boss; 1P/2P mix).
+    #[serde(rename = "lf-4")]
+    LfStage4,
+    /// Tier 4: Stage 5 — Egyptian (Horizontal, Moai/statue labyrinth, Pharaoh boss; 1P/2P mix).
+    #[serde(rename = "lf-5")]
+    LfStage5,
+    /// Tier 5: Stage 6 — Fortress (Vertical, Zelos Core + high-speed escape tunnel; 1P/2P mix).
+    #[serde(rename = "lf-6")]
+    LfStage6,
+    /// Tier 6: 2-stage consecutive H↔V gauntlet from Stages 1–5 (power-up carryover; 1P/2P mix).
+    #[serde(rename = "lf-gauntlet")]
+    LfGauntlet2,
+    /// Tier 7: Full 1-life 6-stage Solo 1P clear (Stages 1 → 6 + Escape, Vic Viper).
+    #[serde(rename = "lf-full-1p")]
+    LfFullSolo,
+    /// Tier 8: Full 1-life 6-stage 2P Co-Op clear (Stages 1 → 6 + Escape, Vic Viper + Lord British).
+    #[serde(rename = "lf-full-2p")]
+    LfFullCoop,
+}
+
+impl NesLifeForceCoursePattern {
+    pub const CURRICULUM: [Self; 9] = [
+        Self::LfStage1,
+        Self::LfStage2,
+        Self::LfStage3,
+        Self::LfStage4,
+        Self::LfStage5,
+        Self::LfStage6,
+        Self::LfGauntlet2,
+        Self::LfFullSolo,
+        Self::LfFullCoop,
+    ];
+
+    pub const ALL: [Self; 9] = Self::CURRICULUM;
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::LfStage1 => 0,
+            Self::LfStage2 => 1,
+            Self::LfStage3 => 2,
+            Self::LfStage4 => 3,
+            Self::LfStage5 => 4,
+            Self::LfStage6 => 5,
+            Self::LfGauntlet2 => 6,
+            Self::LfFullSolo => 7,
+            Self::LfFullCoop => 8,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::LfStage1),
+            1 => Some(Self::LfStage2),
+            2 => Some(Self::LfStage3),
+            3 => Some(Self::LfStage4),
+            4 => Some(Self::LfStage5),
+            5 => Some(Self::LfStage6),
+            6 => Some(Self::LfGauntlet2),
+            7 => Some(Self::LfFullSolo),
+            8 => Some(Self::LfFullCoop),
+            _ => None,
+        }
+    }
+
+    /// 1-based starting stage (`1..=6`) booted for this tier and case seed.
+    pub const fn start_stage(self, seed: u64) -> u8 {
+        let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let mixed = z ^ (z >> 31);
+        match self {
+            Self::LfStage1 | Self::LfFullSolo | Self::LfFullCoop => 1,
+            Self::LfStage2 => 2,
+            Self::LfStage3 => 3,
+            Self::LfStage4 => 4,
+            Self::LfStage5 => 5,
+            Self::LfStage6 => 6,
+            Self::LfGauntlet2 => 1 + (mixed % 5) as u8, // 1..=5 so 2-stage chain stays within 1..=6
+        }
+    }
+
+    /// Whether this case runs 2-player co-op (Vic Viper + Lord British) or
+    /// 1-player solo Vic Viper, using an independent SplitMix64 salt so 1P/2P
+    /// selection is uncorrelated with gauntlet starting stage selection.
+    pub const fn start_two_player(self, seed: u64) -> bool {
+        match self {
+            Self::LfFullSolo => false,
+            Self::LfFullCoop => true,
+            Self::LfStage1
+            | Self::LfStage2
+            | Self::LfStage3
+            | Self::LfStage4
+            | Self::LfStage5
+            | Self::LfStage6
+            | Self::LfGauntlet2 => {
+                let mut z = seed.wrapping_add(0xd1b5_4a32_d192_ed03);
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                ((z ^ (z >> 31)) & 1) != 0
+            }
+        }
+    }
+
+    pub const fn stages_to_clear(self) -> u8 {
+        match self {
+            Self::LfStage1
+            | Self::LfStage2
+            | Self::LfStage3
+            | Self::LfStage4
+            | Self::LfStage5
+            | Self::LfStage6 => 1,
+            Self::LfGauntlet2 => 2,
+            Self::LfFullSolo | Self::LfFullCoop => 6,
+        }
+    }
+
+    /// Total visit tick budget at 60 Hz.
+    pub const fn visit_ticks(self) -> u64 {
+        match self {
+            Self::LfStage1
+            | Self::LfStage2
+            | Self::LfStage3
+            | Self::LfStage4
+            | Self::LfStage5
+            | Self::LfStage6 => 18_000, // 5 min per autoscroll stage + boss
+            Self::LfGauntlet2 => 36_000,                    // 10 min
+            Self::LfFullSolo | Self::LfFullCoop => 108_000, // 30 min full 6-stage clear
+        }
+    }
+
+    /// Boss-fight ticks without boss damage before timing out (only ticked while
+    /// scroll is locked on an active boss, not during autoscroll or timed wave locks).
+    pub const fn boss_stall_ticks(self) -> u64 {
+        2_400 // 40 s
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::LfStage1 => "lf-1",
+            Self::LfStage2 => "lf-2",
+            Self::LfStage3 => "lf-3",
+            Self::LfStage4 => "lf-4",
+            Self::LfStage5 => "lf-5",
+            Self::LfStage6 => "lf-6",
+            Self::LfGauntlet2 => "lf-gauntlet",
+            Self::LfFullSolo => "lf-full-1p",
+            Self::LfFullCoop => "lf-full-2p",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LfStage1 => "Stage 1 Organic (T0)",
+            Self::LfStage2 => "Stage 2 Asteroid (T1)",
+            Self::LfStage3 => "Stage 3 Prominence (T2)",
+            Self::LfStage4 => "Stage 4 Cell (T3)",
+            Self::LfStage5 => "Stage 5 Egyptian (T4)",
+            Self::LfStage6 => "Stage 6 Fortress (T5)",
+            Self::LfGauntlet2 => "2-Stage H↔V Gauntlet (T6)",
+            Self::LfFullSolo => "Full 6-Stage Solo 1P (T7)",
+            Self::LfFullCoop => "Full 6-Stage Co-Op 2P (T8)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::LfStage1 => "S1",
+            Self::LfStage2 => "S2",
+            Self::LfStage3 => "S3",
+            Self::LfStage4 => "S4",
+            Self::LfStage5 => "S5",
+            Self::LfStage6 => "S6",
+            Self::LfGauntlet2 => "2-Stg",
+            Self::LfFullSolo => "1P",
+            Self::LfFullCoop => "2P",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "lf-1" | "lf_1" | "lf-stage1" | "lf-s1" => Some(Self::LfStage1),
+            "lf-2" | "lf_2" | "lf-stage2" | "lf-s2" => Some(Self::LfStage2),
+            "lf-3" | "lf_3" | "lf-stage3" | "lf-s3" => Some(Self::LfStage3),
+            "lf-4" | "lf_4" | "lf-stage4" | "lf-s4" => Some(Self::LfStage4),
+            "lf-5" | "lf_5" | "lf-stage5" | "lf-s5" => Some(Self::LfStage5),
+            "lf-6" | "lf_6" | "lf-stage6" | "lf-s6" => Some(Self::LfStage6),
+            "lf-gauntlet" | "lf_gauntlet" | "lf-g2" => Some(Self::LfGauntlet2),
+            "lf-full-1p" | "lf_full_1p" | "lf-1p" | "lf-solo" => Some(Self::LfFullSolo),
+            "lf-full-2p" | "lf_full_2p" | "lf-2p" | "lf-coop" | "lf-full" => Some(Self::LfFullCoop),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum CoursePattern {
@@ -4911,6 +5138,7 @@ pub enum CoursePattern {
     NesSmb2(NesSmb2CoursePattern),
     NesBubbleBobble(NesBubbleBobbleCoursePattern),
     NesSmb3(NesSmb3CoursePattern),
+    NesLifeForce(NesLifeForceCoursePattern),
 }
 
 impl Default for CoursePattern {
@@ -4933,6 +5161,7 @@ impl CoursePattern {
             Self::NesSmb2(_) => CreatureTask::NesSmb2,
             Self::NesBubbleBobble(_) => CreatureTask::NesBubbleBobble,
             Self::NesSmb3(_) => CreatureTask::NesSmb3,
+            Self::NesLifeForce(_) => CreatureTask::NesLifeForce,
         }
     }
 
@@ -4949,6 +5178,7 @@ impl CoursePattern {
             Self::NesSmb2(p) => p.slug(),
             Self::NesBubbleBobble(p) => p.slug(),
             Self::NesSmb3(p) => p.slug(),
+            Self::NesLifeForce(p) => p.slug(),
         }
     }
 
@@ -4965,6 +5195,7 @@ impl CoursePattern {
             Self::NesSmb2(p) => p.label(),
             Self::NesBubbleBobble(p) => p.label(),
             Self::NesSmb3(p) => p.label(),
+            Self::NesLifeForce(p) => p.label(),
         }
     }
 
@@ -4981,6 +5212,7 @@ impl CoursePattern {
             Self::NesSmb2(p) => Some(p.tier()),
             Self::NesBubbleBobble(p) => Some(p.tier()),
             Self::NesSmb3(p) => Some(p.tier()),
+            Self::NesLifeForce(p) => Some(p.tier()),
         }
     }
 
@@ -5034,6 +5266,10 @@ impl CoursePattern {
                 Some(p) => Some(Self::NesSmb3(p)),
                 None => None,
             },
+            CreatureTask::NesLifeForce => match NesLifeForceCoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::NesLifeForce(p)),
+                None => None,
+            },
         }
     }
 
@@ -5049,6 +5285,7 @@ impl CoursePattern {
             .or_else(|| NesSmbCoursePattern::parse_slug(value).map(Self::NesSmb))
             .or_else(|| NesContraCoursePattern::parse_slug(value).map(Self::NesContra))
             .or_else(|| NesBubbleBobbleCoursePattern::parse_slug(value).map(Self::NesBubbleBobble))
+            .or_else(|| NesLifeForceCoursePattern::parse_slug(value).map(Self::NesLifeForce))
             .or_else(|| ClockDuckCoursePattern::parse_slug(value).map(Self::ClockDuck))
     }
 
@@ -5094,6 +5331,9 @@ impl CoursePattern {
                 NesBubbleBobbleCoursePattern::parse_slug(&lower).map(Self::NesBubbleBobble)
             }
             CreatureTask::NesSmb3 => NesSmb3CoursePattern::parse_slug(&lower).map(Self::NesSmb3),
+            CreatureTask::NesLifeForce => {
+                NesLifeForceCoursePattern::parse_slug(&lower).map(Self::NesLifeForce)
+            }
         }
     }
 }

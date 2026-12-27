@@ -606,6 +606,20 @@ pub(crate) fn publish_setup(window: &MainWindow) {
                 .into(),
             );
         }
+        engine_common::CreatureTask::NesLifeForce => {
+            window.set_training_recipe_label("NES · Life Force".into());
+            window.set_training_setup_detail(
+                "User-supplied NTSC Life Force ROM (roms/ or SPACEWARS_NES_LIFE_FORCE_ROM): 6 alternating H/V stages, 1P/2P Co-Op, Gradius power-ups, bosses."
+                    .into(),
+            );
+            window.set_training_budget(
+                format!(
+                    "Life Force polar senses (live terrain bitmap, enemies, bullets, capsules, power bar, boss HP, 2P partner) · 4 islands · {}",
+                    window.get_training_worker_label()
+                )
+                .into(),
+            );
+        }
     }
     window.set_training_seed_label(
         format!("{} random C3 genomes", window.get_training_population()).into(),
@@ -642,7 +656,8 @@ fn adjust(window: &MainWindow, id: &str) {
             | engine_common::CreatureTask::NesContra
             | engine_common::CreatureTask::NesSmb2
             | engine_common::CreatureTask::NesBubbleBobble
-            | engine_common::CreatureTask::NesSmb3 => {
+            | engine_common::CreatureTask::NesSmb3
+            | engine_common::CreatureTask::NesLifeForce => {
                 window.set_training_population(SMB_POPULATION);
             }
             _ => {

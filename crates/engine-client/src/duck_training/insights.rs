@@ -185,6 +185,7 @@ impl InsightsState {
                 CreatureTask::NesSmb2 => AnalysisSuite::NesSmb2,
                 CreatureTask::NesBubbleBobble => AnalysisSuite::NesBubbleBobble,
                 CreatureTask::NesSmb3 => AnalysisSuite::NesSmb3,
+                CreatureTask::NesLifeForce => AnalysisSuite::NesLifeForce,
             }
         } else {
             AnalysisSuite::Auto
@@ -543,6 +544,7 @@ impl InsightsState {
                             CreatureTask::NesSmb2 => &["Move X", "Move Y", "Jump", "Grab/B"],
                             CreatureTask::NesBubbleBobble => &["Move", "Jump", "Bubble"],
                             CreatureTask::NesSmb3 => &["Move X", "Move Y", "Jump", "Run/B"],
+                            CreatureTask::NesLifeForce => &["Move X", "Move Y", "Fire", "Power"],
                             CreatureTask::ClockDuck
                             | CreatureTask::NesFalling
                             | CreatureTask::NesSmb => &["Move", "Jump", "Run", "Dive"],

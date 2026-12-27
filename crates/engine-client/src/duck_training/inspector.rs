@@ -2262,6 +2262,7 @@ impl View {
                 | engine_common::CreatureTask::NesSmb2
                 | engine_common::CreatureTask::NesBubbleBobble
                 | engine_common::CreatureTask::NesSmb3
+                | engine_common::CreatureTask::NesLifeForce
         ) {
             return Ok(None);
         }
@@ -2299,6 +2300,13 @@ impl View {
                 }
                 engine_common::CreatureTask::NesSmb3 => {
                     engine_agent::nes_training::smb3::resolve_rom_for_run(
+                        None,
+                        rom_path,
+                        rom_identity,
+                    )
+                }
+                engine_common::CreatureTask::NesLifeForce => {
+                    engine_agent::nes_training::life_force::resolve_rom_for_run(
                         None,
                         rom_path,
                         rom_identity,

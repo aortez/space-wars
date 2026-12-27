@@ -13,10 +13,7 @@ use crate::{
     trainer::{Champion, Phase, PopulationMember, RunSnapshot, Trainer},
     training_workers::EpisodePool,
 };
-use engine_common::{
-    ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
-    brain_controls::BubbleBobbleControls,
-};
+use engine_common::{ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask};
 use serde::{Deserialize, Serialize};
 use spacewars_ai::{
     c3::{
@@ -80,6 +77,8 @@ pub enum AnalysisSuite {
     NesBubbleBobble,
     /// Evaluate all ten NES Super Mario Bros. 3 curriculum tiers (`smb3-1-1..smb3-full-game`).
     NesSmb3,
+    /// Evaluate all nine NES Life Force curriculum tiers (`lf-1..lf-full-2p`).
+    NesLifeForce,
     /// Restrict the suite to a single course pattern.
     Pattern(CoursePattern),
 }
@@ -790,8 +789,8 @@ fn run_profiled_model_with_options(
         let mut episode = episode;
         let mut p2_observation = CreatureObservation::default();
         let mut p2_state = C3State::default();
-        let mut p1_ctrl = BubbleBobbleControls::default();
-        let mut p2_ctrl = BubbleBobbleControls::default();
+        let mut p1_action = CreatureAction::neutral_for(case.task());
+        let mut p2_action = CreatureAction::neutral_for(case.task());
         let mut invalid_decisions = 0_u32;
         let mut roll_state = RolloutAccumulator::new(true, episode.is_spaceling_planet());
         let progress = loop {
@@ -846,9 +845,9 @@ fn run_profiled_model_with_options(
                         .infer_actions_lesioned(&observation, &mut state, lesion)
                         .map_err(|e| EvolutionError(e.to_string()))?
                 };
-                let p1_dec = BubbleBobbleControls::decode(&output[..action_count], &body);
-                p1_ctrl = p1_dec.controls;
-                invalid_decisions += u32::from(p1_dec.invalid);
+                let (next_p1, inv_p1) = CreatureAction::decode(&output[..action_count], &body);
+                p1_action = next_p1;
+                invalid_decisions += u32::from(inv_p1);
                 duck_recipe::record_visit_behavior(
                     &mut behavior,
                     &observation,
@@ -856,29 +855,28 @@ fn run_profiled_model_with_options(
                     false,
                     episode.wall_slide_ticks(),
                     episode.wall_jumps(),
-                    CreatureAction::BubbleBobble(p1_ctrl).as_telemetry_controls(),
+                    p1_action.as_telemetry_controls(),
                     &mut prev_jump,
                 );
 
                 episode
                     .enemy_observation_into(&sensor, &mut p2_observation)
                     .map_err(|e| EvolutionError(e.into()))?;
-                let p2_raw = model
-                    .infer_bubble_bobble_lesioned(&p2_observation, &mut p2_state, lesion)
+                let (p2_raw, p2_len) = model
+                    .infer_actions_lesioned(&p2_observation, &mut p2_state, lesion)
                     .map_err(|e| EvolutionError(e.to_string()))?;
-                let p2_dec = BubbleBobbleControls::decode(&p2_raw, &body);
-                p2_ctrl = p2_dec.controls;
-                invalid_decisions += u32::from(p2_dec.invalid);
+                let (next_p2, inv_p2) = CreatureAction::decode(&p2_raw[..p2_len], &body);
+                p2_action = next_p2;
+                invalid_decisions += u32::from(inv_p2);
             }
             if let Some(sample) = sample {
                 roll_state.record(
                     sample,
-                    is_decision_tick
-                        .then_some(CreatureAction::BubbleBobble(p1_ctrl).as_telemetry_controls()),
+                    is_decision_tick.then_some(p1_action.as_telemetry_controls()),
                 );
             }
             let progress = episode
-                .step_headless_bubble_bobble_pair(p1_ctrl, p2_ctrl)
+                .step_headless_action_pair(p1_action, p2_action)
                 .map_err(|e| EvolutionError(e.into()))?;
             if progress.outcome.is_some() {
                 roll_state.finalize_wall_totals(episode.wall_jumps(), episode.wall_slide_ticks());
@@ -905,6 +903,8 @@ fn run_profiled_model_with_options(
                 bb_controls: Vec::new(),
                 bb_p2_controls: Vec::new(),
                 smb3_controls: Vec::new(),
+                lf_controls: Vec::new(),
+                lf_p2_controls: Vec::new(),
                 behavior: None,
             },
             roll_state.finish(),
@@ -1030,8 +1030,8 @@ fn run_profiled_reference_with_rom(
     let body = case.body_profile();
 
     let mut action = CreatureAction::neutral_for(case.task());
-    let mut p2_bb_ctrl = BubbleBobbleControls::default();
-    let dual_random_bb = episode.supports_second_seat() && policy == Reference::Random;
+    let mut p2_action = CreatureAction::neutral_for(case.task());
+    let dual_random_nes = episode.supports_second_seat() && policy == Reference::Random;
     let mut invalid_decisions = 0_u32;
     let mut state =
         RolloutAccumulator::new(policy != Reference::Scripted, episode.is_spaceling_planet());
@@ -1063,11 +1063,14 @@ fn run_profiled_reference_with_rom(
             let (next, invalid) = CreatureAction::decode(&output[..n], &body);
             action = next;
             invalid_decisions += u32::from(invalid);
-            if dual_random_bb {
-                let p2_raw = [draws.signed(), draws.signed(), draws.signed()];
-                let p2_dec = BubbleBobbleControls::decode(&p2_raw, &body);
-                p2_bb_ctrl = p2_dec.controls;
-                invalid_decisions += u32::from(p2_dec.invalid);
+            if dual_random_nes {
+                let mut p2_out = [0.0_f32; spacewars_ai::c3::MAX_ACTIONS];
+                for slot in &mut p2_out[..n] {
+                    *slot = draws.signed();
+                }
+                let (next_p2, inv_p2) = CreatureAction::decode(&p2_out[..n], &body);
+                p2_action = next_p2;
+                invalid_decisions += u32::from(inv_p2);
             }
         }
         if let Some(sample) = sample {
@@ -1077,13 +1080,9 @@ fn run_profiled_reference_with_rom(
                     .then_some(action.as_telemetry_controls()),
             );
         }
-        let progress = if dual_random_bb {
-            let p1_ctrl = match action {
-                CreatureAction::BubbleBobble(c) => c,
-                _ => BubbleBobbleControls::default(),
-            };
+        let progress = if dual_random_nes {
             episode
-                .step_headless_bubble_bobble_pair(p1_ctrl, p2_bb_ctrl)
+                .step_headless_action_pair(action, p2_action)
                 .map_err(|e| EvolutionError(e.into()))?
         } else {
             episode.step_action(action)
@@ -1113,6 +1112,8 @@ fn run_profiled_reference_with_rom(
             bb_controls: Vec::new(),
             bb_p2_controls: Vec::new(),
             smb3_controls: Vec::new(),
+            lf_controls: Vec::new(),
+            lf_p2_controls: Vec::new(),
             behavior: None,
         },
         telemetry: state.finish(),
@@ -1179,6 +1180,8 @@ fn run_profiled(
             bb_controls: Vec::new(),
             bb_p2_controls: Vec::new(),
             smb3_controls: Vec::new(),
+            lf_controls: Vec::new(),
+            lf_p2_controls: Vec::new(),
             behavior: None,
         },
         state.finish(),
@@ -2448,6 +2451,7 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
         AnalysisSuite::NesSmb2 => CreatureTask::NesSmb2.curriculum_tiers(),
         AnalysisSuite::NesBubbleBobble => CreatureTask::NesBubbleBobble.curriculum_tiers(),
         AnalysisSuite::NesSmb3 => CreatureTask::NesSmb3.curriculum_tiers(),
+        AnalysisSuite::NesLifeForce => CreatureTask::NesLifeForce.curriculum_tiers(),
         AnalysisSuite::Auto => {
             let task = snapshots
                 .first()
@@ -2466,7 +2470,8 @@ fn resolve_suite_patterns(snapshots: &[RunSnapshot], suite: AnalysisSuite) -> Ve
                 | CreatureTask::NesContra
                 | CreatureTask::NesSmb2
                 | CreatureTask::NesBubbleBobble
-                | CreatureTask::NesSmb3 => task.curriculum_tiers(),
+                | CreatureTask::NesSmb3
+                | CreatureTask::NesLifeForce => task.curriculum_tiers(),
             };
             let mut present = Vec::new();
             for pattern in candidates {
@@ -2557,6 +2562,7 @@ fn resolve_external_rom_for_snapshots(
             | CreatureTask::NesSmb2
             | CreatureTask::NesBubbleBobble
             | CreatureTask::NesSmb3
+            | CreatureTask::NesLifeForce
     ) {
         return Ok(None);
     }
@@ -2603,6 +2609,11 @@ fn resolve_external_rom_for_snapshots(
         CreatureTask::NesSmb3 => {
             crate::nes_training::smb3::resolve_rom_for_run(None, saved_rom_path, expected_identity)?
         }
+        CreatureTask::NesLifeForce => crate::nes_training::life_force::resolve_rom_for_run(
+            None,
+            saved_rom_path,
+            expected_identity,
+        )?,
         _ => unreachable!(),
     };
     Ok(Some(rom))

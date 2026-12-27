@@ -197,6 +197,30 @@ pub const SMB3_EXTRA_FEATURES: [&str; 17] = [
     "facing_x",
 ];
 
+/// Extra Life Force scroll-mode, Gradius power-up bar, ship armament/shield,
+/// boss state, and 2P co-op partner features appended after
+/// `CREATURE_SELF_FEATURES` under the `life_force_polar_v1` schema (`31 + 18 = 49`).
+pub const LIFE_FORCE_EXTRA_FEATURES: [&str; 18] = [
+    "is_vertical",
+    "scroll_locked",
+    "scroll_speed",
+    "stage_progress",
+    "power_meter_slot",
+    "power_slot_available",
+    "speed_level",
+    "missile_level",
+    "weapon_ripple",
+    "weapon_laser",
+    "option_count",
+    "force_field_hp",
+    "invincible",
+    "boss_active",
+    "boss_hp_fraction",
+    "partner_alive",
+    "partner_dx",
+    "partner_dy",
+];
+
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 /// Presence, the object-kind vocabulary, then eleven motion/extent features.
 pub const CREATURE_OBJECT_WIDTH: usize = OBJECT_MOTION_START + 11;
@@ -284,6 +308,11 @@ pub struct CreatureObservation {
     /// autoscroll/vertical/P-switch stage flags, boss active/HP, and facing).
     /// Ignored by non-SMB3 encoders.
     pub smb3_extras: [f32; SMB3_EXTRA_FEATURES.len()],
+    /// Populated for `life_force_polar_v1` (scroll orientation/lock/speed/progress,
+    /// Gradius power-up bar cursor/availability, speed/missile/weapon/option/shield
+    /// armament, invulnerability, boss active/HP, and 2P co-op partner state).
+    /// Ignored by non-Life-Force encoders.
+    pub lf_extras: [f32; LIFE_FORCE_EXTRA_FEATURES.len()],
     pub geometry: PolicyGeometry,
     /// Presence, six kind flags in ObjectKind order, then the eleven object
     /// motion/extent values. Empty rows are zero including their presence.

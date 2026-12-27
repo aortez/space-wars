@@ -4915,6 +4915,8 @@ fn bubble_bobble_review_regressions_b2_b3_b4_n2_n4_and_short_ram() {
                 bb_controls: vec![BubbleBobbleControls::default(); expected],
                 bb_p2_controls: p2,
                 smb3_controls: Vec::new(),
+                lf_controls: Vec::new(),
+                lf_p2_controls: Vec::new(),
                 behavior: None,
             }
         };
@@ -5122,6 +5124,8 @@ fn smb3_curriculum_stages_and_controls_validate_cleanly() {
                 };
                 expected
             ],
+            lf_controls: Vec::new(),
+            lf_p2_controls: Vec::new(),
             behavior: None,
         };
         valid_visit.validate_replay().unwrap();
@@ -5719,6 +5723,586 @@ fn real_rom_smb3_transitions_powerups_and_phase_divergence() {
             Some(Arc::clone(&image)),
         )
         .expect("evaluate_held_out_for_task_with_rom with explicit validated ROM");
+        assert_eq!(report.candidate.episodes, 2);
+        assert_eq!(report.scripted.episodes, 2);
+        assert_eq!(report.random.episodes, 2);
+    }
+}
+
+#[test]
+fn life_force_curriculum_controls_and_replay_validation() {
+    use super::{NesLifeForceCase, life_force};
+    use crate::duck_recipe::{Score, Visit};
+    use engine_common::{
+        ClockDuckOutcome, CoursePattern, CreatureTask, NesLifeForceCoursePattern,
+        brain_controls::LifeForceControls,
+    };
+    use scenario_clock::duck_training::DuckProgress;
+
+    assert_eq!(NesLifeForceCoursePattern::CURRICULUM.len(), 9);
+    for (idx, pattern) in NesLifeForceCoursePattern::CURRICULUM.iter().enumerate() {
+        assert_eq!(pattern.tier() as usize, idx);
+        assert_eq!(
+            NesLifeForceCoursePattern::from_tier(idx as u8),
+            Some(*pattern)
+        );
+        assert_eq!(
+            CoursePattern::parse_slug(pattern.slug()),
+            Some(CoursePattern::NesLifeForce(*pattern))
+        );
+        assert_eq!(
+            CoursePattern::parse_for_task(CreatureTask::NesLifeForce, pattern.slug()),
+            Some(CoursePattern::NesLifeForce(*pattern))
+        );
+    }
+    assert_eq!(
+        CreatureTask::parse_slug("nes-life-force"),
+        Some(CreatureTask::NesLifeForce)
+    );
+    assert_eq!(
+        CreatureTask::parse_slug("salamander"),
+        Some(CreatureTask::NesLifeForce)
+    );
+
+    // 1P/2P seed distribution across normal stages + deterministic FullSolo / FullCoop.
+    assert!(!NesLifeForceCoursePattern::LfFullSolo.start_two_player(1));
+    assert!(!NesLifeForceCoursePattern::LfFullSolo.start_two_player(999));
+    assert!(NesLifeForceCoursePattern::LfFullCoop.start_two_player(1));
+    assert!(NesLifeForceCoursePattern::LfFullCoop.start_two_player(999));
+    let mut saw_1p = false;
+    let mut saw_2p = false;
+    let mut seed_1p = 0_u64;
+    let mut seed_2p = 0_u64;
+    for s in 0..64_u64 {
+        if NesLifeForceCoursePattern::LfStage1.start_two_player(s) {
+            if !saw_2p {
+                seed_2p = s;
+                saw_2p = true;
+            }
+        } else if !saw_1p {
+            seed_1p = s;
+            saw_1p = true;
+        }
+    }
+    assert!(saw_1p && saw_2p, "LfStage1 must mix 1P and 2P seeds");
+
+    // 2-stage gauntlet spans stages 1..=5 cleanly.
+    let mut gauntlet_stages = [false; 7];
+    for s in 0..128_u64 {
+        let st = NesLifeForceCoursePattern::LfGauntlet2.start_stage(s);
+        assert!((1..=5).contains(&st));
+        gauntlet_stages[st as usize] = true;
+    }
+    assert!(gauntlet_stages[1..=5].iter().all(|&seen| seen));
+
+    // Lossless button mapping check.
+    let btn = life_force::controls_to_nes_buttons(LifeForceControls {
+        move_x_milli: -600,
+        move_y_milli: 800,
+        fire: true,
+        power_up: true,
+    });
+    assert!(btn.contains(ControllerButtons::LEFT));
+    assert!(btn.contains(ControllerButtons::UP));
+    assert!(btn.contains(ControllerButtons::B));
+    assert!(btn.contains(ControllerButtons::A));
+    assert!(!btn.contains(ControllerButtons::RIGHT));
+    assert!(!btn.contains(ControllerButtons::DOWN));
+
+    // Replay validation: 1P requires empty lf_p2_controls, 2P requires matching lf_p2_controls.
+    let expected = 4_usize;
+    let make_visit = |case: CreatureCase, p2: Vec<LifeForceControls>| {
+        let progress = DuckProgress {
+            tick: 4,
+            outcome: Some(ClockDuckOutcome::Fell),
+            ..Default::default()
+        };
+        Visit {
+            case,
+            reference: None,
+            progress,
+            score: Score::of_for_case(progress, case),
+            invalid_decisions: 0,
+            decision_ticks: spacewars_ai::c3::DECISION_TICKS,
+            controls: Vec::new(),
+            crow_controls: Vec::new(),
+            tank_controls: Vec::new(),
+            enemy_tank_controls: Vec::new(),
+            spaceling_controls: Vec::new(),
+            ship_controls: Vec::new(),
+            enemy_ship_controls: Vec::new(),
+            contra_controls: Vec::new(),
+            smb2_controls: Vec::new(),
+            bb_controls: Vec::new(),
+            bb_p2_controls: Vec::new(),
+            smb3_controls: Vec::new(),
+            lf_controls: vec![
+                LifeForceControls {
+                    move_x_milli: 500,
+                    move_y_milli: -250,
+                    fire: true,
+                    power_up: false,
+                };
+                expected
+            ],
+            lf_p2_controls: p2,
+            behavior: None,
+        }
+    };
+    let case_1p = CreatureCase::NesLifeForce(NesLifeForceCase::seeded(
+        seed_1p,
+        NesLifeForceCoursePattern::LfStage1,
+        false,
+    ));
+    let case_2p = CreatureCase::NesLifeForce(NesLifeForceCase::seeded(
+        seed_2p,
+        NesLifeForceCoursePattern::LfStage1,
+        false,
+    ));
+    let valid_1p = make_visit(case_1p, Vec::new());
+    valid_1p.validate_replay().unwrap();
+    assert!(
+        make_visit(case_1p, vec![LifeForceControls::default(); expected])
+            .validate_replay()
+            .is_err(),
+        "1P visit with populated lf_p2_controls must fail validation"
+    );
+
+    let valid_2p = make_visit(
+        case_2p,
+        vec![
+            LifeForceControls {
+                move_x_milli: -750,
+                move_y_milli: 500,
+                fire: false,
+                power_up: true,
+            };
+            expected
+        ],
+    );
+    valid_2p.validate_replay().unwrap();
+    assert!(
+        make_visit(case_2p, Vec::new()).validate_replay().is_err(),
+        "2P visit missing lf_p2_controls must fail validation"
+    );
+
+    // Compact base64 roundtrip + corruption checks.
+    let json = serde_json::to_string(&valid_2p).unwrap();
+    let decoded: Visit = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded.lf_controls, valid_2p.lf_controls);
+    assert_eq!(decoded.lf_p2_controls, valid_2p.lf_p2_controls);
+
+    let mut bad_len: serde_json::Value = serde_json::from_str(&json).unwrap();
+    bad_len["lf_controls"] = serde_json::json!("AAAA"); // 3 bytes (not multiple of 5)
+    assert!(serde_json::from_value::<Visit>(bad_len).is_err());
+
+    let mut bad_flags: serde_json::Value = serde_json::from_str(&json).unwrap();
+    bad_flags["lf_controls"] = serde_json::json!("AAAAAAQ="); // flags bit 2 set (invalid)
+    assert!(serde_json::from_value::<Visit>(bad_flags).is_err());
+}
+
+#[test]
+fn life_force_terrain_bitmap_powerup_and_boss_hp_decoders() {
+    use super::{LifeForceAdapter, life_force};
+    use engine_common::{ClockDuckOutcome, NesLifeForceCoursePattern};
+
+    let mut ram = [0_u8; 0x0800];
+    // 1. Exact $E3B8 terrain bitmap verification with horizontal scroll & nametable toggle.
+    ram[0x00fd] = 16; // scroll_x = 16 px
+    ram[0x00fc] = 8; // scroll_y = 8 px
+    ram[0x00ff] = 0; // nametable 0
+    // Screen pixel (x=24, y=32) -> wx = 40 -> col8 = 5 (byte 0, bit 0x80>>5 = 0x04);
+    // wy = 40 -> (40 & 0xF8) >> 1 = 20 -> idx = 20.
+    ram[0x0500 + 20] = 0x04;
+    assert!(life_force::is_screen_pixel_solid(&ram, 24, 32));
+    assert!(!life_force::is_screen_pixel_solid(&ram, 16, 32));
+    // Vertical wrap >= 240: screen_y = 236 + scroll_y 8 = 244 -> wy = (244 + 16) & 0xff = 4 -> row 0.
+    // Horizontal wrap >= 256: screen_x = 240 + scroll_x 16 = 256 -> nt = 1 -> byte 0x0580.
+    ram[0x0500] = 0x80;
+    assert!(!life_force::is_screen_pixel_solid(&ram, 240, 236));
+    ram[0x0580] = 0x80;
+    assert!(life_force::is_screen_pixel_solid(&ram, 240, 236));
+
+    // 2. Power-up slot availability checks ($78 cursor & $88 maxed bitmask).
+    ram[0x0078] = 1; // SPEED
+    ram[0x0088] = 0x00;
+    assert!(life_force::is_power_slot_available(&ram, 0));
+    ram[0x0088] = 0x01; // SPEED maxed
+    assert!(!life_force::is_power_slot_available(&ram, 0));
+    ram[0x0078] = 5; // OPTION
+    assert!(life_force::is_power_slot_available(&ram, 0));
+    ram[0x0088] = 0x10; // OPTION disabled
+    assert!(!life_force::is_power_slot_available(&ram, 0));
+
+    // 3. Boss HP decoders across all 6 stages (Golem, Tetran, Intruder, Cranium, Pharaoh, Zelos).
+    // Stage 2 Tetran: 3 layers × 8 + 32 core = 56 HP.
+    let mut boss_ram = [0_u8; 0x0800];
+    boss_ram[0x0030] = 1; // Stage 2
+    boss_ram[0x0384] = 4; // active combat state
+    boss_ram[0x03fb] = 0x2b; // Tetran
+    boss_ram[0x04a5] = 3; // 3 shield layers
+    boss_ram[0x0450] = 8; // 8 HP on outer shield
+    boss_ram[0x0472] = 0x41; // BG-backed shootable core (bit 0 set, bit 7 clear!)
+    boss_ram[0x0352] = 128;
+    boss_ram[0x0331] = 80;
+    let tetran_full = life_force::read_boss_state(&boss_ram).expect("Tetran detected");
+    assert_eq!(tetran_full.remaining_hp, 56);
+    assert_eq!(tetran_full.max_hp, 56);
+    assert!(tetran_full.vulnerable);
+    boss_ram[0x04a5] = 0;
+    boss_ram[0x0450] = 10;
+    let tetran_low = life_force::read_boss_state(&boss_ram).unwrap();
+    assert_eq!(tetran_low.remaining_hp, 10);
+
+    // Stage 6 Zelos: Phase 1 (0x65, $0494==0, 32 HP) -> Phase 2 (0x66, $07DF=2, 32 HP) -> defeated ($07DF=3).
+    let mut zelos_ram = [0_u8; 0x0800];
+    zelos_ram[0x0030] = 5; // Stage 6
+    zelos_ram[0x0384] = 2;
+    zelos_ram[0x03fb] = 0x65;
+    zelos_ram[0x0494] = 0;
+    zelos_ram[0x0450] = 0x20;
+    zelos_ram[0x0472] = 0x40;
+    zelos_ram[0x0384 + 1] = 2;
+    zelos_ram[0x03fb + 1] = 0x66;
+    zelos_ram[0x0450 + 1] = 0xf0;
+    assert_eq!(
+        life_force::read_boss_state(&zelos_ram)
+            .unwrap()
+            .remaining_hp,
+        64
+    );
+    zelos_ram[0x07df] = 2;
+    zelos_ram[0x0450 + 1] = 12;
+    zelos_ram[0x0472 + 1] = 0x40;
+    assert_eq!(
+        life_force::read_boss_state(&zelos_ram)
+            .unwrap()
+            .remaining_hp,
+        12
+    );
+    zelos_ram[0x07df] = 3;
+    assert!(life_force::read_boss_state(&zelos_ram).is_none());
+
+    // 4. Strict 1-life enforcement (1-Up never masks a later death, and P2 death fails 2P co-op).
+    let mut sim = [0_u8; 0x0800];
+    sim[0x0018] = 5; // gameplay
+    sim[0x002c] = 3; // active stage
+    sim[0x001d] = 1; // 2P co-op
+    sim[0x0030] = 0; // Stage 1
+    sim[0x0070] = 3; // P1 active
+    sim[0x0071] = 3; // P2 active
+    sim[0x0034] = 2; // P1 lives
+    sim[0x0035] = 2; // P2 lives
+    let mut adapter =
+        LifeForceAdapter::new_for_stage_test(NesLifeForceCoursePattern::LfStage1, 1, true);
+    adapter.reset_from_ram_for_test(&sim);
+    // P1 collects a 1-Up: lives 2 -> 3.
+    sim[0x0034] = 3;
+    assert_eq!(adapter.update_from_ram_for_test(&sim, 1).outcome, None);
+    // P2 dies (state -> 4 exploding): must immediately end 2P visit with Fell!
+    sim[0x0071] = 4;
+    assert_eq!(
+        adapter.update_from_ram_for_test(&sim, 2).outcome,
+        Some(ClockDuckOutcome::Fell)
+    );
+
+    // 1P loses a life back from 3 -> 2 after 1-Up -> must ALSO end immediately with Fell!
+    let mut sim1 = [0_u8; 0x0800];
+    sim1[0x0018] = 5;
+    sim1[0x002c] = 3;
+    sim1[0x0070] = 3;
+    sim1[0x0034] = 2;
+    let mut adapter1 =
+        LifeForceAdapter::new_for_stage_test(NesLifeForceCoursePattern::LfStage1, 1, false);
+    adapter1.reset_from_ram_for_test(&sim1);
+    sim1[0x0034] = 3; // 1-Up
+    assert_eq!(adapter1.update_from_ram_for_test(&sim1, 1).outcome, None);
+    sim1[0x0034] = 2; // Lost a life!
+    assert_eq!(
+        adapter1.update_from_ram_for_test(&sim1, 2).outcome,
+        Some(ClockDuckOutcome::Fell)
+    );
+
+    // 5. Stage 2 meteor storm scroll lock ($63=1, $64 counting down) must advance progress
+    //    without triggering boss stall timeout.
+    let mut wave = [0_u8; 0x0800];
+    wave[0x0018] = 5;
+    wave[0x002c] = 3;
+    wave[0x0030] = 1; // Stage 2
+    wave[0x0040] = 1; // Vertical
+    wave[0x0070] = 3;
+    wave[0x0034] = 2;
+    wave[0x0063] = 1; // scroll locked
+    wave[0x0064] = 0xc0; // meteor shower timer
+    let mut wave_adapter =
+        LifeForceAdapter::new_for_stage_test(NesLifeForceCoursePattern::LfStage2, 2, false);
+    wave_adapter.reset_from_ram_for_test(&wave);
+    let p0 = wave_adapter.update_from_ram_for_test(&wave, 1);
+    wave[0x0064] = 0x60;
+    let p1 = wave_adapter.update_from_ram_for_test(&wave, 3_000);
+    assert_eq!(
+        p1.outcome, None,
+        "Stage 2 meteor storm must not falsely boss-stall"
+    );
+    assert!(
+        p1.crossing_milli > p0.crossing_milli || p1.crossings > p0.crossings,
+        "meteor storm timer progress should advance monotonically"
+    );
+}
+
+#[test]
+#[ignore = "requires user-supplied local US NTSC Life Force ROM"]
+fn life_force_real_rom_all_stages_coop_terrain_boss_and_trainer_roundtrip() {
+    use super::{LifeForceAdapter, NesGameAdapter, NesLifeForceCase, life_force};
+    use crate::trainer::{Trainer, TrainerConfig};
+    use engine_common::{
+        CoursePattern, CreatureTask, NesLifeForceCoursePattern,
+        brain_controls::{BrainBinding, LifeForceControls},
+    };
+    use engine_nes::{AudioOutput, FrameInput, MachineConfig, NesMachine};
+    use spacewars_ai::c3::{C3Genome, CreatureObservation};
+
+    let image = life_force::resolve_rom()
+        .expect("local US NTSC Life Force ROM required for ignored integration test");
+    assert!(life_force::is_life_force_cartridge(&image, None));
+
+    // 1. Verify ALL 6 stages × 1P & 2P × both timing variants (24 boots total) land on
+    //    exact stage ID, H/V orientation, player mode, active state, and finite observations!
+    for stage in 1..=6_u8 {
+        let pattern = NesLifeForceCoursePattern::from_tier(stage - 1).unwrap();
+        for two_player in [false, true] {
+            for variant in [0_u8, 1_u8] {
+                let mut machine = NesMachine::power_on(
+                    (*image).clone(),
+                    MachineConfig {
+                        video: VideoOutput::Disabled,
+                        audio: AudioOutput::Disabled,
+                        ..MachineConfig::default()
+                    },
+                );
+                let mut adapter = LifeForceAdapter::new_for_stage_test(pattern, stage, two_player);
+                adapter
+                    .boot_to_gameplay(&mut machine, 1, variant)
+                    .unwrap_or_else(|e| {
+                        panic!("stage {stage} two_player={two_player} variant={variant} boot failed: {e}")
+                    });
+                adapter.reset_episode_tracker(&machine);
+                let ram = machine.bus().ram();
+                assert_eq!(ram[0x0030], stage - 1, "stage {stage} ID mismatch");
+                assert_eq!(
+                    ram[0x0040],
+                    (stage - 1) & 1,
+                    "stage {stage} H/V orientation mismatch"
+                );
+                assert_eq!(ram[0x001d] != 0, two_player, "stage {stage} 1P/2P mismatch");
+                assert_eq!(ram[0x0070], 3, "stage {stage} P1 must be active");
+                if two_player {
+                    assert_eq!(ram[0x0071], 3, "stage {stage} P2 must be active");
+                }
+                assert_eq!(ram[0x07ef], 0, "Konami code must stay disabled");
+
+                let mut obs = CreatureObservation::default();
+                adapter
+                    .observe_seat_into(&machine, 0, 0, adapter.default_action(), &mut obs)
+                    .unwrap();
+                assert!(obs.self_goal.iter().all(|v| v.is_finite()));
+                assert!(obs.lf_extras.iter().all(|v| v.is_finite()));
+                assert_eq!(obs.lf_extras[0], f32::from((stage - 1) & 1));
+                assert_eq!(obs.lf_extras[15], if two_player { 1.0 } else { 0.0 });
+                if two_player {
+                    let mut obs2 = CreatureObservation::default();
+                    adapter
+                        .observe_seat_into(&machine, 1, 0, adapter.default_action(), &mut obs2)
+                        .unwrap();
+                    assert!(obs2.self_goal.iter().all(|v| v.is_finite()));
+                    assert_eq!(obs2.lf_extras[15], 1.0);
+                }
+            }
+        }
+    }
+
+    // 2. Verify live scrolling, terrain bitmap ($0500..$05FF), and power-up bar purchase on Stage 1.
+    {
+        let case = NesLifeForceCase::seeded(1, NesLifeForceCoursePattern::LfStage1, false);
+        let mut ep = NesEpisode::new_life_force_with_rom(
+            case,
+            EpisodeDriver::Scripted,
+            VideoOutput::Disabled,
+            Arc::clone(&image),
+        )
+        .unwrap();
+        let start_scroll = life_force::stage_scroll_px(ep.machine().bus().ram());
+        let mut saw_solid_terrain = false;
+        let mut saw_enemies = false;
+        let mut obs = CreatureObservation::default();
+        // Stage 1 opens in starfield space for ~3 screens (~768 px / ~1500 frames) before entering the cavern.
+        for _ in 0..2_400 {
+            let p =
+                ep.step_headless_action(CreatureAction::LifeForce(LifeForceControls::default()));
+            ep.observation_into(&mut obs).unwrap();
+            if obs.geometry.cells.iter().any(|c| c[0] > 0.0) {
+                saw_solid_terrain = true;
+            }
+            if obs.objects.iter().any(|row| row[0] > 0.5) {
+                saw_enemies = true;
+            }
+            if saw_solid_terrain && saw_enemies {
+                break;
+            }
+            if p.outcome.is_some() {
+                break;
+            }
+        }
+        let end_scroll = life_force::stage_scroll_px(ep.machine().bus().ram());
+        // Also check Stage 4 (Vertical Cellular Stage), whose terrain walls begin at scroll page 3 (~720 px).
+        let mut ep4 = NesEpisode::new_life_force_with_rom(
+            NesLifeForceCase::seeded(0, NesLifeForceCoursePattern::LfStage4, false),
+            EpisodeDriver::Scripted,
+            VideoOutput::Disabled,
+            Arc::clone(&image),
+        )
+        .unwrap();
+        let mut obs4 = CreatureObservation::default();
+        let mut saw_s4_terrain = false;
+        for _ in 0..2_400 {
+            let p =
+                ep4.step_headless_action(CreatureAction::LifeForce(LifeForceControls::default()));
+            ep4.observation_into(&mut obs4).unwrap();
+            if obs4.geometry.cells.iter().any(|c| c[0] > 0.0) {
+                saw_s4_terrain = true;
+                break;
+            }
+            if p.outcome.is_some() {
+                break;
+            }
+        }
+        assert!(
+            end_scroll > start_scroll + 60,
+            "Stage 1 must autoscroll forward ({start_scroll} -> {end_scroll})"
+        );
+        assert!(
+            saw_enemies,
+            "Stage 1 enemies/capsules must populate polar object rows"
+        );
+        assert!(
+            saw_solid_terrain && saw_s4_terrain,
+            "Both Stage 1 (H) and Stage 4 (V) live $0500 terrain bitmaps must populate polar occupancy cells"
+        );
+
+        // Give P1 highlighted SPEED cursor ($78 = 1) and press A to verify live power-up purchase.
+        ep.machine_mut().bus_mut().ram_mut()[0x0078] = 1;
+        let prev_speed = ep.machine().bus().ram()[0x0080];
+        let mut manual_ep = NesEpisode::new_life_force_with_rom(
+            NesLifeForceCase::seeded(0, NesLifeForceCoursePattern::LfStage1, false),
+            EpisodeDriver::External,
+            VideoOutput::Disabled,
+            Arc::clone(&image),
+        )
+        .unwrap();
+        manual_ep.machine_mut().bus_mut().ram_mut()[0x0078] = 1;
+        let base_speed = manual_ep.machine().bus().ram()[0x0080];
+        manual_ep.step_headless_action(CreatureAction::LifeForce(LifeForceControls {
+            power_up: false,
+            ..Default::default()
+        }));
+        manual_ep.step_headless_action(CreatureAction::LifeForce(LifeForceControls {
+            power_up: true,
+            ..Default::default()
+        }));
+        manual_ep.step_headless_action(CreatureAction::LifeForce(LifeForceControls {
+            power_up: false,
+            ..Default::default()
+        }));
+        let bought_speed = manual_ep.machine().bus().ram()[0x0080];
+        assert!(
+            bought_speed == base_speed + 1,
+            "pressing A with SPEED highlighted must upgrade $0080 ({base_speed} -> {bought_speed}; scripted={prev_speed})"
+        );
+    }
+
+    // 3. Verify Stage 1 -> Stage 2 multi-stage clear transition on LfGauntlet2 preserves
+    //    upgraded power-ups without triggering a false death!
+    {
+        let mut machine = NesMachine::power_on(
+            (*image).clone(),
+            MachineConfig {
+                video: VideoOutput::Disabled,
+                audio: AudioOutput::Disabled,
+                ..MachineConfig::default()
+            },
+        );
+        let mut adapter =
+            LifeForceAdapter::new_for_stage_test(NesLifeForceCoursePattern::LfGauntlet2, 1, false);
+        adapter.boot_to_gameplay(&mut machine, 1, 0).unwrap();
+        adapter.reset_episode_tracker(&machine);
+        // Grant Ripple ($76=1) + Speed 2 ($80=2) and trigger native Stage Clear ($4E=1).
+        {
+            let ram = machine.bus_mut().ram_mut();
+            ram[0x0076] = 1;
+            ram[0x0080] = 2;
+            ram[0x004e] = 1;
+        }
+        let mut reached_stage2 = false;
+        for tick in 1..=600_u64 {
+            machine
+                .run_frame_headless(FrameInput::new(
+                    10_000 + tick,
+                    [ControllerButtons::NONE, ControllerButtons::NONE],
+                ))
+                .unwrap();
+            let p = adapter.update_after_step(&machine, tick, adapter.default_action());
+            assert_eq!(
+                p.outcome, None,
+                "Stage 1->2 transition on LfGauntlet2 must not fail or exit early at tick {tick}"
+            );
+            let ram = machine.bus().ram();
+            if ram[0x0030] == 1 && ram[0x002c] == 3 && ram[0x0070] == 3 && ram[0x004e] == 0 {
+                assert_eq!(ram[0x0040], 1, "Stage 2 must switch to Vertical ($40=1)");
+                assert_eq!(ram[0x0076], 1, "Ripple weapon must carry over to Stage 2");
+                assert_eq!(ram[0x0080], 2, "Speed upgrade must carry over to Stage 2");
+                reached_stage2 = true;
+                break;
+            }
+        }
+        assert!(
+            reached_stage2,
+            "LfGauntlet2 must transition cleanly from Stage 1 to Stage 2"
+        );
+    }
+
+    // 4. Verify 2-generation Trainer::new -> Trainer::resume + replay validation + held-out eval.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = TrainerConfig::nes_life_force(None);
+        cfg.population = 4;
+        cfg.islands = 1;
+        cfg.cases_per_generation = 1;
+        cfg.generations = 2;
+        cfg.workers = 1;
+        let mut trainer = Trainer::new(cfg, dir.path().to_path_buf()).unwrap();
+        let gen1 = trainer.run_generation().unwrap();
+        assert_eq!(gen1.generation, 1);
+        gen1.best.validate_replay().unwrap();
+        drop(trainer);
+
+        let mut resumed = Trainer::resume(dir.path().to_path_buf()).unwrap();
+        let gen2 = resumed.run_generation().unwrap();
+        assert_eq!(gen2.generation, 2);
+        gen2.best.validate_replay().unwrap();
+
+        let genome = C3Genome::random_for_binding(77, 0, BrainBinding::life_force());
+        let report = crate::duck_recipe::evaluate_held_out_for_task_with_rom(
+            CreatureTask::NesLifeForce,
+            &genome,
+            11,
+            1,
+            Some(CoursePattern::NesLifeForce(
+                NesLifeForceCoursePattern::LfStage1,
+            )),
+            None,
+            Some(Arc::clone(&image)),
+        )
+        .expect("evaluate_held_out_for_task_with_rom for Life Force");
         assert_eq!(report.candidate.episodes, 2);
         assert_eq!(report.scripted.episodes, 2);
         assert_eq!(report.random.episodes, 2);

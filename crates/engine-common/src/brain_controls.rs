@@ -37,6 +37,10 @@ pub const SMB3_PROFILE: &str = "smb3_controls_v1";
 pub const SMB3_SENSES: &str = "smb3_polar_v1";
 pub const SMB3_SLOTS: [&str; 4] = ["move_x", "move_y", "jump", "action"];
 
+pub const LIFE_FORCE_PROFILE: &str = "life_force_controls_v1";
+pub const LIFE_FORCE_SENSES: &str = "life_force_polar_v1";
+pub const LIFE_FORCE_SLOTS: [&str; 4] = ["move_x", "move_y", "fire", "power_up"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrainBinding {
@@ -145,6 +149,14 @@ impl BodyProfile<'static> {
         }
     }
 
+    pub const fn nes_life_force() -> Self {
+        Self {
+            profile: LIFE_FORCE_PROFILE,
+            senses: LIFE_FORCE_SENSES,
+            controls: &LIFE_FORCE_SLOTS,
+        }
+    }
+
     /// Number of actor output slots expected by this body's control decoder,
     /// independent of absent optional actuators (such as `run`/`dive` on NES Falling).
     pub fn action_width(&self) -> usize {
@@ -157,6 +169,7 @@ impl BodyProfile<'static> {
             SMB2_PROFILE => SMB2_SLOTS.len(),
             BUBBLE_BOBBLE_PROFILE => BUBBLE_BOBBLE_SLOTS.len(),
             SMB3_PROFILE => SMB3_SLOTS.len(),
+            LIFE_FORCE_PROFILE => LIFE_FORCE_SLOTS.len(),
             _ => CREATURE_SLOTS.len(),
         }
     }
@@ -235,6 +248,14 @@ impl BrainBinding {
             profile: SMB3_PROFILE.into(),
             senses: SMB3_SENSES.into(),
             required_controls: SMB3_SLOTS.iter().map(|slot| (*slot).into()).collect(),
+        }
+    }
+
+    pub fn life_force() -> Self {
+        Self {
+            profile: LIFE_FORCE_PROFILE.into(),
+            senses: LIFE_FORCE_SENSES.into(),
+            required_controls: LIFE_FORCE_SLOTS.iter().map(|slot| (*slot).into()).collect(),
         }
     }
 
@@ -699,6 +720,53 @@ impl Smb3Controls {
     }
 }
 
+/// Lossless 4-slot projection of the NES controller for Life Force (Salamander):
+/// 8-way ship movement (`Left`/`Right` and `Up`/`Down`), weapon firing (`B` —
+/// main gun, missiles, and Options), and Gradius power-up activation (`A` —
+/// rising edge purchases the currently highlighted power-up bar slot).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LifeForceControls {
+    /// Horizontal D-pad intent in -1000..=1000 (`< -250` Left, `> 250` Right).
+    pub move_x_milli: i16,
+    /// Vertical D-pad intent in -1000..=1000 (`> 250` Up, `< -250` Down).
+    pub move_y_milli: i16,
+    /// Held above zero (`> 0.0`): NES `B` button (fire main gun + missiles + Options).
+    pub fire: bool,
+    /// Held above zero (`> 0.0`): NES `A` button (rising edge buys highlighted power-up).
+    pub power_up: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LifeForceDecision {
+    pub controls: LifeForceControls,
+    pub invalid: bool,
+}
+
+impl LifeForceControls {
+    /// The four signed outputs are post-activation in `[-1, 1]`. Zero is neutral.
+    /// Rejects the entire decision on any malformed slot.
+    pub fn decode(output: &[f32], body: &BodyProfile<'_>) -> LifeForceDecision {
+        if body.profile != LIFE_FORCE_PROFILE
+            || output.len() != LIFE_FORCE_SLOTS.len()
+            || output.iter().any(|value| !(-1.0..=1.0).contains(value))
+        {
+            return LifeForceDecision {
+                invalid: true,
+                ..Default::default()
+            };
+        }
+        LifeForceDecision {
+            controls: Self {
+                move_x_milli: (output[0] * 1000.0).round() as i16,
+                move_y_milli: (output[1] * 1000.0).round() as i16,
+                fire: output[2] > 0.0 && body.controls.contains(&"fire"),
+                power_up: output[3] > 0.0 && body.controls.contains(&"power_up"),
+            },
+            invalid: false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1071,5 +1139,39 @@ mod tests {
         let binding = BrainBinding::smb3();
         assert!(binding.bind(&smb3).is_ok());
         assert!(binding.bind(&BodyProfile::nes_smb2()).is_err());
+    }
+
+    #[test]
+    fn life_force_decode_and_binding_validate_all_four_slots() {
+        let lf = BodyProfile::nes_life_force();
+        assert_eq!(
+            LifeForceControls::decode(&[0.0; 4], &lf),
+            LifeForceDecision::default()
+        );
+        let active = LifeForceControls::decode(&[-0.75, 0.5, 0.25, 1.0], &lf);
+        assert!(!active.invalid);
+        assert_eq!(
+            active.controls,
+            LifeForceControls {
+                move_x_milli: -750,
+                move_y_milli: 500,
+                fire: true,
+                power_up: true,
+            }
+        );
+        for invalid in [
+            &[0.0, f32::NAN, 0.0, 0.0][..],
+            &[0.0, 0.0, f32::INFINITY, 0.0],
+            &[1.05, 0.0, 0.0, 0.0],
+            &[0.0, 0.0, 0.0],
+        ] {
+            let decision = LifeForceControls::decode(invalid, &lf);
+            assert!(decision.invalid);
+            assert_eq!(decision.controls, LifeForceControls::default());
+        }
+        assert!(LifeForceControls::decode(&[0.0; 4], &BodyProfile::nes_smb3()).invalid);
+        let binding = BrainBinding::life_force();
+        assert!(binding.bind(&lf).is_ok());
+        assert!(binding.bind(&BodyProfile::nes_smb3()).is_err());
     }
 }
