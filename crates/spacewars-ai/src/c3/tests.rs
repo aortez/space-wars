@@ -6,7 +6,7 @@ fn saved_genome_reproduces_tournament_draws_and_mutation() {
     let parent = C3Genome::random(42, 0);
     let restored = C3Genome::from_json(&parent.to_json().unwrap()).unwrap();
     assert_eq!(parent.id(), restored.id());
-    assert_eq!(parent.parameter_count(), 18_292);
+    assert_eq!(parent.parameter_count(), 23_484);
     assert_ne!(parent.id(), C3Genome::random(42, 1).id());
     let offspring = |genome: &C3Genome| {
         let mut draws = EvolutionDraws::new(42, 4, 2, b"offspring");
@@ -217,6 +217,7 @@ fn observation() -> CreatureObservation {
         smb3_extras: [0.; SMB3_EXTRA_FEATURES.len()],
         geometry: PolicyGeometry {
             cells: vec![[0., 0.]; 1472],
+            hazard_cells: Vec::new(),
             rays: vec![[0.; 4]; 128],
             nearest: [0.; 6],
             ray_sources: vec![],
@@ -470,6 +471,7 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
         cell[0] = ((i % 5) as f32) * 0.25;
         cell[1] = (((i + 2) % 5) as f32) * 0.25;
     }
+    obs.geometry.hazard_cells = (0..1472).map(|i| (((i + 1) % 5) as f32) * 0.25).collect();
     for (i, ray) in obs.geometry.rays.iter_mut().enumerate() {
         *ray = [1.0, (i as f32) / 128.0, libm::cosf((i as f32) * 0.1), -0.25];
     }
@@ -482,24 +484,25 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
     }
 
     let w = &genome.file.weights;
-    let mut map = vec![0.0; 4 * 23 * 64];
+    let mut map = vec![0.0; 5 * 23 * 64];
     for r in 0..23 {
         for a in 0..64 {
             let i = r * 64 + a;
             map[i] = obs.geometry.cells[i][0];
             map[23 * 64 + i] = obs.geometry.cells[i][1];
-            map[2 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r] / DISTANCE_SCALE;
-            map[3 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r + 1] / DISTANCE_SCALE;
+            map[2 * 23 * 64 + i] = obs.geometry.hazard_cells[i];
+            map[3 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r] / DISTANCE_SCALE;
+            map[4 * 23 * 64 + i] = BAND_EDGES_BODY_LENGTHS[r + 1] / DISTANCE_SCALE;
         }
     }
-    let m1 = ref_conv::<64>(&map, 4, 23, &w["conv1.weight"], &w["conv1.bias"]);
+    let m1 = ref_conv::<64>(&map, 5, 23, &w["conv1.weight"], &w["conv1.bias"]);
     let m2 = ref_conv::<32>(&m1, 8, 12, &w["conv2.weight"], &w["conv2.bias"]);
-    let mut pooled = Vec::with_capacity(192);
+    let mut pooled = Vec::with_capacity(384);
     for c in 0..8 {
         for r in 0..3 {
-            for a in 0..8 {
-                let i = (c * 6 + r * 2) * 16 + a * 2;
-                pooled.push((m2[i] + m2[i + 1] + m2[i + 16] + m2[i + 17]) * 0.25);
+            for a in 0..16 {
+                let i = (c * 6 + r * 2) * 16 + a;
+                pooled.push((m2[i] + m2[i + 16]) * 0.5);
             }
         }
     }
@@ -516,17 +519,9 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
     }
     let r1 = ref_conv1d::<128>(&ray_in, 6, &w["ray_conv1.weight"], &w["ray_conv1.bias"]);
     let r2 = ref_conv1d::<64>(&r1, 8, &w["ray_conv2.weight"], &w["ray_conv2.bias"]);
-    let mut pooled_rays = Vec::with_capacity(128);
-    for c in 0..8 {
-        for s in 0..16 {
-            let idx = c * 32 + s * 2;
-            pooled_rays.push(r2[idx].max(r2[idx + 1]));
-        }
-    }
-    let rf = ref_linear(&pooled_rays, &w["ray_fc.weight"], &w["ray_fc.bias"], true);
+    let rf = ref_linear(&r2, &w["ray_fc.weight"], &w["ray_fc.bias"], true);
     let q = ref_linear(&obs.self_goal, &w["query.weight"], &w["query.bias"], false);
     let mut objs = Vec::new();
-    let mut sc = Vec::new();
     for row in &obs.objects {
         if row[0] == 0.0 {
             continue;
@@ -538,16 +533,30 @@ fn compiled_encoder_matches_unpacked_reference_forward_pass() {
             true,
         );
         let o = ref_linear(&h, &w["object_fc2.weight"], &w["object_fc2.bias"], true);
-        sc.push(o.iter().zip(&q).map(|(a, b)| a * b).sum::<f32>() / (32.0_f32).sqrt());
         objs.push(o);
     }
-    let max = sc.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let ew: Vec<_> = sc.iter().map(|s| libm::expf(s - max)).collect();
-    let tot: f32 = ew.iter().sum();
     let mut op = vec![0.0; 32];
-    for (o, weight) in objs.iter().zip(ew) {
-        for (dst, v) in op.iter_mut().zip(o) {
-            *dst += v * (weight / tot);
+    let inv_sqrt_8 = 1.0 / libm::sqrtf(8.0);
+    for head in 0..4 {
+        let off = head * 8;
+        let sc: Vec<f32> = objs
+            .iter()
+            .map(|o| {
+                o[off..off + 8]
+                    .iter()
+                    .zip(&q[off..off + 8])
+                    .map(|(a, b)| a * b)
+                    .sum::<f32>()
+                    * inv_sqrt_8
+            })
+            .collect();
+        let max = sc.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let ew: Vec<_> = sc.iter().map(|s| libm::expf(s - max)).collect();
+        let tot: f32 = ew.iter().sum();
+        for (o, weight) in objs.iter().zip(ew) {
+            for (dst, v) in op[off..off + 8].iter_mut().zip(&o[off..off + 8]) {
+                *dst += v * (weight / tot);
+            }
         }
     }
     let mut x = obs.self_goal.to_vec();

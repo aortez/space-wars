@@ -32,7 +32,7 @@
 use super::{
     NesGameAdapter,
     polar::{
-        MAX_TILE_GRID_ROWS, NesObject, NesSelfState, SolidBox, TileGrid,
+        MAX_TILE_GRID_ROWS, NES_SENSOR_RANGE_PX, NesObject, NesSelfState, SolidBox, TileGrid,
         encode_tile_grid_with_boxes_observation,
     },
 };
@@ -1307,6 +1307,7 @@ impl SmbAdapter {
             grounded,
             energy_fraction: 1.0,
             body_length: SMB_BODY_LENGTH_PX,
+            sensor_range: NES_SENSOR_RANGE_PX,
             width: 14.0,
             height: if is_big { 30.0 } else { 16.0 },
             // Live 2-2/7-2 swimming reaches `$0057 = $18` (90 px/s); dry run hits 150 px/s.

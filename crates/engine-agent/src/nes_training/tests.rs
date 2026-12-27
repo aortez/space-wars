@@ -241,7 +241,8 @@ fn smb_synthetic_ram_encoder_projects_tiles_enemies_powerup_and_flagpole() {
         obs.geometry.nearest[0] > 0.5,
         "nearest ground contact must be reported"
     );
-    let nearest_bl = obs.geometry.nearest[1] * 37.5;
+    let nearest_bl =
+        obs.geometry.nearest[1] * (super::polar::NES_SENSOR_RANGE_PX / smb::SMB_BODY_LENGTH_PX);
     assert!(
         (nearest_bl - 0.5).abs() < 0.05,
         "Small Mario center must sit 0.5 bl (8 px) above row-11 ground, got {nearest_bl:.3} bl"
@@ -256,7 +257,7 @@ fn smb_synthetic_ram_encoder_projects_tiles_enemies_powerup_and_flagpole() {
         .encode_ram_into(&ram, 11, CreatureControls::default(), &mut high_obs)
         .unwrap();
     // Nearest solid ground (world Y = 32) is far below Mario (world Y = 240 - (-8 + 24) = 224),
-    // so nearest relative Y (`nearest[3]`) must be negative (~ -192 / 600 = -0.32).
+    // so nearest relative Y (`nearest[3]`) must be negative (~ -192 / 288 = -0.67).
     assert!(
         high_obs.geometry.nearest[3] < -0.25,
         "off-screen high jump must place ground well below Mario, got rel_y={}",
@@ -656,6 +657,7 @@ fn tile_grid_polar_encoder_matches_box_encoder_on_smb_scene() {
         grounded: true,
         energy_fraction: 1.0,
         body_length: 16.0,
+        sensor_range: super::polar::NES_SENSOR_RANGE_PX,
         width: 14.0,
         height: 16.0,
         top_speed: 150.0,
@@ -941,6 +943,7 @@ fn tile_grid_nearest_surface_matches_box_encoder_on_equidistant_floor_and_wall()
         grounded: true,
         energy_fraction: 1.0,
         body_length: 16.0,
+        sensor_range: super::polar::NES_SENSOR_RANGE_PX,
         width: 14.0,
         height: 16.0,
         top_speed: 150.0,
@@ -1076,6 +1079,7 @@ fn tile_grid_with_dynamic_boxes_matches_full_box_encoder() {
         grounded: false,
         energy_fraction: 1.0,
         body_length: 16.0,
+        sensor_range: super::polar::NES_SENSOR_RANGE_PX,
         width: 14.0,
         height: 16.0,
         top_speed: 150.0,
@@ -1542,9 +1546,7 @@ fn smb_small_elevators_emit_both_platforms_and_patrol_lift_tracks_both_direction
         obs.geometry.nearest[0] > 0.5,
         "second `$2C` platform at y=128 must be visible"
     );
-    let nearest_dist_px = obs.geometry.nearest[1]
-        * engine_rapier::world::polar::policy::DISTANCE_SCALE
-        * smb::SMB_BODY_LENGTH_PX;
+    let nearest_dist_px = obs.geometry.nearest[1] * super::polar::NES_SENSOR_RANGE_PX;
     assert!(
         (nearest_dist_px - 8.0).abs() < 0.5,
         "expected Mario 8 px above second `$2C` platform, got {nearest_dist_px} px"
@@ -1791,6 +1793,7 @@ fn tile_grid_with_dynamic_boxes_matches_reference_on_shared_top_edge() {
         grounded: false,
         energy_fraction: 1.0,
         body_length: 16.0,
+        sensor_range: super::polar::NES_SENSOR_RANGE_PX,
         width: 14.0,
         height: 16.0,
         top_speed: 150.0,
@@ -5753,4 +5756,133 @@ fn real_rom_smb3_transitions_powerups_and_phase_divergence() {
         assert_eq!(report.scripted.episodes, 2);
         assert_eq!(report.random.episodes, 2);
     }
+}
+
+#[test]
+fn nes_polar_prioritizes_hazards_stamps_spatial_channel_uses_viewport_horizon_and_tight_wedges() {
+    use super::polar::{
+        MAX_TILE_GRID_ROWS, NES_SENSOR_RANGE_PX, NesObject, NesSelfState, TileGrid,
+        encode_tile_grid_observation,
+    };
+    use engine_common::brain_controls::CreatureControls;
+    use engine_core::Vec2;
+    use engine_rapier::world::polar::policy::{CreatureObservation, ObjectKind, POLAR_CELL_COUNT};
+
+    // Build a 16-tile-wide corridor with a solid wall at x=176..192 px (11 tiles ahead,
+    // inside the 256 px NES screen) and a 1-tile open corridor along y=48..64 px flanked
+    // by floor (y=32..48) and ceiling (y=64..80) at x=96..112 px.
+    let mut solid_rows = [0_u32; MAX_TILE_GRID_ROWS];
+    solid_rows[2] |= 1_u32 << 6; // floor at x=96..112, y=32..48
+    solid_rows[4] |= 1_u32 << 6; // ceiling at x=96..112, y=64..80 (1-tile gap at row 3!)
+    solid_rows[3] |= 1_u32 << 11; // far wall at x=176..192, y=48..64 (168 px ahead of origin x=8)
+    let grid = TileGrid {
+        origin_x: 0.0,
+        origin_y: 0.0,
+        tile_size: 16.0,
+        cols: 16,
+        rows: 8,
+        solid_rows,
+    };
+
+    // Pack 40 nearby ClockEntrance coins plus 2 farther OtherSolid hazards (including a
+    // tiny 4 px Contra-sized bullet at 150 px ahead). Hazards must outrank coins in
+    // `objects[0..32]` AND stamp into `geometry.hazard_cells`.
+    let mut objects = Vec::with_capacity(42);
+    for i in 0..40 {
+        objects.push(NesObject {
+            kind: ObjectKind::ClockEntrance,
+            position: Vec2::new(20.0 + i as f32 * 2.0, 56.0),
+            velocity: Vec2::ZERO,
+            radius: 6.0,
+            hazard_radius: 0.0,
+            hazard_enabled: false,
+            active_frame: false,
+        });
+    }
+    objects.push(NesObject {
+        kind: ObjectKind::OtherSolid,
+        position: Vec2::new(158.0, 56.0), // 150 px ahead, tiny 4 px bullet
+        velocity: Vec2::new(-120.0, 0.0),
+        radius: 4.0,
+        hazard_radius: 4.0,
+        hazard_enabled: true,
+        active_frame: false,
+    });
+    objects.push(NesObject {
+        kind: ObjectKind::OtherSolid,
+        position: Vec2::new(208.0, 56.0), // 200 px ahead, Goomba-sized hazard
+        velocity: Vec2::new(-30.0, 0.0),
+        radius: 8.0,
+        hazard_radius: 10.0,
+        hazard_enabled: true,
+        active_frame: false,
+    });
+
+    let state = NesSelfState {
+        origin: Vec2::new(8.0, 56.0),
+        velocity: Vec2::ZERO,
+        goal: Vec2::new(240.0, 56.0),
+        goal_velocity: Vec2::ZERO,
+        gravity: Vec2::new(0.0, -512.0),
+        remaining_seconds: 100.0,
+        health_fraction: 1.0,
+        grounded: true,
+        energy_fraction: 1.0,
+        body_length: 24.0,
+        sensor_range: NES_SENSOR_RANGE_PX,
+        width: 14.0,
+        height: 24.0,
+        top_speed: 150.0,
+        jump_height: 68.0,
+        can_run: true,
+        can_dive: true,
+        prev_controls: CreatureControls::default(),
+    };
+
+    let mut obs = CreatureObservation::default();
+    encode_tile_grid_observation(&state, &grid, &objects, &mut obs).unwrap();
+
+    // 1. Both hazards must occupy slots 0 and 1 ahead of all 40 closer coins.
+    const HAZARD_ENABLED_COL: usize = 1 + ObjectKind::ClockExit as usize + 9;
+    assert!(
+        obs.objects[0][HAZARD_ENABLED_COL] > 0.5 && obs.objects[1][HAZARD_ENABLED_COL] > 0.5,
+        "active hazards must sort ahead of passive coins even when >32 objects exist"
+    );
+
+    // 2. Both hazards (including the 4 px bullet at 150 px) must stamp into hazard_cells.
+    assert_eq!(obs.geometry.hazard_cells.len(), POLAR_CELL_COUNT);
+    assert!(
+        obs.geometry
+            .hazard_cells
+            .iter()
+            .all(|&v| (0.0..=1.0).contains(&v)),
+        "hazard_cells must stay normalized in [0, 1]"
+    );
+    // Sector 0 (+x): bullet at 150/288 = 0.521 -> band 17 (edges 0.447..0.520) / band 18 (0.520..0.600).
+    let bullet_band_hit = (16..=19).any(|b| obs.geometry.hazard_cells[b * 64] > 0.0);
+    assert!(
+        bullet_band_hit,
+        "4 px bullet at 150 px must stamp into its outer polar hazard band without vanishing"
+    );
+
+    // 3. Viewport horizon (288 px) activates CNN radial bin 2 (bands 16..22) for on-screen tiles!
+    let far_wall_in_bin2 = (16..23).any(|b| obs.geometry.cells[b * 64][0] > 0.0);
+    assert!(
+        far_wall_in_bin2,
+        "on-screen wall at 168 px ahead must reach bands 16..22 (CNN radial bin 2)"
+    );
+
+    // 4. Tight wedge AABBs must keep the 1-tile open corridor at x=96..112 (r=88..104 px ->
+    //    normalized 0.306..0.361 -> band 14..15, sector 0) clear of tangential floor/ceiling overlap!
+    let corridor_band = 14; // normalized edges 10/37.5=0.267 .. 12/37.5=0.320 (76.8..92.2 px)
+    let corridor_cell = obs.geometry.cells[corridor_band * 64];
+    assert_eq!(
+        corridor_cell[0], 0.0,
+        "open 1-tile corridor center must have zero sampled occupancy"
+    );
+    assert!(
+        corridor_cell[1] < 0.75,
+        "tight wedge AABBs must not tangentially balloon floor/ceiling shut across 1-tile gap: got {:?}",
+        corridor_cell
+    );
 }

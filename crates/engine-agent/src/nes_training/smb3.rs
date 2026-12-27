@@ -60,7 +60,7 @@
 use super::{
     NesGameAdapter,
     polar::{
-        MAX_TILE_GRID_ROWS, NesObject, NesSelfState, SolidBox, TileGrid,
+        MAX_TILE_GRID_ROWS, NES_SENSOR_RANGE_PX, NesObject, NesSelfState, SolidBox, TileGrid,
         encode_tile_grid_with_boxes_observation,
     },
 };
@@ -86,7 +86,7 @@ use std::{
 pub const ENV_SMB3_ROM: &str = "SPACEWARS_NES_SMB3_ROM";
 pub const SMB3_BODY_LENGTH_PX: f32 = 24.0;
 const SMB3_TILE_PX: f32 = 16.0;
-const SMB3_GRID_COLS: usize = 19;
+const SMB3_GRID_COLS: usize = 18;
 const SMB3_GRID_ROWS: usize = 17;
 const SMB3_HORZ_WORLD_H: f32 = 27.0 * SMB3_TILE_PX; // 432 px (27 rows)
 const SMB3_VERT_WORLD_H: f32 = 16.0 * 15.0 * SMB3_TILE_PX; // 3840 px (16 screens * 240 px)
@@ -1017,12 +1017,20 @@ pub fn build_smb3_observation(
     let p_meter = (f32::from(ram[ADDR_PLAYER_POWER]) / 127.0).clamp(0.0, 1.0);
     let fly_time = (f32::from(ram[ADDR_PLAYER_FLY_TIME]) / 255.0).clamp(0.0, 1.0);
 
-    // Build ego-centered static tile grid (19x17 tiles around Mario).
+    // Build static tile grid aligned to the live horizontal NES camera viewport
+    // (`18 × 17` tiles covering the full 256 px screen with scroll margin, avoiding
+    // ego-centered lookahead clipping during P-speed jumps), falling back to an
+    // ego-centered window on vertical stages or synthetic RAM tests without camera state.
     let (wx, wy) = player_world_xy(ram);
     let feet_row = (wy + 31).div_euclid(16);
     let center_col = wx.div_euclid(16);
     let center_row = (wy + 16).div_euclid(16);
-    let min_col = center_col - (SMB3_GRID_COLS as i32) / 2;
+    let cam_x = (i32::from(ram[ADDR_CAM_X_HI]) << 8) | i32::from(ram[ADDR_CAM_X_LO]);
+    let min_col = if !vertical && wx >= cam_x - 16 && wx <= cam_x + 272 {
+        (cam_x.div_euclid(16) - 1).max(0)
+    } else {
+        center_col - (SMB3_GRID_COLS as i32) / 2
+    };
     let max_row_down = center_row + (SMB3_GRID_ROWS as i32) / 2;
     let min_row_down = max_row_down - (SMB3_GRID_ROWS as i32) + 1;
 
@@ -1262,6 +1270,7 @@ pub fn build_smb3_observation(
         grounded,
         energy_fraction: p_meter,
         body_length: SMB3_BODY_LENGTH_PX,
+        sensor_range: NES_SENSOR_RANGE_PX,
         width: 14.0,
         height: body_h,
         top_speed: 192.0,

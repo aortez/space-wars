@@ -43,7 +43,7 @@
 use super::{
     NesGameAdapter,
     polar::{
-        MAX_TILE_GRID_ROWS, NesObject, NesSelfState, SolidBox, TileGrid,
+        MAX_TILE_GRID_ROWS, NES_SENSOR_RANGE_PX, NesObject, NesSelfState, SolidBox, TileGrid,
         encode_tile_grid_with_boxes_observation,
     },
 };
@@ -1462,6 +1462,7 @@ impl Smb2Adapter {
                 crouch_charge
             },
             body_length: SMB2_BODY_LENGTH_PX,
+            sensor_range: NES_SENSOR_RANGE_PX,
             width: 14.0,
             height: if is_ducking { 18.0 } else { 30.0 },
             top_speed: run_speed_px_s,

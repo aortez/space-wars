@@ -110,10 +110,17 @@ impl Decision {
             .geometry
             .cells
             .iter()
-            .map(|[sampled, overlap]| {
+            .enumerate()
+            .map(|(i, [sampled, overlap])| {
                 let sampled = (sampled * 4.).round() as u8;
                 let overlap = (overlap * 4.).round() as u8;
-                sampled * 5 + overlap
+                let hazard = observation
+                    .geometry
+                    .hazard_cells
+                    .get(i)
+                    .copied()
+                    .map_or(0, |h| (h.clamp(0.0, 1.0) * 4.).round() as u8);
+                hazard * 25 + sampled * 5 + overlap
             })
             .collect();
         let mut ray_hits = [0_u8; RAY_COUNT];
@@ -811,8 +818,11 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.smb3_extras[..14].fill(0.0);
                     scratch.smb3_extras[16] = 0.0;
                 }
-                // Cells
-                2 => scratch.geometry.cells.fill([0.0; 2]),
+                // Cells (solid + spatial hazard channels)
+                2 => {
+                    scratch.geometry.cells.fill([0.0; 2]);
+                    scratch.geometry.hazard_cells.clear();
+                }
                 // Goal (target vector + organism-specific executive orders & fire targets)
                 3 => {
                     scratch.self_goal[..2].fill(0.0);
@@ -882,13 +892,15 @@ fn map_pixels() -> &'static [Option<(u16, bool)>] {
 }
 
 fn cell_color(code: u8, grid: bool) -> Rgb8Pixel {
-    let sampled = code / 5;
-    let overlap = code % 5;
+    let hazard = code / 25;
+    let rem = code % 25;
+    let sampled = rem / 5;
+    let overlap = rem % 5;
     let line = if grid { 22 } else { 0 };
     Rgb8Pixel::new(
-        11 + sampled * 9 + line,
-        28 + sampled * 32 + overlap * 13 + line,
-        40 + sampled * 26 + overlap * 18 + line,
+        (11 + sampled * 9 + line).saturating_add(hazard * 48),
+        (28 + sampled * 32 + overlap * 13 + line).saturating_add(hazard * 10),
+        (40 + sampled * 26 + overlap * 18 + line).saturating_sub(hazard * 8),
     )
 }
 
