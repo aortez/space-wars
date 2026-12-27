@@ -22,7 +22,10 @@ use engine_rapier::{
         BallCastOptions, BodyId, CollisionGroups, PhysicsId, PhysicsWorld, RayCastOptions,
         polar::{
             PolarSensor,
-            policy::{CreatureBody, CreatureContext, CreatureObservation, ObjectKind},
+            policy::{
+                CreatureBody, CreatureContext, CreatureObservation, DISTANCE_SCALE, ObjectKind,
+                stamp_polar_hazards_from_objects,
+            },
         },
     },
 };
@@ -247,6 +250,18 @@ pub fn observe_tank_into(
         },
         out,
     )?;
+
+    // Mark incoming enemy shells (`ObjectKind::Sun`) as active hazards and stamp
+    // them onto the spatial polar hazard channel alongside terrain cells.
+    const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
+    let min_shell_hazard = (1.5 * scale) / (DISTANCE_SCALE * body.body_length);
+    for row in &mut out.objects {
+        if row[0] > 0.5 && row[ObjectKind::Sun as usize] > 0.5 {
+            row[OBJECT_MOTION_START + 8] = row[OBJECT_MOTION_START + 7].max(min_shell_hazard);
+            row[OBJECT_MOTION_START + 9] = 1.0;
+        }
+    }
+    stamp_polar_hazards_from_objects(&out.objects, &mut out.geometry.hazard_cells);
 
     // Store previous controls in exact `tank_controls_v1` slot order:
     // [27] drive, [28] aim, [29] power, [30] fire.

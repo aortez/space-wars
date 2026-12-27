@@ -1,11 +1,15 @@
 //! Shared C3 feature extraction. Legacy flight policies use [`CompiledEncoder`]
-//! (`rays_fc` 512->32); creature policies use [`CompiledCreatureEncoder`]
-//! (1D circular ray conv + 16-sector max pool + compact 16-wide spatial heads).
+//! (`rays_fc` 512->32, 2-ch polar cells, 3×8 pool, single-head object attention);
+//! creature policies use [`CompiledCreatureEncoder`] (3-ch solid+hazard polar
+//! conv with 3×16 22.5° radial pool, 1D circular ray conv keeping 32×11.25°
+//! sectors, and 4-head masked object attention).
 use super::layers::{
     PackedLinear, SplitRow32, SplitRow64, all_finite, conv1_into, conv2_into, pool_into,
-    ray_conv1_into, ray_conv2_into, ray_max_pool_into,
+    pool_radial_into, ray_conv1_into, ray_conv2_into,
 };
-use engine_rapier::world::polar::policy::{BAND_EDGES_BODY_LENGTHS, DISTANCE_SCALE};
+use engine_rapier::world::polar::policy::{
+    BAND_EDGES_BODY_LENGTHS, DISTANCE_SCALE, POLAR_CELL_COUNT,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -111,8 +115,8 @@ pub(crate) fn creature_shapes(
 ) -> BTreeMap<String, Vec<usize>> {
     let mut expected = BTreeMap::new();
     for (name, input, output) in [
-        ("map_fc", 192, 16),
-        ("ray_fc", 128, 16),
+        ("map_fc", 384, 16),
+        ("ray_fc", 256, 16),
         ("object_fc1", object_width - 1, 32),
         ("object_fc2", 32, 32),
         ("query", self_width, 32),
@@ -123,7 +127,7 @@ pub(crate) fn creature_shapes(
         expected.insert(format!("{name}.weight"), vec![output, input]);
         expected.insert(format!("{name}.bias"), vec![output]);
     }
-    expected.insert("conv1.weight".into(), vec![8, 4, 3, 3]);
+    expected.insert("conv1.weight".into(), vec![8, 5, 3, 3]);
     expected.insert("conv1.bias".into(), vec![8]);
     expected.insert("conv2.weight".into(), vec![8, 8, 3, 3]);
     expected.insert("conv2.bias".into(), vec![8]);
@@ -137,6 +141,7 @@ pub(crate) fn creature_shapes(
 pub(crate) struct Inputs<'a, const N: usize> {
     pub self_goal: &'a [f32],
     pub cells: &'a [[f32; 2]],
+    pub hazard_cells: &'a [f32],
     pub rays: &'a [[f32; 4]],
     pub nearest: &'a [f32; 6],
     pub objects: &'a [[f32; N]],
@@ -288,6 +293,166 @@ impl CompiledMapConv {
     }
 }
 
+/// Creature 2-layer circular polar-grid CNN (`conv1` 3 dynamic + 2 radial coord
+/// channels -> `conv2` -> radial-only 3×16 pool keeping 22.5° sectors -> `map_fc` 384->16).
+#[derive(Debug, Clone)]
+struct CompiledCreatureMapConv {
+    conv1_weight: [[[[f32; 3]; 3]; 3]; 8],
+    conv1_bias: [f32; 8],
+    /// Pre-folded contribution of the two constant radial-coordinate channels
+    /// (`BAND_EDGES_BODY_LENGTHS[y]` and `[y + 1]` divided by `DISTANCE_SCALE`)
+    /// for each output `(channel, row)`.
+    conv1_coord_bias: [[f32; 12]; 8],
+    conv2_weight: [[[[f32; 3]; 3]; 8]; 8],
+    conv2_bias: [f32; 8],
+    map_fc: PackedLinear,
+}
+
+impl CompiledCreatureMapConv {
+    fn new(weights: &BTreeMap<String, Tensor>, expected_out: usize) -> Result<Self, &'static str> {
+        let get = |name: &str| {
+            weights
+                .get(name)
+                .ok_or("missing C3 creature encoder tensor")
+        };
+        let conv1_w = get("conv1.weight")?;
+        let conv1_b = get("conv1.bias")?;
+        if conv1_w.shape != [8, 5, 3, 3] || conv1_b.shape != [8] {
+            return Err("invalid conv1 tensor shape");
+        }
+        let mut conv1_weight = [[[[0.0_f32; 3]; 3]; 3]; 8];
+        let mut conv1_coord_bias = [[0.0_f32; 12]; 8];
+        for (ch, (w_dst, bias_dst)) in conv1_weight
+            .iter_mut()
+            .zip(conv1_coord_bias.iter_mut())
+            .enumerate()
+        {
+            let filter = &conv1_w.values[ch * 45..(ch + 1) * 45];
+            for (ic, ic_dst) in w_dst.iter_mut().enumerate() {
+                for (kr, kr_dst) in ic_dst.iter_mut().enumerate() {
+                    let base = ic * 9 + kr * 3;
+                    *kr_dst = [filter[base], filter[base + 1], filter[base + 2]];
+                }
+            }
+            for (r, r_dst) in bias_dst.iter_mut().enumerate() {
+                let mut offset = 0.0_f32;
+                for ic in 3_usize..5 {
+                    for kr in 0_usize..3 {
+                        let Some(y) = (r * 2 + kr).checked_sub(1).filter(|&y| y < 23) else {
+                            continue;
+                        };
+                        let edge = BAND_EDGES_BODY_LENGTHS[y + (ic - 3)] / DISTANCE_SCALE;
+                        let base = ic * 9 + kr * 3;
+                        offset += filter[base] * edge;
+                        offset += filter[base + 1] * edge;
+                        offset += filter[base + 2] * edge;
+                    }
+                }
+                *r_dst = offset;
+            }
+        }
+        let conv1_bias: [f32; 8] = conv1_b
+            .values
+            .as_slice()
+            .try_into()
+            .map_err(|_| "invalid conv1 bias")?;
+
+        let conv2_w = get("conv2.weight")?;
+        let conv2_b = get("conv2.bias")?;
+        if conv2_w.shape != [8, 8, 3, 3] || conv2_b.shape != [8] {
+            return Err("invalid conv2 tensor shape");
+        }
+        let mut conv2_weight = [[[[0.0_f32; 3]; 3]; 8]; 8];
+        for (ch, ch_dst) in conv2_weight.iter_mut().enumerate() {
+            let filter = &conv2_w.values[ch * 72..(ch + 1) * 72];
+            for (ic, ic_dst) in ch_dst.iter_mut().enumerate() {
+                for (kr, kr_dst) in ic_dst.iter_mut().enumerate() {
+                    let base = ic * 9 + kr * 3;
+                    *kr_dst = [filter[base], filter[base + 1], filter[base + 2]];
+                }
+            }
+        }
+        let conv2_bias: [f32; 8] = conv2_b
+            .values
+            .as_slice()
+            .try_into()
+            .map_err(|_| "invalid conv2 bias")?;
+
+        let map_fc = PackedLinear::from_tensors(get("map_fc.weight")?, get("map_fc.bias")?)?;
+        if map_fc.in_dim() != 384 || get("map_fc.bias")?.values.len() != expected_out {
+            return Err("invalid map_fc tensor shape");
+        }
+        Ok(Self {
+            conv1_weight,
+            conv1_bias,
+            conv1_coord_bias,
+            conv2_weight,
+            conv2_bias,
+            map_fc,
+        })
+    }
+
+    #[inline]
+    fn encode_into(&self, cells: &[[f32; 2]], hazard_cells: &[f32], out: &mut [f32]) {
+        let mut map_in = [[SplitRow64::ZERO; 23]; 3];
+        let [ch0_plane, ch1_plane, ch2_plane] = &mut map_in;
+        let has_hazards = hazard_cells.len() == POLAR_CELL_COUNT;
+        for r in 0..23 {
+            let row_cells = &cells[r * 64..(r + 1) * 64];
+            let ch0 = &mut ch0_plane[r];
+            let ch1 = &mut ch1_plane[r];
+            for a in 0..16 {
+                let c0 = row_cells[a * 4];
+                let c1 = row_cells[a * 4 + 1];
+                let c2 = row_cells[a * 4 + 2];
+                let c3 = row_cells[a * 4 + 3];
+                ch0.p0[a] = c0[0];
+                ch0.p1[a] = c1[0];
+                ch0.p2[a] = c2[0];
+                ch0.p3[a + 1] = c3[0];
+                ch1.p0[a] = c0[1];
+                ch1.p1[a] = c1[1];
+                ch1.p2[a] = c2[1];
+                ch1.p3[a + 1] = c3[1];
+            }
+            ch0.p3[0] = ch0.p3[16];
+            ch1.p3[0] = ch1.p3[16];
+            if has_hazards {
+                let row_haz = &hazard_cells[r * 64..(r + 1) * 64];
+                let ch2 = &mut ch2_plane[r];
+                for a in 0..16 {
+                    ch2.p0[a] = row_haz[a * 4];
+                    ch2.p1[a] = row_haz[a * 4 + 1];
+                    ch2.p2[a] = row_haz[a * 4 + 2];
+                    ch2.p3[a + 1] = row_haz[a * 4 + 3];
+                }
+                ch2.p3[0] = ch2.p3[16];
+            }
+        }
+
+        let mut conv1_out = [[SplitRow32::ZERO; 12]; 8];
+        conv1_into(
+            &map_in,
+            &self.conv1_weight,
+            &self.conv1_bias,
+            &self.conv1_coord_bias,
+            &mut conv1_out,
+        );
+
+        let mut conv2_out = [[[0.0_f32; 16]; 6]; 8];
+        conv2_into(
+            &conv1_out,
+            &self.conv2_weight,
+            &self.conv2_bias,
+            &mut conv2_out,
+        );
+
+        let mut pooled_map = [0.0_f32; 384];
+        pool_radial_into(&conv2_out, &mut pooled_map);
+        self.map_fc.run_into(&pooled_map, out, true);
+    }
+}
+
 /// Shared masked object set-attention encoder (`object_fc1 -> object_fc2` attended by `query`).
 #[derive(Debug, Clone)]
 struct CompiledObjectAttention {
@@ -396,6 +561,101 @@ impl CompiledObjectAttention {
                 let norm = w / total;
                 for (dst, &v) in pooled.iter_mut().zip(obj) {
                     *dst += v * norm;
+                }
+            }
+        }
+    }
+
+    /// 4-head (`4 × 8 = 32`) masked object set-attention using the same 32-wide
+    /// `query` and `object_fc2` projections with zero extra parameters so the
+    /// policy can attend simultaneously to bullets, enemies, pickups, and goals.
+    #[inline]
+    fn encode_multihead4_into<const N: usize>(
+        &self,
+        self_goal: &[f32],
+        objects_in: &[[f32; N]],
+        pooled: &mut [f32; 32],
+    ) {
+        const HEADS: usize = 4;
+        const HEAD_DIM: usize = 8;
+        let inv_sqrt_head = 1.0 / libm::sqrtf(HEAD_DIM as f32);
+
+        let mut query = [0.0_f32; 32];
+        self.query.run_into(self_goal, &mut query, false);
+
+        let mut objects = [[0.0_f32; 32]; 32];
+        let mut active_indices = [0_usize; 32];
+        let mut obj_count = 0_usize;
+        for (idx, row) in objects_in.iter().enumerate() {
+            if row[0] != 0.0 {
+                active_indices[obj_count] = idx;
+                obj_count += 1;
+            }
+        }
+        let mut batch_hidden = [[0.0_f32; 32]; 4];
+        let mut batch_out = [[0.0_f32; 32]; 4];
+        let mut pos = 0_usize;
+        while pos + 4 <= obj_count {
+            let xs = [
+                &objects_in[active_indices[pos]][1..],
+                &objects_in[active_indices[pos + 1]][1..],
+                &objects_in[active_indices[pos + 2]][1..],
+                &objects_in[active_indices[pos + 3]][1..],
+            ];
+            self.object_fc1
+                .run_batch4_32_into(xs, &mut batch_hidden, true);
+            let hs = [
+                &batch_hidden[0][..],
+                &batch_hidden[1][..],
+                &batch_hidden[2][..],
+                &batch_hidden[3][..],
+            ];
+            self.object_fc2.run_batch4_32_into(hs, &mut batch_out, true);
+            objects[pos..pos + 4].copy_from_slice(&batch_out);
+            pos += 4;
+        }
+        let mut obj_hidden = [0.0_f32; 32];
+        while pos < obj_count {
+            let row = &objects_in[active_indices[pos]];
+            self.object_fc1.run_into(&row[1..], &mut obj_hidden, true);
+            self.object_fc2
+                .run_into(&obj_hidden, &mut objects[pos], true);
+            pos += 1;
+        }
+
+        *pooled = [0.0_f32; 32];
+        if obj_count > 0 {
+            let mut scores = [0.0_f32; 32];
+            let mut weights = [0.0_f32; 32];
+            for head in 0..HEADS {
+                let off = head * HEAD_DIM;
+                let q = &query[off..off + HEAD_DIM];
+                let mut max = f32::NEG_INFINITY;
+                for (i, obj) in objects[..obj_count].iter().enumerate() {
+                    let s = obj[off..off + HEAD_DIM]
+                        .iter()
+                        .zip(q)
+                        .map(|(a, b)| a * b)
+                        .sum::<f32>()
+                        * inv_sqrt_head;
+                    scores[i] = s;
+                    if s > max {
+                        max = s;
+                    }
+                }
+                let mut total = 0.0_f32;
+                for (dst, &score) in weights[..obj_count].iter_mut().zip(&scores[..obj_count]) {
+                    let w = libm::expf(score - max);
+                    *dst = w;
+                    total += w;
+                }
+                let inv_total = 1.0 / total;
+                let dst_slice = &mut pooled[off..off + HEAD_DIM];
+                for (obj, &w) in objects[..obj_count].iter().zip(&weights[..obj_count]) {
+                    let norm = w * inv_total;
+                    for (dst, &v) in dst_slice.iter_mut().zip(&obj[off..off + HEAD_DIM]) {
+                        *dst += v * norm;
+                    }
                 }
             }
         }
@@ -530,16 +790,17 @@ impl CompiledEncoder {
     }
 }
 
-/// Pre-indexed, packed lean structured creature encoder (`C3 v4`):
-/// - `cells`: 2D circular polar conv (`conv1 -> conv2 -> pool -> map_fc` 192->16)
+/// Pre-indexed, packed lean structured creature encoder (`C3 v6`):
+/// - `cells` + `hazard_cells`: 2D circular polar conv (`conv1` 3 dyn + 2 coord ->
+///   `conv2` -> radial-only 3×16 pool keeping 22.5° sectors -> `map_fc` 384->16)
 /// - `rays`: 1D circular conv with pre-folded `(sin, cos)` bearings
-///   (`ray_conv1 -> ray_conv2 -> max-pool 16 sectors -> ray_fc` 128->16)
-/// - `objects`: masked set attention (`object_fc1 -> object_fc2` attended by `query`)
+///   (`ray_conv1 -> ray_conv2` 8×32 keeping 11.25° sectors -> `ray_fc` 256->16)
+/// - `objects`: 4-head (`4 × 8`) masked set attention (`object_fc1 -> object_fc2` attended by `query`)
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledCreatureEncoder {
     self_width: usize,
     object_payload_width: usize,
-    map: CompiledMapConv,
+    map: CompiledCreatureMapConv,
     ray_conv1_weight: [[[f32; 5]; 4]; 8],
     /// Pre-folded `ray_conv1.bias[ch]` plus constant `(sin, cos)` bearing
     /// channels for every `(channel, output_pos)` in `8 × 64`.
@@ -557,7 +818,7 @@ impl CompiledCreatureEncoder {
                 .get(name)
                 .ok_or("missing C3 creature encoder tensor")
         };
-        let map = CompiledMapConv::new(weights, 16)?;
+        let map = CompiledCreatureMapConv::new(weights, 16)?;
 
         let rc1_w = get("ray_conv1.weight")?;
         let rc1_b = get("ray_conv1.bias")?;
@@ -621,7 +882,7 @@ impl CompiledCreatureEncoder {
             .map_err(|_| "invalid ray_conv2 bias")?;
 
         let ray_fc = PackedLinear::from_tensors(get("ray_fc.weight")?, get("ray_fc.bias")?)?;
-        if ray_fc.in_dim() != 128 || get("ray_fc.bias")?.values.len() != 16 {
+        if ray_fc.in_dim() != 256 || get("ray_fc.bias")?.values.len() != 16 {
             return Err("invalid ray_fc tensor shape");
         }
 
@@ -657,10 +918,12 @@ impl CompiledCreatureEncoder {
             || inputs.self_goal.len() != self.self_width
             || N != self.object_payload_width + 1
             || inputs.cells.len() != 1472
+            || (!inputs.hazard_cells.is_empty() && inputs.hazard_cells.len() != POLAR_CELL_COUNT)
             || inputs.rays.len() != 128
             || inputs.objects.len() != 32
             || !all_finite(inputs.self_goal)
             || !all_finite(inputs.cells.as_flattened())
+            || !all_finite(inputs.hazard_cells)
             || !all_finite(inputs.rays.as_flattened())
             || !all_finite(inputs.nearest)
             || !all_finite(inputs.objects.as_flattened())
@@ -672,7 +935,8 @@ impl CompiledCreatureEncoder {
         }
 
         let mut map_feat = [0.0_f32; 16];
-        self.map.encode_into(inputs.cells, &mut map_feat);
+        self.map
+            .encode_into(inputs.cells, inputs.hazard_cells, &mut map_feat);
 
         let mut rc1_out = [[0.0_f32; 64]; 8];
         ray_conv1_into(
@@ -688,14 +952,13 @@ impl CompiledCreatureEncoder {
             &self.ray_conv2_bias,
             &mut rc2_out,
         );
-        let mut pooled_rays = [0.0_f32; 128];
-        ray_max_pool_into(&rc2_out, &mut pooled_rays);
         let mut ray_feat = [0.0_f32; 16];
-        self.ray_fc.run_into(&pooled_rays, &mut ray_feat, true);
+        self.ray_fc
+            .run_into(rc2_out.as_flattened(), &mut ray_feat, true);
 
         let mut pooled = [0.0_f32; 32];
         self.objects
-            .encode_into(inputs.self_goal, inputs.objects, &mut pooled);
+            .encode_multihead4_into(inputs.self_goal, inputs.objects, &mut pooled);
 
         let s = self.self_width;
         out[..s].copy_from_slice(inputs.self_goal);

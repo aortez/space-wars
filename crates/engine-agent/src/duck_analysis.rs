@@ -391,7 +391,12 @@ impl SensoryPathway {
                 dst.self_goal[27..31].copy_from_slice(&src.self_goal[27..31]);
                 dst.ship_extras[9..11].copy_from_slice(&src.ship_extras[9..11]);
             }
-            Self::Cells => dst.geometry.cells.clone_from(&src.geometry.cells),
+            Self::Cells => {
+                dst.geometry.cells.clone_from(&src.geometry.cells);
+                dst.geometry
+                    .hazard_cells
+                    .clone_from(&src.geometry.hazard_cells);
+            }
             Self::Rays => dst.geometry.rays.clone_from(&src.geometry.rays),
             Self::Nearest => dst.geometry.nearest = src.geometry.nearest,
             Self::Objects => dst.objects = src.objects,
@@ -439,7 +444,10 @@ impl SensoryPathway {
                 dst.self_goal[27..31].fill(0.0);
                 dst.ship_extras[9..11].fill(0.0);
             }
-            Self::Cells => dst.geometry.cells.fill([0.0; 2]),
+            Self::Cells => {
+                dst.geometry.cells.fill([0.0; 2]);
+                dst.geometry.hazard_cells.clear();
+            }
             Self::Rays => dst.geometry.rays.fill([0.0; 4]),
             Self::Nearest => dst.geometry.nearest = [0.0; 6],
             Self::Objects => dst.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],

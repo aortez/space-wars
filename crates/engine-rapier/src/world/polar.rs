@@ -897,6 +897,7 @@ impl PolarSensor {
                 if out.cells.len() != self.cells.len() {
                     out.cells.resize(self.cells.len(), [0.0; 2]);
                 }
+                out.hazard_cells.clear();
                 self.encode_cells(subcell_results, &mut out.cells);
 
                 let fixed_rel_speed = observer.speed(Vec2::ZERO - observer.origin_velocity);

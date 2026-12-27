@@ -492,6 +492,9 @@ impl CreatureBody {
         out.object_sources = object_sources;
         if !(super::super::all_finite(&out.self_goal)
             && super::super::all_finite(out.geometry.cells.as_flattened())
+            && (out.geometry.hazard_cells.is_empty()
+                || (out.geometry.hazard_cells.len() == POLAR_CELL_COUNT
+                    && super::super::all_finite(&out.geometry.hazard_cells)))
             && super::super::all_finite(out.geometry.rays.as_flattened())
             && super::super::all_finite(&out.geometry.nearest)
             && super::super::all_finite(out.objects.as_flattened()))
@@ -507,6 +510,7 @@ impl CreatureObservation {
         self.self_goal
             .iter()
             .chain(self.geometry.cells.iter().flatten())
+            .chain(self.geometry.hazard_cells.iter())
             .chain(self.geometry.rays.iter().flatten())
             .chain(&self.geometry.nearest)
             .chain(self.objects.iter().flatten())
