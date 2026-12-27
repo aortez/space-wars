@@ -1,20 +1,23 @@
 //! Command-line access to the job owner used by the Training view.
 use clap::{Args, Subcommand, ValueEnum};
 use engine_agent::{
-    creature_brains,
+    creature_brains, creature_task,
     duck_analysis::{self, AnalysisConfig, AnalysisSuite},
     duck_recipe,
     remote::{
         AttachedServer, DEFAULT_PORT, ManagedServeOptions, ManagedServer, QueueJobSpec,
-        QueueJobStatus, QueueSnapshot, QueueStopConditions, RemoteClient, RunSeedSource,
-        ServeOptions, WatchServeOptions, WatchServer, format_slice_duration, normalize_remote_addr,
+        QueueJobStatus, QueueSnapshot, QueueStopConditions, RemoteClient, RemoteEvent,
+        RemoteRunState, RunCardSummary, RunSeedSource, ServeOptions, WatchServeOptions,
+        WatchServer, format_slice_duration, normalize_remote_addr,
     },
-    trainer::{RunSeedMode, Trainer, TrainerConfig},
+    trainer::{GenerationBehavior, GenerationSummary, Phase, RunSeedMode, Trainer, TrainerConfig},
     training_workers::{EpisodePool, WorkerConfig},
 };
 use engine_common::{CoursePattern, CreatureTask};
+use serde::Serialize;
 use spacewars_ai::{c3::C3Genome, model::MAX_MODEL_BYTES};
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -164,9 +167,12 @@ pub(super) enum Command {
     /// Analyze trained vs. untrained behavior, sensory reliance, weight drift,
     /// and population diversity across one or more saved runs (read-only).
     Analyze {
-        /// One or more training run directories.
+        /// One or more local training run directories, or remote run names/labels when `--remote` is set.
         #[arg(required = true)]
         directories: Vec<PathBuf>,
+        /// Run analysis on a remote `engine-agent serve` daemon (`host` or `host:port`) instead of reading local directories.
+        #[arg(long)]
+        remote: Option<String>,
         /// Optional external `.nes` ROM image path for user-supplied NES analysis (e.g. `nes-smb`, `nes-contra`).
         #[arg(long, value_name = "PATH")]
         rom: Option<PathBuf>,
@@ -242,6 +248,21 @@ pub(super) enum QueueModeArg {
 pub(super) enum QueueCommand {
     /// Print active, queued, and recent completed jobs on the remote trainer.
     List {
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+    },
+    /// List discoverable training runs in the remote trainer's catalog (active, managed, and archived).
+    Runs {
+        #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
+        format: OutputFormat,
+    },
+    /// Inspect generation history, curriculum tier transitions, promotion cadence, and behavior for a remote run.
+    Inspect {
+        /// Run name in the remote catalog, queue label (e.g. `smb-v1`), numeric queue ID, or server run path.
+        run: String,
+        /// Number of most recent generations to include in the frontier tail (`1..=50`).
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=50))]
+        last: u32,
         #[arg(long, value_enum, default_value_t = OutputFormat::Table)]
         format: OutputFormat,
     },
@@ -1057,6 +1078,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Analyze {
             directories,
+            remote,
             rom,
             pattern,
             suite,
@@ -1070,6 +1092,37 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             workers,
             no_lesions,
         } => {
+            let resolved_suite = match pattern {
+                Some(p) => AnalysisSuite::Pattern(p),
+                None => match suite {
+                    AnalyzeSuiteArg::Auto => AnalysisSuite::Auto,
+                    AnalyzeSuiteArg::Curriculum2d => AnalysisSuite::Curriculum2d,
+                    AnalyzeSuiteArg::Classic1d => AnalysisSuite::Classic1d,
+                    AnalyzeSuiteArg::ClockCrow => AnalysisSuite::ClockCrow,
+                    AnalyzeSuiteArg::ClockTank => AnalysisSuite::ClockTank,
+                    AnalyzeSuiteArg::Spaceling => AnalysisSuite::Spaceling,
+                    AnalyzeSuiteArg::SpacewarsShip => AnalysisSuite::SpacewarsShip,
+                    AnalyzeSuiteArg::NesFalling => AnalysisSuite::NesFalling,
+                    AnalyzeSuiteArg::NesSmb => AnalysisSuite::NesSmb,
+                    AnalyzeSuiteArg::NesContra => AnalysisSuite::NesContra,
+                    AnalyzeSuiteArg::NesSmb2 => AnalysisSuite::NesSmb2,
+                    AnalyzeSuiteArg::NesBubbleBobble => AnalysisSuite::NesBubbleBobble,
+                    AnalyzeSuiteArg::NesSmb3 => AnalysisSuite::NesSmb3,
+                },
+            };
+            let config = AnalysisConfig {
+                suite: resolved_suite,
+                seed,
+                cases_per_pattern: cases,
+                population_sample,
+                archive_points,
+                untrained_count: untrained,
+                probe_observations: probes,
+                include_lesions: !no_lesions,
+            };
+            if let Some(remote_addr) = remote {
+                return run_remote_analyze(remote_addr, &directories, config, format);
+            }
             let mut smb_saved_path: Option<PathBuf> = None;
             let mut smb_expected_ids: Vec<String> = Vec::new();
             let mut needs_smb = pattern.is_some_and(|p| p.task() == CreatureTask::NesSmb)
@@ -1200,34 +1253,6 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let pool = EpisodePool::new(workers.map_or_else(WorkerConfig::default, |workers| {
                 WorkerConfig::Fixed { workers }
             }))?;
-            let resolved_suite = match pattern {
-                Some(p) => AnalysisSuite::Pattern(p),
-                None => match suite {
-                    AnalyzeSuiteArg::Auto => AnalysisSuite::Auto,
-                    AnalyzeSuiteArg::Curriculum2d => AnalysisSuite::Curriculum2d,
-                    AnalyzeSuiteArg::Classic1d => AnalysisSuite::Classic1d,
-                    AnalyzeSuiteArg::ClockCrow => AnalysisSuite::ClockCrow,
-                    AnalyzeSuiteArg::ClockTank => AnalysisSuite::ClockTank,
-                    AnalyzeSuiteArg::Spaceling => AnalysisSuite::Spaceling,
-                    AnalyzeSuiteArg::SpacewarsShip => AnalysisSuite::SpacewarsShip,
-                    AnalyzeSuiteArg::NesFalling => AnalysisSuite::NesFalling,
-                    AnalyzeSuiteArg::NesSmb => AnalysisSuite::NesSmb,
-                    AnalyzeSuiteArg::NesContra => AnalysisSuite::NesContra,
-                    AnalyzeSuiteArg::NesSmb2 => AnalysisSuite::NesSmb2,
-                    AnalyzeSuiteArg::NesBubbleBobble => AnalysisSuite::NesBubbleBobble,
-                    AnalyzeSuiteArg::NesSmb3 => AnalysisSuite::NesSmb3,
-                },
-            };
-            let config = AnalysisConfig {
-                suite: resolved_suite,
-                seed,
-                cases_per_pattern: cases,
-                population_sample,
-                archive_points,
-                untrained_count: untrained,
-                probe_observations: probes,
-                include_lesions: !no_lesions,
-            };
             let report = duck_analysis::analyze_runs(&directories, &config, Some(&pool))?;
             let mut out = io::stdout().lock();
             match format {
@@ -1259,12 +1284,38 @@ fn run_queue_command(
     action: QueueCommand,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let addr = resolve_queue_remote(remote)?;
-    let read_only = matches!(action, QueueCommand::List { .. });
+    let read_only = matches!(
+        action,
+        QueueCommand::List { .. } | QueueCommand::Runs { .. } | QueueCommand::Inspect { .. }
+    );
     let (client, welcome) =
         RemoteClient::connect_blocking(addr, read_only, std::time::Duration::from_secs(6))?;
     let handle = client.handle();
+    if let QueueCommand::Runs { format } = action {
+        let (runs, queue) = fetch_remote_catalog_and_queue(&client, &handle);
+        client.disconnect();
+        print_remote_runs(&welcome.host_name, &runs, queue.as_ref(), format)?;
+        return Ok(());
+    }
+    if let QueueCommand::Inspect { run, last, format } = action {
+        let (runs, queue) = fetch_remote_catalog_and_queue(&client, &handle);
+        let resolved_name = resolve_remote_run_name(&run, &runs, queue.as_ref())?;
+        let history = handle.get_run_history(&resolved_name)?;
+        client.disconnect();
+        let report = build_remote_inspect_report(
+            &welcome.host_name,
+            &resolved_name,
+            runs.iter().find(|r| r.name == resolved_name),
+            queue.as_ref(),
+            &history,
+            last as usize,
+        )?;
+        print_remote_inspect(&report, format)?;
+        return Ok(());
+    }
     let (snapshot, format) = match action {
         QueueCommand::List { format } => (handle.get_queue()?, format),
+        QueueCommand::Runs { .. } | QueueCommand::Inspect { .. } => unreachable!(),
         QueueCommand::AddTrain {
             recipe,
             name,
@@ -1555,6 +1606,653 @@ fn print_queue(
                     out,
                     "  {:>4}  {:<9}  {:<22}  {:<12}  {:<12}  {:<18}  {}",
                     item.id, status, item.label, task, progress, stops, detail,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Fetches the server's queue snapshot (acting as an ordered TCP barrier after
+/// the initial `Welcome`/`Snapshot`/`Runs`/`Queue` handshake frames) and drains
+/// the latest `RemoteEvent::Runs` catalog snapshot.
+fn fetch_remote_catalog_and_queue(
+    client: &RemoteClient,
+    handle: &engine_agent::remote::RemoteHandle,
+) -> (Vec<RunCardSummary>, Option<QueueSnapshot>) {
+    let queue = handle.get_queue().ok();
+    let mut runs = Vec::new();
+    while let Ok(ev) = client.events().try_recv() {
+        if let RemoteEvent::Runs(r) = ev {
+            runs = r;
+        }
+    }
+    if runs.is_empty() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        while let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) {
+            match client.events().recv_timeout(rem) {
+                Ok(RemoteEvent::Runs(r)) => {
+                    runs = r;
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
+    (runs, queue)
+}
+
+fn queue_item_matches_run(item: &engine_agent::remote::QueueItem, run_name: &str) -> bool {
+    let Some(dir_name) = item.run_dir_name.as_deref() else {
+        return false;
+    };
+    run_name == dir_name || run_name.ends_with(&format!("/{dir_name}"))
+}
+
+fn resolve_remote_run_name(
+    query: &str,
+    runs: &[RunCardSummary],
+    queue: Option<&QueueSnapshot>,
+) -> Result<String, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err("Run name or queue label cannot be empty".into());
+    }
+    // 1. Exact catalog run name match.
+    if let Some(found) = runs.iter().find(|r| r.name == q) {
+        return Ok(found.name.clone());
+    }
+    // 2. Basename match (handles server paths like `/var/lib/spacewars-trainer/managed/run-...`).
+    let basename = Path::new(q)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(q);
+    if let Some(found) = runs
+        .iter()
+        .find(|r| r.name == basename || r.name.ends_with(&format!("/{basename}")))
+    {
+        return Ok(found.name.clone());
+    }
+    // 3. Queue label, numeric job ID (`14` or `#14`), or run_dir_name/path match.
+    if let Some(qsnap) = queue {
+        let numeric_id = q.trim_start_matches('#').parse::<u64>().ok();
+        if let Some(item) = qsnap.items.iter().find(|item| {
+            item.label == q
+                || numeric_id.is_some_and(|id| item.id == id)
+                || item.run_dir_name.as_deref() == Some(q)
+                || item.run_dir_name.as_deref() == Some(basename)
+                || item.run_dir_path.as_deref() == Some(q)
+        }) {
+            if let Some(found) = runs.iter().find(|r| queue_item_matches_run(item, &r.name)) {
+                return Ok(found.name.clone());
+            }
+            if let Some(dir_name) = item.run_dir_name.as_deref() {
+                return Ok(dir_name.to_owned());
+            }
+            return Err(format!(
+                "Queue job #{} ({}) has not started a run directory yet",
+                item.id, item.label
+            ));
+        }
+    }
+    // 4. Unique case-insensitive suffix or `run-<label>-` prefix match in catalog.
+    let q_lower = q.to_ascii_lowercase();
+    let run_prefix = format!("run-{q_lower}-");
+    let matches: Vec<&RunCardSummary> = runs
+        .iter()
+        .filter(|r| {
+            let r_lower = r.name.to_ascii_lowercase();
+            let leaf = r_lower.rsplit('/').next().unwrap_or(&r_lower);
+            leaf == q_lower || leaf.starts_with(&run_prefix)
+        })
+        .collect();
+    if matches.len() == 1 {
+        return Ok(matches[0].name.clone());
+    }
+    let available: Vec<String> = runs
+        .iter()
+        .take(10)
+        .map(|r| {
+            let label = queue
+                .and_then(|qs| qs.items.iter().find(|i| queue_item_matches_run(i, &r.name)))
+                .map(|i| i.label.as_str())
+                .filter(|s| !s.is_empty());
+            match label {
+                Some(l) => format!("{l} ({})", r.name),
+                None => r.name.clone(),
+            }
+        })
+        .collect();
+    Err(format!(
+        "Remote run '{q}' not found in catalog. Available runs: {}",
+        if available.is_empty() {
+            "(none)".into()
+        } else {
+            available.join(", ")
+        }
+    ))
+}
+
+fn run_remote_analyze(
+    remote: String,
+    targets: &[PathBuf],
+    config: AnalysisConfig,
+    format: OutputFormat,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let addr = resolve_queue_remote(Some(remote))?;
+    let (client, _welcome) =
+        RemoteClient::connect_blocking(addr, true, std::time::Duration::from_secs(6))?;
+    let handle = client.handle();
+    let (runs, queue) = fetch_remote_catalog_and_queue(&client, &handle);
+    let mut combined: Option<duck_analysis::AnalysisReport> = None;
+    for target in targets {
+        let query = target.to_string_lossy();
+        let resolved_name = resolve_remote_run_name(&query, &runs, queue.as_ref())?;
+        handle.select_run(resolved_name)?;
+        let bundle = handle.run_insights_cancellable(config.clone(), None)?;
+        match &mut combined {
+            None => combined = Some(bundle.report),
+            Some(acc) => acc.runs.extend(bundle.report.runs),
+        }
+    }
+    client.disconnect();
+    let report = combined.ok_or("No remote runs specified for analysis")?;
+    let mut out = io::stdout().lock();
+    match format {
+        OutputFormat::Table => {
+            write!(out, "{}", duck_analysis::format::render_markdown(&report))?;
+        }
+        OutputFormat::Json => {
+            serde_json::to_writer(&mut out, &report)?;
+            writeln!(out)?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+struct RemoteRunListEntry {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue_status: Option<String>,
+    task: String,
+    state: RemoteRunState,
+    completed_generations: u32,
+    target_generations: u32,
+    is_live: bool,
+    is_managed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    curriculum_tier: Option<u8>,
+    mix_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phase: Option<Phase>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    champion_generation: Option<u32>,
+    champion_worse_exits: u32,
+    champion_better_exits: u32,
+    episodes_per_second: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_exit_rate: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    right_exit_rate: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fall_rate: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run_rate: Option<f32>,
+}
+
+fn print_remote_runs(
+    host_name: &str,
+    runs: &[RunCardSummary],
+    queue: Option<&QueueSnapshot>,
+    format: OutputFormat,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let entries: Vec<RemoteRunListEntry> = runs
+        .iter()
+        .map(|r| {
+            let qitem =
+                queue.and_then(|qs| qs.items.iter().find(|i| queue_item_matches_run(i, &r.name)));
+            RemoteRunListEntry {
+                name: r.name.clone(),
+                queue_id: qitem.map(|i| i.id),
+                label: qitem.map(|i| i.label.clone()).filter(|s| !s.is_empty()),
+                queue_status: qitem.map(|i| i.status.label().to_owned()),
+                task: r.task.slug().to_owned(),
+                state: r.state,
+                completed_generations: r.completed,
+                target_generations: r.generations,
+                is_live: r.is_live,
+                is_managed: r.is_managed,
+                curriculum_tier: r.curriculum_tier,
+                mix_label: r.mix_label.clone(),
+                phase: r.phase,
+                champion_generation: r.champion_generation,
+                champion_worse_exits: r.champion_worse_exits,
+                champion_better_exits: r.champion_better_exits,
+                episodes_per_second: r.episodes_per_second,
+                left_exit_rate: r.left_exit_rate,
+                right_exit_rate: r.right_exit_rate,
+                fall_rate: r.fall_rate,
+                run_rate: r.run_rate,
+            }
+        })
+        .collect();
+    let mut out = io::stdout().lock();
+    match format {
+        OutputFormat::Json => {
+            serde_json::to_writer_pretty(
+                &mut out,
+                &serde_json::json!({
+                    "host": host_name,
+                    "runs": entries,
+                }),
+            )?;
+            writeln!(out)?;
+        }
+        OutputFormat::Table => {
+            writeln!(out, "Runs on '{host_name}' ({} total):", entries.len())?;
+            if entries.is_empty() {
+                writeln!(out, "  (none)")?;
+                return Ok(());
+            }
+            writeln!(
+                out,
+                "  {:<28}  {:<14}  {:<14}  {:<10}  {:<12}  {:<6}  MIX",
+                "RUN", "LABEL", "TASK", "STATE", "PROGRESS", "TIER"
+            )?;
+            for e in &entries {
+                let label = e.label.as_deref().unwrap_or("-");
+                let state = if e.is_live {
+                    "live".into()
+                } else {
+                    format!("{:?}", e.state).to_ascii_lowercase()
+                };
+                let progress = format!("{}/{}", e.completed_generations, e.target_generations);
+                let tier = e
+                    .curriculum_tier
+                    .map_or_else(|| "-".into(), |t| format!("T{t}"));
+                writeln!(
+                    out,
+                    "  {:<28}  {:<14}  {:<14}  {:<10}  {:<12}  {:<6}  {}",
+                    e.name, label, e.task, state, progress, tier, e.mix_label
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+struct TierTransition {
+    generation: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tier: Option<u8>,
+    case_mix: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct InspectGenSnapshot {
+    generation: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    curriculum_tier: Option<u8>,
+    case_mix: Vec<String>,
+    phase: Phase,
+    promoted: bool,
+    champion_generation: u32,
+    door_exits: [[u32; 2]; 2],
+    elapsed_seconds: f64,
+    episodes_per_second: f64,
+    best_terms: BTreeMap<String, f64>,
+    mean_terms: BTreeMap<String, f64>,
+    champion_terms: BTreeMap<String, f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    champion_review_terms: Option<BTreeMap<String, f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    behavior: Option<GenerationBehavior>,
+}
+
+#[derive(Debug, Serialize)]
+struct BrainContractSummary {
+    profile: String,
+    senses: String,
+    controls: Vec<String>,
+    decision_cadence: &'static str,
+    observation_layout: &'static str,
+    sensory_notes: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct CompactGenSnapshot {
+    generation: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    curriculum_tier: Option<u8>,
+    phase: Phase,
+    promoted: bool,
+    door_exits: [[u32; 2]; 2],
+    elapsed_seconds: f64,
+    best_terms: BTreeMap<String, f64>,
+}
+
+#[derive(Debug, Serialize)]
+struct RemoteRunInspectReport {
+    host: String,
+    run_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    task: String,
+    brain_contract: BrainContractSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<RemoteRunState>,
+    completed_generations: u32,
+    target_generations: u32,
+    history_points: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current_tier: Option<u8>,
+    current_case_mix: Vec<String>,
+    phase: Phase,
+    champion_generation: u32,
+    stagnation_generations: u32,
+    robust_promotions: usize,
+    term_labels: [String; 6],
+    tier_transitions: Vec<TierTransition>,
+    first_generation: InspectGenSnapshot,
+    champion_generation_summary: InspectGenSnapshot,
+    latest_generation: InspectGenSnapshot,
+    recent: Vec<CompactGenSnapshot>,
+}
+
+fn brain_contract_for_task(task: CreatureTask) -> BrainContractSummary {
+    let binding = creature_task::binding_for_task(task);
+    let observation_layout = match task {
+        CreatureTask::ClockDuck => {
+            "creature_polar_v2: 23x64 polar solid + hazard occupancy (0..37.5 BL, 22.5° pooled), 128 depth rays (11.25° pooled), nearest solid point, 32 ego objects (4-head attention), 31 self/goal channels"
+        }
+        CreatureTask::NesFalling | CreatureTask::NesSmb => {
+            "creature_polar_v2: 23x64 polar solid + hazard occupancy (288 px screen-matched horizon, 22.5° pooled), 128 depth rays (11.25° pooled), nearest solid point, 32 hazard-first ego objects (4-head attention), 31 self/goal channels"
+        }
+        CreatureTask::ClockCrow => {
+            "crow_polar_v1: 23x64 polar solid + hazard occupancy (0..37.5 BL), 128 depth rays, nearest solid point, 32 ego objects (4-head attention), 31 self/goal + crow flight/perch/energy extras"
+        }
+        CreatureTask::ClockTank => {
+            "tank_polar_v1: 23x64 polar solid + hazard occupancy (0..37.5 BL), 128 depth rays, nearest solid point, 32 ego objects (4-head attention), 31 self/goal + turret/barrel/aim/ammo/target extras"
+        }
+        CreatureTask::Spaceling => {
+            "spaceling_polar_v1: 23x64 polar solid + hazard occupancy (0..37.5 BL), 128 depth rays, nearest solid point, 32 ego objects (4-head attention), 31 self/goal + jetpack/water/carry/task extras"
+        }
+        CreatureTask::SpacewarsShip => {
+            "ship_polar_v1: 23x64 polar solid + hazard occupancy (0..37.5 BL, 300 m), 128 depth rays, nearest solid point, 32 ego objects (4-head attention), 31 self/goal + heading/spin/fuel/heat/target/task extras"
+        }
+        CreatureTask::NesContra => {
+            "contra_polar_v1: 23x64 polar solid + hazard occupancy (288 px horizon), 128 depth rays, nearest solid point, 32 hazard-first ego objects (4-head attention), 31 self/goal + aim/weapon/scroll/boss extras"
+        }
+        CreatureTask::NesSmb2 => {
+            "smb2_polar_v1: 23x64 polar solid + hazard occupancy (288 px horizon), 128 depth rays, nearest solid point, 32 hazard-first ego objects (4-head attention), 31 self/goal + carry/charge/door/subspace/boss extras"
+        }
+        CreatureTask::NesBubbleBobble => {
+            "bubble_bobble_polar_v1: 23x64 polar solid + hazard occupancy (288 px horizon), 128 depth rays, nearest solid point, 32 hazard-first ego objects (4-head attention), 31 self/goal + facing/bubble/trapped/hurry extras"
+        }
+        CreatureTask::NesSmb3 => {
+            "smb3_polar_v1: 23x64 polar solid + hazard occupancy (288 px horizon), 128 depth rays, nearest solid point, 32 hazard-first ego objects (4-head attention), 31 self/goal + suit/P-meter/fly/water/boss extras"
+        }
+    };
+    let sensory_notes = match task {
+        CreatureTask::ClockDuck => {
+            "Full Rapier 2D physics surfaces (floors, walls, ledges, doors, water) with physical wall-slide/wall-jump mechanics and 16 fast + 16 MGU memory units."
+        }
+        CreatureTask::ClockCrow => {
+            "Full Rapier 2D physics geometry, perch targets, destructible clock digits, and stamina/wing-state channels."
+        }
+        CreatureTask::ClockTank => {
+            "Terrain/destructible clock-digit geometry, enemy tank and shell hazards stamped into hazard_cells, turret aim/elevation, reload/ammo state, and move/fire directives."
+        }
+        CreatureTask::Spaceling => {
+            "Rapier 2D terrain, water, gaps, jetpack fuel/thrust state, carrying/footing flags, and task goal vectors."
+        }
+        CreatureTask::SpacewarsShip => {
+            "Destructible planet terrain, gravity/spin frame, enemy ship and shells stamped into hazard_cells, ship hull/fuel/weapon-heat/shield/swept-wings state, and waypoint/landing/gunnery directives."
+        }
+        CreatureTask::NesFalling => {
+            "RAM-extracted platforms, hazards (stamped into hazard_cells + objects), coins, player kinematics and grounded flag; 288 px viewport horizon; no raw NES pixels."
+        }
+        CreatureTask::NesSmb => {
+            "16x13 visible solid tile bitmask fused without inter-tile seam markers; dynamic lifts, hazards/firebars/hammers stamped into hazard_cells + hazard-first objects, coins/flagpole as ego objects; 288 px viewport horizon; integer pixel pos & vx/vy, grounded flag, HUD timer; omits NES subpixels ($0400/$0433), facing register ($0033), and raw pixels."
+        }
+        CreatureTask::NesContra => {
+            "RAM-extracted solid/one-way platforms, enemies/projectiles stamped into hazard_cells + hazard-first objects, destructible turrets/boss cores, 8-way aim/facing and weapon state; 288 px viewport horizon; no raw NES pixels."
+        }
+        CreatureTask::NesSmb2 => {
+            "RAM-extracted solid/climbable tiles, enemies/spike hazards stamped into hazard_cells + hazard-first objects, vegetables/keys/doors/Birdo eggs, crouch-charge & carry state; 288 px viewport horizon; no raw NES pixels."
+        }
+        CreatureTask::NesBubbleBobble => {
+            "RAM-extracted 28x24 room tile bitmask, enemies/hazards stamped into hazard_cells + hazard-first objects, bubbles (empty & trapped), fruits/items, facing & hurry-up state; 288 px viewport horizon; no raw NES pixels."
+        }
+        CreatureTask::NesSmb3 => {
+            "Camera-aligned 18x17 horizontal / full 16-col vertical tile grid with P-switch swaps, moving lifts, active enemies & SpecialObj projectiles stamped into hazard_cells + hazard-first objects, suit/P-meter/fly/water/boss extras; 288 px viewport horizon; no raw NES pixels."
+        }
+    };
+    BrainContractSummary {
+        profile: binding.profile,
+        senses: binding.senses,
+        controls: binding.required_controls,
+        decision_cadence: "1 tick (60 Hz)",
+        observation_layout,
+        sensory_notes,
+    }
+}
+
+fn compact_snapshot_from_gen(g: &GenerationSummary, labels: &[&str; 6]) -> CompactGenSnapshot {
+    CompactGenSnapshot {
+        generation: g.generation,
+        curriculum_tier: g.curriculum_tier,
+        phase: g.phase,
+        promoted: g.robust.as_ref().is_some_and(|r| r.promoted),
+        door_exits: g.door_exits,
+        elapsed_seconds: (g.elapsed_seconds * 100.0).round() / 100.0,
+        best_terms: labeled_terms(labels, g.best_terms),
+    }
+}
+
+fn labeled_terms(labels: &[&str; 6], values: [f64; 6]) -> BTreeMap<String, f64> {
+    labels
+        .iter()
+        .zip(values)
+        .map(|(k, v)| ((*k).to_owned(), (v * 1000.0).round() / 1000.0))
+        .collect()
+}
+
+fn snapshot_from_gen(g: &GenerationSummary, labels: &[&str; 6]) -> InspectGenSnapshot {
+    InspectGenSnapshot {
+        generation: g.generation,
+        curriculum_tier: g.curriculum_tier,
+        case_mix: g
+            .config
+            .case_mix
+            .iter()
+            .map(|p| p.slug().to_owned())
+            .collect(),
+        phase: g.phase,
+        promoted: g.robust.as_ref().is_some_and(|r| r.promoted),
+        champion_generation: g.champion.generation,
+        door_exits: g.door_exits,
+        elapsed_seconds: (g.elapsed_seconds * 100.0).round() / 100.0,
+        episodes_per_second: (g.episodes_per_second * 100.0).round() / 100.0,
+        best_terms: labeled_terms(labels, g.best_terms),
+        mean_terms: labeled_terms(labels, g.mean_terms),
+        champion_terms: labeled_terms(labels, g.champion.fitness.worse.terms()),
+        champion_review_terms: g
+            .champion
+            .fitness
+            .review
+            .map(|r| labeled_terms(labels, r.worse.terms())),
+        behavior: g.behavior,
+    }
+}
+
+fn build_remote_inspect_report(
+    host_name: &str,
+    run_name: &str,
+    card: Option<&RunCardSummary>,
+    queue: Option<&QueueSnapshot>,
+    history: &[GenerationSummary],
+    last_n: usize,
+) -> Result<RemoteRunInspectReport, String> {
+    let first = history
+        .first()
+        .ok_or_else(|| format!("Run '{run_name}' has no completed generations yet"))?;
+    let latest = history.last().unwrap();
+    let task = latest.config.task;
+    let is_2d = latest.config.auto_curriculum
+        || latest
+            .config
+            .case_mix
+            .iter()
+            .any(|p| p.curriculum_tier().is_some());
+    let labels = creature_task::term_names(task, is_2d);
+    let qitem = queue.and_then(|qs| {
+        qs.items
+            .iter()
+            .find(|i| queue_item_matches_run(i, run_name))
+    });
+
+    let mut tier_transitions = Vec::new();
+    let mut robust_promotions = 0usize;
+    for g in history {
+        if g.robust.as_ref().is_some_and(|r| r.promoted) {
+            robust_promotions += 1;
+        }
+        let mix: Vec<String> = g
+            .config
+            .case_mix
+            .iter()
+            .map(|p| p.slug().to_owned())
+            .collect();
+        let changed = tier_transitions.last().is_none_or(|prev: &TierTransition| {
+            prev.tier != g.curriculum_tier || prev.case_mix != mix
+        });
+        if changed {
+            tier_transitions.push(TierTransition {
+                generation: g.generation,
+                tier: g.curriculum_tier,
+                case_mix: mix,
+            });
+        }
+    }
+
+    let champ_gen_num = latest.champion.generation;
+    let champ_rec = history
+        .iter()
+        .rev()
+        .find(|g| g.generation == champ_gen_num)
+        .unwrap_or(latest);
+    let tail_start = history.len().saturating_sub(last_n.clamp(1, 50));
+    let recent: Vec<CompactGenSnapshot> = history[tail_start..]
+        .iter()
+        .map(|g| compact_snapshot_from_gen(g, &labels))
+        .collect();
+
+    Ok(RemoteRunInspectReport {
+        host: host_name.to_owned(),
+        run_name: run_name.to_owned(),
+        queue_id: qitem.map(|i| i.id),
+        label: qitem.map(|i| i.label.clone()).filter(|s| !s.is_empty()),
+        task: task.slug().to_owned(),
+        brain_contract: brain_contract_for_task(task),
+        state: card.map(|c| c.state),
+        completed_generations: card
+            .map_or(latest.generation, |c| c.completed.max(latest.generation)),
+        target_generations: latest.config.generations,
+        history_points: history.len(),
+        current_tier: latest.curriculum_tier,
+        current_case_mix: latest
+            .config
+            .case_mix
+            .iter()
+            .map(|p| p.slug().to_owned())
+            .collect(),
+        phase: latest.phase,
+        champion_generation: champ_gen_num,
+        stagnation_generations: latest.generation.saturating_sub(champ_gen_num),
+        robust_promotions,
+        term_labels: labels.map(str::to_owned),
+        tier_transitions,
+        first_generation: snapshot_from_gen(first, &labels),
+        champion_generation_summary: snapshot_from_gen(champ_rec, &labels),
+        latest_generation: snapshot_from_gen(latest, &labels),
+        recent,
+    })
+}
+
+fn print_remote_inspect(
+    report: &RemoteRunInspectReport,
+    format: OutputFormat,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut out = io::stdout().lock();
+    match format {
+        OutputFormat::Json => {
+            serde_json::to_writer_pretty(&mut out, report)?;
+            writeln!(out)?;
+        }
+        OutputFormat::Table => {
+            let title = match &report.label {
+                Some(l) => format!("{l} ({})", report.run_name),
+                None => report.run_name.clone(),
+            };
+            writeln!(
+                out,
+                "Run {title} on '{}' — {} · gen {}/{} · tier {:?} ({}) · phase {:?} · {} promotions (champion gen {}, stagnation {}g)",
+                report.host,
+                report.task,
+                report.completed_generations,
+                report.target_generations,
+                report.current_tier,
+                report.current_case_mix.join(","),
+                report.phase,
+                report.robust_promotions,
+                report.champion_generation,
+                report.stagnation_generations,
+            )?;
+            writeln!(
+                out,
+                "  Brain: {} · {} · {} · controls=[{}]",
+                report.brain_contract.profile,
+                report.brain_contract.senses,
+                report.brain_contract.decision_cadence,
+                report.brain_contract.controls.join(", "),
+            )?;
+            writeln!(
+                out,
+                "  Latest best terms: {:?}",
+                report.latest_generation.best_terms
+            )?;
+            writeln!(
+                out,
+                "  Latest mean terms: {:?}",
+                report.latest_generation.mean_terms
+            )?;
+            writeln!(
+                out,
+                "  Champion terms (gen {}): {:?}",
+                report.champion_generation, report.champion_generation_summary.champion_terms
+            )?;
+            if let Some(b) = report.latest_generation.behavior {
+                writeln!(
+                    out,
+                    "  Behavior: run={:.0}% jump={:.0}% ({:.2}Hz) air={:.0}% fall={:.0}% goal_push={:.0}% exits=L:{:.0}%/R:{:.0}%",
+                    b.run_fraction * 100.0,
+                    b.jump_fraction * 100.0,
+                    b.jump_press_hz,
+                    b.airborne_fraction * 100.0,
+                    b.fall_fraction * 100.0,
+                    b.goal_push_fraction * 100.0,
+                    b.left_exit_fraction * 100.0,
+                    b.right_exit_fraction * 100.0,
                 )?;
             }
         }
@@ -2222,5 +2920,150 @@ mod tests {
                 ..
             })
         ));
+        assert!(matches!(
+            crate::Args::try_parse_from([
+                "engine-agent",
+                "queue",
+                "--remote",
+                "framework.local:7878",
+                "runs",
+                "--format",
+                "json",
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Queue {
+                remote: Some(_),
+                action: QueueCommand::Runs {
+                    format: OutputFormat::Json
+                },
+            })
+        ));
+        assert!(matches!(
+            crate::Args::try_parse_from([
+                "engine-agent",
+                "queue",
+                "inspect",
+                "smb-v1",
+                "--last",
+                "15",
+                "--format",
+                "json",
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Queue {
+                action: QueueCommand::Inspect {
+                    last: 15,
+                    format: OutputFormat::Json,
+                    ..
+                },
+                ..
+            })
+        ));
+        assert!(matches!(
+            crate::Args::try_parse_from([
+                "engine-agent",
+                "analyze",
+                "--remote",
+                "framework.local:7878",
+                "--format",
+                "json",
+                "smb-v1",
+            ])
+            .unwrap()
+            .command,
+            Some(Command::Analyze {
+                remote: Some(_),
+                format: OutputFormat::Json,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn resolve_remote_run_name_matches_catalog_label_id_and_server_path() {
+        let runs = vec![RunCardSummary {
+            name: "managed/run-smb-v1-1798284673".into(),
+            run_id: "abc".into(),
+            task: CreatureTask::NesSmb,
+            completed: 436,
+            generations: 8000,
+            is_live: true,
+            is_managed: true,
+            selected: true,
+            state: RemoteRunState::Running,
+            seed: 1,
+            population: 100,
+            cases_per_generation: 6,
+            islands: 4,
+            adaptive_mutation: true,
+            auto_curriculum: true,
+            curriculum_tier: Some(1),
+            mix_label: "SMB Auto".into(),
+            phase: Some(Phase::Plateau),
+            champion_generation: Some(397),
+            champion_worse_exits: 1,
+            champion_better_exits: 1,
+            episodes_per_second: 55.0,
+            left_exit_rate: Some(0.1),
+            right_exit_rate: Some(0.1),
+            fall_rate: Some(0.8),
+            run_rate: Some(0.99),
+            progress_sparkline: vec![],
+        }];
+        let queue = QueueSnapshot {
+            version: engine_agent::remote::QUEUE_VERSION,
+            next_id: 15,
+            pause_after_current: false,
+            active_slots: 4,
+            schedule_mode: engine_agent::remote::QueueScheduleMode::Priority,
+            slice_seconds: 900,
+            current_slice_elapsed_seconds: 10,
+            current_slice_elapsed_ms: 10_000,
+            items: vec![engine_agent::remote::QueueItem {
+                id: 14,
+                label: "smb-v1".into(),
+                spec: QueueJobSpec::Train {
+                    config: TrainerConfig::nes_smb(None),
+                    seed: None,
+                },
+                stop: QueueStopConditions::default(),
+                auto_analyze: true,
+                status: QueueJobStatus::Running,
+                paused: false,
+                task: Some(CreatureTask::NesSmb),
+                run_dir_name: Some("run-smb-v1-1798284673".into()),
+                run_dir_path: Some(
+                    "/var/lib/spacewars-trainer/managed/run-smb-v1-1798284673".into(),
+                ),
+                run_id: Some("abc".into()),
+                started_at_unix: Some(1),
+                finished_at_unix: None,
+                elapsed_seconds: 100,
+                elapsed_ms: 100_000,
+                completed_generations: 436,
+                target_generations: 8000,
+                curriculum_tier: Some(1),
+                reason: None,
+                report_path: None,
+            }],
+        };
+
+        for query in [
+            "managed/run-smb-v1-1798284673",
+            "run-smb-v1-1798284673",
+            "/var/lib/spacewars-trainer/managed/run-smb-v1-1798284673",
+            "smb-v1",
+            "14",
+            "#14",
+        ] {
+            assert_eq!(
+                resolve_remote_run_name(query, &runs, Some(&queue)).unwrap(),
+                "managed/run-smb-v1-1798284673",
+                "query={query}"
+            );
+        }
+        assert!(resolve_remote_run_name("nonexistent", &runs, Some(&queue)).is_err());
     }
 }

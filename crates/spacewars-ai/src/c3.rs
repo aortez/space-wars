@@ -30,7 +30,7 @@ use layers::{
 };
 use std::sync::Arc;
 
-pub const ARCHITECTURE: &str = "polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-v5";
+pub const ARCHITECTURE: &str = "polar-conv8x8-haz-ray11-mh4-diagrec48-hybrid16mgu16-v6";
 pub const DECISION_TICKS: u32 = 1;
 pub const PARAMETER_LIMIT: f32 = 8.0;
 /// Maximum actor output slots supported by [`C3Genome`] (4 for creature/crow/
@@ -198,7 +198,10 @@ impl C3Lesion {
     /// Applies any sensory-input knockout to `observation` in place.
     pub fn apply_observation(self, observation: &mut CreatureObservation) {
         match self {
-            Self::NoCells => observation.geometry.cells.fill([0.0; 2]),
+            Self::NoCells => {
+                observation.geometry.cells.fill([0.0; 2]);
+                observation.geometry.hazard_cells.clear();
+            }
             Self::NoRays => observation.geometry.rays.fill([0.0; 4]),
             Self::NoObjects => observation.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
             Self::NoPrevCtrl => {
@@ -1522,6 +1525,7 @@ impl C3Genome {
                 Inputs {
                     self_goal: self_slice,
                     cells: &observation.geometry.cells,
+                    hazard_cells: &observation.geometry.hazard_cells,
                     rays: &observation.geometry.rays,
                     nearest: &observation.geometry.nearest,
                     objects: &observation.objects,
@@ -1651,6 +1655,7 @@ impl C3Genome {
                 Inputs {
                     self_goal: self_slice,
                     cells: &obs_ref.geometry.cells,
+                    hazard_cells: &obs_ref.geometry.hazard_cells,
                     rays: &obs_ref.geometry.rays,
                     nearest: &obs_ref.geometry.nearest,
                     objects: &obs_ref.objects,

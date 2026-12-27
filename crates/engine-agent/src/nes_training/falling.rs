@@ -14,7 +14,7 @@
 
 use super::{
     NesGameAdapter,
-    polar::{NesObject, NesSelfState, SolidBox, encode_observation},
+    polar::{NES_SENSOR_RANGE_PX, NesObject, NesSelfState, SolidBox, encode_observation},
 };
 use crate::creature_task::{CreatureAction, CreatureTickSample};
 use engine_common::{
@@ -296,6 +296,7 @@ impl FallingAdapter {
             grounded: false,
             energy_fraction: if invuln > 0 { 0.0 } else { 1.0 },
             body_length: FALLING_BODY_LENGTH_PX,
+            sensor_range: NES_SENSOR_RANGE_PX,
             width: 16.0,
             height: 24.0,
             top_speed,

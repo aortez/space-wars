@@ -475,13 +475,14 @@ impl SplitRow32 {
     };
 }
 
-/// Stride-two 3×3 convolution for `conv1`: 2 dynamic cell channels (`23 × 64`
-/// split into stride-4 streams), writing directly into the split `conv2`
-/// input buffer (`8 × 12` of width 32), with constant radial coordinate
-/// channels 2 and 3 pre-folded into `coord_bias[channel][row]`.
-pub(super) fn conv1_into(
-    x: &[[SplitRow64; 23]; 2],
-    weights: &[[[[f32; 3]; 3]; 2]; 8],
+/// Stride-two 3×3 convolution for `conv1`: `DYN_CH` dynamic cell channels
+/// (`2` for legacy flight, `3` including `hazard_occ` for C3 creatures;
+/// `23 × 64` split into stride-4 streams), writing directly into the split
+/// `conv2` input buffer (`8 × 12` of width 32), with constant radial coordinate
+/// channels pre-folded into `coord_bias[channel][row]`.
+pub(super) fn conv1_into<const DYN_CH: usize>(
+    x: &[[SplitRow64; 23]; DYN_CH],
+    weights: &[[[[f32; 3]; 3]; DYN_CH]; 8],
     bias: &[f32; 8],
     coord_bias: &[[f32; 12]; 8],
     out: &mut [[SplitRow32; 12]; 8],
@@ -582,6 +583,23 @@ pub(super) fn pool_into(x: &[[[f32; 16]; 6]; 8], out: &mut [f32; 192]) {
             for a in 0..8 {
                 let c = a * 2;
                 out[dst] = (top[c] + top[c + 1] + bot[c] + bot[c + 1]) * 0.25;
+                dst += 1;
+            }
+        }
+    }
+}
+
+/// Radial-only 2×1 average pool reducing `8 × 6 × 16` polar features to
+/// `8 × 3 × 16` (`384`), preserving full `22.5°` angular resolution across
+/// all 16 sectors so narrow ledges, pits, and hazards do not smear into 45° wedges.
+pub(super) fn pool_radial_into(x: &[[[f32; 16]; 6]; 8], out: &mut [f32; 384]) {
+    let mut dst = 0;
+    for plane in x {
+        for r in 0..3 {
+            let top = &plane[r * 2];
+            let bot = &plane[r * 2 + 1];
+            for a in 0..16 {
+                out[dst] = (top[a] + bot[a]) * 0.5;
                 dst += 1;
             }
         }
@@ -717,17 +735,5 @@ pub(super) fn ray_conv2_into(
         }
         let (d0, d1) = out[ch].split_at_mut(16);
         fast_tanh_pair16_into(&s0, &s1, d0.try_into().unwrap(), d1.try_into().unwrap());
-    }
-}
-
-/// Stride-two 1D max pool reducing `8 × 32` circular ray features to `8 × 16`
-/// (`22.5°` angular sectors) while preserving narrow gap and corner spikes.
-pub(super) fn ray_max_pool_into(x: &[[f32; 32]; 8], out: &mut [f32; 128]) {
-    let mut dst = 0;
-    for plane in x {
-        for s in 0..16 {
-            out[dst] = plane[s * 2].max(plane[s * 2 + 1]);
-            dst += 1;
-        }
     }
 }

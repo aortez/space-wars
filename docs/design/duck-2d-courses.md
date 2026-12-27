@@ -21,11 +21,13 @@ Stage 1 of moving Clock duck training from 1D heightfield execution to genuine
    wall slides).
 2. **Unchanged C3 senses and recurrent working memory.** Courses stay inside Clock's
    `PhysicsWorld` and reuse `creature_polar_v2` without changing input dimensions,
-   so `goal_com_y` plus full 360° polar geometry drive decisions directly. The v5
-   `18,292`-parameter `C3Genome` (`polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-v5`)
-   encodes the 128 polar rays with a 2-layer 1D circular conv + 16-sector max pool
-   (replacing the `16,416`-parameter dense `rays_fc`) and runs all senses and
-   `prev_ctrl` through a 48-unit diagonal leaky sensory-fusion layer (`h1`) into
+   so `goal_com_y` plus full 360° polar geometry drive decisions directly. The v6
+   `23,484`-parameter `C3Genome` (`polar-conv8x8-haz-ray11-mh4-diagrec48-hybrid16mgu16-v6`)
+   encodes solid + hazard polar cells at `22.5°` angular resolution (`3×16`),
+   encodes the 128 polar rays with a 2-layer 1D circular conv at `11.25°`
+   angular resolution (`32` sectors), attends over objects with 4 independent
+   heads, and runs all senses and `prev_ctrl` through a 48-unit diagonal leaky
+   sensory-fusion layer (`h1`) into
    a 32-unit hybrid recurrent decision trunk (`h2`: 16 fast leaky units for
    reactive motor timing plus 16 input-gated MGU latches initialized with
    closed-by-default multi-second hold biases) with no stateless bypass around

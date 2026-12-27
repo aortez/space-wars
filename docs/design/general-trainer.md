@@ -179,13 +179,15 @@ lips and shortens edge-triggered re-jump latency. The genome and replay record
 the cadence. [C3 inference](../../crates/spacewars-ai/src/c3.rs)
 · [#753](https://github.com/aortez/space-wars/issues/753)
 
-The creature C3 currently has 18,292 parameters across 15 logical layers
-(`polar-conv8x8-rayconv-diagrec48-hybrid16mgu16-v5`, replacing the earlier
-17,012-parameter `leaky32-v4`, 47,444-parameter `leaky64x64-v3`,
-42,740-parameter MGU-16 sidecar, and 39,124-parameter stateless trunk): `cells`
-uses `conv1 -> conv2 -> pool -> map_fc (192->16)`, `rays` uses a 2-layer 1D
-circular conv with pre-folded `(sin, cos)` bearings (`ray_conv1 -> ray_conv2 ->
-16-sector max-pool -> ray_fc (128->16)`), `h1` has 48 diagonal leaky units, and
+The creature C3 currently has 23,484 parameters across 15 logical layers
+(`polar-conv8x8-haz-ray11-mh4-diagrec48-hybrid16mgu16-v6`, replacing the earlier
+18,292-parameter `v5`, 17,012-parameter `leaky32-v4`, 47,444-parameter
+`leaky64x64-v3`, 42,740-parameter MGU-16 sidecar, and 39,124-parameter stateless
+trunk): `cells` + `hazard_cells` use a 3-dynamic-channel 2D circular polar conv
+(`conv1 -> conv2 -> radial 3×16 22.5° pool -> map_fc (384->16)`), `rays` uses a
+2-layer 1D circular conv with pre-folded `(sin, cos)` bearings (`ray_conv1 ->
+ray_conv2 -> 32×11.25° sectors -> ray_fc (256->16)`), `objects` uses 4-head
+(`4×8`) masked set attention, `h1` has 48 diagonal leaky units, and
 `h2` has 32 hybrid recurrent units: 16 fast leaky units (`u00..u15`,
 `α ∈ [0.02, 0.98]`) paired with 16 Minimal Gated Unit (MGU) input-gated latches
 (`u16..u31`, `latch_gate` with closed-by-default hold biases `[-1.0, -4.5]`)
@@ -393,7 +395,7 @@ sigma)` (`200, 1, 0.05`), evenly interleaved across all islands (with
   an island receives `≥ 2` local NES slots (falling back to a single proposal
   or probe when an island gets only 1 slot). In generation summaries,
   `mutation.perturbations` is a rounded, share-weighted nominal budget while
-  the `nes` operator itself perturbs all 18,292 parameters densely at
+  the `nes` operator itself perturbs all 23,484 parameters densely at
   `0.08 × σ`. Per-island NES state persists atomically in `nes/<gen>.bin` and
   resets before breeding on evaluation/island-partition edits and after
   curriculum graduations.

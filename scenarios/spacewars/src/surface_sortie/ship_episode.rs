@@ -11,8 +11,9 @@ use engine_rapier::world::{
         PolarFilter, PolarProfile, PolarSensor,
         policy::{
             ACCELERATION_SCALE, CREATURE_OBJECT_WIDTH, CREATURE_SELF_FEATURES, CreatureObservation,
-            DISTANCE_SCALE, OBJECT_CAPACITY, ObjectExtent, ObjectKind, Observer, PolicyGeometry,
-            PolicyMotion, SHIP_EXTRA_FEATURES, SPEED_SCALE, TIME_SCALE,
+            DISTANCE_SCALE, OBJECT_CAPACITY, ObjectExtent, ObjectKind, Observer, POLAR_CELL_COUNT,
+            PolicyGeometry, PolicyMotion, SHIP_EXTRA_FEATURES, SPEED_SCALE, TIME_SCALE,
+            stamp_polar_hazards_from_objects,
         },
     },
 };
@@ -442,6 +443,7 @@ impl SurfaceSortieState {
             &mut out.objects,
             &mut out.object_sources,
         )?;
+        stamp_polar_hazards_from_objects(&out.objects, &mut out.geometry.hazard_cells);
 
         out.self_goal = self_goal;
         out.crow_extras = [0.0; _];
@@ -452,6 +454,9 @@ impl SurfaceSortieState {
         if !(all_finite(&out.self_goal)
             && all_finite(&out.ship_extras)
             && all_finite(out.geometry.cells.as_flattened())
+            && (out.geometry.hazard_cells.is_empty()
+                || (out.geometry.hazard_cells.len() == POLAR_CELL_COUNT
+                    && all_finite(&out.geometry.hazard_cells)))
             && all_finite(out.geometry.rays.as_flattened())
             && all_finite(&out.geometry.nearest)
             && all_finite(out.objects.as_flattened()))
@@ -1210,6 +1215,10 @@ mod tests {
         assert!(
             p0_sees_enemy_shell,
             "primary ship must observe opponent's live cannon shell with hazard_enabled=1"
+        );
+        assert!(
+            obs0.geometry.hazard_cells.iter().any(|&h| h > 0.0),
+            "opponent's live cannon shell must also stamp into the spatial polar hazard channel"
         );
         assert!(
             !p1_sees_own_shell_as_hazard,
