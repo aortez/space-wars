@@ -611,9 +611,7 @@ impl CompiledObjectAttention {
                 &batch_hidden[3][..],
             ];
             self.object_fc2.run_batch4_32_into(hs, &mut batch_out, true);
-            for k in 0..4 {
-                objects[pos + k] = batch_out[k];
-            }
+            objects[pos..pos + 4].copy_from_slice(&batch_out);
             pos += 4;
         }
         let mut obj_hidden = [0.0_f32; 32];
