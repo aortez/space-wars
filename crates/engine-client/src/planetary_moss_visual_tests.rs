@@ -297,3 +297,74 @@ fn climate_comparison_on_the_same_ledge() {
         }
     }
 }
+
+/// Keep the camera on the same rotating crater after the original moss dies.
+#[cfg(feature = "plant-qualification")]
+#[test]
+fn shoreline_comparison() {
+    use engine_core::plants::Role;
+    use scenario_spacewars::surface_sortie::grass::qualification::shoreline_pair;
+    let frames = std::env::var_os("SPACEWARS_SHORE_FRAMES").map(std::path::PathBuf::from);
+    if let Some(dir) = &frames {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for (label, mut state) in ["lake", "dry"].into_iter().zip(shoreline_pair()) {
+        let center = state
+            .planet_terrain(0)
+            .unwrap()
+            .cell_center(engine_terrain::CellCoord::new(78, 115));
+        let start = state.tick();
+        // Slow down the first splash, then sample growth and the night.
+        let ticks = (0..=120)
+            .step_by(2)
+            .chain((135..=2520).step_by(15))
+            .chain((2580..=10800).step_by(60));
+        for (i, tick) in ticks.enumerate() {
+            let checkpoint = tick == 27 * 60;
+            if frames.is_none() && !checkpoint {
+                continue;
+            }
+            for _ in state.tick()..start + tick {
+                SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+            }
+            assert_eq!(state.tick(), start + tick);
+            let planet = state.planets()[0];
+            let p = planet.position + center.rotate_radians(planet.wrapper_angle);
+            let up = engine_core::Vec2::new(0., 1.).rotate_radians(planet.wrapper_angle);
+            let camera = Camera2::with_rotation(
+                RenderPoint::new(p.x, p.y),
+                10.2,
+                Camera2::rotation_for_up(up.x, up.y),
+            );
+            let view = Some(RenderPoint::new(660., 384.));
+            let frame = SurfaceSortieScenario::player_frame_with_camera(&state, 0, camera, view);
+            let image = raster(&frame, Viewport::new(660., 384.));
+            if checkpoint {
+                // A coarse water column used to leave sky under the pool
+                // and paint a bright rim across the rock on the right.
+                let blue = |x: usize, y: usize| image.as_slice()[y * 660 + x].b > 175;
+                for x in 220..260 {
+                    assert!(
+                        (210..295).all(|y| blue(x, y) == (label == "lake")),
+                        "{label} floor at {x}"
+                    );
+                }
+                for x in 540..565 {
+                    assert!(!(240..270).any(|y| blue(x, y)), "{label} bank at {x}");
+                }
+            }
+            let Some(dir) = &frames else { break };
+            write_png(&dir.join(format!("{label}-{i:03}.png")), &image);
+            let living = state
+                .grass_observation()
+                .unwrap()
+                .tissues
+                .iter()
+                .filter(|t| {
+                    t.role == Role::Moss && t.health > 0 && t.pose.position.distance_to(p) < 8.
+                })
+                .count();
+            println!("shore {label} {i} {tick} {living}");
+        }
+    }
+}

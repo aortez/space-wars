@@ -22,9 +22,7 @@ use engine_water::planetary::{
     PlanetaryWaterWorld, SplashImpulse, annular_volume,
 };
 
-use super::{
-    render_planetary_water_on_layer, sample_terrain_bed_radii, step_with_spacewars_gravity,
-};
+use super::{draw_water, sample_terrain_bed_radii, step_with_spacewars_gravity};
 use crate::{
     BODY_BOUNDS_RADIUS_SCALE, DebrisKind, DebrisState, GRAVITY, PLANET_LAYER, PlanetState,
     RenderOptions, ShipForm, SpacewarsScenario, SpacewarsState, SunState, direction_from_rotation,
@@ -1033,11 +1031,12 @@ pub(crate) fn render_in_world_on_layer(
     let Some(water) = state.planetary_water.as_deref() else {
         return;
     };
-    render_planetary_water_on_layer(
+    draw_water(
         &water.world,
         camera.height,
         viewport_height,
         base_layer,
+        !state.terrain.planets.is_empty() && !water.water_fixture,
         frame,
     );
 }

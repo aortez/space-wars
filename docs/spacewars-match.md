@@ -48,6 +48,12 @@ place. On airless planets, plants live on their starting water. Turning
 off, the game remembers your climate choice for the next planted match.
 See [planetary habitats](plants.md#planetary-habitats-1146) for an example.
 
+Try opening a crater between a lake and a patch of moss. If water flows
+in, watch the exposed rim. Moss can spread onto the [new shoreline](plants.md#growth-on-a-new-shoreline-1149),
+and nearby grass can send runners through damp soil. A plant needs a
+living neighbor to spread from. Drain the lake and the patch may die
+back as its stored water runs out.
+
 A restart or rematch applies the saved choice and starts the same world
 afresh. New Match picks a new seed. You can leave **Dirt physics** off
 and still grow both plants.
