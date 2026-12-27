@@ -1001,6 +1001,7 @@ fn show_launcher(
     window.set_launcher_match_water(settings.material_combat.water);
     window.set_launcher_match_atmospheres(settings.spacewars_match.atmospheres);
     window.set_launcher_match_wind(settings.spacewars_match.wind);
+    window.set_launcher_match_storms(settings.spacewars_match.storms);
     window.set_launcher_match_plants(settings.spacewars_match.plants);
     window.set_launcher_match_climate(settings.spacewars_match.climate.label().into());
     window.set_launcher_match_start(settings.spacewars_match.start.label().into());
@@ -2280,6 +2281,9 @@ fn adjust_material_match_launcher_setting(window: &MainWindow, focus: i32, delta
         "launcher.settings.match.wind" => {
             window.set_launcher_match_wind(!window.get_launcher_match_wind());
         }
+        "launcher.settings.match.storms" => {
+            window.set_launcher_match_storms(!window.get_launcher_match_storms());
+        }
         "launcher.settings.match.plants" => {
             window.set_launcher_match_plants(!window.get_launcher_match_plants());
         }
@@ -3014,6 +3018,7 @@ fn launcher_selections_from_window(
             )?,
             atmospheres: window.get_launcher_match_atmospheres(),
             wind: window.get_launcher_match_wind(),
+            storms: window.get_launcher_match_storms(),
             plants: window.get_launcher_match_plants(),
             climate: engine_common::MatchClimate::CHOICES
                 .into_iter()

@@ -35,6 +35,15 @@ When you rematch, each planet keeps its wind direction and speed. Switch
 **Wind** off to fly in calm air with drag. An airless planet stays calm
 regardless of the setting.
 
+**Options → Storms** defaults to **On** wherever Wind and Atmospheres
+are enabled. Switch it off for steady wind. A blue-grey band marks the gusts
+from orbit and on the map. It travels with the wind. You can wait for it
+to pass, approach from the other side or allow for extra drift on landing.
+Watch the front lift dust on dry terrain, bend grass and send waves across
+a lake. Water and Plants are optional. Switching either Wind or Atmospheres
+off stops storms. The game remembers your Storms setting.
+A rematch repeats the [storm schedule](design/spacewars-atmospheres.md#storms-1148).
+
 **Options → Plants (next match)** defaults to **Off**. Choose **On** and
 start a match to find grass and moss on up to two planets. Look for low
 green cushions along rock ledges and beside the taller grass on soil.

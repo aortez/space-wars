@@ -37,10 +37,24 @@ class PlantQualification(unittest.TestCase):
                 self.assertTrue(calm['spacewars_match']['atmospheres'])
                 self.assertTrue(calm['spacewars_match']['plants'])
                 self.assertTrue(calm['material_combat']['water'])
+                self.assertFalse(calm['spacewars_match']['storms'])
                 self.assertFalse(calm['spacewars_match'].pop('wind'))
                 self.assertTrue(windy['spacewars_match'].pop('wind'))
                 self.assertEqual(calm, windy)
                 self.assertFalse(tomllib.loads(settings(name, True))['spacewars_match']['wind'])
+
+    def test_storm_pairs_change_only_storms(self):
+        with tempfile.TemporaryDirectory() as directory:
+            presets = Path(directory) / 'pairs'
+            subprocess.run([sys.executable, TOOLS / 'atmosphere-presets.py', '--storms', presets],
+                           check=True)
+            for name in ('quiet', 'storm', 'shots', 'repeat'):
+                steady = tomllib.loads((presets / f'weather-{name}-off.toml').read_text())
+                gusts = tomllib.loads((presets / f'weather-{name}-on.toml').read_text())
+                self.assertEqual(steady, tomllib.loads(settings(name, True, True, wind=True)))
+                self.assertTrue(gusts['spacewars_match']['storms'])
+                gusts['spacewars_match']['storms'] = False
+                self.assertEqual(steady, gusts)
 
     def test_peaks_and_means_use_distinct_denominators(self):
         early = dict(match_tick='1800', match_seed='42', match_plants='on',

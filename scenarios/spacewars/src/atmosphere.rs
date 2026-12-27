@@ -9,6 +9,9 @@ use engine_core::{
 use engine_rapier::world::drag::Air;
 
 mod live;
+mod storm;
+pub use storm::Storm;
+pub(crate) use storm::StormTrack;
 pub mod profiling;
 pub use live::DragDiagnostics;
 pub(crate) use live::{DragCache, apply_drag};
@@ -90,6 +93,7 @@ pub struct Layer {
     pub radius: f32,
     /// Prevailing m/s above the boundary layer. Positive is counterclockwise.
     pub wind_m_s: f32,
+    storm_track: Option<StormTrack>,
     center_of_mass: Vec2,
     velocity: Vec2,
     spin: f32,
@@ -125,7 +129,7 @@ impl Layer {
         let distance = r.length();
         let t = ((distance - self.radius) / FREE_WIND_HEIGHT).clamp(0., 1.);
         let fraction = t * t * (3. - 2. * t);
-        Vec2::new(-r.y, r.x) * (self.wind_m_s * fraction / distance.max(self.radius))
+        Vec2::new(-r.y, r.x) * (self.flow_at(r) * fraction / distance.max(self.radius))
     }
 }
 
@@ -190,7 +194,12 @@ impl AtmosphereField {
             if density > 0.0 {
                 let air = &mut sample.air;
                 air.density += density;
-                air.velocity += (layer.velocity_at(point) - air.velocity) * (density / air.density);
+                let mut moving = *layer;
+                if let Some(track) = &mut moving.storm_track {
+                    track.advance(seconds, layer.spin * seconds);
+                }
+                air.velocity +=
+                    (moving.velocity_at(point) - air.velocity) * (density / air.density);
                 if !finite(air.velocity) {
                     return Err(FieldError::InvalidPlanet(layer.planet));
                 }
@@ -198,6 +207,16 @@ impl AtmosphereField {
             }
         }
         Ok(sample)
+    }
+
+    /// Forecasts advance their own weather clock. A local jetpack survey
+    /// also rotates the initial field into its inertial launch axes.
+    pub(crate) fn advance_storms(&mut self, seconds: f32, rotation: f32) {
+        for layer in &mut self.layers {
+            if let Some(track) = &mut layer.storm_track {
+                track.advance(seconds, rotation + seconds * layer.spin);
+            }
+        }
     }
 
     /// Move a forecast into the supplied planet-origin frames. The observed
@@ -269,6 +288,7 @@ impl SpacewarsState {
                 center: motion.position,
                 radius,
                 wind_m_s: self.wind_m_s(index),
+                storm_track: self.storm_track(index, motion.angle),
                 center_of_mass,
                 velocity: motion.linear_velocity,
                 spin: motion.angular_velocity,
@@ -283,11 +303,13 @@ impl SurfaceSortieState {
     pub fn enable_seeded_atmospheres(&mut self, seed: u64) {
         self.world.atmospheres = assignments(seed, self.world.planets.len());
         self.world.winds = Box::default();
+        self.world.storms = Box::default();
     }
 
     /// Opt in after seeding air. Alternate circulation between occupied
     /// shells so even a three-planet system has two distinct approaches.
     pub fn enable_seeded_wind(&mut self, seed: u64) {
+        self.world.storms = Box::default();
         let mut rng = seeded_rng(seed ^ WIND_SEED_SALT);
         let mut sign = if random_unit_f32(&mut rng) < 0.5 {
             1
@@ -319,6 +341,7 @@ impl SurfaceSortieState {
     pub fn disable_atmospheres(&mut self) {
         self.world.atmospheres = Box::default();
         self.world.winds = Box::default();
+        self.world.storms = Box::default();
         self.world.drag_cache = DragCache::default();
     }
 

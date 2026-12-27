@@ -749,3 +749,77 @@ fn prevailing_winds_over_lake_and_grass() {
         assert!(pair[0].iter().zip(&pair[1]).filter(|(a, b)| a != b).count() > 500);
     }
 }
+
+/// Same lake from orbit, at the waterline, and along the downwind shore.
+#[test]
+#[ignore = "paired storm replay and optional close-up frame export"]
+fn storm_crosses_a_lake_and_dry_ground() {
+    use engine_common::MatchClimate;
+    use scenario_spacewars::surface_sortie::SurfaceSortieScenario;
+    let out = std::env::var_os("SPACEWARS_STORM_FRAMES").map(std::path::PathBuf::from);
+    if let Some(dir) = &out {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let viewport = Viewport::new(768., 432.);
+    let mut base = SurfaceSortieScenario::init_material_match(18);
+    base.enable_seeded_atmospheres(18);
+    base.enable_seeded_wind(18);
+    base.enable_seeded_planet_water(18);
+    base.enable_water_cycle(MatchClimate::Mild);
+    assert_eq!(base.wet_planet_indices(), [1]);
+    let initial = base.planetary_water_diagnostics().unwrap().total_volume;
+    let mut shots = Vec::new();
+    for name in ["steady", "storm"] {
+        let mut game = base.clone();
+        if name == "storm" {
+            game.enable_seeded_storms(18);
+        }
+        for tick in 0..27 * 60 {
+            if tick % 2 == 0 {
+                for (scene, start, end, angle, offset, height) in [
+                    ("orbit", 5, 23, 1.0, 0., 149.),
+                    ("lake", 11, 24, 0.23, 44.0, 12.),
+                    ("dust", 17, 27, -0.55, 49., 20.),
+                ] {
+                    if !(start * 60..end * 60).contains(&tick) {
+                        continue;
+                    }
+                    let check = tick == (start + end) * 30;
+                    if out.is_none() && !check {
+                        continue;
+                    }
+                    let planet = game.planets()[1];
+                    let up = Vec2::from_radians(planet.wrapper_angle + angle);
+                    let center = planet.position + up * offset;
+                    let camera = Camera2::with_rotation(
+                        RenderPoint::new(center.x, center.y),
+                        height,
+                        Camera2::rotation_for_up(up.x, up.y),
+                    );
+                    let frame = SurfaceSortieScenario::player_frame_with_camera(
+                        &game,
+                        0,
+                        camera,
+                        Some(RenderPoint::new(viewport.width, viewport.height)),
+                    );
+                    let image = raster(&frame, viewport);
+                    if let Some(dir) = &out {
+                        let frame = (tick - start * 60) / 2;
+                        write_png(&dir.join(format!("{scene}-{name}-{frame:04}.png")), &image);
+                    }
+                    if check {
+                        shots.push(image.as_slice().to_vec());
+                    }
+                }
+            }
+            SurfaceSortieScenario::step(&mut game, &[], Duration::from_nanos(16_666_667));
+            assert_eq!(game.tick(), tick + 1);
+            let d = game.planetary_water_diagnostics().unwrap();
+            assert!((initial - d.total_volume).abs() < 1e-6);
+        }
+    }
+    assert_eq!(shots.len(), 6);
+    for (a, b) in shots[..3].iter().zip(&shots[3..]) {
+        assert!(a.iter().zip(b).filter(|(x, y)| x != y).count() > 500);
+    }
+}

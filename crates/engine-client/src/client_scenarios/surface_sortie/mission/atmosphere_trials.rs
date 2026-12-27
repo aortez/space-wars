@@ -11,23 +11,37 @@ const PAIRS: &[(usize, u64)] = &[(0, 7), (1, 11), (2, 42), (3, 2), (4, 0)];
 #[test]
 #[ignore = "paired wind qualification, including the two longer flights"]
 fn paired_wind_matches() {
-    run_pairs(60, PAIRS, true);
-    run_pairs(180, &[(2, 42), (3, 2)], true);
+    run_pairs(60, PAIRS, Trial::Wind);
+    run_pairs(180, &[(2, 42), (3, 2)], Trial::Wind);
 }
 
 #[test]
 #[ignore = "paired atmosphere qualification, five one-minute matches per setting"]
 fn paired_atmosphere_matches() {
-    run_pairs(60, PAIRS, false);
+    run_pairs(60, PAIRS, Trial::Air);
 }
 
 #[test]
 #[ignore = "three-minute runs for the two slower pairings"]
 fn paired_atmosphere_matches_extended() {
-    run_pairs(180, &[(2, 42), (3, 2)], false);
+    run_pairs(180, &[(2, 42), (3, 2)], Trial::Air);
 }
 
-fn run_pairs(seconds: u32, pairs: &[(usize, u64)], wind_trial: bool) {
+#[test]
+#[ignore = "paired steady and stormy flights through the normal host"]
+fn paired_storm_matches() {
+    run_pairs(60, PAIRS, Trial::Storms);
+    run_pairs(180, &[(2, 42), (3, 2)], Trial::Storms);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Trial {
+    Air,
+    Wind,
+    Storms,
+}
+
+fn run_pairs(seconds: u32, pairs: &[(usize, u64)], trial: Trial) {
     let controllers = [RuleBot, PlannerBot, DestinationBot, ValueBot, RecoveryBot];
     for &(i, seed) in pairs {
         for enabled in [false, true] {
@@ -35,8 +49,10 @@ fn run_pairs(seconds: u32, pairs: &[(usize, u64)], wind_trial: bool) {
             settings.spacewars.player_1_controller = controllers[i];
             settings.spacewars.player_2_controller = controllers[(i + 1) % controllers.len()];
             settings.spacewars_match.time_limit_seconds = seconds;
-            settings.spacewars_match.atmospheres = wind_trial || enabled;
-            settings.spacewars_match.wind = wind_trial && enabled;
+            settings.spacewars_match.atmospheres = trial != Trial::Air || enabled;
+            settings.spacewars_match.wind =
+                trial == Trial::Storms || (trial == Trial::Wind && enabled);
+            settings.spacewars_match.storms = trial == Trial::Storms && enabled;
             let mut client = MATCH_REGISTRATION
                 .create(
                     seed,
@@ -98,6 +114,7 @@ fn run_pairs(seconds: u32, pairs: &[(usize, u64)], wind_trial: bool) {
             }
             timings.sort_unstable();
             let state = &host.sortie.state;
+            assert_eq!(state.storms_enabled(), settings.spacewars_match.storms);
             let result = state.match_observation().unwrap();
             let seats = [0, 1].map(|seat| {
                 let t = host.pilots[seat].telemetry();
@@ -125,7 +142,7 @@ fn run_pairs(seconds: u32, pairs: &[(usize, u64)], wind_trial: bool) {
             println!("{}", trace.join(" "));
             assert!(result.reason.is_some());
             assert!(flown.into_iter().all(|departed| departed));
-            if matches!(seed, 7 | 11 | 0) {
+            if matches!(seed, 7 | 11 | 0) || (trial == Trial::Storms && seconds == 180) {
                 assert!(landed.into_iter().all(|arrived| arrived));
             }
         }

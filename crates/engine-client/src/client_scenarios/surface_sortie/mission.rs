@@ -864,6 +864,9 @@ fn create_match_for(
         state.enable_seeded_atmospheres(seed);
         if settings.spacewars_match.wind {
             state.enable_seeded_wind(seed);
+            if settings.spacewars_match.storms {
+                state.enable_seeded_storms(seed);
+            }
         }
     }
     let mut scenario = with_seats(
@@ -1119,6 +1122,11 @@ impl ClientScenario for MaterialMissionClientScenario {
             )
         };
         if !air_line.is_empty() {
+            air_line.push_str(if self.sortie.state.storms_enabled() {
+                "\nmatch_storms=on"
+            } else {
+                "\nmatch_storms=off"
+            });
             let winds = self.sortie.state.planet_winds();
             if winds.is_empty() {
                 air_line.push_str("\nmatch_wind=off");
@@ -2412,6 +2420,15 @@ mod tests {
         );
         settings.material_combat.water = true;
         let mut wet = start(&MATCH_REGISTRATION, &settings);
+        let mut steady = settings.clone();
+        steady.spacewars_match.storms = false;
+        let steady = start(&MATCH_REGISTRATION, &steady);
+        assert!(steady.runtime_diagnostics().contains("match_storms=off"));
+        assert_eq!(match_state(&*steady).planet_winds(), winds);
+        assert_eq!(
+            match_state(&*steady).planets(),
+            match_state(&*wet).planets()
+        );
         assert!(!match_state(&*wet).wet_planet_indices().is_empty());
         assert_eq!(match_state(&*wet).atmosphere_profiles(), profiles);
         for _ in 0..10 {
@@ -2426,6 +2443,7 @@ mod tests {
         let active = wet.runtime_diagnostics();
         assert!(active.contains("match_atmospheres=on"));
         assert!(active.contains("match_wind=on"));
+        assert!(active.contains("match_storms=on"));
         assert!(active.contains(&format!(
                 "planet_wind_m_s={}",
                 winds
@@ -2465,6 +2483,7 @@ mod tests {
         let calm = start(&MATCH_REGISTRATION, &calm);
         assert!(match_state(&*calm).planet_winds().is_empty());
         assert!(calm.runtime_diagnostics().contains("match_wind=off"));
+        assert!(calm.runtime_diagnostics().contains("match_storms=off"));
         assert_eq!(match_state(&*calm).atmosphere_profiles(), profiles);
         assert_eq!(
             match_state(&*calm).planets(),

@@ -202,6 +202,8 @@ fn launcher_navigation_uses_the_public_control_api() {
                 "launcher.settings.match.atmospheres.next",
                 "launcher.settings.match.wind.previous",
                 "launcher.settings.match.wind.next",
+                "launcher.settings.match.storms.previous",
+                "launcher.settings.match.storms.next",
                 "launcher.settings.match.start.previous",
                 "launcher.settings.match.start.next",
                 "launcher.settings.match.plants.previous",

@@ -162,6 +162,7 @@ pub(crate) struct UiInventoryContext {
     pub(crate) match_water: bool,
     pub(crate) match_atmospheres: bool,
     pub(crate) match_wind: bool,
+    pub(crate) match_storms: bool,
     pub(crate) match_plants: bool,
     pub(crate) match_climate: String,
     pub(crate) match_start: String,
@@ -601,6 +602,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.water",
             "launcher.settings.match.atmospheres",
             "launcher.settings.match.wind",
+            "launcher.settings.match.storms",
             "launcher.settings.match.start",
             "launcher.settings.match.plants",
             "launcher.settings.match.climate",
@@ -626,6 +628,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.water",
             "launcher.settings.match.atmospheres",
             "launcher.settings.match.wind",
+            "launcher.settings.match.storms",
             "launcher.settings.match.start",
             "launcher.settings.match.plants",
             "launcher.settings.match.climate",
@@ -645,6 +648,7 @@ pub(crate) fn material_match_setting_ids(seat_count: usize) -> &'static [&'stati
             "launcher.settings.match.water",
             "launcher.settings.match.atmospheres",
             "launcher.settings.match.wind",
+            "launcher.settings.match.storms",
             "launcher.settings.match.start",
             "launcher.settings.match.plants",
             "launcher.settings.match.climate",
@@ -699,6 +703,13 @@ fn launcher_settings_inventory(context: &UiInventoryContext) -> UiInventory {
                     }
                     "launcher.settings.match.wind" => {
                         if context.match_wind {
+                            "On"
+                        } else {
+                            "Off"
+                        }
+                    }
+                    "launcher.settings.match.storms" => {
+                        if context.match_storms {
                             "On"
                         } else {
                             "Off"
@@ -1406,7 +1417,7 @@ mod tests {
     #[test]
     fn settings_inventory_matches_each_scenario() {
         let cases = [
-            ("spacewars", 34, "launcher.settings.match.player-2"),
+            ("spacewars", 36, "launcher.settings.match.player-2"),
             (
                 "spacewars-classic",
                 12,
@@ -1892,6 +1903,8 @@ mod tests {
             assert!(ids.contains(&"launcher.settings.match.atmospheres.previous"));
             assert!(ids.contains(&"launcher.settings.match.wind.next"));
             assert!(ids.contains(&"launcher.settings.match.wind.previous"));
+            assert!(ids.contains(&"launcher.settings.match.storms.next"));
+            assert!(ids.contains(&"launcher.settings.match.storms.previous"));
             assert!(ids.contains(&"launcher.settings.match.start.next"));
             assert!(ids.contains(&"launcher.settings.match.start.previous"));
             assert!(ids.contains(&"launcher.settings.match.plants.previous"));

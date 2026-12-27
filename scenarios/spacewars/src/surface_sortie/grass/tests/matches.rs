@@ -576,4 +576,19 @@ fn wind_flexes_shoot_tips_but_keeps_their_feet_and_plant_state() {
         changed += 1;
     }
     assert!(changed > 0);
+
+    // Freeze the animation phase to isolate the passing gust from normal sway.
+    game.enable_seeded_storms(94);
+    assert_eq!(windy, draw(&game, 0));
+    let planet = game.planets()[primary];
+    let arm = before.position - planet.position;
+    let local = libm::atan2f(arm.y, arm.x) - planet.wrapper_angle;
+    assert!((0..300).any(|second| {
+        game.world.tick = second * 60;
+        game.world
+            .local_storm(primary)
+            .is_some_and(|s| s.gust_at(local).abs() > 1.)
+    }));
+    assert_ne!(windy, draw(&game, 0));
+    assert_eq!(before.tissues, game.grass_observation().unwrap().tissues);
 }

@@ -80,6 +80,7 @@ fn shell(index: u32, profile: Profile, velocity: Vec2) -> Layer {
         center: Vec2::ZERO,
         radius: 40.0,
         wind_m_s: 0.,
+        storm_track: None,
         center_of_mass: Vec2::ZERO,
         velocity,
         spin: 0.0,
@@ -406,4 +407,106 @@ fn one_second_reference_coast_in_uniform_surface_air() {
             "{profile:?} {v:?}"
         );
     }
+}
+
+#[test]
+fn storms_follow_the_planet_and_forecasts_advance_the_same_local_front() {
+    let mut game = SurfaceSortieScenario::init_material_match(18);
+    game.enable_seeded_storms(18);
+    assert!(!game.storms_enabled());
+    game.enable_seeded_atmospheres(18);
+    game.enable_seeded_wind(18);
+    let steady = game.atmosphere_field().unwrap();
+    game.enable_seeded_storms(18);
+    let mut windy = game.atmosphere_field().unwrap();
+    for a in steady.layers() {
+        let p = a.center + Vec2::Y * (a.radius + 10.);
+        assert_eq!(windy.sample(p), steady.sample(p));
+    }
+    let mut found = false;
+    for tick in (0..60 * 160).step_by(10) {
+        game.world.tick = tick;
+        let field = game.atmosphere_field().unwrap();
+        for layer in field.layers() {
+            let i = layer.planet.index();
+            let Some(front) = layer.storm() else { continue };
+            let local = game.world.local_storm(i).unwrap();
+            let angle = local.angle + game.planets()[i].wrapper_angle;
+            assert!((front.gust_at(angle) - local.gust_m_s).abs() < 0.001);
+            let up = Vec2::from_radians(front.angle);
+            let flow = layer.flow_at(up);
+            assert!(flow.abs() <= 12. && flow.signum() == layer.wind_m_s.signum());
+            assert_eq!(layer.flow_at(-up), layer.wind_m_s);
+            assert_eq!(
+                layer.wind_at(layer.center + up * (layer.radius - 1.)),
+                Vec2::ZERO
+            );
+            assert!(front.gust_at(angle + std::f32::consts::PI).abs() < 1e-5);
+            if found || local.gust_m_s.abs() < 4. {
+                continue;
+            }
+            found = true;
+            let p = layer.center + up * (layer.radius + 10.);
+            assert!((layer.wind_at(p).length() - flow.abs()).abs() < 0.001);
+            let future = field
+                .sample_after(p + layer.velocity_at(layer.center) * 0.5, 0.5)
+                .unwrap();
+            windy = field.clone();
+            windy.advance_storms(0.5, 0.);
+            let predicted = windy.sample(p).unwrap();
+            assert!(future.air.velocity.distance_to(predicted.air.velocity) < 0.001);
+        }
+    }
+    assert!(found);
+    game.enable_seeded_wind(18);
+    assert!(!game.storms_enabled());
+    game.enable_seeded_storms(18);
+    game.disable_atmospheres();
+    assert!(!game.storms_enabled());
+}
+
+#[test]
+fn storm_sweeps_a_live_lake_and_a_mid_storm_clone_replays_the_waves() {
+    let mut base = SurfaceSortieScenario::init_material_match(18);
+    base.enable_seeded_atmospheres(18);
+    base.enable_seeded_wind(18);
+    base.enable_seeded_planet_water(18);
+    let mut gust = base.clone();
+    gust.enable_seeded_storms(18);
+    fn pool(game: &SurfaceSortieState) -> &engine_water::planetary::PolarPlanet {
+        &game.world.planetary_water().unwrap().planets()[0]
+    }
+    let initial = pool(&base).total_volume();
+    let dt = Duration::from_nanos(16_666_667);
+    let mut rise = 0_f64;
+    let mut speed = 0_f64;
+    for _ in 0..16 * 60 {
+        for g in [&mut base, &mut gust] {
+            SurfaceSortieScenario::step(g, &[], dt);
+            assert!((g.world.planetary_water().unwrap().total_volume() - initial).abs() < 1e-6);
+        }
+        if gust.tick().is_multiple_of(15) {
+            let a = pool(&base);
+            let b = pool(&gust);
+            for i in 0..a.columns() {
+                if a.depth_at(i) > 0.5 {
+                    rise = rise.max(b.surface_radius_at(i) - a.surface_radius_at(i));
+                    speed = speed.max(b.column_tangential_velocity(i).abs());
+                }
+            }
+        }
+    }
+    eprintln!("storm lake rise {rise:.3} m, peak current {speed:.3} m/s");
+    assert!(rise > 0.05 && rise < 3.);
+    assert!(speed > 0.1);
+    let mut copy = gust.clone();
+    let frame = SurfaceSortieScenario::player_frame(&gust, 0);
+    assert_eq!(frame, SurfaceSortieScenario::player_frame(&gust, 0));
+    for _ in 0..120 {
+        SurfaceSortieScenario::step(&mut gust, &[], dt);
+        SurfaceSortieScenario::step(&mut copy, &[], dt);
+    }
+    assert_eq!(pool(&gust).volumes(), pool(&copy).volumes());
+    assert_eq!(pool(&gust).face_velocities(), pool(&copy).face_velocities());
+    assert_eq!(gust.atmosphere_field(), copy.atmosphere_field());
 }

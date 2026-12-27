@@ -1326,3 +1326,43 @@ fn soil_evaporation_and_transpiration_have_one_finite_source() {
     assert_eq!(w.ledger().vapor_volume, 0.25);
     assert_eq!(w.total_volume(), w.ledger().added);
 }
+
+#[test]
+fn gust_pushes_only_wet_faces_and_waves_settle_without_losing_water() {
+    let mut world = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig::default(),
+        vec![spacewars_planet(Vec2::ZERO, 60.0, 256)],
+    )
+    .unwrap();
+    let dt = 1. / 60.;
+    world.drive_surface_wind(0, dt, |_| 6.).unwrap();
+    assert!(
+        world.planets()[0]
+            .face_velocities()
+            .iter()
+            .all(|&v| v == 0.)
+    );
+    let volume = world.fill_to_surface_radius(0, 63.).unwrap();
+    let gust = |a: f64| (6. * (1. - a.min(TAU - a) / 0.5).max(0.)) as f32;
+    world.drive_surface_wind(0, dt, gust).unwrap();
+    let velocities = world.planets()[0].face_velocities();
+    assert!(velocities[0] > 0. && velocities[0] <= 3. * dt);
+    assert_eq!(velocities[128], 0.);
+    let amplitude = |world: &PlanetaryWaterWorld| {
+        let p = &world.planets()[0];
+        (0..p.columns())
+            .map(|i| (p.surface_radius_at(i) - 63.).abs())
+            .fold(0., f64::max)
+    };
+    for _ in 0..180 {
+        world.drive_surface_wind(0, dt, gust).unwrap();
+        world.step(dt);
+    }
+    let peak = amplitude(&world);
+    assert!(peak > 0.05 && peak < 2., "peak {peak}");
+    for _ in 0..1800 {
+        world.step(dt);
+    }
+    assert!(amplitude(&world) < peak * 0.1);
+    assert!((world.total_volume() - volume).abs() < 1e-6);
+}

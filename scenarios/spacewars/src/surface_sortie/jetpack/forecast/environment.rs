@@ -62,6 +62,7 @@ pub(crate) struct FlightEnvironment {
     origin: Vec2,
     angle: f32,
     planet: usize,
+    storms: bool,
     sources: Vec<Source>,
     air: Option<(AtmosphereField, pilot::AirBody)>,
     pub(super) spin: f32,
@@ -128,7 +129,9 @@ impl FlightEnvironment {
             } else {
                 pilot::AirBody::spaceling()
             };
-            (air.field.clone(), capsule)
+            let mut field = air.field.clone();
+            field.advance_storms(0., -frame.angle);
+            (field, capsule)
         });
         Some(Self {
             air,
@@ -136,6 +139,7 @@ impl FlightEnvironment {
             origin: frame.position,
             angle: frame.angle,
             planet: p.planet.index,
+            storms: state.storms_enabled(),
             sources,
             spin: frame.spin,
         })
@@ -169,6 +173,7 @@ impl FlightEnvironment {
             source.path.advance(ticks, self.origin, self.angle);
         }
         self.planet == new.planet
+            && self.storms == new.storms
             && self.air.is_some() == new.air.is_some()
             && predicted.center().distance_to(shift) <= 0.01
             && (self.spin - new.spin).abs() <= 0.0001
@@ -203,6 +208,9 @@ impl FlightEnvironment {
 
     /// One fixed simulation tick; charged with the forecast's integration step.
     pub(super) fn advance(&mut self) {
+        if let Some((field, _)) = &mut self.air {
+            field.advance_storms(DT, 0.);
+        }
         for source in &mut self.sources {
             source.path.advance(1, self.origin, self.angle);
         }
@@ -229,7 +237,7 @@ impl FlightEnvironment {
         self.sources[self.planet].path.position
     }
     pub(super) fn time_dependent(&self) -> bool {
-        self.sources.len() > 1 || self.sources[self.planet].path.orbit.is_some()
+        self.storms || self.sources.len() > 1 || self.sources[self.planet].path.orbit.is_some()
     }
     pub(super) fn surface_velocity(&self, offset: Vec2) -> Vec2 {
         self.sources[self.planet].path.velocity + Vec2::new(-offset.y, offset.x) * self.spin
