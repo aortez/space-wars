@@ -57,8 +57,8 @@ fn air_lakes_and_climates_have_independent_seed_streams() {
     }
     assert!(wet_thin && dry_thick);
     assert_ne!(
-        climate::assignments(7, 5, Varied),
-        climate::assignments(42, 5, Varied)
+        crate::climate::assignments(7, 5, Varied),
+        crate::climate::assignments(42, 5, Varied)
     );
 }
 

@@ -35,18 +35,22 @@ the [moss](plants.md#moss-in-material-matches-336) can keep growing on
 the moving rock. You can shoot it or crush it with a tank. Claiming a
 planet leaves both plants in place.
 
-With **Plants** on, choose **Options → Climate (next match)**. The default
-**Varied** gives each planet a different climate for that world seed. To
-compare the same ledge across matches, pick one climate for all planets.
-**Mild** offers moderate moisture. **Humid** keeps more water available
-inland. **Arid** makes lake edges especially valuable. **Frost** lets
-plants take up water when the sun warms their patch above freezing.
+**Options → Climate (next match)** affects lakes even with **Plants**
+off. The default **Varied** gives each planet its own climate for that
+world seed. To compare the same beach across matches, pick one climate
+for all planets and use Rematch. Terrain, initial lake levels, air and
+starting plants stay the same.
 
-Changing the climate leaves terrain, lakes, air and starting plants in
-place. On airless planets, plants live on their starting water. Turning
-**Atmospheres** off removes the effect of air on growth. With **Plants**
-off, the game remembers your climate choice for the next planted match.
-See [planetary habitats](plants.md#planetary-habitats-1146) for an example.
+With **Water** and **Atmospheres** on, sunlight warms each lake as the
+planet turns. Watch the shoreline move as [water evaporates](design/water.md#lake-evaporation-1147).
+**Arid** exposes more beach than **Humid**, which also supports growth
+farther inland. **Mild** offers moderate moisture. **Frost** pauses
+evaporation and plant water uptake wherever it is freezing.
+
+On an airless planet, the lake stays liquid and plants live on their
+starting water. Turning **Atmospheres** off stops evaporation and removes
+the effect of air on growth. See [planetary habitats](plants.md#planetary-habitats-1146)
+for an example.
 
 Try opening a crater between a lake and a patch of moss. If water flows
 in, watch the exposed rim. Moss can spread onto the [new shoreline](plants.md#growth-on-a-new-shoreline-1149),

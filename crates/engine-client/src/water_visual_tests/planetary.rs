@@ -400,3 +400,61 @@ fn material_spacewars_seeded_continental_lakes_render_and_respect_water_setting(
             .contains("planetary_water_planets=")
     );
 }
+
+/// Follow a fixed point on the sunward beach of the one lake in seed 18.
+#[test]
+#[ignore = "four simulated minutes per climate for local waterline comparison"]
+fn evaporation_comparison() {
+    use engine_common::MatchClimate;
+    use scenario_spacewars::{atmosphere::Profile, surface_sortie::SurfaceSortieScenario};
+    let output = std::env::var_os("SPACEWARS_EVAPORATION_FRAMES").map(std::path::PathBuf::from);
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut initial = SurfaceSortieScenario::init_material_match(18);
+    initial.enable_seeded_atmospheres(18);
+    assert_eq!(initial.enable_seeded_planet_water(18), 1);
+    assert_eq!(initial.wet_planet_indices(), [1]);
+    assert_eq!(initial.atmosphere_profiles()[1], Profile::Thin);
+    let viewport = Viewport::new(660., 384.);
+    let total = initial.planetary_water_diagnostics().unwrap().total_volume;
+    let mut end = Vec::new();
+    for climate in [MatchClimate::Arid, MatchClimate::Humid] {
+        let mut state = initial.clone();
+        state.enable_lake_evaporation(climate);
+        for second in 0..=240 {
+            for _ in state.tick()..second * 60 {
+                SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+            }
+            assert_eq!(state.tick(), second * 60);
+            let d = state.planetary_water_diagnostics().unwrap();
+            assert!((total - d.total_volume).abs() < 1e-6);
+            let planet = state.planets()[1];
+            let up = Vec2::new(1., 0.).rotate_radians(planet.wrapper_angle + 0.25);
+            let p = planet.position + up * 41.5;
+            let camera = Camera2::with_rotation(
+                RenderPoint::new(p.x, p.y),
+                16.5,
+                Camera2::rotation_for_up(up.x, up.y),
+            );
+            let frame = SurfaceSortieScenario::player_frame_with_camera(
+                &state,
+                0,
+                camera,
+                Some(RenderPoint::new(viewport.width, viewport.height)),
+            );
+            let pixels = raster(&frame, viewport);
+            if let Some(dir) = &output {
+                write_png(&dir.join(format!("{climate:?}-{second:03}.png")), &pixels);
+                println!(
+                    "lake {climate:?} {second} {:.9} {:.9} {:.9}",
+                    d.surface_volume, d.droplet_volume, d.vapor_volume
+                );
+            }
+            if second == 240 {
+                end.push(pixels.as_slice().iter().filter(|p| is_water(**p)).count());
+            }
+        }
+    }
+    assert!(end[0] < end[1], "visible water pixels {end:?}");
+}

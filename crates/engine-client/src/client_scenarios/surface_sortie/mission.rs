@@ -633,6 +633,7 @@ fn with_seats(
         state.set_asteroid_pressure(settings.material_combat.asteroids);
         if settings.material_combat.water && is_material_match_registration(registration.id) {
             state.enable_seeded_planet_water(seed);
+            state.enable_lake_evaporation(settings.spacewars_match.climate);
         }
         if settings.material_combat.loose_dirt {
             state.enable_dirt_mode(settings.material_combat.dirt_mode);
@@ -1066,8 +1067,11 @@ impl ClientScenario for MaterialMissionClientScenario {
                 .planetary_water_diagnostics()
                 .map_or_else(String::new, |d| {
                     format!(
-                        "\nplanetary_water_planets={}\nplanetary_water_volume={:.1}",
-                        d.planets, d.total_volume
+                        concat!(
+                            "\nplanetary_water_planets={}\nplanetary_water_volume={:.1}",
+                            "\nplanetary_water_surface={:.3}\nplanetary_water_droplets={:.3}\nplanetary_water_vapor={:.3}"
+                        ),
+                        d.planets, d.total_volume, d.surface_volume, d.droplet_volume, d.vapor_volume
                     )
                 });
         let mut start_line = if is_material_match_registration(self.registration.id) {
@@ -2171,6 +2175,41 @@ mod tests {
         let client = client.as_any();
         let client = client.downcast_ref::<MaterialMissionClientScenario>();
         &client.unwrap().sortie.state
+    }
+
+    #[test]
+    fn lake_climate_applies_with_plants_off_and_requires_an_atmosphere() {
+        use engine_common::MatchClimate;
+        let run = |climate, air, plants| {
+            let mut settings = Settings::default();
+            settings.spacewars_match.climate = climate;
+            settings.spacewars_match.atmospheres = air;
+            settings.spacewars_match.plants = plants;
+            let mut client = MATCH_REGISTRATION
+                .create(
+                    18,
+                    &settings,
+                    Viewport::new(800., 480.),
+                    ScenarioStartMode::Normal,
+                )
+                .unwrap();
+            assert!(
+                client
+                    .runtime_diagnostics()
+                    .contains("planetary_water_vapor=0.000")
+            );
+            for _ in 0..60 {
+                client.step(&[], Duration::from_nanos(16_666_667));
+            }
+            let state = match_state(&*client);
+            assert_eq!(state.match_planting().is_some(), plants);
+            state.planetary_water_diagnostics().unwrap().vapor_volume
+        };
+        let arid = run(MatchClimate::Arid, true, false);
+        let humid = run(MatchClimate::Humid, true, false);
+        assert!(arid > humid && humid > 0.);
+        assert_eq!(arid, run(MatchClimate::Arid, true, true));
+        assert_eq!(run(MatchClimate::Arid, false, false), 0.);
     }
 
     #[test]
