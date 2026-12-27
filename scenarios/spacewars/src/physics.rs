@@ -1440,6 +1440,29 @@ impl SpacewarsPhysics {
         self.trace_sight(ship_entity(shooter), origin, direction, max_distance)
     }
 
+    /// First-solid entity and hit point along a ship's sight line, ignoring
+    /// only the observing ship itself.
+    pub(crate) fn cast_sight_entity(
+        &self,
+        shooter: usize,
+        origin: Vec2,
+        direction: Vec2,
+        max_distance: f32,
+    ) -> Option<(PhysicsId, Vec2)> {
+        let hit = self.world.cast_ray(
+            origin,
+            direction,
+            RayCastOptions {
+                max_distance,
+                solid: false,
+                include_sensors: false,
+                collision_groups: LASER_GROUPS,
+                exclude_entity: Some(ship_entity(shooter)),
+            },
+        )?;
+        Some((hit.collider.entity, hit.point))
+    }
+
     /// A sight line ignores only the observing body and its assembly.
     pub(super) fn trace_sight(
         &self,

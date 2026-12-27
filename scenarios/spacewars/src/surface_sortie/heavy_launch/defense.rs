@@ -53,7 +53,7 @@ pub(crate) const TURRET_MAX_HEALTH: f32 = 100.0;
 pub(crate) const TURRET_ANCHOR_SECONDS: f32 = 1.0;
 pub(crate) const TURRET_REACH_RANGE: f32 = 1.65;
 pub(crate) const TURRET_BARREL_LENGTH: f32 = 0.90;
-pub(crate) const TURRET_RANGE: f32 = 130.0;
+pub const TURRET_RANGE: f32 = 130.0;
 pub(crate) const TURRET_MUZZLE_SPEED: f32 = 240.0;
 pub(crate) const TURRET_SLEW_RATE: f32 = 4.2;
 /// Maximum barrel deflection from turret local vertical (`±75.6°`), ensuring

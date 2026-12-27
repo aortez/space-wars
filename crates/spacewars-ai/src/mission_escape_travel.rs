@@ -271,7 +271,10 @@ impl MaterialMissionPilot {
                 self.telemetry.goal,
                 MissionGoal::Transfer | MissionGoal::Launch
             )
-            || self.telemetry.reason == Some(keep_out::LEAVING)
+            || matches!(
+                self.telemetry.reason,
+                Some(keep_out::LEAVING | keep_out::LEAVING_TURRET)
+            )
         {
             return;
         }

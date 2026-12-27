@@ -234,9 +234,10 @@ impl MaterialMissionPilot {
                 | MissionGoal::Launch
                 | MissionGoal::Transfer
                 | MissionGoal::Capture => ("a planet to take", false),
-                MissionGoal::Patrol | MissionGoal::Assault | MissionGoal::TankTrip => {
-                    ("flight interrupted", false)
-                }
+                MissionGoal::Patrol
+                | MissionGoal::Assault
+                | MissionGoal::Raid
+                | MissionGoal::TankTrip => ("flight interrupted", false),
             }
         };
         self.end_assault(p.tick, reason, retry_later);
@@ -329,7 +330,7 @@ impl MaterialMissionPilot {
         // side, as near any other tank.
         if reach < KEEP_OUT && !within_ground_band(o) {
             self.telemetry.reason = Some("leaving the defender's reach");
-            return self.leave_reach(o, tank, planet);
+            return self.leave_reach(o, tank.mount, planet);
         }
         let radial = ship - center;
         let outward = radial.normalized();
