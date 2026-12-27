@@ -320,11 +320,36 @@ pub(crate) fn inventory(w: &MainWindow) -> Vec<UiControl> {
     } else {
         ("Latest replay", "Best replay")
     };
+    let active_view = if w.get_duck_split_view() {
+        "split"
+    } else if w.get_training_preview_mode() == 2 {
+        "best"
+    } else {
+        "current"
+    };
+    let active_panel = match w.get_duck_inspect() {
+        0 => "brain-current",
+        1 => "brain-best",
+        _ if w.get_duck_insights() => "insights",
+        _ if w.get_duck_runs_open() => "runs",
+        _ if w.get_duck_steering() => "steer",
+        _ => "replay",
+    };
+    let watched_run = w.get_duck_remote_run_label().to_string();
     let mut controls = vec![
         UiControl::new("training.snapshot", "Training job", false)
             .with_value(w.get_training_snapshot().to_string()),
         UiControl::new("training.status", "Run state", false)
             .with_value(w.get_training_status_code().to_string()),
+        UiControl::new("training.view", "Replay view", false).with_value(active_view),
+        UiControl::new("training.panel", "Training panel", false).with_value(active_panel),
+        UiControl::new("training.watched_run", "Watched run", false).with_value(
+            if watched_run.is_empty() {
+                "local".to_owned()
+            } else {
+                watched_run
+            },
+        ),
         UiControl::new("training.duck.current", first, false).with_value(format!(
             "{} · {}",
             w.get_duck_current_id(),

@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::{
-    ControlFailure, ControlFailureCode, HOST_PAUSE_COMMAND, HostPauseRequest, ProtocolError,
-    UI_ACTIVATE_COMMAND, UI_PRESS_COMMAND, UI_STATE_COMMAND, UiActivateRequest, UiPressRequest,
-    UiScreen, UiState,
+    ControlFailure, ControlFailureCode, HOST_LAUNCH_COMMAND, HOST_PAUSE_COMMAND,
+    HOST_SCENARIOS_COMMAND, HOST_TRAINING_COMMAND, HostLaunchRequest, HostPauseRequest,
+    HostScenariosState, HostTrainingRequest, ProtocolError, UI_ACTIVATE_COMMAND, UI_PRESS_COMMAND,
+    UI_STATE_COMMAND, UiActivateRequest, UiPressRequest, UiScreen, UiState,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -97,6 +98,54 @@ impl ControlClient {
         let payload = request.to_json()?;
         self.parse_ui_state(
             self.request_before(&format!("{HOST_PAUSE_COMMAND}\n{payload}\n"), deadline)?,
+        )
+    }
+
+    pub fn host_scenarios(&self) -> Result<HostScenariosState, ControlClientError> {
+        let json = self.request(&format!("{HOST_SCENARIOS_COMMAND}\n"))?;
+        Ok(HostScenariosState::from_json(&json)?)
+    }
+
+    pub fn host_scenarios_before(
+        &self,
+        deadline: Instant,
+    ) -> Result<HostScenariosState, ControlClientError> {
+        let json = self.request_before(&format!("{HOST_SCENARIOS_COMMAND}\n"), deadline)?;
+        Ok(HostScenariosState::from_json(&json)?)
+    }
+
+    pub fn host_launch(&self, request: &HostLaunchRequest) -> Result<UiState, ControlClientError> {
+        let payload = request.to_json()?;
+        self.parse_ui_state(self.request(&format!("{HOST_LAUNCH_COMMAND}\n{payload}\n"))?)
+    }
+
+    pub fn host_launch_before(
+        &self,
+        request: &HostLaunchRequest,
+        deadline: Instant,
+    ) -> Result<UiState, ControlClientError> {
+        let payload = request.to_json()?;
+        self.parse_ui_state(
+            self.request_before(&format!("{HOST_LAUNCH_COMMAND}\n{payload}\n"), deadline)?,
+        )
+    }
+
+    pub fn host_training(
+        &self,
+        request: &HostTrainingRequest,
+    ) -> Result<UiState, ControlClientError> {
+        let payload = request.to_json()?;
+        self.parse_ui_state(self.request(&format!("{HOST_TRAINING_COMMAND}\n{payload}\n"))?)
+    }
+
+    pub fn host_training_before(
+        &self,
+        request: &HostTrainingRequest,
+        deadline: Instant,
+    ) -> Result<UiState, ControlClientError> {
+        let payload = request.to_json()?;
+        self.parse_ui_state(
+            self.request_before(&format!("{HOST_TRAINING_COMMAND}\n{payload}\n"), deadline)?,
         )
     }
 
