@@ -241,6 +241,27 @@ without weakening game rules:
       (`forward_outpost: true`), so rival bots respect their `148 m` flak
       keep-out zones and can mount `MissionGoal::Raid` strikes to suppress
       them. Standard `Start: Ships` matches remain completely untouched.
+    - *Autonomous AI forward outpost colonization (`MissionGoal::Colonize`):*
+      In Planetary Start, `MissionObservationV1::outpost_opportunities`
+      advertises claimed, uncontested non-homeworld planets with live dry
+      golden `ORE` seams (when the ship carries a Forward Foundry Kit) or
+      existing friendly forward outposts whose hearth is unbolted or whose
+      `DefenseTurret` is missing/unanchored (`needs_service: true`, no kit
+      required). Healthy post-launch orbital bots (`>= 58%` hull, clear of
+      hostile ships within `200 m`, and with no active pre-launch rival launch
+      complex to press first) enter `MissionGoal::Colonize`—prioritizing
+      service/re-fortification of damaged outposts first—fly to the scouted
+      dry bedrock landing spot, touch down gently, settle
+      (`TransferResult::Ready`), and disembark into
+      `ForwardOutpostBuilder::for_colonization`. Using only ordinary surface,
+      grip, tool, mining, and boarding controls, the bot unpacks and bolts the
+      forward `FieldFoundry`, quarries `75 kg` golden `ORE`, smelts and bolts
+      a `130 m` anti-air `DefenseTurret`, walks back (`BoardShip`), re-boards
+      its starship, and lifts back into orbit (displaying live
+      `Outpost · <Stage>` status in the bot HUD and aborting cleanly back to
+      the cockpit if threatened or if the planet is lost). Standard
+      `Start: Ships` matches emit zero `outpost_opportunities` and never
+      activate `MissionGoal::Colonize`.
 
 ## Verified end-to-end results
 

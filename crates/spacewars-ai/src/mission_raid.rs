@@ -344,6 +344,7 @@ impl MaterialMissionPilot {
                 }
                 MissionGoal::Recover | MissionGoal::Blocked => ("recovery required", false),
                 MissionGoal::Repair => ("returning for field repair", true),
+                MissionGoal::Colonize => ("colonizing forward outpost", true),
                 _ => ("raid interrupted", false),
             }
         };

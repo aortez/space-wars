@@ -3,7 +3,8 @@ use engine_core::planning::Work;
 use scenario_spacewars::{
     MAX_SPACEWARS_SEATS, SideId,
     surface_sortie::{
-        FoundryLauncher, FoundryStage, IsruRescueStage, RendezvousStage, ScratchPadStage,
+        ForwardOutpostBuilder, ForwardOutpostStage, FoundryLauncher, FoundryStage, IsruRescueStage,
+        PilotLocation, RendezvousStage, ScratchPadStage,
         live_planning::{FlagSurveyPlanner, LiveObjectivePlanner},
         match_rules::MatchRoster,
     },
@@ -149,6 +150,18 @@ fn foundry_stage_summary(stage: FoundryStage) -> &'static str {
     }
 }
 
+fn forward_outpost_stage_summary(stage: ForwardOutpostStage) -> &'static str {
+    match stage {
+        ForwardOutpostStage::DeployFoundry => "Deploy Foundry",
+        ForwardOutpostStage::MineOre => "Mine Ore",
+        ForwardOutpostStage::HaulOre => "Haul Ore",
+        ForwardOutpostStage::SmeltTurret => "Smelt Turret",
+        ForwardOutpostStage::DeployTurret => "Deploy Turret",
+        ForwardOutpostStage::BoardShip => "Board Ship",
+        ForwardOutpostStage::Done => "Standby",
+    }
+}
+
 pub(crate) const TRAVEL_REGISTRATION: ScenarioRegistration = ScenarioRegistration {
     id: "spacewars-terrain-travel",
     controls_help: "Two-planet playtest: P1 human, P2 mission bot. Both start beside different neutral planets. The bot chooses another unowned planet, takes off, travels there, lands, exits, claims, boards and departs before choosing again. Once both planets are owned it patrols and fights; losing ownership creates a new objective. Ship loss delegates to the same pod and rebuilding controls. Watch its destination and current task. A/Space thrusts or jumps; left/right turns or walks; Down/S brakes; B/X exits or boards. Hold RB/J for swept cruise. RT/LB or E fires the laser aboard and mines on foot; gamepad X or K launches a missile. On foot, right stick aims, Y/T changes cut size, and holding A in the air uses the jetpack. Stand still to claim or rebuild. Settings adjust asteroid arrivals and strength across both planets; Off gives a quiet route trial. Start/Esc pauses; R restarts. This controlled experiment has no match victory screen; pods and spacelings remain invulnerable. Select spacewars-terrain-travel-duel to watch two mission bots.",
@@ -182,6 +195,7 @@ struct MaterialMissionClientScenario {
     sortie: SurfaceSortieClientScenario,
     pilots: Vec<MissionBot>,
     planetary_launchers: [Option<FoundryLauncher>; MAX_SPACEWARS_SEATS],
+    outpost_builders: [Option<ForwardOutpostBuilder>; MAX_SPACEWARS_SEATS],
     recovery_profiles: Vec<MissionRecoveryProfile>,
     bots: [bool; MAX_SPACEWARS_SEATS],
     registration: &'static ScenarioRegistration,
@@ -306,14 +320,34 @@ impl MaterialMissionClientScenario {
         }
         self.bots[seat] = true;
         self.seat_labels[seat] = None;
-        if self.sortie.state.is_planetary_start()
-            && self
+        if self.sortie.state.is_planetary_start() {
+            if self
                 .sortie
                 .state
                 .heavy_launch(seat)
                 .is_some_and(|obs| !obs.boarded && !obs.launch_phase_complete())
-        {
-            self.planetary_launchers[seat] = self.sortie.state.foundry_controller_for(seat);
+            {
+                self.planetary_launchers[seat] = self.sortie.state.foundry_controller_for(seat);
+            } else if self.sortie.state.location(seat) == PilotLocation::OnFoot
+                && let Some(planet) = self
+                    .sortie
+                    .state
+                    .forward_outpost_deploy_observation(seat)
+                    .and_then(|d| d.planet)
+                    .or_else(|| {
+                        let m = self.sortie.state.mission_observation(seat, None);
+                        let p = m.local.combat.recovery.flight.pilot.planet.index;
+                        m.outpost_opportunities
+                            .iter()
+                            .find(|opp| opp.planet == p)
+                            .map(|opp| opp.planet)
+                    })
+            {
+                self.outpost_builders[seat] = self
+                    .sortie
+                    .state
+                    .forward_outpost_controller_for(seat, planet);
+            }
         }
         // Leave any already-sensed tick intact: live planners reject being
         // advanced twice at the same tick, so the bot begins on the next tick.
@@ -342,6 +376,12 @@ impl MaterialMissionClientScenario {
     fn bot_label(&self, seat: usize) -> String {
         if let Some(launcher) = self.planetary_launchers[seat] {
             return format!("Planetary · {}", foundry_stage_summary(launcher.stage()));
+        }
+        if let Some(builder) = self.outpost_builders[seat].as_ref() {
+            return format!(
+                "Outpost · {}",
+                forward_outpost_stage_summary(builder.stage())
+            );
         }
         let mut label = self.pilots[seat].label();
         if let Some(line) = self.learned.as_ref().and_then(|host| host.label(seat)) {
@@ -403,6 +443,31 @@ impl MaterialMissionClientScenario {
                         self.planetary_launchers[seat] = Some(launcher);
                         continue;
                     }
+                }
+            }
+            if self.outpost_builders[seat].is_none()
+                && self.sortie.state.is_planetary_start()
+                && self.pilots[seat].telemetry().goal
+                    == spacewars_ai::mission_pilot::MissionGoal::Colonize
+                && let Some(sortie) = self.pilots[seat].telemetry().colonize
+                && self.sortie.state.location(seat) == PilotLocation::OnFoot
+            {
+                self.outpost_builders[seat] = self
+                    .sortie
+                    .state
+                    .forward_outpost_controller_for(seat, sortie.planet);
+            }
+            if let Some(mut builder) = self.outpost_builders[seat].take()
+                && self.sortie.state.location(seat) == PilotLocation::OnFoot
+                && !builder.is_done()
+            {
+                if let Some(seat_actions) = self.sortie.state.forward_outpost_actions(&mut builder)
+                {
+                    actions.extend(seat_actions);
+                }
+                if !builder.is_done() {
+                    self.outpost_builders[seat] = Some(builder);
+                    continue;
                 }
             }
             let site = self.pilots[seat].site_request();
@@ -688,6 +753,7 @@ fn with_seats(
         sortie,
         bots,
         planetary_launchers,
+        outpost_builders: std::array::from_fn(|_| None),
         registration,
         seed,
         profile: profiling::Profile::default(),
@@ -1193,6 +1259,13 @@ impl ClientScenario for MaterialMissionClientScenario {
                     "\nplanetary_p{}_stage={:?}",
                     seat + 1,
                     launcher.stage()
+                ));
+            }
+            if let Some(builder) = self.outpost_builders[seat].as_ref() {
+                start_line.push_str(&format!(
+                    "\noutpost_p{}_stage={:?}",
+                    seat + 1,
+                    builder.stage()
                 ));
             }
         }
@@ -2950,6 +3023,15 @@ fn planetary_start_setting_and_shortcut_launch_live_match_with_foundry_bot_hando
         host.step(&[], dt);
     }
     assert!(host.planetary_launchers[1].is_none());
+    assert!(host.outpost_builders[1].is_none());
+    assert_eq!(
+        forward_outpost_stage_summary(ForwardOutpostStage::DeployFoundry),
+        "Deploy Foundry"
+    );
+    assert_eq!(
+        forward_outpost_stage_summary(ForwardOutpostStage::BoardShip),
+        "Board Ship"
+    );
     assert!(!host.render_frames(viewport).is_empty());
 
     // The `spacewars-planetary` shortcut launches Planetary Start even when

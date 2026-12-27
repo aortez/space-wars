@@ -282,7 +282,10 @@ fn terrain_surface_along(
     let mut r = top_r;
     while r >= bot_r {
         if let Some(coord) = terrain.field.local_to_cell(local_up * r)
-            && terrain.field.cell(coord).is_some()
+            && terrain
+                .field
+                .cell(coord)
+                .is_some_and(|cell| cell.material != engine_terrain::MaterialId::VOID)
         {
             return Some((r, coord));
         }
@@ -301,7 +304,7 @@ impl SurfaceSortieState {
             return;
         };
         let frame = self.planet_frame(planet_index);
-        let mut already_has_dry_ore_vein = false;
+        let mut existing_seam_local = None;
         if let Some(terrain) = self.world.terrain.planets.get(&planet_index) {
             // Require a genuine wide contiguous dry ORE vein (>= 12 exposed
             // cells across a ~16 m shelf) so even if a planetary Base spawns
@@ -333,12 +336,21 @@ impl SurfaceSortieState {
                     }
                 }
                 if cluster >= 12 {
-                    already_has_dry_ore_vein = true;
+                    let local_up = up.rotate_radians(-frame.angle);
+                    existing_seam_local = Some(libm::atan2f(local_up.y, local_up.x));
                     break;
                 }
             }
         }
-        if already_has_dry_ore_vein {
+        if let Some(local_theta) = existing_seam_local {
+            self.world
+                .terrain
+                .planetary_ore_seams
+                .retain(|(p, _)| *p != planet_index);
+            self.world
+                .terrain
+                .planetary_ore_seams
+                .push((planet_index, local_theta));
             return;
         }
         // Pick the best dry solid shelf around the planet and enrich a natural
@@ -396,7 +408,10 @@ impl SurfaceSortieState {
                 for d in 0..=5usize {
                     let sample = sample_local_up * (hit_r - 0.15 - (d as f32) * 0.65);
                     if let Some(coord) = terrain.field.local_to_cell(sample)
-                        && terrain.field.cell(coord).is_some()
+                        && terrain
+                            .field
+                            .cell(coord)
+                            .is_some_and(|cell| cell.material != engine_terrain::MaterialId::VOID)
                     {
                         vein_coords.push(coord);
                     }
@@ -413,7 +428,213 @@ impl SurfaceSortieState {
                 .field
                 .replace_material(&vein_coords, crate::terrain::ORE);
             planet_terrain.hash = planet_terrain.field.hash();
+            let local_up = pad_up.rotate_radians(-frame.angle);
+            let local_theta = libm::atan2f(local_up.y, local_up.x);
+            self.world
+                .terrain
+                .planetary_ore_seams
+                .retain(|(p, _)| *p != planet_index);
+            self.world
+                .terrain
+                .planetary_ore_seams
+                .push((planet_index, local_theta));
         }
+    }
+
+    /// Honestly scout a dry, gentle-slope bedrock landing spot on `planet`
+    /// right next to either an existing friendly `ForwardOutpost` (for repair
+    /// or turret completion) or the planet's live natural golden `ORE` seam.
+    pub(crate) fn outpost_landing_spot(
+        &self,
+        planet: usize,
+        player: usize,
+    ) -> Option<(Vec2, Vec2)> {
+        let planet_state = self.world.planets.get(planet).copied()?;
+        let terrain = self.world.terrain.planets.get(&planet)?;
+        let frame = self.planet_frame(planet);
+        let world = &self.world.physics.world;
+        let refined_radius = |local_up: Vec2| -> Option<f32> {
+            let (mut lo, _) = terrain_surface_along(terrain, planet_state.radius, local_up)?;
+            let mut hi = lo + 0.45;
+            for _ in 0..4 {
+                let mid = 0.5 * (lo + hi);
+                if terrain
+                    .field
+                    .local_to_cell(local_up * mid)
+                    .and_then(|c| terrain.field.cell(c))
+                    .is_some_and(|cell| cell.material != engine_terrain::MaterialId::VOID)
+                {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            Some(lo)
+        };
+        let base_clear = |pos: Vec2, margin: f32| {
+            self.base(planet)
+                .is_none_or(|b| b.motion.position.distance_to(pos) >= bases::WIDTH * 0.5 + margin)
+        };
+        let spot_ok = |center_up: Vec2, arc_offset: f32, base_margin: f32, max_slope_drop: f32| {
+            let right = Vec2::new(center_up.y, -center_up.x);
+            let sample_up = (center_up * planet_state.radius + right * arc_offset).normalized();
+            let local_up = sample_up.rotate_radians(-frame.angle);
+            let hit_r = refined_radius(local_up)?;
+            let pos = frame.position + sample_up * hit_r;
+            if self.world.is_world_point_wet(planet, pos, 0.35) || !base_clear(pos, base_margin) {
+                return None;
+            }
+            // Verify clear of hostile forward outposts.
+            if self.world.terrain.forward_outposts.iter().any(|o| {
+                o.planet == planet
+                    && !self.world.same_side(o.owner, player)
+                    && world
+                        .motion(o.foundry.hearth.timber.body)
+                        .is_some_and(|m| m.position.distance_to(pos) < 6.0)
+            }) {
+                return None;
+            }
+            let s_right = Vec2::new(sample_up.y, -sample_up.x);
+            let left_up = (sample_up * hit_r - s_right * 1.4).normalized();
+            let right_up = (sample_up * hit_r + s_right * 1.4).normalized();
+            let lr = refined_radius(left_up.rotate_radians(-frame.angle))?;
+            let rr = refined_radius(right_up.rotate_radians(-frame.angle))?;
+            if (lr - hit_r).abs() > max_slope_drop || (rr - hit_r).abs() > max_slope_drop {
+                return None;
+            }
+            // Verify the entire starship footprint, both ±8 m exit hatches, and
+            // ±4 m touchdown margin sit over dry, non-cliff solid ground.
+            for hatch_dx in [-12.5_f32, -9.0, -5.0, 5.0, 9.0, 12.5] {
+                let hatch_up = (sample_up * hit_r + s_right * hatch_dx).normalized();
+                let hatch_r = refined_radius(hatch_up.rotate_radians(-frame.angle))?;
+                let hatch_pos = frame.position + hatch_up * hatch_r;
+                if self.world.is_world_point_wet(planet, hatch_pos, 0.55)
+                    || (hatch_r - hit_r).abs() > 2.2
+                {
+                    return None;
+                }
+            }
+            Some((pos, sample_up))
+        };
+
+        // 1. Existing friendly ForwardOutpost on this planet: land cleanly beside its hearth.
+        if let Some(outpost) = self
+            .world
+            .terrain
+            .forward_outposts
+            .iter()
+            .find(|o| o.planet == planet && self.world.same_side(o.owner, player))
+        {
+            let hearth_pos = world.motion(outpost.foundry.hearth.timber.body)?.position;
+            let hearth_up = (hearth_pos - frame.position).normalized();
+            for offset in [4.5_f32, -4.5, 6.5, -6.5, 8.5, -8.5, 3.2, -3.2] {
+                if let Some(spot) = spot_ok(hearth_up, offset, 3.2, 0.90) {
+                    return Some(spot);
+                }
+            }
+            let right = Vec2::new(hearth_up.y, -hearth_up.x);
+            let fallback_up = (hearth_up * planet_state.radius + right * 4.5).normalized();
+            let hit_r = refined_radius(fallback_up.rotate_radians(-frame.angle))?;
+            return Some((frame.position + fallback_up * hit_r, fallback_up));
+        }
+
+        // 2. Fresh colonization planet: use cached dry golden ORE seam bearing
+        //    (verifying live exposed dry ORE cells remain before committing!).
+        let seam_up = if let Some(&(_, local_theta)) = self
+            .world
+            .terrain
+            .planetary_ore_seams
+            .iter()
+            .find(|(p, _)| *p == planet)
+        {
+            let world_theta = local_theta + frame.angle;
+            Vec2::new(libm::cosf(world_theta), libm::sinf(world_theta))
+        } else {
+            let ore_world = self.nearest_ore_cell_on_planet(planet, frame.position)?;
+            (ore_world - frame.position).normalized()
+        };
+
+        let seam_right = Vec2::new(seam_up.y, -seam_up.x);
+        let mut live_ore_cells = 0usize;
+        for xi in -10_i32..=10_i32 {
+            let x = (xi as f32) * 0.9;
+            let sample_up = (seam_up * planet_state.radius + seam_right * x).normalized();
+            let local_up = sample_up.rotate_radians(-frame.angle);
+            let Some((hit_r, _)) = terrain_surface_along(terrain, planet_state.radius, local_up)
+            else {
+                continue;
+            };
+            let world_pos = frame.position + sample_up * hit_r;
+            if self.world.is_world_point_wet(planet, world_pos, 0.35) {
+                continue;
+            }
+            let has_ore = (0..=3usize).any(|depth| {
+                let sample = local_up * (hit_r - (depth as f32) * 0.45);
+                terrain
+                    .field
+                    .local_to_cell(sample)
+                    .and_then(|c| terrain.field.cell(c))
+                    .is_some_and(|cell| cell.material == crate::terrain::ORE)
+            });
+            if has_ore {
+                live_ore_cells += 1;
+            }
+        }
+        if live_ore_cells < 3 {
+            // Cached seam may have been flooded or mined out; fall back to any
+            // other surviving dry ORE vein on the planet.
+            if let Some(ore_world) = self.nearest_ore_cell_on_planet(planet, frame.position) {
+                let alt_up = (ore_world - frame.position).normalized();
+                for max_slope in [0.85_f32, 1.50] {
+                    for offset in [4.5_f32, -4.5, 7.5, -7.5, 0.0, 11.0, -11.0] {
+                        if let Some(spot) = spot_ok(alt_up, offset, 4.2, max_slope) {
+                            return Some(spot);
+                        }
+                    }
+                }
+            }
+            return None;
+        }
+
+        for max_slope in [0.85_f32, 1.50] {
+            for offset in [
+                5.0_f32, -5.0, 9.0, -9.0, 0.0, 13.0, -13.0, 17.0, -17.0, 22.0, -22.0,
+            ] {
+                if let Some(spot) = spot_ok(seam_up, offset, 4.2, max_slope) {
+                    return Some(spot);
+                }
+            }
+        }
+        None
+    }
+
+    /// Resume or create an autonomous `ForwardOutpostBuilder` for `player` on
+    /// `planet` when `player` is on foot with a live starship parked nearby.
+    pub fn forward_outpost_controller_for(
+        &self,
+        player: usize,
+        planet: usize,
+    ) -> Option<ForwardOutpostBuilder> {
+        if !self.is_planetary_start() || player >= self.pilots.len() {
+            return None;
+        }
+        let pilot = &self.pilots[player];
+        if !pilot.on_foot() {
+            return None;
+        }
+        let ship = self.world.ships.get(pilot.vehicle.0)?;
+        if ship.dead || ship.form != ShipForm::Ship {
+            return None;
+        }
+        Some(ForwardOutpostBuilder::for_colonization(player, planet))
+    }
+
+    /// Compute one 60 Hz ordinary action packet from `ForwardOutpostBuilder`.
+    pub fn forward_outpost_actions(
+        &self,
+        builder: &mut ForwardOutpostBuilder,
+    ) -> Option<Vec<Action>> {
+        builder.actions(self)
     }
 
     /// Nearest friendly anchored `FieldFoundry` hearth position on `planet`
@@ -1418,6 +1639,16 @@ impl SurfaceSortieState {
     }
 }
 
+/// Maximum surface duration (`95 s`) for an autonomous forward outpost build
+/// sortie before returning to the parked starship.
+const MAX_OUTPOST_SURFACE_TICKS: u32 = 95 * 60;
+/// Maximum search duration (`12 s`) to walk near the parked starship looking
+/// for dry clear bedrock before aborting back to the ship.
+const MAX_DEPLOY_SEARCH_TICKS: u16 = 12 * 60;
+/// Close-in hostile starship distance (`130 m`) that triggers an emergency
+/// scramble back to the parked starship while an outpost turret is not yet armed.
+const EMERGENCY_HOSTILE_RANGE: f32 = 130.0;
+
 /// Canonical autonomous stages for establishing and arming a forward Field
 /// Foundry outpost on a claimed planet using ordinary controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1428,20 +1659,32 @@ pub enum ForwardOutpostStage {
     HaulOre,
     SmeltTurret,
     DeployTurret,
+    BoardShip,
     Done,
 }
 
 /// Physically honest surface controller that drives a spaceling on foot on a
 /// claimed planet beside its landed starship to deploy a Forward Field
 /// Foundry, mine natural golden `ORE`, smelt a `130 m` `DefenseTurret`, carry
-/// it onto solid bedrock, and bolt its `HULL` anchor.
+/// it onto solid bedrock, bolt its `HULL` anchor, and (when configured via
+/// [`ForwardOutpostBuilder::for_colonization`]) walk back and re-board its
+/// starship.
 #[derive(Debug, Clone)]
 pub struct ForwardOutpostBuilder {
     pub player: usize,
     pub planet: usize,
     pub stage: ForwardOutpostStage,
+    reboard_when_done: bool,
+    aborting: bool,
+    elapsed_ticks: u32,
+    ungrounded_ticks: u16,
+    deploy_search_ticks: u16,
+    search_dir: f32,
     toggle_cooldown: u8,
+    recipe_cycle_cooldown: u8,
     hop_ticks: u8,
+    carry: Option<engine_rapier::spaceling::jetpack::Carry>,
+    carry_settled_ticks: u8,
     stuck_ticks: u16,
     last_x: f32,
     mine_stall_ticks: u16,
@@ -1450,13 +1693,24 @@ pub struct ForwardOutpostBuilder {
 }
 
 impl ForwardOutpostBuilder {
+    /// Construct a surface outpost builder that finishes on foot once the
+    /// `DefenseTurret` is bedrock-anchored (suitable for on-foot inspection).
     pub fn new(player: usize, planet: usize) -> Self {
         Self {
             player,
             planet,
             stage: ForwardOutpostStage::DeployFoundry,
+            reboard_when_done: false,
+            aborting: false,
+            elapsed_ticks: 0,
+            ungrounded_ticks: 0,
+            deploy_search_ticks: 0,
+            search_dir: 1.0,
             toggle_cooldown: 0,
+            recipe_cycle_cooldown: 0,
             hop_ticks: 0,
+            carry: None,
+            carry_settled_ticks: 0,
             stuck_ticks: 0,
             last_x: 0.0,
             mine_stall_ticks: 0,
@@ -1465,12 +1719,218 @@ impl ForwardOutpostBuilder {
         }
     }
 
+    /// Construct a full autonomous colonization builder for orbital bots:
+    /// after fortifying the outpost (or on threat/abort), walks back to the
+    /// parked starship and taps `interact_held` to re-board cleanly.
+    pub fn for_colonization(player: usize, planet: usize) -> Self {
+        Self::new(player, planet).with_reboard(true)
+    }
+
+    pub fn with_reboard(mut self, reboard: bool) -> Self {
+        self.reboard_when_done = reboard;
+        self
+    }
+
     pub fn stage(&self) -> ForwardOutpostStage {
         self.stage
     }
 
     pub fn is_done(&self) -> bool {
         self.stage == ForwardOutpostStage::Done
+    }
+
+    /// Compute one 60 Hz ordinary action packet using the same movement,
+    /// grip, tool, mining, recipe-cycle, and boarding controls a human uses.
+    pub fn actions(&mut self, state: &SurfaceSortieState) -> Option<Vec<Action>> {
+        let pilot = state.pilots.get(self.player)?;
+        let owner = pilot.owner;
+        let pack = |action: SurfaceSortieAction, tool: bool, mine: SurfaceMiningAction| {
+            let mut out = action.with_launch(owner, tool, false).to_vec();
+            out.push(mine.encode(owner));
+            out
+        };
+        if !pilot.controls_armed {
+            return Some(pack(
+                SurfaceSortieAction::default(),
+                false,
+                SurfaceMiningAction::default(),
+            ));
+        }
+        let (action, fasten, mining) = self.step(state);
+        Some(pack(action, fasten, mining))
+    }
+
+    /// Drive an active multi-tick jetpack ledge hop: tick 0 taps jump to leave
+    /// the ground, ticks 1..=5 coast so `engine-rapier`'s `jetpack.armed` latch
+    /// engages cleanly, and the remaining ticks fire jetpack lift first
+    /// vertically and then gliding in `dir`.
+    fn step_jetpack_hop(&mut self, dir: f32, total: u8) -> SurfaceSortieAction {
+        let mut action = SurfaceSortieAction::default();
+        let rem = self.hop_ticks;
+        let elapsed = total.saturating_sub(rem);
+        self.hop_ticks = rem.saturating_sub(1);
+        if elapsed == 0 {
+            action.primary_held = true;
+            action.horizontal = 0.0;
+        } else if elapsed <= 5 {
+            action.primary_held = false;
+            action.horizontal = 0.0;
+        } else {
+            action.primary_held = true;
+            action.horizontal = if elapsed <= 10 { 0.0 } else { dir };
+        }
+        action
+    }
+
+    fn walk_and_board_ship(
+        &mut self,
+        state: &SurfaceSortieState,
+        suit: &engine_rapier::spaceling::SpacelingSnapshot,
+        frame: motion::SurfaceFrame,
+        suit_up: Vec2,
+        held_entity: Option<PhysicsId>,
+    ) -> (SurfaceSortieAction, bool, SurfaceMiningAction) {
+        let mut action = SurfaceSortieAction::default();
+        self.stage = ForwardOutpostStage::BoardShip;
+        if held_entity.is_some() {
+            if self.toggle_cooldown == 0 {
+                action.brake_held = true;
+                self.toggle_cooldown = 10;
+            }
+            return (action, false, SurfaceMiningAction::default());
+        }
+        let Some(pilot) = state.pilots.get(self.player) else {
+            self.stage = ForwardOutpostStage::Done;
+            return (action, false, SurfaceMiningAction::default());
+        };
+        let Some(ship) = state.world.ships.get(pilot.vehicle.0) else {
+            self.stage = ForwardOutpostStage::Done;
+            return (action, false, SurfaceMiningAction::default());
+        };
+        if ship.dead || ship.form != ShipForm::Ship {
+            self.stage = ForwardOutpostStage::Done;
+            return (action, false, SurfaceMiningAction::default());
+        }
+        if state.ship_readiness(self.player) == TransferResult::Ready {
+            if self.toggle_cooldown == 0 {
+                action.interact_held = true;
+                self.toggle_cooldown = 14;
+            }
+            return (action, false, SurfaceMiningAction::default());
+        }
+        // Target the nearest clear boarding hatch entrance reported by
+        // `boarding_access` (the exact spot `ship_readiness` checks), falling
+        // back to the ship's live Rapier body position.
+        let ship_pos = state
+            .world
+            .physics
+            .world
+            .motion(state.world.physics.ship_body(pilot.vehicle.0))
+            .map_or(ship.position + SHIP_PIVOT, |m| m.position);
+        let target_pos = state
+            .boarding_access(self.player)
+            .into_iter()
+            .flatten()
+            .map(|(pt, _)| pt)
+            .min_by(|a, b| {
+                a.distance_to(suit.motion.position)
+                    .total_cmp(&b.distance_to(suit.motion.position))
+            })
+            .unwrap_or(ship_pos);
+
+        // Once inside the hatch boarding circle on planet ground, hold still so
+        // relative speed settles below `SETTLED_SPEED` and `ship_readiness`
+        // flips to `Ready`.
+        let ship_body_id = state.world.physics.ship_body(pilot.vehicle.0).entity;
+        let on_ship = suit
+            .support
+            .is_some_and(|s| s.collider.entity == ship_body_id);
+        let on_planet = suit.support.is_some_and(|s| {
+            physics::is_planet_surface_support(s.collider, state.pilots[self.player].planet)
+        });
+        if on_planet && suit.motion.position.distance_to(target_pos) <= BOARDING_RANGE * 0.85 {
+            self.hop_ticks = 0;
+            self.stuck_ticks = 0;
+            return (action, false, SurfaceMiningAction::default());
+        }
+
+        let target_up = (target_pos - frame.position).normalized();
+        let radius = (target_pos - frame.position).length().max(12.0);
+        let arc_angle = libm::atan2f(
+            suit_up.x * target_up.y - suit_up.y * target_up.x,
+            suit_up.dot(target_up),
+        );
+        // Clockwise (+suit_right) is negative CCW angle.
+        let dx = -arc_angle * radius;
+        if on_ship {
+            // Step cleanly off the starship hull toward the nearest hatch side.
+            action.horizontal = if dx.abs() > 0.05 {
+                dx.signum() * 0.85
+            } else {
+                0.85
+            };
+            return (action, false, SurfaceMiningAction::default());
+        }
+        if dx.abs() > 0.25 {
+            // Proportional slowdown as we near the hatch so the pilot walks
+            // smoothly into the 3 m boarding envelope without overshooting.
+            action.horizontal = (dx * 0.45).clamp(-0.90, 0.90);
+        }
+        let jetpack_charge = pilot
+            .body()
+            .and_then(|b| b.jetpack())
+            .map_or(1.0, |j| j.charge);
+        if self.hop_ticks > 0 {
+            if suit.motion.position.distance_to(target_pos) <= BOARDING_RANGE {
+                self.hop_ticks = 0;
+                action.horizontal = 0.0;
+                return (action, false, SurfaceMiningAction::default());
+            }
+            action.primary_held = true;
+            action.horizontal = if self.hop_ticks > 12 {
+                0.0
+            } else {
+                dx.signum() * 0.65
+            };
+            self.hop_ticks -= 1;
+            return (action, false, SurfaceMiningAction::default());
+        }
+        if (dx - self.last_x).abs() < 0.01 {
+            self.stuck_ticks = self.stuck_ticks.saturating_add(1);
+        } else {
+            self.stuck_ticks = 0;
+        }
+        self.last_x = dx;
+        // If floating in shoreline water OR wedged in a concave mine pit where
+        // boots lose flat ground support (`!suit.grounded()` while stationary
+        // near surface level), pulse a brief controlled jetpack lift to climb
+        // out cleanly toward the ship hatch.
+        if !suit.grounded() {
+            self.ungrounded_ticks = self.ungrounded_ticks.saturating_add(1);
+            let suit_r = (suit.motion.position - frame.position).length();
+            let in_water = state.world.is_point_submerged(suit.motion.position)
+                || state
+                    .world
+                    .is_world_point_wet(self.planet, suit.motion.position, 1.2);
+            if self.ungrounded_ticks > 25
+                && (in_water || self.stuck_ticks > 16)
+                && suit_r < radius + 3.0
+                && jetpack_charge >= 0.25
+            {
+                action.horizontal = dx.signum() * 0.85;
+                action.primary_held = self.ungrounded_ticks % 30 < 8;
+            }
+            return (action, false, SurfaceMiningAction::default());
+        }
+        self.ungrounded_ticks = 0;
+        let stuck_limit = if dx.abs() < 3.5 { 36 } else { 18 };
+        if self.stuck_ticks > stuck_limit && jetpack_charge >= 0.45 {
+            self.hop_ticks = 18;
+            self.stuck_ticks = 0;
+            action.primary_held = true;
+            action.horizontal = 0.0;
+        }
+        (action, false, SurfaceMiningAction::default())
     }
 
     /// Returns `(movement_action, fasten_wing_held, mining_action)` using
@@ -1482,17 +1942,86 @@ impl ForwardOutpostBuilder {
         let mut action = SurfaceSortieAction::default();
         let mut fasten_held = false;
         let mut mining = SurfaceMiningAction::default();
+        self.elapsed_ticks = self.elapsed_ticks.saturating_add(1);
         self.toggle_cooldown = self.toggle_cooldown.saturating_sub(1);
+        self.recipe_cycle_cooldown = self.recipe_cycle_cooldown.saturating_sub(1);
+
+        let Some(pilot) = state.pilots.get(self.player) else {
+            self.stage = ForwardOutpostStage::Done;
+            return (action, fasten_held, mining);
+        };
+        if pilot.aboard_ship() {
+            self.stage = ForwardOutpostStage::Done;
+            return (action, fasten_held, mining);
+        }
+        if self.reboard_when_done {
+            let ship_alive = state
+                .world
+                .ships
+                .get(pilot.vehicle.0)
+                .is_some_and(|s| !s.dead && s.form == ShipForm::Ship);
+            if !ship_alive {
+                self.stage = ForwardOutpostStage::Done;
+                return (action, fasten_held, mining);
+            }
+        }
         let Some(suit) = state.spaceling_snapshot(self.player) else {
             return (action, fasten_held, mining);
         };
+        if suit.needs_get_up() {
+            self.hop_ticks = 0;
+            self.carry = None;
+            self.carry_settled_ticks = 0;
+            action.primary_held = self.elapsed_ticks % 18 < 6;
+            return (action, fasten_held, mining);
+        }
+
         let frame = state.planet_frame(self.planet);
         let suit_up = (suit.motion.position - frame.position).normalized();
         let suit_right = Vec2::new(suit_up.y, -suit_up.x);
-        let held_entity = state.pilots[self.player]
+        let jetpack_charge = pilot
+            .body()
+            .and_then(|b| b.jetpack())
+            .map_or(1.0, |j| j.charge);
+        let held_entity = pilot
             .body()
             .and_then(|b| b.grip(&state.world.physics.world))
             .map(|g| g.collider.entity);
+
+        // If perched atop our own parked starship hull/wing during any surface
+        // stage, step cleanly off onto surrounding planet bedrock first.
+        let ship_body_id = state.world.physics.ship_body(pilot.vehicle.0).entity;
+        if suit
+            .support
+            .is_some_and(|s| s.collider.entity == ship_body_id)
+        {
+            let ship_pos = state
+                .world
+                .physics
+                .world
+                .motion(state.world.physics.ship_body(pilot.vehicle.0))
+                .map_or_else(
+                    || {
+                        state
+                            .world
+                            .ships
+                            .get(pilot.vehicle.0)
+                            .map_or(suit.motion.position, |s| s.position + SHIP_PIVOT)
+                    },
+                    |m| m.position,
+                );
+            let ship_up = (ship_pos - frame.position).normalized();
+            let arc_from_ship = -libm::atan2f(
+                ship_up.x * suit_up.y - ship_up.y * suit_up.x,
+                ship_up.dot(suit_up),
+            );
+            action.horizontal = if arc_from_ship.abs() > 0.002 {
+                arc_from_ship.signum() * 0.85
+            } else {
+                self.search_dir * 0.85
+            };
+            return (action, fasten_held, mining);
+        }
 
         // Locate friendly ForwardOutpost on `self.planet`, if already deployed.
         let outpost = state
@@ -1502,15 +2031,165 @@ impl ForwardOutpostBuilder {
             .iter()
             .find(|o| o.planet == self.planet && state.world.same_side(o.owner, self.player));
 
+        // Autonomous safety/abort checks when flying a full colonization sortie.
+        if self.reboard_when_done {
+            let claim_lost = state
+                .claim_observation(self.planet, self.player)
+                .is_none_or(|c| {
+                    !c.owner
+                        .is_some_and(|o| state.world.same_side(o.index(), self.player))
+                });
+            let turret_armed = outpost.is_some_and(|o| {
+                o.turret
+                    .as_ref()
+                    .is_some_and(|t| t.anchored(&state.world.physics.world))
+            });
+            let close_hostile = !turret_armed
+                && state.pilots.iter().enumerate().any(|(seat, other)| {
+                    seat != self.player
+                        && !state.world.same_side(seat, self.player)
+                        && other.aboard_ship()
+                        && state.world.ships.get(other.vehicle.0).is_some_and(|s| {
+                            !s.dead
+                                && (s.position + SHIP_PIVOT).distance_to(suit.motion.position)
+                                    < EMERGENCY_HOSTILE_RANGE
+                        })
+                });
+            if self.aborting
+                || claim_lost
+                || close_hostile
+                || self.elapsed_ticks >= MAX_OUTPOST_SURFACE_TICKS
+            {
+                self.aborting = true;
+                return self.walk_and_board_ship(state, &suit, frame, suit_up, held_entity);
+            }
+        }
+
         let Some(outpost) = outpost else {
             self.stage = ForwardOutpostStage::DeployFoundry;
+            let ship_body_id = state.world.physics.ship_body(pilot.vehicle.0).entity;
+            let ship_pos = state
+                .world
+                .physics
+                .world
+                .motion(state.world.physics.ship_body(pilot.vehicle.0))
+                .map_or_else(
+                    || {
+                        state
+                            .world
+                            .ships
+                            .get(pilot.vehicle.0)
+                            .map_or(suit.motion.position, |s| s.position + SHIP_PIVOT)
+                    },
+                    |m| m.position,
+                );
+            let ship_up = (ship_pos - frame.position).normalized();
+            let ship_radius = (ship_pos - frame.position).length().max(12.0);
+            let arc_from_ship = -libm::atan2f(
+                ship_up.x * suit_up.y - ship_up.y * suit_up.x,
+                ship_up.dot(suit_up),
+            ) * ship_radius;
+
+            // If perched atop our own parked starship hull/wing, step cleanly
+            // off onto surrounding planet bedrock (away from the hull center).
+            if suit
+                .support
+                .is_some_and(|s| s.collider.entity == ship_body_id)
+            {
+                let off_dir = if arc_from_ship.abs() > 0.1 {
+                    arc_from_ship.signum()
+                } else {
+                    self.search_dir
+                };
+                action.horizontal = off_dir * 0.85;
+                return (action, fasten_held, mining);
+            }
+
+            if !suit.grounded() {
+                self.ungrounded_ticks = self.ungrounded_ticks.saturating_add(1);
+                // Let gravity pull the spaceling cleanly onto bedrock after
+                // stepping out of the hatch. Only pulse a tiny hop if physically
+                // floating in water (`is_point_submerged`) and still low.
+                let suit_r = (suit.motion.position - frame.position).length();
+                if self.ungrounded_ticks > 25
+                    && (state.world.is_point_submerged(suit.motion.position)
+                        || state
+                            .world
+                            .is_world_point_wet(self.planet, suit.motion.position, 1.2))
+                    && suit_r < ship_radius + 2.5
+                {
+                    let dir = if arc_from_ship.abs() > 7.0 {
+                        -arc_from_ship.signum()
+                    } else {
+                        self.search_dir
+                    };
+                    action.horizontal = dir * 0.85;
+                    action.primary_held = self.ungrounded_ticks % 36 < 6;
+                }
+                return (action, fasten_held, mining);
+            }
+            self.ungrounded_ticks = 0;
             if let Some(deploy) = state.forward_outpost_deploy_observation(self.player) {
                 if deploy.can_deploy {
+                    self.deploy_search_ticks = 0;
                     fasten_held = true;
                 } else if deploy.kit_loaded {
-                    // Step slightly along surface to clear any base/water/slope.
-                    action.horizontal = 0.7;
+                    self.deploy_search_ticks = self.deploy_search_ticks.saturating_add(1);
+                    if self.reboard_when_done && self.deploy_search_ticks >= MAX_DEPLOY_SEARCH_TICKS
+                    {
+                        self.aborting = true;
+                        return self.walk_and_board_ship(state, &suit, frame, suit_up, held_entity);
+                    }
+                    // If only waiting to settle still (`relative_speed > 0.30`), hold still!
+                    if deploy.blocked_reason == Some("stand still to deploy")
+                        || deploy.blocked_reason == Some("stand upright to deploy")
+                    {
+                        return (action, fasten_held, mining);
+                    }
+                    // Sweep cleanly within ±11 m of the parked starship so we
+                    // clear any base/water/slope without leaving deploy range.
+                    if arc_from_ship > 10.5 {
+                        self.search_dir = -1.0;
+                    } else if arc_from_ship < -10.5 {
+                        self.search_dir = 1.0;
+                    }
+                    if (arc_from_ship - self.last_x).abs() < 0.01 {
+                        self.stuck_ticks = self.stuck_ticks.saturating_add(1);
+                    } else {
+                        self.stuck_ticks = 0;
+                    }
+                    self.last_x = arc_from_ship;
+                    if self.stuck_ticks > 16 {
+                        action.primary_held = true;
+                        if self.stuck_ticks > 48 {
+                            self.stuck_ticks = 0;
+                            self.search_dir = -self.search_dir;
+                        }
+                    }
+                    action.horizontal = self.search_dir * 0.75;
+                } else if self.reboard_when_done {
+                    self.aborting = true;
+                    return self.walk_and_board_ship(state, &suit, frame, suit_up, held_entity);
                 }
+            } else {
+                // `forward_outpost_deploy_observation` is briefly None while
+                // the spaceling steps off the ship hull onto planet ground;
+                // steer back inside `OUTPOST_SHIP_RANGE` if too far, otherwise
+                // step slightly clear of the ship hull.
+                self.deploy_search_ticks = self.deploy_search_ticks.saturating_add(1);
+                if self.reboard_when_done
+                    && (!pilot.outpost_kit_loaded
+                        || self.deploy_search_ticks >= MAX_DEPLOY_SEARCH_TICKS)
+                {
+                    self.aborting = true;
+                    return self.walk_and_board_ship(state, &suit, frame, suit_up, held_entity);
+                }
+                let dir = if arc_from_ship.abs() > 12.0 {
+                    -arc_from_ship.signum()
+                } else {
+                    self.search_dir
+                };
+                action.horizontal = dir * 0.65;
             }
             return (action, fasten_held, mining);
         };
@@ -1525,12 +2204,27 @@ impl ForwardOutpostBuilder {
         // Re-anchor hearth if cratered.
         if !outpost.foundry.anchored(world) {
             self.stage = ForwardOutpostStage::DeployFoundry;
-            let dx = (hearth_pos - suit.motion.position).dot(suit_right);
+            let h_up = (hearth_pos - frame.position).normalized();
+            let arc_dx = -libm::atan2f(suit_up.x * h_up.y - suit_up.y * h_up.x, suit_up.dot(h_up))
+                * outpost.surface_radius;
+            let dist = suit.motion.position.distance_to(hearth_pos);
             if held_entity.is_some() && self.toggle_cooldown == 0 {
                 action.brake_held = true;
                 self.toggle_cooldown = 8;
-            } else if dx.abs() > 0.9 {
-                action.horizontal = dx.signum() * 0.85;
+            } else if dist > 1.55 || arc_dx.abs() > 0.95 {
+                action.horizontal = arc_dx.signum() * 0.85;
+                if (arc_dx - self.last_x).abs() < 0.01 {
+                    self.stuck_ticks = self.stuck_ticks.saturating_add(1);
+                } else {
+                    self.stuck_ticks = 0;
+                }
+                self.last_x = arc_dx;
+                if self.stuck_ticks > 15 {
+                    action.primary_held = true;
+                    if self.stuck_ticks > 50 {
+                        self.stuck_ticks = 0;
+                    }
+                }
             } else {
                 fasten_held = true;
             }
@@ -1540,6 +2234,9 @@ impl ForwardOutpostBuilder {
         // Check turret status.
         if let Some(turret) = outpost.turret.as_ref() {
             if turret.anchored(world) {
+                if self.reboard_when_done {
+                    return self.walk_and_board_ship(state, &suit, frame, suit_up, held_entity);
+                }
                 self.stage = ForwardOutpostStage::Done;
                 if held_entity.is_some() && self.toggle_cooldown == 0 {
                     action.brake_held = true;
@@ -1605,8 +2302,12 @@ impl ForwardOutpostBuilder {
                 )
                 .is_some();
             if bedrock_ok {
-                if t_dist > 1.25 {
+                if t_dist > defense::TURRET_REACH_RANGE - 0.10 {
                     let dx = (t_pose.position - suit.motion.position).dot(suit_right);
+                    if self.hop_ticks > 0 {
+                        action = self.step_jetpack_hop(dx.signum() * 0.70, 22);
+                        return (action, fasten_held, mining);
+                    }
                     action.horizontal = dx.signum() * 0.85;
                     if (dx - self.last_x).abs() < 0.01 {
                         self.stuck_ticks = self.stuck_ticks.saturating_add(1);
@@ -1614,13 +2315,13 @@ impl ForwardOutpostBuilder {
                         self.stuck_ticks = 0;
                     }
                     self.last_x = dx;
-                    if self.stuck_ticks > 14 {
-                        action.primary_held = true;
-                        if self.stuck_ticks > 32 {
-                            self.stuck_ticks = 0;
-                        }
+                    if self.stuck_ticks > 14 && suit.grounded() && jetpack_charge >= 0.45 {
+                        self.hop_ticks = 22;
+                        self.stuck_ticks = 0;
+                        action = self.step_jetpack_hop(dx.signum() * 0.70, 22);
                     }
                 } else {
+                    self.hop_ticks = 0;
                     fasten_held = true;
                 }
                 return (action, fasten_held, mining);
@@ -1670,6 +2371,20 @@ impl ForwardOutpostBuilder {
                 }
                 return (action, fasten_held, mining);
             }
+            let dist = suit.motion.position.distance_to(hearth_pos);
+            let along = (suit.motion.position - hearth_pos).dot(suit_right);
+            // If someone previously cycled this forward outpost to a different
+            // recipe, cycle it back to DefenseTurret via the ordinary recipe key.
+            if outpost.active_recipe(world, false) != Some(FoundryRecipe::DefenseTurret) {
+                if dist > 1.75 {
+                    let dx = (hearth_pos - suit.motion.position).dot(suit_right);
+                    action.horizontal = dx.signum() * 0.85;
+                } else if self.recipe_cycle_cooldown == 0 {
+                    mining.cycle = true;
+                    self.recipe_cycle_cooldown = 10;
+                }
+                return (action, fasten_held, mining);
+            }
             let (pad_origin, _, _) = outpost.pad_pose(frame);
             let bed_clear = FieldFoundry::casting_bed_clear(
                 world,
@@ -1681,19 +2396,36 @@ impl ForwardOutpostBuilder {
                 pad_right,
                 Vec2::ZERO,
             );
-            let dist = suit.motion.position.distance_to(hearth_pos);
-            let along = (suit.motion.position - hearth_pos).dot(suit_right);
-            if dist > 1.75 {
+            let reach = super::super::foundry::FOUNDRY_REACH_RANGE - 0.05;
+            if dist > reach {
                 let dx = (hearth_pos - suit.motion.position).dot(suit_right);
+                if self.hop_ticks > 0 {
+                    action = self.step_jetpack_hop(dx.signum() * 0.70, 20);
+                    return (action, fasten_held, mining);
+                }
                 action.horizontal = dx.signum() * 0.85;
-            } else if !bed_clear || along.abs() < 0.95 {
+                if (dx - self.last_x).abs() < 0.01 {
+                    self.stuck_ticks = self.stuck_ticks.saturating_add(1);
+                } else {
+                    self.stuck_ticks = 0;
+                }
+                self.last_x = dx;
+                if self.stuck_ticks > 15 && suit.grounded() && jetpack_charge >= 0.45 {
+                    self.hop_ticks = 20;
+                    self.stuck_ticks = 0;
+                    action = self.step_jetpack_hop(dx.signum() * 0.70, 20);
+                }
+            } else if !bed_clear {
                 let away = if along.abs() > 0.05 {
                     along.signum()
                 } else {
                     -outpost.turret_offset_x.signum()
                 };
                 action.horizontal = away * 0.85;
-            } else {
+            } else if outpost.foundry.smelt_elapsed > 0.0 || jetpack_charge >= 0.65 {
+                // Ensure the suit's unified energy pool has enough charge to
+                // finish the full 1.5 s induction pour without hitting the
+                // low-energy cutoff and resetting in a 1-tick sawtooth loop.
                 fasten_held = true;
             }
             return (action, fasten_held, mining);
@@ -1711,6 +2443,8 @@ impl ForwardOutpostBuilder {
                 .is_some_and(|s| s.collider.entity == boulder_id);
             if held_entity == Some(boulder_id) {
                 if standing_on_boulder {
+                    self.carry = None;
+                    self.carry_settled_ticks = 0;
                     if self.toggle_cooldown == 0 {
                         action.brake_held = true;
                         self.toggle_cooldown = 12;
@@ -1726,35 +2460,59 @@ impl ForwardOutpostBuilder {
                 let along_hearth = (b_pos - hearth_pos).dot(pad_right).abs();
                 let dist_hopper = b_pos.distance_to(hopper);
                 if dist_hopper <= 0.85 && along_hearth <= 0.65 {
+                    self.hop_ticks = 0;
+                    self.carry = None;
+                    self.carry_settled_ticks = 0;
                     if self.toggle_cooldown == 0 {
                         action.brake_held = true;
                         self.toggle_cooldown = 12;
                     }
-                } else {
-                    let alt_needed = (hopper - b_pos).dot(suit_up) > 0.08;
-                    if (alt_needed || to_hopper.abs() > 0.75)
-                        && suit.grounded()
-                        && self.hop_ticks == 0
-                    {
-                        self.hop_ticks = 42;
-                    }
-                    if self.hop_ticks > 0 {
-                        action.primary_held = true;
-                        // Lift cleanly vertically for the first 10 ticks so the
-                        // 75 kg boulder clears the 20 cm steel hearth lip.
-                        action.horizontal = if self.hop_ticks > 32 {
-                            0.0
-                        } else {
-                            to_hopper.signum() * 0.9
-                        };
-                        self.hop_ticks -= 1;
+                } else if let Some(pack) = pilot.body().and_then(|b| b.jetpack()) {
+                    // Use canonical `engine_rapier::spaceling::jetpack::Carry`
+                    // so takeoff taps jump, coasts 0.08 s to arm the jetpack
+                    // without tearing the grip loose, climbs cleanly over any
+                    // uphill slope or hearth lip, and brakes smoothly onto the
+                    // crucible hopper!
+                    let carry = self
+                        .carry
+                        .get_or_insert_with(engine_rapier::spaceling::jetpack::Carry::default);
+                    if carry.launched() && suit.grounded() {
+                        self.carry_settled_ticks = self.carry_settled_ticks.saturating_add(1);
+                        if self.carry_settled_ticks > 24 {
+                            // Landed short of the crucible: reset Carry for another hop.
+                            *carry = engine_rapier::spaceling::jetpack::Carry::default();
+                            self.carry_settled_ticks = 0;
+                        }
                     } else {
-                        action.horizontal = to_hopper.signum() * 0.9;
+                        self.carry_settled_ticks = 0;
                     }
+                    let spec = SurfaceSortieState::spec();
+                    let goal_pos =
+                        hearth_pos + pad_up * (FOUNDRY_HALF.y + spec.half_height() + 0.06);
+                    let goal_vel = motion::point_velocity(frame, goal_pos);
+                    let ctrl = carry.control(
+                        &suit,
+                        pack,
+                        engine_rapier::navigation::NavigationGoal {
+                            id: 0,
+                            position: goal_pos,
+                            velocity: goal_vel,
+                            arrival: None,
+                            deadline_ticks: None,
+                        },
+                        1.0 / 60.0,
+                    );
+                    action.horizontal = ctrl.walk;
+                    action.primary_held = ctrl.jump_held;
+                } else {
+                    action.horizontal = to_hopper.signum() * 0.85;
                 }
                 return (action, fasten_held, mining);
             }
+            self.carry = None;
+            self.carry_settled_ticks = 0;
             if held_entity.is_some() {
+                self.hop_ticks = 0;
                 if self.toggle_cooldown == 0 {
                     action.brake_held = true;
                     self.toggle_cooldown = 8;
@@ -1771,7 +2529,18 @@ impl ForwardOutpostBuilder {
             } else {
                 1.0
             };
+            let dy = (b_pos - suit.motion.position).dot(suit_up);
             if standing_on_boulder || dist > 1.05 || dx.abs() > 0.72 || dx.abs() < 0.25 {
+                if self.hop_ticks > 0 {
+                    action.primary_held = true;
+                    action.horizontal = if self.hop_ticks > 10 {
+                        0.0
+                    } else {
+                        dx.signum() * 0.75
+                    };
+                    self.hop_ticks -= 1;
+                    return (action, fasten_held, mining);
+                }
                 action.horizontal = if standing_on_boulder || dx.abs() < 0.25 {
                     stand_side * 0.75
                 } else {
@@ -1784,13 +2553,17 @@ impl ForwardOutpostBuilder {
                     self.stuck_ticks = 0;
                 }
                 self.last_x = dx;
-                if self.stuck_ticks > 15 {
+                if (self.stuck_ticks > 18 || (dy > 0.55 && dist > 1.05 && dist <= 2.2))
+                    && suit.grounded()
+                    && jetpack_charge >= 0.45
+                {
+                    self.hop_ticks = 16;
+                    self.stuck_ticks = 0;
                     action.primary_held = true;
-                    if self.stuck_ticks > 65 {
-                        self.stuck_ticks = 0;
-                    }
+                    action.horizontal = 0.0;
                 }
             } else if self.toggle_cooldown == 0 {
+                self.hop_ticks = 0;
                 action.horizontal = if dx.abs() > 0.05 {
                     dx.signum() * 0.25
                 } else {
@@ -1803,7 +2576,7 @@ impl ForwardOutpostBuilder {
             return (action, fasten_held, mining);
         }
 
-        // Otherwise walk to nearest natural golden ORE vein on this planet and mine!
+        // Otherwise walk along the curved planet arc to nearest natural golden ORE vein and mine!
         self.stage = ForwardOutpostStage::MineOre;
         if held_entity.is_some() && self.toggle_cooldown == 0 {
             action.brake_held = true;
@@ -1813,20 +2586,24 @@ impl ForwardOutpostBuilder {
         if let Some(ore_world) = state.nearest_ore_cell_on_planet(self.planet, hearth_pos) {
             let origin = suit.motion.position + suit_up * 0.2;
             let rel = ore_world - origin;
-            let dx = rel.dot(suit_right);
+            let ore_up = (ore_world - frame.position).normalized();
+            let arc_dx = -libm::atan2f(
+                suit_up.x * ore_up.y - suit_up.y * ore_up.x,
+                suit_up.dot(ore_up),
+            ) * outpost.surface_radius;
             let dist = rel.length();
             if outpost.total_ore_cells_mined != self.last_ore_mined {
                 self.last_ore_mined = outpost.total_ore_cells_mined;
                 self.mine_stall_ticks = 0;
             }
             if dist > 2.4 {
-                action.horizontal = dx.signum() * 0.95;
-                if (dx - self.last_x).abs() < 0.01 {
+                action.horizontal = arc_dx.signum() * 0.95;
+                if (arc_dx - self.last_x).abs() < 0.01 {
                     self.stuck_ticks = self.stuck_ticks.saturating_add(1);
                 } else {
                     self.stuck_ticks = 0;
                 }
-                self.last_x = dx;
+                self.last_x = arc_dx;
                 if self.stuck_ticks > 15 {
                     action.primary_held = true;
                     if self.stuck_ticks > 65 {
@@ -1837,7 +2614,7 @@ impl ForwardOutpostBuilder {
                 self.mine_stall_ticks = self.mine_stall_ticks.saturating_add(1);
                 if self.mine_stall_ticks > 32 && self.mine_stall_ticks <= 56 {
                     // Reposition slightly along the rock lip if an edge or lip occludes the beam.
-                    action.horizontal = if dx >= 0.0 { -0.75 } else { 0.75 };
+                    action.horizontal = if arc_dx >= 0.0 { -0.75 } else { 0.75 };
                     if self.mine_stall_ticks == 56 {
                         self.mine_stall_ticks = 0;
                     }
@@ -1846,6 +2623,10 @@ impl ForwardOutpostBuilder {
                     mining.aim = rel.normalized();
                 }
             }
+        } else if self.reboard_when_done {
+            // Natural golden ORE exhausted on this world; return cleanly to orbit.
+            self.aborting = true;
+            return self.walk_and_board_ship(state, &suit, frame, suit_up, held_entity);
         }
         (action, fasten_held, mining)
     }

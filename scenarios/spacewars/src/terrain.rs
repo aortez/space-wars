@@ -78,6 +78,10 @@ pub(super) struct TerrainState {
     pub heavy_launches: Vec<surface_sortie::heavy_launch::HeavyLaunch>,
     /// Deployed multi-planet forward Field Foundry outposts in Planetary Start.
     pub forward_outposts: Vec<surface_sortie::heavy_launch::outpost::ForwardOutpost>,
+    /// Planet-local bearings (radians) of seeded natural dry golden `ORE` seams
+    /// on non-homeworld planets in Planetary Start, used for O(1) live surface
+    /// scouting without scanning the full planet circumference every tick.
+    pub planetary_ore_seams: Vec<(usize, f32)>,
     /// Weapon impacts against `FoundryCanopy` and `DefenseTurret` bodies
     /// recorded during `lasers::fire` and `shots::settle`, applied right after.
     pub(crate) defense_hits: Vec<surface_sortie::heavy_launch::defense::DefenseHit>,
@@ -138,6 +142,7 @@ impl Default for TerrainState {
             launch: None,
             heavy_launches: Vec::new(),
             forward_outposts: Vec::new(),
+            planetary_ore_seams: Vec::new(),
             defense_hits: Vec::new(),
             pending: Vec::new(),
             pending_blasts: Vec::new(),

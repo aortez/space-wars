@@ -3680,8 +3680,11 @@ fn planetary_start_multi_planet_forward_outpost_deploys_mines_fortifies_and_fire
         let t_pos = out.turret.unwrap().position;
         let p1 = state.world.planets[planet1];
         let t_up = (t_pos - p1.position).normalized();
+        let t_right = Vec2::new(t_up.y, -t_up.x);
         let f1 = state.planet_frame(planet1);
-        state.world.ships[1].position = t_pos + t_up * 82.0 - SHIP_PIVOT;
+        // Realistic ~60° overhead flak pass (~78 m < 130 m) clear of the pilot
+        // standing directly beside the turret muzzle.
+        state.world.ships[1].position = t_pos + t_up * 68.0 + t_right * 38.0 - SHIP_PIVOT;
         state.world.ships[1].velocity = f1.linear_velocity;
         state
             .world
