@@ -14,8 +14,9 @@ use engine_common::DEFAULT_CONTROL_SOCKET;
 use spacewars_control::UI_STATE_SCHEMA_VERSION;
 use spacewars_control::{
     ControlClient, ControlClientError, ControlFailure, HostLaunchRequest, HostPauseRequest,
-    HostScenariosState, UiAction, UiActivateRequest, UiControl, UiPressRequest, UiScreen, UiState,
-    UiStatePredicate, parse_runtime_status,
+    HostScenariosState, HostTrainingRequest, TrainingPanel, TrainingViewMode, UiAction,
+    UiActivateRequest, UiControl, UiPressRequest, UiScreen, UiState, UiStatePredicate,
+    parse_runtime_status,
 };
 
 #[derive(Debug, Parser)]
@@ -297,8 +298,69 @@ impl From<UiScreenArg> for UiScreen {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum TrainingViewArg {
+    Current,
+    Best,
+    Split,
+}
+
+impl From<TrainingViewArg> for TrainingViewMode {
+    fn from(arg: TrainingViewArg) -> Self {
+        match arg {
+            TrainingViewArg::Current => Self::Current,
+            TrainingViewArg::Best => Self::Best,
+            TrainingViewArg::Split => Self::Split,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum TrainingPanelArg {
+    Replay,
+    #[value(name = "brain-current")]
+    BrainCurrent,
+    #[value(name = "brain-best")]
+    BrainBest,
+    Insights,
+    Runs,
+    Steer,
+}
+
+impl From<TrainingPanelArg> for TrainingPanel {
+    fn from(arg: TrainingPanelArg) -> Self {
+        match arg {
+            TrainingPanelArg::Replay => Self::Replay,
+            TrainingPanelArg::BrainCurrent => Self::BrainCurrent,
+            TrainingPanelArg::BrainBest => Self::BrainBest,
+            TrainingPanelArg::Insights => Self::Insights,
+            TrainingPanelArg::Runs => Self::Runs,
+            TrainingPanelArg::Steer => Self::Steer,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum HostCommand {
+    /// Open the live Training Viewer from any screen and optionally set its view, panel, or watched run.
+    Training {
+        /// Replay layout: current (latest), best (champion), or split (side-by-side).
+        #[arg(long, value_enum)]
+        view: Option<TrainingViewArg>,
+
+        /// Panel to display inside the Training Viewer.
+        #[arg(long, value_enum)]
+        panel: Option<TrainingPanelArg>,
+
+        /// Run to display: `live` (active training run), queue label (e.g. `smb-v3`), job ID, or run name.
+        #[arg(long)]
+        run: Option<String>,
+
+        /// Emit success or structured control failures as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// List available launcher scenarios with category and capability metadata.
     Scenarios {
         /// Emit the versioned scenario list as JSON.
@@ -553,6 +615,22 @@ fn run() -> Result<(), CliError> {
                 revision_after,
             },
             timeout,
+            json,
+        )
+        .map_err(|error| control_error(error, json)),
+        Command::Host {
+            command:
+                HostCommand::Training {
+                    view,
+                    panel,
+                    run,
+                    json,
+                },
+        } => request_host_training(
+            &client,
+            view.map(Into::into),
+            panel.map(Into::into),
+            run,
             json,
         )
         .map_err(|error| control_error(error, json)),
@@ -837,6 +915,20 @@ fn request_ui_wait(
         ))));
     }
     print_ui_state(&client.wait_for_ui_state(&predicate, timeout)?, json)
+}
+
+fn request_host_training(
+    client: &ControlClient,
+    view: Option<TrainingViewMode>,
+    panel: Option<TrainingPanel>,
+    run: Option<String>,
+    json: bool,
+) -> Result<(), ControlClientError> {
+    let mut request = HostTrainingRequest::new();
+    request.view = view;
+    request.panel = panel;
+    request.run = run;
+    print_ui_state(&client.host_training(&request)?, json)
 }
 
 fn request_host_scenarios(client: &ControlClient, json: bool) -> Result<(), ControlClientError> {
@@ -1175,6 +1267,31 @@ mod tests {
                     json: true,
                 }
             } if scenario == "clock" && timeout == Duration::from_secs(20)
+        ));
+
+        let training = Args::try_parse_from([
+            "spacewars-cli",
+            "host",
+            "training",
+            "--view",
+            "split",
+            "--panel",
+            "replay",
+            "--run",
+            "smb-v3",
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            training.command,
+            Command::Host {
+                command: HostCommand::Training {
+                    view: Some(TrainingViewArg::Split),
+                    panel: Some(TrainingPanelArg::Replay),
+                    ref run,
+                    json: true,
+                }
+            } if run.as_deref() == Some("smb-v3")
         ));
     }
 

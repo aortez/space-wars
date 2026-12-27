@@ -251,6 +251,14 @@ fn install_inner(
         if !window.get_training_visible() || !window.get_launcher_visible() {
             return;
         }
+        if id.starts_with("host.training.") {
+            if let Err(error) = duck_commands.host_command(&window, id.as_str()) {
+                window.set_training_error(error.into());
+            } else {
+                window.set_training_error("".into());
+            }
+            return;
+        }
         if !inventory(&window)
             .iter()
             .any(|c| c.id == id.as_str() && c.enabled)

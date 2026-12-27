@@ -21,10 +21,11 @@ use spacewars_control::{
     CLOCK_MESSAGE_COMMAND, CLOCK_PRESENTS_COMMAND, CLOCK_STATE_COMMAND, CLOCK_TRIGGER_COMMAND,
     ClockMessageRequest, ClockPresentsRequest, ClockState, ClockTriggerRequest, ControlFailure,
     ControlFailureCode, HOST_LAUNCH_COMMAND, HOST_PAUSE_COMMAND, HOST_SCENARIOS_COMMAND,
-    HOST_SCENARIOS_SCHEMA_VERSION, HostLaunchRequest, HostPauseRequest, HostScenarioInfo,
-    HostScenariosState, ProtocolError, RuntimeStatus, ScenarioCategory, UI_ACTIVATE_COMMAND,
-    UI_PRESS_COMMAND, UI_STATE_COMMAND, UI_STATE_SCHEMA_VERSION, UiAction, UiActivateRequest,
-    UiControl, UiPressRequest, UiScreen, UiState, parse_runtime_status,
+    HOST_SCENARIOS_SCHEMA_VERSION, HOST_TRAINING_COMMAND, HostLaunchRequest, HostPauseRequest,
+    HostScenarioInfo, HostScenariosState, HostTrainingRequest, ProtocolError, RuntimeStatus,
+    ScenarioCategory, UI_ACTIVATE_COMMAND, UI_PRESS_COMMAND, UI_STATE_COMMAND,
+    UI_STATE_SCHEMA_VERSION, UiAction, UiActivateRequest, UiControl, UiPressRequest, UiScreen,
+    UiState, parse_runtime_status,
 };
 
 #[cfg(unix)]
@@ -66,6 +67,7 @@ enum ControlCommand {
     HostPause(HostPauseRequest),
     HostScenarios,
     HostLaunch(HostLaunchRequest),
+    HostTraining(HostTrainingRequest),
     ClockState,
     ClockTrigger(ClockTriggerRequest),
     ClockMessage(ClockMessageRequest),
@@ -442,6 +444,19 @@ fn parse_command(body: &str) -> Result<ControlCommand, CommandParseError> {
             }
             HostLaunchRequest::from_json(payload)
                 .map(ControlCommand::HostLaunch)
+                .map_err(|error| invalid_mutation_request(error.to_string()))
+        }
+        Some(HOST_TRAINING_COMMAND) => {
+            let payload = lines.next().ok_or_else(|| {
+                invalid_mutation_request("host training requires a JSON request on the second line")
+            })?;
+            if lines.next().is_some() {
+                return Err(invalid_mutation_request(
+                    "host training accepts exactly one JSON request line",
+                ));
+            }
+            HostTrainingRequest::from_json(payload)
+                .map(ControlCommand::HostTraining)
                 .map_err(|error| invalid_mutation_request(error.to_string()))
         }
         Some(CLOCK_STATE_COMMAND) => {
@@ -924,6 +939,15 @@ fn handle_request(
             handle_host_launch(
                 window,
                 launch,
+                request.response,
+                ui_state_tracker,
+                scenario_controls,
+            );
+        }
+        ControlCommand::HostTraining(training) => {
+            handle_host_training(
+                window,
+                training,
                 request.response,
                 ui_state_tracker,
                 scenario_controls,
@@ -1790,6 +1814,98 @@ fn handle_host_launch(
         return;
     }
     match next_state.to_json() {
+        Ok(json) => response.ok(json),
+        Err(error) => response.error(error.to_string()),
+    }
+}
+
+#[cfg(unix)]
+fn handle_host_training(
+    window: &MainWindow,
+    request: HostTrainingRequest,
+    response: ResponseWriter,
+    ui_state_tracker: &mut UiStateTracker,
+    scenario_controls: &host::SharedScenarioControls,
+) {
+    let state = match ui_state(window, scenario_controls, ui_state_tracker) {
+        Ok(state) => state,
+        Err(error) => {
+            response.error(error.to_string());
+            return;
+        }
+    };
+    if window.get_launcher_busy() {
+        response.control_failure(ControlFailure::new(
+            ControlFailureCode::ActionUnavailable,
+            "a launch is already in progress",
+            Some(state),
+        ));
+        return;
+    }
+
+    if !window.get_launcher_visible() {
+        window.invoke_ingame_return_launcher();
+    }
+    // Dismiss any competing launcher overlays before opening the Training Viewer.
+    window.set_art_visible(false);
+    window.set_sound_visible(false);
+    window.set_device_info_visible(false);
+    window.set_controllers_visible(false);
+    window.set_network_visible(false);
+    window.set_stations_visible(false);
+    window.set_autostart_settings_visible(false);
+    window.set_launcher_controls_visible(false);
+    window.set_launcher_settings_visible(false);
+    window.set_touch_test_visible(false);
+    window.set_clock_fonts_visible(false);
+    window.set_training_error("".into());
+
+    if !window.get_training_visible() {
+        window.invoke_training_open();
+    }
+    if window.get_training_has_job() {
+        window.set_training_setup(false);
+    }
+
+    let check_error = |window: &MainWindow,
+                       ui_state_tracker: &mut UiStateTracker,
+                       scenario_controls: &host::SharedScenarioControls|
+     -> Option<ControlFailure> {
+        let err = window.get_training_error();
+        if err.is_empty() {
+            return None;
+        }
+        let cur = ui_state(window, scenario_controls, ui_state_tracker).ok();
+        Some(ControlFailure::new(
+            ControlFailureCode::ActionUnavailable,
+            err.to_string(),
+            cur,
+        ))
+    };
+
+    if let Some(run) = request.run.as_deref().map(str::trim) {
+        window.invoke_training_command(format!("host.training.run:{run}").into());
+        if let Some(failure) = check_error(window, ui_state_tracker, scenario_controls) {
+            response.control_failure(failure);
+            return;
+        }
+    }
+    if let Some(view) = request.view {
+        window.invoke_training_command(format!("host.training.view:{}", view.as_str()).into());
+        if let Some(failure) = check_error(window, ui_state_tracker, scenario_controls) {
+            response.control_failure(failure);
+            return;
+        }
+    }
+    if let Some(panel) = request.panel {
+        window.invoke_training_command(format!("host.training.panel:{}", panel.as_str()).into());
+        if let Some(failure) = check_error(window, ui_state_tracker, scenario_controls) {
+            response.control_failure(failure);
+            return;
+        }
+    }
+
+    match ui_state(window, scenario_controls, ui_state_tracker).and_then(|s| s.to_json()) {
         Ok(json) => response.ok(json),
         Err(error) => response.error(error.to_string()),
     }
@@ -2765,6 +2881,7 @@ mod tests {
             | ControlCommand::HostPause(_)
             | ControlCommand::HostScenarios
             | ControlCommand::HostLaunch(_)
+            | ControlCommand::HostTraining(_)
             | ControlCommand::ClockState
             | ControlCommand::ClockTrigger(_)
             | ControlCommand::ClockMessage(_)
@@ -3760,6 +3877,27 @@ mod tests {
             "host launch\nnot-json\n",
             "host launch\n{\"schema_version\":1,\"scenario\":\"\"}\n",
             "host launch\n{\"schema_version\":1,\"scenario\":\"clock\"}\nextra\n",
+        ] {
+            assert!(
+                matches!(parse_command(bad), Err(CommandParseError::Structured(_))),
+                "expected structured error for {bad:?}"
+            );
+        }
+
+        let mut train_req = HostTrainingRequest::new();
+        train_req.view = Some(spacewars_control::TrainingViewMode::Split);
+        train_req.panel = Some(spacewars_control::TrainingPanel::Replay);
+        train_req.run = Some("smb-v3".into());
+        let train_payload = train_req.to_json().unwrap();
+        assert!(matches!(
+            parse_command(&format!("host training\n{train_payload}\n")),
+            Ok(ControlCommand::HostTraining(req)) if req == train_req
+        ));
+        for bad in [
+            "host training\n",
+            "host training\nnot-json\n",
+            "host training\n{\"schema_version\":1,\"run\":\"  \"}\n",
+            "host training\n{\"schema_version\":1}\nextra\n",
         ] {
             assert!(
                 matches!(parse_command(bad), Err(CommandParseError::Structured(_))),

@@ -20,7 +20,7 @@ use best_showcase::{BestShowcaseCache, BestSource};
 use engine_agent::{
     creature_task::{self, CreatureCase},
     duck_recipe::PATTERNS,
-    remote::{RemoteEvent, RemoteRunState, RunSeedSource},
+    remote::{QueueSnapshot, RemoteEvent, RemoteRunState, RunCardSummary, RunSeedSource},
     trainer::{
         Champion, EditOutcome, GenerationBehavior, GenerationSummary, LatestVisit, MAX_GENERATIONS,
         Mutation, MutationArm, Phase, Replay, RunSeedMode, Trainer, TrainerConfig,
@@ -1056,6 +1056,239 @@ impl Client {
         if self.view.borrow_mut().stop_armed_until.take().is_some() {
             w.set_duck_stop_armed(false);
         }
+    }
+
+    /// Idempotent direct viewer control invoked by `spacewars-cli host training`.
+    /// Unlike interactive toggle buttons (`training.preview.split`, `training.duck.insights`, etc.),
+    /// these commands always transition to the exact requested run, replay layout, or panel.
+    pub(super) fn host_command(&self, w: &MainWindow, id: &str) -> Result<(), String> {
+        let mut view = self.view.borrow_mut();
+        if let Some(query) = id.strip_prefix("host.training.run:") {
+            let q = query.trim();
+            if q.is_empty() {
+                return Err("Run selector cannot be empty".into());
+            }
+            if let Some(remote) = &view.remote {
+                let target_name =
+                    if q.eq_ignore_ascii_case("live") || q.eq_ignore_ascii_case("active") {
+                        remote
+                            .available_runs
+                            .iter()
+                            .find(|r| r.is_live)
+                            .map(|r| r.name.clone())
+                            .ok_or_else(|| {
+                                "No live training run is currently active on the remote trainer"
+                                    .to_owned()
+                            })?
+                    } else {
+                        resolve_viewer_run_query(q, &remote.available_runs, &view.runs_dash.queue)?
+                    };
+                let already_selected = remote
+                    .available_runs
+                    .iter()
+                    .any(|r| r.name == target_name && r.selected);
+                if !already_selected {
+                    remote.handle.select_run(target_name)?;
+                }
+                view.close_runs_dash(w);
+                view.error.clear();
+                view.resume_playback(w);
+                view.play(w);
+                return Ok(());
+            }
+            let active_dir = view
+                .source
+                .as_ref()
+                .and_then(RunSource::local_dir)
+                .map(PathBuf::from);
+            let root = view.local_root.clone();
+            let local_state = local_state_to_remote(view.state);
+            view.runs_dash
+                .scan_local_if_due(&root, active_dir.as_deref(), Some(local_state), true);
+            if q.eq_ignore_ascii_case("live") || q.eq_ignore_ascii_case("active") {
+                if let Some(live) = view
+                    .runs_dash
+                    .runs
+                    .iter()
+                    .find(|r| r.is_live)
+                    .map(|r| r.name.clone())
+                {
+                    return view.open_run_by_name(w, live);
+                }
+                return Ok(());
+            }
+            let target_name =
+                resolve_viewer_run_query(q, &view.runs_dash.runs, &view.runs_dash.queue)?;
+            return view.open_run_by_name(w, target_name);
+        }
+
+        if let Some(mode) = id.strip_prefix("host.training.view:") {
+            w.set_training_setup(false);
+            view.close_inspector(w);
+            w.set_duck_steering(false);
+            if view.insights.open {
+                view.insights.open = false;
+                view.insights.publish(w);
+            }
+            view.close_runs_dash(w);
+            match mode {
+                "current" | "best" => {
+                    if view.compare.is_none() {
+                        view.split_view = false;
+                        view.user_set_view_layout = true;
+                        w.set_duck_split_view(false);
+                    }
+                    let index = usize::from(mode == "best");
+                    if view.compare.is_none()
+                        && w.get_training_preview_mode() != index as i32 + 1
+                        && w.get_training_preview_follow()
+                        && let (Some(shown), Some(newest)) =
+                            (&view.playing[index], &view.latest[index])
+                        && !shown.matches(newest)
+                    {
+                        view.playing[index] = None;
+                    }
+                    w.set_training_preview_mode(index as i32 + 1);
+                    w.set_training_focus(4 + index as i32);
+                    view.resume_playback(w);
+                    view.sync_compare_properties(w);
+                    view.play(w);
+                    return Ok(());
+                }
+                "split" => {
+                    if !w.get_duck_wide() {
+                        return Err("Split view requires a wide window".into());
+                    }
+                    view.split_view = true;
+                    view.user_set_view_layout = true;
+                    w.set_duck_split_view(true);
+                    w.set_training_focus(114);
+                    view.resume_playback(w);
+                    view.sync_compare_properties(w);
+                    view.play(w);
+                    return Ok(());
+                }
+                other => return Err(format!("Unknown training view mode '{other}'")),
+            }
+        }
+
+        if let Some(panel) = id.strip_prefix("host.training.panel:") {
+            w.set_training_setup(false);
+            match panel {
+                "replay" => {
+                    view.close_inspector(w);
+                    w.set_duck_steering(false);
+                    if view.insights.open {
+                        view.insights.open = false;
+                        view.insights.publish(w);
+                    }
+                    view.close_runs_dash(w);
+                    view.resume_playback(w);
+                    view.play(w);
+                    return Ok(());
+                }
+                "brain-current" | "brain-best" => {
+                    let target_slot = i32::from(panel == "brain-best");
+                    w.set_duck_steering(false);
+                    if view.insights.open {
+                        view.insights.open = false;
+                        view.insights.publish(w);
+                    }
+                    view.close_runs_dash(w);
+                    if w.get_duck_inspect() != target_slot {
+                        if w.get_duck_inspect() >= 0 {
+                            view.close_inspector(w);
+                        }
+                        let cmd = if target_slot == 1 {
+                            "training.duck.brain.best"
+                        } else {
+                            "training.duck.brain.current"
+                        };
+                        view.brain_command(w, cmd)?;
+                    }
+                    view.play(w);
+                    return Ok(());
+                }
+                "insights" => {
+                    view.close_inspector(w);
+                    view.close_runs_dash(w);
+                    w.set_duck_steering(false);
+                    if !view.insights.open {
+                        view.insights.open = true;
+                        let completed = view.completed;
+                        let viewing_gen =
+                            (view.state == State::Watching).then_some(view.generation);
+                        if (view.insights.analyzed_generation != Some(completed)
+                            || view.insights.viewing_generation != viewing_gen
+                            || view.insights.is_stale())
+                            && let Some(source) = view.source.clone()
+                        {
+                            let task = view.config.task;
+                            view.insights.start_refresh(source, task, viewing_gen);
+                        }
+                        w.set_training_focus(26);
+                        view.insights.publish(w);
+                    }
+                    return Ok(());
+                }
+                "runs" => {
+                    view.close_inspector(w);
+                    w.set_duck_steering(false);
+                    if view.insights.open {
+                        view.insights.open = false;
+                        view.insights.publish(w);
+                    }
+                    if !view.runs_dash.open {
+                        if view.remote.is_none() {
+                            let active_dir = view
+                                .source
+                                .as_ref()
+                                .and_then(RunSource::local_dir)
+                                .map(PathBuf::from);
+                            let root = view.local_root.clone();
+                            let local_state = local_state_to_remote(view.state);
+                            view.runs_dash.scan_local_if_due(
+                                &root,
+                                active_dir.as_deref(),
+                                Some(local_state),
+                                true,
+                            );
+                        }
+                        w.set_duck_hover_tip("".into());
+                        view.runs_dash.set_open(true);
+                        let backend = view.dashboard_backend();
+                        let _ = view.runs_dash.poll(w, backend);
+                        w.set_training_focus(43);
+                        navigation::sync_focus_tip(w);
+                    }
+                    return Ok(());
+                }
+                "steer" => {
+                    view.close_inspector(w);
+                    view.close_runs_dash(w);
+                    if view.insights.open {
+                        view.insights.open = false;
+                        view.insights.publish(w);
+                    }
+                    w.set_duck_steering(true);
+                    w.set_training_focus(
+                        match (
+                            w.get_duck_can_edit(),
+                            w.get_duck_can_edit_workers(),
+                            w.get_duck_can_edit_generations(),
+                        ) {
+                            (true, _, _) => navigation::SETTINGS_FOCUS,
+                            (false, true, _) => navigation::SETTINGS_FOCUS + 5,
+                            (false, false, true) => navigation::GENERATIONS_FOCUS,
+                            (false, false, false) => 7,
+                        },
+                    );
+                    return Ok(());
+                }
+                other => return Err(format!("Unknown training panel '{other}'")),
+            }
+        }
+        Err(format!("Unknown host training command '{id}'"))
     }
 
     pub(super) fn command(&self, w: &MainWindow, id: &str) -> Result<(), String> {
@@ -4259,6 +4492,88 @@ fn step_worker_config_for(current: WorkerConfig, direction: i32, capacity: usize
     }
 }
 
+fn resolve_viewer_run_query(
+    query: &str,
+    runs: &[RunCardSummary],
+    queue: &QueueSnapshot,
+) -> Result<String, String> {
+    let q = query.trim();
+    if let Some(found) = runs.iter().find(|r| r.name == q) {
+        return Ok(found.name.clone());
+    }
+    let basename = std::path::Path::new(q)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(q);
+    if let Some(found) = runs
+        .iter()
+        .find(|r| r.name == basename || r.name.ends_with(&format!("/{basename}")))
+    {
+        return Ok(found.name.clone());
+    }
+    let numeric_id = q.trim_start_matches('#').parse::<u64>().ok();
+    if let Some(item) = queue.items.iter().find(|item| {
+        item.label == q
+            || numeric_id.is_some_and(|id| item.id == id)
+            || item.run_dir_name.as_deref() == Some(q)
+            || item.run_dir_name.as_deref() == Some(basename)
+            || item.run_dir_path.as_deref() == Some(q)
+    }) {
+        if let Some(found) = runs.iter().find(|r| {
+            let leaf = r.name.rsplit('/').next().unwrap_or(&r.name);
+            item.run_dir_name.as_deref() == Some(leaf)
+                || item
+                    .run_id
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty() && id == r.run_id)
+        }) {
+            return Ok(found.name.clone());
+        }
+        return Err(format!(
+            "Queue job #{} ({}) has no started run in the viewer catalog yet",
+            item.id, item.label
+        ));
+    }
+    let q_lower = q.to_ascii_lowercase();
+    let run_prefix = format!("run-{q_lower}-");
+    let matches: Vec<&RunCardSummary> = runs
+        .iter()
+        .filter(|r| {
+            let r_lower = r.name.to_ascii_lowercase();
+            let leaf = r_lower.rsplit('/').next().unwrap_or(&r_lower);
+            leaf == q_lower || leaf.starts_with(&run_prefix)
+        })
+        .collect();
+    if matches.len() == 1 {
+        return Ok(matches[0].name.clone());
+    }
+    let available: Vec<String> = runs
+        .iter()
+        .take(10)
+        .map(|r| {
+            let leaf = r.name.rsplit('/').next().unwrap_or(&r.name);
+            let label = queue
+                .items
+                .iter()
+                .find(|item| item.run_dir_name.as_deref() == Some(leaf))
+                .map(|i| i.label.as_str())
+                .filter(|s| !s.is_empty());
+            match label {
+                Some(l) => format!("{l} ({})", r.name),
+                None => r.name.clone(),
+            }
+        })
+        .collect();
+    Err(format!(
+        "Run '{q}' not found in Training Viewer catalog. Available: {}",
+        if available.is_empty() {
+            "(none)".into()
+        } else {
+            available.join(", ")
+        }
+    ))
+}
+
 fn apply_worker_config(config: &mut TrainerConfig, wc: WorkerConfig) {
     match wc {
         WorkerConfig::Auto {
@@ -6183,5 +6498,82 @@ mod tests {
         view.reset(&w, TrainerConfig::default());
         assert!(!w.get_duck_replay_paused());
         assert_eq!(w.get_training_preview_speed(), 1);
+    }
+
+    #[test]
+    fn resolve_viewer_run_query_matches_label_id_prefix_and_exact_name() {
+        let runs = vec![RunCardSummary {
+            name: "managed/run-smb-v3-1798398752".into(),
+            run_id: "rid-smb3".into(),
+            task: CreatureTask::NesSmb,
+            completed: 185,
+            generations: 8000,
+            is_live: true,
+            is_managed: true,
+            selected: false,
+            state: RemoteRunState::Running,
+            seed: 1,
+            population: 100,
+            cases_per_generation: 6,
+            islands: 4,
+            adaptive_mutation: true,
+            auto_curriculum: true,
+            curriculum_tier: Some(1),
+            mix_label: "SMB T1 1-2".into(),
+            phase: Some(Phase::Normal),
+            champion_generation: Some(185),
+            champion_worse_exits: 1,
+            champion_better_exits: 1,
+            episodes_per_second: 46.0,
+            left_exit_rate: None,
+            right_exit_rate: None,
+            fall_rate: None,
+            run_rate: None,
+            progress_sparkline: vec![],
+        }];
+        let queue = QueueSnapshot {
+            items: vec![engine_agent::remote::QueueItem {
+                id: 28,
+                label: "smb-v3".into(),
+                spec: engine_agent::remote::QueueJobSpec::Train {
+                    config: TrainerConfig::nes_smb(None),
+                    seed: None,
+                },
+                stop: engine_agent::remote::QueueStopConditions::default(),
+                auto_analyze: true,
+                status: engine_agent::remote::QueueJobStatus::Running,
+                paused: false,
+                task: Some(CreatureTask::NesSmb),
+                run_dir_name: Some("run-smb-v3-1798398752".into()),
+                run_dir_path: Some(
+                    "/var/lib/spacewars-trainer/managed/run-smb-v3-1798398752".into(),
+                ),
+                run_id: Some("rid-smb3".into()),
+                started_at_unix: Some(1),
+                finished_at_unix: None,
+                elapsed_seconds: 100,
+                elapsed_ms: 100_000,
+                completed_generations: 185,
+                target_generations: 8000,
+                curriculum_tier: Some(1),
+                reason: None,
+                report_path: None,
+            }],
+            ..QueueSnapshot::default()
+        };
+        for query in [
+            "managed/run-smb-v3-1798398752",
+            "run-smb-v3-1798398752",
+            "smb-v3",
+            "28",
+            "#28",
+        ] {
+            assert_eq!(
+                resolve_viewer_run_query(query, &runs, &queue).unwrap(),
+                "managed/run-smb-v3-1798398752",
+                "query={query}"
+            );
+        }
+        assert!(resolve_viewer_run_query("missing-run", &runs, &queue).is_err());
     }
 }
