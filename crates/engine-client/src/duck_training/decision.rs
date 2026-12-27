@@ -159,7 +159,8 @@ impl Decision {
         let waypoints = episode.progress().crossings;
         let fire_rising = matches!(action, CreatureAction::Contra(c) if c.fire && motion[30] <= 0.5)
             || matches!(action, CreatureAction::Smb2(c) if c.action && motion[30] <= 0.5)
-            || matches!(action, CreatureAction::BubbleBobble(c) if c.bubble && motion[29] <= 0.5);
+            || matches!(action, CreatureAction::BubbleBobble(c) if c.bubble && motion[29] <= 0.5)
+            || matches!(action, CreatureAction::Smb3(c) if c.action && motion[29] <= 0.5);
         Ok(Self {
             task: episode.task(),
             tick,
@@ -309,6 +310,26 @@ impl Decision {
                 0.0,
                 0.0,
             ],
+            CreatureAction::Smb3(c) => [
+                if c.move_x_milli > 250 {
+                    1.0
+                } else if c.move_x_milli < -250 {
+                    -1.0
+                } else {
+                    0.0
+                },
+                if c.move_y_milli > 250 {
+                    1.0
+                } else if c.move_y_milli < -250 {
+                    -1.0
+                } else {
+                    0.0
+                },
+                f32::from(u8::from(c.jump)),
+                f32::from(u8::from(c.action)),
+                0.0,
+                0.0,
+            ],
         }
     }
 
@@ -322,6 +343,7 @@ impl Decision {
             CreatureAction::Contra(_) => 2,
             CreatureAction::Smb2(_) => 2,
             CreatureAction::BubbleBobble(_) => 1,
+            CreatureAction::Smb3(_) => 2,
         }
     }
 
@@ -333,8 +355,10 @@ impl Decision {
         (0..count)
             .map(|n| {
                 let rising = (n == rising_slot && self.jump_rising)
-                    || (matches!(self.task, CreatureTask::NesContra | CreatureTask::NesSmb2)
-                        && n == 3
+                    || (matches!(
+                        self.task,
+                        CreatureTask::NesContra | CreatureTask::NesSmb2 | CreatureTask::NesSmb3
+                    ) && n == 3
                         && self.fire_rising)
                     || (self.task == CreatureTask::NesBubbleBobble && n == 2 && self.fire_rising);
                 let unused = self.task == CreatureTask::NesFalling && n >= 2;
@@ -368,6 +392,7 @@ pub(super) fn channel_names(task: CreatureTask) -> &'static [&'static str] {
         CreatureTask::NesContra => &["Move X", "Aim Y", "Jump", "Fire"],
         CreatureTask::NesSmb2 => &["Move X", "Move Y", "Jump", "Grab/B"],
         CreatureTask::NesBubbleBobble => &["Move", "Jump", "Bubble"],
+        CreatureTask::NesSmb3 => &["Move X", "Move Y", "Jump", "Run/B"],
     }
 }
 
@@ -503,6 +528,30 @@ pub(super) fn channel_status(
             "Off"
         }
         .into(),
+        (CreatureTask::NesSmb3, 1) => if applied < 0.0 {
+            "Down"
+        } else if applied > 0.0 {
+            "Up"
+        } else {
+            "Level"
+        }
+        .into(),
+        (CreatureTask::NesSmb3, 2) => if rising {
+            "Tap!"
+        } else if applied > 0.0 {
+            "Jump"
+        } else {
+            "Off"
+        }
+        .into(),
+        (CreatureTask::NesSmb3, 3) => if rising {
+            "Whip!"
+        } else if applied > 0.0 {
+            "Run/B"
+        } else {
+            "Off"
+        }
+        .into(),
         _ => if rising {
             "Tap!"
         } else if applied > 0.0 {
@@ -567,6 +616,9 @@ pub(super) fn brain_footer_legend(task: CreatureTask) -> &'static str {
         CreatureTask::NesBubbleBobble => {
             "Teal + / Orange - · Timeline pins: Jump (teal) · Bubble (gold) · Zone (blue) · End (pink) · Click track to scrub"
         }
+        CreatureTask::NesSmb3 => {
+            "Teal + / Orange - · Timeline pins: Jump (teal) · Suit (gold) · Zone (blue) · End (pink) · Click track to scrub"
+        }
         CreatureTask::ClockDuck => {
             "Teal + / Orange - · Timeline pins: Jump (teal) · Ledge (gold) · Leg (blue) · End (pink) · Click track to scrub"
         }
@@ -587,6 +639,7 @@ impl Decision {
                 CreatureTask::NesContra => "Armed",
                 CreatureTask::NesSmb2 => "Carry",
                 CreatureTask::NesBubbleBobble => "Bubble",
+                CreatureTask::NesSmb3 => "Suit",
             }
         } else if self.grounded {
             if self.task == CreatureTask::SpacewarsShip {
@@ -755,6 +808,8 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.smb2_extras[12..14].fill(0.0);
                     scratch.bb_extras[..12].fill(0.0);
                     scratch.bb_extras[13..17].fill(0.0);
+                    scratch.smb3_extras[..14].fill(0.0);
+                    scratch.smb3_extras[16] = 0.0;
                 }
                 // Cells
                 2 => scratch.geometry.cells.fill([0.0; 2]),
@@ -771,6 +826,7 @@ pub(super) fn compute_single_tick_attribution(
                     scratch.contra_extras[10] = 0.0;
                     scratch.smb2_extras[10..12].fill(0.0);
                     scratch.bb_extras[12] = 0.0;
+                    scratch.smb3_extras[14..16].fill(0.0);
                 }
                 // Objects
                 4 => scratch.objects = [[0.0; CREATURE_OBJECT_WIDTH]; 32],
@@ -1145,6 +1201,64 @@ mod tests {
         assert!(
             goal_delta > 1e-4,
             "Goal attribution must detect bb_extras[12] (got {goal_delta})"
+        );
+    }
+
+    #[test]
+    fn smb3_decision_channels_and_smb3_extras_attribution_work() {
+        use engine_common::brain_controls::BrainBinding;
+        use engine_rapier::world::polar::policy::CreatureObservation;
+
+        assert_eq!(
+            channel_names(CreatureTask::NesSmb3),
+            &["Move X", "Move Y", "Jump", "Run/B"]
+        );
+        assert_eq!(
+            channel_status(CreatureTask::NesSmb3, 0, -1.0, false),
+            "Left"
+        );
+        assert_eq!(channel_status(CreatureTask::NesSmb3, 1, 1.0, false), "Up");
+        assert_eq!(
+            channel_status(CreatureTask::NesSmb3, 1, -1.0, false),
+            "Down"
+        );
+        assert_eq!(channel_status(CreatureTask::NesSmb3, 2, 1.0, true), "Tap!");
+        assert_eq!(channel_status(CreatureTask::NesSmb3, 2, 1.0, false), "Jump");
+        assert_eq!(channel_status(CreatureTask::NesSmb3, 3, 1.0, true), "Whip!");
+        assert_eq!(
+            channel_status(CreatureTask::NesSmb3, 3, 1.0, false),
+            "Run/B"
+        );
+        assert!(channel_lit(CreatureTask::NesSmb3, 3, 1.0));
+        assert!(!channel_lit(CreatureTask::NesSmb3, 2, 1.0));
+        assert!(brain_footer_legend(CreatureTask::NesSmb3).contains("Suit"));
+
+        let genome = C3Genome::random_for_binding(91, 0, BrainBinding::smb3());
+        let mut obs = CreatureObservation::default();
+        obs.geometry.cells = vec![[0.0; 2]; 1472];
+        obs.geometry.rays = vec![[0.0; 4]; 128];
+        obs.smb3_extras[0] = 0.5; // Body: power_level (Leaf/Raccoon)
+        obs.smb3_extras[3] = 0.85; // Body: p_meter
+        obs.smb3_extras[14] = 1.0; // Goal: boss_active
+        obs.smb3_extras[15] = 0.67; // Goal: boss_hp_fraction
+        obs.smb3_extras[16] = 1.0; // Body: facing_x
+        let state = C3State::default();
+        let (raw, count) = genome
+            .infer_actions_with_lesioned_state(&obs, &state, C3Lesion::None)
+            .unwrap();
+        assert_eq!(count, 4);
+        let attr =
+            compute_single_tick_attribution(&genome, &obs, &state, C3Lesion::None, raw, count)
+                .unwrap();
+        let body_delta: f32 = attr[1][..4].iter().map(|v| v.abs()).sum();
+        let goal_delta: f32 = attr[3][..4].iter().map(|v| v.abs()).sum();
+        assert!(
+            body_delta > 1e-4,
+            "Body attribution must detect smb3_extras body features (got {body_delta})"
+        );
+        assert!(
+            goal_delta > 1e-4,
+            "Goal attribution must detect smb3_extras boss features (got {goal_delta})"
         );
     }
 }

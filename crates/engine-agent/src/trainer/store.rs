@@ -642,6 +642,7 @@ mod tests {
             smb2_controls: Vec::new(),
             bb_controls: Vec::new(),
             bb_p2_controls: Vec::new(),
+            smb3_controls: Vec::new(),
             behavior: None,
         };
         let genome_id = "a".repeat(64);
@@ -757,6 +758,7 @@ mod tests {
             smb2_controls: Vec::new(),
             bb_controls: Vec::new(),
             bb_p2_controls: Vec::new(),
+            smb3_controls: Vec::new(),
             behavior: None,
         };
         let genome_id = "c".repeat(64);
@@ -876,6 +878,7 @@ mod tests {
             smb2_controls: smb2_controls.clone(),
             bb_controls: Vec::new(),
             bb_p2_controls: Vec::new(),
+            smb3_controls: Vec::new(),
             behavior: None,
         };
         let genome_id = "e".repeat(64);
@@ -1001,6 +1004,7 @@ mod tests {
             smb2_controls: Vec::new(),
             bb_controls: bb_controls.clone(),
             bb_p2_controls: bb_p2_controls.clone(),
+            smb3_controls: Vec::new(),
             behavior: None,
         };
         let genome_id = "1".repeat(64);
@@ -1067,6 +1071,126 @@ mod tests {
             replay.validate_replay().unwrap();
             assert_eq!(replay.bb_controls, bb_controls);
             assert_eq!(replay.bb_p2_controls, bb_p2_controls);
+        }
+    }
+
+    #[test]
+    fn worst_case_120000_tick_smb3_generation_fits_record_limit_and_contract_matches_binding() {
+        use crate::{creature_task::CreatureCase, nes_training::NesSmb3Case};
+        use engine_common::{NesSmb3CoursePattern, brain_controls::Smb3Controls};
+
+        let contract = Contract::for_task(CreatureTask::NesSmb3);
+        assert_eq!(contract.senses, "smb3_polar_v1");
+        assert_eq!(contract.profile, "smb3_controls_v1");
+
+        let case = CreatureCase::NesSmb3(NesSmb3Case::seeded(
+            7,
+            NesSmb3CoursePattern::Smb3FullGame,
+            false,
+        ));
+        let ticks = NesSmb3CoursePattern::Smb3FullGame.visit_ticks();
+        assert_eq!(ticks, 120_000);
+        let control_count = ticks.div_ceil(u64::from(DECISION_TICKS)) as usize;
+        let progress = DuckProgress {
+            tick: ticks,
+            crossings: 240,
+            cleared: 960,
+            outcome: Some(ClockDuckOutcome::TimedOut),
+            ..Default::default()
+        };
+        let score = Score::of_for_case(progress, case);
+        let smb3_controls: Vec<Smb3Controls> = (0..control_count)
+            .map(|i| Smb3Controls {
+                move_x_milli: ((i as i32 * 37) % 2001 - 1000) as i16,
+                move_y_milli: ((i as i32 * 53) % 2001 - 1000) as i16,
+                jump: i % 3 == 0,
+                action: i % 2 == 0,
+            })
+            .collect();
+        let visit = Visit {
+            case,
+            reference: None,
+            progress,
+            score,
+            invalid_decisions: 0,
+            decision_ticks: DECISION_TICKS,
+            controls: Vec::new(),
+            crow_controls: Vec::new(),
+            tank_controls: Vec::new(),
+            enemy_tank_controls: Vec::new(),
+            spaceling_controls: Vec::new(),
+            ship_controls: Vec::new(),
+            enemy_ship_controls: Vec::new(),
+            contra_controls: Vec::new(),
+            smb2_controls: Vec::new(),
+            bb_controls: Vec::new(),
+            bb_p2_controls: Vec::new(),
+            smb3_controls: smb3_controls.clone(),
+            behavior: None,
+        };
+        let genome_id = "3".repeat(64);
+        let replay = Replay {
+            generation: 1,
+            genome_id: genome_id.clone(),
+            live_genome: None,
+            visit,
+        };
+        let fitness = Fitness {
+            worse: score,
+            better: score,
+        };
+        let record = Generation {
+            report: GenerationSummary {
+                run_id: "4".repeat(64),
+                generation: 1,
+                config: TrainerConfig::nes_smb3(None),
+                best_terms: score.terms(),
+                door_exits: [[0, 0], [0, 0]],
+                robust: Some(RobustCheck {
+                    genome: genome_id.clone(),
+                    samples: vec![fitness; 3],
+                    fitness,
+                    promoted: true,
+                }),
+                champion: Champion {
+                    genome: genome_id,
+                    generation: 1,
+                    fitness,
+                },
+                mutation: TrainerConfig::nes_smb3(None).mutation(),
+                phase: Phase::Normal,
+                mean_terms: score.terms(),
+                spread_terms: [0.; 6],
+                elapsed_seconds: 120.0,
+                episodes_per_second: 4.0,
+                curriculum_tier: Some(9),
+                curriculum_graduation: None,
+                behavior: None,
+                mutation_stats: None,
+            },
+            current: replay.clone(),
+            best: replay.clone(),
+            last_finished: replay,
+        };
+
+        let bytes = serde_json::to_vec(&record).unwrap();
+        assert!(
+            bytes.len() <= RECORD_LIMIT,
+            "worst-case 120,000-tick SMB3 generation ({} bytes) exceeded RECORD_LIMIT ({RECORD_LIMIT})",
+            bytes.len()
+        );
+        assert!(
+            bytes.len() <= crate::remote::wire::MAX_FRAME_BYTES,
+            "worst-case SMB3 generation exceeded remote wire frame bound"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("1.json");
+        write(&path, &record, RECORD_LIMIT).unwrap();
+        let loaded: Generation = read(&path, RECORD_LIMIT).unwrap();
+        for replay in [&loaded.current, &loaded.best, &loaded.last_finished] {
+            replay.validate_replay().unwrap();
+            assert_eq!(replay.smb3_controls, smb3_controls);
         }
     }
 }

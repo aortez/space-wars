@@ -287,6 +287,7 @@ fn retention_preserves_recovery_recent_replays_and_a_viewers_pinned_genome() {
             smb2_controls: Vec::new(),
             bb_controls: Vec::new(),
             bb_p2_controls: Vec::new(),
+            smb3_controls: Vec::new(),
             behavior: None,
         };
         Replay {
@@ -1305,6 +1306,7 @@ fn pick_best_replay_prefers_active_primary_tier_over_higher_scoring_review_visit
             smb2_controls: Vec::new(),
             bb_controls: Vec::new(),
             bb_p2_controls: Vec::new(),
+            smb3_controls: Vec::new(),
             behavior: None,
         };
         Replay {

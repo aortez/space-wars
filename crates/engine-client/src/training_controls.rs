@@ -592,6 +592,20 @@ pub(crate) fn publish_setup(window: &MainWindow) {
                 .into(),
             );
         }
+        engine_common::CreatureTask::NesSmb3 => {
+            window.set_training_recipe_label("NES · Super Mario Bros. 3".into());
+            window.set_training_setup_detail(
+                "User-supplied NTSC SMB3 ROM (roms/ or SPACEWARS_NES_SMB3_ROM): 90 stages across Worlds 1–8, Fortresses, Airships, Bowser."
+                    .into(),
+            );
+            window.set_training_budget(
+                format!(
+                    "SMB3 polar senses (live WRAM tiles, slopes, lifts, projectiles, P-meter, boss HP) · 4 islands · {}",
+                    window.get_training_worker_label()
+                )
+                .into(),
+            );
+        }
     }
     window.set_training_seed_label(
         format!("{} random C3 genomes", window.get_training_population()).into(),
@@ -627,7 +641,8 @@ fn adjust(window: &MainWindow, id: &str) {
             engine_common::CreatureTask::NesSmb
             | engine_common::CreatureTask::NesContra
             | engine_common::CreatureTask::NesSmb2
-            | engine_common::CreatureTask::NesBubbleBobble => {
+            | engine_common::CreatureTask::NesBubbleBobble
+            | engine_common::CreatureTask::NesSmb3 => {
                 window.set_training_population(SMB_POPULATION);
             }
             _ => {

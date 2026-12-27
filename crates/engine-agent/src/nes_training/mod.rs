@@ -7,6 +7,7 @@ pub mod falling;
 pub mod polar;
 pub mod smb;
 pub mod smb2;
+pub mod smb3;
 
 use crate::creature_task::{CreatureAction, CreatureTickSample, EpisodeDriver};
 use engine_common::{
@@ -30,6 +31,7 @@ pub use contra::{ContraAdapter, NesContraCase};
 pub use falling::{FallingAdapter, NesFallingCase};
 pub use smb::{NesSmbCase, SmbAdapter};
 pub use smb2::{NesSmb2Case, Smb2Adapter};
+pub use smb3::{NesSmb3Case, Smb3Adapter};
 
 const MAX_BOOT_CACHE_ENTRIES: usize = 1024;
 
@@ -53,11 +55,12 @@ pub trait NesGameAdapter: Send + Sync {
     fn boot_cache_key(&self, seed: u64, variant: u8) -> u64;
     fn controls_to_buttons(&self, action: CreatureAction) -> ControllerButtons;
     /// Optional non-gameplay menu-advance buttons (e.g. SMB2 Bonus Chance /
-    /// inter-stage Character Select during multi-level runs). Gameplay frames
-    /// always return `None` so actions come strictly from the controller.
+    /// inter-stage Character Select or SMB3 World Map auto-walk during
+    /// multi-stage runs). Gameplay frames always return `None` so actions come
+    /// strictly from the controller.
     fn menu_override_buttons(
-        &self,
-        _machine: &NesMachine,
+        &mut self,
+        _machine: &mut NesMachine,
         _tick: u64,
     ) -> Option<ControllerButtons> {
         None
@@ -372,6 +375,31 @@ impl NesEpisode {
         )
     }
 
+    pub fn new_smb3(
+        case: NesSmb3Case,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+    ) -> Result<Self, String> {
+        let image = smb3::resolve_rom()?;
+        Self::new_smb3_with_rom(case, driver, video, image)
+    }
+
+    pub fn new_smb3_with_rom(
+        case: NesSmb3Case,
+        driver: EpisodeDriver,
+        video: VideoOutput,
+        image: Arc<CartridgeImage>,
+    ) -> Result<Self, String> {
+        Self::new(
+            image,
+            Box::new(Smb3Adapter::new(case.pattern, case.seed)),
+            case.seed,
+            u8::from(case.entrance_right),
+            driver,
+            video,
+        )
+    }
+
     pub fn supports_second_seat(&self) -> bool {
         self.adapter.supports_second_seat()
     }
@@ -471,18 +499,21 @@ impl NesEpisode {
         } else {
             None
         };
-        let (buttons_p1, buttons_p2) = if let Some(menu_btns) = self
-            .adapter
-            .menu_override_buttons(self.machine(), self.progress.tick)
-        {
-            (menu_btns, ControllerButtons::NONE)
-        } else {
-            (
-                self.adapter.controls_to_buttons(action),
-                p2_action
-                    .map(|p2| self.adapter.controls_to_buttons(p2))
-                    .unwrap_or(ControllerButtons::NONE),
-            )
+        let (buttons_p1, buttons_p2) = {
+            let machine_mut = self.machine.as_mut().expect("machine present until drop");
+            if let Some(menu_btns) = self
+                .adapter
+                .menu_override_buttons(machine_mut, self.progress.tick)
+            {
+                (menu_btns, ControllerButtons::NONE)
+            } else {
+                (
+                    self.adapter.controls_to_buttons(action),
+                    p2_action
+                        .map(|p2| self.adapter.controls_to_buttons(p2))
+                        .unwrap_or(ControllerButtons::NONE),
+                )
+            }
         };
         let input = FrameInput::new(self.next_input_seq, [buttons_p1, buttons_p2]);
         self.next_input_seq = self.next_input_seq.wrapping_add(1);

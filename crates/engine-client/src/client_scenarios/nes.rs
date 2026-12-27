@@ -13,6 +13,10 @@ use engine_agent::{
         contra::is_contra_cartridge,
         smb::is_smb1_cartridge,
         smb2::is_smb2_cartridge,
+        smb3::{
+            build_smb3_observation, controls_to_buttons as smb3_controls_to_nes_buttons,
+            is_smb3_cartridge, is_smb3_gameplay_active,
+        },
     },
 };
 use engine_common::{
@@ -20,6 +24,7 @@ use engine_common::{
     NesSmb2CoursePattern, NesSmbCoursePattern, RenderFrame, Settings, StepResult, TickModel,
     brain_controls::{
         BodyProfile, BubbleBobbleControls, ContraControls, CreatureControls, Smb2Controls,
+        Smb3Controls,
     },
 };
 use engine_nes::{AudioOutput, ControllerButtons, FrameInput, NES_PALETTE_RGB565};
@@ -255,6 +260,7 @@ enum LiveNesBrain {
     Contra(LiveContraBrain),
     Smb2(LiveSmb2Brain),
     BubbleBobble(LiveBubbleBobbleBrain),
+    Smb3(LiveSmb3Brain),
 }
 
 struct LiveBubbleBobbleBrain {
@@ -490,6 +496,61 @@ impl LiveSmb2Brain {
     }
 }
 
+struct LiveSmb3Brain {
+    driver: LiveCreatureDriver,
+    observation: CreatureObservation,
+    prev_controls: Smb3Controls,
+    in_stage: bool,
+    active: bool,
+}
+
+impl LiveSmb3Brain {
+    fn new(driver: LiveCreatureDriver) -> Self {
+        Self {
+            driver,
+            observation: CreatureObservation::default(),
+            prev_controls: Smb3Controls::default(),
+            in_stage: false,
+            active: true,
+        }
+    }
+
+    fn yield_to_human(&mut self) {
+        self.active = false;
+        self.in_stage = false;
+    }
+
+    fn reset_stage(&mut self) {
+        self.driver.reset();
+        self.prev_controls = Smb3Controls::default();
+        self.in_stage = false;
+    }
+
+    fn next_buttons(&mut self, state: &NesScenarioState) -> ControllerButtons {
+        if !self.active {
+            return ControllerButtons::NONE;
+        }
+        let machine = state.machine();
+        if !is_smb3_gameplay_active(machine) {
+            if self.in_stage {
+                self.reset_stage();
+            }
+            return ControllerButtons::NONE;
+        }
+        if !self.in_stage {
+            self.driver.reset();
+            self.prev_controls = Smb3Controls::default();
+            self.in_stage = true;
+        }
+        if build_smb3_observation(machine, self.prev_controls, &mut self.observation).is_ok() {
+            let controls = self.driver.decide_smb3(&self.observation);
+            self.prev_controls = controls;
+            return smb3_controls_to_nes_buttons(controls);
+        }
+        ControllerButtons::NONE
+    }
+}
+
 impl LiveNesBrain {
     fn is_gameplay_active(&self, state: &NesScenarioState) -> bool {
         match self {
@@ -497,6 +558,7 @@ impl LiveNesBrain {
             Self::Contra(b) => b.adapter.is_gameplay_active(state.machine()),
             Self::Smb2(b) => b.adapter.is_gameplay_active(state.machine()),
             Self::BubbleBobble(b) => b.adapter.is_gameplay_active(state.machine()),
+            Self::Smb3(_) => is_smb3_gameplay_active(state.machine()),
         }
     }
 
@@ -537,6 +599,15 @@ impl LiveNesBrain {
                 }
             }
             Self::Smb2(b) => {
+                if controllers[0] != ControllerButtons::NONE {
+                    if active_play {
+                        b.yield_to_human();
+                    }
+                } else if b.active {
+                    controllers[0] = b.next_buttons(state);
+                }
+            }
+            Self::Smb3(b) => {
                 if controllers[0] != ControllerButtons::NONE {
                     if active_play {
                         b.yield_to_human();
@@ -604,6 +675,13 @@ fn create(
             BodyProfile::nes_bubble_bobble(),
         )
         .map(|d| LiveNesBrain::BubbleBobble(LiveBubbleBobbleBrain::new(d)))
+    } else if is_smb3_cartridge(&asset.image, Some(&asset.display_name)) {
+        resolve_live_driver(
+            settings.creature_brains.nes_brain.as_deref(),
+            ENV_NES_BRAIN,
+            BodyProfile::nes_smb3(),
+        )
+        .map(|d| LiveNesBrain::Smb3(LiveSmb3Brain::new(d)))
     } else {
         None
     };
