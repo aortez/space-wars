@@ -12,10 +12,14 @@
 //! - `$0075/$0077/$0079`: on World Map, Mario's `(Map_Y, Map_Screen, Map_X)` (`$75,X`, `$77,X`, `$79,X`)
 //! - `$0075/$0090`, `$0087/$00A2`: in-stage Player world X (`XHi/XLo`) and Y (`YHi/YLo`)
 //! - `$0076..$007D` / `$0091..$0098`, `$0088..$008F` / `$00A3..$00AA`: 8 Object slots world X/Y
+//! - `$007F..$0086`: 8 Object slots `Objects_Var1` (Koopaling stomp hit counter `0..=3`)
+//! - `$0087/$00A2`: in-stage Player world Y (`YHi/YLo`)
+//! - `$009A..$00A1`: 8 Object slots `Objects_Var4` (Boom Boom stomp phase `2..=5`)
 //! - `$00BD/$00CF`: Player X/Y velocity (signed 1/16 px/frame)
 //! - `$00BE..$00C5` / `$00D0..$00D7`: 8 Object slots X/Y velocity (signed 1/16 px/frame)
 //! - `$00CE`: `Level_HaltGame`
 //! - `$00D8`: `Player_InAir` (`0` grounded)
+//! - `$00EB`: `Player_Spawned` (non-zero once Bank 8 `$A23D` initializes spawn/suit)
 //! - `$00ED`: `Player_Suit` (`0` Small, `1` Super, `2` Fire, `3` Leaf, `4` Frog, `5` Tanooki, `6` Hammer)
 //! - `$00EF`: `Player_FlipBits` (`$40` facing right)
 //! - `$00F1`: `Player_IsDying` (`0` alive, `1/2/3` dying/time-up)
@@ -28,11 +32,10 @@
 //! - `$0563/$056B/$056E/$056F/$0571/$0575/$0577`: slide, vine-climb, fly-time, duck, halt-tick, swim, Kuribo shoe
 //! - `$0567`: `Level_PSwitchCnt` (P-switch timer; swaps coins `$40` and bricks `$67/$66/$05`)
 //! - `$0580`: `Level_AScrlConfig` (non-zero on autoscrolling stages)
-//! - `$05BF..$05C6` / `$05C9..$05D0`: 8 `SpecialObj` enemy projectile YLo / XLo
+//! - `$05BF..$05C6` / `$05C9..$05D0` / `$05D3..$05DA` / `$05DD..$05E4`: 8 `SpecialObj` YLo / XLo / VY / VX (1/16 px/frame)
 //! - `$05EE..$05F0`: stage countdown timer digits (hundreds, tens, ones)
 //! - `$0661..$0668`: `Objects_State` (`0` empty, `1` init, `2` active, `4` stunned/shell, `5` held, `3/6/7/8` dead/poof)
-//! - `$0669..$0670`: `Objects_Var5` (Boss hit counter for Boom Boom, Koopalings, Bowser)
-//! - `$0671..$0678`: `Objects_ID`
+//! - `$0671..$0678`: `Objects_ID` (stomp immunity from bank-local `$A120,Y` bit `$20` in Banks 1–5)
 //! - `$06A4`: `Player_IsHolding` (carrying shell / P-switch / white block)
 //! - `$070A`: `Level_Tileset` (`0` World Map, `1..=14` excluding `7` action stages, `7` Toad House, `15` Spade)
 //! - `$0713`: `Map_ReturnStatus` (`0` cleared stage, non-zero died/aborted)
@@ -42,8 +45,9 @@
 //! - `$0746`: `Map_Power_Disp` (World Map carried suit)
 //! - `$078D`: Bowser defeated / Princess rescue ending trigger
 //! - PRG-RAM `$6000..$794F` (`prg_ram[0..0x1950]`): live decoded metatile map
+//! - PRG-RAM `$7CF6..$7CFD`: `Objects_Health` (Koopaling `$0A->0`, Boom Boom `$25->$20`, Bowser `$22->0`)
 //! - PRG-RAM `$7D00..$7D3F`: World Map cleared-stage bitfield
-//! - PRG-RAM `$7D80..$7D9A`: Player 1 World Map inventory (Warp Whistles `0x0B` disallowed)
+//! - PRG-RAM `$7D80..$7D9A`: Player 1 World Map inventory (Warp Whistles `0x0C` disallowed; Hammer `0x0B` preserved)
 //! - PRG-RAM `$7E94..$7E9B`: live per-quadrant tile solidity thresholds (`[0..4]` top-solid, `[4..8]` all-solid)
 //! - PRG-RAM `$7EEB/$7EF9/$7F07/$7F15`: World Map object Y, X, Screen, Type (`2` = Airship)
 //! - PRG-RAM `$7FC6..$7FCD` / `$7FD5..$7FDC`: 8 `SpecialObj` projectile IDs and YHi
@@ -93,7 +97,9 @@ const SMB3_STAGE_CLEAR_BONUS_PX: u32 = 512;
 const MAX_ROM_BYTES: u64 = 16 * 1024 * 1024;
 const BOOT_MAX_FRAMES: usize = 1_600;
 const SMB3_INTERNAL_HEADER: &[u8] = b"SUPER MARIO 3";
-const BANK0_OBJECT_ATTR_OFFSET: usize = 0x02f4;
+const BANK_OBJECT_SPLIT: [u8; 5] = [0x00, 0x24, 0x48, 0x6c, 0x90];
+const BANK_LOCAL_STOMP_ATTR_OFFSET: usize = 0x0120;
+const PRG_BANK_SIZE: usize = 0x2000;
 
 pub const SMB3_VISIBLE_CROP: NativeVideoCrop = NativeVideoCrop {
     x: 0,
@@ -113,10 +119,12 @@ const ADDR_PLAYER_X_HI: usize = 0x0075;
 const ADDR_OBJ_X_HI: usize = 0x0076;
 const ADDR_MAP_PLAYER_SCR: usize = 0x0077;
 const ADDR_MAP_PLAYER_X: usize = 0x0079;
+const ADDR_OBJ_VAR1: usize = 0x007f;
 const ADDR_PLAYER_Y_HI: usize = 0x0087;
 const ADDR_OBJ_Y_HI: usize = 0x0088;
 const ADDR_PLAYER_X_LO: usize = 0x0090;
 const ADDR_OBJ_X_LO: usize = 0x0091;
+const ADDR_OBJ_VAR4: usize = 0x009a;
 const ADDR_PLAYER_Y_LO: usize = 0x00a2;
 const ADDR_OBJ_Y_LO: usize = 0x00a3;
 const ADDR_PLAYER_VX: usize = 0x00bd;
@@ -147,11 +155,12 @@ const ADDR_PLAYER_KURIBO: usize = 0x0577;
 const ADDR_ASCRL_CONFIG: usize = 0x0580;
 const ADDR_SPECIAL_Y_LO: usize = 0x05bf;
 const ADDR_SPECIAL_X_LO: usize = 0x05c9;
+const ADDR_SPECIAL_VY: usize = 0x05d3;
+const ADDR_SPECIAL_VX: usize = 0x05dd;
 const ADDR_TIMER_HUNDREDS: usize = 0x05ee;
 const ADDR_TIMER_TENS: usize = 0x05ef;
 const ADDR_TIMER_ONES: usize = 0x05f0;
 const ADDR_OBJ_STATE: usize = 0x0661;
-const ADDR_OBJ_VAR5: usize = 0x0669;
 const ADDR_OBJ_ID: usize = 0x0671;
 const ADDR_PLAYER_HOLDING: usize = 0x06a4;
 const ADDR_LEVEL_TILESET: usize = 0x070a;
@@ -164,6 +173,7 @@ const ADDR_MAP_ENTER_KING: usize = 0x073c;
 const ADDR_BOWSER_DEFEATED: usize = 0x078d;
 
 // PRG-RAM offsets relative to $6000.
+const WRAM_OBJ_HEALTH_OFF: usize = 0x1cf6;
 const WRAM_MAP_COMPLETIONS_START: u16 = 0x7d00;
 const WRAM_MAP_COMPLETIONS_LEN: u16 = 0x0040;
 const WRAM_INVENTORY_P1_START: u16 = 0x7d80;
@@ -177,7 +187,8 @@ const WRAM_MAP_OBJ_COUNT: u16 = 14;
 const WRAM_SPECIAL_ID_OFF: usize = 0x1fc6;
 const WRAM_SPECIAL_Y_HI_OFF: usize = 0x1fd5;
 
-const ITEM_WARP_WHISTLE: u8 = 0x0b;
+const ITEM_WARP_WHISTLE: u8 = 0x0c;
+const SPECIAL_ID_MAGIC_WAND: u8 = 0x10;
 const STACK100_ACTIVE: u8 = 0xc0;
 const OBJECT_SLOTS: usize = 8;
 const SPECIAL_SLOTS: usize = 8;
@@ -198,9 +209,21 @@ pub struct Smb3StageSpec {
     /// `2` = World 1–7 Airship via Bank 12 `$B2A1`; `0x0D` = World 7 Piranha
     /// Traps & World 8 Tanks/Ship/Hand/Airship entered via Map Object `$7F15`).
     pub map_object_type: u8,
+    /// Expected Bank 12 `Level_Tileset` (`$070A`) on initial stage entry.
+    pub expected_tileset: u8,
+    /// Expected Bank 12 `Level_LayPtr` (`$0065/$0066`) on initial stage entry.
+    pub expected_lay_ptr: u16,
 }
 
-const fn panel(label: &'static str, world: u8, screen: u8, x: u8, y: u8) -> Smb3StageSpec {
+const fn panel(
+    label: &'static str,
+    world: u8,
+    screen: u8,
+    x: u8,
+    y: u8,
+    expected_tileset: u8,
+    expected_lay_ptr: u16,
+) -> Smb3StageSpec {
     Smb3StageSpec {
         label,
         world,
@@ -208,10 +231,20 @@ const fn panel(label: &'static str, world: u8, screen: u8, x: u8, y: u8) -> Smb3
         x,
         y,
         map_object_type: 0,
+        expected_tileset,
+        expected_lay_ptr,
     }
 }
 
-const fn map_obj_panel(label: &'static str, world: u8, screen: u8, x: u8, y: u8) -> Smb3StageSpec {
+const fn map_obj_panel(
+    label: &'static str,
+    world: u8,
+    screen: u8,
+    x: u8,
+    y: u8,
+    expected_tileset: u8,
+    expected_lay_ptr: u16,
+) -> Smb3StageSpec {
     Smb3StageSpec {
         label,
         world,
@@ -219,17 +252,27 @@ const fn map_obj_panel(label: &'static str, world: u8, screen: u8, x: u8, y: u8)
         x,
         y,
         map_object_type: 0x0d,
+        expected_tileset,
+        expected_lay_ptr,
     }
 }
 
-const fn airship(label: &'static str, world: u8) -> Smb3StageSpec {
+const fn airship(
+    label: &'static str,
+    world: u8,
+    x: u8,
+    y: u8,
+    expected_lay_ptr: u16,
+) -> Smb3StageSpec {
     Smb3StageSpec {
         label,
         world,
         screen: 0,
-        x: 0x40,
-        y: 0x40,
+        x,
+        y,
         map_object_type: 2,
+        expected_tileset: 0x0a,
+        expected_lay_ptr,
     }
 }
 
@@ -239,103 +282,103 @@ const fn airship(label: &'static str, world: u8) -> Smb3StageSpec {
 /// junctions, and King's Castle cutscene rooms).
 pub const SMB3_STAGES: &[Smb3StageSpec] = &[
     // World 1: Grass Land (0..8)
-    panel("1-1", 0, 0, 0x40, 0x20),
-    panel("1-2", 0, 0, 0x80, 0x20),
-    panel("1-3", 0, 0, 0xa0, 0x20),
-    panel("1-4", 0, 0, 0xa0, 0x40),
-    panel("1-F", 0, 0, 0x60, 0x60),
-    panel("1-5", 0, 0, 0x40, 0xa0),
-    panel("1-6", 0, 0, 0x80, 0xa0),
-    airship("1-Airship", 0),
+    panel("1-1", 0, 0, 0x40, 0x20, 0x01, 0xc527),
+    panel("1-2", 0, 0, 0x80, 0x20, 0x03, 0xc6aa),
+    panel("1-3", 0, 0, 0xa0, 0x20, 0x01, 0xc2ee),
+    panel("1-4", 0, 0, 0xa0, 0x40, 0x04, 0xcc33),
+    panel("1-F", 0, 0, 0x60, 0x60, 0x02, 0xd32b),
+    panel("1-5", 0, 0, 0x40, 0xa0, 0x0e, 0xc92b),
+    panel("1-6", 0, 0, 0x80, 0xa0, 0x04, 0xcc0d),
+    airship("1-Airship", 0, 0x40, 0x20, 0xd6ea),
     // World 2: Desert Land (8..17)
-    panel("2-1", 1, 0, 0x40, 0x60),
-    panel("2-2", 1, 0, 0x80, 0x20),
-    panel("2-F", 1, 0, 0x80, 0x60),
-    panel("2-3", 1, 0, 0xc0, 0x40),
-    panel("2-Quicksand", 1, 1, 0x00, 0x40),
-    panel("2-4", 1, 1, 0x20, 0x20),
-    panel("2-5", 1, 1, 0x00, 0x80),
-    panel("2-Pyramid", 1, 1, 0x40, 0x80),
-    airship("2-Airship", 1),
+    panel("2-1", 1, 0, 0x40, 0x60, 0x09, 0xd189),
+    panel("2-2", 1, 0, 0x80, 0x20, 0x03, 0xc895),
+    panel("2-F", 1, 0, 0x80, 0x60, 0x09, 0xd222),
+    panel("2-3", 1, 0, 0xc0, 0x40, 0x09, 0xd1f0),
+    panel("2-Quicksand", 1, 1, 0x00, 0x40, 0x03, 0xc843),
+    panel("2-4", 1, 1, 0x20, 0x20, 0x09, 0xd25f),
+    panel("2-5", 1, 1, 0x00, 0x80, 0x09, 0xd1c1),
+    panel("2-Pyramid", 1, 1, 0x40, 0x80, 0x09, 0xd0f7),
+    airship("2-Airship", 1, 0x40, 0x60, 0xd71c),
     // World 3: Water Land (17..29)
-    panel("3-1", 2, 0, 0x40, 0x80),
-    panel("3-2", 2, 0, 0x40, 0x40),
-    panel("3-3", 2, 0, 0x80, 0x20),
-    panel("3-F1", 2, 0, 0x80, 0x60),
-    panel("3-4", 2, 0, 0xc0, 0x40),
-    panel("3-5", 2, 0, 0xc0, 0x80),
-    panel("3-6", 2, 1, 0x00, 0x20),
-    panel("3-7", 2, 1, 0x40, 0x20),
-    panel("3-F2", 2, 1, 0x60, 0x40),
-    panel("3-8", 2, 1, 0x00, 0x40),
-    panel("3-9", 2, 1, 0x20, 0x60),
-    airship("3-Airship", 2),
+    panel("3-1", 2, 0, 0x40, 0x80, 0x06, 0xce25),
+    panel("3-2", 2, 0, 0x40, 0x40, 0x04, 0xca23),
+    panel("3-3", 2, 0, 0x80, 0x20, 0x01, 0xc58e),
+    panel("3-F1", 2, 0, 0x80, 0x60, 0x02, 0xd393),
+    panel("3-4", 2, 0, 0xc0, 0x40, 0x0e, 0xc9b3),
+    panel("3-5", 2, 0, 0xc0, 0x80, 0x06, 0xcdeb),
+    panel("3-6", 2, 1, 0x00, 0x20, 0x04, 0xca63),
+    panel("3-7", 2, 1, 0x40, 0x20, 0x01, 0xc46e),
+    panel("3-F2", 2, 1, 0x60, 0x40, 0x02, 0xd362),
+    panel("3-8", 2, 1, 0x00, 0x40, 0x0e, 0xc954),
+    panel("3-9", 2, 1, 0x20, 0x60, 0x01, 0xc38f),
+    airship("3-Airship", 2, 0x40, 0x80, 0xd757),
     // World 4: Giant Land (29..38)
-    panel("4-1", 3, 1, 0xc0, 0x80),
-    panel("4-2", 3, 1, 0xc0, 0x40),
-    panel("4-3", 3, 1, 0x80, 0x40),
-    panel("4-F1", 3, 1, 0x40, 0x40),
-    panel("4-4", 3, 1, 0x40, 0x80),
-    panel("4-5", 3, 0, 0xc0, 0x80),
-    panel("4-6", 3, 0, 0xc0, 0x40),
-    panel("4-F2", 3, 0, 0xe0, 0x60),
-    airship("4-Airship", 3),
+    panel("4-1", 3, 1, 0xc0, 0x80, 0x0b, 0xce97),
+    panel("4-2", 3, 1, 0xc0, 0x40, 0x0b, 0xcf14),
+    panel("4-3", 3, 1, 0x80, 0x40, 0x0b, 0xcf0c),
+    panel("4-F1", 3, 1, 0x40, 0x40, 0x02, 0xd528),
+    panel("4-4", 3, 1, 0x40, 0x80, 0x0b, 0xcfb9),
+    panel("4-5", 3, 0, 0xc0, 0x80, 0x0b, 0xcfec),
+    panel("4-6", 3, 0, 0xc0, 0x40, 0x01, 0xc257),
+    panel("4-F2", 3, 0, 0xe0, 0x60, 0x02, 0xd508),
+    airship("4-Airship", 3, 0xc0, 0x80, 0xd798),
     // World 5: Sky Land (38..51)
-    panel("5-1", 4, 0, 0x20, 0x40),
-    panel("5-2", 4, 0, 0x40, 0x20),
-    panel("5-3", 4, 0, 0x80, 0x20),
-    panel("5-F1", 4, 0, 0x40, 0x60),
-    panel("5-Tower", 4, 0, 0xc0, 0x40),
-    panel("5-4", 4, 1, 0xa0, 0x60),
-    panel("5-5", 4, 1, 0xe0, 0x40),
-    panel("5-6", 4, 1, 0xe0, 0xa0),
-    panel("5-7", 4, 1, 0xc0, 0x80),
-    panel("5-F2", 4, 1, 0x80, 0x80),
-    panel("5-8", 4, 1, 0x80, 0xa0),
-    panel("5-9", 4, 1, 0x60, 0xa0),
-    airship("5-Airship", 4),
+    panel("5-1", 4, 0, 0x20, 0x40, 0x01, 0xc3e2),
+    panel("5-2", 4, 0, 0x40, 0x20, 0x0e, 0xc8be),
+    panel("5-3", 4, 0, 0x80, 0x20, 0x01, 0xc006),
+    panel("5-F1", 4, 0, 0x40, 0x60, 0x02, 0xd3d0),
+    panel("5-Tower", 4, 0, 0xc0, 0x40, 0x02, 0xd4ec),
+    panel("5-4", 4, 1, 0xa0, 0x60, 0x0d, 0xd039),
+    panel("5-5", 4, 1, 0xe0, 0x40, 0x04, 0xcb0a),
+    panel("5-6", 4, 1, 0xe0, 0xa0, 0x0d, 0xcf40),
+    panel("5-7", 4, 1, 0xc0, 0x80, 0x0d, 0xcedd),
+    panel("5-F2", 4, 1, 0x80, 0x80, 0x02, 0xd2b4),
+    panel("5-8", 4, 1, 0x80, 0xa0, 0x0d, 0xce70),
+    panel("5-9", 4, 1, 0x60, 0xa0, 0x0d, 0xcf7b),
+    airship("5-Airship", 4, 0x40, 0x20, 0xd6a6),
     // World 6: Ice Land (51..65)
-    panel("6-1", 5, 0, 0x60, 0x60),
-    panel("6-2", 5, 0, 0xa0, 0x40),
-    panel("6-3", 5, 0, 0xc0, 0x80),
-    panel("6-F1", 5, 0, 0xa0, 0x60),
-    panel("6-4", 5, 1, 0x00, 0x80),
-    panel("6-5", 5, 1, 0x40, 0xa0),
-    panel("6-6", 5, 1, 0x40, 0x60),
-    panel("6-F2", 5, 1, 0x80, 0x60),
-    panel("6-7", 5, 1, 0xc0, 0x80),
-    panel("6-8", 5, 1, 0xc0, 0x60),
-    panel("6-9", 5, 2, 0x00, 0x40),
-    panel("6-10", 5, 2, 0x40, 0x80),
-    panel("6-F3", 5, 2, 0x20, 0x60),
-    airship("6-Airship", 5),
+    panel("6-1", 5, 0, 0x60, 0x60, 0x0c, 0xcbc2),
+    panel("6-2", 5, 0, 0xa0, 0x40, 0x0c, 0xcb52),
+    panel("6-3", 5, 0, 0xc0, 0x80, 0x0c, 0xca8e),
+    panel("6-F1", 5, 0, 0xa0, 0x60, 0x02, 0xd4b0),
+    panel("6-4", 5, 1, 0x00, 0x80, 0x0c, 0xcc6b),
+    panel("6-5", 5, 1, 0x40, 0xa0, 0x0c, 0xcad3),
+    panel("6-6", 5, 1, 0x40, 0x60, 0x0c, 0xcce0),
+    panel("6-F2", 5, 1, 0x80, 0x60, 0x0c, 0xcaab),
+    panel("6-7", 5, 1, 0xc0, 0x80, 0x0c, 0xcd17),
+    panel("6-8", 5, 1, 0xc0, 0x60, 0x0e, 0xc9e5),
+    panel("6-9", 5, 2, 0x00, 0x40, 0x0c, 0xcd2d),
+    panel("6-10", 5, 2, 0x40, 0x80, 0x0c, 0xcce8),
+    panel("6-F3", 5, 2, 0x20, 0x60, 0x02, 0xd470),
+    airship("6-Airship", 5, 0x60, 0x60, 0xd7e5),
     // World 7: Pipe Land (65..79)
-    panel("7-1", 6, 0, 0x20, 0x50),
-    panel("7-2", 6, 0, 0x30, 0x90),
-    panel("7-3", 6, 0, 0xe0, 0x90),
-    panel("7-4", 6, 0, 0xa0, 0x70),
-    panel("7-5", 6, 1, 0x00, 0x70),
-    panel("7-F1", 6, 0, 0xf0, 0x30),
-    map_obj_panel("7-Piranha1", 6, 0, 0xd0, 0x50),
-    panel("7-6", 6, 1, 0x30, 0x30),
-    panel("7-7", 6, 1, 0x60, 0x30),
-    panel("7-8", 6, 1, 0xa0, 0x50),
-    panel("7-9", 6, 1, 0x80, 0x70),
-    panel("7-F2", 6, 1, 0xc0, 0x70),
-    map_obj_panel("7-Piranha2", 6, 1, 0xc0, 0x90),
-    airship("7-Airship", 6),
+    panel("7-1", 6, 0, 0x20, 0x50, 0x01, 0xc24d),
+    panel("7-2", 6, 0, 0x30, 0x90, 0x09, 0xd104),
+    panel("7-3", 6, 0, 0xe0, 0x90, 0x03, 0xc6f3),
+    panel("7-4", 6, 0, 0xa0, 0x70, 0x01, 0xc3dd),
+    panel("7-5", 6, 1, 0x00, 0x70, 0x01, 0xc556),
+    panel("7-F1", 6, 0, 0xf0, 0x30, 0x02, 0xd4e4),
+    map_obj_panel("7-Piranha1", 6, 0, 0xd0, 0x50, 0x05, 0xd07c),
+    panel("7-6", 6, 1, 0x30, 0x30, 0x01, 0xc3d8),
+    panel("7-7", 6, 1, 0x60, 0x30, 0x01, 0xc252),
+    panel("7-8", 6, 1, 0xa0, 0x50, 0x01, 0xc32d),
+    panel("7-9", 6, 1, 0x80, 0x70, 0x09, 0xd15a),
+    panel("7-F2", 6, 1, 0xc0, 0x70, 0x02, 0xd41b),
+    map_obj_panel("7-Piranha2", 6, 1, 0xc0, 0x90, 0x05, 0xd068),
+    airship("7-Airship", 6, 0xa0, 0x70, 0xd814),
     // World 8: Dark Land (79..90)
-    map_obj_panel("8-Tank1", 7, 0, 0x40, 0x70),
-    map_obj_panel("8-Ship", 7, 0, 0x80, 0x70),
-    map_obj_panel("8-Hand1", 7, 1, 0x60, 0x70),
-    map_obj_panel("8-Hand2", 7, 1, 0x80, 0x70),
-    map_obj_panel("8-Hand3", 7, 1, 0xa0, 0x70),
-    map_obj_panel("8-Airship", 7, 1, 0x40, 0x50),
-    panel("8-1", 7, 2, 0x40, 0x70),
-    panel("8-2", 7, 2, 0x20, 0x90),
-    panel("8-F", 7, 2, 0x80, 0x70),
-    map_obj_panel("8-Tank2", 7, 3, 0x40, 0x70),
-    panel("8-Bowser", 7, 3, 0xc0, 0x70),
+    map_obj_panel("8-Tank1", 7, 0, 0x40, 0x70, 0x0a, 0xd96f),
+    map_obj_panel("8-Ship", 7, 0, 0x80, 0x70, 0x0a, 0xd8cc),
+    map_obj_panel("8-Hand1", 7, 1, 0x60, 0x70, 0x0b, 0xd0c1),
+    map_obj_panel("8-Hand2", 7, 1, 0x80, 0x70, 0x0b, 0xd093),
+    map_obj_panel("8-Hand3", 7, 1, 0xa0, 0x70, 0x0b, 0xd0b0),
+    map_obj_panel("8-Airship", 7, 1, 0x40, 0x50, 0x0a, 0xd867),
+    panel("8-1", 7, 2, 0x40, 0x70, 0x01, 0xc424),
+    panel("8-2", 7, 2, 0x20, 0x90, 0x0e, 0xc8ff),
+    panel("8-F", 7, 2, 0x80, 0x70, 0x02, 0xd551),
+    map_obj_panel("8-Tank2", 7, 3, 0x40, 0x70, 0x0a, 0xd91c),
+    panel("8-Bowser", 7, 3, 0xc0, 0x70, 0x02, 0xd5cd),
 ];
 
 /// Stage indices into [`SMB3_STAGES`] for World 1 core action stages (Tier 1).
@@ -695,7 +738,29 @@ fn is_world_map_idle(machine: &NesMachine) -> bool {
 }
 
 #[inline]
-fn strip_warp_whistles(machine: &mut NesMachine) {
+pub fn matches_stage_identity(machine: &NesMachine, stage: Smb3StageSpec) -> bool {
+    let ram = machine.bus().ram();
+    let lay_ptr = u16::from(ram[ADDR_LAY_PTR_LO]) | (u16::from(ram[ADDR_LAY_PTR_HI]) << 8);
+    ram[ADDR_WORLD_NUM] == stage.world
+        && ram[ADDR_LEVEL_TILESET] == stage.expected_tileset
+        && lay_ptr == stage.expected_lay_ptr
+}
+
+#[inline]
+fn clear_map_objects(machine: &mut NesMachine) {
+    let cart = machine.bus_mut().cartridge_mut();
+    for i in 0..WRAM_MAP_OBJ_COUNT {
+        cart.cpu_write(WRAM_MAP_OBJ_TYPE_ADDR + i, 0);
+    }
+    let ram = machine.bus_mut().ram_mut();
+    ram[ADDR_MAP_ENTER_SPECIAL] = 0;
+    for i in 0..usize::from(WRAM_MAP_OBJ_COUNT) {
+        ram[0x0587 + i] = 0;
+    }
+}
+
+#[inline]
+pub(crate) fn strip_warp_whistles(machine: &mut NesMachine) {
     let cart = machine.bus_mut().cartridge_mut();
     for i in 0..WRAM_INVENTORY_P1_LEN {
         let addr = WRAM_INVENTORY_P1_START + i;
@@ -804,26 +869,93 @@ fn is_lift_object(id: u8) -> bool {
 
 #[inline]
 fn is_powerup_object(slot: usize, id: u8) -> bool {
-    slot >= 5 || matches!(id, 0x06..=0x0e | 0x35)
+    // Slots 5..7 are reserved for spawned `?`-block power-ups; Bank 1 IDs
+    // $0A..$0D, $19, $1E are Starman, Suits, Mushroom/1-Up, Fire Flower, Leaf.
+    slot >= 5 || matches!(id, 0x0a..=0x0d | 0x19 | 0x1e)
 }
 
 #[inline]
-fn is_boss_object(id: u8) -> bool {
-    matches!(id, 0x18 | 0x34 | 0xb8..=0xbe)
+pub(crate) fn is_boss_object(id: u8) -> bool {
+    // Bank 1 $0E = Koopalings (all 7 Airship bosses), Bank 1 $18 = Bowser,
+    // Bank 3 $4B/$4C = Boom Boom (grounded / winged).
+    matches!(id, 0x0e | 0x18 | 0x4b | 0x4c)
 }
 
+/// Decodes verified US NTSC SMB3 boss damage steps and remaining HP fraction
+/// from each boss's actual RAM/PRG-RAM health registers (never Bowser's `$0669`
+/// animation counter):
+/// - Koopalings (`$0E`): stomp count `$007F,X` (`0..=3`) and fireball HP `$7CF6,X` (`$0A->0`)
+/// - Boom Boom (`$4B/$4C`): stomp phase `$009A,X` (`2..=5`) and fireball HP `$7CF6,X` (`$25->$20`)
+/// - Bowser (`$18`): fireball/hammer HP `$7CF6,X` (`$22->0`; constant `$22` during entrance)
 #[inline]
-fn boss_max_hits(id: u8) -> u8 {
+pub(crate) fn boss_damage_and_hp(id: u8, slot: usize, ram: &[u8], prg_ram: &[u8]) -> (u8, f32) {
+    let hp_raw = prg_ram
+        .get(WRAM_OBJ_HEALTH_OFF + slot)
+        .copied()
+        .unwrap_or(0);
     match id {
-        0x18 => 5, // Bowser (fireballs/hammers/brick-drop)
-        _ => 3,    // Boom Boom & all 7 Koopalings take 3 stomps
+        0x0e => {
+            let stomps = ram[ADDR_OBJ_VAR1 + slot].min(3);
+            let fire_hits = 10_u8.saturating_sub(hp_raw.min(10));
+            let damage_steps = stomps.max((fire_hits * 3) / 10);
+            let hp_frac = (1.0 - f32::from(stomps) / 3.0)
+                .min(1.0 - f32::from(fire_hits) / 10.0)
+                .clamp(0.0, 1.0);
+            (damage_steps, hp_frac)
+        }
+        0x4b | 0x4c => {
+            let stomps = ram[ADDR_OBJ_VAR4 + slot].saturating_sub(2).min(3);
+            let fire_hits = 0x25_u8.saturating_sub(hp_raw.clamp(0x20, 0x25));
+            let damage_steps = stomps.max((fire_hits * 3) / 5);
+            let hp_frac = (1.0 - f32::from(stomps) / 3.0)
+                .min(1.0 - f32::from(fire_hits) / 5.0)
+                .clamp(0.0, 1.0);
+            (damage_steps, hp_frac)
+        }
+        0x18 => {
+            let fire_hits = 0x22_u8.saturating_sub(hp_raw.min(0x22));
+            let damage_steps = (fire_hits * 5) / 34;
+            let hp_frac = (f32::from(hp_raw.min(0x22)) / 34.0).clamp(0.0, 1.0);
+            (damage_steps, hp_frac)
+        }
+        _ => (0, 0.0),
     }
+}
+
+/// Decodes Bank 0 `$D260` stomp-immunity bit (`$20`) from the object's
+/// bank-local attribute table at `$A120,Y` in PRG Banks 1–5 (matching Bank 0
+/// `$CA41..$CA65` bank dispatch, distinct from Bank 0 `$C2F4` Starman bit `$80`).
+#[inline]
+pub(crate) fn object_is_unstompable(id: u8, prg_rom: &[u8]) -> bool {
+    let mut bank_idx = 4_usize;
+    while bank_idx > 0 && id < BANK_OBJECT_SPLIT[bank_idx] {
+        bank_idx -= 1;
+    }
+    let prg_bank = bank_idx + 1; // PRG Banks 1..=5
+    let local = usize::from(id - BANK_OBJECT_SPLIT[bank_idx]);
+    let offset = prg_bank * PRG_BANK_SIZE + BANK_LOCAL_STOMP_ATTR_OFFSET + local;
+    prg_rom
+        .get(offset)
+        .copied()
+        .is_some_and(|attr| (attr & 0x20) != 0)
 }
 
 #[inline]
 fn is_goal_object(id: u8) -> bool {
-    // Goal Roulette / Magic Orb / Airship Wand / Princess Door landmark IDs.
-    matches!(id, 0x41 | 0x47 | 0x49 | 0xc3)
+    // Bank 2 $35 (end-stage chest/goal), Bank 2 $41 (Goal Roulette card box),
+    // Bank 3 $4A (Fortress Magic Orb dropped by Boom Boom).
+    matches!(id, 0x35 | 0x41 | 0x4a)
+}
+
+#[inline]
+fn is_damaging_special_obj(id: u8) -> bool {
+    // Bank 7 SpecialObj handlers that reach `$B7D1 -> $D9D3` (`Player_Hurt`),
+    // excluding harmless bubbles ($06), Airship Magic Wand ($10), and Mario's
+    // own projectiles / debris ($01..$03, $09, $0B, $0D, $0E, $11, $13, $16).
+    matches!(
+        id,
+        0x04 | 0x05 | 0x07 | 0x08 | 0x0a | 0x0c | 0x0f | 0x12 | 0x14 | 0x15
+    )
 }
 
 #[inline]
@@ -1044,17 +1176,11 @@ pub fn build_smb3_observation(
                 active_frame: false,
             });
         } else {
-            let attr = prg_rom
-                .get(BANK0_OBJECT_ATTR_OFFSET + usize::from(id))
-                .copied()
-                .unwrap_or(0);
-            let unstompable = (attr & 0x80) != 0;
+            let unstompable = object_is_unstompable(id, prg_rom);
             if is_boss_object(id) {
-                let hits = ram[ADDR_OBJ_VAR5 + slot];
-                let max_hits = boss_max_hits(id);
+                let (_, hp_frac) = boss_damage_and_hp(id, slot, ram, prg_ram);
                 boss_pos = Some(pos);
-                boss_hp_fraction = (f32::from(max_hits.saturating_sub(hits)) / f32::from(max_hits))
-                    .clamp(0.0, 1.0);
+                boss_hp_fraction = hp_frac;
             }
             push_obj(NesObject {
                 kind: ObjectKind::Sun,
@@ -1072,25 +1198,43 @@ pub fn build_smb3_observation(
         }
     }
 
-    // Inspect 8 `SpecialObj` enemy projectiles ($7FC6,X != 0).
+    // Inspect 8 `SpecialObj` slots ($7FC6,X): Magic Wand ($10) is the Airship
+    // goal, verified enemy projectiles are hazards with `$05DD/$05D3` velocity.
     let cam_x = (i32::from(ram[ADDR_CAM_X_HI]) << 8) | i32::from(ram[ADDR_CAM_X_LO]);
     for slot in 0..SPECIAL_SLOTS {
-        if prg_ram[WRAM_SPECIAL_ID_OFF + slot] == 0 {
+        let sp_id = prg_ram[WRAM_SPECIAL_ID_OFF + slot];
+        if sp_id == 0 {
             continue;
         }
         let sx = cam_x + i32::from(ram[ADDR_SPECIAL_X_LO + slot].wrapping_sub(ram[ADDR_CAM_X_LO]));
         let sy = (i32::from(prg_ram[WRAM_SPECIAL_Y_HI_OFF + slot] as i8) << 8)
             | i32::from(ram[ADDR_SPECIAL_Y_LO + slot]);
         let pos = Vec2::new(sx as f32 + 4.0, world_h - (sy as f32 + 4.0));
-        push_obj(NesObject {
-            kind: ObjectKind::Sun,
-            position: pos,
-            velocity: Vec2::ZERO,
-            radius: 5.0,
-            hazard_radius: 7.0,
-            hazard_enabled: true,
-            active_frame: true,
-        });
+        let svx = f32::from(ram[ADDR_SPECIAL_VX + slot] as i8) * (60.0 / 16.0);
+        let svy = -f32::from(ram[ADDR_SPECIAL_VY + slot] as i8) * (60.0 / 16.0);
+        let svel = Vec2::new(svx, svy);
+        if sp_id == SPECIAL_ID_MAGIC_WAND {
+            goal_pos = Some(pos);
+            push_obj(NesObject {
+                kind: ObjectKind::ClockExit,
+                position: pos,
+                velocity: svel,
+                radius: 12.0,
+                hazard_radius: 0.0,
+                hazard_enabled: false,
+                active_frame: true,
+            });
+        } else if is_damaging_special_obj(sp_id) {
+            push_obj(NesObject {
+                kind: ObjectKind::Sun,
+                position: pos,
+                velocity: svel,
+                radius: 5.0,
+                hazard_radius: 7.0,
+                hazard_enabled: true,
+                active_frame: true,
+            });
+        }
     }
 
     let goal = if let Some(gp) = goal_pos {
@@ -1180,22 +1324,30 @@ pub fn build_smb3_observation(
     Ok(())
 }
 
+/// Per-sub-area high-water mark inside the current stage so revisiting a room
+/// via doors or pipes never re-earns already-credited distance.
+#[derive(Debug, Clone, Copy)]
+struct AreaProgressRecord {
+    key: (u8, u16),
+    start_pos: i32,
+    best_delta: u32,
+}
+
 /// [`NesGameAdapter`] for US NTSC *Super Mario Bros. 3*.
 pub struct Smb3Adapter {
     pattern: NesSmb3CoursePattern,
     route: Vec<usize>,
     route_index: usize,
-    start_lives: u8,
-    area_lay_ptr: u16,
-    visited_lay_ptrs: Vec<u16>,
-    area_start_pos: i32,
-    area_best_delta: u32,
-    stage_accum_px: u32,
+    max_lives: u8,
+    current_area_key: (u8, u16),
+    area_records: Vec<AreaProgressRecord>,
+    stage_bonus_px: u32,
     completed_px: u32,
     best_total_px: u32,
     boss_best_hits: u8,
     stage_clear_latched: bool,
     awaiting_next_stage: bool,
+    prepared_next_stage: bool,
     pending_world_switch: Option<u8>,
     stall_ticks: u64,
     active_ticks: u64,
@@ -1209,17 +1361,16 @@ impl Smb3Adapter {
             pattern,
             route,
             route_index: 0,
-            start_lives: 4,
-            area_lay_ptr: 0,
-            visited_lay_ptrs: Vec::new(),
-            area_start_pos: 0,
-            area_best_delta: 0,
-            stage_accum_px: 0,
+            max_lives: 4,
+            current_area_key: (0, 0),
+            area_records: Vec::new(),
+            stage_bonus_px: 0,
             completed_px: 0,
             best_total_px: 0,
             boss_best_hits: 0,
             stage_clear_latched: false,
             awaiting_next_stage: false,
+            prepared_next_stage: false,
             pending_world_switch: None,
             stall_ticks: 0,
             active_ticks: 0,
@@ -1242,8 +1393,9 @@ impl Smb3Adapter {
         self.route_index = 0;
     }
 
-    fn current_lay_ptr(ram: &[u8]) -> u16 {
-        u16::from(ram[ADDR_LAY_PTR_LO]) | (u16::from(ram[ADDR_LAY_PTR_HI]) << 8)
+    fn current_area_key(ram: &[u8]) -> (u8, u16) {
+        let ptr = u16::from(ram[ADDR_LAY_PTR_LO]) | (u16::from(ram[ADDR_LAY_PTR_HI]) << 8);
+        (ram[ADDR_LEVEL_TILESET], ptr)
     }
 
     fn current_axis_pos(ram: &[u8]) -> i32 {
@@ -1256,14 +1408,24 @@ impl Smb3Adapter {
         }
     }
 
-    fn active_boss_hits(ram: &[u8]) -> u8 {
+    fn active_boss_hits(ram: &[u8], prg_ram: &[u8]) -> u8 {
         let mut best = 0_u8;
         for slot in 0..OBJECT_SLOTS {
-            if ram[ADDR_OBJ_STATE + slot] == 2 && is_boss_object(ram[ADDR_OBJ_ID + slot]) {
-                best = best.max(ram[ADDR_OBJ_VAR5 + slot]);
+            if ram[ADDR_OBJ_STATE + slot] == 2 {
+                let id = ram[ADDR_OBJ_ID + slot];
+                if is_boss_object(id) {
+                    let (hits, _) = boss_damage_and_hp(id, slot, ram, prg_ram);
+                    best = best.max(hits);
+                }
             }
         }
         best
+    }
+
+    fn stage_area_px(&self) -> u32 {
+        self.area_records
+            .iter()
+            .fold(0_u32, |acc, r| acc.saturating_add(r.best_delta))
     }
 
     fn progress_snapshot(&self, tick: u64, outcome: Option<ClockDuckOutcome>) -> DuckProgress {
@@ -1324,7 +1486,7 @@ impl NesGameAdapter for Smb3Adapter {
         machine: &mut NesMachine,
         tick: u64,
     ) -> Option<ControllerButtons> {
-        if is_smb3_gameplay_active(machine) {
+        if is_smb3_gameplay_active(machine) && !self.awaiting_next_stage {
             return None;
         }
         strip_warp_whistles(machine);
@@ -1348,15 +1510,28 @@ impl NesGameAdapter for Smb3Adapter {
             }
         }
 
-        if self.awaiting_next_stage && is_world_map_idle(machine) {
+        if self.awaiting_next_stage {
             let next_stage = self.current_stage();
-            stage_map_entry_prepare(machine, next_stage);
-            let press_a = (tick & 3) == 0;
-            return Some(if press_a {
-                ControllerButtons::A
-            } else {
-                ControllerButtons::NONE
-            });
+            if is_world_map_idle(machine) {
+                stage_map_entry_prepare(machine, next_stage);
+                let first_prepare = !self.prepared_next_stage;
+                self.prepared_next_stage = true;
+                // Only press A on static stage panels; encounter panels (Airships,
+                // Piranha Traps, W8 Tanks/Ship/Hands/Airship) enter natively via
+                // Bank 11 $B6B2 without A so conflicting static panels cannot fire.
+                let press_a = next_stage.map_object_type == 0 && (first_prepare || (tick & 3) == 0);
+                return Some(if press_a {
+                    ControllerButtons::A
+                } else {
+                    ControllerButtons::NONE
+                });
+            }
+            // Before we explicitly prepare the next stage on idle $0D, suppress all
+            // roaming/stale World Map objects so Map_Operation $0C -> $0D cannot
+            // auto-enter an unintended Airship or Hammer Bro encounter.
+            if !self.prepared_next_stage {
+                clear_map_objects(machine);
+            }
         }
         Some(ControllerButtons::NONE)
     }
@@ -1382,19 +1557,26 @@ impl NesGameAdapter for Smb3Adapter {
                 {
                     entered_map = true;
                     ControllerButtons::NONE
-                } else if frame >= 90 + extra_title_wait && ((frame - extra_title_wait) % 12) < 2 {
-                    ControllerButtons::START
                 } else {
-                    ControllerButtons::NONE
+                    if ram[ADDR_LEVEL_TILESET] == 0 && ram[ADDR_STACK100] == STACK100_ACTIVE {
+                        // Suppress roaming World Map objects during Map_Init so no
+                        // encounter can fire before we reach idle $0D.
+                        clear_map_objects(machine);
+                    }
+                    if frame >= 90 + extra_title_wait && ((frame - extra_title_wait) % 12) < 2 {
+                        ControllerButtons::START
+                    } else {
+                        ControllerButtons::NONE
+                    }
                 }
             } else {
-                if is_smb3_gameplay_active(machine) {
+                if is_smb3_gameplay_active(machine) && matches_stage_identity(machine, stage) {
                     return Ok(());
                 }
                 if is_world_map_idle(machine) {
                     map_ready_frames += 1;
                     stage_map_entry_prepare(machine, stage);
-                    if map_ready_frames % 4 == 1 {
+                    if stage.map_object_type == 0 && map_ready_frames % 4 == 1 {
                         ControllerButtons::A
                     } else {
                         ControllerButtons::NONE
@@ -1417,18 +1599,25 @@ impl NesGameAdapter for Smb3Adapter {
                 .run_frame_with_input(FrameInput::new(seq, [buttons, ControllerButtons::NONE]))
                 .map_err(|e| format!("SMB3 boot frame {frame} failed: {e}"))?;
 
-            if entered_map && is_smb3_gameplay_active(machine) {
+            if entered_map
+                && is_smb3_gameplay_active(machine)
+                && matches_stage_identity(machine, stage)
+            {
                 return Ok(());
             }
         }
 
         let ram = machine.bus().ram();
+        let lay_ptr = u16::from(ram[ADDR_LAY_PTR_LO]) | (u16::from(ram[ADDR_LAY_PTR_HI]) << 8);
         Err(format!(
-            "SMB3 failed to reach stage {} within {BOOT_MAX_FRAMES} frames \
-             (world={}, tileset={}, stack100=0x{:02x}, map_op=0x{:02x}, dying={}, exit={})",
+            "SMB3 failed to reach stage {} (expected ts=0x{:02x} lay=0x{:04x}) within {BOOT_MAX_FRAMES} frames \
+             (world={}, tileset=0x{:02x}, lay=0x{:04x}, stack100=0x{:02x}, map_op=0x{:02x}, dying={}, exit={})",
             stage.label,
+            stage.expected_tileset,
+            stage.expected_lay_ptr,
             ram[ADDR_WORLD_NUM] + 1,
             ram[ADDR_LEVEL_TILESET],
+            lay_ptr,
             ram[ADDR_STACK100],
             ram[ADDR_MAP_OPERATION],
             ram[ADDR_PLAYER_DYING],
@@ -1437,25 +1626,29 @@ impl NesGameAdapter for Smb3Adapter {
     }
 
     fn is_gameplay_active(&self, machine: &NesMachine) -> bool {
-        is_smb3_gameplay_active(machine)
+        is_smb3_gameplay_active(machine) && !self.awaiting_next_stage
     }
 
     fn reset_episode_tracker(&mut self, machine: &NesMachine) {
         let ram = machine.bus().ram();
         self.route_index = 0;
-        self.start_lives = ram[ADDR_PLAYER_LIVES];
-        let ptr = Self::current_lay_ptr(ram);
-        self.area_lay_ptr = ptr;
-        self.visited_lay_ptrs.clear();
-        self.visited_lay_ptrs.push(ptr);
-        self.area_start_pos = Self::current_axis_pos(ram);
-        self.area_best_delta = 0;
-        self.stage_accum_px = 0;
+        self.max_lives = ram[ADDR_PLAYER_LIVES];
+        let key = Self::current_area_key(ram);
+        let pos = Self::current_axis_pos(ram);
+        self.current_area_key = key;
+        self.area_records.clear();
+        self.area_records.push(AreaProgressRecord {
+            key,
+            start_pos: pos,
+            best_delta: 0,
+        });
+        self.stage_bonus_px = 0;
         self.completed_px = 0;
         self.best_total_px = 0;
         self.boss_best_hits = 0;
         self.stage_clear_latched = false;
         self.awaiting_next_stage = false;
+        self.prepared_next_stage = false;
         self.pending_world_switch = None;
         self.stall_ticks = 0;
         self.active_ticks = 0;
@@ -1469,18 +1662,23 @@ impl NesGameAdapter for Smb3Adapter {
         _action: CreatureAction,
     ) -> DuckProgress {
         let ram = machine.bus().ram();
+        let prg_ram = machine.bus().cartridge().prg_ram();
         let active = is_smb3_gameplay_active(machine);
 
-        // Strict 1-life rule: dying animation, lost life, or failed return to map ends visit.
+        // Strict 1-life rule: track peak lives so collecting a 1-Up never masks
+        // a later life loss, and end immediately on dying animation or failed map return.
+        let lives = ram[ADDR_PLAYER_LIVES];
         let died = ram[ADDR_PLAYER_DYING] != 0
-            || ram[ADDR_PLAYER_LIVES] < self.start_lives
+            || lives < self.max_lives
             || (ram[ADDR_EXIT_TO_MAP] != 0 && ram[ADDR_MAP_RETURN_STATUS] != 0);
         if died {
             return self.progress_snapshot(tick, Some(ClockDuckOutcome::Fell));
         }
+        self.max_lives = self.max_lives.max(lives);
 
         // Stage clear detection: Goal Roulette, Fortress Orb, Airship Wand, or Bowser Princess Door.
         let cleared_now = !self.stage_clear_latched
+            && !self.awaiting_next_stage
             && ((ram[ADDR_EXIT_TO_MAP] != 0 && ram[ADDR_MAP_RETURN_STATUS] == 0)
                 || ram[ADDR_BOWSER_DEFEATED] != 0);
         if cleared_now {
@@ -1488,11 +1686,11 @@ impl NesGameAdapter for Smb3Adapter {
             self.stages_cleared = self.stages_cleared.saturating_add(1);
             self.completed_px = self
                 .completed_px
-                .saturating_add(self.stage_accum_px)
-                .saturating_add(self.area_best_delta)
+                .saturating_add(self.stage_bonus_px)
+                .saturating_add(self.stage_area_px())
                 .saturating_add(SMB3_STAGE_CLEAR_BONUS_PX);
-            self.stage_accum_px = 0;
-            self.area_best_delta = 0;
+            self.area_records.clear();
+            self.stage_bonus_px = 0;
             self.boss_best_hits = 0;
             self.best_total_px = self.best_total_px.max(self.completed_px);
             self.stall_ticks = 0;
@@ -1508,54 +1706,72 @@ impl NesGameAdapter for Smb3Adapter {
                 self.pending_world_switch = Some(next_world);
             }
             self.awaiting_next_stage = true;
+            self.prepared_next_stage = false;
         }
 
         if active {
-            self.active_ticks = self.active_ticks.saturating_add(1);
             if self.awaiting_next_stage {
-                // Newly entered next stage on a multi-stage tier.
-                self.awaiting_next_stage = false;
-                self.stage_clear_latched = false;
-                let ptr = Self::current_lay_ptr(ram);
-                self.area_lay_ptr = ptr;
-                self.visited_lay_ptrs.clear();
-                self.visited_lay_ptrs.push(ptr);
-                self.area_start_pos = Self::current_axis_pos(ram);
-                self.area_best_delta = 0;
-                self.boss_best_hits = 0;
-                self.stall_ticks = 0;
-            }
-
-            // Detect sub-area transition via pipe/door layout pointer change.
-            let ptr = Self::current_lay_ptr(ram);
-            if ptr != self.area_lay_ptr {
-                self.stage_accum_px = self.stage_accum_px.saturating_add(self.area_best_delta);
-                if !self.visited_lay_ptrs.contains(&ptr) {
-                    self.visited_lay_ptrs.push(ptr);
-                    self.stage_accum_px = self.stage_accum_px.saturating_add(SMB3_SUBAREA_BONUS_PX);
+                let expected = self.current_stage();
+                if self.prepared_next_stage && matches_stage_identity(machine, expected) {
+                    // Confirmed entry into the expected next stage on a multi-stage tier.
+                    self.awaiting_next_stage = false;
+                    self.prepared_next_stage = false;
+                    self.stage_clear_latched = false;
+                    let key = Self::current_area_key(ram);
+                    let pos = Self::current_axis_pos(ram);
+                    self.current_area_key = key;
+                    self.area_records.clear();
+                    self.area_records.push(AreaProgressRecord {
+                        key,
+                        start_pos: pos,
+                        best_delta: 0,
+                    });
+                    self.stage_bonus_px = 0;
+                    self.boss_best_hits = 0;
+                    self.stall_ticks = 0;
+                } else {
+                    if tick >= self.max_ticks() {
+                        return self.progress_snapshot(tick, Some(ClockDuckOutcome::TimedOut));
+                    }
+                    return self.progress_snapshot(tick, None);
                 }
-                self.area_lay_ptr = ptr;
-                self.area_start_pos = Self::current_axis_pos(ram);
-                self.area_best_delta = 0;
             }
 
+            self.active_ticks = self.active_ticks.saturating_add(1);
+
+            // Track per-sub-area high-water mark keyed by (tileset, lay_ptr) so
+            // revisiting a room through doors or pipes never re-earns distance.
+            let key = Self::current_area_key(ram);
             let axis_pos = Self::current_axis_pos(ram);
-            let delta = (axis_pos - self.area_start_pos).max(0) as u32;
-            if delta > self.area_best_delta {
-                self.area_best_delta = delta;
+            if key != self.current_area_key {
+                self.current_area_key = key;
+                if !self.area_records.iter().any(|r| r.key == key) {
+                    self.area_records.push(AreaProgressRecord {
+                        key,
+                        start_pos: axis_pos,
+                        best_delta: 0,
+                    });
+                    self.stage_bonus_px = self.stage_bonus_px.saturating_add(SMB3_SUBAREA_BONUS_PX);
+                }
+            }
+            if let Some(rec) = self.area_records.iter_mut().find(|r| r.key == key) {
+                let delta = (axis_pos - rec.start_pos).max(0) as u32;
+                if delta > rec.best_delta {
+                    rec.best_delta = delta;
+                }
             }
 
-            let hits = Self::active_boss_hits(ram);
+            let hits = Self::active_boss_hits(ram, prg_ram);
             if hits > self.boss_best_hits {
                 let gained = u32::from(hits - self.boss_best_hits) * SMB3_BOSS_HIT_PX;
                 self.boss_best_hits = hits;
-                self.stage_accum_px = self.stage_accum_px.saturating_add(gained);
+                self.stage_bonus_px = self.stage_bonus_px.saturating_add(gained);
             }
 
             let total = self
                 .completed_px
-                .saturating_add(self.stage_accum_px)
-                .saturating_add(self.area_best_delta);
+                .saturating_add(self.stage_bonus_px)
+                .saturating_add(self.stage_area_px());
             if total > self.best_total_px {
                 self.best_total_px = total;
                 self.stall_ticks = 0;

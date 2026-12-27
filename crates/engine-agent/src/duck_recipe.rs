@@ -1613,13 +1613,23 @@ pub fn run_reference(
     policy: Reference,
     capture: bool,
 ) -> Result<Visit, EvolutionError> {
+    run_reference_with_rom(case, policy, capture, None)
+}
+
+pub fn run_reference_with_rom(
+    case: impl Into<CreatureCase>,
+    policy: Reference,
+    capture: bool,
+    nes_rom: Option<std::sync::Arc<engine_nes::CartridgeImage>>,
+) -> Result<Visit, EvolutionError> {
     let case = case.into();
     let body = case.body_profile();
     let driver = match policy {
         Reference::Scripted => EpisodeDriver::Scripted,
         Reference::Random => EpisodeDriver::External,
     };
-    let mut episode = CreatureEpisode::new(case, driver).map_err(EvolutionError)?;
+    let mut episode =
+        CreatureEpisode::new_with_rom(case, driver, nes_rom).map_err(EvolutionError)?;
     let mut draws = EvolutionDraws::new(
         case.seed(),
         0,
@@ -1852,6 +1862,20 @@ pub fn evaluate_held_out_for_task(
     pattern: Option<CoursePattern>,
     pool: Option<&EpisodePool>,
 ) -> Result<HeldOutReport, EvolutionError> {
+    evaluate_held_out_for_task_with_rom(task, model, seed, count, pattern, pool, None)
+}
+
+/// Scores a genome, the scripted reference and random play on qualification courses
+/// using an explicitly validated external NES ROM when supplied.
+pub fn evaluate_held_out_for_task_with_rom(
+    task: CreatureTask,
+    model: &C3Genome,
+    seed: u64,
+    count: usize,
+    pattern: Option<CoursePattern>,
+    pool: Option<&EpisodePool>,
+    nes_rom: Option<std::sync::Arc<engine_nes::CartridgeImage>>,
+) -> Result<HeldOutReport, EvolutionError> {
     if !(1..=256).contains(&count) {
         return Err(EvolutionError(
             "Held-out case count must be 1–256 mirrored pairs".into(),
@@ -1890,12 +1914,14 @@ pub fn evaluate_held_out_for_task(
         pattern,
         seed,
         genome: model.id().into(),
-        candidate: suite(&cases, pool, |case| run_model(case, model, false))?,
+        candidate: suite(&cases, pool, |case| {
+            run_model_with_rom(case, model, false, nes_rom.clone())
+        })?,
         scripted: suite(&cases, pool, |case| {
-            run_reference(case, Reference::Scripted, false)
+            run_reference_with_rom(case, Reference::Scripted, false, nes_rom.clone())
         })?,
         random: suite(&cases, pool, |case| {
-            run_reference(case, Reference::Random, false)
+            run_reference_with_rom(case, Reference::Random, false, nes_rom.clone())
         })?,
     })
 }

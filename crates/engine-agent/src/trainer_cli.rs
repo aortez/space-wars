@@ -928,7 +928,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 .or_else(|| pattern.map(CoursePattern::task))
                 .or_else(|| saved_cfg.as_ref().map(|cfg| cfg.task))
                 .unwrap_or(CreatureTask::ClockDuck);
-            if resolved_task == CreatureTask::NesSmb {
+            let validated_rom = if resolved_task == CreatureTask::NesSmb {
                 let saved_rom = saved_cfg
                     .as_ref()
                     .filter(|c| c.task == CreatureTask::NesSmb)
@@ -942,7 +942,8 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     saved_rom,
                     expected_id,
                 )?;
-                engine_agent::nes_training::smb::register_rom_image(image);
+                engine_agent::nes_training::smb::register_rom_image(std::sync::Arc::clone(&image));
+                Some(image)
             } else if resolved_task == CreatureTask::NesContra {
                 let saved_rom = saved_cfg
                     .as_ref()
@@ -957,7 +958,10 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     saved_rom,
                     expected_id,
                 )?;
-                engine_agent::nes_training::contra::register_rom_image(image);
+                engine_agent::nes_training::contra::register_rom_image(std::sync::Arc::clone(
+                    &image,
+                ));
+                Some(image)
             } else if resolved_task == CreatureTask::NesSmb2 {
                 let saved_rom = saved_cfg
                     .as_ref()
@@ -972,7 +976,8 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     saved_rom,
                     expected_id,
                 )?;
-                engine_agent::nes_training::smb2::register_rom_image(image);
+                engine_agent::nes_training::smb2::register_rom_image(std::sync::Arc::clone(&image));
+                Some(image)
             } else if resolved_task == CreatureTask::NesBubbleBobble {
                 let saved_rom = saved_cfg
                     .as_ref()
@@ -987,7 +992,10 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     saved_rom,
                     expected_id,
                 )?;
-                engine_agent::nes_training::bubble_bobble::register_rom_image(image);
+                engine_agent::nes_training::bubble_bobble::register_rom_image(
+                    std::sync::Arc::clone(&image),
+                );
+                Some(image)
             } else if resolved_task == CreatureTask::NesSmb3 {
                 let saved_rom = saved_cfg
                     .as_ref()
@@ -1002,8 +1010,11 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     saved_rom,
                     expected_id,
                 )?;
-                engine_agent::nes_training::smb3::register_rom_image(image);
-            }
+                engine_agent::nes_training::smb3::register_rom_image(std::sync::Arc::clone(&image));
+                Some(image)
+            } else {
+                None
+            };
             let pool = EpisodePool::new(workers.map_or_else(WorkerConfig::default, |workers| {
                 WorkerConfig::Fixed { workers }
             }))?;
@@ -1011,13 +1022,14 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Some(value) => warm_genome(&value, &directory.join("genomes"))?,
                 None => Trainer::read_champion(&directory)?,
             };
-            let report = duck_recipe::evaluate_held_out_for_task(
+            let report = duck_recipe::evaluate_held_out_for_task_with_rom(
                 resolved_task,
                 &champion,
                 seed,
                 cases,
                 pattern,
                 Some(&pool),
+                validated_rom,
             )?;
             let mut out = io::stdout().lock();
             serde_json::to_writer(&mut out, &report)?;
