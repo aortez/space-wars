@@ -29,7 +29,6 @@ const RAYS: usize = SECTORS * ANGULAR_SAMPLES;
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 const MAX_STACK_BOXES: usize = 128;
 const MAX_DYNAMIC_BOXES: usize = 16;
-const MAX_STACK_OBJECTS: usize = 64;
 pub const MAX_TILE_GRID_ROWS: usize = 24;
 
 /// Axis-aligned solid obstacle in world Y-up coordinates (e.g. pixels).
@@ -316,17 +315,10 @@ fn encode_self_and_objects(
     self_goal[30] = f32::from(self_state.can_dive && self_state.prev_controls.dive);
     out.self_goal = self_goal;
 
-    // Ego-centric object list (up to 32 rows, prioritizing active hazards first,
-    // then non-OtherSolid landmarks, then nearest clearance) using a zero-allocation
-    // stack buffer for typical NES entity counts.
-    let count = objects.len().min(MAX_STACK_OBJECTS);
-    let mut ranked = [(0_usize, 0.0_f32); MAX_STACK_OBJECTS];
-    for (idx, obj) in objects.iter().take(count).enumerate() {
-        let clearance = (obj.position - self_state.origin).length() - obj.radius;
-        ranked[idx] = (idx, clearance);
-    }
-    let ranked_slice = &mut ranked[..count];
-    ranked_slice.sort_unstable_by(|&(ia, ca), &(ib, cb)| {
+    // Ego-centric object list: select the top 32 rows across the ENTIRE
+    // candidate slice (active hazards first, then non-OtherSolid landmarks,
+    // then nearest clearance, then index) using a zero-allocation stack buffer.
+    let cmp_obj = |ia: usize, ca: f32, ib: usize, cb: f32| {
         (!objects[ia].hazard_enabled)
             .cmp(&(!objects[ib].hazard_enabled))
             .then_with(|| {
@@ -335,14 +327,45 @@ fn encode_self_and_objects(
             })
             .then_with(|| ca.total_cmp(&cb))
             .then_with(|| ia.cmp(&ib))
-    });
+    };
+    let mut top = [(0_usize, 0.0_f32); OBJECT_CAPACITY];
+    let mut top_len = 0_usize;
+    for (idx, obj) in objects.iter().enumerate() {
+        let clearance = (obj.position - self_state.origin).length() - obj.radius;
+        if top_len == OBJECT_CAPACITY {
+            let (last_idx, last_c) = top[OBJECT_CAPACITY - 1];
+            if cmp_obj(idx, clearance, last_idx, last_c).is_ge() {
+                continue;
+            }
+        }
+        let mut pos = top_len.min(OBJECT_CAPACITY - 1);
+        if top_len < OBJECT_CAPACITY {
+            top_len += 1;
+        }
+        while pos > 0 {
+            let (prev_idx, prev_c) = top[pos - 1];
+            if cmp_obj(idx, clearance, prev_idx, prev_c).is_lt() {
+                top[pos] = (prev_idx, prev_c);
+                pos -= 1;
+            } else {
+                break;
+            }
+        }
+        top[pos] = (idx, clearance);
+    }
 
     // Rasterize all active hazards (even when >32 objects exist on screen) onto
-    // the dedicated 23×64 spatial hazard channel aligned with the polar map.
+    // the dedicated 23×64 spatial hazard channel aligned with the polar map,
+    // honoring explicit positive `hazard_radius` and falling back to `radius`.
     stamp_polar_hazards(
         objects.iter().filter(|o| o.hazard_enabled).map(|o| {
             let rel = (o.position - self_state.origin) * inv_dist_scale;
-            let r = o.hazard_radius.max(o.radius).max(0.0) * inv_dist_scale;
+            let raw_r = if o.hazard_radius > 0.0 {
+                o.hazard_radius
+            } else {
+                o.radius
+            };
+            let r = raw_r.max(0.0) * inv_dist_scale;
             (rel.x, rel.y, r)
         }),
         &mut out.geometry.hazard_cells,
@@ -350,7 +373,7 @@ fn encode_self_and_objects(
 
     out.objects = [[0.0; CREATURE_OBJECT_WIDTH]; OBJECT_CAPACITY];
     out.object_sources = [None; OBJECT_CAPACITY];
-    for (slot, &(idx, _)) in ranked_slice.iter().take(OBJECT_CAPACITY).enumerate() {
+    for (slot, &(idx, _)) in top[..top_len].iter().enumerate() {
         let obj = objects[idx];
         let rel_pos = (obj.position - self_state.origin) * inv_dist_scale;
         let rel_vel = (obj.velocity - self_state.velocity) * inv_speed_scale;
@@ -737,11 +760,22 @@ pub fn encode_tile_grid_with_boxes_observation(
                     let x1 = gx0 + sc.max_x * radial_in_tiles;
                     let y0 = gy0 + sc.min_y * radial_in_tiles;
                     let y1 = gy0 + sc.max_y * radial_in_tiles;
-                    if !(x1 < 0.0 || x0 >= cols_f || y1 < 0.0 || y0 >= rows_f) {
-                        let c0 = (x0.max(0.0) as usize).min(max_col);
-                        let c1 = (x1.min(cols_f - 1e-4) as usize).min(max_col);
-                        let r0 = (y0.max(0.0) as usize).min(max_row);
-                        let r1 = (y1.min(rows_f - 1e-4) as usize).min(max_row);
+                    // Inclusive closed-interval tile overlap matching `encode_observation`:
+                    // tile `c` spans `[c, c+1]` so `c` overlaps `[x0, x1]` iff `c + 1 >= x0`
+                    // (`c >= ceil(x0) - 1`) and `c <= x1` (`c <= floor(x1)`).
+                    if x1 >= 0.0 && x0 <= cols_f && y1 >= 0.0 && y0 <= rows_f {
+                        let c0 = if x0 <= 0.0 {
+                            0
+                        } else {
+                            (libm::ceilf(x0) as i32 - 1).clamp(0, max_col as i32) as usize
+                        };
+                        let c1 = (libm::floorf(x1) as i32).clamp(0, max_col as i32) as usize;
+                        let r0 = if y0 <= 0.0 {
+                            0
+                        } else {
+                            (libm::ceilf(y0) as i32 - 1).clamp(0, max_row as i32) as usize
+                        };
+                        let r1 = (libm::floorf(y1) as i32).clamp(0, max_row as i32) as usize;
                         let span = c1 - c0 + 1;
                         let col_mask: u32 = if span >= 32 {
                             u32::MAX
@@ -755,10 +789,26 @@ pub fn encode_tile_grid_with_boxes_observation(
                             hit_ovl = true;
                             let px = gx0 + sc.dx * radial_in_tiles;
                             let py = gy0 + sc.dy * radial_in_tiles;
-                            if px >= 0.0 && px < cols_f && py >= 0.0 && py < rows_f {
-                                let pc = (px as usize).min(max_col);
-                                let pr = (py as usize).min(max_row);
-                                if ((grid.solid_rows[pr] >> pc) & 1) != 0 {
+                            if px >= 0.0 && px <= cols_f && py >= 0.0 && py <= rows_f {
+                                let pc0 = if px <= 0.0 {
+                                    0
+                                } else {
+                                    (libm::ceilf(px) as i32 - 1).clamp(0, max_col as i32) as usize
+                                };
+                                let pc1 =
+                                    (libm::floorf(px) as i32).clamp(0, max_col as i32) as usize;
+                                let pr0 = if py <= 0.0 {
+                                    0
+                                } else {
+                                    (libm::ceilf(py) as i32 - 1).clamp(0, max_row as i32) as usize
+                                };
+                                let pr1 =
+                                    (libm::floorf(py) as i32).clamp(0, max_row as i32) as usize;
+                                let pt_mask = ((1_u32 << (pc1 - pc0 + 1)) - 1) << pc0;
+                                if grid.solid_rows[pr0..=pr1]
+                                    .iter()
+                                    .any(|&row_mask| (row_mask & pt_mask) != 0)
+                                {
                                     hit_pt = true;
                                 }
                             }

@@ -293,77 +293,90 @@ pub struct PolicyGeometry {
 }
 
 #[derive(Clone, Copy)]
-struct HazardSubcellAabb {
-    min_x: f32,
-    min_y: f32,
-    max_x: f32,
-    max_y: f32,
+struct HazardAngleSlice {
+    a0: f32,
+    a1: f32,
+    c0: f32,
+    s0: f32,
+    c1: f32,
+    s1: f32,
 }
 
 struct HazardPolarTable {
     band_edges_norm: [f32; BAND_EDGES_BODY_LENGTHS.len()],
-    /// Indexed as `((band * 64 + sector) * 4) + sub`.
-    subcells: Vec<HazardSubcellAabb>,
+    /// Equal-area `(inner, outer)` normalized radii for each `(band, radial_sub)`.
+    sub_radii: [[(f32, f32); 2]; BAND_EDGES_BODY_LENGTHS.len() - 1],
+    /// Exact angular bounds and unit edge rays for all 128 angular subcells.
+    sub_angles: [HazardAngleSlice; 128],
 }
 
 fn hazard_polar_table() -> &'static HazardPolarTable {
     static TABLE: std::sync::OnceLock<HazardPolarTable> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
-        const SECTORS: usize = 64;
-        const BANDS: usize = BAND_EDGES_BODY_LENGTHS.len() - 1;
         let inv_scale = 1.0 / DISTANCE_SCALE;
         let band_edges_norm = std::array::from_fn(|i| BAND_EDGES_BODY_LENGTHS[i] * inv_scale);
-        let sub_angle = TAU / 128.0;
-        let mut subcells = Vec::with_capacity(BANDS * SECTORS * 4);
-        for b in 0..BANDS {
+        let sub_radii = std::array::from_fn(|b| {
             let e0 = f64::from(band_edges_norm[b]);
             let e1 = f64::from(band_edges_norm[b + 1]);
-            let r_at = |frac: f64| libm::sqrt(e0 * e0 + frac * (e1 * e1 - e0 * e0)) as f32;
-            for sector in 0..SECTORS {
-                for r in 0..2 {
-                    let inner = r_at(r as f64 * 0.5);
-                    let outer = r_at((r + 1) as f64 * 0.5);
-                    for a in 0..2 {
-                        let ang_idx = sector * 2 + a;
-                        let a0 = ang_idx as f32 * sub_angle;
-                        let a1 = (ang_idx + 1) as f32 * sub_angle;
-                        let (s0, c0) = libm::sincosf(a0);
-                        let (s1, c1) = libm::sincosf(a1);
-                        let xs = [inner * c0, inner * c1, outer * c0, outer * c1];
-                        let ys = [inner * s0, inner * s1, outer * s0, outer * s1];
-                        let mut min_x = xs[0];
-                        let mut max_x = xs[0];
-                        let mut min_y = ys[0];
-                        let mut max_y = ys[0];
-                        for &x in &xs[1..] {
-                            min_x = min_x.min(x);
-                            max_x = max_x.max(x);
-                        }
-                        for &y in &ys[1..] {
-                            min_y = min_y.min(y);
-                            max_y = max_y.max(y);
-                        }
-                        subcells.push(HazardSubcellAabb {
-                            min_x,
-                            min_y,
-                            max_x,
-                            max_y,
-                        });
-                    }
-                }
+            let mid = libm::sqrt(e0 * e0 + 0.5 * (e1 * e1 - e0 * e0)) as f32;
+            [(band_edges_norm[b], mid), (mid, band_edges_norm[b + 1])]
+        });
+        let sub_angle = TAU / 128.0;
+        let sub_angles = std::array::from_fn(|ang_idx| {
+            let a0 = ang_idx as f32 * sub_angle;
+            let a1 = (ang_idx + 1) as f32 * sub_angle;
+            let (s0, c0) = libm::sincosf(a0);
+            let (s1, c1) = libm::sincosf(a1);
+            HazardAngleSlice {
+                a0,
+                a1,
+                c0,
+                s0,
+                c1,
+                s1,
             }
-        }
+        });
         HazardPolarTable {
             band_edges_norm,
-            subcells,
+            sub_radii,
+            sub_angles,
         }
     })
 }
 
+/// Exact squared distance from point `(hx, hy)` (with radius `hd` and bearing
+/// `ang` in `[0, TAU)`) to the annular wedge `[inner, outer] × [a0, a1]`.
+#[inline]
+fn point_to_annular_wedge_dist_sq(
+    hx: f32,
+    hy: f32,
+    hd: f32,
+    ang: f32,
+    inner: f32,
+    outer: f32,
+    slice: HazardAngleSlice,
+) -> f32 {
+    if ang >= slice.a0 && ang <= slice.a1 {
+        let rc = hd.clamp(inner, outer);
+        let dr = hd - rc;
+        return dr * dr;
+    }
+    let p0 = (hx * slice.c0 + hy * slice.s0).clamp(inner, outer);
+    let dx0 = hx - p0 * slice.c0;
+    let dy0 = hy - p0 * slice.s0;
+    let d0 = dx0 * dx0 + dy0 * dy0;
+    let p1 = (hx * slice.c1 + hy * slice.s1).clamp(inner, outer);
+    let dx1 = hx - p1 * slice.c1;
+    let dy1 = hy - p1 * slice.s1;
+    let d1 = dx1 * dx1 + dy1 * dy1;
+    d0.min(d1)
+}
+
 /// Rasterizes ego-centric hazard disks `(rel_x, rel_y, radius)` normalized by
 /// the active polar sensor horizon (`[0.0, 1.0]` radial range) into the 23×64
-/// `hazard_cells` channel (`[0.0, 1.0]` fraction of overlapping equal-area
-/// subcells). Clears `out` when no hazard intersects the sensor disk.
+/// `hazard_cells` channel (`[0.0, 1.0]` exact fraction of overlapping
+/// equal-area annular subcells). Clears `out` when no hazard intersects the
+/// sensor disk.
 pub fn stamp_polar_hazards(hazards: impl IntoIterator<Item = (f32, f32, f32)>, out: &mut Vec<f32>) {
     const SECTORS: usize = 64;
     const BANDS: usize = BAND_EDGES_BODY_LENGTHS.len() - 1;
@@ -394,13 +407,16 @@ pub fn stamp_polar_hazards(hazards: impl IntoIterator<Item = (f32, f32, f32)>, o
         }
         let hr_sq = hr * hr;
         let full_circle = hd <= hr + 1.0e-5;
+        let mut center_ang = libm::atan2f(hy, hx);
+        if center_ang < 0.0 {
+            center_ang += TAU;
+        }
+        if center_ang >= TAU {
+            center_ang = 0.0;
+        }
         let (sec_start, sec_count) = if full_circle {
             (0_usize, SECTORS)
         } else {
-            let mut center_ang = libm::atan2f(hy, hx);
-            if center_ang < 0.0 {
-                center_ang += TAU;
-            }
             let half_span = libm::asinf((hr / hd).min(1.0)) + SECTOR_STEP;
             let lo = libm::floorf((center_ang - half_span) / SECTOR_STEP) as i32;
             let hi = libm::floorf((center_ang + half_span) / SECTOR_STEP) as i32;
@@ -410,26 +426,32 @@ pub fn stamp_polar_hazards(hazards: impl IntoIterator<Item = (f32, f32, f32)>, o
 
         for band in band_lo..=band_hi {
             let row_base = band * SECTORS;
+            let radii = tbl.sub_radii[band];
             for offset in 0..sec_count {
                 let sector = (sec_start + offset) & (SECTORS - 1);
                 let cell = row_base + sector;
-                let sub_base = cell * 4;
                 let mut mask = masks[cell];
                 if mask == 0x0f {
                     continue;
                 }
-                for sub in 0..4 {
-                    if (mask & (1 << sub)) != 0 {
+                for r_sub in 0..2 {
+                    let (inner, outer) = radii[r_sub];
+                    if hd + hr < inner || hd - hr > outer {
                         continue;
                     }
-                    let sc = tbl.subcells[sub_base + sub];
-                    let cx = hx.clamp(sc.min_x, sc.max_x);
-                    let cy = hy.clamp(sc.min_y, sc.max_y);
-                    let dx = hx - cx;
-                    let dy = hy - cy;
-                    if dx * dx + dy * dy <= hr_sq {
-                        mask |= 1 << sub;
-                        any_hit = true;
+                    for a_sub in 0..2 {
+                        let sub = r_sub * 2 + a_sub;
+                        if (mask & (1 << sub)) != 0 {
+                            continue;
+                        }
+                        let slice = tbl.sub_angles[sector * 2 + a_sub];
+                        if point_to_annular_wedge_dist_sq(
+                            hx, hy, hd, center_ang, inner, outer, slice,
+                        ) <= hr_sq
+                        {
+                            mask |= 1 << sub;
+                            any_hit = true;
+                        }
                     }
                 }
                 masks[cell] = mask;
@@ -448,7 +470,9 @@ pub fn stamp_polar_hazards(hazards: impl IntoIterator<Item = (f32, f32, f32)>, o
 }
 
 /// Stamps all active hazard rows (`present > 0.5 && hazard_enabled > 0.5`) from
-/// a normalized [`CreatureObservation::objects`] table into `out`.
+/// a normalized [`CreatureObservation::objects`] table into `out`, honoring
+/// explicit positive `hazard_radius` and falling back to bounding `radius` only
+/// when `hazard_radius <= 0`.
 pub fn stamp_polar_hazards_from_objects(
     objects: &[[f32; CREATURE_OBJECT_WIDTH]; OBJECT_CAPACITY],
     out: &mut Vec<f32>,
@@ -457,7 +481,12 @@ pub fn stamp_polar_hazards_from_objects(
     stamp_polar_hazards(
         objects.iter().filter_map(|row| {
             if row[0] > 0.5 && row[MOTION + 9] > 0.5 {
-                let r = row[MOTION + 8].max(row[MOTION + 7]).max(0.0);
+                let r = if row[MOTION + 8] > 0.0 {
+                    row[MOTION + 8]
+                } else {
+                    row[MOTION + 7]
+                }
+                .max(0.0);
                 Some((row[MOTION], row[MOTION + 1], r))
             } else {
                 None

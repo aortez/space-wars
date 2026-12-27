@@ -1399,12 +1399,15 @@ impl Smb2Adapter {
             }
         }
 
-        // Fill remaining object capacity with closest prioritized interactive tiles.
-        tile_objects.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        // Pass all prioritized interactive tiles (hazards first, then weighted
+        // distance) so `polar.rs` rasterizes every tile hazard and selects the
+        // best 32 objects without pullable grass evicting hazards.
+        tile_objects.sort_by(|(da, oa), (db, ob)| {
+            (!oa.hazard_enabled)
+                .cmp(&(!ob.hazard_enabled))
+                .then_with(|| da.total_cmp(db))
+        });
         for (_, obj) in tile_objects {
-            if objects.len() >= 32 {
-                break;
-            }
             objects.push(obj);
         }
 

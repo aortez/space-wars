@@ -1594,3 +1594,38 @@ fn smb3_binding_genome_roundtrips_infers_and_masks_boss_on_no_goal() {
     assert_eq!(obs_nogoal.smb3_extras[1], 1.0);
     assert_eq!(obs_nogoal.smb3_extras[16], 1.0);
 }
+
+#[test]
+fn no_cells_lesion_ablates_hazard_cells_only_signal() {
+    let model = C3Genome::random(55, 0)
+        .mutated(
+            &mut EvolutionDraws::new(55, 1, 0, b"offspring"),
+            400,
+            10,
+            0.3,
+        )
+        .unwrap();
+    let baseline = observation();
+    let mut haz_only = observation();
+    haz_only.geometry.hazard_cells = (0..1472)
+        .map(|i| if i % 7 == 0 { 1.0 } else { 0.0 })
+        .collect();
+
+    let out_base = model
+        .infer_lesioned(&baseline, &mut C3State::default(), C3Lesion::None)
+        .unwrap();
+    let out_haz = model
+        .infer_lesioned(&haz_only, &mut C3State::default(), C3Lesion::None)
+        .unwrap();
+    let out_lesioned = model
+        .infer_lesioned(&haz_only, &mut C3State::default(), C3Lesion::NoCells)
+        .unwrap();
+    assert_ne!(
+        out_haz, out_base,
+        "non-empty hazard_cells alone must influence C3 v6 outputs"
+    );
+    assert_eq!(
+        out_lesioned, out_base,
+        "C3Lesion::NoCells must ablate hazard_cells back to the empty-cells baseline"
+    );
+}

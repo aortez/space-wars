@@ -5885,4 +5885,195 @@ fn nes_polar_prioritizes_hazards_stamps_spatial_channel_uses_viewport_horizon_an
         "tight wedge AABBs must not tangentially balloon floor/ceiling shut across 1-tile gap: got {:?}",
         corridor_cell
     );
+
+    // 5. Hazard past index 64 (B1): 64 coins followed by a bullet at index 64 must still
+    //    rank slot 0 in `objects` and stamp into `hazard_cells`.
+    let mut crowd = Vec::with_capacity(65);
+    for i in 0..64 {
+        crowd.push(NesObject {
+            kind: ObjectKind::ClockEntrance,
+            position: Vec2::new(20.0 + i as f32 * 2.0, 56.0),
+            velocity: Vec2::ZERO,
+            radius: 6.0,
+            hazard_radius: 0.0,
+            hazard_enabled: false,
+            active_frame: false,
+        });
+    }
+    crowd.push(NesObject {
+        kind: ObjectKind::Sun,
+        position: Vec2::new(108.0, 56.0),
+        velocity: Vec2::new(-90.0, 0.0),
+        radius: 4.0,
+        hazard_radius: 4.0,
+        hazard_enabled: true,
+        active_frame: false,
+    });
+    encode_tile_grid_observation(&state, &grid, &crowd, &mut obs).unwrap();
+    assert!(
+        obs.objects[0][HAZARD_ENABLED_COL] > 0.5,
+        "hazard at candidate index 64 must beat all 64 preceding coins into slot 0"
+    );
+    assert!(
+        obs.geometry.hazard_cells.iter().any(|&h| h > 0.0),
+        "hazard at candidate index 64 must stamp into hazard_cells"
+    );
+
+    // 6. Exact axis-aligned boundary-touching parity between box and tile encoders (N2):
+    //    tile spanning X 96..112, Y 80..96 with observer at (64, 96).
+    let mut touch_rows = [0_u32; MAX_TILE_GRID_ROWS];
+    touch_rows[5] |= 1_u32 << 6; // X [96..112], Y [80..96]
+    let touch_grid = TileGrid {
+        origin_x: 0.0,
+        origin_y: 0.0,
+        tile_size: 16.0,
+        cols: 16,
+        rows: 10,
+        solid_rows: touch_rows,
+    };
+    let touch_box = super::polar::SolidBox {
+        min_x: 96.0,
+        min_y: 80.0,
+        max_x: 112.0,
+        max_y: 96.0,
+        vx: 0.0,
+        vy: 0.0,
+    };
+    let touch_state = NesSelfState {
+        origin: Vec2::new(64.0, 96.0),
+        ..state
+    };
+    let mut obs_box = CreatureObservation::default();
+    let mut obs_tile = CreatureObservation::default();
+    super::polar::encode_observation(&touch_state, &[touch_box], &[], &mut obs_box).unwrap();
+    encode_tile_grid_observation(&touch_state, &touch_grid, &[], &mut obs_tile).unwrap();
+    assert_eq!(
+        obs_box.geometry.cells, obs_tile.geometry.cells,
+        "touching tile boundary at observer Y=96 must match between box and tile encoders"
+    );
+    assert_eq!(obs_box.geometry.rays, obs_tile.geometry.rays);
+}
+
+#[test]
+fn smb2_and_smb3_adapters_preserve_hazards_under_tile_crowding_and_smb3_vertical_covers_all_16_cols()
+ {
+    use engine_common::brain_controls::{Smb2Controls, Smb3Controls};
+    use engine_nes::{MachineConfig, NesMachine};
+    use engine_rapier::world::polar::policy::{CreatureObservation, ObjectKind};
+
+    const HAZARD_ENABLED_COL: usize = 1 + ObjectKind::ClockExit as usize + 9;
+
+    // 1. SMB2: 32 closer pullable grass tiles + 1 farther spike hazard tile -> hazard must survive!
+    {
+        let mut ram = [0_u8; 0x800];
+        let mut prg_ram = [0_u8; 0x2000];
+        // Horizontal area (`$00EC = 1`), player at screen (32, 160), camera at (0, 0).
+        ram[0x00ec] = 1;
+        ram[0x0028] = 32;
+        ram[0x0032] = 160;
+        ram[0x0428] = 32;
+        ram[0x042b] = 160;
+        // Fill 32 pullable grass tiles (`0x44`) close to Mario plus 1 spike hazard (`0x1A`) farther out.
+        for r in 8..12 {
+            for c in 0..8 {
+                prg_ram[r * 16 + c] = 0x44;
+            }
+        }
+        prg_ram[10 * 16 + 12] = 0x1a; // spike hazard at col 12, row 10
+
+        let adapter = smb2::Smb2Adapter::new(engine_common::NesSmb2CoursePattern::Smb2_1_1);
+        let mut obs = CreatureObservation::default();
+        adapter
+            .encode_ram_into(&ram, &prg_ram, 10, Smb2Controls::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.objects[0][0] > 0.5 && obs.objects[0][HAZARD_ENABLED_COL] > 0.5,
+            "SMB2 tile hazard must beat 32 closer pullable grass tiles into slot 0"
+        );
+        assert!(
+            obs.geometry.hazard_cells.iter().any(|&h| h > 0.0),
+            "SMB2 tile hazard must stamp into hazard_cells under 32 pullable tiles"
+        );
+    }
+
+    // 2. SMB3: 64 coins + 1 enemy projectile, AND vertical-stage full 16-column coverage.
+    {
+        let mut rom = vec![0_u8; 16 + 256 * 1024 + 128 * 1024];
+        rom[0..4].copy_from_slice(b"NES\x1a");
+        rom[4] = 16; // 256 KiB PRG
+        rom[5] = 16; // 128 KiB CHR
+        rom[6] = 0x40; // Mapper 4 (MMC3)
+        let mut machine = NesMachine::from_ines(&rom, MachineConfig::default()).unwrap();
+        // Enable MMC3 PRG-RAM reads and writes ($A001 bit 7 = 1, bit 6 = 0).
+        machine.bus_mut().cartridge_mut().cpu_write(0xa001, 0x80);
+        let write_wram = |machine: &mut NesMachine, offset: usize, value: u8| {
+            machine
+                .bus_mut()
+                .cartridge_mut()
+                .cpu_write(0x6000 + offset as u16, value);
+        };
+
+        // Set tile solidity thresholds (`$7E94` = PRG-RAM 0x1E94): only quadrant 2 (`0x80..=0xBF`) solid.
+        for q in 0..4 {
+            let thresh = if q == 2 { 0x80 } else { 0xff };
+            write_wram(&mut machine, 0x1e94 + q, thresh);
+            write_wram(&mut machine, 0x1e94 + 4 + q, thresh);
+        }
+        // Place 64 coins (`0x40`) in an 8×8 block around Mario (cols 2..10, rows 3..11).
+        for row in 3..11 {
+            for col in 2..10 {
+                write_wram(&mut machine, row * 16 + col, 0x40);
+            }
+        }
+        // SpecialObj slot 0 active (`$7FC6` = PRG-RAM 0x1FC6) with damaging ID `0x05`, Y_hi = 0.
+        write_wram(&mut machine, 0x1fc6, 0x05);
+        write_wram(&mut machine, 0x1fd5, 0x00);
+
+        {
+            let ram = machine.bus_mut().ram_mut();
+            // Horizontal stage (`$03EF = 0`): small Mario at (96, 96) -> center (104, 120 Y-down).
+            ram[0x03ef] = 0;
+            ram[0x0090] = 96;
+            ram[0x00a2] = 96;
+            // Enemy projectile in SpecialObj slot 0 (`$05C9` X_lo = 136, `$05BF` Y_lo = 116).
+            ram[0x05c9] = 136;
+            ram[0x05bf] = 116;
+        }
+        let mut obs = CreatureObservation::default();
+        super::smb3::build_smb3_observation(&machine, Smb3Controls::default(), &mut obs).unwrap();
+        assert!(
+            obs.objects[0][0] > 0.5 && obs.objects[0][HAZARD_ENABLED_COL] > 0.5,
+            "SMB3 enemy projectile must beat 64 coins into slot 0"
+        );
+        assert!(
+            obs.geometry.hazard_cells.iter().any(|&h| h > 0.0),
+            "SMB3 enemy projectile must stamp into hazard_cells even with 64 coins"
+        );
+
+        // Vertical stage (`$03EF = 1`): Mario near left, middle, and right must see solid walls
+        // at both col 0 and col 15 (full 16-column vertical viewport).
+        for off in 0..0x0f0 {
+            write_wram(&mut machine, off, 0);
+        }
+        write_wram(&mut machine, 0x1fc6, 0);
+        // Vertical stage screen 0, row 7 (`112..128` Y-down): left wall at col 0, right wall at col 15.
+        write_wram(&mut machine, 7 * 16 + 0, 0x80);
+        write_wram(&mut machine, 7 * 16 + 15, 0x80);
+        for mario_x in [32_u8, 96_u8, 208_u8] {
+            let ram = machine.bus_mut().ram_mut();
+            ram[0x03ef] = 1;
+            ram[0x0090] = mario_x;
+            ram[0x00a2] = 96; // small Mario center Y_down = 120 (exact middle of row 7)
+            super::smb3::build_smb3_observation(&machine, Smb3Controls::default(), &mut obs)
+                .unwrap();
+            assert!(
+                obs.geometry.rays[0][0] > 0.5,
+                "vertical stage from mario_x={mario_x} must see right wall at col 15 (+x ray)"
+            );
+            assert!(
+                obs.geometry.rays[64][0] > 0.5,
+                "vertical stage from mario_x={mario_x} must see left wall at col 0 (-x ray)"
+            );
+        }
+    }
 }

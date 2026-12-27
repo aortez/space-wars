@@ -1273,4 +1273,51 @@ mod tests {
             "Goal attribution must detect smb3_extras boss features (got {goal_delta})"
         );
     }
+
+    #[test]
+    fn polar_image_colors_spatial_hazard_cells_without_object_markers() {
+        let make_decision = |cells: Vec<u8>| Decision {
+            task: CreatureTask::NesContra,
+            tick: 0,
+            action_count: 4,
+            outputs: [0.0; MAX_ACTIONS],
+            prev_state: C3State::default(),
+            hidden: [0.0; RECURRENT_UNITS],
+            gate: [0.0; RECURRENT_UNITS],
+            action: CreatureAction::Creature(CreatureControls::default()),
+            applied: CreatureControls::default(),
+            jump_rising: false,
+            fire_rising: false,
+            grounded: true,
+            ledge_attached: false,
+            waypoints: 0,
+            velocity: Vec2::ZERO,
+            contributions: [[0.0; RECURRENT_UNITS]; MAX_ACTIONS],
+            biases: [0.0; MAX_ACTIONS],
+            attribution: None,
+            cells: cells.into_boxed_slice(),
+            ray_hits: [0; RAY_COUNT],
+            objects: Vec::new(),
+            goal: Vec2::ZERO,
+        };
+        let target_cell = 16 * SECTORS;
+        let clean = make_decision(vec![0_u8; 1472]);
+        let mut haz_cells = vec![0_u8; 1472];
+        // Full spatial hazard coverage, zero solid, zero object markers.
+        haz_cells[target_cell] = 4 * 25;
+        let haz = make_decision(haz_cells);
+
+        let px_idx = map_pixels()
+            .iter()
+            .position(|sample| matches!(sample, Some((idx, _)) if usize::from(*idx) == target_cell))
+            .expect("target polar cell must map to at least one radar pixel");
+        let clean_buf = clean.polar_image().to_rgb8().expect("clean rgb8 image");
+        let haz_buf = haz.polar_image().to_rgb8().expect("hazard rgb8 image");
+        let p_clean = clean_buf.as_slice()[px_idx];
+        let p_haz = haz_buf.as_slice()[px_idx];
+        assert!(
+            p_haz.r > p_clean.r.saturating_add(120),
+            "spatial hazard cell must strongly tint radar red even with zero object markers: clean={p_clean:?} haz={p_haz:?}"
+        );
+    }
 }
