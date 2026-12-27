@@ -247,10 +247,16 @@ pub struct HeavyLaunchObservation {
     pub isru_mode: bool,
     pub scratch_pad: bool,
     pub bolting_gantry: bool,
+    pub pad_origin: Option<Vec2>,
+    pub pad_up: Option<Vec2>,
     pub piers: [Option<Vec2>; 2],
     pub pier_targets: [Option<Vec2>; 2],
+    pub pier_aligned: [bool; 2],
     pub deck_bolted: bool,
     pub deck_target: Option<Vec2>,
+    pub deck_aligned: bool,
+    pub tank_aligned: bool,
+    pub core_aligned: bool,
     pub ore_cells_mined: u32,
     pub ore_spawned: u32,
     pub tank_on_gantry: bool,
@@ -3433,10 +3439,17 @@ impl SurfaceSortieState {
             .canopy
             .as_ref()
             .and_then(|c| c.observe(world, foundry_anchored));
-        let turret_obs = heavy
-            .turret
-            .as_ref()
-            .and_then(|t| t.observe(world, pad_pose, heavy.surface_radius));
+        let planet_frame = self.planet_frame(heavy.planet);
+        let turret_obs = heavy.turret.as_ref().and_then(|t| {
+            t.observe(
+                &self.world.physics,
+                heavy.planet,
+                planet_frame,
+                heavy.ids.foundry,
+                pad_pose,
+                heavy.surface_radius,
+            )
+        });
         let held_collider = pilot.and_then(|body| body.grip(world).map(|g| g.collider));
         let tank_on_gantry = mounted
             || (deck_bolted
@@ -3565,6 +3578,127 @@ impl SurfaceSortieState {
         } else {
             None
         };
+        let left_sill = heavy.sills[0].timber;
+        let sill_pose = world.motion(left_sill.body);
+        let pier_aligned = if heavy.scratch_pad
+            && heavy.sills[0].anchored(world)
+            && heavy.flight.is_none()
+            && let Some((origin, up, right)) = pad_pose
+            && let Some(sp) = sill_pose
+        {
+            let check = |peg: TimberPeg, x_range: std::ops::RangeInclusive<f32>| -> bool {
+                if peg.anchored(world) {
+                    return false;
+                }
+                let Some(pose) = world.motion(peg.timber.body) else {
+                    return false;
+                };
+                let d = pose.position - origin;
+                let loc = Vec2::new(d.dot(right), d.dot(up));
+                if !x_range.contains(&loc.x)
+                    || (loc.y - (SILL_TOP + SCRATCH_PIER_HALF.y)).abs() > 0.04
+                {
+                    return false;
+                }
+                let p_up = Vec2::Y.rotate_radians(pose.angle);
+                let p_right = Vec2::new(p_up.y, -p_up.x);
+                if p_up.dot(up).abs() < 0.985 && p_right.dot(up).abs() < 0.985 {
+                    return false;
+                }
+                let Some(v_pier) = world.velocity_at_point(peg.timber.body, pose.position) else {
+                    return false;
+                };
+                let Some(v_sill) = world.velocity_at_point(left_sill.body, pose.position) else {
+                    return false;
+                };
+                if (v_pier - v_sill).length() > 0.20
+                    || (pose.angular_velocity - sp.angular_velocity).abs() > 0.25
+                {
+                    return false;
+                }
+                world
+                    .surface_contacts(solid(peg.timber))
+                    .any(|c| c.collider == solid(left_sill))
+            };
+            [
+                check(heavy.pier, -0.992..=-0.950),
+                heavy
+                    .rear_pier
+                    .is_some_and(|rear| check(rear, -3.12..=-2.55)),
+            ]
+        } else {
+            [false, false]
+        };
+        let deck_aligned = if heavy.scratch_pad
+            && !deck_bolted
+            && front_pier_pin.is_some()
+            && rear_pier_pin.is_some()
+            && heavy.flight.is_none()
+            && let Some((origin, up, right)) = pad_pose
+            && let Some(sp) = sill_pose
+            && let Some(rear) = heavy.rear_pier
+            && let Some(pose) = world.motion(heavy.pad.gantry_deck.body)
+            && let Some(front_pos) = world.motion(heavy.pier.timber.body).map(|m| m.position)
+        {
+            let front_x = (front_pos - origin).dot(right);
+            let d = pose.position - origin;
+            let loc = Vec2::new(d.dot(right), d.dot(up));
+            let expected_y = SILL_TOP + 2.0 * SCRATCH_PIER_HALF.y + deck_h;
+            let upright = Vec2::Y.rotate_radians(pose.angle).dot(up) >= 0.992;
+            let slip_ok = world
+                .velocity_at_point(heavy.pad.gantry_deck.body, pose.position)
+                .zip(world.velocity_at_point(left_sill.body, pose.position))
+                .is_some_and(|(a, b)| (a - b).length() <= 0.20)
+                && (pose.angular_velocity - sp.angular_velocity).abs() <= 0.25;
+            let touches_front = world
+                .surface_contacts(solid(heavy.pad.gantry_deck))
+                .any(|c| c.collider == solid(heavy.pier.timber));
+            let touches_rear = world
+                .surface_contacts(solid(heavy.pad.gantry_deck))
+                .any(|c| c.collider == solid(rear.timber));
+            (front_x - 0.880..=front_x - 0.838).contains(&loc.x)
+                && (loc.y - expected_y).abs() <= 0.045
+                && upright
+                && slip_ok
+                && touches_front
+                && touches_rear
+        } else {
+            false
+        };
+        let tank_aligned = if sled_locked
+            && tank_cast
+            && !mounted
+            && heavy.flight.is_none()
+            && let Some(tp) = tank_pose
+        {
+            let b_up = Vec2::from_radians(booster_pose.angle);
+            let b_right = Vec2::new(b_up.y, -b_up.x);
+            let rel = tp.position - booster_pose.position;
+            let expected_y = ThrusterSpec::HEAVY.half.x + TankSpec::HEAVY.half.x;
+            rel.dot(b_right).abs() <= 0.022
+                && (rel.dot(b_up) - expected_y).abs() <= 0.045
+                && Vec2::from_radians(tp.angle).dot(b_up).abs() >= 0.985
+        } else {
+            false
+        };
+        let core_aligned = if core_cast
+            && !core_mounted
+            && mounted
+            && heavy.flight.is_none()
+            && let Some(tp) = tank_pose
+            && let Some(cp) = core_pose
+        {
+            let t_up = Vec2::from_radians(tp.angle);
+            let t_right = Vec2::new(t_up.y, -t_up.x);
+            let rel = cp.position - tp.position;
+            let expected_y = TankSpec::HEAVY.half.x + super::foundry::STARSHIP_CORE_HALF.y;
+            let c_up = Vec2::Y.rotate_radians(cp.angle);
+            let c_right = Vec2::new(c_up.y, -c_up.x);
+            let upright = c_up.dot(t_up).abs() >= 0.98 || c_right.dot(t_up).abs() >= 0.98;
+            rel.dot(t_right).abs() <= 0.08 && (rel.dot(t_up) - expected_y).abs() <= 0.05 && upright
+        } else {
+            false
+        };
         let anchoring_sill = heavy.sill_anchor_target.is_some();
         let bolting_gantry = heavy.pad_build_target.is_some();
         let foundry_busy = foundry_obs.is_some_and(|f| f.anchoring || f.smelting);
@@ -3655,10 +3789,16 @@ impl SurfaceSortieState {
             isru_mode: heavy.isru_mode,
             scratch_pad: heavy.scratch_pad,
             bolting_gantry,
+            pad_origin: pad_pose.map(|(o, _, _)| o),
+            pad_up: pad_pose.map(|(_, u, _)| u),
             piers: [front_pier_pin, rear_pier_pin],
             pier_targets,
+            pier_aligned,
             deck_bolted,
             deck_target,
+            deck_aligned,
+            tank_aligned,
+            core_aligned,
             ore_cells_mined: heavy.total_ore_cells_mined,
             ore_spawned: heavy.ore_spawned_total,
             tank_on_gantry,

@@ -130,6 +130,27 @@ impl SurfaceSortieState {
         }
     }
 
+    fn hostile_turret_locking_seat(&self, player: usize) -> bool {
+        (0..self.player_count()).any(|seat| {
+            !self.world.same_side(player, seat)
+                && self.heavy_launch(seat).is_some_and(|pad| {
+                    pad.turret
+                        .is_some_and(|t| t.anchored && t.locked_seat == Some(player))
+                })
+        })
+    }
+
+    fn hostile_pre_launch_count(&self, player: usize) -> usize {
+        (0..self.player_count())
+            .filter(|&seat| {
+                !self.world.same_side(player, seat)
+                    && self
+                        .heavy_launch(seat)
+                        .is_some_and(|pad| pad.foundry.is_some() && !pad.launch_phase_complete())
+            })
+            .count()
+    }
+
     pub fn player_hud(&self, player: usize) -> PlayerHud {
         let observation = self.observation(player);
         let ship = &self.world.ships[self.pilots[player].vehicle.0];
@@ -215,26 +236,37 @@ impl SurfaceSortieState {
             && let Some(pad) = observation.heavy_launch
             && self.awaiting_scratch_launch(player)
         {
-            let defense_tag = match (pad.canopy, pad.turret.filter(|t| t.anchored)) {
-                (Some(c), Some(_)) => {
-                    let pct = (c.health / c.max_health.max(1.0) * 100.0).round() as u32;
-                    Some(format!("Canopy {pct}% · Turret armed"))
+            if pad.turret.is_some_and(|t| t.target_locked) {
+                "UNDER ORBITAL RAID · Turret firing".into()
+            } else if pad.canopy.is_some_and(|c| c.hit_flash > 0.0)
+                || pad.turret.is_some_and(|t| t.hit_flash > 0.0)
+            {
+                "UNDER ORBITAL RAID · Defenses hit".into()
+            } else {
+                let defense_tag = match (pad.canopy, pad.turret.filter(|t| t.anchored)) {
+                    (Some(c), Some(_)) => {
+                        let pct = (c.health / c.max_health.max(1.0) * 100.0).round() as u32;
+                        Some(format!("Canopy {pct}% · Turret armed"))
+                    }
+                    (Some(c), None) => {
+                        let pct = (c.health / c.max_health.max(1.0) * 100.0).round() as u32;
+                        Some(format!("Canopy {pct}%"))
+                    }
+                    (None, Some(_)) => Some("Turret armed".into()),
+                    (None, None) => None,
+                };
+                match (pad.rival_in_orbit, defense_tag) {
+                    (true, Some(tag)) => format!("RIVAL IN ORBIT · {tag}"),
+                    (true, None) => "RIVAL IN ORBIT · Y/T defenses".into(),
+                    (false, Some(tag)) => tag,
+                    (false, None) => "Launch pad active".into(),
                 }
-                (Some(c), None) => {
-                    let pct = (c.health / c.max_health.max(1.0) * 100.0).round() as u32;
-                    Some(format!("Canopy {pct}%"))
-                }
-                (None, Some(_)) => Some("Turret armed".into()),
-                (None, None) => None,
-            };
-            match (pad.rival_in_orbit, defense_tag) {
-                (true, Some(tag)) => format!("RIVAL IN ORBIT · {tag}"),
-                (true, None) => "RIVAL IN ORBIT".into(),
-                (false, Some(tag)) => tag,
-                (false, None) => "Launch pad active".into(),
             }
         } else if ship.dead || ship.form == ShipForm::EscapePod {
             "Ship lost".into()
+        } else if aboard && ship.form == ShipForm::Ship && self.hostile_turret_locking_seat(player)
+        {
+            "AA TURRET LOCK · Evade / suppress".into()
         } else if self.is_grip_trial()
             && let Some(SurfaceHand::Holding { force, motion, .. }) = observation.hand
         {
@@ -264,6 +296,14 @@ impl SurfaceSortieState {
                 )
             } else {
                 "Reload needs 25%".into()
+            }
+        } else if aboard && ship.form == ShipForm::Ship && self.hostile_pre_launch_count(player) > 0
+        {
+            let count = self.hostile_pre_launch_count(player);
+            if count == 1 {
+                "Rival on surface · Raid pad".into()
+            } else {
+                format!("{count} rivals on surface · Raid")
             }
         } else if let Some(pool) = &self.world.terrain.loose {
             format!(
@@ -335,6 +375,15 @@ impl SurfaceSortieState {
                     "Leave the sun: -{:.0}% hull/s",
                     heat.damage_percent_per_second
                 ),
+            ));
+        }
+        if matches!(o.location, PilotLocation::Aboard(_))
+            && self.world.ships[self.pilots[player].vehicle.0].form == ShipForm::Ship
+            && self.hostile_turret_locking_seat(player)
+        {
+            return Some(HudPrompt::warning(
+                "AA TURRET LOCK",
+                "Enemy flak tracking · Jink or destroy turret",
             ));
         }
         if let Some(v) = o.pilot_vitals.filter(|v| v.protected_until_tick > o.tick) {
@@ -541,6 +590,12 @@ impl SurfaceSortieState {
                 || pad.burning
                 || pad.harnessed
                 || pad.hand.is_some()
+                || pad.pier_aligned[0]
+                || pad.pier_aligned[1]
+                || pad.deck_aligned
+                || pad.tank_aligned
+                || pad.core_aligned
+                || pad.turret.is_some_and(|t| !t.anchored && t.bedrock_ready)
                 || !matches!(o.hand, Some(SurfaceHand::Holding { .. })))
         {
             return Some(heavy_launch_prompt(pad, self.combat_enabled()));
@@ -1150,6 +1205,47 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
                 "Hop to right sill behind crawler sled · hold RB / J for 1 s",
             );
         }
+        // Immediate live bolting confirmations take priority over ore-mining
+        // suggestions so a pilot who just positioned a pier, truss deck, tank,
+        // core, or defense turret sees the green alignment cue right away.
+        if combat && pad.turret.is_some_and(|t| !t.anchored && t.bedrock_ready) {
+            return HudPrompt::new(
+                format!("{tag}BEDROCK READY · Hold RB / J"),
+                "Turret steady on solid rock · hold RB / J for 1 s to arm",
+            );
+        }
+        if pad.scratch_pad {
+            if pad.piers[0].is_none() && pad.pier_aligned[0] {
+                return HudPrompt::new(
+                    format!("{tag}FRONT PIER ALIGNED · Hold RB / J"),
+                    "Seated on left sill · release grip & hold RB / J for 1 s",
+                );
+            }
+            if pad.piers[1].is_none() && pad.pier_aligned[1] {
+                return HudPrompt::new(
+                    format!("{tag}REAR PIER ALIGNED · Hold RB / J"),
+                    "Seated on left sill · release grip & hold RB / J for 1 s",
+                );
+            }
+            if !pad.deck_bolted && pad.deck_aligned {
+                return HudPrompt::new(
+                    format!("{tag}TRUSS DECK ALIGNED · Hold RB / J"),
+                    "Level across both piers · release grip & hold RB / J for 1 s",
+                );
+            }
+        }
+        if pad.sled_locked && !pad.mounted && pad.tank_aligned {
+            return HudPrompt::new(
+                format!("{tag}TANK ALIGNED · Hold RB / J"),
+                "Seated squarely on booster nose · hold RB / J to clamp",
+            );
+        }
+        if pad.scratch_ship && pad.mounted && !pad.core_mounted && pad.core_aligned {
+            return HudPrompt::new(
+                format!("{tag}CORE ALIGNED · Hold RB / J"),
+                "Centered atop fueled tank · hold RB / J to bolt stage clamp",
+            );
+        }
         if combat && pad.turret.is_some_and(|t| !t.anchored) {
             return HudPrompt::new(
                 format!("{tag}Deploy defense turret"),
@@ -1202,12 +1298,18 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
                 FoundryRecipe::MineralIngot => false,
             })
         {
+            let defense_hint =
+                if combat && pad.rival_in_orbit && pad.canopy.is_none() && pad.turret.is_none() {
+                    " · Y/T for Canopy/Turret"
+                } else {
+                    ""
+                };
             let have_loose_ore = pad.feedstock_count > pad.ore_on_gantry;
             if have_loose_ore {
                 return HudPrompt::new(
                     format!("{tag}Feed ORE: {}", recipe.short_label()),
                     format!(
-                        "Grip 75 kg ore (Down / S) · stage on hearth for {}",
+                        "Grip 75 kg ore (Down / S) · stage on hearth for {}{defense_hint}",
                         recipe.label()
                     ),
                 );
@@ -1215,25 +1317,43 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
             return HudPrompt::new(
                 format!("{tag}Mine ORE: {}", recipe.short_label()),
                 format!(
-                    "Mine golden ORE vein left of foundry with RT / E (2 cells = 75 kg · {} cast)",
+                    "Mine golden ORE vein left of foundry with RT / E (2 cells = 75 kg · {} cast){defense_hint}",
                     f.casts_completed
                 ),
             );
         }
         if pad.scratch_pad {
             if pad.piers[0].is_none() {
+                if pad.pier_aligned[0] {
+                    return HudPrompt::new(
+                        format!("{tag}FRONT PIER ALIGNED · Hold RB / J"),
+                        "Seated on left sill · hold RB / J for 1 s to bolt",
+                    );
+                }
                 return HudPrompt::new(
                     format!("{tag}Erect front pier"),
                     "Carry 72 kg crib pier onto left sill stop mark · hold RB / J for 1 s",
                 );
             }
             if pad.piers[1].is_none() {
+                if pad.pier_aligned[1] {
+                    return HudPrompt::new(
+                        format!("{tag}REAR PIER ALIGNED · Hold RB / J"),
+                        "Seated on left sill · hold RB / J for 1 s to bolt",
+                    );
+                }
                 return HudPrompt::new(
                     format!("{tag}Erect rear pier"),
                     "Carry 72 kg rear pier onto left sill mark · hold RB / J for 1 s",
                 );
             }
             if !pad.deck_bolted {
+                if pad.deck_aligned {
+                    return HudPrompt::new(
+                        format!("{tag}TRUSS DECK ALIGNED · Hold RB / J"),
+                        "Level across both piers · hold RB / J for 1 s to bolt",
+                    );
+                }
                 return HudPrompt::new(
                     format!("{tag}Hoist truss deck"),
                     "Place 3.1 m alloy truss across both piers · hold RB / J for 1 s",
@@ -1342,6 +1462,12 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
         );
     }
     if !pad.mounted {
+        if pad.tank_aligned {
+            return HudPrompt::new(
+                format!("{tag}TANK ALIGNED · Hold RB / J"),
+                "Seated squarely on booster nose · hold RB / J to clamp",
+            );
+        }
         return HudPrompt::new(
             format!("{tag}Mount heavy tank"),
             "Hop onto gantry · Down / S slides 45 kg tank onto booster · RB / J clamps",
@@ -1358,6 +1484,12 @@ fn heavy_launch_prompt(pad: HeavyLaunchObservation, combat: bool) -> HudPrompt {
         );
     }
     if pad.scratch_ship && !pad.core_mounted {
+        if pad.core_aligned {
+            return HudPrompt::new(
+                format!("{tag}CORE ALIGNED · Hold RB / J"),
+                "Centered atop fueled tank · hold RB / J to bolt stage clamp",
+            );
+        }
         return HudPrompt::new(
             format!("{tag}Mount starship core"),
             "Airlift 45 kg core atop fueled tank · stand beside + hold RB / J",
