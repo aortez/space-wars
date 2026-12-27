@@ -493,6 +493,9 @@ impl SurfaceSortieState {
         pilot.landing = LandingTelemetry::default();
         pilot.controls_armed = false;
         let recovery = pilot.recovery.as_mut().unwrap();
+        if recovery.foundry_assisted {
+            pilot.outpost_kit_loaded = true;
+        }
         recovery.planet = None;
         recovery.elapsed = Duration::ZERO;
         recovery.retry = Duration::ZERO;

@@ -76,6 +76,8 @@ pub(super) struct TerrainState {
     pub workshop: Option<Box<surface_sortie::workshop::Workshop>>,
     pub launch: Option<Box<surface_sortie::launch::Launch>>,
     pub heavy_launches: Vec<surface_sortie::heavy_launch::HeavyLaunch>,
+    /// Deployed multi-planet forward Field Foundry outposts in Planetary Start.
+    pub forward_outposts: Vec<surface_sortie::heavy_launch::outpost::ForwardOutpost>,
     /// Weapon impacts against `FoundryCanopy` and `DefenseTurret` bodies
     /// recorded during `lasers::fire` and `shots::settle`, applied right after.
     pub(crate) defense_hits: Vec<surface_sortie::heavy_launch::defense::DefenseHit>,
@@ -135,6 +137,7 @@ impl Default for TerrainState {
             workshop: None,
             launch: None,
             heavy_launches: Vec::new(),
+            forward_outposts: Vec::new(),
             defense_hits: Vec::new(),
             pending: Vec::new(),
             pending_blasts: Vec::new(),

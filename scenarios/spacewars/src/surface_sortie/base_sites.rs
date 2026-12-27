@@ -180,8 +180,26 @@ impl SurfaceSortieState {
         if self.world.is_world_point_wet(home, center, 0.35) {
             return Err(SiteStatus::WaitingForGround);
         }
-        // Keep new match bases clear of any active Planetary Start launch
-        // complex and its ore quarry apron (`[-13.5, +4.0]` plus base half-width).
+        // On non-homeworld expansion planets in Planetary Start, keep newly
+        // placed bases off exposed golden ORE veins so bases never bury the
+        // mineable veins reserved for Forward Field Foundries.
+        if !self.world.terrain.heavy_launches.is_empty()
+            && !self
+                .world
+                .terrain
+                .heavy_launches
+                .iter()
+                .any(|h| h.planet == home)
+            && self.world.terrain.planets.get(&home).is_some_and(|t| {
+                let local = (center - radial * 0.35 - frame.position).rotate_radians(-frame.angle);
+                t.field
+                    .local_to_cell(local)
+                    .and_then(|c| t.field.cell(c))
+                    .is_some_and(|cell| cell.material == crate::terrain::ORE)
+            })
+        {
+            return Err(SiteStatus::Occupied);
+        }
         if self.world.terrain.heavy_launches.iter().any(|h| {
             h.planet == home
                 && self
@@ -190,6 +208,11 @@ impl SurfaceSortieState {
                         let d = center - origin;
                         (-19.0..=10.0).contains(&d.dot(right)) && d.dot(up) > -8.0
                     })
+        }) || self.world.terrain.forward_outposts.iter().any(|o| {
+            o.planet == home
+                && p.world
+                    .motion(o.foundry.hearth.timber.body)
+                    .is_some_and(|m| center.distance_to(m.position) < WIDTH * 0.5 + 3.5)
         }) {
             return Err(SiteStatus::Occupied);
         }

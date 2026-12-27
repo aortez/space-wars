@@ -78,6 +78,18 @@ fn handles<'a>(
             .into_iter()
             .flatten()
         })
+        .chain(terrain.forward_outposts.iter().flat_map(|outpost| {
+            [
+                Some(outpost.foundry.hearth.timber.body.entity),
+                outpost.canopy.as_ref().map(|c| c.body.body.entity),
+                outpost
+                    .turret
+                    .as_ref()
+                    .and_then(|t| t.anchored(world).then_some(t.body.body.entity)),
+            ]
+            .into_iter()
+            .flatten()
+        }))
         .collect();
     let heavy_sleds: Vec<_> = terrain
         .heavy_launches

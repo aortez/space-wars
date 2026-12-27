@@ -241,6 +241,20 @@ pub(super) fn frame_with_storage(
             let color = render_color(state.world.players[state.pilots[seat].owner.index()].color);
             draw_heavy_launch(&mut frame, pad, color, seat == player);
         }
+        if let Some(repair) = state.field_repair_observation(seat)
+            && repair.active
+        {
+            draw_field_repair_arc(&mut frame, repair, state.tick());
+        }
+    }
+    for outpost in state.forward_outpost_observations() {
+        let color =
+            render_color(state.world.players[state.pilots[outpost.owner].owner.index()].color);
+        let is_friendly = state.world.same_side(outpost.owner, player);
+        draw_forward_outpost(&mut frame, outpost, color, is_friendly);
+    }
+    if let Some(deploy) = state.forward_outpost_deploy_observation(player) {
+        draw_forward_outpost_deploy_ghost(&mut frame, deploy);
     }
     if let Some(pad) = observation.heavy_launch
         && !pad.boarded
@@ -531,6 +545,78 @@ pub(super) fn minimap_with_camera(
             );
         }
         if let Some(t) = pad.turret.filter(|t| t.anchored) {
+            let flak_color = if t.target_locked {
+                RenderColor::rgba(1.0, 0.30, 0.16, 0.88)
+            } else {
+                RenderColor::rgba(site_color.r, site_color.g, site_color.b, 0.42)
+            };
+            map.push_primitive(
+                -8,
+                RenderPrimitive::Circle(RenderCircle {
+                    center: render_point(t.position),
+                    radius: super::heavy_launch::defense::TURRET_RANGE,
+                    fill: None,
+                    stroke: Some(Stroke::new(
+                        flak_color,
+                        if t.target_locked { 1.8 } else { 1.0 },
+                    )),
+                }),
+            );
+            circle(
+                &mut map,
+                2,
+                t.position + up * (half * 0.45),
+                (half * 0.38).max(4.5),
+                if t.target_locked {
+                    RenderColor::rgb(1.0, 0.30, 0.16)
+                } else {
+                    site_color
+                },
+            );
+        }
+    }
+    // Deployed multi-planet Forward Field Foundry outposts: cyan-rimmed
+    // diamond, canopy roof bar, and real 130 m anti-air flak envelope.
+    for outpost in state.forward_outpost_observations() {
+        let up = outpost.pad_up.normalized();
+        let across = Vec2::new(up.y, -up.x);
+        let site_color =
+            render_color(state.world.players[state.pilots[outpost.owner].owner.index()].color);
+        let f_pos = outpost.foundry.position;
+        let marker = f_pos + up * (lift * 1.10);
+        line(&mut map, 1, f_pos, marker, site_color, 1.0);
+        let outline = if outpost.foundry.anchored {
+            CYAN
+        } else {
+            ORANGE
+        };
+        map.push_primitive(
+            2,
+            RenderPrimitive::Polygon(RenderPolygon {
+                points: [
+                    Vec2::new(0.0, -half * 0.65),
+                    Vec2::new(half * 0.78, 0.0),
+                    Vec2::new(0.0, half * 0.78),
+                    Vec2::new(-half * 0.78, 0.0),
+                ]
+                .map(|point| render_point(marker + across * point.x + up * point.y))
+                .to_vec(),
+                fill: Some(Fill::new(site_color)),
+                stroke: Some(Stroke::new(outline, 1.4)),
+            }),
+        );
+        if outpost.canopy.is_some_and(|c| c.anchored) {
+            let roof_c = marker + up * (half * 1.08);
+            line(
+                &mut map,
+                2,
+                roof_c - across * (half * 0.90),
+                roof_c + across * (half * 0.90),
+                CYAN,
+                1.8,
+            );
+        }
+        if let Some(t) = outpost.turret.filter(|t| t.anchored) {
             let flak_color = if t.target_locked {
                 RenderColor::rgba(1.0, 0.30, 0.16, 0.88)
             } else {
@@ -1723,7 +1809,7 @@ fn draw_heavy_launch(
             barrel_tip - aim_dir * 0.10,
             barrel_tip + aim_dir * 0.04,
             0.14,
-            workshop::STEEL,
+            RenderColor::rgb(0.45, 0.52, 0.58),
         );
         // Muzzle flash plume when firing a live ground cannon round.
         if t.muzzle_flash > 0.05 {
@@ -2045,6 +2131,376 @@ fn draw_heavy_launch(
                     RenderColor::rgba(0.35, 0.88, 0.92, 0.55)
                 },
                 if pad.core_aligned { 2.2 } else { 1.4 },
+            );
+        }
+    }
+}
+
+/// Draw a live plasma weld-arc beam and sparks between a friendly anchored
+/// `FieldFoundry` hearth and a landed starship undergoing field hull repair.
+fn draw_field_repair_arc(
+    frame: &mut RenderFrame,
+    repair: super::heavy_launch::FieldRepairObservation,
+    tick: u64,
+) {
+    let start = repair.foundry_position;
+    let end = repair.ship_position;
+    let delta = end - start;
+    let len = delta.length();
+    if len < 0.2 {
+        return;
+    }
+    let dir = delta / len;
+    let perp = Vec2::new(-dir.y, dir.x);
+    let arc_col = if repair.base_boosted {
+        RenderColor::rgba(0.35, 0.96, 1.0, 0.82)
+    } else {
+        RenderColor::rgba(1.0, 0.78, 0.32, 0.78)
+    };
+    let core_col = RenderColor::rgba(0.96, 0.98, 1.0, 0.90);
+    let phase = (tick as f32) * 0.42;
+    let segments = 5usize;
+    let mut prev = start;
+    for i in 1..=segments {
+        let t = (i as f32) / (segments as f32);
+        let bow =
+            libm::sinf(t * core::f32::consts::PI) * (0.45 + 0.18 * libm::sinf(phase + t * 5.0));
+        let jitter = if i < segments {
+            libm::sinf(phase * 1.7 + (i as f32) * 2.3) * 0.16
+        } else {
+            0.0
+        };
+        let next = start + delta * t + perp * (bow + jitter);
+        line(frame, 8, prev, next, arc_col, 2.2);
+        line(frame, 8, prev, next, core_col, 0.9);
+        prev = next;
+    }
+    circle(frame, 8, end, 0.24, arc_col);
+    circle(frame, 8, end, 0.11, core_col);
+    circle(frame, 8, start, 0.18, arc_col);
+}
+
+/// Draw a diegetic Forward Field Foundry placement blueprint ghost beside the
+/// pilot when standing on a claimed foundry-less planet with a loaded kit.
+fn draw_forward_outpost_deploy_ghost(
+    frame: &mut RenderFrame,
+    deploy: super::heavy_launch::ForwardOutpostDeployObservation,
+) {
+    let (Some(origin), Some(up)) = (deploy.preview_origin, deploy.preview_up) else {
+        return;
+    };
+    let up = up.normalized();
+    let right = Vec2::new(up.y, -up.x);
+    let half = super::foundry::FOUNDRY_HALF;
+    let center = origin + up * (half.y + 0.02);
+    let col = if deploy.can_deploy {
+        RenderColor::rgba(0.35, 1.0, 0.55, 0.85)
+    } else {
+        RenderColor::rgba(1.0, 0.48, 0.25, 0.65)
+    };
+    let fill = if deploy.can_deploy {
+        RenderColor::rgba(0.35, 1.0, 0.55, 0.18)
+    } else {
+        RenderColor::rgba(1.0, 0.48, 0.25, 0.12)
+    };
+    let corners = [
+        center - right * half.x - up * half.y,
+        center + right * half.x - up * half.y,
+        center + right * half.x + up * half.y,
+        center - right * half.x + up * half.y,
+    ];
+    frame.push_primitive(
+        7,
+        RenderPrimitive::Polygon(RenderPolygon {
+            points: corners.into_iter().map(render_point).collect(),
+            fill: Some(Fill::new(fill)),
+            stroke: Some(Stroke::new(col, 1.8)),
+        }),
+    );
+    if deploy.deploying && deploy.progress > 0.0 {
+        let w = half.x * 1.8;
+        let bar_c = center + up * (half.y + 0.32);
+        line(
+            frame,
+            8,
+            bar_c - right * (w * 0.5),
+            bar_c + right * (w * 0.5),
+            RenderColor::rgb(0.10, 0.14, 0.18),
+            4.5,
+        );
+        line(
+            frame,
+            8,
+            bar_c - right * (w * 0.5),
+            bar_c - right * (w * 0.5) + right * (w * deploy.progress.clamp(0.0, 1.0)),
+            CYAN,
+            3.0,
+        );
+    }
+}
+
+/// Draw one deployed multi-planet [`ForwardOutpost`] complex: hearth
+/// stanchions/canopy, anti-air `DefenseTurret` (with live crimson target-lock
+/// sweep), and private diegetic foundry mold blueprint / bedrock snap guide.
+fn draw_forward_outpost(
+    frame: &mut RenderFrame,
+    outpost: super::heavy_launch::ForwardOutpostObservation,
+    seat_color: RenderColor,
+    is_friendly: bool,
+) {
+    let f = outpost.foundry;
+    let right = Vec2::from_radians(f.angle);
+    let up = Vec2::new(-right.y, right.x);
+    let fp = |x: f32, y: f32| f.position + right * x + up * y;
+    let half = super::foundry::FOUNDRY_HALF;
+
+    if is_friendly
+        && f.anchored
+        && !f.smelting
+        && let Some(recipe) = f.active_recipe
+    {
+        draw_foundry_mold_blueprint(frame, f, recipe, outpost.ore_boulders_live > 0);
+    }
+
+    let mut layer = engine_core::canvas::Layer(frame, 6);
+    use engine_core::canvas::Canvas;
+    let band = |layer: &mut engine_core::canvas::Layer<'_>,
+                a: Vec2,
+                b: Vec2,
+                thickness: f32,
+                color: RenderColor| {
+        let dir = b - a;
+        let len = dir.length();
+        if len <= 1e-5 {
+            return;
+        }
+        let perp = Vec2::new(-dir.y, dir.x) * (thickness * 0.5 / len);
+        layer.polygon(&[a - perp, b - perp, b + perp, a + perp], color);
+    };
+    if f.smelting || f.cast_flash > 0.05 {
+        let glow = if f.cast_flash > 0.05 {
+            RenderColor::rgba(1.0, 0.85, 0.35, 0.55 * f.cast_flash)
+        } else {
+            RenderColor::rgba(1.0, 0.62, 0.18, 0.45)
+        };
+        band(
+            &mut layer,
+            fp(-half.x * 0.72, half.y + 0.04),
+            fp(half.x * 0.72, half.y + 0.04),
+            0.09,
+            glow,
+        );
+    }
+    if let Some(hand) = f.hand {
+        layer.disc(hand, 0.08 * f.progress.max(0.25), CYAN);
+    }
+
+    if let Some(c) = outpost.canopy {
+        let c_half = super::heavy_launch::defense::CANOPY_HALF;
+        let c_right = Vec2::from_radians(c.angle);
+        let c_up = Vec2::new(-c_right.y, c_right.x);
+        let cp = |x: f32, y: f32| c.position + c_right * x + c_up * y;
+        if c.anchored {
+            for sx in [-0.76_f32, 0.76] {
+                let top = cp(sx * 1.18, -c_half.y + 0.02);
+                band(
+                    &mut layer,
+                    fp(sx, half.y),
+                    top,
+                    0.075,
+                    RenderColor::rgb(0.32, 0.38, 0.44),
+                );
+            }
+        }
+        let body_col = if c.hit_flash > 0.05 {
+            RenderColor::rgb(0.95, 0.80, 0.55)
+        } else {
+            RenderColor::rgb(0.24, 0.30, 0.36)
+        };
+        layer.polygon(
+            &[
+                cp(-c_half.x, -c_half.y),
+                cp(c_half.x, -c_half.y),
+                cp(c_half.x * 0.90, c_half.y),
+                cp(-c_half.x * 0.90, c_half.y),
+            ],
+            body_col,
+        );
+        band(
+            &mut layer,
+            cp(-c_half.x + 0.04, -c_half.y + 0.03),
+            cp(c_half.x - 0.04, -c_half.y + 0.03),
+            0.045,
+            seat_color,
+        );
+        if c.health < c.max_health - 0.5 {
+            let frac = (c.health / c.max_health.max(1.0)).clamp(0.0, 1.0);
+            let bar_w = 1.40;
+            let bar_y = c_half.y + 0.24;
+            band(
+                &mut layer,
+                cp(-bar_w * 0.5, bar_y),
+                cp(bar_w * 0.5, bar_y),
+                0.08,
+                RenderColor::rgb(0.09, 0.12, 0.16),
+            );
+            let bar_col = if frac > 0.55 {
+                RenderColor::rgb(0.30, 0.90, 0.48)
+            } else if frac > 0.25 {
+                ORANGE
+            } else {
+                RenderColor::rgb(0.95, 0.25, 0.20)
+            };
+            band(
+                &mut layer,
+                cp(-bar_w * 0.5, bar_y),
+                cp(-bar_w * 0.5 + bar_w * frac, bar_y),
+                0.06,
+                bar_col,
+            );
+        }
+    }
+
+    if let Some(t) = outpost.turret {
+        let t_half = super::heavy_launch::defense::TURRET_HALF;
+        let t_right = Vec2::from_radians(t.angle);
+        let t_up = Vec2::new(-t_right.y, t_right.x);
+        let tp = |x: f32, y: f32| t.position + t_right * x + t_up * y;
+        let aim_dir = Vec2::from_radians(t.aim_angle).normalized();
+        let barrel_pivot = tp(0.0, 0.04);
+        let barrel_tip =
+            barrel_pivot + aim_dir * super::heavy_launch::defense::TURRET_BARREL_LENGTH;
+        band(
+            &mut layer,
+            barrel_pivot,
+            barrel_tip,
+            0.10,
+            RenderColor::rgb(0.32, 0.38, 0.45),
+        );
+        band(
+            &mut layer,
+            barrel_tip - aim_dir * 0.10,
+            barrel_tip + aim_dir * 0.04,
+            0.14,
+            RenderColor::rgb(0.45, 0.52, 0.58),
+        );
+        if t.muzzle_flash > 0.05 {
+            let perp = Vec2::new(-aim_dir.y, aim_dir.x);
+            let flash_len = 0.55 + 0.50 * t.muzzle_flash;
+            let flash_w = 0.22 * t.muzzle_flash;
+            layer.polygon(
+                &[
+                    barrel_tip - perp * flash_w,
+                    barrel_tip + perp * flash_w,
+                    barrel_tip + aim_dir * flash_len,
+                ],
+                ORANGE,
+            );
+        }
+        let hull_col = if t.hit_flash > 0.05 {
+            RenderColor::rgb(0.95, 0.80, 0.55)
+        } else {
+            RenderColor::rgb(0.22, 0.28, 0.34)
+        };
+        layer.polygon(
+            &[
+                tp(-t_half.x, -t_half.y),
+                tp(t_half.x, -t_half.y),
+                tp(t_half.x * 0.82, 0.0),
+                tp(-t_half.x * 0.82, 0.0),
+            ],
+            hull_col,
+        );
+        layer.polygon(
+            &[
+                tp(-t_half.x * 0.78, -0.02),
+                tp(t_half.x * 0.78, -0.02),
+                tp(t_half.x * 0.52, t_half.y),
+                tp(-t_half.x * 0.52, t_half.y),
+            ],
+            RenderColor::rgb(0.32, 0.39, 0.46),
+        );
+        band(
+            &mut layer,
+            tp(-t_half.x + 0.03, -t_half.y + 0.05),
+            tp(t_half.x - 0.03, -t_half.y + 0.05),
+            0.05,
+            seat_color,
+        );
+        let optic_col = if !t.anchored {
+            RenderColor::rgb(0.42, 0.46, 0.52)
+        } else if t.target_locked {
+            RenderColor::rgb(1.0, 0.32, 0.18)
+        } else {
+            CYAN
+        };
+        layer.disc(barrel_pivot, 0.075, optic_col);
+        if t.anchored && t.target_locked {
+            layer.disc(barrel_pivot, 0.18, RenderColor::rgba(1.0, 0.28, 0.16, 0.34));
+            let max_sweep = t
+                .target_position
+                .map_or(12.0, |pos| pos.distance_to(barrel_tip).clamp(2.0, 14.0));
+            for seg in 0..3 {
+                let d0 = 0.6 + (seg as f32) * 4.2;
+                let d1 = (d0 + 2.4).min(max_sweep);
+                if d0 < max_sweep {
+                    band(
+                        &mut layer,
+                        barrel_tip + aim_dir * d0,
+                        barrel_tip + aim_dir * d1,
+                        0.038,
+                        RenderColor::rgba(1.0, 0.30, 0.18, 0.65),
+                    );
+                }
+            }
+        }
+        if let Some(pin) = t.pin {
+            layer.disc(pin, 0.07, LIGHT);
+            layer.disc(pin, 0.05, ORANGE);
+        } else if is_friendly {
+            if t.bedrock_ready {
+                let ready_col = RenderColor::rgb(0.35, 1.0, 0.55);
+                layer.disc(
+                    t.position - t_up * t_half.y,
+                    0.16,
+                    RenderColor::rgba(0.35, 1.0, 0.55, 0.36),
+                );
+                band(
+                    &mut layer,
+                    tp(-t_half.x * 1.25, -t_half.y - 0.04),
+                    tp(t_half.x * 1.25, -t_half.y - 0.04),
+                    0.055,
+                    ready_col,
+                );
+            } else if let Some(target) = t.anchor_target {
+                layer.disc(target, 0.12, RenderColor::rgba(1.0, 0.78, 0.20, 0.32));
+                layer.disc(target, 0.05, ORANGE);
+            }
+        }
+        if t.health < t.max_health - 0.5 {
+            let frac = (t.health / t.max_health.max(1.0)).clamp(0.0, 1.0);
+            let bar_w = 0.76;
+            let bar_y = t_half.y + 0.28;
+            band(
+                &mut layer,
+                tp(-bar_w * 0.5, bar_y),
+                tp(bar_w * 0.5, bar_y),
+                0.07,
+                RenderColor::rgb(0.09, 0.12, 0.16),
+            );
+            let bar_col = if frac > 0.55 {
+                RenderColor::rgb(0.30, 0.90, 0.48)
+            } else if frac > 0.25 {
+                ORANGE
+            } else {
+                RenderColor::rgb(0.95, 0.25, 0.20)
+            };
+            band(
+                &mut layer,
+                tp(-bar_w * 0.5, bar_y),
+                tp(-bar_w * 0.5 + bar_w * frac, bar_y),
+                0.05,
+                bar_col,
             );
         }
     }

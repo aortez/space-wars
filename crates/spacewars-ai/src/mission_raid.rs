@@ -169,7 +169,12 @@ fn raid_target(o: &MissionObservationV1) -> Option<(&MissionLaunchSite, RaidAim)
     let ship = o.local.combat.recovery.flight.pilot.ship.position;
     o.launch_sites
         .iter()
-        .filter(|site| site.hostile && site.pre_launch)
+        .filter(|site| {
+            site.hostile
+                && (site.pre_launch
+                    || (site.forward_outpost
+                        && (site.turret.is_some_and(|t| t.armed) || site.foundry_anchored)))
+        })
         .filter_map(|site| {
             let aim = raid_aim_for(site)?;
             (!site_guarded_by_tank(o, site, aim)).then_some((site, aim))
@@ -265,7 +270,7 @@ impl MaterialMissionPilot {
             self.end_raid(p.tick, "launch site gone", false);
             return None;
         };
-        if !site.pre_launch {
+        if !site.pre_launch && !site.forward_outpost {
             self.end_raid(p.tick, "rival reached orbit", false);
             return None;
         }
@@ -338,6 +343,7 @@ impl MaterialMissionPilot {
                     ("opponent takes priority", false)
                 }
                 MissionGoal::Recover | MissionGoal::Blocked => ("recovery required", false),
+                MissionGoal::Repair => ("returning for field repair", true),
                 _ => ("raid interrupted", false),
             }
         };

@@ -237,6 +237,7 @@ impl MaterialMissionPilot {
                 MissionGoal::Patrol
                 | MissionGoal::Assault
                 | MissionGoal::Raid
+                | MissionGoal::Repair
                 | MissionGoal::TankTrip => ("flight interrupted", false),
             }
         };
