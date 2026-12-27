@@ -152,6 +152,32 @@ without weakening game rules:
       while a bot seat is still building on the surface, `FoundryLauncher`
       reactively forges `FoundryCanopy`, deploys and bolts `DefenseTurret`,
       and then resumes building and launching its scratch starship.
+  - *Autonomous orbital raids & anti-air turret keep-out (`MissionGoal::Raid`):*
+    - *Read-only mission sensors (`MissionObservationV1::launch_sites`):*
+      In Planetary Start matches, `MissionObservationV1` exposes each live
+      launch complex (`MissionLaunchSite` and `MissionDefenseTarget`) with
+      honest first-solid `cast_ray` sight lines to `DefenseTurret`,
+      `FoundryCanopy`, and `FieldFoundry` within `260 m`. Standard
+      `Start: Ships` matches and labs leave `launch_sites` empty.
+    - *Orbital raid tactics (`mission_raid.rs`):* Once an orbital `MissionBot`
+      commissions its starship while a rival is still building on the surface
+      (`pre_launch == true`), it can launch an interplanetary `MissionGoal::Raid`
+      against the rival's launch complex (deferring cleanly to
+      `MissionGoal::Assault` whenever a hostile defending tank covers the
+      raid's firing post). On station, it prioritizes targets honestly:
+      suppressing an armed `DefenseTurret` first (closing inside the `130 m`
+      flak envelope for flat cannon shots while firing staggered cannon + laser
+      salvos and executing tangential thruster jinks between breech reloads),
+      then cracking the `140 HP` `FoundryCanopy`, then cratering the bedrock
+      beneath `FieldFoundry` to stall smelting. The raid breaks off cleanly
+      once the site is crippled, if anti-air turret fire strips `>= 35%` of
+      starting hull (or drops hull below `40%`), if the rival reaches orbit,
+      or when the sortie budget expires.
+    - *Anti-air keep-out (`mission_keep_out.rs`):* Non-raiding orbital bots
+      treat hostile bedrock-anchored `DefenseTurret`s as anti-air guard
+      hazards (`TURRET_KEEP_OUT = 148 m`, `MissionObstacleId::Turret`),
+      routing around fortified enemy launch sites and filtering out nearby
+      landing sites during planet capture.
   - *Race HUD & ascent cues:* Pad prompts show concise `[1/6]`–`[6/6]` stage
     titles sized for split-screen legibility, a live `RIVAL IN ORBIT` warning
     plus live armor/turret readiness (`Canopy 100% · Turret armed`), live

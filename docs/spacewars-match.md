@@ -59,7 +59,11 @@ orbital raids, refines `75 kg` golden `ORE` boulders into `+25` base minerals
 (`MineralIngot`) for an operational home base, and doubles post-launch surface
 ship rebuild speed (`4 s` vs. `8 s`) while intact. Autonomous bot seats run
 `FoundryLauncher` on foot (reactively fortifying when a rival reaches orbit)
-and hand straight off to their configured `MissionBot` on commissioning. See
+and hand straight off to their configured `MissionBot` on commissioning—which
+flies autonomous interplanetary orbital raids (`MissionGoal::Raid`, suppressing
+anti-air turrets with evasive jinks, cracking blast canopies, and cratering
+rival foundries) against stranded rivals while respecting armed hostile
+turrets in transit and landing keep-out. See
 the [Planetary Start design note](design/spacewars-planetary-start.md).
 
 **Recovery bot v1** is the live candidate: Value bot v13's mission decisions
