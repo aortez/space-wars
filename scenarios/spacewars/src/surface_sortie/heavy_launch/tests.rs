@@ -3147,3 +3147,570 @@ fn planetary_start_four_seat_mixed_human_and_bot_renders_hud_and_minimap_cleanly
         );
     }
 }
+
+#[test]
+fn planetary_start_neutral_planets_have_dry_ore_and_landed_ship_field_repair_works_honestly() {
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    state.enable_seeded_atmospheres(42);
+    state.enable_seeded_planet_water(42);
+    assert!(state.enable_planetary_start());
+
+    // Neutral Planet 1 (non-homeworld in 3-planet 1v1 match) must carry natural dry golden ORE.
+    let home0 = state.world.terrain.heavy_launch(0).unwrap().planet;
+    let home1 = state.world.terrain.heavy_launch(1).unwrap().planet;
+    let neutral_planet = (0..state.world.planets.len())
+        .find(|&p| p != home0 && p != home1)
+        .expect("neutral planet in 3-planet match");
+    let p_pos = state.world.planets[neutral_planet].position;
+    let p_rad = state.world.planets[neutral_planet].radius;
+    assert!(
+        state
+            .nearest_ore_cell_on_planet(neutral_planet, p_pos + Vec2::Y * p_rad)
+            .is_some(),
+        "Planetary Start must seed natural dry golden ORE on neutral expansion worlds"
+    );
+
+    // Anchor seat 0's homeworld Field Foundry using canonical FoundryLauncher.
+    let mut bot0 = state.foundry_controller_for(0).expect("seat 0 foundry bot");
+    for _ in 0..1_200 {
+        let actions = state.foundry_actions(&mut bot0).unwrap_or_default();
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        if state.has_anchored_foundry_on(home0, 0) {
+            break;
+        }
+    }
+    assert!(
+        state.has_anchored_foundry_on(home0, 0),
+        "seat 0 should anchor home Field Foundry"
+    );
+
+    // Put seat 0 into its post-launch live starship, landed cleanly on its real
+    // rear landing gear beside the anchored foundry (~11 m along the surface,
+    // well inside FOUNDRY_REPAIR_RANGE = 24 m) at 35% hull HP, and verify
+    // standalone field repair (+6 HP/s) through real Rapier physics!
+    let f_pos = state.heavy_launch(0).unwrap().foundry.unwrap().position;
+    let f_up = state.heavy_launch(0).unwrap().pad_up.unwrap();
+    let f_right = Vec2::new(f_up.y, -f_up.x);
+    let f_frame = state.planet_frame(home0);
+    let ray_r0 = state.world.planets[home0].radius * 1.35 + 4.0;
+    // Find clear, level dry rock well clear of the sled/booster/foundry (within
+    // FOUNDRY_REPAIR_RANGE = 24 m) where both rear landing feet (`±3.0 m`) sit
+    // evenly on solid ground.
+    let land_hit = [-14.0_f32, -16.0, -12.0, 14.0, 16.0, 18.0, -18.0]
+        .into_iter()
+        .find_map(|dx| {
+            let probe_up = (f_pos + f_right * dx - f_frame.position).normalized();
+            let probe_r = Vec2::new(probe_up.y, -probe_up.x);
+            let hc = state.world.physics.material_ground_ray(
+                home0,
+                f_frame.position + probe_up * ray_r0,
+                -probe_up,
+                ray_r0,
+            )?;
+            let hl = state.world.physics.material_ground_ray(
+                home0,
+                f_frame.position + probe_up * ray_r0 - probe_r * 3.0,
+                -probe_up,
+                ray_r0,
+            )?;
+            let hr = state.world.physics.material_ground_ray(
+                home0,
+                f_frame.position + probe_up * ray_r0 + probe_r * 3.0,
+                -probe_up,
+                ray_r0,
+            )?;
+            if state.world.is_world_point_wet(home0, hc.point, 0.35)
+                || state.world.is_world_point_wet(home0, hl.point, 0.35)
+                || state.world.is_world_point_wet(home0, hr.point, 0.35)
+            {
+                return None;
+            }
+            let rc = (hc.point - f_frame.position).dot(probe_up);
+            let rl = (hl.point - f_frame.position).dot(probe_up);
+            let rr = (hr.point - f_frame.position).dot(probe_up);
+            if (rl - rr).abs() > 1.2 || hc.normal.dot(probe_up) < 0.80 {
+                return None;
+            }
+            let top_r = rc.max(rl).max(rr);
+            let ground_pt = f_frame.position + probe_up * top_r;
+            let center = ground_pt + probe_up * 5.65;
+            let clear = state.world.physics.world.current_cuboid_is_clear(
+                center,
+                rotation_for_direction(probe_up),
+                Vec2::new(5.2, 5.2),
+                engine_rapier::world::CollisionGroups::ALL,
+                &[],
+            );
+            (clear && center.distance_to(f_pos) < FOUNDRY_REPAIR_RANGE - 1.5)
+                .then_some((ground_pt, probe_up))
+        })
+        .expect("clear level dry landing spot within FOUNDRY_REPAIR_RANGE on homeworld");
+    let (land_pt, land_up) = land_hit;
+    if let Some(body) = state.pilots[0].board(Occupancy::Ship) {
+        let _ = body;
+        state
+            .world
+            .physics
+            .world
+            .remove_entity(pilot_physics_id(state.pilots[0].owner));
+    }
+    let ship_center = land_pt + land_up * 5.65;
+    let planet_body0 = state.world.physics.planet_body(home0);
+    let ship_vel = state
+        .world
+        .physics
+        .world
+        .velocity_at_point(planet_body0, ship_center)
+        .unwrap();
+    let planet_spin = state
+        .world
+        .physics
+        .world
+        .motion(planet_body0)
+        .unwrap()
+        .angular_velocity;
+    let mut ship = state.replacement_ship(0);
+    ship.position = ship_center - SHIP_PIVOT;
+    ship.rotation_radians = rotation_for_direction(land_up);
+    ship.direction = land_up;
+    ship.velocity = ship_vel;
+    ship.omega = physics::control_angular_velocity(&ship, planet_spin);
+    ship.dead = false;
+    ship.life = 35.0;
+    ship.form = ShipForm::Ship;
+    state.world.ships[0] = ship;
+    state
+        .world
+        .physics
+        .reconcile_surface_vehicle(0, &state.world.ships[0]);
+    let sb0 = state.world.physics.ship_body(0);
+    if let Some(cur_vel) = state
+        .world
+        .physics
+        .world
+        .velocity_at_point(sb0, ship_center)
+    {
+        let _ = state
+            .world
+            .physics
+            .world
+            .apply_velocity_delta(sb0, ship_vel - cur_vel, true);
+    }
+    state.pilots[0].planet = home0;
+    state.pilots[0].controls_armed = false;
+    state.pilots[0].input = SurfaceSortieAction::default();
+    state.pilots[0].outpost_kit_loaded = false;
+    state
+        .world
+        .terrain
+        .heavy_launch_mut(0)
+        .unwrap()
+        .boarded_once = true;
+
+    let neutral = [SurfaceSortieAction::default().encode(PlayerId::PLAYER_1)];
+    let mut saw_repair_hud_and_arc = false;
+    for _ in 0..240 {
+        SurfaceSortieScenario::step(&mut state, &neutral, STEP);
+        if let Some(rep) = state.field_repair_observation(0)
+            && rep.active
+        {
+            assert!(
+                rep.kit_loaded,
+                "visiting anchored foundry must restock Forward Foundry Kit"
+            );
+            assert!(
+                (rep.rate_per_second - FOUNDRY_REPAIR_RATE).abs() < 0.01,
+                "expected standalone 6 HP/s repair rate, got {}",
+                rep.rate_per_second
+            );
+            let hud = state.player_hud(0);
+            assert!(
+                hud.note.contains("FIELD REPAIR"),
+                "HUD note should report FIELD REPAIR, got {:?}",
+                hud.note
+            );
+            let world_frame = super::super::render::frame(&state, 0);
+            let layer8 = world_frame
+                .layers
+                .iter()
+                .find(|l| l.z == 8)
+                .map_or(0, |l| l.primitives.len());
+            assert!(
+                layer8 >= 8,
+                "field repair must draw weld-arc beam primitives on layer 8"
+            );
+            saw_repair_hud_and_arc = true;
+        }
+    }
+    assert!(
+        saw_repair_hud_and_arc,
+        "expected active field repair observation, HUD note, and weld-arc rendering (landing={:?}, life={})",
+        state.pilots[0].landing, state.world.ships[0].life
+    );
+    assert!(
+        state.world.ships[0].life > 42.0,
+        "expected ship hull to repair upward from 35 HP, got {}",
+        state.world.ships[0].life
+    );
+    assert!(
+        state.pilots[0].outpost_kit_loaded,
+        "landed visit to anchored foundry must restock outpost_kit_loaded"
+    );
+
+    // Unanchoring (cratering) the foundry must cut field repair immediately!
+    let foot = state
+        .world
+        .terrain
+        .heavy_launch(0)
+        .unwrap()
+        .foundry
+        .as_ref()
+        .unwrap()
+        .hearth
+        .foot;
+    let _ = state.world.physics.world.remove_connection(foot);
+    assert!(!state.has_anchored_foundry_on(home0, 0));
+    let life_before_cut = state.world.ships[0].life;
+    SurfaceSortieScenario::step(&mut state, &[], STEP);
+    assert!(
+        state.field_repair_observation(0).is_none(),
+        "cratering/unbolting foundry must stop field repair immediately"
+    );
+    assert!(
+        (state.world.ships[0].life - life_before_cut).abs() < 1e-4,
+        "unbolted foundry must not repair hull"
+    );
+}
+
+#[test]
+fn planetary_start_multi_planet_forward_outpost_deploys_mines_fortifies_and_fires_real_flak() {
+    let mut state = SurfaceSortieScenario::init_material_match(42);
+    state.enable_seeded_atmospheres(42);
+    state.enable_seeded_planet_water(42);
+    assert!(state.enable_planetary_start());
+
+    let home0 = state.world.terrain.heavy_launch(0).unwrap().planet;
+    let home1 = state.world.terrain.heavy_launch(1).unwrap().planet;
+    let planet1 = (0..state.world.planets.len())
+        .find(|&p| p != home0 && p != home1)
+        .expect("neutral Planet 1");
+
+    // Advance 2 ticks so Rapier's material query pipeline is fresh after init,
+    // and clear Planet 1's neutral garrison tank (as if cleared from orbit).
+    for _ in 0..2 {
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+    }
+    state.world.clear_tanks();
+    SurfaceSortieScenario::step(&mut state, &[], STEP);
+
+    // Put seat 0 post-launch with a loaded Forward Foundry Kit, and place seat 0
+    // + landed starship beside Planet 1's natural golden ORE vein.
+    state
+        .world
+        .terrain
+        .heavy_launch_mut(0)
+        .unwrap()
+        .boarded_once = true;
+    state.pilots[0].outpost_kit_loaded = true;
+
+    let frame1 = state.planet_frame(planet1);
+    let ore_pos = state
+        .nearest_ore_cell_on_planet(
+            planet1,
+            frame1.position + Vec2::Y * state.world.planets[planet1].radius,
+        )
+        .expect("natural dry golden ORE on Planet 1");
+    let ore_up = (ore_pos - frame1.position).normalized();
+    let ore_right = Vec2::new(ore_up.y, -ore_up.x);
+    let ray_r = state.world.planets[planet1].radius * 1.35 + 4.0;
+    let ground_hit = state
+        .world
+        .physics
+        .material_ground_ray(
+            planet1,
+            frame1.position + ore_up * ray_r + ore_right * 3.2,
+            -ore_up,
+            ray_r,
+        )
+        .expect("dry solid rock beside Planet 1 ore vein");
+    let up = (ground_hit.point - frame1.position).normalized();
+    let right = Vec2::new(up.y, -up.x);
+    let angle = rotation_for_direction(up);
+
+    // Park live landed starship cleanly on its real rear landing gear ~10.5 m
+    // away on Planet 1 (within OUTPOST_SHIP_RANGE = 16 m and clear of pilot).
+    let ship_up = (ground_hit.point + right * 10.5 - frame1.position).normalized();
+    let ship_hit = state
+        .world
+        .physics
+        .material_ground_ray(planet1, frame1.position + ship_up * ray_r, -ship_up, ray_r)
+        .expect("solid landing spot beside Planet 1 outpost");
+    let ship_pos = ship_hit.point + ship_up * 5.8;
+    let planet_body1 = state.world.physics.planet_body(planet1);
+    let ship_vel1 = state
+        .world
+        .physics
+        .world
+        .velocity_at_point(planet_body1, ship_pos)
+        .unwrap();
+    let planet_spin1 = state
+        .world
+        .physics
+        .world
+        .motion(planet_body1)
+        .unwrap()
+        .angular_velocity;
+    let mut ship = state.replacement_ship(0);
+    ship.position = ship_pos - SHIP_PIVOT;
+    ship.rotation_radians = rotation_for_direction(ship_up);
+    ship.direction = ship_up;
+    ship.velocity = ship_vel1;
+    ship.omega = physics::control_angular_velocity(&ship, planet_spin1);
+    ship.dead = false;
+    ship.life = ship.life_max;
+    ship.form = ShipForm::Ship;
+    state.world.ships[0] = ship;
+    state
+        .world
+        .physics
+        .reconcile_surface_vehicle(0, &state.world.ships[0]);
+
+    // Place seat 0's spaceling on foot right on the solid rock shelf beside the ore vein.
+    let spec = SurfaceSortieState::spec();
+    let pilot_pos = ground_hit.point + up * (spec.half_height() + 0.04);
+    let pilot_body = state.pilots[0].body().unwrap().body();
+    let _ = state
+        .world
+        .physics
+        .world
+        .set_pose(pilot_body, pilot_pos, angle, true);
+    let _ = state.world.physics.world.set_velocity(
+        pilot_body,
+        motion::point_velocity(frame1, pilot_pos),
+        frame1.angular_velocity,
+        true,
+    );
+    state.pilots[0].planet = planet1;
+    state.pilots[0].controls_armed = true;
+    state.pilots[0].facing = -1.0;
+
+    // Before Planet 1 is claimed, Forward Foundry deployment must stay locked.
+    assert!(
+        state.forward_outpost_deploy_observation(0).is_none(),
+        "cannot deploy Forward Foundry on an unclaimed planet"
+    );
+    // Stand steady on Planet 1 to let the starship settle Landed on its real
+    // rear gear AND earn the real physical flag claim (~3 s).
+    for _ in 0..320 {
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+        if state.committed_owner(planet1) == Some(PlayerId::PLAYER_1)
+            && state.pilots[0].landing.phase == LandingPhase::Landed
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        state.committed_owner(planet1),
+        Some(PlayerId::PLAYER_1),
+        "standing on Planet 1 should earn a real planet claim (claim={:?}, suit={:?})",
+        state.claim_observation(planet1, 0),
+        state.spaceling_snapshot(0)
+    );
+    assert_eq!(
+        state.pilots[0].landing.phase,
+        LandingPhase::Landed,
+        "parked ship on Planet 1 should settle Landed on real rear feet"
+    );
+    let deploy_obs = state
+        .forward_outpost_deploy_observation(0)
+        .expect("deploy observation on claimed Planet 1");
+    assert!(
+        deploy_obs.can_deploy,
+        "expected clear bedrock deploy site on Planet 1, got {deploy_obs:?}"
+    );
+    let hud_before = state.player_hud(0);
+    assert!(
+        hud_before
+            .prompt
+            .as_ref()
+            .is_some_and(|p| p.title.contains("DEPLOY FORWARD FOUNDRY")),
+        "expected DEPLOY FORWARD FOUNDRY prompt, got {:?}",
+        hud_before.prompt
+    );
+
+    // Run canonical ForwardOutpostBuilder: Deploy Foundry -> Mine Planet 1 ORE
+    // -> Haul Boulder -> Smelt 72 kg DefenseTurret -> Carry & Anchor on Bedrock!
+    let mut builder = ForwardOutpostBuilder::new(0, planet1);
+    let mut saw_deploy = false;
+    let mut saw_ore = false;
+    let mut saw_turret_cast = false;
+    let mut saw_bedrock_ready = false;
+    for tick in 0..4_800 {
+        let (act, fasten, mine) = builder.step(&state);
+        let actions = [
+            act.encode(PlayerId::PLAYER_1),
+            SurfaceWingAction { closed: fasten }.encode(PlayerId::PLAYER_1),
+            mine.encode(PlayerId::PLAYER_1),
+        ];
+        SurfaceSortieScenario::step(&mut state, &actions, STEP);
+        if !saw_deploy && state.has_anchored_foundry_on(planet1, 0) {
+            saw_deploy = true;
+            assert!(
+                !state.pilots[0].outpost_kit_loaded,
+                "deploying forward foundry must consume ship's Forward Foundry Kit"
+            );
+            assert!(
+                state.forward_outpost_deploy_observation(0).is_none(),
+                "cannot deploy a second duplicate forward foundry on the same planet"
+            );
+        }
+        if let Some(out) = state
+            .forward_outpost_observations()
+            .into_iter()
+            .find(|o| o.planet == planet1)
+        {
+            if out.ore_cells_mined > 0 {
+                saw_ore = true;
+            }
+            if out.turret.is_some() {
+                saw_turret_cast = true;
+            }
+            if out.turret.is_some_and(|t| t.bedrock_ready) {
+                saw_bedrock_ready = true;
+            }
+        }
+        if builder.is_done() {
+            break;
+        }
+        if tick == 4_799 {
+            let outposts = state.forward_outpost_observations();
+            let suit = state.spaceling_snapshot(0);
+            let ore_t = outposts
+                .first()
+                .and_then(|o| state.nearest_ore_cell_on_planet(planet1, o.foundry.position));
+            let b_pos = state
+                .world
+                .terrain
+                .forward_outposts
+                .iter()
+                .find(|o| o.planet == planet1)
+                .and_then(|o| o.feedstock.first())
+                .and_then(|p| state.world.physics.world.motion(p.body))
+                .map(|m| m.position);
+            panic!(
+                "ForwardOutpostBuilder did not finish in 80 s: stage={:?}, hand={:?}, b_pos={:?}, suit={:?}, ore_target={:?}, mining={:?}, outposts={:?}",
+                builder.stage(),
+                state.hand(0),
+                b_pos,
+                suit.map(|s| (s.motion.position, s.balance, s.relative_speed)),
+                ore_t,
+                state.mining_observation(0),
+                outposts
+            );
+        }
+    }
+    assert!(saw_deploy, "should deploy forward foundry on Planet 1");
+    assert!(saw_ore, "should mine Planet 1 golden ORE");
+    assert!(
+        saw_turret_cast,
+        "should smelt 72 kg DefenseTurret on Planet 1"
+    );
+    assert!(saw_bedrock_ready, "should align turret on Planet 1 bedrock");
+    assert!(
+        builder.is_done(),
+        "forward DefenseTurret should be anchored"
+    );
+
+    // Verify recipe cycling on the deployed Forward Outpost.
+    let cycled = state
+        .cycle_foundry_recipe_for(0)
+        .expect("recipe cycle on forward outpost");
+    assert!(matches!(
+        cycled,
+        super::foundry::FoundryRecipe::FoundryCanopy
+            | super::foundry::FoundryRecipe::MineralIngot
+            | super::foundry::FoundryRecipe::DefenseTurret
+    ));
+
+    // Verify MissionObservationV1 publishes the hostile fortified Forward Outpost
+    // to seat 1 AND minimap renders its 130 m flak ring!
+    let m1 = state.mission_observation(1, None);
+    let fwd_site = m1
+        .launch_sites
+        .iter()
+        .find(|s| s.forward_outpost && s.planet == planet1)
+        .expect("MissionObservationV1 must expose deployed Forward Outpost");
+    assert!(fwd_site.hostile && !fwd_site.pre_launch && fwd_site.foundry_anchored);
+    assert!(fwd_site.turret.is_some_and(|t| t.armed));
+    let map = SurfaceSortieScenario::minimap_frame(&state, 1, 16.0 / 9.0);
+    assert!(
+        map.layers
+            .iter()
+            .flat_map(|l| l.primitives.iter())
+            .any(|p| matches!(
+                p,
+                engine_common::RenderPrimitive::Circle(c)
+                    if (c.radius - super::defense::TURRET_RANGE).abs() < 1.0
+            )),
+        "minimap must render 130 m anti-air flak ring around armed forward outpost turret"
+    );
+
+    // Fly hostile seat 1's ship overhead inside 130 m of Planet 1's forward
+    // DefenseTurret and verify it locks (AA TURRET LOCK) and fires real flak shells!
+    if let Some(_) = state.pilots[1].board(Occupancy::Ship) {
+        state
+            .world
+            .physics
+            .world
+            .remove_entity(pilot_physics_id(state.pilots[1].owner));
+    }
+    let mut ship1 = state.replacement_ship(1);
+    ship1.dead = false;
+    ship1.form = ShipForm::Ship;
+    ship1.life = ship1.life_max;
+    state.world.ships[1] = ship1;
+    let mut fired = false;
+    let mut saw_aa_lock = false;
+    for _ in 0..120 {
+        let out = state
+            .forward_outpost_observations()
+            .into_iter()
+            .find(|o| o.planet == planet1)
+            .unwrap();
+        let t_pos = out.turret.unwrap().position;
+        let p1 = state.world.planets[planet1];
+        let t_up = (t_pos - p1.position).normalized();
+        let f1 = state.planet_frame(planet1);
+        state.world.ships[1].position = t_pos + t_up * 82.0 - SHIP_PIVOT;
+        state.world.ships[1].velocity = f1.linear_velocity;
+        state
+            .world
+            .physics
+            .reconcile_surface_vehicle(1, &state.world.ships[1]);
+        SurfaceSortieScenario::step(&mut state, &[], STEP);
+        let out = state
+            .forward_outpost_observations()
+            .into_iter()
+            .find(|o| o.planet == planet1)
+            .unwrap();
+        let t = out.turret.unwrap();
+        if t.target_locked && t.locked_seat == Some(1) {
+            let hud1 = state.player_hud(1);
+            if hud1.note.contains("AA TURRET LOCK") {
+                saw_aa_lock = true;
+            }
+        }
+        if t.shots_fired > 0 {
+            fired = true;
+            break;
+        }
+    }
+    assert!(
+        saw_aa_lock,
+        "hostile ship overhead of forward outpost turret should see AA TURRET LOCK HUD warning"
+    );
+    assert!(
+        fired,
+        "forward outpost DefenseTurret on Planet 1 must fire real anti-air flak rounds at hostile ship"
+    );
+}

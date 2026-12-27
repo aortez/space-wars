@@ -206,6 +206,41 @@ without weakening game rules:
       and warning `AA TURRET LOCK` cues when hostile flak tracks the ship,
       live atmospheric climb progress (`Ascent · h/deploy_alt m`), and
       `[6/6] SPACE CLEAR · Press X / B` when vacuum stage separation unlocks.
+  - *Post-launch landed-ship field service & multi-planet forward outposts:*
+    - *Landed starship field repair & Forward Foundry Kit restocking:* Any
+      friendly `ShipForm::Ship` that lands within `24 m`
+      (`FOUNDRY_REPAIR_RANGE`) of a friendly anchored `FieldFoundry` (homeworld
+      launch pad or deployed forward outpost) on a non-hostile planet restocks
+      its single onboard Forward Foundry Kit and repairs hull armor at
+      `6 HP/s` standalone (`FOUNDRY_REPAIR_RATE`)—or `12 HP/s`
+      (`FOUNDRY_BASE_REPAIR_RATE`) when an operational friendly `Base` on that
+      planet supplies real base energy (`0.5` energy/HP via its ledger), with a
+      live plasma weld-arc beam between hearth and hull and `FIELD REPAIR` HUD
+      status. Cratering or unbolting the foundry cuts repair immediately.
+    - *Multi-planet Forward Field Foundry Outposts (`ForwardOutpost`):*
+      Planetary Start ensures every non-homeworld planet also carries a dry
+      natural golden `ORE` (`MaterialId(2)`) seam clear of seeded lakes. After
+      reaching orbit (`boarded_once`), a pilot who claims another planet and
+      disembarks within `16 m` (`OUTPOST_SHIP_RANGE`) of a landed starship
+      carrying a Forward Foundry Kit can hold `J / RB` for `1.5 s` over dry
+      solid bedrock clear of bases and water to unpack and bolt a forward
+      `FieldFoundry` (`ForwardOutpost`, up to `8` across a match, `1` per
+      planet per side). The pilot can then quarry local `75 kg` golden `ORE`
+      boulders to smelt a forward `130 m` anti-air `DefenseTurret`, overhead
+      `140 HP` `FoundryCanopy`, or `+25` `MineralIngot` base minerals—while
+      immediately unlocking `2×` (`4 s`) ship rebuilds, forward hull repairs,
+      cyan-rimmed forward outpost minimap icons, and real anti-air flak cover
+      on the expanded world.
+    - *Orbital field-repair retreats (`MissionGoal::Repair`) & outpost raids:*
+      When a Planetary Start orbital bot drops below `48%` hull (e.g., after
+      surviving flak during an orbital raid), `MissionGoal::Repair` routes it
+      back to a friendly anchored `FieldFoundry` (preferring one covered by a
+      friendly armed `DefenseTurret`), lands within `24 m`, holds steady until
+      hull recovers to `>= 92%`, and resumes the match. Hostile fortified
+      forward outposts also publish into `MissionObservationV1::launch_sites`
+      (`forward_outpost: true`), so rival bots respect their `148 m` flak
+      keep-out zones and can mount `MissionGoal::Raid` strikes to suppress
+      them. Standard `Start: Ships` matches remain completely untouched.
 
 ## Verified end-to-end results
 

@@ -32,12 +32,19 @@ pub(crate) mod defense;
 mod field_rescue;
 mod foundry_launch;
 mod isru_rescue;
+pub(crate) mod outpost;
 mod rendezvous;
 mod scratch_pad;
 pub use defense::{CanopyObservation, TurretObservation};
 pub use field_rescue::{FieldRescueLauncher, FieldRescueStage};
 pub use foundry_launch::{FoundryLauncher, FoundryStage};
 pub use isru_rescue::{IsruRescueLauncher, IsruRescueStage};
+pub use outpost::{
+    BASE_REPAIR_ENERGY_PER_HP, FOUNDRY_BASE_REPAIR_RATE, FOUNDRY_REPAIR_RANGE, FOUNDRY_REPAIR_RATE,
+    FieldRepairObservation, ForwardOutpostBuilder, ForwardOutpostDeployObservation,
+    ForwardOutpostObservation, ForwardOutpostStage, MAX_FORWARD_OUTPOSTS, OUTPOST_DEPLOY_SECONDS,
+    OUTPOST_SHIP_RANGE,
+};
 pub use rendezvous::{RendezvousLauncher, RendezvousStage};
 pub use scratch_pad::{ScratchPadLauncher, ScratchPadStage};
 
@@ -2010,6 +2017,7 @@ impl SurfaceSortieState {
         self.world.physics.world.set_length_unit(1.0);
         self.world.physics.world.set_weld_softness(2000.0, 100.0);
         self.world.terrain.heavy_launches.clear();
+        self.world.terrain.forward_outposts.clear();
         // Ensure every Planetary Start world has a clean orbital launch and
         // rendezvous Hill corridor clear of the Sun's corona and adjacent
         // planets (normal Ships-start Spacewars allows 10 m surface-to-surface
@@ -2091,6 +2099,17 @@ impl SurfaceSortieState {
             };
             if !self.install_planetary_foundry_site(seat, planet_index, pad_up, ore_quarry_x) {
                 return false;
+            }
+        }
+        // Ensure every neutral / non-homeworld planet in a Planetary Start
+        // match also carries a natural dry golden `ORE` deposit so orbital
+        // expansion to a second planet can mine and smelt locally. Runs after
+        // homeworld hardware allocation with zero extra physics micro-steps so
+        // homeworld handles and trajectories stay bit-exact across all seeds.
+        let home_planets: Vec<usize> = (0..seat_count).map(|s| self.pilots[s].planet).collect();
+        for planet_index in 0..self.world.planets.len() {
+            if !home_planets.contains(&planet_index) {
+                self.ensure_planetary_ore_deposit(planet_index);
             }
         }
         self.world.physics.material_queries_dirty = true;
@@ -2792,6 +2811,7 @@ impl SurfaceSortieState {
         pilot.landing = LandingTelemetry::default();
         pilot.landing.phase = LandingPhase::Flying;
         pilot.controls_armed = false;
+        pilot.outpost_kit_loaded = true;
         if let Some(heavy) = self.world.terrain.heavy_launch_mut(player) {
             heavy.boarded_once = true;
             heavy.burning = false;
@@ -2863,14 +2883,20 @@ impl SurfaceSortieState {
     }
 
     pub fn has_anchored_foundry_on(&self, planet: usize, player: usize) -> bool {
-        self.world.terrain.heavy_launches.iter().any(|heavy| {
+        let home_anchored = self.world.terrain.heavy_launches.iter().any(|heavy| {
             heavy.planet == planet
                 && self.world.same_side(heavy.owner, player)
                 && heavy
                     .foundry
                     .as_ref()
                     .is_some_and(|f| f.anchored(&self.world.physics.world))
-        })
+        });
+        home_anchored
+            || self.world.terrain.forward_outposts.iter().any(|outpost| {
+                outpost.planet == planet
+                    && self.world.same_side(outpost.owner, player)
+                    && outpost.foundry.anchored(&self.world.physics.world)
+            })
     }
 
     pub(super) fn rival_in_orbit_for(&self, player: usize) -> bool {
@@ -2888,6 +2914,9 @@ impl SurfaceSortieState {
         &mut self,
         player: usize,
     ) -> Option<super::foundry::FoundryRecipe> {
+        if let Some(recipe) = self.cycle_forward_outpost_recipe_for(player) {
+            return Some(recipe);
+        }
         let pad_origin = self.heavy_pad_pose_for(player).map(|(o, _, _)| o);
         let allow_repair = self.combat_enabled();
         let owner = self.pilots.get(player)?.owner;
@@ -3105,7 +3134,14 @@ impl SurfaceSortieState {
     /// active ISRU / Field Foundry site.
     pub(super) fn spawn_mined_isru_ore(&mut self) {
         let sites = std::mem::take(&mut self.world.terrain.mined_ore_sites);
-        if sites.is_empty() || self.world.terrain.heavy_launches.is_empty() {
+        if sites.is_empty()
+            || (self.world.terrain.heavy_launches.is_empty()
+                && self.world.terrain.forward_outposts.is_empty())
+        {
+            return;
+        }
+        self.spawn_mined_outpost_ore(&sites);
+        if self.world.terrain.heavy_launches.is_empty() {
             return;
         }
         let mut to_spawn = Vec::new();

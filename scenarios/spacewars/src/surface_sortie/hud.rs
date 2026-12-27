@@ -131,13 +131,22 @@ impl SurfaceSortieState {
     }
 
     fn hostile_turret_locking_seat(&self, player: usize) -> bool {
-        (0..self.player_count()).any(|seat| {
+        let home_lock = (0..self.player_count()).any(|seat| {
             !self.world.same_side(player, seat)
                 && self.heavy_launch(seat).is_some_and(|pad| {
                     pad.turret
                         .is_some_and(|t| t.anchored && t.locked_seat == Some(player))
                 })
-        })
+        });
+        home_lock
+            || self.world.terrain.forward_outposts.iter().any(|outpost| {
+                !self.world.same_side(player, outpost.owner)
+                    && outpost.turret.as_ref().is_some_and(|t| {
+                        t.anchored(&self.world.physics.world)
+                            && t.target_locked
+                            && t.locked_seat == Some(player)
+                    })
+            })
     }
 
     fn hostile_pre_launch_count(&self, player: usize) -> usize {
@@ -267,6 +276,26 @@ impl SurfaceSortieState {
         } else if aboard && ship.form == ShipForm::Ship && self.hostile_turret_locking_seat(player)
         {
             "AA TURRET LOCK · Evade / suppress".into()
+        } else if let Some(repair) = self.field_repair_observation(player) {
+            if repair.active {
+                let pct = (repair.health / repair.max_health.max(1.0) * 100.0).round() as u32;
+                if repair.base_boosted {
+                    format!(
+                        "FIELD REPAIR · {pct}% (+{:.0}%/s · Base)",
+                        repair.rate_per_second
+                    )
+                } else {
+                    format!("FIELD REPAIR · {pct}% (+{:.0}%/s)", repair.rate_per_second)
+                }
+            } else {
+                "Foundry pad · Kit stowed".into()
+            }
+        } else if on_foot
+            && self
+                .forward_outpost_deploy_observation(player)
+                .is_some_and(|d| d.can_deploy)
+        {
+            "Forward Foundry kit ready".into()
         } else if self.is_grip_trial()
             && let Some(SurfaceHand::Holding { force, motion, .. }) = observation.hand
         {
@@ -351,6 +380,96 @@ impl SurfaceSortieState {
             production_detail: claim.and_then(|p| self.production_detail(p.production?, p.planet)),
             prompt: self.hud_prompt(player, &observation),
         }
+    }
+
+    fn forward_outpost_prompt(
+        &self,
+        player: usize,
+        o: &SurfaceSortieObservation,
+    ) -> Option<HudPrompt> {
+        if let Some(deploy) = self.forward_outpost_deploy_observation(player) {
+            if deploy.deploying {
+                return Some(
+                    HudPrompt::new("Deploying Forward Foundry", "Keep holding RB / J")
+                        .progress(deploy.progress),
+                );
+            }
+            if deploy.can_deploy {
+                return Some(HudPrompt::new(
+                    "DEPLOY FORWARD FOUNDRY",
+                    "Hold RB / J for 1.5 s (unpacks kit)",
+                ));
+            }
+            if let Some(reason) = deploy.blocked_reason {
+                return Some(HudPrompt::new("Forward Foundry kit", reason));
+            }
+        }
+        let planet = o.pilot_support_planet?;
+        let outpost = self
+            .forward_outpost_observations()
+            .into_iter()
+            .find(|out| out.planet == planet && self.world.same_side(out.owner, player))?;
+        let f = outpost.foundry;
+        if let Some(t) = outpost.turret.filter(|t| !t.anchored) {
+            if t.anchoring {
+                return Some(
+                    HudPrompt::new("Anchoring Defense Turret", "Keep holding RB / J")
+                        .progress(t.progress),
+                );
+            }
+            if t.bedrock_ready {
+                return Some(HudPrompt::new(
+                    "BEDROCK READY · Hold RB / J",
+                    "Bolt 130 m anti-air turret onto rock",
+                ));
+            }
+            return Some(HudPrompt::new(
+                "Deploy Defense Turret",
+                "Carry turret onto solid rock beside outpost",
+            ));
+        }
+        if !f.anchored {
+            if f.anchoring {
+                return Some(
+                    HudPrompt::new("Re-anchoring Forward Foundry", "Keep holding RB / J")
+                        .progress(f.progress),
+                );
+            }
+            return Some(HudPrompt::warning(
+                "Forward Foundry unbolted",
+                "Hold RB / J over solid bedrock",
+            ));
+        }
+        if f.smelting {
+            let label = f
+                .active_recipe
+                .map_or("alloy", super::foundry::FoundryRecipe::short_label);
+            return Some(
+                HudPrompt::new(format!("Smelting {label}"), "Keep holding RB / J")
+                    .progress(f.progress),
+            );
+        }
+        if let Some(recipe) = f.active_recipe {
+            if f.ore_ready && f.bed_clear {
+                return Some(HudPrompt::new(
+                    format!("Smelt {} · Hold RB / J", recipe.short_label()),
+                    "Y / T cycles Turret / Canopy / Minerals",
+                ));
+            }
+            if f.ore_ready && !f.bed_clear {
+                return Some(HudPrompt::warning(
+                    "Casting bed blocked",
+                    "Clear hardware off the hearth",
+                ));
+            }
+            if o.position.distance_to(f.position) <= 10.0 {
+                return Some(HudPrompt::new(
+                    format!("Forward Foundry: {}", recipe.short_label()),
+                    "Mine golden ORE (RT / E) · Y / T cycles",
+                ));
+            }
+        }
+        None
     }
 
     fn hud_prompt(&self, player: usize, o: &SurfaceSortieObservation) -> Option<HudPrompt> {
@@ -522,6 +641,22 @@ impl SurfaceSortieState {
                     .progress(post.capture_progress),
                 );
             }
+            if let Some(deploy) = self.forward_outpost_deploy_observation(player) {
+                if deploy.deploying {
+                    return Some(
+                        HudPrompt::new("Deploying Forward Foundry", "Keep holding RB / J")
+                            .progress(deploy.progress),
+                    );
+                }
+                if deploy.can_deploy {
+                    let detail = if matches!((tank, readiness), (None, TransferResult::Ready)) {
+                        format!("Hold RB / J (1.5 s) · {transfer_key} to board")
+                    } else {
+                        "Hold RB / J for 1.5 s (unpacks kit)".into()
+                    };
+                    return Some(HudPrompt::new("DEPLOY FORWARD FOUNDRY", detail));
+                }
+            }
             match (tank, readiness) {
                 (
                     Some(_),
@@ -550,6 +685,9 @@ impl SurfaceSortieState {
                 }
                 _ => {}
             }
+            if let Some(prompt) = self.forward_outpost_prompt(player, o) {
+                return Some(prompt);
+            }
             if matches!(o.hand, Some(SurfaceHand::Reachable { .. })) {
                 return Some(HudPrompt::new(
                     "Loose material",
@@ -569,7 +707,28 @@ impl SurfaceSortieState {
                 Some(HudPrompt::new("Pilot aboard", "A / Space to lift off"))
             }
             LandingPhase::Landed => {
-                Some(HudPrompt::new("Landed", format!("{transfer_key} to exit")))
+                if let Some(repair) = self.field_repair_observation(player)
+                    && repair.active
+                {
+                    let pct = (repair.health / repair.max_health.max(1.0) * 100.0).round() as u32;
+                    let detail = if repair.base_boosted {
+                        format!(
+                            "Foundry + Base +{:.0}%/s · {transfer_key} to exit",
+                            repair.rate_per_second
+                        )
+                    } else {
+                        format!(
+                            "Anchored Foundry +{:.0}%/s · {transfer_key} to exit",
+                            repair.rate_per_second
+                        )
+                    };
+                    Some(
+                        HudPrompt::new(format!("FIELD REPAIR · {pct}%"), detail)
+                            .progress((repair.health / repair.max_health.max(1.0)).clamp(0.0, 1.0)),
+                    )
+                } else {
+                    Some(HudPrompt::new("Landed", format!("{transfer_key} to exit")))
+                }
             }
             LandingPhase::Settling => Some(HudPrompt::new("Settling", "Hold steady to land")),
             LandingPhase::Assisted => Some(HudPrompt::new(

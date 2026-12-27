@@ -480,7 +480,7 @@ impl SurfaceSortieState {
             let at_foundry = self.combat_enabled()
                 && snapshot.is_some_and(|suit| {
                     suit.grounded()
-                        && self.world.terrain.heavy_launch(player).is_some_and(|h| {
+                        && (self.world.terrain.heavy_launch(player).is_some_and(|h| {
                             let support_id = suit.support.map(|s| s.collider.entity);
                             let on_hearth_or_sill = support_id == Some(h.ids.foundry)
                                 || support_id == Some(h.ids.left_sill);
@@ -497,7 +497,19 @@ impl SurfaceSortieState {
                                                     <= super::foundry::FOUNDRY_REACH_RANGE
                                             })
                                 })
-                        })
+                        }) || self.world.terrain.forward_outposts.iter().any(|o| {
+                            self.world.same_side(o.owner, player)
+                                && o.foundry.anchored(&self.world.physics.world)
+                                && self
+                                    .world
+                                    .physics
+                                    .world
+                                    .motion(o.foundry.hearth.timber.body)
+                                    .is_some_and(|m| {
+                                        suit.motion.position.distance_to(m.position)
+                                            <= super::foundry::FOUNDRY_REACH_RANGE
+                                    })
+                        }))
                 });
             let pilot = &self.pilots[player];
             let Some(mining) = &mut self.mining else {

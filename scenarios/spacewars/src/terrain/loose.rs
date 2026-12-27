@@ -51,7 +51,12 @@ pub(crate) fn render_loose(
             .terrain
             .heavy_launches
             .iter()
-            .any(|h| h.ore_boulders.contains(&wood.body.entity));
+            .any(|h| h.ore_boulders.contains(&wood.body.entity))
+            || state
+                .terrain
+                .forward_outposts
+                .iter()
+                .any(|o| o.ore_boulders.contains(&wood.body.entity));
         if is_ore {
             let hx = wood.half.x;
             let hy = wood.half.y;
@@ -96,20 +101,33 @@ pub(crate) fn render_loose(
             );
             continue;
         }
-        // Skip bodies drawn with dedicated armored geometry in `draw_heavy_launch`.
+        // Skip bodies drawn with dedicated armored geometry in `draw_heavy_launch`
+        // or `draw_forward_outpost`.
         if state.terrain.heavy_launches.iter().any(|h| {
             wood.body.entity == h.ids.foundry_canopy
                 || wood.body.entity == h.ids.defense_turret
                 || wood.body.entity == h.ids.starship_core
+        }) || state.terrain.forward_outposts.iter().any(|o| {
+            wood.body.entity == o.ids.foundry_canopy || wood.body.entity == o.ids.defense_turret
         }) {
             continue;
         }
         // Render any Field Foundry steel hearth slab distinctly from timber.
-        if let Some(foundry) = state.terrain.heavy_launches.iter().find_map(|h| {
-            h.foundry
-                .as_ref()
-                .filter(|f| wood.body.entity == f.hearth.timber.body.entity)
-        }) {
+        if let Some(foundry) = state
+            .terrain
+            .heavy_launches
+            .iter()
+            .find_map(|h| {
+                h.foundry
+                    .as_ref()
+                    .filter(|f| wood.body.entity == f.hearth.timber.body.entity)
+            })
+            .or_else(|| {
+                state.terrain.forward_outposts.iter().find_map(|o| {
+                    (wood.body.entity == o.foundry.hearth.timber.body.entity).then_some(&o.foundry)
+                })
+            })
+        {
             let hx = wood.half.x;
             let hy = wood.half.y;
             let to_world = |p: Vec2| render_point(pose.position + p.rotate_radians(pose.angle));

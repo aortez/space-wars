@@ -213,6 +213,10 @@ pub struct MissionLaunchSite {
     /// True while the owning seat has not yet commissioned its scratch-built
     /// starship and is still working on the surface.
     pub pre_launch: bool,
+    /// True when this site is a post-launch forward Field Foundry outpost
+    /// deployed on an expanded planet rather than a starting homeworld pad.
+    #[serde(default)]
+    pub forward_outpost: bool,
     /// Local planetary radial up at the Field Foundry hearth.
     pub pad_up: Vec2,
     pub foundry_position: Vec2,
@@ -988,6 +992,7 @@ impl SurfaceSortieState {
                     hostile,
                     planet: heavy.planet,
                     pre_launch,
+                    forward_outpost: false,
                     pad_up,
                     foundry_position: hearth_pose.position,
                     foundry_velocity: hearth_pose.linear_velocity,
@@ -997,6 +1002,73 @@ impl SurfaceSortieState {
                     turret,
                 })
             })
+            .chain(
+                self.world
+                    .terrain
+                    .forward_outposts
+                    .iter()
+                    .filter_map(|outpost| {
+                        let seat = outpost.owner;
+                        let owner_pilot = self.pilots.get(seat)?;
+                        let hearth_pose = world.motion(outpost.foundry.hearth.timber.body)?;
+                        let planet = self.world.planets.get(outpost.planet)?;
+                        let pad_up = (hearth_pose.position - planet.position).normalized();
+                        let hostile = !self.world.same_side(player, seat);
+                        let foundry_anchored = outpost.foundry.anchored(world);
+                        let foundry_visible =
+                            sight_hits(hearth_pose.position, outpost.ids.foundry, true);
+
+                        let canopy = outpost.canopy.as_ref().and_then(|c| {
+                            let pose = world.motion(c.body.body)?;
+                            Some(MissionDefenseTarget {
+                                position: pose.position,
+                                velocity: pose.linear_velocity,
+                                health_fraction: (c.health
+                                    / heavy_launch::defense::CANOPY_MAX_HEALTH.max(1.0))
+                                .clamp(0.0, 1.0),
+                                armed: false,
+                                visible: sight_hits(
+                                    pose.position,
+                                    outpost.ids.foundry_canopy,
+                                    false,
+                                ),
+                            })
+                        });
+
+                        let turret = outpost.turret.as_ref().and_then(|t| {
+                            let pose = world.motion(t.body.body)?;
+                            let armed = t.anchored(world);
+                            Some(MissionDefenseTarget {
+                                position: pose.position,
+                                velocity: pose.linear_velocity,
+                                health_fraction: (t.health
+                                    / heavy_launch::defense::TURRET_MAX_HEALTH.max(1.0))
+                                .clamp(0.0, 1.0),
+                                armed,
+                                visible: sight_hits(
+                                    pose.position,
+                                    outpost.ids.defense_turret,
+                                    false,
+                                ),
+                            })
+                        });
+
+                        Some(MissionLaunchSite {
+                            owner: owner_pilot.owner,
+                            hostile,
+                            planet: outpost.planet,
+                            pre_launch: false,
+                            forward_outpost: true,
+                            pad_up,
+                            foundry_position: hearth_pose.position,
+                            foundry_velocity: hearth_pose.linear_velocity,
+                            foundry_anchored,
+                            foundry_visible,
+                            canopy,
+                            turret,
+                        })
+                    }),
+            )
             .collect()
     }
 
