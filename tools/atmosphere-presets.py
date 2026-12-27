@@ -80,6 +80,7 @@ def main():
         for enabled in (False, True):
             tag = name + ("-on" if enabled else "-off")
             if args.wind:
+                tag = "wind-" + tag
                 text = settings(name, True, True, wind=enabled)
             elif args.plants:
                 text = settings(name, True, enabled)

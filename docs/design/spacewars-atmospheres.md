@@ -320,6 +320,48 @@ Use `python3 tools/atmosphere-presets.py --wind "$out/presets"` for the
 holds air and vegetation on and changes only Wind. Existing atmosphere
 and plant presets keep wind off for comparison with their original runs.
 
+### Wind on Raspberry Pi (#436)
+
+On December 27, 2026 the Pi 4 Picade (1024×768) and the Pi 5 HyperPixel
+(800×480, rotated 90°) ran the same temporary ARM64 build from
+`f10b298b20d3`. The client used the GPU kiosk features, plant diagnostics,
+thin LTO and four codegen units. Both used the normal simulation worker,
+two player views and the hardware renderer. Kiosks returned to their
+installed software after each run. The installed client and settings
+checksums stayed unchanged.
+
+To repeat the comparison, generate presets with
+`python3 tools/atmosphere-presets.py --wind "$out"`. Use
+[match-live-capture.sh](../../tools/match-live-capture.sh) with
+`MATCH_CAPTURE_BACKEND=linuxkms-femtovg`, worker mode and seed 7.
+Set `MATCH_CAPTURE_PRESET` to `wind-quiet`, `wind-storm` or `wind-shots` with each
+of the `-off` and `-on` suffixes. Water, plants and air stay on.
+The wind speeds are +4, 0 and −2 m/s. Quiet runs last 27 seconds,
+storm runs cover a full minute with heavy arrivals every second, and
+shots runs exercise both seats, pause and resume over 16 seconds.
+
+Each cell shows **Wind off / Wind on**. Frame and update rates are
+medians of live status readings from tick 120. The last column is the
+highest rolling 95th percentile of frame intervals. Each setting ran
+once. Flight paths and debris counts can differ.
+
+| Device | Run | FPS | Updates/s | Frame interval (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Pi 4 | Quiet flight | 60.0 / 60.0 | 60.0 / 60.0 | 16.83 / 16.90 |
+| Pi 4 | Heavy arrivals | 60.0 / 60.0 | 60.0 / 60.0 | 28.06 / 27.25 |
+| Pi 4 | Firing | 54.5 / 55.1 | 60.0 / 60.0 | 33.55 / 33.59 |
+| Pi 5 | Quiet flight | 60.1 / 60.1 | 60.1 / 60.1 | 16.79 / 16.72 |
+| Pi 5 | Heavy arrivals | 59.5 / 59.8 | 60.1 / 60.2 | 16.77 / 16.78 |
+| Pi 5 | Firing | 59.7 / 60.1 | 60.1 / 60.1 | 16.72 / 16.89 |
+
+The Pi 4 had slower frames during firing with either setting. Quiet
+flight stayed near 60 FPS on both displays. All twelve runs reported
+zero dropped simulation backlogs and no rejected drag calculations.
+Generating the atmosphere bands and arrows together took about 38 µs
+per submitted frame on the Pi 4 in quiet flight, compared with 28 µs
+for the bands alone. On the Pi 5 those figures were 10 µs and 7 µs.
+These CPU timers exclude drawing on the GPU.
+
 ## Qualification (#435)
 
 See the [normal match checks, captures and timings](spacewars-atmosphere-qualification.md).

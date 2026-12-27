@@ -26,6 +26,8 @@
 # linuxkms-femtovg or linuxkms-software. See spacewars-atmosphere-qualification.md.
 # MATCH_CAPTURE_SNAPSHOTS=0 omits the two in-play screenshots while retaining
 # the final picture and any KMS trace recording.
+# wind-quiet-on/off, wind-storm-on/off and wind-shots-on/off use the
+# --wind presets. Both sides keep air, plants and water on.
 # match-on/grass/off/missing and cut-on/grass/off use the plant qualification build.
 # The grass control uses the same Plants On settings with moss admission suppressed.
 # The cut controller requires seed 42 and queues its edit after 30 seconds.
@@ -56,6 +58,9 @@ if [[ -n "$preset" ]]; then
     cut-on|cut-grass|cut-off)
       [[ "$seed" == 42 ]]
       setting=match_plants ;;
+    wind-*)
+      [[ "$preset" =~ ^wind-(quiet|storm|shots)-(on|off)$ ]]
+      setting=match_wind ;;
     *) [[ "$preset" =~ ^(quiet|storm|shots)-(on|off)$ ]] ;;
   esac
   if [[ "$expected" == grass ]]; then expected=on; fi
@@ -163,6 +168,10 @@ if [[ -n "$preset" ]]; then
     sleep 0.25
   done
   grep -qx "$setting=$expected" "$out/ready.txt"
+  if [[ "$setting" == match_wind ]]; then
+    grep -qx 'match_atmospheres=on' "$out/ready.txt"
+    grep -qx 'match_plants=on' "$out/ready.txt"
+  fi
   if [[ "$setting" == match_plants && "$expected" == on ]]; then
     grep -q '^plant_steps=' "$out/ready.txt" || {
       echo "Use the plant-qualification build for planted runs" >&2
@@ -217,7 +226,7 @@ for ((i = 0; ; i++)); do
   if [[ -n "$preset" && "$snapshots" == 1 && ( "$i" == 1 || "$i" == 10 ) ]]; then
     "${cli[@]}" --socket "$socket" screenshot "$out/capture-$i.png" > "$out/shot-$i.txt" || true
   fi
-  if [[ "$preset" == shots-* && "$i" == 0 ]]; then
+  if [[ "${preset#wind-}" == shots-* && "$i" == 0 ]]; then
     for seat in 1 2; do
       for button in south west left-shoulder; do
         "${cli[@]}" --socket "$socket" input press "$button" --player "$seat" --hold-ms 650 --expect-screen gameplay --json > "$out/pad-$seat-$button.json"
