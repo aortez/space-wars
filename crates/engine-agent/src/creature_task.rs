@@ -1573,6 +1573,7 @@ pub const fn is_single_stage_nes_pattern(pattern: CoursePattern) -> bool {
         CoursePattern::NesContra(p) => !p.has_multiple_stages(),
         CoursePattern::NesSmb2(p) => !p.has_multiple_levels(),
         CoursePattern::NesBubbleBobble(p) => !p.has_multiple_rounds(),
+        CoursePattern::NesSmb3(p) => !p.has_multiple_stages(),
         _ => false,
     }
 }

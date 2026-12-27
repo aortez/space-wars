@@ -526,29 +526,7 @@ pub fn expected_legs_per_visit(
                 })
                 .unwrap_or(0)
                 .min((engine_common::NesSmb3CoursePattern::CURRICULUM.len() - 1) as u8);
-            if active_tier == 0 || cases < 2 {
-                return tier_legs(active_tier);
-            }
-            let review_slots = if active_tier >= 2 && cases >= 6 {
-                (cases / 3).max(2).min(cases - 2)
-            } else {
-                (cases / 4).max(1).min(cases - 1)
-            };
-            let primary_slots = cases - review_slots;
-            let mut total_legs = primary_slots as f64 * tier_legs(active_tier);
-            if active_tier == 1 {
-                total_legs += review_slots as f64 * tier_legs(0);
-            } else if review_slots >= 2 {
-                total_legs += tier_legs(active_tier - 1);
-                let mean_earlier: f64 =
-                    (0..(active_tier - 1)).map(tier_legs).sum::<f64>() / f64::from(active_tier - 1);
-                total_legs += (review_slots - 1) as f64 * mean_earlier;
-            } else {
-                let mean_earlier: f64 =
-                    (0..active_tier).map(tier_legs).sum::<f64>() / f64::from(active_tier);
-                total_legs += review_slots as f64 * mean_earlier;
-            }
-            total_legs / cases as f64
+            tier_legs(active_tier)
         }
         CreatureTask::ClockDuck => {
             let is_2d = auto_curriculum
