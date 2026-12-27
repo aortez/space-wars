@@ -241,7 +241,8 @@ fn smb_synthetic_ram_encoder_projects_tiles_enemies_powerup_and_flagpole() {
         obs.geometry.nearest[0] > 0.5,
         "nearest ground contact must be reported"
     );
-    let nearest_bl = obs.geometry.nearest[1] * 37.5;
+    let nearest_bl =
+        obs.geometry.nearest[1] * (super::polar::NES_SENSOR_RANGE_PX / smb::SMB_BODY_LENGTH_PX);
     assert!(
         (nearest_bl - 0.5).abs() < 0.05,
         "Small Mario center must sit 0.5 bl (8 px) above row-11 ground, got {nearest_bl:.3} bl"
@@ -256,7 +257,7 @@ fn smb_synthetic_ram_encoder_projects_tiles_enemies_powerup_and_flagpole() {
         .encode_ram_into(&ram, 11, CreatureControls::default(), &mut high_obs)
         .unwrap();
     // Nearest solid ground (world Y = 32) is far below Mario (world Y = 240 - (-8 + 24) = 224),
-    // so nearest relative Y (`nearest[3]`) must be negative (~ -192 / 600 = -0.32).
+    // so nearest relative Y (`nearest[3]`) must be negative (~ -192 / 288 = -0.67).
     assert!(
         high_obs.geometry.nearest[3] < -0.25,
         "off-screen high jump must place ground well below Mario, got rel_y={}",
@@ -656,6 +657,7 @@ fn tile_grid_polar_encoder_matches_box_encoder_on_smb_scene() {
         grounded: true,
         energy_fraction: 1.0,
         body_length: 16.0,
+        sensor_range: super::polar::NES_SENSOR_RANGE_PX,
         width: 14.0,
         height: 16.0,
         top_speed: 150.0,
@@ -941,6 +943,7 @@ fn tile_grid_nearest_surface_matches_box_encoder_on_equidistant_floor_and_wall()
         grounded: true,
         energy_fraction: 1.0,
         body_length: 16.0,
+        sensor_range: super::polar::NES_SENSOR_RANGE_PX,
         width: 14.0,
         height: 16.0,
         top_speed: 150.0,
@@ -1076,6 +1079,7 @@ fn tile_grid_with_dynamic_boxes_matches_full_box_encoder() {
         grounded: false,
         energy_fraction: 1.0,
         body_length: 16.0,
+        sensor_range: super::polar::NES_SENSOR_RANGE_PX,
         width: 14.0,
         height: 16.0,
         top_speed: 150.0,
@@ -1542,9 +1546,7 @@ fn smb_small_elevators_emit_both_platforms_and_patrol_lift_tracks_both_direction
         obs.geometry.nearest[0] > 0.5,
         "second `$2C` platform at y=128 must be visible"
     );
-    let nearest_dist_px = obs.geometry.nearest[1]
-        * engine_rapier::world::polar::policy::DISTANCE_SCALE
-        * smb::SMB_BODY_LENGTH_PX;
+    let nearest_dist_px = obs.geometry.nearest[1] * super::polar::NES_SENSOR_RANGE_PX;
     assert!(
         (nearest_dist_px - 8.0).abs() < 0.5,
         "expected Mario 8 px above second `$2C` platform, got {nearest_dist_px} px"
@@ -1791,6 +1793,7 @@ fn tile_grid_with_dynamic_boxes_matches_reference_on_shared_top_edge() {
         grounded: false,
         energy_fraction: 1.0,
         body_length: 16.0,
+        sensor_range: super::polar::NES_SENSOR_RANGE_PX,
         width: 14.0,
         height: 16.0,
         top_speed: 150.0,
@@ -1822,23 +1825,38 @@ fn tile_grid_with_dynamic_boxes_matches_reference_on_shared_top_edge() {
 }
 
 #[test]
-fn smb_progress_percent_accounts_for_world1_review_slot() {
+fn smb_progress_percent_reflects_primary_slots_without_review_dilution() {
     use crate::remote::catalog::continuous_progress_percent_from_terms;
 
-    // Tier 5 (6 cases) always includes 1 SmbWorld1 review slot (25 legs) + 5 single-stage slots (6.25 legs),
-    // averaging 9.375 legs/visit rather than 6.25 so half a World 1 review does not inflate progress to 33.3%.
+    // Tier 5 (SmbWater, multi-level, cases=6 -> 4 primary single-stage slots = 25 legs total):
+    // Fitness terms score primary visits only, so 12.5 checkpoints = 50%.
     let t5_pct = continuous_progress_percent_from_terms(
         CreatureTask::NesSmb,
         6,
         Some(5),
-        &[CoursePattern::NesSmb(NesSmbCoursePattern::Smb1_1)],
+        &[CoursePattern::NesSmb(NesSmbCoursePattern::SmbWater)],
         true,
         [0.0, 12.5, 0.0, 0.0, 0.0, 1500.0],
         0.95,
     );
     assert!(
-        t5_pct < 23.0,
-        "T5 batch with 12.5 review checkpoints must reflect World 1 review weighting (~22.2%), got {t5_pct:.2}%"
+        (t5_pct - 50.0).abs() < 0.1,
+        "T5 primary batch (4 slots * 6.25 legs = 25) with 12.5 checkpoints should report 50%, got {t5_pct:.2}%"
+    );
+
+    // Tier 4 (SmbWorld1, single-stage, cases=6 -> capped 3 effective = 2 primary 4-level visits = 50 legs).
+    let t4_pct = continuous_progress_percent_from_terms(
+        CreatureTask::NesSmb,
+        6,
+        Some(4),
+        &[CoursePattern::NesSmb(NesSmbCoursePattern::SmbWorld1)],
+        true,
+        [0.0, 25.0, 0.0, 0.0, 0.0, 3000.0],
+        0.95,
+    );
+    assert!(
+        (t4_pct - 50.0).abs() < 0.1,
+        "T4 World 1 primary batch (2 slots * 25 legs = 50) with 25 checkpoints should report 50%, got {t4_pct:.2}%"
     );
 }
 
@@ -2617,8 +2635,8 @@ fn contra_progress_percent_is_order_invariant_and_accounts_for_review_slots() {
         "mixed Contra progress must be order-invariant ({pct_a} vs {pct_b})"
     );
 
-    // On auto-curriculum T8 Gauntlet (cases=6: 4 primary 2-stage + 2 review 1-stage -> 70/6 legs/visit),
-    // earning 70 total legs across 6 non-exiting visits approaches the partial cap cleanly.
+    // On auto-curriculum T8 Gauntlet (multi-stage, cases=6 -> 4 primary 2-stage slots = 56 legs),
+    // earning 28 primary legs reports 50%.
     let t8_pct = continuous_progress_percent_from_terms(
         CreatureTask::NesContra,
         6,
@@ -2627,16 +2645,16 @@ fn contra_progress_percent_is_order_invariant_and_accounts_for_review_slots() {
             NesContraCoursePattern::ContraGauntlet,
         )],
         true,
-        [0.0, 35.0, 0.0, 0.0, 0.0, 3000.0],
+        [0.0, 28.0, 0.0, 0.0, 0.0, 3000.0],
         0.95,
     );
     assert!(
         (t8_pct - 50.0).abs() < 0.1,
-        "T8 Gauntlet with 35/70 expected legs should report 50%, got {t8_pct:.2}%"
+        "T8 Gauntlet with 28/56 primary legs should report 50%, got {t8_pct:.2}%"
     );
 
-    // On auto-curriculum T9 Full Game (cases=6: 4*56 + 1*14 + 1*7 = 245 legs total across 6 visits),
-    // earning 122.5 total legs across 6 non-exiting visits should report 50%.
+    // On auto-curriculum T9 Full Game (single-stage, cases=6 -> capped 3 effective = 2 primary 8-stage slots = 112 legs),
+    // earning 56 primary legs reports 50%.
     let t9_pct = continuous_progress_percent_from_terms(
         CreatureTask::NesContra,
         6,
@@ -2645,12 +2663,12 @@ fn contra_progress_percent_is_order_invariant_and_accounts_for_review_slots() {
             NesContraCoursePattern::ContraFullGame,
         )],
         true,
-        [0.0, 122.5, 0.0, 0.0, 0.0, 6000.0],
+        [0.0, 56.0, 0.0, 0.0, 0.0, 6000.0],
         0.95,
     );
     assert!(
         (t9_pct - 50.0).abs() < 0.1,
-        "T9 Full Game with 122.5/245 expected legs should report 50%, got {t9_pct:.2}%"
+        "T9 Full Game with 56/112 primary legs should report 50%, got {t9_pct:.2}%"
     );
 }
 
@@ -3456,52 +3474,51 @@ fn smb2_progress_percent_is_order_invariant_and_accounts_for_review_slots() {
         "mixed SMB2 progress must be order-invariant ({pct_a} vs {pct_b})"
     );
 
-    // T3 World 1 (cases=6: 4 primary 3-stage [84] + 2 review 1-stage [14] = 98 total legs).
+    // T3 World 1 (single-stage SMB2, cases=6 -> capped 4 effective = 3 primary 3-stage slots = 63 legs).
     let t3_pct = continuous_progress_percent_from_terms(
         CreatureTask::NesSmb2,
         6,
         Some(3),
         &[CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2World1)],
         true,
-        [0.0, 49.0, 0.0, 0.0, 0.0, 3000.0],
+        [0.0, 31.5, 0.0, 0.0, 0.0, 3000.0],
         0.95,
     );
     assert!(
         (t3_pct - 50.0).abs() < 0.1,
-        "T3 World 1 with 49/98 expected legs should report 50%, got {t3_pct:.2}%"
+        "T3 World 1 with 31.5/63 primary legs should report 50%, got {t3_pct:.2}%"
     );
 
-    // T9 Full Game (cases=6: 4*140 + 1*7 + mean(7,7,7,21,7,7,7,7)=8.75 -> 575.75 total legs).
+    // T9 Full Game (single-stage SMB2, cases=6 -> capped 4 effective = 3 primary 20-stage slots = 420 legs).
     let t9_pct = continuous_progress_percent_from_terms(
         CreatureTask::NesSmb2,
         6,
         Some(9),
         &[CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2FullGame)],
         true,
-        [0.0, 287.875, 0.0, 0.0, 0.0, 6000.0],
+        [0.0, 210.0, 0.0, 0.0, 0.0, 6000.0],
         0.95,
     );
     assert!(
         (t9_pct - 50.0).abs() < 0.1,
-        "T9 Full Game with 287.875/575.75 expected legs should report 50%, got {t9_pct:.2}%"
+        "T9 Full Game with 210/420 primary legs should report 50%, got {t9_pct:.2}%"
     );
 
-    // Tier 1 with cases=8 and cases=32 (multiple review slots -> all review Tier 0):
-    // every slot is 1 stage (7 legs), so 50% of 7*cases must report exactly 50% (N4 regression).
+    // Tier 1 single-stage NES capping: SMB2 caps to 4 effective (3 primary -> 21 legs -> half 10.5),
+    // Contra caps to 3 effective (2 primary -> 14 legs -> half 7.0), independent of higher configured cases.
     for cases in [8_usize, 32] {
-        let half_legs = 3.5 * cases as f64;
         let smb2_t1 = continuous_progress_percent_from_terms(
             CreatureTask::NesSmb2,
             cases,
             Some(1),
             &[CoursePattern::NesSmb2(NesSmb2CoursePattern::Smb2_1_2)],
             true,
-            [0.0, half_legs, 0.0, 0.0, 0.0, 1200.0],
+            [0.0, 10.5, 0.0, 0.0, 0.0, 1200.0],
             0.95,
         );
         assert!(
             (smb2_t1 - 50.0).abs() < 0.1,
-            "SMB2 Tier 1 with cases={cases} and half legs must report 50%, got {smb2_t1:.2}%"
+            "SMB2 Tier 1 with cases={cases} and 10.5/21 primary legs must report 50%, got {smb2_t1:.2}%"
         );
         let contra_t1 = continuous_progress_percent_from_terms(
             CreatureTask::NesContra,
@@ -3511,12 +3528,12 @@ fn smb2_progress_percent_is_order_invariant_and_accounts_for_review_slots() {
                 NesContraCoursePattern::ContraStage2,
             )],
             true,
-            [0.0, half_legs, 0.0, 0.0, 0.0, 1200.0],
+            [0.0, 7.0, 0.0, 0.0, 0.0, 1200.0],
             0.95,
         );
         assert!(
             (contra_t1 - 50.0).abs() < 0.1,
-            "Contra Tier 1 with cases={cases} and half legs must report 50%, got {contra_t1:.2}%"
+            "Contra Tier 1 with cases={cases} and 7/14 primary legs must report 50%, got {contra_t1:.2}%"
         );
     }
 }
@@ -4306,7 +4323,8 @@ fn bubble_bobble_progress_percent_accounts_for_10_tiers_and_review_slots() {
         400.0
     );
 
-    // 4 exits + 4 non-exits at half progress on T0 (8 cases) -> ~75%.
+    // T0 (single-stage R1, configured 8 -> capped 2 primary slots * 4 legs):
+    // 1 exit + 1 non-exit at half progress (2 legs) -> 75%.
     let pct = continuous_progress_percent_from_terms(
         CreatureTask::NesBubbleBobble,
         8,
@@ -4315,10 +4333,25 @@ fn bubble_bobble_progress_percent_accounts_for_10_tiers_and_review_slots() {
             NesBubbleBobbleCoursePattern::BbRound1,
         )],
         true,
-        [4.0, 8.0, 0.0, 0.0, 0.0, 0.0],
+        [1.0, 2.0, 0.0, 0.0, 0.0, 0.0],
         0.95,
     );
     assert!((pct - 75.0).abs() < 0.1, "expected 75%, got {pct}");
+
+    // T2 (multi-room R10-24, configured 6 -> 4 primary 2-round slots * 8 legs):
+    // 2 exits + 2 non-exits at half progress (8 legs total) -> 75%.
+    let t2_pct = continuous_progress_percent_from_terms(
+        CreatureTask::NesBubbleBobble,
+        6,
+        Some(2),
+        &[CoursePattern::NesBubbleBobble(
+            NesBubbleBobbleCoursePattern::BbRounds10To24,
+        )],
+        true,
+        [2.0, 8.0, 0.0, 0.0, 0.0, 0.0],
+        0.95,
+    );
+    assert!((t2_pct - 75.0).abs() < 0.1, "expected 75%, got {t2_pct}");
 }
 
 #[test]
@@ -6343,6 +6376,64 @@ fn life_force_terrain_bitmap_powerup_and_boss_hp_decoders() {
                 obs_s.self_goal[22] * speed_norm
             );
         }
+
+        // 10. C3 v6 (#1196) spatial hazard channel & 288 px viewport horizon + #1190 case capping:
+        tr[0x001d] = 1; // 2P co-op
+        tr[0x0071] = 3; // P2 active
+        tr[0x0351] = 136; // +72 px right of P1 (64) -> partner_dx = 72 / 288 = 0.25
+        tr[0x0330] = 120;
+        // Add a live enemy ahead of P1 at (128, 120) so hazard_cells stamps it.
+        tr[0x0384] = 1;
+        tr[0x0310] = 0x20;
+        tr[0x03fb] = 0x05; // hostile enemy
+        tr[0x0352] = 128;
+        tr[0x0331] = 120;
+        tr[0x0450] = 2;
+        tr[0x0472] = 0x00;
+        a_stage
+            .encode_ram_into(&tr, 0, 10, LifeForceControls::default(), &mut obs_s)
+            .unwrap();
+        assert!(
+            obs_s.geometry.hazard_cells.iter().any(|&v| v > 0.0),
+            "C3 v6: Life Force hostile enemies must stamp into spatial hazard_cells"
+        );
+        assert!(
+            (obs_s.lf_extras[16] - (72.0 / super::polar::NES_SENSOR_RANGE_PX)).abs() < 1e-4,
+            "C3 v6: partner_dx must normalize by NES_SENSOR_RANGE_PX (288 px), got {}",
+            obs_s.lf_extras[16]
+        );
+        assert_eq!(
+            crate::creature_task::effective_curriculum_cases(
+                engine_common::CreatureTask::NesLifeForce,
+                0,
+                6
+            ),
+            2
+        );
+        assert_eq!(
+            crate::creature_task::effective_curriculum_cases(
+                engine_common::CreatureTask::NesLifeForce,
+                1,
+                6
+            ),
+            3
+        );
+        assert_eq!(
+            crate::creature_task::effective_curriculum_cases(
+                engine_common::CreatureTask::NesLifeForce,
+                6,
+                6
+            ),
+            6
+        );
+        assert_eq!(
+            crate::creature_task::effective_curriculum_cases(
+                engine_common::CreatureTask::NesLifeForce,
+                8,
+                6
+            ),
+            6
+        );
     }
 }
 
@@ -6602,5 +6693,325 @@ fn life_force_real_rom_all_stages_coop_terrain_boss_and_trainer_roundtrip() {
         assert_eq!(report.candidate.episodes, 2);
         assert_eq!(report.scripted.episodes, 2);
         assert_eq!(report.random.episodes, 2);
+    }
+}
+
+#[test]
+fn nes_polar_prioritizes_hazards_stamps_spatial_channel_uses_viewport_horizon_and_tight_wedges() {
+    use super::polar::{
+        MAX_TILE_GRID_ROWS, NES_SENSOR_RANGE_PX, NesObject, NesSelfState, TileGrid,
+        encode_tile_grid_observation,
+    };
+    use engine_common::brain_controls::CreatureControls;
+    use engine_core::Vec2;
+    use engine_rapier::world::polar::policy::{CreatureObservation, ObjectKind, POLAR_CELL_COUNT};
+
+    // Build a 16-tile-wide corridor with a solid wall at x=176..192 px (11 tiles ahead,
+    // inside the 256 px NES screen) and a 1-tile open corridor along y=48..64 px flanked
+    // by floor (y=32..48) and ceiling (y=64..80) at x=96..112 px.
+    let mut solid_rows = [0_u64; MAX_TILE_GRID_ROWS];
+    solid_rows[2] |= 1_u64 << 6; // floor at x=96..112, y=32..48
+    solid_rows[4] |= 1_u64 << 6; // ceiling at x=96..112, y=64..80 (1-tile gap at row 3!)
+    solid_rows[3] |= 1_u64 << 11; // far wall at x=176..192, y=48..64 (168 px ahead of origin x=8)
+    let grid = TileGrid {
+        origin_x: 0.0,
+        origin_y: 0.0,
+        tile_size: 16.0,
+        cols: 16,
+        rows: 8,
+        solid_rows,
+    };
+
+    // Pack 40 nearby ClockEntrance coins plus 2 farther OtherSolid hazards (including a
+    // tiny 4 px Contra-sized bullet at 150 px ahead). Hazards must outrank coins in
+    // `objects[0..32]` AND stamp into `geometry.hazard_cells`.
+    let mut objects = Vec::with_capacity(42);
+    for i in 0..40 {
+        objects.push(NesObject {
+            kind: ObjectKind::ClockEntrance,
+            position: Vec2::new(20.0 + i as f32 * 2.0, 56.0),
+            velocity: Vec2::ZERO,
+            radius: 6.0,
+            hazard_radius: 0.0,
+            hazard_enabled: false,
+            active_frame: false,
+        });
+    }
+    objects.push(NesObject {
+        kind: ObjectKind::OtherSolid,
+        position: Vec2::new(158.0, 56.0), // 150 px ahead, tiny 4 px bullet
+        velocity: Vec2::new(-120.0, 0.0),
+        radius: 4.0,
+        hazard_radius: 4.0,
+        hazard_enabled: true,
+        active_frame: false,
+    });
+    objects.push(NesObject {
+        kind: ObjectKind::OtherSolid,
+        position: Vec2::new(208.0, 56.0), // 200 px ahead, Goomba-sized hazard
+        velocity: Vec2::new(-30.0, 0.0),
+        radius: 8.0,
+        hazard_radius: 10.0,
+        hazard_enabled: true,
+        active_frame: false,
+    });
+
+    let state = NesSelfState {
+        origin: Vec2::new(8.0, 56.0),
+        velocity: Vec2::ZERO,
+        goal: Vec2::new(240.0, 56.0),
+        goal_velocity: Vec2::ZERO,
+        gravity: Vec2::new(0.0, -512.0),
+        remaining_seconds: 100.0,
+        health_fraction: 1.0,
+        grounded: true,
+        energy_fraction: 1.0,
+        body_length: 24.0,
+        sensor_range: NES_SENSOR_RANGE_PX,
+        width: 14.0,
+        height: 24.0,
+        top_speed: 150.0,
+        jump_height: 68.0,
+        can_run: true,
+        can_dive: true,
+        prev_controls: CreatureControls::default(),
+    };
+
+    let mut obs = CreatureObservation::default();
+    encode_tile_grid_observation(&state, &grid, &objects, &mut obs).unwrap();
+
+    // 1. Both hazards must occupy slots 0 and 1 ahead of all 40 closer coins.
+    const HAZARD_ENABLED_COL: usize = 1 + ObjectKind::ClockExit as usize + 9;
+    assert!(
+        obs.objects[0][HAZARD_ENABLED_COL] > 0.5 && obs.objects[1][HAZARD_ENABLED_COL] > 0.5,
+        "active hazards must sort ahead of passive coins even when >32 objects exist"
+    );
+
+    // 2. Both hazards (including the 4 px bullet at 150 px) must stamp into hazard_cells.
+    assert_eq!(obs.geometry.hazard_cells.len(), POLAR_CELL_COUNT);
+    assert!(
+        obs.geometry
+            .hazard_cells
+            .iter()
+            .all(|&v| (0.0..=1.0).contains(&v)),
+        "hazard_cells must stay normalized in [0, 1]"
+    );
+    // Sector 0 (+x): bullet at 150/288 = 0.521 -> band 17 (edges 0.447..0.520) / band 18 (0.520..0.600).
+    let bullet_band_hit = (16..=19).any(|b| obs.geometry.hazard_cells[b * 64] > 0.0);
+    assert!(
+        bullet_band_hit,
+        "4 px bullet at 150 px must stamp into its outer polar hazard band without vanishing"
+    );
+
+    // 3. Viewport horizon (288 px) activates CNN radial bin 2 (bands 16..22) for on-screen tiles!
+    let far_wall_in_bin2 = (16..23).any(|b| obs.geometry.cells[b * 64][0] > 0.0);
+    assert!(
+        far_wall_in_bin2,
+        "on-screen wall at 168 px ahead must reach bands 16..22 (CNN radial bin 2)"
+    );
+
+    // 4. Tight wedge AABBs must keep the 1-tile open corridor at x=96..112 (r=88..104 px ->
+    //    normalized 0.306..0.361 -> band 14..15, sector 0) clear of tangential floor/ceiling overlap!
+    let corridor_band = 14; // normalized edges 10/37.5=0.267 .. 12/37.5=0.320 (76.8..92.2 px)
+    let corridor_cell = obs.geometry.cells[corridor_band * 64];
+    assert_eq!(
+        corridor_cell[0], 0.0,
+        "open 1-tile corridor center must have zero sampled occupancy"
+    );
+    assert!(
+        corridor_cell[1] < 0.75,
+        "tight wedge AABBs must not tangentially balloon floor/ceiling shut across 1-tile gap: got {:?}",
+        corridor_cell
+    );
+
+    // 5. Hazard past index 64 (B1): 64 coins followed by a bullet at index 64 must still
+    //    rank slot 0 in `objects` and stamp into `hazard_cells`.
+    let mut crowd = Vec::with_capacity(65);
+    for i in 0..64 {
+        crowd.push(NesObject {
+            kind: ObjectKind::ClockEntrance,
+            position: Vec2::new(20.0 + i as f32 * 2.0, 56.0),
+            velocity: Vec2::ZERO,
+            radius: 6.0,
+            hazard_radius: 0.0,
+            hazard_enabled: false,
+            active_frame: false,
+        });
+    }
+    crowd.push(NesObject {
+        kind: ObjectKind::Sun,
+        position: Vec2::new(108.0, 56.0),
+        velocity: Vec2::new(-90.0, 0.0),
+        radius: 4.0,
+        hazard_radius: 4.0,
+        hazard_enabled: true,
+        active_frame: false,
+    });
+    encode_tile_grid_observation(&state, &grid, &crowd, &mut obs).unwrap();
+    assert!(
+        obs.objects[0][HAZARD_ENABLED_COL] > 0.5,
+        "hazard at candidate index 64 must beat all 64 preceding coins into slot 0"
+    );
+    assert!(
+        obs.geometry.hazard_cells.iter().any(|&h| h > 0.0),
+        "hazard at candidate index 64 must stamp into hazard_cells"
+    );
+
+    // 6. Exact axis-aligned boundary-touching parity between box and tile encoders (N2):
+    //    tile spanning X 96..112, Y 80..96 with observer at (64, 96).
+    let mut touch_rows = [0_u64; MAX_TILE_GRID_ROWS];
+    touch_rows[5] |= 1_u64 << 6; // X [96..112], Y [80..96]
+    let touch_grid = TileGrid {
+        origin_x: 0.0,
+        origin_y: 0.0,
+        tile_size: 16.0,
+        cols: 16,
+        rows: 10,
+        solid_rows: touch_rows,
+    };
+    let touch_box = super::polar::SolidBox {
+        min_x: 96.0,
+        min_y: 80.0,
+        max_x: 112.0,
+        max_y: 96.0,
+        vx: 0.0,
+        vy: 0.0,
+    };
+    let touch_state = NesSelfState {
+        origin: Vec2::new(64.0, 96.0),
+        ..state
+    };
+    let mut obs_box = CreatureObservation::default();
+    let mut obs_tile = CreatureObservation::default();
+    super::polar::encode_observation(&touch_state, &[touch_box], &[], &mut obs_box).unwrap();
+    encode_tile_grid_observation(&touch_state, &touch_grid, &[], &mut obs_tile).unwrap();
+    assert_eq!(
+        obs_box.geometry.cells, obs_tile.geometry.cells,
+        "touching tile boundary at observer Y=96 must match between box and tile encoders"
+    );
+    assert_eq!(obs_box.geometry.rays, obs_tile.geometry.rays);
+}
+
+#[test]
+fn smb2_and_smb3_adapters_preserve_hazards_under_tile_crowding_and_smb3_vertical_covers_all_16_cols()
+ {
+    use engine_common::brain_controls::{Smb2Controls, Smb3Controls};
+    use engine_nes::{MachineConfig, NesMachine};
+    use engine_rapier::world::polar::policy::{CreatureObservation, ObjectKind};
+
+    const HAZARD_ENABLED_COL: usize = 1 + ObjectKind::ClockExit as usize + 9;
+
+    // 1. SMB2: 32 closer pullable grass tiles + 1 farther spike hazard tile -> hazard must survive!
+    {
+        let mut ram = [0_u8; 0x800];
+        let mut prg_ram = [0_u8; 0x2000];
+        // Horizontal area (`$00EC = 1`), player at screen (32, 160), camera at (0, 0).
+        ram[0x00ec] = 1;
+        ram[0x0028] = 32;
+        ram[0x0032] = 160;
+        ram[0x0428] = 32;
+        ram[0x042b] = 160;
+        // Fill 32 pullable grass tiles (`0x44`) close to Mario plus 1 spike hazard (`0x1A`) farther out.
+        for r in 8..12 {
+            for c in 0..8 {
+                prg_ram[r * 16 + c] = 0x44;
+            }
+        }
+        prg_ram[10 * 16 + 12] = 0x1a; // spike hazard at col 12, row 10
+
+        let adapter = smb2::Smb2Adapter::new(engine_common::NesSmb2CoursePattern::Smb2_1_1);
+        let mut obs = CreatureObservation::default();
+        adapter
+            .encode_ram_into(&ram, &prg_ram, 10, Smb2Controls::default(), &mut obs)
+            .unwrap();
+        assert!(
+            obs.objects[0][0] > 0.5 && obs.objects[0][HAZARD_ENABLED_COL] > 0.5,
+            "SMB2 tile hazard must beat 32 closer pullable grass tiles into slot 0"
+        );
+        assert!(
+            obs.geometry.hazard_cells.iter().any(|&h| h > 0.0),
+            "SMB2 tile hazard must stamp into hazard_cells under 32 pullable tiles"
+        );
+    }
+
+    // 2. SMB3: 64 coins + 1 enemy projectile, AND vertical-stage full 16-column coverage.
+    {
+        let mut rom = vec![0_u8; 16 + 256 * 1024 + 128 * 1024];
+        rom[0..4].copy_from_slice(b"NES\x1a");
+        rom[4] = 16; // 256 KiB PRG
+        rom[5] = 16; // 128 KiB CHR
+        rom[6] = 0x40; // Mapper 4 (MMC3)
+        let mut machine = NesMachine::from_ines(&rom, MachineConfig::default()).unwrap();
+        // Enable MMC3 PRG-RAM reads and writes ($A001 bit 7 = 1, bit 6 = 0).
+        machine.bus_mut().cartridge_mut().cpu_write(0xa001, 0x80);
+        let write_wram = |machine: &mut NesMachine, offset: usize, value: u8| {
+            machine
+                .bus_mut()
+                .cartridge_mut()
+                .cpu_write(0x6000 + offset as u16, value);
+        };
+
+        // Set tile solidity thresholds (`$7E94` = PRG-RAM 0x1E94): only quadrant 2 (`0x80..=0xBF`) solid.
+        for q in 0..4 {
+            let thresh = if q == 2 { 0x80 } else { 0xff };
+            write_wram(&mut machine, 0x1e94 + q, thresh);
+            write_wram(&mut machine, 0x1e94 + 4 + q, thresh);
+        }
+        // Place 64 coins (`0x40`) in an 8×8 block around Mario (cols 2..10, rows 3..11).
+        for row in 3..11 {
+            for col in 2..10 {
+                write_wram(&mut machine, row * 16 + col, 0x40);
+            }
+        }
+        // SpecialObj slot 0 active (`$7FC6` = PRG-RAM 0x1FC6) with damaging ID `0x05`, Y_hi = 0.
+        write_wram(&mut machine, 0x1fc6, 0x05);
+        write_wram(&mut machine, 0x1fd5, 0x00);
+
+        {
+            let ram = machine.bus_mut().ram_mut();
+            // Horizontal stage (`$03EF = 0`): small Mario at (96, 96) -> center (104, 120 Y-down).
+            ram[0x03ef] = 0;
+            ram[0x0090] = 96;
+            ram[0x00a2] = 96;
+            // Enemy projectile in SpecialObj slot 0 (`$05C9` X_lo = 136, `$05BF` Y_lo = 116).
+            ram[0x05c9] = 136;
+            ram[0x05bf] = 116;
+        }
+        let mut obs = CreatureObservation::default();
+        super::smb3::build_smb3_observation(&machine, Smb3Controls::default(), &mut obs).unwrap();
+        assert!(
+            obs.objects[0][0] > 0.5 && obs.objects[0][HAZARD_ENABLED_COL] > 0.5,
+            "SMB3 enemy projectile must beat 64 coins into slot 0"
+        );
+        assert!(
+            obs.geometry.hazard_cells.iter().any(|&h| h > 0.0),
+            "SMB3 enemy projectile must stamp into hazard_cells even with 64 coins"
+        );
+
+        // Vertical stage (`$03EF = 1`): Mario near left, middle, and right must see solid walls
+        // at both col 0 and col 15 (full 16-column vertical viewport).
+        for off in 0..0x0f0 {
+            write_wram(&mut machine, off, 0);
+        }
+        write_wram(&mut machine, 0x1fc6, 0);
+        // Vertical stage screen 0, row 7 (`112..128` Y-down): left wall at col 0, right wall at col 15.
+        write_wram(&mut machine, 7 * 16 + 0, 0x80);
+        write_wram(&mut machine, 7 * 16 + 15, 0x80);
+        for mario_x in [32_u8, 96_u8, 208_u8] {
+            let ram = machine.bus_mut().ram_mut();
+            ram[0x03ef] = 1;
+            ram[0x0090] = mario_x;
+            ram[0x00a2] = 96; // small Mario center Y_down = 120 (exact middle of row 7)
+            super::smb3::build_smb3_observation(&machine, Smb3Controls::default(), &mut obs)
+                .unwrap();
+            assert!(
+                obs.geometry.rays[0][0] > 0.5,
+                "vertical stage from mario_x={mario_x} must see right wall at col 15 (+x ray)"
+            );
+            assert!(
+                obs.geometry.rays[64][0] > 0.5,
+                "vertical stage from mario_x={mario_x} must see left wall at col 0 (-x ray)"
+            );
+        }
     }
 }

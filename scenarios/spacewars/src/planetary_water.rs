@@ -5,8 +5,10 @@
 //! `UniformSphere` multi-body gravity, radial buoyancy hulls, and `RenderFrame`
 //! drawing at Spacewars' meter/tonne/second world scale (`SURFACE_GRAVITY = 18 m/s²`).
 
+mod evaporation;
 pub mod lakes;
 pub(crate) mod live;
+mod rain;
 pub use lakes::LakeBasinSpec;
 pub use live::{PlanetaryWaterDiagnostics, water_fixture_controls};
 
@@ -282,7 +284,29 @@ fn draw_water(
         }
     }
 
-    for shape in world.droplet_shapes() {
+    for (drop, shape) in world.droplets().iter().zip(world.droplet_shapes()) {
+        if drop.from_cloud
+            && let Some(source) = drop.source_planet
+        {
+            // A short motion trail relative to the rotating sky. The
+            // volume-preserving droplet outline still leads the streak.
+            let pose = world.planets()[source].pose();
+            let arm = drop.position - pose.center;
+            let spin = Vec2::new(-arm.y, arm.x) * pose.omega as f32;
+            let fall = drop.velocity - pose.velocity - spin;
+            let speed = fall.length();
+            if speed > 3. {
+                let tail = drop.position - fall * (0.042_f32).min(0.75 / speed);
+                frame.push_primitive(
+                    base_layer + 1,
+                    RenderPrimitive::Line(RenderLine::new(
+                        RenderPoint::new(tail.x, tail.y),
+                        RenderPoint::new(drop.position.x, drop.position.y),
+                        Stroke::new(RenderColor::rgba(0.52, 0.77, 1., 0.68), shape.half_width),
+                    )),
+                );
+            }
+        }
         let outline = shape.outline();
         let pts: Vec<RenderPoint> = outline.iter().map(|p| RenderPoint::new(p.x, p.y)).collect();
         frame.push_primitive(

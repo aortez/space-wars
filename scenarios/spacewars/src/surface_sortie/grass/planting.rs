@@ -259,7 +259,7 @@ impl SurfaceSortieState {
         bed.support_limit = MAX_TISSUES;
         let mut planting = MatchPlanting {
             climate,
-            planet_climates: climate::assignments(
+            planet_climates: crate::climate::assignments(
                 self.world.seed,
                 self.world.planets.len(),
                 climate,

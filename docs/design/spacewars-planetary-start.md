@@ -178,11 +178,34 @@ without weakening game rules:
       hazards (`TURRET_KEEP_OUT = 148 m`, `MissionObstacleId::Turret`),
       routing around fortified enemy launch sites and filtering out nearby
       landing sites during planet capture.
-  - *Race HUD & ascent cues:* Pad prompts show concise `[1/6]`–`[6/6]` stage
-    titles sized for split-screen legibility, a live `RIVAL IN ORBIT` warning
-    plus live armor/turret readiness (`Canopy 100% · Turret armed`), live
-    atmospheric climb progress (`Ascent · h/deploy_alt m`), and
-    `[6/6] SPACE CLEAR · Press X / B` when vacuum stage separation is unlocked.
+  - *Diegetic build guides, tactical minimap & raid cues:*
+    - *Foundry mold blueprints & live alignment snap highlights:* For the
+      viewing player's own site, an anchored `FieldFoundry` renders a live
+      diegetic blueprint silhouette of the active casting mold directly above
+      the crucible (`FrontPier`, `RearPier`, `TrussDeck`, `HeavyTank`,
+      `StarshipCore`, overhead `FoundryCanopy` roof + stanchions,
+      `DefenseTurret`, or `MineralIngot`), color-coded by live physical
+      readiness (warm gold awaiting ore with hopper chevron, amber-red if
+      hearth bed is obstructed, emerald-green when `75 kg` ore is staged and
+      clear to smelt). A live `2.20 m` exhaust blast-trench bracket inside the
+      planet rock tracks real dig depth during `[3/6]`, while pier, truss
+      deck, heavy tank nose-seat, starship core clamp, and unanchored
+      `DefenseTurret` bedrock guides snap to bright emerald-green (and flip
+      the HUD prompt to `ALIGNED · Hold RB / J` / `BEDROCK READY · Hold RB / J`)
+      the exact tick real physical bolting tolerances are satisfied.
+    - *Tactical minimap & anti-air lock visuals:* Planetary Start minimaps
+      display each seat's launch complex (gold-rimmed rocket-spire diamond
+      while `pre_launch`, cyan canopy roof cap when armored) and the real
+      `130 m` (`TURRET_RANGE`) anti-air flak ring around each armed
+      `DefenseTurret` (pulsing crimson during live target lock alongside a
+      segmented barrel sight sweep in-world). Standard `Start: Ships` minimaps
+      stay unchanged.
+    - *Race & raid HUD alerts:* Pad prompts show concise `[1/6]`–`[6/6]` stage
+      titles sized for split-screen legibility, live `RIVAL IN ORBIT` /
+      `UNDER ORBITAL RAID` defender alerts, orbital `Rival on surface · Raid pad`
+      and warning `AA TURRET LOCK` cues when hostile flak tracks the ship,
+      live atmospheric climb progress (`Ascent · h/deploy_alt m`), and
+      `[6/6] SPACE CLEAR · Press X / B` when vacuum stage separation unlocks.
 
 ## Verified end-to-end results
 

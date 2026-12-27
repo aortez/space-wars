@@ -101,6 +101,7 @@ mod tests {
                 fitness: duck_recipe::Fitness {
                     worse: score,
                     better: score,
+                    review: None,
                 },
             }
         };

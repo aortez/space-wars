@@ -2921,10 +2921,18 @@ impl View {
                 })
                 .into(),
         );
-        let scored_cases = self
-            .history
-            .last()
-            .map_or(self.config.cases_per_generation, |g| g.cases);
+        let scored_cases = self.history.last().map_or_else(
+            || {
+                engine_agent::creature_task::scored_case_count(
+                    self.config.task,
+                    self.config.cases_per_generation,
+                    self.last_curriculum_tier,
+                    self.config.auto_curriculum,
+                )
+                .max(1)
+            },
+            plot::scored_cases,
+        );
         w.set_duck_score_label(
             format!(
                 "Leader's worse door · {scored_cases} {}",
@@ -3331,7 +3339,7 @@ fn rolling_pop_exit_trend(history: &[Trend]) -> Option<f64> {
     let rate = |slice: &[Trend]| {
         slice
             .iter()
-            .map(|g| g.mean[0] / g.cases.max(1) as f64 * 100.0)
+            .map(|g| g.mean[0] / plot::scored_cases(g) as f64 * 100.0)
             .sum::<f64>()
             / slice.len() as f64
     };
@@ -3572,7 +3580,12 @@ fn curriculum_badge(
             && base_tier == tier
             && base_cases == config.cases_per_generation
         {
-            let threshold = (config.cases_per_generation * 3).div_ceil(4) as u32;
+            let primary_slots = engine_agent::creature_task::curriculum_primary_slots_for_task(
+                task,
+                tier,
+                config.cases_per_generation,
+            );
+            let threshold = (primary_slots * 3).div_ceil(4) as u32;
             return format!(
                 "{prefix} Auto · T{tier} {name} ({}/{threshold}→T{})",
                 champ_worse_exits.min(threshold),
@@ -3643,8 +3656,12 @@ fn door_caption(record: &GenerationSummary) -> String {
     let [left, right] = record.door_exits;
     let worse = record.champion.fitness.worse;
     let is_2d = is_2d_config(&record.config);
+    let expected_exits = left[1]
+        .max(right[1])
+        .max(1)
+        .min(record.config.cases_per_generation.max(1) as u32);
     let complete_batch = worse.exits > 0
-        && worse.exits >= record.config.cases_per_generation as u32
+        && worse.exits >= expected_exits
         && (worse.crossings == 0 || worse.crossings == worse.exits * 3)
         && worse.gaps == 0
         && worse.gap_reached == 0
@@ -4381,6 +4398,7 @@ mod tests {
                 fitness: Fitness {
                     worse,
                     better: worse,
+                    review: None,
                 },
             },
             phase: Phase::Normal,
@@ -4903,6 +4921,7 @@ mod tests {
                     exits: 3,
                     ..Default::default()
                 },
+                review: None,
             },
         });
         view.apply_summary(&grad_summary);

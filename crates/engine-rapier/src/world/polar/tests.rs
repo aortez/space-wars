@@ -1451,3 +1451,63 @@ fn rotated_compound_cuboid_and_enclosing_polyline_match_bruteforce() {
         assert_matches_bruteforce(&sensor, &world, origin, angle);
     }
 }
+
+#[test]
+fn stamp_polar_hazards_uses_exact_annular_wedges_handles_seams_reuse_and_explicit_radius() {
+    use policy::{
+        CREATURE_OBJECT_WIDTH, OBJECT_CAPACITY, ObjectKind, POLAR_CELL_COUNT, stamp_polar_hazards,
+        stamp_polar_hazards_from_objects,
+    };
+
+    // 1. Exact annular wedge: disk at (202, 193)/288 with r=4/288 sits ~6.36 px below the 45°
+    //    boundary of sector 8, so it must light sector 7 without leaking into sector 8.
+    let mut buf = Vec::new();
+    let d_diag = (202.0 / 288.0, 193.0 / 288.0, 4.0 / 288.0);
+    stamp_polar_hazards([d_diag], &mut buf);
+    assert_eq!(buf.len(), POLAR_CELL_COUNT);
+    assert!(
+        (0..23).any(|b| buf[b * 64 + 7] > 0.0),
+        "diagonal disk must stamp into sector 7"
+    );
+    assert!(
+        (0..23).all(|b| buf[b * 64 + 8] == 0.0),
+        "diagonal disk 6.36 px below 45° must not leak into disjoint sector 8"
+    );
+
+    // 2. Angular seam at 0/2π, outer-radius grazing contact, order/duplicate invariance.
+    let a = (0.50, 0.0, 0.03); // straddles sector 0 and sector 63 across +x seam
+    let b = (1.02, 0.0, 0.03); // center beyond 1.0, disk reaches 0.99 inside outer band 22
+    let mut ab = Vec::new();
+    let mut ba_dup = Vec::new();
+    stamp_polar_hazards([a, b], &mut ab);
+    stamp_polar_hazards([b, a, a], &mut ba_dup);
+    assert_eq!(ab, ba_dup, "reordered/duplicated hazards must be bit-exact");
+    assert!(
+        (0..23).any(|band| ab[band * 64] > 0.0) && (0..23).any(|band| ab[band * 64 + 63] > 0.0),
+        "disk centered on +x must span both sector 0 and sector 63 across the seam"
+    );
+    assert!(
+        ab[22 * 64] > 0.0,
+        "disk touching outer horizon from outside must stamp band 22"
+    );
+
+    // 3. Reused buffer clears cleanly when no hazards remain or all are out of range.
+    stamp_polar_hazards([(2.0, 0.0, 0.05)], &mut ab);
+    assert!(ab.is_empty());
+
+    // 4. Explicit smaller positive hazard_radius is honored (not expanded to bounding radius).
+    const MOTION: usize = 1 + ObjectKind::ClockExit as usize;
+    let mut objs = [[0.0; CREATURE_OBJECT_WIDTH]; OBJECT_CAPACITY];
+    objs[0][0] = 1.0;
+    objs[0][ObjectKind::Sun as usize] = 1.0;
+    objs[0][MOTION] = 202.0 / 288.0;
+    objs[0][MOTION + 1] = 193.0 / 288.0;
+    objs[0][MOTION + 7] = 24.0 / 288.0; // large bounding radius (would cross 45° into sector 8)
+    objs[0][MOTION + 8] = 4.0 / 288.0; // smaller explicit hazard_radius (stays strictly in sector 7)
+    objs[0][MOTION + 9] = 1.0;
+    stamp_polar_hazards_from_objects(&objs, &mut buf);
+    assert!(
+        (0..23).all(|b| buf[b * 64 + 8] == 0.0),
+        "smaller explicit hazard_radius must be honored instead of expanding to bounding radius"
+    );
+}

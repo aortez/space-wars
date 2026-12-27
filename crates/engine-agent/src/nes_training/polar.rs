@@ -9,9 +9,16 @@ use engine_common::brain_controls::CreatureControls;
 use engine_core::Vec2;
 use engine_rapier::world::polar::policy::{
     ACCELERATION_SCALE, BAND_EDGES_BODY_LENGTHS, CREATURE_OBJECT_WIDTH, CREATURE_SELF_FEATURES,
-    CreatureObservation, DISTANCE_SCALE, OBJECT_CAPACITY, ObjectKind, SPEED_SCALE, TIME_SCALE,
+    CreatureObservation, DISTANCE_SCALE, OBJECT_CAPACITY, ObjectKind, POLAR_CELL_COUNT,
+    SPEED_SCALE, TIME_SCALE, stamp_polar_hazards,
 };
 use std::{f32::consts::TAU, sync::OnceLock};
+
+/// Screen-matched polar sensor horizon for 256×240 NES games (`18` 16 px tiles):
+/// spans the full live viewport horizontally and diagonally while keeping all
+/// three C3 polar CNN radial bins active and preserving 2–3× finer scalar
+/// dynamic range than the 37.5-body-length Spacewars horizon.
+pub const NES_SENSOR_RANGE_PX: f32 = 288.0;
 
 const SECTORS: usize = 64;
 const BANDS: usize = BAND_EDGES_BODY_LENGTHS.len() - 1;
@@ -22,7 +29,6 @@ const RAYS: usize = SECTORS * ANGULAR_SAMPLES;
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 const MAX_STACK_BOXES: usize = 128;
 const MAX_DYNAMIC_BOXES: usize = 16;
-const MAX_STACK_OBJECTS: usize = 64;
 pub const MAX_TILE_GRID_ROWS: usize = 26;
 
 /// Axis-aligned solid obstacle in world Y-up coordinates (e.g. pixels).
@@ -74,6 +80,9 @@ pub struct NesSelfState {
     pub grounded: bool,
     pub energy_fraction: f32,
     pub body_length: f32,
+    /// Optional polar sensor horizon in world units (pixels). When `<= 0.0`,
+    /// defaults to `DISTANCE_SCALE * body_length` (`37.5` body lengths).
+    pub sensor_range: f32,
     pub width: f32,
     pub height: f32,
     pub top_speed: f32,
@@ -87,7 +96,10 @@ pub struct NesSelfState {
 struct SubcellSpec {
     dx: f32,
     dy: f32,
-    half_ext: f32,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -117,7 +129,6 @@ fn lookup() -> &'static PolarLookup {
     static TABLE: OnceLock<PolarLookup> = OnceLock::new();
     TABLE.get_or_init(|| {
         let delta = TAU / RAYS as f32;
-        let half = delta * 0.5;
         let ray_dir: [(f32, f32); RAYS] = std::array::from_fn(|i| {
             let bearing = (i as f32 + 0.5) * delta;
             (libm::cosf(bearing), libm::sinf(bearing))
@@ -136,7 +147,7 @@ fn lookup() -> &'static PolarLookup {
         for (band_idx, edge) in BAND_EDGES_BODY_LENGTHS.windows(2).enumerate() {
             let b0 = f64::from(edge[0]);
             let b1 = f64::from(edge[1]);
-            let radius = |frac: f64| (b0 * b0 + frac * (b1 * b1 - b0 * b0)).sqrt() as f32;
+            let radius = |frac: f64| libm::sqrt(b0 * b0 + frac * (b1 * b1 - b0 * b0)) as f32;
             let mut max_r = edge[1];
             let mut min_r = edge[0];
             for sector in 0..SECTORS {
@@ -148,19 +159,51 @@ fn lookup() -> &'static PolarLookup {
                     let inner = radius(r as f64 / RADIAL_SAMPLES as f64);
                     let outer = radius((r + 1) as f64 / RADIAL_SAMPLES as f64);
                     let middle = radius((r as f64 + 0.5) / RADIAL_SAMPLES as f64);
-                    // Half-extent covering both radial thickness and angular arc width.
-                    let half_ext = ((outer - inner) * 0.5).max(middle * half);
-                    min_r = min_r.min((inner - half_ext).max(0.0));
-                    max_r = max_r.max(outer + half_ext);
                     for a in 0..ANGULAR_SAMPLES {
-                        let (cx, cy) = ray_dir[sector * ANGULAR_SAMPLES + a];
+                        let ang_idx = sector * ANGULAR_SAMPLES + a;
+                        let (cx, cy) = ray_dir[ang_idx];
                         let dx = cx * middle;
                         let dy = cy * middle;
-                        c_min_x = c_min_x.min(dx - half_ext);
-                        c_min_y = c_min_y.min(dy - half_ext);
-                        c_max_x = c_max_x.max(dx + half_ext);
-                        c_max_y = c_max_y.max(dy + half_ext);
-                        subcells.push(SubcellSpec { dx, dy, half_ext });
+                        // Because 128 angular subcells divide each quadrant cleanly
+                        // (32 per 90°), every curved polar wedge is monotone in x and y,
+                        // so its 4 corners give its exact tight AABB without isotropic
+                        // tangential overreach.
+                        let a0 = ang_idx as f32 * delta;
+                        let a1 = (ang_idx + 1) as f32 * delta;
+                        let (s0, c0) = libm::sincosf(a0);
+                        let (s1, c1) = libm::sincosf(a1);
+                        let xs = [inner * c0, inner * c1, outer * c0, outer * c1];
+                        let ys = [inner * s0, inner * s1, outer * s0, outer * s1];
+                        let mut s_min_x = xs[0];
+                        let mut s_max_x = xs[0];
+                        let mut s_min_y = ys[0];
+                        let mut s_max_y = ys[0];
+                        for &x in &xs[1..] {
+                            s_min_x = s_min_x.min(x);
+                            s_max_x = s_max_x.max(x);
+                        }
+                        for &y in &ys[1..] {
+                            s_min_y = s_min_y.min(y);
+                            s_max_y = s_max_y.max(y);
+                        }
+                        let sub_cx = 0.0_f32.clamp(s_min_x, s_max_x);
+                        let sub_cy = 0.0_f32.clamp(s_min_y, s_max_y);
+                        let sub_fx = s_min_x.abs().max(s_max_x.abs());
+                        let sub_fy = s_min_y.abs().max(s_max_y.abs());
+                        min_r = min_r.min(libm::hypotf(sub_cx, sub_cy));
+                        max_r = max_r.max(libm::hypotf(sub_fx, sub_fy));
+                        c_min_x = c_min_x.min(s_min_x);
+                        c_min_y = c_min_y.min(s_min_y);
+                        c_max_x = c_max_x.max(s_max_x);
+                        c_max_y = c_max_y.max(s_max_y);
+                        subcells.push(SubcellSpec {
+                            dx,
+                            dy,
+                            min_x: s_min_x,
+                            min_y: s_min_y,
+                            max_x: s_max_x,
+                            max_y: s_max_y,
+                        });
                     }
                 }
                 cell_aabbs.push(CellAabb {
@@ -225,8 +268,17 @@ fn encode_self_and_objects(
     if !bl.is_finite() || bl <= 0.0 {
         return Err("invalid NES body length");
     }
+    if !self_state.sensor_range.is_finite() {
+        return Err("invalid NES sensor range");
+    }
     let inv_bl = 1.0 / bl;
-    let dist_scale = DISTANCE_SCALE * bl;
+    let dist_scale = if self_state.sensor_range > 0.0 {
+        self_state.sensor_range
+    } else {
+        DISTANCE_SCALE * bl
+    };
+    let radial_unit = dist_scale / DISTANCE_SCALE;
+    let inv_radial_unit = 1.0 / radial_unit;
     let inv_dist_scale = 1.0 / dist_scale;
     let inv_speed_scale = 1.0 / (SPEED_SCALE * bl);
     let inv_accel_scale = 1.0 / (ACCELERATION_SCALE * bl);
@@ -263,25 +315,65 @@ fn encode_self_and_objects(
     self_goal[30] = f32::from(self_state.can_dive && self_state.prev_controls.dive);
     out.self_goal = self_goal;
 
-    // Ego-centric object list (up to 32 rows, prioritizing non-OtherSolid landmarks first)
-    // using a zero-allocation stack buffer for typical NES entity counts.
-    let count = objects.len().min(MAX_STACK_OBJECTS);
-    let mut ranked = [(0_usize, 0.0_f32); MAX_STACK_OBJECTS];
-    for (idx, obj) in objects.iter().take(count).enumerate() {
-        let clearance = (obj.position - self_state.origin).length() - obj.radius;
-        ranked[idx] = (idx, clearance);
-    }
-    let ranked_slice = &mut ranked[..count];
-    ranked_slice.sort_unstable_by(|&(ia, ca), &(ib, cb)| {
-        (objects[ia].kind == ObjectKind::OtherSolid)
-            .cmp(&(objects[ib].kind == ObjectKind::OtherSolid))
+    // Ego-centric object list: select the top 32 rows across the ENTIRE
+    // candidate slice (active hazards first, then non-OtherSolid landmarks,
+    // then nearest clearance, then index) using a zero-allocation stack buffer.
+    let cmp_obj = |ia: usize, ca: f32, ib: usize, cb: f32| {
+        (!objects[ia].hazard_enabled)
+            .cmp(&(!objects[ib].hazard_enabled))
+            .then_with(|| {
+                (objects[ia].kind == ObjectKind::OtherSolid)
+                    .cmp(&(objects[ib].kind == ObjectKind::OtherSolid))
+            })
             .then_with(|| ca.total_cmp(&cb))
             .then_with(|| ia.cmp(&ib))
-    });
+    };
+    let mut top = [(0_usize, 0.0_f32); OBJECT_CAPACITY];
+    let mut top_len = 0_usize;
+    for (idx, obj) in objects.iter().enumerate() {
+        let clearance = (obj.position - self_state.origin).length() - obj.radius;
+        if top_len == OBJECT_CAPACITY {
+            let (last_idx, last_c) = top[OBJECT_CAPACITY - 1];
+            if cmp_obj(idx, clearance, last_idx, last_c).is_ge() {
+                continue;
+            }
+        }
+        let mut pos = top_len.min(OBJECT_CAPACITY - 1);
+        if top_len < OBJECT_CAPACITY {
+            top_len += 1;
+        }
+        while pos > 0 {
+            let (prev_idx, prev_c) = top[pos - 1];
+            if cmp_obj(idx, clearance, prev_idx, prev_c).is_lt() {
+                top[pos] = (prev_idx, prev_c);
+                pos -= 1;
+            } else {
+                break;
+            }
+        }
+        top[pos] = (idx, clearance);
+    }
+
+    // Rasterize all active hazards (even when >32 objects exist on screen) onto
+    // the dedicated 23×64 spatial hazard channel aligned with the polar map,
+    // honoring explicit positive `hazard_radius` and falling back to `radius`.
+    stamp_polar_hazards(
+        objects.iter().filter(|o| o.hazard_enabled).map(|o| {
+            let rel = (o.position - self_state.origin) * inv_dist_scale;
+            let raw_r = if o.hazard_radius > 0.0 {
+                o.hazard_radius
+            } else {
+                o.radius
+            };
+            let r = raw_r.max(0.0) * inv_dist_scale;
+            (rel.x, rel.y, r)
+        }),
+        &mut out.geometry.hazard_cells,
+    );
 
     out.objects = [[0.0; CREATURE_OBJECT_WIDTH]; OBJECT_CAPACITY];
     out.object_sources = [None; OBJECT_CAPACITY];
-    for (slot, &(idx, _)) in ranked_slice.iter().take(OBJECT_CAPACITY).enumerate() {
+    for (slot, &(idx, _)) in top[..top_len].iter().enumerate() {
         let obj = objects[idx];
         let rel_pos = (obj.position - self_state.origin) * inv_dist_scale;
         let rel_vel = (obj.velocity - self_state.velocity) * inv_speed_scale;
@@ -302,13 +394,16 @@ fn encode_self_and_objects(
             f32::from(obj.active_frame),
         ]);
     }
-    Ok((inv_bl, inv_dist_scale, inv_speed_scale))
+    Ok((inv_radial_unit, radial_unit, inv_speed_scale))
 }
 
 #[inline]
 fn validate_finite(out: &CreatureObservation) -> Result<(), &'static str> {
     if !(all_finite(&out.self_goal)
         && all_finite(out.geometry.cells.as_flattened())
+        && (out.geometry.hazard_cells.is_empty()
+            || (out.geometry.hazard_cells.len() == POLAR_CELL_COUNT
+                && all_finite(&out.geometry.hazard_cells)))
         && all_finite(out.geometry.rays.as_flattened())
         && all_finite(&out.geometry.nearest)
         && all_finite(out.objects.as_flattened()))
@@ -421,10 +516,10 @@ pub fn encode_observation(
                 let mut hit_ovl = false;
                 for &bi in active {
                     let b = &local_boxes[bi];
-                    if sc.dx >= b.min_x - sc.half_ext
-                        && sc.dx <= b.max_x + sc.half_ext
-                        && sc.dy >= b.min_y - sc.half_ext
-                        && sc.dy <= b.max_y + sc.half_ext
+                    if !(sc.max_x < b.min_x
+                        || sc.min_x > b.max_x
+                        || sc.max_y < b.min_y
+                        || sc.min_y > b.max_y)
                     {
                         hit_ovl = true;
                         if sc.dx >= b.min_x
@@ -528,13 +623,14 @@ pub fn encode_tile_grid_with_boxes_observation(
     {
         return Err("invalid NES tile grid");
     }
-    let (inv_bl, _, inv_speed_scale) = encode_self_and_objects(self_state, objects, out)?;
+    let (inv_radial_unit, radial_unit, inv_speed_scale) =
+        encode_self_and_objects(self_state, objects, out)?;
 
     let tbl = lookup();
     let tile_size = grid.tile_size;
     let inv_tile = 1.0 / tile_size;
-    let bl_in_tiles = self_state.body_length * inv_tile;
-    let tiles_to_bl = tile_size * inv_bl;
+    let radial_in_tiles = radial_unit * inv_tile;
+    let tiles_to_radial = tile_size * inv_radial_unit;
     let gx0 = (self_state.origin.x - grid.origin_x) * inv_tile;
     let gy0 = (self_state.origin.y - grid.origin_y) * inv_tile;
     let cols_f = grid.cols as f32;
@@ -544,7 +640,7 @@ pub fn encode_tile_grid_with_boxes_observation(
     let static_rel_vx = -self_state.velocity.x * inv_speed_scale;
     let static_rel_vy = -self_state.velocity.y * inv_speed_scale;
 
-    // Transform and range-cull dynamic solid boxes into local body-length coordinates.
+    // Transform and range-cull dynamic solid boxes into local radial-unit coordinates.
     let cull_r = DISTANCE_SCALE + 2.0;
     let mut dyn_buf = [LocalBox {
         min_x: 0.0,
@@ -561,10 +657,10 @@ pub fn encode_tile_grid_with_boxes_observation(
         if dyn_len >= MAX_DYNAMIC_BOXES {
             break;
         }
-        let min_x = (s.min_x - self_state.origin.x) * inv_bl;
-        let max_x = (s.max_x - self_state.origin.x) * inv_bl;
-        let min_y = (s.min_y - self_state.origin.y) * inv_bl;
-        let max_y = (s.max_y - self_state.origin.y) * inv_bl;
+        let min_x = (s.min_x - self_state.origin.x) * inv_radial_unit;
+        let max_x = (s.max_x - self_state.origin.x) * inv_radial_unit;
+        let min_y = (s.min_y - self_state.origin.y) * inv_radial_unit;
+        let max_y = (s.max_y - self_state.origin.y) * inv_radial_unit;
         if max_x < -cull_r || min_x > cull_r || max_y < -cull_r || min_y > cull_r {
             continue;
         }
@@ -591,11 +687,11 @@ pub fn encode_tile_grid_with_boxes_observation(
     }
     let dyn_boxes = &dyn_buf[..dyn_len];
 
-    // Grid bounds in local body-length coordinates for rapid band/cell culling.
-    let g_min_x_bl = -gx0 * tiles_to_bl;
-    let g_max_x_bl = (cols_f - gx0) * tiles_to_bl;
-    let g_min_y_bl = -gy0 * tiles_to_bl;
-    let g_max_y_bl = (rows_f - gy0) * tiles_to_bl;
+    // Grid bounds in local radial-unit coordinates for rapid band/cell culling.
+    let g_min_x_bl = -gx0 * tiles_to_radial;
+    let g_max_x_bl = (cols_f - gx0) * tiles_to_radial;
+    let g_min_y_bl = -gy0 * tiles_to_radial;
+    let g_max_y_bl = (rows_f - gy0) * tiles_to_radial;
     let grid_max_r_bl = libm::hypotf(
         g_min_x_bl.abs().max(g_max_x_bl.abs()),
         g_min_y_bl.abs().max(g_max_y_bl.abs()),
@@ -660,14 +756,26 @@ pub fn encode_tile_grid_with_boxes_observation(
                 let mut hit_pt = false;
                 let mut hit_ovl = false;
                 if cell_hits_grid {
-                    let px = gx0 + sc.dx * bl_in_tiles;
-                    let py = gy0 + sc.dy * bl_in_tiles;
-                    let h = sc.half_ext * bl_in_tiles;
-                    if !(px + h < 0.0 || px - h >= cols_f || py + h < 0.0 || py - h >= rows_f) {
-                        let c0 = ((px - h).max(0.0) as usize).min(max_col);
-                        let c1 = ((px + h).min(cols_f - 1e-4) as usize).min(max_col);
-                        let r0 = ((py - h).max(0.0) as usize).min(max_row);
-                        let r1 = ((py + h).min(rows_f - 1e-4) as usize).min(max_row);
+                    let x0 = gx0 + sc.min_x * radial_in_tiles;
+                    let x1 = gx0 + sc.max_x * radial_in_tiles;
+                    let y0 = gy0 + sc.min_y * radial_in_tiles;
+                    let y1 = gy0 + sc.max_y * radial_in_tiles;
+                    // Inclusive closed-interval tile overlap matching `encode_observation`:
+                    // tile `c` spans `[c, c+1]` so `c` overlaps `[x0, x1]` iff `c + 1 >= x0`
+                    // (`c >= ceil(x0) - 1`) and `c <= x1` (`c <= floor(x1)`).
+                    if x1 >= 0.0 && x0 <= cols_f && y1 >= 0.0 && y0 <= rows_f {
+                        let c0 = if x0 <= 0.0 {
+                            0
+                        } else {
+                            (libm::ceilf(x0) as i32 - 1).clamp(0, max_col as i32) as usize
+                        };
+                        let c1 = (libm::floorf(x1) as i32).clamp(0, max_col as i32) as usize;
+                        let r0 = if y0 <= 0.0 {
+                            0
+                        } else {
+                            (libm::ceilf(y0) as i32 - 1).clamp(0, max_row as i32) as usize
+                        };
+                        let r1 = (libm::floorf(y1) as i32).clamp(0, max_row as i32) as usize;
                         let span = c1 - c0 + 1;
                         let col_mask: u64 = if span >= 64 {
                             u64::MAX
@@ -679,10 +787,28 @@ pub fn encode_tile_grid_with_boxes_observation(
                             .any(|&row_mask| (row_mask & col_mask) != 0)
                         {
                             hit_ovl = true;
-                            if px >= 0.0 && px < cols_f && py >= 0.0 && py < rows_f {
-                                let pc = (px as usize).min(max_col);
-                                let pr = (py as usize).min(max_row);
-                                if ((grid.solid_rows[pr] >> pc) & 1) != 0 {
+                            let px = gx0 + sc.dx * radial_in_tiles;
+                            let py = gy0 + sc.dy * radial_in_tiles;
+                            if px >= 0.0 && px <= cols_f && py >= 0.0 && py <= rows_f {
+                                let pc0 = if px <= 0.0 {
+                                    0
+                                } else {
+                                    (libm::ceilf(px) as i32 - 1).clamp(0, max_col as i32) as usize
+                                };
+                                let pc1 =
+                                    (libm::floorf(px) as i32).clamp(0, max_col as i32) as usize;
+                                let pr0 = if py <= 0.0 {
+                                    0
+                                } else {
+                                    (libm::ceilf(py) as i32 - 1).clamp(0, max_row as i32) as usize
+                                };
+                                let pr1 =
+                                    (libm::floorf(py) as i32).clamp(0, max_row as i32) as usize;
+                                let pt_mask = ((1_u64 << (pc1 - pc0 + 1)) - 1) << pc0;
+                                if grid.solid_rows[pr0..=pr1]
+                                    .iter()
+                                    .any(|&row_mask| (row_mask & pt_mask) != 0)
+                                {
                                     hit_pt = true;
                                 }
                             }
@@ -692,10 +818,10 @@ pub fn encode_tile_grid_with_boxes_observation(
                 if !hit_pt && cell_hits_dyn {
                     for &bi in dyn_active {
                         let b = &dyn_boxes[bi];
-                        if sc.dx >= b.min_x - sc.half_ext
-                            && sc.dx <= b.max_x + sc.half_ext
-                            && sc.dy >= b.min_y - sc.half_ext
-                            && sc.dy <= b.max_y + sc.half_ext
+                        if !(sc.max_x < b.min_x
+                            || sc.min_x > b.max_x
+                            || sc.max_y < b.min_y
+                            || sc.min_y > b.max_y)
                         {
                             hit_ovl = true;
                             if sc.dx >= b.min_x
@@ -724,7 +850,7 @@ pub fn encode_tile_grid_with_boxes_observation(
     if out.geometry.ray_sources.len() != RAYS {
         out.geometry.ray_sources.resize(RAYS, None);
     }
-    let max_t_tiles = DISTANCE_SCALE * bl_in_tiles;
+    let max_t_tiles = DISTANCE_SCALE * radial_in_tiles;
     let inv_range_bl = 1.0 / DISTANCE_SCALE;
     for i in 0..RAYS {
         let (dx, dy) = tbl.ray_dir[i];
@@ -776,17 +902,17 @@ pub fn encode_tile_grid_with_boxes_observation(
                         // local-space arithmetic as `encode_observation` so shared edges with
                         // dynamic lifts resolve ties deterministically in favor of dynamic lifts.
                         let tile_box = LocalBox {
-                            min_x: (c as f32 - gx0) * tiles_to_bl,
-                            min_y: (r as f32 - gy0) * tiles_to_bl,
-                            max_x: ((c + 1) as f32 - gx0) * tiles_to_bl,
-                            max_y: ((r + 1) as f32 - gy0) * tiles_to_bl,
+                            min_x: (c as f32 - gx0) * tiles_to_radial,
+                            min_y: (r as f32 - gy0) * tiles_to_radial,
+                            max_x: ((c + 1) as f32 - gx0) * tiles_to_radial,
+                            max_y: ((r + 1) as f32 - gy0) * tiles_to_radial,
                             min_r: 0.0,
                             max_r: DISTANCE_SCALE,
                             rel_vx: static_rel_vx,
                             rel_vy: static_rel_vy,
                         };
                         best_t_bl = ray_aabb_distance(inv_x, inv_y, &tile_box, DISTANCE_SCALE)
-                            .unwrap_or(t_cur * tiles_to_bl);
+                            .unwrap_or(t_cur * tiles_to_radial);
                         hit = true;
                         break;
                     }
@@ -871,11 +997,11 @@ pub fn encode_tile_grid_with_boxes_observation(
         }
     }
     let mut best_nearest: Option<(f32, f32, f32, f32, f32)> = best_pt.and_then(|(dx, dy)| {
-        let d_bl = libm::hypotf(dx, dy) * tiles_to_bl;
+        let d_bl = libm::hypotf(dx, dy) * tiles_to_radial;
         (d_bl <= DISTANCE_SCALE).then_some((
             d_bl,
-            dx * tiles_to_bl,
-            dy * tiles_to_bl,
+            dx * tiles_to_radial,
+            dy * tiles_to_radial,
             static_rel_vx,
             static_rel_vy,
         ))

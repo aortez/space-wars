@@ -40,8 +40,8 @@
 use super::{
     NesGameAdapter,
     polar::{
-        MAX_TILE_GRID_ROWS, NesObject, NesSelfState, SolidBox, TileGrid, encode_observation,
-        encode_tile_grid_with_boxes_observation,
+        MAX_TILE_GRID_ROWS, NES_SENSOR_RANGE_PX, NesObject, NesSelfState, SolidBox, TileGrid,
+        encode_observation, encode_tile_grid_with_boxes_observation,
     },
 };
 use crate::creature_task::{CreatureAction, CreatureTickSample};
@@ -1151,6 +1151,7 @@ impl ContraAdapter {
             grounded,
             energy_fraction: bullet_headroom,
             body_length: CONTRA_BODY_LENGTH_PX,
+            sensor_range: NES_SENSOR_RANGE_PX,
             width: if is_prone { 24.0 } else { 14.0 },
             height: if is_prone || in_water { 14.0 } else { 32.0 },
             top_speed: 90.0,

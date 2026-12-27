@@ -2710,10 +2710,96 @@ into Spacewars by `scenarios/spacewars/src/planetary_water/`.
   spawns, bot landing-site discovery, and ship rebuild search skip wet arcs and
   hatches.
 - **Explicit boundaries:** Single-valued polar `r(θ)` covers open-sky oceans,
-  lakes, and craters (not pressurized underground caves/tunnels). Water remains
-  pure liquid in `#1044`; atmosphere/evaporation/ice coupling defers to
-  `#430`–`#435`. All planets obey Spacewars' `SURFACE_GRAVITY` (`18 m/s²`)
-  meter/tonne/second world scale.
+  lakes, and craters. Pressurized caves and solid ice are outside this model.
+  All planets obey Spacewars' `SURFACE_GRAVITY` (`18 m/s²`) meter/tonne/second
+  world scale.
+
+### Lake evaporation (#1147)
+
+A material match enables evaporation after seeding the lakes and air.
+[Climate](../../scenarios/spacewars/src/climate.rs) assigns each planet
+the same temperature and background moisture model used by plants.
+The choice applies even when vegetation is off. Airless planets, matches
+with atmospheres off and the standalone water fixture keep their liquid.
+
+Four times per simulated second, [the host](../../scenarios/spacewars/src/planetary_water/evaporation.rs)
+checks each wet column at its current position. The outward direction
+and the direction to the sun give the angle of illumination. This is a
+day/night estimate. It ignores shadows from terrain and passing objects.
+The host samples the lake's own atmospheric shell, even if two shells
+overlap. Warm water evaporates slowly overnight. Transfer stops at or
+below 0 °C. The water still behaves as liquid for swimming and collisions.
+
+The rate is tuned for a ten-minute match. It starts at 0.05 m/s at 40 °C
+and scales with warmth, sunlight, dryness, air density and the fraction of
+unused vapor capacity. Each planet can hold the liquid equivalent of 7.5%
+of its atmospheric cross section scaled by its surface density relative
+to thick air. Vapor stays on the source planet until it condenses.
+It has no effect on drag.
+
+The solver transfers the annular area of each slice, capped by available
+liquid and room in the air. Transfers leave external additions and
+removals unchanged. Runtime status reports `planetary_water_surface`,
+`planetary_water_droplets`, `planetary_water_vapor` and
+`planetary_water_cloud` in liquid-equivalent m². Their sum is
+`planetary_water_volume`.
+
+The evaporation-only control uses `enable_lake_evaporation` to isolate
+water loss before allowing rain. In seed 18, a single lake starts with
+462.7 m² of liquid under thin air.
+After four simulated minutes, the Arid copy holds 305.0 m² in the lake
+and 157.7 m² as vapor. The Humid copy holds 428.1 m² in the lake and
+34.6 m² as vapor. Both runs use the same beach, orbit and sun. At every
+one-second sample the combined amount stays within 0.000001 m² of the
+starting value.
+
+To repeat the paired lake trial or save the two player views locally, run
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib planetary_water::evaporation
+out=$(mktemp -d)
+SPACEWARS_EVAPORATION_FRAMES="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- --ignored evaporation_comparison --nocapture
+```
+
+### Clouds and rain (#1147)
+
+The material match calls `enable_water_cycle` after seeding the lakes
+and air. Each wet planet with an atmosphere can have one cloud.
+[The host](../../scenarios/spacewars/src/planetary_water/rain.rs) places
+it above the average direction of the liquid, weighted by volume. If
+that would place it over dry ground between lakes, it starts over the
+deepest column. It follows the spinning planet and drifts up to 6 m to
+either side. Its base sits 40% of the way up the atmospheric shell.
+
+Vapor above a climate threshold can condense into the cloud. The threshold
+is a fraction of the smaller of atmospheric capacity and half the starting
+lake volume. Humid uses 2%, Frost 5%, Mild 12% and Arid 75%. A full cloud
+holds 12 m² or 10% of the starting lake volume, whichever is smaller.
+It takes at least seven seconds to fill. The cloud grows and darkens as
+it fills, then releases its water over about nine seconds. There is a
+five-second pause before the next cloud can start.
+
+Each parcel inherits the moving planet's velocity at the cloud base. The
+ordinary droplet solver handles gravity, landing and splashes. A short
+trail shows each falling drop's motion relative to the spinning planet.
+It ends at impact or when drops merge. If there is no free droplet slot,
+the parcel stays in the cloud. The cumulative
+`planetary_water_rainfall` counter records water released, including drops
+still falling. Adding it to the total would count the same water twice.
+Rain can refill surface columns. Soil does not yet store rainfall.
+
+In seed 18 with Humid selected, the first cloud begins releasing rain
+about 107 seconds into the match. It releases 12 m² over nine seconds.
+The lake rises from 446.3 m² to 454.8 m² while evaporation continues.
+With Arid selected or with no air, the same lake gets no rain in the
+first two minutes. To replay the checks and export the Humid view
+locally, run
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib planetary_water::rain
+out=$(mktemp -d)
+SPACEWARS_RAIN_FRAMES="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- --ignored humid_lake_shower --nocapture
+```
 
 ### Hardware performance (`sw-picade`, Raspberry Pi 4)
 

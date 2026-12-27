@@ -60,7 +60,7 @@
 use super::{
     NesGameAdapter,
     polar::{
-        MAX_TILE_GRID_ROWS, NesObject, NesSelfState, SolidBox, TileGrid,
+        MAX_TILE_GRID_ROWS, NES_SENSOR_RANGE_PX, NesObject, NesSelfState, SolidBox, TileGrid,
         encode_tile_grid_with_boxes_observation,
     },
 };
@@ -86,7 +86,7 @@ use std::{
 pub const ENV_SMB3_ROM: &str = "SPACEWARS_NES_SMB3_ROM";
 pub const SMB3_BODY_LENGTH_PX: f32 = 24.0;
 const SMB3_TILE_PX: f32 = 16.0;
-const SMB3_GRID_COLS: usize = 19;
+const SMB3_GRID_COLS: usize = 18;
 const SMB3_GRID_ROWS: usize = 17;
 const SMB3_HORZ_WORLD_H: f32 = 27.0 * SMB3_TILE_PX; // 432 px (27 rows)
 const SMB3_VERT_WORLD_H: f32 = 16.0 * 15.0 * SMB3_TILE_PX; // 3840 px (16 screens * 240 px)
@@ -1017,17 +1017,29 @@ pub fn build_smb3_observation(
     let p_meter = (f32::from(ram[ADDR_PLAYER_POWER]) / 127.0).clamp(0.0, 1.0);
     let fly_time = (f32::from(ram[ADDR_PLAYER_FLY_TIME]) / 255.0).clamp(0.0, 1.0);
 
-    // Build ego-centered static tile grid (19x17 tiles around Mario).
+    // Build static tile grid: vertical SMB3 stages are exactly 16 columns wide
+    // (`0..16`), so anchor them at column 0 to cover the full screen; horizontal
+    // stages align to the live camera viewport (`18 × 17` tiles covering the full
+    // 256 px screen with scroll margin, avoiding ego-centered lookahead clipping
+    // during P-speed jumps), falling back to an ego-centered window on synthetic
+    // RAM tests without camera state.
     let (wx, wy) = player_world_xy(ram);
     let feet_row = (wy + 31).div_euclid(16);
     let center_col = wx.div_euclid(16);
     let center_row = (wy + 16).div_euclid(16);
-    let min_col = center_col - (SMB3_GRID_COLS as i32) / 2;
+    let cam_x = (i32::from(ram[ADDR_CAM_X_HI]) << 8) | i32::from(ram[ADDR_CAM_X_LO]);
+    let (min_col, grid_cols) = if vertical {
+        (0, 16)
+    } else if wx >= cam_x - 16 && wx <= cam_x + 272 {
+        ((cam_x.div_euclid(16) - 1).max(0), SMB3_GRID_COLS)
+    } else {
+        (center_col - (SMB3_GRID_COLS as i32) / 2, SMB3_GRID_COLS)
+    };
     let max_row_down = center_row + (SMB3_GRID_ROWS as i32) / 2;
     let min_row_down = max_row_down - (SMB3_GRID_ROWS as i32) + 1;
 
     let mut solid_rows = [0_u64; MAX_TILE_GRID_ROWS];
-    let mut objects: [NesObject; 64] = [NesObject {
+    let empty_obj = NesObject {
         kind: ObjectKind::OtherSolid,
         position: Vec2::ZERO,
         velocity: Vec2::ZERO,
@@ -1035,8 +1047,13 @@ pub fn build_smb3_observation(
         hazard_radius: 0.0,
         hazard_enabled: false,
         active_frame: false,
-    }; 64];
+    };
+    // Keep interactive tiles separate from active sprites/projectiles so a screen
+    // full of coins can never evict enemies, bosses, or projectiles before `polar.rs`.
+    let mut objects: [NesObject; 80] = [empty_obj; 80];
     let mut obj_len = 0_usize;
+    let mut tile_objects: [NesObject; 64] = [empty_obj; 64];
+    let mut tile_obj_len = 0_usize;
 
     let mut push_obj = |obj: NesObject| {
         if obj_len < objects.len() {
@@ -1049,7 +1066,7 @@ pub fn build_smb3_observation(
         // gr = 0 is bottom row (max_row_down in Y-down coordinates).
         let row_down = max_row_down - gr as i32;
         let mut mask = 0_u64;
-        for gc in 0..SMB3_GRID_COLS {
+        for gc in 0..grid_cols {
             let col = min_col + gc as i32;
             let tile = read_smb3_tile(ram, prg_ram, col, row_down);
             if tile == 0 {
@@ -1064,8 +1081,10 @@ pub fn build_smb3_observation(
             if tile == 0x40 || tile == 0x85 || tile == 0xf2 {
                 let tx = col as f32 * SMB3_TILE_PX + 8.0;
                 let ty = world_h - (row_down as f32 * SMB3_TILE_PX + 8.0);
-                if (Vec2::new(tx, ty) - origin).length_squared() <= 160.0 * 160.0 {
-                    push_obj(NesObject {
+                if (Vec2::new(tx, ty) - origin).length_squared() <= 160.0 * 160.0
+                    && tile_obj_len < tile_objects.len()
+                {
+                    tile_objects[tile_obj_len] = NesObject {
                         kind: ObjectKind::ClockEntrance,
                         position: Vec2::new(tx, ty),
                         velocity: Vec2::ZERO,
@@ -1073,7 +1092,8 @@ pub fn build_smb3_observation(
                         hazard_radius: 0.0,
                         hazard_enabled: false,
                         active_frame: tile != 0x40,
-                    });
+                    };
+                    tile_obj_len += 1;
                 }
             }
         }
@@ -1084,7 +1104,7 @@ pub fn build_smb3_observation(
         origin_x: min_col as f32 * SMB3_TILE_PX,
         origin_y: world_h - (max_row_down as f32 + 1.0) * SMB3_TILE_PX,
         tile_size: SMB3_TILE_PX,
-        cols: SMB3_GRID_COLS,
+        cols: grid_cols,
         rows: SMB3_GRID_ROWS,
         solid_rows,
     };
@@ -1237,6 +1257,12 @@ pub fn build_smb3_observation(
         }
     }
 
+    // Append interactive tiles after all active sprites and projectiles so
+    // coins/vines can never evict active hazards or goals.
+    for &tile_obj in &tile_objects[..tile_obj_len] {
+        push_obj(tile_obj);
+    }
+
     let goal = if let Some(gp) = goal_pos {
         gp
     } else if let Some(bp) = boss_pos {
@@ -1262,6 +1288,7 @@ pub fn build_smb3_observation(
         grounded,
         energy_fraction: p_meter,
         body_length: SMB3_BODY_LENGTH_PX,
+        sensor_range: NES_SENSOR_RANGE_PX,
         width: 14.0,
         height: body_h,
         top_speed: 192.0,

@@ -49,7 +49,7 @@ pub const CLOCK_TANK_RECIPE: &str = "clock_tank_duel_v2";
 /// Unified flat + rotating-planet Spaceling parkour/survival/grip motor brain.
 pub const SPACELING_RECIPE: &str = "spaceling_parkour_v1";
 /// Unified 6-output Spacewars Ship flight, landing, and dogfight C3 brain.
-pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v1";
+pub const SPACEWARS_SHIP_RECIPE: &str = "spacewars_ship_v2";
 pub const NES_FALLING_RECIPE: &str = "nes_falling_survival_v1";
 pub const NES_SMB_RECIPE: &str = "nes_smb_clear_v1";
 pub const NES_CONTRA_RECIPE: &str = "nes_contra_clear_v1";
@@ -1688,18 +1688,132 @@ pub fn curriculum_graduation_cases(
         .collect())
 }
 
+/// Returns whether `pattern` plays one fixed NES stage per episode (so high
+/// configured case counts only repeat the same level with shifted Start delay).
+pub const fn is_single_stage_nes_pattern(pattern: CoursePattern) -> bool {
+    match pattern {
+        CoursePattern::NesSmb(p) => !p.has_multiple_levels(),
+        CoursePattern::NesContra(p) => !p.has_multiple_stages(),
+        CoursePattern::NesSmb2(p) => !p.has_multiple_levels(),
+        CoursePattern::NesBubbleBobble(p) => !p.has_multiple_rounds(),
+        CoursePattern::NesSmb3(p) => !p.has_multiple_stages(),
+        CoursePattern::NesLifeForce(p) => p.stages_to_clear() == 1,
+        _ => false,
+    }
+}
+
+/// Effective case pairs evaluated per generation on curriculum `tier` given
+/// `configured_count`. Procedural and multi-stage tiers use `configured_count`
+/// unchanged; single-stage NES tiers cap redundant repeats of the same fixed
+/// level (`2` on T0 / `3` on T1+ for SMB1, Contra, and Bubble Bobble; `3` on
+/// T0 / `4` on T1+ for SMB2 to preserve 4-character coverage) while expanding
+/// back to `configured_count` on multi-stage tiers.
+pub const fn effective_curriculum_cases(
+    task: CreatureTask,
+    tier: u8,
+    configured_count: usize,
+) -> usize {
+    let max_tier = (task.tier_count() - 1) as u8;
+    let clamped = if tier < max_tier { tier } else { max_tier };
+    let Some(pattern) = CoursePattern::from_task_tier(task, clamped) else {
+        return configured_count;
+    };
+    if !is_single_stage_nes_pattern(pattern) {
+        return configured_count;
+    }
+    let cap = match task {
+        CreatureTask::NesSmb2 => {
+            if clamped == 0 {
+                3
+            } else {
+                4
+            }
+        }
+        _ => {
+            if clamped == 0 {
+                2
+            } else {
+                3
+            }
+        }
+    };
+    if configured_count < cap {
+        configured_count
+    } else {
+        cap
+    }
+}
+
+/// Number of earlier-tier review slots reserved in a `count`-case curriculum
+/// batch at active `tier`.
+pub const fn curriculum_review_slots(tier: u8, count: usize) -> usize {
+    if tier == 0 || count < 2 {
+        0
+    } else if tier >= 2 && count >= 6 {
+        let third = count / 3;
+        let with_floor = if third > 2 { third } else { 2 };
+        let max_review = count - 2;
+        if with_floor < max_review {
+            with_floor
+        } else {
+            max_review
+        }
+    } else {
+        let quarter = count / 4;
+        let with_floor = if quarter > 1 { quarter } else { 1 };
+        let max_review = count - 1;
+        if with_floor < max_review {
+            with_floor
+        } else {
+            max_review
+        }
+    }
+}
+
+/// Number of active primary-tier slots in a `count`-case curriculum batch at
+/// active `tier`. Primary slots occupy `0..primary_slots`; review slots occupy
+/// `primary_slots..count`.
+pub const fn curriculum_primary_slots(tier: u8, count: usize) -> usize {
+    count.saturating_sub(curriculum_review_slots(tier, count))
+}
+
+/// Active primary-tier slots for `task` on curriculum `tier`, accounting for
+/// single-stage NES case capping.
+pub const fn curriculum_primary_slots_for_task(
+    task: CreatureTask,
+    tier: u8,
+    configured_count: usize,
+) -> usize {
+    let eff = effective_curriculum_cases(task, tier, configured_count);
+    curriculum_primary_slots(tier, eff)
+}
+
+/// Number of case pairs whose exits and terms are aggregated into
+/// `Fitness.worse` (`curriculum_primary_slots_for_task` under auto-curriculum,
+/// or `configured_count` when auto-curriculum is off).
+pub const fn scored_case_count(
+    task: CreatureTask,
+    configured_count: usize,
+    tier: Option<u8>,
+    auto_curriculum: bool,
+) -> usize {
+    if auto_curriculum {
+        let t = match tier {
+            Some(t) => t,
+            None => 0,
+        };
+        curriculum_primary_slots_for_task(task, t, configured_count)
+    } else {
+        configured_count
+    }
+}
+
 /// Picks the curriculum tier for `slot` in a `count`-case batch at active `tier`.
 /// For `tier >= 2` and `count >= 6`, reserves two stratified review slots —
 /// always including `tier - 1` plus an earlier tier from `0..tier - 1` — so
 /// harder tiers cannot catastrophically forget preceding skills.
 pub(crate) fn curriculum_slot_tier(tier: u8, count: usize, slot: usize, seed: u64) -> u8 {
-    let review_slots = if tier == 0 || count < 2 {
-        0
-    } else if tier >= 2 && count >= 6 {
-        (count / 3).max(2).min(count - 2)
-    } else {
-        (count / 4).max(1).min(count - 1)
-    };
+    let review_slots = curriculum_review_slots(tier, count);
     let primary_slots = count - review_slots;
     if slot < primary_slots {
         tier
@@ -1726,10 +1840,11 @@ fn curriculum_courses(
     }
     let max_tier = (task.tier_count() - 1) as u8;
     let tier = tier.min(max_tier);
-    Ok((0..count)
+    let eff_count = effective_curriculum_cases(task, tier, count);
+    Ok((0..eff_count)
         .map(|slot| {
             let s = case_seed(task, seed, generation, first + slot, set);
-            let chosen_tier = curriculum_slot_tier(tier, count, slot, s);
+            let chosen_tier = curriculum_slot_tier(tier, eff_count, slot, s);
             let pattern =
                 CoursePattern::from_task_tier(task, chosen_tier).expect("clamped curriculum tier");
             mirrored(build_case(s, pattern))

@@ -58,7 +58,10 @@
 
 use super::{
     NesGameAdapter,
-    polar::{MAX_TILE_GRID_ROWS, NesObject, NesSelfState, TileGrid, encode_tile_grid_observation},
+    polar::{
+        MAX_TILE_GRID_ROWS, NES_SENSOR_RANGE_PX, NesObject, NesSelfState, TileGrid,
+        encode_tile_grid_observation,
+    },
 };
 use crate::creature_task::{CreatureAction, CreatureTickSample};
 use engine_common::{
@@ -71,7 +74,7 @@ use engine_nes::{
     NesMachine,
 };
 use engine_rapier::world::polar::policy::{
-    CreatureObservation, DISTANCE_SCALE, LIFE_FORCE_EXTRA_FEATURES, ObjectKind,
+    CreatureObservation, LIFE_FORCE_EXTRA_FEATURES, ObjectKind,
 };
 use scenario_clock::duck_training::DuckProgress;
 use serde::{Deserialize, Serialize};
@@ -1507,6 +1510,7 @@ impl LifeForceAdapter {
             grounded: false,
             energy_fraction: f32::from(shield_hp) / 5.0,
             body_length: LIFE_FORCE_BODY_LENGTH_PX,
+            sensor_range: NES_SENSOR_RANGE_PX,
             width: 14.0,
             height: 12.0,
             top_speed,
@@ -1549,7 +1553,7 @@ impl LifeForceAdapter {
             ),
             None => (0.0, 0.0),
         };
-        let sensor_range = DISTANCE_SCALE * LIFE_FORCE_BODY_LENGTH_PX;
+        let sensor_range = NES_SENSOR_RANGE_PX;
         let (partner_dx, partner_dy) = match partner_pos {
             Some(ppos) => {
                 let d = (ppos - origin) / sensor_range;

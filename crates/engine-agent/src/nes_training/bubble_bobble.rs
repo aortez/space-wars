@@ -44,7 +44,10 @@
 
 use super::{
     NesGameAdapter,
-    polar::{MAX_TILE_GRID_ROWS, NesObject, NesSelfState, TileGrid, encode_tile_grid_observation},
+    polar::{
+        MAX_TILE_GRID_ROWS, NES_SENSOR_RANGE_PX, NesObject, NesSelfState, TileGrid,
+        encode_tile_grid_observation,
+    },
 };
 use crate::creature_task::{CreatureAction, CreatureTickSample};
 use engine_common::{
@@ -57,7 +60,7 @@ use engine_nes::{
     NesMachine,
 };
 use engine_rapier::world::polar::policy::{
-    BUBBLE_BOBBLE_EXTRA_FEATURES, CreatureObservation, DISTANCE_SCALE, ObjectKind,
+    BUBBLE_BOBBLE_EXTRA_FEATURES, CreatureObservation, ObjectKind,
 };
 use scenario_clock::duck_training::DuckProgress;
 use serde::{Deserialize, Serialize};
@@ -1396,6 +1399,7 @@ impl BubbleBobbleAdapter {
             grounded,
             energy_fraction: (1.0 - f32::from(bubble_cd) / 25.0).clamp(0.0, 1.0),
             body_length: BUBBLE_BOBBLE_BODY_LENGTH_PX,
+            sensor_range: NES_SENSOR_RANGE_PX,
             width: 16.0,
             height: 16.0,
             top_speed: if (powerups & POWERUP_SPEED_MASK) != 0 {
@@ -1438,7 +1442,7 @@ impl BubbleBobbleAdapter {
         };
 
         let partner_alive = is_player_present(ram, other_seat);
-        let sensor_range = DISTANCE_SCALE * BUBBLE_BOBBLE_BODY_LENGTH_PX;
+        let sensor_range = NES_SENSOR_RANGE_PX;
         let (partner_dx, partner_dy) = if partner_alive {
             let p_pos = screen_to_world_center(ram[o_oam + 3], ram[o_oam]);
             let delta = (p_pos - origin) / sensor_range;

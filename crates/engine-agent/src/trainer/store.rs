@@ -84,9 +84,10 @@ impl Default for Contract {
             profile: CREATURE_PROFILE.into(),
             architecture: ARCHITECTURE.into(),
             decision_ticks: DECISION_TICKS,
-            // Island demes with pinned robust champions, soft weight decay,
+            // Island demes with primary-vs-review split scoring, protected
+            // wild island, pinned robust champions, soft weight decay,
             // coupled recurrent-unit wiring, and antithetic Rank-NES + momentum.
-            selection: "islands_pinned_nes_v3".into(),
+            selection: "islands_pinned_nes_v4".into(),
         }
     }
 }
@@ -657,6 +658,7 @@ mod tests {
         let fitness = Fitness {
             worse: score,
             better: score,
+            review: None,
         };
         let record = Generation {
             report: GenerationSummary {
@@ -775,6 +777,7 @@ mod tests {
         let fitness = Fitness {
             worse: score,
             better: score,
+            review: None,
         };
         let record = Generation {
             report: GenerationSummary {
@@ -897,6 +900,7 @@ mod tests {
         let fitness = Fitness {
             worse: score,
             better: score,
+            review: None,
         };
         let record = Generation {
             report: GenerationSummary {
@@ -1025,6 +1029,7 @@ mod tests {
         let fitness = Fitness {
             worse: score,
             better: score,
+            review: None,
         };
         let record = Generation {
             report: GenerationSummary {
@@ -1148,6 +1153,7 @@ mod tests {
         let fitness = Fitness {
             worse: score,
             better: score,
+            review: None,
         };
         let record = Generation {
             report: GenerationSummary {
@@ -1279,6 +1285,7 @@ mod tests {
         let fitness = Fitness {
             worse: score,
             better: score,
+            review: None,
         };
         let record = Generation {
             report: GenerationSummary {

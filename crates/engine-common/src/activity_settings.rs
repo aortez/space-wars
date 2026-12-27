@@ -14,7 +14,7 @@ pub struct MatchSettings {
     pub atmospheres: bool,
     /// Establish grass and moss when a new material match is built.
     pub plants: bool,
-    /// Local growing conditions for the next planted match.
+    /// Climate for lake evaporation and plant growth in the next match.
     pub climate: MatchClimate,
     /// How players begin a Spacewars match (in ships or stranded on foot with a Field Foundry).
     pub start: MatchStart,

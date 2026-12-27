@@ -3024,7 +3024,7 @@ export component MainWindow inherits Window {
                                 y: match-settings-panel.tuning-y + (match-settings-panel.stacked ? 572px : 312px);
                                 width: parent.width;
                                 height: 48px;
-                                label: root.launcher-match-plants ? "Climate (next match)" : "Climate (plants off)";
+                                label: "Climate (next match)";
                                 value: root.launcher-match-climate;
                                 selected: root.launcher-settings-focus-index == match-settings-panel.tuning-start + 11;
                                 previous => { root.launcher-settings-focus-index = match-settings-panel.tuning-start + 11; root.ui-action(2); }

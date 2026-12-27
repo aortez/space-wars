@@ -3560,7 +3560,7 @@ pub enum SpacewarsShipCoursePattern {
     ShipTerrain,
     /// Tier 2: upright low-impact touchdown onto planet surface pads and low-altitude tilted lift-off.
     ShipLanding,
-    /// Tier 3: armed gunnery & moving-target intercept around a planet plus hold-fire retention checks.
+    /// Tier 3: armed gunnery & moving-target intercept around a planet; hold-fire discipline is retained via T0–T2 review.
     ShipGunnery,
     /// Tier 4: full 1v1 combat around a destructible planet vs. scripted fighters and neural self-play.
     ShipDogfight,

@@ -91,7 +91,7 @@ pub struct Layer {
 }
 
 impl Layer {
-    fn density(&self, point: Vec2) -> f32 {
+    pub(crate) fn density(&self, point: Vec2) -> f32 {
         let params = self.profile.v1();
         let distance_squared = (point - self.center).length_squared();
         let outer = self.radius + params.height;

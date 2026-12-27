@@ -312,7 +312,7 @@ impl TrainerConfig {
             case_mix: vec![CoursePattern::NesBubbleBobble(
                 NesBubbleBobbleCoursePattern::BbRound1,
             )],
-            cases_per_generation: 8,
+            cases_per_generation: 6,
             auto_curriculum: true,
             rom_path,
             ..Self::default()
@@ -758,6 +758,62 @@ fn summarize_generation_behavior<'a>(
 fn merged<'a>(visits: impl IntoIterator<Item = &'a Visit>) -> Fitness {
     let scores: Vec<Score> = visits.into_iter().map(|visit| visit.score).collect();
     duck_recipe::merged(scores.chunks(2).map(|pair| [pair[0], pair[1]]))
+}
+
+/// Splits paired curriculum visits into primary-tier fitness (`worse`/`better`)
+/// and optional earlier-tier review retention (`review`) when `active_tier` is
+/// above Tier 0 and reserves review slots.
+fn merged_for_tier<'a>(
+    visits: impl IntoIterator<Item = &'a Visit>,
+    task: CreatureTask,
+    active_tier: Option<u8>,
+    cases_per_generation: usize,
+) -> Fitness {
+    let scores: Vec<Score> = visits.into_iter().map(|visit| visit.score).collect();
+    if let Some(tier) = active_tier {
+        let eff_cases = creature_task::effective_curriculum_cases(task, tier, cases_per_generation);
+        let primary_slots = creature_task::curriculum_primary_slots(tier, eff_cases);
+        let review_slots = eff_cases.saturating_sub(primary_slots);
+        if review_slots > 0 && scores.len() == eff_cases * 2 {
+            let split = primary_slots * 2;
+            return duck_recipe::merged_with_review(
+                scores[..split].chunks(2).map(|pair| [pair[0], pair[1]]),
+                scores[split..].chunks(2).map(|pair| [pair[0], pair[1]]),
+            );
+        }
+    }
+    duck_recipe::merged(scores.chunks(2).map(|pair| [pair[0], pair[1]]))
+}
+
+/// True when `fitness` meets both the active primary-tier exit threshold
+/// (>= 75% worse-door primary exits) and earlier-tier review retention
+/// (>= 50% worse-door review exits when review slots are present).
+fn meets_curriculum_grad_threshold(
+    fitness: Fitness,
+    task: CreatureTask,
+    tier: u8,
+    cases_per_generation: usize,
+) -> bool {
+    let eff_cases = creature_task::effective_curriculum_cases(task, tier, cases_per_generation);
+    let primary_slots = creature_task::curriculum_primary_slots(tier, eff_cases);
+    let review_slots = eff_cases.saturating_sub(primary_slots);
+    let primary_needed = (primary_slots * 3).div_ceil(4) as u32;
+    let review_needed = review_slots.div_ceil(2) as u32;
+    fitness.worse.exits >= primary_needed
+        && (review_slots == 0
+            || fitness
+                .review
+                .is_some_and(|review| review.worse.exits >= review_needed))
+}
+
+/// Index of the protected exploratory ("wild") island when running multiple
+/// islands. Never overwritten by champion pins or stagnant migrations.
+const fn wild_island(num_islands: usize) -> Option<usize> {
+    if num_islands >= 2 {
+        Some(num_islands - 1)
+    } else {
+        None
+    }
 }
 
 fn primary_tier_pattern(task: CreatureTask, tier: Option<u8>) -> Option<CoursePattern> {
@@ -1664,7 +1720,14 @@ impl Trainer {
         }
         let fitness: Vec<Fitness> = results
             .chunks(cases.len())
-            .map(|visits| merged(visits.iter().map(|replay| &replay.visit)))
+            .map(|visits| {
+                merged_for_tier(
+                    visits.iter().map(|replay| &replay.visit),
+                    config.task,
+                    active_tier,
+                    config.cases_per_generation,
+                )
+            })
             .collect();
         let ranked = selection::rank(&fitness, first_child);
         let leader = ranked[0];
@@ -1728,35 +1791,50 @@ impl Trainer {
                 )
             }
         };
-        // Check automatic 2D curriculum graduation: when any robust-checked
-        // leader (even one blocked from ordinary promotion by an older mixed-draw
-        // tiebreaker) or newly re-baselined champion hits >= 75% worse-door exits,
-        // confirm >= 75% (6/8) worse-door exits on a pure primary-tier exam so
-        // easier review courses cannot trigger premature tier advances.
+        // Check automatic curriculum graduation: when any robust-checked
+        // leader (even one blocked from ordinary promotion by an older draw's
+        // tiebreaker) or newly re-baselined champion meets both >= 75% primary
+        // exits and earlier-tier review retention, confirm >= 75% (6/8)
+        // worse-door exits on a pure primary-tier exam before advancing.
         let max_tier = (config.task.tier_count() - 1) as u8;
-        let grad_threshold = (config.cases_per_generation * 3).div_ceil(4) as u32;
         let exam_threshold = (GRADUATION_EXAM_CASES * 3).div_ceil(4) as u32;
-        let exam_candidate = if let Some(check) = &robust
-            && check.fitness.worse.exits >= grad_threshold
-        {
-            Some((
-                population[leader].clone(),
-                check.genome.clone(),
-                check.fitness,
-                generation,
-            ))
-        } else if eval_changed && champion.fitness.worse.exits >= grad_threshold {
-            let champ_genome = if champion.genome == population[leader].id() {
-                population[leader].clone()
+        let exam_candidate = if let Some(tier) = active_tier {
+            if let Some(check) = &robust
+                && meets_curriculum_grad_threshold(
+                    check.fitness,
+                    config.task,
+                    tier,
+                    config.cases_per_generation,
+                )
+            {
+                Some((
+                    population[leader].clone(),
+                    check.genome.clone(),
+                    check.fitness,
+                    generation,
+                ))
+            } else if eval_changed
+                && meets_curriculum_grad_threshold(
+                    champion.fitness,
+                    config.task,
+                    tier,
+                    config.cases_per_generation,
+                )
+            {
+                let champ_genome = if champion.genome == population[leader].id() {
+                    population[leader].clone()
+                } else {
+                    Arc::new(store::load_genome(&self.dir, &champion.genome)?)
+                };
+                Some((
+                    champ_genome,
+                    champion.genome.clone(),
+                    champion.fitness,
+                    champion.generation,
+                ))
             } else {
-                Arc::new(store::load_genome(&self.dir, &champion.genome)?)
-            };
-            Some((
-                champ_genome,
-                champion.genome.clone(),
-                champion.fitness,
-                champion.generation,
-            ))
+                None
+            }
         } else {
             None
         };
@@ -1848,12 +1926,18 @@ impl Trainer {
         }
 
         // Pin the validated robust champion inside its home island so noisy
-        // single-generation draws never evict the best known policy.
+        // single-generation draws never evict the best known policy, while
+        // keeping the exploratory wild island (last island when >= 2) un-pinned.
+        let pin_limit = if num_islands >= 2 {
+            num_islands - 1
+        } else {
+            num_islands
+        };
         let target_champion_island =
             if robust.as_ref().is_some_and(|check| check.promoted) || promoted_on_graduation {
-                leader_island.min(num_islands - 1)
+                leader_island.min(pin_limit - 1)
             } else {
-                self.state.champion_island.min(num_islands - 1)
+                self.state.champion_island.min(pin_limit - 1)
             };
         let (champion_island, champion_pinned) = if let Some(isl) = island_survivors
             .iter()
@@ -1877,8 +1961,19 @@ impl Trainer {
         };
 
         // Periodic rotating ring migration shares island leaders without
-        // overwriting any island's local leader or the pinned champion.
-        let migrated = selection::migrate_ring(&mut island_survivors, generation, &champion.genome);
+        // overwriting any island's local leader, the pinned champion, or
+        // the exploratory wild island while stagnating.
+        let protect_wild = if phase.phase() == Phase::Normal {
+            None
+        } else {
+            wild_island(num_islands)
+        };
+        let migrated = selection::migrate_ring(
+            &mut island_survivors,
+            generation,
+            &champion.genome,
+            protect_wild,
+        );
 
         let mut survivors = Vec::with_capacity(config.population);
         let mut survivor_fitness = Vec::with_capacity(config.population);
@@ -1979,13 +2074,24 @@ impl Trainer {
         store::save_population(&self.dir, &[survivors.as_slice(), &replayed].concat())?;
         let behavior = summarize_generation_behavior(results.iter().map(|r| &r.visit));
         let elapsed_seconds = start.elapsed().as_secs_f64();
+        let door_exit_visits = if let Some(tier) = active_tier {
+            let primary_slots = creature_task::curriculum_primary_slots_for_task(
+                config.task,
+                tier,
+                config.cases_per_generation,
+            );
+            let split = (primary_slots * 2).min(leader_visits.len());
+            &leader_visits[..split]
+        } else {
+            leader_visits
+        };
         let record = Generation {
             report: GenerationSummary {
                 run_id: self.state.run_id.clone(),
                 generation,
                 config: config.clone(),
                 best_terms: fitness[leader].worse.terms(),
-                door_exits: exits_by_entrance(leader_visits.iter().map(|r| &r.visit)),
+                door_exits: exits_by_entrance(door_exit_visits.iter().map(|r| &r.visit)),
                 robust,
                 champion,
                 mutation,
@@ -2107,10 +2213,23 @@ impl Trainer {
         // leaders that hit the same exit threshold run a robust check so a lucky
         // tiebreaker cannot permanently block curriculum graduation.
         let max_tier = (config.task.tier_count() - 1) as u8;
-        let grad_threshold = (config.cases_per_generation * 3).div_ceil(4) as u32;
-        let grad_retry_eligible = active_tier.is_some_and(|t| t < max_tier)
-            && benchmark.is_some_and(|best| best.worse.exits >= grad_threshold)
-            && fitness.worse.exits >= grad_threshold;
+        let grad_retry_eligible = active_tier.is_some_and(|t| {
+            t < max_tier
+                && benchmark.is_some_and(|best| {
+                    meets_curriculum_grad_threshold(
+                        best,
+                        config.task,
+                        t,
+                        config.cases_per_generation,
+                    )
+                })
+                && meets_curriculum_grad_threshold(
+                    fitness,
+                    config.task,
+                    t,
+                    config.cases_per_generation,
+                )
+        });
         if benchmark.is_some_and(|best| fitness <= best) && !grad_retry_eligible {
             return Ok((None, 0));
         }
@@ -2164,7 +2283,9 @@ impl Trainer {
             .collect::<Result<Vec<_>, _>>()?;
         let samples: Vec<Fitness> = visits
             .chunks(cases.len() / ROBUST_SAMPLES)
-            .map(merged)
+            .map(|chunk| {
+                merged_for_tier(chunk, config.task, active_tier, config.cases_per_generation)
+            })
             .collect();
         let median = selection::median(&samples);
         let promoted = benchmark.is_none_or(|best| median > best);
@@ -2232,7 +2353,9 @@ impl Trainer {
             .collect::<Result<Vec<_>, _>>()?;
         let samples: Vec<Fitness> = visits
             .chunks(cases.len() / ROBUST_SAMPLES)
-            .map(merged)
+            .map(|chunk| {
+                merged_for_tier(chunk, config.task, target_tier, config.cases_per_generation)
+            })
             .collect();
         let preferred = primary_tier_pattern(config.task, target_tier);
         let best_case = visits
@@ -2463,8 +2586,21 @@ impl Trainer {
                 }
             }
             let mut nes_pos = 0usize;
+            let is_wild_stuck = config.adaptive_mutation
+                && phase_now == Phase::Stuck
+                && wild_island(num_islands) == Some(island_idx);
             for child_idx in c_range.clone() {
-                let arm = arm_plan[child_idx];
+                let mut arm = arm_plan[child_idx];
+                if is_wild_stuck && arm == MutationArm::Fine {
+                    const WILD_ESCAPE_ARMS: [MutationArm; 4] = [
+                        MutationArm::Explore,
+                        MutationArm::Layer,
+                        MutationArm::Unit,
+                        MutationArm::Head,
+                    ];
+                    arm = WILD_ESCAPE_ARMS
+                        [(generation as usize + child_idx) % WILD_ESCAPE_ARMS.len()];
+                }
                 if arm == MutationArm::Nes {
                     let (expected_slot, genome) = &nes_bred[nes_pos];
                     debug_assert_eq!(*expected_slot, child_idx);

@@ -121,11 +121,15 @@ impl PlanetaryWaterConfig {
 }
 
 /// Global volume conservation and transfer counters across all planets and
-/// flying ballistic droplets.
+/// flying ballistic droplets, including vapor and condensed water.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct PlanetaryWaterLedger {
     pub planet_volume: f64,
     pub droplet_volume: f64,
+    pub vapor_volume: f64,
+    pub cloud_volume: f64,
+    /// Cumulative transfer from clouds into droplets, already in the total.
+    pub rainfall: f64,
     pub total_volume: f64,
     pub added: f64,
     pub removed: f64,
@@ -306,6 +310,134 @@ impl PlanetaryWaterWorld {
         }
         self.refresh_ledger();
         Ok(())
+    }
+
+    /// Transfer surface liquid into this planet's vapor reserve. The host
+    /// supplies a radial drop (m) per wet column and a total capacity (m²).
+    /// Nonpositive or nonfinite drops leave the column alone. Neither hull
+    /// displacement nor water in flight can be transferred.
+    pub fn evaporate(
+        &mut self,
+        planet: usize,
+        capacity: f64,
+        mut drop_m: impl FnMut(&PolarPlanet, usize) -> f64,
+    ) -> Result<f64, PlanetaryWaterError> {
+        if !capacity.is_finite() || !(0.0..=MAX_AMOUNT).contains(&capacity) {
+            return Err(PlanetaryWaterError::InvalidAmount);
+        }
+        let pool = self
+            .planets
+            .get_mut(planet)
+            .ok_or(PlanetaryWaterError::InvalidIndex)?;
+        let room = capacity - pool.vapor;
+        let mut moved = 0.;
+        for col in 0..pool.columns() {
+            if room <= moved {
+                break;
+            }
+            let liquid = pool.volume[col];
+            if liquid <= 0. {
+                continue;
+            }
+            let drop = drop_m(pool, col);
+            if !drop.is_finite() || drop <= 0. {
+                continue;
+            }
+            let surface = pool.surface_radius_at(col);
+            let amount = if drop >= surface - pool.bed_radius[col] {
+                liquid
+            } else {
+                annular_volume(surface - drop, surface, pool.dtheta()).min(liquid)
+            };
+            pool.volume[col] -= amount.min(room - moved);
+            moved += liquid - pool.volume[col];
+        }
+        if moved > 0. {
+            pool.vapor += moved;
+            self.refresh_ledger();
+        }
+        Ok(moved)
+    }
+
+    /// Condense up to `amount` m² on the source planet without adding water.
+    pub fn condense(&mut self, planet: usize, amount: f64) -> Result<f64, PlanetaryWaterError> {
+        if !amount.is_finite() || !(0.0..=MAX_AMOUNT).contains(&amount) {
+            return Err(PlanetaryWaterError::InvalidAmount);
+        }
+        let pool = self
+            .planets
+            .get_mut(planet)
+            .ok_or(PlanetaryWaterError::InvalidIndex)?;
+        let moved = pool.vapor.min(amount);
+        pool.vapor -= moved;
+        pool.cloud += moved;
+        self.ledger.vapor_volume -= moved;
+        self.ledger.cloud_volume += moved;
+        Ok(moved)
+    }
+
+    /// Release one co-rotating parcel at a planet-local angle. A full
+    /// droplet pool leaves this water in the cloud for a later step.
+    pub fn rain(
+        &mut self,
+        planet: usize,
+        local_angle: f64,
+        radius: f64,
+        amount: f64,
+    ) -> Result<f64, PlanetaryWaterError> {
+        if !amount.is_finite()
+            || !(0.0..=MAX_AMOUNT).contains(&amount)
+            || !local_angle.is_finite()
+            || !radius.is_finite()
+            || radius <= 0.
+        {
+            return Err(PlanetaryWaterError::InvalidAmount);
+        }
+        let count = self.planets.len();
+        let pool = self
+            .planets
+            .get_mut(planet)
+            .ok_or(PlanetaryWaterError::InvalidIndex)?;
+        let volume = pool.cloud.min(amount);
+        if volume <= 0.
+            || self.droplets.len() >= self.config.max_droplets
+            || radius <= pool.surface_radius_at(pool.angle_to_column(local_angle))
+        {
+            return Ok(0.);
+        }
+        let position = pool.pose.world_point(radius, local_angle);
+        let velocity = pool.pose.surface_velocity(radius, local_angle);
+        if !position.x.is_finite()
+            || !position.y.is_finite()
+            || !velocity.x.is_finite()
+            || !velocity.y.is_finite()
+        {
+            return Err(PlanetaryWaterError::InvalidAmount);
+        }
+        let drop = PlanetaryDroplet {
+            position,
+            velocity,
+            volume,
+            age: 0.,
+            source_planet: Some(planet),
+            from_cloud: true,
+            launch_grace: 0.,
+        };
+        if !droplets::push_local_or_fair(
+            &mut self.droplets,
+            &mut self.droplet_grid,
+            self.config.max_droplets,
+            count,
+            drop,
+            &mut self.ledger,
+        ) {
+            return Ok(0.);
+        }
+        pool.cloud -= volume;
+        self.ledger.cloud_volume -= volume;
+        self.ledger.droplet_volume += volume;
+        self.ledger.rainfall += volume;
+        Ok(volume)
     }
 
     /// Adds unit-depth liquid volume (m²) directly to one angular column.
@@ -512,6 +644,7 @@ impl PlanetaryWaterWorld {
             volume,
             age: 0.0,
             source_planet,
+            from_cloud: false,
             launch_grace: if source_planet.is_some() { 0.08 } else { 0.0 },
         };
         let inserted = droplets::push_mandatory(
@@ -803,7 +936,10 @@ impl PlanetaryWaterWorld {
         let droplet_volume: f64 = self.droplets.iter().map(|d| d.volume).sum();
         self.ledger.planet_volume = planet_volume;
         self.ledger.droplet_volume = droplet_volume;
-        self.ledger.total_volume = planet_volume + droplet_volume;
+        self.ledger.vapor_volume = self.planets.iter().map(PolarPlanet::vapor_volume).sum();
+        self.ledger.cloud_volume = self.planets.iter().map(PolarPlanet::cloud_volume).sum();
+        self.ledger.total_volume =
+            planet_volume + droplet_volume + self.ledger.vapor_volume + self.ledger.cloud_volume;
     }
 }
 
