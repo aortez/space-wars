@@ -4914,6 +4914,7 @@ fn bubble_bobble_review_regressions_b2_b3_b4_n2_n4_and_short_ram() {
                 smb2_controls: Vec::new(),
                 bb_controls: vec![BubbleBobbleControls::default(); expected],
                 bb_p2_controls: p2,
+                smb3_controls: Vec::new(),
                 behavior: None,
             }
         };
@@ -4943,5 +4944,783 @@ fn bubble_bobble_review_regressions_b2_b3_b4_n2_n4_and_short_ram() {
             make_visit(case_2p, Vec::new()).validate_replay().is_err(),
             "N4: 2P visit missing bb_p2_controls must fail validation"
         );
+    }
+}
+
+#[test]
+fn smb3_curriculum_stages_and_controls_validate_cleanly() {
+    use super::smb3::{
+        self, SMB3_STAGES, controls_to_buttons, read_smb3_tile, stage_sequence_for_case,
+        start_stage_spec,
+    };
+    use engine_common::{
+        CoursePattern, CreatureTask, NesSmb3CoursePattern, brain_controls::Smb3Controls,
+    };
+    use engine_nes::ControllerButtons;
+
+    assert_eq!(SMB3_STAGES.len(), 90);
+    for world in 0..8_u8 {
+        let count = SMB3_STAGES.iter().filter(|s| s.world == world).count();
+        assert!(
+            count >= 8,
+            "world {} has too few stages ({count})",
+            world + 1
+        );
+    }
+    for stage in SMB3_STAGES {
+        assert_eq!(stage.x & 0x0f, 0, "stage {} X unaligned", stage.label);
+        assert_eq!(stage.y & 0x0f, 0, "stage {} Y unaligned", stage.label);
+    }
+
+    assert_eq!(CreatureTask::NesSmb3.tier_count(), 10);
+    for (idx, pattern) in NesSmb3CoursePattern::CURRICULUM.iter().enumerate() {
+        assert_eq!(pattern.tier() as usize, idx);
+        assert_eq!(NesSmb3CoursePattern::from_tier(idx as u8), Some(*pattern));
+        assert_eq!(
+            CoursePattern::parse_slug(pattern.slug()),
+            Some(CoursePattern::NesSmb3(*pattern))
+        );
+        let route = stage_sequence_for_case(*pattern, 123);
+        assert_eq!(route.len(), usize::from(pattern.stages_to_clear()));
+        let start = start_stage_spec(*pattern, 123);
+        assert_eq!(start, SMB3_STAGES[route[0]]);
+    }
+    let full_route = stage_sequence_for_case(NesSmb3CoursePattern::Smb3FullGame, 1);
+    assert_eq!(SMB3_STAGES[full_route[0]].label, "1-1");
+    assert_eq!(SMB3_STAGES[*full_route.last().unwrap()].label, "8-Bowser");
+
+    let btns = controls_to_buttons(Smb3Controls {
+        move_x_milli: 800,
+        move_y_milli: -600,
+        jump: true,
+        action: true,
+    });
+    assert_eq!(
+        btns,
+        ControllerButtons::RIGHT
+            | ControllerButtons::DOWN
+            | ControllerButtons::A
+            | ControllerButtons::B
+    );
+    let up_left = controls_to_buttons(Smb3Controls {
+        move_x_milli: -500,
+        move_y_milli: 500,
+        jump: false,
+        action: false,
+    });
+    assert_eq!(up_left, ControllerButtons::LEFT | ControllerButtons::UP);
+
+    let mut ram = [0_u8; 0x800];
+    let mut prg_ram = [0_u8; 0x2000];
+    prg_ram[2 * 0x1b0 + 20 * 16 + 5] = 0x40; // Coin
+    prg_ram[2 * 0x1b0 + 21 * 16 + 5] = 0x67; // Brick
+    assert_eq!(read_smb3_tile(&ram, &prg_ram, 37, 20), 0x40);
+    assert_eq!(read_smb3_tile(&ram, &prg_ram, 37, 21), 0x67);
+    ram[0x0567] = 64; // P-switch active
+    assert_eq!(read_smb3_tile(&ram, &prg_ram, 37, 20), 0x67);
+    assert_eq!(read_smb3_tile(&ram, &prg_ram, 37, 21), 0x40);
+
+    ram[0x0567] = 0;
+    ram[0x03ef] = 1; // Vertical level
+    prg_ram[3 * 0x0f0 + 4 * 16 + 7] = 0x99;
+    assert_eq!(read_smb3_tile(&ram, &prg_ram, 7, 49), 0x99);
+
+    // B4: Boss IDs and per-boss health/damage decoding (never Bowser $0669 animation byte).
+    assert!(smb3::is_boss_object(0x0e)); // Koopalings
+    assert!(smb3::is_boss_object(0x18)); // Bowser
+    assert!(smb3::is_boss_object(0x4b)); // Boom Boom (ground)
+    assert!(smb3::is_boss_object(0x4c)); // Boom Boom (winged)
+    assert!(!smb3::is_boss_object(0x34));
+    assert!(!smb3::is_boss_object(0xb8));
+
+    let mut boss_ram = [0_u8; 0x800];
+    let mut boss_wram = [0_u8; 0x2000];
+    // Bowser starts at $7CF6 = 0x22; cycling $0669 animation pose 0..8 earns 0 hits!
+    boss_wram[0x1cf6 + 3] = 0x22;
+    for anim in 0..=8_u8 {
+        boss_ram[0x0669 + 3] = anim;
+        let (hits, hp) = smb3::boss_damage_and_hp(0x18, 3, &boss_ram, &boss_wram);
+        assert_eq!(hits, 0, "Bowser animation pose {anim} must earn 0 hits");
+        assert!((hp - 1.0).abs() < 1e-5);
+    }
+    // Real fireball hits on Bowser decrement $7CF6:
+    boss_wram[0x1cf6 + 3] = 0x11; // 17/34 HP remaining
+    let (bhits, bhp) = smb3::boss_damage_and_hp(0x18, 3, &boss_ram, &boss_wram);
+    assert!(bhits > 0 && bhp < 0.55);
+
+    // Boom Boom ($4B): starts $9A = 2, $7CF6 = 0x25 -> 0 hits; 2 stomps ($9A = 4) -> 2 hits, 1/3 HP.
+    boss_ram[0x009a + 4] = 2;
+    boss_wram[0x1cf6 + 4] = 0x25;
+    assert_eq!(
+        smb3::boss_damage_and_hp(0x4b, 4, &boss_ram, &boss_wram),
+        (0, 1.0)
+    );
+    boss_ram[0x009a + 4] = 4;
+    let (bb_hits, bb_hp) = smb3::boss_damage_and_hp(0x4b, 4, &boss_ram, &boss_wram);
+    assert_eq!(bb_hits, 2);
+    assert!((bb_hp - (1.0 / 3.0)).abs() < 1e-4);
+
+    // Koopaling ($0E): starts $7F = 0, $7CF6 = 10 -> 0 hits; 2 stomps ($7F = 2) -> 2 hits, 1/3 HP.
+    boss_ram[0x007f + 2] = 0;
+    boss_wram[0x1cf6 + 2] = 10;
+    assert_eq!(
+        smb3::boss_damage_and_hp(0x0e, 2, &boss_ram, &boss_wram),
+        (0, 1.0)
+    );
+    boss_ram[0x007f + 2] = 2;
+    let (k_hits, k_hp) = smb3::boss_damage_and_hp(0x0e, 2, &boss_ram, &boss_wram);
+    assert_eq!(k_hits, 2);
+    assert!((k_hp - (1.0 / 3.0)).abs() < 1e-4);
+
+    // Q2: Packed smb3_controls replay serialization & validation error paths.
+    {
+        use crate::duck_recipe::{Score, Visit};
+        use engine_common::ClockDuckOutcome;
+        use scenario_clock::duck_training::DuckProgress;
+
+        let case = crate::creature_task::CreatureCase::NesSmb3(super::NesSmb3Case::seeded(
+            7,
+            NesSmb3CoursePattern::Smb3_1_1,
+            false,
+        ));
+        let expected = 4_u64.div_ceil(u64::from(spacewars_ai::c3::DECISION_TICKS)) as usize;
+        let valid_visit = Visit {
+            case,
+            reference: None,
+            progress: DuckProgress {
+                tick: 4,
+                outcome: Some(ClockDuckOutcome::Fell),
+                ..Default::default()
+            },
+            score: Score::of_for_case(
+                DuckProgress {
+                    tick: 4,
+                    outcome: Some(ClockDuckOutcome::Fell),
+                    ..Default::default()
+                },
+                case,
+            ),
+            invalid_decisions: 0,
+            decision_ticks: spacewars_ai::c3::DECISION_TICKS,
+            controls: Vec::new(),
+            crow_controls: Vec::new(),
+            tank_controls: Vec::new(),
+            enemy_tank_controls: Vec::new(),
+            spaceling_controls: Vec::new(),
+            ship_controls: Vec::new(),
+            enemy_ship_controls: Vec::new(),
+            contra_controls: Vec::new(),
+            smb2_controls: Vec::new(),
+            bb_controls: Vec::new(),
+            bb_p2_controls: Vec::new(),
+            smb3_controls: vec![
+                Smb3Controls {
+                    move_x_milli: 1000,
+                    move_y_milli: -500,
+                    jump: true,
+                    action: true,
+                };
+                expected
+            ],
+            behavior: None,
+        };
+        valid_visit.validate_replay().unwrap();
+        let json = serde_json::to_string(&valid_visit).unwrap();
+        let decoded: Visit = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.smb3_controls, valid_visit.smb3_controls);
+
+        // Trace-length mismatch must fail.
+        let mut short = valid_visit.clone();
+        short.smb3_controls.pop();
+        assert!(short.validate_replay().is_err());
+
+        // Foreign control channel populated must fail.
+        let mut foreign = valid_visit.clone();
+        foreign.bb_controls.push(Default::default());
+        assert!(foreign.validate_replay().is_err());
+
+        // Malformed packed payload (non-multiple-of-5 bytes and invalid flag bits) must fail deserialize.
+        let mut bad_len: serde_json::Value = serde_json::from_str(&json).unwrap();
+        bad_len["smb3_controls"] = serde_json::json!("AAAA"); // 3 bytes
+        assert!(serde_json::from_value::<Visit>(bad_len).is_err());
+
+        let mut bad_flags: serde_json::Value = serde_json::from_str(&json).unwrap();
+        // 5 bytes: [0, 0, 0, 0, 0x04] -> bit 2 invalid!
+        bad_flags["smb3_controls"] = serde_json::json!("AAAAAAQ=");
+        assert!(serde_json::from_value::<Visit>(bad_flags).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires external user-supplied US NTSC Super Mario Bros. 3 ROM"]
+fn real_rom_smb3_all_90_stages_boot_and_trainer_roundtrip() {
+    use super::{
+        NesGameAdapter, NesSmb3Case,
+        smb3::{self, SMB3_STAGES, Smb3Adapter, is_smb3_gameplay_active, matches_stage_identity},
+    };
+    use crate::{
+        creature_task::EpisodeDriver,
+        trainer::{Trainer, TrainerConfig},
+    };
+    use engine_common::{CoursePattern, CreatureTask, NesSmb3CoursePattern};
+    use engine_nes::{AudioOutput, MachineConfig, NesMachine, VideoOutput};
+    use engine_rapier::world::polar::policy::ObjectKind;
+    use spacewars_ai::c3::{C3Genome, C3State, CreatureObservation};
+
+    let image = smb3::resolve_rom().expect("local US NTSC SMB3 ROM");
+    assert!(smb3::is_smb3_cartridge(&image, None));
+
+    // N1: Verify bank-local $A120 stomp immunity against real PRG-ROM bytes.
+    let prg = image.prg_rom();
+    assert!(
+        !smb3::object_is_unstompable(0x72, prg),
+        "Goomba must be stompable"
+    );
+    assert!(
+        !smb3::object_is_unstompable(0x70, prg),
+        "Buzzy Beetle must be stompable"
+    );
+    assert!(
+        smb3::object_is_unstompable(0x71, prg),
+        "Spiny must be unstompable"
+    );
+    assert!(
+        smb3::object_is_unstompable(0xa6, prg),
+        "Pipe Piranha Plant must be unstompable"
+    );
+
+    // B1 + Q1: All 90 stages x BOTH timing variants (180 boots) must hit exact expected
+    // (world, tileset, lay_ptr) identity, start Small Mario naturally, and produce finite obs.
+    let mut obs = CreatureObservation::default();
+    for variant in [0_u8, 1_u8] {
+        for (idx, stage) in SMB3_STAGES.iter().enumerate() {
+            let mut machine = NesMachine::power_on(
+                (*image).clone(),
+                MachineConfig {
+                    video: VideoOutput::Disabled,
+                    audio: AudioOutput::Disabled,
+                    ..MachineConfig::default()
+                },
+            );
+            let mut adapter = Smb3Adapter::new(NesSmb3CoursePattern::Smb3_1_1, 1);
+            adapter.set_test_route(vec![idx]);
+            adapter
+                .boot_to_gameplay(&mut machine, 1, variant)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "stage [{idx}] {} (v={variant}) failed to boot: {e}",
+                        stage.label
+                    )
+                });
+            assert!(
+                is_smb3_gameplay_active(&machine),
+                "stage [{idx}] {} (v={variant}) should be in active gameplay",
+                stage.label
+            );
+            assert!(
+                matches_stage_identity(&machine, *stage),
+                "stage [{idx}] {} (v={variant}) landed on wrong stage identity (world={}, ts=0x{:02x}, lay=0x{:04x})",
+                stage.label,
+                machine.bus().ram()[0x0727] + 1,
+                machine.bus().ram()[0x070a],
+                u16::from(machine.bus().ram()[0x0065])
+                    | (u16::from(machine.bus().ram()[0x0066]) << 8),
+            );
+            smb3::build_smb3_observation(&machine, Default::default(), &mut obs)
+                .unwrap_or_else(|e| panic!("stage [{idx}] {} obs failed: {e}", stage.label));
+            assert!(
+                obs.self_goal.iter().all(|v| v.is_finite())
+                    && obs.smb3_extras.iter().all(|v| v.is_finite()),
+                "stage [{idx}] {} produced non-finite observation",
+                stage.label
+            );
+            assert_eq!(
+                machine.bus().ram()[0x00ed],
+                0,
+                "stage [{idx}] {} should start Small Mario naturally",
+                stage.label
+            );
+            // N2: 4-1 (idx 29) opening must NOT point goal backward to (0,0) via World 4 helper $47.
+            if idx == 29 && variant == 0 {
+                assert!(
+                    obs.self_goal[0] > 0.0,
+                    "4-1 goal vector must point forward (+x), not to W4 helper $47 at (0,0); got {:?}",
+                    &obs.self_goal[..2]
+                );
+                assert!(
+                    !obs.objects
+                        .iter()
+                        .any(|r| r[0] > 0.5 && r[ObjectKind::ClockExit as usize] > 0.5),
+                    "4-1 opening must not expose $47 as ClockExit"
+                );
+            }
+        }
+    }
+
+    let mut ep = NesEpisode::new_smb3_with_rom(
+        NesSmb3Case::seeded(1, NesSmb3CoursePattern::Smb3_1_1, false),
+        EpisodeDriver::Scripted,
+        VideoOutput::Enabled,
+        Arc::clone(&image),
+    )
+    .expect("1-1 display episode");
+    assert!(ep.native_video_frame().is_some());
+    for _ in 0..360 {
+        let p = ep.step_action(ep.adapter.default_action());
+        if p.outcome.is_some() {
+            break;
+        }
+    }
+    assert!(
+        ep.progress().cleared > 0 || ep.progress().crossing_milli > 200,
+        "scripted Mario should advance on 1-1, got {:?}",
+        ep.progress()
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = TrainerConfig::nes_smb3(None);
+    cfg.population = 4;
+    cfg.islands = 2;
+    cfg.cases_per_generation = 1;
+    cfg.generations = 2;
+    cfg.workers = 1;
+    cfg.case_mix = vec![CoursePattern::NesSmb3(NesSmb3CoursePattern::Smb3_1_1)];
+    smb3::register_rom_image(Arc::clone(&image));
+    let mut trainer = Trainer::new(cfg, dir.path().to_path_buf()).expect("start SMB3 trainer");
+    let g1 = trainer.run_generation().expect("gen 1");
+    assert_eq!(g1.summary().generation, 1);
+    assert!(g1.summary().config.rom_identity.is_some());
+    assert_eq!(g1.best.case.task(), CreatureTask::NesSmb3);
+    g1.best.validate_replay().unwrap();
+    let champ = Trainer::read_champion(dir.path()).expect("read champion");
+    let mut state = C3State::default();
+    let out = champ.infer(&obs, &mut state).expect("SMB3 champion infer");
+    assert!(out.iter().all(|v| v.is_finite()));
+    drop(trainer);
+    let mut resumed = Trainer::resume(dir.path().to_path_buf()).expect("resume SMB3 trainer");
+    let g2 = resumed.run_generation().expect("gen 2");
+    assert_eq!(g2.summary().generation, 2);
+    g2.best.validate_replay().unwrap();
+    let _ = C3Genome::from_json(&champ.to_json().unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires external user-supplied US NTSC Super Mario Bros. 3 ROM"]
+fn real_rom_smb3_transitions_powerups_and_phase_divergence() {
+    use super::{
+        NesGameAdapter, NesSmb3Case,
+        smb3::{self, SMB3_STAGES, Smb3Adapter, is_smb3_gameplay_active, matches_stage_identity},
+    };
+    use crate::creature_task::EpisodeDriver;
+    use engine_common::{ClockDuckOutcome, CoursePattern, CreatureTask, NesSmb3CoursePattern};
+    use engine_nes::{
+        AudioOutput, ControllerButtons, FrameInput, MachineConfig, NesMachine, VideoOutput,
+    };
+    use engine_rapier::world::polar::policy::ObjectKind;
+    use spacewars_ai::c3::{C3Genome, CreatureObservation};
+
+    let image = smb3::resolve_rom().expect("local US NTSC SMB3 ROM");
+
+    // 1. Phase A vs Phase B boot divergence (variant 0 vs variant 1).
+    let mut m0 = NesMachine::power_on(
+        (*image).clone(),
+        MachineConfig {
+            video: VideoOutput::Disabled,
+            audio: AudioOutput::Disabled,
+            ..MachineConfig::default()
+        },
+    );
+    let mut m1 = NesMachine::power_on(
+        (*image).clone(),
+        MachineConfig {
+            video: VideoOutput::Disabled,
+            audio: AudioOutput::Disabled,
+            ..MachineConfig::default()
+        },
+    );
+    let a0 = Smb3Adapter::new(NesSmb3CoursePattern::Smb3_1_1, 1);
+    a0.boot_to_gameplay(&mut m0, 1, 0).unwrap();
+    a0.boot_to_gameplay(&mut m1, 1, 1).unwrap();
+    assert_ne!(
+        m0.bus().ram(),
+        m1.bus().ram(),
+        "Phase A (variant=0) and Phase B (variant=1) must diverge in post-boot timing/RNG state"
+    );
+
+    // 2. Live 1-1 scripted run must see real Goomba/Koopa hazards, solid terrain, and SpecialObj velocity (N3).
+    let mut ep_1_1 = NesEpisode::new_smb3_with_rom(
+        NesSmb3Case::seeded(1, NesSmb3CoursePattern::Smb3_1_1, false),
+        EpisodeDriver::Scripted,
+        VideoOutput::Disabled,
+        Arc::clone(&image),
+    )
+    .unwrap();
+    let mut obs = CreatureObservation::default();
+    // N3: Inject a moving SpecialObj 0x05 projectile, a harmless 0x06 bubble, and a 0x10 Magic Wand.
+    {
+        let cam_lo = ep_1_1.machine().bus().ram()[0x00fd];
+        let px_lo = ep_1_1.machine().bus().ram()[0x0090];
+        let py_hi = ep_1_1.machine().bus().ram()[0x0087];
+        let py_lo = ep_1_1.machine().bus().ram()[0x00a2];
+        let cart = ep_1_1.machine_mut().bus_mut().cartridge_mut();
+        cart.cpu_write(0x7fc6, 0x05); // slot 0: enemy projectile
+        cart.cpu_write(0x7fd5, py_hi);
+        cart.cpu_write(0x7fc7, 0x06); // slot 1: harmless bubble
+        cart.cpu_write(0x7fd6, py_hi);
+        cart.cpu_write(0x7fc8, 0x10); // slot 2: Airship Magic Wand (ClockExit)
+        cart.cpu_write(0x7fd7, py_hi);
+        let ram = ep_1_1.machine_mut().bus_mut().ram_mut();
+        ram[0x05c9] = px_lo.wrapping_add(32).max(cam_lo.wrapping_add(16));
+        ram[0x05bf] = py_lo;
+        ram[0x05dd] = 16; // +60 px/s X velocity
+        ram[0x05d3] = (-8_i8) as u8; // +30 px/s Y-up velocity
+        ram[0x05ca] = px_lo.wrapping_add(24);
+        ram[0x05c0] = py_lo;
+        ram[0x05cb] = px_lo.wrapping_add(48);
+        ram[0x05c1] = py_lo;
+        smb3::build_smb3_observation(ep_1_1.machine(), Default::default(), &mut obs).unwrap();
+        let moving_sp = obs.objects.iter().find(|r| {
+            r[0] > 0.5
+                && r[ObjectKind::Sun as usize] > 0.5
+                && r[16] > 0.5
+                && (r[11].abs() > 1e-3 || r[12].abs() > 1e-3)
+        });
+        assert!(
+            moving_sp.is_some(),
+            "N3: SpecialObj 0x05 must carry non-zero velocity from $05DD/$05D3"
+        );
+        assert!(
+            obs.objects
+                .iter()
+                .any(|r| r[0] > 0.5 && r[ObjectKind::ClockExit as usize] > 0.5),
+            "N3/N2: SpecialObj 0x10 (Magic Wand) must be exposed as ClockExit"
+        );
+        // Clean up injected SpecialObj slots before running scripted 1-1.
+        let cart = ep_1_1.machine_mut().bus_mut().cartridge_mut();
+        cart.cpu_write(0x7fc6, 0);
+        cart.cpu_write(0x7fc7, 0);
+        cart.cpu_write(0x7fc8, 0);
+    }
+
+    let mut saw_terrain = false;
+    let mut saw_hazard = false;
+    for _ in 0..360 {
+        if ep_1_1.controls_active() {
+            smb3::build_smb3_observation(ep_1_1.machine(), Default::default(), &mut obs).unwrap();
+            if obs.geometry.cells.iter().any(|c| c[1] > 0.0) {
+                saw_terrain = true;
+            }
+            if obs
+                .objects
+                .iter()
+                .any(|r| r[0] > 0.5 && r[ObjectKind::Sun as usize] > 0.5 && r[16] > 0.5)
+            {
+                saw_hazard = true;
+            }
+        }
+        let p = ep_1_1.step_action(ep_1_1.adapter.default_action());
+        if p.outcome.is_some() {
+            break;
+        }
+    }
+    assert!(
+        saw_terrain,
+        "1-1 observation must encode solid terrain cells"
+    );
+    assert!(
+        saw_hazard,
+        "1-1 observation must encode active enemy hazards (Goomba/Koopa)"
+    );
+
+    // 3. Same-world transition (1-1 -> 1-2): natural suit propagation ($00ED only, NOT $0746),
+    //    exact 1-2 identity, and B5 inventory filter (Hammer 0x0B kept, Warp Whistle 0x0C stripped).
+    let mut ep_w1 = NesEpisode::new_smb3_with_rom(
+        NesSmb3Case::seeded(1, NesSmb3CoursePattern::Smb3World1, false),
+        EpisodeDriver::External,
+        VideoOutput::Disabled,
+        Arc::clone(&image),
+    )
+    .unwrap();
+    {
+        let cart = ep_w1.machine_mut().bus_mut().cartridge_mut();
+        cart.cpu_write(0x7d80, 0x0b); // Hammer (must survive!)
+        cart.cpu_write(0x7d81, 0x0c); // Warp Whistle (must be stripped!)
+        let ram = ep_w1.machine_mut().bus_mut().ram_mut();
+        ram[0x00ed] = 1; // Only set in-stage suit; SMB3's $8F38 must copy it to $0746 naturally!
+        ram[0x0746] = 0;
+        ram[0x0014] = 1; // Level_ExitToMap = 1
+        ram[0x0713] = 0; // Map_ReturnStatus = 0 (cleared)
+    }
+    let mut entered_1_2 = false;
+    for _ in 0..800 {
+        let p = ep_w1.step_action(ep_w1.adapter.default_action());
+        assert_eq!(
+            p.outcome, None,
+            "1-1 -> 1-2 clear transition must not end episode early"
+        );
+        if p.landings == 1
+            && ep_w1.controls_active()
+            && matches_stage_identity(ep_w1.machine(), SMB3_STAGES[1])
+        {
+            entered_1_2 = true;
+            break;
+        }
+    }
+    assert!(
+        entered_1_2,
+        "harness must auto-navigate World 1 Map from 1-1 into exact stage 1-2"
+    );
+    assert_eq!(
+        ep_w1.machine().bus().ram()[0x00ed],
+        1,
+        "naturally carried Super Mario suit ($00ED -> $0746 -> $00ED) must persist into 1-2"
+    );
+    assert_eq!(
+        ep_w1.machine().bus().cartridge().prg_ram()[0x7d80 - 0x6000],
+        0x0b,
+        "B5: Hammer (0x0B) must NOT be stripped from World Map inventory"
+    );
+    assert_eq!(
+        ep_w1.machine().bus().cartridge().prg_ram()[0x7d81 - 0x6000],
+        0,
+        "B5: Warp Whistle (0x0C) must be stripped from World Map inventory"
+    );
+
+    // 4. B2 Cross-world Airship -> next World transition (1-Airship -> 2-1) with exact stage identity
+    //    (ts=0x09, lay=0xD189, NOT 2-Airship 0x0A/0xD71C!) and natural Fire suit propagation.
+    let mut cross_machine = NesMachine::power_on(
+        (*image).clone(),
+        MachineConfig {
+            video: VideoOutput::Disabled,
+            audio: AudioOutput::Disabled,
+            ..MachineConfig::default()
+        },
+    );
+    let mut cross_adapter = Smb3Adapter::new(NesSmb3CoursePattern::Smb3FullGame, 1);
+    cross_adapter.set_test_route(vec![7, 8]); // 1-Airship -> 2-1
+    cross_adapter
+        .boot_to_gameplay(&mut cross_machine, 1, 0)
+        .unwrap();
+    cross_adapter.reset_episode_tracker(&cross_machine);
+    assert!(matches_stage_identity(&cross_machine, SMB3_STAGES[7]));
+    {
+        let ram = cross_machine.bus_mut().ram_mut();
+        ram[0x00ed] = 2; // Natural in-stage Fire Mario ($0746 left 0 to test native propagation!)
+        ram[0x0746] = 0;
+        ram[0x073c] = 1; // Map_EnterKingRoom set on Airship clear
+        ram[0x0014] = 1; // Level_ExitToMap = 1
+        ram[0x0713] = 0; // Cleared!
+    }
+    let mut entered_2_1 = false;
+    for tick in 1..=900_u64 {
+        let seq = 10_000_u64 + tick;
+        let btns = cross_adapter
+            .menu_override_buttons(&mut cross_machine, tick)
+            .unwrap_or(ControllerButtons::NONE);
+        cross_machine
+            .run_frame_with_input(FrameInput::new(seq, [btns, ControllerButtons::NONE]))
+            .unwrap();
+        let prog =
+            cross_adapter.update_after_step(&cross_machine, tick, cross_adapter.default_action());
+        assert_eq!(
+            prog.outcome,
+            None,
+            "1-Airship -> 2-1 transition must not fail (world={}, tileset=0x{:02x}, lay=0x{:04x}, map_op=0x{:02x})",
+            cross_machine.bus().ram()[0x0727] + 1,
+            cross_machine.bus().ram()[0x070a],
+            u16::from(cross_machine.bus().ram()[0x0065])
+                | (u16::from(cross_machine.bus().ram()[0x0066]) << 8),
+            cross_machine.bus().ram()[0x0729],
+        );
+        if prog.landings == 1 && is_smb3_gameplay_active(&cross_machine) {
+            assert!(
+                matches_stage_identity(&cross_machine, SMB3_STAGES[8]),
+                "B2: 1-Airship -> 2-1 must enter exact stage 2-1 (ts=0x09, lay=0xD189), \
+                 got world={}, ts=0x{:02x}, lay=0x{:04x}",
+                cross_machine.bus().ram()[0x0727] + 1,
+                cross_machine.bus().ram()[0x070a],
+                u16::from(cross_machine.bus().ram()[0x0065])
+                    | (u16::from(cross_machine.bus().ram()[0x0066]) << 8),
+            );
+            entered_2_1 = true;
+            break;
+        }
+    }
+    assert!(
+        entered_2_1,
+        "B2: harness must transition cleanly across World boundary 1-Airship -> 2-1"
+    );
+    assert_eq!(
+        cross_machine.bus().ram()[0x00ed],
+        2,
+        "naturally carried Fire Mario suit must survive 1-Airship -> 2-1 world switch"
+    );
+
+    // 5. B3: Repeated sub-area door cycling must NOT farm progress and must hit stall TimedOut.
+    {
+        let mut door_machine = NesMachine::power_on(
+            (*image).clone(),
+            MachineConfig {
+                video: VideoOutput::Disabled,
+                audio: AudioOutput::Disabled,
+                ..MachineConfig::default()
+            },
+        );
+        let mut door_adapter = Smb3Adapter::new(NesSmb3CoursePattern::Smb3_1_1, 1);
+        door_adapter.set_test_route(vec![35]); // 4-6 (giant/small door world)
+        door_adapter
+            .boot_to_gameplay(&mut door_machine, 1, 0)
+            .unwrap();
+        door_adapter.reset_episode_tracker(&door_machine);
+        let lay_a = (
+            door_machine.bus().ram()[0x0065],
+            door_machine.bus().ram()[0x0066],
+        );
+        let lay_b = (0xda_u8, 0xc1_u8); // second room $C1DA
+        let mut peak_after_first_loop = 0_u32;
+        let mut timed_out = false;
+        for tick in 1..=1_000_u64 {
+            let ram = door_machine.bus_mut().ram_mut();
+            // Alternate between room A and room B every 20 ticks, walking 16 px inside each room.
+            let in_b = ((tick / 20) & 1) == 1;
+            let (lo, hi) = if in_b { lay_b } else { lay_a };
+            ram[0x0065] = lo;
+            ram[0x0066] = hi;
+            let local_x = 40 + ((tick % 20) as u16) * 2;
+            ram[0x0075] = (local_x >> 8) as u8;
+            ram[0x0090] = local_x as u8;
+            let prog =
+                door_adapter.update_after_step(&door_machine, tick, door_adapter.default_action());
+            let total_seg = prog.crossings * 1000 + prog.crossing_milli;
+            if tick == 45 {
+                peak_after_first_loop = total_seg;
+            } else if tick > 45 {
+                assert_eq!(
+                    total_seg, peak_after_first_loop,
+                    "B3: revisiting rooms A/B after first loop must earn 0 new progress (tick={tick})"
+                );
+            }
+            if prog.outcome == Some(ClockDuckOutcome::TimedOut) {
+                timed_out = true;
+                break;
+            }
+        }
+        assert!(
+            timed_out,
+            "B3: door-loop cycling must terminate with TimedOut"
+        );
+    }
+
+    // 6. B4: Bowser entrance animation ($0669 cycling) must earn ZERO boss damage credit.
+    {
+        let mut bowser_machine = NesMachine::power_on(
+            (*image).clone(),
+            MachineConfig {
+                video: VideoOutput::Disabled,
+                audio: AudioOutput::Disabled,
+                ..MachineConfig::default()
+            },
+        );
+        let mut bowser_adapter = Smb3Adapter::new(NesSmb3CoursePattern::Smb3_1_1, 1);
+        bowser_adapter.set_test_route(vec![89]); // 8-Bowser
+        bowser_adapter
+            .boot_to_gameplay(&mut bowser_machine, 1, 0)
+            .unwrap();
+        bowser_adapter.reset_episode_tracker(&bowser_machine);
+        // Place an active Bowser (ID $18) in slot 3 with full PRG-RAM HP ($7CF6 = 0x22)
+        // and cycle $0669 animation states 0..=8 without damaging him.
+        bowser_machine
+            .bus_mut()
+            .cartridge_mut()
+            .cpu_write(0x7cf6 + 3, 0x22);
+        {
+            let ram = bowser_machine.bus_mut().ram_mut();
+            ram[0x0661 + 3] = 2; // active
+            ram[0x0671 + 3] = 0x18; // Bowser
+            ram[0x0076 + 3] = ram[0x0075];
+            ram[0x0091 + 3] = ram[0x0090].saturating_add(48);
+            ram[0x0088 + 3] = ram[0x0087];
+            ram[0x00a3 + 3] = ram[0x00a2];
+        }
+        let baseline =
+            bowser_adapter.update_after_step(&bowser_machine, 1, bowser_adapter.default_action());
+        for pose in 0..=8_u8 {
+            bowser_machine.bus_mut().ram_mut()[0x0669 + 3] = pose;
+            let p = bowser_adapter.update_after_step(
+                &bowser_machine,
+                2 + u64::from(pose),
+                bowser_adapter.default_action(),
+            );
+            assert_eq!(
+                (p.crossings, p.crossing_milli),
+                (baseline.crossings, baseline.crossing_milli),
+                "B4: Bowser $0669 animation pose {pose} must earn 0 progress"
+            );
+            smb3::build_smb3_observation(&bowser_machine, Default::default(), &mut obs).unwrap();
+            assert_eq!(obs.smb3_extras[14], 1.0, "Bowser must set boss_active=1");
+            assert!(
+                (obs.smb3_extras[15] - 1.0).abs() < 1e-4,
+                "Bowser full HP must report 1.0 during entrance pose {pose}, got {}",
+                obs.smb3_extras[15]
+            );
+        }
+    }
+
+    // 7. Q1: Strict 1-life enforcement even after collecting a 1-Up extra life.
+    {
+        let mut life_machine = NesMachine::power_on(
+            (*image).clone(),
+            MachineConfig {
+                video: VideoOutput::Disabled,
+                audio: AudioOutput::Disabled,
+                ..MachineConfig::default()
+            },
+        );
+        let mut life_adapter = Smb3Adapter::new(NesSmb3CoursePattern::Smb3_1_1, 1);
+        life_adapter
+            .boot_to_gameplay(&mut life_machine, 1, 0)
+            .unwrap();
+        life_adapter.reset_episode_tracker(&life_machine);
+        let start_lives = life_machine.bus().ram()[0x0736];
+        // Collect a 1-Up: lives increases by 1.
+        life_machine.bus_mut().ram_mut()[0x0736] = start_lives + 1;
+        assert_eq!(
+            life_adapter
+                .update_after_step(&life_machine, 1, life_adapter.default_action())
+                .outcome,
+            None
+        );
+        // Lose a life back down to start_lives -> must STILL end immediately with Fell!
+        life_machine.bus_mut().ram_mut()[0x0736] = start_lives;
+        assert_eq!(
+            life_adapter
+                .update_after_step(&life_machine, 2, life_adapter.default_action())
+                .outcome,
+            Some(ClockDuckOutcome::Fell),
+            "Q1: losing a life after collecting a 1-Up must still terminate visit with Fell"
+        );
+    }
+
+    // 8. B7: evaluate_held_out_for_task_with_rom uses the explicitly validated ROM across
+    //    candidate, scripted, and random suites without consulting fallback discovery.
+    {
+        let genome = C3Genome::random_for_binding(
+            42,
+            0,
+            engine_common::brain_controls::BrainBinding::smb3(),
+        );
+        let report = crate::duck_recipe::evaluate_held_out_for_task_with_rom(
+            CreatureTask::NesSmb3,
+            &genome,
+            7,
+            1,
+            Some(CoursePattern::NesSmb3(NesSmb3CoursePattern::Smb3_1_1)),
+            None,
+            Some(Arc::clone(&image)),
+        )
+        .expect("evaluate_held_out_for_task_with_rom with explicit validated ROM");
+        assert_eq!(report.candidate.episodes, 2);
+        assert_eq!(report.scripted.episodes, 2);
+        assert_eq!(report.random.episodes, 2);
     }
 }

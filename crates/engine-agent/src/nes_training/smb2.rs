@@ -1887,7 +1887,11 @@ impl NesGameAdapter for Smb2Adapter {
         }
     }
 
-    fn menu_override_buttons(&self, machine: &NesMachine, tick: u64) -> Option<ControllerButtons> {
+    fn menu_override_buttons(
+        &mut self,
+        machine: &mut NesMachine,
+        tick: u64,
+    ) -> Option<ControllerButtons> {
         let ram = machine.bus().ram();
         if Self::is_ram_gameplay_active(ram) || self.pattern.stages_to_clear() <= 1 {
             return None;

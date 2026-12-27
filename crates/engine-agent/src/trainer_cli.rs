@@ -438,6 +438,8 @@ pub(super) enum AnalyzeSuiteArg {
     NesSmb2,
     #[value(name = "nes-bubble-bobble")]
     NesBubbleBobble,
+    #[value(name = "nes-smb3")]
+    NesSmb3,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -458,6 +460,7 @@ pub(super) enum Recipe {
     NesContra,
     NesSmb2,
     NesBubbleBobble,
+    NesSmb3,
 }
 
 impl Recipe {
@@ -473,6 +476,7 @@ impl Recipe {
             Self::NesContra => CreatureTask::NesContra,
             Self::NesSmb2 => CreatureTask::NesSmb2,
             Self::NesBubbleBobble => CreatureTask::NesBubbleBobble,
+            Self::NesSmb3 => CreatureTask::NesSmb3,
         }
     }
 }
@@ -480,7 +484,7 @@ impl Recipe {
 fn pattern(value: &str) -> Result<CoursePattern, String> {
     CoursePattern::parse_slug(value).ok_or_else(|| {
         format!(
-            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, crow-flight, crow-perches, crow-digits, crow-forage, tank-range, tank-digits, tank-duel, spaceling-footing, spaceling-gaps, spaceling-jetpack, spaceling-recovery, spaceling-carry, ship-flight, ship-terrain, ship-landing, ship-gunnery, ship-dogfight, falling-survive, falling-arcade, falling-night, falling-turbo, smb-1-1..smb-full-game, contra-1..contra-full-game, smb2-1-1..smb2-full-game, or bb-r1..bb-full-run."
+            "Unknown pattern '{value}'. Choose platforms, terraces, two-jump, shortcut, parkour, steps, overhangs, forks, parkour-2d, dense-2d, crow-flight, crow-perches, crow-digits, crow-forage, tank-range, tank-digits, tank-duel, spaceling-footing, spaceling-gaps, spaceling-jetpack, spaceling-recovery, spaceling-carry, ship-flight, ship-terrain, ship-landing, ship-gunnery, ship-dogfight, falling-survive, falling-arcade, falling-night, falling-turbo, smb-1-1..smb-full-game, contra-1..contra-full-game, smb2-1-1..smb2-full-game, bb-r1..bb-full-run, or smb3-1-1..smb3-full-game."
         )
     })
 }
@@ -713,6 +717,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Recipe::NesContra => TrainerConfig::nes_contra(rom),
                 Recipe::NesSmb2 => TrainerConfig::nes_smb2(rom),
                 Recipe::NesBubbleBobble => TrainerConfig::nes_bubble_bobble(rom),
+                Recipe::NesSmb3 => TrainerConfig::nes_smb3(rom),
             };
             if let Some(seed) = seed {
                 config.seed = seed;
@@ -799,6 +804,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Recipe::NesContra => TrainerConfig::nes_contra(rom),
                 Recipe::NesSmb2 => TrainerConfig::nes_smb2(rom),
                 Recipe::NesBubbleBobble => TrainerConfig::nes_bubble_bobble(rom),
+                Recipe::NesSmb3 => TrainerConfig::nes_smb3(rom),
             };
             default_config.generations = 25_000;
             if let Some(seed) = seed {
@@ -836,6 +842,13 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 CreatureTask::NesBubbleBobble => {
                     let _ = engine_agent::nes_training::bubble_bobble::resolve_rom_for_run(
+                        default_config.rom_path.as_deref(),
+                        None,
+                        default_config.rom_identity.as_deref(),
+                    )?;
+                }
+                CreatureTask::NesSmb3 => {
+                    let _ = engine_agent::nes_training::smb3::resolve_rom_for_run(
                         default_config.rom_path.as_deref(),
                         None,
                         default_config.rom_identity.as_deref(),
@@ -915,7 +928,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 .or_else(|| pattern.map(CoursePattern::task))
                 .or_else(|| saved_cfg.as_ref().map(|cfg| cfg.task))
                 .unwrap_or(CreatureTask::ClockDuck);
-            if resolved_task == CreatureTask::NesSmb {
+            let validated_rom = if resolved_task == CreatureTask::NesSmb {
                 let saved_rom = saved_cfg
                     .as_ref()
                     .filter(|c| c.task == CreatureTask::NesSmb)
@@ -929,7 +942,8 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     saved_rom,
                     expected_id,
                 )?;
-                engine_agent::nes_training::smb::register_rom_image(image);
+                engine_agent::nes_training::smb::register_rom_image(std::sync::Arc::clone(&image));
+                Some(image)
             } else if resolved_task == CreatureTask::NesContra {
                 let saved_rom = saved_cfg
                     .as_ref()
@@ -944,7 +958,10 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     saved_rom,
                     expected_id,
                 )?;
-                engine_agent::nes_training::contra::register_rom_image(image);
+                engine_agent::nes_training::contra::register_rom_image(std::sync::Arc::clone(
+                    &image,
+                ));
+                Some(image)
             } else if resolved_task == CreatureTask::NesSmb2 {
                 let saved_rom = saved_cfg
                     .as_ref()
@@ -959,7 +976,8 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     saved_rom,
                     expected_id,
                 )?;
-                engine_agent::nes_training::smb2::register_rom_image(image);
+                engine_agent::nes_training::smb2::register_rom_image(std::sync::Arc::clone(&image));
+                Some(image)
             } else if resolved_task == CreatureTask::NesBubbleBobble {
                 let saved_rom = saved_cfg
                     .as_ref()
@@ -974,8 +992,29 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     saved_rom,
                     expected_id,
                 )?;
-                engine_agent::nes_training::bubble_bobble::register_rom_image(image);
-            }
+                engine_agent::nes_training::bubble_bobble::register_rom_image(
+                    std::sync::Arc::clone(&image),
+                );
+                Some(image)
+            } else if resolved_task == CreatureTask::NesSmb3 {
+                let saved_rom = saved_cfg
+                    .as_ref()
+                    .filter(|c| c.task == CreatureTask::NesSmb3)
+                    .and_then(|c| c.rom_path.as_deref());
+                let expected_id = saved_cfg
+                    .as_ref()
+                    .filter(|c| c.task == CreatureTask::NesSmb3)
+                    .and_then(|c| c.rom_identity.as_deref());
+                let image = engine_agent::nes_training::smb3::resolve_rom_for_run(
+                    rom.as_deref(),
+                    saved_rom,
+                    expected_id,
+                )?;
+                engine_agent::nes_training::smb3::register_rom_image(std::sync::Arc::clone(&image));
+                Some(image)
+            } else {
+                None
+            };
             let pool = EpisodePool::new(workers.map_or_else(WorkerConfig::default, |workers| {
                 WorkerConfig::Fixed { workers }
             }))?;
@@ -983,13 +1022,14 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 Some(value) => warm_genome(&value, &directory.join("genomes"))?,
                 None => Trainer::read_champion(&directory)?,
             };
-            let report = duck_recipe::evaluate_held_out_for_task(
+            let report = duck_recipe::evaluate_held_out_for_task_with_rom(
                 resolved_task,
                 &champion,
                 seed,
                 cases,
                 pattern,
                 Some(&pool),
+                validated_rom,
             )?;
             let mut out = io::stdout().lock();
             serde_json::to_writer(&mut out, &report)?;
@@ -1046,6 +1086,10 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let mut bb_expected_ids: Vec<String> = Vec::new();
             let mut needs_bb = pattern.is_some_and(|p| p.task() == CreatureTask::NesBubbleBobble)
                 || matches!(suite, AnalyzeSuiteArg::NesBubbleBobble);
+            let mut smb3_saved_path: Option<PathBuf> = None;
+            let mut smb3_expected_ids: Vec<String> = Vec::new();
+            let mut needs_smb3 = pattern.is_some_and(|p| p.task() == CreatureTask::NesSmb3)
+                || matches!(suite, AnalyzeSuiteArg::NesSmb3);
             for dir in &directories {
                 if let Ok(cfg) = Trainer::read_config(dir) {
                     if cfg.task == CreatureTask::NesSmb {
@@ -1079,6 +1123,14 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                         }
                         if let Some(id) = cfg.rom_identity {
                             bb_expected_ids.push(id);
+                        }
+                    } else if cfg.task == CreatureTask::NesSmb3 {
+                        needs_smb3 = true;
+                        if smb3_saved_path.is_none() {
+                            smb3_saved_path = cfg.rom_path;
+                        }
+                        if let Some(id) = cfg.rom_identity {
+                            smb3_expected_ids.push(id);
                         }
                     }
                 }
@@ -1133,6 +1185,18 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 engine_agent::nes_training::bubble_bobble::register_rom_image(image);
             }
+            if needs_smb3 {
+                let first_expected = smb3_expected_ids.first().map(String::as_str);
+                let image = engine_agent::nes_training::smb3::resolve_rom_for_run(
+                    rom.as_deref(),
+                    smb3_saved_path.as_deref(),
+                    first_expected,
+                )?;
+                for expected in &smb3_expected_ids {
+                    engine_agent::nes_training::smb3::verify_rom_identity(&image, expected)?;
+                }
+                engine_agent::nes_training::smb3::register_rom_image(image);
+            }
             let pool = EpisodePool::new(workers.map_or_else(WorkerConfig::default, |workers| {
                 WorkerConfig::Fixed { workers }
             }))?;
@@ -1151,6 +1215,7 @@ pub(super) fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     AnalyzeSuiteArg::NesContra => AnalysisSuite::NesContra,
                     AnalyzeSuiteArg::NesSmb2 => AnalysisSuite::NesSmb2,
                     AnalyzeSuiteArg::NesBubbleBobble => AnalysisSuite::NesBubbleBobble,
+                    AnalyzeSuiteArg::NesSmb3 => AnalysisSuite::NesSmb3,
                 },
             };
             let config = AnalysisConfig {
@@ -1226,6 +1291,7 @@ fn run_queue_command(
                 Recipe::NesContra => TrainerConfig::nes_contra(rom),
                 Recipe::NesSmb2 => TrainerConfig::nes_smb2(rom),
                 Recipe::NesBubbleBobble => TrainerConfig::nes_bubble_bobble(rom),
+                Recipe::NesSmb3 => TrainerConfig::nes_smb3(rom),
             };
             if let Some(seed) = seed {
                 config.seed = seed;

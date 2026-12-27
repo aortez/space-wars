@@ -1025,10 +1025,11 @@ gaps when a crossing reaches the opposite wall and counts only the crossing
 under way in `Score::gaps`, so equal-crossing exits (including fully exited
 training batches) compare on ticks alone.
 
-## NES games (`nes-falling`, `nes-smb`, `nes-contra`, `nes-smb2`, and `nes-bubble-bobble`)
+## NES games (`nes-falling`, `nes-smb`, `nes-contra`, `nes-smb2`, `nes-bubble-bobble`, and `nes-smb3`)
 
 NES cartridges train through the shared `C3Genome` (`creature_polar_v2` /
-`contra_polar_v1` / `smb2_polar_v1` / `bubble_bobble_polar_v1` senses and
+`contra_polar_v1` / `smb2_polar_v1` / `bubble_bobble_polar_v1` / `smb3_polar_v1`
+senses and
 `creature_controls_v1` / `contra_controls_v1` / `smb2_controls_v1` /
 `bubble_bobble_controls_v1` outputs) and `CreatureTask` runner
 rather than a separate trainer stack, inheriting island evolution, Rank-NES +
@@ -1150,9 +1151,29 @@ enables `VideoOutput::Enabled` and presents cropped native NES frames
   curriculum (`bb-r1` through `bb-full-run`) spans Round 1, Rounds 1–9, 10–24,
   25–48, 49–74, 75–99, Secret Rounds A0–B2 (`100..=112`), Super Drunk Boss
   (`round 113`), a 10-round gauntlet, and a Full Run (`R1` → Super Drunk).
+- **`nes-smb3`** targets user-supplied US NTSC *Super Mario Bros. 3* (Mapper 4
+  / MMC3, 256 KiB PRG, 128 KiB CHR-ROM, internal `"SUPER MARIO 3"` header)
+  `.nes` ROMs—never committed to the repository—supplied via `--rom <PATH>`,
+  `SPACEWARS_NES_SMB3_ROM`, or auto-discovered in `<config-dir>/roms/`. It uses
+  a 4-channel lossless controller profile (`smb3_controls_v1`: `move_x`,
+  `move_y` for doors/vines/crouch/slope-slide/pipes, `jump` (`A`), `action`
+  (`B` run/P-meter/carry/tail-whip/fire/hammer)) and `smb3_polar_v1` (`31 + 17`
+  self features: suit power level, flight/projectile capabilities, P-meter,
+  flight timer, holding, swimming, climbing, duck/slide, invulnerability,
+  Kuribo's Shoe, autoscroll, vertical stage, P-switch timer, boss active/HP,
+  facing), reading the live decoded PRG-RAM tilemap (`$6000..$794F`) with
+  `$7E94..$7E9B` per-quadrant solidity thresholds, P-switch coin/brick swaps,
+  dynamic moving lifts, 8 object slots (`$0661/$0671`), and 8 `SpecialObj`
+  enemy projectiles (`$7FC6`). Mario always starts Small naturally, Warp
+  Whistles are disallowed, and the harness navigates the World Map between
+  cleared stages on multi-stage tiers while preserving Mario's carried suit.
+  A 10-tier curriculum (`smb3-1-1` through `smb3-full-game`) spans all 90
+  authentic playable stages across Worlds 1–8 (numbered stages, Fortresses,
+  Airships, Desert Pyramid/Quicksand, Sky Spiral Tower, Piranha Traps, Tanks,
+  Navy, Hand Traps, and Bowser's Castle).
 - **Live scenario playback:** Saved or promoted C3 brains can drive the live
-  `falling` and `nes` (SMB1, Contra, SMB2, and Bubble Bobble) client scenarios
-  via `SPACEWARS_FALLING_BRAIN` / `SPACEWARS_NES_BRAIN` or
+  `falling` and `nes` (SMB1, Contra, SMB2, Bubble Bobble, and SMB3) client
+  scenarios via `SPACEWARS_FALLING_BRAIN` / `SPACEWARS_NES_BRAIN` or
   `Settings.creature_brains.{falling_brain,nes_brain}`, with immediate human
   controller takeover whenever any button is pressed (per-seat in Bubble Bobble
   2P, so a human can watch Bot+Bot co-op or take over P1 Bub alongside Bot P2

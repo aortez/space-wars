@@ -9,7 +9,7 @@ use engine_common::{
     ClockDuckCoursePattern, ClockDuckOutcome, CoursePattern, CreatureTask,
     brain_controls::{
         BubbleBobbleControls, ContraControls, CrowControls, ShipControls, Smb2Controls,
-        SpacelingControls, TankControls,
+        Smb3Controls, SpacelingControls, TankControls,
     },
 };
 pub use scenario_clock::duck_training::{DuckCase, DuckControls};
@@ -516,6 +516,13 @@ pub struct Visit {
         with = "compact_bb_controls"
     )]
     pub bb_p2_controls: Vec<BubbleBobbleControls>,
+    /// Packed 5-byte/tick base64 control trace for NES Super Mario Bros. 3.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "compact_smb3_controls"
+    )]
+    pub smb3_controls: Vec<Smb3Controls>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behavior: Option<VisitBehavior>,
 }
@@ -833,6 +840,84 @@ mod compact_bb_controls {
     }
 }
 
+mod compact_smb3_controls {
+    use super::compact_contra_controls::{decode_b64, encode_b64};
+    use engine_common::brain_controls::Smb3Controls;
+    use serde::{
+        Deserializer, Serializer,
+        de::{self, SeqAccess, Visitor},
+    };
+    use std::fmt;
+
+    pub fn serialize<S>(controls: &[Smb3Controls], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut packed = Vec::with_capacity(controls.len() * 5);
+        for c in controls {
+            packed.extend_from_slice(&c.move_x_milli.to_le_bytes());
+            packed.extend_from_slice(&c.move_y_milli.to_le_bytes());
+            let flags = u8::from(c.jump) | (u8::from(c.action) << 1);
+            packed.push(flags);
+        }
+        serializer.serialize_str(&encode_b64(&packed))
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<Smb3Controls>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct Smb3ControlsVisitor;
+
+        impl<'de> Visitor<'de> for Smb3ControlsVisitor {
+            type Value = Vec<Smb3Controls>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a packed base64 string or sequence of Smb3Controls")
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                let bytes = decode_b64(v).map_err(E::custom)?;
+                if !bytes.len().is_multiple_of(5) {
+                    return Err(E::custom(
+                        "packed smb3_controls length must be a multiple of 5",
+                    ));
+                }
+                let mut out = Vec::with_capacity(bytes.len() / 5);
+                for rec in bytes.chunks_exact(5) {
+                    let flags = rec[4];
+                    if (flags & !0x03) != 0 {
+                        return Err(E::custom("invalid flags byte in packed smb3_controls"));
+                    }
+                    out.push(Smb3Controls {
+                        move_x_milli: i16::from_le_bytes([rec[0], rec[1]]),
+                        move_y_milli: i16::from_le_bytes([rec[2], rec[3]]),
+                        jump: (flags & 0x01) != 0,
+                        action: (flags & 0x02) != 0,
+                    });
+                }
+                Ok(out)
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(item) = seq.next_element()? {
+                    out.push(item);
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_any(Smb3ControlsVisitor)
+    }
+}
+
 impl Visit {
     pub fn is_tank_dual_seat(&self) -> bool {
         self.case.task() == CreatureTask::ClockTank && !self.enemy_tank_controls.is_empty()
@@ -894,6 +979,9 @@ impl Visit {
             CreatureTask::NesBubbleBobble => CreatureAction::BubbleBobble(
                 self.bb_controls.get(index).copied().unwrap_or_default(),
             ),
+            CreatureTask::NesSmb3 => {
+                CreatureAction::Smb3(self.smb3_controls.get(index).copied().unwrap_or_default())
+            }
             CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
                 CreatureAction::Creature(self.controls.get(index).copied().unwrap_or_default())
             }
@@ -920,6 +1008,7 @@ impl Visit {
                     && self.smb2_controls.is_empty()
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
+                    && self.smb3_controls.is_empty()
                     && self.crow_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.move_x_milli)
                             && (-1000..=1000).contains(&c.flap_y_milli)
@@ -943,6 +1032,7 @@ impl Visit {
                     && self.smb2_controls.is_empty()
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
+                    && self.smb3_controls.is_empty()
                     && enemy_ok
                     && self.tank_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.drive_milli)
@@ -962,6 +1052,7 @@ impl Visit {
                     && self.smb2_controls.is_empty()
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
+                    && self.smb3_controls.is_empty()
                     && self
                         .spaceling_controls
                         .iter()
@@ -986,6 +1077,7 @@ impl Visit {
                     && self.smb2_controls.is_empty()
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
+                    && self.smb3_controls.is_empty()
                     && enemy_ok
                     && self.ship_controls.iter().all(valid_ship)
             }
@@ -1001,6 +1093,7 @@ impl Visit {
                     && self.smb2_controls.is_empty()
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
+                    && self.smb3_controls.is_empty()
                     && self.contra_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.move_x_milli)
                             && (-1000..=1000).contains(&c.aim_y_milli)
@@ -1018,6 +1111,7 @@ impl Visit {
                     && self.contra_controls.is_empty()
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
+                    && self.smb3_controls.is_empty()
                     && self.smb2_controls.iter().all(|c| {
                         (-1000..=1000).contains(&c.move_x_milli)
                             && (-1000..=1000).contains(&c.move_y_milli)
@@ -1045,8 +1139,27 @@ impl Visit {
                     && self.enemy_ship_controls.is_empty()
                     && self.contra_controls.is_empty()
                     && self.smb2_controls.is_empty()
+                    && self.smb3_controls.is_empty()
                     && p2_ok
                     && self.bb_controls.iter().all(valid_bb)
+            }
+            CreatureTask::NesSmb3 => {
+                self.smb3_controls.len() == expected
+                    && self.controls.is_empty()
+                    && self.crow_controls.is_empty()
+                    && self.tank_controls.is_empty()
+                    && self.enemy_tank_controls.is_empty()
+                    && self.spaceling_controls.is_empty()
+                    && self.ship_controls.is_empty()
+                    && self.enemy_ship_controls.is_empty()
+                    && self.contra_controls.is_empty()
+                    && self.smb2_controls.is_empty()
+                    && self.bb_controls.is_empty()
+                    && self.bb_p2_controls.is_empty()
+                    && self.smb3_controls.iter().all(|c| {
+                        (-1000..=1000).contains(&c.move_x_milli)
+                            && (-1000..=1000).contains(&c.move_y_milli)
+                    })
             }
             CreatureTask::ClockDuck | CreatureTask::NesFalling | CreatureTask::NesSmb => {
                 self.controls.len() == expected
@@ -1060,6 +1173,7 @@ impl Visit {
                     && self.smb2_controls.is_empty()
                     && self.bb_controls.is_empty()
                     && self.bb_p2_controls.is_empty()
+                    && self.smb3_controls.is_empty()
                     && self
                         .controls
                         .iter()
@@ -1231,6 +1345,7 @@ pub fn run_model_with_rom(
             smb2_controls: Vec::new(),
             bb_controls: p1_trace,
             bb_p2_controls: p2_trace,
+            smb3_controls: Vec::new(),
             behavior: (behavior.active_ticks > 0).then_some(behavior),
         });
     }
@@ -1373,6 +1488,7 @@ pub fn run_model_against_tank(
         smb2_controls: Vec::new(),
         bb_controls: Vec::new(),
         bb_p2_controls: Vec::new(),
+        smb3_controls: Vec::new(),
         behavior: (behavior.active_ticks > 0).then_some(behavior),
     })
 }
@@ -1487,6 +1603,7 @@ pub fn run_model_against_ship(
         smb2_controls: Vec::new(),
         bb_controls: Vec::new(),
         bb_p2_controls: Vec::new(),
+        smb3_controls: Vec::new(),
         behavior: (behavior.active_ticks > 0).then_some(behavior),
     })
 }
@@ -1496,13 +1613,23 @@ pub fn run_reference(
     policy: Reference,
     capture: bool,
 ) -> Result<Visit, EvolutionError> {
+    run_reference_with_rom(case, policy, capture, None)
+}
+
+pub fn run_reference_with_rom(
+    case: impl Into<CreatureCase>,
+    policy: Reference,
+    capture: bool,
+    nes_rom: Option<std::sync::Arc<engine_nes::CartridgeImage>>,
+) -> Result<Visit, EvolutionError> {
     let case = case.into();
     let body = case.body_profile();
     let driver = match policy {
         Reference::Scripted => EpisodeDriver::Scripted,
         Reference::Random => EpisodeDriver::External,
     };
-    let mut episode = CreatureEpisode::new(case, driver).map_err(EvolutionError)?;
+    let mut episode =
+        CreatureEpisode::new_with_rom(case, driver, nes_rom).map_err(EvolutionError)?;
     let mut draws = EvolutionDraws::new(
         case.seed(),
         0,
@@ -1561,6 +1688,7 @@ pub fn run_reference(
             smb2_controls: Vec::new(),
             bb_controls: p1_trace,
             bb_p2_controls: p2_trace,
+            smb3_controls: Vec::new(),
             behavior: None,
         });
     }
@@ -1600,6 +1728,7 @@ fn run_with_wall_totals(
     let mut contra_trace = Vec::new();
     let mut smb2_trace = Vec::new();
     let mut bb_trace = Vec::new();
+    let mut smb3_trace = Vec::new();
     let mut invalid_decisions = 0;
     let progress = loop {
         if episode
@@ -1623,6 +1752,7 @@ fn run_with_wall_totals(
                     CreatureAction::Contra(c) => contra_trace.push(c),
                     CreatureAction::Smb2(c) => smb2_trace.push(c),
                     CreatureAction::BubbleBobble(c) => bb_trace.push(c),
+                    CreatureAction::Smb3(c) => smb3_trace.push(c),
                 }
             }
         }
@@ -1652,6 +1782,7 @@ fn run_with_wall_totals(
             smb2_controls: smb2_trace,
             bb_controls: bb_trace,
             bb_p2_controls: Vec::new(),
+            smb3_controls: smb3_trace,
             behavior: None,
         },
         final_wall_jumps,
@@ -1731,6 +1862,20 @@ pub fn evaluate_held_out_for_task(
     pattern: Option<CoursePattern>,
     pool: Option<&EpisodePool>,
 ) -> Result<HeldOutReport, EvolutionError> {
+    evaluate_held_out_for_task_with_rom(task, model, seed, count, pattern, pool, None)
+}
+
+/// Scores a genome, the scripted reference and random play on qualification courses
+/// using an explicitly validated external NES ROM when supplied.
+pub fn evaluate_held_out_for_task_with_rom(
+    task: CreatureTask,
+    model: &C3Genome,
+    seed: u64,
+    count: usize,
+    pattern: Option<CoursePattern>,
+    pool: Option<&EpisodePool>,
+    nes_rom: Option<std::sync::Arc<engine_nes::CartridgeImage>>,
+) -> Result<HeldOutReport, EvolutionError> {
     if !(1..=256).contains(&count) {
         return Err(EvolutionError(
             "Held-out case count must be 1–256 mirrored pairs".into(),
@@ -1756,7 +1901,8 @@ pub fn evaluate_held_out_for_task(
             | CreatureTask::NesSmb
             | CreatureTask::NesContra
             | CreatureTask::NesSmb2
-            | CreatureTask::NesBubbleBobble => task.curriculum_tiers(),
+            | CreatureTask::NesBubbleBobble
+            | CreatureTask::NesSmb3 => task.curriculum_tiers(),
         },
         |p| vec![p],
     );
@@ -1768,12 +1914,14 @@ pub fn evaluate_held_out_for_task(
         pattern,
         seed,
         genome: model.id().into(),
-        candidate: suite(&cases, pool, |case| run_model(case, model, false))?,
+        candidate: suite(&cases, pool, |case| {
+            run_model_with_rom(case, model, false, nes_rom.clone())
+        })?,
         scripted: suite(&cases, pool, |case| {
-            run_reference(case, Reference::Scripted, false)
+            run_reference_with_rom(case, Reference::Scripted, false, nes_rom.clone())
         })?,
         random: suite(&cases, pool, |case| {
-            run_reference(case, Reference::Random, false)
+            run_reference_with_rom(case, Reference::Random, false, nes_rom.clone())
         })?,
     })
 }

@@ -174,6 +174,29 @@ pub const BUBBLE_BOBBLE_EXTRA_FEATURES: [&str; 17] = [
     "partner_dy",
 ];
 
+/// Extra Super Mario Bros. 3 body, suit/P-meter/flight, carry/swim/climb/slide,
+/// autoscroll/vertical/P-switch, and boss/facing state features appended after
+/// `CREATURE_SELF_FEATURES` under the `smb3_polar_v1` schema (`31 + 17 = 48`).
+pub const SMB3_EXTRA_FEATURES: [&str; 17] = [
+    "power_level",
+    "can_fly",
+    "has_projectile",
+    "p_meter",
+    "fly_time",
+    "holding_item",
+    "is_swimming",
+    "is_climbing",
+    "is_ducking_or_sliding",
+    "invincible",
+    "in_kuribo_shoe",
+    "is_autoscroll",
+    "is_vertical",
+    "p_switch_active",
+    "boss_active",
+    "boss_hp_fraction",
+    "facing_x",
+];
+
 const OBJECT_MOTION_START: usize = 1 + ObjectKind::ClockExit as usize;
 /// Presence, the object-kind vocabulary, then eleven motion/extent features.
 pub const CREATURE_OBJECT_WIDTH: usize = OBJECT_MOTION_START + 11;
@@ -256,6 +279,11 @@ pub struct CreatureObservation {
     /// power-ups, stage air current, trapped/remaining/hurry pressure, boss flag,
     /// and 2P co-op twin partner state). Ignored by non-Bubble-Bobble encoders.
     pub bb_extras: [f32; BUBBLE_BOBBLE_EXTRA_FEATURES.len()],
+    /// Populated for `smb3_polar_v1` (suit tier, flight/projectile capabilities,
+    /// P-meter, flight time, carry/swim/climb/duck-slide/invuln/shoe state,
+    /// autoscroll/vertical/P-switch stage flags, boss active/HP, and facing).
+    /// Ignored by non-SMB3 encoders.
+    pub smb3_extras: [f32; SMB3_EXTRA_FEATURES.len()],
     pub geometry: PolicyGeometry,
     /// Presence, six kind flags in ObjectKind order, then the eleven object
     /// motion/extent values. Empty rows are zero including their presence.

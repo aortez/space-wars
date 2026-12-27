@@ -1601,6 +1601,7 @@ impl Playback {
                         CreatureTask::NesContra => " · Armed".into(),
                         CreatureTask::NesSmb2 => " · Carry".into(),
                         CreatureTask::NesBubbleBobble => " · Bubble".into(),
+                        CreatureTask::NesSmb3 => " · Suit".into(),
                     }
                 } else {
                     String::new()
@@ -1655,6 +1656,14 @@ impl Playback {
                     format!("{} · R{round} · {mode}", p.label())
                 } else {
                     format!("{} · {mode}", p.label())
+                }
+            }
+            engine_common::CoursePattern::NesSmb3(p) => {
+                let stage = engine_agent::nes_training::smb3::start_stage_spec(p, case.seed());
+                if p.has_multiple_stages() {
+                    format!("{} · {}", p.label(), stage.label)
+                } else {
+                    p.label().to_owned()
                 }
             }
         };
@@ -1724,6 +1733,7 @@ mod tests {
             smb2_controls: Vec::new(),
             bb_controls: Vec::new(),
             bb_p2_controls: Vec::new(),
+            smb3_controls: Vec::new(),
             behavior: None,
         };
         let mut value = serde_json::to_value(&visit).unwrap();

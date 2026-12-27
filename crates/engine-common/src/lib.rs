@@ -3080,10 +3080,11 @@ pub enum CreatureTask {
     NesContra,
     NesSmb2,
     NesBubbleBobble,
+    NesSmb3,
 }
 
 impl CreatureTask {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::ClockDuck,
         Self::ClockCrow,
         Self::ClockTank,
@@ -3094,6 +3095,7 @@ impl CreatureTask {
         Self::NesContra,
         Self::NesSmb2,
         Self::NesBubbleBobble,
+        Self::NesSmb3,
     ];
 
     pub const fn slug(self) -> &'static str {
@@ -3108,6 +3110,7 @@ impl CreatureTask {
             Self::NesContra => "nes-contra",
             Self::NesSmb2 => "nes-smb2",
             Self::NesBubbleBobble => "nes-bubble-bobble",
+            Self::NesSmb3 => "nes-smb3",
         }
     }
 
@@ -3123,6 +3126,7 @@ impl CreatureTask {
             Self::NesContra => "NES Contra",
             Self::NesSmb2 => "NES Super Mario Bros. 2",
             Self::NesBubbleBobble => "NES Bubble Bobble",
+            Self::NesSmb3 => "NES Super Mario Bros. 3",
         }
     }
 
@@ -3138,6 +3142,7 @@ impl CreatureTask {
             Self::NesContra => "Contra",
             Self::NesSmb2 => "SMB2",
             Self::NesBubbleBobble => "BubBob",
+            Self::NesSmb3 => "SMB3",
         }
     }
 
@@ -3152,7 +3157,8 @@ impl CreatureTask {
             Self::NesSmb => Self::NesContra,
             Self::NesContra => Self::NesSmb2,
             Self::NesSmb2 => Self::NesBubbleBobble,
-            Self::NesBubbleBobble => Self::ClockDuck,
+            Self::NesBubbleBobble => Self::NesSmb3,
+            Self::NesSmb3 => Self::ClockDuck,
         }
     }
 
@@ -3164,6 +3170,7 @@ impl CreatureTask {
                 | Self::NesContra
                 | Self::NesSmb2
                 | Self::NesBubbleBobble
+                | Self::NesSmb3
         )
     }
 
@@ -3183,6 +3190,7 @@ impl CreatureTask {
             "nes-smb2" | "nes_smb2" | "smb2" | "mario2" => Some(Self::NesSmb2),
             "nes-bubble-bobble" | "nes_bubble_bobble" | "bubble-bobble" | "bubble_bobble"
             | "bubbob" | "bb" => Some(Self::NesBubbleBobble),
+            "nes-smb3" | "nes_smb3" | "smb3" | "mario3" => Some(Self::NesSmb3),
             _ => None,
         }
     }
@@ -3199,6 +3207,7 @@ impl CreatureTask {
             Self::NesContra => brain_controls::BodyProfile::nes_contra(),
             Self::NesSmb2 => brain_controls::BodyProfile::nes_smb2(),
             Self::NesBubbleBobble => brain_controls::BodyProfile::nes_bubble_bobble(),
+            Self::NesSmb3 => brain_controls::BodyProfile::nes_smb3(),
         }
     }
 
@@ -3214,6 +3223,7 @@ impl CreatureTask {
             Self::NesContra => NesContraCoursePattern::CURRICULUM.len(),
             Self::NesSmb2 => NesSmb2CoursePattern::CURRICULUM.len(),
             Self::NesBubbleBobble => NesBubbleBobbleCoursePattern::CURRICULUM.len(),
+            Self::NesSmb3 => NesSmb3CoursePattern::CURRICULUM.len(),
         }
     }
 
@@ -3259,6 +3269,10 @@ impl CreatureTask {
                 .into_iter()
                 .map(CoursePattern::NesBubbleBobble)
                 .collect(),
+            Self::NesSmb3 => NesSmb3CoursePattern::CURRICULUM
+                .into_iter()
+                .map(CoursePattern::NesSmb3)
+                .collect(),
         }
     }
 
@@ -3278,6 +3292,7 @@ impl CreatureTask {
             Self::NesBubbleBobble => {
                 CoursePattern::NesBubbleBobble(NesBubbleBobbleCoursePattern::BbRound1)
             }
+            Self::NesSmb3 => CoursePattern::NesSmb3(NesSmb3CoursePattern::Smb3_1_1),
         }
     }
 }
@@ -4664,6 +4679,221 @@ impl NesBubbleBobbleCoursePattern {
     }
 }
 
+/// 10-tier curriculum for external user-supplied Super Mario Bros. 3 (US NTSC
+/// NES) training across all 8 worlds (numbered stages, Fortresses, Airships,
+/// Desert Pyramid/Quicksand, Sky Tower, Piranha Traps, Tanks, Navy, Hand Traps,
+/// and Bowser's Castle). Mario always starts Small naturally; the harness
+/// handles World Map stage entry and Warp Whistles are disallowed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NesSmb3CoursePattern {
+    /// Tier 0: World 1-1 (Goombas, Koopas, Super Leaf, P-meter, Goal Roulette).
+    #[default]
+    #[serde(rename = "smb3-1-1")]
+    Smb3_1_1,
+    /// Tier 1: World 1 action stages (`1-1, 1-2, 1-3, 1-5, 1-6` — slopes, sliding, underground, lifts).
+    #[serde(rename = "smb3-w1-core")]
+    Smb3World1Core,
+    /// Tier 2: World 1 autoscroll & boss stages (`1-4, 1-F, 1-Airship` — autoscroller, Boom Boom, Larry).
+    #[serde(rename = "smb3-w1-boss")]
+    Smb3World1Boss,
+    /// Tier 3: World 1 continuous gauntlet (`1-1 -> 1-2 -> 1-3 -> 1-4 -> 1-F -> 1-5 -> 1-6 -> 1-Airship`).
+    #[serde(rename = "smb3-world1")]
+    Smb3World1,
+    /// Tier 4: World 2 Desert Land (`2-1..2-5, 2-F, 2-Quicksand, 2-Pyramid, 2-Airship`).
+    #[serde(rename = "smb3-world2")]
+    Smb3World2,
+    /// Tier 5: World 3 Water Land (`3-1..3-9, 3-F1, 3-F2, 3-Airship` — swimming & rising water).
+    #[serde(rename = "smb3-world3")]
+    Smb3World3,
+    /// Tier 6: World 4 Giant Land (`4-1..4-6, 4-F1, 4-F2, 4-Airship`).
+    #[serde(rename = "smb3-world4")]
+    Smb3World4,
+    /// Tier 7: Worlds 5–6 Sky & Ice Land (Kuribo's Shoe, Spiral Tower, ice physics, Roy & Lemmy).
+    #[serde(rename = "smb3-w5-w6")]
+    Smb3Worlds5To6,
+    /// Tier 8: Worlds 7–8 Pipe & Dark Land (pipe mazes, Tanks, Navy, Hand Traps, Bowser's Castle).
+    #[serde(rename = "smb3-w7-w8")]
+    Smb3Worlds7To8,
+    /// Tier 9: Full 8-World warpless campaign from World 1-1 through Bowser's Castle (1 life, no whistles).
+    #[serde(rename = "smb3-full-game")]
+    Smb3FullGame,
+}
+
+impl NesSmb3CoursePattern {
+    pub const CURRICULUM: [Self; 10] = [
+        Self::Smb3_1_1,
+        Self::Smb3World1Core,
+        Self::Smb3World1Boss,
+        Self::Smb3World1,
+        Self::Smb3World2,
+        Self::Smb3World3,
+        Self::Smb3World4,
+        Self::Smb3Worlds5To6,
+        Self::Smb3Worlds7To8,
+        Self::Smb3FullGame,
+    ];
+
+    pub const ALL: [Self; 10] = Self::CURRICULUM;
+
+    /// Number of consecutive stages in the continuous warpless campaign (`Smb3FullGame`).
+    /// Covers every world's core route, Fortresses, Airships, World 8 vehicles, and Bowser's Castle.
+    pub const FULL_CAMPAIGN_STAGE_COUNT: u8 = 40;
+
+    pub const fn tier(self) -> u8 {
+        match self {
+            Self::Smb3_1_1 => 0,
+            Self::Smb3World1Core => 1,
+            Self::Smb3World1Boss => 2,
+            Self::Smb3World1 => 3,
+            Self::Smb3World2 => 4,
+            Self::Smb3World3 => 5,
+            Self::Smb3World4 => 6,
+            Self::Smb3Worlds5To6 => 7,
+            Self::Smb3Worlds7To8 => 8,
+            Self::Smb3FullGame => 9,
+        }
+    }
+
+    pub const fn from_tier(tier: u8) -> Option<Self> {
+        match tier {
+            0 => Some(Self::Smb3_1_1),
+            1 => Some(Self::Smb3World1Core),
+            2 => Some(Self::Smb3World1Boss),
+            3 => Some(Self::Smb3World1),
+            4 => Some(Self::Smb3World2),
+            5 => Some(Self::Smb3World3),
+            6 => Some(Self::Smb3World4),
+            7 => Some(Self::Smb3Worlds5To6),
+            8 => Some(Self::Smb3Worlds7To8),
+            9 => Some(Self::Smb3FullGame),
+            _ => None,
+        }
+    }
+
+    /// Independent SplitMix64 hash of `seed` for deterministic stage selection
+    /// within multi-stage sampling tiers, uncorrelated with upstream pattern modulo.
+    pub const fn mix_seed(seed: u64) -> u64 {
+        let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// True when this tier samples across multiple stages by case seed.
+    pub const fn has_multiple_stages(self) -> bool {
+        matches!(
+            self,
+            Self::Smb3World1Core
+                | Self::Smb3World1Boss
+                | Self::Smb3World2
+                | Self::Smb3World3
+                | Self::Smb3World4
+                | Self::Smb3Worlds5To6
+                | Self::Smb3Worlds7To8
+        )
+    }
+
+    /// Number of consecutive stages Mario must clear to finish an episode on this tier.
+    pub const fn stages_to_clear(self) -> u8 {
+        match self {
+            Self::Smb3World1 => 8,
+            Self::Smb3FullGame => Self::FULL_CAMPAIGN_STAGE_COUNT,
+            Self::Smb3_1_1
+            | Self::Smb3World1Core
+            | Self::Smb3World1Boss
+            | Self::Smb3World2
+            | Self::Smb3World3
+            | Self::Smb3World4
+            | Self::Smb3Worlds5To6
+            | Self::Smb3Worlds7To8 => 1,
+        }
+    }
+
+    /// Total episode tick budget at 60 Hz (including World Map auto-walk transitions
+    /// on multi-stage tiers).
+    pub const fn visit_ticks(self) -> u64 {
+        match self {
+            Self::Smb3_1_1 | Self::Smb3World1Core => 5_400, // 90 s
+            Self::Smb3World1Boss => 7_200,                  // 120 s (autoscroll + boss)
+            Self::Smb3World1 => 36_000,                     // 10 min (8 stages + map walks)
+            Self::Smb3World2 | Self::Smb3World3 | Self::Smb3World4 => 7_200,
+            Self::Smb3Worlds5To6 | Self::Smb3Worlds7To8 => 9_000, // 150 s (towers/fortresses/Bowser)
+            Self::Smb3FullGame => 120_000, // 33 min (40 stages + map transitions)
+        }
+    }
+
+    /// Active-play ticks without horizontal/vertical/sub-area/boss progress before timeout.
+    pub const fn stall_ticks(self) -> u64 {
+        match self {
+            Self::Smb3_1_1 => 360,                                                 // 6 s
+            Self::Smb3World1Core | Self::Smb3World1Boss | Self::Smb3World1 => 480, // 8 s
+            _ => 600, // 10 s (fortress doors, autoscroll holds, boss phases)
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Smb3_1_1 => "smb3-1-1",
+            Self::Smb3World1Core => "smb3-w1-core",
+            Self::Smb3World1Boss => "smb3-w1-boss",
+            Self::Smb3World1 => "smb3-world1",
+            Self::Smb3World2 => "smb3-world2",
+            Self::Smb3World3 => "smb3-world3",
+            Self::Smb3World4 => "smb3-world4",
+            Self::Smb3Worlds5To6 => "smb3-w5-w6",
+            Self::Smb3Worlds7To8 => "smb3-w7-w8",
+            Self::Smb3FullGame => "smb3-full-game",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Smb3_1_1 => "World 1-1 (T0)",
+            Self::Smb3World1Core => "W1 Core Stages (T1)",
+            Self::Smb3World1Boss => "W1 Boss & Scroll (T2)",
+            Self::Smb3World1 => "World 1 Full (T3)",
+            Self::Smb3World2 => "World 2 Desert (T4)",
+            Self::Smb3World3 => "World 3 Water (T5)",
+            Self::Smb3World4 => "World 4 Giant (T6)",
+            Self::Smb3Worlds5To6 => "Worlds 5–6 Sky/Ice (T7)",
+            Self::Smb3Worlds7To8 => "Worlds 7–8 Pipe/Dark (T8)",
+            Self::Smb3FullGame => "Full 8-World Campaign (T9)",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Smb3_1_1 => "1-1",
+            Self::Smb3World1Core => "W1-Core",
+            Self::Smb3World1Boss => "W1-Boss",
+            Self::Smb3World1 => "W1",
+            Self::Smb3World2 => "W2",
+            Self::Smb3World3 => "W3",
+            Self::Smb3World4 => "W4",
+            Self::Smb3Worlds5To6 => "W5-6",
+            Self::Smb3Worlds7To8 => "W7-8",
+            Self::Smb3FullGame => "Full",
+        }
+    }
+
+    pub fn parse_slug(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "smb3-1-1" | "smb3_1_1" | "smb3-1" => Some(Self::Smb3_1_1),
+            "smb3-w1-core" | "smb3_w1_core" | "smb3-core" => Some(Self::Smb3World1Core),
+            "smb3-w1-boss" | "smb3_w1_boss" | "smb3-boss" => Some(Self::Smb3World1Boss),
+            "smb3-world1" | "smb3_world1" | "smb3-w1" => Some(Self::Smb3World1),
+            "smb3-world2" | "smb3_world2" | "smb3-w2" | "smb3-desert" => Some(Self::Smb3World2),
+            "smb3-world3" | "smb3_world3" | "smb3-w3" | "smb3-water" => Some(Self::Smb3World3),
+            "smb3-world4" | "smb3_world4" | "smb3-w4" | "smb3-giant" => Some(Self::Smb3World4),
+            "smb3-w5-w6" | "smb3_w5_w6" | "smb3-w5-6" => Some(Self::Smb3Worlds5To6),
+            "smb3-w7-w8" | "smb3_w7_w8" | "smb3-w7-8" => Some(Self::Smb3Worlds7To8),
+            "smb3-full-game" | "smb3_full_game" | "smb3-full" => Some(Self::Smb3FullGame),
+            _ => None,
+        }
+    }
+}
+
 /// Unified course pattern across all creature training tasks.
 /// Uses `#[serde(untagged)]` because each task's pattern slugs are disjoint,
 /// preserving exact wire/checkpoint compatibility for Clock Duck runs.
@@ -4680,6 +4910,7 @@ pub enum CoursePattern {
     NesContra(NesContraCoursePattern),
     NesSmb2(NesSmb2CoursePattern),
     NesBubbleBobble(NesBubbleBobbleCoursePattern),
+    NesSmb3(NesSmb3CoursePattern),
 }
 
 impl Default for CoursePattern {
@@ -4701,6 +4932,7 @@ impl CoursePattern {
             Self::NesContra(_) => CreatureTask::NesContra,
             Self::NesSmb2(_) => CreatureTask::NesSmb2,
             Self::NesBubbleBobble(_) => CreatureTask::NesBubbleBobble,
+            Self::NesSmb3(_) => CreatureTask::NesSmb3,
         }
     }
 
@@ -4716,6 +4948,7 @@ impl CoursePattern {
             Self::NesContra(p) => p.slug(),
             Self::NesSmb2(p) => p.slug(),
             Self::NesBubbleBobble(p) => p.slug(),
+            Self::NesSmb3(p) => p.slug(),
         }
     }
 
@@ -4731,6 +4964,7 @@ impl CoursePattern {
             Self::NesContra(p) => p.label(),
             Self::NesSmb2(p) => p.label(),
             Self::NesBubbleBobble(p) => p.label(),
+            Self::NesSmb3(p) => p.label(),
         }
     }
 
@@ -4746,6 +4980,7 @@ impl CoursePattern {
             Self::NesContra(p) => Some(p.tier()),
             Self::NesSmb2(p) => Some(p.tier()),
             Self::NesBubbleBobble(p) => Some(p.tier()),
+            Self::NesSmb3(p) => Some(p.tier()),
         }
     }
 
@@ -4795,6 +5030,10 @@ impl CoursePattern {
                 Some(p) => Some(Self::NesBubbleBobble(p)),
                 None => None,
             },
+            CreatureTask::NesSmb3 => match NesSmb3CoursePattern::from_tier(tier) {
+                Some(p) => Some(Self::NesSmb3(p)),
+                None => None,
+            },
         }
     }
 
@@ -4805,6 +5044,7 @@ impl CoursePattern {
             .or_else(|| ClockCrowCoursePattern::parse_slug(value).map(Self::ClockCrow))
             .or_else(|| SpacelingCoursePattern::parse_slug(value).map(Self::Spaceling))
             .or_else(|| NesFallingCoursePattern::parse_slug(value).map(Self::NesFalling))
+            .or_else(|| NesSmb3CoursePattern::parse_slug(value).map(Self::NesSmb3))
             .or_else(|| NesSmb2CoursePattern::parse_slug(value).map(Self::NesSmb2))
             .or_else(|| NesSmbCoursePattern::parse_slug(value).map(Self::NesSmb))
             .or_else(|| NesContraCoursePattern::parse_slug(value).map(Self::NesContra))
@@ -4853,6 +5093,7 @@ impl CoursePattern {
             CreatureTask::NesBubbleBobble => {
                 NesBubbleBobbleCoursePattern::parse_slug(&lower).map(Self::NesBubbleBobble)
             }
+            CreatureTask::NesSmb3 => NesSmb3CoursePattern::parse_slug(&lower).map(Self::NesSmb3),
         }
     }
 }

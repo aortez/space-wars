@@ -33,6 +33,10 @@ pub const BUBBLE_BOBBLE_PROFILE: &str = "bubble_bobble_controls_v1";
 pub const BUBBLE_BOBBLE_SENSES: &str = "bubble_bobble_polar_v1";
 pub const BUBBLE_BOBBLE_SLOTS: [&str; 3] = ["move_x", "jump", "bubble"];
 
+pub const SMB3_PROFILE: &str = "smb3_controls_v1";
+pub const SMB3_SENSES: &str = "smb3_polar_v1";
+pub const SMB3_SLOTS: [&str; 4] = ["move_x", "move_y", "jump", "action"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrainBinding {
@@ -133,6 +137,14 @@ impl BodyProfile<'static> {
         }
     }
 
+    pub const fn nes_smb3() -> Self {
+        Self {
+            profile: SMB3_PROFILE,
+            senses: SMB3_SENSES,
+            controls: &SMB3_SLOTS,
+        }
+    }
+
     /// Number of actor output slots expected by this body's control decoder,
     /// independent of absent optional actuators (such as `run`/`dive` on NES Falling).
     pub fn action_width(&self) -> usize {
@@ -144,6 +156,7 @@ impl BodyProfile<'static> {
             CONTRA_PROFILE => CONTRA_SLOTS.len(),
             SMB2_PROFILE => SMB2_SLOTS.len(),
             BUBBLE_BOBBLE_PROFILE => BUBBLE_BOBBLE_SLOTS.len(),
+            SMB3_PROFILE => SMB3_SLOTS.len(),
             _ => CREATURE_SLOTS.len(),
         }
     }
@@ -214,6 +227,14 @@ impl BrainBinding {
                 .iter()
                 .map(|slot| (*slot).into())
                 .collect(),
+        }
+    }
+
+    pub fn smb3() -> Self {
+        Self {
+            profile: SMB3_PROFILE.into(),
+            senses: SMB3_SENSES.into(),
+            required_controls: SMB3_SLOTS.iter().map(|slot| (*slot).into()).collect(),
         }
     }
 
@@ -630,6 +651,54 @@ impl BubbleBobbleControls {
     }
 }
 
+/// Lossless 4-slot projection of the NES controller for Super Mario Bros. 3:
+/// horizontal walk/run (`Left`/`Right`), vertical D-pad (`Up` for doors/vines/
+/// ceiling pipes, `Down` for crouch/slope-slide/pipes), jump (`A` — jump, swim,
+/// Raccoon/Tanooki glide & P-meter flight), and action (`B` — sprint/P-meter,
+/// carry/kick shells & blocks, tail whip, Fire/Hammer attack).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Smb3Controls {
+    /// Horizontal D-pad intent in -1000..=1000 (`< -250` Left, `> 250` Right).
+    pub move_x_milli: i16,
+    /// Vertical D-pad intent in -1000..=1000 (`> 250` Up/Door/Vine, `< -250` Down/Crouch/Slide/Pipe).
+    pub move_y_milli: i16,
+    /// Held above zero (`> 0.0`): NES `A` button (jump, swim, glide, fly).
+    pub jump: bool,
+    /// Held above zero (`> 0.0`): NES `B` button (run/P-meter, carry, tail whip, fireball/hammer).
+    pub action: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Smb3Decision {
+    pub controls: Smb3Controls,
+    pub invalid: bool,
+}
+
+impl Smb3Controls {
+    /// The four signed outputs are post-activation in `[-1, 1]`. Zero is neutral.
+    /// Rejects the entire decision on any malformed slot.
+    pub fn decode(output: &[f32], body: &BodyProfile<'_>) -> Smb3Decision {
+        if body.profile != SMB3_PROFILE
+            || output.len() != SMB3_SLOTS.len()
+            || output.iter().any(|value| !(-1.0..=1.0).contains(value))
+        {
+            return Smb3Decision {
+                invalid: true,
+                ..Default::default()
+            };
+        }
+        Smb3Decision {
+            controls: Self {
+                move_x_milli: (output[0] * 1000.0).round() as i16,
+                move_y_milli: (output[1] * 1000.0).round() as i16,
+                jump: output[2] > 0.0 && body.controls.contains(&"jump"),
+                action: output[3] > 0.0 && body.controls.contains(&"action"),
+            },
+            invalid: false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -967,6 +1036,40 @@ mod tests {
         assert!(BubbleBobbleControls::decode(&[0.0; 3], &BodyProfile::nes_smb2()).invalid);
         let binding = BrainBinding::bubble_bobble();
         assert!(binding.bind(&bb).is_ok());
+        assert!(binding.bind(&BodyProfile::nes_smb2()).is_err());
+    }
+
+    #[test]
+    fn smb3_decode_and_binding_validate_all_four_slots() {
+        let smb3 = BodyProfile::nes_smb3();
+        assert_eq!(
+            Smb3Controls::decode(&[0.0; 4], &smb3),
+            Smb3Decision::default()
+        );
+        let active = Smb3Controls::decode(&[0.8, -0.5, 0.25, 0.9], &smb3);
+        assert!(!active.invalid);
+        assert_eq!(
+            active.controls,
+            Smb3Controls {
+                move_x_milli: 800,
+                move_y_milli: -500,
+                jump: true,
+                action: true,
+            }
+        );
+        for invalid in [
+            &[0.0, f32::NAN, 0.0, 0.0][..],
+            &[0.0, 0.0, f32::INFINITY, 0.0],
+            &[1.05, 0.0, 0.0, 0.0],
+            &[0.0, 0.0, 0.0],
+        ] {
+            let decision = Smb3Controls::decode(invalid, &smb3);
+            assert!(decision.invalid);
+            assert_eq!(decision.controls, Smb3Controls::default());
+        }
+        assert!(Smb3Controls::decode(&[0.0; 4], &BodyProfile::nes_smb2()).invalid);
+        let binding = BrainBinding::smb3();
+        assert!(binding.bind(&smb3).is_ok());
         assert!(binding.bind(&BodyProfile::nes_smb2()).is_err());
     }
 }
