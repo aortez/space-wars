@@ -981,9 +981,11 @@ and the resolved `planet_climates` in planet order.
 
 Once per simulated second the [habitat sampler](../scenarios/spacewars/src/surface_sortie/grass/climate.rs)
 reads local air density and the rotating water grid at each attached root
-and moss cell. Water deeper than 5 cm helps nearby plants, with the benefit
-falling to zero over 16 m. The search covers at most 25 water columns per
-cell. Soil holds more moisture than rock. Thin air gives hotter days and
+and moss cell. Water deeper than 5 cm helps nearby plants. A metre of
+water gives the full 16 m reach. Shallower puddles have proportionally
+less influence and reach, so a 10 cm puddle helps plants up to 1.6 m
+away. The search covers at most 25 water columns per cell.
+Soil holds more moisture than rock. Thin air gives hotter days and
 colder nights. Moss uses its own sunlight ray. A root uses the nearest
 living shoot within 3 m on the same support to estimate warmth.
 
@@ -996,8 +998,11 @@ can move the shoreline between samples, changing which roots are near water.
 
 `grass_observation().habitat` records the last sample by tissue ID, with
 temperature in °C, sunlight, air density relative to thick surface air,
-shore influence and available water. The last three quantities use
-thousandths. Absent air means the Atmospheres setting is off and the
+shore influence, soil saturation and available water. The last four
+quantities use thousandths. Only roots in a planet’s soil sample
+`soil_moisture`. [Stored rainwater](design/water.md#soil-moisture-1147)
+can supplement the climate and shore supply until the bed dries.
+Moss continues to use the surface conditions at its anchor. Absent air means the Atmospheres setting is off and the
 pressure penalty is disabled. An airless planet reports zero.
 
 Try **Frost** with air, water and plants on in seed 7. A root on the first

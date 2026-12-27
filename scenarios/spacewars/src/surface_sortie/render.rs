@@ -142,6 +142,9 @@ pub(super) fn frame_with_storage(
             );
         }
     }
+    if let Some(setup) = &state.planting {
+        setup.draw_moisture(&state.world, &mut frame);
+    }
     if let Some(bed) = &state.grass {
         bed.draw(&mut frame, state.planting.is_none());
     }

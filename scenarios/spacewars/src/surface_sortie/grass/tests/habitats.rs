@@ -177,3 +177,81 @@ fn frost_locks_up_the_same_shore_water_after_sunset() {
     assert!(!dusk.sunlit && dusk.temperature_c <= 0);
     assert_eq!(dusk.water, 0);
 }
+
+#[test]
+fn inland_rain_helps_roots_until_the_bed_dries() {
+    let mut game = SurfaceSortieScenario::init_material_match(94);
+    game.enable_seeded_atmospheres(94);
+    game.enable_seeded_planet_water(94);
+    game.enable_water_cycle(Mild);
+    game.enable_match_plants_with_climate(Mild);
+    let initial = game.planetary_water_diagnostics().unwrap();
+    let supplied = game.world.planetary_water().unwrap().ledger().added;
+    let mut peak = 0f64;
+    let mut inland = false;
+    let mut previous = initial;
+    for second in 1..=210 {
+        advance(&mut game, 60);
+        let d = game.planetary_water_diagnostics().unwrap();
+        let sum =
+            d.surface_volume + d.droplet_volume + d.vapor_volume + d.cloud_volume + d.soil_volume;
+        assert!((initial.total_volume - sum).abs() < 1e-6);
+        assert!(d.transpiration >= previous.transpiration);
+        if second <= 90 {
+            assert_eq!((d.soil_volume, d.transpiration), (0., 0.));
+        }
+        peak = peak.max(d.soil_volume);
+        let bed = game.grass.as_ref().unwrap();
+        if d.transpiration > previous.transpiration {
+            let o = bed.plants.observe();
+            for s in &bed.habitat {
+                if s.shore != 0 || s.soil_moisture == 0 {
+                    continue;
+                }
+                // Even full-density Mild air supplies at most 780 thousandths inland.
+                let base = 780_u16;
+                let Some(root) = o.tissues.iter().find(|t| t.id == s.tissue) else {
+                    continue;
+                };
+                let renewable =
+                    o.config.root_intake_per_size[1] * u64::from(root.size) * u64::from(base)
+                        / 1000;
+                inland |= o.ledger.roots[&s.tissue].accepted[1] > renewable;
+            }
+        }
+        if second == 120 {
+            // A crater through the bed releases the same water exactly once.
+            let mut cut = game.clone();
+            let center = origin(&cut);
+            cut.world
+                .queue_planet_edit(
+                    0,
+                    TerrainEdit {
+                        brush: Brush::Circle { center, radius: 5 },
+                        mode: EditMode::Remove,
+                    },
+                )
+                .unwrap();
+            advance(&mut cut, 2);
+            let after = cut.planetary_water_diagnostics().unwrap();
+            assert!(d.soil_volume > 0.8);
+            assert_eq!(after.soil_volume, 0.);
+            assert!((after.total_volume - d.total_volume).abs() < 1e-6);
+        }
+        previous = d;
+    }
+    assert!(peak > 0.8 && inland);
+    assert_eq!(previous.soil_volume, 0.);
+    assert!(previous.transpiration > 0.3);
+    assert!(
+        game.grass_observation()
+            .unwrap()
+            .habitat
+            .iter()
+            .all(|s| s.soil_moisture == 0)
+    );
+    assert_eq!(
+        game.world.planetary_water().unwrap().ledger().added,
+        supplied
+    );
+}

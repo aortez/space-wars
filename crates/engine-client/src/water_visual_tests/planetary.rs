@@ -536,3 +536,105 @@ fn humid_lake_shower() {
     assert!(changed(0, 190) > 2000, "cloud above the lake");
     assert!(changed(210, 325) > 80, "rain below the cloud");
 }
+
+/// Follow the primary grass bed through a pair of passing showers and
+/// the following dry spell. Both copies start with exactly the same lake.
+#[test]
+#[ignore = "paired soil dry-down and optional frame export"]
+fn rain_on_inland_grass() {
+    use engine_common::MatchClimate;
+    use scenario_spacewars::surface_sortie::SurfaceSortieScenario;
+    let out = std::env::var_os("SPACEWARS_SOIL_FRAMES").map(std::path::PathBuf::from);
+    if let Some(dir) = &out {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut start = SurfaceSortieScenario::init_material_match(94);
+    start.enable_seeded_atmospheres(94);
+    start.enable_seeded_planet_water(94);
+    let initial = start.planetary_water_diagnostics().unwrap().total_volume;
+    let viewport = Viewport::new(672., 378.);
+    for name in ["dry", "rain"] {
+        let mut state = start.clone();
+        if name == "rain" {
+            state.enable_water_cycle(MatchClimate::Mild);
+        } else {
+            state.enable_lake_evaporation(MatchClimate::Mild);
+        }
+        state.enable_match_plants_with_climate(MatchClimate::Mild);
+        let mut fewest_dry_pixels = usize::MAX;
+        for (i, tick) in (80 * 60..90 * 60)
+            .step_by(12)
+            .chain((90 * 60..98 * 60).step_by(2))
+            .chain((98 * 60..108 * 60).step_by(10))
+            .chain((108 * 60..116 * 60).step_by(2))
+            .chain((116 * 60..=210 * 60).step_by(20))
+            .enumerate()
+        {
+            for _ in state.tick()..tick {
+                SurfaceSortieScenario::step(&mut state, &[], Duration::from_nanos(16_666_667));
+            }
+            assert_eq!(state.tick(), tick);
+            let d = state.planetary_water_diagnostics().unwrap();
+            assert!((initial - d.total_volume).abs() < 1e-6);
+            let bed = state.grass_observation().unwrap();
+            let center = bed.position + bed.up * 1.45;
+            let camera = Camera2::with_rotation(
+                RenderPoint::new(center.x, center.y),
+                7.6,
+                Camera2::rotation_for_up(bed.up.x, bed.up.y),
+            );
+            let frame = SurfaceSortieScenario::player_frame_with_camera(
+                &state,
+                0,
+                camera,
+                Some(RenderPoint::new(viewport.width, viewport.height)),
+            );
+            let pixels = raster(&frame, viewport);
+            let brown = pixels
+                .as_slice()
+                .iter()
+                .filter(|p| p.r > 108 && p.r < 125 && p.g < 75 && p.b < 50)
+                .count();
+            fewest_dry_pixels = fewest_dry_pixels.min(brown);
+            let sample = bed.habitat.iter().find(|s| s.tissue == 7).unwrap();
+            if tick == 162 * 60 {
+                assert_eq!(sample.shore, 0);
+                assert_eq!(sample.water > 900, name == "rain");
+            }
+            if tick == 210 * 60 {
+                assert!(brown > 30_000, "soil regains its dry color");
+                assert_eq!(d.soil_volume, 0.);
+                assert_eq!(d.transpiration > 0., name == "rain");
+            }
+            if let Some(dir) = &out {
+                write_png(&dir.join(format!("{name}-{i:04}.png")), &pixels);
+                if name == "rain" && tick < 116 * 60 {
+                    let p = bed.position + bed.up * 7.;
+                    let sky =
+                        Camera2::with_rotation(RenderPoint::new(p.x, p.y), 21., camera.rotation);
+                    let wide = SurfaceSortieScenario::player_frame_with_camera(
+                        &state,
+                        0,
+                        sky,
+                        Some(RenderPoint::new(1360., 378.)),
+                    );
+                    let image = raster(&wide, Viewport::new(1360., 378.));
+                    write_png(&dir.join(format!("sky-{i:04}.png")), &image);
+                }
+                println!(
+                    "soil {name} {i} {tick} {:.6} {:.6} {} {} {} {brown}",
+                    d.soil_volume,
+                    d.transpiration,
+                    sample.water,
+                    sample.shore,
+                    sample.soil_moisture
+                );
+            }
+        }
+        if name == "rain" {
+            assert!(fewest_dry_pixels < 10_000, "most of the soil should darken");
+        } else {
+            assert!(fewest_dry_pixels > 30_000, "the control should stay dry");
+        }
+    }
+}

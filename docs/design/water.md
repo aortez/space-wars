@@ -2740,8 +2740,8 @@ It has no effect on drag.
 The solver transfers the annular area of each slice, capped by available
 liquid and room in the air. Transfers leave external additions and
 removals unchanged. Runtime status reports `planetary_water_surface`,
-`planetary_water_droplets`, `planetary_water_vapor` and
-`planetary_water_cloud` in liquid-equivalent m². Their sum is
+`planetary_water_droplets`, `planetary_water_vapor`,
+`planetary_water_cloud` and `planetary_water_soil` in liquid-equivalent m². Their sum is
 `planetary_water_volume`.
 
 The evaporation-only control uses `enable_lake_evaporation` to isolate
@@ -2770,6 +2770,9 @@ it above the average direction of the liquid, weighted by volume. If
 that would place it over dry ground between lakes, it starts over the
 deepest column. It follows the spinning planet and drifts up to 6 m to
 either side. Its base sits 40% of the way up the atmospheric shell.
+After the first shower the next clouds continue from the previous
+position and travel at 3 m/s while gathering and raining. This lets
+showers reach dry ground without looking up the position of any plants.
 
 Vapor above a climate threshold can condense into the cloud. The threshold
 is a fraction of the smaller of atmospheric capacity and half the starting
@@ -2786,7 +2789,7 @@ It ends at impact or when drops merge. If there is no free droplet slot,
 the parcel stays in the cloud. The cumulative
 `planetary_water_rainfall` counter records water released, including drops
 still falling. Adding it to the total would count the same water twice.
-Rain can refill surface columns. Soil does not yet store rainfall.
+Rain can refill a lake or soak into exposed soil.
 
 In seed 18 with Humid selected, the first cloud begins releasing rain
 about 107 seconds into the match. It releases 12 m² over nine seconds.
@@ -2799,6 +2802,44 @@ locally, run
 cargo test --locked --profile ci -p scenario-spacewars --lib planetary_water::rain
 out=$(mktemp -d)
 SPACEWARS_RAIN_FRAMES="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- --ignored humid_lake_shower --nocapture
+```
+
+### Soil moisture (#1147)
+
+With Water, Atmospheres and Plants enabled, the same ray that measures
+each column’s bed identifies the exposed material. The solver keeps a
+small reserve only where that ray hits soil. Landing drops and runoff
+enter the surface pool first. At most 40 mm per second can soak in,
+up to 120 mm of liquid across the arc of a column. Excess stays on the
+surface. Water held in pores moves with the terrain and contributes
+neither waves nor buoyancy.
+
+Uncovered soil dries at 15% of the local open-water rate, with the
+same sunlight, temperature and atmospheric saturation limits.
+Excavation or replacement releases stored water into its column before
+a breach ejects any liquid. A newly exposed soil surface starts dry.
+
+Once per second [grass roots](../../scenarios/spacewars/src/surface_sortie/grass/moisture.rs)
+in the two-cell bed can draw on the reserve in their column. Each root
+first uses its ordinary climate and shore supply. Soil saturation can
+raise the available fraction up to 100%. Roots reserve whole units in
+tissue order and spend only the extra intake the plant ledger accepts.
+One unit corresponds to 0.001 m². This model returns that water to the
+air in the same tick. The cumulative `planetary_water_transpiration`
+counter measures the transfer and adds nothing to the water total.
+Detached plants have no access to their former bed.
+
+The paired replay follows a Mild grass bed in seed 94 with and without
+rain. The wet bed holds up to 0.89 m². At 162 seconds the sampled root
+gets no benefit from the shoreline in either run. Its available water
+is 95% with rain and 58% without it. By 210 seconds the soil has dried
+and the roots have returned 0.402 m² to the air. The control stores
+no water in the soil. To export both views locally, run
+
+```sh
+cargo test --locked --profile ci -p scenario-spacewars --lib inland_rain
+out=$(mktemp -d)
+SPACEWARS_SOIL_FRAMES="$out" cargo test --locked --profile ci -p engine-client --bin engine-client -- --ignored rain_on_inland_grass --nocapture
 ```
 
 ### Hardware performance (`sw-picade`, Raspberry Pi 4)

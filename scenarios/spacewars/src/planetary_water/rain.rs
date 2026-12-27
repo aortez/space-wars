@@ -21,6 +21,7 @@ pub(super) struct Cloud {
     radius: f64,
     anchor: f64,
     age: f64,
+    wind: f64,
     raining: bool,
     clearing: f64,
     rng: SpacewarsRng,
@@ -52,10 +53,14 @@ impl SurfaceSortieState {
                 radius: pool.reference_radius() + 0.4 * f64::from(profile.v1().height),
                 anchor: 0.,
                 age: 0.,
+                wind: 0.,
                 raining: false,
                 clearing: 0.,
                 rng: seeded_rng(self.world.seed ^ RAIN_STREAM ^ slot.planet_index as u64),
             });
+            if let Some(terrain) = self.world.terrain.planets.get(&slot.planet_index) {
+                slot.sync_bed(&mut water.world, &terrain.field);
+            }
         }
     }
 }
@@ -118,7 +123,9 @@ impl Cloud {
             return;
         }
         if pool.cloud_volume() == 0. {
-            self.anchor = source(pool);
+            if self.wind == 0. {
+                self.anchor = source(pool);
+            }
             self.age = 0.;
         }
         water
@@ -137,6 +144,7 @@ impl Cloud {
             return;
         }
         self.age += dt;
+        self.anchor += self.wind * dt / self.radius;
         if !self.raining {
             return;
         }
@@ -150,6 +158,9 @@ impl Cloud {
         self.raining = water.planets()[index].cloud_volume() > 0.;
         if !self.raining {
             self.clearing = CLEAR_S;
+            // The first burst returns to the source. Subsequent banks form
+            // on the same moving front and carry moisture inland.
+            self.wind = 3.;
         }
     }
 }

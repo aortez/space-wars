@@ -21,6 +21,7 @@ mod damage;
 pub(crate) use damage::Damage;
 pub use damage::GrassDamage;
 mod draw;
+mod moisture;
 mod moss;
 pub use moss::{MossObservation, MossPatch, MossSurface};
 mod physiology;

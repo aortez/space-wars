@@ -128,6 +128,9 @@ pub struct PlanetaryWaterLedger {
     pub droplet_volume: f64,
     pub vapor_volume: f64,
     pub cloud_volume: f64,
+    pub soil_volume: f64,
+    /// Cumulative transfer through roots into vapor, already in the total.
+    pub transpiration: f64,
     /// Cumulative transfer from clouds into droplets, already in the total.
     pub rainfall: f64,
     pub total_volume: f64,
@@ -312,7 +315,98 @@ impl PlanetaryWaterWorld {
         Ok(())
     }
 
-    /// Transfer surface liquid into this planet's vapor reserve. The host
+    /// Register the exposed porous columns after a terrain update. A material
+    /// replacement at unchanged elevation releases any previously held water.
+    pub fn set_soil_columns(
+        &mut self,
+        planet: usize,
+        columns: &[usize],
+    ) -> Result<(), PlanetaryWaterError> {
+        let pool = self
+            .planets
+            .get_mut(planet)
+            .ok_or(PlanetaryWaterError::InvalidIndex)?;
+        if columns.iter().any(|&col| col >= pool.columns()) {
+            return Err(PlanetaryWaterError::InvalidIndex);
+        }
+        pool.soil.retain(|&col, stored| {
+            if columns.contains(&col) {
+                return true;
+            }
+            pool.volume[col] += *stored;
+            false
+        });
+        for &col in columns {
+            pool.soil.entry(col).or_default();
+        }
+        self.refresh_ledger();
+        Ok(())
+    }
+
+    /// Bind water in contact with exposed soil. Both limits are equivalent
+    /// depths (m) across the column's arc. Excess remains free to flow.
+    pub fn infiltrate(
+        &mut self,
+        planet: usize,
+        capacity: f64,
+        depth: f64,
+    ) -> Result<(), PlanetaryWaterError> {
+        if ![capacity, depth]
+            .iter()
+            .all(|v| (0.0..=MAX_AMOUNT).contains(v))
+        {
+            return Err(PlanetaryWaterError::InvalidAmount);
+        }
+        let pool = self
+            .planets
+            .get_mut(planet)
+            .ok_or(PlanetaryWaterError::InvalidIndex)?;
+        let width = pool.dtheta();
+        let mut moved = 0.;
+        for (&col, stored) in &mut pool.soil {
+            let arc = width * pool.bed_radius[col];
+            let take = (capacity * arc - *stored)
+                .max(0.)
+                .min(depth * arc)
+                .min(pool.volume[col]);
+            pool.volume[col] -= take;
+            *stored += take;
+            moved += take;
+        }
+        self.ledger.planet_volume -= moved;
+        self.ledger.soil_volume += moved;
+        Ok(())
+    }
+
+    /// The plant model accounts for food and water as resource units. Water
+    /// used in a growth tick returns to the air as vapor on the same tick.
+    pub fn transpire(
+        &mut self,
+        planet: usize,
+        column: usize,
+        amount: f64,
+    ) -> Result<f64, PlanetaryWaterError> {
+        if !(0.0..=MAX_AMOUNT).contains(&amount) {
+            return Err(PlanetaryWaterError::InvalidAmount);
+        }
+        let pool = self
+            .planets
+            .get_mut(planet)
+            .ok_or(PlanetaryWaterError::InvalidIndex)?;
+        let stored = pool
+            .soil
+            .get_mut(&column)
+            .ok_or(PlanetaryWaterError::InvalidIndex)?;
+        let moved = amount.min(*stored);
+        *stored -= moved;
+        pool.vapor += moved;
+        self.ledger.soil_volume -= moved;
+        self.ledger.vapor_volume += moved;
+        self.ledger.transpiration += moved;
+        Ok(moved)
+    }
+
+    /// Transfer surface liquid and exposed soil moisture into this planet's vapor reserve. The host
     /// supplies a radial drop (m) per wet column and a total capacity (m²).
     /// Nonpositive or nonfinite drops leave the column alone. Neither hull
     /// displacement nor water in flight can be transferred.
@@ -336,11 +430,21 @@ impl PlanetaryWaterWorld {
                 break;
             }
             let liquid = pool.volume[col];
-            if liquid <= 0. {
+            if liquid <= 0. && pool.soil_water(col) <= 0. {
                 continue;
             }
             let drop = drop_m(pool, col);
             if !drop.is_finite() || drop <= 0. {
+                continue;
+            }
+            if liquid <= 0. {
+                // Exposed pores dry more slowly than open water. A layer
+                // of liquid shields them until it recedes.
+                let arc = pool.bed_radius[col] * pool.dtheta();
+                let stored = pool.soil.get_mut(&col).unwrap();
+                let loss = (0.15 * drop * arc).min(room - moved).min(*stored);
+                *stored -= loss;
+                moved += loss;
                 continue;
             }
             let surface = pool.surface_radius_at(col);
@@ -938,8 +1042,16 @@ impl PlanetaryWaterWorld {
         self.ledger.droplet_volume = droplet_volume;
         self.ledger.vapor_volume = self.planets.iter().map(PolarPlanet::vapor_volume).sum();
         self.ledger.cloud_volume = self.planets.iter().map(PolarPlanet::cloud_volume).sum();
-        self.ledger.total_volume =
-            planet_volume + droplet_volume + self.ledger.vapor_volume + self.ledger.cloud_volume;
+        self.ledger.soil_volume = self
+            .planets
+            .iter()
+            .flat_map(|p| p.soil.values())
+            .fold(0., |sum, v| sum + v);
+        self.ledger.total_volume = planet_volume
+            + droplet_volume
+            + self.ledger.vapor_volume
+            + self.ledger.cloud_volume
+            + self.ledger.soil_volume;
     }
 }
 

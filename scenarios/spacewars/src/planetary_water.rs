@@ -50,6 +50,15 @@ pub fn sample_terrain_bed_radii(
     columns: usize,
     min_core_radius: f64,
 ) -> Vec<f64> {
+    sample_bed(terrain, columns, min_core_radius, |_| {})
+}
+
+fn sample_bed(
+    terrain: &Terrain,
+    columns: usize,
+    min_core_radius: f64,
+    mut soil: impl FnMut(usize),
+) -> Vec<f64> {
     let n = columns.max(1);
     let dtheta = TAU / n as f64;
     let cell = f64::from(terrain.cell_size()).max(1e-6);
@@ -146,11 +155,13 @@ pub fn sample_terrain_bed_radii(
                 if ix < 0 || ix >= width || iy < 0 || iy >= height || t_enter > s_max + 1e-9 {
                     break;
                 }
-                if terrain
-                    .cell(CellCoord::new(ix, iy))
-                    .is_some_and(|c| c.material != MaterialId::VOID)
+                if let Some(hit) = terrain.cell(CellCoord::new(ix, iy))
+                    && hit.material != MaterialId::VOID
                 {
                     let hit_r = (s_max - t_enter).max(0.0) * cell;
+                    if hit.material == crate::terrain::SOIL.id && hit_r >= min_core_radius {
+                        soil(col);
+                    }
                     return hit_r.max(min_core_radius);
                 }
                 if t_max_x <= t_max_y {

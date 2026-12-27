@@ -1070,9 +1070,10 @@ impl ClientScenario for MaterialMissionClientScenario {
                         concat!(
                             "\nplanetary_water_planets={}\nplanetary_water_volume={:.1}",
                             "\nplanetary_water_surface={:.3}\nplanetary_water_droplets={:.3}\nplanetary_water_vapor={:.3}",
-                            "\nplanetary_water_cloud={:.3}\nplanetary_water_rainfall={:.3}"
+                            "\nplanetary_water_cloud={:.3}\nplanetary_water_rainfall={:.3}",
+                            "\nplanetary_water_soil={:.4}\nplanetary_water_transpiration={:.4}"
                         ),
-                        d.planets, d.total_volume, d.surface_volume, d.droplet_volume, d.vapor_volume, d.cloud_volume, d.rainfall
+                        d.planets, d.total_volume, d.surface_volume, d.droplet_volume, d.vapor_volume, d.cloud_volume, d.rainfall, d.soil_volume, d.transpiration
                     )
                 });
         let mut start_line = if is_material_match_registration(self.registration.id) {

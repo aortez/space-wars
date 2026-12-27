@@ -46,12 +46,15 @@ const ENTRY_SPLASH_REARM_SUBMERGED: f64 = 0.05;
 pub struct PlanetaryWaterDiagnostics {
     pub planets: usize,
     pub droplets: usize,
-    /// Surface, droplets, vapor and clouds combined, in liquid-equivalent m².
+    /// Surface, droplets, vapor, clouds and soil combined, in liquid-equivalent m².
     pub total_volume: f64,
     pub surface_volume: f64,
     pub droplet_volume: f64,
     pub vapor_volume: f64,
     pub cloud_volume: f64,
+    pub soil_volume: f64,
+    /// Cumulative bound water used by roots and returned to the air.
+    pub transpiration: f64,
     /// Cumulative amount released by clouds since the match began.
     pub rainfall: f64,
     pub inter_body_transfers: u64,
@@ -69,6 +72,32 @@ pub(crate) struct WaterPlanetSlot {
     pub columns: usize,
     pub min_core_radius: f64,
     pub(super) cloud: Option<super::rain::Cloud>,
+}
+
+// Per metre of exposed soil, up to 120 mm stored and 40 mm/s absorbed.
+pub(crate) const SOIL_DEPTH: f64 = 0.12;
+const INFILTRATION_M_S: f64 = 0.04;
+
+impl WaterPlanetSlot {
+    pub(super) fn sync_bed(
+        &self,
+        water: &mut PlanetaryWaterWorld,
+        field: &engine_terrain::Terrain,
+    ) -> Vec<f64> {
+        let mut soil = Vec::new();
+        let bed = super::sample_bed(field, self.columns, self.min_core_radius, |col| {
+            soil.push(col)
+        });
+        water
+            .update_bed_radii(self.water_index, &bed)
+            .expect("sampled terrain");
+        if self.cloud.is_some() {
+            water
+                .set_soil_columns(self.water_index, &soil)
+                .expect("sampled columns");
+        }
+        bed
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +127,8 @@ impl SpacewarsWater {
             droplet_volume: ledger.droplet_volume,
             vapor_volume: ledger.vapor_volume,
             cloud_volume: ledger.cloud_volume,
+            soil_volume: ledger.soil_volume,
+            transpiration: ledger.transpiration,
             rainfall: ledger.rainfall,
             inter_body_transfers: ledger.inter_body_transfers,
             droplets_landed: ledger.droplets_landed,
@@ -436,8 +467,7 @@ impl SpacewarsState {
         else {
             return;
         };
-        let new_bed = sample_terrain_bed_radii(&terrain.field, slot.columns, slot.min_core_radius);
-        let _ = water.world.update_bed_radii(slot.water_index, &new_bed);
+        slot.sync_bed(&mut water.world, &terrain.field);
         slot.terrain_hash = Some(terrain.hash);
     }
 
@@ -679,9 +709,7 @@ pub(crate) fn sync_pre_step_water(
         {
             let had_terrain = slot.terrain_hash.is_some();
             let old_bed = water.world.planets()[slot.water_index].bed_radii().to_vec();
-            let new_bed =
-                sample_terrain_bed_radii(&terrain.field, slot.columns, slot.min_core_radius);
-            let _ = water.world.update_bed_radii(slot.water_index, &new_bed);
+            let new_bed = slot.sync_bed(&mut water.world, &terrain.field);
 
             // Only emit crater splashes and count crater syncs for actual
             // excavation on an already-attached terrain planet; attaching
@@ -1021,6 +1049,18 @@ pub(crate) fn advance_after_physics(state: &mut SpacewarsState, dt: f32) {
     );
 
     if let Some(evaporation) = &mut water.evaporation {
+        for slot in &water.slots {
+            if slot.cloud.is_some() {
+                water
+                    .world
+                    .infiltrate(
+                        slot.water_index,
+                        SOIL_DEPTH,
+                        INFILTRATION_M_S * f64::from(dt),
+                    )
+                    .expect("registered planet and finite step");
+            }
+        }
         evaporation.advance(state, &mut water.world, &mut water.slots, f64::from(dt));
         for slot in &mut water.slots {
             if let Some(cloud) = &mut slot.cloud

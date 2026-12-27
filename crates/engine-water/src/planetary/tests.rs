@@ -1261,3 +1261,60 @@ fn rain_waits_for_a_slot_then_returns_condensed_water_to_the_spinning_pool() {
     );
     assert_eq!(w.ledger(), done);
 }
+
+#[test]
+fn porous_beds_limit_infiltration_and_release_water_on_edits() {
+    let mut w = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig::default(),
+        vec![spacewars_planet(Vec2::ZERO, 32., 64)],
+    )
+    .unwrap();
+    w.add_column_volume(0, 1, 2.).unwrap();
+    w.add_column_volume(0, 2, 1.).unwrap();
+    w.set_soil_columns(0, &[1, 1, 3]).unwrap();
+    w.infiltrate(0, 0.1, 0.025).unwrap();
+    let arc = 32. * w.planets()[0].dtheta();
+    assert_eq!(w.planets()[0].soil_water(1), 0.025 * arc);
+    assert_eq!(w.planets()[0].soil_water(2), 0.); // rock
+    assert_eq!(w.planets()[0].soil_water(3), 0.); // dry
+    w.infiltrate(0, 0.1, 1.).unwrap();
+    w.infiltrate(0, 0.1, 1.).unwrap();
+    assert_eq!(w.ledger().soil_volume, 0.1 * arc);
+    assert!((w.planets()[0].volumes()[1] - (2. - 0.1 * arc)).abs() < 1e-10);
+
+    let mut edited = w.clone();
+    edited.set_soil_columns(0, &[3]).unwrap();
+    assert_eq!(edited.ledger().soil_volume, 0.);
+    assert_eq!(edited.total_volume(), 3.);
+    let mut bed = w.planets()[0].bed_radii().to_vec();
+    bed[2] -= 1.;
+    w.update_bed_radii(0, &bed).unwrap();
+    assert_eq!(w.planets()[0].soil_water(1), 0.1 * arc);
+    bed[1] = 0.;
+    w.update_bed_radii(0, &bed).unwrap();
+    assert_eq!(w.ledger().soil_volume, 0.);
+    assert!((w.ledger().droplet_volume - 2.).abs() < 1e-10);
+    assert_eq!(w.total_volume(), 3.);
+}
+
+#[test]
+fn soil_evaporation_and_transpiration_have_one_finite_source() {
+    let mut w = PlanetaryWaterWorld::new(
+        PlanetaryWaterConfig::default(),
+        vec![spacewars_planet(Vec2::ZERO, 32., 64)],
+    )
+    .unwrap();
+    w.set_soil_columns(0, &[0]).unwrap();
+    w.add_column_volume(0, 0, 0.25).unwrap();
+    w.infiltrate(0, 1., 1.).unwrap();
+    assert_eq!(w.ledger().planet_volume, 0.);
+    assert_eq!(w.planets()[0].depth_at(0), 0.);
+    assert_eq!(w.evaporate(0, 0.01, |_, _| 1.).unwrap(), 0.01);
+    assert_eq!(w.evaporate(0, 0.01, |_, _| 1.).unwrap(), 0.);
+    assert_eq!(w.transpire(0, 0, 1.).unwrap(), 0.24);
+    assert_eq!(w.transpire(0, 0, 1.).unwrap(), 0.);
+    assert_eq!(w.ledger().transpiration, 0.24);
+    assert_eq!(w.ledger().soil_volume, 0.);
+    assert_eq!(w.ledger().vapor_volume, 0.25);
+    assert_eq!(w.total_volume(), w.ledger().added);
+}
