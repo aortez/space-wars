@@ -2914,10 +2914,18 @@ impl View {
                 })
                 .into(),
         );
-        let scored_cases = self
-            .history
-            .last()
-            .map_or(self.config.cases_per_generation, |g| g.cases);
+        let scored_cases = self.history.last().map_or_else(
+            || {
+                engine_agent::creature_task::scored_case_count(
+                    self.config.task,
+                    self.config.cases_per_generation,
+                    self.last_curriculum_tier,
+                    self.config.auto_curriculum,
+                )
+                .max(1)
+            },
+            plot::scored_cases,
+        );
         w.set_duck_score_label(
             format!(
                 "Leader's worse door · {scored_cases} {}",
@@ -3318,7 +3326,7 @@ fn rolling_pop_exit_trend(history: &[Trend]) -> Option<f64> {
     let rate = |slice: &[Trend]| {
         slice
             .iter()
-            .map(|g| g.mean[0] / g.cases.max(1) as f64 * 100.0)
+            .map(|g| g.mean[0] / plot::scored_cases(g) as f64 * 100.0)
             .sum::<f64>()
             / slice.len() as f64
     };
@@ -3536,7 +3544,8 @@ fn curriculum_badge(
             && base_tier == tier
             && base_cases == config.cases_per_generation
         {
-            let primary_slots = engine_agent::creature_task::curriculum_primary_slots(
+            let primary_slots = engine_agent::creature_task::curriculum_primary_slots_for_task(
+                task,
                 tier,
                 config.cases_per_generation,
             );

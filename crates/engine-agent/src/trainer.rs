@@ -311,7 +311,7 @@ impl TrainerConfig {
             case_mix: vec![CoursePattern::NesBubbleBobble(
                 NesBubbleBobbleCoursePattern::BbRound1,
             )],
-            cases_per_generation: 8,
+            cases_per_generation: 6,
             auto_curriculum: true,
             rom_path,
             ..Self::default()
@@ -725,14 +725,16 @@ fn merged<'a>(visits: impl IntoIterator<Item = &'a Visit>) -> Fitness {
 /// above Tier 0 and reserves review slots.
 fn merged_for_tier<'a>(
     visits: impl IntoIterator<Item = &'a Visit>,
+    task: CreatureTask,
     active_tier: Option<u8>,
     cases_per_generation: usize,
 ) -> Fitness {
     let scores: Vec<Score> = visits.into_iter().map(|visit| visit.score).collect();
     if let Some(tier) = active_tier {
-        let primary_slots = creature_task::curriculum_primary_slots(tier, cases_per_generation);
-        let review_slots = cases_per_generation.saturating_sub(primary_slots);
-        if review_slots > 0 && scores.len() == cases_per_generation * 2 {
+        let eff_cases = creature_task::effective_curriculum_cases(task, tier, cases_per_generation);
+        let primary_slots = creature_task::curriculum_primary_slots(tier, eff_cases);
+        let review_slots = eff_cases.saturating_sub(primary_slots);
+        if review_slots > 0 && scores.len() == eff_cases * 2 {
             let split = primary_slots * 2;
             return duck_recipe::merged_with_review(
                 scores[..split].chunks(2).map(|pair| [pair[0], pair[1]]),
@@ -748,11 +750,13 @@ fn merged_for_tier<'a>(
 /// (>= 50% worse-door review exits when review slots are present).
 fn meets_curriculum_grad_threshold(
     fitness: Fitness,
+    task: CreatureTask,
     tier: u8,
     cases_per_generation: usize,
 ) -> bool {
-    let primary_slots = creature_task::curriculum_primary_slots(tier, cases_per_generation);
-    let review_slots = cases_per_generation.saturating_sub(primary_slots);
+    let eff_cases = creature_task::effective_curriculum_cases(task, tier, cases_per_generation);
+    let primary_slots = creature_task::curriculum_primary_slots(tier, eff_cases);
+    let review_slots = eff_cases.saturating_sub(primary_slots);
     let primary_needed = (primary_slots * 3).div_ceil(4) as u32;
     let review_needed = review_slots.div_ceil(2) as u32;
     fitness.worse.exits >= primary_needed
@@ -1637,6 +1641,7 @@ impl Trainer {
             .map(|visits| {
                 merged_for_tier(
                     visits.iter().map(|replay| &replay.visit),
+                    config.task,
                     active_tier,
                     config.cases_per_generation,
                 )
@@ -1713,7 +1718,12 @@ impl Trainer {
         let exam_threshold = (GRADUATION_EXAM_CASES * 3).div_ceil(4) as u32;
         let exam_candidate = if let Some(tier) = active_tier {
             if let Some(check) = &robust
-                && meets_curriculum_grad_threshold(check.fitness, tier, config.cases_per_generation)
+                && meets_curriculum_grad_threshold(
+                    check.fitness,
+                    config.task,
+                    tier,
+                    config.cases_per_generation,
+                )
             {
                 Some((
                     population[leader].clone(),
@@ -1724,6 +1734,7 @@ impl Trainer {
             } else if eval_changed
                 && meets_curriculum_grad_threshold(
                     champion.fitness,
+                    config.task,
                     tier,
                     config.cases_per_generation,
                 )
@@ -1982,8 +1993,11 @@ impl Trainer {
         let behavior = summarize_generation_behavior(results.iter().map(|r| &r.visit));
         let elapsed_seconds = start.elapsed().as_secs_f64();
         let door_exit_visits = if let Some(tier) = active_tier {
-            let primary_slots =
-                creature_task::curriculum_primary_slots(tier, config.cases_per_generation);
+            let primary_slots = creature_task::curriculum_primary_slots_for_task(
+                config.task,
+                tier,
+                config.cases_per_generation,
+            );
             let split = (primary_slots * 2).min(leader_visits.len());
             &leader_visits[..split]
         } else {
@@ -2120,9 +2134,19 @@ impl Trainer {
         let grad_retry_eligible = active_tier.is_some_and(|t| {
             t < max_tier
                 && benchmark.is_some_and(|best| {
-                    meets_curriculum_grad_threshold(best, t, config.cases_per_generation)
+                    meets_curriculum_grad_threshold(
+                        best,
+                        config.task,
+                        t,
+                        config.cases_per_generation,
+                    )
                 })
-                && meets_curriculum_grad_threshold(fitness, t, config.cases_per_generation)
+                && meets_curriculum_grad_threshold(
+                    fitness,
+                    config.task,
+                    t,
+                    config.cases_per_generation,
+                )
         });
         if benchmark.is_some_and(|best| fitness <= best) && !grad_retry_eligible {
             return Ok((None, 0));
@@ -2177,7 +2201,9 @@ impl Trainer {
             .collect::<Result<Vec<_>, _>>()?;
         let samples: Vec<Fitness> = visits
             .chunks(cases.len() / ROBUST_SAMPLES)
-            .map(|chunk| merged_for_tier(chunk, active_tier, config.cases_per_generation))
+            .map(|chunk| {
+                merged_for_tier(chunk, config.task, active_tier, config.cases_per_generation)
+            })
             .collect();
         let median = selection::median(&samples);
         let promoted = benchmark.is_none_or(|best| median > best);
@@ -2245,7 +2271,9 @@ impl Trainer {
             .collect::<Result<Vec<_>, _>>()?;
         let samples: Vec<Fitness> = visits
             .chunks(cases.len() / ROBUST_SAMPLES)
-            .map(|chunk| merged_for_tier(chunk, target_tier, config.cases_per_generation))
+            .map(|chunk| {
+                merged_for_tier(chunk, config.task, target_tier, config.cases_per_generation)
+            })
             .collect();
         let preferred = primary_tier_pattern(config.task, target_tier);
         let best_case = visits

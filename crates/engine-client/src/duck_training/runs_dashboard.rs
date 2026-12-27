@@ -1842,16 +1842,21 @@ fn load_champion_pair(
 }
 
 fn metric_value(g: &GenerationSummary, metric: RaceMetric) -> Option<f64> {
+    let scored_cases = || {
+        engine_agent::creature_task::scored_case_count(
+            g.config.task,
+            g.config.cases_per_generation,
+            g.curriculum_tier,
+            g.config.auto_curriculum,
+        )
+        .max(1) as f64
+    };
     match metric {
         RaceMetric::Progress => Some(f64::from(continuous_progress_percent(g))),
-        RaceMetric::ChampExits => {
-            let cases = g.config.cases_per_generation.max(1) as f64;
-            Some((f64::from(g.champion.fitness.worse.exits) / cases * 100.0).clamp(0.0, 100.0))
-        }
-        RaceMetric::PopExits => {
-            let cases = g.config.cases_per_generation.max(1) as f64;
-            Some((g.mean_terms[0] / cases * 100.0).clamp(0.0, 100.0))
-        }
+        RaceMetric::ChampExits => Some(
+            (f64::from(g.champion.fitness.worse.exits) / scored_cases() * 100.0).clamp(0.0, 100.0),
+        ),
+        RaceMetric::PopExits => Some((g.mean_terms[0] / scored_cases() * 100.0).clamp(0.0, 100.0)),
         RaceMetric::Falls => g.behavior.map(|b| f64::from(b.fall_fraction) * 100.0),
         RaceMetric::Run => g.behavior.map(|b| f64::from(b.run_fraction) * 100.0),
     }
@@ -1931,13 +1936,24 @@ fn format_config_tags(card: &RunCardSummary) -> String {
     parts.join(" · ")
 }
 
+fn card_scored_cases(card: &RunCardSummary) -> usize {
+    engine_agent::creature_task::scored_case_count(
+        card.task,
+        card.cases_per_generation,
+        card.curriculum_tier,
+        card.auto_curriculum,
+    )
+    .max(1)
+}
+
 fn format_stats_line(card: &RunCardSummary) -> String {
     if card.completed == 0 {
         return "Awaiting G1".into();
     }
     let mut parts = vec![format!(
         "Champ {}/{}",
-        card.champion_worse_exits, card.cases_per_generation
+        card.champion_worse_exits,
+        card_scored_cases(card)
     )];
     if let (Some(l), Some(r)) = (card.left_exit_rate, card.right_exit_rate) {
         parts.push(format!("L {:.0}% R {:.0}%", l * 100.0, r * 100.0));
@@ -2048,7 +2064,8 @@ fn format_yielding_line(
     {
         parts.push(format!(
             "Best {}/{}",
-            c.champion_worse_exits, c.cases_per_generation
+            c.champion_worse_exits,
+            card_scored_cases(c)
         ));
     }
     parts.join(" · ")
@@ -2065,7 +2082,8 @@ fn format_queue_telemetry_line(
         if c.completed > 0 {
             parts.push(format!(
                 "Best {}/{}",
-                c.champion_worse_exits, c.cases_per_generation
+                c.champion_worse_exits,
+                card_scored_cases(c)
             ));
             if let Some(champ_gen) = c.champion_generation {
                 let stale = completed.saturating_sub(champ_gen);

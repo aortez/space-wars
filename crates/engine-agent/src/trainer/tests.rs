@@ -2073,17 +2073,106 @@ fn curriculum_primary_review_split_and_graduation_threshold_require_both_primary
         }),
     };
 
-    // Tier 3 with 4 cases: 3 primary + 1 review -> requires 3/3 primary AND 1/1 review.
-    assert!(!meets_curriculum_grad_threshold(make(3, 0), 3, 4));
-    assert!(!meets_curriculum_grad_threshold(make(2, 1), 3, 4));
-    assert!(meets_curriculum_grad_threshold(make(3, 1), 3, 4));
+    // Tier 3 Ship with 4 cases: 3 primary + 1 review -> requires 3/3 primary AND 1/1 review.
+    assert!(!meets_curriculum_grad_threshold(
+        make(3, 0),
+        CreatureTask::SpacewarsShip,
+        3,
+        4
+    ));
+    assert!(!meets_curriculum_grad_threshold(
+        make(2, 1),
+        CreatureTask::SpacewarsShip,
+        3,
+        4
+    ));
+    assert!(meets_curriculum_grad_threshold(
+        make(3, 1),
+        CreatureTask::SpacewarsShip,
+        3,
+        4
+    ));
 
-    // Tier 2 with 8 cases: 6 primary + 2 review -> requires 5/6 primary AND >=1/2 review.
-    assert!(!meets_curriculum_grad_threshold(make(5, 0), 2, 8));
-    assert!(!meets_curriculum_grad_threshold(make(4, 2), 2, 8));
-    assert!(meets_curriculum_grad_threshold(make(5, 1), 2, 8));
+    // Tier 2 Bubble Bobble (multi-room) with 8 cases: 6 primary + 2 review -> 5/6 primary AND >=1/2 review.
+    assert!(!meets_curriculum_grad_threshold(
+        make(5, 0),
+        CreatureTask::NesBubbleBobble,
+        2,
+        8
+    ));
+    assert!(!meets_curriculum_grad_threshold(
+        make(4, 2),
+        CreatureTask::NesBubbleBobble,
+        2,
+        8
+    ));
+    assert!(meets_curriculum_grad_threshold(
+        make(5, 1),
+        CreatureTask::NesBubbleBobble,
+        2,
+        8
+    ));
 
-    // Tier 0 has no review slots -> primary exits alone decide.
+    // Single-stage NES tiers cap redundant repeats while multi-stage tiers keep full configured count.
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesContra, 0, 6),
+        2
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesContra, 1, 6),
+        3
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesContra, 8, 6),
+        6
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesSmb, 0, 6),
+        2
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesSmb, 1, 6),
+        3
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesSmb, 5, 6),
+        6
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesSmb2, 0, 6),
+        3
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesSmb2, 1, 6),
+        4
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesSmb2, 4, 6),
+        6
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesBubbleBobble, 0, 6),
+        2
+    );
+    assert_eq!(
+        creature_task::effective_curriculum_cases(CreatureTask::NesBubbleBobble, 2, 6),
+        6
+    );
+    // Contra T1 (single-stage, configured 6 -> 3 effective = 2 primary + 1 review): needs 2/2 primary + 1/1 review.
+    assert!(!meets_curriculum_grad_threshold(
+        make(2, 0),
+        CreatureTask::NesContra,
+        1,
+        6
+    ));
+    assert!(meets_curriculum_grad_threshold(
+        make(2, 1),
+        CreatureTask::NesContra,
+        1,
+        6
+    ));
+
+    // Tier 0 Ship has no review slots -> primary exits alone decide.
     let t0 = Fitness {
         worse: Score {
             exits: 3,
@@ -2095,7 +2184,12 @@ fn curriculum_primary_review_split_and_graduation_threshold_require_both_primary
         },
         review: None,
     };
-    assert!(meets_curriculum_grad_threshold(t0, 0, 4));
+    assert!(meets_curriculum_grad_threshold(
+        t0,
+        CreatureTask::SpacewarsShip,
+        0,
+        4
+    ));
 
     // Wild island index protects the final island whenever >= 2 islands exist.
     assert_eq!(wild_island(1), None);
